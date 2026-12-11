@@ -2876,6 +2876,12 @@ const char *ivar_set_test(Compiler *c, int cid, const char *ivn, const char *exp
   else snprintf(buf, cap, "(%s != NULL)", expr);
   return buf;
 }
+/* The generated renumbering a ranked class's mark calls on rollover: an
+   exception's cls_id is the runtime's class table index, so its own entry
+   finds the class as a boxed dispatch does. */
+const char *ivar_renumber_fn(Compiler *c, int cid) {
+  return class_is_exc_subclass(c, cid) ? "sp_ivar_renumber_exc" : "sp_ivar_renumber";
+}
 /* The C statement that marks ivar `ivn` (of class `cid`, whose object reads
    as `obj` through `acc`) assigned, for the end of a store into an ivar of
    kind 3; NULL for any other. */
@@ -2888,8 +2894,9 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
      fit is made on the heap, whole. */
   const char *iv = iv_c(ivn + 1);
   int rk = ivar_order(c, cid) == IVAR_ORD_RANKS;
-  int need = rk ? snprintf(NULL, 0, "sp_ivar_rank(&%s%s_sp_set_%s, &%s%s_sp_ord, sp_ivar_renumber, %s%scls_id, %s);",
-                           obj, acc, iv, obj, acc, obj, acc, obj)
+  const char *renum = ivar_renumber_fn(c, cid);
+  int need = rk ? snprintf(NULL, 0, "sp_ivar_rank(&%s%s_sp_set_%s, &%s%s_sp_ord, %s, %s%scls_id, %s);",
+                           obj, acc, iv, obj, acc, renum, obj, acc, obj)
                 : snprintf(NULL, 0, "%s%s_sp_set_%s = TRUE;", obj, acc, iv);
   if (need < 0) return NULL;
   if ((size_t)need >= cap) {
@@ -2897,8 +2904,8 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
     buf = sp_xmalloc(cap);
   }
   if (rk)
-    snprintf(buf, cap, "sp_ivar_rank(&%s%s_sp_set_%s, &%s%s_sp_ord, sp_ivar_renumber, %s%scls_id, %s);",
-             obj, acc, iv, obj, acc, obj, acc, obj);
+    snprintf(buf, cap, "sp_ivar_rank(&%s%s_sp_set_%s, &%s%s_sp_ord, %s, %s%scls_id, %s);",
+             obj, acc, iv, obj, acc, renum, obj, acc, obj);
   else snprintf(buf, cap, "%s%s_sp_set_%s = TRUE;", obj, acc, iv);
   return buf;
 }

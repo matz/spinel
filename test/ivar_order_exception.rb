@@ -107,3 +107,14 @@ end
 th = Thread.new {}
 th.join
 p th.raise(V)
+
+# the ranks survive the counter's rollover (65,535 assignments) in an exception
+class R < StandardError
+  def initialize(f) = (@p = 1; @q = 2 if f; @r = 3; @q = 4 unless f; super("r"))
+  attr_accessor :q
+end
+rx = R.new(false)
+70000.times { rx.remove_instance_variable(:@q); rx.q = 9 }
+rx.remove_instance_variable(:@p)
+rx.instance_variable_set(:@p, 5)
+p rx.instance_variables

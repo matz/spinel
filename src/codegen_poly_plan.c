@@ -4810,7 +4810,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         else emit_boxed_text(c, kw->kwty[0], tn, &mb); }
       Buf nv9; memset(&nv9, 0, sizeof nv9);
       buf_printf(&nv9, "(_t%d.tag == SP_TAG_FLT ? sp_float_round_half_v(_t%d.v.f, %s, %s)"
-                       " : _t%d.tag == SP_TAG_INT ? sp_box_int(sp_int_round_half_v(_t%d.v.i, %s, %s))"
+                       " : _t%d.tag == SP_TAG_INT ? sp_int_round_half_v(_t%d.v.i, %s, %s)"
                        " : (sp_raise_nomethod(sp_nomethod_msg(\"round\", _t%d)), sp_box_nil()))",
                  tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv);
       free(mb.p);

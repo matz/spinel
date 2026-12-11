@@ -348,7 +348,11 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      is boxed (Float, or Int for an in-range Int receiver) -> poly. */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 1 &&
       comp_ntype(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }
-  if (rt == TY_INT && sp_streq(name, "round") && nt_argv_kwh(nt, argv, argc) >= 0) { *out = TY_INT; return 1; }
+  /* round(n, half:) with a count that may be negative may pass the word, as
+     the keyword-less round does: a boxed Integer or Bignum (sp_int_round_half) */
+  if (rt == TY_INT && sp_streq(name, "round") && nt_argv_kwh(nt, argv, argc) >= 0)
+    { *out = argc == 2 && !(nt_kind(nt, argv[0]) == NK_IntegerNode && nt_int(nt, argv[0], "value", 0) >= 0)
+             ? TY_POLY : TY_INT; return 1; }
   if (rt == TY_INT && sp_streq(name, "quo") && argc == 1 && comp_ntype(c, argv[0]) == TY_FLOAT) { *out = TY_FLOAT; return 1; }
   /* by anything but an Integer (a Rational, a Bignum, a value known only at
      run time) quo is the boxed one, which may answer a Float or a big

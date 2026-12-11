@@ -7016,9 +7016,9 @@ static sp_RbVal sp_obj_clamp_val_gone(sp_RbVal v, sp_RbVal range, const char *m)
    (CRuby-compatible: 2.0 ** -1 == 0.5). See docs/limitations.md. */
 /* Integer#round(ndigits, half: mode): mode 0 = :even (banker's),
    1 = :up (default), 2 = :down. Positive ndigits are a no-op for ints. */
-sp_int sp_int_round_half(sp_int v, sp_int nd, int mode) SP_UNUSED;
-/* sp_int_round_half: moved to lib/sp_cold.c */
-sp_int sp_int_round_half(sp_int v, sp_int nd, int mode);
+sp_RbVal sp_int_round_half(sp_int v, sp_int nd, int mode) SP_UNUSED;
+/* sp_int_round_half: moved to lib/sp_poly_cold.c */
+sp_RbVal sp_int_round_half(sp_int v, sp_int nd, int mode);
 /* abs rotated by ang * pi, as CRuby's rb_dbl_complex_new_polar_pi: a
    negative base raised to a fractional power. A half turn is an exact
    imaginary part and a whole turn a Float; cospi and sinpi as CRuby's
@@ -12654,7 +12654,7 @@ static double sp_round_half_c(double x, int md) {
   if (md == 2) return sp_round_half_down(x);
   return round(x);
 }
-sp_int sp_int_round_half(sp_int v, sp_int nd, int mode);
+sp_RbVal sp_int_round_half(sp_int v, sp_int nd, int mode);
 static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
   /* The mode is checked before anything answers: `2.round(0, half: :bogus)`
      is an ArgumentError in CRuby even though the Integer arm below returns
@@ -12666,7 +12666,7 @@ static sp_RbVal sp_poly_round_half(sp_RbVal v, sp_int n, sp_RbVal mode) {
     /* an Integer has a tie to break only below the decimal point, and the
        typed path's helper already knows the rule (0 even / 1 up / 2 down) */
     if (n >= 0) return v;
-    return sp_box_int(sp_int_round_half(v.v.i, n, md < 0 ? 1 : md));
+    return sp_int_round_half(v.v.i, n, md < 0 ? 1 : md);
   }
   /* a Rational was handed to sp_poly_round_n, which rounds half up at every
      precision: the mode was read, validated and then thrown away. The class
@@ -12767,7 +12767,7 @@ static sp_RbVal sp_rational_round_half_v(sp_Rational a, sp_int nd, sp_RbVal mode
    count is there, even where the rounding itself has no tie to break
    (`1.round(0, half: :bogus)` is an ArgumentError). The no-digits form is
    the one CRuby answers without looking at the keywords at all. */
-static sp_int sp_int_round_half_v(sp_int v, sp_int nd, sp_RbVal mode) {
+static sp_RbVal sp_int_round_half_v(sp_int v, sp_int nd, sp_RbVal mode) {
   sp_int_round_check_ndigits(nd);
   int md = sp_round_half_code(mode);
   return sp_int_round_half(v, nd, md < 0 ? 1 : md);

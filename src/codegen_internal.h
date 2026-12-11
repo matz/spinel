@@ -3939,7 +3939,6 @@ int fiber_body_uses_self(Compiler *c, int id);
 int dedit_site_reads_self(Compiler *c, int id);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
-int proc_body_has_return(Compiler *c, int id);
 int is_builtin_reopen(const char *name);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);

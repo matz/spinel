@@ -38453,12 +38453,12 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
   /* (an Integer's is a new route: a Float's, Symbol's, Range's and Time's
      keep the lambda's `return` they have always lost) */
   if (c->scopes[mi].class_id == comp_core_class(c, CORE_INTEGER) &&
-      return_in_lambda(c, id) && proc_body_has_return(c, nt_ref(nt, id, "block")))
+      return_in_lambda(c, id) && vp_first_jump(c->nt, nt_ref(nt, id, "block"), elab_return_jumps(c)) >= 0)
     unsupported_feature(c, id, "a `return` in a block given to an Integer's yielding method, inside a lambda, is not supported by AOT compilation");
   /* (a TrueClass's or FalseClass's is a new route too) */
   if ((c->scopes[mi].class_id == comp_core_class(c, CORE_TRUECLASS) ||
        c->scopes[mi].class_id == comp_core_class(c, CORE_FALSECLASS)) &&
-      return_in_lambda(c, id) && proc_body_has_return(c, nt_ref(nt, id, "block")))
+      return_in_lambda(c, id) && vp_first_jump(c->nt, nt_ref(nt, id, "block"), elab_return_jumps(c)) >= 0)
     unsupported_feature(c, id, "a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation");
   /* A Random's, Float's, Symbol's, Range's, Time's or NilClass's method
      that yields a container is not called: a block that widens the

@@ -2524,7 +2524,13 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
   else {
     store_check(c, node, target, "a store of an untyped value", b);
     if (target == TY_STRING && handle) buf_printf(b, "SP_STR_HDL(%s)", txt);
-    else buf_puts(b, txt);
+    else {
+      /* an object of a class below the slot's: the cast C needs spelled */
+      int up = node >= 0 && repr_of(c, node).kind != RK_BOXED &&
+               emit_obj_upcast_open(c, target, repr_as_ty(c, node), b);
+      buf_puts(b, txt);
+      if (up) buf_puts(b, "))");
+    }
   }
   return is_tok;
 }

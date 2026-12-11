@@ -13291,12 +13291,7 @@ static int rto_undef_in_line(Compiler *c, int cid) {
    it has one on its class side. */
 /* Does the program give Object, Kernel or a module they include a respond_to?? Every object answers through it. */
 static int rto_object_side_answers(Compiler *c, int id) {
-  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
-  for (int u = 0; roots[u] >= 0; u++) {
-    int r = comp_core_class(c, roots[u]);
-    if (r >= 0 && call_target(c, id, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
-  }
-  return 0;
+  return cplan_object_side_answers(c, id, RESPOND_TO_NAME, CT_METHODS, 0);
 }
 static int rto_user_answers_self(Compiler *c, int id, int any_user) {
   if (!any_user) return 0;

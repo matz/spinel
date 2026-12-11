@@ -5805,7 +5805,7 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
     emit_expr(c, last, &le);
     buf_puts(&le, ")");
   }
-  else emit_expr(c, last, &le);
+  else emit_expr_slot(c, last, rt, &le);
   g_indent = saved_gi;
   emit_indent(b, indent);
   buf_printf(b, "_t%d = ", cr);
@@ -9035,7 +9035,8 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
       emit_expr(c, tail, &val);
       buf_puts(&val, ")");
     }
-    else emit_expr(c, tail, &val);
+    /* (an arm of a class below the result's: the store spells the cast) */
+    else emit_expr_slot(c, tail, rt, &val);
   }
   else buf_puts(&val, rt == TY_POLY ? "sp_box_nil()" : res_zero(c, rt, res_o));
   g_pre = sv_pre;
@@ -12386,13 +12387,14 @@ static void emit_for_multi_scalar(Compiler *c, int idx, TyKind et, const char *e
 typedef struct {
   const char *serial, *result;
   int poly;
+  TyKind ty;
 } LoopResultSave;
 
 static LoopResultSave loop_result_enter(const char *result) {
-  LoopResultSave saved = {g_brk_ser_var, g_loop_break_var, g_ie_res_poly};
+  LoopResultSave saved = {g_brk_ser_var, g_loop_break_var, g_ie_res_poly, g_loop_break_ty};
   g_brk_ser_var = NULL;
   g_loop_break_var = result;
-  if (result) g_ie_res_poly = 1;
+  if (result) g_ie_res_poly = 1, g_loop_break_ty = TY_POLY;
   return saved;
 }
 
@@ -12400,6 +12402,7 @@ static void loop_result_leave(LoopResultSave saved) {
   g_brk_ser_var = saved.serial;
   g_loop_break_var = saved.result;
   g_ie_res_poly = saved.poly;
+  g_loop_break_ty = saved.ty;
 }
 
 static void emit_for_body(Compiler *c, int body, Buf *b, int indent, const char *result) {
@@ -18613,7 +18616,10 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         char tv[24]; snprintf(tv, sizeof tv, "_t%d", tmps[i]);
         masgn_conv_o(c, ltt, valt, tv, b);
       }
-      else if ((valt == TY_POLY && !ty_is_untyped(ltt)) || masgn_widens_array(ltt, valt)) {
+      /* (and an object into a local typed as an ancestor of its class: the
+         coercion spells the cast) */
+      else if ((valt == TY_POLY && !ty_is_untyped(ltt)) || masgn_widens_array(ltt, valt) ||
+               slot_takes_subclass(c, ltt, valt)) {
         char tv[24]; snprintf(tv, sizeof tv, "_t%d", tmps[i]);
         masgn_conv_h(c, masgn_widens_array(ltt, valt) ? els[i] : lefts[i], ltt, ltt_h, valt, valt_h, tv, b);
       }
@@ -22231,6 +22237,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         emit_indent(b, indent); buf_printf(b, "%s = ", g_loop_break_var);
         if (g_ie_res_poly) emit_boxed(c, bvargs[0], b);
         else if (bo) emit_oint_expr(c, bvargs[0], g_ie_next_ty, b);
+        /* (an object of a class below the loop's value's: the store spells
+           the cast, by the slot's kind; not every value, as a nil one into a
+           plain Integer slot would take an oint's nil there) */
+        else if (slot_takes_subclass(c, g_loop_break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_loop_break_ty, b);
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
       }
@@ -23435,7 +23445,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      converts: the tail of an inlined `connect` that returns the connection
      without a block and the block's value with one, at the site that has
      no block -- the tail is past the return there) */
+  /* (not an object of a class below the slot's: it is the slot's value, cast
+     below, where a rescue arm or a begin holds two subclasses of one class) */
   else if (g_result_var && !g_result_poly &&
+           !(ty_is_object(vty) && ty_is_object(g_result_ty) && repr_store_fits(c, vty, g_result_ty)) &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode ||
             (k == NK_LocalVariableReadNode && g_result_ty != TY_UNKNOWN && vty != g_result_ty &&

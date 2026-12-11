@@ -7628,6 +7628,273 @@ static int cls_fact_bounded_raw(Compiler *c, int k) {
 }
 
 /* See compiler.h. */
+/* (a class whose objects are not plain ones: a Struct or Data, one embedding
+   a builtin value or a native struct, a value type, a reopened builtin. Not
+   comp_plain_class, which also turns away a class whose objects answer a
+   builtin's methods -- a core mixin's, an exception's, a builtin
+   superclass's: a join keeps those, and cfj_name_breaks denies the names
+   they answer) */
+static int cfj_plain_chain(const Compiler *c, int k) {
+  for (int h = 0; k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->is_struct || ci->is_data || ci->is_anon_struct || ci->is_native_class ||
+        ci->is_builtin_const || ci->is_value_type || ci->ary_root || ci->ary_hash ||
+        ci->ary_str || ci->ary_time || ci->ary_range || ci->c_struct || ci->nsub_root ||
+        ci->cext_layout || (ci->name && is_builtin_reopen_name(ci->name)))
+      return 0;
+  }
+  return 1;
+}
+/* (the parent walk, not is_descendant: that one answers no for a class no
+   reached code names, a mark compute_reachable moves as the types settle,
+   and a join asked meanwhile must not move with it) */
+static int cfj_below(const Compiler *c, int k, int anc) {
+  for (int h = 0; k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++)
+    if (k == anc) return 1;
+  return 0;
+}
+/* does class side j have an entry of name (a def, an attr form, an alias)? */
+static int cfj_has(Compiler *c, int j, const char *name) {
+  if (elab_defines(c, j, name)) return 1;
+  int n = 0;
+  const ElabSurface *sf = elab_class_surface(c, j, 0, &n);
+  for (int i = 0; i < n; i++)
+    if (sf[i].name && sp_streq(sf[i].name, name) && !sf[i].undef) return 1;
+  return 0;
+}
+/* is class dc one of the join's chain (a reopened Object's aside) whose
+   own entry of name the load record holds? */
+static int cfj_chain_own(Compiler *c, int join, int dc, const char *name) {
+  return dc >= 0 && dc < c->nclasses && cfj_below(c, join, dc) &&
+         !(c->classes[dc].name && is_object_base_name(c->classes[dc].name)) && cfj_has(c, dc, name);
+}
+/* does the join's chain (its user classes, a reopened Object's aside)
+   answer name: is the method or the attribute call_target finds for it on
+   the join (a writer `x=` asked as x's) the entry of one of those classes,
+   as the load record holds it? *attr (when asked): 1 an attr reader
+   answers, 2 a writer, 0 a method or none. (Deny-first: an answer the
+   record does not confirm -- a module's method, one the compiler made, a
+   define_method's, an accessor an undef hides -- is no entry of the
+   chain's, and is taken as an attribute's for the arity check.) */
+static int cfj_chain_find(Compiler *c, int join, const char *name, int *attr) {
+  char base[256];
+  int wr = setter_base_name(name, base, sizeof base);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, join, wr ? base : name, wr ? CT_WRITER : 0, &ml);
+  int at = mi < 0 && ml.kind == ML_ATTR;
+  int own = (mi >= 0 && cfj_chain_own(c, join, c->scopes[mi].class_id, name)) ||
+            ((mi >= 0 || at) && cfj_chain_own(c, join, ml.def_class, name));
+  if (attr) *attr = (own ? at : mi >= 0 || at) ? (wr ? 2 : 1) : 0;
+  return own;
+}
+static int cfj_chain_has(Compiler *c, int join, const char *name) { return cfj_chain_find(c, join, name, NULL); }
+/* does module or class k of the program, or a module mixed into it, have
+   name: a module of the program by its own entries (with own, k's too), a
+   builtin module by its table (one the program reopens keeps the builtin's
+   methods), a mixin elab_mixin_module does not resolve taken to have every
+   name? Without own only the builtin modules count: the join's call runs
+   such a module's own method, which no override below the join reaches. */
+static int cfj_mixins_have(Compiler *c, int k, const char *name, int own, int depth) {
+  if (own && cfj_has(c, k, name)) return 1;
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, k, &n);
+  for (int i = 0; i < n; i++) {
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (mod >= 0 && mod < c->nclasses) {
+      const ClassInfo *mc = &c->classes[mod];
+      if (mc->is_builtin_const && mc->name && builtin_owns_instance_method(mc->name, name)) return 1;
+      if (depth < 8 && cfj_mixins_have(c, mod, name, own, depth + 1)) return 1;
+    }
+    /* (a builtin module the program does not reopen, by its id) */
+    else if (mod < -1) {
+      if (builtin_id_has_instance_method(mod, name)) return 1;
+    }
+    else return 1;
+  }
+  return 0;
+}
+/* ... a builtin one, for any class on the join's chain */
+static int cfj_chain_mixin_owns(Compiler *c, int join, const char *name) {
+  for (int j = join, h = 0; j >= 0 && h < c->nclasses; j = c->classes[j].parent, h++) {
+    const char *cn = c->classes[j].name;
+    if (cn && is_object_base_name(cn)) continue;
+    if (cfj_mixins_have(c, j, name, 0, 0)) return 1;
+  }
+  return 0;
+}
+/* does the program give every object name: a method or an attribute of
+   Object, Kernel or BasicObject, or of a module mixed into one of them
+   (cplan_object_side_answers)? The join's call reaches that method, and no
+   override below the join. (A define_method or an alias_method on them is
+   a reflection, which denies every join first: cfj_program_reflects.) */
+static int cfj_object_side_has(Compiler *c, const char *name) {
+  return cplan_object_side_answers(c, -1, name, 0, 1);
+}
+/* a name an object of class k defines that a held join may not send to it:
+   a protocol the runtime calls with no call of the program's (to_str,
+   coerce, ==, to_s, a case/in pattern's deconstruct, wherever the join's
+   chain has it too), and one the join
+   answers only from Object, Kernel or BasicObject (the program's own
+   methods there included), or from a builtin class it sits on, the
+   missing-method pair among them. Not initialize: new runs it on the class it builds, and no
+   held object is sent it (a send or an instance_eval that could is a
+   reflection, which denies the join itself: cfj_program_reflects) */
+static int cfj_name_breaks(Compiler *c, int join, const char *name) {
+  if (!name || is_initialize_name(name)) return 0;
+  if (method_name_implicitly_invoked(name) || is_pattern_protocol_name(name)) return 1;
+  if (cfj_chain_has(c, join, name)) return 0;
+  /* (the program's own Object or Kernel method, and a builtin class's under
+     Object that the join's chain sits on: an Exception's backtrace or
+     detailed_message, a Numeric's) */
+  if (cfj_object_side_has(c, name) || builtin_id_below_object_answers(class_builtin_parent(c, join), name)) return 1;
+  /* (and a builtin one: Object's, Kernel's or BasicObject's, of any visibility) */
+  return cfj_chain_mixin_owns(c, join, name) ||
+         builtin_id_has_instance_method(builtin_class_id(core_class_name(CORE_OBJECT)), name) || is_method_missing_name(name);
+}
+/* does the join's chain answer name, at the nearest class that has it, by
+   an attr form: 1 a reader, 2 a writer, 0 a def or nothing */
+static int cfj_chain_attr(Compiler *c, int join, const char *name) {
+  int a = 0;
+  return cfj_chain_find(c, join, name, &a) ? a : 0;
+}
+/* a def of k overriding an attr form of the join's chain with parameters
+   the attr's call does not take: the join's call is checked against the
+   attr form's arity (none for a reader, one for a writer) */
+static int cfj_attr_arity_breaks(Compiler *c, int join, const Scope *s) {
+  int a = cfj_chain_attr(c, join, s->name);
+  if (!a) return 0;
+  int plain = s->rest_idx < 0 && s->kwrest_idx < 0 && s->nrequired == s->nparams;
+  return !(plain && s->nparams == (a == 1 ? 0 : 1));
+}
+/* the load record's defs and define_methods, those under a run-time
+   condition too (elab_entries), read again when its histories move */
+static struct { const Compiler *c; unsigned long gen; int n; ElabEntry *e; } cfj_ent;
+static const ElabEntry *cfj_defs(Compiler *c, int *n) {
+  unsigned long gen = elab_hist_gen(c);
+  if (cfj_ent.c != c || cfj_ent.gen != gen || !gen) {
+    free(cfj_ent.e);
+    cfj_ent.e = elab_entries(c, 1u << LR_DEF | 1u << LR_DEFINE_METHOD | ELAB_ENTRY_MAY, &cfj_ent.n);
+    cfj_ent.c = c; cfj_ent.gen = gen;
+  }
+  *n = cfj_ent.n;
+  return cfj_ent.e;
+}
+/* does class k (below join) keep its objects from being held as join? Its
+   defs are the load record's (cfj_defs), each with the method scope the
+   scope walk made of it for the arity check */
+static int cfj_class_breaks(Compiler *c, int k, int join) {
+  int n = 0;
+  elab_class_mixins(c, k, &n);
+  if (n > 0) return 1;
+  const ElabSurface *sf = elab_class_surface(c, k, 0, &n);
+  for (int i = 0; i < n; i++)
+    if (sf[i].undef || cfj_name_breaks(c, join, sf[i].name)) return 1;
+  const ElabEntry *ent = cfj_defs(c, &n);
+  for (int i = 0; i < n; i++) {
+    const ElabEntry *e = &ent[i];
+    if (e->cls != k || e->sg || !e->name) continue;
+    /* (a def with no method scope to read its parameters from overrides an
+       attr form of the chain with parameters unknown: denied) */
+    const Scope *s = e->scope > 0 && e->scope < c->nscopes ? &c->scopes[e->scope] : NULL;
+    if (cfj_name_breaks(c, join, e->name) || (s ? cfj_attr_arity_breaks(c, join, s) : cfj_chain_attr(c, join, e->name) != 0))
+      return 1;
+  }
+  return 0;
+}
+/* does the program reach objects in a way no call on the join shows: by a
+   reflection, a send of a computed name, a definition of an unread name?
+   (kept while the node table's names and nodes stay as they are, as
+   an_ivar_reflection_spelled keeps its answer) */
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; signed char r; } cfj_rf = { .r = -1 };
+static int cfj_program_reflects(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (cfj_rf.r >= 0 && cfj_rf.c == c && cfj_rf.nt == nt && cfj_rf.ver == nt->version && cfj_rf.edits == nt->edits)
+    return cfj_rf.r;
+  int r = c->names_by_value || elab_defines_unreadable(c, NULL) ||
+          elab_names_method(c, METHOD_MISSING_NAME);
+  static const NodeKind kinds[3] = { NK_CallNode, NK_SymbolNode, NK_StringNode };
+  static const char *const fields[3] = { "name", "value", "content" };
+  for (int pass = 0; pass < 3 && !r; pass++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[pass], &n);
+    for (int i = 0; i < n && !r; i++) r = is_object_reach_reflection(nt_str(nt, v[i], fields[pass]));
+  }
+  cfj_rf.c = c; cfj_rf.nt = nt; cfj_rf.ver = nt->version; cfj_rf.edits = nt->edits; cfj_rf.r = (signed char)r;
+  return r;
+}
+/* (the answers so far, by pair and by class below a join: ty_unify asks
+   at every join of two classes, each answer walks the classes and their
+   methods. Kept while the classes, the methods, the load record's entries
+   and mixins and the method tables stay as they are: a method added later
+   may break a join) */
+static struct {
+  const Compiler *c;
+  int nscopes, nclasses, cap, n;
+  unsigned long hgen, mgen;
+  unsigned shape, tgen;
+  int *key, *val, *brk;
+} cfj_m;
+static void cfj_memo_check(Compiler *c) {
+  unsigned long hgen = elab_hist_gen(c), mgen = elab_mixin_gen(c);
+  unsigned shape = comp_class_shape_gen(), tgen = comp_table_gen;
+  if (cfj_m.c == c && cfj_m.nscopes == c->nscopes && cfj_m.nclasses == c->nclasses && cfj_m.hgen == hgen &&
+      cfj_m.mgen == mgen && cfj_m.shape == shape && cfj_m.tgen == tgen)
+    return;
+  free(cfj_m.key); free(cfj_m.val); free(cfj_m.brk);
+  memset(&cfj_m, 0, sizeof cfj_m);
+  cfj_m.c = c; cfj_m.nscopes = c->nscopes; cfj_m.nclasses = c->nclasses;
+  cfj_m.hgen = hgen; cfj_m.mgen = mgen; cfj_m.shape = shape; cfj_m.tgen = tgen;
+  cfj_m.brk = sp_xmalloc(sizeof *cfj_m.brk * (size_t)(c->nclasses ? c->nclasses : 1));
+  for (int k = 0; k < c->nclasses; k++) cfj_m.brk[k] = -1;
+}
+/* the slot of pair key in the memo: its entry, or the empty one it would take */
+static int cfj_memo_slot(int key) {
+  unsigned h = (unsigned)key * 2654435761u;
+  for (int i = (int)(h & (unsigned)(cfj_m.cap - 1));; i = (i + 1) & (cfj_m.cap - 1))
+    if (cfj_m.key[i] == key || cfj_m.key[i] < 0) return i;
+}
+static void cfj_memo_put(int key, int val) {
+  if (2 * (cfj_m.n + 1) > cfj_m.cap) {
+    int ocap = cfj_m.cap, *ok = cfj_m.key, *ov = cfj_m.val;
+    cfj_m.cap = ocap ? ocap * 2 : 64; cfj_m.n = 0;
+    cfj_m.key = sp_xmalloc(sizeof *cfj_m.key * (size_t)cfj_m.cap);
+    cfj_m.val = sp_xmalloc(sizeof *cfj_m.val * (size_t)cfj_m.cap);
+    for (int i = 0; i < cfj_m.cap; i++) cfj_m.key[i] = -1;
+    for (int i = 0; i < ocap; i++) if (ok[i] >= 0) cfj_memo_put(ok[i], ov[i]);
+    free(ok); free(ov);
+  }
+  int i = cfj_memo_slot(key);
+  if (cfj_m.key[i] < 0) { cfj_m.key[i] = key; cfj_m.n++; }
+  cfj_m.val[i] = val;
+}
+static int cfj_join_raw(Compiler *c, int a, int b) {
+  if (!cfj_plain_chain(c, a) || !cfj_plain_chain(c, b)) return -1;
+  int join = -1;
+  for (int k = a, h = 0; join < 0 && k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++)
+    if (cfj_below(c, b, k)) join = k;
+  if (join < 0 || cfj_program_reflects(c)) return -1;
+  /* every class below the join on the way to a or b, and every class below
+     a or b */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == join || !cfj_below(c, k, join)) continue;
+    if (!(cfj_below(c, a, k) || cfj_below(c, b, k) || cfj_below(c, k, a) || cfj_below(c, k, b))) continue;
+    if (cfj_m.brk[k] < 0 || cfj_m.brk[k] >> 1 != join) cfj_m.brk[k] = join * 2 + cfj_class_breaks(c, k, join);
+    if (cfj_m.brk[k] & 1) return -1;
+  }
+  return join;
+}
+int cls_fact_join(Compiler *c, int a, int b) {
+  if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
+  cfj_memo_check(c);
+  int lo = a < b ? a : b, hi = a < b ? b : a;
+  int key = lo * c->nclasses + hi;
+  if (cfj_m.cap) { int i = cfj_memo_slot(key); if (cfj_m.key[i] == key) return cfj_m.val[i]; }
+  int join = cfj_join_raw(c, lo, hi);
+  cfj_memo_put(key, join);
+  return join;
+}
+
+/* See compiler.h. */
 int cls_fact_may_ostruct(Compiler *c, int node) {
   if (!sp_feature_required("ostruct")) return 0;
   /* no fact (every class, or a node made after the pass): it may */

@@ -12876,9 +12876,8 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           else emit_expr(c, val, b);
         }
         else if (mt_h) emit_strbuf_handle_of(c, val, b);
-        else {
-          emit_expr(c, val, b);
-        }
+        /* (an object of a class below the member's: the store spells the cast) */
+        else emit_expr_slot(c, val, mt, b);
       }
       else {
         buf_printf(b, "_t%d->iv_%s", t, iv_c(sc->ivars[i] + 1));

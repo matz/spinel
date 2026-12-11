@@ -56993,6 +56993,11 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
   }
 }
 
+/* ty_unify's join of two classes of the program's own, which it asks
+   without a Compiler: the class facts' (cls_fact_join) */
+static Compiler *g_join_c;
+static int obj_class_join(int a, int b) { return cls_fact_join(g_join_c, a, b); }
+
 /* `PTY.spawn(...) { }` is the package's own method for it, __spawn_block: the
    two forms answer an Array and nil, and one method answering either would
    box every caller's reader and writer (packages/pty/pty.rb). Only the
@@ -57031,6 +57036,8 @@ static int lower_pty_spawn_block(Compiler *c) {
 }
 
 void analyze_program(Compiler *c) {
+  g_join_c = c;
+  g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis

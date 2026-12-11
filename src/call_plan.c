@@ -9364,6 +9364,15 @@ int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags,
   return call_target(c, id, cls, name, flags, ml) >= 0 || ml->kind == ML_ATTR;
 }
 /* See call_plan.h. */
+int cplan_object_side_answers(Compiler *c, int id, const char *name, unsigned flags, int basic) {
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int u = 0; u < (basic ? 3 : 2); u++) {
+    int r = comp_core_class(c, roots[u]);
+    if (r >= 0 && call_answers(c, id, r, name, flags, NULL)) return 1;
+  }
+  return 0;
+}
+/* See call_plan.h. */
 int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name) {
   return !call_answers(c, id, cls, name, 0, NULL) && !c->classes[cls].is_native_class &&
          !cplan_builtin_call(c, id) && comp_subclass_answers(c, cls, name);

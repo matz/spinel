@@ -1146,6 +1146,13 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
              res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
       emit_unbox_text(c, res, ab.p, b);
+    /* an arm answering an object of a class below the result's: the cast C
+       needs spelled (by hand: emit_coerce_text_h spells `((sp_B *)(x))`
+       where this arm's C is `(sp_B *)(x)`, so routing it changes the C) */
+    else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty)) {
+      emit_obj_upcast_prefix(c, res, repr_of(c, un).as_ty, b);
+      buf_printf(b, "(%s)", ab.p);
+    }
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
   }
@@ -2337,6 +2344,10 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
   else if (emit_arm_text_as_bigint(res, lt, le.p ? le.p : default_value_from_compiler(c, lt), g_pre)) { }
   /* (one representation: the arm of either face into the bytes result temp) */
   else if (le.p && ty_is_string(res)) { buf_puts(g_pre, "SP_STR_B("); buf_puts(g_pre, le.p); buf_puts(g_pre, ")"); }
+  /* an arm answering an object of a class below the result's: the store
+     spells the cast C needs (emit_coerce_text_h's fit) */
+  else if (le.p && lr.kind != RK_BOXED && slot_takes_subclass(c, res, lt))
+    emit_coerce_text_h(c, last, lt, 0, res, 0, CO_HOLD, le.p, "an if arm's value", g_pre);
   else buf_puts(g_pre, le.p ? le.p : default_value_from_compiler(c, res));
   buf_puts(g_pre, ";\n");
   free(le.p);
@@ -5994,8 +6005,11 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
                    !an_empty_container_kind(c, e);
   int hdem = 0;
+  /* (an object of a class below the result's is a value it holds, the
+     cast spelled: emit_expr_slot) */
   if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
+      !ty_is_numeric(rt) && !(ty_is_object(et) && ty_is_object(rt) && repr_store_fits(c, et, rt)) &&
+      nt_kind(nt, e_val) == NK_CallNode)
     e_diverges = 1;
   *e_nil_out = e_nil;
   *hdem_out = hdem;
@@ -6307,7 +6321,10 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
              else if (lt == TY_POLY && res != TY_POLY) { \
                char kept[32]; snprintf(kept, sizeof kept, "_t%d", t); \
                emit_unbox_text(c, res, kept, (TB)); } \
-             else buf_printf((TB), "_t%d", t); } \
+             /* (a subclass's object kept in a result typed as the class \
+                both sides share: cast up, as the right arm is; by hand, \
+                as `(sp_B *)_tN`, which emit_coerce_text_h would parenthesize) */ \
+             else { emit_obj_upcast_prefix(c, res, lt, (TB)); buf_printf((TB), "_t%d", t); } } \
     } while (0)
     EMIT_ARM(0, &larm);
     { Buf *sv_pre2 = g_pre; g_pre = &rpre; EMIT_ARM(1, &rarm); g_pre = sv_pre2; }

@@ -77,8 +77,9 @@ K = Class.new(P) { def initialize(m = "k") = (super; @k = 1) }
 class T < P
   def initialize(m = "t") = (@t = 9; super)
 end
-th = Thread.new { begin; sleep 5; rescue P => e; p e.instance_variables; end }
-sleep 0.1
+ready = Queue.new
+th = Thread.new { begin; ready << 1; sleep; rescue P => e; p e.instance_variables; end }
+ready.pop
 th.raise(T)
 th.join
 
@@ -92,8 +93,9 @@ class W < StandardError
   def self.exception(*) = new("x")
 end
 [U, W].each do |k|
-  th = Thread.new { begin; sleep 5; rescue => e; p [e.class, e.message, e.instance_variables]; end }
-  sleep 0.1
+  ready = Queue.new
+  th = Thread.new { begin; ready << 1; sleep; rescue => e; p [e.class, e.message, e.instance_variables]; end }
+  ready.pop
   k == U ? th.raise(U) : th.raise(W)
   th.join
 end

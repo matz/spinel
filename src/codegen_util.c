@@ -10005,3 +10005,21 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   free(write_node);
   free(non_plain);
 }
+
+/* Emit `<ctype> _t<tmp> = <node>; ` into `b` (at a C statement boundary),
+   capturing any g_pre prelude produced by `node` into a fresh side buffer
+   and draining it ahead of the declaration so it cannot leak ahead of
+   earlier operands or splice backward past partial lines in `b`. */
+void emit_captured_init(Compiler *c, CgEmitMode mode, int node, const char *ctype, int tmp, Buf *b) {
+  Buf pre = {0}, v = {0}, *sv = cg_pre_capture(&pre);
+  switch (mode) {
+    case CE_EXPR:  emit_expr(c, node, &v); break;
+    case CE_BOXED: emit_boxed(c, node, &v); break;
+    case CE_INT:   emit_int_expr(c, node, &v); break;
+  }
+  cg_pre_restore(sv);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "%s _t%d = %s; ", ctype, tmp,
+             (v.p && v.p[0]) ? v.p : (mode == CE_INT ? "0" : mode == CE_BOXED ? "sp_box_nil()" : "NULL"));
+  free(v.p);
+}

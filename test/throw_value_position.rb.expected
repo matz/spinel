@@ -99,6 +99,25 @@ return throw caught :done
 break caught :done
 [9, 9]
 next caught :done
+retried body ran 2
+retry caught :done
+no retry RuntimeError later
+:inner_done
+3
+[10]
+2
+[:s, 4, 1.5, 6, [1, 2], "7", 9]
+e
+e
+e
+e
+e
+e
+e
+[1, 2, 3, 4, 5, 6, 7]
+e
+:body
+[:outer, "later"]
 range raised first
 range sym raised first
 range ok later
@@ -107,4 +126,6 @@ range ok later
 1
 "x"
 1
+1
+own socket const RuntimeError later
 2

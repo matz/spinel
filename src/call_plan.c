@@ -1298,11 +1298,18 @@ static int cplan_root_under_builtin(Compiler *c, int top) {
 int cplan_kernel_def(Compiler *c, const char *name) {
   return elab_main_history_marked(c, name, "kernel_def");
 }
+/* The call the one value of id is, past parentheses and statement lists
+   (vp_one): `(eff; throw :t)`, the form desugar_diverging_args builds, is
+   its throw; -1 when that value is no call or not one node. */
+static int kernel_value_call(const NodeTable *nt, int id) {
+  int v = -1;
+  return vp_one(nt, id, VPS_NONE, &v) == VP1_NODE && nt_kind(nt, v) == NK_CallNode ? v : -1;
+}
 /* See call_plan.h. */
 int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
   const NodeTable *nt = c->nt;
-  int last = nt_paren_single(nt, id);
-  if (last < 0 || nt_kind(nt, last) != NK_CallNode) return 0;
+  int last = kernel_value_call(nt, id);
+  if (last < 0) return 0;
   const char *nm = nt_str(nt, last, "name");
   if (!nm || !is_diverging_call(nm)) return 0;
   /* `Kernel.throw :x` means the bare call (desugar_kernel_recv drops the
@@ -1319,14 +1326,8 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
   return diverges;
 }
 /* See call_plan.h. */
-int cplan_value_diverges(Compiler *c, int id, int iec, int emc) {
-  int v = -1;
-  return vp_one(c->nt, id, VPS_NONE, &v) == VP1_NODE && cplan_kernel_diverges(c, v, iec, emc);
-}
-/* See call_plan.h. */
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc) {
-  int last = nt_paren_single(c->nt, id);
-  return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, last, "name"));
+  return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, kernel_value_call(c->nt, id), "name"));
 }
 /* Does the program have a top-level def of `name` that a `super` of scope s, which cplan_super_chain_mi found no
    target for, may still reach? A top-level def is Object's private method, ahead of Kernel's and of a builtin that

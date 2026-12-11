@@ -4,6 +4,10 @@
 # keeps its type and the jump runs.
 require "socket"
 
+class Socket
+  OWN_CONST = 123
+end
+
 class Box
   attr_reader :v
   def initialize(v) = @v = v
@@ -189,6 +193,77 @@ first_error("return kthrow") { p ret_kthrow(true) }
 first_error("return throw") { p ret_throw(true) }
 first_error("break") { p([1].each { |c| p((c and break 8), Kernel.raise("later")) }) }
 first_error("next") { p([1, 2].map { |c| p((c and next 9), Kernel.throw(:t, :thrown)) }) }
+# ...and one that retries runs its begin again
+def retry_first(fail_again)
+  tries = 0
+  begin
+    tries += 1
+    raise "first" if tries == 1
+    puts "retried body ran #{tries}"
+  rescue RuntimeError => e
+    retry_now = e.message == "first" && !fail_again
+    p((retry if retry_now), Kernel.raise("later"))
+  end
+end
+first_error("retry") { retry_first(false) }
+first_error("no retry") { retry_first(true) }
+# a retry in a nested begin, and one in a block's rescue before a throw
+$tries = 0
+def retry_nested
+  begin
+    begin
+      $tries += 1
+      raise "inner" if $tries < 3
+      :inner_done
+    rescue
+      p((retry if $tries < 3), Kernel.raise("later"))
+    end
+  rescue => e
+    [:outer, e.message]
+  end
+end
+p retry_nested, $tries
+$tries = 0
+p(catch(:t) do
+  [1].map do |v|
+    begin
+      $tries += 1
+      raise "b" if $tries == 1
+      v * 10
+    rescue
+      p((retry if $tries == 1), Kernel.throw(:t, :thrown))
+    end
+  end
+end, $tries)
+# an effect kept before a Kernel.throw or Kernel.raise, in a slot that is
+# typed: the arm's value never comes
+def kept_sym(c) = (c ? p(puts("e"), Kernel.throw(:t, 1)) : :s)
+def kept_int(c) = (c && p(puts("e"), Kernel.throw(:t, 2))) || 4
+def kept_flt(c) = (c ? 1.5 : p(puts("e"), Kernel.throw(:t, 3)))
+def kept_if(c)
+  x = if c then p(puts("e"), Kernel.throw(:t, 4)) else 5 end
+  x + 1
+end
+def kept_ary(c) = [1, (c ? p(puts("e"), Kernel.throw(:t, 5)) : 2)]
+def kept_str(c) = "#{c ? p(puts("e"), Kernel.throw(:t, 6)) : 7}"
+def kept_add(c) = (c ? p(puts("e"), Kernel.throw(:t, 7)) : 8) + 1
+[false, true].each do |c|
+  p [catch(:t) { kept_sym(c) }, catch(:t) { kept_int(c) }, catch(:t) { kept_flt(!c) }, catch(:t) { kept_if(c) },
+     catch(:t) { kept_ary(c) }, catch(:t) { kept_str(c) }, catch(:t) { kept_add(c) }]
+end
+def kept_rescue(fail)
+  begin
+    begin
+      raise "inner" if fail
+      :body
+    rescue
+      p(puts("e"), Kernel.raise("later"))
+    end
+  rescue => e
+    [:outer, e.message]
+  end
+end
+p kept_rescue(false), kept_rescue(true)
 # ...and a Range literal whose ends do not compare raises first
 def range_first(tag)
   yield
@@ -206,6 +281,8 @@ p(defined?(Scope::DEFINED) ? 1 : "x")
 p(defined?(Scope::INNER) ? 1 : "x")
 p(defined?(Socket::NOPE_XYZ) ? 1 : "x")
 p(defined?(Socket::AF_INET) ? 1 : "x")
+p(defined?(Socket::OWN_CONST) ? 1 : "x")
+first_error("own socket const") { p(Socket::OWN_CONST, Kernel.raise("later")) }
 hidden_or = defined?(Scope::HIDDEN) ? 1 : 2
 p hidden_or
 LATER_CONST = 4

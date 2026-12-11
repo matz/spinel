@@ -42346,14 +42346,17 @@ static void desugar_begin_args(Compiler *c) {
 /* Does operand `a`, which runs before a diverging one, stay as a statement:
    it has an effect, may raise (subtree_may_raise: `p(MISSING, raise "x")`
    raises NameError, not the later raise), may leave by a return, break or
-   next (`p((c and return 5), raise "x")` returns 5) or never finish (a
-   loop), or holds a def, bare or inside parentheses, that runs and stays?
-   The value of one that does none of these is read by nobody and dropped. */
+   next (`p((c and return 5), raise "x")` returns 5) or run its begin again
+   by a retry, or never finish (a loop), or holds a def, bare or inside
+   parentheses, that runs and stays? The value of one that does none of
+   these is read by nobody and dropped. (A retry is asked by its kind, as
+   the loops are: an_subtree_has_local_jump also picks the ensure lowering,
+   where a retry is no jump of the kind it means.) */
 static int diverging_args_keep(Compiler *c, int a) {
+  static const NodeKind kept[] = { NK_RetryNode, NK_WhileNode, NK_UntilNode, NK_DefNode };
   const NodeTable *nt = c->nt;
   return subtree_has_side_effect(c, a) || subtree_may_raise(c, a) || an_subtree_has_local_jump(nt, a) ||
-         nt_subtree_has_kind(nt, a, NK_WhileNode) || nt_subtree_has_kind(nt, a, NK_UntilNode) ||
-         nt_subtree_has_kind(nt, a, NK_DefNode);
+         nt_subtree_has_any_kind(nt, a, kept, 4);
 }
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42364,7 +42367,7 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      if (cplan_value_diverges(c, av[i], -1, -1)) k = i;
+      if (cplan_kernel_diverges(c, av[i], -1, -1)) k = i;
     }
     if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");

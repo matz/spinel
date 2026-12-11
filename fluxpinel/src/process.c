@@ -390,8 +390,10 @@ static sp_RbVal fx_spawn_fd(sp_RbVal opts, sp_PolyArray *slots, int slot, int *o
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)
     sp_process_spawn_fail(owned, "ArgumentError", "bad child-array shape");
   /* a Symbol names itself, as the message of CRuby does; a name with a NUL
-     is the error of CRuby for such a String */
-  const char *sym = v.tag == SP_TAG_SYM ? sp_sym_name_str((sp_sym)v.v.i) : NULL;
+     is the error of CRuby for such a String. sp_sym_to_s gives the counted
+     name with no allocation, so no raise comes before the descriptors of
+     owned close. */
+  const char *sym = v.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)v.v.i) : NULL;
   sp_process_spawn_fail(owned, "ArgumentError",
                         !sym ? "wrong exec redirect action"
                         : sp_str_byte_len(sym) != strlen(sym) ? "string contains null byte"

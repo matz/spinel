@@ -45058,13 +45058,14 @@ static int pdl_body_reads(const NodeTable *nt, int id, const char **names, int n
 }
 /* The guard of a moved default, `p = v if :__sp_absent == p`: the symbol is
    the receiver, so Symbol#== (identity) tells an omitted argument, and an
-   argument's own == is never called. */
+   argument's own == is never called; the call is the builtin's (bs_bcall),
+   so a program that reopens Symbol#== does not reach it either. */
 static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
   int sym2 = bs_new(b, "SymbolNode");
   if (sym2 < 0) return -1;
   nt_node_set_str(b->nt, sym2, "value", "__sp_absent");
   int rd = bs_read(b, pname);
-  int pred = bs_call(b, sym2, "==", &rd, 1);
+  int pred = bs_bcall(b, sym2, "==", &rd, 1);   /* the builtin's, not a reopened Symbol#== */
   int bind = bs_write(b, pname, v);
   int guard = bs_if(b, pred, &bind, 1, NULL, 0);
   if (!b->ok || rd < 0 || pred < 0 || bind < 0 || guard < 0) return -1;

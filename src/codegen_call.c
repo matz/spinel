@@ -33164,7 +33164,7 @@ int cplan_nil_program_served(Compiler *c, int id) {
 /* A nil arm ending in a comma expression still needs the pointer type of
    the String arm. A void pointer would erase its handle before boxing. */
 static const char *nil_method_zero(Compiler *c, int id, Repr want) {
-  if (want.kind == RK_BOXED) return "sp_box_nil()";
+  if (want.kind == RK_BOXED || want.as_ty == TY_UNKNOWN) return "sp_box_nil()";
   if (native_handle_wanted(c, id) || repr_native_call_handle(c, id)) return "(sp_String *)NULL";
   return default_value_from_compiler(c, want.as_ty);
 }
@@ -33207,6 +33207,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   if (g_plan_check) cplan_served("nil-program");
   Repr want = repr_of(c, id);
   Scope *s = &c->scopes[mi];
+  int nil_pf = (!nil_private && nilcls && s->yields) ? scope_proc_form_of(c, mi) : -1;
   Buf nv; memset(&nv, 0, sizeof nv);
   /* (a call with no type of its own, whose other arm raises, is boxed) */
   int boxed = want.kind == RK_BOXED || want.as_ty == TY_UNKNOWN;
@@ -33225,6 +33226,17 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   }
   if (stmt) buf_printf(&nv, "(void)(%s)", nb.p ? nb.p : "0");
   else if (nil_private) buf_puts(&nv, nb.p);
+  else if (nil_pf >= 0) {
+    /* emit_reopen_pf_call already boxed the proc-form result for RK_BOXED
+       (and handled void proc forms); only a TY_UNKNOWN call whose other arm
+       raises still needs boxing here. */
+    Scope *pfs = &c->scopes[nil_pf];
+    if (want.kind == RK_BOXED) buf_puts(&nv, nb.p ? nb.p : "sp_box_nil()");
+    else if (method_is_void(pfs) || (TyKind)pfs->ret == TY_NIL)
+      buf_printf(&nv, "((void)(%s), %s)", nb.p ? nb.p : "0", nil_method_zero(c, id, want));
+    else if (boxed) emit_boxed_ret_call(c, pfs, nb.p ? nb.p : "0", &nv);
+    else buf_puts(&nv, nb.p ? nb.p : "0");
+  }
   else if (nilcls && boxed && !(method_is_void(s) || (TyKind)s->ret == TY_NIL)) emit_boxed_ret_call(c, s, nb.p ? nb.p : "0", &nv);
   else if (nilcls && (method_is_void(s) || (TyKind)s->ret == TY_NIL))
     buf_printf(&nv, "((void)(%s), %s)", nb.p ? nb.p : "0",

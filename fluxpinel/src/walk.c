@@ -1109,6 +1109,23 @@ static void fx_proc_scan(void *p) {
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
       b->cfn == fx_native_block_step)
     sp_gc_mark(b->ctx);
+  /* a dup keeps its origin, by which the runtime compares two Procs */
+  if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);
+}
+
+/* A dup of a Proc of Fluxpinel: a Proc of its own with the block of src.
+   It has the origin of src, as a dup of the runtime has (sp_proc_dup), so
+   Proc#== and the key of a Hash take the two for one, and equal? does
+   not. */
+static FxProc *fx_proc_dup(FxProc *src) {
+  SP_GC_ROOT(src);
+  FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
+  *p = *src;
+  p->p.cap = p;
+  p->p.frozen = 0;
+  p->p.origin = sp_proc_root(&src->p);
+  p->b.proc = p;
+  return p;
 }
 
 /* The call of a Proc from the runtime or from native code, under the walker
@@ -1172,8 +1189,17 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   }
   FxBlock cb = { .cfn = fx_native_block_step, .ctx = nblk, .lambda = nblk && nblk->lambda_p };
   /* the Proc of Fluxpinel is the cap: a dup that the runtime makes
-     (sp_proc_dup) has the fn and the cap of its origin, and no block */
+     (sp_proc_dup) has the fn and the cap of its origin, and no block. The
+     walker cannot hold that dup as a Proc, so the block is that of a dup
+     of Fluxpinel: the block parameter of the Proc is then a Proc other
+     than the origin, as in CRuby. */
   const FxBlock *blk = !nblk ? NULL : nblk->fn == (void *)fx_proc_fn ? &((FxProc *)nblk->cap)->b : &cb;
+  FxProc *dup = NULL;
+  SP_GC_ROOT(dup);
+  if (nblk && nblk->fn == (void *)fx_proc_fn && nblk->cap != (void *)nblk) {
+    dup = fx_proc_dup((FxProc *)nblk->cap);
+    blk = &dup->b;
+  }
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;

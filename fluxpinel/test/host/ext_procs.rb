@@ -50,6 +50,10 @@ p c.apply_with(->(x, &b) { b }, 2)
 p c.apply_dup(->(x) { x * 7 }, 3), c.apply_dup(proc { |x, y| [x, y] }, 3)
 p c.apply_dup_block(->(x, &b) { b.call(x) + 1 }, ->(y) { y * 2 }, 3)
 p c.apply_dup_block(->(x, &b) { [b.lambda?, b.call(x, 9)] }, proc { |y| y }, 3)
+# the block parameter is then a Proc other than its origin, and equal to it
+original = ->(y) { y * 2 }
+got = c.apply_dup_block(->(x, &b) { b }, original, 3)
+p got.equal?(original), got == original, got.lambda?, got.call(4), { original => 1 }[got]
 # a count of arguments up to and past the slots of the runtime
 many = ->(*xs) { [xs.size, xs.first, xs.last] }
 p c.apply_many(many, 0), c.apply_many(many, 64), c.apply_many(many, 65), c.apply_many(many, 200)

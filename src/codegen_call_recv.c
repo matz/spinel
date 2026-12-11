@@ -9945,6 +9945,10 @@ static int int_arms_boxed(Compiler *c, int id, Buf *b, const char *name, int arg
   if (argc == 0 && is_succ_alias(name)) { buf_printf(b, "sp_poly_succ_m(sp_box_int(%s), 0)", r); return 1; }
   if (argc == 0 && is_pred_name(name)) { buf_printf(b, "sp_poly_int_pred(sp_box_int(%s))", r); return 1; }
   if (argc == 0 && is_abs_name(name)) { buf_printf(b, "sp_poly_abs(sp_box_int(%s))", r); return 1; }
+  if (argc == 0 && sp_streq(name, "abs2")) { buf_printf(b, "sp_poly_abs2(sp_box_int(%s))", r); return 1; }
+  if (argc == 1 && is_div_name(name) && repr_as_ty(c, argv[0]) == TY_INT) {
+    buf_printf(b, "sp_poly_div(sp_box_int(%s), sp_box_int(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))"); return 1;
+  }
   return 0;
 }
 

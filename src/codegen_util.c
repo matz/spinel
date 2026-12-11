@@ -2791,7 +2791,7 @@ const char *strbuf_local_name(Compiler *c, int recv) {
   LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
   return repr_of_slot(c, rl).handle ? rn : NULL;
 }
-/* A listing of a ranked class's ivars (ivar_ranked) walks those assigned in
+/* A listing of a ranked class's ivars (IVAR_ORD_RANKS) walks those assigned in
    the order they were first: `case <index>:` per ivar between these, the
    index its place among the object's fields (ivar_listing_order_new's), with
    _ixk the position in the walk (0 for the first). obj is the object. */
@@ -2806,33 +2806,20 @@ void emit_ivar_order_close(Buf *b) {
 }
 /* The order the listings of class cid walk its object's ivars in, ord[0..*n)
    with *n its instance fields (a class-level ivar is the class object's):
-   the order initialize assigns them in where it assigns every one
-   unconditionally (kind 0 all), else the layout's. A family that keeps the
-   rank of each first assignment (ivar_ranked) sorts at run time instead,
-   by the place in the layout's. */
-/* ... cached per class (Compiler.pres_ord), the walk being initialize's size.
-   Objects made without initialize (allocate, Marshal.load) have no such
-   order: the program that makes any lists in the layout's. */
+   the proven order (IVAR_ORD_PROVEN), else the layout's, which a ranked
+   family (IVAR_ORD_RANKS) sorts at run time by its ranks. */
 int *ivar_listing_order_new(Compiler *c, int cid, int *n) {
   ClassInfo *ci = &c->classes[cid];
   size_t sz = sizeof(int) * (size_t)(ci->nivars > 0 ? ci->nivars : 1);
-  if (c->pres.ord_n != c->nclasses) {
-    for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
-    free(c->pres.ord);
-    c->pres.ord = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1),
-                             sizeof(int *));
-    c->pres.ord_n = c->nclasses;
-  }
-  if (!c->pres.ord[cid]) {
-    int *ord = sp_xmalloc(sz);
-    if (!ivs_static_order(c, cid, ord))
-      for (int j = 0, k = 0; j < ci->nivars; j++)
-        if (comp_ivar_on(ci, j, IVS_INST)) ord[k++] = j;
-    c->pres.ord[cid] = ord;
-  }
-  *n = comp_inst_ivar_count(ci);
   int *copy = sp_xmalloc(sz);
-  memcpy(copy, c->pres.ord[cid], sz);
+  if (ivar_order(c, cid) == IVAR_ORD_PROVEN) {
+    if (c->pres.ord[cid]) memcpy(copy, c->pres.ord[cid], sz);
+    else ivar_order_proven(c, cid, copy);   /* (an answer given in flight is not kept) */
+  }
+  else
+    for (int j = 0, k = 0; j < ci->nivars; j++)
+      if (comp_ivar_on(ci, j, IVS_INST)) copy[k++] = j;
+  *n = comp_inst_ivar_count(ci);
   return copy;
 }
 /* The C test that ivar `ivn` (of class `cid`, read as `expr`) is set, for
@@ -2886,7 +2873,7 @@ const char *ivar_set_mark(Compiler *c, int cid, const char *ivn, const char *obj
      buffer, and the cut text went into the C (#8406). A mark that does not
      fit is made on the heap, whole. */
   const char *iv = iv_c(ivn + 1);
-  int rk = ivar_ranked(c, cid);
+  int rk = ivar_order(c, cid) == IVAR_ORD_RANKS;
   int need = rk ? snprintf(NULL, 0, "sp_ivar_rank(&%s%s_sp_set_%s, &%s%s_sp_ord, sp_ivar_renumber, %s%scls_id, %s);",
                            obj, acc, iv, obj, acc, obj, acc, obj)
                 : snprintf(NULL, 0, "%s%s_sp_set_%s = TRUE;", obj, acc, iv);

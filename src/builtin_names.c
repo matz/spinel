@@ -1484,6 +1484,10 @@ int is_marshal_dump(const char *recv, const char *meth) {
   return recv && meth && sp_streq(meth, "dump") && sp_streq(recv, "Marshal");
 }
 
+/* A Marshal load hook: `marshal_load`, or the class method `_load` (cmethod) */
+int is_marshal_load_hook(const char *n, int cmethod) {
+  return cmethod ? sp_streq(n, "_load") : sp_streq(n, "marshal_load");
+}
 /* `Marshal.load`, which builds the objects it reads without their initialize */
 int is_marshal_load(const char *recv, const char *meth) {
   return recv && meth && sp_streq(meth, "load") && sp_streq(recv, "Marshal");
@@ -1538,11 +1542,18 @@ int is_ivar_remove_name(const char *n) {
   return sp_streq(n, "remove_instance_variable");
 }
 
+int is_ivar_list_name(const char *n) {
+  return sp_streq(n, "instance_variables");
+}
+int is_format_call_name(const char *n) {
+  return is_format_alias(n) || is_printf_name(n);
+}
+
 /* A call that tells an ivar assigned from one never assigned: the
    reflective readers and removal, and the default inspect (inspect, and p
    and pp, which print it) */
 int is_ivar_presence_read(const char *n) {
-  return sp_streq(n, "instance_variables") || sp_streq(n, "instance_variable_defined?") ||
+  return is_ivar_list_name(n) || sp_streq(n, "instance_variable_defined?") ||
          is_ivar_remove_name(n) || is_inspect_name(n) || is_inspect_print(n);
 }
 

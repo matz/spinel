@@ -3417,7 +3417,7 @@ void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, i
   ClassInfo *ivc = &c->classes[k];
   if (create) buf_printf(b, " %s = sp_PolyArray_new();", arr);
   /* a ranked class lists them in the order they were first assigned */
-  int ranked = ivar_ranked(c, k);
+  int ranked = (ivar_order(c, k) == IVAR_ORD_RANKS);
   if (ranked) {
     buf_puts(b, " ");
     emit_ivar_order_open(c, k, obj, b);
@@ -3453,7 +3453,7 @@ static int ivar_list_mixed(Compiler *c, int recv, int cid) {
     if (r >= 0 && nt_kind(c->nt, r) == NK_ConstantReadNode && const_node_class_index(c, r) == cid &&
         cplan_user_new(c, recv, cid) < 0) return 0;
   }
-  int ranked = ivar_ranked(c, cid);
+  int ranked = (ivar_order(c, cid) == IVAR_ORD_RANKS);
   int nbase, *base = ivar_listing_order_new(c, cid, &nbase), mixed = 0;
   for (int d = 0; d < c->nclasses && !mixed; d++) {
     if (d == cid || !is_descendant(c, d, cid) || !c->classes[d].instantiated) continue;
@@ -3493,7 +3493,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
     int reads = 0;
     for (int d = 0; d < c->nclasses; d++) {
       if (d != ivcid && (!is_descendant(c, d, ivcid) || !c->classes[d].instantiated)) continue;
-      reads |= ivar_ranked(c, d) | c->classes[d].computed_ivar_set;
+      reads |= (ivar_order(c, d) == IVAR_ORD_RANKS) | c->classes[d].computed_ivar_set;
       for (int j = 0; j < c->classes[d].nivars; j++)
         if (comp_ivar_on(&c->classes[d], j, IVS_INST)) reads |= ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1;
     }
@@ -3525,7 +3525,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   if (tracked || tbl) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
   buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tia, tia);
   /* a ranked class lists them in the order they were first assigned */
-  int ranked = ivar_ranked(c, ivcid);
+  int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
   if (ranked) {
     char ob[32]; snprintf(ob, sizeof ob, "_t%d", tro);
     emit_ivar_order_open(c, ivcid, ob, b);

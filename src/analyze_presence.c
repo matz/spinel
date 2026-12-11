@@ -1,6 +1,16 @@
-/* analyze_presence.c -- which ivars of an object are set (ivar_set_kind), and
-   the rank a slot keeps of its first assignment (ivar_ranked): facts about a
-   class's ivars decided from the program's text, before codegen reads them. */
+/* analyze_presence.c -- which ivars of an object are set, and in what order
+   a listing of them runs.
+
+   Two facts about a class's ivars, decided once by the analysis, before the
+   value types and the layout are picked:
+     ivs_kind / ivar_set_kind: whether an ivar is set (the presence flag
+       its slot keeps, if any);
+     ivar_order: in what order the listings (instance_variables, inspect,
+       Marshal.dump) list the ivars: the proven order initialize assigns
+       them in, or the ranks a slot keeps at run time.
+   The facts are kept in Compiler.pres; codegen reads the answers. The
+   observation bits (presence_observed) and the families they are asked of
+   (presence_family) are computed in analyze.c (an_presence_*). */
 #include "analyze_internal.h"
 #include "call_plan.h"
 #include "builtin_names.h"
@@ -642,59 +652,214 @@ int ivs_kind(Compiler *c, int cid, const char *ivn) {
   return kind;
 }
 /* ---- The order ivars were first assigned in ----
-   CRuby lists an object's ivars in the order they were first assigned,
-   which differs between objects of a class that assigns some of them on
-   some paths only. A family a read of presence reaches (presence_observed)
-   whose ivars are not all assigned by initialize unconditionally therefore
-   keeps, for every one of its ivars, the rank of its first assignment in
-   place of the flag (a store sets it through ivar_set_mark, a removal
-   clears it), and the reflective listings sort by it. Every ivar of such a
-   family has the rank, so they order all of them; a family one of whose
-   ivars a write no emitter marks reaches, or that holds an exception class
-   (its layout is the runtime's), a value type or a Struct, lists in layout
-   order as before. Answers one family at a time (Compiler.pres_rank). */
-int ivar_ranked(Compiler *c, int cid) {
-  /* a class with no ivars has no rank to keep, nor a counter */
-  if (!c->pres.seen || cid < 0 || cid >= c->nclasses || c->classes[cid].presence_family <= 0 ||
-      comp_inst_ivar_count(&c->classes[cid]) == 0) return 0;
-  int fam = c->classes[cid].presence_family;
+   CRuby lists an object's ivars in the order they were first assigned.
+   ivar_order is the one owner of the answer to "in what order does a
+   listing of this class's objects run", asked by every listing, inspect
+   and dump; it answers one of
+     IVAR_ORD_PROVEN: initialize assigns the class's ivars, all of them
+       unconditionally, in one order on every path a `new` may take
+       (ivs_order_init: versions that agree on the order stay proven), and
+       no object of the class is made without initialize (ivs_noinit);
+       the listings walk that order (ivar_listing_order_new);
+     IVAR_ORD_RANKS: it is not proven, and a listing reaches the family
+       (presence_observed & OBS_ORDER: instance_variables, inspect, a
+       format's %p, Marshal.dump; or, where a listing's classes cannot be
+       bounded (pres.list_any), any read of presence): every ivar of it keeps the rank of its
+       first assignment in place of the flag (a store sets it through
+       ivar_set_mark, a removal clears it), and the listings sort by it at
+       run time. The layout's order is never the answer where an order is
+       observed and unproven;
+     IVAR_ORD_REFUSED: that, but a family that cannot keep ranks (an
+       exception class, whose layout is the runtime's, a value type, or an
+       ivar a write no emitter marks reaches) lists in layout order as before;
+     IVAR_ORD_NONE: nothing observes it, or the class has no two ivars.
+   The ranks are a fact of the family (its classes share one layout), the
+   proof one of the class, both read off the program once: kept in
+   Compiler.pres (rank, ord, ordp). A Struct's or Data's ivars have no
+   proof (its members are no ivars): they keep ranks only for an ivar some
+   path assigns late, as before. */
+/* Does the program make objects of class cid without its initialize, which
+   then list their ivars in the order they are assigned, not initialize's:
+   `K.allocate` of K or of a class below it, a class-level `allocate` of
+   the class it runs in (or below), an allocate on a class value the
+   program does not name (any class), and the objects a Marshal.load reads
+   (the classes a literal stream names, and any class for a stream that is
+   not the program's own dump)? */
+static void ivs_noinit_mark(Compiler *c, int k) {
+  for (int d = 0; k >= 0 && d < c->nclasses; d++)
+    if (d == k || is_descendant(c, d, k)) c->pres.noinit[d] = 1;
+}
+/* ... and the classes a literal stream names: Marshal writes a class's name
+   as a symbol, ':' and a length byte (the length + 5, up to 122) ahead of it,
+   so the name of A is no part of AB's */
+static void ivs_noinit_literal(Compiler *c, const char *s, size_t n) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *nm = c->classes[k].name;
+    size_t l = nm ? strlen(nm) : 0;
+    if (!l || l > n) continue;
+    for (size_t i = 0; i + l <= n; i++) {
+      if (memcmp(s + i, nm, l) != 0) continue;
+      /* (a long name, or one a symbol link points at, is not told by its prefix) */
+      if (l > 122 || i < 2 || (s[i - 2] == ':' && (unsigned char)s[i - 1] == l + 5)) { c->pres.noinit[k] = 1; break; }
+    }
+  }
+}
+static int ivs_noinit(Compiler *c, int cid) {
+  const NodeTable *nt = c->nt;
+  if (c->pres.noinit_n != c->nclasses) {
+    free(c->pres.noinit);
+    c->pres.noinit = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+    c->pres.noinit_n = c->nclasses;
+    for (int u = an_calls_named_first(c, "allocate"); u >= 0; u = an_calls_named_next(u)) {
+      if (nt_kind(nt, u) != NK_CallNode || !is_allocate_name(nt_str(nt, u, "name"))) continue;
+      int r = nt_ref(nt, u, "receiver");
+      if (r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode))
+        ivs_noinit_mark(c, const_node_class_index(c, r));
+      else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        Scope *s = comp_scope_of(c, u);
+        if (s && s->class_id >= 0) ivs_noinit_mark(c, s->class_id);
+        else memset(c->pres.noinit, 1, (size_t)c->nclasses);
+      }
+      else memset(c->pres.noinit, 1, (size_t)c->nclasses);
+    }
+    int loads = 0;
+    /* what the allocates marked */
+    unsigned char *alloc = sp_xmalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    memcpy(alloc, c->pres.noinit, (size_t)c->nclasses);
+    for (int u = an_calls_named_first(c, "load"); u >= 0; u = an_calls_named_next(u)) {
+      int r = nt_kind(nt, u) == NK_CallNode ? nt_ref(nt, u, "receiver") : -1;
+      if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !is_marshal_load(key_name(c, r), nt_str(nt, u, "name"))) continue;
+      loads = 1;
+      /* a stream the compiler sees: this program's own dump, written in place
+         (a local holding it may be written otherwise), lists as the dumped
+         objects did; a literal names its classes; any other (read from a
+         file, held in a variable) may hold an object of any */
+      int an = 0, a0 = -1;
+      const int *av = nt_ref(nt, u, "arguments") >= 0 ? nt_arr(nt, nt_ref(nt, u, "arguments"), "arguments", &an) : NULL;
+      if (an > 0) a0 = av[0];
+      int ak = an == 1 ? nt_kind(nt, a0) : NK_NONE;
+      if (ak == NK_StringNode) ivs_noinit_literal(c, nt_str(nt, a0, "content"), nt_str_len(nt, a0, "content"));
+      else if (ak == NK_CallNode && nt_ref(nt, a0, "receiver") >= 0 &&
+               nt_kind(nt, nt_ref(nt, a0, "receiver")) == NK_ConstantReadNode &&
+               is_marshal_dump(key_name(c, nt_ref(nt, a0, "receiver")), nt_str(nt, a0, "name"))) ;
+      else memset(c->pres.noinit, 1, (size_t)c->nclasses);
+    }
+    /* a class with marshal_load, or a class method _load (a hook in a module
+       reaches the classes that include it, one at the top every class) is
+       noinit 2: no proven order (the loader never runs the hook, so no order
+       restored from a stream is the hook's), and ranks only where its own
+       writes need them (ivs_order_family), as before the loads were looked at */
+    for (int si = 0; loads && si < c->nscopes; si++) {
+      const Scope *sc = &c->scopes[si];
+      if (!sc->name || !is_marshal_load_hook(sc->name, sc->is_cmethod)) continue;
+      int hc = sc->class_id;
+      int top = hc < 0 || hc == c->toplevel_class || is_object_root(c->classes[hc].name);
+      int mod = !top && comp_class_is_module(c, &c->classes[hc]);
+      for (int d = 0; d < c->nclasses; d++) {
+        int reach = top || (!mod && (d == hc || is_descendant(c, d, hc)));
+        for (int a = d; mod && !reach && a >= 0; a = c->classes[a].parent)
+          for (int m = 0; m < c->classes[a].nincluded_mods; m++) reach |= c->classes[a].included_mods[m] == hc;
+        if (reach) c->pres.noinit[d] = alloc[d] ? 1 : 2;
+      }
+    }
+    free(alloc);
+  }
+  return cid >= 0 && cid < c->nclasses && c->pres.noinit[cid];
+}
+/* Is the order initialize assigns class cid's ivars in proven? Then ord[0..n)
+   holds it, as indexes into the class's ivars. */
+int ivar_order_proven(Compiler *c, int cid, int *ord) {
+  ClassInfo *ci = &c->classes[cid];
+  int ni = comp_inst_ivar_count(ci), n = 0;
+  if (ni < 2 || ci->is_struct || ci->is_data || ivs_noinit(c, cid)) return 0;
+  for (int j = 0; j < ci->nivars; j++)
+    if (comp_ivar_on(ci, j, IVS_INST) && ivs_kind(c, cid, ci->ivars[j]) != 0) return 0;
+  return ivs_order_init(c, cid, cid, ord, &n, 0) && n == ni;
+}
+/* ... memoised per class: the order is kept in Compiler.pres.ord */
+static int ivs_order_proven(Compiler *c, int cid) {
+  if (c->pres.ord_n != c->nclasses) {
+    for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
+    free(c->pres.ord); free(c->pres.ordp);
+    c->pres.ord = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(int *));
+    c->pres.ordp = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+    c->pres.ord_n = c->nclasses;
+  }
+  if (c->pres.ordp[cid]) return c->pres.ordp[cid] == 2;
+  c->pres.ordp[cid] = 1;
+  int *ord = sp_xmalloc(sizeof(int) * (size_t)(c->classes[cid].nivars > 0 ? c->classes[cid].nivars : 1));
+  int yes = ivar_order_proven(c, cid, ord);
+  /* (an answer derived while an ivar's kind is asked is provisional, as
+     ivs_kind's: it is not kept) */
+  if (yes && !ivs_in_flight(c)) { c->pres.ord[cid] = ord; c->pres.ordp[cid] = 2; return 1; }
+  free(ord);
+  if (ivs_in_flight(c)) c->pres.ordp[cid] = 0;
+  return yes;
+}
+/* The family's answer: ranks, refused, or none (nothing observes it, or each
+   class of it has an order that is proven or fewer than two ivars) */
+static int ivs_order_family(Compiler *c, int fam) {
   if (c->pres.rank_n != c->nclasses) {
     free(c->pres.rank);
     c->pres.rank = sp_xcalloc((size_t)(c->nclasses + 1), 1);
     c->pres.rank_n = c->nclasses;
   }
   unsigned char *m = &c->pres.rank[fam - 1];
-  if (*m) return *m == 2;
+  if (*m) return *m == 1 ? IVAR_ORD_NONE : *m - 2;
   *m = 1;
-  int seen = 0, varies = 0, ok = 1;
-  for (int k = 0; k < c->nclasses && ok; k++) {
+  int seen = 0, need = 0, ok = 1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].presence_family == fam)
+      seen |= (c->classes[k].presence_observed & OBS_ORDER) != 0 ||
+              (c->pres.list_any && (c->classes[k].presence_observed & OBS_SEEN));
+  for (int k = 0; k < c->nclasses && seen; k++) {
     ClassInfo *ki = &c->classes[k];
     if (ki->presence_family != fam) continue;
-    seen |= ki->presence_observed != 0;
-    ok = !ki->is_value_type && !class_is_exc_subclass(c, k);
+    ok &= !ki->is_value_type && !class_is_exc_subclass(c, k);
     int late = 0;
-    for (int j = 0; j < ki->nivars && ok; j++) {
+    for (int j = 0; j < ki->nivars; j++) {
       if (!comp_ivar_on(ki, j, IVS_INST)) continue;
-      ok = !ivs_unmarked_write(c, k, ki->ivars[j]);
+      ok &= !ivs_unmarked_write(c, k, ki->ivars[j]);
       late |= ivs_kind(c, k, ki->ivars[j]) != 0;
     }
     /* an object whose ivars all initialize assigns, unconditionally and
-       first, has its class's order; one with a single ivar has no order */
-    varies |= late && comp_inst_ivar_count(ki) > 1;
+       first, in one order, has its class's; one with a single ivar has no order */
+    if (comp_inst_ivar_count(ki) > 1)
+      need |= ki->is_struct || ki->is_data || (ivs_noinit(c, k) && c->pres.noinit[k] == 2) ? late : !ivs_order_proven(c, k);
   }
-  *m = seen && varies && ok ? 2 : 1;
-  return *m == 2;
+  int ans = !need ? IVAR_ORD_NONE : ok ? IVAR_ORD_RANKS : IVAR_ORD_REFUSED;
+  *m = ivs_in_flight(c) ? 0 : (unsigned char)(2 + ans);
+  return ans;
+}
+/* Does a listing observe an order of class cid's family that is not proven,
+   whether or not its layout can keep ranks? A value type cannot (the
+   analysis that picks them asks it, and gives such a class the pointer
+   layout; ivar_order_forget then drops what it derived). It is asked once
+   every observation is made (an ask before would find the reads still to
+   come missing) and only reads ivs_kind's 0, which no repr decides; the
+   first codegen read derives the answers again, from the settled types. */
+int ivar_order_wants_ranks(Compiler *c, int cid) {
+  int fam = cid >= 0 && cid < c->nclasses && c->pres.seen ? c->classes[cid].presence_family : 0;
+  return fam > 0 && ivs_order_family(c, fam) != IVAR_ORD_NONE;
+}
+void ivar_order_forget(Compiler *c) {
+  free(c->pres.memo); c->pres.memo = NULL; c->pres.memo_n = 0;
+  free(c->pres.rank); c->pres.rank = NULL; c->pres.rank_n = 0;
+  free(c->pres.noinit); c->pres.noinit = NULL; c->pres.noinit_n = 0;
+  for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
+  free(c->pres.ord); free(c->pres.ordp); c->pres.ord = NULL; c->pres.ordp = NULL; c->pres.ord_n = 0;
+  c->pres.ivs_gen++;
+}
+int ivar_order(Compiler *c, int cid) {
+  /* a class with no ivars has no order, nor a rank to keep */
+  if (cid < 0 || cid >= c->nclasses || comp_inst_ivar_count(&c->classes[cid]) == 0) return IVAR_ORD_NONE;
+  int fam = c->classes[cid].presence_family;
+  int fa = c->pres.seen && fam > 0 ? ivs_order_family(c, fam) : IVAR_ORD_NONE;
+  if (fa == IVAR_ORD_RANKS) return IVAR_ORD_RANKS;
+  return ivs_order_proven(c, cid) ? IVAR_ORD_PROVEN : fa;
 }
 int ivar_set_kind(Compiler *c, int cid, const char *ivn) {
   int kind = ivs_kind(c, cid, ivn);
   if (kind == 3 || cid < 0 || cid >= c->nclasses || comp_inst_ivar_index(&c->classes[cid], ivn) < 0) return kind;
-  return ivar_ranked(c, cid) ? 3 : kind;
-}
-/* ... the order class cid lists its ivars in, from initialize's, when it has one */
-int ivs_static_order(Compiler *c, int cid, int *ord) {
-  ClassInfo *ci = &c->classes[cid];
-  int ni = comp_inst_ivar_count(ci);
-  int n = 0, ok = ni > 1 && !ci->is_struct && !ci->is_data && !c->pres.noinit && !ivar_ranked(c, cid);
-  for (int j = 0; j < ci->nivars && ok; j++) ok = !comp_ivar_on(ci, j, IVS_INST) || ivar_set_kind(c, cid, ci->ivars[j]) == 0;
-  return ok && ivs_order_init(c, cid, cid, ord, &n, 0) && n == ni;
+  return ivar_order(c, cid) == IVAR_ORD_RANKS ? 3 : kind;
 }

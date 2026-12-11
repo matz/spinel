@@ -55,6 +55,11 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
 #else
 #define SP_TY_FIELD
 #endif
+/* ClassInfo.presence_observed: a read of presence reaches the class
+   (an_presence_observe), one that shows the ivars' values (inspect) or
+   dumps them (Marshal.dump), one that lists their names (instance_variables):
+   those three observe the order the ivars were assigned in (OBS_ORDER) */
+enum { OBS_SEEN = 1, OBS_INSPECT = 2, OBS_DUMP = 4, OBS_LIST = 8, OBS_ORDER = OBS_INSPECT | OBS_DUMP | OBS_LIST };
 /* Slot-owner version and table-generation state for infer_type's memo and
    poly-candidate caches (defined in compiler.c). */
 #define COMP_TOUCH_LOG_CAP (1 << 22)
@@ -1176,7 +1181,8 @@ typedef struct {
   int presence_observed; /* a read that tells an assigned ivar from one never
                           assigned reaches instances of this class
                           (an_presence_observe): ivar_set_kind may give
-                          its ivars an assigned flag */
+                          its ivars an assigned flag; OBS_SEEN, and the
+                          kind of read in the other bits */
   int presence_family; /* 1 + the class that stands for the classes sharing
                           this one's layout or methods (those above and below
                           it, the modules they include or that include them),
@@ -2047,20 +2053,28 @@ typedef struct {
        base kinds (ivs_base_kind); memo_n counts both, -1 before the first */
     int *memo;
     int memo_n;
-    /* per presence family (1 + its index): whether its ivars keep the rank of
-       their first assignment (ivar_ranked); 0 not yet asked, 1 no, 2 yes */
+    /* the owner of the listing-order fact (ivar_order): per presence family
+       (1 + its index) its answer, 0 not yet asked, 1 in flight, else 2 + the
+       IVAR_ORD_ kind; per class (ord_n of them) whether the order initialize
+       assigns the ivars in is proven (ordp: 0 not yet asked, 1 no, 2 yes) and
+       that order (ord); and the classes whose objects the program makes
+       without initialize (noinit, noinit_n of them, 1 for such a class, 2 for
+       one only a Marshal load reaches that has a load hook; ivs_noinit) */
     unsigned char *rank;
     int rank_n;
-    /* the program makes objects without initialize (allocate, Marshal.load),
-       so the order initialize assigns the ivars in says nothing of theirs; and
-       the listing order of each class (ivar_listing_order_new) */
-    int noinit;
+    unsigned char *noinit;
+    int noinit_n;
     int **ord;
+    unsigned char *ordp;
     int ord_n;
     /* ivs_kind's cycle state: the depth of asks in flight, whether one met a
        cycle, and the generation bumped when the memo is dropped; the indexes
        of the program's ivar writes and attribute op-writes by name */
     int ivs_depth, ivs_cycled;
+    /* a listing (inspect, dump, instance_variables) whose classes the
+       analysis cannot bound (a boxed value it cannot trace, a computed
+       send): every class a read of presence reached counts as listed */
+    int list_any;
     unsigned ivs_gen;
     struct KnIdx *kn_writes, *kn_callwrites;
   } pres;
@@ -2469,10 +2483,21 @@ void comp_pres_note(Compiler *c, const char *ivn, int flag);
 int ivar_set_kind(Compiler *c, int cid, const char *ivn);
 /* ...before a rank replaces the flag (ivar_set_kind answers 3 then) */
 int ivs_kind(Compiler *c, int cid, const char *ivn);
-/* Whether the family keeps the rank of each ivar's first assignment in place of the flag */
-int ivar_ranked(Compiler *c, int cid);
-/* The order class cid lists its ivars in from initialize's, ord[0..n); 0 when it has none */
-int ivs_static_order(Compiler *c, int cid, int *ord);
+/* The listing order of class cid's ivars (analyze_presence.c): the one answer every listing reads,
+   decided once by the analysis. IVAR_ORD_NONE: nothing observes it, or the class has no two ivars;
+   IVAR_ORD_PROVEN: initialize assigns them in one order on every path (ivar_order_proven gives it);
+   IVAR_ORD_RANKS: the family keeps the rank of each ivar's first assignment in place of the flag and
+   lists by it at run time; IVAR_ORD_REFUSED: observed, not proven, and a layout that cannot keep
+   ranks (an exception subclass, a write no emitter marks), listed in layout order as before. */
+enum { IVAR_ORD_NONE, IVAR_ORD_PROVEN, IVAR_ORD_RANKS, IVAR_ORD_REFUSED };
+int ivar_order(Compiler *c, int cid);
+/* The proven order of class cid (ord[0..its instance ivars), indexes into its ivars), 0 when none */
+int ivar_order_proven(Compiler *c, int cid, int *ord);
+/* Does a listing observe an order of class cid's family that is not proven? The analysis that
+   picks value types asks it: a by-value class cannot keep ranks and takes the pointer layout.
+   ivar_order_forget drops what such an ask derived before the layouts settled. */
+int ivar_order_wants_ranks(Compiler *c, int cid);
+void ivar_order_forget(Compiler *c);
 /* Is an ivar_set_kind ask in flight (an answer derived then is provisional), and the generation
    that changes when the memo is dropped (repr.c keys its cache on both) */
 int ivs_in_flight(const Compiler *c);

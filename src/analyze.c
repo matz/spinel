@@ -54635,7 +54635,6 @@ static void mark_native_str_operands(Compiler *c) {
    a class that resolves one is passed over (its body's reads are sites of
    their own). ivar_set_kind keeps an assigned flag only for ivars of a
    marked class. */
-enum { OBS_SEEN = 1, OBS_INSPECT = 2, OBS_DUMP = 4 };
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth);
 static void an_presence_poly_ivar(Compiler *c, int site, int k, const char *ivn, int how, int depth);
 /* Class k and the classes below it, whose instances a value typed k can
@@ -54644,7 +54643,7 @@ static void an_presence_poly_ivar(Compiler *c, int site, int k, const char *ivn,
    read of presence alone, else OBS_INSPECT or
    OBS_DUMP, which reach the ivars' values as well. */
 static void an_presence_class(Compiler *c, int site, int k, int how, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 16) return;
+  if (k < 0 || k >= c->nclasses) return;
   for (int d = 0; d < c->nclasses; d++) {
     if (d != k && !is_descendant(c, d, k)) continue;
     ClassInfo *ci = &c->classes[d];
@@ -54652,6 +54651,8 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
     if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
     ci->presence_observed |= OBS_SEEN;
     c->pres.seen = 1;
+    /* a listing of the names reaches no value */
+    if (how == OBS_LIST) { ci->presence_observed |= OBS_LIST; continue; }
     if (!how || (ci->presence_observed & how)) continue;
     ci->presence_observed |= how;
     for (int j = 0; j < ci->nivars; j++) {
@@ -54662,6 +54663,7 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
   }
 }
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth) {
+  if (how && (t == TY_POLY || t == TY_POLY_ARRAY)) c->pres.list_any = 1;
   if (ty_is_object(t)) an_presence_class(c, site, ty_object_class(t), how, depth);
   else if (ty_is_obj_array(t)) an_presence_class(c, site, ty_obj_array_class(t), how, depth);
   else if (ty_is_array(t) && ty_is_object(ty_array_elem(t))) an_presence_type(c, site, ty_array_elem(t), how, depth);
@@ -54674,8 +54676,10 @@ static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth
    classes the receiver walk bounds them to (none when it cannot). */
 static void an_presence_poly_ivar(Compiler *c, int site, int k, const char *ivn, int how, int depth) {
   char *set = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  if (pivs_ivar_classes(c, k, ivn, set))
+  if (pivs_ivar_classes(c, k, ivn, set)) {
     for (int i = 0; i < c->nclasses; i++) if (set[i]) an_presence_class(c, site, i, how, depth);
+  }
+  else if (how) c->pres.list_any = 1;
   free(set);
 }
 /* What node v holds: a literal's elements one by one, a typed value by its
@@ -54700,8 +54704,10 @@ static void an_presence_node(Compiler *c, int site, int v, int how) {
   int elems = t == TY_POLY_ARRAY || (ty_is_hash(t) && ty_hash_val(t) == TY_POLY);
   if (t != TY_POLY && !elems) { an_presence_type(c, site, t, how, 0); return; }
   char *set = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  if (pivs_value_classes(c, v, elems, set))
+  if (pivs_value_classes(c, v, elems, set)) {
     for (int i = 0; i < c->nclasses; i++) if (set[i]) an_presence_class(c, site, i, how, 0);
+  }
+  else if (how) c->pres.list_any = 1;
   free(set);
 }
 /* The receiver of reflective call id: self's class, a typed object's, or
@@ -54716,6 +54722,7 @@ static void an_presence_recv(Compiler *c, int id, int how) {
   if (comp_ntype(c, r) != TY_POLY) { an_presence_node(c, id, r, how); return; }
   int n = 0; const int *ks = poly_recv_classes(c, id, &n);
   for (int i = 0; ks && i < n; i++) an_presence_class(c, id, ks[i], how, 0);
+  if (how && (!ks || n == 0)) c->pres.list_any = 1;
 }
 /* Note every ivar the subtree under n writes as one whose writes no emitter
    marks assigned. */
@@ -54755,11 +54762,6 @@ static void an_presence_writes(Compiler *c, int id) {
     int ac; const int *av = nt_call_args(nt, id, &ac);
     NodeKind k0 = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
     if (!nm) return;
-    /* objects made without initialize: the order it assigns the ivars in says nothing of theirs */
-    { int rr = nt_ref(nt, id, "receiver");
-      if (is_allocate_name(nm) ||
-          (rr >= 0 && nt_kind(nt, rr) == NK_ConstantReadNode && is_marshal_load(key_name(c, rr), nm)))
-        c->pres.noinit = 1; }
     if (is_ivar_set_name(nm) && !nt_is_str_or_sym_kind(k0)) {
       c->pres.any = 1;
       if (c->pres.ndyn == c->pres.cdyn) {
@@ -54808,6 +54810,20 @@ static void an_presence_families(Compiler *c) {
   }
   free(up);
 }
+/* Does format string s have a %p conversion (flags, width and precision
+   between the % and the p)? A NULL string may. */
+static int an_format_may_inspect(const char *s) {
+  if (!s) return 1;
+  for (; *s; s++) {
+    if (*s != '%') continue;
+    s++;
+    while (*s && strchr("-+ 0#*.123456789", *s)) s++;
+    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789", *s)) s++; }
+    if (*s == 'p') return 1;
+    if (!*s) break;
+  }
+  return 0;
+}
 static void an_presence_observe(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -54846,8 +54862,25 @@ static void an_presence_observe(Compiler *c, int id) {
     }
     /* inspect reaches the ivars' values, the readers of presence and the
        removal do not */
-    else if (!is_inspect_name(nm)) an_presence_recv(c, id, 0);
+    else if (!is_inspect_name(nm)) an_presence_recv(c, id, is_ivar_list_name(nm) ? OBS_LIST : 0);
     else if (ac == 0) an_presence_recv(c, id, OBS_INSPECT);
+  }
+  /* a format's %p is the operand's inspect: a format the analysis cannot
+     read (not a literal) or one with a %p lists every operand */
+  else if ((is_format_call_name(nm) && (r >= 0 || ac > 0)) ||
+           (is_mod_operator(nm) && r >= 0 && !ty_is_object(comp_ntype(c, r)))) {
+    int pct = is_mod_operator(nm);
+    int fmt = pct ? r : ac > 0 ? av[0] : -1;
+    int lit = fmt >= 0 && nt_kind(nt, fmt) == NK_StringNode;
+    if (!lit || an_format_may_inspect(nt_str(nt, fmt, "content")))
+      for (int i = pct ? 0 : 1; i < ac; i++) an_presence_node(c, id, av[i], OBS_INSPECT);
+  }
+  /* a call by a name computed at run time may be an inspect or a listing */
+  else if (is_send_family(nm) && ac > 0) {
+    const char *sn = call_sent_name(nt, id, NULL);
+    if (!sn) c->pres.list_any = 1;
+    else if (is_inspect_name(sn)) an_presence_recv(c, id, OBS_INSPECT);
+    else if (is_ivar_list_name(sn)) an_presence_recv(c, id, OBS_LIST);
   }
   /* an Array's or a Hash's to_s is its inspect; puts writes a Hash so */
   else if (r >= 0 && is_to_s_name(nm) && (ty_is_array(comp_ntype(c, r)) || ty_is_hash(comp_ntype(c, r))))
@@ -54915,10 +54948,15 @@ static void an_phase_value_types(Compiler *c) {
     for (int q = 0; q < c->nclasses; q++) if (fact[q]) c->classes[q].is_value_type = 0;
     free(fact); }
   an_presence_families(c);
+  /* every observation is made before any ivar's kind is asked (a kind reads
+     what reaches its class, ivs_tracked): one asked earlier, by a layout
+     read below, would stay memoised without the observations to come */
+  for (int id = 0; id < c->nt->count; id++)
+    if (nt_kind(c->nt, id) != NK_NONE) an_presence_observe(c, id);
+  ivar_order_forget(c);
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);
     if (ty_k == NK_NONE) continue;
-    an_presence_observe(c, id);
     /* freeze/frozen? reaching a class's instances needs the GC-header frozen
        bit, which a by-value struct doesn't have: force heap representation
        and mark the class so codegen guards its ivar stores. A poly-receiver
@@ -55165,6 +55203,15 @@ static void an_phase_value_types(Compiler *c) {
     TyKind lt = comp_ntype(c, st[n - 1]);
     if (ty_is_object(lt)) { int q = ty_object_class(lt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
   }
+  /* a class whose ivars' listing order is observed and not proven keeps the
+     rank of each first assignment (ivar_order), which a by-value struct
+     cannot: it, and the value types of its family, take the pointer layout */
+  { unsigned char *wants = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    for (int q = 0; q < c->nclasses; q++)
+      if (c->classes[q].is_value_type && ivar_order_wants_ranks(c, q)) wants[q] = 1;
+    for (int q = 0; q < c->nclasses; q++) if (wants[q]) c->classes[q].is_value_type = 0;
+    free(wants);
+    ivar_order_forget(c); }
   /* a bound C function's String argument reads a handle's live buffer,
      off the final slots */
   mark_native_str_operands(c);

@@ -19294,6 +19294,178 @@ static int desugar_rangesub_splat(Compiler *c) {
   return changed;
 }
 
+/* `for a, b in obj ... end` over an object of the program's whose class
+   defines #each is `obj.each { |__for_N_0, __for_N_1| a = __for_N_0;
+   b = __for_N_1; ... }`, as CRuby runs it: the body runs as each value is
+   yielded (a `break` stops #each), and the loop's value is what #each
+   answers. The block's parameters are fresh names, so the loop variables
+   and the locals the body writes stay the enclosing scope's, as a `for`'s
+   do. Index forms other than plain locals keep the collected walk. */
+/* The frame a `for` writes its locals in: the nearest def, block, lambda,
+   class body or program around it (a block for_each_block made is the
+   frame's own code, not a frame). */
+static int for_frame_of(const NodeTable *nt, const int *par, int id) {
+  for (int a = par[id]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_BlockNode && nt_int(nt, a, "for_block", 0)) continue;
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ProgramNode ||
+        nt_is_class_mod_def_kind(k)) return a;
+  }
+  return -1;
+}
+static int for_frame_stmts(const NodeTable *nt, int frame) {
+  int b = nt_ref(nt, frame, nt_kind(nt, frame) == NK_ProgramNode ? "statements" : "body");
+  if (b >= 0 && nt_kind(nt, b) == NK_BeginNode) b = nt_ref(nt, b, "statements");
+  return b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? b : -1;
+}
+/* Does local write w, inside the `for` id, write a local of the for's frame?
+   Its depth counts the blocks and lambdas between it and the scope that
+   declares the name; a block for_each_block made is no such scope. */
+static int for_writes_frame_local(const NodeTable *nt, const int *par, int id, int w) {
+  int blocks = 0;
+  for (int a = par[w]; a >= 0 && a != id; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || nt_is_class_mod_def_kind(k)) return 0;
+    if ((k == NK_BlockNode && !nt_int(nt, a, "for_block", 0)) || k == NK_LambdaNode) blocks++;
+  }
+  return nt_int(nt, w, "depth", 0) == blocks;
+}
+
+static int for_each_block(Compiler *c, int id, int coll, int cid) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int idx = nt_ref(nt, id, "index");
+  if (idx < 0) return 0;
+  int ln = 1;
+  const int *lefts = &idx;
+  if (nt_kind(nt, idx) == NK_MultiTargetNode) {
+    if (nt_ref(nt, idx, "rest") >= 0) return 0;
+    int rn = 0; nt_arr(nt, idx, "rights", &rn);
+    if (rn) return 0;
+    lefts = nt_arr(nt, idx, "lefts", &ln);
+  }
+  if (ln < 1 || ln > 8) return 0;
+  int packed = nt_int(nt, id, "for_packed", 0);
+  if (packed && ln != 1) return 0;
+  for (int i = 0; i < ln; i++)
+    if (nt_kind(nt, lefts[i]) != NK_LocalVariableTargetNode || !nt_str(nt, lefts[i], "name")) return 0;
+  int stmts = nt_ref(nt, id, "statements");
+  if (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) return 0;
+  if (call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) return 0;
+  const int *par = nt_parents(nt);
+  int parent = par[id];
+  if (parent < 0) return 0;
+  /* (a `redo` of the loop re-runs the body in place, which a block handed
+     to the program's #each cannot: such a loop keeps the collected walk) */
+  NT_FOREACH_KIND(nt, NK_RedoNode, r) {
+    int a = par[r];
+    for (; a >= 0 && a != id; a = par[a]) {
+      NodeKind k = nt_kind(nt, a);
+      if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
+          k == NK_LambdaNode || k == NK_DefNode || nt_is_class_mod_def_kind(k)) break;
+    }
+    if (a == id) return 0;
+  }
+  Scope *sc = comp_scope_of(c, id);
+  if (!sc) return 0;
+  int frame = for_frame_of(nt, par, id);
+  int fstmts = frame >= 0 ? for_frame_stmts(nt, frame) : -1;
+  if (fstmts < 0) return 0;
+  /* The locals the loop writes are the frame's, nil until written, as for
+     any local the frame declares. A block's write of a name the frame
+     writes nowhere else would make it the block's own, so each such name
+     is written nil where the frame starts. */
+  const char *decl[64];
+  int ndecl = 0;
+  for (int w = 0; w < nt->count && ndecl < 64; w++) {
+    if (!nt_is_lvar_write_kind(nt_kind(nt, w)) || !nt_within(par, w, id)) continue;
+    const char *nm = nt_str(nt, w, "name");
+    if (!nm || !for_writes_frame_local(nt, par, id, w)) continue;
+    int dup = 0;
+    for (int k = 0; k < ndecl && !dup; k++) dup = sp_streq(decl[k], nm);
+    if (dup) continue;
+    int fp = nt_kind(nt, frame) == NK_ProgramNode ? -1 : nt_ref(nt, frame, "parameters");
+    int elsewhere = fp >= 0 && nt_param_binds(nt, fp, nm);
+    for (int o = 0; o < nt->count && !elsewhere; o++) {
+      if (o == w || !nt_is_lvar_write_kind(nt_kind(nt, o)) || c->nscope[o] != c->nscope[id] ||
+          nt_within(par, o, id) || !sp_streq(nt_str(nt, o, "name"), nm)) continue;
+      elsewhere = for_frame_of(nt, par, o) == frame;
+    }
+    if (!elsewhere) decl[ndecl++] = nm;
+  }
+  int n1 = nt->count;
+  const char *names[8];
+  int reqs[8], writes[8];
+  char buf[48];
+  for (int i = 0; i < ln; i++) {
+    snprintf(buf, sizeof buf, "__for_%d_%d", id, i);
+    reqs[i] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, reqs[i], "name", buf);
+    names[i] = nt_str(nt, reqs[i], "name");
+    int w = te_lvwrite(nt, nt_str(nt, lefts[i], "name"), te_lvread(nt, names[i]));
+    nt_local_facts_from(nt, w, lefts[i]);   /* the local the `for` names */
+    writes[i] = w;
+  }
+  int params = nt_new_node(nt, "ParametersNode");
+  if (packed) {
+    /* (an index desugar_for_nonlocal_index made one local, which a multiple
+       assignment takes apart: it takes the values yielded together, the one
+       value as itself and several as an Array, as the collected walk packs
+       them) */
+    int rp = nt_new_node(nt, "RestParameterNode");
+    nt_node_set_str(nt, rp, "name", names[0]);
+    nt_node_set_ref(nt, params, "rest", rp);
+    int one = te_call(nt, te_call(nt, te_lvread(nt, names[0]), "size", -1, -1), "==",
+                      te_args1(nt, nt_new_int(nt, 1)), -1);
+    int first = te_call(nt, te_lvread(nt, names[0]), "[]", te_args1(nt, nt_new_int(nt, 0)), -1);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", one);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, first));
+    int el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, el, "statements", te_stmts1(nt, te_lvread(nt, names[0])));
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    nt_node_set_ref(nt, writes[0], "value", ifn);
+  }
+  else nt_node_set_arr(nt, params, "requireds", reqs, ln);
+  int bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int bn = 0; const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + ln));
+  for (int i = 0; i < ln; i++) nb[i] = writes[i];
+  for (int q = 0; q < bn; q++) nb[ln + q] = bb[q];
+  int body = nt_new_node(nt, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", nb, bn + ln);
+  free(nb);
+  int blk = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", body);
+  nt_scope_locals_set(nt, blk, names, ln);
+  int call = te_call(nt, coll, "each", -1, blk);
+  int line = nt_int(nt, id, "node_line", 0);
+  for (int n = n1; n < nt->count; n++)
+    if (!nt_int(nt, n, "node_line", 0)) nt_node_set_int(nt, n, "node_line", line);
+  nt_node_set_int(nt, blk, "for_block", 1);
+  if (ndecl) {
+    int fn = 0; const int *fb = nt_arr(nt, fstmts, "body", &fn);
+    int *nf = sp_xmalloc(sizeof(int) * (size_t)(fn + ndecl));
+    for (int k = 0; k < ndecl; k++) {
+      nf[k] = te_lvwrite(nt, decl[k], nt_new_node(nt, "NilNode"));
+      nt_node_set_int(nt, nf[k], "node_line", nt_int(nt, fstmts, "node_line", line));
+      nt_node_set_int(nt, nt_ref(nt, nf[k], "value"), "node_line", nt_int(nt, fstmts, "node_line", line));
+    }
+    for (int q = 0; q < fn; q++) nf[ndecl + q] = fb[q];
+    nt_node_set_arr(nt, fstmts, "body", nf, fn + ndecl);
+    free(nf);
+  }
+  nt_replace_child(nt, parent, id, call);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, n1, id);
+  for (int i = 0; i < ln; i++) {
+    LocalVar *pv = scope_local_intern(sc, names[i]);
+    if (pv) pv->is_block_param = 1;
+  }
+  return 1;
+}
+
 static int desugar_for_enumerable(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -19307,8 +19479,9 @@ static int desugar_for_enumerable(Compiler *c) {
     TyKind rt = infer_type(c, coll);
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
-    if (cid < 0 || call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
-    if (c->classes[cid].is_struct) continue;  /* struct to_a is native */
+    if (cid < 0 || c->classes[cid].is_struct) continue;  /* struct to_a is native */
+    if (for_each_block(c, id, coll, cid)) { changed = 1; continue; }
+    if (call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
     int idxn = nt_ref(nt, id, "index");
     const char *ixt = idxn >= 0 ? nt_type(nt, idxn) : NULL;
     NodeKind ixk = nt_kind(nt, idxn);

@@ -2787,6 +2787,12 @@ int method_list_vis_mask(const char *n) {
     if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
   return 0;
 }
+/* Any method list of the rows, whatever visibilities it shows (protected_methods, which has no mask yet, too) */
+int is_method_list(const char *n) {
+  for (int i = 0; n && i < MLIST_N; i++)
+    if (sp_streq(n, mlist_tbl[i].name)) return 1;
+  return 0;
+}
 /* A list of the methods a chain answers (methods, public_methods and the instance-method lists, which a class
    or module asks for its instances), not the singleton list, which names an object's own */
 int is_chain_method_list(const char *n) { return method_list_vis_mask(n) && !is_singleton_method_list(n); }
@@ -4503,6 +4509,9 @@ int method_defined_vis_mask(const char *n) {
 /* respond_to? or a *method_defined? query: whether one method by name is there */
 int is_method_presence_name_query(const char *n) {
   return is_respond_to_name(n) || is_method_defined_query(n);
+}
+int is_method_presence_reader(const char *n) {
+  return is_method_presence_name_query(n) || is_method_list(n);
 }
 int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }
 int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); }

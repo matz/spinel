@@ -3364,7 +3364,9 @@ static int ver_call_n(Compiler *c, int id, const char *name) {
     Scope *s = comp_scope_of(c, id);
     if (s && s->rest_idx < 0 && s->kwrest_idx < 0 && !callee_declares_kwargs(c, s)) n = s->nparams;
   }
-  if (kind == NK_CallNode && is_method_object_maker(nt_str(nt, id, "name"))) n = -1;
+  /* (a reader of the name passes it no arguments of its own: a Method's maker, a presence reader or a method list,
+     `respond_to?(:m)`, `singleton_methods(false)`, whose count is the reader's, unless the reader is the name run) */
+  if (cn && (is_method_object_maker(cn) || (is_method_presence_reader(cn) && !(name && sp_streq(cn, name))))) n = -1;
   for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) n = -1;
   return n;
 }
@@ -7553,15 +7555,34 @@ static int respond_to_missing_cmethod_answers(Compiler *c, int id, int cls) {
   return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, CT_CMETHOD) >= 0;
 }
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
+static int ver_cside_finds(Compiler *c, int cls, const char *name);
+/* Do presence readers of builtin cls's class method `name` read its versions' cells (cplan_cmethod_presence): a
+   builtin's class side the program defines the name on, every version on the chain cls's own singleton's (not a
+   superclass's, nor one of the instance methods of Module and Object the chain goes on into), each a def or an undef
+   of the visibility it records, which a visibility word (`private :name`, `private_class_method`) changes in its
+   cell where it runs (VerGuard.vis). Not a remove, which leaves CRuby no builtin singleton method behind the defs,
+   nor a module_function's copy or an alias, whose versions do not record the singleton's own visibility: the
+   entry answers those */
+static int ver_cside_reads(Compiler *c, int cls, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS], own[VER_MAX_ARMS];
+  if (cls < 0 || cls >= c->nclasses || !c->classes[cls].is_builtin_const) return 0;
+  int nv = elab_chain_versions(c, cls, 1, name, vs, VER_MAX_ARMS);
+  if (nv <= 0 || elab_history_versions(c, cls, 1, name, own, VER_MAX_ARMS) != nv) return 0;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_UNDEF) return 0;
+  return 1;
+}
 /* Does presence reader id ask the version cells of cls's class method name:
-   one the record cannot order there, not answered directly by a class-side
+   one the record cannot order there (on a builtin's class side, one before
+   every version too: the table holds the later defs, the cells' else the
+   builtin's, ver_cside_reads), not answered directly by a class-side
    respond_to_missing?, where no reader answering from the table reports the
    class side's methods (elab_method_reflected: a capture it guards binds the
    table's method) */
 static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
   return id >= 0 && cls >= 0 &&
          (ct_version_named(c, name) || conditional_guard_method_side(c, cls, 1, name) >= 0) &&
-         !cplan_cmethod_later(c, id, cls, name) &&
+         (ver_cside_reads(c, cls, name) || !cplan_cmethod_later(c, id, cls, name)) &&
          !respond_to_missing_cmethod_answers(c, id, cls) && !elab_method_reflected(c, name, 1);
 }
 static int ver_entry_vis(const Compiler *c, int scope) {
@@ -7692,10 +7713,11 @@ int cplan_cells_fixed(const CplanCells *cs) {
     if (cs->vis[k][0] || cs->ans[k] != cs->els) return 0;
   return 1;
 }
-/* The call guard of a module's own history whose visibility cells a presence reader reads (VerGuard.vis), -1 for none */
-static int ver_history_vis_guard(const Compiler *c, int cls, const char *name) {
+/* The call guard of a module's own history whose visibility cells a presence reader reads (VerGuard.vis), or a
+   builtin's class side's (sg), -1 for none */
+static int ver_history_vis_guard(const Compiler *c, int cls, int sg, const char *name) {
   for (int k = 0; k < c->nver_guards; k++)
-    if (c->ver_guards[k].cls == cls && c->ver_guards[k].vis && sp_streq(c->ver_guards[k].name, name)) return k;
+    if (c->ver_guards[k].cls == cls && c->ver_guards[k].sg == sg && c->ver_guards[k].vis && sp_streq(c->ver_guards[k].name, name)) return k;
   return -1;
 }
 /* ...the cells a presence reader id reads of cls's name on side sg, where call_target answered it e (ml): an
@@ -7731,7 +7753,7 @@ static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup 
   int v = koc >= 0 ? SP_VIS_PUBLIC : guard_visibility(c, e);
   /* (a module's own instance side, or reopened Object's: its chain's cells where a guard writes them, VerGuard.vis) */
   int kept = sg || (!comp_class_is_module(c, &c->classes[cls]) && cls != comp_core_class(c, CORE_OBJECT)) ? 1
-           : ver_history_vis_guard(c, vcls, name) >= 0 ? (mod_cells ? 2 : 1) : 0;
+           : ver_history_vis_guard(c, vcls, 0, name) >= 0 ? (mod_cells ? 2 : 1) : 0;
   return presence_cells_of(c, vcls, sg, name, mask, koc >= 0 || cls == comp_core_class(c, CORE_OBJECT) ? 1 : own,
                            v == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : v == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE, kept, out);
 }
@@ -7761,10 +7783,41 @@ static int pres_module_cells(Compiler *c, int id, int e, const MethodLookup *ml,
     runs = vs[i].v->kind == LR_DEF && (elab_version_vis(c, &vs[i]) < 0 || elab_physical_version_vis(c, &vs[i]) < 0);
   return runs;
 }
+/* (a builtin's singleton method is listed before a def of it too, as a list lists it: cls's own, or a superclass's
+   too; not Class's or Module's instance methods, which are no singleton methods) */
+static int list_builtin_els(Compiler *c, int cls, const char *name, int own) {
+  return cls >= 0 && c->classes[cls].is_builtin_const &&
+         builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
+}
+/* The cells a presence reader of builtin cls's class method `name` reads (ver_cside_reads), for the visibilities mask
+   counts, cls's own versions or the chain's, each of its def's visibility or its word's cell (vis_kept 2, as a
+   module's own reader reads them): past the versions, what the builtin finds at any count (ver_cside_finds),
+   or for a method list (list) whether it lists the builtin's own (list_builtin_els). Where they fix the reader's
+   answer (cplan_cells_fixed) it folds: no cell is read, and none registered (ver_cside_need) */
+static int cside_cells(Compiler *c, int cls, const char *name, int mask, int own, int list, CplanCells *out) {
+  if (!presence_cells_of(c, cls, 1, name, mask, own, ver_cside_finds(c, cls, name), 2, out)) return 0;
+  if (list) out->els = list_builtin_els(c, cls, name, own);
+  return 1;
+}
+/* ...as the reader reads them: a folded answer, or cells their guard writes */
+static int cside_read(Compiler *c, int cls, const char *name, int mask, int own, int list, CplanCells *out) {
+  return cside_cells(c, cls, name, mask, own, list, out) &&
+         (cplan_cells_fixed(out) || ver_history_vis_guard(c, cls, 1, name) >= 0);
+}
+/* ...and the guard that writes them, for a reader whose answer they do not fix (mask 0: a capture's, or a
+   respond_to? whose second argument only the run knows) */
+static void ver_need_history_vis(Compiler *c, int cls, int sg, const char *name);
+static void ver_cside_need(Compiler *c, int cls, const char *name, int mask, int own, int list) {
+  CplanCells cs;
+  if (!mask || !cside_cells(c, cls, name, mask, own, list, &cs) || !cplan_cells_fixed(&cs))
+    ver_need_history_vis(c, cls, 1, name);
+}
 /* See call_plan.h. */
 int cplan_cmethod_presence(Compiler *c, int id, int cls, const char *name, int mask, int own, CplanCells *out) {
   MethodLookup ml = { .def_class = -1 };
   if (!cplan_presence_asks(c, id, cls, name)) return 0;
+  /* (a builtin's class side: no entry's, whose else arm is a call's at its own count, cside_cells) */
+  if (ver_cside_reads(c, cls, name)) return cside_read(c, cls, name, mask, own, 0, out);
   int e = call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, &ml);
   return presence_target_cells(c, id, e, &ml, cls, 1, name, mask, own, out);
 }
@@ -7810,6 +7863,9 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
      chain's, of the names it asked) */
   if (ln && is_instance_method_list(ln) && own && !list_own_reads_cells(c, id, cls)) return 0;
   if (chain && !((list_chain_shape(c->nt, id) || (own && list_own_object_shape(c->nt, id))) && reader_name_asks(c, id, cls, name))) return 0;
+  /* (a builtin's class side, as the list lists it: cside_cells) */
+  if (cm && ver_cside_reads(c, cls, name))
+    return cplan_presence_asks(c, id, cls, name) && cside_read(c, cls, name, mask, own, 1, out) && out->n > 0;
   /* (some version has cells, each answering for the visibilities mask counts: a run-time one from its cell) */
   int ok = cm ? cplan_cmethod_presence(c, id, cls, name, mask, own, out)
                : chain ? presence_cells_at(c, id, cls, side, name, mask, out) : cplan_presence_cells(c, id, cls, side, name, mask, out);
@@ -7818,11 +7874,7 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   if (!ok || out->n <= 0) return 0;
   /* (where no version has run a list leaves the name out, whatever a call there finds: its else; the keep,
      ver_obj_presence_keep, and the list's read ask the same cells) */
-  /* (a builtin's singleton method is listed before a def of it too, as the list lists it: cls's own, or a
-     superclass's too; not Class's or Module's instance methods, which are no singleton methods) */
-  if (list)
-    out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const &&
-               builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
+  if (list) out->els = cm && list_builtin_els(c, cls, name, own);
   return 1;
 }
 /* What class cls holds of qm on its instance side where call id runs, as the call plan answers it (side: CT_REACH to
@@ -9589,7 +9641,7 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
   if (!(side & (CT_CMETHOD | CT_TOP))) {
     if (pres_module_cells(c, id, e, &ml, cls, name)) {
       int koc = pres_kernel_owner(c, id, cls, name);
-      if (ver_history_vis_guard(c, koc >= 0 ? koc : cls, name) >= 0) return PR_CELLS;
+      if (ver_history_vis_guard(c, koc >= 0 ? koc : cls, 0, name) >= 0) return PR_CELLS;
     }
     if (cls >= 0 && comp_class_is_module(c, &c->classes[cls]) && !respond_to_missing_defined(c)) {
       CplanCells mcs;
@@ -21808,6 +21860,17 @@ static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *n
   for (int i = 0; i < 3; i++) nt_node_set_int((NodeTable *)c->nt, e, at[i], nt_int(c->nt, like, at[i], 0));
   return e;
 }
+/* What class cls's class side finds of `name` past the program's versions, at any count (VER_FINDS_*): a builtin's own
+   singleton method, public (Kernel's module function, whose instance method Module has private); else Class's or
+   Module's instance method, of its visibility; VER_FINDS_NONE for none. The count a call passes is no part of it:
+   whether the builtin takes it is the call's lowering (ver_builtin_cside) */
+static int ver_cside_finds(Compiler *c, int cls, const char *name) {
+  if (c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner) return VER_FINDS_PUBLIC;
+  int bv = core_method_vis(comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class", name, 1, NULL);
+  int cv = bv > 0 ? core_vis_of_bit(bv) : -1;
+  return cv == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : cv == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : cv == SP_VIS_PRIVATE ? VER_FINDS_PRIVATE
+                                                                                                         : VER_FINDS_NONE;
+}
 /* What an entry's else arm of kind els finds of cls's method `name` on
    side sg while no version of its chain is live, as respond_to? and a
    Method's maker see it (VerEntry.finds), the versions of visibility vis,
@@ -21821,18 +21884,14 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
   case VK_NOMETHOD: case VK_MM: return VER_FINDS_NONE;
   case VK_TEXT: return VER_FINDS_PUBLIC;
   case VK_BUILTIN:
+    if (cls >= 0 && sg) {
+      int f = ver_cside_finds(c, cls, name);
+      return f != VER_FINDS_NONE ? f : VER_FINDS_PUBLIC;
+    }
     if (cls >= 0) {
-      int bv = 0;
-      if (sg) {
-        const char *root = comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class";
-        /* (a builtin's own singleton method is public: Kernel's module function, whose instance method Module has private) */
-        if (c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner) return VER_FINDS_PUBLIC;
-        bv = core_method_vis(root, name, 1, NULL);
-      } else {
-        bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);
-        if (bv <= 0 && ver_kernel_row_behind(c, cls, name))
-          bv = core_method_vis("Kernel", name, 0, NULL);
-      }
+      int bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);
+      if (bv <= 0 && ver_kernel_row_behind(c, cls, name))
+        bv = core_method_vis("Kernel", name, 0, NULL);
       int cv = bv > 0 ? core_vis_of_bit(bv) : -1;
       if (cv >= 0) { vis = cv; break; }
     }
@@ -22985,8 +23044,18 @@ static int guard_else_bare(Compiler *c, int behind, int cls, int sg, const char 
   if (*hooks < 0) *hooks = an_user_defines_method(c, METHOD_MISSING_NAME) || respond_to_missing_defined(c);
   return !*hooks;
 }
-static void list_ver_need(Compiler *c, int id, const char *name, int cls, void *arg) { ver_need(c, id, name, cls, CT_CMETHOD, arg); }
-static void ver_need_history_vis(Compiler *c, int cls, const char *name);
+/* (a class-side list's ask of a name it may list: on a builtin's class side the guard that writes its versions'
+   cells, where it reads them, list_cside_need) */
+static void list_cside_need(Compiler *c, int id, const char *name, int cls) {
+  int own = 0;
+  if (cplan_list_class(c, id, &own) < 0) own = 0;
+  ver_cside_need(c, cls, name, list_core_vis_mask(nt_str(c->nt, id, "name")), own, 1);
+}
+/* (...else the entry it reads, cplan_cmethod_presence's ask: of no face, at no count, ver_call_n) */
+static void list_ver_need(Compiler *c, int id, const char *name, int cls, void *arg) {
+  if (ver_cside_reads(c, cls, name)) list_cside_need(c, id, name, cls);
+  else ver_need(c, id, name, cls, CT_CMETHOD | CT_CAPTURE, arg);
+}
 static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   MethodLookup ml = { .def_class = -1 };
   (void)arg;
@@ -22994,12 +23063,14 @@ static void pres_target(Compiler *c, int id, const char *nm, int k, unsigned fla
   /* (a module's own method whose visibility a word sets: its chain's cells, pres_module_cells) */
   if (!(flags & (CT_CMETHOD | CT_TOP)) && pres_module_cells(c, id, e, &ml, k, nm)) {
     int koc = pres_kernel_owner(c, id, k, nm);
-    ver_need_history_vis(c, koc >= 0 ? koc : k, nm);
+    ver_need_history_vis(c, koc >= 0 ? koc : k, 0, nm);
   }
 }
 static void list_ver_target(Compiler *c, int id, const char *name, int cls, void *arg) {
   (void)arg;
-  call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, NULL);
+  /* (a builtin's class side: the guard of its versions' cells, and no entry, cplan_list_cells) */
+  if (ver_cside_reads(c, cls, name)) list_cside_need(c, id, name, cls);
+  else call_target(c, id, cls, name, CT_CMETHOD | CT_CAPTURE, NULL);
 }
 /* The entry of the late layer the else arm of d, an open history's entry (ver_named_make), runs a super into, where
    the layer's lookup ends past it in a raise (pos_end_arm); -1 for none. That raise is NameError for a variable-like
@@ -23111,27 +23182,23 @@ static int ver_guard_at_cmp(const void *a, const void *b) {
   const VerGuardAt *x = a, *y = b;
   return x->depth != y->depth ? y->depth - x->depth : x->id - y->id;
 }
-static void ver_need_history_guard(Compiler *c, int cls, const char *name) {
+static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, const char *name) {
   int k = 0;
-  while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name))) k++;
-  if (k < c->nver_guards) return;
+  while (k < c->nver_guards && !(c->ver_guards[k].cls == cls && c->ver_guards[k].sg == sg && sp_streq(c->ver_guards[k].name, name))) k++;
+  if (k < c->nver_guards) return &c->ver_guards[k];
   if (!(k & (k - 1))) c->ver_guards = sp_xrealloc(c->ver_guards, sizeof *c->ver_guards * (size_t)(k ? 2 * k : 1));
-  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0, 0 };
+  c->ver_guards[c->nver_guards++] = (struct VerGuard){ name_dup(name), cls, 0, 0, 0, sg };
+  return &c->ver_guards[k];
 }
-/* ...and one whose versions' visibility cells a module's own presence reader reads too (VerGuard.vis) */
-static void ver_need_history_vis(Compiler *c, int cls, const char *name) {
-  ver_need_history_guard(c, cls, name);
-  for (int k = 0; k < c->nver_guards; k++)
-    if (c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name)) c->ver_guards[k].vis = 1;
+/* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
+   side's, or a builtin's class side's (sg) */
+static void ver_need_history_vis(Compiler *c, int cls, int sg, const char *name) {
+  ver_need_history_guard(c, cls, sg, name)->vis = 1;
 }
 /* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
 static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {
-  ver_need_history_guard(c, cls, name);
-  for (int k = 0; k < c->nver_guards; k++)
-    if (c->ver_guards[k].cls == cls && sp_streq(c->ver_guards[k].name, name) && !c->ver_guards[k].chain) {
-      c->ver_guards[k].chain = 1;
-      c->ver_guards[k].cells = 0;
-    }
+  struct VerGuard *g = ver_need_history_guard(c, cls, 0, name);
+  if (!g->chain) g->chain = 1, g->cells = 0;
 }
 /* See call_plan.h. An undef in this class's own history stops lookup
    only when no prepend answers ahead of it. A non-undef in the same
@@ -23152,7 +23219,7 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   }
   int nc = elab_chain_versions(c, cls, 0, name, chain, VER_MAX_ARMS);
   if (nc != nv || chain[0].hist != own[0].hist || call_answers(c, id, cls, name, 0, NULL)) return -1;
-  ver_need_history_guard(c, cls, name);
+  ver_need_history_guard(c, cls, 0, name);
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
 }
 
@@ -23186,7 +23253,7 @@ int cplan_string_hook_guard(Compiler *c, int id, int hook) {
   char sel[32];
   ver_cell_name(v[0].cell, sel);
   DispArm arm = { sel, v[0].n, METHOD_MISSING_NAME, v[0].cell + 1, 0 };
-  ver_need_history_guard(c, cls, METHOD_MISSING_NAME);
+  ver_need_history_guard(c, cls, 0, METHOD_MISSING_NAME);
   return disp_cell_any((NodeTable *)c->nt, &arm, 1);
 }
 static void ver_main_undef_guards(Compiler *c) {
@@ -23232,7 +23299,7 @@ static void ver_main_undef_guards(Compiler *c) {
     if (in_list) for (int k = 0; k < np; k++) ver_list_put(nt, pl, top, 0, pre[k]);
     else nt_replace_child(nt, pl, top, disp_ahead(nt, pre, np, top));
     free(pre);
-    ver_need_history_guard(c, -1, name);
+    ver_need_history_guard(c, -1, 0, name);
   }
   free(at);
   free(par);
@@ -23394,11 +23461,14 @@ void ver_entries_build(Compiler *c) {
   /* (the asks below make and rename no scope: Compiler.ver_asking) */
   comp_ver_asking(c, 1);
   for (int id = 0, n0 = nt->count; id < n0; id++) {
-    /* a respond_to? of a class's own class method, or a public_method, reads the cells of the entry a call of the
-       name would take there (cplan_cmethod_presence), one that sees public methods alone, whatever its receiver */
+    /* a respond_to? of a class's own class method, or a public_method, reads the cells of the entry it asks
+       (cplan_cmethod_presence): of no face, its mask counting the visibilities, at no count (ver_call_n) */
     const char *qm;
-    int pc = ver_cells_reader(c, id, 0, &qm, NULL);
-    if (pc >= 0 && cplan_presence_asks(c, id, pc, qm)) ver_need(c, id, qm, pc, CT_CMETHOD | CT_PUBLIC | CT_PROTECTED, &o);
+    int mask, pc = ver_cells_reader(c, id, 0, &qm, &mask);
+    if (pc >= 0 && cplan_presence_asks(c, id, pc, qm)) {
+      if (ver_cside_reads(c, pc, qm)) ver_cside_need(c, pc, qm, mask, 0, 0);
+      else ver_need(c, id, qm, pc, CT_CMETHOD | CT_CAPTURE, &o);
+    }
     list_asks(c, id, list_ver_need, &o);   /* (a class-side list asks the same of each name it may list) */
     ct_implied_classes(c, id, ct_version_named, ver_need, &o);
     /* a construction (ver_ctor_count) runs the initialize of the class it
@@ -24444,9 +24514,9 @@ static int ver_cells_put(Compiler *c) {
     struct VerGuard *g = &c->ver_guards[i];
     if (g->cells == pass) continue;
     g->cells = 1;
-    /* (a module's own presence reader's, VerGuard.vis, or a runtime hook's, VerGuard.chain: the versions on its chain) */
+    /* (a module's own or a builtin's class-side presence reader's, VerGuard.vis, or a runtime hook's, VerGuard.chain: the versions on its chain) */
     int nv = g->cls < 0 ? elab_chain_versions(c, -1, 1, g->name, vs, VER_MAX_ARMS)
-           : g->vis ? elab_chain_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS)
+           : g->vis ? elab_chain_versions(c, g->cls, g->sg, g->name, vs, VER_MAX_ARMS)
            : g->chain ? hook_versions(c, g->cls, g->name, vs, VER_MAX_ARMS)
                       : elab_history_versions(c, g->cls, 0, g->name, vs, VER_MAX_ARMS);
     if (g->vis) ver_word_writes(c, par, &cells, &w, &nw, &nh, vs, nv, pass);
@@ -24661,8 +24731,10 @@ int ver_entries_demand(Compiler *c) {
   for (int r = 0; r < 3; r++)
     for (int id = an_calls_named_first(c, ver_cells_reader_name(r)); id >= 0; id = an_calls_named_next(id)) {
       const char *nm;
-      int pc = ver_cells_reader(c, id, 0, &nm, NULL);
-      if (pc >= 0 && cplan_presence_asks(c, id, pc, nm)) call_target(c, id, pc, nm, CT_CMETHOD | CT_CAPTURE, NULL);
+      int mask, pc = ver_cells_reader(c, id, 0, &nm, &mask);
+      if (pc < 0 || !cplan_presence_asks(c, id, pc, nm)) continue;
+      if (ver_cside_reads(c, pc, nm)) ver_cside_need(c, pc, nm, mask, 0, 0);
+      else call_target(c, id, pc, nm, CT_CMETHOD | CT_CAPTURE, NULL);
     }
   for (int id = an_calls_named_first(c, SINGLETON_METHODS_NAME); id >= 0; id = an_calls_named_next(id))
     list_asks(c, id, list_ver_target, NULL);   /* (a class-side list asks the cells of each name it may list, as respond_to? does) */

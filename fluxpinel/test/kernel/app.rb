@@ -38,6 +38,20 @@ module FxKernel
     # a Proc that a script passes as a plain argument: the kernel calls it
     def apply(pr, v) = pr.call(v)
 
+    # the same with a block of the kernel, with the block of the script,
+    # and with k arguments
+    def apply_block(pr, v) = pr.call(v) { |x| x + @n }
+
+    # a break in the block of the kernel ends the call of the Proc
+    def apply_break(pr, v)
+      r = pr.call(v) { |x| break x * 100 }
+      [r, @n]
+    end
+
+    def apply_with(pr, v, &blk) = pr.call(v, &blk)
+
+    def apply_many(pr, k) = pr.call(*Array.new(k) { |i| i })
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n

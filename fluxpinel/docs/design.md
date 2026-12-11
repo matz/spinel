@@ -1728,6 +1728,11 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   function reads the arguments of the call from the boxed channel of
   the runtime, runs the Proc under the walker lock, and gives the answer
   back in the channel.
+  - A call with more arguments than the slots of the channel passes them
+    all: the function reads the wide store of the call.
+  - The kernel can call the Proc with a block (`pr.call(v) { }`). The
+    block is the block of the Proc: a block of C that calls the Proc of
+    the runtime with the walker lock given up (`fx_native_block_step`).
   - A raise and a `throw` in the Proc pass the kernel.
   - A `break` or a `return` of a Proc that is no lambda raises
     `LocalJumpError`: the call has no break scope. CRuby raises the same

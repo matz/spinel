@@ -1080,20 +1080,45 @@ static int fx_is_proc(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p;
 }
 
+/* A block of native code as a block of the walker (ctx is its Proc of the
+   runtime): native code calls a Proc of a script with a block, and the
+   Proc yields to it or calls its block parameter. The arguments go to the
+   Proc of the runtime as an Array, so their count has no limit, and the
+   native code runs with the walker lock given up, as a method of the
+   kernel does. */
+static sp_RbVal fx_native_block_step(void *ctx, int argc, sp_RbVal *argv) {
+  sp_Proc *blk = (sp_Proc *)ctx;
+  SP_GC_ROOT(blk);
+  /* what the last argument is, for the keyword parameters of the block
+     (_sp_proc_kwpos): 2 keywords, 1 a positional argument */
+  const int kw = !argc ? 0 : fx_is_hash(argv[argc - 1]) && argv[argc - 1].v.p == L.kwhash ? 2 : 1;
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  sp_RbVal r = sp_box_nil();
+  FX_UNLOCKED_ROOT({ sp_proc_call_spread(blk, sp_box_poly_array(a), kw); r = _sp_proc_poly_ret; },
+                   SP_GC_ROOT_RBVAL(r));
+  return r;
+}
+
 static void fx_proc_scan(void *p) {
   const FxBlock *b = &((FxProc *)p)->b;
   if (b->home && b->home->heap) sp_gc_mark(b->home);
-  /* the Proc of a Method keeps the Method */
-  if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step) sp_gc_mark(b->ctx);
+  /* the Proc of a Method keeps the Method, and the Proc of a block of
+     native code keeps the Proc of the runtime */
+  if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
+      b->cfn == fx_native_block_step)
+    sp_gc_mark(b->ctx);
 }
 
 /* The call of a Proc from the runtime or from native code, under the walker
    lock: the call of Proc#call, with the keywords of the caller when its
-   last argument is keywords (kw is 2, _sp_proc_kwpos). A jump that the
-   call leaves pending goes to *ctl. */
-static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, FxCtl *ctl) {
+   last argument is keywords (kw is 2, _sp_proc_kwpos) and with the block
+   of the caller (blk, or NULL for none). A jump that the call leaves
+   pending goes to *ctl. */
+static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
-  sp_RbVal r = fx_yield_xb(&p->b, argc, argv, NULL);
+  sp_RbVal r = fx_yield_xb(&p->b, argc, argv, blk);
   *ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   return r;
@@ -1107,6 +1132,12 @@ static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, FxC
    host makes does. The caller holds the walker lock (a function of the
    runtime that walker code called) or does not (native code).
 
+   The arguments past the slots of the channel are in the wide store of
+   the call, and a call with more arguments than the slots copies them all
+   to an Array. The block of the call (`pr.call(v) { }`, _sp_proc_blk) is
+   the block of the Proc: a Proc of Fluxpinel gives its own block, and a
+   block of native code becomes a block of C (fx_native_block_step).
+
    A break or a return of a Proc that is no lambda would leave the frames
    of the caller, and the call has no scope to land in: LocalJumpError.
    CRuby raises the same for the break, and for the return of a Proc whose
@@ -1118,17 +1149,33 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   SP_GC_ROOT(p);
   const int kw = _sp_proc_kwpos;
   _sp_proc_kwpos = 0;
-  /* the channel of the arguments serves the next call of a Proc too */
-  sp_RbVal argv[SP_PROC_ARG_SLOTS];
-  int n = argc > SP_PROC_ARG_SLOTS ? SP_PROC_ARG_SLOTS : (int)argc;
-  for (int i = 0; i < n; i++) {
-    argv[i] = sp_proc_arg(i);
-    _sp_gc_root_push((void **)((uintptr_t)&argv[i] | (uintptr_t)1));
+  /* the block of the call, which the next call of a Proc replaces */
+  sp_Proc *nblk = _sp_proc_blk;
+  _sp_proc_blk = NULL;
+  SP_GC_ROOT(nblk);
+  /* the channel of the arguments serves the next call of a Proc too. The
+     collector marks the channel and the wide store, so the Array of a
+     wide call fills from them. */
+  sp_RbVal slots[SP_PROC_ARG_SLOTS], *argv = slots;
+  sp_PolyArray *wide = NULL;
+  SP_GC_ROOT(wide);
+  const int n = (int)argc;
+  if (n > SP_PROC_ARG_SLOTS) {
+    wide = sp_PolyArray_new();
+    for (int i = 0; i < n; i++) sp_PolyArray_push(wide, sp_proc_arg(i));
+    argv = wide->data;
+  } else {
+    for (int i = 0; i < n; i++) {
+      slots[i] = sp_proc_arg(i);
+      _sp_gc_root_push((void **)((uintptr_t)&slots[i] | (uintptr_t)1));
+    }
   }
+  FxBlock cb = { .cfn = fx_native_block_step, .ctx = nblk, .lambda = nblk && nblk->lambda_p };
+  const FxBlock *blk = !nblk ? NULL : nblk->fn == (void *)fx_proc_fn ? &((FxProc *)nblk)->b : &cb;
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);

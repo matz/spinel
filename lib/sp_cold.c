@@ -519,6 +519,11 @@ static void sp_str_to_c_zero_den(const char *dp, double d) {
     sp_raise_cls("ZeroDivisionError", "divided by 0");
   }
 }
+/* A run of digits, a single '_' allowed between two of them ("1_000"). */
+static const char *sp_c_digits(const char *q) {
+  while (*q >= '0' && *q <= '9') { q++; if (*q == '_' && q[1] >= '0' && q[1] <= '9') q++; }
+  return q;
+}
 /* One number of a Complex string, by Ruby's syntax: digits, a fraction
    (".5" too) and an exponent. strtod also reads "nan", "inf", "infinity",
    hex ("0x10") and a trailing "." ("1."), none of which Ruby's Complex()
@@ -527,18 +532,19 @@ static double sp_c_num(const char *p, char **end) {
   const char *q = p;
   if (*q == '+' || *q == '-') q++;
   const char *d = q;
-  while (*q >= '0' && *q <= '9') q++;
-  if (*q == '.' && q[1] >= '0' && q[1] <= '9') { q++; while (*q >= '0' && *q <= '9') q++; }
+  q = sp_c_digits(q);
+  if (*q == '.' && q[1] >= '0' && q[1] <= '9') q = sp_c_digits(q + 1);
   else if (q == d) { *end = (char *)p; return 0.0; }
   if (*q == 'e' || *q == 'E') {
     const char *e = q + 1;
     if (*e == '+' || *e == '-') e++;
-    if (*e >= '0' && *e <= '9') { while (*e >= '0' && *e <= '9') e++; q = e; }
+    if (*e >= '0' && *e <= '9') q = sp_c_digits(e);
   }
-  size_t n = (size_t)(q - p);
+  size_t n = (size_t)(q - p), k = 0;
   char sb[64], *buf = n < sizeof sb ? sb : (char *)malloc(n + 1);
   if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
-  memcpy(buf, p, n); buf[n] = '\0';
+  for (const char *c = p; c < q; c++) if (*c != '_') buf[k++] = *c;
+  buf[k] = '\0';
   double v = strtod(buf, NULL);
   if (buf != sb) free(buf);
   *end = (char *)q;

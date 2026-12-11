@@ -23084,7 +23084,16 @@ static int types_json_kept(Compiler *c, int id, TyKind *t, const LocalVar **para
       *t = (pl && pl->type != TY_UNKNOWN) ? pl->type : TY_POLY;
       *param_slot = pl;
     }
-    else if (ty_is_unknown_or_void(*t)) return 0; }
+    else if (ty_is_unknown_or_void(*t)) {
+      /* `A = v` whose value form codegen leaves out (comp_const_write_valued:
+         a `K.new` the write guards) or a class builder's write: the record
+         declares the constant, so its type is the constant's */
+      if (nt_kind(nt, id) == NK_ConstantWriteNode) {
+        LocalVar *cv = comp_const_at(c, id);
+        *t = comp_class_of_def(c, id) >= 0 ? TY_CLASS : cv ? cv->type : TY_UNKNOWN;
+      }
+      if (ty_is_unknown_or_void(*t)) return 0;
+    } }
   if (nt_int(nt, id, "node_line", 0) <= 0) return 0;
   return !node_in_unwritten_method(c, id);
 }

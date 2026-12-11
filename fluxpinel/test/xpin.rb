@@ -590,16 +590,19 @@ end
 # the program and opens IRB, and each file of IRB is in the binary. The
 # option does not take a program that spinel compiles.
 def section_compile_irb(checks, root, _prefix, _sources)
-  shell = "require_relative \"../lib/greet\"\nrequire_relative \"../lib/formula\"\n\n" \
+  # the main file has no .rb in its name, and its top level reads
+  # TOPLEVEL_BINDING: --irb loads the file by its path as it is, after the
+  # constant is there
+  shell = "require_relative \"../lib/greet\"\nrequire_relative \"../lib/formula\"\nTOP = TOPLEVEL_BINDING\n\n" \
           "if __FILE__ == $0\n  puts Greet.hello(ARGV.first || \"world\")\n  puts Formula.value(ARGV[1] || \"1\")\nend\n"
-  dir = project(root, "compile", "bin/shell.rb" => shell)
-  want, = Open3.capture2("ruby", "bin/shell.rb", "Ruby", "6 * 7", chdir: dir)
+  dir = project(root, "compile", "bin/shell" => shell)
+  want, = Open3.capture2("ruby", "bin/shell", "Ruby", "6 * 7", chdir: dir)
   out, err, st = run(XPIN, "compile", "--with-irb", "bin/plain.rb", dir: dir)
   checks << ["failure: --with-irb for a program that spinel compiles",
              st.exitstatus == 1 && !File.exist?(File.join(dir, "plain")) &&
              err == "xpin: spinel compiles bin/plain.rb with no interpreter, and IRB needs the interpreter: " \
                     "--with-irb takes a program that spinel refuses\n", out + err]
-  _, err, st = run(XPIN, "compile", "bin/shell.rb", "--with-irb", "-o", "shell", dir: dir)
+  _, err, st = run(XPIN, "compile", "bin/shell", "--with-irb", "-o", "shell", dir: dir)
   away = File.join(root, "compiled-shell")
   FileUtils.mkdir_p(away)
   FileUtils.mv(File.join(dir, "shell"), away) if File.file?(File.join(dir, "shell"))
@@ -611,12 +614,13 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)
   checks << ["compile: --irb is an option as the first argument only", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
-  input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\n" \
+  input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\nTOP.equal?(TOPLEVEL_BINDING)\n" \
           "($LOAD_PATH + $LOADED_FEATURES).reject { |f| f.start_with?(\"/@fluxpinel/\") }\n"
   out, err, st = run(binary, "--irb", *IRB_OPTIONS.drop(1), dir: away, input: input)
   checks << ["compile: --irb opens IRB with the program loaded and not run, and reads each file from the binary",
              st.success? && err.empty? && !out.include?("hello, world") &&
-             ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> []\n"].all? { |line| out.include?(line) }, out + err]
+             ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
+             out + err]
 end
 
 # The sections in threads, and their checks in the order of the list.

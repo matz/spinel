@@ -84,19 +84,27 @@ static const char *fx_embed_text(const char *path) {
   return bytes ? sp_str_from_bytes(bytes, len) : NULL;
 }
 
-/* The lines of a file in the binary, for File.readlines and File.foreach,
-   as String#lines splits its text: NULL for a path that fx_embed_text
-   does not answer. rest holds the arguments after the path: a separator
-   at the most. A limit needs an open File, which a file in the binary
-   does not have. */
-static sp_StrArray *fx_embed_lines(const char *path, int nrest, sp_RbVal *rest, int chomp, const char *name) {
+/* The lines of a file in the binary, for File.readlines and File.foreach:
+   NULL for a path that fx_embed_text does not answer. sep and limit are
+   the arguments after the path, as sp_io_line_args converts them: a NULL
+   sep is nil, which makes one record of the text. An empty file has no
+   record, also with a nil sep, as a read of an open File answers. A limit
+   needs an open File, which a file in the binary does not have. */
+static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int limit, int chomp, const char *name) {
   const char *text = fx_embed_text(path);
   if (!text) return NULL;
-  if (nrest > 1 || (nrest == 1 && rest[0].tag == SP_TAG_INT))
-    fx_gap(sp_sprintf("File.%s with a limit, on a file in the binary", name));
-  sp_RbVal str = sp_box_str_new(text);
-  SP_GC_ROOT_RBVAL(str);
-  return sp_poly_string_lines(str, nrest ? rest[0] : sp_box_nil(), sp_box_bool(chomp), nrest, name);
+  SP_GC_ROOT_STR(text);
+  if (limit) fx_gap(sp_sprintf("File.%s with a limit, on a file in the binary", name));
+  sp_StrArray *lines = sp_StrArray_new();
+  SP_GC_ROOT(lines);
+  if (!sp_str_byte_len(text)) return lines;
+  if (!sep) {
+    fx_strs_push(lines, text);
+    return lines;
+  }
+  size_t offset = 0;
+  for (sp_String *line; (line = sp_str_line_next(text, sep, &offset, chomp));) sp_StrArray_push_e(lines, line);
+  return lines;
 }
 
 /* File.read(path[, length[, offset]]): a nil length reads to the end. */
@@ -109,7 +117,7 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
   if (bytes) {
     /* a file in the binary: the bytes from offset, length of them at the
        most; nil when a length asks for bytes after the end, as a read of
-       an open File answers */
+       an open File answers. A read with a length is bytes, as CRuby's. */
     sp_oint n = argc >= 2 ? sp_poly_arg_perm(argv[1]) : sp_oint_nil();
     sp_int off = argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0;
     if (!n.nil && n.v < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n.v));
@@ -117,6 +125,7 @@ static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
     size_t at = (size_t)off < elen ? (size_t)off : elen, rest = elen - at;
     if (!n.nil && n.v > 0 && rest == 0) return sp_box_nil();
     s = sp_str_from_bytes(bytes + at, !n.nil && (size_t)n.v < rest ? (size_t)n.v : rest);
+    if (!n.nil) sp_str_mark_binary((char *)s);
   } else if (argc == 1) {
     s = sp_file_read(path);
   } else {
@@ -171,7 +180,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(sep);
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
-    sp_StrArray *lines = fx_embed_lines(path, argc - 1, argv + 1, chomp, "readlines");
+    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, "readlines");
     if (lines) {
       *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
       return 1;
@@ -482,7 +491,7 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   SP_GC_ROOT_STR(path);
   /* a file in the binary: its lines are there before the first call of
      the block */
-  sp_StrArray *lines = fx_embed_lines(path, argc - 1, argv + 1, chomp, "foreach");
+  sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, "foreach");
   if (lines) {
     SP_GC_ROOT(lines);
     sp_RbVal each = sp_box_nil();

@@ -331,6 +331,24 @@ static const char *fx_opt_dir(const char *dir) {
   return abs;
 }
 
+/* What loads before the main program, in its frame (fx_before_main of
+   load.c): the libraries of -r, then with --irb the main file of a binary
+   with IRB, then the port of --irb-port opens. The main file loads by its
+   path in the table as it is, so its name needs no .rb. */
+static void fx_main_requires(void) {
+  for (int i = 0; i < fx_opt.nlibs; i++) {
+    fx_require_option(fx_opt.libs[i]);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+#ifdef FX_PROGRAM
+  if (fx_irb) {
+    fx_require_exact(FX_PROGRAM);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+#endif
+  if (fx_irb_port) fx_irb_listen();
+}
+
 /* The main program, as the command line names it: the code of -e, the
    file, or stdin. Then -c checks it, or the libraries of -r load and the
    program runs. With --irb, the libraries of -r load and IRB starts. */
@@ -386,20 +404,7 @@ static void fx_run_main(void) {
     puts("Syntax OK");
     return;
   }
-  for (int i = 0; i < fx_opt.nlibs; i++) {
-    fx_require_option(fx_opt.libs[i]);
-    if (L.ctl != FX_CTL_NONE) return;
-  }
-#ifdef FX_PROGRAM
-  if (fx_irb) {
-    fx_require_option(FX_PROGRAM);
-    if (L.ctl != FX_CTL_NONE) return;
-  }
-#endif
-  if (fx_irb_port) {
-    fx_irb_listen();
-    if (L.ctl != FX_CTL_NONE) return;
-  }
+  fx_before_main = fx_main_requires;
   fx_run_main_source(s);
 }
 #endif

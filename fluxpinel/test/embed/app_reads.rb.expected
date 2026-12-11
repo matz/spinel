@@ -33,6 +33,15 @@ END
 34
 57
 "module Helper\n"
+1
+0
+""
+nil
+[]
+[]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
 Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
 Errno::ENOENT: No such file or directory @ rb_sysopen - /@fluxpinel/app/absent.rb
 ArgumentError: negative length -1 given

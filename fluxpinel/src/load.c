@@ -573,6 +573,11 @@ static void fx_fill_kernel(void) {
 }
 #endif
 
+/* What runs before the first statement of the main program, in its frame:
+   the libraries of -r (fx_run_main sets it). TOPLEVEL_BINDING is there
+   before them, as in CRuby, so a library can read it. One run takes it. */
+static void (*fx_before_main)(void);
+
 static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   static int toplevel;
 #ifdef FX_KERNEL_SOURCES
@@ -588,6 +593,12 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   if (main && !toplevel) {
     toplevel = 1;
     fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
+  }
+  if (main && fx_before_main) {
+    void (*before)(void) = fx_before_main;
+    fx_before_main = NULL;
+    before();
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   }
   fx_run_begin_blocks(&top, prog->statements);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
@@ -999,6 +1010,15 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
 static void fx_require_option(const char *lib) {
   if (lib[0] == '/' || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
   else fx_require_lib(lib);
+}
+
+/* The file at path itself, once, as a require runs a file: no .rb joins
+   the path. --irb of a binary with IRB loads its main file so, whose name
+   can end with no .rb (main.c). */
+static void fx_require_exact(const char *path) {
+  char *real = fx_real_path(path);
+  if (!real) sp_raise_load_error(path);
+  fx_load_once(real, NULL);
 }
 
 #undef FX_IS

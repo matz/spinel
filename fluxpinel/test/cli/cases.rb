@@ -37,6 +37,8 @@ CLI_CASES = [
   { args: ["-Ilib", "-Iother", "-e", "p $LOAD_PATH.first(2).map { |d| File.basename(d) }"] },
   { args: ["-r", "./lib/greet.rb", "-e", "p Greet.hi"] },
   { args: ["-r./lib/greet", "args.rb", "x"] },
+  # TOPLEVEL_BINDING is there for a library of -r, and it is the scope of the main program
+  { args: ["-r./lib/top", "-e", "x = 1; p TOP.equal?(TOPLEVEL_BINDING), TOP.local_variable_get(:x)"] },
   # a library of $LOAD_PATH, by its name
   { args: ["-Ilib", "-rgreet", "-e", "p Greet.hi"] },
   { args: ["-I", "lib", "-e", "p require('greet'), require('greet.rb'), Greet.hi"] },

@@ -16,6 +16,14 @@ p File.readlines(helper).size, File.readlines(helper, chomp: true).first(2), Fil
 File.foreach(helper) { |line| print line.upcase }
 File.foreach("/@fluxpinel/app/sub/again.rb", chomp: true) { |line| p line.size }
 IO.foreach(helper) { |line| break p(line) }
+# a nil separator makes one record of the text, and an empty file has no
+# record with any separator
+empty = "/@fluxpinel/app/sub/empty.rb"
+p File.readlines(helper, nil).size, File.size(empty), File.read(empty), File.read(empty, 1)
+p File.readlines(empty), File.readlines(empty, nil)
+File.foreach(empty, nil) { |line| p line }
+# a read with a length is bytes
+p File.read(helper, 6).encoding, File.read(helper, nil, 7).encoding, File.read(helper).encoding
 [-> { File.read("/@fluxpinel/app/absent.rb") }, -> { File.readlines("/@fluxpinel/app/absent.rb") },
  -> { File.read(helper, -1) }, -> { File.read(helper, 1, -1) }].each do |read|
   read.call

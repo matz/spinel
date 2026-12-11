@@ -302,7 +302,11 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   frame of that one name: the scope of the call does not see it, as in
   CRuby. `local_variables` lists the frames from the newest, each name
   once. `dup` shares the frames and takes its own new ones from then on.
-  `TOPLEVEL_BINDING` is the scope of the main program. The default file of
+  `TOPLEVEL_BINDING` is the scope of the main program. The constant is
+  there before the libraries of `-r` load, so a library can read it. The
+  libraries load in the frame of the main program before its first
+  statement, and a backtrace does not name a top frame that has run no
+  statement. The default file of
   an eval names its call, `(eval at FILE:LINE)`, as CRuby's does; `__dir__`
   is nil in such an eval and `require_relative` has no base path.
 - **Lifetime.** The home frame is on the C stack. Each frame has a serial
@@ -582,7 +586,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     `read`, `binread`, `readlines` and `foreach`. A directory is a path
     with a file of the table below it. `writable?` answers false.
     `readlines` and `foreach` take a separator and `chomp:`, and no
-    limit.
+    limit. An empty file has no line, also with a nil separator. A
+    `read` with a length answers a binary String, as a read of the disk
+    does.
   - The table has no open file and no listing. `File.open`, `File.stat`
     and `Dir.glob` ask the disk, which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
@@ -1383,8 +1389,10 @@ program names its files with `require_relative`.
     table. They are at the end of `$LOAD_PATH`, in the place of the gem
     directories of the build (section 4.2).
   - With `FX_IRB_LIBS`, the binary reads one option. With `--irb` as
-    its first argument, it requires its main file and then starts IRB,
-    as `irb -r ./FILE.rb` does. `$0` is `irb`, so the part of the
+    its first argument, it loads its main file one time and then starts
+    IRB, as `irb -r ./FILE.rb` does. The binary loads the file by its
+    path in the table as it is, so the name of the file needs no `.rb`.
+    `$0` is `irb`, so the part of the
     program after a check `__FILE__ == $0` does not run. The arguments
     after `--irb` are options of IRB. Each other command line runs the
     program, as in a binary with no IRB.

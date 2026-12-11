@@ -6718,7 +6718,8 @@ static int ver_builtin_cside(Compiler *c, int cls, const char *name, int ar, int
   return builtin_method_table_has(bn) && !builtin_singleton(bn, name, BSG_ANY).any ? BCS_NO : BCS_UNKNOWN;
 }
 /* ct_undefined_at's ask of the record, once the chain it asks on (rcls) is known: the side of the call's own receiver
-   and the builtin self methods apart from it (self_known: builtin_self_method_known of the name, -1 to ask it here). */
+   and the builtin self methods apart from it (self_known: builtin_self_method_known of the name, -1 to ask it here;
+   `U.format`, a private method of a program's module, but not `Kernel.format`, whose own singleton answers it). */
 static int ct_undefined_in(Compiler *c, int id, int cls, int rcls, const char *name, unsigned flags, int mi, int self_known) {
   int sg = (flags & CT_CMETHOD) != 0;
   /* CT_OWN asks of the method the tables hold as cls's own (mi): for its
@@ -6733,7 +6734,8 @@ static int ct_undefined_in(Compiler *c, int id, int cls, int rcls, const char *n
   if (framed) elab_plan_leave(c);
   return none && !(nt_ref(c->nt, id, "receiver") >= 0 && !nt_int(c->nt, id, "self_call", 0) &&
                    (self_known >= 0 ? self_known : builtin_self_method_known(name, cm_self_kind(c, flags & CT_TOP ? -1 : cls))) &&
-                   !((flags & CT_CMETHOD) && elab_record_cmethod(c, cls, name)));
+                   !((flags & CT_CMETHOD) && elab_record_cmethod(c, cls, name)) &&
+                   !(sg && ver_builtin_cside(c, cls, name, ver_call_arity(c, id, rcls, sg, name, mi), nt_ref(c->nt, id, "block") >= 0) == BCS_YES));
 }
 static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi) {
   if (ct_builtin_reopen_undefined_at(c, id, cls, name, flags)) return 1;

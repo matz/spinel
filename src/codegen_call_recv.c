@@ -3145,27 +3145,6 @@ else {
     buf_printf(b, " _t%d; })", t);
     { *out = 1; return 1; }
   }
-  if (sp_streq(name, "clone") && argc == 1 &&
-      nt_kind(nt, argv[0]) == NK_KeywordHashNode) {
-    /* a real copy: arrays are mutable, so clone must not alias. The
-       freeze: keyword forces the frozen flag, or (nil) carries the
-       receiver's over; the plain dup and clone are builtin-op rows. */
-    int fz = -1;  /* -1: not a recognized keyword; -2: copy receiver's flag; 0/1: forced */
-    int fv = kwh_lookup(nt, argv[0], "freeze");
-    NodeKind fvk = nt_kind(nt, fv);
-    if (fvk == NK_FalseNode) fz = 0;
-    else if (fvk == NK_TrueNode) fz = 1;
-    else if (fvk == NK_NilNode) fz = -2;
-    if (fz != -1) {
-      int ts = ++g_tmp, td = ++g_tmp;
-      buf_printf(b, "({ sp_%sArray *_t%d = ", k, ts); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_%sArray *_t%d = sp_%sArray_dup(_t%d); ", k, td, k, ts);
-      if (fz == -2) buf_printf(b, "if (_t%d) _t%d->frozen = _t%d->frozen; ", ts, td, ts);
-      else buf_printf(b, "_t%d->frozen = %d; ", td, fz);
-      buf_printf(b, "_t%d; })", td);
-      { *out = 1; return 1; }
-    }
-  }
   if (sp_streq(name, "zip") && argc >= 1 && argc <= 16 && nt_ref(nt, id, "block") < 0) {
     /* recv.zip(b, c...) → [[recv[0],b[0],c[0],...], ...] as PolyArray of PolyArrays */
     int ta = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp, tpair = ++g_tmp;

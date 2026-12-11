@@ -1138,16 +1138,6 @@ sp_int sp_rational_idiv(sp_Rational a, sp_Rational b) {
     sp_raise_cls("RangeError", "Rational out of sp_int range");
   return (sp_int)q;
 }
-/* 10^e as a wide integer, raising RangeError past the sp_int range. */
-static sp_rat_wide sp_rat_pow10(uintptr_t e) {
-  sp_rat_wide r = 1;
-  for (uintptr_t i = 0; i < e; i++) {
-    if (r > (sp_rat_wide)INTPTR_MAX / 10)
-      sp_raise_cls("RangeError", "Rational out of sp_int range");
-    r *= 10;
-  }
-  return r;
-}
 /* Rational#round/#truncate with a precision: scale by 10^nd, round or chop to
    an integer, scale back. nd <= 0 yields an integer-valued Rational (den 1);
    codegen realizes the Integer class from the literal precision. */
@@ -1169,15 +1159,72 @@ sp_int sp_rational_round_i_mode(sp_Rational a, int md) {
   return sp_rational_round_i(a);
 }
 enum { SP_RAT_PREC_ROUND, SP_RAT_PREC_FLOOR, SP_RAT_PREC_CEIL, SP_RAT_PREC_TRUNC };
+/* n/d (d > 0) to an integer the way op rounds it, md the tie rule of a
+   round: in the wide type, as the scaled value need not fit an sp_Rational
+   (Rational(1, 10**18).round(-1) scales to 1/10**19, whose denominator
+   no sp_int holds, and the answer is 0) */
+static sp_rat_wide sp_rat_quot_wide(sp_rat_wide n, sp_rat_wide d, int op, int md) {
+  sp_rat_wide q = n / d, r = n % d;
+  if (r == 0 || op == SP_RAT_PREC_TRUNC) return q;
+  if (op == SP_RAT_PREC_FLOOR) return n < 0 ? q - 1 : q;
+  if (op == SP_RAT_PREC_CEIL) return n > 0 ? q + 1 : q;
+  sp_rat_wide ra = r < 0 ? -r : r, rem = d - ra;
+  if (ra > rem || (ra == rem && (md == 1 || (md == 0 && q % 2 != 0)))) q += n < 0 ? -1 : 1;
+  return q;
+}
+/* A precision whose power of ten passes sp_int, in Bignums: the answer may
+   still fit (Rational(1, 3).truncate(-20) is 0, Rational(1, 2).round(20) is
+   1/2). Past sizeof(sp_int) * 8 - 1 digits the answer is the one at that
+   many: a negative precision scales the value below 1/2 there, and a
+   positive one answers a whose denominator divides 10**e, else a
+   denominator no sp_int holds. */
+static sp_Rational sp_rational_prec_big(sp_Rational a, sp_int nd, uintptr_t e, int op, int md) {
+  if (e > sizeof(sp_int) * 8 - 1) e = sizeof(sp_int) * 8 - 1;
+  sp_Bigint *ten = sp_bigint_new_int(10); SP_GC_ROOT(ten);
+  sp_Bigint *p = sp_bigint_new_int(1); SP_GC_ROOT(p);
+  for (uintptr_t i = 0; i < e; i++) p = sp_bigint_mul(p, ten);
+  sp_Bigint *n = sp_bigint_new_int(a.num); SP_GC_ROOT(n);
+  sp_Bigint *d = sp_bigint_new_int(a.den); SP_GC_ROOT(d);
+  if (nd >= 0) n = sp_bigint_mul(n, p); else d = sp_bigint_mul(d, p);
+  sp_Bigint *q = sp_bigint_div(n, d); SP_GC_ROOT(q);   /* floors */
+  sp_Bigint *qd = sp_bigint_mul(q, d); SP_GC_ROOT(qd);
+  sp_Bigint *r = sp_bigint_sub(n, qd); SP_GC_ROOT(r);
+  int up = 0;
+  if (sp_bigint_sign(r) != 0) {
+    if (op == SP_RAT_PREC_CEIL) up = 1;
+    else if (op == SP_RAT_PREC_TRUNC) up = sp_bigint_sign(n) < 0;
+    else if (op == SP_RAT_PREC_ROUND) {
+      sp_Bigint *r2 = sp_bigint_add(r, r); SP_GC_ROOT(r2);
+      int c = sp_bigint_cmp(r2, d);
+      up = c > 0 || (c == 0 && (md == 1 ? sp_bigint_sign(n) > 0
+                                : md == 2 ? sp_bigint_sign(n) < 0
+                                          : !sp_bigint_even_p(q)));
+    }
+  }
+  if (up) q = sp_bigint_add(q, sp_bigint_new_int(1));
+  sp_Bigint *rn = q, *rd = sp_bigint_new_int(1); SP_GC_ROOT(rn); SP_GC_ROOT(rd);
+  if (nd < 0) rn = sp_bigint_mul(q, p);
+  else {
+    sp_Bigint *g = sp_bigint_gcd(q, p); SP_GC_ROOT(g);
+    rn = sp_bigint_div(q, g);
+    rd = sp_bigint_div(p, g);
+  }
+  if (sp_bigint_bit_length(rn) > (intptr_t)(sizeof(sp_int) * 8 - 1) ||
+      sp_bigint_bit_length(rd) > (intptr_t)(sizeof(sp_int) * 8 - 1))
+    sp_raise_cls("RangeError", "Rational out of sp_int range");
+  sp_Rational res;
+  res.num = (sp_int)sp_bigint_to_int(rn); res.den = (sp_int)sp_bigint_to_int(rd);
+  return res;
+}
 static sp_Rational sp_rational_prec_op(sp_Rational a, sp_int nd, int op, int md) {
   uintptr_t e = nd < 0 ? (uintptr_t)0 - (uintptr_t)nd : (uintptr_t)nd;
-  sp_rat_wide p = sp_rat_pow10(e);
-  sp_Rational s = nd >= 0 ? sp_rational_new_wide(SP_RAT_MUL(a.num, p), a.den)
-                          : sp_rational_new_wide(a.num, SP_RAT_MUL(a.den, p));
-  sp_int q = op == SP_RAT_PREC_ROUND ? sp_rational_round_i_mode(s, md)
-           : op == SP_RAT_PREC_FLOOR ? sp_rational_floor_i(s)
-           : op == SP_RAT_PREC_CEIL  ? sp_rational_ceil_i(s)
-                                     : s.num / s.den;   /* toward zero */
+  sp_rat_wide p = 1;
+  for (uintptr_t i = 0; i < e; i++) {
+    if (p > (sp_rat_wide)INTPTR_MAX / 10) return sp_rational_prec_big(a, nd, e, op, md);
+    p *= 10;
+  }
+  sp_rat_wide q = nd >= 0 ? sp_rat_quot_wide(SP_RAT_MUL(a.num, p), a.den, op, md)
+                          : sp_rat_quot_wide(a.num, SP_RAT_MUL(a.den, p), op, md);
   return nd >= 0 ? sp_rational_new_wide(q, p) : sp_rational_new_wide(SP_RAT_MUL(q, p), 1);
 }
 sp_Rational sp_rational_round_prec_mode(sp_Rational a, sp_int nd, int md) {

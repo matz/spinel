@@ -1,0 +1,18 @@
+RuntimeError
+{a: 1, b: 2}
+"can't add a new key into hash during iteration"
+{"x" => 1}
+"can't add a new key into hash during iteration"
+{1 => 2}
+{a: 10, b: 20}
+"can't add a new key into hash during iteration"
+{1 => "a", 2 => "b"}
+"out"
+:a
+{a: 10, b: 20, d: 4, e: 5, f: 6}
+"can't add a new key into hash during iteration"
+{a: 1}
+"can't add a new key into hash during iteration"
+{1 => :a, "s" => 2.0}
+"can't add a new key into hash during iteration"
+{a: 1}

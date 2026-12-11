@@ -7163,6 +7163,22 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
                       " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
       return 1;
     }
+    /* Two operands, one of them an object of the program's classes, whose
+       conversion runs its own code: both are taken first, boxed and held,
+       in source order (a conversion may change what the later argument
+       reads), and the runtime's reader (sp_poly_kernel_rational_v) then
+       converts them as CRuby does, a String's text read before an object's
+       #to_r runs. Not beside a Complex of known type, which has its own
+       arm, nor with an exception: keyword. */
+    if (!soft_convert_r && argc == 2 && (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) &&
+        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
+      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 0)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
+      return 1;
+    }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers
        the boxed Rational (infer types the call poly), big when it has to be:
        an sp_Rational cannot hold a Bignum's value. */

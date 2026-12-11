@@ -60,6 +60,14 @@ class Loud
   def to_r = (puts "to_r #{@n}"; Rational(@n, 1))
 end
 
+class BadR2
+  def to_r = (puts "to_r ran"; raise TypeError, "bad to_r")
+end
+
+class SetsDen
+  def to_r = ($den = 4; Rational(1, 1))
+end
+
 def try
   p yield
 rescue => e
@@ -120,3 +128,11 @@ try { Rational(2, NilR.new) }
 
 # the two operands convert left to right
 try { Rational(Loud.new(2), Loud.new(3)) }
+
+# a String operand is read before an object's #to_r runs
+try { Rational(BadR2.new, "invalid") }
+try { Rational("invalid", BadR2.new) }
+
+# both arguments are taken before either converts
+$den = 2
+try { Rational(SetsDen.new, $den) }

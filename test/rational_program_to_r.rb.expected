@@ -40,3 +40,6 @@ nil
 to_r 2
 to_r 3
 (2/3)
+[ArgumentError, "invalid value for convert(): \"invalid\""]
+[ArgumentError, "invalid value for convert(): \"invalid\""]
+(1/2)

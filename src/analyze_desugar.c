@@ -7777,7 +7777,7 @@ static int cvb_recv_kind(NodeKind k) {
 static int cvb_class_unanswered(Compiler *c, const char *m) {
   int ncc = 0;
   comp_cmethod_candidates(c, m, &ncc);
-  return ncc == 0 && !builtin_object_method_known(m) && !builtin_method_answers("Class", m, 0, 0);
+  return ncc == 0 && !builtin_object_method_known(m) && !builtin_method_answers("Class", m, 0);
 }
 /* A Module reflection the dispatch of a class value lacks: a boxed one's
    has no singleton_class? or singleton_methods, a Class-typed one's no
@@ -41118,7 +41118,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) ||
-        builtin_method_answers("Module", nm, 0, 0) ||
+        builtin_method_answers("Module", nm, 0) ||
         builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm)) continue;
     /* (a name Class answers, new, allocate and superclass among them, or a builtin class's own: a class answers it,
        a module, which is no Class, does not, and where every value of the program's is a module its hook does) */
@@ -41127,7 +41127,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       int k = m - nc;
       all_mod = k >= 0 && k < nc && comp_class_is_module(c, &c->classes[k]);
     }
-    if (!all_mod && (builtin_method_answers("Class", nm, 0, 0) || builtin_cmethod_name_any(nm))) continue;
+    if (!all_mod && (builtin_method_answers("Class", nm, 0) || builtin_cmethod_name_any(nm))) continue;
     if (rs->bv) {
       int bok = !cls_bk_has(rs, CLS_BK_OTHER);
       for (int q = 0; bok && q < CORE_N; q++) {

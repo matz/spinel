@@ -8200,7 +8200,7 @@ int cplan_class_value_presence_mask(Compiler *c, int id, const char *qm, int mas
        where the program defines none of the name on it) */
     if (uni && out->n > nb && out->arm[out->n - 1].ans == PRA_YES && c->classes[k].name &&
         is_builtin_class_name(c->classes[k].name) && !comp_class_is_module(c, &c->classes[k]) &&
-        builtin_singleton_undefines(c->classes[k].name, qm)) {
+        builtin_singleton(c->classes[k].name, qm, BSG_CHAIN).undefines) {
       CplanPresence upr;
       if (cplan_presence(c, id, k, CT_CMETHOD, qm, &upr) == PR_ABSENT) out->arm[out->n - 1].ans = PRA_NO;
     }
@@ -11404,7 +11404,7 @@ static int cu_name_absent(Compiler *c, int id, const char *cls, int ci, const ch
      libraries the program loads: the json or bigdecimal methods a require
      adds) is there whatever the program defines */
   const char *tcls = ci >= 0 ? cu_class_root(c, ci) : cls;
-  if (tcls && builtin_method_answers(tcls, name, 0, 1)) return 0;
+  if (tcls && builtin_method_answers(tcls, name, 1)) return 0;
   /* a define_method, alias_method or attr_* of a name the program computes
      adds names the record cannot list */
   if (an_prog_meta_by_value()) return 0;
@@ -11471,9 +11471,9 @@ static CplanUnrouted cu_lookup_by_name(Compiler *c, int id, const char *name, in
 static int cu_class_value_vis(int mod, const char *root, const char *name, int any_vis, const char **own, int *sep) {
   int v = core_method_vis(mod ? "Module" : "Class", name, 1, own);
   if (!root) return v;
-  if ((v <= 0 || (v != 1 && !any_vis)) && builtin_method_answers(root, name, 1, 1)) { *own = root; *sep = '.'; return 1; }
+  if ((v <= 0 || (v != 1 && !any_vis)) && builtin_singleton(root, name, BSG_CERTAIN).certain) { *own = root; *sep = '.'; return 1; }
   /* what Class or Module has, the lookup may not reach */
-  return v > 0 && !builtin_method_answers(root, name, 1, 0) ? 0 : v;
+  return v > 0 && !builtin_singleton(root, name, BSG_ANY).any ? 0 : v;
 }
 /* See call_plan.h. */
 int cplan_class_builtin_has(Compiler *c, int ci, const char *name) {
@@ -11639,7 +11639,7 @@ CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *
   /* the method CRuby calls on a class value: its class side's, ahead of
      Class's or Module's instance method of the name (Class.constants is
      Module.constants), under the class or module that has it */
-  const char *so = cside ? builtin_singleton_owner(cside, name) : NULL;
+  const char *so = cside ? builtin_singleton(cside, name, BSG_CHAIN).owner : NULL;
   snprintf(owner, cap, "%s%c%s", so ? so : own, so ? '.' : sep, name);
   return CU_GAP;
 }
@@ -21365,7 +21365,7 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
        `module Enumerable`): the builtin's methods are still there */
     const char *mn = m >= 0 && m < c->nclasses ? c->classes[m].name :
       (nt_is_const_ref_kind(rk)) ? nt_str(c->nt, r, "name") : NULL;
-    if (mn && builtin_method_answers(mn, name, 0, certain)) { found = 1; break; }
+    if (mn && builtin_method_answers(mn, name, certain)) { found = 1; break; }
     if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
   }
   while (top > 0 && !found) {
@@ -21379,7 +21379,7 @@ static int other_mixins_answer(Compiler *c, int k, int sg, const char *name, int
       int m = mx[j].mod;
       const char *mn = m >= 0 && m < c->nclasses ? c->classes[m].name :
         (nt_is_const_ref_kind(rk)) ? nt_str(c->nt, r, "name") : NULL;
-      if (mn && builtin_method_answers(mn, name, 0, certain)) { found = 1; break; }
+      if (mn && builtin_method_answers(mn, name, certain)) { found = 1; break; }
       if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
     }
   }
@@ -21426,6 +21426,13 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
 int cplan_other_answers(Compiler *c, int cls, int sg, const char *name, int certain) {
   return other_answers(c, cls, sg, name, certain, 1);
 }
+/* (CRuby's table answer for builtin cn's own side: the instance methods, or with sg the class side as the record of its
+   singleton gives it, public in the libraries required when certain) */
+static int other_table_answers(const char *cn, const char *name, int sg, int certain) {
+  if (!sg) return builtin_method_answers(cn, name, certain);
+  BuiltinSingleton bs = builtin_singleton(cn, name, certain ? BSG_CERTAIN : BSG_ANY);
+  return certain ? bs.certain : bs.any;
+}
 /* (own_reader 0: not cls's own reader, a version of the history the asker stands for, ver_named_kind) */
 static int other_answers(Compiler *c, int cls, int sg, const char *name, int certain, int own_reader) {
   int root = cls, mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]);
@@ -21441,17 +21448,17 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
      raises NoMethodError, where CRuby runs the builtin no-op and answers nil.
      Its home is an else kind that runs the builtin no-op.) */
   int tab = !(certain && is_definition_hook_name(name));
-  if (cls < 0) return tab && builtin_method_answers("Object", name, 0, certain);
+  if (cls < 0) return tab && builtin_method_answers("Object", name, certain);
   if (mod) {
-    if (tab && builtin_method_answers(sg ? "Module" : "Object", name, 0, certain)) return 1;
+    if (tab && builtin_method_answers(sg ? "Module" : "Object", name, certain)) return 1;
   }
   else {
     const char *rn = other_builtin_root(c, cls, &root);
-    if ((tab && builtin_method_answers(rn, name, sg, certain)) || builtin_class_id_answers(class_builtin_parent(c, root), name, sg)) return 1;
+    if ((tab && other_table_answers(rn, name, sg, certain)) || builtin_class_id_answers(class_builtin_parent(c, root), name, sg)) return 1;
   }
   for (int k = cls; k >= 0; k = other_super(c, k)) {
     /* (a `class Class` reopening is registered as the module Class__reopen) */
-    if ((tab && builtin_method_answers(k == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[k].name, name, sg, certain)) ||
+    if ((tab && other_table_answers(k == comp_core_class(c, CORE_CLASS_REOPEN) ? "Class" : c->classes[k].name, name, sg, certain)) ||
         (tab && other_mixins_answer(c, k, sg, name, certain))) return 1;
   }
   if (sg) return elab_record_cmethod(c, cls, name);
@@ -25272,7 +25279,7 @@ int cplan_is_enum_cursor_name(const char *n) {
 int cplan_builtin_class_lacks_cmethod(Compiler *c, int k, const char *qm) {
   const char *n = c->classes[k].name;
   return n && is_builtin_class_name(n) && !comp_class_is_module(c, &c->classes[k]) &&
-         builtin_singleton_undefines(n, qm) && call_target(c, -1, k, qm, CT_CMETHOD, NULL) < 0;
+         builtin_singleton(n, qm, BSG_CHAIN).undefines && call_target(c, -1, k, qm, CT_CMETHOD, NULL) < 0;
 }
 
 CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
@@ -25426,7 +25433,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     int own = comp_builtin_class_named(c, "Time");
     yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1) &&
           (vis == 1 || (vis > 1 && include_all) ||
-           (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 0, 1)));
+           (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 1)));
     resolved = 1;
   }
   if (!resolved) {
@@ -25443,7 +25450,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       else if (!resolved && rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
           class_object_universal_method(qm) &&
           !(class_only_method(qm) && is_builtin_module_name(rcn))) {
-        resolved = 1; yes = !builtin_singleton_undefines(rcn, qm);
+        resolved = 1; yes = !builtin_singleton(rcn, qm, BSG_CHAIN).undefines;
       }
       else if (!resolved && rcn && ci < 0 && sp_streq(rcn, "Symbol") &&
                sp_streq(qm, "all_symbols")) { resolved = 1; yes = 1; }

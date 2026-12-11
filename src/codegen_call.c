@@ -2426,7 +2426,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
                         !is_class_eval_family(name) && !is_define_method_name(name) &&
                         !is_new_name(name) &&
-                        builtin_method_answers("Object", name, 1, 0) &&
+                        builtin_singleton("Object", name, BSG_ANY).any &&
                         !cls_side_program_answers(c, id, name);
   if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
@@ -2437,7 +2437,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
      and the Hash emitter answered `empty?` and `none?` on the class value
      (its conversion of a Class is NULL, "empty"): `String.send(:empty?)`
      was true where CRuby raises NoMethodError. */
-  if (!builtin_method_answers("Object", name, 1, 0) && !cls_side_program_answers(c, id, name)) return 0;
+  if (!builtin_singleton("Object", name, BSG_ANY).any && !cls_side_program_answers(c, id, name)) return 0;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) return 0;
     if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_as_ty(c, argv[a]) != atmp_ty[a]) return 0;
@@ -23993,7 +23993,7 @@ static void class_only_names_term(Compiler *c, int k, const char *cls, Buf *b) {
   for (int u = 0; class_object_universal_name(u); u++) {
     const char *nm = class_object_universal_name(u);
     if (!class_only_method(nm)) continue;
-    if (k >= 0 ? cplan_builtin_class_lacks_cmethod(c, k, nm) : (cls && builtin_singleton_undefines(cls, nm))) continue;
+    if (k >= 0 ? cplan_builtin_class_lacks_cmethod(c, k, nm) : (cls && builtin_singleton(cls, nm, BSG_CHAIN).undefines)) continue;
     buf_puts(&l, "\""); emit_c_escaped(&l, nm); buf_puts(&l, "\", ");
   }
   if (l.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", l.p);
@@ -24080,7 +24080,7 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
       int lacks = 0;
       for (int u = 0; br->id && (br->flags & BC_CLASS) && class_object_universal_name(u) && !lacks; u++)
         lacks = class_only_method(class_object_universal_name(u)) &&
-                builtin_singleton_undefines(br->name, class_object_universal_name(u));
+                builtin_singleton(br->name, class_object_universal_name(u), BSG_CHAIN).undefines;
       if (!lacks) continue;
       buf_printf(b, " case %d: r = ", br->id);
       class_only_names_term(c, -1, br->name, b);
@@ -26401,7 +26401,7 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
          operand, not a failed coerce */
       const char *ncls = nrt == TY_FLOAT ? "Float" : nrt == TY_RATIONAL ? "Rational" :
                          nrt == TY_COMPLEX ? "Complex" : "Integer";
-      if (hit && !builtin_method_answers(ncls, nn, 0, 0)) hit = 0;
+      if (hit && !builtin_method_answers(ncls, nn, 0)) hit = 0;
       /* A literal that is not a number where one is wanted. nil is the
          zero-coercion case (#3883); a String, Symbol or container is the
          "can't be coerced" one (#3862). clamp takes nil for an OPEN side, so

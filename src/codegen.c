@@ -7272,6 +7272,37 @@ static size_t frame_prev_code(const char *p, size_t lo, size_t i) {
     return b;
   }
 }
+/* Is the statement expression whose `(` is at o an operand that may not run:
+   one after a `?`, `:`, `&&` or `||` of its statement, at its own depth or
+   an enclosing one? Read back to the statement's start (a `;`, or the `{`
+   of the block it is in). A statement longer than FRAME_SEXPR_SCAN before
+   it is taken as one: it may take no new slot, which costs a root's push
+   and pop, where a scan per operand of a long expression (an Array
+   literal of thousands) would be the square of its length. */
+#define FRAME_SEXPR_SCAN 4096
+static int frame_sexpr_conditional(const char *p, size_t lo, size_t o) {
+  int lv = 0, capped = o - lo > FRAME_SEXPR_SCAN;
+  if (capped) lo = o - FRAME_SEXPR_SCAN;
+  for (size_t q = o; q > lo; ) {
+    char x = p[--q];
+    if (x == '"' || x == '\'') {
+      while (q > lo && !(p[q - 1] == x && (q - 1 == lo || p[q - 2] != '\\'))) q--;
+      if (q > lo) q--;
+      continue;
+    }
+    if (x == ')' || x == ']' || x == '}') { lv++; continue; }
+    if (x == '(' || x == '[' || x == '{') {
+      if (lv) { lv--; continue; }
+      if (x == '{') return 0;
+      continue;
+    }
+    if (lv) continue;
+    if (x == ';') return 0;
+    if (x == '?' || x == ':') return 1;
+    if ((x == '&' || x == '|') && q > lo && p[q - 1] == x) return 1;
+  }
+  return capped;
+}
 /* Is the `break` or `continue` spanning i..k its block's last statement, run
    whenever control reaches it: after a statement's end (`;`, `{` or `}`, over
    spaces and preprocessor lines), its `;` followed by the block's `}`? A
@@ -7425,7 +7456,8 @@ enum { GC_NO_FRAME, GC_FRAME, GC_FRAME_WITH_CONTEXT };
    frame is zeroed in full on every call, so a slot past the ones the
    function's own values need (base_peak) is a cost every call pays: it is
    taken only for a root inside a loop the function runs on every call
-   (one under no `if`, `else` or `case` arm), whose push and pop it saves on
+   (one under no `if`, `else` or `case` arm, nor in an operand of a `?:`,
+   `&&` or `||`), whose push and pop it saves on
    every pass. A function whose frame grows keeps its other roots
    (ptr_slots 3), and one whose frame grows with no such loop slot keeps
    them all. (ptr_slots 2: a dry run that answers base_peak.) */
@@ -7459,8 +7491,9 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
   unsigned char sexpr[FRAME_DEPTH_MAX];
   /* (inloop: the scope is the braced body of a loop the function runs on
      every call, or inside one; every: the scope runs on every call -- a
-     plain block, a statement expression or a `do { } while (0)` body in
-     one that does; open_src: where its `{` is; jlast: frame_scope_last_jump's
+     plain block, a statement expression no `?:`, `&&` or `||` may skip
+     (frame_sexpr_conditional) or a `do { } while (0)` body in one that
+     does; open_src: where its `{` is; jlast: frame_scope_last_jump's
      answer for it, once asked (jknown); trail_at: its closing
      break/continue, the clear goes before; guarded: the scope is a setjmp's
      guarded arm or inside one -- a longjmp leaves it from any call, past
@@ -7494,7 +7527,8 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
         char pc = pb > ins ? p[pb - 1] : ';';
         int isloop = i == loop_open;
         every[depth] = !isloop && every[depth - 1] &&
-                       (i == once_open || pc == '(' || pc == ';' || pc == '{' || pc == '}');
+                       (i == once_open || pc == ';' || pc == '{' || pc == '}' ||
+                        (pc == '(' && !frame_sexpr_conditional(p, ins, pb - 1)));
         inloop[depth] = inloop[depth - 1] || (isloop && every[depth - 1]);
         open_src[depth] = i; jknown[depth] = 0; trail_at[depth] = (size_t)-1;
         guarded[depth] = guarded[depth - 1] || i == guard_open;

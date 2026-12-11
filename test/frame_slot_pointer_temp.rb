@@ -113,6 +113,14 @@ def cold_loop(i, a)
 end
 p (0...5).sum { |i| cold_loop(i, []) } + cold_loop(-2, [])
 
+# Nor a loop in an arm of a conditional expression: it too runs only on
+# the calls that take the arm.
+def tern_loop(i, a)
+  n = i < 0 ? 2.times { |k| a << pick(k - i).nx.nx.label } : 0
+  a.size + i + n
+end
+p (0...5).sum { |i| tern_loop(i, []) } + tern_loop(-2, [])
+
 # A raise leaves a rescued body by a longjmp from any call in it, past
 # where a slot would be cleared: there a root stays a root, which the
 # landing drops (a slot would keep the object through the rescue body).

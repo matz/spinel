@@ -72,6 +72,7 @@ int method_recv_nodes(Compiler *c, int recv, int **out);
 int proc_to_proc_method_nodes(Compiler *c, int recv, int **out);
 int local_sole_range_node(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
+int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
 /* (borrowed: an edit that changes the table's version or count, followed by
@@ -217,6 +218,14 @@ int an_user_ret_disagrees(Compiler *c, const char *name, TyKind want);
    nil (a counted directive past the end of the String)? */
 int an_unpack_lit_may_pad(const NodeTable *nt, int arg);
 TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
+/* analyze_infer.c: what call `id` of `name` answers on an object of a class
+   that has no method of the name while classes below it do (#4023's
+   dispatch): the join of the plain returns of the arms the dispatch runs;
+   TY_POLY for a name a builtin or Object answers, or an arm that is no plain
+   method or may answer nil; TY_UNKNOWN while an arm is untyped and
+   inference is optimistic */
+TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name);
+void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
@@ -416,6 +425,10 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self);
 /* a define_method or attr_* on self in scope s whose self is an object no method of the program's answers it on:
    CRuby's NoMethodError, defining nothing */
 int an_object_definer_missing(Compiler *c, int call, const Scope *s);
+int dsm_memo_form(const Compiler *c, int call, int d, int body);   /* a define_singleton_method replacing the module method it stands in */
+const char *dsm_memo_name(const char *nm);
+int dsm_memo_call(const Compiler *c, int si);
+int dsm_memo_companion(Compiler *c, int si);
 int an_block_captures(const NodeTable *nt, int node, int level);
 void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
@@ -614,7 +627,7 @@ void cbi_lower_op_writes(NodeTable *nt, int node);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);
 void settle_mixin_aliases(Compiler *c);       /* an alias names the method in effect where it appears */
-void process_include_body(Compiler *c, int ci, int body_node);
+void process_include_body(Compiler *c, int ci, int body_node, int only_stmt);
 void register_includes(Compiler *c);
 int desugar_included_self_class(Compiler *c, int body, const char *cn);
 int desugar_included_bare_builtin(Compiler *c, int body, const char *cn);
@@ -943,8 +956,10 @@ typedef struct {
 } MdGuardInfo;
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
-int elab_in_walk(const Compiler *c);
-int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name);
+int elab_point_repeats(Compiler *c, int node);
+int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p);
+int elab_node_in_unentered_deferred_file(Compiler *c, int node);
+int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p);
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
@@ -1324,6 +1339,7 @@ int desugar_dynamic_method(Compiler *c);
 int desugar_method_call_runtime_name(Compiler *c);
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
+void analyze_cond_reopens_and_hooks(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);
 int desugar_method_override_super(Compiler *c);
@@ -1425,8 +1441,10 @@ int desugar_respond_to_probe(Compiler *c);
 int desugar_call_op_write(Compiler *c, int settled);
 int desugar_program_name_op_write(Compiler *c);
 int desugar_gets_sets_lastline(Compiler *c);
+int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
 int desugar_match_last_line(Compiler *c);
+int desugar_print_last_line(Compiler *c);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_at(Compiler *c);
@@ -1713,6 +1731,7 @@ int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
 int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
 int kwh_only_spreads(const NodeTable *nt, int kwh);
 int subtree_reads_local(const NodeTable *nt, int id, const char *name);
+int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 int scope_refuses_keywords(Compiler *c, const Scope *m);
 const char *proc_param_name(Compiler *c, int create, int idx);
 int proc_opt_count(Compiler *c, int create);

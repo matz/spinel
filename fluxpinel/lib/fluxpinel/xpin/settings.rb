@@ -1,10 +1,10 @@
 # settings.rb -- the section [fluxpinel] of spin.toml.
 #
 #   [fluxpinel]
-#   aot = "lib/aot.rb"       # the file that spinel compiles
-#   main = "App.main"        # the method where a native program starts
-#   on_stale = "interpret"   # what `xpin run` does with an old native part
-#   notice = "on"            # "off": `xpin run` does not tell what it does
+#   native_root = "lib/native.rb"  # the file where the native part starts
+#   main = "App.main"              # the method where a native program starts
+#   on_stale = "interpret"         # what `xpin run` does with an old native part
+#   notice = "on"                  # "off": `xpin run` does not tell what it does
 #
 # Each value is a string. spin reads the other sections of the file. This
 # reader looks at one more thing only: whether [dependencies] has a line.
@@ -12,12 +12,12 @@
 module Fluxpinel
   module Xpin
     class Settings
-      KEYS = %w[aot main on_stale notice].freeze
+      KEYS = %w[native_root main on_stale notice].freeze
       ON_STALE = %w[interpret build ask].freeze
       NOTICE = %w[on off].freeze
       MAIN = /\A[A-Z]\w*(::[A-Z]\w*)*\.[a-z_]\w*[?!]?\z/
 
-      attr_reader :path, :aot, :main, :on_stale
+      attr_reader :path, :native_root, :main, :on_stale
 
       # `xpin run` tells what it does with an old native part
       def notice?
@@ -68,7 +68,7 @@ module Fluxpinel
 
       def initialize(path, values)
         @path = path
-        @aot = values["aot"]
+        @native_root = values["native_root"]
         @main = values["main"]
         @on_stale = values["on_stale"] || "interpret"
         @notice = (values["notice"] || "on") == "on"
@@ -82,7 +82,7 @@ module Fluxpinel
         unless ON_STALE.include?(@on_stale)
           raise Failure, "#{path}: on_stale is not one of #{ON_STALE.join(', ')}"
         end
-        raise Failure, "#{path}: main needs aot, the file that has the method" if @main && !@aot
+        raise Failure, "#{path}: main needs native_root, the file that has the method" if @main && !@native_root
       end
     end
   end

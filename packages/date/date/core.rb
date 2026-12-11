@@ -1595,7 +1595,8 @@ class Date
     if instance_of?(Date)
       "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} 00:00:00 #{y_s}"
     else
-      "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{PAD2[internal_hour]}:#{PAD2[internal_min]}:#{PAD2[internal_sec]} #{y_s}"
+      pad2 = Date.__send__(:sp_pad2)
+      "#{ABBR_DAYNAMES[w]} #{ABBR_MONTHNAMES[@month]} #{d_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} #{y_s}"
     end
   end
   alias_method :ctime, :asctime
@@ -1626,9 +1627,10 @@ class Date
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
     if instance_of?(Date)
-      "#{ABBR_DAYNAMES[w]}, #{@day}#{RFC_MON_SPACE[@month]}#{y_s} 00:00:00 +0000"
+      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} 00:00:00 +0000"
     else
-      "#{ABBR_DAYNAMES[w]}, #{@day}#{RFC_MON_SPACE[@month]}#{y_s} #{PAD2[internal_hour]}:#{PAD2[internal_min]}:#{PAD2[internal_sec]} +0000"
+      pad2 = Date.__send__(:sp_pad2)
+      "#{ABBR_DAYNAMES[w]}, #{@day} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} +0000"
     end
   end
   alias_method :rfc822, :rfc2822
@@ -1646,10 +1648,11 @@ class Date
     w = (@jd + 1) % 7
     y = @year
     y_s = y >= 1000 ? y.to_s : (y >= 0 ? format('%04d', y) : format('-%04d', -y))
+    pad2 = Date.__send__(:sp_pad2)
     if instance_of?(Date)
-      "#{ABBR_DAYNAMES[w]}, #{PAD2[@day]}#{RFC_MON_SPACE[@month]}#{y_s} 00:00:00 GMT"
+      "#{ABBR_DAYNAMES[w]}, #{pad2[@day]} #{ABBR_MONTHNAMES[@month]} #{y_s} 00:00:00 GMT"
     else
-      "#{ABBR_DAYNAMES[w]}, #{PAD2[@day]}#{RFC_MON_SPACE[@month]}#{y_s} #{PAD2[internal_hour]}:#{PAD2[internal_min]}:#{PAD2[internal_sec]} GMT"
+      "#{ABBR_DAYNAMES[w]}, #{pad2[@day]} #{ABBR_MONTHNAMES[@month]} #{y_s} #{pad2[internal_hour]}:#{pad2[internal_min]}:#{pad2[internal_sec]} GMT"
     end
   end
 
@@ -1666,17 +1669,18 @@ class Date
     jd = @jd
     m = @month
     d = @day
-    md = "#{PAD2[m]}.#{PAD2[d]}"
+    pad2 = Date.__send__(:sp_pad2)
+    md = "#{pad2[m]}.#{pad2[d]}"
     if jd >= 2458605       # Reiwa (2019-05-01)
-      "R#{PAD2[@year - 2018]}.#{md}"
+      "R#{pad2[@year - 2018]}.#{md}"
     elsif jd >= 2447535    # Heisei (1989-01-08)
-      "H#{PAD2[@year - 1988]}.#{md}"
+      "H#{pad2[@year - 1988]}.#{md}"
     elsif jd >= 2424875    # Showa (1926-12-25)
-      "S#{PAD2[@year - 1925]}.#{md}"
+      "S#{pad2[@year - 1925]}.#{md}"
     elsif jd >= 2419614    # Taisho (1912-07-30)
-      "T#{PAD2[@year - 1911]}.#{md}"
+      "T#{pad2[@year - 1911]}.#{md}"
     elsif jd >= 2405160    # Meiji (1873-01-01)
-      "M#{PAD2[@year - 1867]}.#{md}"
+      "M#{pad2[@year - 1867]}.#{md}"
     else
       to_s
     end
@@ -1693,15 +1697,16 @@ class Date
   #
   def to_s
     internal_civil
-    suffix = MONTH_DAY_SUFFIX[@month][@day]
     y = @year
+    m = @month
+    d = @day
     if y >= 1000
       # Fast path: 4-digit year needs no zero-padding (most common case).
-      y.to_s << suffix
+      "#{y}-#{m < 10 ? '0' : ''}#{m}-#{d < 10 ? '0' : ''}#{d}"
     elsif y >= 0
-      format('%04d', y) << suffix
+      format('%04d-%02d-%02d', y, m, d)
     else
-      format('-%04d', -y) << suffix
+      format('-%04d-%02d-%02d', -y, m, d)
     end
   end
 

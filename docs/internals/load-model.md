@@ -649,12 +649,13 @@ gathers (`lr_body_names_read`), so each ask is a lookup:
 - any body word in a program that defines `method_missing` or
   `respond_to_missing?`: the entry's else arm and the presence readers
   answer from the table there;
-- a word or a non-public def in a body whose own calls may reach a send,
-  a super, a yield, an eval or a definition form, itself or through a
-  method of the program it calls (`lr_body_followed`, read from the tree
-  alone: `lr_body_defines` with `LR_DEFINES_TREE`, where every def and
-  word counts as followed, so the answer is the same while the walk
-  records and after it): the readers those calls reach answer from the
+- a word or a non-public def in a body whose own calls may reach a dynamic
+  send, an unfollowable super, a yield, an eval or an unfollowed definition
+  form, itself or through a method of the program it calls (`lr_body_followed`,
+  read from the tree alone: `lr_call_node_defines` / `lr_body_defines` with
+  `LR_DEFINES_TREE`, unwrapping literal `send` and followable `super`, where
+  every def and word counts as followed, so the answer is the same while the
+  walk records and after it): the readers those calls reach answer from the
   start, where a version would be its own visibility before CRuby has the
   method;
 - a word or a non-public def in a class method a call may run on a
@@ -978,7 +979,7 @@ followed too (`lr_block_eval`): it runs its block once with the class for
 self, so what it defines is what its block holds, a def there being the
 body's version under the conditions around the call. These still make the
 body's calls opaque, and the reader answers from the start: a reader reached
-through `super`, a literal `send` or `public_send`, or a Proc kept in a
+through an unfollowable `super`, a dynamic `send`, or a Proc kept in a
 constant; a reader that makes a lambda, or takes a block and calls it; a
 body that passes its block on to the reader (`look(&b)`); and a body that
 calls itself.
@@ -1230,7 +1231,7 @@ its later definitions (the raise rescued), one that calls back into code of
 another region before them, or an autoload of a constant already defined,
 which never loads its file. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
-compile it refuses by name (`prog_refuse_loads`, `prog_refuse_order`).
+compile it refuses by name (`prog_refuse_loads`).
 
 How the load stage's lowerings (`lower_run`, `src/analyze_lower.c`) and
 splices place the nodes they make in the record is described when that

@@ -1173,6 +1173,40 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \
 	if [ "$$(uname)" = Linux ] && ! $(SPINEL) "$$tmp/crypt.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (String#crypt does not link libcrypt)"; ok=0; fi; \
+	strip_flag="-Wl,-s"; if [ "$$(uname)" = Darwin ]; then strip_flag="-Wl,-S -Wl,-x"; fi; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/rel" >"$$tmp/rel.out" 2>&1 && \
+	  grep -qF -- "$$strip_flag" "$$tmp/ccwrap.args" && [ "$$("$$tmp/rel")" = "hello" ] || \
+	  { echo "cli-opts-test: FAIL (default release build did not strip symbols)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	for f in --debug -g --profile; do \
+	  : > "$$tmp/ccwrap.args"; \
+	  $(SPINEL) "$$f" --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/unstrip" >"$$tmp/rel.out" 2>&1 || \
+	    { echo "cli-opts-test: FAIL ($$f build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; continue; }; \
+	  for sf in $$strip_flag; do \
+	    if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	      echo "cli-opts-test: FAIL ($$f build should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	    fi; \
+	  done; \
+	done; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap '-g'" "$$tmp/hello.rb" -o "$$tmp/unstrip_q" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (quoted --cc '-g' build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (quoted --cc '-g' should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
+	printf 'module F; ffi_cflags "-g"; end\nputs "hello"\n' > "$$tmp/ffig.rb"; \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/ffig.rb" -o "$$tmp/unstrip_ffi" >"$$tmp/rel.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (ffi_cflags -g build failed)"; sed -n 1,3p "$$tmp/rel.out"; ok=0; }; \
+	for sf in $$strip_flag; do \
+	  if tr ' ' '\n' < "$$tmp/ccwrap.args" | grep -qxF -- "$$sf"; then \
+	    echo "cli-opts-test: FAIL (ffi_cflags -g should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
+	  fi; \
+	done; \
+	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
+	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "cli-opts-test: pass" || exit 1
 
@@ -1638,13 +1672,35 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 # stack's slow push, the write barrier's slow path and the mark (#10699).
 gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-gcnone.XXXXXX); ok=1; \
-	$(SPINEL) --gc=none test/gc_none_alloc.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	$(SPINEL) --gc=none test/gc_none_alloc.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook sp_mark_dyn_syms; do \
+	    grep -qw "$$s" "$$tmp/t.c" && { echo "gc-none-test: FAIL ($$s is still in the C)"; ok=0; }; \
+	  done; \
+	fi; \
+	$(SPINEL) --gc=none --profile test/gc_none_alloc.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" test/gc_none_alloc.rb.expected || { echo "gc-none-test: FAIL (output)"; diff test/gc_none_alloc.rb.expected "$$tmp/out" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
 	    for s in sp_gc_collect sp_gc_mark sp_gc_root_push_slow sp_gc_wb_slow sp_gc_pin_remembered_slow; do \
 	      nm "$$tmp/t" | grep -q " $$s$$" && { echo "gc-none-test: FAIL ($$s is still linked)"; ok=0; }; \
 	    done; \
+	  fi; \
+	fi; \
+	printf 'X = "hello"\nputs X\nputs 1000000000000000000000000000000\n' > "$$tmp/g.rb"; \
+	$(SPINEL) --gc=none "$$tmp/g.rb" -c --no-line-map -o "$$tmp/g.c" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum emit-c)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	if [ $$ok -eq 1 ]; then \
+	  for s in sp_mark_user_globals sp_gc_mark_globals_hook; do \
+	    grep -qw "$$s" "$$tmp/g.c" && { echo "gc-none-test: FAIL (const+bignum: $$s is still in the C)"; ok=0; }; \
+	  done; \
+	  $(SPINEL) --gc=none "$$tmp/g.rb" -o "$$tmp/g" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL (const+bignum compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	  if [ $$ok -eq 1 ]; then \
+	    printf 'hello\n1000000000000000000000000000000\n' > "$$tmp/g.expected"; \
+	    if ! $(TIMEOUT60) "$$tmp/g" > "$$tmp/g.out" 2>&1; then \
+	      echo "gc-none-test: FAIL (const+bignum run)"; cat "$$tmp/g.out"; ok=0; \
+	    elif ! cmp -s "$$tmp/g.out" "$$tmp/g.expected"; then \
+	      echo "gc-none-test: FAIL (const+bignum output)"; diff -u "$$tmp/g.expected" "$$tmp/g.out"; ok=0; \
+	    fi; \
 	  fi; \
 	fi; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi
@@ -1658,14 +1714,14 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 # with it defines none (no counters, no type-name table, no constructor).
 no-bigint-test: $(SPINEL) $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SPINEL_TIMEOUT)
 	@tmp=$$(mktemp -d /tmp/spinel-nobig.XXXXXX); ok=1; d=test/small-target; \
-	$(SPINEL) --no-bigint $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
+	$(SPINEL) --no-bigint --profile $$d/no_bigint_loop.rb -o "$$tmp/t" >"$$tmp/cc.out" 2>&1 || { echo "no-bigint-test: FAIL (compile)"; tail -5 "$$tmp/cc.out"; ok=0; }; \
 	if [ $$ok -eq 1 ]; then \
 	  $(TIMEOUT60) "$$tmp/t" > "$$tmp/out" 2>&1; cmp -s "$$tmp/out" $$d/no_bigint_loop.rb.expected || { echo "no-bigint-test: FAIL (output)"; diff $$d/no_bigint_loop.rb.expected "$$tmp/out" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \
 	    nm "$$tmp/t" | grep -q ' sp_bigint_' && { echo "no-bigint-test: FAIL (bigint runtime still linked)"; nm "$$tmp/t" | grep ' sp_bigint_' | head -3; ok=0; }; \
 	  fi; \
 	fi; \
-	$(SPINEL) --no-bigint $$d/no_bigint_boxed.rb -o "$$tmp/b" >"$$tmp/b.out" 2>&1 || { echo "no-bigint-test: FAIL (boxed: compile)"; tail -5 "$$tmp/b.out"; ok=0; }; \
+	$(SPINEL) --no-bigint --profile $$d/no_bigint_boxed.rb -o "$$tmp/b" >"$$tmp/b.out" 2>&1 || { echo "no-bigint-test: FAIL (boxed: compile)"; tail -5 "$$tmp/b.out"; ok=0; }; \
 	if [ -x "$$tmp/b" ]; then \
 	  $(TIMEOUT60) "$$tmp/b" > "$$tmp/bout" 2>&1; cmp -s "$$tmp/bout" $$d/no_bigint_boxed.rb.expected || { echo "no-bigint-test: FAIL (boxed: output)"; diff $$d/no_bigint_boxed.rb.expected "$$tmp/bout" | head -5; ok=0; }; \
 	  if command -v nm >/dev/null 2>&1; then \

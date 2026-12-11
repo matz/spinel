@@ -3597,9 +3597,11 @@ int const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const 
 }
 /* const_get_resolve for the call id: R's mixins come before its superclass
    only where the record proves each ran before the call (no
-   ELAB_GAIN_INHERITED left unsettled). Else, where the two walks part, the
-   superclass walk's answer is kept: an include written after the call has
-   not run when it does. */
+   ELAB_GAIN_INHERITED left unsettled, or, where the ancestry as a whole is
+   not known because code the record cannot follow runs on R, every mixin
+   it holds placed before the call: elab_class_mixins_before). Else, where
+   the two walks part, the superclass walk's answer is kept: an include
+   written after the call has not run when it does. */
 const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, int *cls) {
   const char *k = const_get_resolve(c, rk, cgn, cls);
   if (id < 0 || rk < 0 || rk >= c->nclasses || !cgn || strstr(cgn, "::")) return k;
@@ -3609,6 +3611,7 @@ const char *const_get_resolve_at(Compiler *c, int id, int rk, const char *cgn, i
   g_cgr_superclass_only = 0;
   if (ocls == *cls && (ok == k || (ok && k && sp_streq(ok, k)))) return k;
   if (!(elab_class_unsettled(c, rk, ELAB_GAIN_INHERITED, id, 0) & ELAB_GAIN_INHERITED)) return k;
+  if (elab_class_mixins_before(c, rk, id)) return k;
   *cls = ocls;
   return ok;
 }
@@ -7804,8 +7807,11 @@ int call_user_yield_mi(Compiler *c, int id) {
    Returns -1 when the receiver has any other origin. `pure`: callers re-emit
    the endpoints at the use site, so both must be literals or constant reads;
    a caller that reads only the literal's shape (whether it has an end)
-   takes any. */
-static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
+   takes any. `scoped`: a write in a scope that cannot reach the read's local
+   (another def's, a required library's) is another local, and is passed
+   over; only one in the read's own scope, or in a define_method block whose
+   environment leads back to it (env_host), counts. */
+static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) {
   const NodeTable *nt = c->nt;
   if (recv < 0) return -1;
   NodeKind rk = nt_kind(nt, recv);
@@ -7829,6 +7835,15 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
       }
       continue;
     }
+    if (scoped) {
+      Scope *ws = comp_scope_of(c, w);
+      int reaches = 0;
+      for (int up = 0; ws && up <= c->nscopes && !reaches; up++) {
+        reaches = ws == sc;
+        ws = ws->env_host > 0 && ws->env_host <= c->nscopes ? &c->scopes[ws->env_host - 1] : NULL;
+      }
+      if (!reaches) continue;
+    }
     if (k != NK_LocalVariableWriteNode || comp_scope_of(c, w) != sc || val >= 0)
       return -1;
     val = nt_ref(nt, w, "value");
@@ -7847,9 +7862,11 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure) {
   }
   return val;
 }
-int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1); }
+int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1, 0); }
 /* ...whatever its endpoints, for a caller that reads only its shape */
-int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0); }
+int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 0); }
+/* ...passing over same-name locals of scopes that cannot reach it */
+int local_sole_range_scoped(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 1); }
 
 /* A method result (`.to_sym`, `.join`, ...) or a string/symbol interpolation
    produces a fresh value that need not appear anywhere as a source literal. */
@@ -8383,9 +8400,10 @@ static int tio_body_has_ivar(const NodeTable *nt, int node) {
   return 0;
 }
 
-/* Is bare top-level `include M1, ...` in the entry file eligible to be treated
-   as `Object.include(M1, ...)`: program modules only, no un-rewritten ivars,
-   no `included`/`append_features` hook, and no `autoload` call in the program? */
+/* Is bare top-level `include M1, ...` in an unconditionally loaded file
+   eligible to be treated as `Object.include(M1, ...)`: program modules only,
+   no un-rewritten ivars, no `included`/`append_features` hook, and no
+   `autoload` call in the program? */
 int toplevel_include_object_eligible(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 ||
@@ -9152,8 +9170,13 @@ int respond_to_missing_reaches(Compiler *c, int cls) {
 }
 /* See analyze_internal.h. */
 int respond_to_missing_answers(Compiler *c, int id, int cls) {
-  return respond_to_missing_defined(c) && !(id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "rtm_or", 0)) &&
-         respond_to_missing_reaches(c, cls);
+  if (!respond_to_missing_defined(c)) return 0;
+  if (id >= 0 && nt_kind(c->nt, id) == NK_CallNode) {
+    if (nt_int(c->nt, id, "rtm_or", 0)) return 0;
+    const char *nm = nt_str(c->nt, id, "name");
+    if (nm && (is_method_defined_query(nm) || is_instance_method_list(nm) || is_chain_method_list(nm))) return 0;
+  }
+  return respond_to_missing_reaches(c, cls);
 }
 /* Do def's parameters hold `...` (a ForwardingParameterNode as keyword_rest)? */
 int def_takes_forwarding(const NodeTable *nt, int def) {
@@ -9755,8 +9778,9 @@ int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out) {
 }
 
 static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
-  int outer = -1;
+  int outer = -1, root = n;
   for (int a = par[n]; a >= 0; a = par[a]) {
+    root = a;
     NodeKind k = nt_kind(nt, a);
     if (k == NK_DefNode || k == NK_LambdaNode || k == NK_PostExecutionNode) {
       outer = a;
@@ -9778,17 +9802,17 @@ static int md_deferred_owner(const NodeTable *nt, const int *par, int n) {
       outer = call;
     }
   }
-  return outer;
+  return nt_kind(nt, root) == NK_ProgramNode ? outer : -1;
 }
 
 static int md_in_deferred_body_before(Compiler *c, const NodeTable *nt, const int *par, int n, LoadPoint before_p) {
   int outer = md_deferred_owner(nt, par, n);
-  if (outer < 0) return 0;
+  if (outer < 0) return elab_node_in_unentered_deferred_file(c, n);
   /* A def, lambda, or block call whose own statement is strictly after
      `before_p` cannot have executed before the guard at `before_p`. */
   if (before_p.region >= 0 && nt_kind(nt, outer) != NK_PostExecutionNode) {
     LoadPoint op = elab_point_of(c, outer);
-    if (op.region < 0 && elab_in_walk(c)) return 0;
+    if (op.region < 0 && elab_walk_strictly_after(c, outer, before_p)) return 0;
     if (op.region >= 0 && elab_cmp(op, before_p) == PROG_AFTER) return 0;
   }
   return 1;
@@ -9816,7 +9840,8 @@ static int md_arg_may_match(const NodeTable *nt, int arg, const char *m, const c
 static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av, int ac,
                               const char *m, const char *base, const char *pred) {
   if (!cn) return 0;
-  if (is_mixin_call(cn)) return 1;
+  /* (not a call given keywords only, `Broadcasts.prepend(stream: …)`: include, extend and prepend take modules) */
+  if (is_mixin_call(cn)) return !(ac == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode);
   if (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
       sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") || sp_streq(cn, "instance_exec"))
     return ac > 0;
@@ -9838,6 +9863,59 @@ static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av
     for (int i = 0; i < ac; i++)
       if (md_arg_may_match(nt, av[i], m, base, pred)) return 1;
     return 0;
+  }
+  return 0;
+}
+
+/* Can an interpolated String or Symbol `node` produce `cand` at runtime?
+   Checks that `cand` contains every literal StringNode part in order, with
+   a leading literal anchored at index 0 and a trailing literal at the end
+   (e.g. `"#{name}="` cannot match any mutator or send-family name). */
+static int md_interp_can_be(const NodeTable *nt, int node, const char *cand) {
+  int pn = 0;
+  const int *parts = nt_arr(nt, node, "parts", &pn);
+  size_t cl = strlen(cand), pos = 0;
+  if (pn == 0) return cl == 0;
+  if (!parts) return 1;
+  for (int i = 0; i < pn; i++) {
+    if (nt_kind(nt, parts[i]) != NK_StringNode) continue;
+    const char *s = nt_str(nt, parts[i], "content");
+    if (!s) return 1;
+    size_t sl = strlen(s);
+    if (pn == 1) return sp_streq(s, cand);
+    if (i == 0) {
+      if (sl > cl || strncmp(cand, s, sl) != 0) return 0;
+      pos = sl;
+    } else if (i == pn - 1) {
+      if (sl > cl - pos || strcmp(cand + cl - sl, s) != 0) return 0;
+      pos = cl;
+    } else {
+      const char *f = strstr(cand + pos, s);
+      if (!f) return 0;
+      pos = (size_t)(f - cand) + sl;
+    }
+  }
+  return 1;
+}
+
+static int md_interp_send_may_hit(const NodeTable *nt, int arg0, const int *rest, int nrest,
+                                  int has_blk_arg, const char *m, const char *base, const char *pred) {
+  static const char *const cands[] = {
+    "send", "__send__", "public_send",
+    "include", "extend", "prepend",
+    "class_eval", "module_eval", "instance_eval",
+    "class_exec", "module_exec", "instance_exec",
+    "define_method", "define_singleton_method", "alias_method",
+    "remove_method", "undef_method",
+    "public", "private", "protected", "module_function",
+    "attr", "attr_reader", "attr_writer", "attr_accessor",
+    NULL
+  };
+  for (int i = 0; cands[i]; i++) {
+    if (!md_interp_can_be(nt, arg0, cands[i])) continue;
+    if (is_send_family(cands[i])) return 1;
+    if (has_blk_arg && is_eval_exec_family(cands[i])) return 1;
+    if (md_mutator_may_hit(nt, cands[i], rest, nrest, m, base, pred)) return 1;
   }
   return 0;
 }
@@ -9879,11 +9957,20 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, Lo
       return 1;
     if (is_send_family(cn)) {
       if (ac < 1) return 1;
-      const char *sn = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                     : nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (!sn || is_send_family(sn)) return 1;
-      if (md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
-      continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *sn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
+                     : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (sn) {
+        if (is_send_family(sn) || md_mutator_may_hit(nt, sn, av + 1, ac - 1, m, base, pred)) return 1;
+        continue;
+      }
+      if (ak == NK_InterpolatedStringNode || ak == NK_InterpolatedSymbolNode) {
+        int blk = nt_ref(nt, call, "block");
+        int has_blk_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode;
+        if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) return 1;
+        continue;
+      }
+      return 1;
     }
     if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred)) return 1;
   }

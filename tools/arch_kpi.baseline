@@ -2,7 +2,7 @@
 # Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).
 # Only lower these numbers; never raise them without explicit architectural justification.
 cg_infer_calls           35  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
-cg_comp_ntype           196  # comp_ntype() reads in codegen bypassing Repr
+cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
 cg_node_is_oint         202  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
 cg_call_target          383  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass         90  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef

@@ -19,7 +19,8 @@ program needs is the exception: codegen's scan passes recompute that just
 before emission, under "Program tables" below.) Analysis fills the tables
 below and, from them, the layers that answer codegen's questions: `repr_of` for how a value is laid out, the call plan and the
 builtin-op rows for what a call does, the class facts for which classes
-a value can hold. [architecture.md](architecture.md) lists every layer,
+a value can hold, and the operand-order record (`c->order`) for which
+operands run code or must be held ahead of a later sibling. [architecture.md](architecture.md) lists every layer,
 its entry points, and how a change that bypasses one looks in a diff.
 The tables are what those layers are built from; an emitter that reads
 a table to decide for itself is the old way.
@@ -92,7 +93,9 @@ each named in an `AN_PHASE` line, so `--timing` reports them one by one:
    [fixpoint-convergence.md](fixpoint-convergence.md) covers the round
    count and the cap.
 4. **Settle.** The post-fixpoint phases (procs, method backstops, late
-   widening, storage, value types) and reachability.
+   widening, storage, value types), reachability, and `operand_order`
+   (`order_facts_build` populating `c->order`, inspectable with
+   `--dump-order` / `--dump-order=all`).
 5. **Seal.** `repr_seal` makes the representation flags final; after it
    `repr_of` is a pure read. Analysis then types once each block body
    that codegen emits per poly arm (`an_arm_facts`).

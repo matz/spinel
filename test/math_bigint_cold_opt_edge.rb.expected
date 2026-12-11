@@ -1,0 +1,176 @@
+big[0] base=2 len=65 ok=true head=0 tail=1
+big[0] base=3 len=41 ok=true head=1 tail=1
+big[0] base=8 len=22 ok=true head=0 tail=2
+big[0] base=10 len=20 ok=true head=6 tail=1
+big[0] base=16 len=17 ok=true head=0 tail=1
+big[0] base=36 len=13 ok=true head=16 tail=3
+big[0] base=256 len=9 ok=true head=0 tail=1
+big[0] base=4294967296 len=3 ok=true head=0 tail=1
+big[0] base=1099511627776 len=2 ok=true head=0 tail=16777216
+big[0] base=8589934599 len=2 ok=true head=2147483662 tail=2147483646
+big[1] base=2 len=256 ok=true head=1 tail=1
+big[1] base=3 len=162 ok=true head=0 tail=1
+big[1] base=8 len=86 ok=true head=7 tail=1
+big[1] base=10 len=78 ok=true head=5 tail=1
+big[1] base=16 len=64 ok=true head=15 tail=15
+big[1] base=36 len=50 ok=true head=15 tail=6
+big[1] base=256 len=32 ok=true head=255 tail=255
+big[1] base=4294967296 len=8 ok=true head=4294967295 tail=4294967295
+big[1] base=1099511627776 len=7 ok=true head=1099511627775 tail=65535
+big[1] base=8589934599 len=8 ok=true head=302012406 tail=33554431
+big[2] base=2 len=167 ok=true head=0 tail=1
+big[2] base=3 len=105 ok=true head=1 tail=2
+big[2] base=8 len=56 ok=true head=0 tail=2
+big[2] base=10 len=51 ok=true head=0 tail=1
+big[2] base=16 len=42 ok=true head=0 tail=4
+big[2] base=36 len=33 ok=true head=28 tail=1
+big[2] base=256 len=21 ok=true head=0 tail=68
+big[2] base=4294967296 len=6 ok=true head=0 tail=68
+big[2] base=1099511627776 len=5 ok=true head=0 tail=68
+big[2] base=8589934599 len=6 ok=true head=5147971318 tail=2
+big[3] base=2 len=513 ok=true head=1 tail=1
+big[3] base=3 len=324 ok=true head=1 tail=1
+big[3] base=8 len=171 ok=true head=5 tail=4
+big[3] base=10 len=155 ok=true head=5 tail=1
+big[3] base=16 len=129 ok=true head=5 tail=1
+big[3] base=36 len=100 ok=true head=13 tail=1
+big[3] base=256 len=65 ok=true head=21 tail=1
+big[3] base=4294967296 len=17 ok=true head=123456789 tail=1
+big[3] base=1099511627776 len=13 ok=true head=123456789 tail=4294967296
+big[3] base=8589934599 len=16 ok=true head=3710349853 tail=131071
+big[4] base=2 len=60 ok=true head=0 tail=1
+big[4] base=3 len=38 ok=true head=1 tail=2
+big[4] base=8 len=20 ok=true head=0 tail=6
+big[4] base=10 len=19 ok=true head=0 tail=1
+big[4] base=16 len=15 ok=true head=0 tail=13
+big[4] base=36 len=12 ok=true head=28 tail=7
+big[4] base=256 len=8 ok=true head=0 tail=13
+big[4] base=4294967296 len=2 ok=true head=2808348672 tail=232830643
+big[4] base=1099511627776 len=2 ok=true head=771607494656 tail=909494
+big[4] base=8589934599 len=2 ok=true head=6288408721 tail=116415321
+big[5] base=2 len=90 ok=true head=0 tail=1
+big[5] base=3 len=57 ok=true head=1 tail=1
+big[5] base=8 len=30 ok=true head=0 tail=6
+big[5] base=10 len=28 ok=true head=0 tail=1
+big[5] base=16 len=23 ok=true head=0 tail=3
+big[5] base=36 len=18 ok=true head=28 tail=3
+big[5] base=256 len=12 ok=true head=0 tail=3
+big[5] base=4294967296 len=3 ok=true head=3892314112 tail=54210108
+big[5] base=1099511627776 len=3 ok=true head=261590351872 tail=827
+big[5] base=8589934599 len=3 ok=true head=3761976724 tail=13552527
+big[6] base=2 len=1 ok=true head=0 tail=0
+big[6] base=3 len=1 ok=true head=0 tail=0
+big[6] base=8 len=1 ok=true head=0 tail=0
+big[6] base=10 len=1 ok=true head=0 tail=0
+big[6] base=16 len=1 ok=true head=0 tail=0
+big[6] base=36 len=1 ok=true head=0 tail=0
+big[6] base=256 len=1 ok=true head=0 tail=0
+big[6] base=4294967296 len=1 ok=true head=0 tail=0
+big[6] base=1099511627776 len=1 ok=true head=0 tail=0
+big[6] base=8589934599 len=1 ok=true head=0 tail=0
+big[7] base=2 len=2101 ok=true head=1 tail=1
+big[7] base=3 len=1325 ok=true head=1 tail=2
+big[7] base=8 len=701 ok=true head=1 tail=1
+big[7] base=10 len=633 ok=true head=7 tail=1
+big[7] base=16 len=526 ok=true head=1 tail=1
+big[7] base=36 len=407 ok=true head=1 tail=2
+big[7] base=256 len=263 ok=true head=177 tail=16
+big[7] base=4294967296 len=66 ok=true head=987654321 tail=1048576
+big[7] base=1099511627776 len=53 ok=true head=987654321 tail=1048576
+big[7] base=8589934599 len=64 ok=true head=1574280130 tail=2097151
+big_digits_err(neg,1): DomainError
+big_digits_err(neg,-2): DomainError
+big_digits_err(pos,-2): ArgumentError negative radix
+big_digits_err(pos,1): ArgumentError invalid radix 1
+big_digits_err(pos,0): ArgumentError invalid radix 0
+c_pow_0: 1+0i
+c_pow_1: 0+1i
+c_pow_1e9: 1+0i
+c_pow_neg_1e9_1: true
+c_pow_1p1i_20: -1024+0i
+c_pow_1p1i_neg4: true re=-0.25 im=0.0
+c_pow_0_0: 1+0i
+c_pow_0_neg1: ZeroDivisionError
+c_pow_inf_0: 1+0i
+c_pow_inf_1: Infinity+0i
+c_pow_inf_2: Infinity+0.0i
+c_pow_inf_f1: Infinity+0.0i
+c_pow_2_1024: re=Infinity im=0.0
+c_pow_2_1025: re=Infinity im=0.0
+c_pow_2f_1024: Infinity+0.0i
+c_pow_2f_1025: Infinity+0.0i
+to_s(2): 0,1,-1,11111111,-11111111,111010110111100110100010101,-100000000000000000000000000000000000000000000000000000000000000,11111111111111111111111111111111111111111111111111111111111111,-1000000000000000000000000000000000000000000000000000000000000000
+to_s(4): 0,1,-1,3333,-3333,13112330310111,-10000000000000000000000000000000,3333333333333333333333333333333,-20000000000000000000000000000000
+to_s(8): 0,1,-1,377,-377,726746425,-400000000000000000000,377777777777777777777,-1000000000000000000000
+to_s(10): 0,1,-1,255,-255,123456789,-4611686018427387904,4611686018427387903,-9223372036854775808
+to_s(16): 0,1,-1,ff,-ff,75bcd15,-4000000000000000,3fffffffffffffff,-8000000000000000
+to_s(32): 0,1,-1,7v,-7v,3lnj8l,-4000000000000,3vvvvvvvvvvvv,-8000000000000
+to_s(36): 0,1,-1,73,-73,21i3v9,-z1ci99jj7474,z1ci99jj7473,-1y2p0ij32e8e8
+to_s_err(-2): invalid radix -2
+to_s_err(0): invalid radix 0
+to_s_err(1): invalid radix 1
+to_s_err(37): invalid radix 37
+bit_length: 0,1,0,1,7,8,7,8,62,62
+bit_length_poly: 0,1,0,1,7,8,7,8,62,62
+int_digits(0,2): 0
+int_digits(0,8): 0
+int_digits(0,10): 0
+int_digits(0,16): 0
+int_digits(0,36): 0
+int_digits(0,1000): 0
+int_digits(1,2): 1
+int_digits(1,8): 1
+int_digits(1,10): 1
+int_digits(1,16): 1
+int_digits(1,36): 1
+int_digits(1,1000): 1
+int_digits(123456,2): 0,0,0,0,0,0,1,0,0,1,0,0,0,1,1,1,1
+int_digits(123456,8): 0,0,1,1,6,3
+int_digits(123456,10): 6,5,4,3,2,1
+int_digits(123456,16): 0,4,2,14,1
+int_digits(123456,36): 12,9,23,2
+int_digits(123456,1000): 456,123
+int_digits(4611686018427387903,2): 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+int_digits(4611686018427387903,8): 7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,7,3
+int_digits(4611686018427387903,10): 3,0,9,7,8,3,7,2,4,8,1,0,6,8,6,1,1,6,4
+int_digits(4611686018427387903,16): 15,15,15,15,15,15,15,15,15,15,15,15,15,15,15,3
+int_digits(4611686018427387903,36): 3,7,4,7,19,19,9,9,18,12,1,35
+int_digits(4611686018427387903,1000): 903,387,427,18,686,611,4
+int_digits_err(-1,1): DomainError
+int_digits_err(-1,-2): DomainError
+int_digits_err(1,-2): ArgumentError negative radix
+int_digits_err(1,1): ArgumentError invalid radix 1
+int_digits_err(1,0): ArgumentError invalid radix 0
+glob_rec: sub,sub/a.rb,sub/deep,sub/deep/b.rb,sub/link_dir,target,target/inside.rb,top.txt
+glob_rec_rb: sub/a.rb,sub/deep/b.rb,target/inside.rb
+glob_dir_slash: sub/deep/,sub/link_dir/
+dir_entries: .,..,a.rb,deep,link_dir
+dir_read_match: true
+realpath_match: true
+join_short: a/b/c
+join_slashes: /a/b/c
+join_empty: /a/
+join_long: len=601 ok=true
+basename("/a/b/foo.rb",".rb"): "foo"
+basename("/a/b/foo.tar.gz",".*"): "foo.tar"
+basename("/a/b/.bashrc",".*"): ".bashrc"
+basename("/a/b/.bashrc.bak/",".*"): ".bashrc"
+basename("/",".*"): "/"
+basename("/","/"): "/"
+basename("///","/"): "/"
+basename("",".*"): ""
+basename("",".rb"): ""
+basename("/dir/.rb",".rb"): ".rb"
+basename("/dir/foo.",".*"): "foo"
+basename("/dir/foo.rb",".py"): "foo.rb"
+enc_u2b: true enc=ASCII-8BIT fresh=true
+enc_b2u: true enc=UTF-8 fresh=true
+enc_u2a: true ascii=true fresh=true
+enc_nonascii_rep: "caf?"
+nl_univ_noop: "abc def"
+nl_crlf_noop: "abc def"
+nl_univ: "a\nb\nc\n"
+nl_lf: "a\nb\nc\n"
+nl_tocrlf: "a\r\nb\r\n"
+nl_tocr: "a\rb\r"
+compat_err: CompatibilityError

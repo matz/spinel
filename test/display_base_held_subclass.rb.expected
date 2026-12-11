@@ -1,0 +1,28 @@
+circle
+<circle>
+circle
+I-circle
+circle
+shape
+<shape>
+shape
+I-shape
+shape
+dog 1
+dog 1
+cat 2
+[]
+nil
+#<Truck:X>
+<#<Truck:X>>
+<tool>
+tool
+<drill>
+drill
+NoMethodError to_s
+torch
+<torch>
+pen
+ArgumentError wrong number of arguments (given 0, expected 1)
+[102, 114, 111, 33]
+ArgumentError wrong number of arguments (given 0, expected 1)

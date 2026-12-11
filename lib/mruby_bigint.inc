@@ -15,6 +15,11 @@
 #define imin(x,y) (((x)<(y))?(x):(y))
 #define dg(x,i) (((size_t)i < (x)->sz)?(x)->p[i]:0)
 
+/* Maximum bits for bigint operations (128MB of limb data) */
+#ifndef MRB_BIGINT_BIT_LIMIT
+#define MRB_BIGINT_BIT_LIMIT (128 * 1024 * 1024 * (size_t)8)
+#endif
+
 #ifndef MRB_BIGINT_POOL_SIZE
 #define MRB_BIGINT_POOL_SIZE 512  /* 2KB on 32-bit, 4KB on 64-bit */
 #endif
@@ -42,16 +47,28 @@ typedef struct mpz_context {
 
 /* Convenience macros for context creation */
 #define MPZ_CTX_INIT(mrb_ptr, ctx, pool_ptr) \
-  mpz_pool_t pool ## _storage = {{0}};\
-  mpz_pool_t *pool_ptr = &pool ## _storage;\
-  mpz_ctx_t ctx ## _struct = ((mpz_ctx_t){.mrb = (mrb_ptr), .pool = (pool_ptr)}); \
+  mpz_pool_t pool ## _storage; \
+  pool ## _storage.used = 0; \
+  mpz_pool_t *pool_ptr = &pool ## _storage; \
+  mpz_ctx_t ctx ## _struct = { (mrb_ptr), (pool_ptr) }; \
   mpz_ctx_t *ctx = &(ctx ## _struct);
 
 /* Access macros for readability */
 #define MPZ_MRB(ctx) ((ctx)->mrb)
 #define MPZ_POOL(ctx) ((ctx)->pool)
 #define MPZ_HAS_POOL(ctx) ((ctx)->pool != NULL)
+#endif
 
+/* Forward declarations */
+static void mpz_mul_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e);
+static void mpz_div_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, size_t e);
+static void mpz_set_int(mpz_ctx_t *ctx, mpz_t *y, mrb_int v);
+static void mpz_mul(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v);
+static size_t mpz_trailing_zeros(mpz_t *x);
+static size_t mpz_bits(const mpz_t *x);
+static mrb_bool mpz_has_low_bit(const mpz_t *x, size_t e);
+
+#if MRB_BIGINT_POOL_SIZE != 0
 static size_t
 pool_save(mpz_ctx_t *ctx)
 {
@@ -68,17 +85,36 @@ pool_restore(mpz_ctx_t *ctx, size_t state)
   }
 }
 
-/* Forward declarations */
-static void mpz_mul_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e);
-static void mpz_div_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e);
-static void mpz_mod_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e);
-static void mpz_set_int(mpz_ctx_t *ctx, mpz_t *y, mrb_int v);
-static void mpz_mul(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v);
+/* Preserve an output mpz_t allocated from the pool at or after *state by
+   compacting it down to *state before pool_restore() reclaims temporaries. */
+static void
+pool_keep(mpz_ctx_t *ctx, size_t *state, mpz_t *z)
+{
+  mpz_pool_t *pool = MPZ_POOL(ctx);
+  if (pool && z && z->p) {
+    mp_limb *base = pool->data + *state;
+    uintptr_t ptr_addr = (uintptr_t)z->p;
+    uintptr_t base_addr = (uintptr_t)base;
+    uintptr_t end_addr = (uintptr_t)(pool->data + pool->used);
+    if (ptr_addr >= base_addr && ptr_addr < end_addr) {
+      if (z->sz == 0) {
+        z->p = NULL;
+      }
+      else {
+        if (z->p != base) {
+          memmove(base, z->p, z->sz * sizeof(mp_limb));
+        }
+        z->p = base;
+        *state += z->sz;
+      }
+    }
+  }
+}
 
 static mp_limb*
 pool_alloc(mpz_pool_t *pool, size_t limbs)
 {
-  if (!pool || pool->used + limbs > MRB_BIGINT_POOL_SIZE) {
+  if (!pool || limbs > MRB_BIGINT_POOL_SIZE - pool->used) {
     return NULL;  /* Force fallback to heap */
   }
 
@@ -86,7 +122,40 @@ pool_alloc(mpz_pool_t *pool, size_t limbs)
   pool->used += limbs;
   return ptr;
 }
+#else
+#define pool_keep(ctx, state, z) ((void)(ctx), (void)(state), (void)(z))
 #endif
+
+#ifdef __has_builtin
+#define MPZ_HAS_BUILTIN(x) __has_builtin(x)
+#else
+#define MPZ_HAS_BUILTIN(x) 0
+#endif
+
+/* Count trailing zero bits in a non-zero mp_limb */
+static inline int
+ctz_limb(mp_limb x)
+{
+  mrb_assert(x != 0);
+#if defined(__GNUC__) || MPZ_HAS_BUILTIN(__builtin_ctz)
+  if (sizeof(mp_limb) == sizeof(unsigned long long)) {
+    return __builtin_ctzll(x);
+  }
+  else if (sizeof(mp_limb) == sizeof(unsigned long)) {
+    return __builtin_ctzl(x);
+  }
+  else {
+    return __builtin_ctz(x);
+  }
+#else
+  int c = 0;
+  while ((x & 1) == 0) {
+    x >>= 1;
+    c++;
+  }
+  return c;
+#endif
+}
 
 /* Zero n limbs at p */
 static inline void
@@ -103,18 +172,64 @@ mpz_init(mpz_ctx_t *ctx, mpz_t *s)
   s->sz = 0;
 }
 
-/* Heap-preferred allocation */
+/* Direct heap temp helpers (Spinel has no mruby GC RData list) */
+static mp_limb*
+temp_alloc(mpz_ctx_t *ctx, mp_limb *p, size_t n)
+{
+  mrb_state *mrb = MPZ_MRB(ctx);
+  return p ? (mp_limb*)mrb_realloc(mrb, p, n * sizeof(mp_limb))
+           : (mp_limb*)mrb_malloc(mrb, n * sizeof(mp_limb));
+}
+
+static void
+temp_free(mpz_ctx_t *ctx, mp_limb *p)
+{
+  mrb_free(MPZ_MRB(ctx), p);
+}
+
+/* Allocate n limbs: use the stack pool when the result fits in an embedded
+   RBigint (so bint_set copies it without any heap allocation), else heap. */
+static mp_limb*
+bint_alloc_limbs(mpz_ctx_t *ctx, size_t n)
+{
+  if (n > SIZE_MAX / sizeof(mp_limb)) {
+    mrb_state *mrb = MPZ_MRB(ctx);
+    mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
+  }
+#if MRB_BIGINT_POOL_SIZE > 0
+  if (n > 0 && n <= RBIGINT_EMBED_SIZE_MAX && MPZ_HAS_POOL(ctx)) {
+    mp_limb *p = pool_alloc(MPZ_POOL(ctx), n);
+    if (p) return p;
+  }
+#endif
+  return temp_alloc(ctx, NULL, n);
+}
+
+/* Shared with bigint_bytes.c; see bigint.h. */
+static mp_limb*
+mrb_bint_limbs_new(mpz_ctx_t *ctx, size_t n)
+{
+  mp_limb *p = bint_alloc_limbs(ctx, n);
+  mpn_zero(p, n);
+  return p;
+}
+
+/* Allocate uninitialized buffer of n limbs (caller overwrites all n limbs) */
+static void
+mpz_alloc_heap_uninit(mpz_ctx_t *ctx, mpz_t *s, size_t n)
+{
+  s->p = bint_alloc_limbs(ctx, n);
+  s->sz = n;
+  s->sn = 0;
+}
+
+/* Heap-preferred allocation (pool-backed when <= RBIGINT_EMBED_SIZE_MAX) */
 static void
 mpz_init_heap(mpz_ctx_t *ctx, mpz_t *s, size_t hint)
 {
   s->sn = 0;
   if (hint > 0) {
-    /* Check for overflow in size calculation (same check as mpz_realloc) */
-    if (hint > SIZE_MAX / sizeof(mp_limb)) {
-      mrb_state *mrb = MPZ_MRB(ctx);
-      mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
-    }
-    s->p = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), hint * sizeof(mp_limb));
+    s->p = bint_alloc_limbs(ctx, hint);
     mpn_zero(s->p, hint);
     s->sz = hint;
   }
@@ -131,10 +246,10 @@ mpz_init_temp(mpz_ctx_t *ctx, mpz_t *s, size_t hint)
 {
   s->sn = 0;
 
-
   if (hint > 0 && MPZ_HAS_POOL(ctx)) {
     mp_limb *pool_ptr = pool_alloc(MPZ_POOL(ctx), hint);
     if (pool_ptr) {
+      mpn_zero(pool_ptr, hint);
       s->p = pool_ptr;
       s->sz = hint;
       return;
@@ -164,31 +279,33 @@ static void
 mpz_realloc(mpz_ctx_t *ctx, mpz_t *x, size_t size)
 {
   if (x->sz < size) {
-    /* Check for overflow in size calculation */
-    if (size > SIZE_MAX / sizeof(mp_limb)) {
-      mrb_state *mrb = MPZ_MRB(ctx);
-      mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
-    }
-
     size_t old_sz = x->sz;
 
-#if MRB_BIGINT_POOL_SIZE > 0
-    /* Pool memory cannot be reallocated - must use heap */
-    if (MPZ_HAS_POOL(ctx) && is_pool_memory(x, MPZ_POOL(ctx))) {
-      /* Allocate new heap memory and copy from pool */
-      mp_limb *new_p = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), size * sizeof(mp_limb));
-      if (x->p) {
-        memcpy(new_p, x->p, old_sz * sizeof(mp_limb));
-      }
-      x->p = new_p;
+    if (!x->p) {
+      x->p = bint_alloc_limbs(ctx, size);
     }
     else {
-#endif
-      /* Regular heap reallocation */
-      x->p = (mp_limb*)mrb_realloc(MPZ_MRB(ctx), x->p, size * sizeof(mp_limb));
+      /* Check for overflow in size calculation */
+      if (size > SIZE_MAX / sizeof(mp_limb)) {
+        mrb_state *mrb = MPZ_MRB(ctx);
+        mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
+      }
 #if MRB_BIGINT_POOL_SIZE > 0
-    }
+      /* Pool memory cannot be reallocated - must use heap */
+      if (MPZ_HAS_POOL(ctx) && is_pool_memory(x, MPZ_POOL(ctx))) {
+        /* Allocate new heap memory and copy from pool */
+        mp_limb *new_p = temp_alloc(ctx, NULL, size);
+        memcpy(new_p, x->p, old_sz * sizeof(mp_limb));
+        x->p = new_p;
+      }
+      else {
 #endif
+        /* Regular heap reallocation */
+        x->p = temp_alloc(ctx, x->p, size);
+#if MRB_BIGINT_POOL_SIZE > 0
+      }
+#endif
+    }
 
     /* Zero-initialize new limbs */
     mpn_zero(x->p + old_sz, size - old_sz);
@@ -248,43 +365,39 @@ mpz_set_int(mpz_ctx_t *ctx, mpz_t *y, mrb_int v)
   }
   else /* if (v < 0) */ {
     y->sn = -1;
-    if (v == MRB_INT_MIN) u = v;
-    else u = -v;
+    u = -(mrb_uint)v;
   }
-#if MRB_INT_BIT > DIG_SIZE
-  if ((u & ~DIG_MASK) != 0) {
-    /* An mrb_int can be wider than two limbs; mpz_set_uint64() counts them.
-       It derives the sign from the magnitude, so keep the one v gave. */
-    short sn = y->sn;
-    mpz_set_uint64(ctx, y, u);
-    y->sn = sn;
-    return;
-  }
-#endif
+  /* every caller sets a small constant or a value that fits a limb (see
+     mpz_sub_int()); a wider one goes through mpz_from_int() */
+  mrb_assert((u & ~(mrb_uint)DIG_MASK) == 0);
   mpz_realloc(ctx, y, 1);
   y->p[0] = (mp_limb)u;
   y->sz = 1;
 }
 
-#ifdef MRB_INT32
-static void
-mpz_set_int64(mpz_ctx_t *ctx, mpz_t *y, int64_t v)
-{
-  uint64_t u;
+#define MPZ_INT_LIMBS (sizeof(uint64_t) / sizeof(mp_limb))
 
-  if (v < 0) {
-    if (v == INT64_MIN) u = v;
-    else u = -v;
+static void
+mpz_from_uint64(mpz_t *z, mp_limb buf[MPZ_INT_LIMBS], uint64_t u, short sn)
+{
+  size_t len = 0;
+
+  z->p = buf;
+  while (u != 0) {
+    buf[len++] = (mp_limb)LOW(u);
+    u >>= DIG_SIZE;
   }
-  else {
-    u = v;
-  }
-  mpz_set_uint64(ctx, y, u);
-  if (v < 0) {
-    y->sn = -1;
-  }
+  z->sn = len ? sn : 0;
+  z->sz = len;
 }
-#endif
+
+static void
+mpz_from_int(mpz_t *z, mp_limb buf[MPZ_INT_LIMBS], mrb_int v)
+{
+  uint64_t u = (v < 0) ? (uint64_t)((mrb_uint)0 - (mrb_uint)v)
+                       : (uint64_t)(mrb_uint)v;
+  mpz_from_uint64(z, buf, u, v < 0 ? -1 : 1);
+}
 
 static void
 mpz_init_set_int(mpz_ctx_t *ctx, mpz_t *y, mrb_int v)
@@ -302,10 +415,10 @@ mpz_clear(mpz_ctx_t *ctx, mpz_t *s)
       /* Pool memory - don't free, just mark as unused */
     }
     else {
-      mrb_free(MPZ_MRB(ctx), s->p);
+      temp_free(ctx, s->p);
     }
 #else
-    mrb_free(MPZ_MRB(ctx), s->p);
+    temp_free(ctx, s->p);
 #endif
     s->p = NULL;
   }
@@ -317,8 +430,9 @@ static void
 mpz_move(mpz_ctx_t *ctx, mpz_t *y, mpz_t *x)
 {
 #if MRB_BIGINT_POOL_SIZE > 0
-  if (MPZ_HAS_POOL(ctx) && is_pool_memory(x, MPZ_POOL(ctx))) {
-    /* Source is pool memory - use deep copy instead of pointer transfer */
+  if (MPZ_HAS_POOL(ctx) && is_pool_memory(x, MPZ_POOL(ctx)) &&
+      x->sz > RBIGINT_EMBED_SIZE_MAX) {
+    /* Large pool temporary: copy to heap so RBigint / caller can own it */
     mpz_set(ctx, y, x);
     mpz_clear(ctx, x);
     return;
@@ -332,6 +446,14 @@ mpz_move(mpz_ctx_t *ctx, mpz_t *y, mpz_t *x)
   x->p = NULL;
   x->sn = 0;
   x->sz = 0;
+}
+
+static inline void
+mpz_swap(mpz_t *a, mpz_t *b)
+{
+  mpz_t tmp = *a;
+  *a = *b;
+  *b = tmp;
 }
 
 static size_t
@@ -357,9 +479,12 @@ trim(mpz_t *x)
 
 /* z = x + y, without regard for sign */
 /* Core addition algorithm for unsigned operands */
-/* Note: mpn_add/mpn_sub are defined later in the file, forward declare here */
+/* Note: mpn_add/mpn_sub/mpn_copyi are defined later in the file, forward declare here */
+static inline mp_limb mpn_add_n(mp_limb*, const mp_limb*, const mp_limb*, size_t);
 static mp_limb mpn_add(mp_limb*, const mp_limb*, size_t, const mp_limb*, size_t);
+static inline mp_limb mpn_sub_n(mp_limb*, const mp_limb*, const mp_limb*, size_t);
 static mp_limb mpn_sub(mp_limb*, const mp_limb*, size_t, const mp_limb*, size_t);
+static void mpn_copyi(mp_limb*, const mp_limb*, size_t);
 
 static void
 uadd(mpz_t *z, mpz_t *x, mpz_t *y)
@@ -447,113 +572,129 @@ static void
 mpz_add(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *y)
 {
   if (zero_p(x)) {
-    mpz_set(ctx, zz, y);
+    if (zz != y) mpz_set(ctx, zz, y);
     trim(zz);
     return;
   }
   if (zero_p(y)) {
-    mpz_set(ctx, zz, x);
+    if (zz != x) mpz_set(ctx, zz, x);
     trim(zz);
     return;
   }
 
-  /* Fast path: single-limb + multi-limb */
+  /* Canonicalize aliasing: if zz aliases y, swap x and y so zz == x */
+  if (zz == y) {
+    mpz_t *tmp = x;
+    x = y;
+    y = tmp;
+  }
+
+  mrb_bool same_sign = (x->sn > 0 && y->sn > 0) || (x->sn < 0 && y->sn < 0);
+
+  /* In-place fast path when zz == x */
+  if (zz == x) {
+    if (same_sign) {
+      if (x->sz >= y->sz) {
+        mp_limb carry = mpn_add(x->p, x->p, x->sz, y->p, y->sz);
+        if (carry != 0) {
+          mpz_realloc(ctx, x, x->sz + 1);
+          x->p[x->sz - 1] = carry;
+        }
+        trim(x);
+        return;
+      }
+    }
+    else {
+      int mg = ucmp(x, y);
+      if (mg == 0) {
+        mpz_clear(ctx, x);
+        return;
+      }
+      if (mg > 0) {
+        mpn_sub(x->p, x->p, x->sz, y->p, y->sz);
+        trim(x);
+        return;
+      }
+    }
+  }
+
+  /* Fast path: single-limb + multi-limb (out-of-place) */
+  if (x->sz == 1 && y->sz > 1) {
+    mpz_t *tmp = x;
+    x = y;
+    y = tmp;
+  }
   if (y->sz == 1 && x->sz > 1) {
     mp_limb y_limb = y->p[0];
     mpz_t z;
-    mpz_init_heap(ctx, &z, x->sz + 1);
 
-    if ((x->sn > 0 && y->sn > 0) || (x->sn < 0 && y->sn < 0)) {
+    if (same_sign) {
       /* Same signs: addition */
-      mp_dbl_limb carry = y_limb;
-      carry += x->p[0];
-      z.p[0] = (mp_limb)carry;
-      carry >>= DIG_SIZE;
+      mpz_alloc_heap_uninit(ctx, &z, x->sz + 1);
+      mp_dbl_limb carry = (mp_dbl_limb)x->p[0] + y_limb;
+      z.p[0] = LOW(carry);
+      carry = HIGH(carry);
 
-      /* Propagate carry through remaining limbs */
-      for (size_t i = 1; i < x->sz; i++) {
-        carry += x->p[i];
-        z.p[i] = (mp_limb)carry;
-        carry >>= DIG_SIZE;
+      /* Propagate carry while non-zero, then copy tail */
+      size_t i = 1;
+      for (; i < x->sz && carry; i++) {
+        carry += (mp_dbl_limb)x->p[i];
+        z.p[i] = LOW(carry);
+        carry = HIGH(carry);
+      }
+      if (i < x->sz) {
+        mpn_copyi(z.p + i, x->p + i, x->sz - i);
       }
       z.p[x->sz] = (mp_limb)carry;
-      z.sn = x->sn;
+      z.sn = x->sn > 0 ? 1 : -1;
     }
     else {
-      /* Different signs: subtraction */
-      if (x->sz == 1 && y_limb == x->p[0]) {
-        /* Equal magnitude: result is zero */
-        zero(&z);
-      }
-      else if (x->sz == 1 && x->p[0] > y_limb) {
-        /* |x| > |y|: result has sign of x */
-        z.p[0] = x->p[0] - y_limb;
-        z.p[1] = 0;
-        z.sn = x->sn;
-      }
-      else {
-        /* |x| > |y|: subtract y from x */
-        mp_dbl_limb borrow = y_limb;
-        if (x->p[0] >= borrow) {
-          z.p[0] = x->p[0] - (mp_limb)borrow;
-          borrow = 0;
-        }
-        else {
-          z.p[0] = (mp_limb)(((mp_dbl_limb)1 << DIG_SIZE) + x->p[0] - (mp_limb)borrow);
-          borrow = 1;
-        }
+      /* Different signs: |x| > |y| since x->sz > 1 == y->sz */
+      mpz_alloc_heap_uninit(ctx, &z, x->sz);
+      mp_dbl_limb diff = (mp_dbl_limb)x->p[0] - y_limb;
+      z.p[0] = (mp_limb)diff;
+      mp_limb borrow = (mp_limb)(diff >> (sizeof(mp_dbl_limb) * 8 - 1));
 
-        /* Propagate borrow through remaining limbs */
-        for (size_t i = 1; i < x->sz; i++) {
-          if (x->p[i] >= borrow) {
-            z.p[i] = x->p[i] - (mp_limb)borrow;
-            borrow = 0;
-          }
-          else {
-            z.p[i] = (mp_limb)(((mp_dbl_limb)1 << DIG_SIZE) + x->p[i] - (mp_limb)borrow);
-            borrow = 1;
-          }
-        }
-        z.sn = x->sn;
+      /* Propagate borrow while non-zero, then copy tail */
+      size_t i = 1;
+      for (; i < x->sz && borrow; i++) {
+        diff = (mp_dbl_limb)x->p[i] - borrow;
+        z.p[i] = (mp_limb)diff;
+        borrow = (mp_limb)(diff >> (sizeof(mp_dbl_limb) * 8 - 1));
       }
+      if (i < x->sz) {
+        mpn_copyi(z.p + i, x->p + i, x->sz - i);
+      }
+      z.sn = x->sn > 0 ? 1 : -1;
     }
     trim(&z);
     mpz_move(ctx, zz, &z);
     return;
   }
 
-  if (x->sz == 1 && y->sz > 1) {
-    /* Swap and use the same fast path */
-    mpz_add(ctx, zz, y, x);
-    return;
-  }
-
+  /* General out-of-place path */
   mpz_t z;
-  size_t estimated_size = ((x->sz > y->sz) ? x->sz : y->sz) + 1;
-  mpz_init_heap(ctx, &z, estimated_size);
-
-  if (x->sn > 0 && y->sn > 0) {
+  if (same_sign) {
+    size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
+    mpz_alloc_heap_uninit(ctx, &z, max_sz + 1);
     uadd(&z, x, y);
-    z.sn = 1;
-  }
-  else if (x->sn < 0 && y->sn < 0) {
-    uadd(&z, x, y);
-    z.sn = -1;
+    z.sn = x->sn > 0 ? 1 : -1;
   }
   else {
-    int mg;
-
-    /* signs differ */
-    if ((mg = ucmp(x,y)) == 0) {
-      zero(&z);
+    int mg = ucmp(x, y);
+    if (mg == 0) {
+      mpz_clear(ctx, zz);
+      return;
     }
     else if (mg > 0) {  /* abs(y) < abs(x) */
+      mpz_alloc_heap_uninit(ctx, &z, x->sz);
       usub(&z, x, y);
-      z.sn = (x->sn > 0 && y->sn < 0) ? 1 : (-1);
+      z.sn = x->sn > 0 ? 1 : -1;
     }
     else { /* abs(y) > abs(x) */
+      mpz_alloc_heap_uninit(ctx, &z, y->sz);
       usub(&z, y, x);
-      z.sn = (x->sn < 0 && y->sn > 0) ? 1 : (-1);
+      z.sn = y->sn > 0 ? 1 : -1;
     }
   }
   trim(&z);
@@ -596,8 +737,7 @@ mpz_sub(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
   /* In-place optimization: z == x, both positive, x >= y */
   if (z == x && x->sn > 0 && y->sn > 0 && ucmp(x, y) >= 0) {
     mpn_sub(x->p, x->p, x->sz, y->p, y->sz);
-    x->sz = digits(x);
-    if (x->sz == 0) x->sn = 0;
+    trim(x);
     return;
   }
 
@@ -644,170 +784,73 @@ mpz_sub_int(mpz_ctx_t *ctx, mpz_t *x, mrb_int n)
   trim(x);
 }
 
+/* Multiply: rp[0..n-1] = s1p[0..n-1] * limb; return carry (high limb) */
+static inline mp_limb
+mpn_mul_1(mp_limb *rp, const mp_limb *s1p, size_t n, mp_limb limb)
+{
+  mp_dbl_limb acc = 0;
+  size_t i;
+
+  for (i = 0; i + 4 <= n; i += 4) {
+    acc += (mp_dbl_limb)s1p[i] * limb;
+    rp[i] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
+
+    acc += (mp_dbl_limb)s1p[i+1] * limb;
+    rp[i+1] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
+
+    acc += (mp_dbl_limb)s1p[i+2] * limb;
+    rp[i+2] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
+
+    acc += (mp_dbl_limb)s1p[i+3] * limb;
+    rp[i+3] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
+  }
+
+  for (; i < n; i++) {
+    acc += (mp_dbl_limb)s1p[i] * limb;
+    rp[i] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
+  }
+
+  return (mp_limb)acc;
+}
+
 /* Multiply-and-add: rp[0..n-1] += s1p[0..n-1] * limb; return carry (high limb) */
 static inline mp_limb
 mpn_addmul_1(mp_limb *rp, const mp_limb *s1p, size_t n, mp_limb limb)
 {
-#if defined(__SIZEOF_INT128__) && (__SIZEOF_INT128__ == 16)
-  /* Use 128-bit arithmetic with 8x unrolling for maximum efficiency */
-  unsigned __int128 acc = 0;
-  size_t i;
-
-  /* 8x unrolled loop for large operands */
-  for (i = 0; i + 8 <= n; i += 8) {
-    acc += (unsigned __int128)rp[i] + (unsigned __int128)s1p[i] * (unsigned __int128)limb;
-    rp[i] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+1] + (unsigned __int128)s1p[i+1] * (unsigned __int128)limb;
-    rp[i+1] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+2] + (unsigned __int128)s1p[i+2] * (unsigned __int128)limb;
-    rp[i+2] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+3] + (unsigned __int128)s1p[i+3] * (unsigned __int128)limb;
-    rp[i+3] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+4] + (unsigned __int128)s1p[i+4] * (unsigned __int128)limb;
-    rp[i+4] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+5] + (unsigned __int128)s1p[i+5] * (unsigned __int128)limb;
-    rp[i+5] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+6] + (unsigned __int128)s1p[i+6] * (unsigned __int128)limb;
-    rp[i+6] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+7] + (unsigned __int128)s1p[i+7] * (unsigned __int128)limb;
-    rp[i+7] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-  }
-
-  /* 4x unrolled loop for medium operands */
-  for (; i + 4 <= n; i += 4) {
-    acc += (unsigned __int128)rp[i] + (unsigned __int128)s1p[i] * (unsigned __int128)limb;
-    rp[i] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+1] + (unsigned __int128)s1p[i+1] * (unsigned __int128)limb;
-    rp[i+1] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+2] + (unsigned __int128)s1p[i+2] * (unsigned __int128)limb;
-    rp[i+2] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-
-    acc += (unsigned __int128)rp[i+3] + (unsigned __int128)s1p[i+3] * (unsigned __int128)limb;
-    rp[i+3] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-  }
-
-  /* Handle remaining elements */
-  for (; i < n; i++) {
-    acc += (unsigned __int128)rp[i] + (unsigned __int128)s1p[i] * (unsigned __int128)limb;
-    rp[i] = (mp_limb)acc;
-    acc >>= DIG_SIZE;
-  }
-
-  return (mp_limb)acc;
-
-#else
-  /* Portable double-limb path with 4x unrolling */
+  /* Max sum per step: (B-1) + (B-1) + (B-1)^2 = B^2-1, which fits in mp_dbl_limb */
   mp_dbl_limb acc = 0;
   size_t i;
 
-  /* 4x unrolled loop for better performance */
   for (i = 0; i + 4 <= n; i += 4) {
-    acc += (mp_dbl_limb)rp[i] + (mp_dbl_limb)s1p[i] * (mp_dbl_limb)limb;
-    rp[i] = LOW(acc);
-    acc = HIGH(acc);
+    acc += (mp_dbl_limb)rp[i] + (mp_dbl_limb)s1p[i] * limb;
+    rp[i] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
 
-    acc += (mp_dbl_limb)rp[i+1] + (mp_dbl_limb)s1p[i+1] * (mp_dbl_limb)limb;
-    rp[i+1] = LOW(acc);
-    acc = HIGH(acc);
+    acc += (mp_dbl_limb)rp[i+1] + (mp_dbl_limb)s1p[i+1] * limb;
+    rp[i+1] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
 
-    acc += (mp_dbl_limb)rp[i+2] + (mp_dbl_limb)s1p[i+2] * (mp_dbl_limb)limb;
-    rp[i+2] = LOW(acc);
-    acc = HIGH(acc);
+    acc += (mp_dbl_limb)rp[i+2] + (mp_dbl_limb)s1p[i+2] * limb;
+    rp[i+2] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
 
-    acc += (mp_dbl_limb)rp[i+3] + (mp_dbl_limb)s1p[i+3] * (mp_dbl_limb)limb;
-    rp[i+3] = LOW(acc);
-    acc = HIGH(acc);
+    acc += (mp_dbl_limb)rp[i+3] + (mp_dbl_limb)s1p[i+3] * limb;
+    rp[i+3] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
   }
 
-  /* Handle remaining elements */
   for (; i < n; i++) {
-    acc += (mp_dbl_limb)rp[i] + (mp_dbl_limb)s1p[i] * (mp_dbl_limb)limb;
-    rp[i] = LOW(acc);
-    acc = HIGH(acc);
+    acc += (mp_dbl_limb)rp[i] + (mp_dbl_limb)s1p[i] * limb;
+    rp[i] = (mp_limb)acc;
+    acc >>= DIG_SIZE;
   }
 
   return (mp_limb)acc;
-#endif
-}
-
-/* w = u * v (optimized schoolbook using mpn_addmul_1) */
-static void
-mpz_mul_basic(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v)
-{
-  if (zero_p(u) || zero_p(v)) {
-    zero(ww);
-    return;
-  }
-
-  /* Ensure outer loop iterates over the shorter operand for better cache use */
-  mpz_t *a, *b;
-  if (v->sz > u->sz) {
-    a = v; b = u;
-  }
-  else {
-    a = u; b = v;
-  }
-
-  /* Fast path: single-limb * multi-limb */
-  if (b->sz == 1) {
-    mp_limb scalar = b->p[0];
-    mpz_t w;
-    mpz_init_heap(ctx, &w, a->sz + 1);
-    mpn_zero(w.p, a->sz + 1);
-
-    mp_limb carry = mpn_addmul_1(w.p, a->p, a->sz, scalar);
-    w.p[a->sz] = carry;
-
-    w.sn = a->sn * b->sn;
-    trim(&w);
-    mpz_move(ctx, ww, &w);
-    return;
-  }
-
-  mpz_t w;
-  mpz_init_heap(ctx, &w, a->sz + b->sz);
-  mpn_zero(w.p, a->sz + b->sz);
-
-  for (size_t j = 0; j < a->sz; j++) {
-    mp_limb a_limb = a->p[j];
-    if (a_limb == 0) continue;
-
-    mp_limb carry = mpn_addmul_1(w.p + j, b->p, b->sz, a_limb);
-
-    /* Properly handle carry propagation to avoid overflow */
-    size_t k = j + b->sz;
-    while (carry && k < a->sz + b->sz) {
-      mp_dbl_limb sum = (mp_dbl_limb)w.p[k] + (mp_dbl_limb)carry;
-      w.p[k] = LOW(sum);
-      carry = HIGH(sum);
-      k++;
-    }
-  }
-
-  w.sn = a->sn * b->sn;
-  trim(&w);
-  mpz_move(ctx, ww, &w);
 }
 
 /* Allocation-free multiplication helper functions */
@@ -847,15 +890,55 @@ static void
 mpz_mul_basic_limbs(mp_limb *result, const mp_limb *x, size_t x_len,
                     const mp_limb *y, size_t y_len)
 {
-  mpn_zero(result, x_len + y_len);
-
-  for (size_t i = 0; i < x_len; i++) {
-    if (x[i] == 0) continue;
-    mp_limb carry = mpn_addmul_1(result + i, y, y_len, x[i]);
-    if (i + y_len < x_len + y_len) {
-      result[i + y_len] += carry;
-    }
+  if (x_len == 0 || y_len == 0) {
+    mpn_zero(result, x_len + y_len);
+    return;
   }
+
+  /* Ensure outer loop iterates over the shorter operand y */
+  if (y_len > x_len) {
+    const mp_limb *tp = x; x = y; y = tp;
+    size_t tl = x_len; x_len = y_len; y_len = tl;
+  }
+
+  if (y[0] != 0) {
+    result[x_len] = mpn_mul_1(result, x, x_len, y[0]);
+  }
+  else {
+    mpn_zero(result, x_len + 1);
+  }
+
+  for (size_t j = 1; j < y_len; j++) {
+    mp_limb y_limb = y[j];
+    if (y_limb == 0) {
+      result[j + x_len] = 0;
+      continue;
+    }
+    result[j + x_len] = mpn_addmul_1(result + j, x, x_len, y_limb);
+  }
+}
+
+/* w = u * v (optimized schoolbook using mpn_mul_1 / mpn_addmul_1, reusing ww) */
+static void
+mpz_mul_basic(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v)
+{
+  if (zero_p(u) || zero_p(v) || u->sz == 0 || v->sz == 0) {
+    zero(ww);
+    return;
+  }
+
+  mrb_assert(ww != u && ww != v && ww->p != u->p && ww->p != v->p);
+  size_t w_sz = u->sz + v->sz;
+  if (!ww->p) {
+    mpz_alloc_heap_uninit(ctx, ww, w_sz);
+  }
+  else {
+    mpz_realloc(ctx, ww, w_sz);
+  }
+  mpz_mul_basic_limbs(ww->p, u->p, u->sz, v->p, v->sz);
+  ww->sz = w_sz;
+  ww->sn = u->sn * v->sn;
+  trim(ww);
 }
 
 /*
@@ -879,48 +962,29 @@ mpz_sqr_basic_limbs(mp_limb *result, const mp_limb *x, size_t n)
   mpn_zero(result, result_len);
 
   /* Step 1: Compute off-diagonal terms xi * xj for i < j */
-  for (size_t i = 0; i < n; i++) {
+  for (size_t i = 0; i + 1 < n; i++) {
     mp_limb xi = x[i];
     if (xi == 0) continue;
 
-    if (i + 1 < n) {
-      /* Compute xi * x[i+1..n-1] and add at position 2*i+1 */
-      mp_limb carry = mpn_addmul_1(result + 2*i + 1, x + i + 1, n - i - 1, xi);
-
-      /* Propagate carry */
-      size_t k = 2*i + 1 + (n - i - 1);
-      while (carry && k < result_len) {
-        mp_dbl_limb sum = (mp_dbl_limb)result[k] + carry;
-        result[k] = LOW(sum);
-        carry = HIGH(sum);
-        k++;
-      }
-    }
+    /* Compute xi * x[i+1..n-1] and add at position 2*i+1;
+       result[n + i] was never written by earlier iterations. */
+    mp_limb carry = mpn_addmul_1(result + 2*i + 1, x + i + 1, n - i - 1, xi);
+    result[n + i] = carry;
   }
 
-  /* Step 2: Double the off-diagonal sum (shift left by 1) */
-  mp_limb carry = 0;
-  for (size_t i = 0; i < result_len; i++) {
-    mp_dbl_limb val = ((mp_dbl_limb)result[i] << 1) | carry;
-    result[i] = LOW(val);
-    carry = HIGH(val);
-  }
-
-  /* Step 3: Add diagonal terms xi^2 */
+  /* Step 2+3: Double off-diagonal sum and add diagonal terms xi^2 in one pass */
+  mp_dbl_limb carry = 0;
   for (size_t i = 0; i < n; i++) {
-    mp_limb xi = x[i];
-    if (xi == 0) continue;
+    mp_dbl_limb xi = x[i];
+    mp_dbl_limb sq = xi * xi;
 
-    mp_dbl_limb sq = (mp_dbl_limb)xi * xi;
-    mp_dbl_limb acc = (mp_dbl_limb)result[2*i] + LOW(sq);
-    result[2*i] = LOW(acc);
-    acc = (acc >> DIG_SIZE) + HIGH(sq);
+    carry += ((mp_dbl_limb)result[2*i] << 1) + LOW(sq);
+    result[2*i] = LOW(carry);
+    carry = HIGH(carry);
 
-    for (size_t k = 2*i + 1; acc && k < result_len; k++) {
-      acc += result[k];
-      result[k] = LOW(acc);
-      acc >>= DIG_SIZE;
-    }
+    carry += ((mp_dbl_limb)result[2*i + 1] << 1) + HIGH(sq);
+    result[2*i + 1] = LOW(carry);
+    carry = HIGH(carry);
   }
 }
 
@@ -953,16 +1017,13 @@ karatsuba_scratch_size(size_t n)
   size_t half = (n + 1) / 2;
 
   /*
-   * Per level storage:
+   * Per level storage (z0 and z2 are computed in place in result):
    * - 2 evaluation results: (A0+A1), (B0+B1), each up to (half+1) limbs
-   * - 3 products: z0, z1, z2, each up to 2*(half+1) limbs
+   * - 1 middle product: z1, up to 2*(half+1) limbs
    */
   size_t eval_len = half + 1;
   size_t prod_len = 2 * eval_len;
-
-  size_t eval_size = 2 * eval_len;    /* 2 evaluation temps */
-  size_t prod_size = 3 * prod_len;    /* 3 products */
-  size_t current_level = eval_size + prod_size;
+  size_t current_level = 2 * eval_len + prod_len;
 
   /* Recursive scratch - sequential calls reuse same buffer */
   size_t sub_scratch = karatsuba_scratch_size(eval_len);
@@ -1003,6 +1064,7 @@ mpz_mul_karatsuba_limbs(mp_limb *result,
    * where B = base^half
    */
   size_t half = (max_len + 1) / 2;
+  size_t result_len = x_len + y_len;
 
   /* Determine actual lengths of each part */
   size_t x0_len = (x_len > half) ? half : x_len;
@@ -1015,81 +1077,82 @@ mpz_mul_karatsuba_limbs(mp_limb *result,
   const mp_limb *y0 = y;
   const mp_limb *y1 = y + half;
 
-  /* Allocate scratch space */
+  /* Allocate scratch space: sum_x, sum_y, and z1 (z0 and z2 are in place) */
   size_t eval_len = half + 1;
   size_t prod_len = 2 * eval_len;
 
-  size_t offset = 0;
-  mp_limb *sum_x = scratch + offset; offset += eval_len;  /* x0 + x1 */
-  mp_limb *sum_y = scratch + offset; offset += eval_len;  /* y0 + y1 */
-  mp_limb *z0 = scratch + offset; offset += prod_len;     /* x0 * y0 */
-  mp_limb *z2 = scratch + offset; offset += prod_len;     /* x1 * y1 */
-  mp_limb *z1 = scratch + offset; offset += prod_len;     /* (x0+x1)*(y0+y1) */
-  mp_limb *recursive_scratch = scratch + offset;
+  mp_limb *sum_x = scratch;
+  mp_limb *sum_y = sum_x + eval_len;
+  mp_limb *z1 = sum_y + eval_len;
+  mp_limb *recursive_scratch = z1 + prod_len;
 
-  /* Compute sum_x = x0 + x1 */
-  mpn_zero(sum_x, eval_len);
-  mpn_copyi(sum_x, x0, x0_len);
-  if (x1_len > 0) {
-    mpn_add(sum_x, sum_x, eval_len, x1, x1_len);
+  /* Unbalanced fallback (defense-in-depth): 2-mul split when one high half is empty */
+  if (x1_len == 0 || y1_len == 0) {
+    size_t lo_len = x0_len + y0_len;
+    mpn_zero(result + lo_len, result_len - lo_len);
+    mpz_mul_karatsuba_limbs(result, x0, x0_len, y0, y0_len, recursive_scratch);
+
+    size_t hi_len;
+    if (x1_len > 0) {
+      hi_len = x1_len + y_len;
+      mpz_mul_karatsuba_limbs(z1, x1, x1_len, y, y_len, recursive_scratch);
+    }
+    else {
+      hi_len = x_len + y1_len;
+      mpz_mul_karatsuba_limbs(z1, x, x_len, y1, y1_len, recursive_scratch);
+    }
+    while (hi_len > 0 && z1[hi_len - 1] == 0) hi_len--;
+    if (hi_len > 0) {
+      limb_add_at(result, result_len, z1, hi_len, half);
+    }
+    return;
   }
-  size_t sum_x_len = eval_len;
+
+  /* Both x1_len > 0 and y1_len > 0, so x0_len == half and y0_len == half.
+   * result[0 .. 2*half - 1] holds z0 = x0 * y0, and
+   * result[2*half .. result_len - 1] holds z2 = x1 * y1 (disjoint exact partition). */
+  size_t z0_len = 2 * half;
+  size_t z2_len = x1_len + y1_len;
+
+  /* z0 = x0 * y0 directly into result[0 .. 2*half - 1] */
+  mpz_mul_karatsuba_limbs(result, x0, x0_len, y0, y0_len, recursive_scratch);
+
+  /* z2 = x1 * y1 directly into result[2*half .. result_len - 1] */
+  mpz_mul_karatsuba_limbs(result + z0_len, x1, x1_len, y1, y1_len, recursive_scratch);
+
+  /* Single-pass sum_x = x0 + x1 (x0_len == half >= x1_len) */
+  mp_limb cx = mpn_add(sum_x, x0, x0_len, x1, x1_len);
+  sum_x[half] = cx;
+  size_t sum_x_len = cx ? eval_len : half;
   while (sum_x_len > 1 && sum_x[sum_x_len - 1] == 0) sum_x_len--;
 
-  /* Compute sum_y = y0 + y1 */
-  mpn_zero(sum_y, eval_len);
-  mpn_copyi(sum_y, y0, y0_len);
-  if (y1_len > 0) {
-    mpn_add(sum_y, sum_y, eval_len, y1, y1_len);
-  }
-  size_t sum_y_len = eval_len;
+  /* Single-pass sum_y = y0 + y1 (y0_len == half >= y1_len) */
+  mp_limb cy = mpn_add(sum_y, y0, y0_len, y1, y1_len);
+  sum_y[half] = cy;
+  size_t sum_y_len = cy ? eval_len : half;
   while (sum_y_len > 1 && sum_y[sum_y_len - 1] == 0) sum_y_len--;
 
-  /* z0 = x0 * y0 */
-  mpn_zero(z0, prod_len);
-  if (x0_len > 0 && y0_len > 0) {
-    mpz_mul_karatsuba_limbs(z0, x0, x0_len, y0, y0_len, recursive_scratch);
-  }
-
-  /* z2 = x1 * y1 */
-  mpn_zero(z2, prod_len);
-  if (x1_len > 0 && y1_len > 0) {
-    mpz_mul_karatsuba_limbs(z2, x1, x1_len, y1, y1_len, recursive_scratch);
-  }
-
   /* z1 = (x0 + x1) * (y0 + y1) */
-  mpn_zero(z1, prod_len);
+  size_t z1_len = sum_x_len + sum_y_len;
   mpz_mul_karatsuba_limbs(z1, sum_x, sum_x_len, sum_y, sum_y_len, recursive_scratch);
 
-  /* z1 = z1 - z0 - z2 */
-  mpn_sub(z1, z1, prod_len, z0, prod_len);
-  mpn_sub(z1, z1, prod_len, z2, prod_len);
+  /* z1 = z1 - z0 - z2 (trim z0/z2 so mpn_sub precondition z1_len >= bn always holds) */
+  size_t z0_eff = z0_len;
+  while (z0_eff > 0 && result[z0_eff - 1] == 0) z0_eff--;
+  if (z0_eff > 0) {
+    mpn_sub(z1, z1, z1_len, result, z0_eff);
+  }
 
-  /*
-   * Combine: result = z2*B^(2*half) + z1*B^half + z0
-   */
-  size_t result_len = x_len + y_len;
-  mpn_zero(result, result_len);
-
-  /* Add z0 at position 0 */
-  size_t z0_actual_len = prod_len;
-  while (z0_actual_len > 0 && z0[z0_actual_len - 1] == 0) z0_actual_len--;
-  if (z0_actual_len > 0) {
-    mpn_copyi(result, z0, z0_actual_len);
+  size_t z2_eff = z2_len;
+  while (z2_eff > 0 && result[z0_len + z2_eff - 1] == 0) z2_eff--;
+  if (z2_eff > 0) {
+    mpn_sub(z1, z1, z1_len, result + z0_len, z2_eff);
   }
 
   /* Add z1 at position half */
-  size_t z1_actual_len = prod_len;
-  while (z1_actual_len > 0 && z1[z1_actual_len - 1] == 0) z1_actual_len--;
-  if (z1_actual_len > 0) {
-    limb_add_at(result, result_len, z1, z1_actual_len, half);
-  }
-
-  /* Add z2 at position 2*half */
-  size_t z2_actual_len = prod_len;
-  while (z2_actual_len > 0 && z2[z2_actual_len - 1] == 0) z2_actual_len--;
-  if (z2_actual_len > 0 && 2 * half < result_len) {
-    limb_add_at(result, result_len, z2, z2_actual_len, 2 * half);
+  while (z1_len > 0 && z1[z1_len - 1] == 0) z1_len--;
+  if (z1_len > 0) {
+    limb_add_at(result, result_len, z1, z1_len, half);
   }
 }
 
@@ -1205,75 +1268,6 @@ mpn_divexact_3(mp_limb *rp, const mp_limb *ap, size_t n)
 }
 
 /*
- * Add with carry, handling different sizes.
- * rp[0..rn-1] = ap[0..an-1] + bp[0..bn-1]
- * rn must be >= max(an, bn)
- * Returns final carry.
- */
-static mp_limb
-mpn_add_var(mp_limb *rp, const mp_limb *ap, size_t an,
-            const mp_limb *bp, size_t bn, size_t rn)
-{
-  mp_limb carry = 0;
-  size_t i;
-
-  /* Add common part */
-  size_t min_n = (an < bn) ? an : bn;
-  for (i = 0; i < min_n; i++) {
-    mp_dbl_limb sum = (mp_dbl_limb)ap[i] + bp[i] + carry;
-    rp[i] = LOW(sum);
-    carry = HIGH(sum);
-  }
-
-  /* Copy and propagate carry through longer operand */
-  if (an > bn) {
-    for (; i < an; i++) {
-      mp_dbl_limb sum = (mp_dbl_limb)ap[i] + carry;
-      rp[i] = LOW(sum);
-      carry = HIGH(sum);
-    }
-  }
-else {
-    for (; i < bn; i++) {
-      mp_dbl_limb sum = (mp_dbl_limb)bp[i] + carry;
-      rp[i] = LOW(sum);
-      carry = HIGH(sum);
-    }
-  }
-
-  /* Zero-fill remainder and propagate final carry */
-  for (; i < rn; i++) {
-    rp[i] = carry;
-    carry = 0;
-  }
-
-  return carry;
-}
-
-/*
- * Subtract with borrow, result may be negative.
- * rp[0..n-1] = ap[0..n-1] - bp[0..n-1]
- * Returns 1 if result is negative (borrow out), 0 otherwise.
- */
-static mp_limb
-mpn_sub_var(mp_limb *rp, const mp_limb *ap, size_t an,
-            const mp_limb *bp, size_t bn, size_t n)
-{
-  mp_dbl_limb_signed borrow = 0;
-  size_t i;
-
-  for (i = 0; i < n; i++) {
-    mp_limb a = (i < an) ? ap[i] : 0;
-    mp_limb b = (i < bn) ? bp[i] : 0;
-    borrow += (mp_dbl_limb_signed)a - (mp_dbl_limb_signed)b;
-    rp[i] = LOW(borrow);
-    borrow = HIGH(borrow);
-  }
-
-  return (borrow < 0) ? 1 : 0;
-}
-
-/*
  * Negate a limb array (two's complement).
  * rp[0..n-1] = -ap[0..n-1]
  */
@@ -1290,46 +1284,163 @@ mpn_neg(mp_limb *rp, const mp_limb *ap, size_t n)
   }
 }
 
-/* Evaluate x0 + 2*x1 + 4*x2 into rp[0..n); returns trimmed length (>= 1) */
 static size_t
-mpn_toom3_eval2(mp_limb *rp, size_t n,
-                const mp_limb *x0, size_t x0_len,
-                const mp_limb *x1, size_t x1_len,
-                const mp_limb *x2, size_t x2_len)
+mpn_trim_len(const mp_limb *p, size_t n)
 {
-  mpn_zero(rp, n);
-  mpn_copyi(rp, x0, x0_len);
-  /* Add 2*x1 */
+  while (n > 0 && p[n - 1] == 0) n--;
+  return n ? n : 1;
+}
+
+/* Evaluate polynomial x0 + x1*t + x2*t^2 at t = 1, -1, 2 into v1, vm1, v2
+   (each of size eval_len). Returns 1 if vm1 = x0 - x1 + x2 is negative. */
+static mp_limb
+mpn_toom3_eval(mp_limb *v1, size_t *v1_len,
+               mp_limb *vm1, size_t *vm1_len,
+               mp_limb *v2, size_t *v2_len,
+               size_t eval_len,
+               const mp_limb *x0, size_t x0_len,
+               const mp_limb *x1, size_t x1_len,
+               const mp_limb *x2, size_t x2_len)
+{
+  /* p = x0 + x2 into vm1, then v1 = p + x1 and vm1 = |p - x1| */
+  mpn_zero(vm1, eval_len);
+  mpn_copyi(vm1, x0, x0_len);
+  if (x2_len > 0) mpn_add(vm1, vm1, eval_len, x2, x2_len);
+
+  mpn_copyi(v1, vm1, eval_len);
+  if (x1_len > 0) mpn_add(v1, v1, eval_len, x1, x1_len);
+  *v1_len = mpn_trim_len(v1, eval_len);
+
+  mp_limb vm1_neg = 0;
+  if (x1_len > 0) {
+    vm1_neg = mpn_sub(vm1, vm1, eval_len, x1, x1_len);
+    if (vm1_neg) mpn_neg(vm1, vm1, eval_len);
+  }
+  *vm1_len = mpn_trim_len(vm1, eval_len);
+
+  /* v2 = x0 + 2*x1 + 4*x2 */
+  mpn_zero(v2, eval_len);
+  mpn_copyi(v2, x0, x0_len);
   if (x1_len > 0) {
     mp_limb carry = 0;
     for (size_t i = 0; i < x1_len; i++) {
-      mp_dbl_limb val = (mp_dbl_limb)rp[i] + ((mp_dbl_limb)x1[i] << 1) + carry;
-      rp[i] = LOW(val);
+      mp_dbl_limb val = (mp_dbl_limb)v2[i] + ((mp_dbl_limb)x1[i] << 1) + carry;
+      v2[i] = LOW(val);
       carry = HIGH(val);
     }
-    for (size_t i = x1_len; carry && i < n; i++) {
-      mp_dbl_limb val = (mp_dbl_limb)rp[i] + carry;
-      rp[i] = LOW(val);
+    for (size_t i = x1_len; carry && i < eval_len; i++) {
+      mp_dbl_limb val = (mp_dbl_limb)v2[i] + carry;
+      v2[i] = LOW(val);
       carry = HIGH(val);
     }
   }
-  /* Add 4*x2 */
   if (x2_len > 0) {
     mp_limb carry = 0;
     for (size_t i = 0; i < x2_len; i++) {
-      mp_dbl_limb val = (mp_dbl_limb)rp[i] + ((mp_dbl_limb)x2[i] << 2) + carry;
-      rp[i] = LOW(val);
+      mp_dbl_limb val = (mp_dbl_limb)v2[i] + ((mp_dbl_limb)x2[i] << 2) + carry;
+      v2[i] = LOW(val);
       carry = HIGH(val);
     }
-    for (size_t i = x2_len; carry && i < n; i++) {
-      mp_dbl_limb val = (mp_dbl_limb)rp[i] + carry;
-      rp[i] = LOW(val);
+    for (size_t i = x2_len; carry && i < eval_len; i++) {
+      mp_dbl_limb val = (mp_dbl_limb)v2[i] + carry;
+      v2[i] = LOW(val);
       carry = HIGH(val);
     }
   }
-  size_t len = n;
-  while (len > 0 && rp[len-1] == 0) len--;
-  return len ? len : 1;
+  *v2_len = mpn_trim_len(v2, eval_len);
+
+  return vm1_neg;
+}
+
+/*
+ * Toom-3 interpolation and final assembly shared by mpz_mul_toom3 and mpz_sqr_toom3.
+ * Recovers r0..r4 from (w0, w1, wm1, w2, winf) and assembles
+ * result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4 where B = base^third.
+ * Reuses w1, wm1, w2 in-place and 4*w_len limbs of scratch.
+ */
+static void
+mpn_toom3_interp(mp_limb *result, size_t n, size_t third, size_t w_len,
+                 mp_limb *w0, mp_limb *w1, mp_limb *wm1, mp_limb *w2,
+                 mp_limb *winf, mp_limb wm1_neg, mp_limb *scratch)
+{
+  mp_limb *t1 = w1;
+  mp_limb *t2 = wm1;
+  mp_limb *t3 = w2;
+  mp_limb *t4 = scratch;
+  mp_limb *t5 = scratch + w_len;
+  mp_limb *t6 = scratch + 2 * w_len;
+  mp_limb *r2_tmp = scratch + 3 * w_len;
+
+  /* t1 = w1 - w0 - winf */
+  mpn_sub_n(t1, t1, w0, w_len);
+  mpn_sub_n(t1, t1, winf, w_len);
+
+  /* t2 = wm1 - w0 - winf (with sign handling) */
+  if (wm1_neg) {
+    mpn_add_n(t2, t2, w0, w_len);
+    mpn_add_n(t2, t2, winf, w_len);
+    mpn_neg(t2, t2, w_len);
+  }
+  else {
+    mpn_sub_n(t2, t2, w0, w_len);
+    mpn_sub_n(t2, t2, winf, w_len);
+  }
+
+  /* r2 = (t1 + t2) / 2 */
+  mpn_add_n(r2_tmp, t1, t2, w_len);
+  mpn_rshift1(r2_tmp, r2_tmp, w_len);
+
+  /* t3 = w2 - w0 - 16*winf */
+  mpn_sub_n(t3, t3, w0, w_len);
+  {
+    mp_limb borrow = 0;
+    for (size_t i = 0; i < w_len; i++) {
+      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t3[i]
+                               - ((mp_dbl_limb_signed)winf[i] << 4) - borrow;
+      t3[i] = LOW(diff);
+      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
+    }
+  }
+
+  /* t4 = t3 / 2 */
+  mpn_rshift1(t4, t3, w_len);
+
+  /* t5 = (t1 - t2) / 2 */
+  mpn_sub_n(t5, t1, t2, w_len);
+  mpn_rshift1(t5, t5, w_len);
+
+  /* t6 = t4 - 2*r2 */
+  {
+    mp_limb borrow = 0;
+    for (size_t i = 0; i < w_len; i++) {
+      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t4[i]
+                               - ((mp_dbl_limb_signed)r2_tmp[i] << 1) - borrow;
+      t6[i] = LOW(diff);
+      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
+    }
+  }
+
+  /* r3 = (t6 - t5) / 3 */
+  mp_limb *r3 = t4;
+  mpn_sub_n(r3, t6, t5, w_len);
+  mpn_divexact_3(r3, r3, w_len);
+
+  /* r1 = t5 - r3 */
+  mp_limb *r1 = t5;
+  mpn_sub_n(r1, t5, r3, w_len);
+
+  /*
+   * Final assembly: result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4
+   * Maximum write position is 4*third + w_len <= 2*n + 22.
+   */
+  size_t result_len = 2 * n + 24;
+  mpn_zero(result, result_len);
+
+  mpn_copyi(result, w0, (2 * third < result_len) ? 2 * third : result_len);
+  limb_add_at(result, result_len, r1, w_len, third);
+  limb_add_at(result, result_len, r2_tmp, w_len, 2 * third);
+  limb_add_at(result, result_len, r3, w_len, 3 * third);
+  limb_add_at(result, result_len, winf, w_len, 4 * third);
 }
 
 /* Pool-aware Toom-3 multiplication */
@@ -1377,11 +1488,6 @@ mpz_mul_toom3(mpz_ctx_t *ctx, mp_limb *result,
 
   /* Allocate scratch space */
   size_t eval_len = third + 3;  /* max size after evaluation with carries */
-  /*
-   * Product buffers need extra space because recursive Toom-3 calls
-   * write x_len + y_len + 16 limbs. With x_len, y_len <= eval_len,
-   * maximum is 2*eval_len + 16.
-   */
   size_t prod_len = 2 * eval_len + 16;
 
   size_t offset = 0;
@@ -1400,217 +1506,29 @@ mpz_mul_toom3(mpz_ctx_t *ctx, mp_limb *result,
 
   mp_limb *recursive_scratch = scratch + offset;
 
-  /*
-   * Evaluation at 5 points:
-   * v0 = x0, y0 (reuse input)
-   * v1 = x0 + x1 + x2, y0 + y1 + y2
-   * vm1 = x0 - x1 + x2, y0 - y1 + y2
-   * v2 = x0 + 2*x1 + 4*x2, y0 + 2*y1 + 4*y2
-   * vinf = x2, y2 (reuse input)
-   */
+  /* Evaluation at 5 points */
+  size_t v1_x_len, vm1_x_len, v2_x_len;
+  size_t v1_y_len, vm1_y_len, v2_y_len;
+  mp_limb vm1_x_neg = mpn_toom3_eval(v1_x, &v1_x_len, vm1_x, &vm1_x_len,
+                                     v2_x, &v2_x_len, eval_len,
+                                     x0, x0_len, x1, x1_len, x2, x2_len);
+  mp_limb vm1_y_neg = mpn_toom3_eval(v1_y, &v1_y_len, vm1_y, &vm1_y_len,
+                                     v2_y, &v2_y_len, eval_len,
+                                     y0, y0_len, y1, y1_len, y2, y2_len);
 
-  /* v1 = x0 + x1 + x2 */
-  mpn_zero(v1_x, eval_len);
-  mpn_copyi(v1_x, x0, x0_len);
-  if (x1_len > 0) mpn_add(v1_x, v1_x, eval_len, x1, x1_len);
-  if (x2_len > 0) mpn_add(v1_x, v1_x, eval_len, x2, x2_len);
-  size_t v1_x_len = eval_len;
-  while (v1_x_len > 0 && v1_x[v1_x_len-1] == 0) v1_x_len--;
-  if (v1_x_len == 0) v1_x_len = 1;
+  /* Pointwise multiplication (5 recursive calls) */
+  mpn_zero(w0, 5 * prod_len);
 
-  mpn_zero(v1_y, eval_len);
-  mpn_copyi(v1_y, y0, y0_len);
-  if (y1_len > 0) mpn_add(v1_y, v1_y, eval_len, y1, y1_len);
-  if (y2_len > 0) mpn_add(v1_y, v1_y, eval_len, y2, y2_len);
-  size_t v1_y_len = eval_len;
-  while (v1_y_len > 0 && v1_y[v1_y_len-1] == 0) v1_y_len--;
-  if (v1_y_len == 0) v1_y_len = 1;
-
-  /* vm1 = x0 - x1 + x2 (may be negative, track sign) */
-  mp_limb vm1_x_neg = 0, vm1_y_neg = 0;
-  {
-    /* t = x0 + x2 */
-    mpn_zero(vm1_x, eval_len);
-    mpn_copyi(vm1_x, x0, x0_len);
-    if (x2_len > 0) mpn_add(vm1_x, vm1_x, eval_len, x2, x2_len);
-    /* vm1_x = t - x1 */
-    if (x1_len > 0) {
-      vm1_x_neg = mpn_sub_var(vm1_x, vm1_x, eval_len, x1, x1_len, eval_len);
-      if (vm1_x_neg) mpn_neg(vm1_x, vm1_x, eval_len);
-    }
-  }
-  size_t vm1_x_len = eval_len;
-  while (vm1_x_len > 0 && vm1_x[vm1_x_len-1] == 0) vm1_x_len--;
-  if (vm1_x_len == 0) vm1_x_len = 1;
-
-  {
-    mpn_zero(vm1_y, eval_len);
-    mpn_copyi(vm1_y, y0, y0_len);
-    if (y2_len > 0) mpn_add(vm1_y, vm1_y, eval_len, y2, y2_len);
-    if (y1_len > 0) {
-      vm1_y_neg = mpn_sub_var(vm1_y, vm1_y, eval_len, y1, y1_len, eval_len);
-      if (vm1_y_neg) mpn_neg(vm1_y, vm1_y, eval_len);
-    }
-  }
-  size_t vm1_y_len = eval_len;
-  while (vm1_y_len > 0 && vm1_y[vm1_y_len-1] == 0) vm1_y_len--;
-  if (vm1_y_len == 0) vm1_y_len = 1;
-
-  /* v2 = x0 + 2*x1 + 4*x2 */
-  size_t v2_x_len = mpn_toom3_eval2(v2_x, eval_len, x0, x0_len, x1, x1_len, x2, x2_len);
-
-  size_t v2_y_len = mpn_toom3_eval2(v2_y, eval_len, y0, y0_len, y1, y1_len, y2, y2_len);
-
-  /*
-   * Pointwise multiplication (5 recursive calls)
-   */
-  mpn_zero(w0, prod_len);
-  mpn_zero(w1, prod_len);
-  mpn_zero(wm1, prod_len);
-  mpn_zero(w2, prod_len);
-  mpn_zero(winf, prod_len);
-
-  /* w0 = v0_x * v0_y = x0 * y0 */
   mpz_mul_toom3(ctx, w0, x0, x0_len, y0, y0_len, recursive_scratch);
-
-  /* w1 = v1_x * v1_y */
   mpz_mul_toom3(ctx, w1, v1_x, v1_x_len, v1_y, v1_y_len, recursive_scratch);
-
-  /* wm1 = vm1_x * vm1_y (sign = vm1_x_neg XOR vm1_y_neg) */
-  mp_limb wm1_neg = vm1_x_neg ^ vm1_y_neg;
   mpz_mul_toom3(ctx, wm1, vm1_x, vm1_x_len, vm1_y, vm1_y_len, recursive_scratch);
-
-  /* w2 = v2_x * v2_y */
   mpz_mul_toom3(ctx, w2, v2_x, v2_x_len, v2_y, v2_y_len, recursive_scratch);
-
-  /* winf = vinf_x * vinf_y = x2 * y2 */
   if (x2_len > 0 && y2_len > 0) {
     mpz_mul_toom3(ctx, winf, x2, x2_len, y2, y2_len, recursive_scratch);
   }
 
-  /*
-   * Interpolation to recover r0, r1, r2, r3, r4 where:
-   * result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4
-   *
-   * Using the sequence:
-   * 1. r0 = w0
-   * 2. r4 = winf
-   * 3. t1 = w1 - r0 - r4           (= r1 + r2 + r3)
-   * 4. t2 = wm1 - r0 - r4          (= -r1 + r2 - r3, may need sign adjustment)
-   * 5. r2 = (t1 + t2) / 2
-   * 6. t3 = w2 - r0 - 16*r4        (= 2r1 + 4r2 + 8r3)
-   * 7. t4 = t3 / 2                 (= r1 + 2r2 + 4r3)
-   * 8. t5 = (t1 - t2) / 2          (= r1 + r3)
-   * 9. t6 = t4 - 2*r2              (= r1 + 4r3)
-   * 10. r3 = (t6 - t5) / 3
-   * 11. r1 = t5 - r3
-   */
-
-  /*
-   * Reuse product buffers for interpolation (prod_len sized):
-   * - t1 reuses w1 (we compute t1 = w1 - ...)
-   * - t2 reuses wm1 (we compute t2 = wm1 - ...)
-   * - t3 reuses w2 (we compute t3 = w2 - ...)
-   * - t4, t5, t6 need separate space (use recursive_scratch area)
-   * We keep w0 and winf for final assembly.
-   */
-  size_t w_len = prod_len;
-
-  mp_limb *t1 = w1;   /* reuse w1 */
-  mp_limb *t2 = wm1;  /* reuse wm1 */
-  mp_limb *t3 = w2;   /* reuse w2 */
-  /* t4, t5, t6, r2_tmp use recursive_scratch area */
-  mp_limb *t4 = recursive_scratch;
-  mp_limb *t5 = recursive_scratch + w_len;
-  mp_limb *t6 = recursive_scratch + 2 * w_len;
-  mp_limb *r2_tmp = recursive_scratch + 3 * w_len;
-
-  /* t1 = w1 - w0 - winf (computed in-place in w1) */
-  mpn_sub(t1, t1, w_len, w0, w_len);
-  mpn_sub(t1, t1, w_len, winf, w_len);
-
-  /* t2 = wm1 - w0 - winf (with sign handling, computed in-place in wm1) */
-  if (wm1_neg) {
-    /* t2 = -wm1 - w0 - winf = -(wm1 + w0 + winf) */
-    mpn_add(t2, t2, w_len, w0, w_len);
-    mpn_add(t2, t2, w_len, winf, w_len);
-    mpn_neg(t2, t2, w_len);
-  }
-else {
-    mpn_sub(t2, t2, w_len, w0, w_len);
-    mpn_sub(t2, t2, w_len, winf, w_len);
-  }
-
-  /* r2 = (t1 + t2) / 2 */
-  mpn_add_var(r2_tmp, t1, w_len, t2, w_len, w_len);
-  mpn_rshift1(r2_tmp, r2_tmp, w_len);
-
-  /* t3 = w2 - w0 - 16*winf (computed in-place in w2) */
-  mpn_sub(t3, t3, w_len, w0, w_len);
-  /* Subtract 16*winf */
-  {
-    mp_limb borrow = 0;
-    for (size_t i = 0; i < w_len; i++) {
-      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t3[i]
-                               - ((mp_dbl_limb_signed)winf[i] << 4) - borrow;
-      t3[i] = LOW(diff);
-      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
-    }
-  }
-
-  /* t4 = t3 / 2 */
-  mpn_rshift1(t4, t3, w_len);
-
-  /* t5 = (t1 - t2) / 2 */
-  mpn_sub_var(t5, t1, w_len, t2, w_len, w_len);
-  mpn_rshift1(t5, t5, w_len);
-
-  /* t6 = t4 - 2*r2 */
-  {
-    mp_limb borrow = 0;
-    for (size_t i = 0; i < w_len; i++) {
-      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t4[i]
-                               - ((mp_dbl_limb_signed)r2_tmp[i] << 1) - borrow;
-      t6[i] = LOW(diff);
-      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
-    }
-  }
-
-  /* r3 = (t6 - t5) / 3 */
-  mp_limb *r3 = t4;  /* reuse t4 */
-  mpn_sub(r3, t6, w_len, t5, w_len);
-  mpn_divexact_3(r3, r3, w_len);
-
-  /* r1 = t5 - r3 */
-  mp_limb *r1 = t5;  /* in-place */
-  mpn_sub(r1, t5, w_len, r3, w_len);
-
-  /*
-   * Final assembly: result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4
-   * where B = base^third
-   *
-   * Maximum write position is 4*third + w_len.
-   * With w_len = 2*(third+3) + 16 = 2*n/3 + 22 (for recursion margin),
-   * max position = 4*n/3 + 2*n/3 + 22 = 2*n + 22.
-   * Use 2*n (not x_len + y_len) because third is based on n = max.
-   */
-  size_t result_len = 2 * n + 24;
-  mpn_zero(result, result_len);
-
-  /* r0 at offset 0 */
-  mpn_copyi(result, w0, (2*third < result_len) ? 2*third : result_len);
-
-  /* r1 at offset third */
-  limb_add_at(result, result_len, r1, w_len, third);
-
-  /* r2 at offset 2*third */
-  limb_add_at(result, result_len, r2_tmp, w_len, 2*third);
-
-  /* r3 at offset 3*third */
-  limb_add_at(result, result_len, r3, w_len, 3*third);
-
-  /* r4 at offset 4*third */
-  limb_add_at(result, result_len, winf, w_len, 4*third);
+  mpn_toom3_interp(result, n, third, prod_len, w0, w1, wm1, w2, winf,
+                   vm1_x_neg ^ vm1_y_neg, recursive_scratch);
 }
 
 /*
@@ -1624,28 +1542,12 @@ toom3_sqr_scratch_size(size_t n)
   }
 
   size_t third = n / 3;
-
-  /*
-   * Per level storage for squaring:
-   * - 3 evaluation results: v1_x, vm1_x, v2_x (no y needed)
-   *   Each up to (third + 3) limbs for carries
-   * - 5 product results: w0, w1, wm1, w2, winf
-   *   Each up to 2*(third + 3) + 16 limbs
-   * - 4 interpolation temps: t4, t5, t6, r2_tmp
-   *   Each up to 2*(third + 3) + 16 limbs
-   */
   size_t eval_len = third + 3;
   size_t prod_len = 2 * eval_len + 16;
-  size_t eval_space = 3 * eval_len;      /* v1_x, vm1_x, v2_x */
-  size_t prod_space = 5 * prod_len;      /* w0, w1, wm1, w2, winf */
-  size_t current_level = eval_space + prod_space;
-
-  /* Interpolation temps (4 * prod_len) are reused with recursive scratch */
+  size_t current_level = 3 * eval_len + 5 * prod_len;
   size_t interp_size = 4 * prod_len;
 
-  /* Recursively calculate sub-squaring scratch size */
-  size_t sub_n = eval_len;
-  size_t sub_scratch = toom3_sqr_scratch_size(sub_n);
+  size_t sub_scratch = toom3_sqr_scratch_size(eval_len);
   if (sub_scratch < interp_size) {
     sub_scratch = interp_size;
   }
@@ -1659,18 +1561,11 @@ mpz_sqr_toom3(mpz_ctx_t *ctx, mp_limb *result,
               const mp_limb *x, size_t x_len,
               mp_limb *scratch)
 {
-  /*
-   * Base case - use schoolbook squaring.
-   */
   if (!should_use_toom3(x_len)) {
     mpz_sqr_basic_limbs(result, x, x_len);
     return;
   }
 
-  /*
-   * Split: x = x2*B^2 + x1*B + x0
-   * where B = base^third
-   */
   size_t n = x_len;
   size_t third = n / 3;
   size_t x0_len = (x_len > third) ? third : x_len;
@@ -1681,7 +1576,6 @@ mpz_sqr_toom3(mpz_ctx_t *ctx, mp_limb *result,
   const mp_limb *x1 = x + third;
   const mp_limb *x2 = x + 2*third;
 
-  /* Allocate scratch space (fewer buffers than multiplication) */
   size_t eval_len = third + 3;
   size_t prod_len = 2 * eval_len + 16;
 
@@ -1698,149 +1592,24 @@ mpz_sqr_toom3(mpz_ctx_t *ctx, mp_limb *result,
 
   mp_limb *recursive_scratch = scratch + offset;
 
-  /*
-   * Evaluation at 5 points (only x, no y):
-   * v0 = x0 (reuse input)
-   * v1 = x0 + x1 + x2
-   * vm1 = x0 - x1 + x2
-   * v2 = x0 + 2*x1 + 4*x2
-   * vinf = x2 (reuse input)
-   */
+  size_t v1_x_len, vm1_x_len, v2_x_len;
+  (void)mpn_toom3_eval(v1_x, &v1_x_len, vm1_x, &vm1_x_len,
+                       v2_x, &v2_x_len, eval_len,
+                       x0, x0_len, x1, x1_len, x2, x2_len);
 
-  /* v1 = x0 + x1 + x2 */
-  mpn_zero(v1_x, eval_len);
-  mpn_copyi(v1_x, x0, x0_len);
-  if (x1_len > 0) mpn_add(v1_x, v1_x, eval_len, x1, x1_len);
-  if (x2_len > 0) mpn_add(v1_x, v1_x, eval_len, x2, x2_len);
-  size_t v1_x_len = eval_len;
-  while (v1_x_len > 0 && v1_x[v1_x_len-1] == 0) v1_x_len--;
-  if (v1_x_len == 0) v1_x_len = 1;
+  /* Pointwise squaring (5 recursive calls) */
+  mpn_zero(w0, 5 * prod_len);
 
-  /* vm1 = x0 - x1 + x2 (may be negative, track sign) */
-  mp_limb vm1_x_neg = 0;
-  {
-    mpn_zero(vm1_x, eval_len);
-    mpn_copyi(vm1_x, x0, x0_len);
-    if (x2_len > 0) mpn_add(vm1_x, vm1_x, eval_len, x2, x2_len);
-    if (x1_len > 0) {
-      vm1_x_neg = mpn_sub_var(vm1_x, vm1_x, eval_len, x1, x1_len, eval_len);
-      if (vm1_x_neg) mpn_neg(vm1_x, vm1_x, eval_len);
-    }
-  }
-  size_t vm1_x_len = eval_len;
-  while (vm1_x_len > 0 && vm1_x[vm1_x_len-1] == 0) vm1_x_len--;
-  if (vm1_x_len == 0) vm1_x_len = 1;
-
-  /* v2 = x0 + 2*x1 + 4*x2 */
-  size_t v2_x_len = mpn_toom3_eval2(v2_x, eval_len, x0, x0_len, x1, x1_len, x2, x2_len);
-
-  /*
-   * Pointwise squaring (5 recursive calls)
-   * Key difference from multiplication: squaring instead of multiplication
-   */
-  mpn_zero(w0, prod_len);
-  mpn_zero(w1, prod_len);
-  mpn_zero(wm1, prod_len);
-  mpn_zero(w2, prod_len);
-  mpn_zero(winf, prod_len);
-
-  /* w0 = v0^2 = x0^2 */
   mpz_sqr_toom3(ctx, w0, x0, x0_len, recursive_scratch);
-
-  /* w1 = v1^2 */
   mpz_sqr_toom3(ctx, w1, v1_x, v1_x_len, recursive_scratch);
-
-  /* wm1 = vm1^2 (sign is always positive for squaring!) */
-  (void)vm1_x_neg;  /* squaring ignores sign */
   mpz_sqr_toom3(ctx, wm1, vm1_x, vm1_x_len, recursive_scratch);
-
-  /* w2 = v2^2 */
   mpz_sqr_toom3(ctx, w2, v2_x, v2_x_len, recursive_scratch);
-
-  /* winf = vinf^2 = x2^2 */
   if (x2_len > 0) {
     mpz_sqr_toom3(ctx, winf, x2, x2_len, recursive_scratch);
   }
 
-  /*
-   * Interpolation (same as multiplication)
-   * Recover r0, r1, r2, r3, r4 where:
-   * result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4
-   *
-   * For squaring, wm1 is always positive, simplifying step 4.
-   */
-  size_t w_len = prod_len;
-
-  mp_limb *t1 = w1;   /* reuse w1 */
-  mp_limb *t2 = wm1;  /* reuse wm1 */
-  mp_limb *t3 = w2;   /* reuse w2 */
-  mp_limb *t4 = recursive_scratch;
-  mp_limb *t5 = recursive_scratch + w_len;
-  mp_limb *t6 = recursive_scratch + 2 * w_len;
-  mp_limb *r2_tmp = recursive_scratch + 3 * w_len;
-
-  /* t1 = w1 - w0 - winf */
-  mpn_sub(t1, t1, w_len, w0, w_len);
-  mpn_sub(t1, t1, w_len, winf, w_len);
-
-  /* t2 = wm1 - w0 - winf (no sign handling for squaring!) */
-  mpn_sub(t2, t2, w_len, w0, w_len);
-  mpn_sub(t2, t2, w_len, winf, w_len);
-
-  /* r2 = (t1 + t2) / 2 */
-  mpn_add_var(r2_tmp, t1, w_len, t2, w_len, w_len);
-  mpn_rshift1(r2_tmp, r2_tmp, w_len);
-
-  /* t3 = w2 - w0 - 16*winf */
-  mpn_sub(t3, t3, w_len, w0, w_len);
-  {
-    mp_limb borrow = 0;
-    for (size_t i = 0; i < w_len; i++) {
-      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t3[i]
-                               - ((mp_dbl_limb_signed)winf[i] << 4) - borrow;
-      t3[i] = LOW(diff);
-      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
-    }
-  }
-
-  /* t4 = t3 / 2 */
-  mpn_rshift1(t4, t3, w_len);
-
-  /* t5 = (t1 - t2) / 2 */
-  mpn_sub_var(t5, t1, w_len, t2, w_len, w_len);
-  mpn_rshift1(t5, t5, w_len);
-
-  /* t6 = t4 - 2*r2 */
-  {
-    mp_limb borrow = 0;
-    for (size_t i = 0; i < w_len; i++) {
-      mp_dbl_limb_signed diff = (mp_dbl_limb_signed)t4[i]
-                               - ((mp_dbl_limb_signed)r2_tmp[i] << 1) - borrow;
-      t6[i] = LOW(diff);
-      borrow = (diff < 0) ? (mp_limb)(-(diff >> DIG_SIZE)) : 0;
-    }
-  }
-
-  /* r3 = (t6 - t5) / 3 */
-  mp_limb *r3 = t4;
-  mpn_sub(r3, t6, w_len, t5, w_len);
-  mpn_divexact_3(r3, r3, w_len);
-
-  /* r1 = t5 - r3 */
-  mp_limb *r1 = t5;
-  mpn_sub(r1, t5, w_len, r3, w_len);
-
-  /*
-   * Final assembly: result = r0 + r1*B + r2*B^2 + r3*B^3 + r4*B^4
-   */
-  size_t result_len = 2 * n + 24;
-  mpn_zero(result, result_len);
-
-  mpn_copyi(result, w0, (2*third < result_len) ? 2*third : result_len);
-  limb_add_at(result, result_len, r1, w_len, third);
-  limb_add_at(result, result_len, r2_tmp, w_len, 2*third);
-  limb_add_at(result, result_len, r3, w_len, 3*third);
-  limb_add_at(result, result_len, winf, w_len, 4*third);
+  mpn_toom3_interp(result, n, third, prod_len, w0, w1, wm1, w2, winf,
+                   0, recursive_scratch);
 }
 
 /*
@@ -1884,20 +1653,16 @@ mpz_power_of_2_exp(mpz_t *x)
 {
   if (x->sn <= 0 || x->sz == 0) return 0;
 
+  /* Top limb must be a power of 2: (v & (v - 1)) == 0 (check first for O(1) reject) */
+  mp_limb top = x->p[x->sz - 1];
+  if (top == 0 || (top & (top - 1)) != 0) return 0;
+
   /* All limbs except top must be zero */
   for (size_t i = 0; i + 1 < x->sz; i++) {
     if (x->p[i] != 0) return 0;
   }
 
-  /* Top limb must be a power of 2: (v & (v - 1)) == 0 */
-  mp_limb top = x->p[x->sz - 1];
-  if (top == 0 || (top & (top - 1)) != 0) return 0;
-
-  /* Count trailing zeros in top limb to get bit position */
-  size_t bit_pos = 0;
-  while ((top & 1) == 0) { bit_pos++; top >>= 1; }
-
-  return (x->sz - 1) * DIG_SIZE + bit_pos;
+  return (x->sz - 1) * DIG_SIZE + (size_t)ctz_limb(top);
 }
 
 /* Count set bits in a limb */
@@ -1987,15 +1752,7 @@ mpz_mul_sparse_body(mrb_state *mrb, void *userdata)
 
     while (limb) {
       /* Find position of lowest set bit */
-      int bit = 0;
-#if defined(__GNUC__) || __has_builtin(__builtin_ctz)
-      if (sizeof(mp_limb) == sizeof(unsigned long long))
-        bit = __builtin_ctzll(limb);
-      else
-        bit = __builtin_ctz(limb);
-#else
-      while ((limb & ((mp_limb)1 << bit)) == 0) bit++;
-#endif
+      int bit = ctz_limb(limb);
 
       /* Add dense << (base_bit + bit) to result */
       mpz_mul_2exp(ctx, &d->shifted, dense, base_bit + bit);
@@ -2016,6 +1773,19 @@ mpz_mul_sparse_body(mrb_state *mrb, void *userdata)
 static void
 mpz_mul_sparse(mpz_ctx_t *ctx, mpz_t *w, mpz_t *sparse, mpz_t *dense)
 {
+  if (zero_p(sparse) || uzero_p(sparse) || zero_p(dense) || uzero_p(dense)) {
+    zero(w);
+    return;
+  }
+  /* Validate the largest shift (highest set bit of sparse) before allocating
+     scratch or result limbs, matching mpz_mul_2exp's limit check. */
+  size_t top_shift = mpz_bits(sparse) - 1;
+  size_t dense_bits = mpz_bits(dense);
+  if ((uint64_t)top_shift > MRB_BIGINT_BIT_LIMIT ||
+      (uint64_t)dense_bits > (uint64_t)MRB_BIGINT_BIT_LIMIT - (uint64_t)top_shift) {
+    mrb_state *mrb = MPZ_MRB(ctx);
+    mrb_raise(mrb, E_RANGE_ERROR, "shift width too large");
+  }
   struct mpz_mul_sparse_data d = {ctx, w, sparse, dense, {0,0,0}, {0,0,0}};
   mrb_value exc;
   MRB_ENSURE(MPZ_MRB(ctx), exc, mpz_mul_sparse_body, &d) {
@@ -2049,43 +1819,26 @@ mpz_mul_all_ones_body(mrb_state *mrb, void *userdata)
   mpz_t *w = d->w;
   size_t n = d->n, m = d->m;
 
-  if (n == m) {
-    /* Squaring: (2^n - 1)^2 = 2^(2n) - 2^(n+1) + 1 */
-    /* Start with 2^(2n) */
-    mpz_init(ctx, &d->a);
-    mpz_set_int(ctx, &d->a, 1);
-    mpz_mul_2exp(ctx, w, &d->a, 2*n);
+  /* General: (2^n - 1) * (2^m - 1) = 2^(n+m) - 2^n - 2^m + 1 */
+  mpz_init(ctx, &d->a);
+  mpz_init(ctx, &d->b);
 
-    /* Subtract 2^(n+1) */
-    mpz_set_int(ctx, &d->a, 1);
-    mpz_mul_2exp(ctx, &d->a, &d->a, n+1);
-    mpz_sub(ctx, w, w, &d->a);
+  /* Start with 2^(n+m) */
+  mpz_set_int(ctx, &d->a, 1);
+  mpz_mul_2exp(ctx, w, &d->a, n+m);
 
-    /* Add 1 */
-    mpz_add_int(ctx, w, 1);
-  }
-  else {
-    /* General: (2^n - 1) * (2^m - 1) = 2^(n+m) - 2^n - 2^m + 1 */
-    mpz_init(ctx, &d->a);
-    mpz_init(ctx, &d->b);
+  /* Subtract 2^n */
+  mpz_set_int(ctx, &d->a, 1);
+  mpz_mul_2exp(ctx, &d->a, &d->a, n);
+  mpz_sub(ctx, w, w, &d->a);
 
-    /* Start with 2^(n+m) */
-    mpz_set_int(ctx, &d->a, 1);
-    mpz_mul_2exp(ctx, w, &d->a, n+m);
+  /* Subtract 2^m */
+  mpz_set_int(ctx, &d->b, 1);
+  mpz_mul_2exp(ctx, &d->b, &d->b, m);
+  mpz_sub(ctx, w, w, &d->b);
 
-    /* Subtract 2^n */
-    mpz_set_int(ctx, &d->a, 1);
-    mpz_mul_2exp(ctx, &d->a, &d->a, n);
-    mpz_sub(ctx, w, w, &d->a);
-
-    /* Subtract 2^m */
-    mpz_set_int(ctx, &d->b, 1);
-    mpz_mul_2exp(ctx, &d->b, &d->b, m);
-    mpz_sub(ctx, w, w, &d->b);
-
-    /* Add 1 */
-    mpz_add_int(ctx, w, 1);
-  }
+  /* Add 1 */
+  mpz_add_int(ctx, w, 1);
 
   return mrb_nil_value();
 }
@@ -2093,6 +1846,35 @@ mpz_mul_all_ones_body(mrb_state *mrb, void *userdata)
 static void
 mpz_mul_all_ones(mpz_ctx_t *ctx, mpz_t *w, size_t n, size_t m)
 {
+  if (n == m && n >= 2 && n <= (SIZE_MAX - DIG_SIZE) / 2) {
+    /* Squaring: (2^n - 1)^2 = 2^(2n) - 2^(n+1) + 1.
+       Bit 0 is 1, bits 1..n are 0, bits (n+1)..(2n-1) are 1.
+       Construct directly so near-limit inputs never allocate 2^(2n). */
+    size_t total_bits = 2 * n;
+    size_t nlimbs = (total_bits + DIG_SIZE - 1) / DIG_SIZE;
+    mpz_t y;
+    mpz_init_heap(ctx, &y, nlimbs);
+    y.p[0] = 1;
+    size_t lo_limb = (n + 1) / DIG_SIZE;
+    size_t lo_bit = (n + 1) % DIG_SIZE;
+    size_t hi_limb = (total_bits - 1) / DIG_SIZE;
+    size_t hi_bit = (total_bits - 1) % DIG_SIZE;
+    mp_limb lo_mask = (mp_limb)(DIG_MASK << lo_bit);
+    mp_limb hi_mask = (mp_limb)(DIG_MASK >> (DIG_SIZE - 1 - hi_bit));
+    if (lo_limb == hi_limb) {
+      y.p[lo_limb] |= lo_mask & hi_mask;
+    }
+    else {
+      y.p[lo_limb] |= lo_mask;
+      for (size_t i = lo_limb + 1; i < hi_limb; i++) {
+        y.p[i] = DIG_MASK;
+      }
+      y.p[hi_limb] = hi_mask;
+    }
+    y.sn = 1;
+    mpz_move(ctx, w, &y);
+    return;
+  }
   struct mpz_mul_all_ones_data d = {ctx, w, n, m, {0,0,0}, {0,0,0}};
   mrb_value exc;
   MRB_ENSURE(MPZ_MRB(ctx), exc, mpz_mul_all_ones_body, &d) {
@@ -2111,33 +1893,45 @@ mpz_sqr(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u)
     return;
   }
 
-  /* Fast path for power of 2: (2^n)^2 = 2^(2n) */
-  size_t u_pow2 = mpz_power_of_2_exp(u);
-  if (u_pow2) {
-    mpz_t one;
-    mpz_init(ctx, &one);
-    mpz_set_int(ctx, &one, 1);
-    mpz_mul_2exp(ctx, ww, &one, 2 * u_pow2);
-    mpz_clear(ctx, &one);
-    return;
+  if (u->sz >= KARATSUBA_THRESHOLD) {
+    /* Fast path for power of 2: (2^n)^2 = 2^(2n).
+       Set the single bit directly so near-limit powers of 2 (such as
+       mpz_sqrt's final check) do not hit mpz_mul_2exp's shift-width limit. */
+    size_t u_pow2 = mpz_power_of_2_exp(u);
+    if (u_pow2 && u_pow2 <= (SIZE_MAX - DIG_SIZE) / 2) {
+      size_t bit = 2 * u_pow2;
+      size_t digs = bit / DIG_SIZE;
+      size_t bs = bit % DIG_SIZE;
+      mpz_t y;
+      mpz_init_heap(ctx, &y, digs + 1);
+      y.p[digs] = (mp_limb)1 << bs;
+      y.sn = 1;
+      mpz_move(ctx, ww, &y);
+      return;
+    }
+
+    /* Fast path for all-ones: (2^n - 1)^2 = 2^(2n) - 2^(n+1) + 1 */
+    size_t u_ones = mpz_all_ones_p(u);
+    if (u_ones) {
+      mpz_mul_all_ones(ctx, ww, u_ones, u_ones);
+      return;
+    }
   }
 
-  /* Fast path for all-ones: (2^n - 1)^2 = 2^(2n) - 2^(n+1) + 1 */
-  size_t u_ones = mpz_all_ones_p(u);
-  if (u_ones) {
-    mpz_mul_all_ones(ctx, ww, u_ones, u_ones);
-    return;
-  }
-
-  /* Use schoolbook squaring for small numbers */
+  /* Use schoolbook squaring for small numbers (reuse ww, skip redundant zeroing) */
   if (!should_use_toom3(u->sz)) {
-    mpz_t w;
-    mpz_init_heap(ctx, &w, 2 * u->sz);
-    mpz_sqr_basic_limbs(w.p, u->p, u->sz);
-    w.sz = 2 * u->sz;
-    w.sn = 1;  /* Square is always positive */
-    trim(&w);
-    mpz_move(ctx, ww, &w);
+    mrb_assert(ww != u && ww->p != u->p);
+    size_t w_sz = 2 * u->sz;
+    if (!ww->p) {
+      mpz_alloc_heap_uninit(ctx, ww, w_sz);
+    }
+    else {
+      mpz_realloc(ctx, ww, w_sz);
+    }
+    mpz_sqr_basic_limbs(ww->p, u->p, u->sz);
+    ww->sz = w_sz;
+    ww->sn = 1;  /* Square is always positive */
+    trim(ww);
     return;
   }
 
@@ -2164,9 +1958,9 @@ mpz_sqr(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u)
     pool_restore(ctx, pool_state);
   }
   else {
-    scratch = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), scratch_size * sizeof(mp_limb));
+    scratch = temp_alloc(ctx, NULL, scratch_size);
     mpz_sqr_toom3(ctx, ww->p, u->p, u->sz, scratch);
-    mrb_free(MPZ_MRB(ctx), scratch);
+    temp_free(ctx, scratch);
   }
 
   ww->sz = result_size;
@@ -2189,74 +1983,36 @@ mpz_mul_balance(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *a, mpz_t *b)
   }
 
   size_t bsize = b->sz;             /* chunk size = smaller operand size */
-  size_t nblocks = a->sz / bsize;   /* number of full chunks */
+  size_t result_len = a->sz + b->sz;
 
   size_t pool_state = pool_save(ctx);
-  mpz_t chunk, tmp, result;
-  mpz_init(ctx, &result);
-  mpz_init_heap(ctx, &chunk, bsize);
+  mpz_t tmp, result;
+  mpz_init_heap(ctx, &result, result_len);
   mpz_init(ctx, &tmp);
 
-  size_t j = 0;
-  for (size_t i = 0; i < nblocks; i++) {
-    /* Copy chunk from a */
-    memcpy(chunk.p, a->p + j, bsize * sizeof(mp_limb));
-    chunk.sz = bsize;
-    chunk.sn = 1;
-    trim(&chunk);
-    j += bsize;
+  /* View b with positive sign so partial products are always non-negative */
+  mpz_t b_pos = { b->p, 1, b->sz };
 
-    if (!zero_p(&chunk)) {
-      /* Multiply chunk * b */
-      mpz_mul(ctx, &tmp, &chunk, b);
-
-      /* Shift tmp left by (i * bsize) limbs */
-      if (i > 0) {
-        size_t shift_limbs = i * bsize;
-        size_t old_sz = tmp.sz;
-        size_t new_sz = old_sz + shift_limbs;
-        mpz_realloc(ctx, &tmp, new_sz);
-        memmove(tmp.p + shift_limbs, tmp.p, old_sz * sizeof(mp_limb));
-        memset(tmp.p, 0, shift_limbs * sizeof(mp_limb));
-        tmp.sz = new_sz;
-      }
-
-      /* Add to result */
-      mpz_add(ctx, &result, &result, &tmp);
-    }
-  }
-
-  /* Handle leftover (remaining limbs after full chunks) */
-  if (j < a->sz) {
-    size_t remaining = a->sz - j;
-    mpz_realloc(ctx, &chunk, remaining);
-    memcpy(chunk.p, a->p + j, remaining * sizeof(mp_limb));
-    chunk.sz = remaining;
-    chunk.sn = 1;
+  for (size_t j = 0; j < a->sz; j += bsize) {
+    size_t chunk_len = (a->sz - j < bsize) ? (a->sz - j) : bsize;
+    mpz_t chunk = { a->p + j, 1, chunk_len };
     trim(&chunk);
 
     if (!zero_p(&chunk)) {
-      mpz_mul(ctx, &tmp, &chunk, b);
-
-      /* Shift by j limbs */
-      if (j > 0) {
-        size_t old_sz = tmp.sz;
-        size_t new_sz = old_sz + j;
-        mpz_realloc(ctx, &tmp, new_sz);
-        memmove(tmp.p + j, tmp.p, old_sz * sizeof(mp_limb));
-        memset(tmp.p, 0, j * sizeof(mp_limb));
-        tmp.sz = new_sz;
+      /* Multiply chunk * |b| and accumulate directly at offset j */
+      mpz_mul(ctx, &tmp, &chunk, &b_pos);
+      if (!zero_p(&tmp)) {
+        limb_add_at(result.p, result_len, tmp.p, tmp.sz, j);
       }
-
-      mpz_add(ctx, &result, &result, &tmp);
     }
   }
 
   /* Apply sign: result sign = a->sn * b->sn */
+  result.sz = result_len;
   result.sn = a->sn * b->sn;
+  trim(&result);
 
   mpz_move(ctx, ww, &result);
-  mpz_clear(ctx, &chunk);
   mpz_clear(ctx, &tmp);
   pool_restore(ctx, pool_state);
 }
@@ -2271,70 +2027,74 @@ mpz_mul(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v)
   }
 
   /* Fast path for squaring: u * u uses optimized squaring algorithm */
-  if (u == v) {
+  if (u == v || (u->p == v->p && u->sz == v->sz && u->sn == v->sn)) {
     mpz_sqr(ctx, ww, u);
-    return;
-  }
-
-  /* Fast path for "all ones" numbers (2^n - 1) */
-  size_t u_ones = mpz_all_ones_p(u);
-  size_t v_ones = mpz_all_ones_p(v);
-  if (u_ones && v_ones) {
-    mpz_mul_all_ones(ctx, ww, u_ones, v_ones);
-    return;
-  }
-
-  /* Fast path: (2^n - 1) * y = (y << n) - y */
-  if (u_ones && u_ones >= TOOM3_THRESHOLD * DIG_SIZE) {
-    mpz_t shifted;
-    mpz_init(ctx, &shifted);
-    mpz_mul_2exp(ctx, &shifted, v, u_ones);
-    mpz_sub(ctx, ww, &shifted, v);
-    mpz_clear(ctx, &shifted);
-    return;
-  }
-  if (v_ones && v_ones >= TOOM3_THRESHOLD * DIG_SIZE) {
-    mpz_t shifted;
-    mpz_init(ctx, &shifted);
-    mpz_mul_2exp(ctx, &shifted, u, v_ones);
-    mpz_sub(ctx, ww, &shifted, u);
-    mpz_clear(ctx, &shifted);
-    return;
-  }
-
-  /* Fast path for power of 2: x * 2^n = x << n */
-  size_t u_pow2 = mpz_power_of_2_exp(u);
-  if (u_pow2) {
-    mpz_mul_2exp(ctx, ww, v, u_pow2);
-    return;
-  }
-  size_t v_pow2 = mpz_power_of_2_exp(v);
-  if (v_pow2) {
-    mpz_mul_2exp(ctx, ww, u, v_pow2);
-    return;
-  }
-
-  /* Fast path for sparse numbers (few bits set): use shift-add */
-  size_t u_sparse = mpz_sparse_p(u);
-  if (u_sparse) {
-    mpz_mul_sparse(ctx, ww, u, v);
-    return;
-  }
-  size_t v_sparse = mpz_sparse_p(v);
-  if (v_sparse) {
-    mpz_mul_sparse(ctx, ww, v, u);
     return;
   }
 
   size_t min_sz = (u->sz < v->sz) ? u->sz : v->sz;
   size_t max_sz = (u->sz > v->sz) ? u->sz : v->sz;
 
+  /* Skip special-case scans when both operands are small (schoolbook is faster),
+     while keeping them for unbalanced pairs like large * 2^k. */
+  if (max_sz >= KARATSUBA_THRESHOLD) {
+    /* Fast path for "all ones" numbers (2^n - 1) */
+    size_t u_ones = mpz_all_ones_p(u);
+    size_t v_ones = mpz_all_ones_p(v);
+    if (u_ones && v_ones) {
+      mpz_mul_all_ones(ctx, ww, u_ones, v_ones);
+      return;
+    }
+
+    /* Fast path: (2^n - 1) * y = (y << n) - y */
+    if (u_ones && u_ones >= TOOM3_THRESHOLD * DIG_SIZE) {
+      mpz_t shifted;
+      mpz_init(ctx, &shifted);
+      mpz_mul_2exp(ctx, &shifted, v, u_ones);
+      mpz_sub(ctx, ww, &shifted, v);
+      mpz_clear(ctx, &shifted);
+      return;
+    }
+    if (v_ones && v_ones >= TOOM3_THRESHOLD * DIG_SIZE) {
+      mpz_t shifted;
+      mpz_init(ctx, &shifted);
+      mpz_mul_2exp(ctx, &shifted, u, v_ones);
+      mpz_sub(ctx, ww, &shifted, u);
+      mpz_clear(ctx, &shifted);
+      return;
+    }
+
+    /* Fast path for power of 2: x * 2^n = x << n */
+    size_t u_pow2 = mpz_power_of_2_exp(u);
+    if (u_pow2) {
+      mpz_mul_2exp(ctx, ww, v, u_pow2);
+      return;
+    }
+    size_t v_pow2 = mpz_power_of_2_exp(v);
+    if (v_pow2) {
+      mpz_mul_2exp(ctx, ww, u, v_pow2);
+      return;
+    }
+
+    /* Fast path for sparse numbers (few bits set): use shift-add */
+    size_t u_sparse = mpz_sparse_p(u);
+    if (u_sparse) {
+      mpz_mul_sparse(ctx, ww, u, v);
+      return;
+    }
+    size_t v_sparse = mpz_sparse_p(v);
+    if (v_sparse) {
+      mpz_mul_sparse(ctx, ww, v, u);
+      return;
+    }
+  }
+
   /*
    * Balance multiplication for highly asymmetric operands.
-   * When max >= 2*min and the smaller is above Toom-3 threshold,
+   * When max >= 2*min and the smaller is above Karatsuba threshold,
    * split the larger operand into chunks for better efficiency.
    */
-  if (max_sz >= 2 * min_sz && should_use_toom3(min_sz)) {
+  if (max_sz >= 2 * min_sz && should_use_karatsuba(min_sz)) {
     mpz_mul_balance(ctx, ww, u, v);
     return;
   }
@@ -2368,9 +2128,9 @@ mpz_mul(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v)
       pool_restore(ctx, pool_state);
     }
     else {
-      scratch = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), scratch_size * sizeof(mp_limb));
+      scratch = temp_alloc(ctx, NULL, scratch_size);
       mpz_mul_karatsuba_limbs(ww->p, u->p, u->sz, v->p, v->sz, scratch);
-      mrb_free(MPZ_MRB(ctx), scratch);
+      temp_free(ctx, scratch);
     }
 
     ww->sz = result_size;
@@ -2403,9 +2163,9 @@ mpz_mul(mpz_ctx_t *ctx, mpz_t *ww, mpz_t *u, mpz_t *v)
   }
   else {
     /* Fallback to heap allocation for scratch space if pool fails */
-    scratch = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), scratch_size * sizeof(mp_limb));
+    scratch = temp_alloc(ctx, NULL, scratch_size);
     mpz_mul_toom3(ctx, ww->p, u->p, u->sz, v->p, v->sz, scratch);
-    mrb_free(MPZ_MRB(ctx), scratch);
+    temp_free(ctx, scratch);
   }
 
   ww->sz = result_size;
@@ -2522,20 +2282,24 @@ mpn_add_n(mp_limb *rp, const mp_limb *ap, const mp_limb *bp, size_t n)
 static mp_limb
 mpn_add(mp_limb *rp, const mp_limb *ap, size_t an, const mp_limb *bp, size_t bn)
 {
-  mp_dbl_limb carry;
+  mp_limb carry;
+  size_t i;
 
   mrb_assert(an >= bn);
 
   /* Add overlapping part */
   carry = mpn_add_n(rp, ap, bp, bn);
 
-  /* Propagate carry through remaining limbs of ap */
-  for (size_t i = bn; i < an; i++) {
-    carry += (mp_dbl_limb)ap[i];
-    rp[i] = LOW(carry);
-    carry = HIGH(carry);
+  /* Propagate carry only while non-zero */
+  for (i = bn; i < an && carry; i++) {
+    mp_dbl_limb sum = (mp_dbl_limb)ap[i] + carry;
+    rp[i] = LOW(sum);
+    carry = (mp_limb)HIGH(sum);
   }
-  return (mp_limb)carry;
+  if (i < an && rp != ap) {
+    mpn_copyi(rp + i, ap + i, an - i);
+  }
+  return carry;
 }
 
 /*
@@ -2547,14 +2311,14 @@ mpn_add(mp_limb *rp, const mp_limb *ap, size_t an, const mp_limb *bp, size_t bn)
 static inline mp_limb
 mpn_sub_n(mp_limb *rp, const mp_limb *ap, const mp_limb *bp, size_t n)
 {
-  mp_dbl_limb_signed borrow = 0;
+  mp_limb borrow = 0;
 
   for (size_t i = 0; i < n; i++) {
-    borrow += (mp_dbl_limb_signed)ap[i] - (mp_dbl_limb_signed)bp[i];
-    rp[i] = LOW(borrow);
-    borrow = HIGH(borrow);
+    mp_dbl_limb diff = (mp_dbl_limb)ap[i] - (mp_dbl_limb)bp[i] - borrow;
+    rp[i] = (mp_limb)diff;
+    borrow = (mp_limb)(diff >> (sizeof(mp_dbl_limb) * 8 - 1));
   }
-  return (mp_limb)(-borrow);
+  return borrow;
 }
 
 /*
@@ -2567,20 +2331,24 @@ mpn_sub_n(mp_limb *rp, const mp_limb *ap, const mp_limb *bp, size_t n)
 static mp_limb
 mpn_sub(mp_limb *rp, const mp_limb *ap, size_t an, const mp_limb *bp, size_t bn)
 {
-  mp_dbl_limb_signed borrow;
+  mp_limb borrow;
+  size_t i;
 
   mrb_assert(an >= bn);
 
   /* Subtract overlapping part */
-  borrow = -(mp_dbl_limb_signed)mpn_sub_n(rp, ap, bp, bn);
+  borrow = mpn_sub_n(rp, ap, bp, bn);
 
-  /* Propagate borrow through remaining limbs of ap */
-  for (size_t i = bn; i < an; i++) {
-    borrow += (mp_dbl_limb_signed)ap[i];
-    rp[i] = LOW(borrow);
-    borrow = HIGH(borrow);
+  /* Propagate borrow only while non-zero */
+  for (i = bn; i < an && borrow; i++) {
+    mp_dbl_limb diff = (mp_dbl_limb)ap[i] - borrow;
+    rp[i] = (mp_limb)diff;
+    borrow = (mp_limb)(diff >> (sizeof(mp_dbl_limb) * 8 - 1));
   }
-  return (mp_limb)(-borrow);
+  if (i < an && rp != ap) {
+    mpn_copyi(rp + i, ap + i, an - i);
+  }
+  return borrow;
 }
 
 /* c1 = a>>n */
@@ -2605,339 +2373,285 @@ urshift(mpz_ctx_t *ctx, mpz_t *c1, mpz_t *a, size_t n)
   }
 }
 
-/* c1 = a<<n */
-/* n must be < DIG_SIZE */
-static void
-ulshift(mpz_ctx_t *ctx, mpz_t *c1, mpz_t *a, size_t n)
+/* Subtract-multiply: rp[0..n-1] -= s1p[0..n-1] * limb; return borrow (0..B-1) */
+static inline mp_limb
+mpn_submul_1(mp_limb *rp, const mp_limb *s1p, size_t n, mp_limb limb)
 {
-  mrb_assert(n < DIG_SIZE);
-  if (n == 0) {
-    mpz_set(ctx, c1, a);
-    trim(c1);
-  }
-  else if (uzero_p(a)) {
-    zero(c1);
-  }
-  else if (c1 == a) {
-    /* In-place optimization: mpn_lshift works from high to low, safe for aliasing */
-    mp_limb carry;
-    size_t old_sz = a->sz;
+  mp_limb borrow = 0;
 
-    mpz_realloc(ctx, c1, old_sz + 1);
-    carry = mpn_lshift(c1->p, c1->p, old_sz, (unsigned int)n);
-    c1->p[old_sz] = carry;
-    c1->sz = old_sz + 1;
-    trim(c1);
+  for (size_t i = 0; i < n; i++) {
+    mp_dbl_limb prod = (mp_dbl_limb)s1p[i] * limb + borrow;
+    mp_limb low = (mp_limb)prod;
+    mp_limb hi = (mp_limb)(prod >> DIG_SIZE);
+    mp_limb r = rp[i];
+    rp[i] = r - low;
+    borrow = hi + (r < low);
   }
-  else {
-    mpz_t c;
-    mp_limb carry;
 
-    mpz_init_heap(ctx, &c, a->sz + 1);
-    carry = mpn_lshift(c.p, a->p, a->sz, (unsigned int)n);
-    c.p[a->sz] = carry;
-    c.sz = a->sz + 1;
-    trim(&c);
-    mpz_move(ctx, c1, &c);
-  }
+  return borrow;
 }
 
-/* Fast division by single limb */
-static void
+/* Fast division by single limb; q and/or r may be NULL. Returns 1 if remainder != 0. */
+static int
 div_limb(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *x, mp_limb d)
 {
   mrb_state *mrb = MPZ_MRB(ctx);
-  size_t pool_state = pool_save(ctx);
-  mpz_t temp_q, temp_r;
-  size_t n;
-  mp_dbl_limb remainder;
-
-  if (zero_p(x)) {
-    zero(q);
-    zero(r);
-    goto cleanup;
-  }
 
   if (d == 0) {
     mrb_raise(mrb, E_ZERODIV_ERROR, "divided by 0");
   }
 
-  /* Power-of-2 divisor optimization */
-  if ((d & (d - 1)) == 0) {
-    /* d is power of 2, use bit operations */
-    int shift = 0;
-    mp_limb temp = d;
-    while (temp > 1) {
-      temp >>= 1;
-      shift++;
-    }
-
-    /* Quotient = x >> shift */
-    if (shift == 0) {
-      mpz_init(ctx, &temp_q);
-      mpz_init(ctx, &temp_r);
-      mpz_set(ctx, &temp_q, x);
-    }
-    else {
-      /* Manual right shift implementation */
-      size_t limb_shift = shift / DIG_SIZE;
-      size_t bit_shift = shift % DIG_SIZE;
-
-      if (limb_shift >= x->sz) {
-        mpz_init(ctx, &temp_q);
-        mpz_init(ctx, &temp_r);
-        zero(&temp_q);
-      }
-      else {
-        size_t new_size = x->sz - limb_shift;
-        mpz_init_temp(ctx, &temp_q, new_size);
-        mpz_init(ctx, &temp_r);
-
-        if (bit_shift == 0) {
-          /* Simple limb copy */
-          for (size_t i = 0; i < new_size; i++) {
-            temp_q.p[i] = x->p[i + limb_shift];
-          }
-        }
-        else {
-          /* Bit shift within limbs */
-          mp_limb carry = 0;
-          for (size_t i = new_size; i > 0; i--) {
-            mp_limb current = x->p[i - 1 + limb_shift];
-            temp_q.p[i - 1] = (current >> bit_shift) | carry;
-            carry = (current << (DIG_SIZE - bit_shift)) & DIG_MASK;
-          }
-        }
-        temp_q.sz = new_size;
-        trim(&temp_q);
-        temp_q.sn = (temp_q.sz == 0) ? 0 : 1;
-      }
-    }
-
-    /* Remainder = x & (d - 1) */
-    /* temp_r is already initialized in all code paths above */
-    mpz_realloc(ctx, &temp_r, 1);
-    temp_r.p[0] = x->p[0] & (d - 1);
-    temp_r.sz = (temp_r.p[0] == 0) ? 0 : 1;
-    temp_r.sn = (temp_r.sz == 0) ? 0 : 1;
-    mpz_move(ctx, q, &temp_q);
-    mpz_move(ctx, r, &temp_r);
-    goto cleanup;
+  if (zero_p(x) || x->sz == 0) {
+    if (q) zero(q);
+    if (r) zero(r);
+    return 0;
   }
 
-  /* General single-limb division */
+  /* Power-of-2 divisor optimization */
+  if ((d & (d - 1)) == 0) {
+    int shift = ctz_limb(d);
+
+    mp_limb rem = x->p[0] & (d - 1);
+
+    if (q) {
+      if (shift == 0) {
+        mpz_set(ctx, q, x);
+        trim(q);
+        q->sn = (q->sz == 0) ? 0 : 1;
+      }
+      else {
+        size_t xsz = x->sz;
+        mpz_realloc(ctx, q, xsz);
+        mpn_rshift(q->p, x->p, xsz, (unsigned int)shift);
+        q->sz = xsz;
+        trim(q);
+        q->sn = (q->sz == 0) ? 0 : 1;
+      }
+    }
+
+    if (r) {
+      if (rem == 0) {
+        zero(r);
+      }
+      else {
+        mpz_realloc(ctx, r, 1);
+        r->p[0] = rem;
+        r->sz = 1;
+        r->sn = 1;
+      }
+    }
+    return rem != 0;
+  }
+
+  /* Single-limb dividend, single-limb divisor */
   if (x->sz == 1) {
-    /* Both dividend and divisor are single limb */
-    mpz_init_temp(ctx, &temp_q, 1);
-    mpz_init_temp(ctx, &temp_r, 1);
+    mp_limb xv = x->p[0];
+    mp_limb qv = xv / d;
+    mp_limb rv = xv % d;
 
-    temp_q.p[0] = x->p[0] / d;
-    temp_r.p[0] = x->p[0] % d;
-
-    temp_q.sz = (temp_q.p[0] == 0) ? 0 : 1;
-    temp_q.sn = (temp_q.sz == 0) ? 0 : 1;
-
-    temp_r.sz = (temp_r.p[0] == 0) ? 0 : 1;
-    temp_r.sn = (temp_r.sz == 0) ? 0 : 1;
-    mpz_move(ctx, q, &temp_q);
-    mpz_move(ctx, r, &temp_r);
-    goto cleanup;
+    if (q) {
+      if (qv == 0) {
+        zero(q);
+      }
+      else {
+        mpz_realloc(ctx, q, 1);
+        q->p[0] = qv;
+        q->sz = 1;
+        q->sn = 1;
+      }
+    }
+    if (r) {
+      if (rv == 0) {
+        zero(r);
+      }
+      else {
+        mpz_realloc(ctx, r, 1);
+        r->p[0] = rv;
+        r->sz = 1;
+        r->sn = 1;
+      }
+    }
+    return rv != 0;
   }
 
   /* Multi-limb dividend, single-limb divisor */
-  n = x->sz;
-  mpz_init_temp(ctx, &temp_q, n);
-  mpz_init_temp(ctx, &temp_r, 1);
+  size_t n = x->sz;
+  mp_dbl_limb remainder = 0;
 
-  remainder = 0;
-
-  /* Process from most significant limb to least significant */
-  for (size_t i = n; i > 0; i--) {
-    remainder = (remainder << DIG_SIZE) + x->p[i-1];
-    temp_q.p[i-1] = (mp_limb)(remainder / d);
-    remainder = remainder % d;
+  if (q) {
+    mpz_realloc(ctx, q, n);
+    for (size_t i = n; i > 0; i--) {
+      remainder = (remainder << DIG_SIZE) + x->p[i - 1];
+      q->p[i - 1] = (mp_limb)(remainder / d);
+      remainder %= d;
+    }
+    q->sz = n;
+    trim(q);
+    q->sn = (q->sz == 0) ? 0 : 1;
+  }
+  else {
+    for (size_t i = n; i > 0; i--) {
+      remainder = (remainder << DIG_SIZE) + x->p[i - 1];
+      remainder %= d;
+    }
   }
 
-  /* Set remainder */
-  temp_r.p[0] = (mp_limb)remainder;
-  temp_r.sz = (remainder == 0) ? 0 : 1;
-  temp_r.sn = (temp_r.sz == 0) ? 0 : 1;
-
-  /* Trim leading zeros from quotient */
-  trim(&temp_q);
-  temp_q.sn = (temp_q.sz == 0) ? 0 : 1;
-
-  /* Copy results to avoid pool/heap mixing */
-  mpz_move(ctx, q, &temp_q);
-  mpz_move(ctx, r, &temp_r);
-
-cleanup:
-  pool_restore(ctx, pool_state);
+  if (r) {
+    if (remainder == 0) {
+      zero(r);
+    }
+    else {
+      mpz_realloc(ctx, r, 1);
+      r->p[0] = (mp_limb)remainder;
+      r->sz = 1;
+      r->sn = 1;
+    }
+  }
+  return remainder != 0;
 }
 
 /* Divisor and quotient sizes in limbs from which udiv uses udiv_bz */
 #define BZ_DIV_THRESHOLD 40
 
-static void udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy);
+static int udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy,
+                   size_t xd, size_t yd);
 
-static void
+/* Unsigned division: qq = floor(|xx| / |yy|), rr = |xx| mod |yy|.
+ * Either qq or rr may be NULL when only one output is needed.
+ * Returns 1 if the remainder is non-zero, 0 otherwise. */
+static int
 udiv(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
 {
   /* Handle simple cases */
   int cmp = ucmp(xx, yy);
   if (cmp == 0) {
-    mpz_set_int(ctx, qq, 1);
-    zero(rr);
-    return;
+    if (qq) mpz_set_int(ctx, qq, 1);
+    if (rr) zero(rr);
+    return 0;
   }
   else if (cmp < 0) {
-    zero(qq);
-    mpz_set(ctx, rr, xx);
-    return;
-  }
-
-  /* Fast path for single-limb divisor */
-  if (yy->sz == 1) {
-    div_limb(ctx, qq, rr, xx, yy->p[0]);
-    return;
+    int nonzero = !uzero_p(xx);
+    if (rr && rr != xx) mpz_set(ctx, rr, xx);
+    if (qq) zero(qq);
+    return nonzero;
   }
 
   mrb_assert(yy->sn != 0);      /* divided by zero */
   mrb_assert(yy->sz > 0);       /* divided by zero */
   mrb_assert(!uzero_p(yy));     /* divided by zero */
 
-  /* Pre-check size constraints to avoid memory leaks on exception.
-   * Check both dividend and divisor sizes as ulshift uses size+1 for both.
-   * Fail early before any allocation to prevent leaks. */
+  size_t yd = digits(yy);
+  /* Fast path for single-limb divisor */
+  if (yd == 1) {
+    return div_limb(ctx, qq, rr, xx, yy->p[0]);
+  }
+
+  size_t xd = digits(xx);
+  mrb_assert(xd >= yd);
+
   size_t max_mpz_size = SIZE_MAX / sizeof(mp_limb);
-  if (xx->sz + 1 > max_mpz_size || yy->sz + 1 > max_mpz_size) {
+  if (xd + 1 > max_mpz_size) {
     mrb_state *mrb = MPZ_MRB(ctx);
     mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
   }
 
-  if (yy->sz >= BZ_DIV_THRESHOLD && xx->sz - yy->sz >= BZ_DIV_THRESHOLD) {
-    udiv_bz(ctx, qq, rr, xx, yy);
-    return;
+  if (yd >= BZ_DIV_THRESHOLD && xd - yd >= BZ_DIV_THRESHOLD) {
+    return udiv_bz(ctx, qq, rr, xx, yy, xd, yd);
   }
 
-  /* Use new context architecture with automatic pool/heap management */
+  /* Allocate normalized buffers in pool (falling back to heap if needed) */
   size_t pool_state = pool_save(ctx);
   mpz_t q, x, y;
-  mpz_init_temp(ctx, &q, xx->sz - yy->sz + 1);  /* Quotient size estimate */
-  mpz_init_temp(ctx, &x, xx->sz + 1);           /* Dividend with potential carry */
-  mpz_init_temp(ctx, &y, yy->sz);               /* Divisor copy */
-  mpz_realloc(ctx, &x, xx->sz+1);
-  size_t yd = digits(yy);
-  size_t ns = lzb(yy->p[yd-1]);
-  ulshift(ctx, &x, xx, ns);
-  ulshift(ctx, &y, yy, ns);
-  trim(&y);  /* Trim after shift to remove any zero limbs */
-  size_t xd = digits(&x);
-  yd = digits(&y);
-
-  /* Handle edge case: divisor became zero after normalization */
-  if (yd == 0 || y.p[yd-1] == 0) {
-    /* This should not happen with valid inputs, but handle gracefully */
-    zero(qq);
-    zero(rr);
-    mpz_clear(ctx, &q);
-    mpz_clear(ctx, &x);
-    mpz_clear(ctx, &y);
-    pool_restore(ctx, pool_state);
-    return;
+  if (qq) {
+    mpz_init_temp(ctx, &q, xd - yd + 1);
   }
+  mpz_init_temp(ctx, &x, xd + 1);
+  mpz_init_temp(ctx, &y, yd);
 
-  mpz_realloc(ctx, &q, xd-yd+1);  // Quotient has xd-yd+1 digits maximum
+  size_t ns = lzb(yy->p[yd - 1]);
+  if (ns > 0) {
+    x.p[xd] = mpn_lshift(x.p, xx->p, xd, (unsigned int)ns);
+    mpn_lshift(y.p, yy->p, yd, (unsigned int)ns);
+  }
+  else {
+    mpn_copyi(x.p, xx->p, xd);
+    x.p[xd] = 0;
+    mpn_copyi(y.p, yy->p, yd);
+  }
+  x.sz = xd + 1;
+  y.sz = yd;
 
   /* Core Knuth Algorithm D division loop */
-  mp_dbl_limb z = y.p[yd-1];
-  mrb_assert(z != 0);  /* Divisor high limb must be non-zero after normalization */
+  mp_dbl_limb z = y.p[yd - 1];
+  mp_dbl_limb y_second = y.p[yd - 2];
+  mrb_assert(z != 0);
 
-  if (xd >= yd) {
-    for (size_t j = xd - yd;; j--) {
-      mp_dbl_limb qhat;
-      mp_dbl_limb rhat;
+  for (size_t j = xd - yd;; j--) {
+    mp_dbl_limb qhat;
+    mp_dbl_limb rhat;
 
-      if (j + yd == xd) {
-        /* Only one high limb available */
-        mp_dbl_limb dividend_val = (((mp_dbl_limb)0 << DIG_SIZE) + x.p[j+yd-1]);
-        qhat = dividend_val / z;
-        rhat = dividend_val % z;
+    if (x.p[j + yd] >= z) {
+      qhat = (mp_dbl_limb)DIG_MASK;
+      rhat = (mp_dbl_limb)x.p[j + yd - 1] + z;
+    }
+    else {
+      mp_dbl_limb dividend_val = ((mp_dbl_limb)x.p[j + yd] << DIG_SIZE) + x.p[j + yd - 1];
+      qhat = dividend_val / z;
+      rhat = dividend_val % z;
+    }
+
+    /* Knuth Algorithm D qhat refinement (2-limb check) */
+    mp_limb x_third = x.p[j + yd - 2];
+    while (rhat < DIG_BASE && qhat * y_second > (rhat << DIG_SIZE) + x_third) {
+      qhat--;
+      rhat += z;
+    }
+
+    if (qhat > 0) {
+      mp_limb borrow = mpn_submul_1(x.p + j, y.p, yd, (mp_limb)qhat);
+      if (borrow > x.p[j + yd]) {
+        /* qhat was 1 too large: add back y */
+        x.p[j + yd] -= borrow;
+        qhat--;
+        mp_limb carry = mpn_add_n(x.p + j, x.p + j, y.p, yd);
+        x.p[j + yd] += carry;
       }
       else {
-        /* Two limbs available - standard Knuth estimation */
-        mp_dbl_limb dividend_val = ((mp_dbl_limb)x.p[j+yd] << DIG_SIZE) + x.p[j+yd-1];
-        qhat = dividend_val / z;
-        rhat = dividend_val % z;
+        x.p[j + yd] -= borrow;
       }
+    }
 
-      /* Standard Knuth Algorithm D qhat refinement (2-limb check) */
-      if (yd >= 2) {
-        mp_dbl_limb y_second = y.p[yd-2];
-        mp_dbl_limb x_third = (j+yd-2 < x.sz) ? x.p[j+yd-2] : 0;
-        mp_dbl_limb left_side = qhat * y_second;
-        mp_dbl_limb right_side = (rhat << DIG_SIZE) + x_third;
-
-        while (qhat >= ((mp_dbl_limb)1 << DIG_SIZE) || (left_side > right_side)) {
-          qhat--;
-          rhat += z;
-          if (rhat >= ((mp_dbl_limb)1 << DIG_SIZE)) break;
-          left_side -= y_second;
-          right_side = (rhat << DIG_SIZE) + x_third;
-        }
-      }
-
-      if (qhat > 0) {
-        /* Subtract qhat * divisor from dividend */
-        /* Use pointers to avoid repeated i+j index calculation */
-        mp_dbl_limb_signed borrow = 0;
-        mp_limb *xp = x.p + j;
-        mp_limb *xp_end = x.p + x.sz;
-        const mp_limb *yp = y.p;
-
-        for (size_t i = 0; i < yd; i++) {
-          mp_dbl_limb product = qhat * *yp++;
-          mp_dbl_limb_signed diff = (mp_dbl_limb_signed)*xp - (mp_dbl_limb_signed)LOW(product) + borrow;
-          *xp++ = LOW(diff);
-          borrow = HIGH(diff) - (mp_dbl_limb_signed)HIGH(product);
-        }
-
-        /* Handle final borrow propagation */
-        if (xp < xp_end) {
-          borrow += (mp_dbl_limb_signed)*xp;
-          *xp = LOW(borrow);
-          borrow = HIGH(borrow);
-        }
-
-        /* Correction: if borrow is negative, qhat was too large, add back */
-        if (borrow < 0) {
-          qhat--;
-          mp_dbl_limb carry = 0;
-          xp = x.p + j;
-          yp = y.p;
-          for (size_t i = 0; i < yd; i++) {
-            carry += (mp_dbl_limb)*xp + (mp_dbl_limb)*yp++;
-            *xp++ = LOW(carry);
-            carry = HIGH(carry);
-          }
-          if (xp < xp_end && carry > 0) {
-            *xp += (mp_limb)carry;
-          }
-        }
-      }
-
+    if (qq) {
       q.p[j] = (mp_limb)qhat;
-      if (j == 0) break;
+    }
+    if (j == 0) break;
+  }
+
+  x.sz = yd;
+  int rem_nonzero = !uzero_p(&x);
+  if (rr) {
+    if (rem_nonzero) {
+      x.sn = 1;
+      urshift(ctx, rr, &x, ns);
+      rr->sn = (rr->sz == 0) ? 0 : 1;
+    }
+    else {
+      zero(rr);
     }
   }
-  x.sz = yd;
-  urshift(ctx, rr, &x, ns);
-  trim(&q);
-  mpz_move(ctx, qq, &q);
-  mpz_clear(ctx, &q);
+  if (qq) {
+    q.sz = xd - yd + 1;
+    q.sn = 1;
+    trim(&q);
+    mpz_move(ctx, qq, &q);
+    mpz_clear(ctx, &q);
+  }
   mpz_clear(ctx, &x);
   mpz_clear(ctx, &y);
+  pool_keep(ctx, &pool_state, qq);
+  pool_keep(ctx, &pool_state, rr);
   pool_restore(ctx, pool_state);
+  return rem_nonzero;
 }
 
 /*
@@ -2971,8 +2685,8 @@ limb_join(mpz_ctx_t *ctx, mpz_t *z, mpz_t *hi, size_t k, mpz_t *lo)
   size_t ln = zero_p(lo) ? 0 : lo->sz;
   mpz_t t;
   mpz_init_heap(ctx, &t, k + hn + 1);
-  mpn_copyi(t.p, lo->p, ln);
-  mpn_copyi(t.p + k, hi->p, hn);
+  if (ln > 0) mpn_copyi(t.p, lo->p, ln);
+  if (hn > 0) mpn_copyi(t.p + k, hi->p, hn);
   t.sz = k + hn;
   t.sn = 1;
   trim(&t);
@@ -3064,79 +2778,97 @@ udiv_bz_rec(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *a, mpz_t *b)
 
 /* Divides n-limb blocks of x from the top, carrying each remainder
    into the next block, so that each step divides at most 2n limbs. */
-static void
-udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy)
+static int
+udiv_bz(mpz_ctx_t *ctx, mpz_t *qq, mpz_t *rr, mpz_t *xx, mpz_t *yy,
+        size_t xd, size_t yd)
 {
-  size_t ns = lzb(yy->p[yy->sz - 1]);
+  size_t ns = lzb(yy->p[yd - 1]);
   mpz_t x, y, q, r, blk, xb;
-  mpz_init(ctx, &x);
-  mpz_init(ctx, &y);
+  mpz_init_heap(ctx, &x, xd + 1);
+  mpz_init_heap(ctx, &y, yd);
   mpz_init(ctx, &r);
   mpz_init(ctx, &blk);
   mpz_init(ctx, &xb);
-  ulshift(ctx, &x, xx, ns);
-  ulshift(ctx, &y, yy, ns);
+  if (ns > 0) {
+    x.p[xd] = mpn_lshift(x.p, xx->p, xd, (unsigned int)ns);
+    mpn_lshift(y.p, yy->p, yd, (unsigned int)ns);
+  }
+  else {
+    mpn_copyi(x.p, xx->p, xd);
+    mpn_copyi(y.p, yy->p, yd);
+  }
+  x.sz = xd + 1;
+  y.sz = yd;
   usign(&x);
   usign(&y);
 
   size_t n = y.sz;
   size_t nb = (x.sz + n - 1) / n;
-  /* q < B^(x.sz - n + 1), so each nonzero block fits below that */
-  mpz_init_heap(ctx, &q, x.sz - n + 1);
+  if (qq) {
+    /* q < B^(x.sz - n + 1), so each nonzero block fits below that */
+    mpz_init_heap(ctx, &q, x.sz - n + 1);
+  }
   for (size_t i = nb; i-- > 0;) {
     mpz_t lo = limb_view(&x, i * n, (i + 1) * n);
     limb_join(ctx, &xb, &r, n, &lo);
     udiv_bz_rec(ctx, &blk, &r, &xb, &y);
-    if (!zero_p(&blk)) mpn_copyi(q.p + i * n, blk.p, blk.sz);
+    if (qq && !zero_p(&blk)) mpn_copyi(q.p + i * n, blk.p, blk.sz);
   }
-  usign(&q);
-  urshift(ctx, rr, &r, ns);
-  mpz_move(ctx, qq, &q);
+  int rem_nonzero = !uzero_p(&r);
+  if (rr) {
+    if (rem_nonzero) {
+      r.sn = 1;
+      urshift(ctx, rr, &r, ns);
+      rr->sn = (rr->sz == 0) ? 0 : 1;
+    }
+    else {
+      zero(rr);
+    }
+  }
+  if (qq) {
+    usign(&q);
+    mpz_move(ctx, qq, &q);
+  }
   mpz_clear(ctx, &x);
   mpz_clear(ctx, &y);
   mpz_clear(ctx, &r);
   mpz_clear(ctx, &blk);
   mpz_clear(ctx, &xb);
+  return rem_nonzero;
 }
 
 static void
 mpz_mdiv(mpz_ctx_t *ctx, mpz_t *q, mpz_t *x, mpz_t *y)
 {
-  mpz_t r;
   short sn1 = x->sn, sn2 = y->sn, qsign;
 
   if (zero_p(x)) {
-    mpz_init_set_int(ctx, q, 0);
+    mpz_set_int(ctx, q, 0);
     return;
   }
-  mpz_init(ctx, &r);
-  udiv(ctx, q, &r, x, y);
+  int rem_nonzero = udiv(ctx, q, NULL, x, y);
   qsign = q->sn = sn1 * sn2;
   if (uzero_p(q))
     q->sn = 0;
   /* now if r != 0 and q < 0 we need to round q towards -inf */
-  if (!uzero_p(&r) && qsign < 0) {
+  if (rem_nonzero && qsign < 0) {
     /* add 1 to magnitude */
     mpz_add_int(ctx, q, 1);
     /* force negative sign in case the value of q was zero before rounding */
     q->sn = -1;
   }
-  mpz_clear(ctx, &r);
 }
 
 static void
 mpz_mmod(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *y)
 {
-  mpz_t q;
   short sn1 = x->sn, sn2 = y->sn, sn3;
 
-  mpz_init(ctx, &q);
   if (sn1 == 0) {
     zero(r);
     return;
   }
-  udiv(ctx, &q, r, x, y);
-  mpz_clear(ctx, &q);
+  udiv(ctx, NULL, r, x, y);
   if (uzero_p(r)) {
     r->sn = 0;
     return;
@@ -3192,39 +2924,6 @@ mpz_mdivmod(mpz_ctx_t *ctx, mpz_t *q, mpz_t *r, mpz_t *x, mpz_t *y)
   }
 }
 
-/* Fast modular reduction for single-limb modulus */
-static void
-mpz_mod_limb(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mp_limb m)
-{
-  if (zero_p(x)) {
-    zero(r);
-    return;
-  }
-
-  if (x->sz == 1) {
-    /* Single limb case - simple modulo */
-    mp_limb result = x->p[0] % m;
-    mpz_set_int(ctx, r, result);
-    if (result == 0)
-      r->sn = 0;
-    else
-      r->sn = x->sn;
-    return;
-  }
-
-  /* Multi-limb case - use repeated division */
-  mp_dbl_limb remainder = 0;
-  for (size_t i = x->sz; i > 0; i--) {
-    remainder = (remainder << DIG_SIZE) | x->p[i-1];
-    remainder %= m;
-  }
-
-  mpz_set_int(ctx, r, (mp_limb)remainder);
-  r->sn = x->sn;
-  if (remainder == 0)
-    r->sn = 0;
-}
-
 /* Forward declarations for Barrett reduction functions */
 static void mpz_barrett_mu(mpz_ctx_t *ctx, mpz_t *mu, mpz_t *m);
 static void mpz_barrett_reduce(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *m, mpz_t *mu);
@@ -3239,48 +2938,14 @@ mpz_mod(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *y)
     return;
   }
 
-  /* Fast path for single-limb modulus; the remainder takes the sign of x,
-     as in the other paths, whatever the sign of y */
-  if (y->sz == 1) {
-    mpz_mod_limb(ctx, r, x, y->p[0]);
-    return;
-  }
-
-  /* Barrett reduction for moderate-sized moduli (>= 4 limbs where setup is worthwhile).
-   * Barrett's precondition is x < 2^(2*bits(m)); inputs beyond ~2*m.sz limbs
-   * violate it and the algorithm silently truncates high limbs. Fall through
-   * to general division for those. */
-  if (y->sz >= 4 && y->sz <= 16 && x->sz >= y->sz + 2 && x->sz <= 2 * y->sz) {
-    /* Barrett reads its operands as signed, so it is handed their
-       magnitudes, as the division below is: given a negative x it found
-       x < m and answered x unreduced. The sign goes on afterwards. */
-    mpz_t ax = *x, ay = *y;
-    mpz_t mu;
-    ax.sn = ay.sn = 1;
-    mpz_init_temp(ctx, &mu, y->sz + 1);
-    mpz_barrett_mu(ctx, &mu, &ay);
-    mpz_realloc(ctx, r, y->sz);
-    mpz_barrett_reduce(ctx, r, &ax, &ay, &mu);
-    r->sn = sn;
-    if (uzero_p(r))
-      r->sn = 0;
-    mpz_clear(ctx, &mu);
-    return;
-  }
-
-  /* General division fallback */
-  mpz_t q;
-  mpz_init_temp(ctx, &q, x->sz);
-  mpz_realloc(ctx, r, y->sz);
-  udiv(ctx, &q, r, x, y);
+  udiv(ctx, NULL, r, x, y);
   r->sn = sn;
   if (uzero_p(r))
     r->sn = 0;
-  mpz_clear(ctx, &q);
 }
 
 static mrb_int
-mpz_cmp(mpz_ctx_t *ctx, mpz_t *x, mpz_t *y)
+mpz_cmp(mpz_t *x, mpz_t *y)
 {
   if (x->sn < 0 && y->sn > 0)
     return (-1);
@@ -3307,44 +2972,53 @@ mpz_sizeinbase(mpz_t *x, mrb_int base)
   return bits/(j-1)+1;
 }
 
-/* x = y * n (only called from mpz_init_set_str) */
-/*   assumes x and n are positive or zero        */
-/*   assumes n is small (fits in mp_limb)        */
+/* x = x * mult + add (only called from mpz_init_set_str) */
+/*   assumes x is non-negative and mult > 0               */
 static void
-mpz_mul_int(mpz_ctx_t *ctx, mpz_t *x, mrb_int n)
+mpz_mul_add_limb(mpz_ctx_t *ctx, mpz_t *x, mp_limb mult, mp_limb add)
 {
-  if (n == 0 || zero_p(x)) {
-    zero(x);
+  if (zero_p(x) || x->sz == 0) {
+    if (add != 0) {
+      mpz_realloc(ctx, x, 1);
+      x->p[0] = add;
+      x->sz = 1;
+      x->sn = 1;
+    }
     return;
   }
 
   size_t x_sz = x->sz;
-  size_t new_sz = x_sz + 1; // Maximum possible size after multiplication
-
-  // Reallocate x if necessary
-  mpz_realloc(ctx, x, new_sz);
-
-  mp_dbl_limb cc = 0;
-  mp_limb n_limb = (mp_limb)n;
+  mp_dbl_limb cc = add;
 
   for (size_t i = 0; i < x_sz; i++) {
-    // Multiply each limb and add carry
-    cc += (mp_dbl_limb)x->p[i] * n_limb;
-    x->p[i] = LOW(cc);
-    cc = HIGH(cc);
+    cc += (mp_dbl_limb)x->p[i] * mult;
+    x->p[i] = (mp_limb)cc;
+    cc >>= DIG_SIZE;
   }
 
   if (cc) {
-    // If there is a remaining carry, store it and update size
+    mpz_realloc(ctx, x, x_sz + 1);
     x->p[x_sz] = (mp_limb)cc;
     x->sz = x_sz + 1;
   }
-  else {
-    x->sz = x_sz;
-  }
 
   x->sn = 1;
-  trim(x);
+}
+
+/* Decode ASCII digit character for given base, or return -1 if invalid */
+static inline int
+char_to_digit(char c, mrb_int base)
+{
+  int k;
+  if (c >= '0' && c <= '9')
+    k = c - '0';
+  else if (c >= 'A' && c <= 'Z')
+    k = c - 'A' + 10;
+  else if (c >= 'a' && c <= 'z')
+    k = c - 'a' + 10;
+  else
+    return -1;
+  return (k < base) ? k : -1;
 }
 
 /* Forward declarations and constants for decimal base conversion */
@@ -3356,21 +3030,23 @@ mpz_mul_int(mpz_ctx_t *ctx, mpz_t *x, mrb_int n)
 #define DECIMAL_DIGITS_CONV 9
 #endif
 
-static size_t mpz_str_to_decimal(const char *s, mrb_int len, mp_limb *decimal_out, mrb_int *effective_len);
+#define DC_SET_STR_THRESHOLD 128
+
+static size_t mpz_str_to_decimal(const char *s, mrb_int len, mp_limb *decimal_out);
 static size_t mpz_decimal_to_binary(const mp_limb *decimal, size_t decimal_size, mp_limb *limbs_out);
+static void mpz_decimal_to_binary_dc(mpz_ctx_t *ctx, mpz_t *out, const mp_limb *decimal, size_t n);
 
 static int
 mpz_init_set_str(mpz_ctx_t *ctx, mpz_t *x, const char *s, mrb_int len, mrb_int base)
 {
   int retval = 0;
   short sn;
-  uint8_t k;
 
   mpz_init(ctx, x);
-  if (*s == '-') {
+  if (len > 0 && *s == '-') {
     sn = -1; s++; len--;
   }
-  else if (*s == '+') {
+  else if (len > 0 && *s == '+') {
     sn = 1; s++; len--;
   }
   else
@@ -3396,53 +3072,130 @@ mpz_init_set_str(mpz_ctx_t *ctx, mpz_t *x, const char *s, mrb_int len, mrb_int b
       mp_limb *decimal = pool_alloc(MPZ_POOL(ctx), decimal_alloc);
       mrb_bool use_heap = (decimal == NULL);
       if (use_heap) {
-        decimal = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), decimal_alloc * sizeof(mp_limb));
+        decimal = temp_alloc(ctx, NULL, decimal_alloc);
       }
 
-      mrb_int effective_len;
-      size_t decimal_size = mpz_str_to_decimal(s, len, decimal, &effective_len);
+      size_t decimal_size = mpz_str_to_decimal(s, len, decimal);
+
+      /* Trim leading zero chunks (decimal[] is LSB-first) */
+      while (decimal_size > 0 && decimal[decimal_size - 1] == 0) {
+        decimal_size--;
+      }
 
       if (decimal_size > 0) {
-        /* Estimate binary limbs needed: roughly (effective_len * 10) / (32 * 3) limbs */
-        size_t limb_alloc = (size_t)((effective_len * 4 + 9) / 10) + 2;
-        /* Use realloc to reuse x->p buffer, avoiding extra malloc+free */
-        x->p = (mp_limb*)mrb_realloc(MPZ_MRB(ctx), x->p, limb_alloc * sizeof(mp_limb));
-        memset(x->p, 0, limb_alloc * sizeof(mp_limb));
+        if (decimal_size > DC_SET_STR_THRESHOLD) {
+          mpz_decimal_to_binary_dc(ctx, x, decimal, decimal_size);
+          x->sn = zero_p(x) ? 0 : sn;
+        }
+        else {
+          /* Each decimal chunk < DECIMAL_BASE_CONV < DIG_BASE, so decimal_size limbs suffice */
+          size_t limb_alloc = decimal_size;
+          x->p = bint_alloc_limbs(ctx, limb_alloc);
+          mpn_zero(x->p, limb_alloc);
 
-        size_t limb_size = mpz_decimal_to_binary(decimal, decimal_size, x->p);
+          size_t limb_size = mpz_decimal_to_binary(decimal, decimal_size, x->p);
 
-        x->sz = (mrb_int)limb_size;
-        x->sn = limb_size == 0 ? 0 : sn;
+          x->sz = limb_size;
+          x->sn = limb_size == 0 ? 0 : sn;
+        }
       }
 
       if (use_heap) {
-        mrb_free(MPZ_MRB(ctx), decimal);
+        temp_free(ctx, decimal);
       }
       else {
+        pool_keep(ctx, &pool_state, x);
         pool_restore(ctx, pool_state);
       }
     }
   }
-  else {
-    /* Use schoolbook algorithm for other bases */
+  else if ((base & (base - 1)) == 0) {
+    /* O(n) right-to-left bit packing for power-of-2 bases (2, 4, 8, 16, 32) */
+    unsigned int bits_per_digit = 0;
+    for (mrb_int b = base; b > 1; b >>= 1) {
+      bits_per_digit++;
+    }
+
+    /* Validate all characters upfront and count significant digits */
+    mrb_int first_nz = len;
+    size_t eff_digits = 0;
     for (mrb_int i = 0; i < len; i++) {
-      if (s[i]=='_') continue;
-      if (s[i] >= '0' && s[i] <= '9')
-        k = (uint8_t)s[i] - (uint8_t)'0';
-      else if (s[i] >= 'A' && s[i] <= 'Z')
-        k = (uint8_t)s[i] - (uint8_t)'A'+10;
-      else if (s[i] >= 'a' && s[i] <= 'z')
-        k = (uint8_t)s[i] - (uint8_t)'a'+10;
+      if (s[i] == '_') continue;
+      int k = char_to_digit(s[i], base);
+      if (k < 0) {
+        return -1;
+      }
+      if (first_nz == len) {
+        if (k != 0) {
+          first_nz = i;
+          eff_digits = 1;
+        }
+      }
       else {
-        retval = (-1);
-        break;
+        eff_digits++;
       }
-      if (k >= base) {
-        retval = (-1);
-        break;
+    }
+
+    if (eff_digits > 0) {
+      if (eff_digits > (SIZE_MAX - (DIG_SIZE - 1)) / bits_per_digit) {
+        mrb_state *mrb = MPZ_MRB(ctx);
+        mrb_raise(mrb, E_RUNTIME_ERROR, "bigint size too large");
       }
-      mpz_mul_int(ctx, x, base);
-      mpz_add_int(ctx, x, k);
+      size_t total_bits = eff_digits * bits_per_digit;
+      size_t nlimbs = (total_bits + DIG_SIZE - 1) / DIG_SIZE;
+      mpz_realloc(ctx, x, nlimbs);
+
+      size_t limb_idx = 0;
+      mp_dbl_limb acc = 0;
+      unsigned int acc_bits = 0;
+
+      for (mrb_int i = len; i > first_nz; i--) {
+        char c = s[i - 1];
+        if (c == '_') continue;
+        mp_limb digit = (mp_limb)char_to_digit(c, base);
+        acc |= (mp_dbl_limb)digit << acc_bits;
+        acc_bits += bits_per_digit;
+        if (acc_bits >= DIG_SIZE) {
+          x->p[limb_idx++] = (mp_limb)acc;
+          acc >>= DIG_SIZE;
+          acc_bits -= DIG_SIZE;
+        }
+      }
+      if (acc_bits > 0 && acc != 0) {
+        x->p[limb_idx++] = (mp_limb)acc;
+      }
+      x->sz = limb_idx;
+      x->sn = (limb_idx == 0) ? 0 : sn;
+      trim(x);
+    }
+  }
+  else {
+    /* Validate all characters upfront (matching base-10 and pow2 paths) */
+    for (mrb_int i = 0; i < len; i++) {
+      if (s[i] == '_') continue;
+      if (char_to_digit(s[i], base) < 0) {
+        return -1;
+      }
+    }
+
+    /* Batched conversion for other bases (3..36, non-10, non-pow2) */
+    mp_dbl_limb batch = 0;
+    mp_dbl_limb mult = 1;
+    mp_dbl_limb max_mult = (DIG_BASE - 1) / (mp_dbl_limb)base;
+
+    for (mrb_int i = 0; i < len; i++) {
+      if (s[i] == '_') continue;
+      int k = char_to_digit(s[i], base);
+      batch = batch * (mp_dbl_limb)base + (mp_dbl_limb)k;
+      mult *= (mp_dbl_limb)base;
+      if (mult > max_mult) {
+        mpz_mul_add_limb(ctx, x, (mp_limb)mult, (mp_limb)batch);
+        batch = 0;
+        mult = 1;
+      }
+    }
+    if (mult > 1) {
+      mpz_mul_add_limb(ctx, x, (mp_limb)mult, (mp_limb)batch);
     }
     x->sn = x->sz == 0 ? 0 : sn;
   }
@@ -3452,7 +3205,7 @@ mpz_init_set_str(mpz_ctx_t *ctx, mpz_t *x, const char *s, mrb_int len, mrb_int b
 
 /* power of base no bigger than DIG_BASE */
 /* power of 2 is handled differently */
-static const mp_limb base_limit[34*2] = {
+static const mp_limb base_limit[34] = {
 #ifdef MRB_NO_MPZ64BIT
   59049,        // 3^10
   0,            // 4^8 (skip)
@@ -3546,15 +3299,14 @@ static const mp_limb base_limit[34*2] = {
 typedef struct {
   mpz_t lo_stack[DC_MAX_DEPTH]; /* Depth-indexed lo buffers */
   mrb_bool lo_init[DC_MAX_DEPTH]; /* Initialized flags per depth */
-  mpz_t q5;       /* Quotient from division by 5^k */
+  mpz_t q5;       /* Quotient from shift + division by 5^k */
   mpz_t r5;       /* Remainder from division by 5^k */
-  mpz_t q5_low;   /* Low bits of q5 for mod 2^k */
   mpz_t tmp;      /* Temporary for base case (in-place division) */
   mrb_bool initialized;
 } dc_get_str_scratch_t;
 
 static void
-dc_scratch_init(mpz_ctx_t *ctx, dc_get_str_scratch_t *scratch, size_t max_limbs)
+dc_scratch_init(mpz_ctx_t *ctx, dc_get_str_scratch_t *scratch, size_t max_limbs, size_t max_rem_limbs)
 {
   if (scratch->initialized) return;
 
@@ -3563,11 +3315,11 @@ dc_scratch_init(mpz_ctx_t *ctx, dc_get_str_scratch_t *scratch, size_t max_limbs)
     scratch->lo_init[i] = FALSE;
   }
 
-  /* Preallocate other scratch buffers with estimated sizes */
+  /* Preallocate scratch buffers with tight sizes */
+  size_t base_limbs = (DC_GET_STR_THRESHOLD * 4 / DIG_SIZE) + 4;
   mpz_init_heap(ctx, &scratch->q5, max_limbs);
-  mpz_init_heap(ctx, &scratch->r5, max_limbs);
-  mpz_init_heap(ctx, &scratch->q5_low, max_limbs);
-  mpz_init_heap(ctx, &scratch->tmp, max_limbs);
+  mpz_init_heap(ctx, &scratch->r5, max_rem_limbs);
+  mpz_init_heap(ctx, &scratch->tmp, base_limbs);
   scratch->initialized = TRUE;
 }
 
@@ -3585,7 +3337,6 @@ dc_scratch_clear(mpz_ctx_t *ctx, dc_get_str_scratch_t *scratch)
 
   mpz_clear(ctx, &scratch->q5);
   mpz_clear(ctx, &scratch->r5);
-  mpz_clear(ctx, &scratch->q5_low);
   mpz_clear(ctx, &scratch->tmp);
   scratch->initialized = FALSE;
 }
@@ -3643,6 +3394,12 @@ mpz_get_str_dc_recur(mpz_ctx_t *ctx, char *s, mpz_t *x, size_t num_digits,
                   mpz_t *pow5, size_t num_powers, size_t depth,
                   dc_get_str_scratch_t *scratch)
 {
+  /* Short-circuit zero subtrees */
+  if (zero_p(x)) {
+    memset(s, '0', num_digits);
+    return;
+  }
+
   /* Base case: use simple conversion for small numbers */
   if (num_digits <= DC_GET_STR_THRESHOLD || num_powers == 0) {
     /* Convert to string in reverse order using batch extraction */
@@ -3650,9 +3407,6 @@ mpz_get_str_dc_recur(mpz_ctx_t *ctx, char *s, mpz_t *x, size_t num_digits,
 
     /* Use scratch buffer for working copy */
     mpz_t *tmp = &scratch->tmp;
-
-    /* Ensure tmp has enough capacity and copy x */
-    mpz_realloc(ctx, tmp, x->sz);
     mpz_set(ctx, tmp, x);
 
     while (pos > 0 && !zero_p(tmp)) {
@@ -3704,85 +3458,74 @@ mpz_get_str_dc_recur(mpz_ctx_t *ctx, char *s, mpz_t *x, size_t num_digits,
   /*
    * Optimization: Use the factorization 10^k = 2^k * 5^k
    *
-   * Instead of dividing by 10^k directly:
-   * 1. Divide by 5^k (smaller divisor = faster division)
-   * 2. Use bit operations to handle the 2^k part
-   *
-   * If x = hi * 10^k + lo, and we compute q5 = x / 5^k, r5 = x % 5^k:
-   *   hi = q5 >> k  (right shift by k bits)
-   *   lo = (q5 & ((1<<k)-1)) * 5^k + r5
+   * Shift by 2^k BEFORE dividing by 5^k:
+   *   x  = q2 * 2^k + x_low,   where q2 = x >> k, x_low = x & (2^k - 1)
+   *   q2 = hi * 5^k + rem,     where 0 <= rem < 5^k
+   * Then:
+   *   x  = hi * 10^k + ((rem << k) | x_low)
+   * So hi is already floor(x / 10^k) and lo needs no multiply or add.
    */
+  size_t hi_digits = num_digits - split_digits;
+  size_t digs = split_digits / DIG_SIZE;
+  size_t bs = split_digits % DIG_SIZE;
 
-  /* Reuse scratch buffers: q5, r5, q5_low */
-  mpz_t *q5 = &scratch->q5;
-  mpz_t *r5 = &scratch->r5;
-  mpz_t *q5_low = &scratch->q5_low;
-
-  /* Step 1: Divide by 5^k (cheaper than dividing by 10^k) */
-  mpz_mdivmod(ctx, q5, r5, x, &pow5[split_idx]);
-  r5->sn = (r5->sn < 0) ? -r5->sn : r5->sn;
-
-  /* Step 2: Extract q5_low = q5 mod 2^k BEFORE modifying q5 */
-  mpz_mod_2exp(ctx, q5_low, q5, (mrb_int)split_digits);
-
-  /* Step 3: hi = q5 >> k - shift q5 in place to reuse as hi */
-  /* This avoids allocating a separate hi buffer */
-  mpz_t *hi = q5;  /* Reuse q5 as hi after shifting */
-  {
-    size_t limb_shift = split_digits / DIG_SIZE;
-    size_t bit_shift = split_digits % DIG_SIZE;
-
-    if (limb_shift >= q5->sz) {
-      zero(q5);
-    }
-    else {
-      size_t new_sz = q5->sz - limb_shift;
-      /* Shift limbs down */
-      memmove(q5->p, q5->p + limb_shift, new_sz * sizeof(mp_limb));
-      q5->sz = new_sz;
-      /* Apply bit shift if needed */
-      if (bit_shift > 0) {
-        mpn_rshift(q5->p, q5->p, q5->sz, (unsigned int)bit_shift);
-      }
-      trim(q5);
-    }
-  }
-
-  /* Step 4: lo = q5_low * 5^k + r5 - use depth-indexed lo buffer */
-  if (depth >= DC_MAX_DEPTH) {
-    /* Fallback: allocate fresh if depth exceeds limit (shouldn't happen) */
-    mpz_t lo;
-    mpz_init(ctx, &lo);
-    mpz_mul(ctx, &lo, q5_low, &pow5[split_idx]);
-    mpz_add(ctx, &lo, &lo, r5);
-    lo.sn = (lo.sn < 0) ? -lo.sn : lo.sn;
-
-    size_t hi_digits = num_digits - split_digits;
-    mpz_get_str_dc_recur(ctx, s, hi, hi_digits, pow5, split_idx, depth + 1, scratch);
-    mpz_get_str_dc_recur(ctx, s + hi_digits, &lo, split_digits, pow5, split_idx, depth + 1, scratch);
-    mpz_clear(ctx, &lo);
+  /* If x < 2^k (< 10^k), high digits are all zero; recurse directly on x */
+  if (digs >= x->sz || (digs == x->sz - 1 && bs > 0 && (x->p[digs] >> bs) == 0)) {
+    memset(s, '0', hi_digits);
+    mpz_get_str_dc_recur(ctx, s + hi_digits, x, split_digits, pow5, split_idx, depth + 1, scratch);
     return;
   }
 
-  /* Initialize lo_stack[depth] on first use at this depth */
+  mrb_assert(depth < DC_MAX_DEPTH);
   mpz_t *lo = &scratch->lo_stack[depth];
+  size_t lo_cap = pow5[split_idx].sz + digs + (bs ? 1 : 0);
   if (!scratch->lo_init[depth]) {
-    /* Allocate with appropriate size for this depth level */
-    /* At depth d, lo is roughly x->sz / 2^(d+1) limbs, plus some margin */
-    size_t est_limbs = (x->sz >> 1) + 2;
-    mpz_init_heap(ctx, lo, est_limbs);
+    mpz_init_heap(ctx, lo, lo_cap);
     scratch->lo_init[depth] = TRUE;
   }
+  else {
+    mpz_realloc(ctx, lo, lo_cap);
+  }
 
-  mpz_mul(ctx, lo, q5_low, &pow5[split_idx]);
-  mpz_add(ctx, lo, lo, r5);
-  lo->sn = (lo->sn < 0) ? -lo->sn : lo->sn;
+  /* Save low k bits of x into lo before q5 (which may alias x) is modified */
+  if (digs > 0) {
+    mpn_copyi(lo->p, x->p, digs);
+  }
+  mp_limb lo_mid = bs ? (x->p[digs] & (((mp_limb)1 << bs) - 1)) : 0;
 
-  /* Recursively convert high part (using q5 which now contains hi) */
-  size_t hi_digits = num_digits - split_digits;
-  mpz_get_str_dc_recur(ctx, s, hi, hi_digits, pow5, split_idx, depth + 1, scratch);
+  mpz_t *q5 = &scratch->q5;
+  mpz_t *r5 = &scratch->r5;
 
-  /* Recursively convert low part (exactly split_digits digits with padding) */
+  /* Step 1: q2 = x >> k */
+  mpz_div_2exp(ctx, q5, x, split_digits);
+
+  /* Step 2: (hi, rem) = udiv(q2, 5^k) */
+  udiv(ctx, q5, r5, q5, &pow5[split_idx]);
+
+  /* Step 3: lo = (rem << k) | (x & (2^k - 1)) */
+  if (zero_p(r5)) {
+    if (bs > 0) {
+      lo->p[digs] = lo_mid;
+      lo->sz = digs + 1;
+    }
+    else {
+      lo->sz = digs;
+    }
+  }
+  else if (bs > 0) {
+    lo->p[digs + r5->sz] = mpn_lshift(lo->p + digs, r5->p, r5->sz, (unsigned int)bs);
+    lo->p[digs] |= lo_mid;
+    lo->sz = digs + r5->sz + 1;
+  }
+  else {
+    mpn_copyi(lo->p + digs, r5->p, r5->sz);
+    lo->sz = digs + r5->sz;
+  }
+  lo->sn = 1;
+  trim(lo);
+
+  /* Recursively convert high part (q5 holds hi) and low part */
+  mpz_get_str_dc_recur(ctx, s, q5, hi_digits, pow5, split_idx, depth + 1, scratch);
   mpz_get_str_dc_recur(ctx, s + hi_digits, lo, split_digits, pow5, split_idx, depth + 1, scratch);
 }
 
@@ -3791,11 +3534,10 @@ mpz_get_str_dc_recur(mpz_ctx_t *ctx, char *s, mpz_t *x, size_t num_digits,
  * Returns pointer to start of string (after optional sign).
  *
  * Optimization: Uses 10^k = 2^k * 5^k factorization.
- * Dividing by 5^k is ~30% faster than dividing by 10^k because
- * 5^k has fewer bits (2.32k vs 3.32k). The 2^k part is handled
- * with fast bit shifts.
+ * Shifting out 2^k before dividing by 5^k shrinks the dividend and
+ * avoids reconstructing lo with a multiply and add.
  */
-#define MAX_POWERS 64
+#define MAX_POWERS 32
 
 struct mpz_get_str_dc_data {
   mpz_ctx_t *ctx;
@@ -3803,7 +3545,6 @@ struct mpz_get_str_dc_data {
   mpz_t *x;
   size_t num_digits;
   mpz_t pow5[MAX_POWERS];
-  mpz_t tmp;
   dc_get_str_scratch_t scratch;
   size_t num_powers; /* cleanup target count */
 };
@@ -3822,25 +3563,27 @@ mpz_get_str_dc_body(mrb_state *mrb, void *userdata)
   mpz_set_int(ctx, &d->pow5[0], 5);
   d->num_powers = 1;
 
-  /* Build powers by squaring: 5^(2^k) = (5^(2^(k-1)))^2 */
+  /* Build powers by squaring: 5^(2^k) = (5^(2^(k-1)))^2.
+     mpz_get_str_dc_recur only uses powers with 2 * 2^k <= num_digits. */
   while (d->num_powers < MAX_POWERS) {
     size_t power_digits = (size_t)1 << d->num_powers;
-    if (power_digits > num_digits) break;
+    if (power_digits > num_digits / 2) break;
 
     mpz_init(ctx, &d->pow5[d->num_powers]);
     mpz_sqr(ctx, &d->pow5[d->num_powers], &d->pow5[d->num_powers - 1]);
     d->num_powers++;
   }
 
-  /* Make a copy of x for conversion (to preserve original) */
-  mpz_init_set(ctx, &d->tmp, x);
-  d->tmp.sn = 1;  /* Work with absolute value */
+  /* Shallow positive view of x (mpz_get_str_dc_recur does not mutate x) */
+  mpz_t abs_x = *x;
+  abs_x.sn = 1;
+  trim(&abs_x);
 
-  /* Initialize scratch buffers for base case optimization */
-  dc_scratch_init(ctx, &d->scratch, x->sz);
+  /* Initialize scratch buffers for D&C and base case */
+  dc_scratch_init(ctx, &d->scratch, abs_x.sz, d->pow5[d->num_powers - 1].sz + 1);
 
   /* Do the recursive conversion (starting at depth 0) */
-  mpz_get_str_dc_recur(ctx, s, &d->tmp, num_digits, d->pow5, d->num_powers, 0, &d->scratch);
+  mpz_get_str_dc_recur(ctx, s, &abs_x, num_digits, d->pow5, d->num_powers, 0, &d->scratch);
 
   /* Null-terminate the string */
   s[num_digits] = '\0';
@@ -3857,10 +3600,10 @@ mpz_get_str_dc(mpz_ctx_t *ctx, char *s, mpz_t *x)
     *s++ = '-';
   }
 
-  /* Calculate number of decimal digits needed */
-  /* Use log10(2) ≈ 0.30103, so bits * 0.30103 + 1 gives upper bound */
-  size_t bits = digits(x) * DIG_SIZE;
-  size_t num_digits = (size_t)(bits * 30103UL / 100000UL) + 2;
+  /* Calculate number of decimal digits needed.
+     Use log10(2) ≈ 0.30103 with uint64_t to avoid 32-bit unsigned long overflow. */
+  size_t bits = mpz_bits(x);
+  size_t num_digits = (size_t)((uint64_t)bits * 30103ULL / 100000ULL) + 2;
 
   struct mpz_get_str_dc_data d;
   memset(&d, 0, sizeof(d));
@@ -3876,7 +3619,6 @@ mpz_get_str_dc(mpz_ctx_t *ctx, char *s, mpz_t *x)
     for (size_t i = 0; i < d.num_powers; i++) {
       mpz_clear(ctx, &d.pow5[i]);
     }
-    mpz_clear(ctx, &d.tmp);
     dc_scratch_clear(ctx, &d.scratch);
   }
 
@@ -3931,20 +3673,10 @@ mpz_base_convert_decimal(const mp_limb *limbs, size_t size, mp_limb *decimal_out
  * Parse decimal string into decimal-base array.
  * Parses in chunks of DECIMAL_DIGITS_CONV digits from right to left.
  * Returns number of decimal base digits written to decimal_out.
- * Also returns the effective string length (excluding underscores) via *effective_len.
  */
 static size_t
-mpz_str_to_decimal(const char *s, mrb_int len, mp_limb *decimal_out, mrb_int *effective_len)
+mpz_str_to_decimal(const char *s, mrb_int len, mp_limb *decimal_out)
 {
-  /* First pass: count effective digits (excluding underscores) */
-  mrb_int eff_len = 0;
-  for (mrb_int i = 0; i < len; i++) {
-    if (s[i] != '_') eff_len++;
-  }
-  *effective_len = eff_len;
-
-  if (eff_len == 0) return 0;
-
   /* Parse from right to left in chunks of DECIMAL_DIGITS_CONV digits */
   size_t decimal_size = 0;
   mrb_int pos = len - 1;
@@ -4011,6 +3743,94 @@ mpz_decimal_to_binary(const mp_limb *decimal, size_t decimal_size, mp_limb *limb
   }
 
   return limb_size;
+}
+
+/*
+ * Recursive divide-and-conquer decimal-chunk to binary conversion.
+ * Splits at the largest power of 2 < n, converting lo and hi recursively
+ * and combining via lo + hi * pow10[k] where pow10[k] = DECIMAL_BASE_CONV^(2^k).
+ */
+static void
+mpz_decimal_to_binary_dc_recur(mpz_ctx_t *ctx, mpz_t *out,
+                               const mp_limb *decimal, size_t n,
+                               mpz_t *pow10)
+{
+  while (n > 0 && decimal[n - 1] == 0) {
+    n--;
+  }
+  if (n == 0) {
+    zero(out);
+    return;
+  }
+
+  if (n <= DC_SET_STR_THRESHOLD) {
+    mpz_realloc(ctx, out, n);
+    size_t sz = mpz_decimal_to_binary(decimal, n, out->p);
+    out->sz = sz;
+    out->sn = (sz > 0) ? 1 : 0;
+    return;
+  }
+
+  /* Find largest split = 2^k <= n / 2 for balanced operands and smaller pow10 */
+  size_t k = 0;
+  size_t split = 1;
+  size_t quarter = n / 4;
+  while (split <= quarter) {
+    split <<= 1;
+    k++;
+  }
+
+  mpz_t lo, hi;
+  mpz_init(ctx, &lo);
+  mpz_init(ctx, &hi);
+
+  mpz_decimal_to_binary_dc_recur(ctx, &lo, decimal, split, pow10);
+  mpz_decimal_to_binary_dc_recur(ctx, &hi, decimal + split, n - split, pow10);
+
+  if (zero_p(&hi)) {
+    mpz_move(ctx, out, &lo);
+  }
+  else {
+    mpz_mul(ctx, out, &hi, &pow10[k]);
+    if (!zero_p(&lo)) {
+      mpz_add(ctx, out, out, &lo);
+    }
+    mpz_clear(ctx, &lo);
+  }
+  mpz_clear(ctx, &hi);
+}
+
+static void
+mpz_decimal_to_binary_dc(mpz_ctx_t *ctx, mpz_t *out,
+                         const mp_limb *decimal, size_t n)
+{
+  size_t max_k = 0;
+  size_t split = 1;
+  size_t quarter = n / 4;
+  while (split <= quarter) {
+    split <<= 1;
+    max_k++;
+  }
+
+  /* Precompute pow10[k] = DECIMAL_BASE_CONV^(2^k) via repeated squaring.
+     All heap allocations are tracked in ctx->temps for OOM safety. */
+  mpz_t pow10[MAX_POWERS];
+  mpz_init(ctx, &pow10[0]);
+  mpz_realloc(ctx, &pow10[0], 1);
+  pow10[0].p[0] = (mp_limb)DECIMAL_BASE_CONV;
+  pow10[0].sz = 1;
+  pow10[0].sn = 1;
+
+  for (size_t k = 1; k <= max_k; k++) {
+    mpz_init(ctx, &pow10[k]);
+    mpz_sqr(ctx, &pow10[k], &pow10[k - 1]);
+  }
+
+  mpz_decimal_to_binary_dc_recur(ctx, out, decimal, n, pow10);
+
+  for (size_t k = 0; k <= max_k; k++) {
+    mpz_clear(ctx, &pow10[k]);
+  }
 }
 
 /*
@@ -4124,20 +3944,40 @@ mpz_get_str(mpz_ctx_t *ctx, char *s, mrb_int sz, mrb_int base, mpz_t *x)
     if (base == 10) {
       /* Use CPython-style base conversion for decimal (faster) */
       size_t decimal_alloc = (size_t)xlen * 2 + 2;
-      mp_limb *decimal = (mp_limb*)mrb_malloc(mrb, decimal_alloc * sizeof(mp_limb));
-      memset(decimal, 0, decimal_alloc * sizeof(mp_limb));
+      size_t pool_state = pool_save(ctx);
+      mp_limb *decimal = NULL;
+      if (MPZ_HAS_POOL(ctx)) {
+        decimal = pool_alloc(MPZ_POOL(ctx), decimal_alloc);
+      }
+      mrb_bool use_heap = (decimal == NULL);
+      if (use_heap) {
+        decimal = temp_alloc(ctx, NULL, decimal_alloc);
+      }
 
       size_t dsz = mpz_base_convert_decimal(x->p, (size_t)xlen, decimal);
       s = mpz_decimal_to_str(decimal, dsz, s);
 
-      mrb_free(mrb, decimal);
+      if (use_heap) {
+        temp_free(ctx, decimal);
+      }
+      else {
+        pool_restore(ctx, pool_state);
+      }
     }
     else {
       /* Use division-style for other bases */
-      mp_limb *t = (mp_limb*)mrb_malloc(mrb, xlen * sizeof(mp_limb));
+      size_t pool_state = pool_save(ctx);
+      mp_limb *t = NULL;
+      if (MPZ_HAS_POOL(ctx)) {
+        t = pool_alloc(MPZ_POOL(ctx), (size_t)xlen);
+      }
+      mrb_bool use_heap = (t == NULL);
+      if (use_heap) {
+        t = temp_alloc(ctx, NULL, (size_t)xlen);
+      }
 
       mp_limb *tend = t + xlen;
-      memcpy(t, x->p, xlen * sizeof(mp_limb));
+      memcpy(t, x->p, (size_t)xlen * sizeof(mp_limb));
       mp_limb b2 = base_limit[base-3];
 
       for (;;) {
@@ -4160,13 +4000,18 @@ mpz_get_str(mpz_ctx_t *ctx, char *s, mrb_int sz, mrb_int base, mpz_t *x)
           a /= base;
         }
 
-        // check if number is zero
-        for (d = t; d < tend; d++) {
-          if (*d != 0) break;
+        // shrink active limb range and stop when quotient reaches zero
+        while (tend > t && tend[-1] == 0) {
+          tend--;
         }
-        if (d == tend) break;
+        if (tend == t) break;
       }
-      mrb_free(mrb, t);
+      if (use_heap) {
+        temp_free(ctx, t);
+      }
+      else {
+        pool_restore(ctx, pool_state);
+      }
     }
   }
 
@@ -4188,7 +4033,7 @@ mpz_get_str(mpz_ctx_t *ctx, char *s, mrb_int sz, mrb_int base, mpz_t *x)
 static int
 mpz_get_int(mpz_t *y, mrb_int *v)
 {
-  if (zero_p(y)) {
+  if (zero_p(y) || y->sz == 0) {
     *v = 0;
     return TRUE;
   }
@@ -4242,54 +4087,57 @@ mpz_get_int(mpz_t *y, mrb_int *v)
   return TRUE;
 }
 
-/* Maximum bits for bigint operations (128MB of limb data) */
-#define MRB_BIGINT_BIT_LIMIT (128 * 1024 * 1024 * (size_t)8)
-
 static void
 mpz_mul_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e)
 {
-  if (e==0) {
-    mpz_set(ctx, z, x);
+  if (e == 0 || zero_p(x) || uzero_p(x)) {
+    if (z != x) {
+      mpz_set(ctx, z, x);
+    }
     trim(z);
   }
   else {
-    short sn = x->sn;
-    size_t digs = e / DIG_SIZE;
-    size_t bs = e % DIG_SIZE;
-    mpz_t y;
-
-    /* Check for result size overflow before allocation */
-    size_t result_bits = (size_t)x->sz * DIG_SIZE + (size_t)e;
-    if ((size_t)e > MRB_BIGINT_BIT_LIMIT || result_bits > MRB_BIGINT_BIT_LIMIT) {
+    /* Check shift width before narrowing to size_t or computing result bits */
+    if (e < 0 ||
+#if MRB_INT_MAX > SIZE_MAX
+        (uint64_t)e > (uint64_t)SIZE_MAX ||
+#endif
+        (uint64_t)e > MRB_BIGINT_BIT_LIMIT ||
+        mpz_bits(x) > (uint64_t)MRB_BIGINT_BIT_LIMIT - (uint64_t)e) {
       mrb_state *mrb = MPZ_MRB(ctx);
       mrb_raise(mrb, E_RANGE_ERROR, "shift width too large");
     }
-    mpz_init_heap(ctx, &y, x->sz+digs);
-    for (size_t i=0;i<x->sz;i++)
-      y.p[i+digs] = x->p[i];
+    short sn = x->sn;
+    size_t xd = digits(x);
+    size_t digs = (size_t)e / DIG_SIZE;
+    size_t bs = (size_t)e % DIG_SIZE;
+    size_t y_sz = xd + digs + (bs ? 1 : 0);
+    mpz_t y;
+
+    /* Allocate ONE buffer and shift only xd limbs (not the low zero limbs). */
+    y.p = bint_alloc_limbs(ctx, y_sz);
+    y.sz = y_sz;
+    y.sn = sn;
+    if (digs > 0) {
+      mpn_zero(y.p, digs);
+    }
     if (bs) {
-      ulshift(ctx, z, &y, bs);
-      mpz_clear(ctx, &y);
+      y.p[digs + xd] = mpn_lshift(y.p + digs, x->p, xd, (unsigned int)bs);
     }
     else {
-      mpz_move(ctx, z, &y);
-      trim(z);
+      mpn_copyi(y.p + digs, x->p, xd);
     }
-    if (uzero_p(z))
-      z->sn = 0;
-    else
-      z->sn = sn;
+    trim(&y);
+    mpz_move(ctx, z, &y);
   }
 }
 
 static void
-mpz_div_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e)
+mpz_div_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, size_t e)
 {
   short sn = x->sn;
   if (e == 0) {
     if (z != x) {
-      mpz_clear(ctx, z);
-      mpz_init_heap(ctx, z, x->sz);
       mpz_set(ctx, z, x);
       trim(z);
     }
@@ -4326,27 +4174,17 @@ mpz_div_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e)
       return;
     }
 
-    /* General case: z != x, use temporary */
-    mpz_t y;
-    mpz_init_temp(ctx, &y, new_size);
-    mpz_realloc(ctx, &y, new_size);
-    for (size_t i = 0; i < new_size; i++)
-      y.p[i] = x->p[i + digs];
+    /* General case: z != x, write directly into z without temporary */
+    mpz_realloc(ctx, z, new_size);
     if (bs) {
-      mpz_clear(ctx, z);
-      mpz_init_heap(ctx, z, new_size);
-      urshift(ctx, z, &y, bs);
-      mpz_clear(ctx, &y);
+      mpn_rshift(z->p, x->p + digs, new_size, (unsigned int)bs);
     }
     else {
-      mpz_move(ctx, z, &y);
-      trim(z);
+      mpn_copyi(z->p, x->p + digs, new_size);
     }
-    if (uzero_p(z))
-      z->sn = 0;
-    else {
-      z->sn = sn;
-    }
+    z->sz = new_size;
+    z->sn = sn;
+    trim(z);
   }
 }
 
@@ -4364,69 +4202,45 @@ mpz_neg(mpz_ctx_t *ctx, mpz_t *x, mpz_t *y)
   x->sn = -(y->sn);
 }
 
-/* Fast modular reduction by power of 2: z = x mod 2^e */
+#define make_2comp(v,c) do { v=~(v)+(c); c=((v)==0 && (c));} while (0)
+
+enum mpz_bitop { MPZ_BIT_AND, MPZ_BIT_OR, MPZ_BIT_XOR };
+
 static void
-mpz_mod_2exp(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mrb_int e)
+mpz_bitwise_neg(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y, enum mpz_bitop op)
 {
-  if (e <= 0) {
-    mpz_clear(ctx, z);
-    mpz_init(ctx, z);
-    zero(z);
-    return;
+  size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
+  mpz_alloc_heap_uninit(ctx, z, max_sz);
+  if (op == MPZ_BIT_AND) {
+    z->sn = (x->sn < 0 && y->sn < 0) ? -1 : 1;
   }
-
-  size_t eint = e / DIG_SIZE;
-  size_t bs = e % DIG_SIZE;
-  size_t sz = x->sz;
-
-  if (eint >= sz) {
-    /* x < 2^e, so x mod 2^e = x */
-    if (z != x) {
-      mpz_clear(ctx, z);
-      mpz_init_heap(ctx, z, x->sz);
-      mpz_set(ctx, z, x);
-      trim(z);
-    }
-    return;
-  }
-
-  /* Need to mask off high bits */
-  size_t result_sz = eint + (bs > 0 ? 1 : 0);
-
-  /* Handle the case where z == x (in-place operation) */
-  if (z == x) {
-    /* In-place modification */
-    z->sz = result_sz;
-
-    /* Mask partial limb if needed */
-    if (bs > 0) {
-      mp_limb mask = (1UL << bs) - 1;
-      z->p[eint] &= mask;
-    }
+  else if (op == MPZ_BIT_OR) {
+    z->sn = -1;
   }
   else {
-    /* z != x, need to copy */
-    mpz_clear(ctx, z);
-    mpz_init_heap(ctx, z, result_sz);
-    z->sn = x->sn;
-    z->sz = result_sz;
-
-    /* Copy full limbs */
-    for (size_t i = 0; i < eint; i++) {
-      z->p[i] = x->p[i];
-    }
-
-    /* Mask partial limb if needed */
-    if (bs > 0) {
-      mp_limb mask = (1UL << bs) - 1;
-      z->p[eint] = x->p[eint] & mask;
-    }
+    z->sn = (x->sn == y->sn) ? 1 : -1;
   }
 
+  char c1 = 1, c2 = 1, c3 = 1;
+  for (size_t i = 0; i < max_sz; i++) {
+    mp_limb xv = (i < x->sz) ? x->p[i] : 0;
+    mp_limb yv = (i < y->sz) ? y->p[i] : 0;
+
+    if (x->sn < 0) make_2comp(xv, c1);
+    if (y->sn < 0) make_2comp(yv, c2);
+    mp_limb zv = (op == MPZ_BIT_AND) ? (xv & yv) :
+                 (op == MPZ_BIT_OR)  ? (xv | yv) : (xv ^ yv);
+    if (z->sn < 0) make_2comp(zv, c3);
+    z->p[i] = zv;
+  }
+  /* a carry that ran through every limb takes one more from the sign bits
+     above: the result is -(DIG_BASE**max_sz) */
+  if (z->sn < 0 && c3) {
+    mpz_realloc(ctx, z, max_sz + 1);
+    z->p[max_sz] = 1;
+  }
   trim(z);
 }
-
-#define make_2comp(v,c) do { v=~(v)+(c); c=((v)==0 && (c));} while (0)
 
 static void
 mpz_and(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
@@ -4441,7 +4255,11 @@ mpz_and(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
   /* Fast path: both positive - just AND the limbs */
   if (x->sn > 0 && y->sn > 0) {
     size_t min_sz = (x->sz < y->sz) ? x->sz : y->sz;
-    mpz_init_heap(ctx, z, min_sz);
+    if (min_sz == 0) {
+      zero(z);
+      return;
+    }
+    mpz_alloc_heap_uninit(ctx, z, min_sz);
     for (size_t i = 0; i < min_sz; i++) {
       z->p[i] = x->p[i] & y->p[i];
     }
@@ -4451,151 +4269,77 @@ mpz_and(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
   }
 
   /* Slow path: at least one negative operand */
-  size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
-  mpz_init_heap(ctx, z, max_sz);
-  z->sn = (x->sn < 0 && y->sn < 0) ? -1 : 1;
-
-  char c1 = 1, c2 = 1, c3 = 1;
-  for (size_t i = 0; i < max_sz; i++) {
-    mp_limb xv = (i < x->sz) ? x->p[i] : 0;
-    mp_limb yv = (i < y->sz) ? y->p[i] : 0;
-
-    if (x->sn < 0) make_2comp(xv, c1);
-    if (y->sn < 0) make_2comp(yv, c2);
-    mp_limb zv = xv & yv;
-    if (z->sn < 0) make_2comp(zv, c3);
-    z->p[i] = zv;
-  }
-  /* a carry that ran through every limb takes one more from the sign bits
-     above: the result is -(DIG_BASE**max_sz) */
-  if (z->sn < 0 && c3) {
-    mpz_realloc(ctx, z, max_sz+1);
-    z->p[max_sz] = 1;
-  }
-  trim(z);
+  mpz_bitwise_neg(ctx, z, x, y, MPZ_BIT_AND);
 }
 
 static void
 mpz_or(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
 {
   if (zero_p(x)) {
-    mpz_init_heap(ctx, z, y->sz);
-    mpz_set(ctx, z, y);
+    mpz_init_set(ctx, z, y);
     trim(z);
     return;
   }
   if (zero_p(y)) {
-    mpz_init_heap(ctx, z, x->sz);
-    mpz_set(ctx, z, x);
+    mpz_init_set(ctx, z, x);
     trim(z);
     return;
   }
   mrb_assert(x->sz > 0 || y->sz > 0);
 
-  size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
-
   /* Fast path: both positive - just OR the limbs */
   if (x->sn > 0 && y->sn > 0) {
-    mpz_init_heap(ctx, z, max_sz);
+    size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
     size_t min_sz = (x->sz < y->sz) ? x->sz : y->sz;
+    mpz_alloc_heap_uninit(ctx, z, max_sz);
     for (size_t i = 0; i < min_sz; i++) {
       z->p[i] = x->p[i] | y->p[i];
     }
     /* Copy remaining limbs from the longer operand */
-    if (x->sz > y->sz) {
-      for (size_t i = min_sz; i < max_sz; i++) z->p[i] = x->p[i];
-    }
-    else {
-      for (size_t i = min_sz; i < max_sz; i++) z->p[i] = y->p[i];
-    }
+    const mp_limb *tail = (x->sz > y->sz) ? x->p : y->p;
+    mpn_copyi(z->p + min_sz, tail + min_sz, max_sz - min_sz);
     z->sn = 1;
     trim(z);
     return;
   }
 
   /* Slow path: at least one negative operand */
-  mpz_init_heap(ctx, z, max_sz);
-  z->sn = (x->sn == y->sn) ? x->sn : -1;
-
-  char c1 = 1, c2 = 1, c3 = 1;
-  for (size_t i = 0; i < max_sz; i++) {
-    mp_limb xv = (i < x->sz) ? x->p[i] : 0;
-    mp_limb yv = (i < y->sz) ? y->p[i] : 0;
-
-    if (x->sn < 0) make_2comp(xv, c1);
-    if (y->sn < 0) make_2comp(yv, c2);
-    mp_limb zv = xv | yv;
-    if (z->sn < 0) make_2comp(zv, c3);
-    z->p[i] = zv;
-  }
-  /* as in mpz_and(); with trimmed operands an OR cannot leave every limb
-     zero, but the three walks stay alike */
-  if (z->sn < 0 && c3) {
-    mpz_realloc(ctx, z, max_sz+1);
-    z->p[max_sz] = 1;
-  }
-  trim(z);
+  mpz_bitwise_neg(ctx, z, x, y, MPZ_BIT_OR);
 }
 
 static void
 mpz_xor(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x, mpz_t *y)
 {
   if (zero_p(x)) {
-    mpz_init_heap(ctx, z, y->sz);
-    mpz_set(ctx, z, y);
+    mpz_init_set(ctx, z, y);
     trim(z);
     return;
   }
   if (zero_p(y)) {
-    mpz_init_heap(ctx, z, x->sz);
-    mpz_set(ctx, z, x);
+    mpz_init_set(ctx, z, x);
     trim(z);
     return;
   }
   mrb_assert(x->sz > 0 || y->sz > 0);
 
-  size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
-
   /* Fast path: both positive - just XOR the limbs */
   if (x->sn > 0 && y->sn > 0) {
-    mpz_init_heap(ctx, z, max_sz);
+    size_t max_sz = (x->sz > y->sz) ? x->sz : y->sz;
     size_t min_sz = (x->sz < y->sz) ? x->sz : y->sz;
+    mpz_alloc_heap_uninit(ctx, z, max_sz);
     for (size_t i = 0; i < min_sz; i++) {
       z->p[i] = x->p[i] ^ y->p[i];
     }
     /* Copy remaining limbs from the longer operand (XOR with 0) */
-    if (x->sz > y->sz) {
-      for (size_t i = min_sz; i < max_sz; i++) z->p[i] = x->p[i];
-    }
-    else {
-      for (size_t i = min_sz; i < max_sz; i++) z->p[i] = y->p[i];
-    }
+    const mp_limb *tail = (x->sz > y->sz) ? x->p : y->p;
+    mpn_copyi(z->p + min_sz, tail + min_sz, max_sz - min_sz);
     z->sn = 1;
     trim(z);
     return;
   }
 
   /* Slow path: at least one negative operand */
-  mpz_init_heap(ctx, z, max_sz);
-  z->sn = (x->sn == y->sn) ? 1 : -1;
-
-  char c1 = 1, c2 = 1, c3 = 1;
-  for (size_t i = 0; i < max_sz; i++) {
-    mp_limb xv = (i < x->sz) ? x->p[i] : 0;
-    mp_limb yv = (i < y->sz) ? y->p[i] : 0;
-
-    if (x->sn < 0) make_2comp(xv, c1);
-    if (y->sn < 0) make_2comp(yv, c2);
-    mp_limb zv = xv ^ yv;
-    if (z->sn < 0) make_2comp(zv, c3);
-    z->p[i] = zv;
-  }
-  /* as in mpz_and() */
-  if (z->sn < 0 && c3) {
-    mpz_realloc(ctx, z, max_sz+1);
-    z->p[max_sz] = 1;
-  }
-  trim(z);
+  mpz_bitwise_neg(ctx, z, x, y, MPZ_BIT_XOR);
 }
 
 static void
@@ -4605,40 +4349,102 @@ mpz_pow(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mrb_int e)
     mpz_init_set_int(ctx, zz, 1L);
     return;
   }
-
-  mrb_uint mask = 1ULL << (sizeof(mrb_int) * 8 - 1);
-  while (mask != 0 && !(mask & e)) {
-    mask >>= 1;
+  if (zero_p(x)) {
+    mpz_init(ctx, zz);
+    return;
   }
-
-  /* Set initial value to x for exponentiation */
-  mpz_init_set(ctx, zz, x);
-
-  if (mask == 0) { /* e is 0 or 1 */
-    if (e == 0) mpz_set_int(ctx, zz, 1L);
+  if (e == 1) {
+    mpz_init_set(ctx, zz, x);
     return;
   }
 
+  /* Final sign depends only on base sign and exponent parity */
+  short sn = (x->sn < 0 && (e & 1)) ? -1 : 1;
+
+  /* Fast path for |x| == 1 */
+  if (x->sz == 1 && x->p[0] == 1) {
+    mpz_init_set_int(ctx, zz, sn);
+    return;
+  }
+
+  /* Factor out trailing zero bits: |x| = odd_x * 2^tz */
+  size_t tz = mpz_trailing_zeros(x);
+  size_t shift_bits = 0;
+  mpz_t odd_x;
+  int has_odd_buf = 0;
+
+  if (tz > 0) {
+    if ((uint64_t)e > MRB_BIGINT_BIT_LIMIT / tz) {
+      mrb_state *mrb = MPZ_MRB(ctx);
+      mrb_raise(mrb, E_RANGE_ERROR, "exponent too large");
+    }
+    shift_bits = tz * (size_t)e;
+
+    /* Power-of-2 base (|x| == 2^tz): set single bit directly, zero muls */
+    if (tz + 1 == mpz_bits(x)) {
+      size_t digs = shift_bits / DIG_SIZE;
+      size_t bs = shift_bits % DIG_SIZE;
+      mpz_init_heap(ctx, zz, digs + 1);
+      zz->p[digs] = (mp_limb)1 << bs;
+      zz->sn = sn;
+      return;
+    }
+
+    mpz_init(ctx, &odd_x);
+    mpz_div_2exp(ctx, &odd_x, x, tz);
+    odd_x.sn = 1;
+    has_odd_buf = 1;
+  }
+  else {
+    odd_x = *x;
+    odd_x.sn = 1;
+  }
+
+  mrb_uint ue = (mrb_uint)e;
+  mrb_uint mask = (mrb_uint)1 << (sizeof(mrb_int) * 8 - 1);
+  while (!(mask & ue)) {
+    mask >>= 1;
+  }
   mask >>= 1;
 
-  /* Pre-allocate a single temporary variable */
+  /* Set initial value to odd_x for MSB-to-LSB binary exponentiation */
+  mpz_init_set(ctx, zz, &odd_x);
+
   mpz_t temp;
   mpz_init(ctx, &temp);
 
+  int single_limb = (odd_x.sz == 1);
+  mp_limb odd_limb = single_limb ? odd_x.p[0] : 0;
+
   for (; mask != 0; mask >>= 1) {
     /* squaring: temp = zz * zz */
-    mpz_mul(ctx, &temp, zz, zz);
+    mpz_sqr(ctx, &temp, zz);
 
-    if (e & mask) {
-      /* multiplication: zz = temp * x */
-      mpz_mul(ctx, zz, &temp, x);
+    if (ue & mask) {
+      if (single_limb) {
+        /* in-place single-limb multiply: temp *= odd_limb */
+        mpz_mul_add_limb(ctx, &temp, odd_limb, 0);
+        mpz_swap(zz, &temp);
+      }
+      else {
+        /* multiplication: zz = temp * odd_x */
+        mpz_mul(ctx, zz, &temp, &odd_x);
+      }
     }
     else {
-      /* move result: zz = temp */
-      mpz_move(ctx, zz, &temp);
+      /* O(1) swap instead of mpz_move */
+      mpz_swap(zz, &temp);
     }
   }
   mpz_clear(ctx, &temp);
+  if (has_odd_buf) {
+    mpz_clear(ctx, &odd_x);
+  }
+
+  if (shift_bits > 0) {
+    mpz_mul_2exp(ctx, zz, zz, (mrb_int)shift_bits);
+  }
+  zz->sn = sn;
 }
 
 /* Forward declaration for Montgomery modular exponentiation */
@@ -4650,7 +4456,12 @@ mpz_powm(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *ex, mpz_t *n)
 {
   /* Handle special cases */
   if (zero_p(ex) || uzero_p(ex)) {
-    mpz_set_int(ctx, zz, 1);
+    if (digits(n) == 1 && n->p[0] == 1) {
+      zero(zz);
+    }
+    else {
+      mpz_set_int(ctx, zz, 1);
+    }
     return;
   }
 
@@ -4693,7 +4504,14 @@ mpz_powm(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *ex, mpz_t *n)
    */
   mpz_t mu, temp;
   int use_barrett = (n->sz >= 4);
-  mpz_init_temp(ctx, &temp, n->sz * 2);  /* For intermediate calculations */
+  size_t temp_cap = n->sz * 2;
+  mpz_init_temp(ctx, &temp, temp_cap);  /* For intermediate calculations */
+#if MRB_BIGINT_POOL_SIZE > 0
+  mp_limb *temp_buf = (MPZ_HAS_POOL(ctx) && is_pool_memory(&temp, MPZ_POOL(ctx)))
+                    ? temp.p : NULL;
+#else
+  mp_limb *temp_buf = NULL;
+#endif
   if (use_barrett) {
     mpz_init_temp(ctx, &mu, n->sz + 1);  /* Barrett parameter */
     mpz_barrett_mu(ctx, &mu, n);
@@ -4704,6 +4522,7 @@ mpz_powm(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *ex, mpz_t *n)
     mp_limb e = ex->p[i];
     for (size_t j = 0; j < sizeof(mp_limb) * 8; j++) {
       if ((e & 1) == 1) {
+        if (temp_buf && temp.p == temp_buf) temp.sz = temp_cap;
         mpz_mul(ctx, &temp, &t, &b);
         if (use_barrett) {
           mpz_barrett_reduce(ctx, &t, &temp, n, &mu);
@@ -4713,6 +4532,8 @@ mpz_powm(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *ex, mpz_t *n)
         }
       }
       e >>= 1;
+      if (i == len - 1 && e == 0) break;
+      if (temp_buf && temp.p == temp_buf) temp.sz = temp_cap;
       mpz_mul(ctx, &temp, &b, &b);
       if (use_barrett) {
         mpz_barrett_reduce(ctx, &b, &temp, n, &mu);
@@ -4730,94 +4551,7 @@ mpz_powm(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mpz_t *ex, mpz_t *n)
   if (use_barrett) {
     mpz_clear(ctx, &mu);
   }
-  pool_restore(ctx, pool_state);
-}
-
-static void
-mpz_powm_i(mpz_ctx_t *ctx, mpz_t *zz, mpz_t *x, mrb_int ex, mpz_t *n)
-{
-  if (ex == 0) {
-    mpz_set_int(ctx, zz, 1);
-    return;
-  }
-
-  if (ex < 0) {
-    return;
-  }
-
-  /* Check modulus size before allocating large temporaries.
-   * Both Barrett and Montgomery need 2^(2k) internally,
-   * which would exceed MRB_BIGINT_BIT_LIMIT for large moduli. */
-  {
-    size_t mod_bits = (size_t)n->sz * DIG_SIZE;
-    if (mod_bits > MRB_BIGINT_BIT_LIMIT / 2) {
-      mrb_state *mrb = MPZ_MRB(ctx);
-      mrb_raise(mrb, E_RANGE_ERROR, "modulus too large");
-    }
-  }
-
-  /*
-   * Use Montgomery reduction for odd moduli (common in cryptography).
-   * Convert integer exponent to mpz_t and use the main Montgomery implementation.
-   */
-  if (n->sz >= 2 && (n->p[0] & 1) == 1) {
-    mpz_t exp_mpz;
-    mpz_init_set_int(ctx, &exp_mpz, ex);
-    mpz_powm_montgomery(ctx, zz, x, &exp_mpz, n);
-    mpz_clear(ctx, &exp_mpz);
-    return;
-  }
-
-  /*
-   * Fall back to Barrett reduction for even moduli or small moduli.
-   */
-  size_t pool_state = pool_save(ctx);
-  mpz_t t, b;
-  mpz_init_set_int(ctx, &t, 1);
-  mpz_init_set(ctx, &b, x);
-
-  /*
-   * Use Barrett reduction for moduli >= 4 limbs.
-   * For smaller moduli (2-3 limbs), simple division is faster.
-   */
-  mpz_t mu, temp;
-  int use_barrett = (n->sz >= 4);
-
-  mpz_init_temp(ctx, &temp, n->sz * 2);  /* For intermediate calculations */
-  if (use_barrett) {
-    mpz_init_temp(ctx, &mu, n->sz + 1);  /* Barrett parameter */
-    mpz_barrett_mu(ctx, &mu, n);
-  }
-
-  while (ex > 0) {
-    if ((ex & 1) == 1) {
-      mpz_mul(ctx, &temp, &t, &b);
-      if (use_barrett) {
-        mpz_barrett_reduce(ctx, &t, &temp, n, &mu);
-      }
-      else {
-        mpz_mod(ctx, &t, &temp, n);
-      }
-    }
-    ex >>= 1;
-    if (ex > 0) {  /* Skip final squaring when ex becomes 0 */
-      mpz_mul(ctx, &temp, &b, &b);
-      if (use_barrett) {
-        mpz_barrett_reduce(ctx, &b, &temp, n, &mu);
-      }
-      else {
-        mpz_mod(ctx, &b, &temp, n);
-      }
-    }
-  }
-
-  mpz_move(ctx, zz, &t);
-  mpz_clear(ctx, &t);
-  mpz_clear(ctx, &b);
-  mpz_clear(ctx, &temp);
-  if (use_barrett) {
-    mpz_clear(ctx, &mu);
-  }
+  pool_keep(ctx, &pool_state, zz);
   pool_restore(ctx, pool_state);
 }
 
@@ -4852,6 +4586,23 @@ mpz_abs(mpz_ctx_t *ctx, mpz_t *x, mpz_t *y)
   mpz_abs_copy(ctx, x, y);
 }
 
+/* Count trailing zero bits in a non-zero uint64_t */
+static inline int
+ctz64(uint64_t x)
+{
+  mrb_assert(x != 0);
+#if defined(__GNUC__) || MPZ_HAS_BUILTIN(__builtin_ctzll)
+  return __builtin_ctzll((unsigned long long)x);
+#else
+  int c = 0;
+  while ((x & 1) == 0) {
+    x >>= 1;
+    c++;
+  }
+  return c;
+#endif
+}
+
 /* Fast GCD for single limbs using binary algorithm */
 static mp_limb
 limb_gcd(mp_limb a, mp_limb b)
@@ -4859,42 +4610,85 @@ limb_gcd(mp_limb a, mp_limb b)
   if (a == 0) return b;
   if (b == 0) return a;
 
-  /* Find power of 2 dividing both a and b */
-  int shift = 0;
-  while (((a | b) & 1) == 0) {
-    a >>= 1;
-    b >>= 1;
-    shift++;
-  }
-
-  /* Make a odd */
-  while ((a & 1) == 0) {
-    a >>= 1;
-  }
-
-  /* From here on, a is always odd */
+  int shift = ctz_limb(a | b);
+  a >>= ctz_limb(a);
   do {
-    /* Make b odd */
-    while ((b & 1) == 0) {
-      b >>= 1;
-    }
-
-    /* Now both a and b are odd. Ensure a <= b, since a limb is unsigned and
-       the subtraction below has to stay one: with a the larger, b - a borrows
-       past zero and the loop never reaches it. */
+    b >>= ctz_limb(b);
     if (a > b) {
       mp_limb temp = a;
       a = b;
       b = temp;
     }
-
-    /* Replace b with (b - a), which is even and smaller than b was */
-    b = b - a;
-
+    b -= a;
   } while (b != 0);
 
-  /* Restore common factors of 2 */
+  return (mp_limb)(a << shift);
+}
+
+/* Fast GCD for 64-bit unsigned integers using binary algorithm */
+static uint64_t
+gcd64(uint64_t a, uint64_t b)
+{
+  if (a == 0) return b;
+  if (b == 0) return a;
+
+  int shift = ctz64(a | b);
+  a >>= ctz64(a);
+  do {
+    b >>= ctz64(b);
+    if (a > b) {
+      uint64_t temp = a;
+      a = b;
+      b = temp;
+    }
+    b -= a;
+  } while (b != 0);
+
   return a << shift;
+}
+
+#define LIMBS_PER_U64 (64 / DIG_SIZE)
+
+static uint64_t
+mpz_to_u64(const mpz_t *x)
+{
+  uint64_t v = 0;
+  for (size_t i = x->sz; i > 0; i--) {
+    v = (v << DIG_SIZE) | (uint64_t)x->p[i - 1];
+  }
+  return v;
+}
+
+/* Compute dst[0..n-1] = (cx * x - cy * y) mod 2^(n * DIG_SIZE),
+   returning the trimmed limb count.  Used by Lehmer's GCD step where
+   0 < cx * X - cy * Y <= B < 2^(n * DIG_SIZE), so the low n limbs hold
+   the exact result without needing limbs above n - 1. */
+static size_t
+mpn_submul_pair(mp_limb *dst,
+                const mp_limb *x, mp_limb cx,
+                const mp_limb *y, mp_limb cy,
+                size_t n)
+{
+  mp_limb c1 = 0, c2 = 0, borrow = 0;
+  for (size_t i = 0; i < n; i++) {
+    mp_dbl_limb p1 = (mp_dbl_limb)cx * x[i] + c1;
+    mp_dbl_limb p2 = (mp_dbl_limb)cy * y[i] + c2;
+    mp_limb d1 = (mp_limb)LOW(p1);
+    mp_limb d2 = (mp_limb)LOW(p2);
+    c1 = (mp_limb)HIGH(p1);
+    c2 = (mp_limb)HIGH(p2);
+    mp_dbl_limb_signed diff = (mp_dbl_limb_signed)d1 - (mp_dbl_limb_signed)d2 - (mp_dbl_limb_signed)borrow;
+    if (diff < 0) {
+      dst[i] = (mp_limb)(diff + (mp_dbl_limb_signed)DIG_BASE);
+      borrow = 1;
+    }
+    else {
+      dst[i] = (mp_limb)diff;
+      borrow = 0;
+    }
+  }
+  while (n > 0 && dst[n - 1] == 0) n--;
+  return n;
 }
 
 /* Count trailing zero bits in a multi-precision integer */
@@ -4914,24 +4708,7 @@ mpz_trailing_zeros(mpz_t *x)
 
   /* Count trailing zeros in first non-zero limb */
   if (i < x->sz) {
-    mp_limb limb = x->p[i];
-#if (defined(__GNUC__) || __has_builtin(__builtin_ctzll))
-    if (sizeof(mp_limb) == sizeof(unsigned long long)) {
-      zeros += __builtin_ctzll(limb);
-    }
-    else if (sizeof(mp_limb) == sizeof(unsigned long)) {
-      zeros += __builtin_ctzl(limb);
-    }
-    else {
-      zeros += __builtin_ctz(limb);
-    }
-#else
-    /* Fallback bit counting */
-    while ((limb & 1) == 0) {
-      limb >>= 1;
-      zeros++;
-    }
-#endif
+    zeros += (size_t)ctz_limb(x->p[i]);
   }
 
   return zeros;
@@ -4943,32 +4720,32 @@ mpz_power_of_2_p(mpz_t *x)
 {
   if (zero_p(x) || x->sz == 0) return 0;
 
-  /* Count non-zero limbs */
-  size_t non_zero_limbs = 0;
-  size_t non_zero_index = 0;
+  /* Check top non-zero limb first for O(1) rejection on general inputs */
+  size_t i = x->sz - 1;
+  while (i > 0 && x->p[i] == 0) i--;
+  mp_limb top = x->p[i];
+  if (top == 0 || (top & (top - 1)) != 0) return 0;
 
-  for (size_t i = 0; i < x->sz; i++) {
-    if (x->p[i] != 0) {
-      non_zero_limbs++;
-      non_zero_index = i;
-      if (non_zero_limbs > 1) return 0; /* More than one non-zero limb */
-    }
+  while (i > 0) {
+    if (x->p[--i] != 0) return 0;
   }
-
-  if (non_zero_limbs == 0) return 0; /* All zero */
-  if (non_zero_limbs > 1) return 0;  /* Multiple non-zero limbs */
-
-  /* Check if the single non-zero limb is a power of 2 */
-  mp_limb limb = x->p[non_zero_index];
-  return (limb != 0) && ((limb & (limb - 1)) == 0);
+  return 1;
 }
 
-/* Binary GCD algorithm (Stein's algorithm) - faster than Euclidean GCD */
+/* Lehmer's GCD algorithm with 64-bit fast path and pool-backed temps:
+   - Single-limb and <= 64-bit inputs finish immediately via limb_gcd/gcd64.
+   - Powers of 2 finish in O(n) via trailing zero count.
+   - Multi-limb loop runs register-only Euclidean steps on aligned 2*DIG_SIZE-bit
+     prefixes accumulating unsigned mp_limb cofactors until Lehmer's exact
+     termination condition, then applies one multi-limb linear combination.
+   - Unbalanced pairs (a.sz > b.sz + 1) or oversized quotients (u1 == 0) fall
+     back to one Euclidean mpz_mod step with pool_save/pool_restore.
+   - Finishes via gcd64 once both operands fit in uint64_t. */
 static void
 mpz_gcd(mpz_ctx_t *ctx, mpz_t *gg, mpz_t *aa, mpz_t *bb)
 {
   size_t pool_state = pool_save(ctx);
-  mpz_t a, b;
+  mpz_t a, b, t1, t2;
   size_t shift;
   size_t a_zeros;
   size_t b_zeros;
@@ -4983,11 +4760,35 @@ mpz_gcd(mpz_ctx_t *ctx, mpz_t *gg, mpz_t *aa, mpz_t *bb)
     goto cleanup;
   }
 
-  /* Fast path for single-limb numbers */
-  if (aa->sz <= 1 && bb->sz <= 1) {
-    mp_limb a_limb = (aa->sz == 0) ? 0 : aa->p[0];
-    mp_limb b_limb = (bb->sz == 0) ? 0 : bb->p[0];
-    mp_limb result = limb_gcd(a_limb, b_limb);
+  /* Fast path when at least one operand is a single limb */
+  if (aa->sz <= 1 || bb->sz <= 1) {
+    mpz_t *small_z = (aa->sz <= 1) ? aa : bb;
+    mpz_t *big = (aa->sz <= 1) ? bb : aa;
+    mp_limb s = (small_z->sz == 0) ? 0 : small_z->p[0];
+    if (s == 0) {
+      mpz_abs(ctx, gg, big);
+      goto cleanup;
+    }
+    mp_limb result;
+    if ((s & (s - 1)) == 0) {
+      /* Power of 2 (including 1): O(1) without scanning all limbs of big */
+      mp_limb lo = (big->sz == 0) ? 0 : big->p[0];
+      result = (lo & (s - 1)) ? (lo & (mp_limb)(0u - (unsigned)lo)) : s;
+    }
+    else {
+      mp_limb rem;
+      if (big->sz <= 1) {
+        rem = (big->sz == 0) ? 0 : big->p[0];
+      }
+      else {
+        mp_dbl_limb r = 0;
+        for (size_t i = big->sz; i > 0; i--) {
+          r = ((r << DIG_SIZE) | big->p[i - 1]) % s;
+        }
+        rem = (mp_limb)r;
+      }
+      result = limb_gcd(s, rem);
+    }
 
     mpz_init(ctx, gg);
     if (result == 0) {
@@ -5002,52 +4803,195 @@ mpz_gcd(mpz_ctx_t *ctx, mpz_t *gg, mpz_t *aa, mpz_t *bb)
     goto cleanup;
   }
 
+  /* Fast path for <= 64-bit numbers */
+  if (aa->sz <= LIMBS_PER_U64 && bb->sz <= LIMBS_PER_U64) {
+    uint64_t result = gcd64(mpz_to_u64(aa), mpz_to_u64(bb));
+    mpz_init(ctx, gg);
+    mpz_set_uint64(ctx, gg, result);
+    goto cleanup;
+  }
+
   /* Fast path for powers of 2 */
-  if (mpz_power_of_2_p(aa)) {
+  if (mpz_power_of_2_p(aa) || mpz_power_of_2_p(bb)) {
     a_zeros = mpz_trailing_zeros(aa);
     b_zeros = mpz_trailing_zeros(bb);
     size_t min_zeros = (a_zeros < b_zeros) ? a_zeros : b_zeros;
 
     mpz_init_set_int(ctx, gg, 1);
-    mpz_mul_2exp(ctx, gg, gg, min_zeros);
-    goto cleanup;
-  }
-  if (mpz_power_of_2_p(bb)) {
-    a_zeros = mpz_trailing_zeros(aa);
-    b_zeros = mpz_trailing_zeros(bb);
-    size_t min_zeros = (a_zeros < b_zeros) ? a_zeros : b_zeros;
-
-    mpz_init_set_int(ctx, gg, 1);
-    mpz_mul_2exp(ctx, gg, gg, min_zeros);
+    mpz_mul_2exp(ctx, gg, gg, (mrb_int)min_zeros);
     goto cleanup;
   }
 
-  mpz_init(ctx, &a);
-  mpz_abs(ctx, &a, aa);
-  mpz_init(ctx, &b);
-  mpz_abs(ctx, &b, bb);
+  mpz_init_temp(ctx, &a, aa->sz);
+  mpz_abs_copy(ctx, &a, aa);
+  mpz_init_temp(ctx, &b, bb->sz);
+  mpz_abs_copy(ctx, &b, bb);
 
-  shift = 0;
   a_zeros = mpz_trailing_zeros(&a);
   b_zeros = mpz_trailing_zeros(&b);
   shift = (a_zeros < b_zeros) ? a_zeros : b_zeros;
 
-  mpz_div_2exp(ctx, &a, &a, a_zeros);
-  mpz_div_2exp(ctx, &b, &b, b_zeros);
-
-  /* Euclidean algorithm for multi-limb numbers */
-  while (!zero_p(&b)) {
-    mpz_t temp;
-    mpz_init_temp(ctx, &temp, a.sz);
-    mpz_mod(ctx, &temp, &a, &b);
-    mpz_move(ctx, &a, &b);
-    mpz_move(ctx, &b, &temp);
-    mpz_clear(ctx, &temp);
+  if (a_zeros > 0) {
+    mpz_div_2exp(ctx, &a, &a, a_zeros);
   }
-  mpz_mul_2exp(ctx, gg, &a, shift);
+  else {
+    trim(&a);
+  }
+  if (b_zeros > 0) {
+    mpz_div_2exp(ctx, &b, &b, b_zeros);
+  }
+  else {
+    trim(&b);
+  }
+
+  if (mpz_cmp(&a, &b) < 0) {
+    mpz_swap(&a, &b);
+  }
+
+  mpz_init(ctx, &t1);
+  mpz_init(ctx, &t2);
+
+  /* Lehmer main loop. Invariant: a >= b > 0, both trimmed. */
+  while (a.sz > LIMBS_PER_U64 && !zero_p(&b)) {
+    mp_limb u0 = 1, v0 = 0, u1 = 0, v1 = 1;
+    int even = 1;
+
+    if (a.sz <= b.sz + 1) {
+      /* Extract top 2*DIG_SIZE-bit prefixes aligned to a's MSB.
+         Since a.sz > LIMBS_PER_U64 >= 2, a.sz >= 3 always holds. */
+      size_t n = a.sz;
+      int s = lzb(a.p[n - 1]);
+      mp_dbl_limb ah, bh;
+      if (s == 0) {
+        ah = ((mp_dbl_limb)a.p[n - 1] << DIG_SIZE) | a.p[n - 2];
+        bh = ((mp_dbl_limb)dg(&b, n - 1) << DIG_SIZE) | dg(&b, n - 2);
+      }
+      else {
+        ah = ((mp_dbl_limb)a.p[n - 1] << (DIG_SIZE + s)) |
+             ((mp_dbl_limb)a.p[n - 2] << s) |
+             ((mp_dbl_limb)a.p[n - 3] >> (DIG_SIZE - s));
+        bh = ((mp_dbl_limb)dg(&b, n - 1) << (DIG_SIZE + s)) |
+             ((mp_dbl_limb)dg(&b, n - 2) << s) |
+             ((mp_dbl_limb)dg(&b, n - 3) >> (DIG_SIZE - s));
+      }
+
+      /* Unsigned Lehmer cofactor loop:
+         Even step k: r_k = u0*A - v0*B, r_{k+1} = v1*B - u1*A
+         Odd  step k: r_k = v0*B - u0*A, r_{k+1} = u1*A - v1*B
+         Accept quotient q only when exactness guarantees both
+         r_{k+2} > 0 and r_{k+1} > r_{k+2} with cofactors fitting mp_limb. */
+      while (bh > 0) {
+        mp_dbl_limb q = ah / bh;
+        if (q > DIG_MASK) break;
+        mp_dbl_limb r = ah - q * bh;
+        mp_dbl_limb nu = (mp_dbl_limb)u0 + q * (mp_dbl_limb)u1;
+        mp_dbl_limb nv = (mp_dbl_limb)v0 + q * (mp_dbl_limb)v1;
+        if (nu > DIG_MASK || nv > DIG_MASK) break;
+
+        if (even) {
+          if (r < nv || bh - r < (mp_dbl_limb)u1 + nu) break;
+        }
+        else {
+          if (r < nu || bh - r < (mp_dbl_limb)v1 + nv) break;
+        }
+
+        u0 = u1; v0 = v1;
+        u1 = (mp_limb)nu; v1 = (mp_limb)nv;
+        ah = bh; bh = r;
+        even = !even;
+      }
+    }
+
+    if (u1 == 0) {
+      /* Unbalanced pair (a.sz > b.sz + 1), large quotient, or close prefixes:
+         perform one Euclidean step and reclaim temporary pool space. */
+      size_t step_pool = pool_save(ctx);
+      mpz_t rem;
+      mpz_init_temp(ctx, &rem, b.sz);
+      mpz_mod(ctx, &rem, &a, &b);
+      if (zero_p(&rem)) {
+        mpz_clear(ctx, &rem);
+        pool_restore(ctx, step_pool);
+        mpz_swap(&a, &b);
+        zero(&b);
+        break;
+      }
+      memcpy(a.p, rem.p, rem.sz * sizeof(mp_limb));
+      a.sz = rem.sz;
+      a.sn = 1;
+      mpz_clear(ctx, &rem);
+      pool_restore(ctx, step_pool);
+      mpz_swap(&a, &b);
+    }
+    else {
+      /* Apply one multi-limb linear combination. Both new values are <= b,
+         so m = b.sz limbs suffice for exact results. */
+      size_t m = b.sz;
+      if (!t1.p) {
+        mpz_init_temp(ctx, &t1, m);
+        mpz_init_temp(ctx, &t2, m);
+      }
+      if (even) {
+        t1.sz = mpn_submul_pair(t1.p, a.p, u0, b.p, v0, m);
+        t1.sn = (t1.sz > 0) ? 1 : 0;
+        t2.sz = mpn_submul_pair(t2.p, b.p, v1, a.p, u1, m);
+        t2.sn = (t2.sz > 0) ? 1 : 0;
+        mpz_swap(&a, &t1);
+        mpz_swap(&b, &t2);
+      }
+      else if (u0 == 0) {
+        /* Single step (k == 1): v0 == 1, so a' = b and b' = u1*a - v1*b. */
+        t2.sz = mpn_submul_pair(t2.p, a.p, u1, b.p, v1, m);
+        t2.sn = (t2.sz > 0) ? 1 : 0;
+        mpz_swap(&a, &b);
+        mpz_swap(&b, &t2);
+      }
+      else {
+        t1.sz = mpn_submul_pair(t1.p, b.p, v0, a.p, u0, m);
+        t1.sn = (t1.sz > 0) ? 1 : 0;
+        t2.sz = mpn_submul_pair(t2.p, a.p, u1, b.p, v1, m);
+        t2.sn = (t2.sz > 0) ? 1 : 0;
+        mpz_swap(&a, &t1);
+        mpz_swap(&b, &t2);
+      }
+    }
+  }
+
+  if (zero_p(&b)) {
+    if (shift > 0) {
+      mpz_mul_2exp(ctx, gg, &a, (mrb_int)shift);
+    }
+    else {
+      mpz_set(ctx, gg, &a);
+    }
+  }
+  else {
+    /* Both a and b now fit in uint64_t */
+    uint64_t g = gcd64(mpz_to_u64(&a), mpz_to_u64(&b));
+    if (shift > 0) {
+      mpz_t g_tmp;
+      mp_limb g_limbs[LIMBS_PER_U64];
+      size_t g_sz = 0;
+      while (g > 0) {
+        g_limbs[g_sz++] = (mp_limb)LOW(g);
+        g >>= DIG_SIZE;
+      }
+      g_tmp.p = g_limbs;
+      g_tmp.sz = g_sz;
+      g_tmp.sn = (g_sz > 0) ? 1 : 0;
+      mpz_mul_2exp(ctx, gg, &g_tmp, (mrb_int)shift);
+    }
+    else {
+      mpz_set_uint64(ctx, gg, g);
+    }
+  }
+
+  mpz_clear(ctx, &t1);
+  mpz_clear(ctx, &t2);
   mpz_clear(ctx, &a);
   mpz_clear(ctx, &b);
 cleanup:
+  pool_keep(ctx, &pool_state, gg);
   pool_restore(ctx, pool_state);
 }
 
@@ -5059,11 +5003,15 @@ mpz_bits(const mpz_t *x)
 
   size_t limb_bits = sizeof(mp_limb) * 8;
 
-  // Get the most significant limb
+  /* Get the most significant non-zero limb */
   size_t i = x->sz - 1;
+  while (i > 0 && x->p[i] == 0) {
+    i--;
+  }
   mp_limb high = x->p[i];
+  if (high == 0) return 0;
 
-  // Number of bits = total full limbs + significant bits in top limb
+  /* Number of bits = total full limbs + significant bits in top limb */
   return i * limb_bits + (limb_bits - lzb(high));
 }
 
@@ -5087,7 +5035,7 @@ mpz_barrett_reduce(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *m, mpz_t *mu)
   size_t k = mpz_bits(m);
 
   /* If x < m, then x mod m = x */
-  if (mpz_cmp(ctx, x, m) < 0) {
+  if (mpz_cmp(x, m) < 0) {
     mpz_set(ctx, r, x);
     return;
   }
@@ -5095,16 +5043,17 @@ mpz_barrett_reduce(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *m, mpz_t *mu)
   /* Save pool state for proper cleanup of temporary allocations */
   size_t pool_state = pool_save(ctx);
 
-  mpz_t q1, q2, q3, r1, r2;
-  /* Conservative size estimates for Barrett reduction temporaries */
-  size_t q_size = x->sz + mu->sz + 1;  /* For multiplication results */
-  size_t r_size = m->sz + 1;           /* For modular reduction results */
+  /* Tighten buffer capacities and drop q3 (shift q2 in-place) so even
+     2048-bit moduli stay inside the 512-limb stack pool. */
+  size_t digs = (k > 1) ? (k - 1) / DIG_SIZE : 0;
+  size_t q1_sz = (x->sz > digs) ? (x->sz - digs) : 1;
+  size_t q2_sz = q1_sz + mu->sz;
 
-  mpz_init_temp(ctx, &q1, x->sz + 1);
-  mpz_init_temp(ctx, &q2, q_size);
-  mpz_init_temp(ctx, &q3, q_size);
-  mpz_init_temp(ctx, &r1, r_size);
-  mpz_init_temp(ctx, &r2, r_size);
+  mpz_t q1, q2, qm;
+  mpz_init_temp(ctx, &q2, q2_sz);
+
+  size_t q1_pool = pool_save(ctx);
+  mpz_init_temp(ctx, &q1, q1_sz);
 
   /* Step 1: q1 = floor(x / 2^(k-1)) */
   if (k > 1) {
@@ -5116,45 +5065,73 @@ mpz_barrett_reduce(mpz_ctx_t *ctx, mpz_t *r, mpz_t *x, mpz_t *m, mpz_t *mu)
 
   /* Step 2: q2 = q1 * mu */
   mpz_mul(ctx, &q2, &q1, mu);
+  mpz_clear(ctx, &q1);
+  pool_keep(ctx, &q1_pool, &q2);
+  pool_restore(ctx, q1_pool);
 
-  /* Step 3: q3 = floor(q2 / 2^(k+1)) */
-  mpz_div_2exp(ctx, &q3, &q2, k + 1);
+  /* Step 3: q2 = floor(q2 / 2^(k+1)) in-place */
+  mpz_div_2exp(ctx, &q2, &q2, k + 1);
 
-  /* Step 4: r1 = x mod 2^(k+1) */
-  mpz_mod_2exp(ctx, &r1, x, k + 1);
+  /* Step 4: r = x - q2 * m (q2 <= floor(x / m), so q2 * m <= x always) */
+  mpz_init_temp(ctx, &qm, q2.sz + m->sz);
+  mpz_mul(ctx, &qm, &q2, m);
+  mpz_sub(ctx, r, x, &qm);
 
-  /* Step 5: r2 = (q3 * m) mod 2^(k+1) */
-  mpz_mul(ctx, &r2, &q3, m);
-  mpz_mod_2exp(ctx, &r2, &r2, k + 1);
-
-  /* Step 6: r = r1 - r2 */
-  if (mpz_cmp(ctx, &r1, &r2) >= 0) {
-    mpz_sub(ctx, r, &r1, &r2);
-  }
-  else {
-    /* r1 < r2, so add 2^(k+1) to r1 */
-    mpz_t power;
-    mpz_init_set_int(ctx, &power, 1);
-    mpz_mul_2exp(ctx, &power, &power, k + 1);
-    mpz_add(ctx, &r1, &r1, &power);
-    mpz_sub(ctx, r, &r1, &r2);
-    mpz_clear(ctx, &power);
-  }
-
-  /* Step 7: Final correction - ensure 0 <= r < m */
-  while (mpz_cmp(ctx, r, m) >= 0) {
+  /* Step 5: Final correction - ensure 0 <= r < m */
+  while (mpz_cmp(r, m) >= 0) {
     mpz_sub(ctx, r, r, m);
   }
 
   /* Cleanup temporaries */
-  mpz_clear(ctx, &q1);
+  mpz_clear(ctx, &qm);
   mpz_clear(ctx, &q2);
-  mpz_clear(ctx, &q3);
-  mpz_clear(ctx, &r1);
-  mpz_clear(ctx, &r2);
 
   /* Restore pool state to free any temporary pool allocations */
+  pool_keep(ctx, &pool_state, r);
   pool_restore(ctx, pool_state);
+}
+
+/* Exact floor integer square root for all uint64_t (pure integer, works with MRB_NO_FLOAT). */
+static uint64_t
+isqrt64(uint64_t n)
+{
+  if (n < 2) return n;
+
+  unsigned int bits = 64u;
+  while (bits > (unsigned int)DIG_SIZE && (n >> (bits - (unsigned int)DIG_SIZE)) == 0) {
+    bits -= (unsigned int)DIG_SIZE;
+  }
+  bits -= (unsigned int)lzb((mp_limb)(n >> (bits - (unsigned int)DIG_SIZE)));
+  uint64_t x = (uint64_t)1 << ((bits + 1u) >> 1);
+  for (;;) {
+    uint64_t y = (x + n / x) >> 1;
+    if (y >= x) return x;
+    x = y;
+  }
+}
+
+/* Extract floor(x / 2^drop_bits) into uint64_t; requires mpz_bits(x) - drop_bits <= 64. */
+static uint64_t
+mpz_extract_top64(const mpz_t *x, size_t drop_bits)
+{
+  size_t limb_idx = drop_bits / DIG_SIZE;
+  unsigned int bit_off = (unsigned int)(drop_bits % DIG_SIZE);
+  uint64_t top = 0;
+
+  if (limb_idx >= x->sz) return 0;
+
+  if (bit_off == 0) {
+    for (size_t i = x->sz; i > limb_idx; i--) {
+      top = (top << DIG_SIZE) | x->p[i - 1];
+    }
+  }
+  else {
+    for (size_t i = x->sz; i > limb_idx + 1; i--) {
+      top = (top << DIG_SIZE) | x->p[i - 1];
+    }
+    top = (top << (DIG_SIZE - bit_off)) | (uint64_t)(x->p[limb_idx] >> bit_off);
+  }
+  return top;
 }
 
 static void
@@ -5162,36 +5139,51 @@ mpz_sqrt(mpz_ctx_t *ctx, mpz_t *z, mpz_t *x)
 {
   mrb_assert(x->sn >= 0);
 
-  if (x->sz == 0) {
-    // sqrt(0) = 0
-    mpz_init(ctx, z);
-    z->sn = 0;
-    z->sz = 0;
+  size_t xbits = mpz_bits(x);
+  if (xbits == 0) {
+    zero(z);
+    trim(z);
     return;
   }
 
-  // Use heap-only implementation for now
-  size_t xbits = mpz_bits(x);
-  size_t sbit = (xbits + 1) / 2;
+  if (xbits <= 64) {
+    uint64_t r = isqrt64(mpz_extract_top64(x, 0));
+    mpz_set_uint64(ctx, z, r);
+    return;
+  }
+
+  /* Precision-doubling Newton integer square root (Mark Dickinson / CPython):
+     Let c = (xbits - 1) / 2 so 2^(2c) <= x < 2^(2c+2). Starting from
+     d = c >> shifts with 16 <= d <= 31 (top <= 64 bits), each step doubles
+     precision from d to d_next = c >> shifts while maintaining
+     (s - 1)^2 < floor(x / 2^(2*(c - d))) < (s + 1)^2. */
+  size_t c = (xbits - 1) / 2;
+  unsigned int shifts = 0;
+  size_t d = c;
+  while (d >= 32) {
+    d >>= 1;
+    shifts++;
+  }
+
   mpz_t s, t;
-  mpz_init_set_int(ctx, &s, 1);
-  mpz_mul_2exp(ctx, &s, &s, sbit);
+  mpz_init(ctx, &s);
+  mpz_set_uint64(ctx, &s, isqrt64(mpz_extract_top64(x, 2 * (c - d))));
+  mpz_init(ctx, &t);
 
-  mpz_init_temp(ctx, &t, x->sz + 1);
+  while (shifts-- > 0) {
+    size_t d_next = c >> shifts;
+    size_t e = d_next - d;
+    mpz_div_2exp(ctx, &t, x, 2 * c - d - d_next + 1);
+    udiv(ctx, &t, NULL, &t, &s);
+    mpz_mul_2exp(ctx, &s, &s, (mrb_int)(e - 1));
+    mpz_add(ctx, &s, &s, &t);
+    d = d_next;
+  }
 
-  // Iteratively refine s using Newton-Raphson method:
-  // s = (s + x / s) / 2
-  for (;;) {
-    mpz_mdiv(ctx, &t, x, &s);     // t = x / s
-    mpz_add(ctx, &t, &t, &s);     // t = s + x/s
-    mpz_div_2exp(ctx, &t, &t, 1); // t = (s + x/s) / 2
-
-    if (mpz_cmp(ctx, &t, &s) >= 0) {
-      // Converged: t >= s
-      break;
-    }
-
-    mpz_set(ctx, &s, &t);
+  /* At d == c, s is either floor(sqrt(x)) or floor(sqrt(x)) + 1. */
+  mpz_sqr(ctx, &t, &s);
+  if (ucmp(&t, x) > 0) {
+    mpz_sub_int(ctx, &s, 1);
   }
 
   mpz_move(ctx, z, &s);
@@ -5246,80 +5238,47 @@ montgomery_setup(mp_limb n0)
 }
 
 /*
- * Montgomery reduction: result = x * R^(-1) mod n
+ * Limb-level in-place Montgomery reduction (REDC): rp = T * R^(-1) mod n
  *
- * Algorithm (REDC):
- *   m = (x mod R) * rho mod R
- *   t = (x + m * n) / R
- *   if t >= n: t = t - n
- *   return t
- *
- * The key insight is that (x + m*n) is always divisible by R,
- * so the division is just a right shift (drop low limbs).
+ * Input:  work[0..2k] holds T < R * n (with work[2k] == 0).
+ *         np[0..k-1] is the odd modulus n, rho = -n[0]^(-1) mod 2^DIG_SIZE.
+ * Output: rp[0..k-1] receives T * R^(-1) mod n in [0, n-1].
+ *         Returns trimmed limb length (0..k).
  */
-static void
-mpz_montgomery_reduce(mpz_ctx_t *ctx, mpz_t *result,
-                      const mpz_t *x, const mpz_t *n, mp_limb rho)
+static size_t
+mpn_montgomery_reduce_inplace(mp_limb *rp, mp_limb *work,
+                              const mp_limb *np, size_t k, mp_limb rho)
 {
-  size_t k = n->sz;  /* Number of limbs in modulus */
-  size_t x_len = x->sz;
-
-  /* Allocate workspace: Montgomery reduction writes k limbs at work[i] for i=0..k-1,
-   * so the maximum index accessed is work[2k-1] (from carry propagation).
-   * We need at least 2k limbs, plus extra if x_len > k. */
-  size_t work_size = (x_len > k) ? (x_len + k + 2) : (2 * k + 2);
-  size_t pool_state = pool_save(ctx);
-
-  mp_limb *work = NULL;
-  if (MPZ_HAS_POOL(ctx)) {
-    work = pool_alloc(MPZ_POOL(ctx), work_size);
-  }
-  mrb_bool heap_alloc = (work == NULL);
-  if (heap_alloc) {
-    work = (mp_limb*)mrb_malloc(MPZ_MRB(ctx), work_size * sizeof(mp_limb));
-  }
-
-  /* Copy x to work buffer, zero-extend if necessary */
-  mpn_copyi(work, x->p, x_len);
-  mpn_zero(work + x_len, work_size - x_len);
-
-  /*
-   * Main Montgomery reduction loop:
+  /* Main Montgomery reduction loop:
    * For i = 0 to k-1:
-   *   m_i = work[i] * rho mod 2^64
-   *   work += m_i * n * 2^(i*64)
-   */
+   *   m = work[i] * rho mod 2^DIG_SIZE
+   *   work[i..i+k] += m * n
+   * Since T < R*n and sum(m_i * B^i * n) < R*n, the total stays < 2*R*n < 2*B^(2k),
+   * so carries never exceed work[2k] (at most 1). */
   for (size_t i = 0; i < k; i++) {
     mp_limb m = work[i] * rho;
+    mp_limb carry = mpn_addmul_1(work + i, np, k, m);
 
-    /* Add m * n at position i */
-    mp_limb carry = mpn_addmul_1(work + i, n->p, k, m);
-
-    /* Propagate carry */
-    for (size_t j = i + k; carry && j < work_size; j++) {
+    for (size_t j = i + k; carry && j <= 2 * k; j++) {
       mp_dbl_limb sum = (mp_dbl_limb)work[j] + carry;
-      work[j] = LOW(sum);
-      carry = HIGH(sum);
+      work[j] = (mp_limb)sum;
+      carry = (mp_limb)(sum >> DIG_SIZE);
     }
   }
 
-  /* Result is work[k..2k-1] (the upper k limbs after dividing by R) */
-  mpz_realloc(ctx, result, k + 1);
-  mpn_copyi(result->p, work + k, k + 1);
-  result->sz = k + 1;
-  result->sn = 1;
-  trim(result);
-
-  /* Final subtraction if result >= n */
-  if (ucmp(result, (mpz_t*)n) >= 0) {
-    mpz_sub(ctx, result, result, (mpz_t*)n);
+  /* Upper limbs work[k..2k] hold u = (T + m*n) / R < 2*n.
+   * Subtract n once if u >= n (i.e. work[2k] != 0 or work[k..2k-1] >= n). */
+  const mp_limb *u = work + k;
+  if (work[2 * k] != 0 || mpn_cmp(u, np, k) >= 0) {
+    mpn_sub_n(rp, u, np, k);
+  }
+  else if (rp != u) {
+    mpn_copyi(rp, u, k);
   }
 
-  /* Cleanup */
-  if (heap_alloc) {
-    mrb_free(MPZ_MRB(ctx), work);
-  }
-  pool_restore(ctx, pool_state);
+  size_t len = k;
+  while (len > 0 && rp[len - 1] == 0) len--;
+  return len;
 }
 
 /*
@@ -5329,9 +5288,9 @@ mpz_montgomery_reduce(mpz_ctx_t *ctx, mpz_t *result,
 static void
 mpz_montgomery_calc_R2(mpz_ctx_t *ctx, mpz_t *R2, const mpz_t *n)
 {
-  size_t k = n->sz;
+  size_t k = digits((mpz_t*)n);
 
-  /* R = 2^(k*64), so R^2 = 2^(2*k*64) */
+  /* R = 2^(k*DIG_SIZE), so R^2 = 2^(2*k*DIG_SIZE) */
   mpz_init_set_int(ctx, R2, 1);
   mpz_mul_2exp(ctx, R2, R2, 2 * k * DIG_SIZE);
 
@@ -5348,6 +5307,8 @@ mpz_powm_montgomery(mpz_ctx_t *ctx, mpz_t *result,
                     const mpz_t *base, const mpz_t *exp, const mpz_t *n)
 {
   size_t pool_state = pool_save(ctx);
+  size_t k = digits((mpz_t*)n);
+  mrb_assert(k > 0 && (n->p[0] & 1) == 1);
 
   /* Setup Montgomery parameters */
   mp_limb rho = montgomery_setup(n->p[0]);
@@ -5356,57 +5317,139 @@ mpz_powm_montgomery(mpz_ctx_t *ctx, mpz_t *result,
   mpz_t R2;
   mpz_montgomery_calc_R2(ctx, &R2, n);
 
-  /* Compute R mod n = REDC(R^2) for initializing accumulator to 1 in Montgomery form */
-  mpz_t one_mont;
-  mpz_init(ctx, &one_mont);
-  mpz_montgomery_reduce(ctx, &one_mont, &R2, n, rho);
+  /* Hoist workspace and accumulator buffers once outside the loop.
+   * For moduli at or above KARATSUBA_THRESHOLD, allocate these long-lived
+   * buffers on the heap so the pool stays free for repeated Karatsuba /
+   * Toom-3 scratch inside the exponentiation loop. */
+  mrb_bool need_temp = (k >= KARATSUBA_THRESHOLD);
+  size_t work_size = 2 * k + 2;
+  mp_limb *work = NULL;
+  if (!need_temp && MPZ_HAS_POOL(ctx)) {
+    work = pool_alloc(MPZ_POOL(ctx), work_size);
+  }
+  mrb_bool work_heap = (work == NULL);
+  if (work_heap) {
+    work = temp_alloc(ctx, NULL, work_size);
+  }
 
-  /* Convert base to Montgomery form: base_mont = base * R mod n = REDC(base * R^2).
-   * REDC requires its input T to satisfy T < R*N. If `base` is not already
-   * reduced (e.g. base >= n), `base * R^2` can exceed R*N and REDC produces
-   * a wrong result. Pre-reduce base modulo n via mpz_mmod (the general
-   * division path) -- both operands are non-negative here so this is
-   * semantically equivalent to mpz_mod. */
-  mpz_t base_mont, base_reduced, temp;
-  mpz_init(ctx, &base_mont);
-  mpz_init(ctx, &base_reduced);
-  mpz_init_temp(ctx, &temp, n->sz * 4);
+  /* Allocate fixed-capacity k-limb buffers for acc and base_mont */
+  mpz_t acc, base_mont, temp;
+  if (need_temp) {
+    mpz_init_heap(ctx, &acc, k);
+    mpz_init_heap(ctx, &base_mont, k);
+    mpz_init_heap(ctx, &temp, 2 * k + 2);
+  }
+  else {
+    mpz_init_temp(ctx, &acc, k);
+    mpz_init_temp(ctx, &base_mont, k);
+  }
 
-  mpz_mmod(ctx, &base_reduced, (mpz_t*)base, (mpz_t*)n);
-  mpz_mul(ctx, &temp, &base_reduced, &R2);
-  mpz_montgomery_reduce(ctx, &base_mont, &temp, n, rho);
+  /* Initialize accumulator to 1 in Montgomery form: acc = REDC(R^2) = R mod n */
+  mpn_copyi(work, R2.p, R2.sz);
+  mpn_zero(work + R2.sz, 2 * k + 1 - R2.sz);
+  acc.sz = mpn_montgomery_reduce_inplace(acc.p, work, n->p, k, rho);
+  acc.sn = (acc.sz == 0) ? 0 : 1;
 
-  /* Initialize accumulator to 1 in Montgomery form */
-  mpz_t acc;
-  mpz_init_set(ctx, &acc, &one_mont);
+  /* Convert base to Montgomery form: base_mont = REDC(base_reduced * R^2).
+   * Skip mpz_mmod when 0 <= base < n already holds. */
+  mpz_t base_reduced;
+  const mpz_t *base_src = base;
+  mrb_bool reduced_alloc = FALSE;
+  if (base->sn < 0 || ucmp((mpz_t*)base, (mpz_t*)n) >= 0) {
+    mpz_init(ctx, &base_reduced);
+    mpz_mmod(ctx, &base_reduced, (mpz_t*)base, (mpz_t*)n);
+    base_src = &base_reduced;
+    reduced_alloc = TRUE;
+  }
+
+  size_t base_len = digits((mpz_t*)base_src);
+  if (zero_p(base_src) || base_len == 0 || zero_p(&R2) || R2.sz == 0) {
+    base_mont.sz = 0;
+    base_mont.sn = 0;
+  }
+  else {
+    if (!need_temp) {
+      size_t prod_len = base_len + R2.sz;
+      mpz_mul_basic_limbs(work, base_src->p, base_len, R2.p, R2.sz);
+      mpn_zero(work + prod_len, 2 * k + 1 - prod_len);
+    }
+    else {
+      mpz_mul(ctx, &temp, (mpz_t*)base_src, &R2);
+      mpn_copyi(work, temp.p, temp.sz);
+      mpn_zero(work + temp.sz, 2 * k + 1 - temp.sz);
+    }
+    base_mont.sz = mpn_montgomery_reduce_inplace(base_mont.p, work, n->p, k, rho);
+    base_mont.sn = (base_mont.sz == 0) ? 0 : 1;
+  }
+
+  if (reduced_alloc) {
+    mpz_clear(ctx, &base_reduced);
+  }
+  mpz_clear(ctx, &R2);
 
   /* Binary exponentiation in Montgomery form */
-  size_t exp_len = exp->sz;
+  size_t exp_len = digits((mpz_t*)exp);
   for (size_t i = 0; i < exp_len; i++) {
     mp_limb e = exp->p[i];
     for (size_t j = 0; j < sizeof(mp_limb) * 8; j++) {
       if ((e & 1) == 1) {
-        /* acc = acc * base_mont in Montgomery form */
-        mpz_mul(ctx, &temp, &acc, &base_mont);
-        mpz_montgomery_reduce(ctx, &acc, &temp, n, rho);
+        /* acc = REDC(acc * base_mont) */
+        if (acc.sz == 0 || base_mont.sz == 0) {
+          acc.sz = 0;
+          acc.sn = 0;
+        }
+        else {
+          if (!need_temp) {
+            size_t prod_len = acc.sz + base_mont.sz;
+            mpz_mul_basic_limbs(work, acc.p, acc.sz, base_mont.p, base_mont.sz);
+            mpn_zero(work + prod_len, 2 * k + 1 - prod_len);
+          }
+          else {
+            mpz_mul(ctx, &temp, &acc, &base_mont);
+            mpn_copyi(work, temp.p, temp.sz);
+            mpn_zero(work + temp.sz, 2 * k + 1 - temp.sz);
+          }
+          acc.sz = mpn_montgomery_reduce_inplace(acc.p, work, n->p, k, rho);
+          acc.sn = (acc.sz == 0) ? 0 : 1;
+        }
       }
       e >>= 1;
+      if (i == exp_len - 1 && e == 0) break;
 
-      /* base_mont = base_mont^2 in Montgomery form */
-      mpz_mul(ctx, &temp, &base_mont, &base_mont);
-      mpz_montgomery_reduce(ctx, &base_mont, &temp, n, rho);
+      /* base_mont = REDC(base_mont^2) */
+      if (base_mont.sz > 0) {
+        if (!should_use_toom3(base_mont.sz)) {
+          size_t prod_len = 2 * base_mont.sz;
+          mpz_sqr_basic_limbs(work, base_mont.p, base_mont.sz);
+          mpn_zero(work + prod_len, 2 * k + 1 - prod_len);
+        }
+        else {
+          mpz_sqr(ctx, &temp, &base_mont);
+          mpn_copyi(work, temp.p, temp.sz);
+          mpn_zero(work + temp.sz, 2 * k + 1 - temp.sz);
+        }
+        base_mont.sz = mpn_montgomery_reduce_inplace(base_mont.p, work, n->p, k, rho);
+        base_mont.sn = (base_mont.sz == 0) ? 0 : 1;
+      }
     }
   }
 
   /* Convert result back from Montgomery form: result = REDC(acc) */
-  mpz_montgomery_reduce(ctx, result, &acc, n, rho);
+  mpn_copyi(work, acc.p, acc.sz);
+  mpn_zero(work + acc.sz, 2 * k + 1 - acc.sz);
+  mpz_realloc(ctx, result, k);
+  result->sz = mpn_montgomery_reduce_inplace(result->p, work, n->p, k, rho);
+  result->sn = (result->sz == 0) ? 0 : 1;
 
   /* Cleanup */
-  mpz_clear(ctx, &R2);
-  mpz_clear(ctx, &one_mont);
+  if (need_temp) {
+    mpz_clear(ctx, &temp);
+  }
   mpz_clear(ctx, &base_mont);
-  mpz_clear(ctx, &base_reduced);
-  mpz_clear(ctx, &temp);
   mpz_clear(ctx, &acc);
+  if (work_heap) {
+    temp_free(ctx, work);
+  }
+  pool_keep(ctx, &pool_state, result);
   pool_restore(ctx, pool_state);
 }

@@ -6,7 +6,14 @@
 # of its own.
 module Gem
   VERSION = "4.0.20"
-  class LoadError < ::LoadError; end
+  class LoadError < ::LoadError
+    attr_reader :name
+
+    def initialize(msg = nil, name: nil)
+      super(msg)
+      @name = name
+    end
+  end
   class MissingSpecError < LoadError; end
 
   def self.win_platform? = false
@@ -57,5 +64,41 @@ module Gem
       end
       0
     end
+  end
+
+  # Gem::Specification: empty registry. A compiled program has no installed
+  # gems, so queries return empty or raise Gem::MissingSpecError; the instance
+  # accessors exist so callers inspecting specs (or Gem.loaded_specs values)
+  # compile cleanly.
+  class Specification
+    extend Enumerable
+
+    attr_reader :name, :version, :gem_dir, :require_paths
+    alias full_gem_path gem_dir
+
+    def initialize(name = nil, version = nil)
+      @name = name
+      @version = version.nil? ? nil : (version.is_a?(Version) ? version : Version.new(version))
+      @gem_dir = ""
+      @require_paths = ["lib"]
+      yield self if block_given?
+    end
+
+    def self.all = []
+    def self.all_names = []
+    def self.dirs = []
+    def self.each(&blk)
+      return [].each unless block_given?
+      []
+    end
+    def self.latest_specs(prerelease = false) = []
+    def self.latest_spec_for(name) = nil
+    def self.stubs = []
+    def self.stubs_for(name) = []
+    def self.find_all_by_name(name, *requirements) = []
+    def self.find_by_name(name, *requirements)
+      raise MissingSpecError.new("Could not find '#{name}'", name: name)
+    end
+    def self.find_by_path(path) = nil
   end
 end

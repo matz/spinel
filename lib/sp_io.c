@@ -57,6 +57,9 @@
 #include <stdio_ext.h> /* __fpurge, for the stream a #reopen moves */
 #endif
 #include <poll.h>    /* POLLIN for the socket read park */
+#ifdef SP_THREADS
+#include <sched.h>   /* sched_yield, for a use that waits out a #reopen */
+#endif
 #include <time.h>
 #if defined(__NetBSD__)
 /* NetBSD's fileno macro reads its argument twice: fileno(sp_io_use(f))
@@ -463,12 +466,41 @@ sp_File *sp_io_fdopen_sock(int fd, const char *kind) {
 #define SP_IO_CLOSING 0x80000000u
 #define SP_IO_RETIRED 0x40000000u   /* with CLOSING: the FILE is released */
 #define SP_IO_REOPENING 0x20000000u /* with both: a #reopen is giving it a new one */
+/* (alone, on an open handle: a #reopen is changing its stream's mode) */
+/* A use parked in an accept (sp_sock_accept) is counted here too, beside its
+   use: it reads the descriptor's number alone, never the stream, so a
+   #reopen need not wait for it, as CRuby's does not: the accept then fails
+   on what the number holds. The count stops short of its field's top, so
+   it never carries into the flags: an accept past it parks as a plain use,
+   which a #reopen waits for. */
+#define SP_IO_PARKED_ONE 0x80000u
+#define SP_IO_PARKED_MASK 0x1ff80000u
+#define SP_IO_USE_MASK 0x7ffffu
+/* The uses word, once no #reopen is changing the mode of the open handle's
+   stream (sp_File_reopen holds it for the freopen, which may free the
+   stream): a use or a close waits that out, and takes whichever stream it
+   leaves. The wait reaches no safepoint, as the reopen reaches none while it
+   holds the handle. Without the threaded runtime no other thread runs
+   meanwhile. */
+static unsigned int sp_io_uses_settled(sp_File *f) {
+  unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+#ifdef SP_THREADS
+  while ((u & (SP_IO_REOPENING | SP_IO_CLOSING)) == SP_IO_REOPENING) {
+    sched_yield();
+    u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+  }
+#endif
+  return u;
+}
 /* The stream, with a use taken; NULL when a close has begun. */
 static FILE *sp_io_try_use(sp_File *f) {
-  unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
-  do {
+  /* (each value tried is settled and checked: one the CAS hands back may
+     carry a reopen's hold or a close begun meanwhile) */
+  for (unsigned int u = sp_io_uses_settled(f);;) {
     if (u & SP_IO_CLOSING) return NULL;
-  } while (!SP_ATOMIC_CAS(&f->uses, &u, u + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+    if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
+  }
   return SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
 }
 /* The same, raising CRuby's IOError for a close from another thread. */
@@ -481,6 +513,10 @@ static FILE *sp_io_use(sp_File *f) {
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  /* a handle whose stream a failed freopen took already carries the
+     sentinel (sp_File_reopen), released last by an accept parked on it:
+     there is nothing left to release */
+  if (fp == sp_io_closed_sentinel()) return 0;
   SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
   /* autoclose=false on an IO that wraps the fd itself: flush and abandon
      the FILE (see sp_File_fin); a for_fd wrapper holds a dup, so its
@@ -497,6 +533,12 @@ static int sp_io_unuse(sp_File *f) {
   SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
   return r;
 }
+
+/* A use of the handle's stream for a caller outside this file (a spawn's flush,
+   sp_process.c): the stream, or NULL for a handle whose close has begun.
+   sp_io_release drops it, and releases the FILE if a close came meanwhile. */
+FILE *sp_io_hold(sp_File *f) { return f ? sp_io_try_use(f) : NULL; }
+void sp_io_release(sp_File *f) { sp_io_unuse(f); }
 
 int sp_io_readiness_fd(sp_File *f, int *buffered) {
   FILE *fp = sp_io_use(f);
@@ -2034,10 +2076,11 @@ static int sp_io_close_handle(sp_File *f) {
      closing bit owns the close; the other finds it already taken. The owner
      takes a use of its own, so a user leaving meanwhile cannot release the
      FILE under it. */
-  unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
-  do {
+  for (unsigned int u = sp_io_uses_settled(f);;) {
     if (u & SP_IO_CLOSING) return 0;
-  } while (!SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    if (u & SP_IO_REOPENING) { u = sp_io_uses_settled(f); continue; }
+    if (SP_ATOMIC_CAS(&f->uses, &u, (u + 1) | SP_IO_CLOSING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+  }
   SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
   sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
   /* a thread still inside a read or write releases the FILE when it leaves */
@@ -4051,8 +4094,14 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   /* the one use that spans a park: another acceptor can take the pending
      connection first, and the accept then waits for the next one, a wait
      the close cancels */
-  int fd = sp_net_accept_unless(fileno(sp_io_use(f)), &f->closed);
-  { int e = errno; sp_io_unuse(f); errno = e; }
+  int afd = fileno(sp_io_use(f)), parked = 0;
+  for (unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+       (u & SP_IO_PARKED_MASK) != SP_IO_PARKED_MASK;)
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + SP_IO_PARKED_ONE, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) { parked = 1; break; }
+  int fd = sp_net_accept_unless(afd, &f->closed);
+  { int e = errno;
+    if (parked) SP_ATOMIC_SUB_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL);
+    sp_io_unuse(f); errno = e; }
   if (fd < 0 && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
   if (fd < 0) sp_sock_raise_errno("accept(2)");
   return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
@@ -4873,16 +4922,57 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
        closed from there, with the sentinel a close leaves (sp_io_retire) */
     int n = fileno(f->fp);
     sp_sched_ev_forget(n);
+    /* freopen frees the stream when its own open fails, so no other thread
+       may be using it meanwhile (a spawn's flush holds it outside the world,
+       sp_io_hold): the reopen waits for the uses held to end, then holds
+       the handle against new ones until the stream is settled. It reaches
+       no safepoint while it holds the handle, as the uses that wait for it
+       reach none (sp_io_try_use). A close that comes first leaves the
+       handle closed and the reopen raises, as one after the close does.
+       The wait raises nothing, so the descriptor opened above is closed on
+       every way out: it polls the collector's stop and the preemption, as a
+       loop's back-edge does, which deliver no #raise and run no trap (a
+       Thread.pass would). A holder needs no turn of this worker: a spawn's
+       flush runs outside the world, and a read on another worker spans no
+       park */
+    extern void sp_fiber_defer_inject(void), sp_fiber_undefer_inject(void);   /* lib/sp_fiber.c */
+    sp_fiber_defer_inject();
+    for (;;) {
+      unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_ACQUIRE);
+      if (u & SP_IO_CLOSING) {
+        sp_fiber_undefer_inject();
+        close(fd);
+        sp_raise_cls("IOError", "stream closed in another thread");
+      }
+      /* every use held is an accept's, parked on the number */
+      if (!(u & SP_IO_REOPENING) && (u & SP_IO_USE_MASK) == (u & SP_IO_PARKED_MASK) / SP_IO_PARKED_ONE &&
+          SP_ATOMIC_CAS(&f->uses, &u, u | SP_IO_REOPENING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) break;
+#ifdef SP_THREADS
+      extern void sp_safepoint(void);
+      sp_safepoint();
+      sched_yield();
+#endif
+    }
+    /* (a #raise the wait held fires at the thread's next check, after the
+       reopen: nothing between here and the release of the handle checks) */
+    sp_fiber_undefer_inject();
     nf = freopen(path ? path : "", sm, f->fp);
     int e = errno;
     close(fd);
+    unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED), nu;
     if (!nf) {
       SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
       SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
-      SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
+      /* closed, with an accept's use still counted: the accept, woken by
+         the closed flag, retires the handle as it leaves (sp_io_unuse) */
+      do nu = (u & SP_IO_USE_MASK) ? ((u & ~SP_IO_REOPENING) | SP_IO_CLOSING) : (SP_IO_CLOSING | SP_IO_RETIRED);
+      while (!SP_ATOMIC_CAS(&f->uses, &u, nu, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+      sp_sched_ev_forget(n);
       errno = e;
       sp_file_raise_errno("reopen", path ? path : "");
     }
+    SP_ATOMIC_STORE(&f->fp, nf, __ATOMIC_RELAXED);
+    while (!SP_ATOMIC_CAS(&f->uses, &u, u & ~SP_IO_REOPENING, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {}
     if (n > 2) fcntl(n, F_SETFD, FD_CLOEXEC);   /* as the open gave it; a standard stream stays inherited */
     sp_sched_ev_forget(n);
   }
@@ -4895,6 +4985,10 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
   /* the path and the mode are the handle's now: a standard stream keeps
      them with no scan to mark them (sp_io_mark_static_stream) */
   sp_io_static_stream_rooted(f);
+  /* the barrier again: the opens above allocate, and a collection there
+     may have aged f and forgotten it, so an old handle would take a young
+     path (and mode) a minor collection never marks */
+  sp_gc_wb((void*)f);
   f->path = sp_str_retained(path);
   /* a mode given replaces the handle's, as CRuby's does: an earlier
      #binmode or #set_encoding no longer decides what a read answers */

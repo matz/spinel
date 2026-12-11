@@ -430,7 +430,7 @@ sp_Bigint *sp_bigint_remainder(sp_Bigint *a, sp_Bigint *b) {
   return sp_bigint_seal_ctx(ctx, &r);
 }
 
-/* Integer#pow(exp, mod): modular exponentiation (mpz_powm_i handles a large
+/* Integer#pow(exp, mod): modular exponentiation (mpz_powm handles a large
    exponent without materializing base**exp). */
 /* The four entry points below take and return the runtime's sp_int, which
    is intptr_t (lib/sp_types.h) and not mrb_int: the two are one width on a
@@ -464,14 +464,19 @@ static sp_Bigint *sp_bigint_powmod_core(sp_Bigint *base, intptr_t exp_i, sp_Bigi
   mpz_t r_t;
   mpz_init_set_int(ctx, &r_t, (!mod_one && !exp_pos) ? 1 : 0);
   if (!mod_one && exp_pos && !zero_p(&b) && !uzero_p(&b)) {
-    if (c.sz > (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
+    if (c.sz >= (MRB_BIGINT_BIT_LIMIT / 2) / DIG_SIZE) {
       mpz_clear(ctx, &r_t);
       mpz_clear(ctx, &b);
       mpz_clear(ctx, &c);
       sp_raise_cls("RangeError", "modulus too large");
     }
     if (exp_b) mpz_powm(ctx, &r_t, &b, &exp_b->mpz, &c);
-    else mpz_powm_i(ctx, &r_t, &b, exp_i, &c);
+    else {
+      mpz_t e_t;
+      mp_limb ebuf[MPZ_INT_LIMBS];
+      mpz_from_int(&e_t, ebuf, (mrb_int)exp_i);
+      mpz_powm(ctx, &r_t, &b, &e_t, &c);
+    }
   }
   if (neg_mod && !zero_p(&r_t) && !uzero_p(&r_t))
     mpz_sub(ctx, &r_t, &r_t, &c);
@@ -492,6 +497,24 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
   /* No Rational: a negative integer exponent raises RangeError rather than
      truncating to 0 (mirrors sp_int_pow). See docs/limitations.md. */
   if (exp < 0) sp_raise_cls("RangeError", "negative exponent");
+  if (exp > 1 && !zero_p(&base->mpz) &&
+      !(base->mpz.sz == 1 && base->mpz.p[0] == 1)) {
+    size_t bits = mpz_bits(&base->mpz);
+    size_t tz = mpz_trailing_zeros(&base->mpz);
+    /* Power-of-two bases (|base| == 2^tz, bits == tz + 1) take mpz_pow's
+       direct single-bit placement path, so the result has tz*exp + 1 bits.
+       For other bases, upper-bound result bit length (|base| < 2^bits =>
+       |base|^exp < 2^(exp*bits)), matching mpz_mul_2exp's exact bit-length
+       limit so mpz_pow never raises RangeError mid-calculation and leaks
+       r_t's limbs. */
+    uint64_t limit = (tz > 0 && tz + 1 == bits)
+                         ? (MRB_BIGINT_BIT_LIMIT - 1) / tz
+                         : (bits > 1 ? MRB_BIGINT_BIT_LIMIT / bits
+                                     : UINT64_MAX);
+    if ((uint64_t)exp > limit) {
+      sp_raise_cls("RangeError", "exponent too large");
+    }
+  }
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
   mpz_t r_t;
   mpz_init(ctx, &r_t);
@@ -500,7 +523,7 @@ sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp) {
 }
 
 int sp_bigint_cmp(sp_Bigint *a, sp_Bigint *b) {
-  return mpz_cmp(sp_mpz_ctx, &a->mpz, &b->mpz);
+  return mpz_cmp(&a->mpz, &b->mpz);
 }
 
 /* Integer#round/#floor/#ceil with a negative precision on a Bignum: round to
@@ -516,6 +539,15 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
     sp_raise_cls("RangeError", "integer too big");
   }
   if (!b || zero_p(&b->mpz) || uzero_p(&b->mpz)) return sp_bigint_alloc_inline(0);
+  /* 10**n > 2*|b| once n exceeds |b|'s decimal digits (bits*log10(2) + 1),
+     so the quotient is 0: the INT64_MIN rules decide the answer. */
+  if ((uint64_t)(-ndigits) > (uint64_t)mpz_bits(&b->mpz) * 30103ULL / 100000ULL + 2) {
+    int sn = sp_bigint_sign(b);
+    if (mode == 0 || (mode == 1 && sn >= 0) || (mode == 2 && sn <= 0))
+      return sp_bigint_new_int(0);
+  }
+  if ((uint64_t)(-ndigits) > MRB_BIGINT_BIT_LIMIT / 4)
+    sp_raise_cls("RangeError", "exponent too large");
   MPZ_CTX_INIT(&sp_dummy_mrb, ctx, pool);
   mpz_t ten, base, q, rem, res;
   mpz_init_set_int(ctx, &ten, 10);
@@ -530,7 +562,7 @@ sp_Bigint *sp_bigint_round_prec(sp_Bigint *b, int64_t ndigits, int mode) {
     round_up = !zero_p(&rem);
   } else if (mode == 0) {
     mpz_add(ctx, &rem, &rem, &rem); /* 2 * rem */
-    int c = mpz_cmp(ctx, &rem, &base);
+    int c = mpz_cmp(&rem, &base);
     if (c > 0 || (c == 0 && b->mpz.sn >= 0)) round_up = 1;
   }
   mpz_clear(ctx, &rem);
@@ -713,8 +745,12 @@ sp_Bigint *sp_bigint_shl(sp_Bigint *a, int64_t n) {
   if (!a || zero_p(&a->mpz) || uzero_p(&a->mpz)) return sp_bigint_new_int(0);
   if (n == INT64_MIN) return sp_bigint_new_int(a->mpz.sn < 0 ? -1 : 0);
   if (n < 0) return sp_bigint_shr(a, -n);
-  if ((uint64_t)n > (uint64_t)MRB_BIGINT_BIT_LIMIT ||
-      a->mpz.sz > (MRB_BIGINT_BIT_LIMIT - (size_t)n) / DIG_SIZE)
+  if (
+#if MRB_INT_MAX > SIZE_MAX
+      (uint64_t)n > (uint64_t)SIZE_MAX ||
+#endif
+      (uint64_t)n > (uint64_t)MRB_BIGINT_BIT_LIMIT ||
+      mpz_bits(&a->mpz) > (uint64_t)MRB_BIGINT_BIT_LIMIT - (uint64_t)n)
     sp_raise_cls("RangeError", "shift width too large");
   sp_bigint_init_ctx();
   /* x << n == x * 2^n, but moving limbs rather than building 2^n and running
@@ -1065,7 +1101,7 @@ sp_Bigint *sp_bigint_isqrt(sp_Bigint *a) {
 }
 
 /* Integer#digits(base) for a bignum receiver: least-significant first, into
-   a malloc'd mrb_int buffer (caller frees *out). Any base >= 2 -- radices
+   a malloc'd intptr_t buffer (caller frees *out). Any base >= 2 -- radices
    beyond 36 can't ride the to_s(base) text path. Returns the digit count,
    or -1 for a negative receiver (the caller raises Math::DomainError). */
 intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
@@ -1075,18 +1111,133 @@ intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
   if (base < 0) sp_raise_cls("ArgumentError", "negative radix");
   if (base < 2) sp_raise_cls("ArgumentError", sp_sprintf("invalid radix %lld", (long long)base));
   sp_bigint_init_ctx();
-  size_t cap = 16, n = 0;
+  size_t nlimbs = (a->mpz.sn == 0 || !a->mpz.p) ? 0 : a->mpz.sz;
+  while (nlimbs > 0 && a->mpz.p[nlimbs - 1] == 0) nlimbs--;
+  if (nlimbs == 0) {
+    intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t));
+    if (!buf) sp_oom_die();
+    buf[0] = 0;
+    *out = buf;
+    return 1;
+  }
+  const mp_limb *src = a->mpz.p;
+  mp_limb top = src[nlimbs - 1];
+  unsigned topbits = 0;
+  for (mp_limb t = top; t; t >>= 1) topbits++;
+  if (nlimbs - 1 > (SIZE_MAX - topbits) / DIG_SIZE) sp_oom_die();
+  size_t nbits = (nlimbs - 1) * (size_t)DIG_SIZE + (size_t)topbits;
+
+  uint64_t ubase = (uint64_t)base;
+  /* Fast path 1: power-of-2 base (2^k). Extract k-bit slices straight from
+     limbs in O(limbs + digits) with zero divisions and zero mpz_t scratch. */
+  if ((ubase & (ubase - 1)) == 0) {
+    unsigned k = 0;
+    for (uint64_t t = ubase; t > 1; t >>= 1) k++;
+    size_t ndigits = (nbits - 1) / k + 1;
+    if (ndigits > (size_t)INTPTR_MAX || ndigits > SIZE_MAX / sizeof(intptr_t)) sp_oom_die();
+    intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t) * ndigits);
+    if (!buf) sp_oom_die();
+    if (k <= 32) {
+      uint64_t mask = (UINT64_C(1) << k) - 1;
+      uint64_t acc = 0;
+      unsigned acc_bits = 0;
+      size_t n = 0;
+      for (size_t i = 0; i < nlimbs; i++) {
+        acc |= (uint64_t)src[i] << acc_bits;
+        acc_bits += (i + 1 < nlimbs) ? (unsigned)DIG_SIZE : topbits;
+        while (acc_bits >= k) {
+          buf[n++] = (intptr_t)(acc & mask);
+          acc >>= k;
+          acc_bits -= k;
+        }
+      }
+      if (acc_bits > 0) buf[n++] = (intptr_t)acc;
+      *out = buf;
+      return (intptr_t)n;
+    } else {
+      uint64_t mask = (k >= 64) ? ~UINT64_C(0) : ((UINT64_C(1) << k) - 1);
+      for (size_t d = 0; d < ndigits; d++) {
+        size_t bit_pos = d * k;
+        size_t li = bit_pos / DIG_SIZE;
+        unsigned bo = (unsigned)(bit_pos % DIG_SIZE);
+        uint64_t val = (uint64_t)src[li] >> bo;
+        unsigned got = (unsigned)DIG_SIZE - bo;
+        li++;
+        while (got < k && li < nlimbs) {
+          val |= (uint64_t)src[li] << got;
+          got += (unsigned)DIG_SIZE;
+          li++;
+        }
+        buf[d] = (intptr_t)(val & mask);
+      }
+      *out = buf;
+      return (intptr_t)ndigits;
+    }
+  }
+
+  /* Tight upper bound on digit count: floor(log2(base)) bits per digit. */
+  unsigned b_bits = 0;
+  for (uint64_t t = ubase; t > 1; t >>= 1) b_bits++;
+  size_t cap = (nbits - 1) / b_bits + 1;
+  if (cap > (size_t)INTPTR_MAX || cap > SIZE_MAX / sizeof(intptr_t)) sp_oom_die();
   intptr_t *buf = (intptr_t *)malloc(sizeof(intptr_t) * cap);
   if (!buf) sp_oom_die();
-  if (zero_p(&a->mpz) || uzero_p(&a->mpz)) {
-    buf[n++] = 0;
+
+  /* Fast path 2: base <= UINT32_MAX (including base 10). Divide limbs in-place
+     by the largest power chunk_base = base^chunk_digits <= UINT32_MAX, then
+     unpack chunk_digits base-digits per 32-bit remainder. */
+  if (ubase <= UINT32_MAX) {
+    uint32_t b32 = (uint32_t)ubase;
+    uint32_t chunk_base = b32;
+    unsigned chunk_digits = 1;
+    while (chunk_base <= UINT32_MAX / b32) {
+      chunk_base *= b32;
+      chunk_digits++;
+    }
+    mp_limb stack_limbs[64];
+    mp_limb *limbs = stack_limbs;
+    if (nlimbs > 64) {
+      if (nlimbs > SIZE_MAX / sizeof(mp_limb)) { free(buf); sp_oom_die(); }
+      limbs = (mp_limb *)malloc(nlimbs * sizeof(mp_limb));
+      if (!limbs) { free(buf); sp_oom_die(); }
+    }
+    memcpy(limbs, src, nlimbs * sizeof(mp_limb));
+    size_t rem_limbs = nlimbs;
+    size_t n = 0;
+    while (rem_limbs > 0) {
+      uint64_t rem = 0;
+      for (size_t i = rem_limbs; i-- > 0; ) {
+        rem = (rem << DIG_SIZE) | limbs[i];
+        limbs[i] = (mp_limb)(rem / chunk_base);
+        rem %= chunk_base;
+      }
+      while (rem_limbs > 0 && limbs[rem_limbs - 1] == 0) rem_limbs--;
+      uint32_t r32 = (uint32_t)rem;
+      if (rem_limbs > 0) {
+        for (unsigned j = 0; j < chunk_digits; j++) {
+          buf[n++] = (intptr_t)(r32 % b32);
+          r32 /= b32;
+        }
+      } else {
+        while (r32 > 0) {
+          buf[n++] = (intptr_t)(r32 % b32);
+          r32 /= b32;
+        }
+      }
+    }
+    if (limbs != stack_limbs) free(limbs);
     *out = buf;
     return (intptr_t)n;
   }
+
+  /* General fallback for base > UINT32_MAX (non-power-of-2). */
+  size_t n = 0;
   mpz_t q, bb, next_q, r;
+  mp_limb bbuf[MPZ_INT_LIMBS];
   mpz_init_set(sp_mpz_ctx, &q, &a->mpz);
-  usign(&q);
-  mpz_init_set_int(sp_mpz_ctx, &bb, (mrb_int)base);
+  trim(&q);
+  q.sn = q.sz != 0;
+  mpz_from_int(&bb, bbuf, (mrb_int)base);
   mpz_init(sp_mpz_ctx, &next_q);
   mpz_init(sp_mpz_ctx, &r);
   while (!zero_p(&q)) {
@@ -1103,18 +1254,17 @@ intptr_t sp_bigint_digits_buf(sp_Bigint *a, intptr_t base, intptr_t **out) {
       dv |= ((uint64_t)r.p[i]) << (i * DIG_SIZE);
     buf[n++] = (intptr_t)dv;
     mpz_move(sp_mpz_ctx, &q, &next_q);
-    usign(&q);
+    trim(&q);
+    q.sn = q.sz != 0;
   }
   mpz_clear(sp_mpz_ctx, &r);
   mpz_clear(sp_mpz_ctx, &next_q);
-  mpz_clear(sp_mpz_ctx, &bb);
   mpz_clear(sp_mpz_ctx, &q);
   *out = buf;
   return (intptr_t)n;
 oom:
   mpz_clear(sp_mpz_ctx, &r);
   mpz_clear(sp_mpz_ctx, &next_q);
-  mpz_clear(sp_mpz_ctx, &bb);
   mpz_clear(sp_mpz_ctx, &q);
   free(buf);
   sp_oom_die();

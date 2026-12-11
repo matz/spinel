@@ -4,3 +4,5 @@ noted: KeyError
 "Integer"
 nil
 "Integer!"
+true
+false

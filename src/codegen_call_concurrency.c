@@ -66,7 +66,7 @@ int emit_op_mutex_sleep(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind st = argc == 1 ? repr_of(c, argv[0]).as_ty : TY_NIL;
+  TyKind st = argc == 1 ? repr_as_ty(c, argv[0]) : TY_NIL;
   int tm = ++g_tmp;
   buf_printf(b, "({ sp_mutex *_t%d = ", tm); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", tm);   /* it may be the only reference while we park */
@@ -217,7 +217,7 @@ int emit_op_queue_push(Compiler *c, const BopCtx *x, Buf *b) {
     int t = ++g_tmp;
     /* a timed push returns the queue, or nil when the wait times out: boxed
        where inference typed the call TY_POLY (an_queue_timeout_arg) */
-    int boxed = timed && repr_of(c, x->id).as_ty == TY_POLY;
+    int boxed = timed && repr_as_ty(c, x->id) == TY_POLY;
     if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)");
     buf_printf(b, "({ sp_queue *_t%d = ", t); emit_expr(c, recv, b);
     int v = ++g_tmp;
@@ -517,7 +517,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_block_value_into(c, blk, dest, !scalar || rr.kind == RK_BOXED, 0);
       cg_pre_leave(sv_pre);
     }
-    for (int k = 0; !via_next && k < bbn - 1; k++) emit_stmt(c, bbb[k], b, 0);
+    if (!via_next) emit_block_lead(c, bdy, bbn - 1, b, 0);
     if (bbn > 0 && !via_next) {
       Repr ltyr = repr_of(c, bbb[bbn-1]);
       TyKind lty = ltyr.as_ty;
@@ -623,7 +623,7 @@ int emit_call_handle_op_arms(Compiler *c, int id, Buf *b, const char *name, int 
   /* the concurrency handles: builtin-op rows (builtin_ops.c). nil? and
      itself sat above the Proc arms, which no handle reaches. */
   if (recv >= 0) {
-    TyKind hrt = repr_of(c, recv).as_ty;
+    TyKind hrt = repr_as_ty(c, recv);
     if ((hrt == TY_FIBER || hrt == TY_THREAD || hrt == TY_QUEUE || hrt == TY_MUTEX ||
          hrt == TY_CONDVAR) && emit_builtin_op(c, id, recv, hrt, name, b)) return 1;
   }

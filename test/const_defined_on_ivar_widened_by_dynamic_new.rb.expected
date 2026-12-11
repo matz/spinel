@@ -1,0 +1,5 @@
+[1]
+[Command, ["x"], "prog"]
+true
+false
+:no_method

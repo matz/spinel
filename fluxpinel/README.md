@@ -52,22 +52,23 @@ interpreter.
 ```toml
 # spin.toml
 [fluxpinel]
-aot = "lib/aot.rb"
+native_root = "lib/native.rb"
 ```
 
 ```ruby
-# lib/aot.rb
+# lib/native.rb
 require_relative "parser"
 ```
 
-`aot` names one Ruby file. Spinel compiles that file and each file that it
-requires. The interpreter runs the remainder of the program, and calls the
-compiled classes by their names.
+`native_root` names one Ruby file. The native part starts at that file.
+Spinel compiles that file and each file that it requires. The interpreter
+runs the remainder of the program, and calls the compiled classes by their
+names.
 
 ### Step 3: more native code, and types
 
 ```ruby
-# lib/aot.rb
+# lib/native.rb
 require_relative "parser"
 require_relative "models/user"
 require_relative "models/room"
@@ -86,7 +87,7 @@ interpreter does, and the box is the cost of that.
 ```toml
 # spin.toml
 [fluxpinel]
-aot = "lib/aot.rb"
+native_root = "lib/native.rb"
 main = "App.main"
 ```
 
@@ -138,6 +139,27 @@ interpreter alone does not have that C.
 
 `xpin run` runs `bin/NAME.rb`, as `spin run` does. The name can be absent
 when `bin` has one program. Arguments of the program follow `--`.
+
+## An executable for each program
+
+```
+$ xpin build --executables
+$ build/xpin/bin/tally access.log queries/errors.rb
+```
+
+`xpin build --executables` makes an executable for each `bin/NAME.rb` of
+the project too: `build/xpin/bin/NAME`. The executable has `bin/NAME.rb`
+and each file that it requires. It needs no file of the project and no
+Fluxpinel on the machine.
+
+- The interpreter of the executable runs `bin/NAME.rb`. The file of
+  `native_root` is native code.
+- Each argument goes to `ARGV`. The executable takes no option.
+- A file that the program loads from a path of `ARGV` stays a file of the
+  machine. Change that file and run the executable again. No build is
+  necessary.
+- A change of a file that is in the executable needs a build.
+- Each executable adds the time of one link to the build.
 
 ## Install
 
@@ -223,18 +245,18 @@ native code.
   stays in the binary for the code that is Ruby at run time, such as the
   pages. See [docs/design.md](docs/design.md), section 5.4.
 
-## An example of step 4
+## An example of step 3
 
 [examples/logq](examples/logq) is an access log analyzer. Spinel compiles
-the tool, and a user writes the questions in Ruby. The binary reads them
-at run time:
+the heavy part of the tool, and a user writes the questions in Ruby. The
+executable of `xpin build --executables` reads them at run time:
 
 ```sh
-build/logq/logq access.log examples/logq/queries/errors.rb
+build/xpin/bin/logq access.log queries/errors.rb
 ```
 
 ```ruby
-# queries/errors.rb: a user writes this file, and Fluxpinel runs it.
+# queries/errors.rb: a user writes this file, and the interpreter runs it.
 report "slow 5xx" do
   where_status(500..599).slower_than(1.0).top(5, by: :duration)
 end
@@ -245,11 +267,11 @@ end
 ```
 
 No class defines `where_status` or `count_by_path`. The DSL, also a file
-that Fluxpinel runs, reads the name in `method_missing` and adds the method
-with `define_method` on its first call:
+that the interpreter runs, reads the name in `method_missing` and adds the
+method with `define_method` on its first call:
 
 ```ruby
-# dsl.rb: Fluxpinel runs this file at each start.
+# dsl.rb: the interpreter runs this file.
 class Query
   def initialize(sel) = @sel = sel
 
@@ -273,7 +295,7 @@ end
 query calls one of them, and the loop over the rows runs in compiled code:
 
 ```ruby
-# app.rb: spinel compiles this file.
+# lib/logq.rb: spinel compiles this file.
 module Logq
   #: (Array[Integer], String, untyped) -> Array[Integer]
   def self.where(sel, field, cond)
@@ -287,10 +309,11 @@ module Logq
 end
 ```
 
-On a log of one million lines, logq runs `errors.rb` in about 1.0 second.
-The same files take about 2.3 seconds in CRuby 4.0.9, and about 2.2
-seconds with YJIT or ZJIT. Spinel alone refuses `define_method` with a
-name that the program makes at run time.
+On a log of one million lines, logq runs `errors.rb` in about 1.4 seconds.
+The same files take about 2.5 seconds in CRuby 4.0.10, and about 2.3
+seconds with YJIT. Each file is plain Ruby, with no API of Fluxpinel.
+Spinel alone refuses `define_method` with a name that the program makes
+at run time.
 
 ## How it works
 
@@ -559,7 +582,7 @@ make oracle
   binary. `HOST` sets the directory and `HOST_NAME` the name of the
   binary. With `KERNEL_MAIN=App.main`, the binary takes no script and
   calls `App.main` with `ARGV`. See [examples/calc](examples/calc), the
-  smallest one, and [examples/logq](examples/logq).
+  smallest one, and [examples/textkit](examples/textkit).
   `KERNEL_FLAGS` passes more flags to spinel for the kernel, such as the
   flags that `spin flags` prints for a spin project. `HOST_LIBS` adds
   libraries to the link, such as `-lsqlite3`. `KERNEL_EXT_CLASS` names

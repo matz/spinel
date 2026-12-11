@@ -121,7 +121,7 @@ enum { LR_LATE = 1, LR_BODY = 2 };   /* runs later: in a method body, a lambda o
 /* A placed statement's frame facts of a body in a value (LrNbody.f, lr_form_stmt): the body runs whole once it opens
    (the blocks around its statement surely run it); the statement may not run where its statement does, or may run
    partly (after a statement of the body, or behind a part of its statement, that may raise in a rescued begin) */
-enum { LR_NF_OPENS = 1, LR_NF_MAY = 2, LR_NF_PARTIAL = 4 };
+enum { LR_NF_OPENS = 1, LR_NF_MAY = 2, LR_NF_PARTIAL = 4, LR_NF_COND = 8 };
 
 /* A method the walk has recorded a version of that CRuby tells its class
    (sg: its singleton's) the hook of: recorded as the statement it stands in
@@ -201,7 +201,7 @@ struct LoadRecord {
      unplaced body is, kept when the record is made again), and the histories of the versions it recorded placed (h:
      the last in nbh, a list through next, -1 for none, each with its body), the names lr_nested_hold asks; f, nf:
      the frame facts of its placed statements (nbf[f..f+nf), LR_NF_*, lr_form_stmt) */
-  struct LrNbody { int node, placed, h, f, nf; unsigned char vs, held; } *nb; int nnb, cnb, *nb_of, nnb_of;
+  struct LrNbody { int node, placed, h, f, nf; unsigned char vs, held, cond; } *nb; int nnb, cnb, *nb_of, nnb_of;
   struct LrNbodyH { int hist, body, next; } *nbh; int nnbh, cnbh;
   unsigned char *nbf; int nnbf, cnbf;
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
@@ -258,7 +258,7 @@ struct LoadRecord {
      def on the stack its answer rests on such a guess of (low), and the
      most the defs of its cycle above it answered (mx); while any is asked
      the memo answers stored are journaled too */
-  struct LrDask { int def, low; const char *key; unsigned char g, mx; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
+  struct LrDask { int def, low; const char *key; unsigned char g, mx, ahead; } dask[LR_DEFINES_DEPTH + 2]; int ndask;
   struct { int a, b; const char *name; } *anon_jr; int nanon_jr, canon_jr;
   const char *watch; char *watch_key[2];   /* ...the name a def-watching ask looks for (lr_between_redefines: lr_node_defines counts a def of it as one that defines) and its two memo keys (lr_body_defines: plain, direct), so the answers it keeps are its own */
   unsigned char watch_sg;   /* ...and whether a def of it on a receiver (`def Base.sfx`) counts too (elab_stmt_may_redefine) */
@@ -1565,6 +1565,7 @@ static const LrStmt *lr_form_facts(Compiler *c, int node, const LrStmt *s, LrStm
   *buf = *s;
   if (f & LR_NF_OPENS) buf->fpartial = buf->blk = 0;
   if (f & LR_NF_PARTIAL) buf->partial = 1;
+  if (f & LR_NF_COND) buf->may = 1;
   return buf;
 }
 /* ...of node's statement in the record as it stands (lr_stmt_of) */
@@ -1633,7 +1634,12 @@ int elab_in_method_body(Compiler *c, int node) {
 int elab_point_may(Compiler *c, int node) {
   LoadRecord *r = elab_fresh(c);
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
-  return e >= 0 && r->st[e].may;
+  if (e < 0) return 0;
+  if (r->st[e].may) return 1;
+  const struct LrNbody *b = lr_nbody(r, node, 0);
+  if (b && b->cond) return 1;
+  LrStmt f;
+  return lr_form_facts(c, node, &r->st[e], &f)->may;
 }
 int elab_mixin_may(Compiler *c, const LrMixin *m) {
   return m->may || elab_point_may(c, m->node);
@@ -1711,6 +1717,7 @@ typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, ca
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst, auto_computed;
                          int ob_n, ob_cnt; unsigned ob_ver; unsigned long ob_edits;   /* (elab_class_bodies: the table state its bodies were read at, ob_n of them) */
                          unsigned plain_at; unsigned char plain;   /* lr_mixins_plain's yes, at LoadRecord.mix_edits + 1 == plain_at */
+                         int *mix_head, *mix_next, mix_buckets, mix_idx_n;   /* (lazy statement-node index into mix[] in ascending order) */
 } LrClass;   /* vconst: a header in a value wrote its constant (lr_nested_header) */   /* unheld: the module is mixed onto a receiver the record holds no class of (an object, `o.extend M`) */
 /* LR_NEW: a header's entity names a new class; LR_BUILTIN: it reopens a
    builtin, the class registration names (LrHeader.want) */
@@ -1873,7 +1880,7 @@ static struct LrNbody *lr_nbody(LoadRecord *r, int node, int make) {
     r->nnb_of = n;
   }
   r->nb = lr_grow(r->nb, &r->cnb, r->nnb, sizeof *r->nb);
-  r->nb[r->nnb] = (struct LrNbody){ node, 0, -1, 0, 0, BVIS_PUBLIC, 0 };
+  r->nb[r->nnb] = (struct LrNbody){ node, 0, -1, 0, 0, BVIS_PUBLIC, 0, 0 };
   r->nb_of[node] = ++r->nnb;
   return &r->nb[r->nnb - 1];
 }
@@ -2850,6 +2857,45 @@ static int lr_class_ref_at_in(Compiler *c, int node, int *core) {
   }
   return LR_UNKNOWN_CLASS;
 }
+/* `Recv.__send__(:__spinel_cg_Name)`, or the private-constant twin
+   `__spinel_cgp_`: the marker scg (static const_get) leaves for a literal
+   `const_get(:Name)` or `self::Name`. A mixin lifecycle hook spliced into its
+   includer carries it with Recv resolved to the includer -- a now-concrete
+   constant -- so resolve the module it reads exactly as `Recv::Name` would,
+   the nested name picked by that concrete receiver. The marker is internal and
+   names no constant the program wrote. */
+static int lr_scg_const_arg(Compiler *c, int node, int *core) {
+  const NodeTable *nt = c->nt;
+  if (core) *core = -1;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return LR_UNKNOWN_CLASS;
+  const char *cn = nt_str(nt, node, "name");
+  if (!cn || !sp_streq(cn, "__send__")) return LR_UNKNOWN_CLASS;
+  int rcv = nt_ref(nt, node, "receiver");
+  if (rcv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rcv))) return LR_UNKNOWN_CLASS;
+  int sc; const int *sv = nt_call_args(nt, node, &sc);
+  if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return LR_UNKNOWN_CLASS;
+  const char *sym = nt_str(nt, sv[0], "value");
+  const char *name = !sym ? NULL
+                   : !strncmp(sym, "__spinel_cg_", 12) ? sym + 12
+                   : !strncmp(sym, "__spinel_cgp_", 13) ? sym + 13 : NULL;
+  if (!name || !*name) return LR_UNKNOWN_CLASS;
+  int pc = lr_class_ref_at(c, rcv, NULL);
+  if (pc < LR_MAIN) return LR_UNKNOWN_CLASS;
+  const LrDef *d = NULL;
+  LoadPoint p = elab_point_of(c, lr_anchor(c, node));
+  if (lr_const_in(c, pc, name, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST) == ELAB_YES)
+    return lr_class_of(c, d, core);
+  return LR_UNKNOWN_CLASS;
+}
+/* lr_class_ref_at for a mixin argument: the plain reference, or the scg
+   const_get marker a spliced hook leaves (lr_scg_const_arg) when that is
+   unknown. Leaves LR_LATER and the other special codes untouched. */
+static int lr_mix_arg_ref(Compiler *c, int node, int *core) {
+  int m = lr_class_ref_at(c, node, core);
+  if (m != LR_UNKNOWN_CLASS) return m;
+  int s = lr_scg_const_arg(c, node, core);
+  return s >= 0 ? s : m;
+}
 /* Asked once the record is made, outside the call plan's frame: answered
    in a frame of its own (elab_plan_enter), so that a pass that moved or
    appended the node since gets the answer at its source position, and the
@@ -3428,10 +3474,12 @@ static int lr_original_vis(Compiler *c, int cls, const char *name, int node);
    kin)? */
 static int lr_kin_name(const char *name, int sg) { return !sg && name && is_implicitly_private_name(name); }
 /* ...and one that bars a body's def of it from being a version (lr_body_def_version, lr_bform_bars): a kin name
-   but respond_to_missing?, which no `new` runs and nothing reaches but a call that names it (CRuby's respond_to?,
-   desugar_respond_to_missing's rewrite, ignoring visibility): its body version holds its private visibility
-   (lr_body_def_vis), as each version of another visibility does */
-static int lr_kin_barred(const char *name, int sg) { return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME); }
+   but respond_to_missing? (which no `new` runs and nothing reaches but a call that names it) and initialize
+   (which `cplan_hook_target` dispatches through `VER_ENTRY_CHAIN` with `VK_INIT`/`VK_SUPER` else arms): their
+   body versions hold their private visibility (lr_body_def_vis), as each version of another visibility does */
+static int lr_kin_barred(const char *name, int sg) {
+  return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME) && !is_initialize_name(name);
+}
 static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg);
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
   /* (a class ivar's accessor is the compiler's, no Ruby method: it has no history) */
@@ -3467,7 +3515,9 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   int pl = kind == LR_DEF ? nt_ref(x->c->nt, node, "parameters") : -1;
   int core_new = sg && kind == LR_DEF && is_new_name(name) && (pl < 0 || nt_ref(x->c->nt, pl, "block") < 0) &&
                  lr_chain_core_rooted(x->c, cls);
-  if (body && !core_new && lr_chain_open(x->c, cls)) return;
+  int exc_init = !sg && kind == LR_DEF && is_initialize_name(name) && cls >= 0 &&
+                 (class_is_exc_subclass(x->c, cls) || class_is_exc_reopen(x->c, cls));
+  if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
                                                        .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi });
@@ -4061,7 +4111,6 @@ static void lr_reopens_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   const int *par = comp_parent_map(c);
-  int root0_stmts = nt_nroots(nt) > 0 ? nt_ref(nt, nt_root(nt, 0), "statements") : -1;
   for (int pass = 0; pass < 3; pass++)
     NT_FOREACH_KIND(nt, pass == 2 ? NK_CallNode : pass ? NK_ModuleNode : NK_ClassNode, n) {
       const char *nm = pass < 2 ? class_def_key(c, n) : handle_attr_decl(nt, n);
@@ -4071,7 +4120,7 @@ static void lr_reopens_take(Compiler *c) {
                       par[p] >= 0 && nt_kind(nt, par[p]) == NK_ProgramNode;
         if (in_prog) {
           nm = builtin_explicit_mixin_name(nt, n, NULL);
-          if (!nm && p == root0_stmts && toplevel_include_object_eligible(c, n)) nm = "Object";
+          if (!nm && !nt_int(nt, par[p], "load_deferred", 0) && toplevel_include_object_eligible(c, n)) nm = "Object";
         } else if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode &&
                    par[p] >= 0 && nt_kind(nt, par[p]) == NK_DefNode) {
           nm = method_body_builtin_sclass_mixin(nt, n);
@@ -4263,7 +4312,11 @@ static int lr_body_around(const NodeTable *nt, const int *par, int n, int node) 
    held one (lr_body_holds asks with it). LR_UNKNOWN_CLASS for any other */
 static int lr_body_const(Compiler *c, int k, int e, int fin) {
   const NodeTable *nt = c->nt;
-  if (k < 0 || e < 0 || nt_kind(nt, k) != NK_ConstantReadNode || (fin && !lr_const_final(c, lr_written_name(nt, k)))) return LR_UNKNOWN_CLASS;
+  if (k < 0 || e < 0 || !nt_is_const_ref_kind(nt_kind(nt, k))) return LR_UNKNOWN_CLASS;
+  for (int x = k; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, x))) return LR_UNKNOWN_CLASS;
+    if (fin && !lr_const_final(c, lr_written_name(nt, x))) return LR_UNKNOWN_CLASS;
+  }
   lr_place_ref(c->lrec, nt, k, e, LR_LATE | LR_BODY);
   int cls = lr_class_ref_at(c, k, NULL);
   return cls >= LR_MAIN ? cls : LR_UNKNOWN_CLASS;
@@ -4319,7 +4372,15 @@ static int lr_body_frame(Compiler *c, const int *par, int n, int node, int e, in
         if (at) *at = p;
         return LR_UNKNOWN_CLASS;
       }
-      if (!is_class_eval_family(nm) && !is_instance_eval_family(nm)) return LR_UNKNOWN_CLASS;   /* (a class builder's block: lr_body_defs) */
+      if (!is_class_eval_family(nm) && !is_instance_eval_family(nm)) {
+        int wr = par[p] >= 0 && par[p] < n ? par[par[p]] : -1;
+        if (wr >= 0 && wr < n && (class_def_builder(nt, wr) == par[p] || class_def_record(nt, wr) == par[p])) {
+          int cls = elab_header_class(c, wr, NULL, NULL);
+          if (cls == LR_UNKNOWN_CLASS) lr_bform_miss(c->lrec, wr);
+          return cls;
+        }
+        return LR_UNKNOWN_CLASS;
+      }
       int cls = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? lr_body_self(c, par, n, par[p], e) : lr_body_const(c, rv, e, 1);
       if (!self && is_instance_eval_family(nm)) *fs = LR_FS_IEVAL;
       return cls;
@@ -4996,9 +5057,14 @@ static int lr_in_method_body(Compiler *c, int node) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return 1;
       if (nt_is_class_or_mod_kind(k)) return 0;
-      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p &&
-          (is_define_method_name(nt_str(nt, par[p], "name")) || is_define_singleton_method_name(nt_str(nt, par[p], "name"))))
-        return 1;
+      if (k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
+        int call = par[p], wr = call < n ? par[call] : -1;
+        if ((wr >= 0 && wr < n && (class_def_builder(nt, wr) == call || class_def_record(nt, wr) == call)) ||
+            (elab_opens_frame(nt, call) && !is_eval_exec_family(nt_str(nt, call, "name"))))
+          return 0;
+        if (is_define_method_name(nt_str(nt, call, "name")) || is_define_singleton_method_name(nt_str(nt, call, "name")))
+          return 1;
+      }
     }
     int o = par[a] < 0 ? nt_clone_source(nt, a) : -1;
     node = o < a ? o : -1;
@@ -5293,6 +5359,10 @@ static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
    method is a version as any other: the copies an include, extend or prepend makes are the module's def
    versions, whose arms read the module's visibility cell the word writes. */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
+static int lr_call_node_defines(Compiler *c, int n, int direct, int depth);
+static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n);
+static int lr_super_uses_block(Compiler *c, const char *name);
+static int lr_variable_op_write(NodeKind k);
 static int lr_marshal_load(Compiler *c, int n);
 static int lr_call_plain(Compiler *c, int n);
 /* ...is call n a class_eval, class_exec, module_eval or module_exec with a literal block and no argument (`C.class_eval { def zz; end }`),
@@ -5307,12 +5377,13 @@ static int lr_block_eval(Compiler *c, int n) {
 /* ...does the method body around node (lr_body_around; none: yes) call only
    code the record can follow? Each call it makes itself (in no def nested
    in it, nor a word it holds: those are its own entries) is asked what the
-   methods it may run may do, read from the tree (lr_call_defines with
-   LR_DEFINES_TREE); a super or a yield is code it cannot follow. A body
-   whose call may reach a send, a super, a yield, an eval or a definition
-   form that way is followed as one that may do anything: a non-public
-   entry it makes is no body's version, the readers its calls reach
-   answering from the start,
+   methods it may run may do, read from the tree (lr_call_node_defines /
+   lr_call_defines with LR_DEFINES_TREE, unwrapping literal send and
+   followable super); a yield, a dynamic send, or an unfollowable super is
+   code it cannot follow. A body whose call may reach a dynamic send, a
+   yield, an eval or an unfollowed definition form that way is followed as
+   one that may do anything: a non-public entry it makes is no body's
+   version, the readers its calls reach answering from the start,
    whose answer for a version is its own visibility where CRuby has no
    method yet. So a non-public def or a word in such a body bars its names,
    which keep the public answer they have where the record holds no body
@@ -5329,11 +5400,29 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
   for (int i = 0; i < m && ok; i++) {
     int id = ids[i], own = 1;
     NodeKind k = nt_kind(nt, id);
-    if (!nt_is_multi_src_kind(k)) continue;
+    if (!nt_is_multi_src_kind(k) && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode &&
+        k != NK_LoadNode && !lr_variable_op_write(k)) continue;
     for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
       own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
-    if (!own || (k == NK_CallNode && lr_body_word(nt, id))) continue;
-    ok = k == NK_CallNode && (lr_block_eval(c, id) || lr_call_defines(c, nt_str(nt, id, "name"), LR_DEFINES_TREE, 0, lr_call_plain(c, id)) != LR_OPAQUE_DEFINES);
+    if (!own || (k == NK_CallNode && (lr_body_word(nt, id) || nt_int(nt, id, "body_hook", 0)))) continue;
+    if (k == NK_CallNode)
+      ok = lr_block_eval(c, id) || lr_call_node_defines(c, id, LR_DEFINES_TREE, 0) != LR_OPAQUE_DEFINES;
+    else if (nt_is_super_kind(k)) {
+      const char *sup = lr_super_name_in(c, par, n, id);
+      int sblk = nt_ref(nt, id, "block");
+      int fwd_blk = sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode;
+      ok = sup != NULL && (!fwd_blk || !lr_super_uses_block(c, sup)) &&
+           lr_call_defines(c, sup, LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    }
+    else if (k == NK_BlockArgumentNode) {
+      int be = nt_ref(nt, id, "expression");
+      ok = nt_kind(nt, be) == NK_SymbolNode &&
+           lr_call_defines(c, nt_str(nt, be, "value"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    }
+    else if (lr_variable_op_write(k))
+      ok = lr_call_defines(c, nt_str(nt, id, "binary_operator"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+    else
+      ok = 0;
   }
   free(ids);
   lr_version(r, LR_KEY_DEFINES, body, "follows", (LrDef){ body, LR_OPAQUE, (unsigned char)ok, 0, 0, NULL });
@@ -5842,7 +5931,7 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
   int rv = nt_ref(nt, node, "receiver");
   int mf = lr_word_is_mf(nt, node);
   int self_cm = !mf && lr_body_self_cm_ok(nt, x, cm, rv);
-  if (x->mm || !lr_body_followed(c, par, n, node) ||
+  if (!lr_body_followed(c, par, n, node) ||
       (!self_cm && lr_body_self_unsure(c, x, cm, cls)))
     return 1;
   int untold = lr_body_word(nt, node) == BVIS_PROTECTED && lr_body_def(nt, par, n, node) >= 0;
@@ -6165,11 +6254,13 @@ static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *
    entry of that bars it (lr_body_def_version)? Its version opens where the
    body first runs, so the def is no definition the record cannot follow
    (lr_node_defines). Asked first
-   while the walk records, where a class it has not reached yet answers no,
-   and kept (LR_KEY_HELD): a yes is then the answer of the whole record, and
-   a def it does not hold, which lr_body_versions may still record, counts
-   as a definition the record cannot follow, so the calls that run its body
-   stay opaque. SPINEL_ELAB_CHECK asks it again of the finished record
+   while the walk records, where a class it has not reached yet answers no
+   (left unkept until the walk finishes so later asks see the opened class),
+   and kept once true or once recorded (LR_KEY_HELD): a yes is then the
+   answer of the whole record, and a def it does not hold, which
+   lr_body_versions may still record, counts as a definition the record
+   cannot follow, so the calls that run its body stay opaque.
+   SPINEL_ELAB_CHECK asks it again of the finished record
    (lr_check_held). */
 static int lr_body_holds(Compiler *c, int def) {
   LoadRecord *r = c->lrec;
@@ -6178,12 +6269,13 @@ static int lr_body_holds(Compiler *c, int def) {
   return def < r->n && r->at[def] >= 0 && (r->bits[def] & LR_LATE) && lr_body_around(c->nt, par, r->n, def) >= 0 &&
          lr_body_target(c, par, r->n, def, 1, &cls, &sg) && lr_body_def_version(c, par, r->n, def, sg);
 }
-/* ...its first answer, kept */
+/* ...kept once true or once recorded */
 static int lr_body_held(Compiler *c, int def) {
   const LrHist *h = lr_hist(c->lrec, LR_KEY_HELD, def, "", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
   int held = lr_body_holds(c, def);
-  lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
+  if (held || c->lrec->recorded)
+    lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
   return held;
 }
 
@@ -6333,8 +6425,9 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
      `instance_method(:x)`, ...): a call of that name; of a name the source
      does not spell, anything;
    - a Proc made of a Symbol (`:x.to_proc`): a call of that name; a
-     `to_proc` of anything else, or a block argument the record cannot
-     read (a Symbol the program computes may name any method), anything;
+     `to_proc` of anything else, what any program method may
+     (lr_any_proc_defines); a block argument the record cannot read (a
+     Symbol the program computes may name any method), anything;
    - the value of a send of a computed name with an argument, which may be
      `method(x)`, where it is used (a statement whose value is dropped
      makes nothing that runs later): anything.
@@ -6352,6 +6445,26 @@ static int lr_name_makes_code(const char *name) {
     "curry", "proc", "lambda", "to_enum", "enum_for", "define_method", "define_singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) if (sp_streq(name, makers[i])) return 1;
   return is_send_family(name);
+}
+/* What may the Proc a `to_proc` of a value the record cannot read makes
+   do when it is called? The value is code of the set already (a Proc, a
+   Method a maker made), a program object whose to_proc hands back such
+   code, or a Symbol the program computes: a Proc of that name, which the
+   run-time send by name runs (desugar_dynamic_send). That send reaches
+   the program's methods and Object's reflective readers and writers
+   (instance_variable_set: a write), never a builtin that defines
+   (attr_*, define_method, const_set, alias_method, remove_method,
+   include, class_eval, ...: NoMethodError) or loads (require and load
+   are private). So: the most a program method may do, a method a
+   define_method of a computed name makes among them, and a write */
+static int lr_any_proc_defines(Compiler *c, int direct, int depth) {
+  const NodeTable *nt = c->nt;
+  int o = LR_OPAQUE_WRITES, dn = 0;
+  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  const int *dv = nt_nodes_of_kind(nt, NK_DefNode, &dn);
+  for (int i = 0; i < dn && o != LR_OPAQUE_DEFINES; i++) o = lr_most(o, lr_body_defines(c, dv[i], direct, depth + 1));
+  if (o != LR_OPAQUE_DEFINES) o = lr_most(o, lr_anon_defines(c, direct, depth + 1));
+  return o;
 }
 static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, int depth) {
   const NodeTable *nt = c->nt;
@@ -6387,7 +6500,8 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
   }
   if (sp_streq(sent, "to_proc")) {
     int rv = nt_ref(nt, n, "receiver");
-    return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) : LR_OPAQUE_DEFINES;
+    return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) :
+           lr_any_proc_defines(c, direct, depth);
   }
   static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
@@ -6462,6 +6576,14 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   return 0;
 }
 
+/* Did node n, a def or an alias the record took before the walk, stand in
+   a branch a decided guard dropped (elab_drop_branch)? It never runs, so
+   it makes no method. Other passes blank a node whose copy they place
+   elsewhere: one of those is not taken for dropped. */
+static int lr_dropped(const NodeTable *nt, int n) {
+  return nt_kind(nt, n) == NK_NilNode && nt_int(nt, n, "guard_dropped", 0);
+}
+
 static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth) {
   LoadRecord *r = c->lrec;
   int o = 0;
@@ -6508,8 +6630,10 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
     if (k == 0 && (na || nl) && lr_name_runs_stored_block(name)) return LR_OPAQUE_DEFINES;
     if (na && nm[strlen(nm) - 1] == '=') o = lr_most(o, LR_OPAQUE_WRITES);
     for (int i = 0; i < nl; i++) {
+      if (lr_dropped(c->nt, al[i].node)) continue;
       const char *old = lr_alias_old(c->nt, al[i].node);
-      int seen = -1, mine = old && (core_method_name_any(old) || is_load_effect_call(old)) && !lr_alias_copies_program(c, al[i].node, nm, old);
+      if (!old) return LR_OPAQUE_DEFINES;
+      int seen = -1, mine = (core_method_name_any(old) || is_load_effect_call(old)) && !lr_alias_copies_program(c, al[i].node, nm, old);
       for (int q = 0; q < nns && seen < 0; q++) if (sp_streq(ns[q], old)) seen = q;
       if (seen >= 0) {   /* (asked already, as copying no builtin: it may) */
         if (mine && seen > 0 && seen <= k) return LR_OPAQUE_DEFINES;
@@ -6521,6 +6645,13 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
       ns[nns++] = old;
     }
     for (int i = 0; i < nd; i++) {
+      /* (a call of a name whose def was dropped runs the method the guard
+         found, a builtin's maybe, which may run a block the program stored:
+         `def [](k) = 2 unless method_defined?(:[])`) */
+      if (lr_dropped(c->nt, d[i].node)) {
+        if (k == 0 && lr_name_runs_stored_block(name)) return LR_OPAQUE_DEFINES;
+        continue;
+      }
       LoadPoint p = elab_point_of(c, d[i].node);
       /* (a def the record holds as a body's version is followed: its body
          says, lr_body_held; asked unkept first, as a no of a class the walk
@@ -6538,11 +6669,16 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
          another method of the name, which the names hold too, so its body
          only adds to the answer. That answer is kept apart from the one
          asked once the walk has reached it) */
-      if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p))   /* (a watching ask's under keys of its own) */
-        o = lr_most(o, lr_body_defines_as(c, d[i].node, direct, depth + 1,
-                                          r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead"));
-      else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier))
+      if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p)) {   /* (a watching ask's under keys of its own) */
+        int a = lr_body_defines_as(c, d[i].node, direct, depth + 1,
+                                   r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead");
+        if (a == LR_OPAQUE_DEFINES && r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
+        o = lr_most(o, a);
+      }
+      else if (!tree && !r->recorded && (p.region < 0 ? !held : p.seq >= r->frontier)) {
+        if (r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         return LR_OPAQUE_DEFINES;
+      }
       else o = lr_most(o, lr_body_defines(c, d[i].node, direct, depth + 1));
       if (o == LR_OPAQUE_DEFINES) return o;
     }
@@ -6754,12 +6890,122 @@ static int lr_private_file_load(Compiler *c, int n) {
   }
   return r->file_load_public == 1;
 }
+/* Is call n a `load(f)`, `require(f)` or `require_relative(f)`, without a
+   receiver or on self, in a method of a class whose body defines that name
+   itself? Then the method its self finds is the program's, never Kernel's
+   (`def load_file(path) = self.load(File.read(path))` in json's Coder):
+   self is an instance of the class or a subclass, whose ancestors hold the
+   class's own method ahead of Kernel, and what stands ahead of it is the
+   program's (a subclass's, a module's), or a builtin mixed in, which the
+   guards below exclude. lr_call_defines asks the program's methods of the
+   name in place of the load effect, a `super` in one of them included
+   (lr_super_name). Only:
+   - a call of its own name (a send is a call the record reads as a send);
+   - directly in the body of an instance def (no block or lambda between,
+     which may run under another self: instance_exec, a stored block) that
+     is a statement of a class body;
+   - where an earlier statement of that body is the class's own def of the
+     name, so it is defined whenever the method holding the call is;
+   - in a class of the program's: a reopened builtin's instances (Kernel
+     and Marshal among Module's, with their module function load) hold a
+     builtin of the name ahead of it;
+   - in a program where nothing may take the class's method away or make
+     another of the name from code the record does not read: no undef, no
+     alias of the name, no define_method, alias_method, remove_method,
+     undef_method or attr form naming it or a name the source does not
+     spell, no include, prepend, extend or import_methods of anything but a
+     constant naming a module of the program's, no Method of one of these
+     forms or a send, or of a name the source does not spell, no eval of a
+     String and no send of a computed name with an argument or a splat */
+static int lr_own_file_load(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int used = 0;
+  const char *sent = call_sent_name(nt, n, &used), *nm = nt_str(nt, n, "name");
+  if (!sent || sent != nm || !(is_load_name(nm) || is_require_name(nm))) return 0;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  int def = par[n];
+  for (; def >= 0; def = par[def]) {
+    NodeKind k = nt_kind(nt, def);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode ||
+        k == NK_SingletonClassNode || k == NK_ProgramNode)
+      break;
+  }
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) return 0;
+  int st = par[def], cl = st >= 0 ? par[st] : -1;
+  if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || cl < 0 || nt_kind(nt, cl) != NK_ClassNode || nt_ref(nt, cl, "body") != st) return 0;
+  /* (a class of the program's: a reopened builtin's instances, Kernel and
+     Marshal among Module's, hold a builtin load ahead of it) */
+  int cp = nt_ref(nt, cl, "constant_path");
+  if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+  int cref = const_node_class_ref(c, cp);
+  if (!CLASS_REF_IS_PROG(cref) || c->classes[cref].core_slot >= 0) return 0;
+  int bn = 0, own = 0;
+  const int *bv = nt_arr(nt, st, "body", &bn);
+  for (int i = 0; i < bn && bv[i] != def && !own; i++)
+    own = nt_kind(nt, bv[i]) == NK_DefNode && nt_ref(nt, bv[i], "receiver") < 0 && sp_streq(nt_str(nt, bv[i], "name"), nm);
+  if (!own) return 0;
+  int un = 0;
+  const int *uv = nt_nodes_of_kind(nt, NK_UndefNode, &un);
+  for (int i = 0; i < un; i++) {
+    int nn = 0;
+    const int *ns = nt_arr(nt, uv[i], "names", &nn);
+    for (int j = 0; j < nn; j++) { const char *u = vis_arg_name(nt, ns[j]); if (!u || sp_streq(u, nm)) return 0; }
+  }
+  int alc = 0;
+  const int *alv = nt_nodes_of_kind(nt, NK_AliasMethodNode, &alc);
+  for (int i = 0; i < alc; i++) {
+    int nn = nt_ref(nt, alv[i], "new_name");
+    const char *u = nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+    if (!u || sp_streq(u, nm)) return 0;
+  }
+  int cn = 0;
+  const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+  for (int i = 0; i < cn; i++) {
+    int u = 0, an = 0;
+    const char *m = call_sent_name(nt, cv[i], &u);
+    const int *xv = call_args(nt, cv[i], &an);
+    if (!m) {
+      const char *cm = nt_str(nt, cv[i], "name");
+      if (cm && is_send_family(cm) && an - u >= 1) return 0;
+      for (int j = 0; cm && is_send_family(cm) && j < an; j++)   /* (`send(*xs)`: the name and the rest in one) */
+        if (nt_kind(nt, xv[j]) == NK_SplatNode || nt_kind(nt, xv[j]) == NK_ForwardingArgumentsNode) return 0;
+      continue;
+    }
+    if (is_code_eval_name(m) && an > 0) return 0;
+    /* (a Method of one of the forms below, or of a name the record cannot
+       read, is called unseen: `Coder.method(:remove_method).call(:load)`) */
+    if (sp_streq(m, "method") || sp_streq(m, "public_method") || sp_streq(m, "instance_method") ||
+        sp_streq(m, "public_instance_method") || sp_streq(m, "singleton_method"))
+      for (int j = u; j < an; j++) {
+        const char *a = vis_arg_name(nt, xv[j]);
+        if (!a || is_method_naming_call(a) || is_mixin_call(a) || sp_streq(a, "import_methods") || is_send_family(a)) return 0;
+      }
+    if (is_method_naming_call(m))
+      for (int j = u; j < an; j++) {
+        NodeKind ak = nt_kind(nt, xv[j]);
+        if (ak == NK_BlockArgumentNode) continue;
+        /* (`remove_method(def load(f) = f)`: the def's name) */
+        const char *a = ak == NK_DefNode ? nt_str(nt, xv[j], "name") : vis_arg_name(nt, xv[j]);
+        if (!a || sp_streq(a, nm)) return 0;
+      }
+    if (is_mixin_call(m) || sp_streq(m, "import_methods"))
+      for (int j = u; j < an; j++) {
+        if (!nt_is_const_ref_kind(nt_kind(nt, xv[j]))) return 0;
+        int ref = const_node_class_ref(c, xv[j]);
+        if (!CLASS_REF_IS_PROG(ref) || c->classes[ref].core_slot >= 0) return 0;
+      }
+  }
+  return 1;
+}
 /* ...how lr_call_defines takes call n: 1 Marshal.load (lr_marshal_load),
-   2 a load or require that reaches no Kernel method (lr_private_file_load),
-   or a mixin given a literal (lr_mixin_of_literal), 0 as its name says */
+   2 a load or require that reaches no Kernel method (lr_private_file_load,
+   lr_own_file_load), or a mixin given a literal (lr_mixin_of_literal), 0 as
+   its name says */
 static int lr_mixin_of_literal(const NodeTable *nt, int n);
 static int lr_call_plain(Compiler *c, int n) {
-  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
+  return lr_marshal_load(c, n) ? 1 : lr_private_file_load(c, n) || lr_own_file_load(c, n) || lr_mixin_of_literal(c->nt, n) ? 2 : 0;
 }
 /* Is call n include, prepend or extend given literals alone
    (`@plurals.prepend([rule, replacement])`)? Module#include, #prepend and
@@ -6894,10 +7140,8 @@ static int lr_variable_op_write(NodeKind k) {
    Thread's, Fiber's, Hash's) runs or keeps the block it is given, the
    caller's, and one that walks its argument (Set's) walks it as a call of
    each on the argument does, which its caller's ask reads */
-static const char *lr_super_name(Compiler *c, int n) {
+static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n) {
   const NodeTable *nt = c->nt;
-  const int *par = lr_par(c, 1);
-  int lim = c->lrec->n;
   for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
@@ -6911,10 +7155,15 @@ static const char *lr_super_name(Compiler *c, int n) {
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *cn = call >= 0 && call < lim && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-      if (!cn || is_send_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define")) return NULL;
+      if (!cn || is_send_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define") ||
+          sp_streq(cn, "proc") || sp_streq(cn, "lambda")) return NULL;
     }
   }
   return NULL;
+}
+
+static const char *lr_super_name(Compiler *c, int n) {
+  return lr_super_name_in(c, lr_par(c, 1), c->lrec->n, n);
 }
 
 /* Does subtree n write local `name` (an assignment or a target of it, at
@@ -6964,7 +7213,8 @@ static int lr_block_def(Compiler *c, int n, int *blocks) {
     if (k == NK_BlockNode) {
       int call = par[p];
       const char *cn = call >= 0 && call < lim && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-      if (!cn || is_send_family(cn) || is_eval_exec_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define"))
+      if (!cn || is_send_family(cn) || is_eval_exec_family(cn) || is_load_effect_call(cn) || sp_streq(cn, "new") || sp_streq(cn, "define") ||
+          sp_streq(cn, "proc") || sp_streq(cn, "lambda"))
         return -1;
     }
   }
@@ -7010,6 +7260,31 @@ static int lr_node_defines(Compiler *c, int n, int direct, int depth) {
   r->nodes_depth--;
   return o;
 }
+/* What does CallNode `n` (already excluding followed visibility words and
+   lr_block_eval) define when run: unwraps literal send/__send__/public_send
+   (checking any program method of each send name on the way) and symbol-arg
+   inject/reduce. Shared by lr_node_defines_at and lr_body_followed. */
+static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
+  const NodeTable *nt = c->nt;
+  int used = 0;
+  const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
+  int o = lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n));
+  int an = 0, a = nt_ref(nt, n, "arguments");
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
+    if (lr_named(c, nm)) o = lr_most(o, lr_callee_defines(c, nm, direct, depth));
+  /* (inject and reduce with no block call the method their last argument
+     names on the accumulator: `[x, y].inject(:plus)` runs x.plus(y), a
+     call of that name; one the source does not spell may run any method.
+     So does one a send runs, `send(:inject, :plus)`: its arguments are
+     the ones after the names the sends take) */
+  int blk = nt_ref(nt, n, "block");
+  if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
+      (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
+    o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth, 0));
+  return o;
+}
+
 static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   static const NodeKind kinds[] = {
     NK_DefNode, NK_AliasMethodNode, NK_AliasGlobalVariableNode, NK_UndefNode, NK_YieldNode,
@@ -7060,29 +7335,8 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
      walk, which recorded the body without it: a check after the graft
      reads the body as the walk did) */
   if (k == NK_CallNode && nt_int(nt, n, "body_hook", 0)) return o;
-  /* (a send of a name the source spells runs the method of that name:
-     `__send__(:plus, k)` does what `plus(k)` does; one of a name it cannot
-     read is a call the record cannot read, call_sent_name's NULL. A
-     program's own method of each send's name on the way, which a receiver
-     may answer instead (`x.__send__(:public_send, :m)`), is asked too) */
-  if (k == NK_CallNode && !word && !lr_block_eval(c, n)) {
-    int used = 0;
-    const char *nm = nt_str(nt, n, "name"), *sent = call_sent_name(nt, n, &used);
-    o = lr_most(o, lr_call_defines(c, sent, direct, depth, lr_call_plain(c, n)));
-    int an = 0, a = nt_ref(nt, n, "arguments");
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    for (int i = 0; sent != nm && nm && is_send_family(nm) && o != LR_OPAQUE_DEFINES; nm = i < an ? vis_arg_name(nt, av[i++]) : NULL)
-      if (lr_named(c, nm)) o = lr_most(o, lr_callee_defines(c, nm, direct, depth));
-    /* (inject and reduce with no block call the method their last argument
-       names on the accumulator: `[x, y].inject(:plus)` runs x.plus(y), a
-       call of that name; one the source does not spell may run any method.
-       So does one a send runs, `send(:inject, :plus)`: its arguments are
-       the ones after the names the sends take) */
-    int blk = nt_ref(nt, n, "block");
-    if (o != LR_OPAQUE_DEFINES && sent && (is_reduce_alias(sent)) && (an - used == 1 || an - used == 2) &&
-        (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)))
-      o = lr_most(o, lr_call_defines(c, vis_arg_name(nt, av[an - 1]), direct, depth, 0));
-  }
+  if (k == NK_CallNode && !word && !lr_block_eval(c, n))
+    o = lr_most(o, lr_call_node_defines(c, n, direct, depth));
   if (lr_variable_op_write(k)) o = lr_most(o, lr_call_defines(c, nt_str(nt, n, "binary_operator"), direct, depth, 0));
   if (o != LR_OPAQUE_DEFINES && !direct && !word && lr_node_dispatches(nt, n)) o = lr_most(o, lr_callbacks_define(c, depth));
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr && o != LR_OPAQUE_DEFINES; i++)
@@ -7121,7 +7375,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
    the check to the root. */
 static int lr_body_defines(Compiler *c, int def, int direct, int depth) {
   LoadRecord *r = c->lrec;
-  return lr_body_defines_as(c, def, direct, depth, r->watch ? r->watch_key[direct != 0] : direct == LR_DEFINES_TREE ? "tree" : direct ? "direct" : "");
+  return lr_body_defines_as(c, def, direct, depth, direct == LR_DEFINES_TREE ? "tree" : r->watch ? r->watch_key[direct != 0] : direct ? "direct" : "");
 }
 /* ...memoized under key */
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key) {
@@ -7139,8 +7393,8 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   }
   if (depth > LR_DEFINES_DEPTH || r->ndask >= (int)(sizeof r->dask / sizeof *r->dask)) return LR_OPAQUE_DEFINES;
   int jr0 = r->nanon_jr, me = r->ndask++, o = 0, none = (int)(sizeof r->dask / sizeof *r->dask);
-  r->dask[me].def = def; r->dask[me].key = key;
-  r->dask[me].g = me ? r->dask[me - 1].g : 0;
+  r->dask[me].def = def; r->dask[me].key = key; r->dask[me].ahead = 0;
+  r->dask[me].g = (me && r->dask[me - 1].key == key) ? r->dask[me - 1].g : 0;
   for (;;) {
     r->dask[me].low = none; r->dask[me].mx = 0;
     lr_version(r, LR_KEY_DEFINES, def, key, (LrDef){ def, LR_OPAQUE, r->dask[me].g, 0, 0, NULL });   /* while it is asked */
@@ -7152,8 +7406,18 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
     r->dask[me].g = (unsigned char)most;
   }
   r->ndask--;
-  LrHist *m = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
-  m->v[m->n - 1].vis = (unsigned char)o;
+  if (r->dask[me].ahead && !r->recorded) {
+    /* Answer depended on an unreached ahead def before the walk finished:
+       roll back its memo (and any inner memos made under its guess) and
+       propagate to an enclosing !tree ask. */
+    if (me > 0 && r->dask[me - 1].key && !sp_streq(r->dask[me - 1].key, "tree"))
+      r->dask[me - 1].ahead = 1;
+    lr_journal_drop(r, jr0);
+  }
+  else {
+    LrHist *m = lr_hist(r, LR_KEY_DEFINES, def, key, 0);
+    m->v[m->n - 1].vis = (unsigned char)o;
+  }
   if (r->dask[me].low < me) {   /* (a def of a cycle whose root is under it: the root checks its answer) */
     struct LrDask *up = &r->dask[me - 1];
     if (r->dask[me].low < up->low) up->low = r->dask[me].low;
@@ -7342,7 +7606,7 @@ static int lr_remove_shadowed(Compiler *c, int node, const char *nm, int cls, in
 static int lr_mix_names_class(Compiler *c, const int *av, int ac) {
   const NodeTable *nt = c->nt;
   for (int i = 0; i < ac; i++) {
-    int m = lr_class_ref_at(c, av[i], NULL);
+    int m = lr_mix_arg_ref(c, av[i], NULL);
     if (m >= 0 && m < c->nclasses) { if (!comp_class_is_module(c, &c->classes[m])) return 1; continue; }
     const char *nm = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
     if (nm && m == LR_UNKNOWN_CLASS && is_builtin_class_name(nm) && !is_builtin_module_name(nm)) return 1;
@@ -7504,7 +7768,7 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
       return 0;
   }
   else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
-    /* Entry-file bare top-level `include M` -> Object.include(M) */
+    /* Unconditionally loaded bare top-level `include M` -> Object.include(M) */
     if (recv < 0 && nt_int(nt, node, "toplevel_include_object", 0) &&
         cls == comp_core_class(x->c, CORE_OBJECT) && m->kind == LR_INCLUDE) {
       /* allowed */
@@ -7639,7 +7903,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   /* An unreachable mixin cannot hide a method's recorded history. */
   int mix = nm && is_mixin_call(nm);
   if (mix && nt_int(nt, node, "refusal_dead", 0)) return;
-  /* Entry-file bare top-level `include M`: Object.include(M) */
+  /* Unconditionally loaded bare top-level `include M`: Object.include(M) */
   if (mix && cls == LR_MAIN && !sg && recv < 0 && nt_int(nt, node, "toplevel_include_object", 0)) {
     int oc = comp_core_class(x->c, CORE_OBJECT);
     if (oc >= 0) cls = oc;
@@ -7662,7 +7926,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         if (!nested && !may && fs == LR_FS_NONE && !lr_autoload_defines_name(x->c, recv, nm)) {
           for (int j = 0; j < ac; j++) {
             int i = ac - 1 - j;
-            int m = lr_class_ref_at(x->c, av[i], NULL);
+            int m = lr_mix_arg_ref(x->c, av[i], NULL);
             if (m >= 0 && comp_class_is_module(x->c, &x->c->classes[m]))
               lr_mix_event(x, LR_UNKNOWN_CLASS, node, av[i], m, lr_mix_kind(nt, node, nm, 0));
           }
@@ -7709,7 +7973,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
      record cannot list, which the queries of a module's `super` take as not known */
   if (mix && cls < LR_MAIN)
     for (int i = 0; i < ac; i++) {
-      int m = lr_class_ref_at(x->c, av[i], NULL);
+      int m = lr_mix_arg_ref(x->c, av[i], NULL);
       LrClass *mk = m >= LR_MAIN ? lr_class(x->r, m) : NULL;
       if (mk) mk->unheld = 1;
     }
@@ -7819,7 +8083,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          the module as a mixin) */
       int mod = nt_kind(nt, av[i]) == NK_SelfNode && self && !sg && cls == fc && fs == LR_FS_NONE &&
                 fnode >= 0 && class_def_is_module(nt, fnode) && is_extend_name(nm)
-                ? cls : lr_class_ref_at(x->c, av[i], NULL);
+                ? cls : lr_mix_arg_ref(x->c, av[i], NULL);
       /* a class among the arguments: TypeError where the statement runs
          (codegen reads the mark), and no mixin, not of the modules beside it */
       if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
@@ -7829,7 +8093,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          so it is no mixin and defines nothing (codegen reads the mark) */
       int fail = -1, later = 0;
       for (int q = 0; q < ac && fail < 0; q++)
-        if (q == i ? mod < 0 : lr_class_ref_at(x->c, av[q], NULL) < 0) {
+        if (q == i ? mod < 0 : lr_mix_arg_ref(x->c, av[q], NULL) < 0) {
           if (q != i || mod != LR_LATER) fail = lr_const_path_fails(x->c, av[q]);
           /* (a statement written in the body the walk is in: one the
              walk made of a hook's body, on the class the hook was given,
@@ -7987,8 +8251,9 @@ static int lr_header_builtin(LoadRecord *r, int node);
 static void lr_body_stmt_forms(ElabRec *x, int ci, int fnode, const int *st, int from, int to, unsigned char *vs, int nested, int may);
 static const int *lr_body_stmts(const NodeTable *nt, int body, int *n, int *one);
 static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, int top);
+static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond);
 static int lr_jumps(const NodeTable *nt, int node);
-static void lr_nested_header(ElabRec *x, int node, int e) {
+static void lr_nested_header(ElabRec *x, int node, int e, int qmay) {
   const NodeTable *nt = x->c->nt;
   LoadRecord *r = x->r;
   int owner, ci = elab_header_class(x->c, node, &owner, NULL), cp = nt_ref(nt, node, "constant_path");
@@ -7996,10 +8261,9 @@ static void lr_nested_header(ElabRec *x, int node, int e) {
   if (!kc || kc->nopen || kc->vconst || cp < 0 || lr_header_builtin(r, node)) return;
   owner = owner >= LR_MAIN ? lr_const_owner(owner) : nt_kind(nt, cp) == NK_ConstantReadNode ?
     lr_const_scope_owner(x->c, e) : lr_const_owner(x->c->classes[ci].enclosing_class);
-  lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, r->st[e].may);
-  /* (not an opening of the class: its body's definitions stay unplaced,
-     as no statement of the load phase runs them) */
-  kc->vconst = 1;
+  int may = qmay ? LR_MAY_IN : r->st[e].may;
+  lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, may);
+  if (!may) kc->vconst = 1;
 }
 /* May body statement st leave its class body early: a jump, or a bare raise or fail statement? (a raise under a
    modifier or a condition is no such statement) */
@@ -8029,26 +8293,30 @@ static int lr_quiet_ahead(const NodeTable *nt, const int *par, int node, int top
   }
   return 1;
 }
-/* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`) runs where its statement does, as a
-   top-level body's statements do: where it surely runs whenever the statement runs (lr_runs_up_to: no condition,
-   rescue, block, lambda or safe navigation between), its forms are recorded placed at the statement, in the order
-   lr_run_order gives against the calls the statement holds, up to the first that may leave the body early (the rest
-   stays unplaced, lr_body_defs: LrNbody.placed counts the recorded, LrNbody.vs is the visibility they left). A body
-   held (lr_nested_hold: LrNbody.held) and any other keeps all its forms unplaced, as before.
+/* A class or module body in a value (`z = [(class K; def m = 1; end; 0)]`, `f && (class K; def m = 1; end; 0)`)
+   runs where its statement does, as a top-level body's statements do: where every enclosing edge within the
+   statement is a value expression (lr_nested_up_to: no block, lambda, def, defined? or begin between), its forms
+   are recorded placed at the statement, in the order lr_run_order gives against the calls the statement holds, up
+   to the first that may leave the body early (the rest stays unplaced, lr_body_defs: LrNbody.placed counts the
+   recorded, LrNbody.vs is the visibility they left). A body held (lr_nested_hold: LrNbody.held) and any other
+   keeps all its forms unplaced, as before.
    Each placed statement keeps the frame facts a top-level body's statement has (LrNbody.f, lr_form_stmt): the body
-   opened runs whole, where the blocks around its statement surely run it (LrStmt.skip, unsure), and in a rescued
-   begin a statement of it after one that may raise may not run where its statement does (prog_rescue_sure), nor any
-   where a part of the statement ahead of the body may raise (lr_quiet_ahead): its versions are may ones of LR_MAY_IN,
-   as a bare def's behind `&&` there are (lr_nested_part), and its mixins carry the may (LrMixin.may). */
-static void lr_nested_body(LrNested *n, int node, int e) {
+   opened runs whole, where it is unconditional and the blocks around its statement surely run it (LrStmt.skip,
+   unsure), while a conditional value edge (`&&`, `||`, `?:`, `&.`), a rescued-begin statement after one that may
+   raise (prog_rescue_sure), or one behind a part of the statement that may raise (lr_quiet_ahead) marks its
+   versions as LR_MAY_IN (and its mixins with LrMixin.may). */
+static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   ElabRec *x = n->x;
   const NodeTable *nt = x->c->nt;
-  int ci = elab_header_class(x->c, node, NULL, NULL), body = class_def_body(nt, node), cnt = 0, upto = 0;
+  int ci = elab_header_class(x->c, node, NULL, NULL), body = class_def_body(nt, node), cnt = 0, upto = 0, cond = 0;
   LrClass *kc = ci >= 0 ? lr_class(x->r, ci) : NULL;
   const int *par = comp_parent_map(x->c);
   int b = (int)(lr_nbody(x->r, node, 1) - x->r->nb);   /* (an index: the forms may make another body's entry) */
-  x->r->nb[b].placed = x->r->nb[b].nf = 0; x->r->nb[b].h = -1;
-  if (!kc || body < 0 || !par || x->r->nb[b].held || !lr_runs_up_to(nt, par, nt->count, node, x->r->st[e].node)) return;
+  x->r->nb[b].placed = x->r->nb[b].nf = 0; x->r->nb[b].h = -1; x->r->nb[b].cond = 0;
+  if (!par || !lr_nested_up_to(nt, par, nt->count, node, x->r->st[e].node, &cond)) return;
+  int cnd = qmay || cond;
+  x->r->nb[b].cond = (unsigned char)(cnd != 0);
+  if (!kc || x->r->nb[b].held || body < 0) return;
   int one;
   const int *st = lr_body_stmts(nt, body, &cnt, &one);
   while (upto < cnt && !lr_body_leaves(nt, st[upto])) upto++;
@@ -8064,16 +8332,17 @@ static void lr_nested_body(LrNested *n, int node, int e) {
   /* (the facts first: the forms read them as they are recorded) */
   const LrStmt *s = &x->r->st[e];
   int rescued = nt_int(nt, s->node, "rescue_sure", 0) == PROG_RS_STARTS + 1;
-  int opens = !s->skip && !s->unsure ? LR_NF_OPENS : 0, cut = rescued && !lr_quiet_ahead(nt, par, node, s->node);
+  int opens = !cnd && !s->skip && !s->unsure ? LR_NF_OPENS : 0, cut = rescued && !lr_quiet_ahead(nt, par, node, s->node);
   x->r->nb[b].f = x->r->nnbf;
   for (int i = 0; i < upto; i++) {
-    int rs = cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
+    int rs = cnd || cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
     x->r->nbf = lr_grow(x->r->nbf, &x->r->cnbf, x->r->nnbf, 1);
-    x->r->nbf[x->r->nnbf++] = (unsigned char)(opens | (rs != PROG_RS_SURE ? LR_NF_PARTIAL : 0) | (rs == PROG_RS_MAY ? LR_NF_MAY : 0));
+    x->r->nbf[x->r->nnbf++] = (unsigned char)(opens | (rs != PROG_RS_SURE ? LR_NF_PARTIAL : 0) |
+                                              (rs == PROG_RS_MAY ? LR_NF_MAY : 0) | (cnd ? LR_NF_COND : 0));
   }
   x->r->nb[b].nf = upto;
   for (int i = 0; i < upto; i++) {
-    int in = !lr_alias_form(nt, st[i]) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
+    int in = (cnd || !lr_alias_form(nt, st[i])) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
     lr_body_stmt_forms(&y, ci, node, st, i, i + 1, &vs, 0, in ? LR_MAY_IN : x->r->st[e].may);
   }
   x->r->nb[b].placed = upto;
@@ -8084,9 +8353,17 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   const NodeTable *nt = n->x->c->nt;
   NodeKind k = nt_kind(nt, ch);
   if (q->kind == EP_LIST || q->kind == EP_NEW || (q->bits & LR_LATE) || q->defer) return 0;
-  /* a header in a value (`p((class K; 1; end))`): its class's first opening
-     defines the constant, as a header statement's does (lr_record_stmt) */
-  if ((nt_is_class_or_mod_kind(k)) && !q->may) { lr_nested_header(n->x, ch, q->e); lr_nested_body(n, ch, q->e); }
+  /* a header in a value (`p((class K; 1; end))`, `f && (class K; ...; end)`):
+     its class's first opening defines the constant, as a header statement's
+     does (lr_record_stmt), and its body is placed when every enclosing value
+     edge runs within the statement (lr_nested_up_to). */
+  if (nt_is_class_or_mod_kind(k)) {
+    const int *par = comp_parent_map(n->x->c);
+    int cond = 0, up = par && lr_nested_up_to(nt, par, nt->count, ch, n->x->r->st[q->e].node, &cond);
+    if (!q->may || up)
+      lr_nested_header(n->x, ch, q->e, q->may || cond);
+    lr_nested_body(n, ch, q->e, q->may);
+  }
   if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefinedNode) return 0;
   /* q->may is a condition inside the statement (lr_record_stmt starts the
@@ -8308,7 +8585,10 @@ static void lr_record_drop(LoadRecord *r) {
     for (int j = 0; j < r->hist[i].n; j++) free((char *)r->hist[i].v[j].target);
     free(r->hist[i].name); free(r->hist[i].v);
   }
-  for (int i = 0; i < r->ncls; i++) { free(r->cls[i].open); free(r->cls[i].mix); }
+  for (int i = 0; i < r->ncls; i++) {
+    free(r->cls[i].open); free(r->cls[i].mix);
+    free(r->cls[i].mix_head); free(r->cls[i].mix_next);
+  }
   for (int i = 0; i < r->nev; i++) free(r->ev[i].name);
   r->nev = 0;
   if (r->cls) memset(r->cls, 0, sizeof *r->cls * (size_t)r->ncls);
@@ -9842,7 +10122,10 @@ static void lr_copy_scopes(Compiler *c) {
     for (int j = 0; j < r->hist[i].n; j++) {
       LrDef *v = &r->hist[i].v[j];
       if (v->kind != LR_COPY || v->scope > 0 || !v->target) continue;
-      if (v->body) { v->scope = lr_body_copy_scope(c, r->hist[i].a, v); continue; }
+      if (v->body || (v->unplaced == LR_UNPLACED_LATER && v->node >= 0 && v->node < r->n && (r->bits[v->node] & LR_LATE))) {
+        v->scope = lr_body_copy_scope(c, r->hist[i].a, v);
+        continue;
+      }
       const LrDef *d = lr_alias_origin(c, r->hist[i].a, v);
       if (d) v->scope = d->scope;
     }
@@ -10472,14 +10755,15 @@ static int lr_chains_may_meet(Compiler *c, int a, int b, int sg) {
   LoadPoint none = { -1, -1, -1 };
   return lr_chain_may_hold(c, a, sg, b, none) || lr_chain_may_hold(c, b, sg, a, none);
 }
-/* Is a version of `name` a body in a value placed on class cls's side sg one it must hold: a kin of initialize, or a
-   name the record holds an unplaced def of on its side in a class that may share cls's chain? */
+/* Is a version of `name` a body in a value placed on class cls's side sg one it must hold: a barred kin name
+   (initialize_copy/dup/clone), or a name the record holds an unplaced def of on its side in a class that may share
+   cls's chain? */
 static int lr_unplaced_def(const LrDef *v);
 static int lr_vers_unordered(Compiler *c, LrVers *x);
 static int lr_name_held(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   if (!name) return 0;
-  if (lr_kin_name(name, sg)) return 1;
+  if (lr_kin_barred(name, sg)) return 1;
   LrVers *x = lr_vers(r, name);
   for (int i = x && lr_vers_unordered(c, x) ? x->first : -1; i >= 0; i = r->hist[i].nlink) {   /* (no history of the name holds one: one test per name, not a walk of its histories) */
     const LrHist *h = &r->hist[i];
@@ -10489,12 +10773,12 @@ static int lr_name_held(Compiler *c, int cls, int sg, const char *name) {
   return 0;
 }
 /* The bodies in a value the record placed (lr_nested_body) that it must keep unplaced, as it records every other body
-   it does not place (lr_body_defs): a body that recorded a version of `initialize` or a kin of it, which the plan
-   answers no body's version of, or of a name that has an unplaced def on its side in a class that may share the
-   version's class's chain. The versions are the body's own entries in the record (LrNbody.h: every form that makes a
-   method, a def, an alias, an attr, a definer call or a copy, with each name it defines), not a list of forms. An
-   unplaced def (the `initialize` or private def a lambda makes) may have run before the call, and the supply rule
-   (lr_unordered_supply) lets it show only where no placed def of the name is on the chain, which this body's would
+   it does not place (lr_body_defs): a body that recorded a version of a barred kin name (initialize_copy/dup/clone),
+   which the plan answers no body's version of, or of a name that has an unplaced def on its side in a class that may
+   share the version's class's chain. The versions are the body's own entries in the record (LrNbody.h: every form that
+   makes a method, a def, an alias, an attr, a definer call or a copy, with each name it defines), not a list of forms.
+   An unplaced def (the `initialize_copy` or private def a lambda makes) may have run before the call, and the supply
+   rule (lr_unordered_supply) lets it show only where no placed def of the name is on the chain, which this body's would
    now be. A body held makes unplaced defs of its own, its versions', so the holds close over them here
    (lr_nested_hold_close) rather than one record made again per body a hold reaches. Marks each such body
    (LrNbody.held) and says whether one is new: the record is made again without them (elab_program) and asked again,
@@ -10613,14 +10897,13 @@ static int lr_refl_wide(const LoadRecord *r) {
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
-   (cside 0), in a program that defines respond_to_missing?
-   (respond_to_missing_defined), or where one of the name's versions
-   removes it (cplan_cmethod_presence declines a remove; an undef's cell
-   says the method is gone while it is live)? */
+   (cside 0), or where one of the name's versions removes it
+   (cplan_cmethod_presence declines a remove; an undef's cell says the
+   method is gone while it is live)? */
 static int lr_refl_cell_table(Compiler *c, const char *name, int cside) {
   LoadRecord *r = c->lrec;
   if (!lr_refl_has(r->refl_cell, r->nrefl_cell, name) && !(cside && (r->refl_cell_list & 1))) return 0;
-  if (!cside || respond_to_missing_defined(c)) return 1;
+  if (!cside) return 1;
   const LrVers *x = lr_vers(r, name);
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++)
@@ -10740,13 +11023,6 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
      call takes the face entry, ct_face_for, whichever readers answer from the table) */
   if (cside && lr_body_word_of(h)) return 1;
   int extent = lr_version_extent(c, h, fv) || lr_body_word_of(h) || lr_version_may_lack(c, h, fv);
-  /* (a program that defines respond_to_missing? answers its presence readers, and on the class side its lists too,
-     from the tables, which no cell tells: a body's version a reader there names is not late, so the guard and the
-     call it guards answer alike; a reader of the cells there, with respond_to_missing? as its else, makes this go) */
-  if (extent && respond_to_missing_defined(c) &&
-      (r->refl_any || r->refl_sg_any || lr_refl_has(r->refl, r->nrefl, x->name) || lr_refl_has(r->refl_cell, r->nrefl_cell, x->name) ||
-       lr_refl_has(r->refl_capt, r->nrefl_capt, x->name) ||
-       (cside && (lr_refl_cell_table(c, x->name, 1) || lr_refl_has(r->refl_fixed[1], r->nrefl_fixed[1], x->name))))) return 0;
   /* (defs beside an open history: their calls take the open history's entry, whose super reaches the layer over
      the defs' cells, or the chain's, and a reader of the name reads those entries' cells, presence_cells, or takes
      their arms, cplan_method_arms, as the call does: no reader exempts them) */
@@ -10769,6 +11045,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
              (!comp_class_is_module(c, &c->classes[h->a]) &&
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
+    if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
     const ClassInfo *ci = &c->classes[h->a];
     int plain = !ci->is_builtin_const && !ci->is_native_class && !ci->is_struct && !ci->is_data &&
                 class_builtin_parent(c, h->a) == -116 &&
@@ -10908,7 +11185,8 @@ static void lr_late_make(Compiler *c) {
       /* (a held Kernel-row name's: its condition may not have run, and its entry's else arm is the row, whichever builtin answers the name) */
       if (lr_first_version(y) && elab_version_held_row(lr_first_version(y), x->name, y->b)) { y->late = x->late = 2; continue; }
       if (y->late == 3) continue;
-      if (lr_version_extent(c, y, lr_first_version(y)) || lr_body_word_of(y)) y->late = x->late = 2;   /* (a method body's, or a region's: before its extent opens, lr_version_order; a body's word: lr_body_word_of) */
+      if (lr_version_extent(c, y, lr_first_version(y)) || lr_body_word_of(y) ||
+          (!y->b && is_initialize_name(x->name) && lr_version_may_lack(c, y, lr_first_version(y)))) y->late = x->late = 2;   /* (a method body's, or a region's: before its extent opens, lr_version_order; a body's word: lr_body_word_of; an unsure initialize: explicit send/call may reach it absent) */
       else { x->pend++; if (x->late == 3) x->late = 1; }
     }
   }
@@ -11915,14 +12193,41 @@ static int lr_child_first(const NodeTable *nt, int p, int x, int y) {
    partial and kept. */
 /* ...climbing from node to top, the statement's node, in the parents par (n nodes) */
 static int lr_runs_up_to(const NodeTable *nt, const int *par, int n, int node, int top) {
+  int cond = 0;
+  return lr_nested_up_to(nt, par, n, node, top, &cond) && !cond;
+}
+/* Like lr_runs_up_to, but also accepts conditional value edges inside statement
+   `top` (short-circuit `&&`/`||`, ternary/value `if`/`unless`/`case`, op-write
+   values, safe-navigation arguments, `rescue` modifiers, string interpolation),
+   setting `*cond = 1` whenever an edge may skip `node`. Still rejects blocks,
+   lambdas, defs, `defined?`, and `begin` expressions. */
+static int lr_nested_up_to(const NodeTable *nt, const int *par, int n, int node, int top, int *cond) {
+  *cond = 0;
   for (int v = node; v != top; v = par[v]) {
     if (v < 0 || v >= n || par[v] < 0) return 0;
     int pv = par[v];
     NodeKind k = nt_kind(nt, pv);
-    if (k == NK_CallNode && (nt_ref(nt, pv, "block") == v || (nt_safe_nav(nt, pv) && nt_ref(nt, pv, "receiver") != v))) return 0;
-    if (k != NK_CallNode && k != NK_ArgumentsNode && k != NK_ParenthesesNode && k != NK_StatementsNode && k != NK_MultiWriteNode &&
-        k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_ConstantWriteNode &&
-        k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_AssocNode) return 0;
+    if (k == NK_CallNode) {
+      if (nt_ref(nt, pv, "block") == v) return 0;
+      if (nt_safe_nav(nt, pv) && nt_ref(nt, pv, "receiver") != v) *cond = 1;
+      continue;
+    }
+    if (k == NK_ArgumentsNode || k == NK_ParenthesesNode || k == NK_StatementsNode || k == NK_MultiWriteNode ||
+        k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_ConstantWriteNode ||
+        k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode || k == NK_AssocNode) continue;
+    /* Any other write kind (e.g. `||=`, `&&=`, `$g =`, `M::C =`) is conservatively
+       treated as conditional so lr_runs_up_to keeps its exact unconditional allowlist. */
+    if (elab_write_value_kind(k, &(int){0})) {
+      *cond = 1;
+      continue;
+    }
+    if (k == NK_AndNode || k == NK_OrNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
+        k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhenNode || k == NK_InNode ||
+        k == NK_RescueModifierNode || k == NK_EmbeddedStatementsNode || k == NK_InterpolatedStringNode) {
+      *cond = 1;
+      continue;
+    }
+    return 0;
   }
   return 1;
 }
@@ -12311,6 +12616,12 @@ static int lr_arm_ran(Compiler *c, int arm, LoadPoint p) {
    target, so a stop there would bind that copy where an ancestor's method,
    the search's answer past it, binds now. */
 enum { LR_SHADOW = 1, LR_MIXIN_STOPS = 2, LR_AFTER_MAIN = 4 };
+/* Unsure grades (only rise): LR_U_GEN for an unreadable core module, unknown
+   duplicate or depth/cycle bound; LR_U_OWN for a program class/module's own
+   conditional entry of `name`; LR_U_MIXIN (EMC_UNSURE) for a mixin that may
+   not have run holding or conditionally holding `name`, or unordered main
+   includes. */
+enum { LR_U_NONE = 0, LR_U_GEN = 1, LR_U_OWN = 2, LR_U_MIXIN = 3 };
 static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how, LrModMemo *memo);
 static int lr_search_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, LrModMemo *memo);
 static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoint p, int late, int vis, const LrDef **out, int *unsure, unsigned how) {
@@ -12332,11 +12643,11 @@ static int lr_search_own(Compiler *c, int cls, int sg, const char *name, LoadPoi
      versions unknown: what lies behind it answers no call) */
   for (int i = 0; o == ELAB_NO && h && i < h->n; i++)
     if (h->v[i].arm1 && elab_cmp(elab_point_of(c, h->v[i].arm1), p) != PROG_AFTER) {
-      if (!v && lr_arm_ran(c, h->v[i].arm1, p)) return ELAB_UNKNOWN;
+      if (!v && lr_arm_ran(c, h->v[i].arm1, p)) { if (*unsure < LR_U_OWN) *unsure = LR_U_OWN; return ELAB_UNKNOWN; }
       o = ELAB_UNKNOWN;
     }
   if (o == ELAB_YES || o == LR_STOP) return o;
-  if (o == ELAB_UNKNOWN && !*unsure) *unsure = 1;   /* (the grade only rises: 2 stays) */
+  if (o == ELAB_UNKNOWN && *unsure < LR_U_OWN) *unsure = LR_U_OWN;
   return ELAB_NO;
 }
 static int lr_search_one_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how, LrModMemo *memo) {
@@ -12535,7 +12846,7 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
      LR_MIXIN_STOPS it keeps an undef's stop, which lr_search's end drops) */
   /* an unreopened builtin module (Comparable, Enumerable, Kernel, Math) cannot
      be or include a program module, nor has a method its core one lacks */
-  int o;
+  int o, mod_su = 0;
   const LrDef *md = NULL;
   if (mc < 0) {
     o = !name && mod >= 0 && lr_builtin_mod_id(mc) ? ELAB_NO
@@ -12552,6 +12863,7 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
       else {
         o = sl->ans;
         md = sl->def;
+        mod_su = sl->unsure;
         if ((how & LR_MIXIN_STOPS) && sl->unsure > *unsure) *unsure = sl->unsure;
       }
     }
@@ -12571,14 +12883,20 @@ static int lr_search_mix_m(Compiler *c, int cls, int sg, LrClass *k, int i, cons
         memo->slots[si].ans = (signed char)o;
         memo->slots[si].unsure = (signed char)su;
         memo->slots[si].def = md;
+        mod_su = su;
         if (su > *unsure) *unsure = su;
       }
     }
     if (out && md) *out = md;
   }
   if ((o == ELAB_YES || o == LR_STOP) && b == ELAB_YES) return o;
-  /* (2: a mixin that may not have run holds the name: not a core module's, whose entries it cannot read) */
-  if (o != ELAB_NO) *unsure = *unsure == 2 || o == ELAB_YES || o == LR_STOP ? 2 : 1;
+  /* (LR_U_MIXIN: a mixin that may not have run holds or conditionally holds the
+     name — not an unreadable core module, unknown dup, or depth/cycle bound) */
+  int may_hold = mc >= 0 && b != ELAB_YES && mod_su >= LR_U_OWN;
+  if (o != ELAB_NO || may_hold) {
+    int g = o == ELAB_YES || o == LR_STOP || may_hold ? LR_U_MIXIN : LR_U_GEN;
+    if (g > *unsure) *unsure = g;
+  }
   return ELAB_NO;
 }
 static int lr_search_mix(Compiler *c, int cls, int sg, LrClass *k, int i, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned how) {
@@ -13765,8 +14083,8 @@ int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint 
 /* main's singleton class's part of the lookup at p: EMC_MAIN (its prepends and own methods, *out the definition),
    EMC_CORE (the core's methods main has, main_self_method), EMC_EXTEND (an extended module's, *out), EMC_STOP (an undef
    there: no method, and none behind it), EMC_NONE (nothing: the lookup goes on into Object's chain), or -1 where the
-   record cannot say (*unsure the grade of what could not be placed: 2 for a mixin that may not have run and holds the
-   name, lr_search_one). */
+   record cannot say (*unsure the grade of what could not be placed: LR_U_MIXIN for a mixin that may not have run and
+   holds the name, lr_search_one). */
 static int lr_main_singleton_step(Compiler *c, const char *name, LoadPoint p, const LrDef **out, int *unsure) {
   int late = p.region < 0;
   *out = NULL;
@@ -13814,7 +14132,7 @@ static int lr_main_chain_one(Compiler *c, int cls, int sg, const char *name, Loa
 }
 /* Object's includes with main's top-level ones (an include in a block the load runs at once is main's own), latest
    first in the record's order of the two statements (elab_order, as lr_walk_object): the first that has run and holds
-   name answers. Two statements the record cannot order, one holding name, leave it unsure (2). */
+   name answers. Two statements the record cannot order, one holding name, leave it unsure (LR_U_MIXIN). */
 static int lr_main_includes(Compiler *c, const char *name, LoadPoint p, int oc, const LrDef **out, int *unsure) {
   LoadRecord *r = c->lrec;
   int late = p.region < 0, res = ELAB_NO;
@@ -13827,7 +14145,7 @@ static int lr_main_includes(Compiler *c, const char *name, LoadPoint p, int oc, 
     if (ord == PROG_UNKNOWN) {
       int a = lr_search_mix_m(c, oc, 0, ko, i, name, -1, p, late, 0, out, 0, unsure, LR_MIXIN_STOPS, &memo);
       int b = lr_search_mix_m(c, LR_MAIN, 0, km, j, name, -1, p, late, 0, out, 0, unsure, LR_MIXIN_STOPS, &memo);
-      if (a != ELAB_NO || b != ELAB_NO) *unsure = 2;   /* (neither holding name: their order changes no answer) */
+      if (a != ELAB_NO || b != ELAB_NO) *unsure = LR_U_MIXIN;   /* (neither holding name: their order changes no answer) */
       i = lr_next_include(ko, i - 1), j = lr_next_include(km, j - 1);
       continue;
     }
@@ -13851,7 +14169,7 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
   if (!from_object) {
     /* main's singleton class: its prepends and own methods, the core's own of main's, then its extends */
     int st = lr_main_singleton_step(c, name, p, &d, &unsure);
-    if (st < 0) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (st < 0) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (st == EMC_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (st != EMC_NONE) { *step = st; *out = st == EMC_CORE ? NULL : d; return ELAB_YES; }
   }
@@ -13860,7 +14178,7 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
   int oc = lr_core(r, CORE_OBJECT), kc = lr_core(r, CORE_KERNEL);
   if (oc >= 0) {
     o = lr_main_chain_one(c, oc, 0, name, p, LR_SHADOW, &d, &unsure);
-    if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (o == ELAB_YES) {
       int sc = d && d->scope > 0 && d->scope < c->nscopes ? c->scopes[d->scope].class_id : -1;
@@ -13870,16 +14188,16 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
     }
   }
   o = lr_main_chain_one(c, LR_MAIN, 0, name, p, LR_SHADOW, &d, &unsure);
-  if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+  if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
   if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
   if (o == ELAB_YES) { *step = EMC_OWN; *out = d; return ELAB_YES; }
   o = lr_main_includes(c, name, p, oc, &d, &unsure);
-  if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+  if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
   if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
   if (o == ELAB_YES) { *step = EMC_INCLUDE; *out = d; return ELAB_YES; }
   if (kc >= 0) {
     o = lr_main_chain_one(c, kc, 0, name, p, 0, &d, &unsure);
-    if (unsure || o == ELAB_UNKNOWN) { if (unsure == 2) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
+    if (unsure || o == ELAB_UNKNOWN) { if (unsure == LR_U_MIXIN) *step = EMC_UNSURE; return ELAB_UNKNOWN; }
     if (o == LR_STOP) { *step = EMC_STOP; return ELAB_NO; }
     if (o == ELAB_YES) { *step = EMC_KERNEL; *out = d; return ELAB_YES; }
   }
@@ -13917,6 +14235,13 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
      (lr_may_dominates: that run has made it) */
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
+}
+int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  const LrDef *v = NULL;
+  int unsure = 0, o = lr_search_one(c, cls, 1, name, -1, p, p.region < 0, 0, &v, 0, &unsure, LR_SHADOW);
+  if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
+  return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_NO : o;
 }
 int elab_method_made_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   const LrDef *v = NULL;
@@ -15000,11 +15325,47 @@ static void lr_rta_node(LrRta *t, int id) {
   int recv, an, ac = 0, d;
   const int *av;
   switch (k) {
-    case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_SuperNode: case NK_ForwardingSuperNode: {
       d = elab_body_def(t->c, id);
-      if (d < 0) lr_rta_all(t, 0);
-      else lr_rta_call(t, nt_str(nt, d, "name"), RQ_INST | RQ_CLASS);
+      if (d < 0) { lr_rta_all(t, 0); return; }
+      const char *snm = nt_str(nt, d, "name");
+      int sg = 0, cls = elab_def_definee(t->c, d, &sg);
+      if (cls < 0) {
+        int si = d < t->r->ndscope ? t->r->dscope[d] : 0;
+        const Scope *sc = si > 0 && si < t->c->nscopes ? &t->c->scopes[si] : NULL;
+        if (sc) { cls = sc->class_id; sg = sc->is_cmethod; }
+      }
+      int recorded_on = 0;
+      if (cls >= 0 && cls < t->c->nclasses && snm && lr_super_name(t->c, id) != NULL && elab_body_def(t->c, d) < 0) {
+        const LrHist *h = lr_hist(t->r, cls, sg ? 1 : 0, snm, 0);
+        for (int j = 0; h && j < h->n && !recorded_on; j++)
+          recorded_on = h->v[j].node == d;
+      }
+      if (recorded_on && sg && !comp_class_is_module(t->c, &t->c->classes[cls]) && !lr_chain_open(t->c, cls)) {
+        /* A class method's super searches only above its defining class:
+           singleton mixins on cls, cls's superclass chain, Object/BasicObject
+           singleton chains, and instance methods on Class/Module/Object/Kernel
+           -- never sibling subclasses. */
+        lr_rta_call(t, snm, RQ_INST);
+        const LrClass *kc = lr_class(t->r, cls);
+        int ext = 0;
+        for (int j = 0; kc && j < kc->nmix && !ext; j++)
+          ext = elab_mix_on_singleton(kc->mix[j].kind);
+        if (ext) lr_rta_call(t, snm, RQ_CLASS);
+        else {
+          int sup = lr_super(t->c, cls);
+          if (sup >= LR_MAIN) lr_rta_chain(t, snm, sup, 0);
+          int obj = lr_core(t->r, CORE_OBJECT), bobj = lr_core(t->r, CORE_BASIC_OBJECT);
+          if (obj >= 0 && obj != cls && cls != bobj) lr_rta_chain(t, snm, obj, 0);
+          if (bobj >= 0 && bobj != cls) lr_rta_chain(t, snm, bobj, 0);
+        }
+      }
+      else if (recorded_on && !sg && !comp_class_is_module(t->c, &t->c->classes[cls]))
+        lr_rta_call(t, snm, RQ_INST);
+      else
+        lr_rta_call(t, snm, RQ_INST | RQ_CLASS);
       return;
+    }
     case NK_DefNode:
       /* a def the record did not record: from here; and a C extension's
          dispatch stub, the way its C code calls the program (a method's,
@@ -16287,6 +16648,95 @@ unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int 
                                : lr_unsettled_of(c, cls, owners, n, kinds, id, w.from);
 }
 
+/* Did every mixin the record holds of cls -- its own, its superclasses'
+   and those modules' own -- run for sure before call id's window starts?
+   Asked where the ancestry as a whole is not known (lr_ancestry_owners:
+   code the record cannot follow may add to it, which does not take a
+   mixin it holds away or move it): what the record holds, it can still
+   order. 0 where the window, the superclass chain or a mixin's module
+   is not known. A file the compiler did not read (g_require_unread: an
+   autoload, a load) can add a mixin as well, and takes none the record
+   holds away or moves it: it does not stop this ask, where it stops
+   elab_class_unsettled. */
+int elab_class_mixins_before(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  ElabWindow w;
+  if (!r->recorded || cls < 0 || cls >= c->nclasses || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  /* A call in a method body is ordered from where the body may first run,
+     which the record bounds no better than the def itself where code it
+     cannot follow may call the method. The first statement of the load
+     that calls the def's name outside a method body (lr_calls_scan) is a
+     bound the body's own runs cannot pass: a mixin placed before it ran
+     before every such call. Not where a call of the name stands outside
+     the load (poison), or where the id is no method body's. */
+  LoadPoint from = w.from;
+  {
+    int np;
+    const int *par = elab_node_parents(c, &np);
+    int d = id;
+    while (d >= 0 && d < r->n && elab_point_of(c, d).region < 0) d = lr_climb_up(c, par, d);
+    if (d >= 0 && d != id && nt_kind(c->nt, d) == NK_DefNode && nt_str(c->nt, d, "name")) {
+      lr_calls_scan(c, r);
+      int k = anh_find(&r->cfirst, nt_str(c->nt, d, "name"));
+      struct LrCallSt *cs = k >= 0 ? &r->cfirst_cs[k] : NULL;
+      if (cs && !cs->poison && cs->n > 0) {
+        if (!cs->sorted) { qsort(cs->st, (size_t)cs->n, sizeof(int), lr_int_cmp); cs->sorted = 1; }
+        int bound = cs->st[0];
+        /* ...and a call of the name in a method body (one the scan leaves out) runs when that body does: the
+           bound comes no later than where such a body may first run (a wrapper called before the include),
+           unless the body never runs */
+        const char *nm = nt_str(c->nt, d, "name");
+        for (int k = 0; k < r->n && bound > from.seq; k++) {
+          if (nt_kind(c->nt, k) != NK_CallNode || !(r->bits[k] & LR_LATE)) continue;
+          const char *cn[2];
+          int nn = call_node_names(c, k, cn), hit = 0;
+          for (int q = 0; q < nn && !hit; q++) hit = cn[q] && sp_streq(cn[q], nm);
+          /* (a send of a name the run gives may be a call of this one: counted where its receiver may be the
+             class, as the send's own lowering reaches a class method (dsend_class_recv) -- a constant, self in
+             a class method's body, a receiver typed Class -- and not an instance's self or a receiver of another
+             type, which reach none: a dispatcher's `target.send(m)` run early is no call of it) */
+          if (!hit) {
+            const char *sn = nt_str(c->nt, k, "name");
+            int used;
+            if (sn && is_send_family(sn) && !call_sent_name(c->nt, k, &used)) {
+              int rv = nt_ref(c->nt, k, "receiver");
+              if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) { Scope *ks = comp_scope_of(c, k); hit = ks && ks->is_cmethod; }
+              else hit = nt_is_const_ref_kind(nt_kind(c->nt, rv)) || infer_type(c, rv) == TY_CLASS;
+            }
+          }
+          if (!hit) continue;
+          ElabWindow wc;
+          if (elab_call_window(c, k, &wc) != ELAB_YES) { bound = from.seq; break; }
+          if (wc.never) continue;
+          if (wc.from.region != 0 || wc.from.seq < bound) bound = wc.from.region == 0 && wc.from.seq > from.seq ? wc.from.seq : from.seq;
+        }
+        if (from.region == 0 && bound > from.seq && bound <= w.to.seq) from.seq = bound;
+      }
+    }
+  }
+  int seen[64], n = 0, a = cls;
+  for (int d = 0; a >= LR_MAIN; a = lr_super(c, a), d++) {
+    if (d >= 64 || n >= 64) return 0;
+    seen[n++] = a;
+  }
+  int mod = comp_class_is_module(c, &c->classes[cls]);
+  if (mod && n == 1 && a == LR_UNKNOWN_CLASS) seen[n++] = LR_MAIN;
+  if (a != LR_UNKNOWN_CLASS || seen[n - 1] != LR_MAIN) return 0;
+  for (int i = 0; i < n; i++) {
+    const LrClass *kc = lr_class(r, seen[i]);
+    for (int j = 0; kc && j < kc->nmix; j++) {
+      if (!lr_settled(c, kc->mix[j].node, from)) return 0;
+      int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
+      if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }
+      for (int k = 0; k < n && !have; k++) have = seen[k] == m;
+      if (have) continue;
+      if (n >= 64) return 0;
+      seen[n++] = m;
+    }
+  }
+  return 1;
+}
+
 typedef struct { int m, nh, any, *cp; } LrSpanAcc;
 /* history h's versions inside the window (p0, p1), when it is one of cls's ancestors' */
 static void lr_span_take(Compiler *c, const LrHist *h, int cls, int sg, LoadPoint p0, LoadPoint p1, int post, LrSpanAcc *s) {
@@ -16453,6 +16903,39 @@ int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int o
   if (elab_call_window(c, id, w) != ELAB_YES) return ELAB_SPAN_NO_WINDOW;
   if (open) elab_window_open(c, w);
   return lr_span(c, cls, name, sg, w, out, cap, NULL, 0);
+}
+int elab_own_cmethod_absent_at(Compiler *c, int id, int cls, const char *name, int after) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < LR_MAIN) return 0;
+  LoadPoint p = id >= 0 ? elab_point_of(c, id) : (LoadPoint){ -1, -1, -1 };
+  if (id < 0 || (p.region >= 0 && !after))
+    return elab_own_cmethod_at(c, cls, name, p) == ELAB_NO;
+  ElabWindow w;
+  if (elab_call_window(c, id, &w) != ELAB_YES || w.never) return 0;
+  if (after) elab_window_open(c, &w);
+  LoadPoint p0 = w.from, p1 = w.to;
+  if (p0.region < 0 || elab_cmp(p0, p1) != PROG_BEFORE) return 0;
+  int bl = lr_live_from(c, cls, 1, p0.region);
+  if (bl >= p1.seq) bl = p1.seq - 1;
+  if (p0.seq < bl && bl < p1.seq) p0.seq = bl;
+  LrSpanAcc acc = { 0, 0, 0, NULL };
+  const LrHist *h = lr_hist(r, cls, 1, name, 0);
+  if (h) lr_span_take(c, h, cls, 1, p0, p1, w.post, &acc);
+  if (acc.any) { free(acc.cp); return 0; }
+  int m = acc.m, *cp = acc.cp, obs0 = 0;
+  for (int i = 0; i <= m; i++) {
+    if (i && i < m && cp[i] == cp[i - 1]) continue;
+    int lo = i ? cp[i - 1] : p0.seq, hi = i < m ? cp[i] : p1.seq;
+    int obs = lr_runs_in(r, lo, i < m ? hi + 1 : hi) > 0;
+    if (!i) obs0 = obs;
+    if (!(obs || !m || (i == m && (!w.closed || (w.wraps && obs0))))) continue;
+    if (elab_own_cmethod_at(c, cls, name, (LoadPoint){ p0.region, hi, -1 }) != ELAB_NO) {
+      free(cp);
+      return 0;
+    }
+  }
+  free(cp);
+  return 1;
 }
 
 /* ---- the readers of a version (elab_version_met) ----
@@ -16697,10 +17180,10 @@ static void lr_readers_from(Compiler *c, LoadRecord *r, int from) {
       else if (rk == NK_SelfNode && !anymaker) lr_reader_self(c, r, &hd, id, keys[i]);
       else lr_reader_add(r, keys[i], id, RD_ANY, -2, 1, 0);
     }
-    /* (a `new` calls the initialize of the class it builds, on the instance, as the call plan binds it:
+    /* (a `new` or record `[]` calls the initialize of the class it builds, on the instance, as the call plan binds it:
        cplan_hook_target) */
     for (int i = 0; i < nk; i++) {
-      if (keys[i] && is_new_name(keys[i])) {
+      if ((keys[i] && is_new_name(keys[i])) || nt_int(nt, id, "index_ctor", 0)) {
         lr_reader_add(r, INITIALIZE_NAME, id, RD_ANY, -2, 0, 0);
         break;
       }
@@ -17101,12 +17584,66 @@ static int lr_class_reopen_side(Compiler *c, int cls, int sg, const char *name, 
   return sg && cls >= 0 && (cls == comp_core_class(c, CORE_CLASS_REOPEN) || cls == module_reopen_class(c))
              ? elab_method_at(c, cls, name, 0, p, NULL) : ELAB_NO;
 }
+/* Does owner's chain on side sg (including Object/Kernel/BasicObject/main,
+   Class/Module meta-classes on the class side, and any reachable subclass or
+   module includer when call id may run polymorphically) define or leave open
+   method_missing or respond_to_missing?? */
+static int lr_chain_has_mm(Compiler *c, int id, int owner, int sg) {
+  static const char *const hooks[2] = { METHOD_MISSING_NAME, RESPOND_TO_MISSING_NAME };
+  LoadRecord *r = c->lrec;
+  ElabVersion v[1];
+  int rv = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
+  int poly = owner >= 0 && (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode || !nt_is_const_ref_kind(nt_kind(c->nt, rv)));
+  int owner_mod = owner >= 0 && comp_class_is_module(c, &c->classes[owner]);
+  int owner_bi = owner >= 0 && c->classes[owner].is_builtin_const;
+  int ob = lr_core(r, CORE_OBJECT), kr = lr_core(r, CORE_KERNEL), bo = lr_core(r, CORE_BASIC_OBJECT);
+  int cr = lr_core(r, CORE_CLASS_REOPEN), mr = module_reopen_class(c);
+  for (int hi = 0; hi < 2; hi++) {
+    const char *hm = hooks[hi];
+    if (!elab_method_versions(c, hm)) continue;
+    if (lr_chain_versions(c, owner, sg, hm, v, 1) != 0) return 1;
+    if (ob >= 0 && lr_chain_versions(c, ob, 0, hm, v, 1) != 0) return 1;
+    if (kr >= 0 && lr_chain_versions(c, kr, 0, hm, v, 1) != 0) return 1;
+    if (bo >= 0 && lr_chain_versions(c, bo, 0, hm, v, 1) != 0) return 1;
+    if (sg && cr >= 0 && lr_chain_versions(c, cr, 0, hm, v, 1) != 0) return 1;
+    if (sg && mr >= 0 && lr_chain_versions(c, mr, 0, hm, v, 1) != 0) return 1;
+    if (sg && owner >= 0 && !owner_mod && ob >= 0 && lr_chain_versions(c, ob, 1, hm, v, 1) != 0) return 1;
+    if (sg && owner >= 0 && !owner_mod && bo >= 0 && lr_chain_versions(c, bo, 1, hm, v, 1) != 0) return 1;
+    int has_mod_hook = 0;
+    const LrVers *xv = lr_vers(r, hm);
+    for (int h = xv ? xv->first : -1; h >= 0; h = r->hist[h].nlink) {
+      int hc = r->hist[h].a, hsg = r->hist[h].b;
+      if (hc == LR_MAIN) {
+        if (!hsg || owner == LR_MAIN) return 1;
+        continue;
+      }
+      if (hc < 0) continue;
+      if (!hsg && (hc == ob || hc == kr || hc == bo)) return 1;
+      if (sg && !hsg && (hc == cr || hc == mr)) return 1;
+      if (sg && hsg && owner >= 0 && !owner_mod && (hc == ob || hc == bo)) return 1;
+      if (poly) {
+        if (hsg == sg && (owner_mod || owner_bi || is_descendant(c, hc, owner))) return 1;
+        if (!hsg && comp_class_is_module(c, &c->classes[hc])) {
+          if (owner_mod || owner_bi) return 1;
+          has_mod_hook = 1;
+        }
+      }
+    }
+    if (has_mod_hook) {
+      int nd = 0;
+      const int *ds = comp_descendants(c, owner, &nd);
+      for (int i = 0; i < nd; i++)
+        if (lr_chain_versions(c, ds[i], sg, hm, v, 1) != 0) return 1;
+    }
+  }
+  return 0;
+}
 /* Is a none at call id's point p its answer: no method_missing may answer
    it (mm), no code the record cannot follow or supply it cannot order may
    define it, and the call runs at p, not any time after it (an END body,
    a lazy chain's block: elab_runs_later), when a later def may be live */
 static int lr_none_holds(Compiler *c, int id, int owner, int sg, const char *name, LoadPoint p, int mm, int own) {
-  if (mm && (elab_method_versions(c, "method_missing") || elab_method_versions(c, "respond_to_missing?"))) return 0;
+  if (mm && lr_chain_has_mm(c, id, owner, sg)) return 0;
   return !elab_runs_unseen(c) && !lr_unordered_supply(c, owner, sg, name, p, own) && !elab_runs_later(c, id);
 }
 
@@ -17215,7 +17752,7 @@ int elab_builtin_lambda(Compiler *c, int call, const int *parent) {
    read of its frame by name (is_local_reflection:
    `binding.local_variable_get(:b)`)? Read from the tree alone, so the
    answer is the same while the record is made and after. */
-static int lr_def_uses_block(const NodeTable *nt, int def) {
+static int lr_def_uses_block(const NodeTable *nt, int def, int count_super) {
   int ps = nt_ref(nt, def, "parameters"), bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1, n = 0, uses = 0;
   const char *bn = bp >= 0 ? nt_str(nt, bp, "name") : NULL;
   int *ids = nt_subtree_ids((NodeTable *)nt, &def, 1, &n);
@@ -17223,7 +17760,7 @@ static int lr_def_uses_block(const NodeTable *nt, int def) {
     const char *nm = nt_str(nt, ids[i], "name");
     switch (nt_kind(nt, ids[i])) {
       case NK_YieldNode: case NK_ForwardingArgumentsNode: uses = 1; break;
-      case NK_SuperNode: case NK_ForwardingSuperNode: uses = nt_ref(nt, ids[i], "block") < 0; break;
+      case NK_SuperNode: case NK_ForwardingSuperNode: uses = count_super && nt_ref(nt, ids[i], "block") < 0; break;
       case NK_BlockArgumentNode: uses = nt_ref(nt, ids[i], "expression") < 0; break;
       case NK_LocalVariableReadNode: uses = bn && nm && sp_streq(nm, bn); break;
       case NK_CallNode: uses = nm && is_local_reflection(nm); break;
@@ -17232,6 +17769,22 @@ static int lr_def_uses_block(const NodeTable *nt, int def) {
   }
   free(ids);
   return uses;
+}
+
+/* May a super of `name` that forwards its caller's block reach a method that
+   runs or inspects that block? Checked over r->defs of `name` (with
+   count_super = 0, since a chained super only reaches another def of `name`
+   in the same list, a core method of `name`, or method_missing). */
+static int lr_super_uses_block(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  int nn = 0, nd = 0;
+  if (!name || r->names_any || r->nanon || core_method_name_any(name) || lr_named(c, "method_missing")) return 1;
+  lr_name_range(r->names, r->nnames, sizeof *r->names, name, &nn);
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
+  if (!nd || nd < nn) return 1;
+  for (int i = 0; i < nd; i++)
+    if (lr_def_uses_block(c->nt, d[i].node, 0)) return 1;
+  return 0;
 }
 
 /* Does the program take a method named `name` away anywhere: an undef, an
@@ -17277,7 +17830,7 @@ static int lr_name_drops_block(Compiler *c, const char *name) {
   const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, name, &nd);
   if (!nd || nd < nn) return 0;
   for (int i = 0; i < nd; i++)
-    if (lr_def_uses_block(c->nt, d[i].node)) return 0;
+    if (lr_def_uses_block(c->nt, d[i].node, 1)) return 0;
   return !lr_name_taken_away(c->nt, name);
 }
 
@@ -21308,11 +21861,26 @@ ElabEntry *elab_entries(Compiler *c, unsigned mask, int *n) {
       const LrDef *d = &h->v[j];
       if (!(mask >> d->kind & 1)) continue;
       /* (a body's module_function copy: the method it makes, whose version cell tells whether it is there yet; none
-         where the body never runs) */
-      int ap = d->body && d->kind == LR_COPY ? (lr_run_points(c), lr_def_from(c->lrec, d->body) != LR_NEVER) : lr_applied(c, h, d);
+         where the body never runs. A barred body's module_function recorded unplaced by lr_unplaced_words still
+         surfaces as a body entry when more than one def may be live (d->scope <= 0), so analyze_scope refuses the
+         ambiguous copy rather than letting callers hit a bogus undefined-method error.) */
+      int late_ambig_copy = !d->body && d->kind == LR_COPY && d->unplaced == LR_UNPLACED_LATER &&
+                            d->scope <= 0 && d->node >= 0 && d->node < r->n && (r->bits[d->node] & LR_LATE);
+      int ap;
+      if (d->body && d->kind == LR_COPY) {
+        lr_run_points(c);
+        ap = lr_def_from(c->lrec, d->body) != LR_NEVER;
+      }
+      else if (late_ambig_copy) {
+        int pb = lr_body_around(c->nt, lr_par(c, 0), r->n, d->node);
+        lr_run_points(c);
+        ap = pb >= 0 ? lr_def_from(c->lrec, pb) != LR_NEVER : 1;
+      }
+      else ap = lr_applied(c, h, d);
       if (ap != 1 && !(ap == 2 && (mask & ELAB_ENTRY_MAY))) continue;
       v = lr_grow(v, &cap, k, sizeof *v);
-      v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope, d->body != 0 }, elab_sort_key(c, d->node),
+      v[k++] = (LrEntryKey){ { h->a, h->b, d->kind, d->node, h->name, d->target, d->scope,
+                               d->body != 0 || late_ambig_copy }, elab_sort_key(c, d->node),
                              lr_entry_arg(c->nt, d->node, h->name, d->kind == LR_WRITER) };
     }
   }
@@ -21636,7 +22204,46 @@ const LrOpen *elab_class_bodies(Compiler *c, int cls, int *n) {
 
 static int lr_body_cmp(const void *a, const void *b) {
   const int *x = a, *y = b;
-  return x[0] < y[0] ? -1 : x[0] > y[0];
+  if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+  if (x[1] != y[1]) return x[1] < y[1] ? -1 : 1;
+  if (x[2] != y[2]) return x[2] < y[2] ? -1 : 1;
+  return (x[3] > y[3]) - (x[3] < y[3]);
+}
+
+static int lr_pair_cmp(const void *a, const void *b) {
+  const int *x = a, *y = b;
+  if (x[0] != y[0]) return x[0] < y[0] ? -1 : 1;
+  return (x[1] > y[1]) - (x[1] < y[1]);
+}
+
+static int lr_upper_bound(const int *v, int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid] <= key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+static int lr_has_int(const int *v, int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid] < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < n && v[lo] == key;
+}
+
+static int lr_pair_lower(const int (*v)[2], int n, int key) {
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (v[mid][0] < key) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 ElabBody *elab_all_bodies(Compiler *c, int *n) {
@@ -21646,48 +22253,200 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
   if (vcap < 1) vcap = 1;
   rcap = vcap;
   ElabBody *v = sp_xmalloc(sizeof *v * (size_t)vcap);
-  int (*rest)[3] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body) */
+  int (*rest)[4] = sp_xmalloc(sizeof *rest * (size_t)rcap);   /* (seq, class, body, only_stmt) */
+  int ocap = 0, mcap = 0;
+  int *own_bodies = NULL, *oseqs = NULL, *max_own = NULL, *fseqs = NULL;
+  int (*own_nodes)[2] = NULL, (*fmxs)[2] = NULL;
+  unsigned char *split = NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
-    int no = 0, d = -1, from0 = nr;
+    int no = 0, d = -1;
     const LrOpen *o = elab_class_bodies(c, ci, &no);
     int dn = c->classes[ci].def_node, own = 0;
     for (int i = 0; i < no; i++) if (o[i].node == dn) { d = i; own = 1; }
     if (k + no + 1 > vcap) { vcap = (k + no + 1) * 2; v = sp_xrealloc(v, sizeof *v * (size_t)vcap); }
     if (nr + no > rcap) { rcap = (nr + no) * 2; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
-    /* every class has its definition's body, an empty one too, also where
-       the record holds no opening of it (a class a pass makes) */
-    if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn) };
-    for (int i = 0; i < no; i++) {
-      if (i <= d) v[k++] = (ElabBody){ ci, o[i].body };
-      else { rest[nr][0] = r->at[o[i].node]; rest[nr][1] = ci; rest[nr][2] = o[i].body; nr++; }
-    }
-    /* the frames whose `K.include M` the record takes as K's (a statement
-       marked mixin_by_record), each once, where the statement runs */
-    int nmx = 0;   /* (ci's own later bodies and frames are rest[from0..]) */
+    int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
-    for (int i = 0; i < nmx; i++) {
-      if (!nt_int(c->nt, mx[i].node, "mixin_by_record", 0) || (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND)) continue;
-      int fb = lr_frame_body(c->nt, mx[i].open), seen = 0;
-      for (int q = from0; q < nr && !seen; q++) seen = rest[q][1] == ci && rest[q][2] == fb;
-      if (fb < 0 || seen) continue;
+    if (nmx == 0) {
+      if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn), -1 };
+      for (int i = 0; i < no; i++) {
+        if (i <= d) {
+          v[k++] = (ElabBody){ ci, o[i].body, -1 };
+        } else {
+          if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+          rest[nr][0] = r->at[o[i].node]; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++;
+        }
+      }
+      continue;
+    }
+    if (no > ocap) {
+      ocap = no * 2 + 4;
+      own_bodies = sp_xrealloc(own_bodies, sizeof *own_bodies * (size_t)ocap);
+      own_nodes = sp_xrealloc(own_nodes, sizeof *own_nodes * (size_t)ocap);
+      oseqs = sp_xrealloc(oseqs, sizeof *oseqs * (size_t)ocap);
+      max_own = sp_xrealloc(max_own, sizeof *max_own * (size_t)ocap);
+      split = sp_xrealloc(split, sizeof *split * (size_t)ocap);
+    }
+    if (nmx > mcap) {
+      mcap = nmx * 2 + 4;
+      fseqs = sp_xrealloc(fseqs, sizeof *fseqs * (size_t)mcap);
+      fmxs = sp_xrealloc(fmxs, sizeof *fmxs * (size_t)mcap);
+    }
+    int noseq = 0;
+    for (int i = 0; i < no; i++) {
+      own_bodies[i] = o[i].body;
+      own_nodes[i][0] = o[i].node; own_nodes[i][1] = i;
+      int s = r->at[o[i].node];
+      if (s >= 0) oseqs[noseq++] = s;
+      max_own[i] = -1;
+      split[i] = 0;
+    }
+    if (no > 1) {
+      qsort(own_bodies, (size_t)no, sizeof *own_bodies, lr_int_cmp);
+      qsort(own_nodes, (size_t)no, sizeof *own_nodes, lr_pair_cmp);
+    }
+    if (noseq > 1) qsort(oseqs, (size_t)noseq, sizeof *oseqs, lr_int_cmp);
+    /* Precompute own-body max mixin sequences and foreign mixin sequences once
+       per class so checking interleaving for each opening is O(log(no + nmx)). */
+    int nfseq = 0, nfmx = 0, min_fseq = -1;
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND) continue;
+      int os = r->at[mx[j].node];
+      if (no > 0) {
+        for (int p = lr_pair_lower(own_nodes, no, mx[j].open); p < no && own_nodes[p][0] == mx[j].open; p++) {
+          int oi = own_nodes[p][1];
+          if (os > max_own[oi]) max_own[oi] = os;
+        }
+      }
+      if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0)) continue;
+      int fb = lr_frame_body(c->nt, mx[j].open);
+      if (fb < 0 || (no > 0 && lr_has_int(own_bodies, no, fb))) continue;
+      if (os >= 0) {
+        fseqs[nfseq++] = os;
+        if (min_fseq < 0 || os < min_fseq) min_fseq = os;
+      }
+      if (elab_class_mixin_stmt_first(c, ci, mx[j].node) == j) {
+        fmxs[nfmx][0] = j; fmxs[nfmx][1] = fb; nfmx++;
+      }
+    }
+    if (nfseq > 1) qsort(fseqs, (size_t)nfseq, sizeof *fseqs, lr_int_cmp);
+    /* Determine which own bodies split before placing any unsplit body into v[]
+       vs rest[]. If an earlier own body splits (e.g. around a nested
+       `require_relative` that reopens the class with `< Object` and becomes `d`),
+       track `min_rest_seq` so later unsplit bodies stay in `rest[]` and `qsort`
+       preserves exact load order. */
+    int min_rest_seq = min_fseq, any_split = 0;
+    for (int i = 0; i < no; i++) {
+      int s_hdr = r->at[o[i].node];
+      if (s_hdr >= 0 && max_own[i] > s_hdr) {
+        int pos = lr_upper_bound(oseqs, noseq, s_hdr);
+        if (pos < noseq && oseqs[pos] < max_own[i]) split[i] = 1;
+        if (!split[i] && nfseq > 0) {
+          pos = lr_upper_bound(fseqs, nfseq, s_hdr);
+          if (pos < nfseq && fseqs[pos] < max_own[i]) split[i] = 1;
+        }
+      }
+      if (split[i]) {
+        any_split = 1;
+        if (min_rest_seq < 0 || s_hdr < min_rest_seq) min_rest_seq = s_hdr;
+      }
+    }
+    /* every class has its definition's body, an empty one too, also where
+       the record holds no opening of it (a class a pass makes). If a foreign
+       mixin or split own body runs ahead of an own body, place that body in
+       `rest` so `qsort` orders everything by exact load sequence. */
+    if (!own) v[k++] = (ElabBody){ ci, class_def_body(c->nt, dn), -1 };
+    for (int i = 0; i < no; i++) {
+      if (split[i]) continue;
+      int s_hdr = r->at[o[i].node];
+      if (i <= d && (min_rest_seq < 0 || s_hdr <= min_rest_seq)) {
+        v[k++] = (ElabBody){ ci, o[i].body, -1 };
+      } else {
+        if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+        rest[nr][0] = s_hdr; rest[nr][1] = ci; rest[nr][2] = o[i].body; rest[nr][3] = -1; nr++;
+      }
+    }
+    if (any_split) {
+      for (int j = 0; j < nmx; j++) {
+        if (mx[j].kind != LR_INCLUDE && mx[j].kind != LR_PREPEND) continue;
+        if (elab_class_mixin_stmt_first(c, ci, mx[j].node) != j) continue;
+        int os = r->at[mx[j].node];
+        for (int p = lr_pair_lower(own_nodes, no, mx[j].open); p < no && own_nodes[p][0] == mx[j].open; p++) {
+          int oi = own_nodes[p][1];
+          if (!split[oi]) continue;
+          int s_hdr = r->at[o[oi].node];
+          if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
+          rest[nr][0] = os >= 0 ? os : s_hdr; rest[nr][1] = ci; rest[nr][2] = o[oi].body; rest[nr][3] = mx[j].node; nr++;
+        }
+      }
+    }
+    /* the frames whose `K.include M` or top-level `include M` the record takes
+       as K's (a statement marked mixin_by_record), each statement once at its
+       own load-order sequence point so interleaved mixins across files keep
+       exact CRuby order */
+    for (int i = 0; i < nfmx; i++) {
+      int j = fmxs[i][0], fb = fmxs[i][1];
       if (nr >= rcap) { rcap = rcap * 2 + 4; rest = sp_xrealloc(rest, sizeof *rest * (size_t)rcap); }
-      rest[nr][0] = r->at[mx[i].node]; rest[nr][1] = ci; rest[nr][2] = fb; nr++;
+      rest[nr][0] = r->at[mx[j].node]; rest[nr][1] = ci; rest[nr][2] = fb; rest[nr][3] = mx[j].node; nr++;
     }
   }
+  free(own_bodies); free(own_nodes); free(oseqs); free(max_own); free(split); free(fseqs); free(fmxs);
   qsort(rest, (size_t)nr, sizeof *rest, lr_body_cmp);
   if (k + nr > vcap) v = sp_xrealloc(v, sizeof *v * (size_t)(k + nr));
-  for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2] };
+  for (int i = 0; i < nr; i++) v[k++] = (ElabBody){ rest[i][1], rest[i][2], rest[i][3] };
   free(rest);
   *n = k;
   return v;
 }
 
+static void lr_mix_stmt_index(LrClass *k) {
+  if (k->mix_idx_n == k->nmix && k->mix_head) return;
+  int b = 16;
+  while (b < k->nmix * 2 && b < (1 << 24)) b <<= 1;
+  if (b != k->mix_buckets) {
+    free(k->mix_head);
+    k->mix_head = sp_xmalloc(sizeof(int) * (size_t)b);
+    k->mix_buckets = b;
+  }
+  for (int i = 0; i < b; i++) k->mix_head[i] = -1;
+  free(k->mix_next);
+  k->mix_next = k->nmix ? sp_xmalloc(sizeof(int) * (size_t)k->nmix) : NULL;
+  for (int i = k->nmix - 1; i >= 0; i--) {
+    unsigned h = ((unsigned)k->mix[i].node * 2654435761u) & (unsigned)(b - 1);
+    k->mix_next[i] = k->mix_head[h];
+    k->mix_head[h] = i;
+  }
+  k->mix_idx_n = k->nmix;
+}
+
+int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || k->nmix == 0 || stmt < 0) return -1;
+  lr_mix_stmt_index(k);
+  unsigned h = ((unsigned)stmt * 2654435761u) & (unsigned)(k->mix_buckets - 1);
+  for (int i = k->mix_head[h]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
+int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx) {
+  LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || idx < 0 || idx >= k->nmix) return -1;
+  lr_mix_stmt_index(k);
+  int stmt = k->mix[idx].node;
+  for (int i = k->mix_next[idx]; i >= 0; i = k->mix_next[i])
+    if (k->mix[i].node == stmt) return i;
+  return -1;
+}
+
 /* The frame of class cls's record-taken mixins (mixin_by_record) whose
    statements are in list body, or -1 */
-int elab_foreign_mixin_open(Compiler *c, int cls, int body) {
+int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, cls, &nmx);
-  for (int i = 0; i < nmx; i++)
+  for (int i = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, cls, only_stmt) : 0;
+       i >= 0 && i < nmx;
+       i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
     if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
 }
@@ -23634,33 +24393,222 @@ static int lr_md_step(Compiler *c, int cur, const char *m, int mask, LoadPoint p
   }
   return -2;
 }
-/* Check only LR_MAIN's top-level `include` mixins (used after Object's own
-   table already consulted main's own entries via lr_table_twin, so a removal on
-   Object is never bypassed by restarting at LR_MAIN's own table). */
-static int lr_md_main_includes(Compiler *c, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+typedef struct {
+  int *v;
+  int n, cap;
+} LrMdList;
+
+static int lr_md_list_has(const LrMdList *l, int cls) {
+  for (int i = 0; i < l->n; i++)
+    if (l->v[i] == cls) return 1;
+  return 0;
+}
+
+static int lr_md_list_append_dedup(LrMdList *dst, const int *seg, int nseg, int skip_cls, int lim) {
+  for (int i = 0; i < nseg; i++) {
+    int cls = seg[i];
+    if (cls == skip_cls || lr_md_list_has(dst, cls)) continue;
+    if (dst->n >= lim) return 0;
+    if (dst->n >= dst->cap) {
+      int ncap = dst->cap ? dst->cap * 2 : 16;
+      dst->v = sp_xrealloc(dst->v, sizeof(int) * (size_t)ncap);
+      dst->cap = ncap;
+    }
+    dst->v[dst->n++] = cls;
+  }
+  return 1;
+}
+
+/* Prepend elements of `seg[0..nseg-1]` not already in `dst` (or `skip_cls`) to
+   the front of `dst`, preserving their relative order — matching CRuby's
+   `Module#include` (`include_modules_at`). */
+static int lr_md_list_prepend_dedup(LrMdList *dst, const int *seg, int nseg, int skip_cls, int lim) {
+  int add[128], nadd = 0;
+  for (int i = 0; i < nseg; i++) {
+    int cls = seg[i];
+    if (cls == skip_cls || lr_md_list_has(dst, cls)) continue;
+    int dup = 0;
+    for (int j = 0; j < nadd; j++) if (add[j] == cls) { dup = 1; break; }
+    if (dup) continue;
+    if (nadd >= 128 || dst->n + nadd >= lim) return 0;
+    add[nadd++] = cls;
+  }
+  if (nadd == 0) return 1;
+  if (dst->n + nadd > dst->cap) {
+    int ncap = dst->cap ? dst->cap * 2 : 16;
+    while (ncap < dst->n + nadd) ncap *= 2;
+    dst->v = sp_xrealloc(dst->v, sizeof(int) * (size_t)ncap);
+    dst->cap = ncap;
+  }
+  if (dst->n > 0) memmove(dst->v + nadd, dst->v, sizeof(int) * (size_t)dst->n);
+  memcpy(dst->v, add, sizeof(int) * (size_t)nadd);
+  dst->n += nadd;
+  return 1;
+}
+
+/* Build module `mod`'s linearized ancestor segment (`prepends -> mod -> includes`)
+   at load point `p` in exact CRuby deduplication order. Returns 0 if any active
+   mixin is conditional, unresolved, post-inclusion, or too deep. */
+static int lr_md_collect_mod_chain(Compiler *c, int mod, LoadPoint p, int parent_mix_node,
+                                   int skip_cls, LrMdList *out, int depth) {
+  if (depth > 32) return 0;
+  if (mod < LR_MAIN) {
+    if (!lr_builtin_mod_id(mod)) return 0;
+    return lr_md_list_prepend_dedup(out, &mod, 1, skip_cls, 128);
+  }
+  LrClass *k = lr_class(c->lrec, mod);
+  LrMdList pre = {0}, inc = {0};
+  int ok = 1;
+  for (int i = 0; ok && k && i < k->nmix; i++) {
+    LrMixin *mx = &k->mix[i];
+    if (mx->kind != LR_PREPEND && mx->kind != LR_INCLUDE) continue;
+    int mb = lr_mixed_before(c, mx, p, 0, elab_mixin_may(c, mx));
+    if (mb == ELAB_NO) continue;
+    if (mb != ELAB_YES) { ok = 0; break; }
+    if (parent_mix_node >= 0 && elab_order(c, mx->node, parent_mix_node) != PROG_BEFORE) { ok = 0; break; }
+    int mc = lr_mixin_class(c, mx);
+    if (mc == LR_UNKNOWN_CLASS) { ok = 0; break; }
+    LrMdList sub = {0};
+    if (!lr_md_collect_mod_chain(c, mc, p, mx->node, skip_cls, &sub, depth + 1)) {
+      free(sub.v); ok = 0; break;
+    }
+    if (mx->kind == LR_PREPEND) {
+      if (!lr_md_list_prepend_dedup(&pre, sub.v, sub.n, mod, 128)) ok = 0;
+    } else {
+      if (!lr_md_list_prepend_dedup(&inc, sub.v, sub.n, mod, 128)) ok = 0;
+    }
+    free(sub.v);
+  }
+  if (ok) {
+    LrMdList comb = {0};
+    ok = lr_md_list_append_dedup(&comb, pre.v, pre.n, skip_cls, 128) &&
+         lr_md_list_append_dedup(&comb, &mod, 1, skip_cls, 128) &&
+         lr_md_list_append_dedup(&comb, inc.v, inc.n, skip_cls, 128) &&
+         lr_md_list_prepend_dedup(out, comb.v, comb.n, skip_cls, 128);
+    free(comb.v);
+  }
+  free(pre.v);
+  free(inc.v);
+  return ok;
+}
+
+/* Check Object's and LR_MAIN's `include` mixins merged in forward execution
+   order with CRuby first-insertion module deduplication, so shared transitive
+   modules (e.g. `class Object; include X; include A; end; include B` where `B`
+   includes `X`) preserve `X`'s position behind `A`. */
+static int lr_md_object_includes(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+  (void)depth;
   if (lr_opaque_may_define_before(c, LR_MAIN, m, p) || lr_md_mixins_opaque_before(c, LR_MAIN, m, p)) return -1;
+  if (oc >= 0 && (lr_opaque_may_define_before(c, oc, m, p) || lr_md_mixins_opaque_before(c, oc, m, p))) return -1;
+  LrClass *ko = oc >= 0 ? lr_class(c->lrec, oc) : NULL;
   LrClass *km = lr_class(c->lrec, LR_MAIN);
-  for (int i = km ? km->nmix - 1 : -1; i >= 0; i--) {
-    if (km->mix[i].kind != LR_INCLUDE) continue;
-    const LrDef *d = NULL;
-    int unsure = 0;
-    int o = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 0, &d, depth, &unsure, LR_MIXIN_STOPS);
-    if (o == ELAB_UNKNOWN || unsure) return -1;
-    if (o == LR_STOP) return (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0;
-    if (o == ELAB_YES) {
-      if (!lr_md_def_sure(c, d, p)) return -1;
-      if (*vis_over >= 0) return lr_md_vis_match(*vis_over, mask);
-      const LrDef *vd = NULL;
-      int vunsure = 0;
-      int vo = lr_search_mix(c, LR_MAIN, 0, km, i, m, -1, p, 0, 1, &vd, depth, &vunsure, LR_MIXIN_STOPS);
-      if (vo != ELAB_YES || vunsure || !vd) return -1;
-      if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
-        if (vd != d || !lr_md_def_sure(c, vd, p)) return -1;
-      }
-      return lr_md_vis_match(vd->vis, mask);
+  typedef struct { LrMixin *mx; } ObjInc;
+  ObjInc incs[128];
+  int ninc = 0;
+  for (int side = 0; side < 2; side++) {
+    LrClass *ks = side == 0 ? ko : km;
+    for (int i = 0; ks && i < ks->nmix; i++) {
+      LrMixin *mx = &ks->mix[i];
+      if (mx->kind != LR_INCLUDE) continue;
+      int mb = lr_mixed_before(c, mx, p, 0, elab_mixin_may(c, mx));
+      if (mb == ELAB_NO) continue;
+      if (mb != ELAB_YES || ninc >= 128) return -1;
+      incs[ninc++].mx = mx;
     }
   }
-  return -2;
+  if (ninc == 0) return -2;
+  /* Sort active includes into forward execution order. */
+  for (int i = 1; i < ninc; i++) {
+    ObjInc cur = incs[i];
+    int j = i - 1;
+    while (j >= 0) {
+      int ord = elab_order(c, incs[j].mx->node, cur.mx->node);
+      if (ord == PROG_BEFORE) break;
+      if (ord != PROG_AFTER) return -1;
+      incs[j + 1] = incs[j];
+      j--;
+    }
+    incs[j + 1] = cur;
+  }
+  /* Replay includes in forward order with CRuby deduplication (Kernel is
+     already in Object's core ancestor tail and is skipped here). */
+  int kc = lr_core(c->lrec, CORE_KERNEL);
+  LrMdList anc = {0};
+  for (int i = 0; i < ninc; i++) {
+    int mc = lr_mixin_class(c, incs[i].mx);
+    if (mc == LR_UNKNOWN_CLASS ||
+        !lr_md_collect_mod_chain(c, mc, p, incs[i].mx->node, kc, &anc, 0)) {
+      free(anc.v);
+      return -1;
+    }
+  }
+  int res = -2;
+  for (int i = 0; i < anc.n; i++) {
+    int mc = anc.v[i];
+    if (mc < LR_MAIN) {
+      if (!lr_builtin_mixin_lacks(lr_builtin_mixin_name(mc), m)) { res = -1; break; }
+      continue;
+    }
+    if (lr_opaque_may_define_before(c, mc, m, p)) { res = -1; break; }
+    const LrDef *d = NULL;
+    int unsure = 0;
+    int o = lr_search_own(c, mc, 0, m, p, 0, 0, &d, &unsure, 0);
+    if (o == ELAB_UNKNOWN || unsure) { res = -1; break; }
+    if (o == LR_STOP) { res = (!d || lr_may_not_have_run(c, d, p)) ? -1 : 0; break; }
+    if (o == ELAB_NO && d && d->kind == LR_REMOVE && lr_may_not_have_run(c, d, p)) { res = -1; break; }
+    if (o == ELAB_YES) {
+      if (!lr_md_def_sure(c, d, p)) { res = -1; break; }
+      if (*vis_over >= 0) { res = lr_md_vis_match(*vis_over, mask); break; }
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_own(c, mc, 0, m, p, 0, 1, &vd, &vunsure, 0);
+      if (vo != ELAB_YES || vunsure || !vd) { res = -1; break; }
+      if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) {
+        if (vd != d || !lr_md_def_sure(c, vd, p)) { res = -1; break; }
+      }
+      res = lr_md_vis_match(vd->vis, mask);
+      break;
+    }
+    if (*vis_over < 0) {
+      const LrDef *vd = NULL;
+      int vunsure = 0;
+      int vo = lr_search_own(c, mc, 0, m, p, 0, 1, &vd, &vunsure, 0);
+      if (vo == ELAB_UNKNOWN || vunsure) { res = -1; break; }
+      if (vo == ELAB_YES && vd && vd->kind == LR_VIS) {
+        if (lr_word_gated(c, vd) || lr_may_not_have_run(c, vd, p)) { res = -1; break; }
+        *vis_over = vd->vis;
+      }
+    }
+  }
+  free(anc.v);
+  return res;
+}
+/* Combined Object + LR_MAIN step: checks Object's prepends and combined own
+   table (oc merged with LR_MAIN via lr_table_twin), then core Object's own
+   table (unless removed), then Object's and LR_MAIN's includes merged in
+   reverse execution order. */
+static int lr_md_object_step(Compiler *c, int oc, const char *m, int mask, LoadPoint p, int depth, int *vis_over) {
+  if (lr_opaque_may_define_before(c, LR_MAIN, m, p)) return -1;
+  int owner = oc >= 0 ? oc : LR_MAIN;
+  int st = lr_md_step(c, owner, m, mask, p, depth, LR_SHADOW, vis_over);
+  if (st != -2) return st;
+  int removed = 0;
+  {
+    const LrDef *od = NULL;
+    int ounsure = 0;
+    int oo = lr_search_own(c, owner, 0, m, p, 0, 0, &od, &ounsure, 0);
+    if (oo == ELAB_UNKNOWN || ounsure) return -1;
+    if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
+      if (lr_may_not_have_run(c, od, p)) return -1;
+      removed = 1;
+    }
+  }
+  if (!removed) {
+    if (core_method_undefined("Object", m)) return *vis_over >= 0 ? -1 : 0;
+    int bv = core_method_vis("Object", m, 0, NULL);
+    if (bv > 0) return *vis_over >= 0 ? lr_md_vis_match(*vis_over, mask) : lr_md_core_match(bv, mask);
+  }
+  return lr_md_object_includes(c, oc, m, mask, p, depth, vis_over);
 }
 /* Check whether cls's singleton lookup for predicate `pn` (*_method_defined?)
    is completely untouched before p — returning 0 if any program def, alias,
@@ -23775,24 +24723,184 @@ static int lr_md_core_step(Compiler *c, int cur, const char *bname, const char *
   }
   return lr_md_step(c, cur, m, mask, p, depth, extra, vis_over);
 }
-/* Is the load record's registration walk currently running? */
-int elab_in_walk(const Compiler *c) {
-  return c && c->lrec && c->lrec->walk != NULL;
+/* Does the statement at `node` sit in a body that can repeat (loop, iterator
+   block, or begin with rescue/retry), matching elab_fold_md_guard? */
+int elab_point_repeats(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r) return 0;
+  LoadPoint p = elab_point_of(c, node);
+  if (p.region < 0 || p.seq < 0 || p.seq >= r->nst) return 0;
+  return lr_stmt_repeats(r, c->nt, p);
+}
+/* The LoadNode in the requiring file that entered file `f` during the walk
+   (site_load[f] for a site-placed require, else its root's `load_by`). */
+static int elab_walk_file_entry(Compiler *c, LoadRecord *r, int f) {
+  if (f <= 0) return -1;
+  if (f < r->nsite_load && r->site_load[f] >= 0) return r->site_load[f];
+  int root = f < nt_nroots(c->nt) ? nt_root(c->nt, f) : -1;
+  return root >= 0 ? (int)nt_int(c->nt, root, "load_by", -1) : -1;
+}
+/* Climb one step from `a` toward the root of `region`, crossing from an
+   entered file's ProgramNode to the LoadNode in the requiring file that
+   entered it in the same region. */
+static int elab_walk_up(Compiler *c, LoadRecord *r, const int *par, int a, int region) {
+  if (a < 0) return -1;
+  int p = par[a];
+  if (p >= 0) return p;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, a) != NK_ProgramNode) return -1;
+  int nroots = nt_nroots(nt);
+  for (int f = 1; f < nroots; f++) {
+    if (nt_root(nt, f) != a) continue;
+    if (!r->walk->entered[f]) return -1;
+    int entry = elab_walk_file_entry(c, r, f);
+    int er = entry;
+    while (er >= 0 && (er >= r->n || r->at[er] < 0)) er = par[er];
+    if (er < 0 || r->st[r->at[er]].region != region) return -1;
+    return entry;
+  }
+  return -1;
+}
+/* During the registration walk (r->walk != NULL), is `node` definitely an
+   unvisited statement strictly after `before_p` (either later in an already-
+   entered file's statement list, or inside an unentered non-deferred file
+   placed in region 0), rather than a subexpression of an already-visited
+   statement or a node in an unentered deferred file (such as a file required
+   from a method body)? */
+int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (cur < r->n && r->at[cur] >= 0) {
+      int e = r->at[cur];
+      if (e >= r->frontier) return 1;
+      /* `cur` was already visited before the frontier. `node` is strictly
+         after `before_p` only if they share an enclosing StatementsNode under
+         `cur` (climbing across file-entry LoadNodes from `before_p.node`)
+         where `node`'s statement has a strictly larger index than
+         `before_p.node`'s statement (not e.g. in an enclosing `if` predicate
+         or a BEGIN block). */
+      int b = before_p.node;
+      if (b < 0) return 0;
+      int shared = 0;
+      for (int a = elab_walk_up(c, r, par, b, before_p.region), d = 0; a >= 0 && d < 512;
+           a = elab_walk_up(c, r, par, a, before_p.region), d++)
+        if (a == cur) { shared = 1; break; }
+      /* `before_p` in another file, entered through a statement of this file's top level that is still running (a
+         `require`): a top-level statement after the last one the walk has visited has not run yet, nor has a def in
+         it (#14625) */
+      if (!shared && nt_kind(nt, cur) == NK_StatementsNode && par[cur] >= 0 && nt_kind(nt, par[cur]) == NK_ProgramNode) {
+        int child = -1;
+        for (int a = node; a >= 0 && a != cur; a = par[a]) child = a;
+        int bn = 0, ni = -1, last = -1;
+        const int *bb = nt_arr(nt, cur, "body", &bn);
+        for (int i = 0; bb && i < bn; i++) {
+          if (bb[i] == child) ni = i;
+          if (bb[i] < r->n && r->at[bb[i]] >= 0) last = i;
+        }
+        return last >= 0 && ni > last;
+      }
+      if (!shared) return 0;
+      for (int a = node, ap = -1; a >= 0; ap = a, a = par[a]) {
+        if (nt_kind(nt, a) == NK_StatementsNode && ap >= 0 && nt_kind(nt, ap) != NK_PreExecutionNode) {
+          for (int ba = b, bap = -1, d = 0; ba >= 0 && d < 512;
+               bap = ba, ba = elab_walk_up(c, r, par, ba, before_p.region), d++) {
+            if (ba == a && bap >= 0) {
+              int bn = 0;
+              const int *bb = nt_arr(nt, a, "body", &bn);
+              int ni = -1, bi = -1;
+              for (int i = 0; bb && i < bn; i++) {
+                if (bb[i] == ap) ni = i;
+                if (bb[i] == bap) bi = i;
+              }
+              return ni > bi && bi >= 0;
+            }
+            if (ba == cur) break;
+          }
+        }
+        if (a == cur) break;
+      }
+      return 0;
+    }
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return before_p.region == 0 && !r->walk->entered[f] && !prog_load_deferred(c, f);
+      return 0;
+    }
+  }
+  return 0;
+}
+/* During the registration walk (r->walk != NULL), does `node` live in a file
+   that has not been entered yet and whose load is deferred/unplaced (e.g. a
+   file required from a method body)? */
+int elab_node_in_unentered_deferred_file(Compiler *c, int node) {
+  LoadRecord *r = c && c->lrec ? c->lrec : NULL;
+  if (!r || !r->walk || node < 0) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return 0;
+  for (int cur = node; cur >= 0; cur = par[cur]) {
+    if (nt_kind(nt, cur) == NK_ProgramNode) {
+      int nroots = nt_nroots(nt);
+      for (int f = 0; f < nroots; f++)
+        if (nt_root(nt, f) == cur)
+          return !r->walk->entered[f] && prog_load_deferred(c, f);
+      return 0;
+    }
+  }
+  return 0;
 }
 /* Unconditional explicit visibility word (`public :puts`, `private :foo`, etc.)
-   recorded on `cls` or its program superclasses for instance method `name`,
-   ignoring `def` entries themselves. Returns SP_VIS_* or -1 for none. */
-int elab_explicit_vis_for_builtin(Compiler *c, int cls, const char *name) {
+   recorded on `cls` (or its program superclasses when `!own`) for instance
+   method `name` in effect at load point `p` (or program-wide when `p.region < 0`),
+   ignoring guarded `def` entries themselves. Returns SP_VIS_* or -1 for none/uncertain. */
+int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int own, LoadPoint p) {
   LoadRecord *r = c && c->lrec && c->lrec->recorded ? c->lrec : NULL;
   if (!r || cls < 0 || !name) return -1;
   for (int k = cls, d = 0; k >= 0 && d < 64; k = c->classes[k].parent, d++) {
     const LrHist *h = lr_hist(r, k, 0, name, 0);
     for (int i = h ? h->n - 1 : -1; i >= 0; i--) {
       const LrDef *v = &h->v[i];
+      if (v->absent) continue;
+      if (v->kind == LR_REMOVE || v->kind == LR_UNDEF) {
+        if (v->unplaced || v->body) return -1;
+        LoadPoint vp = elab_point_of(c, v->node);
+        if (vp.region < 0) return -1;
+        if (p.region >= 0 && elab_cmp(vp, p) == PROG_AFTER) continue;
+        if (p.region >= 0 && (elab_cmp(vp, p) != PROG_BEFORE || lr_may_not_have_run(c, v, p))) return -1;
+        if (p.region < 0 && v->may) return -1;
+        if (v->kind == LR_UNDEF) return -1;
+        break; /* remove_method clears earlier LR_VIS on this class; continue to parent */
+      }
+      if (v->kind == LR_DEF) {
+        if (!v->unplaced && !v->body && !v->may &&
+            !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
+            !nt_int(c->nt, v->node, "ver_in_md_guard", 0)) {
+          LoadPoint vp = elab_point_of(c, v->node);
+          if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))
+            return -1; /* unconditional program def supersedes ancestor LR_VIS */
+        }
+        continue;
+      }
       if (v->kind != LR_VIS) continue;
-      if (lr_word_gated(c, v)) return -1;
+      if (v->unplaced || v->body || lr_word_gated(c, v)) return -1;
+      LoadPoint vp = elab_point_of(c, v->node);
+      if (vp.region < 0) return -1;
+      if (p.region >= 0) {
+        int ord = elab_cmp(vp, p);
+        if (ord == PROG_AFTER) continue;
+        if (ord != PROG_BEFORE || lr_may_not_have_run(c, v, p)) return -1;
+      } else {
+        if (v->may) return -1;
+      }
       return v->vis;
     }
+    if (own) break;
   }
   return -1;
 }
@@ -23856,16 +24964,13 @@ static int lr_md_core_ancestors(Compiler *c, const char *bname, const char *m, i
     int slot = builtin_core_class_slot(cur);
     int aci = slot >= 0 ? comp_core_class(c, slot) : -1;
     if (aci < 0 && slot == CORE_CLASS) aci = comp_core_class(c, CORE_CLASS_REOPEN);
+    if (slot == CORE_OBJECT) {
+      int st = lr_md_object_step(c, aci, m, mask, p, 0, vis_over);
+      if (st != -2) return st;
+      continue;
+    }
     if (aci >= 0) {
       int st = lr_md_core_step(c, aci, cur, m, mask, p, 0, 0, vis_over);
-      if (st != -2) return st;
-      if (slot == CORE_OBJECT) {
-        st = lr_md_main_includes(c, m, mask, p, 0, vis_over);
-        if (st != -2) return st;
-      }
-      continue;
-    } else if (slot == CORE_OBJECT) {
-      int st = lr_md_core_step(c, LR_MAIN, cur, m, mask, p, 0, 0, vis_over);
       if (st != -2) return st;
       continue;
     }
@@ -23967,52 +25072,8 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     if (depth > lr_chain_bound(c) || cur < LR_MAIN) return -1;
     if (cur == oc) obj_seen = 1;
     if (cur == LR_MAIN || cur == oc) {
-      int st;
-      if (cur == LR_MAIN) {
-        /* Check main's own table and Object's prepends/own before core Object,
-           then main's and Object's includes. */
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, LR_SHADOW, &vis_over);
-        if (st != -2) return st;
-        int removed = 0;
-        {
-          const LrDef *od = NULL; int ounsure = 0;
-          int oo = lr_search_own(c, LR_MAIN, 0, m, p, 0, 0, &od, &ounsure, 0);
-          if (oo == ELAB_UNKNOWN || ounsure) return -1;
-          if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-            if (lr_may_not_have_run(c, od, p)) return -1;
-            removed = 1;
-          }
-        }
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN | LR_SHADOW, &vis_over);
-          if (st != -2) return st;
-          if (!removed) {
-            const LrDef *od = NULL; int ounsure = 0;
-            int oo = lr_search_own(c, oc, 0, m, p, 0, 0, &od, &ounsure, LR_AFTER_MAIN);
-            if (oo == ELAB_UNKNOWN || ounsure) return -1;
-            if (oo == ELAB_NO && od && od->kind == LR_REMOVE) {
-              if (lr_may_not_have_run(c, od, p)) return -1;
-              removed = 1;
-            }
-          }
-        }
-        if (!removed) {
-          if (core_method_undefined("Object", m)) return vis_over >= 0 ? -1 : 0;
-          int bv = core_method_vis("Object", m, 0, NULL);
-          if (bv > 0) return vis_over >= 0 ? lr_md_vis_match(vis_over, mask) : lr_md_core_match(bv, mask);
-        }
-        st = lr_md_step(c, LR_MAIN, m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        if (oc >= 0 && !obj_seen) {
-          st = lr_md_step(c, oc, m, mask, p, depth, LR_AFTER_MAIN, &vis_over);
-          if (st != -2) return st;
-        }
-      } else {
-        st = lr_md_core_step(c, oc, "Object", m, mask, p, depth, 0, &vis_over);
-        if (st != -2) return st;
-        st = lr_md_main_includes(c, m, mask, p, depth, &vis_over);
-        if (st != -2) return st;
-      }
+      int st = lr_md_object_step(c, oc, m, mask, p, depth, &vis_over);
+      if (st != -2) return st;
       return lr_md_core_ancestors(c, "Object", m, mask, p, 1, &vis_over);
     }
     if (cur == bc) {
@@ -24066,6 +25127,18 @@ static int lr_md_query(Compiler *c, int cls, const char *m, int mask, int inheri
     cur = oc >= 0 && !obj_seen ? oc : LR_MAIN;
   }
 }
+/* A guard the walk decided, what it keeps taken out, leaves the program:
+   each def and alias in what is left (an alias_method is a call) is marked
+   as one that never runs (lr_dropped), and the subtree blanked */
+static void elab_drop_branch(NodeTable *nt, int id) {
+  int n = 0, *ids = nt_subtree_ids(nt, &id, 1, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, ids[i]);
+    if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_CallNode) nt_node_set_int(nt, ids[i], "guard_dropped", 1);
+  }
+  free(ids);
+  nt_subtree_blank(nt, id);
+}
 int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -24090,7 +25163,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   }
   const BuiltinClass *tbc = tcls < 0 && tcore >= 0 ? builtin_class_at(tcore) : NULL;
   if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, tbc ? tbc->name : NULL, md.pred, p)) return -1;
-  if (md.has_bang && !lr_bang_untouched(c, p)) return -1;
+  if (md.has_bang && (!lr_bang_untouched(c, p) || md_has_pending_body_mutator(c, "!", NULL, p))) return -1;
   if (md_has_pending_body_mutator(c, md.method, md.pred, p)) return -1;
   int ans = -1;
   if (tcls >= 0) {
@@ -24118,7 +25191,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     free(out);
     nt_node_set_ref(nt, id, "subsequent", -1);
     elab_walk_replace(c, id, elsif);
-    nt_subtree_blank(nt, id);
+    elab_drop_branch(nt, id);
     return elsif;
   }
   int take = take_then ? md.then_body
@@ -24138,7 +25211,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
     nt_node_set_arr(nt, list, "body", out, bn);
     free(out);
     elab_walk_replace(c, id, niln);
-    nt_subtree_blank(nt, id);
+    elab_drop_branch(nt, id);
     return niln;
   }
   int first = ss[0];
@@ -24152,7 +25225,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   else nt_node_set_ref(nt, md.else_clause, "statements", -1);
   nt_node_set_arr(nt, take, "body", NULL, 0);
   elab_walk_replace(c, id, first);
-  nt_subtree_blank(nt, id);
+  elab_drop_branch(nt, id);
   return first;
 }
 static void lr_sup_out(LrSup *s, int **reach, int *nreach, int *reader, int *opaque) {

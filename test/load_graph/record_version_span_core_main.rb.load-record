@@ -23,7 +23,7 @@ r0 #19 f0 ClassNode Integer line 47
 r0 #21 f0 ClassNode Fizz line 51
   r0 #22 f0 DefNode ring line 52
 r0 #23 f0 CallNode puts line 55
-r0 #24 f0 DefNode __int_ring__0 line 48
+r0 #24 f0 DefNode __int_ring__0 line 16
 r0 #25 f0 DefNode __int_ring__1 line 48
 r0 #26 f0 DefNode __int_ring__2 line 48
 class Chime: body#1
@@ -55,6 +55,6 @@ extent def divide line 23: from=#10 sure=never count=many kept=no
 extent def ring line 44: from=#10 sure=never count=many kept=no
 extent def ring line 48: from=#10 sure=never count=many kept=no
 extent def ring line 52: from=#23 sure=never count=many kept=no
-extent def __int_ring__0 line 48: from=never sure=never count=zero kept=no
+extent def __int_ring__0 line 16: from=never sure=never count=zero kept=no
 extent def __int_ring__1 line 48: from=never sure=never count=zero kept=no
 extent def __int_ring__2 line 48: from=never sure=never count=zero kept=no

@@ -354,7 +354,8 @@ const char *sp_re_post_match(void) {
 void sp_re_check_subject(const char *str) { sp_str_check_valid(str); }
 sp_int sp_re_match(mrb_regexp_pattern *pat, const char *str) {SP_GC_ROOT_STR(str);
   sp_re_check_subject(str);
-  if (!str) return -1;
+  /* nil is no match, and clears $~ as one (CRuby's reg_match_pos) */
+  if (!str) { sp_re_clear_last_match(); return -1; }
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int ncaps = 32, at;
   /* the start of the attempt, which is group 0's but for a \K: `=~`
@@ -1605,7 +1606,8 @@ static sp_MatchData *sp_md_alloc(int pairs) {
 }
 sp_MatchData *sp_re_matchdata(mrb_regexp_pattern *pat, const char *str) {SP_GC_ROOT_STR(str);
   sp_re_check_subject(str);
-  if (!str) return NULL;   /* Regexp#match(nil) is nil, not a walk off NULL (#3633) */
+  /* Regexp#match(nil) is nil, not a walk off NULL (#3633), and clears $~ */
+  if (!str) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
   int64_t slen = (int64_t)sp_str_byte_len(str);
   int caps[64];
   int n = spinel_re_exec(pat, str, slen, 0, caps, 64, sp_str_is_binary(str));
@@ -1629,7 +1631,7 @@ sp_MatchData *sp_re_matchdata(mrb_regexp_pattern *pat, const char *str) {SP_GC_R
 /* String#match(/re/, pos) -- pos is a codepoint index (CRuby semantics). */
 sp_MatchData *sp_re_matchdata_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos) {SP_GC_ROOT_STR(str);
   sp_re_check_subject(str);
-  if (!str) return NULL;
+  if (!str) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
   sp_int cl = sp_str_length(str);
   if (cpos < 0) cpos += cl;
   if (cpos < 0 || cpos > cl) { if (sp_re_track_last) sp_re_clear_last_match(); return NULL; }
@@ -1929,6 +1931,21 @@ void sp_re_default_error_handler(const char *msg) {SP_GC_ROOT_STR(msg);
     msg = buf;
   }
   sp_raise_cls("RegexpError", msg);
+}
+
+mrb_regexp_pattern *sp_re_lit_compile(mrb_regexp_pattern **slot,
+                                      const char *src, int len, int flg) {
+  mrb_regexp_pattern *p = re_compile(src, (int64_t)len, (uint32_t)flg);
+#ifdef SP_THREADS
+  mrb_regexp_pattern *exp = NULL;
+  if (!SP_ATOMIC_CAS(slot, &exp, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+    re_free(p);
+    return exp;
+  }
+#else
+  *slot = p;
+#endif
+  return p;
 }
 
 /* The hash of a pattern's source. The source is the engine's own malloc'd

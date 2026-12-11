@@ -1,0 +1,6 @@
+[package]
+name = "logq"
+version = "0.1.0"
+
+[fluxpinel]
+native_root = "lib/logq.rb"

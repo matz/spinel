@@ -31,9 +31,6 @@ module Fluxpinel
   module Xpin
     class Compile
       USAGE = "compile FILE [-o OUT]"
-      # the name of the program in the binary: /@fluxpinel/app/...
-      APP = "app"
-      EMBED_ROOT = "/@fluxpinel"
       # A line of spinel about a place of the program: `spinel: FILE:LINE:
       # TEXT` on its stderr (docs/limitations.md of spinel). FILE can have
       # a colon. Such a line is a place that spinel refuses, with two
@@ -123,13 +120,11 @@ module Fluxpinel
 
       def with_interpreter(file, out)
         File.write(@log, "")
-        main = File.realpath(at(file))
-        files = sources(file, main)
-        base = base_of(files)
-        pairs = files.flat_map { |f| ["#{APP}/#{f.delete_prefix(base)}", f] }
-        tool("embed_gen.rb", "packages=#{@kit.packages}", "builtins=#{@kit.builtins}", "lib=#{@kit.lib}",
-             "--file", *pairs, to: "embed.inc")
-        fresh(out) { |path| link("#{EMBED_ROOT}/#{APP}/#{main.delete_prefix(base)}", file, path) }
+        graph = File.join(@work, "load.graph")
+        sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " > #{graph.shellescape}")
+        program = Program.new(@kit, File.realpath(at(file)), File.read(graph))
+        tool("embed_gen.rb", *program.table, to: "embed.inc")
+        fresh(out) { |path| link(program, file, path) }
       end
 
       # Gives a path for the link, and then gives the binary its name in
@@ -148,49 +143,18 @@ module Fluxpinel
         raise Failure, "cannot write the binary #{out}: #{e.message.sub(/ @ .*\z/m, '')}"
       end
 
-      # The files of the program, as real paths: the main file and each
-      # file that it requires, as spinel resolves the requires
-      # (--dump-load-graph: a line `file N PATH` for each one). The list is
-      # from the requires alone, so a file that only an `eval` uses is in
-      # it. A library of spinel is not a file of the program: the binary
-      # has the Ruby files of the libraries on its own.
-      def sources(file, main)
-        graph = File.join(@work, "load.graph")
-        sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " > #{graph.shellescape}")
-        libraries = [@kit.packages, @kit.builtins, @kit.lib, @kit.kernel]
-                    .select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" }
-        found = File.readlines(graph, chomp: true).filter_map { |l| l[/\Afile \d+ (.+)\z/, 1] }
-                    .select { |f| File.file?(f) }.map { |f| File.realpath(f) }
-        ([main] + found.reject { |f| libraries.any? { |d| f.start_with?(d) } }).uniq.sort
-      end
-
-      # the directory that holds each file, with its last /
-      def base_of(files)
-        dir = File.dirname(files.first)
-        dir = File.dirname(dir) until dir == "/" || files.all? { |f| f.start_with?(dir + "/") }
-        dir == "/" ? dir : dir + "/"
-      end
-
-      # The binary: Fluxpinel with the table of the files. The paths of the
-      # libraries are those of the table, so the binary reads no file of
-      # the kit, and it has no build kit of its own.
+      # The binary: Fluxpinel with the table of the files of the program
+      # (program.rb). name is the path of the main file as the user gave
+      # it.
       def link(program, name, binary)
         env = { "CPATH" => @kit.cpath, "LIBRARY_PATH" => @kit.library_path }.reject { |_, v| v.empty? }
-        dirs = { "FX_PACKAGES_DIR" => "packages", "FX_BUILTINS_DIR" => "builtins", "FX_LIB_DIR" => "lib" }
         line = [
           *env.map { |key, value| "#{key}=#{value.shellescape}" },
-          @kit.cc, "-I#{@work.shellescape}", @kit.cflags,
-          *dirs.flat_map { |macro, dir| ["-U#{macro}", define(macro, "#{EMBED_ROOT}/#{dir}")] },
-          "-UFX_KIT_CONF", "-DFX_EMBED", define("FX_PROGRAM", program), define("FX_PROGRAM_NAME", name),
+          @kit.cc, "-I#{@work.shellescape}", @kit.cflags, *program.defines(name),
           @kit.flags_of(@kit.off_flags), "-o #{binary.shellescape}", "#{@kit.src.shellescape}/main.c",
           @kit.flags_of(@kit.native_flags), @kit.libs
         ]
         sh(line.reject(&:empty?).join(" "))
-      end
-
-      # -DNAME="text", for the shell
-      def define(name, text)
-        "-D#{name}=#{text.inspect}".shellescape
       end
 
       def now

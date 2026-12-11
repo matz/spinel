@@ -33,6 +33,23 @@
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 mrb_regexp_pattern* re_compile(const char *pattern, int64_t len, uint32_t flags);
 void re_free(mrb_regexp_pattern *pat);
+
+/* Compile a regex literal on first use and cache it in *slot.
+   Under SP_THREADS, the fast path uses an acquire load and the slow path
+   publishes via CAS (freeing any racing duplicate) so every thread observes
+   the same Regexp object identity (`equal?`) without holding a lock across
+   re_compile. */
+SP_NOINLINE mrb_regexp_pattern *sp_re_lit_compile(mrb_regexp_pattern **slot,
+                                                  const char *src, int len, int flg);
+static inline mrb_regexp_pattern *sp_re_lit_get(mrb_regexp_pattern **slot,
+                                                const char *src, int len, int flg) {
+#ifdef SP_THREADS
+  mrb_regexp_pattern *p = SP_ATOMIC_LOAD(slot, __ATOMIC_ACQUIRE);
+#else
+  mrb_regexp_pattern *p = *slot;
+#endif
+  return SP_LIKELY(p != NULL) ? p : sp_re_lit_compile(slot, src, len, flg);
+}
 int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary);
 int spinel_re_exec_range(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary);
 /* spinel_re_exec that also answers where the matching attempt began, which a \K

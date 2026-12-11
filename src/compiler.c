@@ -6723,8 +6723,10 @@ int comp_kind_next(const Compiler *c, int id) {
    symbol or string spelling the name (define_method, a dynamic send,
    attr_reader; not the literal a retargeted send's name was), or a symbol
    built at run time, which may reach the call through include, extend
-   or a reopened Object or Kernel. Nor when it reads `$_` through a `print` with no arguments (a
-   symbol or string spelling `print` counts too), or through a unary `~`. Nor
+   or a reopened Object or Kernel. Nor when it may read `$_` through a
+   `print` of splats alone or a `print` it names as a symbol or a string (a
+   `print` with no arguments is given `$_`, and a `~` on a Regexp reads it
+   as `$_` does). Nor
    when it names BasicObject, whose instances have no Kernel#gets, unless the
    call's self is known to have Kernel (kernel_self: a send whose target is
    Kernel's function, cplan_send_kernel_fn): a bare call may run with one as
@@ -6765,17 +6767,11 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
       int splats_only = 1;
       for (int k = 0; k < ac; k++)
         if (nt_kind(nt, av[k]) != NK_SplatNode) splats_only = 0;
-      if (cn && sp_streq(cn, "print") && splats_only) found |= BGS_LAST;
-      /* `~re` is Regexp#~, a match against $_. `~5`, `~x` and `~self` are
-         Integer#~ (builtins/integer.rb spells the last in bit_length, so any
-         program that requires securerandom has one), and a bare gets beside
-         them is still ARGF's. Syntax only: a regexp literal, interpolated or
-         not, is the match; a Regexp held in a variable is not seen. */
-      if (cn && sp_streq(cn, "~") && ac == 0) {
-        int rcv = nt_ref(nt, i, "receiver");
-        if (rcv < 0 || nt_kind(nt, rcv) == NK_RegularExpressionNode ||
-            nt_kind(nt, rcv) == NK_InterpolatedRegularExpressionNode) found |= BGS_LAST;
-      }
+      /* a print of splats alone may print $_ (`print(*[])`); one with no
+         arguments is given $_ (desugar_print_last_line), and a ~ on a
+         Regexp reads it as `$_` does (desugar_gets_sets_lastline) */
+      if (cn && sp_streq(cn, "print") && splats_only && ac > 0) found |= BGS_LAST;
+      if (cn && sp_streq(cn, "~") && ac == 0 && nt_ref(nt, i, "receiver") < 0) found |= BGS_LAST;
     }
     if (v && sp_streq(v, "gets")) found |= BGS_OWN;
     if (v && sp_streq(v, "print")) found |= BGS_LAST;
@@ -7670,6 +7666,10 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   const char *u = comp_scope_user_name(s);
   /* (a define_method's copy an alias made keeps the name of the method it copies) */
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) != NK_DefNode && s->alias_of) return s->alias_of;
+  /* (the method a define_singleton_method makes in place of the module method it stands in answers that name,
+     dsm_memo_name) */
+  if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
+    return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
   const char *dn = nt_str(c->nt, s->def_node, "name");
   if (!dn) return u;
@@ -7909,6 +7909,11 @@ int allocate_on_own_class(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   /* (a class method `allocate` of the program's own answers the call) */
   if (cplan_own_allocate(c, id, cid)) return -1;
+  /* (self in a reopened builtin's instance method is the builtin's boxed
+     value, or a subclass's, with no struct of the reopening's: its
+     `self.class` is a class value, and so is self in its class method:
+     cplan_class_value_allocate) */
+  if (is_builtin_reopen(c->classes[cid].name)) return -1;
   if (s->is_cmethod) return (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) ? cid : -1;
   return self_class_base_ci(c, recv);
 }

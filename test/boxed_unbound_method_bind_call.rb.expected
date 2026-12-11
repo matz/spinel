@@ -1,0 +1,15 @@
+[:z, A, 1]
+[:z, B, 5]
+:w
+[TypeError, "bind argument must be an instance of A"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[NoMethodError, "undefined method 'bind_call' for an instance of Integer"]
+[:z, A, 2]
+"hi bob! from B"
+"hi amy? from A"
+6
+[NoMethodError, "undefined method 'bind_call' for an instance of String"]
+[NoMethodError, "undefined method 'bind_call' for an instance of Method"]
+4
+2
+[:w, [:z, B, 1]]

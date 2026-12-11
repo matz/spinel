@@ -7,4 +7,4 @@ version = "0.1.0"
 gauge = { path = "../pkg/gauge" }
 
 [fluxpinel]
-aot = "lib/aot.rb"
+native_root = "lib/aot.rb"

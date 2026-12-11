@@ -54,7 +54,7 @@ class Date
       end
 
       h = {}
-      if (m = RFC3339_RE.match(string))
+      if (m = /\A\s*(-?\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[-+]\d{2}:\d{2})\s*\z/i.match(string))
         h[:year]  = m[1].to_i
         h[:mon]   = m[2].to_i
         h[:mday]  = m[3].to_i
@@ -103,10 +103,10 @@ class Date
         sc = StringScanner.new(string.dup)
         if sc.scan(/([A-Za-z]{3}), (\d{2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) (GMT)\z/i)
           wkey = compute_3key(sc[1])
-          wday_info = ABBR_DAY_3KEY[wkey]
+          wday_info = Date.__send__(:sp_abbr_day_3key)[wkey]
           if wday_info
             mkey = compute_3key(sc[3])
-            mon_info = ABBR_MONTH_3KEY[mkey]
+            mon_info = Date.__send__(:sp_abbr_month_3key)[mkey]
             if mon_info
               return {
                 wday: wday_info[0], mday: sc[2].to_i, mon: mon_info[0],
@@ -119,20 +119,20 @@ class Date
       end
 
       h = {}
-      if (m = HTTPDATE_TYPE1_RE.match(string))
-        h[:wday]   = ABBR_DAY_NUM[m[1].downcase]
+      if (m = /\A\s*(sun|mon|tue|wed|thu|fri|sat)\s*,\s+(\d{2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(-?\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z/i.match(string))
+        h[:wday]   = Date.__send__(:sp_abbr_day_num)[m[1].downcase]
         h[:mday]   = m[2].to_i
-        h[:mon]    = ABBR_MONTH_NUM[m[3].downcase]
+        h[:mon]    = Date.__send__(:sp_abbr_month_num)[m[3].downcase]
         h[:year]   = m[4].to_i
         h[:hour]   = m[5].to_i
         h[:min]    = m[6].to_i
         h[:sec]    = m[7].to_i
         h[:zone]   = m[8]
         h[:offset] = 0
-      elsif (m = HTTPDATE_TYPE2_RE.match(string))
-        h[:wday]   = HTTPDATE_FULL_WDAY[m[1].downcase]
+      elsif (m = /\A\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s*,\s+(\d{2})\s*-\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s*-\s*(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\s+(gmt)\s*\z/i.match(string))
+        h[:wday]   = Date.__send__(:sp_httpdate_full_wday)[m[1].downcase]
         h[:mday]   = m[2].to_i
-        h[:mon]    = ABBR_MONTH_NUM[m[3].downcase]
+        h[:mon]    = Date.__send__(:sp_abbr_month_num)[m[3].downcase]
         y = m[4].to_i
         h[:year]   = y >= 69 ? y + 1900 : y + 2000
         h[:hour]   = m[5].to_i
@@ -140,9 +140,9 @@ class Date
         h[:sec]    = m[7].to_i
         h[:zone]   = m[8]
         h[:offset] = 0
-      elsif (m = HTTPDATE_TYPE3_RE.match(string))
-        h[:wday]   = ABBR_DAY_NUM[m[1].downcase]
-        h[:mon]    = ABBR_MONTH_NUM[m[2].downcase]
+      elsif (m = /\A\s*(sun|mon|tue|wed|thu|fri|sat)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})\s*\z/i.match(string))
+        h[:wday]   = Date.__send__(:sp_abbr_day_num)[m[1].downcase]
+        h[:mon]    = Date.__send__(:sp_abbr_month_num)[m[2].downcase]
         h[:mday]   = m[3].to_i
         h[:hour]   = m[4].to_i
         h[:min]    = m[5].to_i
@@ -184,10 +184,10 @@ class Date
         sc = StringScanner.new(string.dup)
         if sc.scan(/([A-Za-z]{3}), (\d{2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-]\d{4})\z/)
           wkey = compute_3key(sc[1])
-          wday_info = ABBR_DAY_3KEY[wkey]
+          wday_info = Date.__send__(:sp_abbr_day_3key)[wkey]
           if wday_info
             mkey = compute_3key(sc[3])
-            mon_info = ABBR_MONTH_3KEY[mkey]
+            mon_info = Date.__send__(:sp_abbr_month_3key)[mkey]
             if mon_info
               zone = sc[8]
               sign = zone[0] == '-' ? -1 : 1
@@ -206,10 +206,10 @@ class Date
       s = (string.include?("\r") || string.include?("\n") || string.include?("\0")) ?
           string.gsub(/[\r\n\0]+/, ' ') : string
       h = {}
-      if (m = RFC2822_RE.match(s))
-        h[:wday]   = ABBR_DAY_NUM[m[1].downcase] if m[1]
+      if (m = /\A\s*(?:(sun|mon|tue|wed|thu|fri|sat)\s*,\s+)?(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(-?\d{2,})\s+(\d{2}):(\d{2})(?::(\d{2}))?\s*([-+]\d{4}|ut|gmt|e[sd]t|c[sd]t|m[sd]t|p[sd]t|[a-ik-z])\s*\z/i.match(s))
+        h[:wday]   = Date.__send__(:sp_abbr_day_num)[m[1].downcase] if m[1]
         h[:mday]   = m[2].to_i
-        h[:mon]    = ABBR_MONTH_NUM[m[3].downcase]
+        h[:mon]    = Date.__send__(:sp_abbr_month_num)[m[3].downcase]
         y_s = m[4]
         y = y_s.to_i
         ylen = y_s[0] == '-' ? y_s.length - 1 : y_s.length
@@ -266,7 +266,7 @@ class Date
       end
 
       h = {}
-      if (m = XMLSCHEMA_DATETIME_RE.match(string))
+      if (m = /\A\s*(-?\d{4,})(?:-(\d{2})(?:-(\d{2}))?)?(?:t(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?)?(z|[-+]\d{2}:\d{2})?\s*\z/i.match(string))
         h[:year]  = m[1].to_i
         h[:mon]   = m[2].to_i if m[2]
         h[:mday]  = m[3].to_i if m[3]
@@ -275,13 +275,13 @@ class Date
         h[:sec]   = m[6].to_i if m[6]
         h[:sec_fraction] = parse_sec_fraction(m[7]) if m[7]
         parse_zone_and_offset(m[8], h) if m[8]
-      elsif (m = XMLSCHEMA_TIME_RE.match(string))
+      elsif (m = /\A\s*(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(z|[-+]\d{2}:\d{2})?\s*\z/i.match(string))
         h[:hour]  = m[1].to_i
         h[:min]   = m[2].to_i
         h[:sec]   = m[3].to_i
         h[:sec_fraction] = parse_sec_fraction(m[4]) if m[4]
         parse_zone_and_offset(m[5], h) if m[5]
-      elsif (m = XMLSCHEMA_TRUNC_RE.match(string))
+      elsif (m = /\A\s*(?:--(\d{2})(?:-(\d{2}))?|---(\d{2}))(z|[-+]\d{2}:\d{2})?\s*\z/i.match(string))
         if m[3]
           h[:mday] = m[3].to_i
         else
@@ -328,17 +328,41 @@ class Date
 
       h = {}
 
-      if (m = ISO8601_EXT_DATETIME_RE.match(string))
+      if (m = %r{\A\s*
+        (?:
+          ([-+]?\d{2,}|-)-(\d{2})?(?:-(\d{2}))?   |  # year-mon-mday or --mon-mday or ---mday
+          ([-+]?\d{2,})?-(\d{3})                    |  # year-yday
+          (\d{4}|\d{2})?-w(\d{2})(?:-(\d))?         |  # cwyear-wNN-D
+          -w-(\d)                                       # -w-D
+        )
+        (?:t
+          (\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?)?
+          (z|[-+]\d{2}(?::?\d{2})?)?
+        )?
+      \s*\z}xi.match(string))
         iso8601_ext_datetime(m, h)
-      elsif (m = ISO8601_BAS_DATETIME_RE.match(string))
+      elsif (m = %r{\A\s*
+        (?:
+          ([-+]?(?:\d{4}|\d{2})|--)(\d{2}|-)(\d{2})  |  # yyyymmdd / --mmdd / ----dd
+          ([-+]?(?:\d{4}|\d{2}))(\d{3})                 |  # yyyyddd
+          -(\d{3})                                        |  # -ddd
+          (\d{4}|\d{2})w(\d{2})(\d)                      |  # yyyywwwd
+          -w(\d{2})(\d)                                   |  # -wNN-D
+          -w-(\d)                                            # -w-D
+        )
+        (?:t?
+          (\d{2})(\d{2})(?:(\d{2})(?:[,.](\d+))?)?
+          (z|[-+]\d{2}(\d{2})?)?
+        )?
+      \s*\z}xi.match(string))
         iso8601_bas_datetime(m, h)
-      elsif (m = ISO8601_EXT_TIME_RE.match(string))
+      elsif (m = /\A\s*(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d+))?(z|[-+]\d{2}(?::?\d{2})?)?)?\s*\z/i.match(string))
         h[:hour] = m[1].to_i
         h[:min]  = m[2].to_i
         h[:sec]  = m[3].to_i if m[3]
         h[:sec_fraction] = parse_sec_fraction(m[4]) if m[4]
         parse_zone_and_offset(m[5], h) if m[5]
-      elsif (m = ISO8601_BAS_TIME_RE.match(string))
+      elsif (m = /\A\s*(\d{2})(\d{2})(?:(\d{2})(?:[,.](\d+))?(z|[-+]\d{2}(\d{2})?)?)?\s*\z/i.match(string))
         h[:hour] = m[1].to_i
         h[:min]  = m[2].to_i
         h[:sec]  = m[3].to_i if m[3]
@@ -377,7 +401,7 @@ class Date
       if string.length == 9
         sc = StringScanner.new(string.dup)
         if sc.scan(/([A-Za-z])(\d{2})\.(\d{2})\.(\d{2})\z/)
-          era_offset = JISX0301_ERA[sc[1].downcase]
+          era_offset = sp_jisx0301_era(sc[1].downcase)
           if era_offset
             return {
               year: sc[2].to_i + era_offset,
@@ -389,9 +413,9 @@ class Date
       end
 
       h = {}
-      if (m = JISX0301_RE.match(string))
+      if (m = /\A\s*([mtshr])?(\d{2})\.(\d{2})\.(\d{2})(?:t(?:(\d{2}):(\d{2})(?::(\d{2})(?:[,.](\d*))?)?(z|[-+]\d{2}(?::?\d{2})?)?)?)?\s*\z/i.match(string))
         era_char = m[1] ? m[1].downcase : 'h'
-        era_offset = JISX0301_ERA[era_char]
+        era_offset = sp_jisx0301_era(era_char)
         h[:year] = m[2].to_i + era_offset
         h[:mon]  = m[3].to_i
         h[:mday] = m[4].to_i
@@ -462,21 +486,21 @@ class Date
       end
 
       # Fast US: "Month DD, YYYY"
-      if (m = FAST_PARSE_US_RE.match(string))
-        mon = ABBR_MONTH_NUM[m[1].downcase]
+      if (m = /\A\s*([a-zA-Z]{3})[a-zA-Z]*\s+(\d{1,2})\s*,?\s*(\d{4})\s*\z/.match(string))
+        mon = Date.__send__(:sp_abbr_month_num)[m[1].downcase]
         return {year: m[3].to_i, mon: mon, mday: m[2].to_i} if mon
       end
 
       # Fast EU: "DD Month YYYY"
-      if (m = FAST_PARSE_EU_RE.match(string))
-        mon = ABBR_MONTH_NUM[m[2].downcase]
+      if (m = /\A\s*(\d{1,2})\s+([a-zA-Z]{3})[a-zA-Z]*\s+(\d{4})\s*\z/.match(string))
+        mon = Date.__send__(:sp_abbr_month_num)[m[2].downcase]
         return {year: m[3].to_i, mon: mon, mday: m[1].to_i} if mon
       end
 
       # Fast RFC2822-like: "Dow, DD Mon YYYY HH:MM:SS +ZZZZ"
-      if (m = FAST_PARSE_RFC2822_RE.match(string))
-        wday = ABBR_DAY_NUM[m[1].downcase]
-        mon  = ABBR_MONTH_NUM[m[3].downcase]
+      if (m = /\A\s*([a-zA-Z]{3}),\s+(\d{1,2})\s+([a-zA-Z]{3})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+([-+]\d{4})\s*\z/.match(string))
+        wday = Date.__send__(:sp_abbr_day_num)[m[1].downcase]
+        mon  = Date.__send__(:sp_abbr_month_num)[m[3].downcase]
         if wday && mon
           zone = m[8]
           return {
@@ -838,7 +862,7 @@ class Date
 
       # Short named zones: gmt, utc, est, etc.
       if len <= 3
-        off = ZONE_TABLE[zone_str.downcase]
+        off = sp_zone_lookup(zone_str.downcase)
         return off if off
       end
 
@@ -942,19 +966,42 @@ class Date
     # ------------------------------------------------------------------
 
     def parse_day(str, h)
-      if (m = PARSE_DAYS_RE.match(str))
-        h[:wday] = ABBR_DAY_NUM[m[1].downcase]
+      if (m = /\b(sun|mon|tue|wed|thu|fri|sat)[^-\/\d\s]*/i.match(str))
+        h[:wday] = Date.__send__(:sp_abbr_day_num)[m[1].downcase]
         blank_match!(str, m)
       end
     end
 
     def parse_time(str, h)
-      if (m = PARSE_TIME_RE.match(str))
+      if (m = /(
+        (?<!\d)\d+\s*
+        (?:
+          (?:
+            :\s*\d+
+            (?:\s*:\s*\d+(?:[,.]\d*)?)?
+          |
+            h(?:\s*\d+m?(?:\s*\d+s?)?)?
+          )
+          (?:\s*[ap](?:m\b|\.m\.))?
+        |
+          [ap](?:m\b|\.m\.)
+        )
+      )
+      (?:
+        \s*
+        ((?:
+          (?:gmt|utc?)?[-+]\d+(?:[,.:]?\d+(?::\d+)?)?
+        |
+          (?-i:[[:alpha:].\s]+)(?:standard|daylight)\s+time\b
+        |
+          (?-i:[[:alpha:]]+)(?:\s+dst)?\b
+        ))
+      )?/xi.match(str))
         time_part = m[1]
         zone_part = m[2]
         blank_match!(str, m)
 
-        if (tm = PARSE_TIME_CB_RE.match(time_part))
+        if (tm = /\A(\d+)h?(?:\s*:?\s*(\d+)m?(?:\s*:?\s*(\d+)(?:[,.](\d+))?s?)?)?(?:\s*([ap])(?:m\b|\.m\.))?/i.match(time_part))
           hour = tm[1].to_i
           if tm[5]
             ampm = tm[5].downcase
@@ -977,8 +1024,8 @@ class Date
     end
 
     def parse_eu(str, h)
-      if (m = PARSE_EU_RE.match(str))
-        mon = ABBR_MONTH_NUM[m[2].downcase]
+      if (m = /('?(?<!\d)\d+)[^\-\d\s]*\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[^\-\d\s']*(?:\s*(?:\b(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))\b)?\s*('?-?\d+(?:(?:st|nd|rd|th)\b)?))?/i.match(str))
+        mon = Date.__send__(:sp_abbr_month_num)[m[2].downcase]
         return false unless mon
         bc = m[3] && m[3] =~ /\Ab/i ? true : false
         s3e(h, m[4], mon, m[1], bc)
@@ -990,8 +1037,8 @@ class Date
     end
 
     def parse_us(str, h)
-      if (m = PARSE_US_RE.match(str))
-        mon = ABBR_MONTH_NUM[m[1].downcase]
+      if (m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[^\-\d\s']*\s*('?\d+)[^\-\d\s']*(?:\s*,?\s*(c(?:e|\.e\.)|b(?:ce|\.c\.e\.)|a(?:d|\.d\.)|b(?:c|\.c\.))?\s*('?-?\d+))?/i.match(str))
+        mon = Date.__send__(:sp_abbr_month_num)[m[1].downcase]
         return false unless mon
         bc = m[3] && m[3] =~ /\Ab/i ? true : false
         s3e(h, m[4], mon, m[2], bc)
@@ -1003,7 +1050,7 @@ class Date
     end
 
     def parse_iso(str, h)
-      if (m = PARSE_ISO_RE.match(str))
+      if (m = /('?[-+]?(?<!\d)\d+)-(\d+)-('?-?\d+)/.match(str))
         y_s = m[1]
         m_s = m[2]
         d_s = m[3]
@@ -1024,9 +1071,9 @@ class Date
     end
 
     def parse_jis(str, h)
-      if (m = PARSE_JIS_RE.match(str))
+      if (m = /\b([mtshr])(\d+)\.(\d+)\.(\d+)/i.match(str))
         era_char = m[1].downcase
-        era_offset = JISX0301_ERA[era_char]
+        era_offset = sp_jisx0301_era(era_char)
         return false unless era_offset
         h[:year] = m[2].to_i + era_offset
         h[:mon]  = m[3].to_i
@@ -1039,14 +1086,14 @@ class Date
     end
 
     def parse_vms(str, h)
-      if (m = PARSE_VMS11_RE.match(str))
-        mon = ABBR_MONTH_NUM[m[2].downcase]
+      if (m = /('?-?(?<!\d)\d+)-(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[^\-\/.]*-('?-?\d+)/i.match(str))
+        mon = Date.__send__(:sp_abbr_month_num)[m[2].downcase]
         return false unless mon
         s3e(h, m[3], mon, m[1], false)
         blank_match!(str, m)
         true
-      elsif (m = PARSE_VMS12_RE.match(str))
-        mon = ABBR_MONTH_NUM[m[1].downcase]
+      elsif (m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[^\-\/.]*-('?-?\d+)(?:-('?-?\d+))?/i.match(str))
+        mon = Date.__send__(:sp_abbr_month_num)[m[1].downcase]
         return false unless mon
         s3e(h, m[3], mon, m[2], false)
         blank_match!(str, m)
@@ -1057,7 +1104,7 @@ class Date
     end
 
     def parse_sla(str, h)
-      if (m = PARSE_SLA_RE.match(str))
+      if (m = /('?-?(?<!\d)\d+)\/\s*('?\d+)(?:\D\s*('?-?\d+))?/.match(str))
         s3e(h, m[1], m[2], m[3], false)
         blank_match!(str, m)
         true
@@ -1067,7 +1114,7 @@ class Date
     end
 
     def parse_dot(str, h)
-      if (m = PARSE_DOT_RE.match(str))
+      if (m = /('?-?(?<!\d)\d+)\.\s*('?\d+)\.\s*('?-?\d+)/.match(str))
         s3e(h, m[1], m[2], m[3], false)
         blank_match!(str, m)
         true
@@ -1078,7 +1125,7 @@ class Date
 
     def parse_iso2(str, h)
       # iso21: week date
-      if (m = PARSE_ISO21_RE.match(str))
+      if (m = /\b(\d{2}|\d{4})?-?w(\d{2})(?:-?(\d))?\b/i.match(str))
         if m[1]
           y = m[1].to_i
           h[:cwyear] = y
@@ -1090,14 +1137,14 @@ class Date
       end
 
       # iso22: -w-D
-      if (m = PARSE_ISO22_RE.match(str))
+      if (m = /-w-(\d)\b/i.match(str))
         h[:cwday] = m[1].to_i
         blank_match!(str, m)
         return true
       end
 
       # iso23: --MM-DD
-      if (m = PARSE_ISO23_RE.match(str))
+      if (m = /--(\d{2})?-(\d{2})\b/.match(str))
         h[:mon]  = m[1].to_i if m[1]
         h[:mday] = m[2].to_i
         blank_match!(str, m)
@@ -1105,7 +1152,7 @@ class Date
       end
 
       # iso24: --MMDD
-      if (m = PARSE_ISO24_RE.match(str))
+      if (m = /--(\d{2})(\d{2})?\b/.match(str))
         h[:mon]  = m[1].to_i
         h[:mday] = m[2].to_i if m[2]
         blank_match!(str, m)
@@ -1114,7 +1161,7 @@ class Date
 
       # iso25: YYYY-DDD (guard against fraction match)
       unless str =~ /[,.]\d{2,4}-\d{3}\b/
-        if (m = PARSE_ISO25_RE.match(str))
+        if (m = /\b(\d{2}|\d{4})-(\d{3})\b/.match(str))
           h[:year] = m[1].to_i
           h[:yday] = m[2].to_i
           blank_match!(str, m)
@@ -1124,7 +1171,7 @@ class Date
 
       # iso26: -DDD (guard against digit-DDD)
       unless str =~ /\d-\d{3}\b/
-        if (m = PARSE_ISO26_RE.match(str))
+        if (m = /\b-(\d{3})\b/.match(str))
           h[:yday] = m[1].to_i
           blank_match!(str, m)
           return true
@@ -1135,7 +1182,7 @@ class Date
     end
 
     def parse_year(str, h)
-      if (m = PARSE_YEAR_RE.match(str))
+      if (m = /'(\d+)\b/.match(str))
         h[:year] = m[1].to_i
         blank_match!(str, m)
         true
@@ -1145,8 +1192,8 @@ class Date
     end
 
     def parse_mon(str, h)
-      if (m = PARSE_MON_RE.match(str))
-        mon = ABBR_MONTH_NUM[m[1].downcase]
+      if (m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\S*/i.match(str))
+        mon = Date.__send__(:sp_abbr_month_num)[m[1].downcase]
         if mon
           h[:mon] = mon
           blank_match!(str, m)
@@ -1157,7 +1204,7 @@ class Date
     end
 
     def parse_mday(str, h)
-      if (m = PARSE_MDAY_RE.match(str))
+      if (m = /(?<!\d)(\d+)(st|nd|rd|th)\b/i.match(str))
         h[:mday] = m[1].to_i
         blank_match!(str, m)
         true
@@ -1167,7 +1214,7 @@ class Date
     end
 
     def parse_ddd(str, h)
-      if (m = PARSE_DDD_RE.match(str))
+      if (m = /([-+]?)((?<!\d)\d{2,14})(?:\s*t?\s*(\d{2,6})?(?:[,.](\d*))?)?(?:\s*(z\b|[-+]\d{1,4}\b|\[[-+]?\d[^\]]*\]))?/i.match(str))
         sign = m[1]
         s2 = m[2]
         s3 = m[3]
@@ -1324,14 +1371,14 @@ class Date
     end
 
     def parse_bc_post(str, h)
-      if (m = PARSE_BC_RE.match(str))
+      if (m = /\b(bc\b|bce\b|b\.c\.|b\.c\.e\.)/i.match(str))
         h[:_bc] = true
         blank_match!(str, m)
       end
     end
 
     def parse_frag(str, h)
-      if (m = PARSE_FRAG_RE.match(str))
+      if (m = /\A\s*(\d{1,2})\s*\z/.match(str))
         v = m[1].to_i
         if h.key?(:hour) && !h.key?(:mday)
           h[:mday] = v if v >= 1 && v <= 31

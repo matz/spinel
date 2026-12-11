@@ -4,5 +4,5 @@ name = "main"
 version = "0.1.0"
 
 [fluxpinel]
-aot = 'lib/aot.rb' # a literal string
+native_root = 'lib/aot.rb' # a literal string
 main = "App.main"

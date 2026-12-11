@@ -1,0 +1,65 @@
+-- defined
+[:a, :b]
+[:a, :b]
+[]
+[]
+true
+true
+false
+false
+true
+false
+true
+true
+true
+[:a, :b]
+[:m]
+[]
+true
+-- private
+[:b]
+[:b]
+[:a]
+[]
+false
+false
+true
+false
+false
+true
+false
+false
+false
+[:b]
+[]
+[:m]
+false
+-- protected
+[:a, :b]
+[:b]
+[]
+[:a]
+true
+false
+false
+true
+false
+[:b]
+-- public
+[:a, :b]
+[:a, :b]
+[]
+[]
+true
+true
+false
+false
+true
+false
+true
+true
+true
+[:a, :b]
+[:m]
+[]
+true

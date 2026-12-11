@@ -60,6 +60,7 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
 #define COMP_TOUCH_LOG_CAP (1 << 22)
 typedef struct {
   unsigned long ty_edits;
+  unsigned long view_ty_edits; /* subset of ty_edits from balanced view_open/view_close */
   unsigned long *scope_ver, *class_ver, global_ver;
   int scope_ver_cap, class_ver_cap;
   int *touch_count, *lv_touch_count;
@@ -71,6 +72,7 @@ typedef struct {
 } CompVerState;
 extern CompVerState g_cver;
 #define comp_ty_edits          (g_cver.ty_edits)
+#define comp_view_ty_edits     (g_cver.view_ty_edits)
 #define comp_scope_ver         (g_cver.scope_ver)
 #define comp_class_ver         (g_cver.class_ver)
 #define comp_global_ver        (g_cver.global_ver)
@@ -628,6 +630,13 @@ typedef struct {
                                    (inc_super_behind), which a Method made
                                    of it does not hold: it holds what the
                                    super reaches */
+  unsigned char unwritten;      /* a method the compiler wrote and the
+                                   program did not: the hidden method behind
+                                   a later include's copy (super_behind, and
+                                   a String reader's stand-in), placed at the
+                                   def it stands for. --emit-types and
+                                   --warn-widen leave it out, as it has no
+                                   text of its own to report at */
   unsigned char super_lowered;  /* a super of the method became the
                                    builtin's own call on self
                                    (lower_builtin_supers): it calls super
@@ -1010,6 +1019,7 @@ typedef struct {
                           with no later def (register_removes): the table answers the chain
                           past the class for them */
   int nremoves, cremoves;
+  unsigned char has_cm_undef_remove; /* class side has any `undef_method` / `undef` / `remove_method` */
   /* Method visibility: parallel name/kind arrays (SP_VIS_*). Covers both
      def-defined methods and attr readers/writers (writers stored as "x=").
      A name absent here is public; an explicit entry records private/protected
@@ -1189,6 +1199,8 @@ typedef struct {
   int no_instance;     /* such a class whose instance side no reached code
                           opens: its singleton methods may run, but nothing
                           builds one, and its instance methods stay unreached */
+  int no_class_value;  /* a gated class or module that never escapes as a
+                          runtime value (compute_reachable held_v) */
   int inst_below;      /* some proper descendant of this class is instantiated
                           (compute_instantiated): the class has no objects of
                           its own, but the methods that descendant inherits
@@ -2309,6 +2321,8 @@ typedef struct {
   unsigned node_repr_epoch;     /* bumped whenever (comp_ty_edits, nt->edits) changes */
   unsigned long node_repr_ty_edits;
   unsigned long node_repr_nt_edits;
+  unsigned node_repr_ivs_gen;
+  unsigned char node_repr_hook;
   int node_repr_cap;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
@@ -2461,6 +2475,7 @@ int comp_bare_gets_is_argf(Compiler *c, int id, int kernel_self);
 int comp_gets_reads_last(Compiler *c);
 /* A $_ read in the method (its blocks included) that holds node (analyze_desugar.c) */
 int comp_frame_reads_lastline(Compiler *c, int node);
+int comp_reads_lastline(Compiler *c);
 int    comp_method_index(Compiler *c, const char *name); /* -1 if none */
 int    comp_main_method(Compiler *c, const char *name);  /* main's singleton method (`def self.k` at the top level); -1 if none */
 /* A receiverless call's target: the enclosing self's ancestry first, a
@@ -3260,6 +3275,7 @@ int        proc_parameters_lambda_mode(const NodeTable *nt, int argc, const int 
 int        self_is_main(Compiler *c, int node);
 int        self_is_main_raw(Compiler *c, int node);
 int        self_class_body(Compiler *c, int node);
+int        sclass_self_target(Compiler *c, int node);
 int        attr_decl_call(Compiler *c, int id);
 enum { VIS_DECL_NIL = 1, VIS_DECL_SYM, VIS_DECL_STR, VIS_DECL_ARRAY, VIS_DECL_SELF };
 int        vis_decl_call(Compiler *c, int id);

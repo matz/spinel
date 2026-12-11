@@ -3802,6 +3802,7 @@ void emit_int_index_late(Compiler *c, int node, int tk, char *redo, size_t n, Bu
 int index_sum_lit(Compiler *c, int node, long long *lit);
 void emit_str_expr(Compiler *c, int node, Buf *b);
 void emit_path_expr(Compiler *c, int node, Buf *b);
+void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b);
 void emit_to_s_expr(Compiler *c, int node, Buf *b);
 /* Converted String operands held across the call they enter (codegen.c).
    `guarded` declines the hold: the arm wrapped its body in a nil-receiver

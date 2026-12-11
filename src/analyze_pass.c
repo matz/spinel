@@ -13947,12 +13947,21 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   /* A value that is one of the method's parameters is, at this call, this
      call's argument for it (`def id(a) = a`), not every caller's. */
   int aargc; const int *aargv = nt_call_args(nt, v, &aargc);
+  int boxed_param = 0;
   for (int i = 0; i < n; i++) {
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
-    if (arg >= 0) lv[i] = arg;
+    if (arg < 0) continue;
+    LocalVar *pl = scope_local(m, m->pnames[pk]);
+    if (pl && pl->type == TY_POLY) boxed_param = 1;
+    lv[i] = arg;
   }
-  if (n > 0 && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
+  /* A boxed parameter the method answers holds what every call passes,
+     not this call's arrays alone (a String at another call of
+     `def id(a) = a`): pinned, the method's value converted that String as
+     an Array and raised TypeError. Each call boxes its argument for it,
+     and the argument is lifted where it is boxed instead (below). */
+  if (n > 0 && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
     ch |= leaves_widen_to_poly_array(c, lv, n, 1);
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
     wbas_touch();

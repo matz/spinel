@@ -5239,7 +5239,7 @@ sp_StrArray *sp_Dir_entries_h(sp_Dir *d, sp_int children) {SP_GC_ROOT(d);
     if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)name);
     sp_StrArray_push_e(a, sp_String_new_shared(name));
   }
-  rewinddir(d->dp);
+  /* (the cursor stays at the end, as CRuby's Dir#entries and #children leave it: a read after answers nil) */
   return a;
 }
 sp_int sp_Dir_fchdir(sp_int fd) {

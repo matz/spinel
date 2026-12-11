@@ -949,7 +949,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
    one), for a boxed value that may be either, or NULL: only where CRuby's
    argument counts prove argc right for the class, as a row's own range can
    be the legacy any-count one (analyze_infer.c) */
-const struct BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block);
+const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);

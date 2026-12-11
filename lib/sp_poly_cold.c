@@ -16972,6 +16972,9 @@ sp_PolyArray *sp_poly_entries(sp_RbVal v) {
        v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)))
     return sp_enum_items_from(v);
+  /* a Dir is Enumerable too: its names, as the typed Dir's entries reads them */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR && v.v.p)
+    return sp_StrArray_to_poly_fmt(sp_Dir_entries_h((sp_Dir *)v.v.p, 0));
   sp_RbVal sv = sp_poly_struct_values(v);
   if (sv.tag == SP_TAG_OBJ && sv.cls_id == SP_BUILTIN_POLY_ARRAY) return (sp_PolyArray *)sv.v.p;
   sp_raise_nomethod(sp_nomethod_msg("entries", v));

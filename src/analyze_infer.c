@@ -3739,7 +3739,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   return any;
 }
 
-static int poly_scalar_row_call(Compiler *c, int id);
+static int poly_kind_row_call(Compiler *c, int id);
 /* A boxed receiver's Class value answers what the builtin Module and Class
    methods answer for its class (the class-value arms of the plan's
    class-tag switch, cplan_poly_cls_values): asked with the receiver faced a
@@ -3860,7 +3860,7 @@ TyKind infer_call(Compiler *c, int id) {
      call (the full branch of a `**` split among them): what that answers,
      boxed */
   if (t == TY_UNKNOWN && builtin_count_refused_boxed(c, id)) return TY_POLY;
-  if (t == TY_UNKNOWN && poly_scalar_row_call(c, id)) return TY_POLY;
+  if (t == TY_UNKNOWN && poly_kind_row_call(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_cls_value_answers(c, id)) return TY_POLY;
   /* an Enumerable walk with a literal block on a boxed receiver that nothing
      above typed (`h = Hash.new(0)` that no store typed, filled through a
@@ -4086,21 +4086,23 @@ static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
-const BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block) {
+/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call): an Integer's, a
+   Float's, or a Dir handle's where the program makes one, at a count CRuby takes */
+const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
-  if (!builtin_class_arity_spec(k == TY_INT ? "Integer" : "Float", name, &mn, &mx, &lo, &hi) ||
-      argc < mn || argc > mx) return NULL;
+  const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
+  if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
   return bop_find(k, name, argc, has_block);
 }
 
-/* A boxed Integer or Float answers a name its kind's row states, when no rule
+/* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule
    typed the call and no class of the program answers it: the value is
    whichever kind the box holds, so the call is boxed (codegen's tag-guarded
-   arms through the rows, poly_scalar_arms_open). Typed here, so the
+   arms through the rows, poly_kind_arms_open). Typed here, so the
    consumers of the call take a boxed value instead of the raise token an
    untyped call leaves. */
-static int poly_scalar_row_call(Compiler *c, int id) {
+static int poly_kind_row_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
@@ -4109,7 +4111,8 @@ static int poly_scalar_row_call(Compiler *c, int id) {
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0;
   return !an_user_defines_or_reads(c, name) && !cplan_boxed_own_arm(c, name, argc) &&
-         (poly_scalar_row(TY_INT, name, argc, blk) || poly_scalar_row(TY_FLOAT, name, argc, blk));
+         (poly_kind_row(c, TY_INT, name, argc, blk) || poly_kind_row(c, TY_FLOAT, name, argc, blk) ||
+          poly_kind_row(c, TY_DIR, name, argc, blk));
 }
 
 void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
@@ -6612,11 +6615,13 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
     { *out = TY_POLY; return 1; }   /* block form: the block's boxed value (File.open's rule) */
   }
   if (recv >= 0 && rt == TY_DIR) {
+    /* (its builtin-op rows first) */
+    const BuiltinOp *dop = an_bop_find(c, id, TY_DIR, name, argc, nt_ref(nt, id, "block") >= 0);
+    if (dop && dop->result != TY_UNKNOWN) { *out = an_bop_result(c, dop, TY_DIR, id, argc, argv); return 1; }
     static const AnPolyRule AN_DIR_RULES[] = {
       { "class",    0, APR_AC_ANY, 0, TY_CLASS     },
-      { "read",     0, APR_AC_ANY, 0, TY_STRING    }, { "path",    0, APR_AC_ANY, 0, TY_STRING    },
+      { "path",     0, APR_AC_ANY, 0, TY_STRING    },
       { "to_path",  0, APR_AC_ANY, 0, TY_STRING    },
-      { "children", 0, APR_AC_ANY, 0, TY_STR_ARRAY }, { "entries", 0, APR_AC_ANY, 0, TY_STR_ARRAY },
       { "pos",      0, APR_AC_ANY, 0, TY_INT       }, { "tell",    0, APR_AC_ANY, 0, TY_INT       },
       { "fileno",   0, APR_AC_ANY, 0, TY_INT       }, { "pos=",    0, APR_AC_ANY, 0, TY_INT       },
       { "close",    0, APR_AC_ANY, 0, TY_POLY      },

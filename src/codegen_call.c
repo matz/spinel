@@ -29886,14 +29886,14 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
             /* a boxed Integer or Float answers from its kind's row first,
                into a slot that holds a boxed value: the raise token below
                is what a typed slot's coercion recognizes at the front */
-            PolyScalarArms psa;
+            PolyKindArms psa;
             if (gstage && grt == TY_POLY && rr.kind == RK_BOXED)
-              poly_scalar_arms_open(c, id, &psa, b);
+              poly_kind_arms_open(c, id, &psa, b);
             else memset(&psa, 0, sizeof psa);
             buf_puts(b, "sp_raise_nomethod(");
             emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
             buf_puts(b, ")");
-            poly_scalar_arms_close(c, &psa, b);
+            poly_kind_arms_close(c, &psa, b);
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");

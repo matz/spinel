@@ -578,6 +578,8 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   for (int i = 0; i < sn && !w.bad; i++)
     if (sce_eval_string(tmp, ss[i]) < 0) sce_text_walk(tmp, ss[i], 0, 0, &w);
   int ok = !w.bad;
+  int fp = ok ? nt_int(nt, site, "feature_parent", -1) : -1;
+  if (fp >= 0 && stmts >= 0) elab_tag_feature_parent(tmp, stmts, fp);
   /* a class_eval among the statements runs in this text's frame */
   SceScope *in = NULL;
   for (int i = 0; i < sn && ok; i++) {

@@ -5750,8 +5750,8 @@ sp_RbVal sp_int_round_digits_v(int op, sp_int v, sp_int nd);
    'c', 't'; md the round's 0 even / 1 up / 2 down tie, -1 for none), as
    CRuby answers it: the Integer the Float rounds to -- truncated for round
    -- rounded as an Integer. Dividing by 10**-nd in double lost the low
-   digits of a value past 2**53. A Float past the word keeps the double
-   arithmetic, and its Bignum. */
+   digits of a value past 2**53. A Float past the word rounds as its
+   Bignum. */
 static sp_RbVal sp_float_round_digits_v(int op, double x, sp_int nd, int md) {
   sp_poly_flo_domain_ck(x);
   double t = op == 'f' ? floor(x) : op == 'c' ? ceil(x) : op == 't' || nd < 0 ? trunc(x)
@@ -5766,12 +5766,20 @@ static sp_RbVal sp_float_round_digits_v(int op, double x, sp_int nd, int md) {
     }
     return sp_int_round_digits_v(op, v, nd);
   }
-  double f = pow(10, (double)(-nd));
-  if (isinf(f)) return sp_box_int(0);
-  double q = x / f;
-  q = op == 'f' ? floor(q) : op == 'c' ? ceil(q) : op == 't' ? trunc(q)
-    : md == 0 ? sp_round_half_even(q) : md == 2 ? sp_round_half_down(q) : round(q);
-  return sp_box_f_to_int(q * f);
+  /* past the word the Float is already integral: round its Bignum (1 floor,
+     2 ceil, 0 half away from zero; truncate is the one toward zero) */
+  int bm = op == 'f' ? 1 : op == 'c' ? 2 : op == 't' ? (x < 0 ? 2 : 1) : 0;
+  if (op == 'r' && (md == 0 || md == 2) && nd >= -22) {
+    /* a tie is t = k * 10**(p - 1) with k = 5 (mod 10): t has exactly p - 1
+       factors of 2, and k is the mantissa's odd part over 5**(p - 1) */
+    int e, p = (int)-nd, z = 0;
+    uint64_t m = (uint64_t)ldexp(fabs(frexp(t, &e)), 53), f5 = 1;
+    for (; !(m & 1); m >>= 1) z++;
+    for (int i = 1; i < p; i++) f5 *= 5;
+    if (z + e - 53 == p - 1 && m % (f5 * 5) == 0 && (md == 2 || ((m / f5 - 5) / 10) % 2 == 0))
+      bm = x < 0 ? 2 : 1;
+  }
+  return sp_box_bigint(sp_bigint_round_prec(sp_bigint_new_double(t), nd, bm));
 }
 /* the same into an sp_int slot: past the word is sp_float_fit_i's RangeError */
 static sp_int sp_float_round_digits_i(int op, double x, sp_int nd, int md) {
@@ -12754,9 +12762,8 @@ static sp_int sp_float_round_half_i(double x, sp_int nd, sp_RbVal mode) {
 /* promote mode's answer for the no-digits form: an Integer too wide for the
    machine word widens to a Bignum rather than failing, exactly as the
    keyword-less `round` does (#4688). Only this shape widens -- a NEGATIVE
-   digit count on a Float outside the machine word still rounds by dividing
-   and multiplying in double, so it keeps raising until that is done in
-   Bignum. */
+   digit count answers through sp_float_round_digits_i, whose result past
+   the machine word still raises. */
 static sp_RbVal sp_float_round_half_p(double x, sp_RbVal mode) {
   int md = sp_round_half_code(mode);
   sp_poly_flo_domain_ck(x);

@@ -39,3 +39,9 @@ p x.truncate(-3)
 p x.round(-2, half: :even)
 h = :even
 p 123456789012345678.0.round(-2, half: h)
+
+# a boxed Float past the word rounds its Bignum, and breaks a half: tie on it
+b = ->(v) { [v, :s].first }
+p b.(1e30).floor(-2), b.(1e30).ceil(-2), b.(-1e30).truncate(-2), b.(-1e30).round(-2)
+p b.(5e20).round(-21, half: :even), b.(5e20).round(-21, half: :down), b.(5e20).round(-21)
+p b.(-5e20).round(-21, half: :even), b.(1.5e21).round(-21, half: :even), b.(2.5e21).round(-21, half: :down)

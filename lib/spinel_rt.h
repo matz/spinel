@@ -2384,10 +2384,28 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
    Float converts to its exact value the way Rational(2.5) does, a String
    parses, and anything else reads as an integer. */
 sp_Rational sp_poly_kernel_rational(sp_RbVal v);
-/* Kernel#Rational's argument: nil is no number, "can't convert nil into
-   Rational" as CRuby raises; anything else converts as above. */
+/* Kernel#Rational of a program's object: its #to_r, which must answer a
+   Rational, else its #to_int (the conversion bridge's rows 8 and 0, there
+   when the program calls Rational and defines either). *had is 1 with the
+   value, 0 for an object with neither (nothing called). `mode` 0 is the
+   one-argument form, 1 the two-argument one (whose object without an
+   Integer answer is "not an integer"), 2 the one-argument form with
+   `exception: false`: there a failed conversion, or one that raised, is 2
+   in *had and raises nothing. */
+sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had);
+/* Kernel#Rational's argument (the two-argument form's, and a plain value's
+   under the one-argument form): nil is no number, "can't convert nil into
+   Rational" as CRuby raises; a program's object converts through its own
+   #to_r or #to_int, and one with neither is "not an integer"; anything else
+   converts as above. */
 static inline sp_Rational sp_poly_kernel_rational_arg(sp_RbVal v) {
   if (SP_UNLIKELY(v.tag == SP_TAG_NIL)) sp_raise_cls("TypeError", "can't convert nil into Rational");
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) {
+    int had = 0;
+    sp_Rational r = sp_kernel_rational_obj(v, 1, &had);
+    if (!had) sp_raise_cls("TypeError", "not an integer");
+    return r;
+  }
   return sp_poly_kernel_rational(v);
 }
 /* A value Kernel#Rational's one argument has no conversion for: true, false,
@@ -2404,9 +2422,27 @@ static inline int sp_poly_no_rational(sp_RbVal v) {
    naming true and false and the class of the others, where it read as an
    integer; anything else converts as above. */
 static inline sp_Rational sp_poly_kernel_rational1(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) {
+    int had = 0;
+    sp_Rational r = sp_kernel_rational_obj(v, 0, &had);
+    if (had) return r;
+  }
   if (sp_poly_no_rational(v))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational",
                                          v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
+  return sp_poly_kernel_rational_arg(v);
+}
+/* Kernel#Rational's one argument in a program that may give an object a
+   #to_r or #to_int of its own (a reopened builtin's included): a program's
+   object converts through them, raising for one with neither; any other
+   value as sp_poly_kernel_rational_arg converts it. */
+static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id >= 0)) {
+    int had = 0;
+    sp_Rational r = sp_kernel_rational_obj(v, 0, &had);
+    if (had) return r;
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
+  }
   return sp_poly_kernel_rational_arg(v);
 }
 /* Unbox a boxed Complex (a real number becomes re+0i). Used to keep a Complex
@@ -2593,16 +2629,19 @@ static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int 
   if (argc == 1) {
     if (a.tag == SP_TAG_BIGINT) return SP_BRAT_BOX((sp_Bigint *)a.v.p, sp_bigint_new_int(1));
     if (sp_poly_is_brat(a)) return a;
-    return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational_arg(a));
+    return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational1_conv(a));
   }
   if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Rational");
   if (a.tag == SP_TAG_BIGINT || sp_poly_is_brat(a) || b.tag == SP_TAG_BIGINT || sp_poly_is_brat(b)) {
     /* (the other one as a small Rational: a Float its exact value, a String parsed) */
-    if (a.tag != SP_TAG_BIGINT && !sp_poly_is_brat(a)) a = sp_box_rational(sp_poly_kernel_rational(a));
-    if (b.tag != SP_TAG_BIGINT && !sp_poly_is_brat(b)) b = sp_box_rational(sp_poly_kernel_rational(b));
+    if (a.tag != SP_TAG_BIGINT && !sp_poly_is_brat(a)) a = sp_box_rational(sp_poly_kernel_rational_arg(a));
+    if (b.tag != SP_TAG_BIGINT && !sp_poly_is_brat(b)) b = sp_box_rational(sp_poly_kernel_rational_arg(b));
     return sp_brat_div_poly(a, b);
   }
-  return sp_box_rational(sp_rational_div(sp_poly_kernel_rational(a), sp_poly_kernel_rational(b)));
+  /* (the two in order: a program object's conversion runs its own code) */
+  sp_Rational ra = sp_poly_kernel_rational_arg(a);
+  sp_Rational rb = sp_poly_kernel_rational_arg(b);
+  return sp_box_rational(sp_rational_div(ra, rb));
 }
 /* a Rational (small or big) to an Integer power, its parts raised as
    Bignums; sp_box_brat brings a result that fits back to a small Rational */

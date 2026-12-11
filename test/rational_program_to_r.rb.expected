@@ -1,0 +1,42 @@
+(2/3)
+(2/5)
+(4/1)
+[TypeError, "can't convert TextInt into Rational"]
+[TypeError, "can't convert BadR to Rational (BadR#to_r gives Integer)"]
+[TypeError, "can't convert Plain into Rational"]
+[ArgumentError, "no ratio"]
+(7/2)
+(3/4)
+(10/1)
+(9/7)
+(1/3)
+(3/1)
+(5/3)
+(2/1)
+(1/2)
+[TypeError, "not an integer"]
+[TypeError, "can't convert BadR to Rational (BadR#to_r gives Integer)"]
+[TypeError, "not an integer"]
+[ZeroDivisionError, "divided by 0"]
+(4/3)
+(4/1)
+nil
+nil
+nil
+nil
+(1/1)
+(3/5)
+(1/3)
+(1/5)
+[(1/5), (2/3), (3/5), (4/3)]
+(5/3)
+[TypeError, "can't convert nil into Rational"]
+[TypeError, "can't convert RaiseInt into Rational"]
+[TypeError, "not an integer"]
+nil
+[TypeError, "can't convert NilR to Rational (NilR#to_r gives NilClass)"]
+[TypeError, "not an integer"]
+[TypeError, "not an integer"]
+to_r 2
+to_r 3
+(2/3)

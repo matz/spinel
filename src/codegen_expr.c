@@ -1036,7 +1036,7 @@ static const char *jump_placeholder(Compiler *c, int j) {
    C form may be void or boxed (a throw's is a boxed nil); the result slot has
    its own representation. */
 static int node_diverges(Compiler *c, int nd) {
-  return nd >= 0 && cplan_kernel_diverges(c, nd, g_ie_class_id, g_emitting_class_id);
+  return nd >= 0 && cplan_diverges(c, nd, g_ie_class_id, g_emitting_class_id);
 }
 
 /* One arm of a value-position if/unless: box a concrete arm into a poly
@@ -6012,7 +6012,9 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   case VP1_NIL: e_nil = 1; break;
   case VP1_MANY: break;
   }
-  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
+  /* (a call whose value never comes, cplan_diverges, the try's inference skipped too) */
+  int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields) ||
+                    cplan_diverges(c, e, g_ie_class_id, g_emitting_class_id)) &&
                    !an_empty_container_kind(c, e);
   int hdem = 0;
   if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&

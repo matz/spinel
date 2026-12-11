@@ -12430,12 +12430,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
    result for nothing: `case o when Integer then 7 when String then 12 else
    raise end` is an Integer, not a poly. The BeginNode arm has applied the same
    rule to a diverging body since #2739; this generalizes it to the branch
-   forms. Parentheses around the call do not make it return a value. */
+   forms. Parentheses around the call do not make it return a value, and a
+   bare call the owner raises for gives none either (cplan_diverges). */
 static int stmts_diverge(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (st < 0) return 0;
   int n = 0; const int *b = nt_arr(nt, st, "body", &n);
-  return n > 0 && b && cplan_kernel_diverges(c, b[n - 1], -1, -1);
+  return n > 0 && b && cplan_diverges(c, b[n - 1], -1, -1);
 }
 /* ...and a bare raise or fail that reaches Kernel's, or a bare call the
    owner raises for (cplan_bare_raises_at): what raises into a rescue (a throw is
@@ -12795,6 +12796,15 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
   if (!g_infer_optimistic && tt == TY_UNKNOWN && et == TY_UNKNOWN && (tk != 0) != (ek != 0))
     return (tk ? tk : ek) == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH;
   return TY_UNKNOWN;
+}
+
+/* The type of the one arm a join keeps where every other arm gives no value (stmts_diverge): an empty `[]` / `{}`
+   standing alone is the container once the rounds are no longer optimistic, as an_empty_arm_join answers beside an
+   arm that settles on no type. */
+static TyKind an_lone_arm_ty(Compiler *c, int b) {
+  TyKind t = an_branch_ty(c, b);
+  int k = t == TY_UNKNOWN && !g_infer_optimistic ? an_empty_container_kind(c, b) : 0;
+  return k ? (k == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH) : t;
 }
 
 /* The value of the `super` node id in s that reaches method mi. */
@@ -14107,8 +14117,8 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   int ediv = branch_diverges(c, else_b);
   /* both arms diverging leaves nothing to type: fall through to the plain
      unify rather than answering UNKNOWN out of nowhere */
-  if (tdiv && !ediv) return an_branch_ty(c, else_b);
-  if (ediv && !tdiv) return an_branch_ty(c, then_b);
+  if (tdiv && !ediv) return an_lone_arm_ty(c, else_b);
+  if (ediv && !tdiv) return an_lone_arm_ty(c, then_b);
   TyKind tt = an_branch_ty(c, then_b);
   TyKind et = an_branch_ty(c, else_b);
   { TyKind ej = an_empty_arm_join(c, then_b, else_b, tt, et); if (ej != TY_UNKNOWN) return ej; }
@@ -14665,16 +14675,19 @@ TyKind infer_uncached(Compiler *c, int id) {
     int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
     int else_c = nt_ref(nt, id, "else_clause");
     TyKind r = TY_UNKNOWN;
+    int live = 0, lone = -1;
     for (int w = 0; w < nw; w++) {
       int st = nt_ref(nt, whens[w], "statements");
       if (stmts_diverge(c, st)) continue;
       r = ty_unify(r, an_branch_ty(c, st));
+      live++, lone = st;
     }
     if (else_c >= 0) {
       int st = nt_ref(nt, else_c, "statements");
-      if (!stmts_diverge(c, st)) r = ty_unify(r, an_branch_ty(c, st));
+      if (!stmts_diverge(c, st)) r = ty_unify(r, an_branch_ty(c, st)), live++, lone = st;
     }
-    else r = ty_unify(r, TY_NIL);
+    if (live == 1 && else_c >= 0) r = an_lone_arm_ty(c, lone);
+    if (else_c < 0) r = ty_unify(r, TY_NIL);
     return r;
   }
   if (nk == NK_CaseMatchNode) {
@@ -15039,12 +15052,13 @@ TyKind infer_uncached(Compiler *c, int id) {
        boolean rescue arm took that nil as its own `0..0`/false. */
     if (et == TY_NIL && !ty_is_unknown_or_void(rt) && rescue_try_answers_nil(c, e)) return ty_unify(et, rt);
     if (ty_is_nil_or_void(et)) return rt;
+    /* a KNOWN diverging form never produces a try value however the fixpoint
+       settles, nor does a call the owner raises for, whose placeholder is
+       boxed (cplan_diverges): the rescue arm is the lone arm (an_lone_arm_ty) */
+    if (cplan_diverges(c, e, -1, -1)) return an_lone_arm_ty(c, r);
     if (et == TY_UNKNOWN) {
       /* an empty container carries a value; the union of the two arms is poly */
       if (an_empty_container_kind(c, e)) return TY_POLY;
-      /* a KNOWN diverging form never produces a try value however the
-         fixpoint settles: keep the rescue arm's type for it */
-      if (cplan_kernel_diverges(c, e, -1, -1)) return rt;
       return (ty_is_unknown_or_void(rt)) ? rt : TY_POLY;
     }
     return ty_unify(et, rt);

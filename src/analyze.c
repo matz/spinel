@@ -37126,8 +37126,8 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->reach & VPR_TRUTHY) return 0;
   if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP) return 1;
   if (leaf->kind == VPK_JUMP || leaf->node == w->root) return 0;
-  /* (an arm that raises gives no value: cplan_kernel_diverges) */
-  if (cplan_kernel_diverges(w->c, leaf->node, -1, -1)) return 0;
+  /* (an arm that raises gives no value: cplan_diverges) */
+  if (cplan_diverges(w->c, leaf->node, -1, -1)) return 0;
   if (leaf->parent >= 0 && nt_is_logical_op_kind(nt_kind(w->c->nt, leaf->parent)) &&
       ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
   return nullable_int_value(w->c, leaf->node);

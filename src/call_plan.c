@@ -1341,6 +1341,12 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc) {
   return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, kernel_value_call(c->nt, id), "name"));
 }
+/* See call_plan.h. */
+int cplan_diverges(Compiler *c, int id, int iec, int emc) {
+  if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
+  int v = kernel_value_call(c->nt, id);
+  return v >= 0 && cplan_bare_raises_at(c, v, iec >= 0 ? iec : ie_class_of(c, v));
+}
 /* Does the program have a top-level def of `name` that a `super` of scope s, which cplan_super_chain_mi found no
    target for, may still reach? A top-level def is Object's private method, ahead of Kernel's and of a builtin that
    does not answer the name first, for a chain that reaches Object: the lookup binds it only where one def is made

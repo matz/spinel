@@ -582,6 +582,10 @@ int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name'
 int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc);
 /* ...of those, a raise or fail */
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc);
+/* Does the one value of id never come: a Kernel function that never returns (cplan_kernel_diverges) or a bare call
+   the owner raises for where it runs (cplan_bare_raises_at)? The owner of "this arm gives no value" for the joins of
+   inference (a branch, a rescue modifier, a method's tail) and the emitters that place a value. */
+int cplan_diverges(Compiler *c, int id, int iec, int emc);
 /* Keep (on) the whole program's facts cplan_scope_runs_only_inherited reads
    as first gathered, or gather them again at the next edit (off), for a pass
    whose edits only take away code that never runs (desugar_diverging_args):

@@ -4396,6 +4396,7 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
            salt, so an IntArray [0, 0] still collides with the PolyArray the
            same numbers were rebuilt as. */
         uint64_t h = (uint64_t)n ^ SP_HASH_SEED_ARRAY;
+        SP_GC_ROOT_RBVAL(v);  /* an element's own #hash allocates */
         int mark = sp_poly_recur_push(SP_POLY_RECUR_HASH, v.v.p, NULL);
         /* a typed array's elements hold nothing, so they hash as plain keys */
         int flat = v.cls_id == SP_BUILTIN_INT_ARRAY || v.cls_id == SP_BUILTIN_FLT_ARRAY ||
@@ -4415,6 +4416,7 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
         sp_int n = sp_poly_length(v);
         if (sp_poly_recur_seen(SP_POLY_RECUR_HASH, v.v.p, NULL)) { sp_poly_recur_hash_cycles++; return SP_POLY_RECUR_HASH_VALUE; }
         uint64_t h = (uint64_t)n ^ SP_HASH_SEED_HASH;  /* length + salt, as the array above */
+        SP_GC_ROOT_RBVAL(v);
         int mark = sp_poly_recur_push(SP_POLY_RECUR_HASH, v.v.p, NULL);
         for (sp_int i = 0; i < n; i++) {
           sp_RbVal k, val;
@@ -5307,6 +5309,7 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
     /* Same pair guard as ==, and the same kind of frame: both answer TRUE for a
        pair they are already inside, so a nest that mixes the two still ends. */
     if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);  /* as sp_PolyArray_eq */
     int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
     sp_bool r = TRUE;
     if (sp_poly_is_hash_kind(a.cls_id)) r = sp_poly_hash_eq_cross(a, b, TRUE);
@@ -6763,6 +6766,7 @@ sp_int sp_poly_Integer(sp_RbVal v) {
 
 sp_bool sp_poly_eq_deep(sp_RbVal a, sp_RbVal b) {
   if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);  /* as sp_PolyArray_eq */
   int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
   sp_bool r;
   if (sp_poly_is_array_kind(a.cls_id)) {
@@ -9358,6 +9362,7 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
      decide -- `a <=> [a, 1]` is -1 -- so skipping the element loop is exactly
      that answer, not a shortcut around it. */
   if (!sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);  /* as sp_PolyArray_eq */
     int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
     for (sp_int i = 0; i < n; i++) {
       sp_oint r = sp_poly_spaceship(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
@@ -15985,6 +15990,9 @@ sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b) {
      carries the pair guard itself: two distinct self-containing arrays walk
      into the same pair one level down, and a repeated pair is equal. */
   if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a, b)) return TRUE;
+  /* An element's own == allocates, and either side may be held only by the
+     call expression (a new Array the caller passed straight in). */
+  SP_GC_ROOT(a); SP_GC_ROOT(b);
   int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a, b);
   sp_bool r = TRUE;
   for (sp_int i = 0; r && i < a->len; i++) r = sp_poly_rb_equal(a->data[i], b->data[i]);

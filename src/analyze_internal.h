@@ -75,6 +75,7 @@ int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
+int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def whose $_ node reaches, -1 for the top level (analyze_desugar.c) */
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);

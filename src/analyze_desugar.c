@@ -15004,6 +15004,12 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
   }
   return -1;
 }
+/* The method frame whose $_ a node reads or writes: the def it is in, or
+   -1 at the top level and in a class body (parent: an_parent_map) */
+int ll_frame_def(const NodeTable *nt, const int *parent, int node) {
+  int depth, in_params;
+  return parent[node] >= 0 ? ll_enclosing_def(nt, parent, node, &depth, &in_params) : -1;
+}
 static int rd_params(const NodeTable *nt, int def, int *out, int cap);
 static int ll_move_defaults(NodeTable *nt, int def, const char *loc);
 static int ll_cmp_desc(const void *a, const void *b) {
@@ -15094,6 +15100,7 @@ int desugar_lastline_frame_local(Compiler *c) {
     }
     nt_replace_child(nt, parent[g], g, with);
     comp_stamp_scope_from(c, mark, g);
+    if (nt_kind(nt, g) != NK_CallNode) nt_node_reset_keep_loc(nt, g, "NilNode");
     changed = 1;
   }
   /* A default runs at the call site, so a method whose defaults name $_

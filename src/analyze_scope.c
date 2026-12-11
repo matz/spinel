@@ -4144,8 +4144,14 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
                                Scope *owner_scope, int use, int *out_ci) {
   const NodeTable *nt = c->nt;
   int write = -1, ci = -1, count = 0;
+  /* $_ is a method frame's own (desugar_lastline_frame_local): a write in
+     another frame is another variable's, and a `def $_.m` at the top level
+     and one in a method each trace their own frame's one `new` */
+  int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
+  int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
+    if (ll_par && sg_var_write_kind(bk, k) && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
     if (bk == SG_CONST) { if (k != NK_ConstantWriteNode) continue; }
     else if (bk == SG_IVAR && k == NK_CallNode) {
       if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
@@ -4165,6 +4171,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
     count++;
     write = w;
   }
+  free(ll_par);
   if (count != 1) return -1;
   if (bk == SG_LOCAL && nt_kind(nt, write) != NK_LocalVariableWriteNode) return -1;
   if (bk == SG_IVAR && nt_kind(nt, write) != NK_InstanceVariableWriteNode) return -1;

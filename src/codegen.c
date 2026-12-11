@@ -3909,14 +3909,17 @@ static size_t cdefer_fill_start(const Buf *b, size_t from, size_t arrow) {
 /* cdefer_finish one cell at a time: each cell's pass over the whole C sees
    the edits of the cells before it. Taken when cells that share a name (an
    inlined method spliced more than once) act on one another, which the
-   one-scan form below does not model. */
-static void cdefer_finish_seq(Buf *b, size_t from) {
+   one-scan form below does not model. `only` (or NULL for every cell) picks
+   the cells it places; `keep_pe` leaves the parameters mark for a pass that
+   follows. */
+static void cdefer_finish_seq(Buf *b, size_t from, const char *only, int keep_pe) {
   /* (the proc-return frame's landing, `setjmp(_h.jb)`, only returns
      `_h.val`: nothing past it reads a cell) */
   int sj = 0;
   for (size_t i = from; i + 7 <= b->len; i++)
     if (b->p[i] == 's' && !strncmp(b->p + i, "setjmp(", 7) && strncmp(b->p + i + 7, "_h.jb)", 6)) { sj = 1; break; }
   for (int k = 0; k < g_cdefer_n; k++) {
+    if (only && !only[k]) continue;
     const char *nm = g_cdefer_v[k].name;
     /* an inlined method's cell: its entry-form declaration becomes the lazy
        one when it is in this C exactly once; otherwise it stays as written
@@ -4057,6 +4060,7 @@ static void cdefer_finish_seq(Buf *b, size_t from) {
     }
     free(use);
   }
+  if (keep_pe) return;
   char *pe = b->p && from <= b->len ? strstr(b->p + from, CDEFER_PARAMS_END) : NULL;
   if (pe) buf_erase(b, (size_t)(pe - b->p), strlen(CDEFER_PARAMS_END));
 }
@@ -4167,7 +4171,7 @@ static int cdefer_names_non_ascii(void) {
 
 static void cdefer_finish(Buf *b, size_t from) {
   if (!b->p || from > b->len) return;
-  if (cdefer_names_non_ascii()) { cdefer_finish_seq(b, from); return; }
+  if (cdefer_names_non_ascii()) { cdefer_finish_seq(b, from, NULL, 0); return; }
   /* (the proc-return frame's landing, `setjmp(_h.jb)`, only returns
      `_h.val`: nothing past it reads a cell) */
   int sj = 0;
@@ -4215,7 +4219,13 @@ static void cdefer_finish(Buf *b, size_t from) {
      below does not model. Each does nothing when no declaration of theirs
      is swapped and the C declares none lazily -- what a declaration spliced
      several times comes to -- and they are passed over. Otherwise the
-     cells go one at a time. */
+     cells of that name go one at a time (grp), and the others in the one
+     scan after them: a cell's edits name only its own cell and wrap a
+     statement in braces of their own, so cells of other names are not
+     moved by them. All of a method's cells one at a time was a scan of its
+     whole C per cell (a validator's dispatch inlined into a def: some
+     thousand cells in C tens of megabytes long, and a few of one name). */
+  char *grp = NULL; int ngrp = 0;
   char *skip = sp_xmalloc((size_t)(g_cdefer_n ? g_cdefer_n : 1));
   memset(skip, 0, (size_t)(g_cdefer_n ? g_cdefer_n : 1));
   int seq = 0;
@@ -4228,20 +4238,40 @@ static void cdefer_finish(Buf *b, size_t from) {
       while (j < g_cdefer_n && !strcmp(g_cdefer_v[ord[i]].name, g_cdefer_v[ord[j]].name)) j++;
       if (j - i > 1) {
         const char *nm = g_cdefer_v[ord[i]].name;
-        for (int g = i; g < j && !seq; g++) seq = ecnt[ord[g]] == 1;
+        int gs = 0;
+        for (int g = i; g < j && !gs; g++) gs = ecnt[ord[g]] == 1;
         char decl[1100];
         snprintf(decl, sizeof decl, "*_cell_%s = &_cellv_%s;", nm, nm);
         size_t dn = strlen(decl);
         int cnt, first = cd_occ_find(tv, nt, nm, strlen(nm), &cnt);
-        for (int t = first; t < first + cnt && !seq; t++)
-          seq = tv[t].pos > from && !strncmp(b->p + tv[t].pos - 1, decl, dn);
+        for (int t = first; t < first + cnt && !gs; t++)
+          gs = tv[t].pos > from && !strncmp(b->p + tv[t].pos - 1, decl, dn);
         for (int g = i; g < j; g++) skip[ord[g]] = 1;
+        if (gs) {
+          if (!grp) grp = sp_xcalloc((size_t)g_cdefer_n, 1);
+          for (int g = i; g < j; g++) grp[ord[g]] = 1;
+          ngrp += j - i;
+        }
       }
       i = j;
     }
     free(ord);
   }
   free(tv);
+  if (ngrp) {
+    free(eat); free(ecnt); free(skip);
+    cdefer_finish_seq(b, from, grp, 1);
+    /* (the others: the cell list without the group's, for the one scan) */
+    CDeferCell *all = g_cdefer_v; int nall = g_cdefer_n;
+    CDeferCell *rest = sp_xmalloc(sizeof *rest * (size_t)nall);
+    int nr = 0;
+    for (int k = 0; k < nall; k++) if (!grp[k]) rest[nr++] = all[k];
+    g_cdefer_v = rest; g_cdefer_n = nr;
+    cdefer_finish(b, from);
+    g_cdefer_v = all; g_cdefer_n = nall;
+    free(rest); free(grp);
+    return;
+  }
   Swap *sw = NULL; int nsw = 0, capsw = 0;
   for (int k = 0; k < g_cdefer_n && !seq; k++) {
     if (skip[k] || ecnt[k] != 1) continue;
@@ -4252,7 +4282,7 @@ static void cdefer_finish(Buf *b, size_t from) {
   /* (two declarations over one stretch of the C: not expected either) */
   for (int i = 1; i < nsw && !seq; i++) seq = sw[i].at < sw[i-1].at + sw[i-1].len;
   free(eat); free(ecnt);
-  if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from); return; }
+  if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from, NULL, 0); return; }
   if (nsw) {
     /* (the method's own C: what the buffer holds ahead of it stays put) */
     Buf nb; memset(&nb, 0, sizeof nb);

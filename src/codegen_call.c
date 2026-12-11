@@ -11806,6 +11806,14 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
       buf_printf(pa, "sp_%sHash_from_poly_hash(_t%d)", ty_hash_cname(pt), A->kw->kwall);
       return;
     }
+    if (!A->kw->kwall_any && pt == TY_POLY_POLY_HASH) {
+      /* a Symbol-keyed braceless hash into a parameter another call gave a
+         Hash with keys of any class */
+      buf_puts(pa, "sp_PolyPolyHash_from_poly(");
+      emit_kwh_pos_hash(c, A->kw, 1, pa);
+      buf_puts(pa, ")");
+      return;
+    }
     emit_kwh_pos_hash(c, A->kw, pt == TY_POLY, pa);
     return;
   case ARG_REST:

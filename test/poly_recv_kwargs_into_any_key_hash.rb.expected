@@ -1,0 +1,11 @@
+:stock 2
+:name "board"
+:sizes [1, 2]
+4
+"archive x"
+3 {stock: 2}
+archive 4 y
+:stock 5
+:qty nil
+3
+{stock: 5}

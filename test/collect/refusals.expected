@@ -2010,6 +2010,12 @@ spinel: test/reject/enumerator_own_with_object_reader.rb:16: Enumerator#with_obj
 spinel: test/reject/enumerator_with_object_builtin_alias.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
 == test/reject/enumerator_with_object_builtin_alias.rb [promote] rc=1
 spinel: test/reject/enumerator_with_object_builtin_alias.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
+== test/reject/eval_interpolated_constant_path.rb [default] rc=1
+spinel: test/reject/eval_interpolated_constant_path.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/eval_interpolated_constant_path.rb [promote] rc=1
+spinel: test/reject/eval_interpolated_constant_path.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/exception_ivar_set_nil_numeric_slot.rb [default] rc=1
 spinel: test/reject/exception_ivar_set_nil_numeric_slot.rb:10: unsupported instance_variable_set of a value that may be nil into an exception's Integer or Float ivar: node N (CallNode `instance_variable_set`) recv=LocalVariableReadNode/ty17 argc=2 arg0ty7
 spinel: 1 refusal, nothing written

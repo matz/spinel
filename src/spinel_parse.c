@@ -5066,7 +5066,11 @@ static void sp_names_call(SpNamesWalk *w, const pm_call_node_t *c) {
   pm_parser_t ep;
   sp_pm_parser_init(&ep, code, len, NULL);
   pm_node_t *er = pm_parse(&ep);
-  sp_names_of(w->s, &ep, er, NULL, NULL, NULL);
+  /* The interpolations stand in as `x`, which may not parse (`"::#{n}"` reads as `::x`);
+     Prism's recovered tree then holds names it never set, so such code counts as
+     built at run time, as a non-literal String does. */
+  if (ep.error_list.size > 0) sp_names_dyn(w);
+  else sp_names_of(w->s, &ep, er, NULL, NULL, NULL);
   pm_node_destroy(&ep, er);
   pm_parser_free(&ep);
   free(code);

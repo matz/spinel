@@ -18989,6 +18989,16 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
   buf_printf(b, "_ik%d; })", tv);
 }
 
+/* A reflection call on a receiver held boxed whose literal name `sym` is no
+   instance variable name: the receiver and the other arguments run, then
+   CRuby's NameError (emit_ivar_name_error), as the call's own form. */
+static void emit_ivar_name_error_call(Compiler *c, int id, int recv, const int *argv, int argc, const char *sym, Buf *b) {
+  buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
+  for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
+  emit_ivar_name_error(c, b, sym, argv[0]);
+  buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+}
+
 /* remove_instance_variable(:@x) on a boxed receiver (`recv`, evaluated here):
    each class that declares the slot removes it by the typed form
    (emit_object_ivar_remove) and answers the value boxed; a class whose
@@ -18999,10 +19009,13 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
    elsewhere: NoMethodError, as before the arm. */
 static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const char *sym, Buf *b) {
   int tv = ++g_tmp;
-  char nomethod[400];
-  snprintf(nomethod, sizeof nomethod,
-           "sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, (sp_RbVal[]){sp_box_sym(sp_sym_intern(\"%s\"))}))",
-           tv, sym);
+  /* (a name is a valid ivar name here: no character a C string needs escaped, any length) */
+  Buf nm = {0};
+  buf_printf(&nm, "sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, (sp_RbVal[]){sp_box_sym(sp_sym_intern(\"%s\"))}))", tv, sym);
+  const char *nomethod = nm.p;
+  Buf bs = {0};
+  buf_printf(&bs, "{ _ivf%d = 1; _ivr%d = sp_bivar_remove(_t%d, sp_sym_intern(\"%s\")); }", tv, tv, tv, sym);
+  const char *bst = bs.p;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _ivr%d = sp_box_nil(); int _ivf%d = 0; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv, tv, tv);
@@ -19015,7 +19028,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     int val = comp_ty_value_obj(c, ty_object(k));
     if (iv < 0 || (ck->is_struct && iv < ck->nmembers)) {
       if (ck->computed_ivar_set && !val)
-        buf_printf(b, " case %d: _ivf%d = 1; _ivr%d = sp_bivar_remove_obj(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, tv, sym);
+        buf_printf(b, " case %d: _ivf%d = 1; sp_bivar_frozen_check(_t%d); _ivr%d = sp_bivar_remove_obj(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, tv, tv, sym);
       continue;
     }
     TyKind t = ck->ivar_types[iv];
@@ -19035,8 +19048,6 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     buf_puts(b, "; break;");
   }
   buf_printf(b, " case SP_BUILTIN_OBJECT: %s; break;", nomethod);
-  char bst[120];
-  snprintf(bst, sizeof bst, "{ _ivf%d = 1; _ivr%d = sp_bivar_remove(_t%d, sp_sym_intern(\"%s\")); }", tv, tv, tv, sym);
   if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s break;", tv, bst);
   buf_puts(b, " }");
   /* a class value: its class-level slots are elsewhere; an immediate, a String,
@@ -19047,6 +19058,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
      (a frozen String the map was never asked) */
   buf_printf(b, "if (!_ivf%d) sp_bivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (!_ivf%d) sp_raise_cls(\"NameError\", \"instance variable %s not defined\"); _ivr%d; })", tv, sym, tv);
+  free(nm.p); free(bs.p);
   return 1;
 }
 
@@ -19406,10 +19418,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       poly_ivar_builtin_arm(c, id, name)) {
     const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
     if (!ivar_name_ok(sym)) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-      for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-      emit_ivar_name_error(c, b, sym, argv[0]);
-      buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
       *out = 1; return 1;
     }
   }
@@ -19481,10 +19490,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
        NameError, after the receiver and the value run, as on a boxed
        receiver */
     if (sym && sym[0] == '@' && !ivar_name_ok(sym)) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-      for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-      emit_ivar_name_error(c, b, sym, argv[0]);
-      buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
       *out = 1; return 1;
     }
     if (sym && sym[0] == '@') {
@@ -19544,7 +19550,12 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
     const char *sym = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
-    if (sym && sym[0] == '@') { emit_poly_ivar_remove(c, id, recv, rt, sym, b); *out = 1; return 1; }
+    /* a name that is no instance variable name: CRuby's NameError, after the receiver runs */
+    if (sym && !ivar_name_ok(sym)) {
+      emit_ivar_name_error_call(c, id, recv, argv, argc, sym, b);
+      *out = 1; return 1;
+    }
+    if (sym) { emit_poly_ivar_remove(c, id, recv, rt, sym, b); *out = 1; return 1; }
   }
   /* instance_variable_set(:@x, v) on a POLY receiver with a literal name: the
      write twin of the dispatch below. The value is evaluated once, then

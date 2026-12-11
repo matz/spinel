@@ -1804,6 +1804,10 @@ static sp_Bigint *sp_poly_as_bigint(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return sp_bigint_new_int((int64_t)v.v.f);
   return sp_bigint_new_int(0);
 }
+/* the same, with a boxed nil answering NULL, which is a Bignum slot's nil */
+static sp_Bigint *sp_poly_as_bigint_or_nil(sp_RbVal v) {
+  return v.tag == SP_TAG_NIL ? NULL : sp_poly_as_bigint(v);
+}
 
 /* every non-value-type sp_<C> starts
    with `sp_int cls_id`. Read it back from a void* when

@@ -659,7 +659,7 @@ static int nf_is_jump(Compiler *c, int s) {
   }
   NodeKind k = nt_kind(nt, s);
   if (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode) return 1;
-  return an_call_diverges(c, s);
+  return cplan_kernel_diverges(c, s, -1, -1);
 }
 /* `return unless nm` / `raise ... if nm.nil?`: after it, nm is not nil */
 static int nf_exit_guard(Compiler *c, int s, const char *nm) {

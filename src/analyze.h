@@ -157,6 +157,24 @@ int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
 int an_class_presence_write(Compiler *c, int id);
 ConstReadEffect an_const_read_effect(Compiler *c, int id);
+/* Do the segments of constant / constant path node v all resolve at compile
+   time? Those with a presence flag (a segment whose assignment a read can
+   precede, LocalVar.const_early, is defined only once it has run) have their
+   keys put in early (at most cap), in the order the path is walked, and are
+   counted in the answer; -1 when a segment does not resolve, more have a flag
+   than fit, or the path is no plain one. */
+int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *reads);
+/* Can a read of constant (path) node id raise NameError: a segment does not
+   resolve at compile time or may be read before its assignment
+   (an_const_path_keys), a segment of a path names a private constant
+   (const_path_is_private), a top-level one through a class
+   (const_path_misses_toplevel) or one the scope the load record settles
+   holds none of (elab_path_names_none), or the read checks a presence flag
+   (an_const_read_effect: also a constant whose value never returns, which
+   only inference shows)? 1 for any other node. The one answer for the raise
+   facts, the defined? fold and the desugars before inference, which read
+   the same facts less the inferred one. */
+int an_const_read_may_raise(Compiler *c, int id);
 int an_const_read_keeps_class(Compiler *c, int id);
 int an_const_read_is_value(Compiler *c, int id);
 /* The program's files (analyze_program.c, #9898):

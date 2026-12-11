@@ -12373,20 +12373,7 @@ static int stmts_diverge(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (st < 0) return 0;
   int n = 0; const int *b = nt_arr(nt, st, "body", &n);
-  return n > 0 && b && an_call_diverges(c, b[n - 1]);
-}
-/* ...the statement itself: a bare raise / throw / exit (in parentheses
-   too) that reaches Kernel's, no method of the program's */
-int an_call_diverges(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int last = nt_paren_single(nt, id);
-  if (nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0) return 0;
-  const char *nm = nt_str(nt, last, "name");
-  if (!nm || !is_diverging_call(nm)) return 0;
-  MtabMark mt_was = mtab_push_in(c, last);   /* (the call's question, asked under its parent's frame) */
-  int diverges = !cplan_kernel_shadowed(c, last, nm, -1, -1);
-  mtab_pop(c, mt_was);
-  return diverges;
+  return n > 0 && b && cplan_kernel_diverges(c, b[n - 1], -1, -1);
 }
 /* ...and a bare raise or fail that reaches Kernel's, or a bare call the
    owner raises for (cplan_bare_raises_at): what raises into a rescue (a throw is
@@ -12395,7 +12382,7 @@ int an_call_diverges(Compiler *c, int id) {
 int an_call_raises(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int last = nt_paren_single(nt, id);
-  return (an_call_diverges(c, id) && is_raise_alias(nt_str(nt, last, "name"))) || cplan_bare_raises_at(c, last, ie_class_of(c, last));
+  return cplan_kernel_raise(c, id, -1, -1) || cplan_bare_raises_at(c, last, ie_class_of(c, last));
 }
 /* Does begin id's body end in a call that raises (an_call_raises)? Its
    else clause never runs then: the begin's value is its rescue clauses'
@@ -14987,7 +14974,7 @@ TyKind infer_uncached(Compiler *c, int id) {
       if (an_empty_container_kind(c, e)) return TY_POLY;
       /* a KNOWN diverging form never produces a try value however the
          fixpoint settles: keep the rescue arm's type for it */
-      if (an_call_diverges(c, e)) return rt;
+      if (cplan_kernel_diverges(c, e, -1, -1)) return rt;
       return (ty_is_unknown_or_void(rt)) ? rt : TY_POLY;
     }
     return ty_unify(et, rt);

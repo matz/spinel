@@ -8439,10 +8439,10 @@ static void lr_nested_header(ElabRec *x, int node, int e, int qmay) {
   lr_write(r, ELAB_CONST, owner, lr_written_name(nt, cp), node, 0, may);
   if (!may) kc->vconst = 1;
 }
-/* May body statement st leave its class body early: a jump, or a bare raise or fail statement? (a raise under a
-   modifier or a condition is no such statement) */
+/* May body statement st leave its class body early: a jump, or a bare statement of a Kernel function that never
+   returns (is_diverging_call)? (a raise under a modifier or a condition is no such statement) */
 static int lr_body_leaves(const NodeTable *nt, int st) {
-  return lr_jumps(nt, st) || (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && is_raise_alias(nt_str(nt, st, "name")));
+  return lr_jumps(nt, st) || (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && is_diverging_call(nt_str(nt, st, "name")));
 }
 /* (an alias has no version the run tells apart, no cell: one in a placed body that may not run where its statement
    does is taken as run with the body, as a top-level body's under `if` is, lr_nested_body) */

@@ -1640,9 +1640,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
     if (bn > 0) {
       int last = bb[bn - 1];
-      const char *lnm = nt_kind(nt, last) == NK_CallNode ? nt_str(nt, last, "name") : NULL;
-      int last_throw = (lnm && is_throw_name(lnm) && nt_ref(nt, last, "receiver") < 0 &&
-                        cplan_user_fresh(c, last).mi < 0);
+      int last_throw = cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
       Repr lr = repr_of(c, last);
       TyKind lt = lr.as_ty;
       /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
@@ -1694,7 +1692,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else {
       buf_printf(g_pre, "_t%d = ", t);
-      emit_unbox_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+      emit_unbox_nilable_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
       buf_puts(g_pre, ";\n");
     }
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

@@ -1299,11 +1299,34 @@ int cplan_kernel_def(Compiler *c, const char *name) {
   return elab_main_history_marked(c, name, "kernel_def");
 }
 /* See call_plan.h. */
-int cplan_kernel_raise(Compiler *c, int id) {
+int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  return nm && is_raise_alias(nm) && cplan_user(c, id).dispatch == CP_NONE;
+  int last = nt_paren_single(nt, id);
+  if (last < 0 || nt_kind(nt, last) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, last, "name");
+  if (!nm || !is_diverging_call(nm)) return 0;
+  /* `Kernel.throw :x` means the bare call (desugar_kernel_recv drops the
+     receiver, later than the passes that ask this): the same function, unless
+     the program defines the method on its own Kernel */
+  int recv = nt_ref(nt, last, "receiver");
+  if (recv >= 0) {
+    const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
+    return is_kernel_module_name(rn) && is_kernel_module_function(nm) && cplan_const_user(c, last, recv, 1).mi < 0;
+  }
+  MtabMark mt_was = mtab_push_in(c, last);   /* (the call's question, asked under its parent's frame) */
+  int diverges = !cplan_kernel_shadowed(c, last, nm, iec, emc);
+  mtab_pop(c, mt_was);
+  return diverges;
+}
+/* See call_plan.h. */
+int cplan_value_diverges(Compiler *c, int id, int iec, int emc) {
+  int v = -1;
+  return vp_one(c->nt, id, VPS_NONE, &v) == VP1_NODE && cplan_kernel_diverges(c, v, iec, emc);
+}
+/* See call_plan.h. */
+int cplan_kernel_raise(Compiler *c, int id, int iec, int emc) {
+  int last = nt_paren_single(c->nt, id);
+  return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, last, "name"));
 }
 /* Does the program have a top-level def of `name` that a `super` of scope s, which cplan_super_chain_mi found no
    target for, may still reach? A top-level def is Object's private method, ahead of Kernel's and of a builtin that
@@ -3847,7 +3870,7 @@ static int ver_ctor_count(Compiler *c, int id) {
   if (is_new_name(nt_str(nt, id, "name"))) return ver_call_n(c, id, "initialize");
   if (ver_is_record_aref(c, id, NULL)) return ver_call_n(c, id, "initialize");
   if (ver_is_data_with(c, id, NULL)) return -1;
-  if (!cplan_kernel_raise(c, id)) return -2;
+  if (!cplan_kernel_raise(c, id, -1, -1)) return -2;
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   return nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS) ? -1 : ac > 1;
@@ -5334,7 +5357,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
 static int ct_raise_class(Compiler *c, int id, int *val) {
   const NodeTable *nt = c->nt;
   *val = 0;
-  if (!cplan_kernel_raise(c, id)) return -1;
+  if (!cplan_kernel_raise(c, id, -1, -1)) return -1;
   int ac; const int *av = nt_call_args(nt, id, &ac);
   NodeKind k = ac > 0 ? nt_kind(nt, av[0]) : NK_NONE;
   if (!nt_is_const_ref_kind(k)) {
@@ -5625,7 +5648,7 @@ static void new_census(Compiler *c, struct NewInits *m) {
       if (ci < 0 && (r < 0 || !class_recv_may_be_dynamic(c, r))) continue;
       if (ci >= 0) s.ci = ci;
     }
-    else if (cplan_kernel_raise(c, id)) {
+    else if (cplan_kernel_raise(c, id, -1, -1)) {
       int xc = ct_raise_class(c, id, &val);
       if (xc < 0 && !val) continue;
       s.ci = xc >= 0 ? xc : NEW_ANY_EXC;
@@ -18279,7 +18302,7 @@ static unsigned char *cplan_scope_facts(Compiler *c, int mi) {
 
 /* A value position of a method's body: one that answers a value of its own
    (not a super whose plan reaches no method, nor a bare raise,
-   an_call_diverges) stops the walk; a dead super is noted in dead */
+   cplan_kernel_diverges) stops the walk; a dead super is noted in dead */
 typedef struct { Compiler *c; int dead; } DeadSuperWalk;
 static int cplan_own_value_leaf(const VpLeaf *leaf, void *ud) {
   DeadSuperWalk *w = ud;
@@ -18300,7 +18323,7 @@ static int cplan_own_value_leaf(const VpLeaf *leaf, void *ud) {
     }
     return 1;
   }
-  return !an_call_diverges(w->c, leaf->node);
+  return !cplan_kernel_diverges(w->c, leaf->node, -1, -1);
 }
 /* Is method scope mi's value a super whose plan reaches no method, where
    CRuby answers what its method_missing does: some value position of its

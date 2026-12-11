@@ -2637,7 +2637,7 @@ static int block_tail_lacks_value(Compiler *c, int id, int poly) {
   if (repr_as_ty(c, id) != TY_VOID && repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   const char *nm = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 && nm && is_raise_alias(nm)) return 0;
+  if (cplan_kernel_raise(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_never_returns(c, id)) return 1;
   if (!poly || !nm) return 0;
   /* a call bound to a void method through a constant or an object receiver

@@ -289,7 +289,6 @@ int class_has_coerce_shape(Compiler *c, int site, int op, int k);
 int class_has_to_str_shape(Compiler *c, int site, int op, int k);
 int is_eq_op(const char *op);
 int an_call_raises(Compiler *c, int id);     /* ...of those, a raise or fail (analyze_infer.c) */
-int an_call_diverges(Compiler *c, int id);   /* a bare raise / throw / exit that reaches Kernel's (analyze_infer.c) */
 /* Resolve a struct member from a literal key node: a SymbolNode names a
    member; an IntegerNode is a positional index. Returns the member index
    (0-based, matching ivar order) or -1. */
@@ -464,6 +463,18 @@ int pivs_arr_stores_pending(Compiler *c);
    does: the iterator's name in buf, 1 for such a call name. */
 int pivs_enum_iter(const char *name, char *buf, size_t n);
 int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
+/* Can evaluating subtree id raise, or run the program's code, where
+   subtree_has_side_effect sees no effect: a constant read that does not find
+   its constant at compile time (an_const_read_may_raise: CRuby's NameError,
+   or a const_missing), a class variable read (NameError while unset), a call
+   CRuby makes that the program does not name (nt_implied_calls: an
+   interpolation's to_s, a Hash key's hash, a splat's to_a), a range literal
+   whose ends do not compare (nt_range_lit_builds)? Asked before inference,
+   where it reads the tree and the constant facts: the settled answers
+   (an_expr_may_raise, the operand-order record) exist only after it, and a
+   desugar that drops a value nobody reads asks this. A call is an effect
+   there already. (codegen_util.c) */
+int subtree_may_raise(Compiler *c, int id);
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,

@@ -28486,7 +28486,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
          has no rule and lands on poly, which then boxes the return of a
          `return x if cond; raise` guard method and everything downstream
          of its callers. Same rule the branch arms got for raise. */
-      else if (an_call_diverges(c, last))
+      else if (cplan_kernel_diverges(c, last, -1, -1))
         tail_unreachable = 1;
     }
   }

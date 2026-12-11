@@ -1,12 +1,16 @@
 [false, false, true]
 [false, true]
 [true, false]
+[true, true]
+[true, true]
 "method"
 false
 false
 [true, true, true]
 [true, true]
 [true, true]
+[false, false]
+[false, false]
 "method"
 true
 true

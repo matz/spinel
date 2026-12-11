@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make agree writes this file. spinel: dd390e10832f
+# make agree writes this file. spinel: abaef5145c46
 absolute_class_reopen_inside_module
 abstract_raise_by_value
 abstract_raise_override_return
@@ -1368,7 +1368,6 @@ builtin_numeric_operator_reaches_coerce
 builtin_override_before_object_def
 builtin_path_beside_nested_namesake_write
 builtin_prepended_forward_defaults
-builtin_prepended_forward_drops_keywords
 builtin_prepended_forward_initialize
 builtin_prepended_forward_keywords
 builtin_recv_call_reaches_no_program_method

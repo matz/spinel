@@ -1825,6 +1825,8 @@ and the C compiler. `make agree` and `make regress` skip this part:
 - `make regress` runs only these tests, under Fluxpinel only. It fails when
   a test no longer gives the CRuby answer.
 - The run takes about 10 seconds, so it can follow each change of spinel.
+- The oracle runs each test with `TZ=UTC`, so the time zone of the
+  machine does not change an answer or the list.
 
 The programs that spinel refuses have a list of their own. A program
 that spinel refuses is a program that the interpreter runs in place of

@@ -10,7 +10,7 @@
 # .expected holds only in raise mode.
 #
 # CRuby's answer is the .expected file of each test (spinel snapshots it from
-# CRuby). Fluxpinel runs first. When Fluxpinel runs the program, spinel compiles it and
+# CRuby). Fluxpinel and AOT run with TZ=UTC. Fluxpinel runs first. When Fluxpinel runs the program, spinel compiles it and
 # the AOT binary runs too. The three stdouts then classify the test:
 #
 #   agree          Fluxpinel and AOT both give the CRuby answer
@@ -118,10 +118,15 @@ KNOWN = File.readlines(File.join(__dir__, "oracle_known.tsv"), chomp: true)
 
 def norm(s) = s.b.gsub(/\r$/, "")
 
+# Each run has TZ=UTC, as tools/reject.rb sets it: the time zone of the
+# machine does not change an answer. A wrong offset of a Time can equal the
+# offset of the machine, and the test then agrees on that machine only.
+ENV_OF_RUN = { "TZ" => "UTC" }.freeze
+
 # Runs cmd in the spinel tree, as spinel's own test run does. Answers
 # [stdout, stderr, status]; status is 124 on a timeout, 128 + n on signal n.
 def run(cmd, timeout:, stdin: nil, env: {})
-  out, err, st = RunLimited.capture3(env, cmd, limit: timeout, chdir: SPINEL_DIR,
+  out, err, st = RunLimited.capture3(ENV_OF_RUN.merge(env), cmd, limit: timeout, chdir: SPINEL_DIR,
                                      stdin_data: stdin || "", binmode: true)
   [norm(out), err, st]
 end

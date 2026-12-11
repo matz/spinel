@@ -566,6 +566,18 @@ typedef struct {
   int pf_clone;
   int pf_source;
   int pf_by_name;
+  /* a type clone (make_type_clones): 1 + the method it copies, the copy
+     the calls passing one settled argument type bind instead (Compiler
+     ts_site); 0 for none */
+  int ts_source;
+  /* a method every call of which binds one of its type clones, and no
+     send or method reference may name (make_type_clones): its body no
+     longer runs, so its calls bind no parameter and its `= nil` default
+     seeds nothing */
+  int ts_all_cloned;
+  /* a type clone's key: the settled type its calls pass the parameter it
+     was copied for (make_type_clones reuses the copy for later calls) */
+  int ts_key;
   /* the copy of a method an alias is (register_alias_methods: an
      ancestor's, or an initialize, the class's own too): a method of its
      class, not an inherited copy, and the name of the method it is the
@@ -1475,6 +1487,10 @@ typedef struct {
      1 no, 2 yes; rebuilt when the node table grew */
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   int *nscope;      /* [node_cap] node id -> owning scope index */
+  /* [ts_site_cap] call node id -> 1 + the type clone it binds
+     (make_type_clones, read by call_target), 0 for none */
+  int *ts_site;
+  int ts_site_cap;
   int *node_cbody;  /* [node_cap] node id -> enclosing class/module-body class id, or -1 */
   int *node_class;  /* [node_cap] node id -> unified ClassRef (>=0 program ClassId, <=-2 builtin CORE_*, -1 none) */
   uint32_t *node_class_epoch; /* [node_cap] 0 unset, UINT32_MAX explicit stamp, == node_class_gen cached */

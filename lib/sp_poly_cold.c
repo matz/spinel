@@ -13794,7 +13794,7 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
   for (sp_int i = 0; i < items->len && i < mapped->len; i++)
     if (sp_poly_truthy(mapped->data[i]) == keep) sp_PolyArray_push(r, items->data[i]);
   sp_RbVal src = e->source;
-  if (src.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(src.cls_id))
+  if (src.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(src.cls_id) && strcmp(m, "find_all"))
     return sp_poly_to_h_m(sp_box_poly_array(r));
   return sp_box_poly_array(r);
 }

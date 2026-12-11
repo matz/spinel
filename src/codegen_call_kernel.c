@@ -283,6 +283,26 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       ac--;   /* the rest of this arm counts positionals only */
     }
   }
+  /* A splat that reaches the function whole: the arm of a send whose receiver may also be a class with a method of
+     the name taking a rest, which keeps the splat for that method (expand_static_splat_args leaves it), so Kernel's
+     arm had the Array as its one argument. The count is the run time's, each element an argument. */
+  if (!kconv_noraise && ac == 1 && av && nt_kind(nt, av[0]) == NK_SplatNode && (op == KCONV_INTEGER || op == KCONV_FLOAT)) {
+    int ta = ++g_tmp;
+    Repr kr = repr_of(c, id);
+    buf_printf(b, "({ sp_PolyArray *_ka%d = ", ta); emit_expr(c, av[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_ka%d); sp_arity_check(_ka%d->len, 1, %d, NULL); ", ta, ta, op == KCONV_INTEGER ? 2 : 1);
+    if (op == KCONV_INTEGER) {
+      const char *fn = kr.big ? "sp_poly_Integer_big" : kr.kind == RK_BOXED ? "sp_kernel_Integer_val" : "sp_poly_Integer_ex";
+      int ko = !kr.big && kr.kind != RK_BOXED && kr.as_ty == TY_INT;
+      buf_printf(b, "%s%s(sp_PolyArray_get(_ka%d, 0), _ka%d->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(_ka%d, 1)) : 0, 1)%s; })",
+                 ko ? "sp_oint_arg(" : "", fn, ta, ta, ta, ko ? ")" : "");
+    }
+    else {
+      int fb = kr.kind == RK_BOXED;
+      buf_printf(b, "%ssp_poly_Float(sp_PolyArray_get(_ka%d, 0))%s; })", fb ? "sp_box_float(" : "", ta, fb ? ")" : "");
+    }
+    return 1;
+  }
   switch (op) {
   case KCONV_INTEGER:
     if (kconv_noraise && (ac == 1 || ac == 2)) {

@@ -3900,10 +3900,54 @@ static void mark_env_captures(Compiler *c) {
   }
 }
 
+/* The nodes of a block's body, walked once and sorted (mark_proc_captures): whether the body holds a node is a
+   binary search, where it was a walk of the body per question -- per proc, per name it captures, per block
+   that binds the name. A common block parameter name (`v`, `x`) over a large program made those walks some
+   7% of its analysis. */
+typedef struct { int *v; int n, cap; } McBody;
+static NtWalkAction mc_body_collect(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  McBody *s = ud;
+  SP_VEC_ENSURE(s->v, s->cap, s->n + 1, 64);
+  s->v[s->n++] = id;
+  return NT_WALK_CONTINUE;
+}
+static int mc_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* Does the body rooted at `root` hold node `target` (nt_subtree_contains)? `bidx` maps a root to its entry in
+   `bodies` (-1: not walked yet), for the `nroots` roots the table had. */
+static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx, int nroots,
+                            McBody **bodies, int *nbodies, int *capbodies) {
+  if (target < 0) return 0;
+  if (root < 0 || root >= nroots) return nt_subtree_contains(nt, root, target);
+  if (bidx[root] < 0) {
+    SP_VEC_ENSURE(*bodies, *capbodies, *nbodies + 1, 16);
+    McBody *nb = &(*bodies)[*nbodies];
+    memset(nb, 0, sizeof *nb);
+    nt_walk_preorder(nt, root, mc_body_collect, nb);
+    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), mc_int_cmp);
+    bidx[root] = (*nbodies)++;
+  }
+  const McBody *b = &(*bodies)[bidx[root]];
+  int lo = 0, hi = b->n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (b->v[mid] < target) lo = mid + 1; else hi = mid;
+  }
+  return lo < b->n && b->v[lo] == target;
+}
+
 void mark_proc_captures(Compiler *c) {
   const NodeTable *nt = c->nt;
   char *inproc = (char *)calloc((size_t)nt->count, 1);
   if (!inproc) return;
+  /* (each block body the binding-site walk below asks about, walked once: mc_body_contains) */
+  int mc_nroots = nt->count, mc_nbodies = 0, mc_capbodies = 0;
+  int *mc_bidx = sp_xmalloc(sizeof(int) * (size_t)(mc_nroots ? mc_nroots : 1));
+  for (int i = 0; i < mc_nroots; i++) mc_bidx[i] = -1;
+  McBody *mc_bodies = NULL;
   for (int id = 0; id < nt->count; id++)
     if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) {
       int body = a_proc_body(c, id); if (body >= 0) a_mark_subtree(c, body, inproc); }
@@ -4125,7 +4169,9 @@ void mark_proc_captures(Compiler *c) {
           for (int k = 0; k < qnn && !has; k++) if (sp_streq(qnames[k], nm)) has = 1;
           if (!has) continue;
           int qb = a_proc_body(c, q);
-          if (qb >= 0 && nt_subtree_contains(nt, qb, id)) { owned_q = 1; shadow = !q_is_proc; }
+          if (qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) {
+            owned_q = 1; shadow = !q_is_proc;
+          }
         }
         if (owned_q) owned = 1;
       }
@@ -4182,6 +4228,8 @@ void mark_proc_captures(Compiler *c) {
   }
   free(procof);
   free(inproc); free(wl); free(ql); free(qproc);
+  for (int i = 0; i < mc_nbodies; i++) free(mc_bodies[i].v);
+  free(mc_bodies); free(mc_bidx);
   mp_free(&wix); mp_free(&qix);
   mark_env_captures(c);
 }

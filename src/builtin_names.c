@@ -4455,6 +4455,12 @@ int is_define_method_name(const char *n) {
   return n && sp_streq(n, DEFINE_METHOD_NAME);
 }
 int is_define_singleton_method_name(const char *n) { return n && sp_streq(n, "define_singleton_method"); }
+/* lambda define_method define_singleton_method: the builtins whose literal
+   block's `return` leaves only the block (a lambda's, a method body's) */
+const char *const block_return_binder_names[] = { "lambda", DEFINE_METHOD_NAME, "define_singleton_method", NULL };
+int is_block_return_binder_name(const char *n) {
+  return n && (is_lambda_constructor(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
+}
 /* Kernel#singleton_class */
 int is_singleton_class_name(const char *n) { return n && sp_streq(n, "singleton_class"); }
 /* The receiver parameter of a method a builtin's reopening defines (String,

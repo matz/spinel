@@ -1152,6 +1152,12 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
+   with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
+   builtin binds its literal block's `return` (block_return_binder_names, as
+   elab_names_method reads them): such a call's block may be one a method of
+   the program's yields, a proc's, which binds none */
+unsigned elab_return_jumps(Compiler *c);
 /* adds a method the compiler makes for the program to that set */
 void elab_names_add(Compiler *c, const char *name);
 /* the bodies cls runs, in the order they run, each as the tree has it now

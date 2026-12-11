@@ -205,6 +205,60 @@ int vp_up_block_call(const NodeTable *nt, const int *par, const VpUp *up);
    ensure clause, or a BEGIN or END block? Its value is thrown away. */
 int vp_up_effect_clause(const NodeTable *nt, const VpUp *up);
 
+/* ---- jump targets ----
+
+   Which construct a jump leaves, by CRuby's binding rule: a break, next or
+   redo binds to the innermost loop (the predicate and body of a while or
+   until, the body of a for) or block or lambda body around it; a return to
+   the innermost def or lambda, or the block of a `lambda` or
+   `define_method` call, around it (the program when there is none); a retry
+   to the innermost rescue clause (of a begin or a rescue modifier) around
+   it. A def, a class, a module or a singleton class body is a wall no jump
+   crosses. A call's block binds, not the call: its receiver and arguments
+   are evaluated outside the block, so a jump written there binds to what is
+   around the call. Likewise a for's collection and index are outside its
+   body. */
+enum {
+  VJ_BREAK = 1u << 0,
+  VJ_NEXT = 1u << 1,
+  VJ_REDO = 1u << 2,
+  VJ_RETRY = 1u << 3,
+  VJ_RETURN = 1u << 4,
+  VJ_LOOP = VJ_BREAK | VJ_NEXT | VJ_REDO,   /* the jumps a loop or a block binds */
+  VJ_ALL = VJ_LOOP | VJ_RETRY | VJ_RETURN,
+  /* No jump: a mode bit of the walks' kinds. Every block binds `return` as
+     a proc's does, not at all: the block of a `lambda` or `define_method`
+     call included. The rule reads those calls by their names, so a caller
+     asks with this bit where the program defines a method by one of them
+     (one that yields, and whose block's `return` leaves the method around
+     it): elab_return_jumps answers the kinds, and a pass that runs before
+     the program's methods are known asks with it always. */
+  VJ_BLOCKS_AS_PROCS = 1u << 5
+};
+
+/* The VJ_ bit of a jump node's kind, 0 for any other kind. */
+unsigned vp_jump_kind(NodeKind k);
+
+/* Calls fn on each jump of `kinds` below root (root included) that binds
+   to root or leaves it: one that a construct inside root binds is not
+   seen, and root's own binding counts (a BlockNode root answers its own
+   breaks; a body root answers the jumps that leave it). It walks root's
+   subtree with the binding rule above, keeping its own stack, so a body
+   nested to any depth costs one visit per node. In source order; a nonzero
+   fn answer stops the walk and is answered, else 0. */
+typedef int (*VpJumpFn)(const NodeTable *nt, int jump, void *ud);
+int vp_each_jump(const NodeTable *nt, int root, unsigned kinds, VpJumpFn fn, void *ud);
+
+/* The first such jump, or -1. */
+int vp_first_jump(const NodeTable *nt, int root, unsigned kinds);
+
+/* The first jump of `kinds` below node that leaves node, or -1: as
+   vp_first_jump, but node's own binding does not count, so a statement or
+   a value that is itself a loop, a lambda or a def answers only what
+   leaves it. (Not for a BlockNode: whether it binds `return` is its
+   call's to say; pass the call.) */
+int vp_first_exit(const NodeTable *nt, int node, unsigned kinds);
+
 /* --dump-value-positions: for the body of each method and of the program, the
    leaves the walk yields with every flag on, one line each (the unit-test
    surface of the iterator and of tools/value_edges.yml). */

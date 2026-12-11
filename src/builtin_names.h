@@ -779,6 +779,9 @@ extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's 
 extern const char ORPHANED_CALL_NAME[];   /* the name a desugar gives a call node it leaves out of the tree: one no pass
                                             matches (is_compiler_call_name) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */
+extern const char *const block_return_binder_names[];   /* lambda define_method define_singleton_method: a builtin's
+                                                          literal block's `return` leaves only the block, NULL-terminated */
+int is_block_return_binder_name(const char *n);   /* a name in block_return_binder_names */
 int is_singleton_class_name(const char *n); /* singleton_class */
 int is_reopen_self_name(const char *n);       /* __self: the receiver of a method a builtin's reopening defines */
 int is_math_fn_name(const char *n);         /* sqrt sin log ...: Math's module functions */

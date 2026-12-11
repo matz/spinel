@@ -18445,6 +18445,11 @@ int elab_names_method(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
   return !r || (!r->recorded && !r->walk) || lr_named(c, name);
 }
+unsigned elab_return_jumps(Compiler *c) {
+  for (const char *const *n = block_return_binder_names; *n; n++)
+    if (elab_names_method(c, *n)) return VJ_RETURN | VJ_BLOCKS_AS_PROCS;
+  return VJ_RETURN;
+}
 /* A method the compiler makes for the program after the record took its
    names (a synthesized helper a rewritten call names, such as
    __enum_to_a, which calls the program's #each) joins the set, kept

@@ -477,6 +477,113 @@ int vp_up_effect_clause(const NodeTable *nt, const VpUp *up) {
   return k == NK_EnsureNode || k == NK_PreExecutionNode || k == NK_PostExecutionNode;
 }
 
+/* ---- jump targets ---- */
+
+unsigned vp_jump_kind(NodeKind k) {
+  switch (k) {
+  case NK_BreakNode: return VJ_BREAK;
+  case NK_NextNode: return VJ_NEXT;
+  case NK_RedoNode: return VJ_REDO;
+  case NK_RetryNode: return VJ_RETRY;
+  case NK_ReturnNode: return VJ_RETURN;
+  default: return 0;
+  }
+}
+
+/* Is block, a BlockNode held by gp, one whose `return` returns from it: the
+   block of a `lambda` (Kernel's, written with no receiver) or of a
+   `define_method`, which make it a lambda or a method body? Never under
+   VJ_BLOCKS_AS_PROCS (mode). */
+static int vp_block_binds_return(const NodeTable *nt, int gp, int block, unsigned mode) {
+  if ((mode & VJ_BLOCKS_AS_PROCS) || gp < 0 || nt_kind(nt, gp) != NK_CallNode || nt_ref(nt, gp, "block") != block) return 0;
+  const char *cn = nt_str(nt, gp, "name");
+  if (!is_block_return_binder_name(cn)) return 0;
+  return !is_lambda_constructor(cn) || nt_ref(nt, gp, "receiver") < 0;
+}
+
+/* The VJ_ kinds p binds for a jump below its child c (gp: p's parent;
+   mode: the walk's VJ_BLOCKS_AS_PROCS). */
+static unsigned vp_jump_binds(const NodeTable *nt, int gp, int p, int c, unsigned mode) {
+  switch (nt_kind(nt, p)) {
+  case NK_WhileNode: case NK_UntilNode:
+    return VJ_LOOP;
+  case NK_ForNode:
+    return c == nt_ref(nt, p, "statements") ? VJ_LOOP : 0;
+  case NK_BlockNode:
+    /* a retry cannot cross a block: the block is its wall */
+    return VJ_LOOP | VJ_RETRY | (vp_block_binds_return(nt, gp, p, mode) ? VJ_RETURN : 0);
+  case NK_LambdaNode:
+    return VJ_LOOP | VJ_RETRY | VJ_RETURN;
+  case NK_BeginNode:
+    return c == nt_ref(nt, p, "rescue_clause") ? VJ_RETRY : 0;
+  case NK_RescueModifierNode:
+    return c == nt_ref(nt, p, "rescue_expression") ? VJ_RETRY : 0;
+  case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:
+    return VJ_ALL;
+  default:
+    return 0;
+  }
+}
+
+typedef struct { int node, parent; unsigned live; } VpJumpItem;
+
+/* The walk under vp_each_jump and vp_first_exit: own says whether root's
+   own binding counts (root a body) or not (root a construct). */
+static int vp_walk_jumps(const NodeTable *nt, int root, unsigned kinds, int own, VpJumpFn fn, void *ud) {
+  if (root < 0 || root >= nt->count || !(kinds & VJ_ALL)) return 0;
+  VpJumpItem local[VP_SMALL], *st = local;
+  int n = 0, cap = VP_SMALL, r = 0;
+  st[n++] = (VpJumpItem){ root, -1, kinds };
+  while (n > 0 && !r) {
+    VpJumpItem it = st[--n];
+    if (vp_jump_kind(nt_kind(nt, it.node)) & it.live) r = fn(nt, it.node, ud);
+    if (r) break;
+    int kids = 0, ch;
+    for (NtChildIter ci = nt_children(nt, it.node); nt_child_next(nt, &ci, &ch); ) kids++;
+    if (n + kids > cap) {
+      while (n + kids > cap) cap *= 2;
+      VpJumpItem *g = st == local ? sp_xmalloc(sizeof *g * (size_t)cap) : sp_xrealloc(st, sizeof *g * (size_t)cap);
+      if (st == local) memcpy(g, local, sizeof *g * (size_t)n);
+      st = g;
+    }
+    /* pushed last first, so the first child pops first; a body root's own
+       binding is the caller's question, so only the constructs below it bind */
+    int top = n + kids;
+    for (NtChildIter ci = nt_children(nt, it.node); nt_child_next(nt, &ci, &ch); ) {
+      unsigned live = it.node == root && own ? it.live : it.live & ~vp_jump_binds(nt, it.parent, it.node, ch, kinds);
+      st[--top] = (VpJumpItem){ ch, it.node, live };
+    }
+    /* drop the children nothing below can answer */
+    int w = n;
+    for (int i = n; i < n + kids; i++) if (st[i].live & VJ_ALL) st[w++] = st[i];
+    n = w;
+  }
+  if (st != local) free(st);
+  return r;
+}
+
+int vp_each_jump(const NodeTable *nt, int root, unsigned kinds, VpJumpFn fn, void *ud) {
+  return vp_walk_jumps(nt, root, kinds, 1, fn, ud);
+}
+
+static int vp_first_jump_fn(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  *(int *)ud = jump;
+  return 1;
+}
+
+int vp_first_jump(const NodeTable *nt, int root, unsigned kinds) {
+  int jump = -1;
+  vp_each_jump(nt, root, kinds, vp_first_jump_fn, &jump);
+  return jump;
+}
+
+int vp_first_exit(const NodeTable *nt, int node, unsigned kinds) {
+  int jump = -1;
+  vp_walk_jumps(nt, node, kinds, 0, vp_first_jump_fn, &jump);
+  return jump;
+}
+
 /* ---- --dump-value-positions ---- */
 
 typedef struct {

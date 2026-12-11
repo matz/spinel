@@ -4925,8 +4925,9 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   if (hkt == TY_POLY) buf_printf(b, " _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tkey, tkey);
   else if (hkt == TY_STRING) buf_printf(b, " _t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tkey, tkey);
   else buf_printf(b, " _t%d = 0;\n", tkey);
-  char hp[64]; snprintf(hp, sizeof hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d, NULL)", t);
-  int tm = emit_hash_iter_push(hp, b, indent);
+  Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d, NULL)", t);
+  int tm = emit_hash_iter_push(hp.p, b, indent);
+  free(hp.p);
   emit_indent(b, indent);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d && _t%d < _t%d->len; ({", ti, t, ti, t);
   buf_printf(b, " if (_t%d->len > _t%d) sp_raise_cls(\"RuntimeError\","
@@ -7542,9 +7543,12 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          walked on through each new key without end */
       int th = ++g_tmp;
       buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", th, ta, ta);
-      char hp[96];
-      snprintf(hp, sizeof hp, "_t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL) : sp_poly_recur_save()", th, ta);
-      titer = emit_hash_iter_push(hp, b, indent);
+      /* (in a buffer that grows: a fixed one cut the text short once the two temp numbers passed some 10
+         digits, `_t1102682 = ... : sp_poly_recur_sav;` in a large method) */
+      Buf hp = {0};
+      buf_printf(&hp, "_t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL) : sp_poly_recur_save()", th, ta);
+      titer = emit_hash_iter_push(hp.p, b, indent);
+      free(hp.p);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
                     " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
@@ -7797,8 +7801,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn0, rb.p);
     hash_walk_key_decl(rt, tk0, b, indent);
-    char hp[64]; snprintf(hp, sizeof hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
-    int tm = emit_hash_iter_push(hp, b, indent);
+    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
+    int tm = emit_hash_iter_push(hp.p, b, indent);
+    free(hp.p);
     emit_indent(b, indent);
     /* The advance is the loop's own third clause, not a statement at the end of
        the body: `next` in the block is a C `continue`, which runs the third
@@ -7924,8 +7929,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn, rb.p);
     hash_walk_key_decl(rt, tkk, b, indent);
-    char hp[64]; snprintf(hp, sizeof hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
-    int tm = emit_hash_iter_push(hp, b, indent);
+    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
+    int tm = emit_hash_iter_push(hp.p, b, indent);
+    free(hp.p);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < ", t, t);
     buf_puts(b, rb.p);

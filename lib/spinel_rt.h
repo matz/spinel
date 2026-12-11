@@ -13969,6 +13969,7 @@ sp_StrArray *sp_dir_children(const char *path);
    left as-is. */
 /* File.expand_path (definition in lib/sp_cold.c). */
 const char *sp_file_expand_path(const char *path, const char *base);
+const char *sp_file_absolute_path(const char *path, const char *base);
 
 /* Read a file's bytes into a fresh IntArray. Distinct from
    `sp_str_bytes(sp_file_read(path))` because plain sp_str_bytes uses

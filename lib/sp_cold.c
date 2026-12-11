@@ -355,8 +355,9 @@ static char *sp_file_slashes(const char *s) {
 #endif
 
 /* File.expand_path(path[, base]): absolute, `.`/`..`/`//`-normalized path.
-   Depends only on sp_alloc.h + libc; no program-generated symbols. */
-const char *sp_file_expand_path(const char *path, const char *base) { sp_file_path_nil(path);
+   Depends only on sp_alloc.h + libc; no program-generated symbols.
+   File.absolute_path (tilde 0) keeps a leading "~" as a name. */
+static const char *sp_file_expand_path_tilde(const char *path, const char *base, int tilde) { sp_file_path_nil(path);
   const char *home = getenv("HOME");
 #if defined(_WIN32)
   /* Windows: a backslash separates too, and the answer spells it as a
@@ -376,11 +377,11 @@ const char *sp_file_expand_path(const char *path, const char *base) { sp_file_pa
      allocated. */
   const char *parts[5] = { NULL, NULL, NULL, NULL, NULL };
   char *cwd = NULL;
-  const char *urest, *uhome = sp_file_tilde_home(path, &urest);
+  const char *urest, *uhome = tilde ? sp_file_tilde_home(path, &urest) : NULL;
   if (uhome) {   /* ~user */
     parts[0] = uhome; parts[1] = urest;
   }
-  else if (path[0] == '~' && (path[1] == '\0' || path[1] == '/')) {
+  else if (tilde && path[0] == '~' && (path[1] == '\0' || path[1] == '/')) {
     parts[0] = home; parts[1] = path + 1;
   }
 #if defined(_WIN32)
@@ -392,11 +393,11 @@ const char *sp_file_expand_path(const char *path, const char *base) { sp_file_pa
   }
   else {
     if (base && base[0]) {
-      const char *brest, *bhome = sp_file_tilde_home(base, &brest);
+      const char *brest, *bhome = tilde ? sp_file_tilde_home(base, &brest) : NULL;
       if (bhome) {   /* ~user */
         parts[0] = bhome; parts[1] = brest;
       }
-      else if (base[0] == '~' && (base[1] == '\0' || base[1] == '/')) {
+      else if (tilde && base[0] == '~' && (base[1] == '\0' || base[1] == '/')) {
         parts[0] = home; parts[1] = base + 1;
       }
 #if defined(_WIN32)
@@ -479,6 +480,8 @@ const char *sp_file_expand_path(const char *path, const char *base) { sp_file_pa
 #endif
   return out;
 }
+const char *sp_file_expand_path(const char *path, const char *base) { return sp_file_expand_path_tilde(path, base, 1); }
+const char *sp_file_absolute_path(const char *path, const char *base) { return sp_file_expand_path_tilde(path, base, 0); }
 
 /* File.readlink(path): the symlink target as a fresh spinel string (#3005) */
 const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);

@@ -3129,18 +3129,22 @@ static int bmt_ancestors_have(const BuiltinMethodTable *t, const char *m, int si
   }
   return 0;
 }
-/* The class side of t ahead of Class's or Module's instance methods: a class's own and its superclasses'
-   singleton methods, a module's own; public m there is 1 (*who names the class or module that has it), an
-   undefine on the way -1, neither 0 */
-static int bmt_singleton_chain(const BuiltinMethodTable *t, const char *m, unsigned must, const char **who) {
-  if (!t->module) return bmt_ancestors_have(t, m, 1, must, 1, NULL, who);
+/* t's own singleton methods alone (a class's or a module's, not a superclass's): public m there 1, an undefine -1,
+   neither 0 */
+static int bmt_own_singleton(const BuiltinMethodTable *t, const char *m, unsigned must) {
   const BmtMemSlot *s = bmt_mem_find(t, 1, m, sp_strhash(m));
   if (!s) return 0;
-  if (s->has && (!must || ((s->flags & must) && (s->flags & BMT_PUBLIC)))) {
-    if (who) *who = t->name;
-    return 1;
-  }
+  if (s->has && (!must || ((s->flags & must) && (s->flags & BMT_PUBLIC)))) return 1;
   return s->undef ? -1 : 0;
+}
+/* The class side of t ahead of Class's or Module's instance methods: a class's own and its superclasses'
+   singleton methods (own: its own alone), a module's own; public m there is 1 (*who names the class or module that
+   has it), an undefine on the way -1, neither 0 */
+static int bmt_singleton_chain(const BuiltinMethodTable *t, const char *m, unsigned must, int own, const char **who) {
+  if (!own && !t->module) return bmt_ancestors_have(t, m, 1, must, 1, NULL, who);
+  int r = bmt_own_singleton(t, m, must);
+  if (r > 0 && who) *who = t->name;
+  return r;
 }
 int builtin_method_answers(const char *cls, const char *name, int certain) {
   const BuiltinMethodTable *t = bmt_find(cls);
@@ -3156,8 +3160,9 @@ int builtin_method_answers(const char *cls, const char *name, int certain) {
 /* The class side of t for m: its singleton chain (bmt_singleton_chain), then Class's or Module's instance methods
    (their ancestors'), as one lookup. must 0 counts every library and visibility. Sets *chain to the chain's own answer
    (1 public there, -1 an undefine, 0 neither) and returns whether the lookup finds m. */
-static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned must, int use_class_chain, const char **who, int *chain) {
-  *chain = bmt_singleton_chain(t, m, must, who);
+static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned must, int use_class_chain, int own, const char **who,
+                          int *chain) {
+  *chain = bmt_singleton_chain(t, m, must, own, who);
   if (*chain || !use_class_chain) return *chain > 0;
   const BuiltinMethodTable *k = bmt_find(t->module ? "Module" : "Class");
   return k && bmt_ancestors_have(k, m, 0, must, 1, NULL, NULL) > 0;
@@ -3179,12 +3184,12 @@ BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned w
   int chain;
   if ((want & (BSG_CHAIN | BSG_CERTAIN)) && (t->flags & must)) {
     const char *who = NULL;
-    int found = bmt_class_side(t, name, must, (want & BSG_CERTAIN) != 0, &who, &chain);
+    int found = bmt_class_side(t, name, must, (want & BSG_CERTAIN) != 0, (want & BSG_OWN) != 0, &who, &chain);
     if (want & BSG_CERTAIN) r.certain = found;
     r.owner = chain > 0 ? who : NULL;
     r.undefines = !t->module && chain < 0;
   }
-  if (want & BSG_ANY) r.any = bmt_class_side(t, name, 0, 1, NULL, &chain);
+  if (want & BSG_ANY) r.any = bmt_class_side(t, name, 0, 1, 0, NULL, &chain);
   return r;
 }
 

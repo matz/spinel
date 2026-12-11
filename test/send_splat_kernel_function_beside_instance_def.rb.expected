@@ -1,0 +1,10 @@
+"Sub#Integer[\"12\"]"
+"Sub#Integer[\"ff\", 16]"
+"Sub#Float[\"1.5\"]"
+12
+255
+1.5
+"wrong number of arguments (given 0, expected 1..2)"
+"wrong number of arguments (given 2, expected 1)"
+"Sub#Integer[\"1\"]"
+NoMethodError

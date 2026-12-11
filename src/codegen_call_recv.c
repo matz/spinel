@@ -553,11 +553,11 @@ static const char *nil_sum_ck_text(Compiler *c, int recv, TyKind rt, int float_s
    element carries its nil) */
 static void emit_values_at_boxed(const char *an, const char *pe, const char *vg, int to, int tr, const char *val, Buf *b) {
   int k = ++g_tmp;
-  buf_printf(b, "{ sp_RbVal _e%d = sp_poly_frange_ix(%s); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
+  buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
                 " sp_Range _r%d = *(sp_Range *)_e%d.v.p; sp_int _n%d = sp_%sArray_length(_t%d);"
                 " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
-             k, val, k, k, k, k, k, an, tr, k, k, k, k, k, k);
-  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_e%d)));"
+             k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
+  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
                 " sp_int _l%d = _r%d.last == INTPTR_MAX ? _n%d - 1 : ((_r%d.last < 0 ? _r%d.last + _n%d : _r%d.last) - (_r%d.excl ? 1 : 0));",
              k, k, k, k, k, k, k, k, k, k);
   buf_printf(b, " for (sp_int _k%d = _f%d; _k%d <= _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
@@ -3797,6 +3797,16 @@ static const char *fill_range_fn(TyKind t) {
   return t == TY_RANGE ? "sp_array_fill_range" : t == TY_FLOAT_RANGE ? "sp_array_fill_frange" : NULL;
 }
 
+/* A span ending past the end grows sp_<fk>Array _t<t> to _t<tn> with nils
+   before any store, as CRuby's fill resizes first: an empty span past the
+   end ((2...), 3, 0) grows it too. */
+static void emit_fill_grow(Buf *b, const char *fk, int t, int tn) {
+  int num = is_numeric_literal_tag(fk);
+  buf_printf(b, " if (_t%d > sp_%sArray_length(_t%d)) ", tn, fk, t);
+  emit_array_entry(b, fk, num ? "set_nil" : "set");
+  buf_printf(b, "(_t%d, _t%d - 1%s);", t, tn, num ? "" : sp_streq(fk, "Poly") ? ", sp_box_nil()" : ", NULL");
+}
+
 /* The stores of `fill(v, ...)`: slots _t<ts> (0 where ts < 0) up to _t<tn>
    of sp_<fk>Array _t<t> take _t<tv>, and the expression answers _t<t>. An
    Integer or Float Array storing a value that is never nil writes the span
@@ -3809,6 +3819,7 @@ static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, in
   const char *fcls = sp_streq(fk, "Poly") ? "SP_BUILTIN_POLY_ARRAY" : sp_streq(fk, "Ptr") ? "SP_BUILTIN_PTR_ARRAY"
                    : array_frozen_cls(array_kind_ty(fk));
   if (fcls) buf_printf(b, " if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);", t, t, t, fcls);
+  emit_fill_grow(b, fk, t, tn);
   if (!fsfx[0] && is_numeric_literal_tag(fk)) {
     buf_puts(b, " "); emit_array_entry(b, fk, "fill_span");
     buf_printf(b, "(_t%d, %s, _t%d, _t%d); _t%d; })", t, from, tn, tv, t);
@@ -3971,12 +3982,15 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* an open or negative endpoint resolves against the length, the
              way Array#[] resolves it: read raw, an endless range ran to
              INTPTR_MAX and pushed until the process died (#3847) */
-          int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp;
-          buf_printf(b, "{ sp_Range _t%d = sp_range_ix(", trng); emit_expr(c, argv[a], b); buf_puts(b, ")");
+          int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, traw = ++g_tmp;
+          buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
+          buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
           buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
           buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
                         " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
                      tlo, trng, trng, trng, tlen, trng);
+          buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
+                     tlo, traw);
           buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
                         " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
                      thi, trng, tlen, trng, trng, tlen, trng, trng);
@@ -4182,6 +4196,12 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
                          buf_printf(g_pre, "; if (!_tl.nil) { if (_tl.v < 0) _tl.v = 0; _t%d = _t%d + _tl.v; } }", te, ts); }
         buf_puts(g_pre, "\n");
       }
+      emit_indent(g_pre, g_indent);
+      if (flive) {
+        buf_printf(g_pre, "sp_poly_arr_live_grow(_t%d, _t%d);\n", g_face_live_box, te);
+        g_face_live_used = 1;
+      }
+      else { emit_fill_grow(g_pre, fk, trecv, te); buf_puts(g_pre, "\n"); }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++) {\n", ti, ts, ti, te, ti);
       if (ip) {
@@ -10274,7 +10294,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nd_float) buf_printf(b, "sp_float_arg_i(_t%d), ", tn);
         else buf_printf(b, "_t%d, ", tn);
         if (tm >= 0) buf_printf(b, "_t%d", tm); else buf_puts(b, "sp_box_nil()");
-        buf_puts(b, "); })");
+        buf_puts(b, repr_as_ty(c, id) == TY_POLY ? "); })" : ").v.i; })");
       }
     }
     else if (!sp_streq(name, "round")) {
@@ -10503,10 +10523,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   else if (sp_streq(name, "lcm") && argc == 1) { buf_printf(b, "sp_lcm(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "modulo") && argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
-    int tb = ++g_tmp;
-    buf_printf(b, "({ double _t%d = ", tb); emit_expr(c, argv[0], b);
-    buf_printf(b, "; (double)(%s) - _t%d * floor((double)(%s) / _t%d); })",
-               r, tb, r, tb);
+    buf_printf(b, "sp_fmod((double)(%s), ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
   else if ((sp_streq(name, "modulo") || sp_streq(name, "%%")) && argc == 1 &&
            repr_as_ty(c, argv[0]) == TY_RATIONAL) {

@@ -17,19 +17,16 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 FUNCS="
-src/codegen_call.c:rto_exact_class_answer
-src/codegen_call.c:rto_subtree_answer
-src/codegen_call.c:rto_exc_by_cls
-src/codegen_call.c:respond_to_user_defined
+src/call_plan.c:rto_subtree_answer
+src/call_plan.c:rto_exc_by_cls
 src/codegen_call.c:emit_responds_name
 src/codegen_call.c:any_class_responds
 src/codegen_call.c:class_value_arms
 src/codegen_call.c:emit_class_cells_answer
 src/codegen_call.c:class_value_responds
-src/codegen_call.c:private_answer_overridden
-src/codegen_call.c:bool_side_responds
-src/codegen_call.c:reopen_own_live
-src/codegen_call.c:rt_probe_unfounded
+src/call_plan.c:private_answer_overridden
+src/call_plan.c:reopen_own_live
+src/call_plan.c:rt_probe_unfounded
 src/codegen_call.c:emit_io_pick_public
 src/codegen_call.c:emit_io_reopen_responds
 src/codegen_call.c:emit_class_value_responds_helper

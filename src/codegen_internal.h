@@ -520,10 +520,6 @@ typedef struct {
 
 typedef struct {
   int ie_poly_node;
-  int rto_nil_obj;
-  int rto_by_cls;
-  int rto_exc;
-  int rto_force_ia;
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
@@ -543,10 +539,6 @@ typedef struct {
 extern CgEmitState g_cg;
 
 #define g_ie_poly_node                     (g_cg.arm.ie_poly_node)
-#define g_rto_nil_obj                      (g_cg.arm.rto_nil_obj)
-#define g_rto_by_cls                       (g_cg.arm.rto_by_cls)
-#define g_rto_exc                          (g_cg.arm.rto_exc)
-#define g_rto_force_ia                     (g_cg.arm.rto_force_ia)
 #define g_setter_value_inner               (g_cg.arm.setter_value_inner)
 #define g_cls_value_recv                   (g_cg.arm.cls_value_recv)
 #define g_sn_proc_node                     (g_cg.arm.sn_proc_node)
@@ -3724,7 +3716,6 @@ void emit_tail_recv_value(Compiler *c, int id, int rr, Buf *b);
 const char *op_assign_int_conv(TyKind slot, const char *op);
 void emit_cond(Compiler *c, int id, Buf *b);
 int static_isa_cond(Compiler *c, int pred);
-int static_respond_to_cond(Compiler *c, int pred);
 int call_on_builtin_class_missing(Compiler *c, int id);
 int static_block_given_cond(Compiler *c, int pred);
 void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail);

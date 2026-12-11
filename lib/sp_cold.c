@@ -92,7 +92,7 @@ char*b=sp_str_alloc((size_t)_sp_n);memcpy(b,src,(size_t)_sp_n);free(big);return 
    -2 for precision/body-size overflow). */
 static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int nonzero,
                            const char *digits0, int dn0, char *out, size_t osz) {
-  int base = (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
+  int base = (conv == 'd' || conv == 'i') ? 10 : (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
   int upper = (conv == 'X' || conv == 'B');
   char topd = (char)(base == 8 ? '7' : base == 2 ? '1' : (upper ? 'F' : 'f'));
   /* parse "%<flags><width>.<prec>b" out of spec[0..sl-1] (spec[sl-1] == conv) */
@@ -121,7 +121,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
       prec = (prec * 10) + d;
     }
   }
-  int twos = neg && !f_plus && !f_space;
+  int twos = neg && !f_plus && !f_space && base != 10;
   /* precision: minimum digit count. The ".." body counts as 2 toward it and pads
      with sign digits; signed magnitude pads with 0. */
   int t2 = 0;
@@ -143,7 +143,7 @@ static int fmt_binary_emit(const char *spec, size_t sl, char conv, int neg, int 
       else if ((t2 ? padc : digits0[0]) != '0') prefix0 = '0';
     }
   }
-  else if (f_hash && nonzero) {
+  else if (f_hash && nonzero && base != 10) {
     prefix0 = '0';
     prefix1 = (base == 2) ? (upper ? 'B' : 'b') : (upper ? 'X' : 'x');
   }
@@ -253,7 +253,7 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
    a word of the number (mruby b9aa4d679). */
 int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
                       char *out, size_t osz) {
-  int base = (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
+  int base = (conv == 'd' || conv == 'i') ? 10 : (conv == 'o') ? 8 : (conv == 'x' || conv == 'X') ? 16 : 2;
   int upper = (conv == 'X' || conv == 'B');
   char topd = (char)(base == 8 ? '7' : base == 2 ? '1' : (upper ? 'F' : 'f'));
   int neg = mag[0] == '-';
@@ -264,7 +264,7 @@ int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
     else if (spec[i] == ' ') f_space = 1;
     else if (spec[i] != '-' && spec[i] != '#' && spec[i] != '0') break;
   }
-  int twos = neg && !f_plus && !f_space;
+  int twos = neg && !f_plus && !f_space && base != 10;
   size_t ml_u = strlen(mag);
   if (ml_u > (size_t)(INT_MAX - 2)) return -2;
   int ml = (int)ml_u;
@@ -2346,21 +2346,6 @@ sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   }
   *comparable = TRUE;
   return (x->len > y->len) - (x->len < y->len);
-}
-
-sp_int sp_int_round_half(sp_int v, sp_int nd, int mode) {
-  if (nd >= 0) return v;
-  sp_int f = 1;
-  for (sp_int i = 0; i < -nd; i++) f *= 10;
-  sp_int q = v / f, rem = v % f;
-  sp_int arem = rem < 0 ? -rem : rem;
-  sp_int half = f / 2;
-  int up;
-  if (arem > half) up = 1;
-  else if (arem < half) up = 0;
-  else up = mode == 1 ? 1 : mode == 2 ? 0 : (q % 2 != 0);  /* :even ties to even */
-  if (up) q += (v < 0 ? -1 : 1);
-  return q * f;
 }
 
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);

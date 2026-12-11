@@ -1548,8 +1548,6 @@ CgEmitState g_cg = {
   },
   .arm = {
     .ie_poly_node = -1,
-    .rto_by_cls = -1,
-    .rto_force_ia = -1,
     .cls_value_recv = -1,
     .sn_proc_node = -1,
     .ivg_box_node = -1,

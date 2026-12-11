@@ -11699,7 +11699,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* respond_to? on a boxed receiver is the compile-time fold
      (emit_call_body) unless a class that can be the value overrides it
-     (respond_to_user_defined: an instantiated class with respond_to? in its
+     (cplan_respond_to_user_defined: an instantiated class with respond_to? in its
      chain), when the dispatch has that override's arm and its answer is the
      call's. Without such a class the fold answers, a Boolean; typed by the
      union with a class's override that is never made, the call read the

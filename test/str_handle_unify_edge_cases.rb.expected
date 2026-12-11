@@ -1,0 +1,52 @@
+"hi:go!"
+"go!"
+"iv:run!"
+"run!"
+"abc!"
+"abc!"
+"from_to_str"
+"type_error"
+:no_method
+"obj_path!"
+["updated", 7]
+:pat
+:cls
+:none
+["SOL", "OPT", "VAL"]
+"sib!"
+"sib!"
+"sib?"
+[1, nil, []]
+[2, nil, []]
+["a1", ["b2", "c"], "d3"]
+["a1", "b2", "c", "d3"]
+"rebound"
+"rebound"
+["replacement", "rebound"]
+["replacementold", "rebound"]
+["const_a!", "const_b", ["const_a!", "const_b"]]
+:deconstruct_type_error
+"x"
+"x"
+["x", "x", true, true]
+"ok"
+"orig:plain"
+"orig:arg"
+"zbz"
+"zbz"
+["keep!", "keep!", true, "fill?", "fill?", true]
+[42, 42, 42, "a!"]
+:retry_diverge_nomethod
+"ok:2"
+"boom:2"
+[["expression", "expression", "a"], ["expression", "expression", "b"]]
+99
+99
+[1, 2]
+[[:sing, 1], [:sing, 2]]
+0
+1
+[nil, nil, 0]
+["attr_v!", true, "cv_v!", true, "gv_v!", true, "const_v!", true]
+[nil, nil, nil]
+[true, true, true, true, 0]

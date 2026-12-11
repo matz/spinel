@@ -817,7 +817,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (wrap) {
         snprintf(result, sizeof result, "_t%d", rv);
         if (scalar) {
-          emit_ctype(c, res, b); buf_printf(b, " %s = ", result);
+          emit_bytes_ctype(c, res, b); buf_printf(b, " %s = ", result);
           buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, res));
           buf_puts(b, "; ");
           emit_gc_root_tmp_refs(c, res, rv, b);
@@ -851,7 +851,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           else emit_expr(c, bb[bn-1], &fval);
           cg_pre_leave(sv_fp);
           buf_drain_to(&fpre, b);
-          if (!wrap) emit_ctype(c, res, b);
+          if (!wrap) emit_bytes_ctype(c, res, b);
           buf_printf(b, " _t%d = ", rv);
           buf_puts(b, fval.p ? fval.p : "0");
           buf_puts(b, "; ");
@@ -860,7 +860,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         else {
           emit_stmt(c, bb[bn-1], b, 0);
           if (scalar && !wrap) {
-            emit_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
+            emit_bytes_ctype(c, res, b); buf_printf(b, " _t%d = ", rv);
             if (rr.kind == RK_BOXED) buf_puts(b, "sp_box_nil()");
             else buf_puts(b, default_value_from_compiler(c, res));
             buf_puts(b, "; ");
@@ -935,7 +935,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else emit_expr(c, dbb[dbn - 1], &dval);
         cg_pre_leave(sv_dp);
         buf_drain_to(&dpre, b);
-        emit_ctype(c, dres, b); buf_printf(b, " _t%d = %s; ", tdv, dval.p ? dval.p : "0");
+        emit_bytes_ctype(c, dres, b); buf_printf(b, " _t%d = %s; ", tdv, dval.p ? dval.p : "0");
         free(dval.p);
       }
       else if (dbn > 0) emit_stmt(c, dbb[dbn - 1], b, 0);
@@ -2089,8 +2089,8 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
           if (sym_ok) buf_printf(b, "_t%d.tag == SP_TAG_SYM ? sp_time_s_parse_sym(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) : ", tv, tfn, tv);
           buf_printf(b, "%s(_t%d.tag == SP_TAG_NIL ? (const char *)0 : ", tfn, tv);
           if (sp_streq(tfn, "sp_time_s_httpdate"))
-            buf_printf(b, "(!sp_rbval_is_string(_t%d) && !sp_poly_is_strbuf(_t%d))"
-                          " ? (sp_raise_nomethod(sp_nomethod_msg(\"match?\", _t%d)), (const char *)0) : ", tv, tv, tv);
+            buf_printf(b, "!sp_rbval_is_string(_t%d)"
+                          " ? (sp_raise_nomethod(sp_nomethod_msg(\"match?\", _t%d)), (const char *)0) : ", tv, tv);
           buf_printf(b, "sp_poly_arg_str_chk(_t%d)); })", tv);
         }
         return 1;
@@ -2703,7 +2703,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           Repr rkr = repr_of(c, id);
           TyKind rk = rkr.as_ty;
           if (rkr.kind == RK_BOXED || rk == TY_UNKNOWN) buf_puts(b, rv.p);
-          else emit_unbox_text(c, rk, rv.p, b);
+          else emit_unbox_bytes_text(c, rk, rv.p, b);
           free(rv.p);
         }
         else if (argc >= 1 && repr_as_ty(c, argv[0]) == TY_NIL) {

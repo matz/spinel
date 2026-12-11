@@ -80,7 +80,7 @@ static void emit_boxed_array_read(Compiler *c, int id, int receiver, const char 
     view_unbind(count_binding);
   }
   buf_puts(&call, hold ? "); })" : ")");
-  emit_unbox_text(c, repr_as_ty(c, id), call.p, b);
+  emit_unbox_bytes_text(c, repr_as_ty(c, id), call.p, b);
   free(call.p);
 }
 
@@ -192,7 +192,7 @@ static void emit_poly_sync_ret(Compiler *c, int id, const char *expr, int is_boo
   Repr wr = repr_of(c, id);
   if (is_bool && wr.kind == RK_BOXED) buf_printf(b, "sp_box_bool(%s)", expr);
   else if (is_bool || wr.kind == RK_BOXED) buf_puts(b, expr);
-  else emit_unbox_text(c, wr.as_ty, expr, b);
+  else emit_unbox_bytes_text(c, wr.as_ty, expr, b);
 }
 
 static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const PolyBuiltinRow *row, Buf *b) {
@@ -247,7 +247,7 @@ static int emit_poly_values_at(Compiler *c, int id, const NodeTable *nt, int rec
   { Buf rv9; memset(&rv9, 0, sizeof rv9); emit_expr(c, recv, &rv9);
     buf_puts(&cv9, rv9.p ? rv9.p : "sp_box_nil()"); free(rv9.p); }
   buf_printf(&cv9, ", _t%d)", ti9);
-  emit_unbox_text(c, repr_of(c, id).as_ty, cv9.p ? cv9.p : "sp_box_nil()", b);
+  emit_unbox_bytes_text(c, repr_of(c, id).as_ty, cv9.p ? cv9.p : "sp_box_nil()", b);
   free(cv9.p);
   return 1;
 }
@@ -423,7 +423,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         poly_sync_arg_after_recv(c, argv[0], ta, &fv);
         buf_printf(&fv, "%s(_t%d, _t%d); })", fn, tv, ta);
       }
-      emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+      emit_unbox_bytes_text(c, repr_of(c, id).as_ty, fv.p, b);
       free(fv.p);
       return 1;
     }
@@ -460,7 +460,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tk, tz);
     if (argc == 2) emit_boxed(c, argv[1], &fv); else buf_puts(&fv, "sp_box_nil()");
     buf_printf(&fv, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_thread_tls(_t%d, \"%s\", _t%d, %d, _t%d); })", tz, tv, name, tk, argc == 2, tz);
-    emit_unbox_text(c, repr_as_ty(c, id), fv.p, b);
+    emit_unbox_bytes_text(c, repr_as_ty(c, id), fv.p, b);
     free(fv.p);
     return 1;
   }
@@ -482,7 +482,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
     emit_concurrency_raise(c, ft, argc, argv, "sp_Fiber", 'f', "sp_Fiber_raise", &fv);
     buf_printf(&fv, "; } _t%d; })", tr);
-    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+    emit_unbox_bytes_text(c, repr_of(c, id).as_ty, fv.p, b);
     free(fv.p);
     return 1;
   }
@@ -497,7 +497,7 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
     emit_fiber_pass_call(c, row->fn, ft, argc, argv, &fv);
     buf_puts(&fv, "; })");
-    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+    emit_unbox_bytes_text(c, repr_of(c, id).as_ty, fv.p, b);
     free(fv.p);
     return 1;
   }

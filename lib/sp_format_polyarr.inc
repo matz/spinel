@@ -305,6 +305,54 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
 #ifndef SP_FMT_NO_FLOAT
 else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G' ||
          conv == 'a' || conv == 'A') {
+      /* an Integer under %f is its own digits and then the precision's zeros,
+         as CRuby lays it out: through a double, one past 2**53 printed a
+         neighbour (9007199254740993 as ...992.0) */
+      if (conv == 'f' && (v.tag == SP_TAG_INT || (v.tag == SP_TAG_BIGINT && v.v.p))) {
+        int left = 0, plus = 0, space = 0, zero = 0, width = 0, prec = 6, in_prec = 0;
+        for (size_t fi = 1; fi + 1 < sl; fi++) {
+          char fc = spec[fi];
+          if (fc == '-') left = 1;
+          else if (fc == '+') plus = 1;
+          else if (fc == ' ') space = 1;
+          else if (fc == '0' && !in_prec && width == 0) zero = 1;
+          else if (fc == '.') { in_prec = 1; prec = 0; }
+          else if (fc >= '0' && fc <= '9') {
+            int *np = in_prec ? &prec : &width;
+            if (*np > (INT32_MAX - (fc - '0')) / 10) {
+              SP_FMT_FREE();
+              sp_raise_cls("ArgumentError", in_prec ? "precision too big" : "width too big");
+            }
+            *np = *np * 10 + (fc - '0');
+          }
+        }
+        char ib[24]; const char *ds; int neg;
+        if (v.tag == SP_TAG_INT) {
+          neg = v.v.i < 0;
+          uint64_t uv = neg ? (uint64_t)(-(v.v.i + 1)) + 1ULL : (uint64_t)v.v.i;
+          int n = sp_u64_ndigits(uv);
+          sp_u64_write_back(ib + n, uv); ib[n] = 0; ds = ib;
+        }
+        else {
+          ds = sp_bigint_to_s_base((sp_Bigint *)v.v.p, 10);
+          neg = ds[0] == '-';
+          if (neg) ds++;
+        }
+        size_t nd = strlen(ds);
+        char sign = neg ? '-' : plus ? '+' : space ? ' ' : 0;
+        size_t body = (sign ? 1 : 0) + nd + (prec > 0 ? 1 + (size_t)prec : 0);
+        size_t pad = (size_t)width > body ? (size_t)width - body : 0;
+        SP_FMT_ENSURE(body + pad);
+        char *dst = buf + out;
+        if (!left && !zero && pad) { memset(dst, ' ', pad); dst += pad; }
+        if (sign) *dst++ = sign;
+        if (!left && zero && pad) { memset(dst, '0', pad); dst += pad; }
+        memcpy(dst, ds, nd); dst += nd;
+        if (prec > 0) { *dst++ = '.'; memset(dst, '0', (size_t)prec); dst += prec; }
+        if (left && pad) { memset(dst, ' ', pad); dst += pad; }
+        out += body + pad;
+        continue;
+      }
       char fmt_use[80];
       memcpy(fmt_use, spec, sl); fmt_use[sl] = 0;
       double dv = 0;

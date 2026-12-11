@@ -6159,8 +6159,7 @@ static sp_ArithSeq *sp_aseq_of(sp_Enumerator *e, const char *m) {
 static sp_RbVal sp_aseq_idiv(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) {
     sp_float d = floor(sp_poly_to_f(a) / sp_poly_to_f(b));
-    if (isnan(d) || isinf(d)) sp_raise_cls("FloatDomainError", isnan(d) ? "NaN" : d < 0 ? "-Infinity" : "Infinity");
-    return sp_box_int((sp_int)d);
+    return sp_box_f_to_int(d);
   }
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT && b.v.i != -1) {
     sp_int n = a.v.i / b.v.i;
@@ -6196,7 +6195,7 @@ static int sp_aseq_span(sp_ArithSeq *q, sp_RbVal *last, sp_RbVal *len) {
 static sp_RbVal sp_aseq_size_of(sp_ArithSeq *q) {
   if (q->flt) {
     if (isinf(q->fn) || isnan(q->fn)) return sp_box_float(q->fn);
-    return sp_box_int((sp_int)q->fn);
+    return sp_box_f_to_int(q->fn);
   }
   if (q->end.tag == SP_TAG_NIL) return sp_box_float(INFINITY);
   sp_RbVal last = sp_box_nil(), len = sp_box_int(0);
@@ -6739,7 +6738,7 @@ sp_int sp_poly_Integer(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) {
     if (!isfinite(v.v.f))
       sp_raise_cls("FloatDomainError", isnan(v.v.f) ? "NaN" : v.v.f > 0 ? "Infinity" : "-Infinity");
-    return (sp_int)v.v.f;
+    return sp_float_fit_i(v.v.f);
   }
   if (sp_rbval_is_string(v)) return (sp_int)sp_str_to_i_strict(sp_rbval_string_bytes(v) ? sp_rbval_string_bytes(v) : sp_str_empty);
   /* Integer(Rational) truncates toward zero, as Rational#to_i does: the
@@ -8366,7 +8365,7 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
      strict arm below a Bignum would be cut to 64 bits before the slot's own
      check could refuse it */
   if (!base && (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT)) return v;
-  if (raise && !base) return sp_box_int(sp_poly_Integer(v));
+  if (raise && !base) return v.tag == SP_TAG_FLT ? sp_box_f_to_int(v.v.f) : sp_box_int(sp_poly_Integer(v));
   /* with a base only a String converts (a plain one or a shared handle) */
   if (base) {
     if ((s = sp_obj_conv_str_of(v)) != NULL) return sp_obj_conv_str_Integer(s, base, raise);
@@ -8374,7 +8373,7 @@ sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise) {
     return sp_box_nil();
   }
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v;
-  if (v.tag == SP_TAG_FLT) return isnan(v.v.f) || isinf(v.v.f) ? sp_box_nil() : sp_box_int((sp_int)v.v.f);
+  if (v.tag == SP_TAG_FLT) return isnan(v.v.f) || isinf(v.v.f) ? sp_box_nil() : sp_box_f_to_int(v.v.f);
   if (sp_rbval_is_string(v)) return sp_obj_conv_str_Integer(sp_rbval_string_bytes(v) ? sp_rbval_string_bytes(v) : sp_str_empty, 0, 0);
   /* a Rational truncates, as the strict form does */
   if (sp_poly_is_rat_kind(v)) {

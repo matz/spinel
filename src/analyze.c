@@ -20972,7 +20972,6 @@ static int oa_const_slot(Compiler *c, OAS *sl, int n, int id, int *dyn) {
   return cv ? oa_find(sl, n, OA_CONST, cv) : -1;
 }
 
-static int strbuf_elem_first_iterator(const char *n);
 /* The slot whose element node recv is, or -1: an element read of a slot
    (`as[i]`, or `as.first` / `as.last`, the endpoint queries oa_recv_op_ok
    models, an element or nil as `as[i]` is), or the element parameter of a
@@ -26820,7 +26819,7 @@ static int pw_scope_mutates_param(Compiler *c, int mi, const char *name) {
   return 0;
 }
 /* Iterators whose block receives the ELEMENT as its first parameter. */
-static int strbuf_elem_first_iterator(const char *n) {
+int strbuf_elem_first_iterator(const char *n) {
   static const char *const names[] = {
     "each", "each_with_index", "each_with_object", "each_entry", "reverse_each",
     "cycle", "map", "collect", "map!", "collect!", "flat_map", "collect_concat",

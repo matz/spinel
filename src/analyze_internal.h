@@ -259,6 +259,7 @@ int str_in(const char *s, const char *const *set);
 int slice_read_call(Compiler *c, int call);
 int mutated_array(Compiler *c, int recv);
 int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to, int *elems);
+int strbuf_elem_first_iterator(const char *n);
 int elem_block_params(Compiler *c, int call, int *recv_out);
 int nullable_elem_ivar_in(Compiler *c, int cid, const char *nm, ClassInfo **out);
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);

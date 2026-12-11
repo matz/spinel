@@ -2620,6 +2620,7 @@ int value_may_be_range(Compiler *c, int node);
    with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,
    or a rest whose calls pass one, which a splat spreads into the call).
    An index that may be a Range takes the slice. */
+int array_may_yield_range(Compiler *c, int recv);
 int index_may_be_range(Compiler *c, int node);
 /* Whether a value of a kind other than Integer (or nil) can reach node by
    form: narrow_poly_int_locals keeps such a local boxed. */

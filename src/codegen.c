@@ -4518,7 +4518,9 @@ static void cdefer_finish(Buf *b, size_t from) {
       for (int j = hf; j < hf + hc; j++) {
         size_t h = hv[j].pos;
         if (h < from + 1 || P[h-1] != '*' || h + 7 + nl + 8 > L || strncmp(P + h + 7 + nl, " = NULL;", 8)) continue;
-        CD_INS(h + 7 + nl + 8, 1, k, sp_xstrdup(CDEFER_TAG));
+        /* (tagged once: a round before this one, a cell of the same name, put it there) */
+        size_t tl = strlen(CDEFER_TAG), te = h + 7 + nl + 8;
+        if (!(te + tl <= L && !strncmp(P + te, CDEFER_TAG, tl))) CD_INS(te, 1, k, sp_xstrdup(CDEFER_TAG));
         break;
       }
     }

@@ -25,3 +25,15 @@ p(/(b)/.match?(s), $~ && $1)
 t = nil
 "abc" =~ /(b)/
 p(/(b)/ =~ t, $~)
+# a boxed Regexp against nil, and a literal nil subject
+r = [/(b)/, 1][0]
+"abc" =~ /(b)/
+p(r =~ s, $~ && $1)
+"abc" =~ /(b)/
+p(r !~ s, $~ && $1)
+"abc" =~ /(b)/
+p(r =~ nil, $~ && $1)
+"abc" =~ /(b)/
+p(/(b)/ =~ nil, $~ && $1)
+"abc" =~ /(b)/
+p(/(b)/ !~ nil, $~ && $1)

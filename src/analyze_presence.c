@@ -215,19 +215,21 @@ static void ivs_order_add(Compiler *c, int leaf, const char *ivn, int *ord, int 
   for (int i = 0; ix >= 0 && i < *n; i++) if (ord[i] == ix) return;
   if (ix >= 0) ord[(*n)++] = ix;
 }
-/* Can the code under v run the object's own code or assign an ivar: self
-   or a call on it (or none), a super, an ivar write? The object is not
-   reachable from any other code while the walk has not met one of these, so
-   a call on another receiver, a block, a lambda, a yield or the proc a
-   parameter holds (the caller's code, which has no way to the object) run
-   none of the object's; a block's body counts as the code it holds. A call of
-   no receiver passes only for a print the program defines no method of. */
+/* Can the code under v run the object's own code, assign an ivar or leave
+   the method: self or a call on it (or none), a super, an ivar write, a
+   return? The object is not reachable from any other code while the walk has
+   not met one of these, so a call on another receiver, a block, a lambda, a
+   yield or the proc a parameter holds (the caller's code, which has no way to
+   the object) run none of the object's; a block's body counts as the code it
+   holds. A return leaves the later first writes unmade, so no order past it
+   is proven. A call of no receiver passes only for a print the program
+   defines no method of. */
 static int ivs_order_runs_self(Compiler *c, int v, int depth) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   if (depth > 200) return 1;
   switch (nt_kind(nt, v)) {
-    case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_ReturnNode:
     case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
     case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
       return 1;

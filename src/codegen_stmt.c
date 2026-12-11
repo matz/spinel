@@ -25975,6 +25975,89 @@ int iow_opnd_held(Compiler *c, int id) {
   return recv >= 0 && v >= 0 && op && iow_opnd_oint(repr_as_ty(c, recv), op, repr_of(c, v));
 }
 
+/* The tag-dispatching operator a poly slot folds through, NULL for none */
+static const char *iow_poly_op_fn(const char *op) {
+  return sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
+         sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
+         sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
+         sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
+         sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
+         sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+}
+
+/* s[k] op= v, s[k, n] op= v, s[k] ||= v, s[k] &&= v on a String: the
+   handle and the keys are held once, the slot is read as `s[k]` reads it
+   and the result stored back as `s[k] = x` splices it in place, each form
+   picked by the key's class at run time (sp_str_aset_box_key). `pf` is the
+   operator's poly fold, NULL for ||= / &&= (`is_or`). With `val` set, the
+   expression's value goes into that sp_RbVal. */
+static int iow_typed_string_recv(Compiler *c, int recv) {
+  Repr r = repr_of(c, recv);
+  return r.as_ty == TY_STRING && r.kind != RK_BOXED;
+}
+static void iow_string_recv(Compiler *c, int id, int recv, const int *argv, int argc, int v,
+                            const char *pf, int is_or, const char *val, Buf *b, int indent) {
+  int ta = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tc = ++g_tmp;
+  emit_indent(b, indent);
+  buf_puts(b, "{ ");
+  Buf pre = {0}, rv = {0}, *sv = cg_pre_capture(&pre);
+  emit_expr(c, recv, &rv);
+  cg_pre_restore(sv);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", ta, rv.p ? rv.p : "NULL", ta);
+  free(rv.p);
+  emit_captured_init(c, CE_BOXED, argv[0], "sp_RbVal", tb, b);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tb);
+  if (argc == 2) {
+    emit_captured_init(c, CE_BOXED, argv[1], "sp_RbVal", tn, b);
+    buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_poly_slice_or_call(SP_STR_BOX(_t%d), _t%d, _t%d); ",
+               tn, tc, ta, tb, tn);
+  }
+  else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(SP_STR_BOX(_t%d), _t%d); ", tc, ta, tb);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tc);
+  char store[64];
+  if (argc == 2) snprintf(store, sizeof store, "sp_str_aset_box_key3(_t%d, _t%d, _t%d, ", ta, tb, tn);
+  else snprintf(store, sizeof store, "sp_str_aset_box_key(_t%d, _t%d, ", ta, tb);
+  if (pf) {
+    char *rhs = iow_rhs(c, v, IOW_RHS_BOXED, b);
+    if (val) buf_printf(b, "(void)%s%s = %s(_t%d, %s)); }\n", store, val, pf, tc, rhs);
+    else buf_printf(b, "(void)%s%s(_t%d, %s)); }\n", store, pf, tc, rhs);
+    free(rhs);
+    return;
+  }
+  if (val) buf_printf(b, "%s = _t%d; ", val, tc);
+  buf_printf(b, "if (%ssp_poly_truthy(_t%d)) ", is_or ? "!" : "", tc);
+  int open = 0;
+  char *rhs = iow_guarded_rhs(c, v, IOW_RHS_BOXED, b, &open);
+  if (val) buf_printf(b, "(void)%s%s = %s)", store, val, rhs);
+  else buf_printf(b, "(void)%s%s)", store, rhs);
+  iow_guard_close(rhs, open, b);
+  buf_puts(b, "; }\n");
+}
+
+/* See codegen_internal.h. */
+int emit_index_string_write_expr(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int recv = nt_ref(nt, id, "receiver"), v = nt_ref(nt, id, "value"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  const char *op = k == NK_IndexOperatorWriteNode ? nt_str(nt, id, "binary_operator") : NULL;
+  const char *pf = op ? iow_poly_op_fn(op) : NULL;
+  if (recv < 0 || v < 0 || (argc != 1 && argc != 2) || !iow_typed_string_recv(c, recv) ||
+      (k == NK_IndexOperatorWriteNode && !pf))
+    return 0;
+  int tv = ++g_tmp;
+  char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
+  buf_printf(b, "({ sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", tvn, tvn);
+  iow_string_recv(c, id, recv, argv, argc, v, pf ? bsub_op_fn(c, op, pf) : NULL,
+                  k == NK_IndexOrWriteNode, tvn, b, 0);
+  Repr r = repr_of(c, id);
+  if (r.kind == RK_BOXED || r.as_ty == TY_POLY || ty_is_unknown_or_void(r.as_ty)) buf_puts(b, tvn);
+  else emit_unbox_text(c, r.as_ty, tvn, b);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
   const char *val_ref = g_iow_val_next;
   g_iow_val_next = NULL;
@@ -25986,6 +26069,12 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
   int argc = 0;
   const int *argv = NULL;
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
+  if (op && (argc == 1 || argc == 2) && iow_typed_string_recv(c, recv)) {
+    const char *pf = iow_poly_op_fn(op);
+    if (!pf) unsupported(c, id, "index operator assignment (string, operator)");
+    iow_string_recv(c, id, recv, argv, argc, v, bsub_op_fn(c, op, pf), 0, NULL, b, indent);
+    return;
+  }
   if (argc != 1 || !op) unsupported(c, id, "index operator assignment");
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
@@ -26109,13 +26198,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
     Repr vr = repr_of(c, v);
     TyKind vt = vr.as_ty;
     /* same operator table as the TY_POLY receiver path below */
-    const char *pf =
-        sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
-        sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
-        sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
-        sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
-        sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
-        sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+    const char *pf = iow_poly_op_fn(op);
     emit_indent(b, indent);
     /* the fused fold below is decided here, ahead of the root and the capture
        it makes unnecessary: a pure RHS allocates nothing and has nothing to
@@ -26304,13 +26387,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
        path: `ctx[:n] += v` on a boxed receiver added a boxed `v` to the
        slot's raw integer bits, and the Symbol-keyed hash read never reached
        a user-defined []. */
-    const char *pf =
-        sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
-        sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
-        sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
-        sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
-        sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
-        sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+    const char *pf = iow_poly_op_fn(op);
     if (!pf) unsupported(c, id, "index operator assignment (poly-recv, operator)");
     pf = bsub_op_fn(c, op, pf);
     int tc = ++g_tmp;
@@ -26383,6 +26460,10 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
   int argc = 0;
   const int *argv = NULL;
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
+  if ((argc == 1 || argc == 2) && iow_typed_string_recv(c, recv)) {
+    iow_string_recv(c, id, recv, argv, argc, v, NULL, is_or, NULL, b, indent);
+    return;
+  }
   if (argc != 1) { unsupported(c, id, is_or ? "index-or-write" : "index-and-write"); return; }
   TyKind rt = repr_of(c, recv).as_ty;
   int ta = ++g_tmp, tb = ++g_tmp;

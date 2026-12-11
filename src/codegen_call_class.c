@@ -3694,18 +3694,24 @@ void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) 
   /* (the keyword form evaluates the arguments inside the arm it takes: this arm runs them first too, as CRuby
      evaluates a call's arguments before the call, `klass.new(*make_args(), &blk)`) */
   int argc = 0; const int *argv = call_args(c->nt, id, &argc);
-  Buf pre = {0}, eff = {0};
-  Buf *sv_pre = g_pre; g_pre = &pre;
+  /* (each argument's prelude beside its own evaluation, in the arguments' order: a keyword value's prelude
+     ahead of an earlier splat's evaluation ran it first) */
+  Buf eff = {0};
+  Buf *sv_pre = g_pre;
   for (int a = 0; a < argc; a++) {
     int v = argv[a];
     if (nt_kind(c->nt, v) == NK_BlockArgumentNode) continue;
     if (nt_kind(c->nt, v) == NK_SplatNode && nt_ref(c->nt, v, "expression") >= 0) v = nt_ref(c->nt, v, "expression");
-    buf_puts(&eff, "(void)("); emit_expr_for_effect(c, v, &eff); buf_puts(&eff, "); ");
+    Buf pre = {0}, one = {0};
+    g_pre = &pre;
+    emit_expr_for_effect(c, v, &one);
+    g_pre = sv_pre;
+    buf_printf(&eff, "%s(void)(%s); ", pre.p ? pre.p : "", one.p ? one.p : "");
+    free(pre.p); free(one.p);
   }
-  g_pre = sv_pre;
-  buf_printf(b, "case %d: { %s%s", ci, pre.p ? pre.p : "", eff.p ? eff.p : "");
+  buf_printf(b, "case %d: { %s", ci, eff.p ? eff.p : "");
   buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \""); emit_c_escaped(b, msg); buf_puts(b, "\"); } break;");
-  free(pre.p); free(eff.p);
+  free(eff.p);
 }
 
 

@@ -3260,14 +3260,13 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return -1;
   const char *p0n = block_param_name(c, block, 0);
-  if (!p0n) return -1;
-  const char *p1n = block_param_name(c, block, 1);
-  if (adjacent && !p1n) return -1;
-  const char *p0 = rename_local(p0n);
+  if (!p0n && !adjacent) return -1;
+  const char *p1n = p0n ? block_param_name(c, block, 1) : NULL;
+  const char *p0 = p0n ? rename_local(p0n) : NULL;
   const char *p1 = p1n ? rename_local(p1n) : NULL;
 
   Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lva = bsc ? scope_local(bsc, p0n) : NULL;
+  LocalVar *lva = (bsc && p0n) ? scope_local(bsc, p0n) : NULL;
   LocalVar *lvb = (bsc && p1n) ? scope_local(bsc, p1n) : NULL;
   TyKind pta = lva ? lva->type : TY_UNKNOWN, ptb = lvb ? lvb->type : TY_UNKNOWN;
   /* A poly receiver pins the params poly for the body emission. A typed
@@ -3463,14 +3462,18 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     }
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d > 0) {\n", ti);
-    emit_indent(g_pre, g_indent + 2);
-    buf_printf(g_pre, "lv_%s = ", p0);
-    chunk_param_unbox(c, lva, at0, prev_value, g_pre);
-    buf_puts(g_pre, ";\n");
-    emit_indent(g_pre, g_indent + 2);
-    buf_printf(g_pre, "lv_%s = ", p1);
-    chunk_param_unbox(c, lvb, at1, curr_value, g_pre);
-    buf_puts(g_pre, ";\n");
+    if (p0) {
+      emit_indent(g_pre, g_indent + 2);
+      buf_printf(g_pre, "lv_%s = ", p0);
+      chunk_param_unbox(c, lva, at0, prev_value, g_pre);
+      buf_puts(g_pre, ";\n");
+    }
+    if (p1) {
+      emit_indent(g_pre, g_indent + 2);
+      buf_printf(g_pre, "lv_%s = ", p1);
+      chunk_param_unbox(c, lvb, at1, curr_value, g_pre);
+      buf_puts(g_pre, ";\n");
+    }
     Buf cb; memset(&cb, 0, sizeof cb);
     if (!emit_block_cond_next(c, block, g_indent + 2, &cb)) {
       emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 2);

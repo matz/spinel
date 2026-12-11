@@ -1,0 +1,10 @@
+3
+"/tmp"
+[:path, :count]
+[:path]
+[:count, :count=, :path, :path=]
+[:path, :path=]
+false
+false
+true
+[]

@@ -3319,7 +3319,9 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     LocalVar *lv = gh.lv;
     const char *rn = lv->name;
     buf_puts(b, "({ ");
-    emit_stmt_inner(c, id, b, 0);
+    /* (a version cell's write for one class: under its test, emit_ver_cell_cls_write, where the definer call it
+       follows runs no code and ends a branch whose value is the method's) */
+    if (!emit_ver_cell_cls_write(c, id, b, 0)) emit_stmt_inner(c, id, b, 0);
     if (gh.r.handle) {
       /* a global holding the shared handle: the handle where a handle is
          asked for, else its read face */

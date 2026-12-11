@@ -11,7 +11,7 @@ truncate direct: RangeError
 to_i direct: RangeError
 Integer(): RangeError
 floor(-1): RangeError
-round(runtime -1): RangeError
+1180591620717411303420
 div: RangeError
 divmod: RangeError
 poly floor: RangeError

@@ -15956,19 +15956,12 @@ static int desugar_kernel_recv(Compiler *c) {
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */
     if (nt_int(nt, id, "rt_probe", 0)) continue;
-    nt_node_set_ref(nt, id, "receiver", -1);
-    nt_node_set_int(nt, id, "kernel_mod_call", 1);
+    nt_set_kernel_fn_call(nt, id);
     /* the constant leaves the program with it: orphaned but still a
        ConstantReadNode, it read as a use of Kernel as a value, and a boxed
        receiver's `io.gets` got an arm for `Kernel.gets`
        (desugar_class_value_builtin_cmethod) */
     nt_subtree_blank(nt, recv);
-    /* still Kernel's: a reopening's pass that gives a bare call self
-       (desugar_handle_reopen_self_recv) leaves it bare, and no method
-       the program defines of the name answers it (`def warn(m) =
-       Kernel.warn(m)` called itself) */
-    nt_node_set_int(nt, id, "kernel_recv", 1);
-    nt_mark_builtin_call(nt, id);
     changed = 1;
   }
   return changed;

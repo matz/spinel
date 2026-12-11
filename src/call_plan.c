@@ -6702,6 +6702,21 @@ static int ct_builtin_reopen_undefined_at(Compiler *c, int id, int cls, const ch
 static int ct_core_hook(Compiler *c, int id, const char *name, unsigned flags) {
   return id >= 0 && (flags & CT_CMETHOD) && !cplan_call_enforces_vis(c, id) && is_definition_hook_name(name) && bop_find(TY_CLASS, name, 1, 0);
 }
+/* Does builtin class or module cls's own singleton answer `name` at ar arguments, as the program's own def of it, run
+   after the call, finds it past its versions: the builtin's call (BCS_YES), not at all (BCS_NO: NoMethodError), or
+   not told (BCS_UNKNOWN)? Kernel's module functions its rows take at ar, and a class method the arity tables hold, are
+   yes; a name CRuby's method tables, which hold the builtin, do not have on its singleton chain is no. Not told: a
+   builtin the tables lack, a library's name they leave out, a Kernel function with no row at ar (`open`), Module's rows
+   (bop_class_answers, ver_named_kind's own arm), a `new` (its constructor's), Object and BasicObject. A stated gap:
+   File's and IO's singleton methods are yes only where an arity table holds them. */
+enum { BCS_UNKNOWN = -1, BCS_NO, BCS_YES };
+static int ver_builtin_cside(Compiler *c, int cls, const char *name, int ar, int blk) {
+  const char *bn = cls >= 0 && c->classes[cls].is_builtin_const ? c->classes[cls].name : NULL;
+  if (!bn || ar < 0 || is_object_base_name(bn) || is_new_name(name) || bop_class_answers(name, ar, blk)) return BCS_UNKNOWN;
+  if (is_kernel_module_name(bn) && is_kernel_module_function(name)) return bop_kernel_fn(name, ar, blk, -1) ? BCS_YES : BCS_UNKNOWN;
+  if (builtin_cmethod_known(bn, name)) return builtin_cmethod_takes_argc(bn, name, ar) ? BCS_YES : BCS_UNKNOWN;
+  return builtin_method_table_has(bn) && !builtin_singleton(bn, name, BSG_ANY).any ? BCS_NO : BCS_UNKNOWN;
+}
 /* ct_undefined_at's ask of the record, once the chain it asks on (rcls) is known: the side of the call's own receiver
    and the builtin self methods apart from it (self_known: builtin_self_method_known of the name, -1 to ask it here). */
 static int ct_undefined_in(Compiler *c, int id, int cls, int rcls, const char *name, unsigned flags, int mi, int self_known) {
@@ -19700,7 +19715,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
    than Object (a reopened one, a builtin superclass)? Its methods are not
    all in the builtin tables (IO's on File, a socket's), so what a call
    meeting no version of the program's runs there is not known: its entry
-   keeps the table's answer. Except a class-side name a public row of the
+   keeps the table's answer, unless ver_builtin_cside tells it. Except a class-side name a public row of the
    builtin-op table gives every class (bop_class_answers; elab asks only the
    readers name, to_s and inspect): the lookup finds Module's text whatever
    the chain holds. A Struct or Data class has an inspect of its own, but it
@@ -19749,6 +19764,19 @@ static int ver_symbol_conversion_callback(Compiler *c, int cls, int sg, const ch
   for (int i = 0; i < n; i++)
     if ((callbacks[i].roles & BCR_ARG) && sp_streq(callbacks[i].name, name)) return 1;
   return 0;
+}
+/* The else arm els of a builtin's singleton name (BCS_YES): Kernel's module function bare, as desugar_kernel_recv leaves
+   `Kernel.puts x`, any other builtin's the call on its constant, which the builtin's emitter lowers. */
+static void ver_builtin_cside_call(Compiler *c, int els, int rcls) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (is_kernel_module_name(c->classes[rcls].name)) {
+    nt_set_kernel_fn_call(nt, els);
+    return;
+  }
+  int recv = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_str(nt, recv, "name", c->classes[rcls].name);
+  nt_node_set_ref(nt, els, "receiver", recv);
+  nt_mark_builtin_call(nt, els);
 }
 /* The version entry of name on rcls's chain (side sg) for ar arguments:
    an arm per version, nearest history first, each testing its version's
@@ -19905,16 +19933,13 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
-       (sg && rcls >= 0 && nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) &&
-        !cplan_class_builtin_has(c, rcls, name)) ||
+       (sg && ver_builtin_cside(c, rcls, name, ar, blk) != BCS_UNKNOWN) ||
        (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body) && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(c, NULL, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm);
   /* (on a reopened builtin's instance side, a method the builtin itself
      has: with no version run, the builtin's own, #11819) */
   else if (late && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
-  else if (late && nd && vis && sg && ar >= 0 && rcls >= 0 &&
-           nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && cplan_class_builtin_has(c, rcls, name)) kind = VK_BUILTIN;
   else if (late && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name Kernel.String. */
@@ -19934,14 +19959,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
-  if (kind == VK_BUILTIN && els >= 0 && sg && nd && !is_new_name(name) &&
-      nt_int(c->nt, vs[nd - 1].v->node, "bce_class_self", 0) && nt_kind(c->nt, els) == NK_CallNode) {
-    NodeTable *nt = (NodeTable *)c->nt;
-    int recv = nt_new_node(nt, "ConstantReadNode");
-    nt_node_set_str(nt, recv, "name", c->classes[rcls].name);
-    nt_node_set_ref(nt, els, "receiver", recv);
-    nt_mark_builtin_call(nt, els);
-  }
+  if (kind == VK_BUILTIN && els >= 0 && sg && nd && ver_builtin_cside(c, rcls, name, ar, blk) == BCS_YES && nt_kind(c->nt, els) == NK_CallNode)
+    ver_builtin_cside_call(c, els, rcls);
   if (absent) *absent = els >= 0;
   *finds = ver_else_finds(c, priv_else ? VK_BASIC_MM : kind, rcls, sg, name, nd > 0 ? vs[0].v->vis : SP_VIS_PUBLIC, nd ? dto[nd - 1] : -1);
   int cellv = 0;   /* (a face arm that reads a visibility cell: an entry for one version too) */
@@ -21576,7 +21595,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (is_method_missing_method(name) && last >= nc - 1 && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
-  if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name))) return VK_BUILTIN;
+  if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name) ||
+                         ver_builtin_cside(c, cls, name, ar, blk) == BCS_YES)) return VK_BUILTIN;
   /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
      class's constructor, at any count) */
   if (sg && cls >= 0 && is_new_name(name) && !comp_class_is_module(c, &c->classes[cls])) return VK_BUILTIN;
@@ -21663,6 +21683,8 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
       int bv = 0;
       if (sg) {
         const char *root = comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class";
+        /* (a builtin's own singleton method is public: Kernel's module function, whose instance method Module has private) */
+        if (c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner) return VER_FINDS_PUBLIC;
         bv = core_method_vis(root, name, 1, NULL);
       } else {
         bv = refl_builtin_vis(c, cls, name, 1, 0, NULL);

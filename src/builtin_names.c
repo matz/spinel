@@ -3129,6 +3129,10 @@ static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned m
   return k && bmt_ancestors_have(k, m, 0, must, 1, NULL, NULL) > 0;
 }
 /* See builtin_names.h. */
+int builtin_method_table_has(const char *cls) {
+  return cls && bmt_find(cls) != NULL;
+}
+/* See builtin_names.h. */
 BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned want) {
   BuiltinSingleton r = { 0, 0, NULL, 0 };
   const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;

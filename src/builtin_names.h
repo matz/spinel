@@ -722,6 +722,9 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
 int builtin_method_answers(const char *cls, const char *name, int certain);
+/* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
+   any say nothing: the builtin may have the method. */
+int builtin_method_table_has(const char *cls);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);

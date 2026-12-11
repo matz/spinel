@@ -1,0 +1,5 @@
+[0, "1", 7, 0]
+[:def_dot, :sclass, :send_define_method, 0]
+[#<Class:Kernel>, true]
+[:exit, 3]
+:own_exit

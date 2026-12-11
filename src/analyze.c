@@ -27113,7 +27113,7 @@ static int isa_node_diverges(Compiler *c, int node) {
       k == NK_ReturnNode || k == NK_RedoNode) return 1;
   /* a bare `raise` / `raise E` (or exit/abort/throw) also diverges, so a
      `raise unless v.is_a?(K)` guard proves K for the fall-through (#3150). */
-  if (an_call_diverges(c, node)) return 1;
+  if (cplan_kernel_diverges(c, node, -1, -1)) return 1;
   if (k == NK_StatementsNode) {
     int n = 0; const int *bb = nt_arr(nt, node, "body", &n);
     return n > 0 && isa_node_diverges(c, bb[n - 1]);
@@ -36834,8 +36834,8 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->reach & VPR_TRUTHY) return 0;
   if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP) return 1;
   if (leaf->kind == VPK_JUMP || leaf->node == w->root) return 0;
-  /* (an arm that raises gives no value: an_call_diverges) */
-  if (an_call_diverges(w->c, leaf->node)) return 0;
+  /* (an arm that raises gives no value: cplan_kernel_diverges) */
+  if (cplan_kernel_diverges(w->c, leaf->node, -1, -1)) return 0;
   if (leaf->parent >= 0 && nt_is_logical_op_kind(nt_kind(w->c->nt, leaf->parent)) &&
       ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
   return nullable_int_value(w->c, leaf->node);
@@ -38195,7 +38195,7 @@ static int du_writes(Compiler *c, int n, const char *nm, int depth) {
     int es = nt_ref(nt, els, "statements");
     int en = 0; const int *eb = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
     if (!eb || en < 1 || nt_kind(nt, eb[en - 1]) != NK_CallNode) return 0;
-    return an_call_diverges(c, eb[en - 1]);
+    return cplan_kernel_diverges(c, eb[en - 1], -1, -1);
   }
   /* `v => [a, b]` binds the pattern's names, or raises */
   case NK_MatchRequiredNode:
@@ -42127,18 +42127,17 @@ static void desugar_begin_args(Compiler *c) {
   }
 }
 
-/* Does argument `a` never give its value: a diverging call (an_call_diverges),
-   bare or as the last statement of parentheses, `(x; throw :t, 3)`, whose
-   statements before it run first all the same? */
-static int arg_diverges(Compiler *c, int a) {
+/* Does operand `a`, which runs before a diverging one, stay as a statement:
+   it has an effect, may raise (subtree_may_raise: `p(MISSING, raise "x")`
+   raises NameError, not the later raise), may leave by a return, break or
+   next (`p((c and return 5), raise "x")` returns 5) or never finish (a
+   loop), or holds a def, bare or inside parentheses, that runs and stays?
+   The value of one that does none of these is read by nobody and dropped. */
+static int diverging_args_keep(Compiler *c, int a) {
   const NodeTable *nt = c->nt;
-  while (nt_kind(nt, a) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, a, "body"), cnt = 0;
-    const int *stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &cnt) : NULL;
-    if (!stmts || cnt < 1) return 0;
-    a = stmts[cnt - 1];
-  }
-  return nt_kind(nt, a) == NK_CallNode && an_call_diverges(c, a);
+  return subtree_has_side_effect(c, a) || subtree_may_raise(c, a) || an_subtree_has_local_jump(nt, a) ||
+         nt_subtree_has_kind(nt, a, NK_WhileNode) || nt_subtree_has_kind(nt, a, NK_UntilNode) ||
+         nt_subtree_has_kind(nt, a, NK_DefNode);
 }
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42149,14 +42148,14 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      if (arg_diverges(c, av[i])) k = i;
+      if (cplan_value_diverges(c, av[i], -1, -1)) k = i;
     }
     if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
     if (!st) continue;
-    if (recv >= 0 && subtree_has_side_effect(c, recv)) st[ns++] = recv;
-    /* (the operands run in order: one before it that defines a method, bare or inside parentheses, runs and stays) */
-    for (int i = 0; i < k; i++) if (subtree_has_side_effect(c, av[i]) || nt_subtree_has_kind(nt, av[i], NK_DefNode)) st[ns++] = av[i];
+    if (recv >= 0 && diverging_args_keep(c, recv)) st[ns++] = recv;
+    /* (the operands run in order) */
+    for (int i = 0; i < k; i++) if (diverging_args_keep(c, av[i])) st[ns++] = av[i];
     st[ns++] = av[k];
     /* (one after it that holds a def, `def m`, `(def m; end)`, is never made, as a def written after a raise: kept as the dead
        statement it is, so the method it would make stays one that no call finds defined) */

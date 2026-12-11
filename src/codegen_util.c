@@ -1032,6 +1032,20 @@ static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int 
 int subtree_has_side_effect(Compiler *c, int id) {
   return nt_walk_preorder(c->nt, id, subtree_has_side_effect_cb, c);
 }
+/* See analyze_internal.h. */
+static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
+  NodeKind k = nt_kind(nt, id);
+  /* (a constant's own implied call is the const_missing of a miss) */
+  if (nt_kind_is_constant(k)) return comp_const_read_resolves(c, id) ? NT_WALK_SKIP : NT_WALK_STOP;
+  if (k == NK_ClassVariableReadNode || nt_implied_calls(nt, id, NULL, 0) > 0) return NT_WALK_STOP;
+  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+int subtree_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_may_raise_cb, c);
+}
 /* See compiler.h. A write names the variable; a call on self follows the
    one method the classes from `cls` down define for it, up to a few calls
    deep; anything else that runs code of the program's -- a call on another
@@ -5914,8 +5928,7 @@ static int body_is_call_on_raise(Compiler *c, int mi) {
   while (nt_kind(nt, n) == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver");
     if (r < 0) {
-      const char *rn = nt_str(nt, n, "name");
-      return rn && is_raise_alias(rn) && !cplan_kernel_owned(c, n, g_ie_class_id, g_emitting_class_id);
+      return cplan_kernel_raise(c, n, g_ie_class_id, g_emitting_class_id);
     }
     n = nt_paren_single(nt, r);
   }
@@ -5954,7 +5967,7 @@ int call_never_returns(Compiler *c, int id) {
     if (smi >= 0 && body_is_call_on_raise(c, smi) && !overridden_below(c, id, smi, nm)) return 1;
   }
   if (repr_as_ty(c, id) != TY_VOID) return 0;
-  if (recv < 0 && (is_raise_alias(nm))) return 1;
+  if (cplan_kernel_diverges(c, id, g_ie_class_id, g_emitting_class_id)) return 1;
   int mi = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, id, nm);
   else {

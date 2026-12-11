@@ -943,8 +943,7 @@ static int repr_leaf_not_raise(const VpLeaf *lf, void *ud) {
   Compiler *c = ud;
   if (lf->kind != VPK_EXPR) return 1;
   int n = lf->node;
-  const char *nm = nt_kind(c->nt, n) == NK_CallNode && nt_ref(c->nt, n, "receiver") < 0 ? nt_str(c->nt, n, "name") : NULL;
-  return !(nm && is_raise_alias(nm) && !cplan_kernel_owned_in_tree(c, n));
+  return !cplan_kernel_raise(c, n, ie_class_of(c, n), -1);
 }
 int scope_always_raises(Compiler *c, int mi) {
   const Scope *s = mi > 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;

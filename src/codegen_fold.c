@@ -6103,9 +6103,12 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
     int tail = bb[bn - 1];
     NodeKind tk = nt_kind(nt, tail);
     /* a control-flow tail (next/break/return/redo) is emitted as a statement;
-       its own lowering writes `dest` where it carries a value. */
+       its own lowering writes `dest` where it carries a value. So is one
+       whose value never comes (`(c and next 9; throw :t)`): a throw's C value
+       is a boxed nil, which a typed `dest` does not take. */
     int is_cf = (tk == NK_NextNode || tk == NK_BreakNode ||
-                        tk == NK_ReturnNode || tk == NK_RedoNode);
+                 tk == NK_ReturnNode || tk == NK_RedoNode) ||
+                cplan_value_diverges(c, tail, g_ie_class_id, g_emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
       /* Emit the value into its own buffer so the tail's own preludes (e.g. a

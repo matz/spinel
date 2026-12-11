@@ -13199,7 +13199,10 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
                /* a call on such a raising receiver, `((void)(<raise>), nil)` (#7164),
                   or a statement expression that raises first (an Array
                   operator's TypeError arm) */
-               text_diverges(txt);
+               text_diverges(txt) ||
+               /* or a value that never comes (`(c and return 9; throw :t)`):
+                  a throw's C value is a boxed nil the slot may not take */
+               cplan_value_diverges(c, node, g_ie_class_id, g_emitting_class_id);
   if (boxed && !raises) emit_unbox_text(c, g_ret_type, tmp.p ? full : "sp_box_nil()", b);
   else if (sp_streq(txt, "sp_box_nil()")) emit_ret_nil(c, g_ret_type, b);
   /* The unresolved-call gate's sp_raise_nomethod(...) is a side-effecting poly
@@ -22613,7 +22616,7 @@ int num_iter_answers_recv(Compiler *c, int id) {
    `return`, or a bare `raise`/`throw`? Used to decide whether a construct in
    tail position produces a value at all. Parentheses preserve divergence. */
 /* (`exit`, `exit!` and `abort` too, the names the analysis goes by
-   (an_call_diverges): it types a call by its method's own rescue where the
+   (cplan_kernel_diverges): it types a call by its method's own rescue where the
    block ends in one, and a splice that took the body to return had no value
    for that slot, `x = g { exit 2 }` under a rescuing g) */
 int stmts_diverge(Compiler *c, int stmts) {
@@ -22626,12 +22629,7 @@ int stmts_diverge(Compiler *c, int stmts) {
   if (lk == NK_NONE) return 0;
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
-  if (lk == NK_CallNode && nt_ref(nt, last, "receiver") < 0 &&
-      !cplan_kernel_owned(c, last, g_ie_class_id, g_emitting_class_id)) {
-    const char *nm = nt_str(nt, last, "name");
-    if (nm && is_diverging_call(nm) && cplan_user_fresh(c, last).mi < 0) return 1;
-  }
-  return 0;
+  return cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
 }
 
 /* Every arm of a `case` leaves the function, so the case yields no value.
@@ -22736,14 +22734,12 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     emit_stmt_inner(c, id, b, indent);
     return;
   }
-  /* `raise` / `fail` / `throw` diverge -- no value to return; emit as a plain statement
-     (throw unwinds to its catch, so it never falls through with a value; #3087).
-     A resolved user method with that name can return normally. */
-  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-      nt_str(nt, id, "name") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
-      (sp_streq(nt_str(nt, id, "name"), "raise") || sp_streq(nt_str(nt, id, "name"), "fail") ||
-       sp_streq(nt_str(nt, id, "name"), "throw")) && cplan_user_fresh(c, id).mi < 0) {
-    emit_indent(b, indent); emit_expr(c, id, b); buf_puts(b, ";\n");
+  /* a call that never returns (raise, fail, throw, exit, abort, in parentheses
+     too) has no value to return; emit as a plain statement (throw unwinds to
+     its catch, so it never falls through with a value; #3087). A resolved user
+     method with that name can return normally (cplan_kernel_diverges). */
+  if (cplan_kernel_diverges(c, id, g_ie_class_id, g_emitting_class_id)) {
+    emit_stmt_inner(c, id, b, indent);
     return;
   }
   /* A tail `case` whose every arm (and its else) DIVERGES has no value: the

@@ -10294,7 +10294,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nd_float) buf_printf(b, "sp_float_arg_i(_t%d), ", tn);
         else buf_printf(b, "_t%d, ", tn);
         if (tm >= 0) buf_printf(b, "_t%d", tm); else buf_puts(b, "sp_box_nil()");
-        buf_puts(b, "); })");
+        buf_puts(b, repr_as_ty(c, id) == TY_POLY ? "); })" : ").v.i; })");
       }
     }
     else if (!sp_streq(name, "round")) {

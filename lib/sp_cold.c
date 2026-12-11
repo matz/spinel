@@ -2348,21 +2348,6 @@ sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   return (x->len > y->len) - (x->len < y->len);
 }
 
-sp_int sp_int_round_half(sp_int v, sp_int nd, int mode) {
-  if (nd >= 0) return v;
-  sp_int f = 1;
-  for (sp_int i = 0; i < -nd; i++) f *= 10;
-  sp_int q = v / f, rem = v % f;
-  sp_int arem = rem < 0 ? -rem : rem;
-  sp_int half = f / 2;
-  int up;
-  if (arem > half) up = 1;
-  else if (arem < half) up = 0;
-  else up = mode == 1 ? 1 : mode == 2 ? 0 : (q % 2 != 0);  /* :even ties to even */
-  if (up) q += (v < 0 ? -1 : 1);
-  return q * f;
-}
-
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
 

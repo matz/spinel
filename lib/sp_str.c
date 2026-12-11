@@ -874,6 +874,29 @@ sp_int sp_str_count_chars(const char *s, size_t bl) {
   }
   return n;
 }
+/* -DSP_UTF8_DFA=0, for a part whose flash is the scarce thing (the table
+   below is 2 KB): validation takes one character at a time with
+   sp_utf8_valid_len, which accepts exactly what the DFA accepts -- slower
+   on long non-ASCII text, the same answers. */
+#ifndef SP_UTF8_DFA
+#define SP_UTF8_DFA 1
+#endif
+#if !SP_UTF8_DFA
+static int sp_utf8_validate_count(const unsigned char *p, size_t n, sp_int *chars, int *ascii) {
+  const unsigned char *end = p + n;
+  size_t c = 0;
+  int all_ascii = 1;
+  while (p < end) {
+    if (*p < 0x80) { p++; c++; continue; }
+    int w = sp_utf8_valid_len(p, (size_t)(end - p));
+    if (!w) return 0;
+    all_ascii = 0; p += w; c++;
+  }
+  *chars = (sp_int)c;
+  *ascii = all_ascii;
+  return 1;
+}
+#else
 /* UTF-8 validation as a shift DFA (after orlp.net/blog/utf8-dfa): a state
    is a bit offset, a multiple of 6, and row b of the table holds at each
    state's offset the state byte b leads to, so a step is one load and one
@@ -988,6 +1011,7 @@ static int sp_utf8_validate_count(const unsigned char *p, size_t n, sp_int *char
   *ascii = !(seen & 0x80);
   return 1;
 }
+#endif /* SP_UTF8_DFA */
 
 /* Each valid UTF-8 sequence takes one unit. Count each malformed byte
    separately, as the padding walk does. Remember actual ASCII separately

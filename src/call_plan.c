@@ -7807,8 +7807,11 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   if (!ok || out->n <= 0) return 0;
   /* (where no version has run a list leaves the name out, whatever a call there finds: its else; the keep,
      ver_obj_presence_keep, and the list's read ask the same cells) */
-  /* (a builtin's own singleton method is listed before a def of it too) */
-  if (list) out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CERTAIN).certain;
+  /* (a builtin's singleton method is listed before a def of it too, as the list lists it: cls's own, or a
+     superclass's too; not Class's or Module's instance methods, which are no singleton methods) */
+  if (list)
+    out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const &&
+               builtin_singleton(c->classes[cls].name, name, BSG_CHAIN | (own ? BSG_OWN : 0)).owner != NULL;
   return 1;
 }
 /* What class cls holds of qm on its instance side where call id runs, as the call plan answers it (side: CT_REACH to

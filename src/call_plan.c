@@ -6352,14 +6352,24 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
    history's entry runs for no version run, with no test of whether s's
    own def has run (VK_SUPER, ver_named_kind)? */
 static int ver_open_else_reaches(Compiler *c, int s);
+/* Does the core answer the class side of program class cls for `name` with a private method, through Module or
+   Class and Object (a Kernel function such as puts, Module's module_function, a definition hook): what a call that
+   closes private methods meets where no version of the program's is live is its NoMethodError, which a send's runs */
+static int ver_cside_finds(Compiler *c, int cls, const char *name);
+static int ct_cside_core_private(Compiler *c, int cls, const char *name) {
+  return cls >= 0 && cls < c->nclasses && !c->classes[cls].is_builtin_const && ver_cside_finds(c, cls, name) == VER_FINDS_PRIVATE;
+}
 static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name, unsigned flags, int none) {
   NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_NilNode;
   if (k == NK_CallNode && nt_vcall(c->nt, id) && (none || ver_chain_undef(c, rcls, sg, name) == 1)) return VF_VCALL;   /* (unknown: no vcall face) */
   if (none && nt_is_super_kind(k)) return VF_SUPER;
-  /* (a call that enforces visibility, which may meet none of a class's definition hook or a class's
-     versioned method_missing: the core's private method raises for it, where a send's or dispatch runs it) */
+  /* (a call that enforces visibility, which may meet none of a class's definition hook, another class-side name
+     the core answers privately (ct_cside_core_private) other than to `method`, which finds a private method too
+     (is_method_obj_call), or a class's versioned method_missing: the core's private method raises for it, where a
+     send's or dispatch runs it) */
   if (none && id >= 0 && cplan_call_enforces_vis(c, id) &&
-      ((sg && is_definition_hook_name(name)) || (is_method_missing_method(name) && ct_calls(c, id, name)))) {
+      ((sg && (is_definition_hook_name(name) || (ct_cside_core_private(c, rcls, name) && !is_method_obj_call(c, id)))) ||
+       (is_method_missing_method(name) && ct_calls(c, id, name)))) {
     if (!sg && is_method_missing_method(name) && rcls != comp_core_class(c, CORE_OBJECT) &&
         ver_protected_closed(c, id, rcls, name))
       return VF_PUBLIC;
@@ -7566,7 +7576,6 @@ static int respond_to_missing_cmethod_answers(Compiler *c, int id, int cls) {
   return comp_name_responder(c, cls, RESPOND_TO_MISSING_NAME, CT_CMETHOD) >= 0;
 }
 static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, const char *name, int own, CplanCells *out);
-static int ver_cside_finds(Compiler *c, int cls, const char *name);
 /* Do presence readers of builtin cls's class method `name` read its versions' cells (cplan_cmethod_presence): a
    builtin's class side the program defines the name on, every version on the chain cls's own singleton's (not a
    superclass's, nor one of the instance methods of Module and Object the chain goes on into), each a def or an undef
@@ -19956,6 +19965,7 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
 enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
+static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last);
 /* Does cls's chain (its class side when sg) hold a builtin class other
@@ -20111,6 +20121,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   char sel[VER_MAX_ARMS][32];
   int nv = elab_chain_versions(c, rcls, rcls != into ? 0 : sg, name, vs, VER_MAX_ARMS), removed = 0;
   for (int i = 0; i < nv; i++) removed |= vs[i].v->kind == LR_REMOVE;
+  int open_behind = 0;   /* (a version behind the class's that is no arm and not private: the else arm reaches it) */
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) continue;   /* its write passes the search on */
     ver_cell_name(vs[i].cell, sel[na]);
@@ -20142,7 +20153,10 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
         int vc = c->scopes[vs[i].v->scope].class_id;
         const char *vn = vc >= 0 ? c->classes[vc].name : NULL;
         if (vc < 0 || (vn && vc != into && (is_builtin_reopen(vn) || sp_streq(vn, "Module") || sp_streq(vn, "Class") ||
-                                            sp_streq(vn, "Object") || sp_streq(vn, "Kernel") || sp_streq(vn, "BasicObject")))) continue;
+                                            is_object_root(vn)))) {
+          open_behind |= elab_version_vis(c, &vs[i]) != SP_VIS_PRIVATE;
+          continue;
+        }
       }
       return -1;
     }
@@ -20182,6 +20196,16 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
     kind = VK_NOMETHOD;
   int priv_else = 0;
   if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
+  /* (so is a class side's Kernel function or Module's private method, ct_cside_core_private, past the arms where no
+     method of the program's the else arm reaches is open to the call: its private message, or the receiver's
+     method_missing where it answers the calls (ver_mm_answers), which CRuby calls for a private method as for none;
+     not one whose super may raise (mm_chain 2), which nothing tells the call was private: its message would be
+     the undefined one) */
+  if (kind == VK_KEEP && late && nd && sg && rcls == into && !removed && !open_behind && ver_closed_to(SP_VIS_PRIVATE, face) &&
+      ct_cside_core_private(c, rcls, name)) {
+    kind = ver_mm_answers(c, rcls, sg, mm) > 0 && mm_chain(c, cplan_mm_method(c, -1, rcls, sg)) == 1 ? VK_MM : VK_NOMETHOD;
+    priv_else = kind == VK_NOMETHOD ? 3 : 0;
+  }
   if (kind == VK_BASIC_MM) {
     int bvis = elab_basic_mm_vis(c, rcls, sg, NULL);
     if (ver_closed_to(bvis, face)) { kind = VK_NOMETHOD; priv_else = bvis == SP_VIS_PROTECTED ? 4 : 3; }
@@ -21833,6 +21857,16 @@ static int ver_behind_target(Compiler *c, int cls, int sg, const char *name, int
   }
   return cplan_super_target(c, -1, s, NULL);
 }
+/* Does the program's method_missing of cls (side sg) answer the calls of an entry whose method_missing bits are mm
+   (ver_mm_at): 1 where it is there at every call, or is itself versioned, so its own entry tells (VK_MM); -1 where it
+   is there at some calls only; 0 where it is at none, or the program has none */
+static int ver_mm_answers(Compiler *c, int cls, int sg, int mm) {
+  int mm_mi = cplan_mm_method(c, -1, cls, sg);
+  if (mm_mi < 0 || !(mm & 1)) return 0;
+  int mm_ver = c->scopes[mm_mi].entry != ENTRY_NONE ||
+               (ver_chain_has_open_mm(c, cls, sg) && ver_basic_mm_eligible(c, c->scopes[mm_mi].class_id, sg));
+  return mm == 1 || mm_ver ? 1 : -1;
+}
 static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm) {
   ElabVersion cv[VER_MAX_ARMS];
   int par = comp_super_parent(c, cls, sg), st, last = -1, nc = elab_chain_versions(c, cls, sg, name, cv, VER_MAX_ARMS);
@@ -21888,12 +21922,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   /* (method_missing where the calls run: there at some and not at
      others, the history keeps its handling unless method_missing itself is
      versioned and handles both states; at none, NoMethodError) */
-  int mm_mi = cplan_mm_method(c, -1, cls, sg);
-  if (mm_mi >= 0 && (mm & 1)) {
-    int mm_ver = c->scopes[mm_mi].entry != ENTRY_NONE ||
-                 (ver_chain_has_open_mm(c, cls, sg) && ver_basic_mm_eligible(c, c->scopes[mm_mi].class_id, sg));
-    return mm == 1 || mm_ver ? VK_MM : VK_KEEP;
-  }
+  int mmk = ver_mm_answers(c, cls, sg, mm);
+  if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
   return q && !q->acc && anh_has(&q->vc, name) ? VK_KEEP : VK_NOMETHOD;

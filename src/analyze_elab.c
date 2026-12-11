@@ -14767,7 +14767,10 @@ static int lr_chain_on(Compiler *c, int cls, int sg, const struct LrAncK *e, int
    history nothing removes or undefines one from (a module function's
    copy is such a def of the singleton's)? A mixin behind cls's own
    methods (any but a prepend on that side of cls itself) then changes
-   nothing a call on cls finds by the name. */
+   nothing a call on cls finds by the name, nor one whose statement runs
+   once the own history holds one (lr_mix_behind_own): `M.f` ahead of
+   `module M; module_function def f` keeps the copy's late answer with an
+   `include M` after it. */
 static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
   ElabVersion vs[16];
   int n = cls >= 0 ? elab_history_versions(c, cls, sg, name, vs, 16) : -1, held = 0;
@@ -14779,8 +14782,9 @@ static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, Loa
   }
   return held;
 }
-static int lr_mix_behind_own(int held, int k, int cls, int sg, const LrMixin *m) {
-  return held && !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND));
+static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
+  return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
+         (held || lr_own_holds_from(c, cls, sg, name, elab_point_of(c, m->node)));
 }
 /* Does cls's chain (its singleton's when sg) change for `name` strictly
    between p0 and p1: a module that has or may have the name mixed into a
@@ -14800,7 +14804,7 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, p1)) continue;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
-      if (lr_mix_behind_own(held, k, cls, sg, m)) continue;
+      if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_inside(c, m->node, p0, p1) &&
           (lr_mixin_class(c, m) < 0 || lr_search(c, m->mod, 0, name, -1, p1, 1, 0, NULL, 0) != ELAB_NO)) return 1;
     }
@@ -14828,7 +14832,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     if (lr_opaque_defines_name(c, k, name)) return 0;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
-      if (lr_mix_behind_own(held, k, cls, sg, m)) continue;
+      if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;

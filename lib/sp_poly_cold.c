@@ -5083,8 +5083,8 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
 
 static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_pos);
 
-static sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
-  if (SP_UNLIKELY(!h)) return sp_box_nil();
+sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
   sp_bool ident_before = h->ident;
   sp_int hs = sp_hash_slot(sp_pph_hash_key(h, k));
@@ -5131,8 +5131,8 @@ static sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
   return sp_box_nil();
 }
 
-static sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
-  if (SP_UNLIKELY(!h)) return sp_box_nil();
+sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   sp_int idx = (sp_int)(((sp_int)k) & h->mask);
   while (h->keys[idx] >= 0) {
     if (h->keys[idx] == k) {

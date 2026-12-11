@@ -331,6 +331,21 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (idx >= 0) return SP_HV_NIL(h, idx) ? sp_oint_nil() : sp_oint_of(h->vals[idx]); \
     return d; \
   } \
+  sp_bool T##_try_get(T *h, SP_HK_##KK##_TYPE k, sp_int *out) { \
+    if (SP_UNLIKELY(!h)) sp_nil_recv("fetch"); \
+    sp_int idx = T##_slot(h, k); \
+    if (idx < 0) return FALSE; \
+    if (SP_HV_NIL(h, idx)) sp_raise_hash_nil_value(); \
+    *out = h->vals[idx]; \
+    return TRUE; \
+  } \
+  sp_bool T##_try_vget(T *h, SP_HK_##KK##_TYPE k, sp_oint *out) { \
+    if (SP_UNLIKELY(!h)) sp_nil_recv("fetch"); \
+    sp_int idx = T##_slot(h, k); \
+    if (idx < 0) return FALSE; \
+    *out = SP_HV_NIL(h, idx) ? sp_oint_nil() : sp_oint_of(h->vals[idx]); \
+    return TRUE; \
+  } \
   sp_int T##_opw_slot(T *h, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("[]"); \
     return T##_slot(h, k); \
@@ -932,6 +947,13 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     sp_int idx = T##_slot(h, k); \
     return idx >= 0 ? SP_SEB(h->vals[idx]) : d; \
   } \
+  sp_bool T##_try_get_e(T *h, SP_HK_##KK##_TYPE k, sp_strelem *out) { \
+    if (SP_UNLIKELY(!h)) sp_nil_recv("fetch"); \
+    sp_int idx = T##_slot(h, k); \
+    if (idx < 0) return FALSE; \
+    *out = h->vals[idx]; \
+    return TRUE; \
+  } \
   void T##_set_e(T *h, SP_HK_##KK##_TYPE k, sp_strelem v) { \
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
@@ -971,7 +993,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     } \
     return FALSE; \
   } \
-  void T##_delete(T *h, SP_HK_##KK##_TYPE k) { \
+  sp_strelem T##_delete_e(T *h, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("delete"); \
     SP_GC_ROOT(h); \
     SP_HK_##KK##_ROOT(k); \
@@ -979,6 +1001,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     sp_int idx = SP_HK_##KK##_HASH(h->mask, k); \
     while (SP_HK_##KK##_OCC(h, idx)) { \
       if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+        sp_strelem removed = h->vals[idx]; \
         SP_HK_##KK##_ORDER_DROP(h->order, h->len, h->keys[idx]); \
         SP_HK_##KK##_CLR_SLOT(h, idx); \
         h->vals[idx] = NULL; \
@@ -996,10 +1019,14 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
           } \
           j = (j + 1) & h->mask; \
         } \
-        return; \
+        return removed; \
       } \
       idx = (idx + 1) & h->mask; \
     } \
+    return NULL; \
+  } \
+  void T##_delete(T *h, SP_HK_##KK##_TYPE k) { \
+    (void)T##_delete_e(h, k); \
   } \
   sp_StrArray *T##_values(T *h) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("values"); \

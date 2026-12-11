@@ -4344,11 +4344,12 @@ static SP_UNUSED sp_RbVal sp_range_new_box(sp_RbVal f, sp_RbVal l, sp_int x) {
     if ((ft || lt) && (ft || fn) && (lt || ln))
       return sp_box_trange(sp_trange_new(ft ? (sp_Time *)f.v.p : NULL, lt ? (sp_Time *)l.v.p : NULL, x));
     if (ft || lt) sp_raise_cls("ArgumentError", "bad value for range");
-    /* (a plain Object too, which compares with nothing but itself) */
-    int fo = f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT);
-    int lo = l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT);
+    /* (a plain Object too, which compares with nothing but itself, and so
+       do true and false) */
+    int fo = (f.tag == SP_TAG_OBJ && (f.cls_id >= 0 || f.cls_id == SP_BUILTIN_OBJECT)) || f.tag == SP_TAG_BOOL;
+    int lo = (l.tag == SP_TAG_OBJ && (l.cls_id >= 0 || l.cls_id == SP_BUILTIN_OBJECT)) || l.tag == SP_TAG_BOOL;
     if ((fo || lo) && (fo || fn) && (lo || ln)) {
-      if (fo && lo) { sp_bool ok = FALSE; sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
+      if (fo && lo) { sp_bool ok = FALSE; if (f.tag == SP_TAG_BOOL || l.tag == SP_TAG_BOOL) ok = f.tag == l.tag && f.v.b == l.v.b; else sp_poly_cmp(f, l, &ok); if (!ok) sp_raise_cls("ArgumentError", "bad value for range"); }
       return sp_box_orange(sp_orange_new(f, l, x));
     }
   }

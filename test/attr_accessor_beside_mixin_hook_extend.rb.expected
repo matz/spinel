@@ -1,0 +1,6 @@
+"/tmp"
+[:path]
+[:path, :path=]
+nil
+[:level]
+true

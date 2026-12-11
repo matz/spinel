@@ -5581,6 +5581,34 @@ static int lr_body_object_recv(const NodeTable *nt, const LrBodyNames *x, int re
   NodeKind k = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   return k != NK_SelfNode && ((!nt_is_const_ref_kind(k)) || anh_has(&x->cw, lr_leaf(nt, recv)));
 }
+static int lr_local_written(const NodeTable *nt, int n, const char *name);
+/* ...or is recv a read of the one parameter of a module's mixin hook, `def self.included(base)` (or `def included(base)`
+   in `class << self`; extended, prepended), which the walk splices into each mixing class's body (lr_fire_mixin): the
+   class or module that mixes it in, never an object, where the hook writes no value to the parameter. The read
+   is at the depth of the hook's scope: a block between that declares the name holds its own. memo holds the
+   last hook asked about and whether it leaves its parameter unwritten, for one scan (lr_body_names_read) */
+static int lr_body_hook_param(const NodeTable *nt, const int *par, int n, int recv, int memo[2]) {
+  if (recv < 0 || recv >= n || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  int d = par[recv], blocks = 0;
+  while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d)) &&
+         nt_kind(nt, d) != NK_SingletonClassNode && nt_kind(nt, d) != NK_LambdaNode) {
+    blocks += nt_kind(nt, d) == NK_BlockNode;
+    d = par[d];
+  }
+  if (d < 0 || d >= n || nt_kind(nt, d) != NK_DefNode || !vn || nt_int(nt, recv, "depth", 0) != blocks) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  if (!dn || (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended"))) return 0;
+  int dr = nt_ref(nt, d, "receiver"), holder = par[d], owner = holder >= 0 && holder < n ? par[holder] : -1;
+  if (owner < 0 || owner >= n) return 0;
+  if (dr >= 0 ? nt_kind(nt, dr) != NK_SelfNode || nt_kind(nt, owner) != NK_ModuleNode
+              : nt_kind(nt, owner) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, owner, "expression")) != NK_SelfNode) return 0;
+  int ps = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), vn)) return 0;
+  if (memo[0] != d) memo[0] = d, memo[1] = !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
+  return memo[1];
+}
 static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
   *x = (LrBodyNames){ 0 };
@@ -5672,11 +5700,13 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
   }
   /* (an object's singleton method or module: register_singleton_defs makes a class of it under the object's class
      once the record is made, whose arms do not read that class's body versions) */
+  int hook_memo[2] = { -1, 0 };
   for (int id = 0; id < n && !x->osg; id++) {
     NodeKind k = nt_kind(nt, id);
     int rv = k == NK_DefNode ? nt_ref(nt, id, "receiver") : k == NK_SingletonClassNode ? nt_ref(nt, id, "expression") :
              k == NK_CallNode && is_singleton_reach_call(nt_str(nt, id, "name")) ? nt_ref(nt, id, "receiver") : -1;
-    if (rv >= 0) x->osg = lr_body_object_recv(nt, x, k == NK_DefNode ? nt_def_receiver(nt, rv) : rv);
+    if (rv >= 0 && !(k == NK_CallNode && lr_body_hook_param(nt, par, n, rv, hook_memo)))
+      x->osg = lr_body_object_recv(nt, x, k == NK_DefNode ? nt_def_receiver(nt, rv) : rv);
   }
   ani_sort(&x->own);
   ani_sort(&x->sites);

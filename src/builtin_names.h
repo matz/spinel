@@ -363,6 +363,9 @@ int is_lazy_first(const char *n); /* first */
 int is_local_time(const char *n); /* getlocal localtime */
 int is_line_read(const char *n); /* gets readline */
 int is_open_constructor(const char *n); /* new open */
+/* Does class method cls.n, given a block, yield a handle it closes when the block ends any way (File.open,
+   Dir.open)? */
+int cmethod_block_closes_handle(const char *cls, const char *n);
 
 int is_succ_alias(const char *n); /* next succ */
 int is_path_reader(const char *n); /* path to_path */

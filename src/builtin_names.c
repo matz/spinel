@@ -1755,6 +1755,10 @@ int is_open_constructor(const char *n) {
   return sp_streq(n, "open") || sp_streq(n, "new");
 }
 
+int cmethod_block_closes_handle(const char *cls, const char *n) {
+  return cls && n && sp_streq(n, "open") && (sp_streq(cls, "File") || sp_streq(cls, "Dir"));
+}
+
 int is_socket_pair_alias(const char *n) {
   return sp_streq(n, "pair") || sp_streq(n, "socketpair");
 }

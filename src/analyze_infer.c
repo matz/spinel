@@ -6606,12 +6606,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
   /* Dir.new / Dir.open and the Dir handle instance surface (#2821) */
   if (recv >= 0 && const_recv_core_class(c, recv) == CORE_DIR &&
       (is_open_constructor(name)) && argc >= 1) {
-    int dblk = nt_ref(nt, id, "block");
-    if (dblk < 0) { *out = TY_DIR; return 1; }
-    const char *dp0 = block_param_name(c, dblk, 0);
-    Scope *dbs = dp0 ? comp_scope_of(c, dblk) : NULL;
-    LocalVar *dlv = (dbs && dp0) ? scope_local(dbs, dp0) : NULL;
-    if (dlv && !an_pure_reads) lv_set_type(dlv, TY_DIR);
+    /* (the block's parameter is the handle: infer_block_params_call_arms) */
+    if (nt_ref(nt, id, "block") < 0) { *out = TY_DIR; return 1; }
     { *out = TY_POLY; return 1; }   /* block form: the block's boxed value (File.open's rule) */
   }
   if (recv >= 0 && rt == TY_DIR) {

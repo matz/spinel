@@ -2937,6 +2937,11 @@ int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+/* The `&` argument of call id to a method that ignores its block (Dir[]), which CRuby still converts after the
+   arguments: its conversion (a to_proc, the TypeError) as statements into b, ahead of the call, where the operand
+   only reads or the arguments run nothing; 0 where both act. Nothing for one checked ahead already
+   (emit_call_non_proc_block). */
+int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);

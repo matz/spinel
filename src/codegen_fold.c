@@ -14479,6 +14479,60 @@ void emit_delegated_dispatch(Compiler *c, int id, int recv, int cid, const char 
 static const char *arm_default_self_deref(Compiler *c, int cid, const Scope *pm) {
   return comp_ty_value_obj(c, ty_object(cid)) && (!pm || scope_takes_self_by_value(c, pm)) ? "." : "->";
 }
+/* The arms of a uniform dispatch's switch on cid (emit_dispatch_in), into
+   *at: the classes the plan lets in on pass 0, the rest on pass 1, every
+   class below cid with all; each calls its class's method on selfptr with
+   the argument temps and answers _t<rtmp>. */
+static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsigned char *held, int pass, int all,
+                              const char *selfptr, int rtmp, int np, const int *atmp, const TyKind *atmp_ty,
+                              const char *atmp_h, const char *atmp_o, TyKind ret, TyKind disp_ret, int disp_h,
+                              ArmText **at, int *nat, int *cat) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_descendant(c, k, cid) || disp_no_self(c, k) || (held && !all && (pass ? held[k] : !held[k]))) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int kmi = call_target(c, g_nd_call_id, k, name, 0, &ml);
+    if (kmi < 0) continue;
+    /* A `case` arm calling an override with no standalone definition (DCE-pruned
+       or yield-inlined) would reference an absent symbol and dangle at link; the
+       class can't be the receiver here anyway. Same guard as the poly-dispatch
+       loops in codegen_call.c (issue #1583). */
+    if (!scope_has_callable_symbol(c, kmi)) continue;
+    nd_callee(c, g_nd_call_id, kmi, ml.def_class, 1);
+    Buf _ac; memset(&_ac, 0, sizeof _ac);
+    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[ml.def_class].c_name, selfptr);
+    for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
+    buf_puts(&_ac, ")");
+    *at = arm_text_next(*at, nat, cat, k);
+    Buf *ab = &(*at)[*nat - 1].t;
+    buf_printf(ab, " case %d: { ", k);
+    emit_disp_arm_assign(c, &c->scopes[kmi], _ac.p, ret, disp_ret, disp_h, rtmp, ab);
+    buf_puts(ab, "break; }");
+    free(_ac.p);
+  }
+}
+/* ...and its default arm: the base class's (defcls) method m, or, when
+   only descendants define the method (m == NULL), the base class has no
+   implementation: self of a class with none (the base's own instance,
+   another descendant, an object a singleton definition did not reach)
+   gets the raise the plan says (emit_dispatch_miss_default), not a call
+   to a nonexistent sp_<base>_<name>. */
+static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *name, Scope *m, int defcls,
+                                 const char *selfptr, int rtmp, int np, const int *atmp,
+                                 TyKind ret, TyKind disp_ret, int disp_h, Buf *b) {
+  if (!m) {
+    buf_puts(b, " default: ");
+    emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, -1, atmp, np, rtmp, ret, disp_ret, b);
+    return;
+  }
+  Buf _dc; memset(&_dc, 0, sizeof _dc);
+  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), c->classes[defcls].c_name, selfptr);
+  for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
+  buf_puts(&_dc, ")");
+  buf_puts(b, " default: { ");
+  emit_disp_arm_assign(c, m, _dc.p, ret, disp_ret, disp_h, rtmp, b);
+  buf_puts(b, "break; }");
+  free(_dc.p);
+}
 static void emit_dispatch_in(Compiler *c, int cid, const char *name,
                              const char *selfptr, int argsNode, int blk_node, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -15135,9 +15189,9 @@ else {
 
   /* runtime dispatch on cls_id (GCC statement-expression) */
   int rtmp = ++g_tmp;
-  buf_puts(b, "({ ");
-  if (g_disp_ro) buf_puts(b, oint_ctype(disp_ret)); else emit_ctype_h(c, disp_ret, disp_h, b);
-  buf_printf(b, " _t%d; switch (", rtmp);
+  Buf rct; memset(&rct, 0, sizeof rct);
+  if (g_disp_ro) buf_puts(&rct, oint_ctype(disp_ret)); else emit_ctype_h(c, disp_ret, disp_h, &rct);
+  buf_printf(b, "({ %s _t%d; switch (", rct.p, rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
   /* (the classes the plan lets in take the arms, the rest a cold switch
@@ -15147,27 +15201,60 @@ else {
   for (int pass = 0; pass < (held ? 2 : 1); pass++) {
     ArmText *at = NULL;
     int nat = 0, cat = 0;
-    for (int k = 0; k < c->nclasses; k++) {
-      if (!is_descendant(c, k, cid) || disp_no_self(c, k) || (held && (pass ? held[k] : !held[k]))) continue;
-      MethodLookup ml = { .def_class = -1 };
-      int kmi = call_target(c, g_nd_call_id, k, name, 0, &ml);
-      if (kmi < 0) continue;
-      /* A `case` arm calling an override with no standalone definition (DCE-pruned
-         or yield-inlined) would reference an absent symbol and dangle at link; the
-         class can't be the receiver here anyway. Same guard as the poly-dispatch
-         loops in codegen_call.c (issue #1583). */
-      if (!scope_has_callable_symbol(c, kmi)) continue;
-      nd_callee(c, g_nd_call_id, kmi, ml.def_class, 1);
-      Buf _ac; memset(&_ac, 0, sizeof _ac);
-      buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[ml.def_class].c_name, selfptr);
-      for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
-      buf_puts(&_ac, ")");
-      at = arm_text_next(at, &nat, &cat, k);
-      Buf *ab = &at[nat - 1].t;
-      buf_printf(ab, " case %d: { ", k);
-      emit_disp_arm_assign(c, &c->scopes[kmi], _ac.p, ret, disp_ret, disp_h, rtmp, ab);
-      buf_puts(ab, "break; }");
-      free(_ac.p);
+    disp_uniform_arms(c, cid, name, held, pass, 0, selfptr, rtmp, np, atmp, atmp_ty, atmp_h, atmp_o,
+                      ret, disp_ret, disp_h, &at, &nat, &cat);
+    /* The cold switch lists every class below cid the plan leaves out, and
+       every site of the method wrote it again: a program with many classes
+       below cid and many sites wrote their product. Written with an arm
+       for every class below cid, the held ones too (the hot switch answers
+       them first), it is the method's own, not the site's, and reads only
+       the receiver, held in a temp of its own, and the argument temps: it
+       moves into a dispatch function the sites share (pd_hoist_typed). A
+       switch too small to be worth a call, a value object's or an
+       exception's (whose receiver is no plain pointer to its class) stays
+       in place. */
+    if (pass && nat && !comp_ty_value_obj(c, ty_object(cid)) && !class_is_exc_subclass(c, cid)) {
+      int sv_tmp = g_tmp;
+      int stmp = ++g_tmp, ctmp = ++g_tmp;
+      char sname[32]; snprintf(sname, sizeof sname, "_t%d", stmp);
+      unsigned long clm = g_lm_moves;
+      Buf rb; memset(&rb, 0, sizeof rb);
+      buf_printf(&rb, "%s _t%d; switch (", rct.p, ctmp);
+      emit_obj_dispatch_key(c, cid, sname, &rb);
+      buf_puts(&rb, ") {");
+      ArmText *all = NULL;
+      int nall = 0, call = 0;
+      disp_uniform_arms(c, cid, name, held, pass, 1, sname, ctmp, np, atmp, atmp_ty, atmp_h, atmp_o,
+                        ret, disp_ret, disp_h, &all, &nall, &call);
+      arm_texts_flush(all, nall, &rb);
+      free(all);
+      disp_uniform_default(c, cid, miss_id, name, m, defcls, sname, ctmp, np, atmp, ret, disp_ret, disp_h, &rb);
+      int *pid = sp_xmalloc(sizeof(int) * (size_t)(np + 1));
+      char **pct = sp_xmalloc(sizeof(char *) * (size_t)(np + 1));
+      Buf pb; memset(&pb, 0, sizeof pb);
+      buf_printf(&pb, "sp_%s *", c->classes[cid].c_name);
+      pid[0] = stmp; pct[0] = pb.p;
+      for (int a = 0; a < np; a++) {
+        Buf ab; memset(&ab, 0, sizeof ab);
+        if (atmp_o[a]) buf_puts(&ab, oint_ctype(atmp_ty[a])); else emit_ctype_h(c, atmp_ty[a], atmp_h[a], &ab);
+        pid[a + 1] = atmp[a]; pct[a + 1] = ab.p;
+      }
+      int moved = pd_hoist_typed(c, g_nd_call_id, name, &rb, 0, clm, ctmp, rct.p, pid, (const char *const *)pct, np + 1);
+      for (int a = 0; a <= np; a++) free(pct[a]);
+      free(pct); free(pid);
+      if (moved) {
+        buf_printf(b, " default: sp_cold_path(); { sp_%s *%s = (sp_%s *)(%s); %s _t%d = _t%d; break; }",
+                   c->classes[cid].c_name, sname, c->classes[cid].c_name, selfptr, rb.p, rtmp, ctmp);
+        cold = 2;
+      }
+      /* (left in place: the temps it took are given back) */
+      else g_tmp = sv_tmp;
+      free(rb.p);
+    }
+    if (cold == 2) {
+      for (int t = 0; t < nat; t++) free(at[t].t.p);
+      free(at);
+      break;
     }
     if (pass && nat) {
       buf_puts(b, " default: sp_cold_path(); switch (");
@@ -15178,33 +15265,9 @@ else {
     arm_texts_flush(at, nat, b);
     free(at);
   }
-  /* When the method is defined only in descendants (m == NULL), the base class
-     has no implementation: self of a class with none (the base's own
-     instance, another descendant, an object a singleton definition did not
-     reach) gets the raise the plan says (emit_dispatch_miss_default), not a
-     call to a nonexistent sp_<base>_<name>. */
-  if (!m) {
-    buf_puts(b, " default: ");
-    emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, -1, atmp, np, rtmp, ret, disp_ret, b);
-    if (cold) buf_puts(b, " }");
-    free(held);
-    buf_printf(b, " } _t%d; })", rtmp);
-    free(atmp); free(atmp_ty); free(atmp_h); free(atmp_o); arg_layout_free(&L);
-    return;
-  }
-  /* default arm uses the base-class (defcls) implementation */
-  {
-    Buf _dc; memset(&_dc, 0, sizeof _dc);
-    buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), c->classes[defcls].c_name, selfptr);
-    for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
-    buf_puts(&_dc, ")");
-    buf_puts(b, " default: { ");
-    emit_disp_arm_assign(c, m, _dc.p, ret, disp_ret, disp_h, rtmp, b);
-    buf_puts(b, "break; }");
-    free(_dc.p);
-  }
-  if (cold) buf_puts(b, " }");
-  free(held);
+  if (cold != 2) disp_uniform_default(c, cid, miss_id, name, m, defcls, selfptr, rtmp, np, atmp, ret, disp_ret, disp_h, b);
+  if (cold == 1) buf_puts(b, " }");
+  free(held); free(rct.p);
   buf_printf(b, " } _t%d; })", rtmp);
   free(atmp); free(atmp_ty); free(atmp_h); free(atmp_o); arg_layout_free(&L);
 }

@@ -10921,6 +10921,9 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
 /* the hoisted function's result type when the dispatch's slot is an sp_oint /
    sp_ofloat (nil out of band): set by the dispatcher around its pd_hoist */
 static const char *g_pd_ret_ctype = NULL;
+/* ...and its parameters' C types, as text, where the caller has them so
+   (pd_hoist_typed); NULL: from the TyKinds it passes */
+static const char *const *g_pd_param_ctypes = NULL;
 static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                       const int *pid, const TyKind *pty, const unsigned char *pty_h, int np) {
   if (pd_disabled() || !b->p || b->len <= from) return 0;
@@ -10993,7 +10996,8 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
   buf_puts(&sig, " sp_pd_%s(");
   for (int a = 0; a < np; a++) {
     if (a) buf_puts(&sig, ", ");
-    emit_ctype_h(c, pty[a], pty_h && pty_h[a], &sig);
+    if (g_pd_param_ctypes) buf_puts(&sig, g_pd_param_ctypes[a]);
+    else emit_ctype_h(c, pty[a], pty_h && pty_h[a], &sig);
     buf_printf(&sig, " _t%d", a);
   }
   buf_puts(&sig, ")");
@@ -11039,6 +11043,18 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
 static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np) {
   return pd_hoist_h(c, id, name, b, from, lm, tr, rct, pid, pty, NULL, np);
+}
+/* See codegen_internal.h. */
+int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
+                   const char *ret_ctype, const int *pid, const char *const *pct, int np) {
+  const char *sv_r = g_pd_ret_ctype;
+  const char *const *sv_p = g_pd_param_ctypes;
+  TyKind *pty = sp_xcalloc((size_t)(np > 0 ? np : 1), sizeof *pty);
+  g_pd_ret_ctype = ret_ctype; g_pd_param_ctypes = pct;
+  int r = pd_hoist_h(c, id, name, b, from, lm, tr, TY_INT, pid, pty, NULL, np);
+  g_pd_ret_ctype = sv_r; g_pd_param_ctypes = sv_p;
+  free(pty);
+  return r;
 }
 
 /* ---- Generic builtin entries ----

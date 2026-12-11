@@ -603,6 +603,10 @@ typedef struct sp_mar_rd_s {
   const char *s; size_t pos, len;
   sp_sym *syms; int nsym, csym;       /* symbol-link table (`;`) */
   sp_RbVal *objs; int nobj, cobj;     /* object-link table (`@`) */
+  /* typed copies made of a loaded container (sp_mar_memo_get) */
+  void **mk_src, **mk_dst; int *mk_kind, *mk_id, *mk_uses; int nmk, cmk;
+  int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
+  int *nlink;                         /* `@` links read to each object */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
 } sp_mar_rd;
 /* The object-link table holds every object built so far, so a `@` back-
@@ -674,6 +678,10 @@ static int sp_mar_reg(sp_mar_rd *r) {
     sp_RbVal *no = (sp_RbVal *)realloc(r->objs, sizeof(sp_RbVal) * nc);
     if (!no) sp_oom_die();
     r->objs = no;
+    int *nl = (int *)realloc(r->nlink, sizeof(int) * nc);
+    if (!nl) sp_oom_die();
+    memset(nl + r->cobj, 0, sizeof(int) * (nc - (size_t)r->cobj));
+    r->nlink = nl;
     r->cobj = (int)nc;
   }
   int id = r->nobj; r->objs[r->nobj++] = mk_nil(); return id;
@@ -890,7 +898,8 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
     case 'C': return sp_mar_r_bsub(r, 0);
     case '@': {
       long id = sp_mar_rlong(r);
-      return (id >= 0 && id < r->nobj) ? r->objs[id] : mk_nil();
+      if (id >= 0 && id < r->nobj) { r->nlink[id]++; return r->objs[id]; }
+      return mk_nil();
     }
     case 'U': {
       int id = sp_mar_reg(r);
@@ -1025,7 +1034,94 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
   for (sp_mar_rd **pp = &sp_mar_active; *pp; pp = &(*pp)->prev)
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
-  free(r->syms); free(r->objs); free(r);
+  free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink); free(r);
+}
+/* A container an ivar took a typed copy of must reach the program through
+   such ivars alone: the load's other references to it (a link from an
+   untyped ivar or an element, or the loaded value itself) hold the
+   original, which is then another object than CRuby's one. That is
+   refused as a TypeError rather than loaded with the two apart. */
+static void sp_mar_memo_check(sp_mar_rd *r) {
+  if (!r->nmk) return;
+  int *uses = (int *)calloc((size_t)r->nobj + 1, sizeof(int)), *kinds = (int *)calloc((size_t)r->nobj + 1, sizeof(int));
+  if (!uses || !kinds) sp_oom_die();
+  for (int e = 0; e < r->nmk; e++) if (r->mk_id[e] >= 0) { uses[r->mk_id[e]] += r->mk_uses[e]; kinds[r->mk_id[e]]++; }
+  int bad = 0;
+  for (int e = 0; e < r->nmk && !bad; e++) {
+    int id = r->mk_id[e];
+    if (id >= 0 && (1 + r->nlink[id] > uses[id] || kinds[id] > 1)) bad = 1;
+  }
+  free(uses); free(kinds);
+  if (bad) mar_raise("TypeError", "Marshal.load: a container held by an ivar of one element type is also held elsewhere");
+}
+/* An ivar typed as an Array or a Hash of one element kind takes a typed
+   copy of the container the load built, and one container two such ivars
+   share must come back as one copy, as CRuby's two ivars hold one object:
+   the copy made of each loaded container for each kind is kept while the
+   load runs. The copy is stored into an ivar of an object the load built
+   (reachable from the object-link table) as soon as it is made. */
+static size_t sp_mar_memo_slot(const sp_mar_rd *r, const void *p, int kind) {
+  uintptr_t h = ((uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ULL ^ (uintptr_t)kind;
+  return (size_t)(h ^ (h >> 29)) & (size_t)(r->mk_tabsz - 1);
+}
+static int sp_mar_memo_find(const sp_mar_rd *r, const void *p, int kind) {
+  if (!r->mk_tabsz) return -1;
+  for (size_t at = sp_mar_memo_slot(r, p, kind);; at = (at + 1) & (size_t)(r->mk_tabsz - 1)) {
+    int e = r->mk_tab[at];
+    if (e < 0) return -1;
+    if (r->mk_src[e] == p && r->mk_kind[e] == kind) return e;
+  }
+}
+static void sp_mar_memo_index(sp_mar_rd *r, int e) {
+  size_t at = sp_mar_memo_slot(r, r->mk_src[e], r->mk_kind[e]);
+  while (r->mk_tab[at] >= 0) at = (at + 1) & (size_t)(r->mk_tabsz - 1);
+  r->mk_tab[at] = e;
+}
+void *sp_mar_memo_get(sp_RbVal v, int kind) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  void *dst = NULL;
+  SP_MAR_LOCK();
+  sp_mar_rd *r = sp_mar_active;
+  int e = r ? sp_mar_memo_find(r, v.v.p, kind) : -1;
+  if (e >= 0) { dst = r->mk_dst[e]; r->mk_uses[e]++; }
+  SP_MAR_UNLOCK();
+  return dst;
+}
+void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !dst) return dst;
+  SP_MAR_LOCK();
+  sp_mar_rd *r = sp_mar_active;
+  if (r) {
+    if (r->nmk == r->cmk) {
+      int nc = r->cmk ? r->cmk * 2 : 8;
+      void **ns = (void **)realloc(r->mk_src, sizeof(void *) * (size_t)nc);
+      if (ns) r->mk_src = ns;
+      void **nd = (void **)realloc(r->mk_dst, sizeof(void *) * (size_t)nc);
+      if (nd) r->mk_dst = nd;
+      int *nk = (int *)realloc(r->mk_kind, sizeof(int) * (size_t)nc);
+      if (nk) r->mk_kind = nk;
+      int *ni = (int *)realloc(r->mk_id, sizeof(int) * (size_t)nc);
+      if (ni) r->mk_id = ni;
+      int *nu = (int *)realloc(r->mk_uses, sizeof(int) * (size_t)nc);
+      if (nu) r->mk_uses = nu;
+      int *nt = (int *)malloc(sizeof(int) * (size_t)nc * 2);
+      if (!ns || !nd || !nk || !ni || !nu || !nt) { SP_MAR_UNLOCK(); sp_oom_die(); }
+      free(r->mk_tab); r->mk_tab = nt; r->mk_tabsz = nc * 2;
+      for (int t = 0; t < r->mk_tabsz; t++) r->mk_tab[t] = -1;
+      r->cmk = nc;
+      for (int e = 0; e < r->nmk; e++) sp_mar_memo_index(r, e);
+    }
+    /* the container's place in the object-link table: it was registered
+       before its elements, so the scan back is no longer than its build */
+    int id = r->nobj - 1;
+    while (id >= 0 && !(r->objs[id].tag == SP_TAG_OBJ && r->objs[id].v.p == v.v.p)) id--;
+    int e = r->nmk++;
+    r->mk_src[e] = v.v.p; r->mk_dst[e] = dst; r->mk_kind[e] = kind;
+    r->mk_id[e] = id; r->mk_uses[e] = 1;
+    sp_mar_memo_index(r, e);
+  }
+  SP_MAR_UNLOCK();
+  return dst;
 }
 sp_RbVal sp_marshal_load(const char *s, sp_int len) {
   /* The whole parse reads out of this buffer, and every object it builds
@@ -1054,6 +1150,7 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len) {
     rd = r;
     if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
     sp_RbVal v = sp_mar_r(r);
+    sp_mar_memo_check(r);
     sp_exc_disarm();
     sp_mar_rd_done(r);
     return v;

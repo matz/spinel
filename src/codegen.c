@@ -14825,11 +14825,15 @@ static void emit_hook_object_root(Buf *b, const char *root, const char *obj) {
 static int marshal_container_type(TyKind t) {
   switch (t) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY: case TY_POLY_ARRAY:
-    case TY_STR_POLY_HASH: case TY_SYM_POLY_HASH: case TY_POLY_POLY_HASH:
       return 1;
     default:
-      return ty_is_ptr_array(t);
+      return ty_is_hash(t) || ty_is_ptr_array(t);
   }
+}
+/* Is a container ivar of type t loaded as a copy of the loader's own
+   (always-poly) Array or Hash? Only those two are taken as they are. */
+static int marshal_container_copies(TyKind t) {
+  return marshal_container_type(t) && t != TY_POLY_ARRAY && t != TY_POLY_POLY_HASH;
 }
 static int marshal_ivar_type_ok(TyKind t) {
   switch (t) {
@@ -14918,6 +14922,11 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
      it has one (emit_marshal_unbox_ivar_of), and is 0 where it has none */
   if (t == TY_INT)   { buf_puts(b, "sp_unbox_oint(val).v"); return; }
   if (t == TY_FLOAT) { buf_puts(b, "sp_unbox_ofloat(val).v"); return; }
+  /* a typed Hash's unbox is a cast: the loader's Hash is rebuilt into it */
+  if (t == TY_STR_INT_HASH || t == TY_STR_STR_HASH || t == TY_INT_INT_HASH || t == TY_INT_STR_HASH) {
+    buf_printf(b, "(val.tag == SP_TAG_OBJ && val.cls_id == SP_BUILTIN_POLY_POLY_HASH ? sp_%sHash_from_poly_hash((sp_PolyPolyHash *)val.v.p) : NULL)", ty_hash_cname(t));
+    return;
+  }
   if (marshal_container_type(t)) {
     buf_puts(b, "(val.tag == SP_TAG_NIL ? NULL : "); emit_unbox_text(c, t, "val", b); buf_puts(b, ")");
     return;
@@ -17609,9 +17618,18 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   char expr[256]; snprintf(expr, sizeof expr, "(*(%s *)s)", ct);
   buf_printf(b, "static sp_RbVal sp_mar_bx_%d(void *s, const uint8_t *nb) { (void)nb; return ", k);
   emit_marshal_box_ivar_n(c, t, expr, oint_kind(t) ? "(nb && *nb)" : NULL, b);
-  buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
-  emit_marshal_unbox_ivar(c, t, b);
-  buf_puts(b, "; }\n");
+  /* a container the ivar's type takes a copy of: one copy per loaded
+     container, so two ivars that shared it share the copy (sp_mar_memo_get) */
+  if (marshal_container_copies(t)) {
+    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, ", k, k, expr, ct, ct, k);
+    emit_marshal_unbox_ivar(c, t, b);
+    buf_puts(b, "); }\n");
+  }
+  else {
+    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
+    emit_marshal_unbox_ivar(c, t, b);
+    buf_puts(b, "; }\n");
+  }
   free(ct);
 }
 static int marshal_name_cmp(const void *a, const void *b) {

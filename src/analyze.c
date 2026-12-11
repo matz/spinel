@@ -36266,6 +36266,20 @@ static int mark_int_pow_signed(Compiler *c) {
    one frame, since a ladder nests one IfNode per arm. Each arm's facts are
    met into acc as they come, which equals the nested meet, as nn_meet is an
    intersection. Out of line, so nn_visit's own frame stays as small. */
+/* The if or unless an else holds as its only statement, through parentheses (`a ? b : (c ? d : e)`), or -1 */
+static int nn_else_sole_if(const NodeTable *nt, int els) {
+  int at = els >= 0 && els < nn_cap && nt_kind(nt, els) == NK_ElseNode ? nt_ref(nt, els, "statements") : -1;
+  for (int hops = 0; at >= 0 && at < nn_cap && hops < 8; hops++) {
+    NodeKind k = nt_kind(nt, at);
+    if (k == NK_IfNode || k == NK_UnlessNode) return at;
+    if (k == NK_ParenthesesNode) { at = nt_ref(nt, at, "body"); continue; }
+    if (k != NK_StatementsNode) return -1;
+    int n = 0; const int *st = nt_arr(nt, at, "body", &n);
+    if (n != 1) return -1;
+    at = st[0];
+  }
+  return -1;
+}
 __attribute__((noinline)) static void nn_visit_if_chain(Compiler *c, int id, NNF *f, int ctx) {
   const NodeTable *nt = c->nt;
   NNF t, e, acc, in = *f;
@@ -36278,6 +36292,9 @@ __attribute__((noinline)) static void nn_visit_if_chain(Compiler *c, int id, NNF
     nn_meet(&acc, &t);
     int sub = nt_ref(nt, cur, ck == NK_IfNode ? "subsequent" : "else_clause");
     if (ck == NK_IfNode && sub >= 0 && sub < nn_cap && nt_kind(nt, sub) == NK_IfNode) { in = e; cur = sub; continue; }
+    /* (not left to nn_visit, a frame per arm: a class-value split nests one else-if per class; nor an unreachable else's, walked with no facts) */
+    int nested = e.bot ? -1 : nn_else_sole_if(nt, sub);
+    if (nested >= 0) { in = e; cur = nested; continue; }
     nn_visit(c, sub, &e, ctx);
     nn_meet(&acc, &e);
     break;

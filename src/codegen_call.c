@@ -14928,7 +14928,11 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
 static void emit_ctor_block_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_ctor_blk_tmp >= 0) { buf_printf(b, "_t%d", g_ctor_blk_tmp); return; }
-  int blk = id >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
+  int blk0 = id >= 0 ? nt_ref(nt, id, "block") : -1, blk = resolve_forwarded_block(c, blk0);
+  /* (a `&blk` the inlined body forwards, its caller having passed a proc: `build(k, &pr)` with
+     `def build(k, &blk) = k.new(&blk)`. Resolved, it names no block, and the constructor was handed NULL) */
+  const char *fwd = forwarded_real_proc(blk0, blk);
+  if (fwd) { buf_puts(b, fwd); return; }
   NodeKind bk = nt_kind(nt, blk);
   if (bk == NK_BlockNode) { emit_proc_literal(c, blk, b); return; }
   Scope *bs = blk < 0 && (nt_is_super_kind(nt_kind(nt, id))) ? comp_scope_of(c, id) : NULL;

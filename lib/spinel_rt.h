@@ -1768,7 +1768,7 @@ static inline sp_int sp_int_shl(sp_int a, sp_int n) {
 }
 static inline sp_int sp_int_shr(sp_int a, sp_int n) {
   const sp_int w = (sp_int)(sizeof(sp_int) * 8);
-  if (n < 0) { sp_int s = -n; return s >= w ? 0 : (a << s); }
+  if (n < 0) return sp_int_shl(a, -n);
   return n >= w ? (a < 0 ? -1 : 0) : (a >> n);
 }
 /* A class known only by name (an exception's cls_name -- the id table covers

@@ -1,0 +1,40 @@
+# The mode of IO.popen, as CRuby reads it: "r", "w" or "a", with "b" or "t"
+# and an encoding after ":". "b" and the encoding are those of the handle,
+# and nil is the default mode. A mode that CRuby does not know, and an
+# option that spawn refuses, is an ArgumentError with no descriptor left
+# open.
+require "tmpdir"
+dir = Dir.mktmpdir("fx_popen_mode")
+f = File.join(dir, "o.txt")
+IO.popen(["tr", "a-z", "A-Z"], "a", out: f) { |w| w.puts "append" }
+p File.read(f)
+p IO.popen(["printf", "ab"], "rb") { |o| [o.external_encoding, o.read.encoding] }
+p IO.popen(["printf", "ab"], "r:BINARY") { |o| o.read.encoding }
+p IO.popen(["printf", "ab"], "rt:UTF-8") { |o| o.read.encoding }
+p IO.popen(["printf", "ab"], "rb:UTF-8") { |o| o.read.encoding }
+p IO.popen("cat >/dev/null", "wb") { |w| w.external_encoding }
+p IO.popen("cat >/dev/null", "w") { |w| w.external_encoding }
+p IO.popen("cat >/dev/null", "w:UTF-8") { |w| w.external_encoding }
+p IO.popen(["echo", "x"], nil, &:read)
+io = IO.popen(["printf", "ab"], "rb")
+p io.read.encoding
+io.close
+before = Dir.children("/dev/fd").size
+["wr", "rw", "x", "", "rbt", "rtb", "rx", "re", "wx", "wxz", "wr:UTF-8"].each do |m|
+  IO.popen("true", m) { |o| o.close }
+rescue ArgumentError => e
+  p e.message
+end
+[-> { IO.popen("cat", "w", in: File::NULL) { |w| w.puts 1 } },
+ -> { IO.popen("echo", "r", out: File::NULL) { |o| o.read } },
+ -> { IO.popen("cat", "w", out: true) { |w| w.puts 1 } },
+ -> { IO.popen("cat", "w", err: :bogus) { |w| w.puts 1 } },
+ -> { Process.spawn("true", out: :bogus) },
+ -> { Process.spawn("true", out: 1.5) }].each do |l|
+  l.call
+rescue ArgumentError => e
+  p e.message
+end
+p Dir.children("/dev/fd").size - before
+File.delete(f)
+Dir.rmdir(dir)

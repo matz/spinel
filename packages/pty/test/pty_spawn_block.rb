@@ -41,6 +41,11 @@ class Term
 end
 p Term.new.run("echo term")
 
+# through a constant alias, and in parentheses
+P = PTY
+p P.spawn("true") { |_r, _w, pid| Process.wait(pid) }
+p((PTY).spawn("true") { |_r, _w, pid| Process.wait(pid) })
+
 # the form without one keeps its Array
 reader, _writer, pid = PTY.spawn("echo plain")
 p reader.gets, reader.close_on_exec?

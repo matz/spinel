@@ -50942,6 +50942,7 @@ static int an_latch_range_self_boxed(Compiler *c) {
   return 1;
 }
 
+static int lower_pty_spawn_block(Compiler *c);
 static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
@@ -51154,6 +51155,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_print_last_line", desugar_print_last_line(c));           /* print -> print($_) */
     ch |= AN_PASS("desugar_gets_sets_lastline", desugar_gets_sets_lastline(c));     /* io.gets where $_ is read -> ($_ = io.gets) */
     ch |= AN_PASS("desugar_lastline_frame_local", desugar_lastline_frame_local(c)); /* $_ in a def (and its blocks) -> the def's local __ll_<def> */
+    ch |= AN_PASS("lower_pty_spawn_block", lower_pty_spawn_block(c));               /* PTY.spawn(...) { } -> PTY.__spawn_block(...) { } */
     ch |= AN_PASS("desugar_call_or_write_reopen", desugar_call_or_write_reopen(c, 0));     /* r.x ||= v on a reopened builtin with a def writer, or on a poly r -> the two calls */
     ch |= AN_PASS("desugar_index_op_write_user", desugar_index_op_write_user(c));      /* obj[k] ||= v on a user [] / []= -> the calls */
     ch |= AN_PASS("desugar_index_assign_value", desugar_index_assign_value(c));       /* x = (obj[k] = v) on a program []= -> (v1 = v; obj[k] = v1; v1) */
@@ -56534,25 +56536,38 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
 
 /* `PTY.spawn(...) { }` is the package's own method for it, __spawn_block: the
    two forms answer an Array and nil, and one method answering either would
-   box every caller's reader and writer (packages/pty/pty.rb). Before anything
-   reads the calls; only where the package is loaded. */
-static void lower_pty_spawn_block(Compiler *c) {
+   box every caller's reader and writer (packages/pty/pty.rb). Only the
+   bundled package's PTY (its __spawn_block is defined in packages/pty/pty.rb),
+   and only a call whose receiver names that module -- through parentheses
+   or a constant alias (`P = PTY`), as the constant resolves; another PTY,
+   or one the program writes itself, is left alone. The call is renamed, so
+   it is rewritten once. */
+static int lower_pty_spawn_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int have = 0;
-  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "__spawn_block")) have = 1;
-  if (!have) return;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !sp_streq(nt_str(nt, id, "name"), "spawn")) continue;
-    if (!nt_is_const_ref_kind(nt_kind(nt, recv)) || !sp_streq(nt_str(nt, recv, "name"), "PTY")) continue;
-    if (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") >= 0) continue;   /* (another module's PTY) */
-    nt_node_set_str(nt, id, "name", "__spawn_block");
+  int pty = -1;
+  for (int si = 0; si < c->nscopes && pty < 0; si++) {
+    Scope *sc = &c->scopes[si];
+    int d = sc->def_node;
+    if (d < 0 || nt_kind(nt, d) != NK_DefNode || !nt_str(nt, d, "name") || !sp_streq(nt_str(nt, d, "name"), "__spawn_block")) continue;
+    const char *fp = nt_file_path(nt, (int)nt_int(nt, d, "node_file", -1));
+    size_t fl = fp ? strlen(fp) : 0;
+    if (fl >= 19 && sp_streq(fp + fl - 19, "packages/pty/pty.rb") && sc->class_id >= 0) pty = sc->class_id;
   }
+  if (pty < 0) return 0;
+  int changed = 0;
+  for (int id = an_calls_named_first(c, "spawn"); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    recv = nt_paren_single(nt, recv);
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv)) || const_node_class_index(c, recv) != pty) continue;
+    nt_node_set_str(nt, id, "name", "__spawn_block");
+    changed = 1;
+  }
+  return changed;
 }
 
 void analyze_program(Compiler *c) {
   c->parsed_nodes = c->nt->count;
-  lower_pty_spawn_block(c);
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before any analysis
      pass inspects the AST, so written-name/symbol tracking and pruning see

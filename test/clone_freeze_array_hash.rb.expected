@@ -1,0 +1,30 @@
+true
+false
+false
+true
+false
+[1, [2]]
+false
+true
+false
+true
+true
+false
+false
+{a: 1, b: 2}
+{a: 1}
+true
+false
+true
+FrozenError
+true
+true
+true
+false
+false
+false
+false
+false
+false
+"unexpected value for freeze: Integer"
+"unexpected value for freeze: Integer"

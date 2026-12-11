@@ -23058,16 +23058,20 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     }
     if (cells) {
       /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
-         no version has run, and the name is not listed) */
-      if (cplan_cells_fixed(&cs)) continue;
-      buf_puts(b, "if (");
-      int open = emit_cells_test(c, &cs, 0, b);
-      buf_puts(b, "0");
-      while (open-- > 0) buf_puts(b, ")");
-      buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-      emit_str_literal(b, r->v[i]);
-      buf_puts(b, "))); ");
-      continue;
+         no version has run: the name is not listed, or always, a builtin's own singleton method) */
+      if (cplan_cells_fixed(&cs)) {
+        if (!cs.els) continue;
+      }
+      else {
+        buf_puts(b, "if (");
+        int open = emit_cells_test(c, &cs, 0, b);
+        buf_puts(b, "0");
+        while (open-- > 0) buf_puts(b, ")");
+        buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+        emit_str_literal(b, r->v[i]);
+        buf_puts(b, "))); ");
+        continue;
+      }
     }
     if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, r->at_cls, r->at_side, r->v[i])) continue;
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);

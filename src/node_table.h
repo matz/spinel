@@ -1206,6 +1206,15 @@ static inline int nt_const_id(const NodeTable *nt, int id) {
 static inline void nt_mark_builtin_call(NodeTable *nt, int id) {
   nt_pass_flag_set(nt, id, NT_PF_BUILTIN_ONLY);
 }
+/* Call id is Kernel's own module function, called bare: no receiver (a constant the caller drops it from, it blanks),
+   and no method the program defines of the name answers it (kernel_recv: a reopening's pass that gives a bare call
+   self leaves it, and `def warn(m) = Kernel.warn(m)` did not call itself). */
+static inline void nt_set_kernel_fn_call(NodeTable *nt, int id) {
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_int(nt, id, "kernel_mod_call", 1);
+  nt_node_set_int(nt, id, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, id);
+}
 /* Is some call marked (nt_mark_builtin_call)? 0 says none is. */
 static inline int nt_any_builtin_call(const NodeTable *nt) {
   return nt->builtin_marks != 0;

@@ -6283,6 +6283,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        emit_rescue (#3745); an explicit `cause:` was set by the raise */
     buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n  ", tce, tce, tce);
     buf_printf(b, "sp_rescue_push((void *)_t%d);\n  ", tce);
+    buf_printf(b, "sp_exc_take_backtrace(_t%d);\n  ", tce);
     /* rescue arm: its preludes (e.g. a hoisted `$!` read) must land INSIDE
        this else block, after the push -- swap g_pre to a local buffer. */
     if (r >= 0) {

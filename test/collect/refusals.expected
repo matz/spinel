@@ -712,6 +712,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb [promote] rc=1
 spinel: test/reject/class_macro_after_an_own_load_beside_a_const_missing.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_own_load_beside_a_const_set_comparable.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb [default] rc=1
 spinel: test/reject/class_macro_after_an_own_load_beside_a_prepend_features.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

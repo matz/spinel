@@ -6723,6 +6723,24 @@ static int lr_variable_write(NodeKind k) {
   }
 }
 
+/* Does the tree, as it is now, write constant `name` other than by a class
+   or module header? A pass lowers a literal const_set to a write,
+   `Todo.const_set(:Store, Kernel)` to `Todo::Store = Kernel`, which the
+   source's writes, taken before any pass, do not hold. */
+static int lr_tree_writes_const(const NodeTable *nt, const char *name) {
+  int nk = 0;
+  const NodeKind *wk = elab_const_write_kinds(&nk);
+  for (int k = 0; k < nk; k++) {
+    if (nt_is_class_or_mod_kind(wk[k])) continue;
+    int wn = 0;
+    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
+    for (int i = 0; i < wn; i++) {
+      const char *w = lr_const_written(nt, wv[i]);
+      if (w && sp_streq(w, name)) return 1;
+    }
+  }
+  return 0;
+}
 /* Does every read of constant `name` that finds one find the builtin's? (One
    that finds none, from a BasicObject's scope or after a remove_const, runs
    const_missing, which the caller asks.) Not where the source writes or
@@ -6734,7 +6752,7 @@ static int lr_variable_write(NodeKind k) {
 static int lr_const_stays_builtin(Compiler *c, const char *name, unsigned char *memo) {
   const NodeTable *nt = c->nt;
   if (*memo) return *memo == 1;
-  int ok = !elab_source_writes_const(c, name, 0), cn = 0;
+  int ok = !elab_source_writes_const(c, name, 0) && !lr_tree_writes_const(nt, name), cn = 0;
   const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
   for (int i = 0; ok && i < cn; i++) {
     int u = 0, an = 0;
@@ -6833,20 +6851,7 @@ static int lr_private_file_load(Compiler *c, int n) {
   for (int i = lr_srcw_next(r, nt, xn, -1, 0); i >= 0; i = lr_srcw_next(r, nt, xn, i, 0))
     if (!nt_is_class_or_mod_kind(nt_kind(nt, r->srcw[i].node))) return 0;
   if (lr_call_writes_const_in_tree(r, nt, NULL, xn, 0)) return 0;
-  /* (and as the tree has it now: a pass lowers a literal const_set to a
-     write, `Todo.const_set(:Store, Kernel)` to `Todo::Store = Kernel`,
-     which the source's writes, taken before any pass, do not hold) */
-  int nk = 0;
-  const NodeKind *wk = elab_const_write_kinds(&nk);
-  for (int k = 0; k < nk; k++) {
-    if (wk[k] == NK_ClassNode || wk[k] == NK_ModuleNode) continue;
-    int wn = 0;
-    const int *wv = nt_nodes_of_kind(nt, wk[k], &wn);
-    for (int i = 0; i < wn; i++) {
-      const char *w = lr_const_written(nt, wv[i]);
-      if (w && sp_streq(w, xn)) return 0;
-    }
-  }
+  if (lr_tree_writes_const(nt, xn)) return 0;
   if (!r->file_load_public) {
     int ok = 1, cn = 0;
     const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);

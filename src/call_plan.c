@@ -18662,8 +18662,11 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
   return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv));
 }
 
+static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass);
 /* See call_plan.h. */
-int cplan_subclass_vis_differs(Compiler *c, int id) {
+int cplan_subclass_vis_differs(Compiler *c, int id) { return subclass_vis_differs_x(c, id, 0); }
+int cplan_subclass_vis_may_differ(Compiler *c, int id) { return subclass_vis_differs_x(c, id, 1); }
+static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -18690,7 +18693,7 @@ int cplan_subclass_vis_differs(Compiler *c, int id) {
   int v0 = method_vis_for_caller(c, id, bcid, name);
   for (int i = 0; i < nd && !differs; i++) {
     int k = ds[i];
-    if (k == bcid || !c->classes[k].instantiated || c->classes[k].is_native_class) continue;
+    if (k == bcid || !(any_subclass || c->classes[k].instantiated) || c->classes[k].is_native_class) continue;
     differs = method_vis_for_caller(c, id, k, name) != v0;
   }
   g_prot_declared = sv_pd;

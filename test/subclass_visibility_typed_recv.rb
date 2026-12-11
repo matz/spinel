@@ -57,3 +57,33 @@ xs.each { |x| begin; p x.n; rescue NoMethodError => e; puts e.message; end }
 # through self, a private method answers
 class B; def via_self = n; end
 p mk(0).via_self, mk(1).via_self
+
+# a yielding method with a block, the subclass only `private :m`: the base's
+# object runs it
+class YB; def m = yield + 1; end
+class YS < YB; private :m; end
+#: (Integer) -> YB
+def my(i) = i.even? ? YS.new : YB.new
+[1, 0].each { |i| begin; p my(i).m { 7 }; rescue NoMethodError => e; puts e.message; end }
+
+# a refusal rescued in a method the argument calls names the outer receiver
+class AB; private def sec(x) = x; end
+class AS < AB; end
+class AC; private def hid = 1; end
+#: (Integer) -> AB
+def ma(i) = i.even? ? AS.new : AB.new
+def safe_hid = (AC.new.hid rescue 0)
+begin
+  o = ma(0)
+  o.sec(safe_hid)
+rescue NoMethodError => e
+  puts e.message
+  p e.receiver.class
+end
+
+# a `%` in the refused method's name is no format conversion
+class PB; private def %(x) = x; end
+class PS < PB; end
+#: (Integer) -> PB
+def mp(i) = i.even? ? PS.new : PB.new
+[0, 1].each { |i| begin; mp(i) % 3; rescue NoMethodError => e; puts e.message; end }

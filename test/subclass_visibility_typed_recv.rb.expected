@@ -16,3 +16,9 @@ private method 'n' called for an instance of S1
 2
 1
 2
+8
+private method 'm' called for an instance of YS
+private method 'sec' called for an instance of AS
+AS
+private method '%' called for an instance of PS
+private method '%' called for an instance of PB

@@ -1831,6 +1831,9 @@ int cplan_nil_scalar_reach(Compiler *c, int id);
    with one visibility across them keeps the typed call (its refusal names
    the object's class at run time: emit_vis_refusal_x) */
 int cplan_subclass_vis_differs(Compiler *c, int id);
+/* The same, any subclass counted, instantiated or not: asked before
+   instantiation is known (pf_wanted's proc-form clone). */
+int cplan_subclass_vis_may_differ(Compiler *c, int id);
 /* Does a class value (recv, typed Class) answer `name` with a method of
    CRuby's before Object's instance method: its class's singleton chain
    (File.basename), or Class's and Module's own? A constant names the class;

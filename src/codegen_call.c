@@ -27242,37 +27242,46 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   int vrecv = vr.vrecv, vcid = vr.vcid, at_main = vr.at_main, vis = vr.vis;
   const char *vnm = vr.vnm;
   const char *vrn = at_main ? "main" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
-  buf_puts(b, "(");
-  /* the receiver rides the error as NoMethodError#receiver */
+  /* the receiver rides the error as NoMethodError#receiver: evaluated
+     first, staged after the arguments, whose own refusal (rescued in a
+     method they call) stages its receiver in the same place */
+  Buf rv; memset(&rv, 0, sizeof rv);
   if (vrecv >= 0) {
-    buf_puts(b, "sp_exc_stage_recv(");
     /* (a boxed receiver's class arm narrows the receiver's type but not its
        C variable, an sp_RbVal: the arm's cast is g_inline_recv_expr) */
     if (g_inline_recv_expr && g_inline_recv_expr[0] != '*' && g_inline_recv_class >= 0 &&
         g_inline_recv_class == vcid && vrecv == nt_ref(nt, id, "receiver"))
-      buf_printf(b, "sp_box_nullable_obj((void *)(%s), %d)", g_inline_recv_expr, g_inline_recv_class);
-    else emit_boxed(c, vrecv, b);
-    buf_puts(b, "), ");
+      buf_printf(&rv, "sp_box_nullable_obj((void *)(%s), %d)", g_inline_recv_expr, g_inline_recv_class);
+    else emit_boxed(c, vrecv, &rv);
   }
   /* (a public_send onto self, which names no receiver node: self as it runs, an instance or main) */
-  else {
-    buf_puts(b, "sp_exc_stage_recv(");
-    emit_call_self_boxed(c, id, b);
-    buf_puts(b, "), ");
-  }
+  else emit_call_self_boxed(c, id, &rv);
   /* the arguments evaluate before the lookup refuses, as CRuby's do (a
      call in them is its own receiver's: the arm's cast is out of reach) */
+  Buf av; memset(&av, 0, sizeof av);
   const char *sv_arm_recv = g_inline_recv_expr; int sv_arm_cls = g_inline_recv_class;
   g_inline_recv_expr = NULL; g_inline_recv_class = -1;
   { int vac; const int *vav = call_args(nt, id, &vac);
-    for (int k = 0; k < vac; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vav[k], b); buf_puts(b, "), "); } }
+    for (int k = 0; k < vac; k++) { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vav[k], &av); buf_puts(&av, "), "); } }
   { int vblk = nt_ref(nt, id, "block");
     int vbx = vblk >= 0 && nt_kind(nt, vblk) == NK_BlockArgumentNode ? nt_ref(nt, vblk, "expression") : -1;
     /* a block parameter handed on (`&blk`, an anonymous `&`) is read for
        nothing: an inlined copy of its method binds no C variable for it when
        its call passes no block, and the read did not build */
-    if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vbx, b); buf_puts(b, "), "); } }
+    if (vbx >= 0 && nt_kind(nt, vbx) != NK_SymbolNode && nt_kind(nt, vbx) != NK_LocalVariableReadNode) { buf_puts(&av, "(void)("); emit_expr_for_effect(c, vbx, &av); buf_puts(&av, "), "); } }
   g_inline_recv_expr = sv_arm_recv; g_inline_recv_class = sv_arm_cls;
+  /* a receiver expression ahead of arguments is held in a rooted temporary
+     until they have run (self is read again: it does not change) */
+  int held = vrecv >= 0 && av.len > 0, th = held ? ++g_tmp : 0;
+  if (held) {
+    buf_printf(b, "({ sp_RbVal _t%d = %s; ", th, rv.p);
+    if (repr_box_holds_heap(c, vrecv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", th);
+  }
+  buf_puts(b, "(");
+  if (av.len) buf_puts(b, av.p);
+  if (held) buf_printf(b, "sp_exc_stage_recv(_t%d), ", th);
+  else buf_printf(b, "sp_exc_stage_recv(%s), ", rv.p);
+  free(rv.p); free(av.p);
   {
     TyKind vrt = repr_as_ty(c, id);
     const LocalVar *live_g = (!guard && at_main && vis == SP_VIS_PRIVATE)
@@ -27294,14 +27303,19 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
     else if (!at_main && !for_nil && anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
     /* an object whose class has an instantiated subclass is named by its
        own class, the receiver staged above (sp_nomethod_recv_desc) */
-    else if (!at_main && !for_nil && vrecv >= 0 && vis_recv_class_varies(c, vcid))
-      buf_printf(b, "sp_sprintf(\"%s method '%s' called for %%s\", sp_nomethod_recv_desc(sp_pending_exc_recv)))",
-                 vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
+    else if (!at_main && !for_nil && vrecv >= 0 && vis_recv_class_varies(c, vcid)) {
+      /* (the name is the format's argument, not its text: a `%` in it,
+         `private def %`, is no conversion) */
+      buf_printf(b, "sp_sprintf(\"%s method '%%s' called for %%s\", ", vis == SP_VIS_PRIVATE ? "private" : "protected");
+      emit_str_literal(b, vnm);
+      buf_puts(b, ", sp_nomethod_recv_desc(sp_pending_exc_recv)))");
+    }
     else buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s%s\")[1]))",
                     vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, at_main || for_nil ? "" : "an instance of ",
                     for_nil ? "nil" : vrn);
     /* the dead value in the call's form (its oint where it answers one) */
     buf_printf(b, ", %s)", oint_kind(vrt) && repr_opt_producer(c, id) ? oint_nil(vrt) : default_value_from_compiler(c, vrt));
+    if (held) buf_puts(b, "; })");
   }
   return 1;
 }

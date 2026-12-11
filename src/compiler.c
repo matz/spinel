@@ -5836,9 +5836,9 @@ static void cv_build(Compiler *c) {
 }
 int comp_class_may_be_value(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses || !c->nt) return 1;
-  /* A writer's value temporary (emit_setter_assign_value) appends a local
-     variable read at each site it emits, and rebuilding over the whole
-     table for each of them made this most of a large program's codegen. */
+  /* Synthetic local variable reads appended during codegen leave class-value
+     uses unchanged; skip rebuilding over the whole table when only local reads
+     were appended. */
   if (c->cls_value && c->cls_value_n == c->nclasses && c->cls_value_nodes < c->nt->count &&
       nt_appended_only_local_reads(c->nt, c->cls_value_nodes))
     c->cls_value_nodes = c->nt->count;
@@ -6550,7 +6550,7 @@ static void vsite_build(Compiler *c, int toplevel) {
     }
   }
   c->vs.version = nt->version;
-  c->vs.base_ver = nt->version - nt->read_version - nt->str_swap_ver;
+  c->vs.base_ver = nt->version - nt->str_swap_ver;
   c->vs.built_clean = nt->nstr_swaps == 0;
   c->vs.gen = comp_scope_index_gen();
   c->vs.toplevel = toplevel;
@@ -6593,7 +6593,7 @@ static void vsite_sync(Compiler *c) {
       return;
     }
     if (c->vs.built_clean && nt->count >= c->vs.nodes &&
-        (nt->version - nt->read_version - nt->str_swap_ver) == c->vs.base_ver &&
+        (nt->version - nt->str_swap_ver) == c->vs.base_ver &&
         vsite_swaps_harmless(nt)) {
       if (nt->count > c->vs.nodes) {
         int n = nt->count;
@@ -7099,8 +7099,7 @@ LocalVar *scope_local(Scope *s, const char *name) {
   }
   return NULL;
 }
-/* The index after a local is appended to (kept) or removed from the table
-   (dropped: the slots after it moved). */
+/* Update the name->index hash after a local is appended to `locals`. */
 void scope_locals_appended(Scope *s) {
   if (!s->lidx) return;
   if (s->nlocals * 4 > s->lidx_cap) { free(s->lidx); s->lidx = NULL; s->lidx_cap = 0; }
@@ -7108,10 +7107,6 @@ void scope_locals_appended(Scope *s) {
 }
 static unsigned g_locals_gen = 0;
 unsigned comp_locals_gen(void) { return g_locals_gen; }
-void scope_locals_removed(Scope *s) {
-  g_locals_gen++;
-  free(s->lidx); s->lidx = NULL; s->lidx_cap = 0;
-}
 
 typedef struct { const char *slot, *wr; int frame, decl, node; } LnEntry;
 static int ln_by_slot(const void *x, const void *y) {

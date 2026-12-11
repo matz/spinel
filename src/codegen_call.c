@@ -24955,7 +24955,7 @@ static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
      place without growing the table */
   if (g_sdefs_nt == nt && (g_sdefs_count != nt->count || g_sdefs_version != nt->version) &&
       g_sdefs_built_clean && nt->count >= g_sdefs_count &&
-      (nt->version - nt->read_version - nt->str_swap_ver) == g_sdefs_base_ver &&
+      (nt->version - nt->str_swap_ver) == g_sdefs_base_ver &&
       sdefs_swaps_harmless(nt)) {
     g_sdefs_count = nt->count;
     g_sdefs_version = nt->version;
@@ -24965,7 +24965,7 @@ static int singleton_def_of(Compiler *c, const char *cn, const char *name) {
     for (int i = 0; i < g_nsdefs; i++) { free(g_sdefs[i].cn); free(g_sdefs[i].name); }
     for (int i = 0; i < g_sdefs_nb; i++) g_sdefs_head[i] = -1;
     g_nsdefs = 0; g_sdefs_nt = nt; g_sdefs_count = nt->count; g_sdefs_version = nt->version;
-    g_sdefs_base_ver = nt->version - nt->read_version - nt->str_swap_ver;
+    g_sdefs_base_ver = nt->version - nt->str_swap_ver;
     g_sdefs_built_clean = nt->nstr_swaps == 0;
     /* Only declaration roots can contribute; their recursive scans keep the
        same branch/block/singleton and extend-self rules. Membership is a set,
@@ -32185,7 +32185,7 @@ static int ivar_only_memo_written(Compiler *c, const char *ivn) {
   static int built_for = -1, any_ivset = 0;
   static unsigned built_base_ver = 0;
   const NodeTable *nt = c->nt;
-  unsigned cur_base = nt->version - nt->read_version - nt->str_swap_ver;
+  unsigned cur_base = nt->version - nt->str_swap_ver;
   int start = 0;
   if (built_nt == nt && built_for >= 0 && nt->count >= built_for && built_base_ver == cur_base) {
     start = built_for;

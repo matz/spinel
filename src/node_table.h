@@ -185,10 +185,9 @@ typedef struct {
      or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */
   unsigned par_ver;
   int cref_mark;
-  /* The parts of version that a local variable read appended by
-     nt_new_local_read and a call renamed by nt_node_swap_str or
+  /* The part of version that a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
-  unsigned read_version, rename_version;
+  unsigned rename_version;
   /* The count an index of the nodes by name was built over (low_mark, set
      by nt_low_watch), and whether an edit since changed the type or a
      string field of a node below it (low_touched). An edit of the nodes
@@ -214,12 +213,9 @@ typedef struct {
      (elab_mark, set by nt_elab_watch), and whether since then a node below
      it was edited (elab_touched) or became the child of a node at or above
      it (elab_adopted): without either, the record places only the nodes
-     appended since (lr_points_extend). An edit nt_node_swap_arr makes and
-     nt_node_restore_arr undoes is neither: elab_swaps counts the swaps open. */
-  int elab_mark, elab_swaps;
-  int *elab_out, nelab_out, celab_out;   /* the nodes an open swap holds out of the tree */
-  unsigned char elab_touched, elab_adopted, elab_built_open;
-  int elab_open;
+     appended since (lr_points_extend). */
+  int elab_mark;
+  unsigned char elab_touched, elab_adopted;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */
   NtRename rename_log[NT_RENAME_LOG];
@@ -847,14 +843,6 @@ void nt_low_watch(NodeTable *nt);
 void nt_sof_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
-/* Set an array field of a node for a stretch only, its old contents
-   answered (to free or to restore): restored with nt_node_restore_arr
-   before anything else edits the node, the load record takes the stretch
-   as no edit of the nodes it was placed over. */
-int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, int n, int *old_n);
-void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n);
-/* A new local variable read of name, counted in read_version. */
-int  nt_new_local_read(NodeTable *nt, const char *name);
 /* A new ConstantPathNode `parent::name` (`::name` for parent -1), its place
    copied from like, named and linked as it is made. Its making bumps no
    const_ver, as nt_new_node's append of a constant read does not: no
@@ -863,12 +851,11 @@ int  nt_new_local_read(NodeTable *nt, const char *name);
    BasicObject) names the node by nt_node_set_str instead, which bumps it.
    -1 on OOM. */
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
-/* The table's version when an index was built, with its two counted parts.
-   nt_stamp_holds answers whether every version bump since was a local
-   variable read appended (nt_new_local_read) or, with renames, a call's name
-   swapped or restored: an index that reads neither (nor, with renames, any
-   call's name) is then still the index of the table. */
-typedef struct { unsigned version, reads, renames; } NtStamp;
+/* The table's version when an index was built, with its rename count.
+   nt_stamp_holds answers whether every version bump since was, with renames,
+   a call's name swapped or restored: an index that reads no call's name (or
+   no affected name, nt_renames_spare) is then still the index of the table. */
+typedef struct { unsigned version, renames; } NtStamp;
 NtStamp nt_stamp(const NodeTable *nt);
 int  nt_stamp_holds(const NodeTable *nt, NtStamp s, int renames);
 /* nt_stamp_holds with renames, where each rename since also replaced and

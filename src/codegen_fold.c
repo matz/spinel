@@ -8697,7 +8697,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
       NodeKind pty_node_k = nt_kind(c->nt, provided);
       int is_empty_arr = pty_node_k == NK_ArrayNode &&
                          (nt_arr(c->nt, provided, "elements", &nen), nen == 0);
-      if (is_empty_arr && ty_is_array(pt) && pt != TY_INT_ARRAY) {
+      if (!arg_ran_first(provided, 0) && is_empty_arr && ty_is_array(pt) && pt != TY_INT_ARRAY) {
         if (pt == TY_POLY_ARRAY) buf_puts(out, "sp_PolyArray_new()");
         else { const char *k = array_kind(pt); if (k) buf_printf(out, "sp_%sArray_new()", k); else emit_expr(c, provided, out); }
       }
@@ -8707,7 +8707,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         int phn = 0;
         int is_empty_hash = (nt_is_hash_kind(pty_node_k)) &&
                              (nt_arr(c->nt, provided, "elements", &phn), phn == 0);
-        if (is_empty_hash && at == TY_UNKNOWN && ty_is_hash(pt)) {
+        if (!arg_ran_first(provided, 0) && is_empty_hash && at == TY_UNKNOWN && ty_is_hash(pt)) {
           const char *hn = ty_hash_cname(pt);
           if (hn) { buf_printf(out, "sp_%sHash_new()", hn); return; }
         }
@@ -8810,7 +8810,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
              same, perhaps after the method hands it back as its value. */
           int direct = 0;
           if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-              nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided) &&
+              (nt_kind(c->nt, provided) != NK_ArrayNode || view_held(provided)) && !is_fresh_array(c, provided) &&
               ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
                (p && p->push_widened))) {
             char msg[512];
@@ -10061,9 +10061,8 @@ int kwh_out_of_order(Compiler *c, Scope *m, int kwh) {
    the temp holding its shared handle, or -1 (ran_first_handle answers it).
    A handle that is itself the value is t == th. */
 /* ...with `to`: the temp holds the value's oint (view_bind_o) */
-static void ran_first_bind_o(int v, int t, int th, int to);
 void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
-static void ran_first_bind_o(int v, int t, int th, int to) {
+void ran_first_bind_o(int v, int t, int th, int to) {
   /* every argument, however many: past the table's first MAX_ARG_OVERRIDE
      entries the rest never ran where a static check refuses the call, or ran
      at their slots, after the ones that follow them */

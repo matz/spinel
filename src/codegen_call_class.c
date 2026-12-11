@@ -2655,17 +2655,19 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
    void, or a poly), and a block ending in `status.interrupt = true`
    handed that to a slot inference had typed from the right-hand side
    (#4516). A side-effect-free argument (a literal, a variable) is
-   re-emitted after the call; any other is bound once to a temporary local
-   that the call reads. Returns 0 where the argument has no type yet. */
+   re-emitted after the call; any other is bound once to a temp `_tN`
+   that the call reads through `g_argov`. Returns 0 where the argument has no type yet. */
 static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
-  NodeKind ak = nt_kind(nt, argv[0]);
+  int arg = argv[0];
+  NodeKind ak = nt_kind(nt, arg);
+  if (ak == NK_SplatNode) return 0;
   int simple = (ak == NK_IntegerNode || ak == NK_FloatNode ||
-                       ak == NK_TrueNode || ak == NK_FalseNode ||
-                       ak == NK_NilNode || ak == NK_SymbolNode ||
-                       ak == NK_StringNode || ak == NK_LocalVariableReadNode ||
-                       ak == NK_InstanceVariableReadNode || ak == NK_SelfNode);
-  TyKind at = repr_as_ty(c, argv[0]);
+                ak == NK_TrueNode || ak == NK_FalseNode ||
+                ak == NK_NilNode || ak == NK_SymbolNode ||
+                ak == NK_StringNode || ak == NK_LocalVariableReadNode ||
+                ak == NK_InstanceVariableReadNode || ak == NK_SelfNode);
+  TyKind at = repr_as_ty(c, arg);
   /* where the rule shares the String (shr), the
      writer is handed its handle, not a copy of its bytes */
   int shr = user_assign_handle(c, id), sv_h = (at == TY_STRING);
@@ -2675,91 +2677,80 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
     buf_puts(b, "); ");
     if (shr) {
       Buf hb; memset(&hb, 0, sizeof hb);
-      emit_strbuf_handle_of(c, argv[0], &hb);
+      emit_strbuf_handle_of(c, arg, &hb);
       emit_strbuf_node_read(c, id, hb.p, b);
       free(hb.p);
     }
     /* the value with its nil where the node answers an oint (a
        parameter that may hold a nil Integer, as a method returning
        the assignment takes it, #8569) */
-    else if (oint_kind(at) && repr_opt_producer(c, id)) emit_oint_expr(c, argv[0], at, b);
-    else emit_expr(c, argv[0], b);
+    else if (oint_kind(at) && repr_opt_producer(c, id)) emit_oint_expr(c, arg, at, b);
+    else emit_expr(c, arg, b);
     buf_puts(b, "; })");
     return 1;
   }
   /* (not a nil, whose C type is void: no temporary holds it) */
   if (!ty_is_nil_void_or_unknown(at)) {
-    Scope *esc = comp_scope_of(c, id);
-    int saved0_arg = argv[0];
-    if (esc) {
-      char svn[32]; snprintf(svn, sizeof svn, "__sv%d", ++g_tmp);
-      LocalVar *lv = scope_local_intern(esc, svn);
-      lv_set_storage_type(lv, at);
-      /* the temporary holds the argument's value, nil included: an
-         Integer one that can be nil (`r.x = h[k]&.to_i`) keeps the
-         slot's nil, or the setter's -2^63 check reads it as -2^63 */
-      lv->nullable_int = (ty_is_int_or_float(at)) && nullable_int_value(c, saved0_arg);
-      int rd = nt_new_local_read((NodeTable *)nt, svn);
-      comp_grow_node_arrays(c);
-      c->nscope[rd] = c->nscope[id];
-      comp_set_ntype(c, rd, at);
-      int saved0 = argv[0];
-      int argsn = nt_ref(nt, id, "arguments");
-      int one[1] = { rd };
-      /* the local is declared in the prelude, ahead of whatever the
-         call's own emission hoists there (its arguments included) */
-      Buf *decl = g_pre ? g_pre : b;
-      /* the argument's own prelude (a block-taking call's loop) goes
-         ahead of the declaration, not into the middle of it */
-      Buf apre = {0}, aval = {0};
-      /* a temporary that can hold nil takes the argument's oint form */
-      int sv_oint = slot_is_oint(lv);
-      { Buf *sv_pre = g_pre; g_pre = &apre;
-        if (sv_h) emit_strbuf_handle_of(c, saved0, &aval);
-        else if (sv_oint) emit_oint_expr(c, saved0, at, &aval);
-        else emit_one_arg(c, saved0, 0, &aval);
-        g_pre = sv_pre; }
-      if (!g_pre) buf_puts(b, "({ ");
-      buf_drain_to(&apre, decl);
-      if (g_pre) emit_indent(g_pre, g_indent);
-      if (sv_oint) buf_puts(decl, oint_ctype(at)); else emit_ctype_h(c, at, sv_h, decl);
-      buf_printf(decl, " lv_%s = %s; ", svn, aval.p ? aval.p : "0");
-      free(aval.p);
-      /* a poly temporary is an sp_RbVal, and its root is the RbVal
-         kind -- needs_root() answers yes for TY_POLY too, so that
-         test has to come second, or the plain root reads the
-         RbVal's tag word as an object pointer at the next mark */
-      if (at == TY_POLY) buf_printf(decl, "SP_GC_ROOT_RBVAL(lv_%s); ", svn);
-      else if (sv_h || (needs_root(at) && !comp_ty_value_obj(c, at))) buf_printf(decl, "SP_GC_ROOT(lv_%s); ", svn);
-      if (g_pre) { buf_puts(g_pre, "\n"); buf_puts(b, "({ "); }
-      /* (a swap the table undoes: the load record places the read and is
-         not built again, as it was for every such setter) */
-      int held_n = 0;
-      int *held = nt_node_swap_arr((NodeTable *)nt, argsn, "arguments", one, 1, &held_n);
-      buf_puts(b, "(void)(");
-      emit_setter_call_for_effect(c, id, shr, b);
-      buf_puts(b, "); ");
-      nt_node_restore_arr((NodeTable *)nt, argsn, "arguments", held, held_n);
-      /* the assignment's value is the argument as written, nil
-         included: its oint where the consumer takes one */
-      if (sv_h) {
-        char sref[40]; snprintf(sref, sizeof sref, "lv_%s", svn);
-        emit_strbuf_node_read(c, id, sref, b);   /* the handle's read */
-      }
-      else if (sv_oint && !(repr_opt_producer(c, id) || repr_of(c, id).kind == RK_OPT))
-        buf_printf(b, "%s(lv_%s)", oint_arg(at), svn);
-      else buf_printf(b, "lv_%s", svn);
-      buf_puts(b, "; })");
-      for (int k = esc->nlocals - 1; k >= 0; k--)
-        if (sp_streq(esc->locals[k].name, svn)) {
-          memmove(&esc->locals[k], &esc->locals[k + 1], sizeof(LocalVar) * (size_t)(esc->nlocals - k - 1));
-          esc->nlocals--;
-          scope_locals_removed(esc);
-          comp_touch_scope(esc->idx);
-          break;
-        }
-      return 1;
+    int tv = ++g_tmp;
+    /* the temp is declared in the prelude, ahead of whatever the
+       call's own emission hoists there (its arguments included) */
+    Buf *decl = g_pre ? g_pre : b;
+    /* the argument's own prelude (a block-taking call's loop) goes
+       ahead of the declaration, not into the middle of it */
+    Buf apre = {0}, aval = {0};
+    /* the temp holds the argument's value, nil included: an Integer/Float
+       that can be nil (`r.x = h[k]&.to_i`) keeps its nil in an oint */
+    int sv_oint = ty_is_int_or_float(at) && nullable_int_value(c, arg);
+    { Buf *sv_pre = g_pre; g_pre = &apre;
+      if (sv_h) emit_strbuf_handle_of(c, arg, &aval);
+      else if (sv_oint) emit_oint_expr(c, arg, at, &aval);
+      else emit_expr(c, arg, &aval);
+      g_pre = sv_pre; }
+    if (!g_pre) buf_puts(b, "({ ");
+    buf_drain_to(&apre, decl);
+    if (g_pre) emit_indent(g_pre, g_indent);
+    if (sv_h) buf_puts(decl, "sp_String *");
+    else if (sv_oint) buf_puts(decl, oint_ctype(at));
+    else emit_ctype(c, at, decl);
+    const char *fallback = sv_oint ? oint_nil(at)
+                         : at == TY_POLY ? "sp_box_nil()"
+                         : sv_h ? "NULL" : default_value_from_compiler(c, at);
+    buf_printf(decl, " _t%d = %s; ", tv, aval.p ? aval.p : fallback);
+    free(aval.p);
+    /* a poly temporary is an sp_RbVal, and its root is the RbVal
+       kind -- needs_root() answers yes for TY_POLY too, so that
+       test has to come first, or the plain root reads the
+       RbVal's tag word as an object pointer at the next mark */
+    if (at == TY_POLY) buf_printf(decl, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    else if (comp_ty_value_obj(c, at) || at == TY_STR_RANGE) {
+      emit_gc_root_tmp_refs(c, at, tv, decl);
+      buf_puts(decl, " ");
     }
+    else if (sv_h || needs_root(at)) buf_printf(decl, "SP_GC_ROOT(_t%d); ", tv);
+    if (g_pre) { buf_puts(g_pre, "\n"); buf_puts(b, "({ "); }
+    int argov_mark = g_n_argov;
+    if (sv_h) {
+      ran_first_bind_read(arg, tv);
+      view_hold_handle(g_n_argov - 1);
+    } else {
+      ran_first_bind_o(arg, tv, -1, sv_oint);
+      view_hold(g_n_argov - 1);
+    }
+    buf_puts(b, "(void)(");
+    emit_setter_call_for_effect(c, id, shr, b);
+    buf_puts(b, "); ");
+    view_unbind(argov_mark);
+    /* the assignment's value is the argument as written, nil
+       included: its oint where the consumer takes one */
+    if (sv_h) {
+      char sref[32]; snprintf(sref, sizeof sref, "_t%d", tv);
+      emit_strbuf_node_read(c, id, sref, b);   /* the handle's read */
+    }
+    else if (sv_oint && !(repr_opt_producer(c, id) || repr_of(c, id).kind == RK_OPT))
+      buf_printf(b, "%s(_t%d)", oint_arg(at), tv);
+    else buf_printf(b, "_t%d", tv);
+    buf_puts(b, "; })");
+    return 1;
   }
   return 0;
 }

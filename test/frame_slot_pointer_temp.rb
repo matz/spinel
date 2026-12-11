@@ -112,3 +112,23 @@ def cold_loop(i, a)
   a.size + i
 end
 p (0...5).sum { |i| cold_loop(i, []) } + cold_loop(-2, [])
+
+# A raise leaves a rescued body by a longjmp from any call in it, past
+# where a slot would be cleared: there a root stays a root, which the
+# landing drops (a slot would keep the object through the rescue body).
+def guarded(n)
+  out = [pick(n).nx.label]
+  begin
+    k = 0
+    while k < n
+      raise "stop #{k}" if k == 4
+      out << Maker.new(k).build(2)
+      k += 1
+    end
+  rescue => e
+    out << e.message
+  end
+  out << pick(n + 1).nx.label
+  out.join(",")
+end
+puts guarded(6)

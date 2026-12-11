@@ -7308,6 +7308,24 @@ static int frame_do_once(const char *p, size_t q, size_t end) {
   r = frame_next_code(p, r + 1, end);
   return r < end && p[r] == ')';
 }
+/* The `{` of the arm a `setjmp` guards, i just past its `(`: the one of
+   `if (setjmp(...) == 0) {`, the code a raise, throw or break leaves by a
+   longjmp from any call in it; (size_t)-1 for another form (one whose taken
+   arm is the landing) */
+static size_t frame_setjmp_arm(const char *p, size_t i, size_t end) {
+  int pd = 2;   /* inside `if (setjmp(` */
+  size_t q = i, eq = 0;
+  for (; q < end && pd; q++) {
+    if (p[q] == '(') pd++;
+    else if (p[q] == ')') pd--;
+    else if (pd == 1 && p[q] == '=' && q + 1 < end && p[q + 1] == '=') eq = q;
+  }
+  if (pd || !eq) return (size_t)-1;
+  size_t r = frame_next_code(p, eq + 2, end);
+  if (r >= end || p[r] != '0') return (size_t)-1;
+  r = frame_next_code(p, q, end);
+  return r < end && p[r] == '{' ? r : (size_t)-1;
+}
 /* Where control last leaves the scope whose text starts at i (just past its
    `{`) other than through its close: a `break` or `continue` whose loop or
    switch is outside it -- the position of the last one, 0 for none, or
@@ -7444,11 +7462,15 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
      plain block, a statement expression or a `do { } while (0)` body in
      one that does; open_src: where its `{` is; jlast: frame_scope_last_jump's
      answer for it, once asked (jknown); trail_at: its closing
-     break/continue, the clear goes before) */
-  unsigned char inloop[FRAME_DEPTH_MAX], every[FRAME_DEPTH_MAX], jknown[FRAME_DEPTH_MAX];
+     break/continue, the clear goes before; guarded: the scope is a setjmp's
+     guarded arm or inside one -- a longjmp leaves it from any call, past
+     the clear, where the landing's reset of the root count drops the root:
+     a root there stays a root) */
+  unsigned char inloop[FRAME_DEPTH_MAX], every[FRAME_DEPTH_MAX], jknown[FRAME_DEPTH_MAX], guarded[FRAME_DEPTH_MAX];
   size_t open_src[FRAME_DEPTH_MAX], jlast[FRAME_DEPTH_MAX], trail_at[FRAME_DEPTH_MAX];
   size_t loop_open = (size_t)-1, once_open = (size_t)-1;   /* where the next loop body's (a once-run `do` body's) `{` is */
-  inloop[1] = 0; every[1] = 1;
+  size_t guard_open = (size_t)-1;   /* where the next setjmp-guarded arm's `{` is */
+  inloop[1] = 0; every[1] = 1; guarded[1] = 0;
   int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;
 #define GCF_FLUSH(to) do { \
@@ -7475,6 +7497,7 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
                        (i == once_open || pc == '(' || pc == ';' || pc == '{' || pc == '}');
         inloop[depth] = inloop[depth - 1] || (isloop && every[depth - 1]);
         open_src[depth] = i; jknown[depth] = 0; trail_at[depth] = (size_t)-1;
+        guarded[depth] = guarded[depth - 1] || i == guard_open;
       }
       i++; continue;
     }
@@ -7527,6 +7550,7 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
                  p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
                  (inloop[depth] || (ptr_slots == 1 && wm < base_peak)) &&
                  frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0));
+      if (take && guarded[depth]) take = 0;
       if (take && !sexpr[depth]) {
         if (!jknown[depth]) { jlast[depth] = frame_scope_last_jump(p, ins, open_src[depth] + 1, end); jknown[depth] = 1; }
         take = jlast[depth] < i;
@@ -7593,6 +7617,10 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
       else if (((n == 5 && !strncmp(p + i, "break", 5)) || (n == 8 && !strncmp(p + i, "continue", 8))) &&
                frame_jump_trailing(p, ins, i, k, end))
         trail_at[depth] = i;
+      else if (n == 6 && !strncmp(p + i, "setjmp", 6) && k < end && p[k] == '(') {
+        size_t q = frame_setjmp_arm(p, k + 1, end);
+        if (q != (size_t)-1) guard_open = q;
+      }
     }
     i = k;
   }

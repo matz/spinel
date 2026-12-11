@@ -6847,6 +6847,88 @@ static int lr_vis_may_expose(const char *n) {
   int v = visibility_of_name(n), cv = class_method_vis_of_name(n);
   return (v && v != BVIS_PRIVATE) || cv == BVIS_PUBLIC;
 }
+/* May name node `n`, one a define_method computes, give `name`? Not where the
+   literal text it starts or ends with is not name's (`"#{attr}="`). */
+static int lr_made_name_may_be(const NodeTable *nt, int n, const char *name) {
+  NodeKind k = nt_kind(nt, n);
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 1;
+  int pn = 0;
+  const int *pv = nt_arr(nt, n, "parts", &pn);
+  if (!pv || pn < 1) return 1;
+  size_t len = strlen(name);
+  const char *h = nt_kind(nt, pv[0]) == NK_StringNode ? nt_str(nt, pv[0], "content") : NULL;
+  const char *t = nt_kind(nt, pv[pn - 1]) == NK_StringNode ? nt_str(nt, pv[pn - 1], "content") : NULL;
+  if (h && strncmp(name, h, strlen(h)) != 0) return 0;
+  return !t || (strlen(t) <= len && sp_streq(name + len - strlen(t), t));
+}
+/* May a method a define_method makes take a keyword of a call of `name` into
+   a value: one whose name is it or may be it (lr_made_name_may_be), a name an
+   expanded macro gave included, and whose block has a parameter, or is no
+   block written there; or a define_method run by another name? */
+static int lr_made_method_may_take(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  if (elab_name_spelled(c, "define_method", -1, 0) || elab_name_spelled(c, "define_singleton_method", -1, 0)) return 1;
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *m = nt_str(nt, v[i], "name");
+    if (!m || (!sp_streq(m, "define_method") && !sp_streq(m, "define_singleton_method"))) continue;
+    int an = 0, b = nt_ref(nt, v[i], "block");
+    const int *av = call_args(nt, v[i], &an);
+    if (an == 1 && b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_ref(nt, b, "parameters") < 0) continue;
+    const char *lit = an > 0 ? vis_arg_name(nt, av[0]) : NULL;
+    if (an < 1 || (lit ? sp_streq(lit, name) : lr_made_name_may_be(nt, av[0], name))) return 1;
+  }
+  return 0;
+}
+/* Is Symbol `sym`, whose text is a, the keyword of a call that only binds it
+   to a parameter (`expires_in 60, public: true` of `def expires_in(seconds,
+   public: false)`)? Then no Symbol is made of it that the program could read
+   back and run. So for a call by a name that no core class has for its
+   instances or itself, that the source spells in no Symbol or String but an
+   attribute's, a visibility call's or a presence query's (an alias, a
+   forwarder) and whose every def declares the keyword (those a bare `super`
+   passes it on to among them), in a program where no method_missing and no
+   method a define_method makes (lr_made_method_may_take) may take the call,
+   and that neither calls nor spells `parameters`, whose answer names the
+   keyword too. (Of the names the core lists lack, such as Queue's enq,
+   bop_core_name has those the compiler implements.)
+   `bound` keeps the last call name and keyword that held. */
+static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a, const char *bound[2]) {
+  const NodeTable *nt = c->nt;
+  int as = par[sym], kh = as >= 0 ? par[as] : -1, ar = kh >= 0 ? par[kh] : -1, cl = ar >= 0 ? par[ar] : -1;
+  if (cl < 0 || nt_kind(nt, as) != NK_AssocNode || nt_ref(nt, as, "key") != sym || nt_kind(nt, kh) != NK_KeywordHashNode ||
+      nt_kind(nt, ar) != NK_ArgumentsNode || nt_kind(nt, cl) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, cl, "name");
+  if (!nm) return 0;
+  if (bound[0] && sp_streq(bound[0], nm) && sp_streq(bound[1], a)) return 1;
+  if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || elab_name_spelled(c, nm, -1, 2) ||
+      lr_made_method_may_take(c, nm) || lr_made_method_may_take(c, "method_missing")) return 0;
+  int n = 0, defs = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *dn = nt_str(nt, v[i], "name");
+    if (dn && sp_streq(dn, "method_missing")) return 0;   /* (one an expanded macro made) */
+    if (!dn || !sp_streq(dn, nm)) continue;
+    int kn = 0, has = 0, pn = nt_ref(nt, v[i], "parameters");
+    const int *kv = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+    for (int j = 0; !has && j < kn; j++) {
+      const char *k = nt_str(nt, kv[j], "name");
+      has = k && sp_streq(k, a);
+    }
+    if (!has) return 0;
+    defs++;
+  }
+  if (!defs || elab_name_spelled(c, "parameters", -1, 0)) return 0;
+  v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *m = nt_str(nt, v[i], "name");
+    if (m && sp_streq(m, "parameters")) return 0;
+  }
+  bound[0] = nm;
+  bound[1] = a;
+  return 1;
+}
 static int lr_srcw_next(const LoadRecord *r, const NodeTable *nt, const char *name, int i, int values);
 static int lr_call_writes_const_in_tree(LoadRecord *r, const NodeTable *nt, const int *par, const char *name, int top);
 static int lr_private_file_load(Compiler *c, int n) {
@@ -6900,13 +6982,15 @@ static int lr_private_file_load(Compiler *c, int n) {
       }
     }
     /* (a visibility method's name as a Symbol anywhere but the name a
-       send takes: an alias of it, a Method of it, ...) */
+       send takes: an alias of it, a Method of it, ...; a keyword of a
+       call that binds it to a parameter is no Symbol: lr_keyword_bound) */
     const int *par = ok ? comp_parent_map(c) : NULL;
     int sn = 0;
     const int *sv = ok ? nt_nodes_of_kind(nt, NK_SymbolNode, &sn) : NULL;
+    const char *bound[2] = { NULL, NULL };
     for (int i = 0; ok && i < sn; i++) {
       const char *a = nt_str(nt, sv[i], "value");
-      if (!a || !lr_vis_may_expose(a)) continue;
+      if (!a || !lr_vis_may_expose(a) || lr_keyword_bound(c, par, sv[i], a, bound)) continue;
       int ar = par[sv[i]], cl = ar >= 0 && nt_kind(nt, ar) == NK_ArgumentsNode ? par[ar] : -1, u = 0, an = 0;
       const int *xv = cl >= 0 && nt_kind(nt, cl) == NK_CallNode ? call_args(nt, cl, &an) : NULL;
       const char *m = xv ? call_sent_name(nt, cl, &u) : NULL;

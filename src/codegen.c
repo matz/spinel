@@ -23067,12 +23067,14 @@ static int types_json_kept(Compiler *c, int id, TyKind *t, const LocalVar **para
   return !node_in_unwritten_method(c, id);
 }
 
-/* A record's place: the file, the span and the kind. */
-typedef struct { int fid, ln, col, eln, ecol, id; const char *kind; } TypesJsonPlace;
+/* A record's place: the file's path (two ids can name one path, see
+   nt_file_path), the span and the kind. */
+typedef struct { const char *path; int ln, col, eln, ecol, id; const char *kind; } TypesJsonPlace;
 
 static int types_json_place_cmp(const void *x, const void *y) {
   const TypesJsonPlace *a = x, *b = y;
-  if (a->fid != b->fid) return a->fid < b->fid ? -1 : 1;
+  int d = strcmp(a->path, b->path);
+  if (d) return d;
   if (a->ln != b->ln) return a->ln < b->ln ? -1 : 1;
   if (a->col != b->col) return a->col < b->col ? -1 : 1;
   if (a->eln != b->eln) return a->eln < b->eln ? -1 : 1;
@@ -23095,7 +23097,7 @@ static char *types_json_shared_places(Compiler *c) {
     TyKind t; const LocalVar *slot;
     if (!types_json_kept(c, id, &t, &slot)) continue;
     TypesJsonPlace *p = &ps[np++];
-    p->fid = (int)nt_int(nt, id, "node_file", 0);
+    p->path = emit_file_path(c, (int)nt_int(nt, id, "node_file", 0));
     p->ln = (int)nt_int(nt, id, "node_line", 0);
     p->col = (int)nt_int(nt, id, "node_col", 0);
     p->eln = (int)nt_int(nt, id, "node_end_line", 0);

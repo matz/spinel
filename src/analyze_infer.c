@@ -4102,6 +4102,10 @@ static int poly_scalar_row_call(Compiler *c, int id) {
 void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
   if (!g_plan_check || an_builtin_only || an_pure_reads || id == an_pinned_node ||
       id < 0 || id >= c->node_cap) return;
+  /* (a call on an object whose class's descendants give the name other
+     visibilities is dispatched boxed, by the object's class: its record is
+     the union of their methods, as a boxed receiver's is) */
+  if (via == UC_INST && cplan_subclass_vis_differs(c, id)) via = UC_POLY;
   c->ucall_inf[id].mi = mi;
   c->ucall_inf[id].owner_ci = (short)owner_ci;
   c->ucall_inf[id].via = (unsigned char)via;

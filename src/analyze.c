@@ -31940,6 +31940,11 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
     }
     /* a Class value known only at run time dispatches the same way */
     if (recv >= 0 && infer_type(c, recv) == TY_CLASS && class_recv_is_dynamic(c, recv)) return 1;
+    /* ...and so does a call with a block whose receiver's subclass gives the
+       name another visibility (`private :m` in S < B): it dispatches boxed
+       (cplan_subclass_vis_differs), and B's arm calls the clone. (Asked
+       before the classes' instantiation is known: any subclass counts.) */
+    if (nt_ref(nt, id, "block") >= 0 && cplan_subclass_vis_may_differ(c, id)) return 1;
     /* an Array, Hash or Numeric reopening's method on a receiver of that
        kind is called, not spliced: the reopen fallback reaches it through
        the clone. String reopenings need the same callable form. So do

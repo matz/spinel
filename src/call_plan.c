@@ -18658,6 +18658,44 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
   return ty_is_string(rt) || beside_obj || ((ty_is_int_or_float(rt)) && nullable_int_value(c, recv));
 }
 
+static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass);
+/* See call_plan.h. */
+int cplan_subclass_vis_differs(Compiler *c, int id) { return subclass_vis_differs_x(c, id, 0); }
+int cplan_subclass_vis_may_differ(Compiler *c, int id) { return subclass_vis_differs_x(c, id, 1); }
+static int subclass_vis_differs_x(Compiler *c, int id, int any_subclass) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  /* (the call cplan_call_vis checks as a plain one: an explicit receiver
+     that is not self, no send) */
+  if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_int(nt, id, "self_call", 0) ||
+      nt_str(nt, id, "vis_enforce") || nt_str(nt, id, "send_blind") || nt_int(nt, id, "dyn_arm", 0) ||
+      nt_ignore_visibility(nt, id))
+    return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
+  int bcid = ty_object_class(rt), nd = 0;
+  const int *ds = comp_descendants(c, bcid, &nd);
+  /* (a method of the class's: a generated reader or writer some subclass
+     makes private keeps the typed call, whose boxed form answers the
+     reader's value in another C type) */
+  if (nd == 0 || call_target(c, id, bcid, name, 0, NULL) < 0) return 0;
+  /* (a protected method whose owner is below the caller's class is read as
+     declared, as emit_poly_vis_precheck reads it: the boxed dispatch then
+     asks the caller's self at run time) */
+  int sv_pd = g_prot_declared, differs = 0;
+  g_prot_declared = id;
+  int v0 = method_vis_for_caller(c, id, bcid, name);
+  for (int i = 0; i < nd && !differs; i++) {
+    int k = ds[i];
+    if (k == bcid || !(any_subclass || c->classes[k].instantiated) || c->classes[k].is_native_class) continue;
+    differs = method_vis_for_caller(c, id, k, name) != v0;
+  }
+  g_prot_declared = sv_pd;
+  return differs;
+}
+
 PolyPlan cplan_poly_sub(Compiler *c, int id) {
   PolyPlan sp = {0};
   sp.ntype = sp.ret = comp_ntype(c, id);
@@ -18665,7 +18703,10 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
   if (!name || recv < 0) return cpoly_keep(c, sp);
-  if (cplan_nil_scalar_reach(c, id)) { cpoly_family(&sp, &cap, PB_SUBDISPATCH); return cpoly_keep(c, sp); }
+  if (cplan_nil_scalar_reach(c, id) || cplan_subclass_vis_differs(c, id)) {
+    cpoly_family(&sp, &cap, PB_SUBDISPATCH);
+    return cpoly_keep(c, sp);
+  }
   TyKind rt = comp_ntype(c, recv);
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return cpoly_keep(c, sp);
   int bcid = ty_object_class(rt);

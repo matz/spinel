@@ -1570,7 +1570,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "; !sp_class_nil_p(_cl%d)", tk);
           const BuiltinClass *br;
           for (int i = 0; (br = builtin_class_at(i)); i++)
-            if (br->id && (br->flags & BC_CLASS) && builtin_singleton_undefines(br->name, qm))
+            if (br->id && (br->flags & BC_CLASS) && builtin_singleton(br->name, qm, BSG_CHAIN).undefines)
               buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
           /* (a program's reopening of one, unless it defines the name) */
           for (int k = 0; k < c->nclasses; k++)
@@ -5873,8 +5873,8 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
 int builtin_cmethod_name_any(const char *name);
 static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
   int n = 0;
-  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
-      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
       builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
   comp_cmethod_candidates(c, name, &n);
   if (n > 0 || cplan_object_method_named(c, name)) return 0;
@@ -6018,8 +6018,8 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   if (sk < 0 && (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
   int k = sk >= 0 ? sk : const_node_class_index(c, recv);
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
-  if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
-      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+  if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
       builtin_method_known("Kernel", name) || is_kernel_module_function(name) ||
       cplan_object_method_named(c, name) || cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);

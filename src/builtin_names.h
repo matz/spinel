@@ -716,9 +716,8 @@ int core_class_value_name_any(const char *m); /* some core class or module answe
 typedef struct { const char *name; int module; unsigned flags; const char *const *inst; const unsigned short *iflags; int ninst;
                  const char *const *sing; const unsigned short *sflags; int nsing; const char *const *ancestors; const unsigned short *aflags; int nanc;
                  const char *const *undef; int nundef; const char *const *sundef; int nsundef; } BuiltinMethodTable;
-/* Does CRuby's builtin class or module cls, or an ancestor of it, have a
-   method `name` (sg: on its class side: its singleton methods and its
-   ancestors', then Class's or Module's instance methods)? A name CRuby
+/* Does CRuby's builtin class or module cls, or an ancestor of it, have an
+   instance method `name` (its class side: builtin_singleton)? A name CRuby
    undefines on the way (Complex#floor, Rational.allocate) is not there. A builtin the tables
    do not hold (a builtin class row, a reopened builtin) answers 1, unknown, so
    it never raises; 0 for any other name. With certain, only a method CRuby
@@ -726,7 +725,7 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    version CRuby ships: a reader that drops a method_missing or a
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
-int builtin_method_answers(const char *cls, const char *name, int sg, int certain);
+int builtin_method_answers(const char *cls, const char *name, int certain);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);
@@ -735,18 +734,25 @@ const char *builtin_method_alias_group(const char *cls, const char *canonical);
 /* One number for every name that is an alias of another in any builtin class. */
 unsigned builtin_name_group_hash(const char *name);
 char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const char *), void *ud);
-/* The builtin class or module whose own singleton methods hold public `name`
-   first on the class side of builtin class or module cls, in a library the
-   program has, as CRuby's lookup finds it ahead of Class's or Module's
-   instance methods: cls's own or a superclass's (Array.new; File.open, IO's;
-   Class.constants, Module's), a module's own (Kernel.global_variables). NULL
-   where none holds it there, or an undefine ends the lookup first
-   (Rational.allocate). */
-const char *builtin_singleton_owner(const char *cls, const char *name);
-/* Does builtin class cls (or a superclass) undefine class method `name`
-   ahead of Class's instance methods (Integer.new, Rational.allocate), so a
-   class object of it does not answer the Class method of the name? */
-int builtin_singleton_undefines(const char *cls, const char *name);
+/* What CRuby's own tables say of the class side of builtin class or module cls for `name`: its singleton chain (a
+   class's own and its superclasses' singleton methods, a module's own), then Class's or Module's instance methods,
+   walked once for each answer asked in `want`. certain (BSG_CERTAIN): the lookup finds a public method, in the
+   libraries the program requires, as builtin_method_answers' certain does (0 where the tables hold no such builtin).
+   any (BSG_ANY): it finds the method at any visibility or in any library, or the builtin has no table of its own and
+   may have it (a core class the tables leave out, a reopened builtin). owner, with BSG_CHAIN or BSG_CERTAIN: the
+   builtin whose own singleton holds the public method ahead of Class's or Module's instance methods (cls's own or a
+   superclass's: Array.new, File.open, IO's; Class.constants, Module's; a module's own: Kernel.global_variables), NULL
+   where none holds it there. undefines, likewise: a class (or a superclass) undefines the name ahead of Class's
+   instance methods (Integer.new, Rational.allocate), so its class object does not answer the Class method of the
+   name. Each is 0 unless its bit is in want. */
+typedef struct {
+  int certain;
+  int any;
+  const char *owner;
+  int undefines;
+} BuiltinSingleton;
+enum { BSG_CHAIN = 1, BSG_CERTAIN = 2, BSG_ANY = 4 };
+BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned want);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
    (also Class's)? */

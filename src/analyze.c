@@ -42722,6 +42722,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int eargs = ast_args(nt, ea, 2);
   int arm = ast_call(nt, -1, "raise", eargs);
   nt_node_set_ref(nt, arm, "block", -1);
+  /* (Kernel's raise, the compiler's own: a program's `def raise` is not the ArgumentError CRuby raises here) */
+  nt_node_set_int(nt, arm, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, arm);
   /* (on a boxed receiver the raise is the value's own class's, which
      desugar_boxed_splat_arity_raise words once the receiver is typed: the
      counts each class that has the method takes, and for a value of any

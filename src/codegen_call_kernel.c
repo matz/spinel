@@ -294,8 +294,12 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
     if (op == KCONV_INTEGER) {
       const char *fn = kr.big ? "sp_poly_Integer_big" : kr.kind == RK_BOXED ? "sp_kernel_Integer_val" : "sp_poly_Integer_ex";
       int ko = !kr.big && kr.kind != RK_BOXED && kr.as_ty == TY_INT;
-      buf_printf(b, "%s%s(sp_PolyArray_get(_ka%d, 0), _ka%d->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(_ka%d, 1)) : 0, 1)%s; })",
-                 ko ? "sp_oint_arg(" : "", fn, ta, ta, ta, ko ? ")" : "");
+      /* (the value read first and held: the base's #to_int runs after it, as CRuby reads its arguments in order,
+         and may change the Array) */
+      buf_printf(b, "sp_RbVal _kv%d = sp_PolyArray_get(_ka%d, 0); SP_GC_ROOT_RBVAL(_kv%d); "
+                    "sp_int _kb%d = _ka%d->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(_ka%d, 1)) : 0; ",
+                 ta, ta, ta, ta, ta, ta);
+      buf_printf(b, "%s%s(_kv%d, _kb%d, 1)%s; })", ko ? "sp_oint_arg(" : "", fn, ta, ta, ko ? ")" : "");
     }
     else {
       int fb = kr.kind == RK_BOXED;

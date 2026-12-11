@@ -3503,6 +3503,8 @@ sp_int sp_sock_optval(sp_RbVal v) {
 static const char *sp_sock_opt_name(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   if (v.tag == SP_TAG_SYM) return sp_sym_to_s_frozen((sp_sym)v.v.i);
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_str_fn)
+    return sp_String_cstr_nil(sp_obj_to_str_handle(v.cls_id, v.v.p));
   return NULL;
 }
 /* a name with a NUL in it names nothing */
@@ -3510,6 +3512,10 @@ static int sp_sock_opt_name_nul(const char *name) {
   return sp_str_byte_len(name) != strlen(name);
 }
 static sp_int sp_sock_opt_int(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) {
+    extern sp_int sp_poly_arg_int_obj(sp_RbVal v);
+    return sp_poly_arg_int_obj(v);
+  }
   if (v.tag == SP_TAG_FLT) return (sp_int)v.v.f;
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
   extern const char *sp_poly_class_name(sp_RbVal v);
@@ -3522,6 +3528,7 @@ static sp_int sp_sock_opt_int(sp_RbVal v) {
 sp_int sp_sock_level_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
   const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
   if (!name) return sp_sock_opt_int(v);
   if (!sp_sock_opt_name_nul(name) && (strcmp(name, "SOCKET") == 0 || strcmp(name, "SOL_SOCKET") == 0)) return SOL_SOCKET;
   const char *full = strncmp(name, "IPPROTO_", 8) == 0 ? name : sp_sprintf("IPPROTO_%s", name);
@@ -3531,7 +3538,6 @@ sp_int sp_sock_level_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
 }
 sp_int sp_sock_optname_arg(sp_int level, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
-  const char *name = sp_sock_opt_name(v);
   const char *prefix = NULL, *what = NULL;
   if (level == SOL_SOCKET) { prefix = "SO_"; what = "socket"; }
   else if (level == IPPROTO_IP) { prefix = "IP_"; what = "IP"; }
@@ -3540,7 +3546,10 @@ sp_int sp_sock_optname_arg(sp_int level, sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
 #ifdef IPPROTO_IPV6
   else if (level == IPPROTO_IPV6) { prefix = "IPV6_"; what = "IPv6"; }
 #endif
-  if (!name || !prefix) return sp_sock_opt_int(v);
+  if (!prefix) return sp_sock_opt_int(v);
+  const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
+  if (!name) return sp_sock_opt_int(v);
   size_t n = strlen(prefix);
   const char *full = strncmp(name, prefix, n) == 0 ? name : sp_sprintf("%s%s", prefix, name);
   sp_int opt = sp_sock_opt_name_nul(name) ? -1 : sp_sock_const(full);
@@ -3554,6 +3563,7 @@ sp_int sp_sock_shutdown_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_NIL) return SHUT_RDWR;
   const char *name = sp_sock_opt_name(v);
+  SP_GC_ROOT_STR(name);
   if (!name) return sp_sock_opt_int(v);
   const char *full = strncmp(name, "SHUT_", 5) == 0 ? name : sp_sprintf("SHUT_%s", name);
   sp_int how = sp_sock_opt_name_nul(name) ? -1 : sp_sock_const(full);

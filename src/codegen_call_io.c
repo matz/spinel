@@ -650,6 +650,21 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
   case SOCK_OP_GETSOCKOPT: {
     int is_set = sa->op == SOCK_OP_SETSOCKOPT;
     if (argc != (is_set ? 3 : 2)) return 0;
+    TyKind level = repr_as_ty(c, argv[0]), opt = repr_as_ty(c, argv[1]);
+    if (level == TY_POLY || opt == TY_POLY || ty_is_object(level) || ty_is_object(opt)) {
+      int file = ++g_tmp, arg[3], lv = ++g_tmp, key = ++g_tmp;
+      buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", file, r, file);
+      Buf *saved_pre = g_pre;
+      g_pre = b;
+      for (int i = 0; i < argc; i++)
+        arg[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      g_pre = saved_pre;
+      buf_printf(b, "SP_IO_OPEN(_t%d); sp_int _t%d = sp_sock_level_arg(_t%d); ", file, lv, arg[0]);
+      buf_printf(b, "sp_int _t%d = sp_sock_optname_arg(_t%d, _t%d); ", key, lv, arg[1]);
+      if (!is_set) buf_printf(b, "sp_sock_getsockopt(_t%d, _t%d, _t%d); })", file, lv, key);
+      else buf_printf(b, "sp_sock_setsockopt(_t%d, _t%d, _t%d, sp_sock_optval(_t%d)); })", file, lv, key, arg[2]);
+      return 1;
+    }
     int tl = ++g_tmp, tf = ++g_tmp;
     buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tf, r, tf, tl);
     emit_sockopt_level(c, argv[0], b);

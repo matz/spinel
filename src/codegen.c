@@ -7082,7 +7082,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
    before its setjmp, which was already below this function's entry. */
 int g_no_root_frame = 0;
 
-typedef struct { char name[24]; int rooted, decls, addr, bad, slot; } FrameTemp;
+typedef struct { char name[24]; int rooted, decls, addr, bad, slot, pdecls, passign, chr; } FrameTemp;
 /* v in first-seen order; h maps a name to its index in v (open addressing,
    -1 empty), so a lookup does not walk every temporary of the function */
 typedef struct { FrameTemp *v; int n, cap; int *h; int hcap; } FrameTemps;
@@ -7225,14 +7225,220 @@ static void frame_collect(const char *p, size_t beg, size_t end, FrameTemps *ts)
           }
           else t->bad = 1;
         }
+        /* a pointer temporary (`T *_tN = v`) and every store to it after
+           that (gc_frame_build gives its root a slot holding a copy) */
+        else {
+          size_t a = k;
+          while (a < end && p[a] == ' ') a++;
+          int asg = a + 1 < end && ((p[a] == '=' && p[a+1] != '=') ||
+                                   ((p[a] == '+' || p[a] == '-') && (p[a+1] == '=' || p[a+1] == p[a])));
+          size_t s = q;
+          int star = s > beg && p[s-1] == '*';
+          if (star) { s--; while (s > beg && p[s-1] == ' ') s--; }
+          size_t w = s;
+          while (w > beg && frame_idch(p[w-1])) w--;
+          if (star && asg && w < s && p[a] == '=' && !(s - w == 6 && !strncmp(p + w, "return", 6))) {
+            t->pdecls++;
+            if (s - w == 4 && !strncmp(p + w, "char", 4)) t->chr = 1;
+          }
+          else if (asg || (q >= beg + 2 && (p[q-1] == '+' || p[q-1] == '-') && p[q-2] == p[q-1])) t->passign++;
+        }
       }
       i = k; continue;
     }
     i = k;
   }
 }
+/* A pointer temporary whose root (`SP_GC_ROOT(_tN);`, below the
+   function's top scope) can be a frame slot holding a copy of it: declared
+   with its value, never stored to again and its address never taken, so
+   the copy names what the variable does for as long as the variable's
+   scope lasts. Not a String (`char *`), which its root marks by its own
+   tag, and not a temporary the scan above saw as an sp_RbVal. */
+static int frame_ptr_convertible(const FrameTemp *t) {
+  return t && t->pdecls >= 1 && !t->passign && !t->addr && !t->bad && !t->chr && !t->rooted && !t->decls;
+}
 static int frame_convertible(FrameTemp *t) {
   return t && t->rooted > 0 && t->decls == 1 && !t->addr && !t->bad;
+}
+/* Where the braced body of the `for`, `while`, `switch` or `do` spanning
+   i..k opens: past the header's parentheses, or right after `do`;
+   (size_t)-1 where the body is not braced (a `do`'s closing `while (c);`). */
+static size_t frame_body_open(const char *p, size_t i, size_t k, size_t end) {
+  size_t q = k;
+  while (q < end && isspace((unsigned char)p[q])) q++;
+  if (!(k - i == 2 && !strncmp(p + i, "do", 2)) && q < end && p[q] == '(') {
+    int pd = 0;
+    while (q < end) {
+      size_t s = frame_skip_noncode(p, q, end);
+      if (s != q) { q = s; continue; }
+      if (p[q] == '(') pd++;
+      else if (p[q] == ')' && --pd == 0) { q++; break; }
+      q++;
+    }
+    while (q < end && isspace((unsigned char)p[q])) q++;
+  }
+  return q < end && p[q] == '{' ? q : (size_t)-1;
+}
+/* The code at or past q, over spaces, comments, strings and preprocessor lines. */
+static size_t frame_next_code(const char *p, size_t q, size_t end) {
+  for (;;) {
+    while (q < end && isspace((unsigned char)p[q])) q++;
+    size_t s = q < end ? frame_skip_noncode(p, q, end) : q;
+    if (s == q) return q;
+    q = s;
+  }
+}
+/* Just past the code before i, over spaces and preprocessor lines (lo for none). */
+static size_t frame_prev_code(const char *p, size_t lo, size_t i) {
+  size_t b = i;
+  for (;;) {
+    while (b > lo && isspace((unsigned char)p[b - 1])) b--;
+    if (b == lo) return lo;
+    size_t ls = b, f;
+    while (ls > lo && p[ls - 1] != '\n') ls--;
+    for (f = ls; f < b && (p[f] == ' ' || p[f] == '\t'); f++) {}
+    if (f < b && p[f] == '#') { b = ls; continue; }
+    return b;
+  }
+}
+/* Is the statement expression whose `(` is at o an operand that may not run:
+   one after a `?`, `:`, `&&` or `||` of its statement, at its own depth or
+   an enclosing one? Read back to the statement's start (a `;`, or the `{`
+   of the block it is in). A statement longer than FRAME_SEXPR_SCAN before
+   it is taken as one: it may take no new slot, which costs a root's push
+   and pop, where a scan per operand of a long expression (an Array
+   literal of thousands) would be the square of its length. */
+#define FRAME_SEXPR_SCAN 4096
+static int frame_sexpr_conditional(const char *p, size_t lo, size_t o) {
+  int lv = 0, capped = o - lo > FRAME_SEXPR_SCAN;
+  if (capped) lo = o - FRAME_SEXPR_SCAN;
+  for (size_t q = o; q > lo; ) {
+    char x = p[--q];
+    if (x == '"' || x == '\'') {
+      while (q > lo && !(p[q - 1] == x && (q - 1 == lo || p[q - 2] != '\\'))) q--;
+      if (q > lo) q--;
+      continue;
+    }
+    if (x == ')' || x == ']' || x == '}') { lv++; continue; }
+    if (x == '(' || x == '[' || x == '{') {
+      if (lv) { lv--; continue; }
+      if (x == '{') return 0;
+      continue;
+    }
+    if (lv) continue;
+    if (x == ';') return 0;
+    if (x == '?' || x == ':') return 1;
+    if ((x == '&' || x == '|') && q > lo && p[q - 1] == x) return 1;
+  }
+  return capped;
+}
+/* Is the `break` or `continue` spanning i..k its block's last statement, run
+   whenever control reaches it: after a statement's end (`;`, `{` or `}`, over
+   spaces and preprocessor lines), its `;` followed by the block's `}`? A
+   clear put before it runs on the way out (a `case` arm's closing `break`). */
+static int frame_jump_trailing(const char *p, size_t lo, size_t i, size_t k, size_t end) {
+  size_t q = frame_next_code(p, k, end);
+  if (q >= end || p[q] != ';') return 0;
+  q = frame_next_code(p, q + 1, end);
+  if (q >= end || p[q] != '}') return 0;
+  size_t b = frame_prev_code(p, lo, i);
+  return b > lo && (p[b - 1] == ';' || p[b - 1] == '{' || p[b - 1] == '}');
+}
+/* Where the `{` of the `do` body opening at q closes, past its last `}`
+   (end where it does not). */
+static size_t frame_block_close(const char *p, size_t q, size_t end) {
+  int d = 0;
+  while (q < end) {
+    size_t s = frame_skip_noncode(p, q, end);
+    if (s != q) { q = s; continue; }
+    if (p[q] == '{') d++;
+    else if (p[q] == '}' && --d == 0) return q + 1;
+    q++;
+  }
+  return end;
+}
+/* Does the `do` body opening at q end in `while (0)`: a block run once, no loop? */
+static int frame_do_once(const char *p, size_t q, size_t end) {
+  size_t r = frame_next_code(p, frame_block_close(p, q, end), end);
+  if (!(r + 5 <= end && !strncmp(p + r, "while", 5) && (r + 5 == end || !frame_idch(p[r + 5])))) return 0;
+  r = frame_next_code(p, r + 5, end);
+  if (r >= end || p[r] != '(') return 0;
+  r = frame_next_code(p, r + 1, end);
+  if (r >= end || p[r] != '0') return 0;
+  r = frame_next_code(p, r + 1, end);
+  return r < end && p[r] == ')';
+}
+/* The `{` of the arm a `setjmp` guards, i just past its `(`: the one of
+   `if (setjmp(...) == 0) {`, the code a raise, throw or break leaves by a
+   longjmp from any call in it; (size_t)-1 for another form (one whose taken
+   arm is the landing) */
+static size_t frame_setjmp_arm(const char *p, size_t i, size_t end) {
+  int pd = 2;   /* inside `if (setjmp(` */
+  size_t q = i, eq = 0;
+  for (; q < end && pd; q++) {
+    if (p[q] == '(') pd++;
+    else if (p[q] == ')') pd--;
+    else if (pd == 1 && p[q] == '=' && q + 1 < end && p[q + 1] == '=') eq = q;
+  }
+  if (pd || !eq) return (size_t)-1;
+  size_t r = frame_next_code(p, eq + 2, end);
+  if (r >= end || p[r] != '0') return (size_t)-1;
+  r = frame_next_code(p, q, end);
+  return r < end && p[r] == '{' ? r : (size_t)-1;
+}
+/* Where control last leaves the scope whose text starts at i (just past its
+   `{`) other than through its close: a `break` or `continue` whose loop or
+   switch is outside it -- the position of the last one, 0 for none, or
+   (size_t)-1 for a `goto` anywhere in it. A pointer slot is cleared where its
+   scope closes, and such a jump passes the clear: the slot would keep its
+   object until the scope ran again or the function returned, where the root
+   it replaces was popped on the way out. A root past the last such jump is
+   never left that way (one before it is not yet set when the jump runs). (A
+   loop or switch counts as inside when its body is braced; an unbraced one
+   is taken as outside, which keeps the root. A block's closing jump,
+   frame_jump_trailing, has the clear put before it.) lo: where the function's
+   text starts. One pass a scope, whatever the number of roots in it. */
+static size_t frame_scope_last_jump(const char *p, size_t lo, size_t i, size_t end) {
+  enum { JMAX = 64 };
+  int depth = 0, nb = 0, body[JMAX];
+  unsigned char sw[JMAX];
+  size_t pend = (size_t)-1, last = 0; unsigned char pend_sw = 0;   /* where the next loop body's `{` opens */
+  while (i < end) {
+    size_t j = frame_skip_noncode(p, i, end);
+    if (j != i) { i = j; continue; }
+    char c = p[i];
+    if (c == '{') {
+      depth++;
+      if (i == pend) { if (nb == JMAX) return (size_t)-1; body[nb] = depth; sw[nb++] = pend_sw; }
+      i++; continue;
+    }
+    if (c == '}') {
+      if (nb && body[nb - 1] == depth) nb--;
+      if (--depth < 0) return last;
+      i++; continue;
+    }
+    if (!frame_idch(c)) { i++; continue; }
+    size_t k = i;
+    while (k < end && frame_idch(p[k])) k++;
+    size_t n = k - i;
+#define FJ_IS(w) (n == sizeof(w) - 1 && !strncmp(p + i, w, n))
+    if (FJ_IS("goto")) return (size_t)-1;
+    int out = FJ_IS("break") && !nb;
+    if (FJ_IS("continue")) {
+      int inloop = 0;
+      for (int q = 0; q < nb; q++) if (!sw[q]) inloop = 1;
+      out = !inloop;
+    }
+    if (out && !(depth == 0 && frame_jump_trailing(p, lo, i, k, end))) last = i;
+    if (FJ_IS("for") || FJ_IS("while") || FJ_IS("switch") || FJ_IS("do")) {
+      size_t q = frame_body_open(p, i, k, end);
+      if (q != (size_t)-1) { pend = q; pend_sw = FJ_IS("switch"); }
+    }
+#undef FJ_IS
+    i = k;
+  }
+  return last;
 }
 
 #define FRAME_DEPTH_MAX 1024
@@ -7273,7 +7479,19 @@ static void line_map_reanchor(Buf *b) {
 }
 
 enum { GC_NO_FRAME, GC_FRAME, GC_FRAME_WITH_CONTEXT };
-static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const char *site, int context) {
+/* ptr_slots: a pointer temporary's root below the top scope may take a slot
+   (frame_ptr_convertible) -- only in a frame the function builds anyway: a
+   frame those slots alone would make is set up on every call, where the
+   roots it replaces were pushed only on the paths that reach them. And the
+   frame is zeroed in full on every call, so a slot past the ones the
+   function's own values need (base_peak) is a cost every call pays: it is
+   taken only for a root inside a loop the function runs on every call
+   (one under no `if`, `else` or `case` arm, nor in an operand of a `?:`,
+   `&&` or `||`), whose push and pop it saves on
+   every pass. A function whose frame grows keeps its other roots
+   (ptr_slots 3), and one whose frame grows with no such loop slot keeps
+   them all. (ptr_slots 2: a dry run that answers base_peak.) */
+static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, int context, int ptr_slots) {
   /* the frame is decided by the function's text: its marks go first */
   if (ins >= b->len) return 0;
   const char *p = b->p;
@@ -7283,10 +7501,40 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   int any = 0;
   for (int i = 0; i < ts.n; i++) if (frame_convertible(&ts.v[i])) { any = 1; break; }
   if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); return 0; }
+  int base_peak = ptr_slots == 1 || ptr_slots == 3 ? gc_frame_build_x(c, b, ins, site, context, 2) : 0;
 
   Buf nb; memset(&nb, 0, sizeof nb);
-  int depth = 1, wm = 0, peak = 0, np = 0;
+  int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0, nloop = 0;
   int saved[FRAME_DEPTH_MAX];
+  /* a pointer slot is cleared where its scope closes, so it names nothing
+     past the scope its root covered: a pass through a loop does not keep
+     the last pass's object through the next pass's allocations (one kept so
+     lives through a collection and is promoted). One clear a pass, as the
+     root it replaces was one push and one pop: the close of a pass comes
+     before the next pass opens. A statement expression, whose last
+     statement is its value, is cleared where it opens instead: its slot
+     keeps the last value it held until the expression runs again, the
+     slot's index is reused or the function returns (open_at: where each
+     open scope's text starts in nb; sexpr: a statement expression; pslot:
+     each slot's scope depth and index) */
+  size_t open_at[FRAME_DEPTH_MAX];
+  unsigned char sexpr[FRAME_DEPTH_MAX];
+  /* (inloop: the scope is the braced body of a loop the function runs on
+     every call, or inside one; every: the scope runs on every call -- a
+     plain block, a statement expression no `?:`, `&&` or `||` may skip
+     (frame_sexpr_conditional) or a `do { } while (0)` body in one that
+     does; open_src: where its `{` is; jlast: frame_scope_last_jump's
+     answer for it, once asked (jknown); trail_at: its closing
+     break/continue, the clear goes before; guarded: the scope is a setjmp's
+     guarded arm or inside one -- a longjmp leaves it from any call, past
+     the clear, where the landing's reset of the root count drops the root:
+     a root there stays a root) */
+  unsigned char inloop[FRAME_DEPTH_MAX], every[FRAME_DEPTH_MAX], jknown[FRAME_DEPTH_MAX], guarded[FRAME_DEPTH_MAX];
+  size_t open_src[FRAME_DEPTH_MAX], jlast[FRAME_DEPTH_MAX], trail_at[FRAME_DEPTH_MAX];
+  size_t loop_open = (size_t)-1, once_open = (size_t)-1;   /* where the next loop body's (a once-run `do` body's) `{` is */
+  size_t guard_open = (size_t)-1;   /* where the next setjmp-guarded arm's `{` is */
+  inloop[1] = 0; every[1] = 1; guarded[1] = 0;
+  int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;
 #define GCF_FLUSH(to) do { \
     if (!nb.cap) buf_reserve(&nb, (end - ins) + 256); \
@@ -7298,9 +7546,45 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
     char c = p[i];
     if (c == '{') {
       if (depth < FRAME_DEPTH_MAX) saved[depth] = wm;
-      depth++; i++; continue;
+      depth++;
+      if (ptr_slots && depth < FRAME_DEPTH_MAX) {
+        GCF_FLUSH(i + 1); raw = i + 1;
+        open_at[depth] = nb.len;
+        size_t q = i;
+        while (q > ins && (p[q-1] == ' ' || p[q-1] == '\n' || p[q-1] == '\t')) q--;
+        sexpr[depth] = q > ins && p[q-1] == '(';
+        size_t pb = frame_prev_code(p, ins, i);
+        char pc = pb > ins ? p[pb - 1] : ';';
+        int isloop = i == loop_open;
+        every[depth] = !isloop && every[depth - 1] &&
+                       (i == once_open || pc == ';' || pc == '{' || pc == '}' ||
+                        (pc == '(' && !frame_sexpr_conditional(p, ins, pb - 1)));
+        inloop[depth] = inloop[depth - 1] || (isloop && every[depth - 1]);
+        open_src[depth] = i; jknown[depth] = 0; trail_at[depth] = (size_t)-1;
+        guarded[depth] = guarded[depth - 1] || i == guard_open;
+      }
+      i++; continue;
     }
     if (c == '}') {
+      if (npslot && pslot[2 * (npslot - 1)] == depth) {
+        Buf cl; memset(&cl, 0, sizeof cl);
+        for (; npslot && pslot[2 * (npslot - 1)] == depth; npslot--)
+          buf_printf(&cl, " _gcf.v[%d] = SP_GC_SLOT_PTR(NULL);", pslot[2 * (npslot - 1) + 1]);
+        if (!sexpr[depth]) {
+          /* (before the block's closing break/continue, where it has one) */
+          size_t at = trail_at[depth] != (size_t)-1 && trail_at[depth] >= raw ? trail_at[depth] : i;
+          GCF_FLUSH(at); raw = at;
+          buf_puts(&nb, cl.p + 1); buf_puts(&nb, " ");
+        }
+        else {
+          GCF_FLUSH(i); raw = i;
+          buf_reserve(&nb, cl.len);
+          memmove(nb.p + open_at[depth] + cl.len, nb.p + open_at[depth], nb.len - open_at[depth] + 1);
+          memcpy(nb.p + open_at[depth], cl.p, cl.len);
+          nb.len += cl.len;
+        }
+        free(cl.p);
+      }
       depth--;
       /* past the bound the slots are simply not shared, which is still right */
       if (depth >= 1 && depth < FRAME_DEPTH_MAX) wm = saved[depth];
@@ -7321,6 +7605,32 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
         GCF_FLUSH(i);
         if (nb.len && nb.p[nb.len-1] == ' ') nb.len--;
         i = m + tl + 2; raw = i; continue;
+      }
+      /* a pointer temporary's root below the top scope: a slot of the
+         frame holds a copy of it until the scope closes, where the root
+         was a push and a pop at every pass through the scope */
+      size_t ptl = n == 10 ? frame_temp_len(p + m, end - m) : 0;
+      int take = (ptr_slots == 1 || ptr_slots == 3) && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
+                 p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
+                 (inloop[depth] || (ptr_slots == 1 && wm < base_peak)) &&
+                 frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0));
+      if (take && guarded[depth]) take = 0;
+      if (take && !sexpr[depth]) {
+        if (!jknown[depth]) { jlast[depth] = frame_scope_last_jump(p, ins, open_src[depth] + 1, end); jknown[depth] = 1; }
+        take = jlast[depth] < i;
+      }
+      if (take) {
+        GCF_FLUSH(i);
+        nptr++;
+        if (inloop[depth]) nloop++;
+        int slot = wm++;
+        if (wm > peak) peak = wm;
+        if (npslot == cpslot) { cpslot = cpslot ? cpslot * 2 : 16; pslot = sp_xrealloc(pslot, (size_t)cpslot * 2 * sizeof(int)); }
+        pslot[2 * npslot] = depth; pslot[2 * npslot + 1] = slot; npslot++;
+        buf_printf(&nb, "_gcf.v[%d] = SP_GC_SLOT_PTR(", slot);
+        buf_putn(&nb, p + m, ptl);
+        buf_puts(&nb, ");");
+        i = m + ptl + 2; raw = i; continue;
       }
       if (depth == 1) {
         size_t q = m; int pd = 1;
@@ -7351,26 +7661,44 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
         size_t r = nb.len;
         while (r > 0 && nb.p[r-1] == ' ') r--;
         if (r >= 8 && !strncmp(nb.p + r - 8, "sp_RbVal", 8)) nb.len = r - 8;
-        t->slot = wm++;
+        t->slot = wm++; nval++;
         if (wm > peak) peak = wm;
         size_t a = k;
         while (a < end && p[a] == ' ') a++;
         if (a < end && p[a] == ';') buf_puts(&nb, "(void)");
       }
-      else if (t->slot < 0) { t->slot = wm++; if (wm > peak) peak = wm; }
+      else if (t->slot < 0) { t->slot = wm++; nval++; if (wm > peak) peak = wm; }
       buf_printf(&nb, "_gcf.v[%d]", t->slot);
       i = k; raw = i; continue;
     }
+    /* (a loop's body to come; a block's closing break/continue) */
+    if ((ptr_slots == 1 || ptr_slots == 3) && depth < FRAME_DEPTH_MAX) {
+      int isdo = n == 2 && !strncmp(p + i, "do", 2);
+      if ((n == 3 && !strncmp(p + i, "for", 3)) || (n == 5 && !strncmp(p + i, "while", 5)) || isdo) {
+        size_t q = frame_body_open(p, i, k, end);
+        if (q != (size_t)-1) { if (isdo && frame_do_once(p, q, end)) once_open = q; else loop_open = q; }
+      }
+      else if (((n == 5 && !strncmp(p + i, "break", 5)) || (n == 8 && !strncmp(p + i, "continue", 8))) &&
+               frame_jump_trailing(p, ins, i, k, end))
+        trail_at[depth] = i;
+      else if (n == 6 && !strncmp(p + i, "setjmp", 6) && k < end && p[k] == '(') {
+        size_t q = frame_setjmp_arm(p, k + 1, end);
+        if (q != (size_t)-1) guard_open = q;
+      }
+    }
     i = k;
   }
-  free(ts.v); free(ts.h);
+  free(ts.v); free(ts.h); free(pslot);
+  if (ptr_slots == 2) { free(nb.p); return peak; }
+  if (nptr && !nval && !np) { free(nb.p); return gc_frame_build_x(c, b, ins, site, context, 0); }
+  if (nptr && peak > base_peak && (ptr_slots == 1 || !nloop)) { free(nb.p); return gc_frame_build_x(c, b, ins, site, context, nloop ? 3 : 0); }
   if (peak == 0 && np == 0) { free(nb.p); return 0; }
   GCF_FLUSH(end);
 #undef GCF_FLUSH
   if (!decide_fn("root-frame", site, NULL)) { free(nb.p); return 0; }
   if (context && !decide_fn("root-context", site, NULL)) {
     free(nb.p);
-    return gc_frame_build_with_context(c, b, ins, site, 0);
+    return gc_frame_build_x(c, b, ins, site, 0, ptr_slots);
   }
   /* b is the whole program's text so far, the function its tail: the
      frame replaces the tail in place, not by copying the program */
@@ -7383,6 +7711,9 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   buf_putn(b, nb.p ? nb.p : "", nb.len);
   free(nb.p);
   return context ? GC_FRAME_WITH_CONTEXT : GC_FRAME;
+}
+static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const char *site, int context) {
+  return gc_frame_build_x(c, b, ins, site, context, 1);
 }
 static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
   gc_frame_build_with_context(c, b, ins, site, 0);

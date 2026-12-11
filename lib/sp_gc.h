@@ -171,6 +171,13 @@ static inline void sp_gc_cleanup(int *p) { sp_gc_nroots = *p; }
    `{ sp_gc_frame_hdr h; sp_RbVal v[nv]; void **p[np]; }`, either array
    omitted when its count is 0. */
 typedef struct { int nv; int np; } sp_gc_frame_hdr;
+/* A frame slot holding a copy of a pointer temporary whose root it
+   replaces (gc_frame_build): the temporary is set once, where it is
+   declared, so the copy names its object for as long as the temporary's
+   scope lasts, and the slot marks it as the pointer root did (sp_gc_mark,
+   which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
+   scope opens and closes. */
+#define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))

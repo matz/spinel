@@ -1770,8 +1770,12 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(grep -oE '\(lv_B[0-9]*_[A-Za-z0-9_]*_pt\)->iv_x' "$$tmp/oae.c" | sort -u | wc -l | tr -d ' ')" = 3 ] || { echo "infer-test: FAIL (an each, reverse_each or each_with_index walk over an array of one class bound its parameter boxed)"; ok=0; }; \
 	$(SPINEL) test/dispatch_fact_arms.rb -c --no-line-map -o "$$tmp/dfa.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dispatch_fact_arms: -c)"; ok=0; }; \
 	grep -qE -- '->cls_id\) \{ case [0-9]+: \{ _t[0-9]+ = sp_Bcf_score\([^}]*\} case [0-9]+: \{ _t[0-9]+ = sp_TLearner_score\(' "$$tmp/dfa.c" || { echo "infer-test: FAIL (a dispatch on a base-held object took an arm for the base, whose objects never reach it)"; ok=0; }; \
-	grep -qE -- '->cls_id\) \{ case [0-9]+: \{ _t[0-9]+ = sp_Late_score\([^}]*\} default: sp_cold_path\(\); switch \(' "$$tmp/dfa.c" || { echo "infer-test: FAIL (a dispatch whose one reaching class has its arm kept the other classes' arms on its hot path)"; ok=0; }; \
+	grep -qE -- '->cls_id\) \{ case [0-9]+: \{ _t[0-9]+ = sp_Late_score\([^}]*\} default: sp_cold_path\(\); (switch \(|\{ sp_Model \*_t[0-9]+ = \(sp_Model \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_)' "$$tmp/dfa.c" || { echo "infer-test: FAIL (a dispatch whose one reaching class has its arm kept the other classes' arms on its hot path)"; ok=0; }; \
 	grep -qE -- '->cls_id\) \{ case [0-9]+: \{ _t[0-9]+ = sp_Model_score\([^}]*\} case [0-9]+: \{ _t[0-9]+ = sp_Bcf_score\([^}]*\} case [0-9]+: \{ _t[0-9]+ = sp_Bcf__sg' "$$tmp/dfa.c" || { echo "infer-test: FAIL (a dispatch the base's own objects reach lost the base's arm, or kept a class that never reaches it)"; ok=0; }; \
+	$(SPINEL) test/typed_dispatch_cold_shared.rb -c --no-line-map -o "$$tmp/tdc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (typed_dispatch_cold_shared: -c)"; ok=0; }; \
+	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | wc -l | tr -d ' ')" = 4 ] && \
+	[ "$$(grep -oE 'sp_cold_path\(\); \{ sp_Shape \*_t[0-9]+ = \(sp_Shape \*\)\([^)]*\); sp_int _t[0-9]+ = sp_pd_[0-9a-f_]+\(' "$$tmp/tdc.c" | grep -oE 'sp_pd_[0-9a-f_]+' | sort -u | wc -l | tr -d ' ')" = 1 ] && \
+	! grep -q 'sp_cold_path(); switch' "$$tmp/tdc.c" || { echo "infer-test: FAIL (each call on a base-held object wrote its own cold switch over the other classes below the base, where the sites share one, written once as a function)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (1 of 2)"; else exit 1; fi
 infer-test-2: $(SPINEL) $(SP_RT_LIB)
@@ -3118,6 +3122,19 @@ NULLABLE_ELEM_DAG_LIMIT ?= 2.5
 # deduplication in SrcWalk, array_src_walk revisits each callee 16^N times in
 # check and apply passes; with VoMemo the ratio stays linear.
 SRC_WALK_DAG_LIMIT ?= 2.2
+# N copies of a chain of container reads ending in a send of the last
+# (test/scale/send_container_chain.sh), compiled at N=12 and N=24. The search
+# for a computed name (container_read_holds_computed_at) met each container
+# again by every write of the local that reads it: 13 s at 20 copies, 192 s at
+# 30. With each container searched once per query (g_crh_seen) the work is
+# linear in the copies.
+SEND_CONTAINER_CHAIN_LIMIT ?= 2.6
+# N distinct chains of container reads and N sends through copies of one chain
+# (test/scale/send_container_fanout.sh), compiled at N=50 and N=100. Each send
+# searched every container and each search walked every write, so the compile
+# grew as the cube of N (26 s at 100); the answer for a container is kept for
+# the pass.
+SEND_CONTAINER_FANOUT_LIMIT ?= 3.0
 # N receiver uses of a constant that aliases a class, among N classes of other
 # code (test/scale/alias_receivers.sh), compiled at 400 and 800 uses. Each use
 # asks the load record for the class its node names (const_node_class_index).
@@ -3532,6 +3549,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen src_walk_dag 2 swd2.rb; gen src_walk_dag 4 swd4.rb; \
 	swda=$$(sw -c -o "$$tmp/swd2.c" "$$tmp/swd2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	swdb=$$(sw -c -o "$$tmp/swd4.c" "$$tmp/swd4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen send_container_chain 12 scc12.rb; gen send_container_chain 24 scc24.rb; \
+	scca=$$(sw -c -o "$$tmp/scc12.c" "$$tmp/scc12.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	sccb=$$(sw -c -o "$$tmp/scc24.c" "$$tmp/scc24.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen send_container_fanout 50 scf50.rb; gen send_container_fanout 100 scf100.rb; \
+	scfa=$$(sw -c -o "$$tmp/scf50.c" "$$tmp/scf50.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	scfb=$$(sw -c -o "$$tmp/scf100.c" "$$tmp/scf100.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen ie_forward_chain 2 f2.rb; gen ie_forward_chain 4 f4.rb; \
 	fa=$$(sw -c -o "$$tmp/f2.c" "$$tmp/f2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	fb=$$(sw -c -o "$$tmp/f4.c" "$$tmp/f4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3741,6 +3764,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$swda" -v b="$$swdb" -v lim="$(SRC_WALK_DAG_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: the container-source widening walk through 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (SrcWalk revisited nodes exponentially across paths: see VoMemo)"; exit 1; }; \
+	awk -v a="$$scca" -v b="$$sccb" -v lim="$(SEND_CONTAINER_CHAIN_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: the search for a computed send name at 2x the container chains is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the search for a computed name searched a container once per path to it: see g_crh_seen)"; exit 1; }; \
+	awk -v a="$$scfa" -v b="$$scfb" -v lim="$(SEND_CONTAINER_FANOUT_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: the search for a computed send name at 2x the fanned-out container chains is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the search for a computed name walked every container again for each send: see container_read_holds_computed)"; exit 1; }; \
 	awk -v a="$$xa" -v b="$$xb" -v lim="$(SPLICES_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: splice work at 2x the splices is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a splice or a class_eval graft rescanned the program: see host_splice, lower_span and SceConsts)"; exit 1; }; \

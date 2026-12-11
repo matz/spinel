@@ -3447,7 +3447,7 @@ void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, i
    lists by rank in every class)? A `K.new` is an instance of K itself. */
 static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   ClassInfo *ci = &c->classes[cid];
-  if (ci->is_value_type || ci->is_struct || class_is_exc_subclass(c, cid)) return 0;
+  if (ci->is_value_type || ci->is_struct) return 0;
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && is_new_name(nt_str(c->nt, recv, "name"))) {
     int r = nt_ref(c->nt, recv, "receiver");
     if (r >= 0 && nt_kind(c->nt, r) == NK_ConstantReadNode && const_node_class_index(c, r) == cid &&
@@ -3465,6 +3465,12 @@ static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   }
   free(base);
   return mixed;
+}
+
+/* The class id the exception that the C pointer text `p` holds is of
+   (sp_exc_user_cls_id): an exception's cls_id field is not its class's. */
+void emit_exc_user_cls_id(const char *p, Buf *b) {
+  buf_printf(b, "sp_exc_user_cls_id(sp_box_obj((void *)%s, SP_BUILTIN_EXCEPTION))", p);
 }
 
 /* A presence flag is read after allocating the result Array, so its receiver
@@ -3498,7 +3504,11 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
         if (comp_ivar_on(&c->classes[d], j, IVS_INST)) reads |= ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1;
     }
     buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b);
-    buf_printf(b, "; int _t%dc = _t%d->cls_id;", tro, tro);
+    /* (an exception's own class is the one its name keys to) */
+    if (class_is_exc_subclass(c, ivcid))
+      { char xp[24]; snprintf(xp, sizeof xp, "_t%d", tro);
+        buf_printf(b, "; int _t%dc = ", tro); emit_exc_user_cls_id(xp, b); buf_puts(b, ";"); }
+    else buf_printf(b, "; int _t%dc = _t%d->cls_id;", tro, tro);
     if (reads) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
     buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); switch (_t%dc) {", tia, tia, tro);
     char an[32]; snprintf(an, sizeof an, "_t%d", tia);
@@ -3561,7 +3571,12 @@ static void ivar_remove_oint_result(Compiler *c, int id, TyKind t, int tv, Buf *
   else if (id >= 0 && repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tv);
   else buf_printf(b, "%s(_t%d); })", oint_arg(t), tv);
 }
-void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, const char *sym, Buf *b) {
+/* (the receiver is node recv, or with `held` the C pointer text of one a
+   poly arm already holds) */
+static void ivar_remove_recv(Compiler *c, int recv, const char *held, Buf *b) {
+  if (held) buf_puts(b, held); else emit_expr(c, recv, b);
+}
+void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, TyKind rt, int cid, const char *sym, Buf *b) {
   int val = comp_ty_value_obj(c, rt);
   int kind = val ? 2 : ivar_set_kind(c, cid, sym);
   int iv = comp_ivar_index(&c->classes[cid], sym);
@@ -3573,12 +3588,12 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, 
       int to = ++g_tmp, tv = ++g_tmp;
       char objp[40]; snprintf(objp, sizeof objp, "_t%d->", to);
       char bt[320]; ivar_nilbit_test(c, cid, iv, objp, bt, sizeof bt);
-      buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, to); emit_expr(c, recv, b);
+      buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, to); ivar_remove_recv(c, recv, held, b);
       buf_printf(b, "; %s _t%d = ((%s){ _t%d->iv_%s, (%s) != 0 }); ", oint_ctype(t), tv, oint_ctype(t), to, iv_c(sym + 1), bt);
       ivar_remove_oint_result(c, id, t, tv, b);
       return;
     }
-    buf_puts(b, "("); emit_expr(c, recv, b);
+    buf_puts(b, "("); ivar_remove_recv(c, recv, held, b);
     buf_printf(b, ")%siv_%s", val ? "." : "->", iv_c(sym + 1));
     return;
   }
@@ -3587,7 +3602,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, 
   char obj[32], ex[160], tb[256];
   snprintf(obj, sizeof obj, "_t%d", tr);
   snprintf(ex, sizeof ex, "_t%d->iv_%s", tr, iv_c(sym + 1));
-  buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tr); emit_expr(c, recv, b); buf_puts(b, "; ");
+  buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tr); ivar_remove_recv(c, recv, held, b); buf_puts(b, "; ");
   emit_frozen_obj_guard(c, cid, obj, b);
   buf_printf(b, "if (!%s) sp_raise_cls(\"NameError\", \"instance variable %s not defined\"); ",
              ivar_set_test(c, cid, sym, ex, tb, sizeof tb), sym);

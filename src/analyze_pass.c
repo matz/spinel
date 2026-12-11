@@ -1580,6 +1580,9 @@ static int map_bang_with_index_local(Compiler *c, int id) {
   Scope *ls = rnm ? comp_scope_of(c, arr) : NULL;
   LocalVar *lv = ls ? scope_local(ls, rnm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return -1;
+  /* (a boxed local's Array takes the values as a map! block's do: the
+     Enumerator's with_index stores them through the box, sp_enum_bang_new) */
+  if (lv->type == TY_POLY) return arr;
   return local_writes_all_fresh(c, ls, rnm) ? arr : -1;
 }
 

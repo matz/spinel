@@ -387,24 +387,37 @@ int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
    user answers and left the builtin one unknown (#5116). */
 static int an_bo_recv = -1;
 int an_builtin_reading(int recv) { return an_builtin_only && recv >= 0 && recv == an_bo_recv; }
+/* The mutators that leave a block they are given unused: insert, Array's
+   and String's (`__send__(n, *args, &b)` in a method_missing hands one on),
+   and pop, shift, clear, compact!, delete_at, flatten!, reverse!, rotate!,
+   shuffle! and slice! (Array's, and Hash's, String's and Queue's where they
+   have the name). They change the receiver, so a `&x` they leave unused
+   still converts by its to_proc, or raises TypeError, before anything
+   changes (builtin_ignores_block_at). */
+static int builtin_write_ignores_block(const char *nm) {
+  static const char *const names[] = { "insert", "pop", "shift", "clear", "compact!", "delete_at", "flatten!",
+    "reverse!", "rotate!", "shuffle!", "slice!", NULL };
+  for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
+  return 0;
+}
 /* The Array / Hash / String reads that leave a block they are given unused,
    so the call answers as it would without one, and the named divisions of
    the numeric classes, none of which takes a block (a builtin's Method
-   hands its block on to them: desugar_builtin_method_obj), and insert, Array's and
-   String's, which leaves it unused too (`__send__(n, *args, &b)` in a
-   method_missing hands one on). String's and Symbol's start_with? and
-   end_with? leave it unused as well, and so do the copies that run none:
-   compact, rotate, flatten, transpose, rehash, and Enumerable's lazy and
-   chain. */
+   hands its block on to them: desugar_builtin_method_obj), and the mutators
+   above. String's and Symbol's start_with? and end_with? leave it unused as
+   well, and so do the copies that run none: compact, rotate, flatten,
+   transpose, rehash, and Enumerable's lazy and chain, and assoc, rassoc,
+   sample, deconstruct and to_ary. */
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
     "start_with?", "end_with?",
     "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
+    "assoc", "rassoc", "sample", "deconstruct", "to_ary",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "insert", "to_s", "inspect", "digits", "to_r", NULL };
+    "to_s", "inspect", "digits", "to_r", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
-  return 0;
+  return builtin_write_ignores_block(nm);
 }
 
 /* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
@@ -430,12 +443,12 @@ int call_block_arg_callable(Compiler *c, int id) {
   TyKind bt = infer_type(c, bx);
   return bt == TY_PROC || bt == TY_NIL;
 }
-/* builtin_read_ignores_block at call id: insert, which stores its
-   arguments, drops a `&x` only where x is a Proc or nil
+/* builtin_read_ignores_block at call id: a mutator (insert, pop, ...:
+   builtin_write_ignores_block) drops a `&x` only where x is a Proc or nil
    (call_block_arg_callable), so another value raises at the call before
-   anything is stored. */
+   the receiver changes. */
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm) {
-  return builtin_read_ignores_block(nm) && (!sp_streq(nm, "insert") || call_block_arg_callable(c, id));
+  return builtin_read_ignores_block(nm) && (!builtin_write_ignores_block(nm) || call_block_arg_callable(c, id));
 }
 
 /* `recv.take(n, &b)`: the call hands on a block the builtin leaves unused.
@@ -464,8 +477,8 @@ int call_ignored_block_drops(Compiler *c, int id) {
   int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   /* (a local of another type converts by its to_proc, or raises TypeError,
-     before the builtin runs; the method's own `&b` is a Proc or nil. insert
-     stores its arguments, so it needs that of each caller too) */
+     before the builtin runs; the method's own `&b` is a Proc or nil. A
+     mutator changes its receiver, so it needs that of each caller too) */
   if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode) {
     TyKind bt = infer_type(c, bx);
     const Scope *bs = comp_scope_of(c, bx);
@@ -473,7 +486,7 @@ int call_ignored_block_drops(Compiler *c, int id) {
     int own = bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn) && !an_block_param_written(c, bs, bn);
     if (bt != TY_PROC && bt != TY_NIL && !own) return 0;
   }
-  if (sp_streq(name, "insert") && !call_block_arg_callable(c, id)) return 0;
+  if (builtin_write_ignores_block(name) && !call_block_arg_callable(c, id)) return 0;
   if (comp_name_answered(c, name, 0)) return 0;
   return call_block_reaches_no_method_missing(c, id);
 }
@@ -8907,6 +8920,11 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       { *out = TY_POLY; return 1; }
     }
   }
+  /* remove_instance_variable on a POLY receiver: the value the class that
+     holds the ivar removed, boxed (emit_poly_ivar_remove) */
+  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
+      is_ivar_remove_name(name) && argc == 1 && nt_ref(nt, id, "block") < 0 && nt_is_str_or_sym_kind(nt_kind(nt, argv[0])))
+    { *out = TY_POLY; return 1; }
   /* instance_variable_defined? and instance_variables on a POLY receiver:
      answered per class, a bare Object from its own table */
   if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
@@ -8980,6 +8998,10 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
      its answer. */
   if (recv >= 0 && argc >= 1 && sp_streq(name, "bind_call") &&
       class_value_instance_method_sym(c, recv))
+    { *out = TY_POLY; return 1; }
+  /* ...and its bind (emit_bind_held): a Method, boxed (no one target to type it by) */
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && sp_streq(name, "bind") && an_program_builds_methods(c) &&
+      !an_user_defines_method(c, name))
     { *out = TY_POLY; return 1; }
   /* ...and on a boxed UnboundMethod (emit_bind_call_held): whichever method it holds answers, boxed */
   if (recv >= 0 && argc >= 1 && rt == TY_POLY && sp_streq(name, "bind_call") && an_program_builds_methods(c) &&
@@ -11177,11 +11199,24 @@ int an_rational_operand_own_conv(Compiler *c, TyKind t) {
   return ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0;
 }
 
+/* A Kernel#Rational operand of a type that is no number Rational takes: not
+   a number, a String, nil or a Time (Time#to_r), such as a Symbol, an Array,
+   a Range, true or one of the program's objects, while the program cannot
+   convert one itself (an_rational_conv_maybe). One is CRuby's TypeError, or
+   nil under exception: false. */
+int an_rational_operand_no_number(Compiler *c, TyKind t) {
+  if (ty_is_untyped(t) || ty_is_nil_or_void(t) || ty_is_numeric(t) || t == TY_STRING || t == TY_RATIONAL ||
+      t == TY_COMPLEX || t == TY_TIME)
+    return 0;
+  return !an_rational_conv_maybe(c);
+}
+
 /* Complex(x, exception: false) or Rational(x, exception: false) can answer
    nil: a String x, or a nil, boxed or nullable numeric x beside a keyword
    argument (#3893); a Boolean x, or one that is no number, answers nil under
-   Complex too; an object of the program's classes, whose #to_r or #to_int
-   may fail or be missing, under Rational (an_rational_operand_own_conv). */
+   Complex too, and an x that is no number under Rational, as does an
+   object of the program's classes, whose #to_r or #to_int may fail or be
+   missing (an_rational_operand_own_conv). */
 static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char *name, const int *argv) {
   TyKind a0 = infer_type(c, argv[0]);
   if (a0 == TY_STRING) return 1;
@@ -11189,6 +11224,7 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
+  if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
 }
 

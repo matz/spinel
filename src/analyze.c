@@ -3527,6 +3527,26 @@ int an_blockless_bang_enum_name(const char *nm) {
     if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+/* Is blockless call id (map!, select!, ...: an_blockless_bang_enum_name) the
+   receiver of a `.with_index { }`, `.with_index(n) { }`, `.each { }` or
+   `.size` written on it? On a boxed receiver only these make the
+   Enumerator (sp_enum_bang_new); another use raises NoMethodError. A
+   boxed Hash's transform_values and transform_keys have a form of their
+   own (sp_poly_as_pp_hash) and are left out. */
+int an_bang_enum_consumed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || strncmp(nm, "transform_", 10) == 0) return 0;
+  int p = comp_recv_parent(c, id);
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
+  const char *pn = nt_str(nt, p, "name");
+  int blk = nt_ref(nt, p, "block"), argc = 0;
+  call_args(nt, p, &argc);
+  int lit = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+  if (pn && sp_streq(pn, "with_index")) return lit && argc <= 1;
+  if (pn && sp_streq(pn, "each")) return lit && argc == 0;
+  return pn && sp_streq(pn, "size") && blk < 0 && argc == 0;
+}
 /* Is call id a chunk_while or slice_when with no block on a builtin
    collection (an Array, a Hash, a Range, an Enumerator) or on a boxed value
    no program class answers the name for? Both make their block a Proc
@@ -3889,10 +3909,54 @@ static void mark_env_captures(Compiler *c) {
   }
 }
 
+/* The nodes of a block's body, walked once and sorted (mark_proc_captures): whether the body holds a node is a
+   binary search, where it was a walk of the body per question -- per proc, per name it captures, per block
+   that binds the name. A common block parameter name (`v`, `x`) over a large program made those walks some
+   7% of its analysis. */
+typedef struct { int *v; int n, cap; } McBody;
+static NtWalkAction mc_body_collect(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  McBody *s = ud;
+  SP_VEC_ENSURE(s->v, s->cap, s->n + 1, 64);
+  s->v[s->n++] = id;
+  return NT_WALK_CONTINUE;
+}
+static int mc_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* Does the body rooted at `root` hold node `target` (nt_subtree_contains)? `bidx` maps a root to its entry in
+   `bodies` (-1: not walked yet), for the `nroots` roots the table had. */
+static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx, int nroots,
+                            McBody **bodies, int *nbodies, int *capbodies) {
+  if (target < 0) return 0;
+  if (root < 0 || root >= nroots) return nt_subtree_contains(nt, root, target);
+  if (bidx[root] < 0) {
+    SP_VEC_ENSURE(*bodies, *capbodies, *nbodies + 1, 16);
+    McBody *nb = &(*bodies)[*nbodies];
+    memset(nb, 0, sizeof *nb);
+    nt_walk_preorder(nt, root, mc_body_collect, nb);
+    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), mc_int_cmp);
+    bidx[root] = (*nbodies)++;
+  }
+  const McBody *b = &(*bodies)[bidx[root]];
+  int lo = 0, hi = b->n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (b->v[mid] < target) lo = mid + 1; else hi = mid;
+  }
+  return lo < b->n && b->v[lo] == target;
+}
+
 void mark_proc_captures(Compiler *c) {
   const NodeTable *nt = c->nt;
   char *inproc = (char *)calloc((size_t)nt->count, 1);
   if (!inproc) return;
+  /* (each block body the binding-site walk below asks about, walked once: mc_body_contains) */
+  int mc_nroots = nt->count, mc_nbodies = 0, mc_capbodies = 0;
+  int *mc_bidx = sp_xmalloc(sizeof(int) * (size_t)(mc_nroots ? mc_nroots : 1));
+  for (int i = 0; i < mc_nroots; i++) mc_bidx[i] = -1;
+  McBody *mc_bodies = NULL;
   for (int id = 0; id < nt->count; id++)
     if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) {
       int body = a_proc_body(c, id); if (body >= 0) a_mark_subtree(c, body, inproc); }
@@ -4114,7 +4178,9 @@ void mark_proc_captures(Compiler *c) {
           for (int k = 0; k < qnn && !has; k++) if (sp_streq(qnames[k], nm)) has = 1;
           if (!has) continue;
           int qb = a_proc_body(c, q);
-          if (qb >= 0 && nt_subtree_contains(nt, qb, id)) { owned_q = 1; shadow = !q_is_proc; }
+          if (qb >= 0 && mc_body_contains(nt, qb, id, mc_bidx, mc_nroots, &mc_bodies, &mc_nbodies, &mc_capbodies)) {
+            owned_q = 1; shadow = !q_is_proc;
+          }
         }
         if (owned_q) owned = 1;
       }
@@ -4171,6 +4237,8 @@ void mark_proc_captures(Compiler *c) {
   }
   free(procof);
   free(inproc); free(wl); free(ql); free(qproc);
+  for (int i = 0; i < mc_nbodies; i++) free(mc_bodies[i].v);
+  free(mc_bodies); free(mc_bidx);
   mp_free(&wix); mp_free(&qix);
   mark_env_captures(c);
 }
@@ -15965,19 +16033,12 @@ static int desugar_kernel_recv(Compiler *c) {
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */
     if (nt_int(nt, id, "rt_probe", 0)) continue;
-    nt_node_set_ref(nt, id, "receiver", -1);
-    nt_node_set_int(nt, id, "kernel_mod_call", 1);
+    nt_set_kernel_fn_call(nt, id);
     /* the constant leaves the program with it: orphaned but still a
        ConstantReadNode, it read as a use of Kernel as a value, and a boxed
        receiver's `io.gets` got an arm for `Kernel.gets`
        (desugar_class_value_builtin_cmethod) */
     nt_subtree_blank(nt, recv);
-    /* still Kernel's: a reopening's pass that gives a bare call self
-       (desugar_handle_reopen_self_recv) leaves it bare, and no method
-       the program defines of the name answers it (`def warn(m) =
-       Kernel.warn(m)` called itself) */
-    nt_node_set_int(nt, id, "kernel_recv", 1);
-    nt_mark_builtin_call(nt, id);
     changed = 1;
   }
   return changed;
@@ -17366,6 +17427,11 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                interposed. The fused block still answers the original source. */
             if (is_each_window(ern) && nt_str(nt, source, "enum_hop"))
               nt_node_set_int(nt, id, "enum_self_result", nt_ref(nt, source, "receiver"));
+            /* (a boxed receiver's `x.map!.each { }`: the block form's loop takes
+               a Hash's pairs, where the Enumerator's receiver check raises
+               NoMethodError, sp_poly_bang_recv_check) */
+            if ((sp_streq(ern, "map!") || sp_streq(ern, "collect!")) && infer_type(c, source) == TY_POLY)
+              nt_node_set_int(nt, id, "bang_each_recv", 1);
             nt_node_set_str(nt, id, "name", ern);
             nt_node_set_ref(nt, id, "receiver", source);
             int ira = nt_ref(nt, er, "arguments");
@@ -18964,10 +19030,16 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
     if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
   }
   if (!own) return 1;
+  const int *par = comp_parent_map(c);
   for (int id = 0; id < lc->n0; id++) {
     if (nt_kind(nt, id) != NK_ClassNode) continue;
     int cp = nt_ref(nt, id, "constant_path");
-    if (cp >= 0 && is_socket_constructor_class(key_name(c, cp))) return 0;
+    if (cp < 0 || !is_socket_constructor_class(key_name(c, cp))) continue;
+    /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */
+    int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
+    for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
+      if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
+    if (!nested) return 0;
   }
   return 1;
 }
@@ -42362,14 +42434,17 @@ static void desugar_begin_args(Compiler *c) {
 /* Does operand `a`, which runs before a diverging one, stay as a statement:
    it has an effect, may raise (subtree_may_raise: `p(MISSING, raise "x")`
    raises NameError, not the later raise), may leave by a return, break or
-   next (`p((c and return 5), raise "x")` returns 5) or never finish (a
-   loop), or holds a def, bare or inside parentheses, that runs and stays?
-   The value of one that does none of these is read by nobody and dropped. */
+   next (`p((c and return 5), raise "x")` returns 5) or run its begin again
+   by a retry, or never finish (a loop), or holds a def, bare or inside
+   parentheses, that runs and stays? The value of one that does none of
+   these is read by nobody and dropped. (A retry is asked by its kind, as
+   the loops are: an_subtree_has_local_jump also picks the ensure lowering,
+   where a retry is no jump of the kind it means.) */
 static int diverging_args_keep(Compiler *c, int a) {
+  static const NodeKind kept[] = { NK_RetryNode, NK_WhileNode, NK_UntilNode, NK_DefNode };
   const NodeTable *nt = c->nt;
   return subtree_has_side_effect(c, a) || subtree_may_raise(c, a) || an_subtree_has_local_jump(nt, a) ||
-         nt_subtree_has_kind(nt, a, NK_WhileNode) || nt_subtree_has_kind(nt, a, NK_UntilNode) ||
-         nt_subtree_has_kind(nt, a, NK_DefNode);
+         nt_subtree_has_any_kind(nt, a, kept, 4);
 }
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42380,7 +42455,7 @@ static void desugar_diverging_args(Compiler *c) {
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     for (int i = 0; i < n && k < 0; i++) {
       if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      if (cplan_value_diverges(c, av[i], -1, -1)) k = i;
+      if (cplan_kernel_diverges(c, av[i], -1, -1)) k = i;
     }
     if (k < 0) continue;
     int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
@@ -50043,8 +50118,26 @@ static int def_misses_class_value(Compiler *c, int d) {
 }
 /* (analyze_internal.h) */
 int an_defines_for_class_value(Compiler *c, const char *name) {
-  NT_FOREACH_KIND(c->nt, NK_DefNode, d)
-    if (nt_str(c->nt, d, "name") && sp_streq(nt_str(c->nt, d, "name"), name) && !def_misses_class_value(c, d)) return 1;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), name) && !def_misses_class_value(c, d)) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int nn = 0; const int *ns = nt_arr(nt, u, "names", &nn);
+    for (int i = 0; i < nn; i++) {
+      const char *un = nt_kind(nt, ns[i]) == NK_SymbolNode ? nt_str(nt, ns[i], "value") : NULL;
+      if (!un || sp_streq(un, name)) return 1;
+    }
+  }
+  for (int id = an_calls_named_first(c, "undef_method"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (!ac) return 1;
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *un = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+                       ak == NK_StringNode ? (nt_str(nt, av[i], "unescaped") ? nt_str(nt, av[i], "unescaped") : nt_str(nt, av[i], "content")) : NULL;
+      if (!un || sp_streq(un, name)) return 1;
+    }
+  }
   return 0;
 }
 static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
@@ -51344,6 +51437,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_user_match_operand", desugar_user_match_operand(c));    /* s =~ obj -> obj =~ s for a user =~ */
     ch |= AN_PASS("desugar_exception_super_new", desugar_exception_super_new(c));     /* super in self.exception past the program's -> self.new */
     ch |= AN_PASS("desugar_raise_own_exception", desugar_raise_own_exception(c));     /* raise K, m -> raise K.exception(m) (K's own self.exception) */
+    ch |= AN_PASS("desugar_concurrency_raise_class", desugar_concurrency_raise_class(c));     /* th.raise(K) -> th.raise(K.exception) */
     ch |= AN_PASS("desugar_exception_class_ctor", desugar_exception_class_ctor(c));   /* K.exception(a) -> K.new(a) */
     ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
     ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
@@ -54899,6 +54993,8 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
     ClassInfo *ci = &c->classes[d];
     /* `super` in the program's inspect runs the default one (depth -1) */
     if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
+    /* an exception's inspect shows its class and message, no ivar */
+    if (how == OBS_INSPECT && class_is_exc_subclass(c, d)) continue;
     ci->presence_observed |= OBS_SEEN;
     c->pres.seen = 1;
     /* a listing of the names reaches no value */
@@ -54915,6 +55011,11 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth) {
   if (how && (t == TY_POLY || t == TY_POLY_ARRAY)) c->pres.list_any = 1;
   if (ty_is_object(t)) an_presence_class(c, site, ty_object_class(t), how, depth);
+  /* an exception caught by a rescue is any of the program's exception classes */
+  else if (t == TY_EXCEPTION) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (class_is_exc_subclass(c, k)) an_presence_class(c, site, k, how, depth);
+  }
   else if (ty_is_obj_array(t)) an_presence_class(c, site, ty_obj_array_class(t), how, depth);
   else if (ty_is_array(t) && ty_is_object(ty_array_elem(t))) an_presence_type(c, site, ty_array_elem(t), how, depth);
   else if (ty_is_hash(t)) {
@@ -54973,6 +55074,23 @@ static void an_presence_recv(Compiler *c, int id, int how) {
   int n = 0; const int *ks = poly_recv_classes(c, id, &n);
   for (int i = 0; ks && i < n; i++) an_presence_class(c, id, ks[i], how, 0);
   if (how && (!ks || n == 0)) c->pres.list_any = 1;
+}
+/* A boxed removal of a literal name whose receiver's classes cannot be bounded
+   may reach any class that declares the ivar: each keeps its assigned flag
+   (is seen), so the removal can take the slot back (emit_poly_ivar_remove). */
+static void an_presence_remove_unbounded(Compiler *c, int id, int r, int a) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || a < 0) return;
+  TyKind rt = comp_ntype(c, r);
+  if (rt != TY_POLY && rt != TY_EXCEPTION) return;
+  int an = 0; const int *av = nt_arr(nt, a, "arguments", &an);
+  NodeKind k0 = an == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+  if (!nt_is_str_or_sym_kind(k0)) return;
+  int n = 0; const int *ks = rt == TY_POLY ? poly_recv_classes(c, id, &n) : NULL;
+  if (rt == TY_EXCEPTION || (ks && n > 0)) return;
+  const char *sym = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
+  for (int k = 0; sym && k < c->nclasses; k++)
+    if (comp_inst_ivar_index(&c->classes[k], sym) >= 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
 }
 /* Note every ivar the subtree under n writes as one whose writes no emitter
    marks assigned. */
@@ -55061,18 +55179,49 @@ static void an_presence_families(Compiler *c) {
   free(up);
 }
 /* Does format string s have a %p conversion (flags, width and precision
-   between the % and the p)? A NULL string may. */
+   between the % and the p, and `1$` argument numbers among them)? A NULL
+   string may. */
 static int an_format_may_inspect(const char *s) {
   if (!s) return 1;
   for (; *s; s++) {
     if (*s != '%') continue;
     s++;
-    while (*s && strchr("-+ 0#*.123456789", *s)) s++;
-    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789", *s)) s++; }
+    while (*s && strchr("-+ 0#*.123456789$", *s)) s++;
+    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789$", *s)) s++; }
     if (*s == 'p') return 1;
     if (!*s) break;
   }
   return 0;
+}
+/* Does literal format string s name its arguments (`%{a}`, `%<a>s`), so a
+   Hash argument is the values they read? */
+static int an_format_has_named(const char *s) {
+  for (; s && *s; s++)
+    if (*s == '%' && (s[1] == '{' || s[1] == '<')) return 1;
+  return 0;
+}
+/* The operands a format with no %p shows, observed as an inspect where a %s
+   shows one that is an Array or a Hash (its to_s is its inspect): v is one
+   operand, or with `list` String#%'s right-hand side, the argument list
+   (an Array's elements, or a Hash's values when the format names them). A
+   Hash argument of a named format is its values. format and String#% read
+   their operands here, so the two cannot differ. */
+static void an_format_shown(Compiler *c, int site, int v, int named, int list) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return;
+  NodeKind k = nt_kind(nt, v);
+  int hash = k == NK_HashNode || k == NK_KeywordHashNode;
+  if ((k == NK_ArrayNode && list) || (hash && named)) {
+    int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++)
+      an_format_shown(c, site, nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "value") : el[i], 0, 0);
+    return;
+  }
+  TyKind t = comp_ntype(c, v), e = TY_UNKNOWN;
+  if (list && ty_is_array(t)) e = ty_array_elem(t);
+  else if (named && ty_is_hash(t)) e = ty_hash_val(t);
+  else if (ty_is_array(t) || ty_is_hash(t)) e = t;
+  if (ty_is_array(e) || ty_is_hash(e)) an_presence_node(c, site, v, OBS_INSPECT);
 }
 static void an_presence_observe(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -55114,6 +55263,7 @@ static void an_presence_observe(Compiler *c, int id) {
        removal do not */
     else if (!is_inspect_name(nm)) an_presence_recv(c, id, is_ivar_list_name(nm) ? OBS_LIST : 0);
     else if (ac == 0) an_presence_recv(c, id, OBS_INSPECT);
+    if (is_ivar_remove_name(nm)) an_presence_remove_unbounded(c, id, r, a);
   }
   /* a format's %p is the operand's inspect: a format the analysis cannot
      read (not a literal) or one with a %p lists every operand */
@@ -55122,8 +55272,16 @@ static void an_presence_observe(Compiler *c, int id) {
     int pct = is_mod_operator(nm);
     int fmt = pct ? r : ac > 0 ? av[0] : -1;
     int lit = fmt >= 0 && nt_kind(nt, fmt) == NK_StringNode;
-    if (!lit || an_format_may_inspect(nt_str(nt, fmt, "content")))
+    int all = !lit || an_format_may_inspect(nt_str(nt, fmt, "content"));
+    /* a splatted argument list is the array's elements (sp_str_format_splat);
+       an Array or a Hash operand of a %s is its inspect */
+    if (all)
       for (int i = pct ? 0 : 1; i < ac; i++) an_presence_node(c, id, av[i], OBS_INSPECT);
+    else {
+      int named = an_format_has_named(nt_str(nt, fmt, "content"));
+      for (int i = pct ? 0 : 1; i < ac; i++) an_format_shown(c, id, av[i], named, pct);
+    }
+    if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
   }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {

@@ -13221,7 +13221,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
                text_diverges(txt) ||
                /* or a value that never comes (`(c and return 9; throw :t)`):
                   a throw's C value is a boxed nil the slot may not take */
-               cplan_value_diverges(c, node, g_ie_class_id, g_emitting_class_id);
+               cplan_kernel_diverges(c, node, g_ie_class_id, g_emitting_class_id);
   if (boxed && !raises) emit_unbox_text(c, g_ret_type, tmp.p ? full : "sp_box_nil()", b);
   else if (sp_streq(txt, "sp_box_nil()")) emit_ret_nil(c, g_ret_type, b);
   /* The unresolved-call gate's sp_raise_nomethod(...) is a side-effecting poly

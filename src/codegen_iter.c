@@ -3541,6 +3541,11 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     if (dbn >= 1 && dp0r) {
       int tw = ++g_tmp, ti2 = ++g_tmp;
       emit_indent(&sw, indent); buf_puts(&sw, "default: {\n");
+      /* (written `x.map!.each { }`: its Enumerator's receiver check) */
+      if (nt_int(nt, id, "bang_each_recv", 0)) {
+        emit_indent(&sw, indent + 1);
+        buf_printf(&sw, "sp_poly_bang_recv_check(_t%d, SPL(\"%s\"));\n", trecv, name);
+      }
       emit_indent(&sw, indent + 1);
       buf_printf(&sw, "sp_RbVal _t%d = sp_poly_arr_live_recv(_t%d, \"map!\"); SP_GC_ROOT_RBVAL(_t%d);\n",
                  tw, trecv, tw);
@@ -6680,6 +6685,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       int gx = nt_ref(nt, recv, "receiver");
       if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && gx >= 0 && repr_as_ty(c, gx) == TY_STRING) return 0;
     }
+    /* (nor `a.map!.with_index { }`: the block's values change the receiver,
+       which the expression path's sp_enum_with_index_kept applies) */
+    if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+        an_blockless_bang_enum_name(nt_str(nt, recv, "name")) && nt_ref(nt, recv, "receiver") >= 0 &&
+        repr_of(c, nt_ref(nt, recv, "receiver")).kind == RK_BOXED) return 0;
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);

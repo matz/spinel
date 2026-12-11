@@ -4194,8 +4194,12 @@ static int defined_operand(const NodeTable *nt, int pred) {
 int socket_table_path(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   int par = nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
-  return par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode && sp_streq(nt_str(nt, par, "name"), "Socket") &&
-         sp_feature_required("socket");
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || !sp_streq(nt_str(nt, par, "name"), "Socket") ||
+      !sp_feature_required("socket"))
+    return 0;
+  /* (a constant the program defines in Socket is its own, as
+     process_platform_path reads one) */
+  return !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v));
 }
 
 /* See compiler.h. */

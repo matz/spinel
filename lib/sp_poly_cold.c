@@ -5997,10 +5997,22 @@ static sp_EnumRunStep sp_ewo_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_R
   return SP_ENUM_RUN_YIELD;
 }
 
+/* A boxed receiver of an in-place call meth: an Array has the in-place
+   calls but transform_keys and transform_values, a Hash those and the
+   selecting ones; anything else raises NoMethodError */
+void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth) {
+  int hash = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id);
+  int ary = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id);
+  int hash_only = strncmp(meth, "transform_", 10) == 0;
+  int ary_only = !strcmp(meth, "map!") || !strcmp(meth, "collect!") || !strcmp(meth, "sort_by!");
+  if (!(ary && !hash_only) && !(hash && !ary_only)) sp_raise_nomethod(sp_nomethod_msg(meth, recv));
+}
+
 sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_STR(meth);
   int hash = recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id);
   int tk = strcmp(meth, "transform_keys") == 0, tv = strcmp(meth, "transform_values") == 0;
+  sp_poly_bang_recv_check(recv, meth);
   sp_PolyArray *items = sp_PolyArray_new(); SP_GC_ROOT(items);
   sp_int n = sp_poly_length(recv);
   for (sp_int i = 0; i < n; i++) {
@@ -7178,6 +7190,11 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i) {
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p;
         return sp_box_oint(sp_IntArray_delete_at_o(a, i));
+      }
+      case SP_BUILTIN_SYM_ARRAY: {
+        sp_IntArray *a = (sp_IntArray *)v.v.p;
+        sp_oint r = sp_IntArray_delete_at_o(a, i);
+        return r.nil ? sp_box_nil() : sp_box_sym((sp_sym)r.v);
       }
       case SP_BUILTIN_FLT_ARRAY: {
         sp_FloatArray *a = (sp_FloatArray *)v.v.p;
@@ -13798,9 +13815,23 @@ sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
   return n;
 }
+static int sp_enum_bang_name(const char *m) {
+  static const char *const names[] = { "map!", "collect!", "sort_by!", "select!", "filter!", "keep_if", "reject!", "delete_if" };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(m, names[i])) return 1;
+  return 0;
+}
+/* A frozen source raises before the block runs, as the method's each does */
+static void sp_enum_bang_frozen_check(sp_RbVal src) {
+  int is_hash = src.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(src.cls_id);
+  if (is_hash ? sp_gc_is_frozen(src.v.p) : sp_poly_array_frozen(src)) {
+    if (is_hash) sp_raise_frozen_hash_at(src.v.p, src.cls_id);
+    else sp_raise_frozen_array_at(src.v.p, src.cls_id);
+  }
+}
 int sp_enum_with_index_copies(sp_Enumerator *e) {
   const char *m = e ? e->meth : NULL;
   if (!m) return 0;
+  if (sp_enum_bang_name(m)) sp_enum_bang_frozen_check(e->source);
   if (!strcmp(m, "flat_map") || !strcmp(m, "collect_concat")) return 1;
   return !strcmp(m, "group_by") ? 2 : 0;
 }
@@ -13825,9 +13856,53 @@ sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v) {
   for (sp_int j = 0; j < len; j++) sp_PolyArray_push(r, sp_poly_arr_get(v, j));
   return sp_box_poly_array(r);
 }
+/* A blockless map!, collect!, sort_by!, select!, filter!, keep_if,
+   reject! or delete_if (sp_enum_bang_new) driven by `.with_index { }`:
+   the block's values change the source as the method's each changes it,
+   and the answer is the method's: the source, or nil for a select! or a
+   reject! that removed nothing. `items` are the elements the block was
+   given (a Hash's [key, value] pairs). Answers 0 in *done for another
+   Enumerator. */
+static sp_RbVal sp_enum_with_index_bang(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped, int *done) {
+  const char *m = e->meth;
+  int map = !strcmp(m, "map!") || !strcmp(m, "collect!"), sort = !strcmp(m, "sort_by!");
+  int sel = !strcmp(m, "select!") || !strcmp(m, "filter!"), rej = !strcmp(m, "reject!");
+  int keep = sel || !strcmp(m, "keep_if");
+  *done = sp_enum_bang_name(m);
+  if (!*done) return sp_box_nil();
+  sp_RbVal src = e->source; SP_GC_ROOT_RBVAL(src);
+  int is_hash = src.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(src.cls_id);
+  sp_enum_bang_frozen_check(src);
+  /* (the values replace the elements as a whole, as sort_by!'s order does:
+     a typed Array source takes values of another kind) */
+  if (map) {
+    sp_int n = sp_poly_length(src);
+    sp_PolyArray *r = sp_PolyArray_new_cap(n); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < n; i++) sp_PolyArray_push(r, i < mapped->len ? mapped->data[i] : sp_poly_arr_get(src, i));
+    sp_poly_replace_any(src, sp_box_poly_array(r));
+    return src;
+  }
+  if (sort) {
+    sp_poly_replace_any(src, sp_box_poly_array(sp_PolyArray_by_keys_ck(items, mapped)));
+    return src;
+  }
+  sp_int removed = 0;
+  for (sp_int i = 0; i < items->len && i < mapped->len; i++) {
+    if (sp_poly_truthy(mapped->data[i]) == keep) continue;
+    if (is_hash) sp_poly_delete_key(src, sp_poly_arr_get(items->data[i], 0));
+    else sp_poly_delete_at(src, i - removed);
+    removed++;
+  }
+  return (sel || rej) && removed == 0 ? sp_box_nil() : src;
+}
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped) {
   SP_GC_ROOT(e); SP_GC_ROOT(items); SP_GC_ROOT(mapped);
   const char *m = e ? e->meth : NULL;
+  if (m) {
+    int done = 0;
+    sp_RbVal r = sp_enum_with_index_bang(e, items, mapped, &done);
+    if (done) return r;
+  }
   int keep = m && (!strcmp(m, "select") || !strcmp(m, "filter") || !strcmp(m, "find_all"));
   int drop = m && !strcmp(m, "reject");
   /* sort_by answers the elements in the order of their keys, the block's

@@ -6856,6 +6856,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY ||
         ((at == TY_BOOL || an_complex_operand_no_number(c, at)) && sp_streq(klass, "Complex")) ||
+        (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
   int arg = argv[0];
@@ -6883,6 +6884,19 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
                   " sp_Complex _c = sp_str_to_c_strict(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
                   " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : sp_box_complex(_c); }\n",
                te, tv, te, tv, tv, tv);
+  /* Rational: a value it has no conversion for answers nil when the flag is
+     false (unless the program may convert it itself), and a String reads
+     softly, as a String of known type does: text that is no number, or
+     divides by zero, answers nil */
+  if (sp_streq(klass, "Rational")) {
+    if (!an_rational_conv_maybe(c))
+      buf_printf(b, "else if (!_t%d.v.b && sp_poly_no_rational(_t%d)) _out = sp_box_nil();\n", te, tv);
+    buf_printf(b, "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
+                  " sp_convert_soft = 1; sp_convert_failed = 0;"
+                  " sp_RbVal _r = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
+                  " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : _r; }\n",
+               te, tv, tv, tv);
+  }
   buf_puts(b, "else { _out = ");
   /* Preserve the existing non-nil single-argument conversion paths. */
   if (sp_streq(klass, "Rational"))
@@ -6955,6 +6969,13 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
   }
   if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
   else buf_printf(b, " _t%d; })", t);
+}
+/* A Kernel#Rational operand of known type that is no number Rational takes
+   and that no conversion of the program's could answer: a Symbol, an Array,
+   a Range, true, one of the program's objects (an_rational_operand_no_number) */
+static int rat_operand_no_number(Compiler *c, int node) {
+  return repr_of(c, node).kind != RK_BOXED && !repr_of(c, node).big &&
+         an_rational_operand_no_number(c, repr_as_ty(c, node));
 }
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
@@ -7168,15 +7189,16 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        in source order (a conversion may change what the later argument
        reads), and the runtime's reader (sp_poly_kernel_rational_v) then
        converts them as CRuby does, a String's text read before an object's
-       #to_r runs. Not beside a Complex of known type, which has its own
+       #to_r runs, and an operand that is no number raising "not an integer"
+       unless the program may convert it itself (strict, as the branch below). Not beside a Complex of known type, which has its own
        arm, nor with an exception: keyword. */
     if (!soft_convert_r && argc == 2 && (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) &&
         repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
       int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 0)%s; })",
-                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, %d)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, !an_rational_conv_maybe(c), boxed ? "" : ")");
       return 1;
     }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers
@@ -7194,7 +7216,26 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         }
         else emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, argc == 1 && !an_rational_conv_maybe(c));
+      buf_printf(b, ", %d, %d)", argc, !an_rational_conv_maybe(c));
+      return 1;
+    }
+    /* Two operands, one of which is boxed or is no number Rational takes:
+       both go boxed to the runtime's reader (sp_poly_kernel_rational_v),
+       which raises CRuby's TypeError "not an integer" for such a one after
+       nil and a String have been read. A Symbol read as the integer 0 (a
+       ZeroDivisionError as the denominator), an Array as its address, and a
+       Range did not compile. Each operand is held, in source order. Not
+       beside a Complex of known type, which has its own arm, nor in a
+       program that may convert such an operand itself. */
+    if (!soft_convert_r && argc == 2 && !an_rational_conv_maybe(c) &&
+        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX &&
+        (rat_operand_no_number(c, argv[0]) || rat_operand_no_number(c, argv[1]) ||
+         repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[1]).kind == RK_BOXED)) {
+      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 1)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
       return 1;
     }
     /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
@@ -10975,6 +11016,9 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
 /* the hoisted function's result type when the dispatch's slot is an sp_oint /
    sp_ofloat (nil out of band): set by the dispatcher around its pd_hoist */
 static const char *g_pd_ret_ctype = NULL;
+/* ...and its parameters' C types, as text, where the caller has them so
+   (pd_hoist_typed); NULL: from the TyKinds it passes */
+static const char *const *g_pd_param_ctypes = NULL;
 static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                       const int *pid, const TyKind *pty, const unsigned char *pty_h, int np) {
   if (pd_disabled() || !b->p || b->len <= from) return 0;
@@ -11047,7 +11091,8 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
   buf_puts(&sig, " sp_pd_%s(");
   for (int a = 0; a < np; a++) {
     if (a) buf_puts(&sig, ", ");
-    emit_ctype_h(c, pty[a], pty_h && pty_h[a], &sig);
+    if (g_pd_param_ctypes) buf_puts(&sig, g_pd_param_ctypes[a]);
+    else emit_ctype_h(c, pty[a], pty_h && pty_h[a], &sig);
     buf_printf(&sig, " _t%d", a);
   }
   buf_puts(&sig, ")");
@@ -11093,6 +11138,18 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
 static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np) {
   return pd_hoist_h(c, id, name, b, from, lm, tr, rct, pid, pty, NULL, np);
+}
+/* See codegen_internal.h. */
+int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
+                   const char *ret_ctype, const int *pid, const char *const *pct, int np) {
+  const char *sv_r = g_pd_ret_ctype;
+  const char *const *sv_p = g_pd_param_ctypes;
+  TyKind *pty = sp_xcalloc((size_t)(np > 0 ? np : 1), sizeof *pty);
+  g_pd_ret_ctype = ret_ctype; g_pd_param_ctypes = pct;
+  int r = pd_hoist_h(c, id, name, b, from, lm, tr, TY_INT, pid, pty, NULL, np);
+  g_pd_ret_ctype = sv_r; g_pd_param_ctypes = sv_p;
+  free(pty);
+  return r;
 }
 
 /* ---- Generic builtin entries ----
@@ -23095,16 +23152,20 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
     }
     if (cells) {
       /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
-         no version has run, and the name is not listed) */
-      if (cplan_cells_fixed(&cs)) continue;
-      buf_puts(b, "if (");
-      int open = emit_cells_test(c, &cs, 0, b);
-      buf_puts(b, "0");
-      while (open-- > 0) buf_puts(b, ")");
-      buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
-      emit_str_literal(b, r->v[i]);
-      buf_puts(b, "))); ");
-      continue;
+         no version has run: the name is not listed, or always, a builtin's own singleton method) */
+      if (cplan_cells_fixed(&cs)) {
+        if (!cs.els) continue;
+      }
+      else {
+        buf_puts(b, "if (");
+        int open = emit_cells_test(c, &cs, 0, b);
+        buf_puts(b, "0");
+        while (open-- > 0) buf_puts(b, ")");
+        buf_printf(b, ") sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
+        emit_str_literal(b, r->v[i]);
+        buf_puts(b, "))); ");
+        continue;
+      }
     }
     if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, r->at_cls, r->at_side, r->v[i])) continue;
     buf_printf(b, "sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
@@ -26808,7 +26869,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
      each with a block changes (sp_enum_bang_new) */
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && an_blockless_bang_enum_name(name) &&
       repr_as_ty(c, id) == TY_ENUMERATOR &&
-      (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+      (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)) ||
+       (repr_of(c, recv).kind == RK_BOXED && an_bang_enum_consumed(c, id)))) {
     buf_puts(b, "sp_enum_bang_new(");
     emit_boxed(c, recv, b);
     buf_printf(b, ", SPL(\"%s\"))", name);
@@ -37590,6 +37652,8 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   Buf apre; memset(&apre, 0, sizeof apre);
   Buf *sv_pre = g_pre; g_pre = &apre;
   emit_args_filled_argv(c, target, argv + 1, argc - 1, nt_ref(c->nt, id, "arguments"), ", ", &call);
+  /* (the call's block, to a method that takes one by its proc form, as emit_bind_call passes it) */
+  emit_method_call_block(c, id, tm, 1, &call);
   g_pre = sv_pre;
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
@@ -37685,8 +37749,8 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
 
 /* The instance methods an UnboundMethod of the program may hold: each target of an `instance_method` capture (by
    the functions its versions take, cplan_method_held), an instance method of a class of the program. Into out
-   (cap slots); the count. */
-static int bind_call_held_targets(Compiler *c, int *out, int cap) {
+   (cap slots), with the capture that takes each into caps where given; the count. */
+int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
   const NodeTable *nt = c->nt;
   int n = 0, to[2 * (VER_MAX_ARMS + 1)];
   NT_FOREACH_KIND(nt, NK_CallNode, cid) {
@@ -37697,11 +37761,10 @@ static int bind_call_held_targets(Compiler *c, int *out, int cap) {
     int h = cplan_method_held(c, mi, cid, to);
     for (int i = 0; i < h; i++) {
       int t = to[i];
-      /* (a method that takes a block, by its proc form, has no arm: emit_bind_call_arm passes none) */
-      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry || c->scopes[t].is_proc_form) continue;
+      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry) continue;
       int dup = 0;
       for (int j = 0; j < n && !dup; j++) dup = out[j] == t;
-      if (!dup && n < cap) out[n++] = t;
+      if (!dup && n < cap) { if (caps) caps[n] = cid; out[n++] = t; }
     }
   }
   return n;
@@ -37709,12 +37772,12 @@ static int bind_call_held_targets(Compiler *c, int *out, int cap) {
 /* `um.bind_call(obj, args...)` on a boxed receiver (an UnboundMethod read out of an Array, `[A.instance_method(:z),
    1][i]`): a value that is no UnboundMethod has no bind_call (CRuby's NoMethodError); else the method it holds,
    told by its function among those the program's captures make (bind_call_held_targets), runs with obj as self
-   as emit_bind_call_arm binds it, obj checked against its owner. A Method whose function is none of them (a
-   builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
+   as emit_bind_call_arm binds it (the call's block too), obj checked against its owner. A Method whose function
+   is none of them (a builtin's) raises NotImplementedError. 0, emitting nothing, for a receiver that is not boxed. */
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
   if (recv < 0 || argc < 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
       an_user_defines_method(c, "bind_call")) return 0;
-  int ts[64], nt_ = bind_call_held_targets(c, ts, 64);
+  int ts[64], nt_ = bind_call_held_targets(c, ts, NULL, 64);
   if (!nt_) return 0;
   TyKind slot = repr_of(c, id).as_ty;
   int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
@@ -37743,7 +37806,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
     emit_bind_call_arm(c, id, ts[i], argv, argc, to, tr, slot, slot_h, NULL, b);
     buf_puts(b, " }\nelse ");
   }
-  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method or of one that takes a block, is not modeled\"); ");
+  buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
   buf_printf(b, "_t%d; })", tr);
   unhoist_dispatch_args(c, hn, hsv, hty);
   return 1;
@@ -38181,7 +38244,10 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc,
   /* the class id is read only where a class of the program answers (a
      class-gated accessor's name may have none, and then the program has
      no sp_exc_user_cls_id) */
-  if (own) buf_printf(b, "int _k%d = _t%d ? sp_exc_user_cls_id(sp_box_obj((void *)_t%d, SP_BUILTIN_EXCEPTION)) : 0x7fffffff; ", t, t, t);
+  if (own) {
+    char xp[24]; snprintf(xp, sizeof xp, "_t%d", t);
+    buf_printf(b, "int _k%d = _t%d ? ", t, t); emit_exc_user_cls_id(xp, b); buf_puts(b, " : 0x7fffffff; ");
+  }
   buf_puts(b, "(");
   for (int k = 0; own && k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && cplan_respond_to_exact_class(c, k, qm, include_all, 1, -1) == 1)

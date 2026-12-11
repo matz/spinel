@@ -1,0 +1,22 @@
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: not an integer
+TypeError: can't convert nil into Rational
+ArgumentError: invalid value for convert(): "x"
+nil
+nil
+TypeError: not an integer | TypeError: not an integer | nil | nil
+TypeError: not an integer | TypeError: not an integer | nil | nil
+TypeError: not an integer | TypeError: not an integer | nil | nil
+(3/2) | (2/3) | (3/2) | (2/3)
+(5/4) | (4/5) | (5/4) | (4/5)
+(3/2) | (2/3) | (3/2) | (2/3)
+TypeError: can't convert nil into Rational | TypeError: can't convert nil into Rational | nil | nil
+TypeError: not an integer
+[1, 2]

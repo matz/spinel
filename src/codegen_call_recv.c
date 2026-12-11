@@ -6412,6 +6412,11 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n",
                  torig, rb.p ? rb.p : "sp_box_nil()", torig);
+      /* (written `x.map!.each { }`: its Enumerator's receiver check) */
+      if (nt_int(nt, id, "bang_each_recv", 0)) {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_poly_bang_recv_check(_t%d, SPL(\"%s\"));\n", torig, name);
+      }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_poly_arr_live_recv(_t%d, \"map!\"); SP_GC_ROOT_RBVAL(_t%d);\n",
                  tl, torig, tl);
@@ -14168,7 +14173,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       }
       /* the rest through the layout slot (an Integer or Float field with a
          nil byte answers its nil) */
-      else if (mi >= 0) emit_object_ivar_remove(c, id, recv, rt, cid, sym, b);
+      else if (mi >= 0) emit_object_ivar_remove(c, id, recv, NULL, rt, cid, sym, b);
       /* a name in the object's table, where a computed instance_variable_set
          may have put it (#8219) */
       else if (recv >= 0 && sym && sym[0] == '@' && c->classes[cid].computed_ivar_set && !comp_ty_value_obj(c, rt)) {
@@ -18984,6 +18989,67 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
   buf_printf(b, "_ik%d; })", tv);
 }
 
+/* remove_instance_variable(:@x) on a boxed receiver (`recv`, evaluated here):
+   each class that declares the slot removes it by the typed form
+   (emit_object_ivar_remove) and answers the value boxed; a class whose
+   objects keep a table of computed names removes a name it does not declare
+   from that (sp_bivar_remove_obj); any other has no such ivar: CRuby's
+   NameError. A builtin value answers from the runtime's map, or FrozenError
+   (sp_bivar_remove). A class value and a bare Object keep their ivars
+   elsewhere: NoMethodError, as before the arm. */
+static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const char *sym, Buf *b) {
+  int tv = ++g_tmp;
+  char nomethod[400];
+  snprintf(nomethod, sizeof nomethod,
+           "sp_raise_nomethod(sp_nomethod_msg_args(\"remove_instance_variable\", _t%d, 1, (sp_RbVal[]){sp_box_sym(sp_sym_intern(\"%s\"))}))",
+           tv, sym);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _ivr%d = sp_box_nil(); int _ivf%d = 0; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv, tv, tv);
+  emit_ivar_switch_key(c, tv, b);
+  buf_puts(b, ") {");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ck = &c->classes[k];
+    if (!ck->instantiated) continue;
+    int iv = comp_inst_ivar_index(ck, sym);
+    int val = comp_ty_value_obj(c, ty_object(k));
+    if (iv < 0 || (ck->is_struct && iv < ck->nmembers)) {
+      if (ck->computed_ivar_set && !val)
+        buf_printf(b, " case %d: _ivf%d = 1; _ivr%d = sp_bivar_remove_obj(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, tv, sym);
+      continue;
+    }
+    TyKind t = ck->ivar_types[iv];
+    /* (a by-value class's boxed object is still a pointer to its struct) */
+    char held[96];
+    snprintf(held, sizeof held, val ? "(*(sp_%s *)_t%d.v.p)" : "((sp_%s *)_t%d.v.p)", ck->c_name, tv);
+    buf_printf(b, " case %d: _ivf%d = 1; _ivr%d = ", k, tv, tv);
+    /* a field with a nil byte answers boxed itself (ivar_remove_oint_result) */
+    if (oint_kind(t) && ivar_has_nilbit(c, k, iv) && id >= 0 && repr_of(c, id).kind == RK_BOXED)
+      emit_object_ivar_remove(c, id, recv, held, ty_object(k), k, sym, b);
+    else {
+      Buf tx = {0};
+      emit_object_ivar_remove(c, id, recv, held, ty_object(k), k, sym, &tx);
+      emit_boxed_text(c, t, tx.p ? tx.p : "0", b);
+      free(tx.p);
+    }
+    buf_puts(b, "; break;");
+  }
+  buf_printf(b, " case SP_BUILTIN_OBJECT: %s; break;", nomethod);
+  char bst[120];
+  snprintf(bst, sizeof bst, "{ _ivf%d = 1; _ivr%d = sp_bivar_remove(_t%d, sp_sym_intern(\"%s\")); }", tv, tv, tv, sym);
+  if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s break;", tv, bst);
+  buf_puts(b, " }");
+  /* a class value: its class-level slots are elsewhere; an immediate, a String,
+     a Time: the map (FrozenError for a frozen one) */
+  buf_printf(b, " else if (_t%d.tag == SP_TAG_CLASS) %s; ", tv, nomethod);
+  if (c->bivar_table) buf_printf(b, "else %s ", bst);
+  /* a frozen receiver raises before the name is looked at, as CRuby's does
+     (a frozen String the map was never asked) */
+  buf_printf(b, "if (!_ivf%d) sp_bivar_frozen_check(_t%d); ", tv, tv);
+  buf_printf(b, "if (!_ivf%d) sp_raise_cls(\"NameError\", \"instance variable %s not defined\"); _ivr%d; })", tv, sym, tv);
+  return 1;
+}
+
 /* ---- instance_variable_get with a computed name (#8219) ----
    A name built at run time selects no field at compile time. The read is
    dispatched twice: by the receiver's class, as the literal forms are, and
@@ -19472,6 +19538,13 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       buf_puts(b, "; })");
       *out = 1; return 1;
     }
+  }
+  /* remove_instance_variable(:@x) on a POLY receiver (emit_poly_ivar_remove) */
+  if (recv >= 0 && (rt == TY_POLY || rt == TY_EXCEPTION) && is_ivar_remove_name(name) && argc == 1 &&
+      nt_ref(nt, id, "block") < 0 && nt_type(nt, argv[0]) && poly_ivar_builtin_arm(c, id, name) &&
+      (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
+    const char *sym = nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
+    if (sym && sym[0] == '@') { emit_poly_ivar_remove(c, id, recv, rt, sym, b); *out = 1; return 1; }
   }
   /* instance_variable_set(:@x, v) on a POLY receiver with a literal name: the
      write twin of the dispatch below. The value is evaluated once, then

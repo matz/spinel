@@ -2510,6 +2510,13 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       free(rb3.p);
       return 1;
     }
+    if (slv && repr_of_slot(c, slv).handle && rp.kind == RK_BOXED) {
+      Buf rb3; memset(&rb3, 0, sizeof rb3);
+      emit_local_ref(c, id, lrn, &rb3);
+      str_box_handle(b, rb3.p);
+      free(rb3.p);
+      return 1;
+    }
     if (slv && repr_of_slot(c, slv).handle) {
       /* Borrow the current contents for a byte consumer. The handle
          remains in the local slot, and a nullable slot reads as NULL. */

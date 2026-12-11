@@ -743,11 +743,15 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
    it is a temp the binder assigned before the binding is read
    (view_bind_temp; view_ran_first asks it); ARGOV_HELD, that temp is rooted
    for the binding's life (view_hold); ARGOV_HANDLE, it is a String handle
-   (view_hold_handle). */
-#define ARGOV_OINT 1u
-#define ARGOV_RAN  2u
-#define ARGOV_HELD 4u
-#define ARGOV_HANDLE 8u
+   (view_hold_handle); ARGOV_RETAINED, an outer emitter still reads that temp
+   after the inner call returns (view_retain / view_retained, e.g. a setter
+   assignment returning its RHS temp), so the bound node is aliased and not
+   fresh single-use storage. */
+#define ARGOV_OINT     1u
+#define ARGOV_RAN      2u
+#define ARGOV_HELD     4u
+#define ARGOV_HANDLE   8u
+#define ARGOV_RETAINED 16u
 typedef struct {
   int *node;
   char (*text)[ARGOV_TEXT_LEN];
@@ -3303,6 +3307,11 @@ void view_hold(int slot);
 void view_hold_handle(int slot);
 /* The node's latest binding is held, and its temp is a String handle. */
 int view_held_handle(int node);
+/* Mark the ran-first binding at `slot` as retained by an outer emitter after
+   the inner call returns (e.g. emit_setter_assign_value returning its RHS
+   temp): the value is aliased rather than single-use fresh storage. */
+void view_retain(int slot);
+int view_retained(int node);
 /* A constant receiver's read effect already ran for the enclosing emission. */
 int view_const_read_done(Compiler *c, int id);
 int view_push_const_read(Compiler *c, int id);

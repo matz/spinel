@@ -2736,6 +2736,9 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
       ran_first_bind_o(arg, tv, -1, sv_oint);
       view_hold(g_n_argov - 1);
     }
+    /* the assignment returns _t<tv> after the setter runs, so the caller
+       retains the value even when the RHS AST constructs a fresh array */
+    view_retain(g_n_argov - 1);
     buf_puts(b, "(void)(");
     emit_setter_call_for_effect(c, id, shr, b);
     buf_puts(b, "); ");

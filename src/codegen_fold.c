@@ -8605,7 +8605,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
        new array is storage nobody else holds, and the rest are refused
        rather than miscompiled. */
     if (pt == TY_POLY && c->store_misfit_arg && provided < c->node_cap && c->store_misfit_arg[provided] &&
-        (view_held(provided) || !is_fresh_array(c, provided))) {
+        (view_retained(provided) || !is_fresh_array(c, provided))) {
       Repr ar = repr_of(c, provided);
       if (ar.elem == TY_INT || ar.elem == TY_STRING || ar.elem == TY_FLOAT) {
         const char *ek = ar.elem == TY_INT ? "Integer" : ar.elem == TY_STRING ? "String" : "Float";
@@ -8810,7 +8810,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
              same, perhaps after the method hands it back as its value. */
           int direct = 0;
           if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-              (view_held(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
+              (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
               ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
                (p && p->push_widened))) {
             char msg[512];

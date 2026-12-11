@@ -213,6 +213,16 @@ void view_hold_handle(int slot) {
   if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_HELD)) g_argov_flag[slot] |= ARGOV_HANDLE;
 }
 int view_held_handle(int node) { return view_held(node) && view_latest_has(node, ARGOV_HANDLE); }
+void view_retain(int slot) {
+  if (slot >= 0 && slot < g_n_argov && (g_argov_flag[slot] & ARGOV_RAN))
+    g_argov_flag[slot] |= ARGOV_RETAINED;
+}
+int view_retained(int node) {
+  if (node < 0) return 0;
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == node && (g_argov_flag[i] & ARGOV_RETAINED)) return 1;
+  return 0;
+}
 
 
 /* The stack is full: the program nests more conditionals, rescue modifiers

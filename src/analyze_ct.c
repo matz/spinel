@@ -610,8 +610,6 @@ static int ct_interp_can_be(const NodeTable *nt, int node, const char *meth) {
    can't read passes the arguments it is given, which the scan reads at
    the send: it is not read as a caller of every method. */
 static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, int d, int i, const char *meth, int depth) {
-  static const char *const refs[] = { "method", "public_method", "instance_method", "public_instance_method",
-                                      "singleton_method", NULL };
   const char *dn = nt_str(nt, d, "name");
   if (!dn) return 1;
   int defs = 0;
@@ -630,7 +628,7 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, in
     if (!sent) continue;
     /* a Method object of the name (`method(:m)`, through a send too) */
     if (an > from && ct_eq(ct_lit_name(nt, av[from]), dn))
-      for (int r = 0; refs[r]; r++) if (ct_eq(sent, refs[r])) return 1;
+      if (is_method_object_maker(sent)) return 1;
     if (ct_eq(sent, "alias_method") && an - from == 2 && ct_eq(ct_lit_name(nt, av[from + 1]), dn)) return 1;
     /* a `new` runs the built class's initialize with its arguments: any
        class's, as the scan does not place the receiver */

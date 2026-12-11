@@ -100,6 +100,47 @@ static const BuiltinClass *builtin_class_by_id(int id);
   bn_trait_add_list((bit), bn_l_, sizeof(bn_l_) / sizeof(bn_l_[0])); \
 } while (0)
 
+/* The method lists and the *method_defined? queries, one row each: the name, how a presence reader asks it
+   (ML_CHAIN: BN_METHOD_PRESENCE_LISTS, else BN_METHOD_PRESENCE_CHAIN_LISTS), whether a class's instances' methods
+   are what it lists (ML_INSTANCE: BN_INSTANCE_METHOD_LIST), whether it is the object form the plan also walks for
+   singleton-bearing receivers (ML_OBJECT) or the singleton list itself (ML_SINGLETON), and the visibilities it
+   shows (method_list_vis_mask, method_defined_vis_mask). The traits, the masks and the name lists the call plan
+   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.
+   protected_methods has no mask yet */
+enum { ML_CHAIN = 1, ML_INSTANCE = 2, ML_OBJECT = 4, ML_SINGLETON = 8 };
+static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
+  { "instance_methods",           ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+  { "public_instance_methods",    ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC },
+  { "private_instance_methods",   ML_INSTANCE,            1 << SP_VIS_PRIVATE },
+  { "protected_instance_methods", ML_INSTANCE,            1 << SP_VIS_PROTECTED },
+  { "methods",                    ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+  { "public_methods",             ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC },
+  { "private_methods",            ML_OBJECT,              1 << SP_VIS_PRIVATE },
+  { "protected_methods",          ML_OBJECT,              0 },
+  { "singleton_methods",          ML_SINGLETON,           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+};
+#define MLIST_N ((int)(sizeof mlist_tbl / sizeof mlist_tbl[0]))
+static const struct { const char *name; int mask; } mdef_tbl[] = {
+  { "method_defined?",           1 | 2 },
+  { "public_method_defined?",    1 },
+  { "private_method_defined?",   4 },
+  { "protected_method_defined?", 2 },
+};
+#define MDEF_N ((int)(sizeof mdef_tbl / sizeof mdef_tbl[0]))
+/* The i-th row whose flags include want (and none of the bits in skip), or NULL */
+static const char *mlist_name_with(int i, int want, int skip) {
+  for (int r = 0; i >= 0 && r < MLIST_N; r++)
+    if ((mlist_tbl[r].flags & want) == want && !(mlist_tbl[r].flags & skip) && i-- == 0) return mlist_tbl[r].name;
+  return NULL;
+}
+/* Every list but singleton_methods */
+const char *method_list_name_at(int i) { return mlist_name_with(i, 0, ML_SINGLETON); }
+/* singleton_methods first, then the object forms */
+const char *singleton_list_name_at(int i) {
+  return i == 0 ? mlist_name_with(0, ML_SINGLETON, 0) : mlist_name_with(i - 1, ML_OBJECT, 0);
+}
+const char *method_defined_name_at(int i) { return i >= 0 && i < MDEF_N ? mdef_tbl[i].name : NULL; }
+
 static void bn_trait_init(void) {
   BN_ADD(BN_ROUND_FAMILY, "round", "ceil", "floor", "truncate");
   BN_ADD(BN_BASIC_ARITH, "+", "-", "*", "/");
@@ -151,8 +192,7 @@ static void bn_trait_init(void) {
     "private_class_method", "public_class_method", "private_constant", "public_constant", "remove_method",
     "undef_method", "include", "extend", "prepend");
   BN_ADD(BN_CLASS_RELATIVES_QUERY, "ancestors", "superclass", "subclasses", "descendants", "included_modules");
-  BN_ADD(BN_METHOD_OBJECT_MAKER,
-    "method", "public_method", "singleton_method", "instance_method", "public_instance_method");
+  bn_trait_add_zlist(BN_METHOD_OBJECT_MAKER, method_object_maker_names);
   BN_ADD(BN_CONSTANT_OR_OBJECT_REFLECTION,
     "const_get", "const_source_location", "nesting", "attached_object", "each_object", "eval", "binding");
   BN_ADD(BN_MODULE_HOOK_NAME,
@@ -371,18 +411,12 @@ static void bn_trait_init(void) {
   BN_ADD(BN_COMPARABLE_MODULE_METHOD, "<", "<=", "==", ">", ">=", "between?", "clamp");
   BN_ADD(BN_ENUMERABLE_BUILTIN_CLASS,
     "Array", "Hash", "Range", "Enumerator", "Struct", "IO", "File", "Dir");
-  BN_ADD(BN_METHOD_PRESENCE_BY_NAME,
-    "respond_to?", "method_defined?", "public_method_defined?", "private_method_defined?",
-    "protected_method_defined?", "instance_method", "public_instance_method", "method",
-    "public_method");
-  BN_ADD(BN_METHOD_PRESENCE_LISTS,
-    "instance_methods", "public_instance_methods", "methods", "public_methods");
-  BN_ADD(BN_METHOD_PRESENCE_CHAIN_LISTS,
-    "private_instance_methods", "protected_instance_methods", "private_methods",
-    "protected_methods", "singleton_methods");
-  BN_ADD(BN_INSTANCE_METHOD_LIST,
-    "instance_methods", "public_instance_methods", "private_instance_methods",
-    "protected_instance_methods");
+  BN_ADD(BN_METHOD_PRESENCE_BY_NAME, "respond_to?", "instance_method", "public_instance_method", "method", "public_method");
+  bn_trait_add_iter(BN_METHOD_PRESENCE_BY_NAME, method_defined_name_at);
+  for (int i = 0; i < MLIST_N; i++) {
+    bn_trait_add_list(mlist_tbl[i].flags & ML_CHAIN ? BN_METHOD_PRESENCE_LISTS : BN_METHOD_PRESENCE_CHAIN_LISTS, &mlist_tbl[i].name, 1);
+    if (mlist_tbl[i].flags & ML_INSTANCE) bn_trait_add_list(BN_INSTANCE_METHOD_LIST, &mlist_tbl[i].name, 1);
+  }
   BN_ADD(BN_CLASS_VALUE_REFLECTION,
     "const_defined?", "class_variable_get", "class_variable_set", "class_variable_defined?");
   bn_trait_add_zlist(BN_STRUCT_NAMES, struct_names);
@@ -538,6 +572,7 @@ int is_send_family(const char *n) {
   return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
 }
 const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
+const char *const method_object_maker_names[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
 int is_public_send(const char *n) {
   return sp_streq(n, "public_send");
 }
@@ -2737,20 +2772,8 @@ int is_instance_method_list(const char *n) {
    protected methods, public_methods and a public_, protected_ or private_
    instance_methods form its one kind; 0 for any other name */
 int method_list_vis_mask(const char *n) {
-  static const struct { const char *name; int mask; } tbl[] = {
-    { "instance_methods",           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "methods",                    1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "singleton_methods",          1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "public_instance_methods",    1 << SP_VIS_PUBLIC },
-    { "public_methods",             1 << SP_VIS_PUBLIC },
-    { "protected_instance_methods", 1 << SP_VIS_PROTECTED },
-    { "private_instance_methods",   1 << SP_VIS_PRIVATE },
-    { "private_methods",            1 << SP_VIS_PRIVATE },
-  };
-  BnTraits t = bn_traits(n);
-  if (!BN_TEST(t, BN_METHOD_PRESENCE_LISTS) && !BN_TEST(t, BN_METHOD_PRESENCE_CHAIN_LISTS)) return 0;
-  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
-    if (sp_streq(n, tbl[i].name)) return tbl[i].mask;
+  for (int i = 0; n && i < MLIST_N; i++)
+    if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
   return 0;
 }
 /* A list of the methods a chain answers (methods, public_methods and the instance-method lists, which a class
@@ -4438,15 +4461,8 @@ int is_method_defined_query(const char *n) {
 /* The visibilities a *method_defined? query counts (bit 1 public, 2 protected, 4 private), 0 for any other name:
    method_defined? is public and protected, each prefixed form its own */
 int method_defined_vis_mask(const char *n) {
-  static const struct { const char *name; int mask; } tbl[] = {
-    { "method_defined?",           1 | 2 },
-    { "public_method_defined?",    1 },
-    { "protected_method_defined?", 2 },
-    { "private_method_defined?",   4 },
-  };
-  if (!n) return 0;
-  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
-    if (sp_streq(n, tbl[i].name)) return tbl[i].mask;
+  for (size_t i = 0; n && i < sizeof mdef_tbl / sizeof mdef_tbl[0]; i++)
+    if (sp_streq(n, mdef_tbl[i].name)) return mdef_tbl[i].mask;
   return 0;
 }
 /* respond_to? or a *method_defined? query: whether one method by name is there */

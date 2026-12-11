@@ -16097,14 +16097,12 @@ static int other_answers(Compiler *c, int cls, int sg, const char *name, int cer
    the version cells of `(cls, sg, nm)` (for example, a capture on a boxed
    receiver, a dynamic Class value, or via `send`)? */
 static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
-  static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
-  for (int r = 0; r < 5; r++)
-    if (an_aliases_name(c, makers[r], NULL)) return 1;
+  for (int r = 0; method_object_maker_names[r]; r++)
+    if (an_aliases_name(c, method_object_maker_names[r], NULL)) return 1;
   if (!elab_method_captured(c, nm)) return 0;
   const NodeTable *nt = c->nt;
-  static const char *const sends[] = { "send", "__send__", "public_send" };
-  for (int r = 0; r < 3; r++)
-    for (int cap = an_calls_named_first(c, sends[r]); cap >= 0; cap = an_calls_named_next(cap)) {
+  for (int r = 0; send_family_names[r]; r++)
+    for (int cap = an_calls_named_first(c, send_family_names[r]); cap >= 0; cap = an_calls_named_next(cap)) {
       if (prog_node_in_dropped_file(c, cap)) continue;
       const Scope *cs = comp_scope_of(c, cap);
       if (cs && !cs->reachable) continue;
@@ -16115,8 +16113,8 @@ static int cplan_capture_unread(Compiler *c, int cls, int sg, const char *nm) {
       const char *sym = used < ac ? vis_arg_name(nt, av[used]) : NULL;
       if (!sym || sp_streq(sym, nm)) return 1;
     }
-  for (int r = 0; r < 5; r++)
-    for (int cap = an_calls_named_first(c, makers[r]); cap >= 0; cap = an_calls_named_next(cap)) {
+  for (int r = 0; method_object_maker_names[r]; r++)
+    for (int cap = an_calls_named_first(c, method_object_maker_names[r]); cap >= 0; cap = an_calls_named_next(cap)) {
       if (prog_node_in_dropped_file(c, cap)) continue;
       const Scope *cs = comp_scope_of(c, cap);
       if (cs && !cs->reachable) continue;
@@ -16204,10 +16202,9 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
     if (e->absent == 1) return 1;
   }
   const NodeTable *nt = c->nt;
-  static const char *const sends[] = { "send", "__send__", "public_send" };
-  for (int r = 0; r < 3; r++) {
-    if (an_aliases_name(c, sends[r], NULL)) return 1;
-    for (int sc = an_calls_named_first(c, sends[r]); sc >= 0; sc = an_calls_named_next(sc)) {
+  for (int r = 0; send_family_names[r]; r++) {
+    if (an_aliases_name(c, send_family_names[r], NULL)) return 1;
+    for (int sc = an_calls_named_first(c, send_family_names[r]); sc >= 0; sc = an_calls_named_next(sc)) {
       if (prog_node_in_dropped_file(c, sc) || nt_int(nt, sc, "rt_probe", 0)) continue;
       const Scope *cs = comp_scope_of(c, sc);
       if (cs && !cs->reachable) continue;
@@ -16251,9 +16248,9 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
       if (!cplan_mm_reader_followed(c, rc, cls, qcls, sg ? CT_CMETHOD : 0, nm, respond_to_vis_mask(nt, rc), 0, 1, fixed)) return 1;
     }
     if (!sg) {
-      static const char *const mds[] = { "method_defined?", "public_method_defined?", "private_method_defined?", "protected_method_defined?" };
-      for (int r = 0; r < 4; r++)
-        for (int rc = an_calls_named_first(c, mds[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+      const char *mdn;
+      for (int r = 0; (mdn = method_defined_name_at(r)); r++)
+        for (int rc = an_calls_named_first(c, mdn); rc >= 0; rc = an_calls_named_next(rc)) {
           if (prog_node_in_dropped_file(c, rc) || nt_int(nt, rc, "rt_probe", 0)) continue;
           const Scope *cs = comp_scope_of(c, rc);
           if (cs && !cs->reachable) continue;
@@ -16270,10 +16267,9 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
           int fixed = rci >= 0 && (rv < 0 || nt_is_const_ref_kind(nt_kind(nt, rv)));
           if (!cplan_mm_reader_followed(c, rc, cls, rci, side, nm, mask, list, 0, fixed)) return 1;
         }
-      static const char *const lists[] = { "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods",
-                                           "methods", "public_methods", "private_methods", "protected_methods" };
-      for (int r = 0; r < 8; r++)
-        for (int rc = an_calls_named_first(c, lists[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+      const char *lnm;
+      for (int r = 0; (lnm = method_list_name_at(r)); r++)
+        for (int rc = an_calls_named_first(c, lnm); rc >= 0; rc = an_calls_named_next(rc)) {
           if (prog_node_in_dropped_file(c, rc) || nt_int(nt, rc, "rt_probe", 0)) continue;
           const Scope *cs = comp_scope_of(c, rc);
           if (cs && !cs->reachable) continue;
@@ -16289,13 +16285,13 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
           int ac = 0;
           const int *av = call_args(nt, rc, &ac);
           unsigned side = (ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode)) ? CT_OWN : 0;
-          int fixed = rci >= 0 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && is_instance_method_list(lists[r]) && (side & CT_OWN) != 0;
-          if (!cplan_mm_reader_followed(c, rc, cls, qcls, side, nm, list_core_vis_mask(lists[r]), 1, 0, fixed)) return 1;
+          int fixed = rci >= 0 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && is_instance_method_list(lnm) && (side & CT_OWN) != 0;
+          if (!cplan_mm_reader_followed(c, rc, cls, qcls, side, nm, list_core_vis_mask(lnm), 1, 0, fixed)) return 1;
         }
     } else {
-      static const char *const slists[] = { "singleton_methods", "methods", "public_methods", "private_methods", "protected_methods" };
-      for (int r = 0; r < 5; r++)
-        for (int rc = an_calls_named_first(c, slists[r]); rc >= 0; rc = an_calls_named_next(rc)) {
+      const char *sln;
+      for (int r = 0; (sln = singleton_list_name_at(r)); r++)
+        for (int rc = an_calls_named_first(c, sln); rc >= 0; rc = an_calls_named_next(rc)) {
           if (prog_node_in_dropped_file(c, rc) || nt_int(nt, rc, "rt_probe", 0)) continue;
           const Scope *cs = comp_scope_of(c, rc);
           if (cs && !cs->reachable) continue;
@@ -16305,10 +16301,10 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
           if (rci >= 0 && rci != cls && !is_descendant(c, rci, cls) && !is_descendant(c, cls, rci)) continue;
           int ac = 0;
           const int *av = call_args(nt, rc, &ac);
-          if (!an_class_method_list_foldable(c, slists[r], rv, ac, av)) return 1;
+          if (!an_class_method_list_foldable(c, sln, rv, ac, av)) return 1;
           unsigned side = CT_CMETHOD | ((ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode)) ? CT_OWN : 0);
           int fixed = rci >= 0 && (rv < 0 || nt_is_const_ref_kind(nt_kind(nt, rv)));
-          if (!cplan_mm_reader_followed(c, rc, cls, rci, side, nm, list_core_vis_mask(slists[r]), 1, 0, fixed)) return 1;
+          if (!cplan_mm_reader_followed(c, rc, cls, rci, side, nm, list_core_vis_mask(sln), 1, 0, fixed)) return 1;
         }
     }
     NT_FOREACH_KIND(nt, NK_DefinedNode, dn) {
@@ -22151,12 +22147,8 @@ static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) 
   if (!nm || !nm[0]) return 1;
   if (maker_aliased_or_symproc(c)) return 1;
   const NodeTable *nt = c->nt;
-  static const char *const MAKERS[] = {
-    "method", "public_method", "singleton_method",
-    "instance_method", "public_instance_method", NULL
-  };
-  for (int m = 0; MAKERS[m]; m++) {
-    for (int id = an_calls_named_first(c, MAKERS[m]); id >= 0; id = an_calls_named_next(id)) {
+  for (int m = 0; method_object_maker_names[m]; m++) {
+    for (int id = an_calls_named_first(c, method_object_maker_names[m]); id >= 0; id = an_calls_named_next(id)) {
       int ac = 0;
       const int *av = call_args(nt, id, &ac);
       if (ac < 1) continue;
@@ -22165,9 +22157,8 @@ static int cmethod_name_may_be_captured(Compiler *c, int owner, const char *nm) 
       if (!cmethod_capture_recv_disjoint(c, nt_ref(nt, id, "receiver"), owner)) return 1;
     }
   }
-  static const char *const SENDS[] = { "send", "__send__", "public_send", NULL };
-  for (int s = 0; SENDS[s]; s++) {
-    for (int id = an_calls_named_first(c, SENDS[s]); id >= 0; id = an_calls_named_next(id)) {
+  for (int s = 0; send_family_names[s]; s++) {
+    for (int id = an_calls_named_first(c, send_family_names[s]); id >= 0; id = an_calls_named_next(id)) {
       int used = 0, ac = 0;
       const int *av = call_args(nt, id, &ac);
       const char *fn = call_sent_name(nt, id, &used);
@@ -23749,11 +23740,9 @@ void ver_cells_settle(Compiler *c) {
   /* (a Method's maker copies the tests of the entry it captures into its
      own arity and parameters, cplan_method_arms: where the program makes
      one, an entry's reads count as the C's though no call reaches it) */
-  static const char *const MAKERS[] = { "method", "public_method", "singleton_method", "instance_method",
-                                        "public_instance_method", NULL };
   int makes = 0;
-  for (int m = 0; any && !makes && MAKERS[m]; m++)
-    for (int id = an_calls_named_first(c, MAKERS[m]); id >= 0 && !makes; id = an_calls_named_next(id))
+  for (int m = 0; any && !makes && method_object_maker_names[m]; m++)
+    for (int id = an_calls_named_first(c, method_object_maker_names[m]); id >= 0 && !makes; id = an_calls_named_next(id))
       makes = ver_scope_written(comp_scope_of(c, id));
   for (int id = 0; any && id < nt->count; id++) {
     const char *nm = nt_str(nt, id, "name");
@@ -24509,10 +24498,9 @@ int ver_entries_demand(Compiler *c) {
      `begin; k.method(:m); rescue NameError; end`) is not visited by
      infer_type; ask its target here so absent/late entries are built. */
   {
-    static const char *const makers[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method" };
     an_pure_read_begin();
-    for (int r = 0; r < 5; r++)
-      for (int id = an_calls_named_first(c, makers[r]); id >= 0; id = an_calls_named_next(id)) {
+    for (int r = 0; method_object_maker_names[r]; r++)
+      for (int id = an_calls_named_first(c, method_object_maker_names[r]); id >= 0; id = an_calls_named_next(id)) {
         const char *sym = method_sym_arg(c, id);
         if (sym && ct_version_named(c, sym)) (void)method_obj_target_mi(c, id);
       }

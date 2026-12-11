@@ -6496,20 +6496,18 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
     const char *on = an > used ? vis_arg_name(nt, av[an - 1]) : NULL;
     return on && lr_name_makes_code(on) ? LR_OPAQUE_DEFINES : 0;
   }
-  static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
-  for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
-    if (sp_streq(sent, makers[i])) {
-      /* (with no name given it is a program's method of the name,
-         `attr_reader :method`: the builtin raises ArgumentError. Not the
-         call a `&:method` was made of, `{ |x| x.method }`: the values
-         yielded after the first are its arguments, the name one) */
-      if (an == used) {
-        int b = par[n] >= 0 ? par[par[n]] : -1;
-        return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
-      }
-      const char *mn = vis_arg_name(nt, av[used]);
-      return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+  if (is_method_object_maker(sent)) {
+    /* (with no name given it is a program's method of the name,
+       `attr_reader :method`: the builtin raises ArgumentError. Not the
+       call a `&:method` was made of, `{ |x| x.method }`: the values
+       yielded after the first are its arguments, the name one) */
+    if (an == used) {
+      int b = par[n] >= 0 ? par[par[n]] : -1;
+      return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
     }
+    const char *mn = vis_arg_name(nt, av[used]);
+    return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+  }
   return 0;
 }
 static int lr_stored_code_defines(Compiler *c, int direct, int depth) {

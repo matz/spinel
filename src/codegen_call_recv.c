@@ -553,11 +553,11 @@ static const char *nil_sum_ck_text(Compiler *c, int recv, TyKind rt, int float_s
    element carries its nil) */
 static void emit_values_at_boxed(const char *an, const char *pe, const char *vg, int to, int tr, const char *val, Buf *b) {
   int k = ++g_tmp;
-  buf_printf(b, "{ sp_RbVal _e%d = sp_poly_frange_ix(%s); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
+  buf_printf(b, "{ sp_RbVal _v%d = %s; SP_GC_ROOT_RBVAL(_v%d); sp_RbVal _e%d = sp_poly_frange_ix(_v%d); if (_e%d.tag == SP_TAG_OBJ && _e%d.cls_id == SP_BUILTIN_RANGE) {"
                 " sp_Range _r%d = *(sp_Range *)_e%d.v.p; sp_int _n%d = sp_%sArray_length(_t%d);"
                 " sp_int _f%d = _r%d.first == INTPTR_MIN ? 0 : (_r%d.first < 0 ? _r%d.first + _n%d : _r%d.first);",
-             k, val, k, k, k, k, k, an, tr, k, k, k, k, k, k);
-  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_e%d)));"
+             k, val, k, k, k, k, k, k, k, k, an, tr, k, k, k, k, k, k);
+  buf_printf(b, " if (_f%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_poly_inspect(_v%d)));"
                 " sp_int _l%d = _r%d.last == INTPTR_MAX ? _n%d - 1 : ((_r%d.last < 0 ? _r%d.last + _n%d : _r%d.last) - (_r%d.excl ? 1 : 0));",
              k, k, k, k, k, k, k, k, k, k);
   buf_printf(b, " for (sp_int _k%d = _f%d; _k%d <= _l%d; _k%d++) %s(_t%d, sp_%sArray_%s(_t%d, _k%d)); }"
@@ -3971,12 +3971,15 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
           /* an open or negative endpoint resolves against the length, the
              way Array#[] resolves it: read raw, an endless range ran to
              INTPTR_MAX and pushed until the process died (#3847) */
-          int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp;
-          buf_printf(b, "{ sp_Range _t%d = sp_range_ix(", trng); emit_expr(c, argv[a], b); buf_puts(b, ")");
+          int trng = ++g_tmp, ti = ++g_tmp, tlen = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, traw = ++g_tmp;
+          buf_printf(b, "{ sp_Range _t%d = ", traw); emit_expr(c, argv[a], b);
+          buf_printf(b, "; sp_Range _t%d = sp_range_ix(_t%d)", trng, traw);
           buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d);", tlen, an, tr);
           buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
                         " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
                      tlo, trng, trng, trng, tlen, trng);
+          buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
+                     tlo, traw);
           buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
                         " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
                      thi, trng, tlen, trng, trng, tlen, trng, trng);

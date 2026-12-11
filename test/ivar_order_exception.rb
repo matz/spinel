@@ -99,3 +99,11 @@ end
   k == U ? th.raise(U) : th.raise(W)
   th.join
 end
+
+# a thread that has ended takes no exception: K.exception does not run
+class V < StandardError
+  def self.exception(*) = (puts "built"; new)
+end
+th = Thread.new {}
+th.join
+p th.raise(V)

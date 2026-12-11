@@ -20038,10 +20038,11 @@ static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int eq, Buf *b)
                eq ? "" : "sp_box_bool(!sp_poly_truthy(", tu, eq ? "" : "))", eq ? "" : "!", tv);
   else buf_printf(b, "%ssp_poly_truthy(_t%d) : %ssp_poly_nil_p(_t%d); })", eq ? "" : "!", tu, eq ? "" : "!", tv);
 }
-/* Does the program give nil an `==` or a `!=` of its own: on NilClass, on a
-   class every object has, or at the top level? */
-static int nil_eq_is_the_programs(Compiler *c, int id) {
-  static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
+/* Does the program give nil (core NilClass), or true and false (core
+   TrueClass, with FalseClass beside it), an `==` or a `!=` of its own: on
+   that class, on a class every object has, or at the top level? */
+static int core_eq_is_the_programs(Compiler *c, int id, int core) {
+  const int owners[] = { core, core == CORE_TRUECLASS ? CORE_FALSECLASS : CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   /* (the top-level `==` or `!=` as the table holds it: call_target's CT_TOP at a node asks main's own singleton first) */
   if (cplan_implied_target(c, id, -1, -1, "==", CT_TOP, NULL) >= 0 || cplan_implied_target(c, id, -1, -1, "!=", CT_TOP, NULL) >= 0) return 1;
   for (int i = 0; owners[i] >= 0; i++) {
@@ -20074,7 +20075,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   int scalar = (ar.kind == RK_SCALAR || ar.kind == RK_OPT) &&
                (at == TY_INT || at == TY_FLOAT || at == TY_BOOL || at == TY_SYMBOL);
   if (!lit_nil && ar.kind != RK_PTR && ar.kind != RK_BOXED && !scalar) return 0;
-  if (nil_eq_is_the_programs(c, id)) return 0;
+  if (core_eq_is_the_programs(c, id, CORE_NILCLASS)) return 0;
   int st;
   Buf selfb = emit_cmp_self(c, recv, rt, &st);
   int mark = -1;
@@ -20385,7 +20386,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       }
       else if (ty_null_is_nil(ot) ||
                (ty_is_object(ot) && repr_of(c, other).kind == RK_PTR && repr_of(c, other).may_nil &&
-                !nil_eq_is_the_programs(c, id))) {
+                !core_eq_is_the_programs(c, id, CORE_NILCLASS))) {
         /* nullable heap pointer: a NULL pointer encodes nil (a `@h = {}` slot is
            still NULL until assigned, so `@h == nil` must be a NULL test, not the
            always-false fallback below). So does an object slot that may be nil
@@ -21045,6 +21046,16 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        method no live path reaches. */
     if (recv >= 0 && call_never_returns(c, recv)) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_printf(b, "), %d)", eq ? 0 : 1);
+      return 1;
+    }
+    /* true or false against a value of any other kind (an Array, a Hash, a
+       Time, a Proc...): TrueClass#== and FalseClass#== are identity, so never
+       equal unless the program gives them an == of its own. An empty `{}` or
+       `[]` with no element type is still a Hash or an Array. */
+    if (recv >= 0 && rt == TY_BOOL && a0r.kind != RK_BOXED && a0 != TY_POLY && a0 != TY_BOOL &&
+        (a0 != TY_UNKNOWN || eq_empty_array_literal(c, argv[0]) || nt_kind(nt, argv[0]) == NK_HashNode) &&
+        !core_eq_is_the_programs(c, id, CORE_TRUECLASS)) {
+      emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
       return 1;
     }
     /* A String, a Symbol, an Integer or a Float against an Array: never

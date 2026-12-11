@@ -19037,7 +19037,8 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     else {
       Buf tx = {0};
       emit_object_ivar_remove(c, id, recv, held, ty_object(k), k, sym, &tx);
-      emit_boxed_text(c, t, tx.p ? tx.p : "0", b);
+      /* (the arm answers the slot's own face, as every ivar reader does) */
+      emit_boxed_text_h(c, t, repr_ivar_is_handle(t), tx.p ? tx.p : "0", b);
       free(tx.p);
     }
     buf_puts(b, "; break;");

@@ -26,3 +26,8 @@ via($stdout, :puts, "io", "out")
 via($stdout, :print, "io-print\n")
 Kernel.puts((pub(Plain.new, :puts, "x") rescue $!.class).inspect)
 Kernel.puts pub(Sub.new, :puts, "pub").inspect
+# print through IO writes $\ after the list
+$\ = "!\n"
+via($stdout, :print, *list)
+via(Plain.new, :print, *list)
+$\ = nil

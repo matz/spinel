@@ -1171,8 +1171,14 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   view_pop(c, rview); view_unbind(rmark);
   if (!ok) view_unwind(vmark);
   if (ok) {
-    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p) (void)(%s); else (void)(%s); ",
-               hb.p ? hb.p : "", tr, tr, tr, iob.p ? iob.p : "0", kb.p ? kb.p : "0");
+    buf_printf(b, "({ %s", hb.p ? hb.p : "");
+    /* (an instance of a class without Kernel's function, a blank slate, raises NoMethodError as the call would) */
+    int lack[16], nl = cplan_kernel_lacking_classes(c, recv, name, lack, 16);
+    for (int k = 0; k < nl; k++)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); else ",
+                 tr, tr, lack[k], name, tr);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p) (void)(%s); else (void)(%s); ",
+               tr, tr, tr, iob.p ? iob.p : "0", kb.p ? kb.p : "0");
     Repr r = repr_of(c, id);
     char held0[24]; snprintf(held0, sizeof held0, "_t%d", putc ? held[0] : 0);
     TyKind at0 = putc ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;

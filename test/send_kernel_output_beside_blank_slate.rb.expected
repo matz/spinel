@@ -1,0 +1,21 @@
+Sub#puts["a", "b"]
+Sub#puts["e1", "e2", "e3", "e4"]
+x
+a
+b
+e1
+e2
+e3
+e4
+x
+a
+b
+e1
+e2
+e3
+e4
+x
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError

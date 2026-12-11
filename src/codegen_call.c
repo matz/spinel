@@ -10065,10 +10065,11 @@ static int kernel_fn_any_count(const char *name) {
   return (builtin_kernel_fn_span(name, 0, &lo, &hi) || builtin_name_arity_span(name, 0, &lo, &hi)) && hi < 0;
 }
 /* The bare Kernel function `name` given the list in temp `lt` as its splat, its answer boxed into `_t<tr>`: a
-   dispatch's default (emit_poly_builtin_default_spread). With `io`, a receiver `_t<tv>` that is an IO takes IO's
-   puts or print of each element instead. 0 where the function's emission refuses. */
+   dispatch's default (emit_poly_builtin_default_spread). An instance of a class in lack[0..nlack) raises
+   NoMethodError, as the default did. With `io`, a receiver `_t<tv>` that is an IO takes IO's puts or print of each
+   element instead. 0 where the function's emission refuses. */
 static int emit_kernel_fn_whole_splat(Compiler *c, int id, const char *name, int io, int tv, int lt, int tr,
-                                      int label, Buf *b) {
+                                      int label, const int *lack, int nlack, Buf *b) {
   NodeTable *nt = (NodeTable *)c->nt;
   int lv = nt_new_node(nt, "LocalVariableReadNode");
   int sp = nt_new_node(nt, "SplatNode");
@@ -10097,12 +10098,16 @@ static int emit_kernel_fn_whole_splat(Compiler *c, int id, const char *name, int
   view_unbind(slot);
   if (!one.p) { free(pre.p); return 0; }
   if (label) buf_puts(b, " default:");
+  for (int k = 0; k < nlack; k++)
+    buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break; }",
+               tv, tv, lack[k], name, tv);
   if (io) {
     int puts = sp_streq(name, "puts");
     buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p) {"
                   " for (sp_int _i = 0; _i < _t%d->len; _i++) %s(_t%d, sp_PolyArray_get(_t%d, _i));",
                tv, tv, tv, lt, puts ? "sp_poly_puts_to" : "sp_poly_print_to", tv, lt);
     if (puts) buf_printf(b, " if (_t%d->len == 0) sp_poly_puts_nl_to(_t%d);", lt, tv);
+    else if (g_uses_ors) buf_printf(b, " sp_File_print_ors((sp_File *)_t%d.v.p);", tv);
     buf_printf(b, " _t%d = sp_box_nil(); break; }", tr);
   }
   buf_printf(b, " { %s_t%d = %s; } break;", pre.p ? pre.p : "", tr, one.p);
@@ -10146,7 +10151,11 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     const char *own[8];
     int no = builtin_recv_owner_classes(name, own, 8);
     int io = no == 1 && sp_streq(own[0], "IO") && (sp_streq(name, "puts") || sp_streq(name, "print"));
-    if ((no == 0 || io) && emit_kernel_fn_whole_splat(c, id, name, io, tv, atmp[0], tr, label, b)) return 1;
+    /* (an instance of a class without Kernel's function, a blank slate or one that undefines it, raises as the
+       default did: the test ahead of the arm) */
+    int lack[16], nl = cplan_kernel_lacking_classes(c, recv, name, lack, 16);
+    if (nl >= 0 && (no == 0 || io) && emit_kernel_fn_whole_splat(c, id, name, io, tv, atmp[0], tr, label, lack, nl, b))
+      return 1;
   }
   if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY) || poly_splat_keyed(name) ||
                (!kfn && !builtin_name_arity_span(name, 0, &lo, &hi)) || hi < 0 || hi > 2 || lo > hi))

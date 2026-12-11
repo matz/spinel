@@ -136,6 +136,8 @@ module OpenSSL
     native_func :ec_export, [:string, :string, :string, :int, :int, :int], :cbinstr, "sp_ec_export"
     native_func :ed25519_sign, [:string, :string], :cbinstr, "sp_ed25519_sign"
     native_func :ed25519_verify, [:string, :string, :string, :int], :int, "sp_ed25519_verify"
+    native_func :ed25519_verify_public, [:string, :string, :string, :int], :int, "sp_ed25519_verify_public"
+    native_func :ed25519_public, [:string], :cbinstr, "sp_ed25519_public"
 
     # RSA verify over a public key given as its modulus and exponent bytes:
     # n, e, digest, data, signature, then PSS (1) or PKCS#1 v1.5 (0), and for

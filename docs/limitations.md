@@ -201,16 +201,24 @@ between updates but the IV and how far into it they are.
 `OpenSSL::PKey.read` reads EC keys, private (SEC1 or PKCS#8) or public, from
 PEM or DER into a `PKey::EC`, and RSA keys (PKCS#1 or PKCS#8) into a
 `PKey::RSA`, which signs with `sign` and `sign_pss` when it has its private
-half and has no `n`, `d` or other BN readers; any other kind of key raises
-`PKeyError` naming EC and RSA as the kinds it reads, where CRuby answers a
-DSA or DH object.
+half and has no `n`, `d` or other BN readers, and Ed25519 keys, private
+(PKCS#8) or public (SubjectPublicKeyInfo), into a `PKey`; any other kind of
+key raises `PKeyError` naming EC, RSA and Ed25519 as the kinds it reads, where
+CRuby answers a DSA or DH object.
+`PKey::RSA.new` reads the same RSA keys from PEM or DER, and a bare PKCS#1
+public key too; it takes no passphrase, and `RSA.new(bits)` does not generate
+a key.
 EC keys expose `group.curve_name`, SPKI `public_to_der`, PKCS#8
 `private_to_der` / `private_to_pem`, and `dsa_sign_asn1` / `dsa_verify_asn1`
-over an already-computed digest with DER signatures. `EC::Group` supplies
+over an already-computed digest with DER signatures. `sign` / `verify` take the
+digest and the data, as CRuby's do, over the same DER signatures; the digest is
+SHA1, SHA256, SHA384 or SHA512. `EC::Group` supplies
 curve metadata only. `PKey.new_raw_private_key("ED25519", seed)` supports
-`sign(nil, data)` with a 32-byte seed on OpenSSL 1.1.1 or later; Ed25519
-verification, raw public-key extraction and import through `PKey.read`
-are not supported.
+`sign(nil, data)` with a 32-byte seed on OpenSSL 1.1.1 or later. An Ed25519
+key, from a seed or read, answers `verify(nil, signature, data)`, `oid` and
+`raw_public_key`; one read from a public key only verifies, and its `sign`
+raises `PKeyError` as CRuby's does. `raw_private_key` and import from raw
+public bytes (`new_raw_public_key`) are not supported.
 EC parameters with no key in them raise too, where CRuby answers a `PKey::EC`
 with neither half, and so does an encrypted PEM, since there is no passphrase
 argument.

@@ -1,0 +1,15 @@
+true
+true
+false
+true
+true
+true
+true
+true
+true
+false
+true
+true
+OpenSSL::PKey::PKeyError
+OpenSSL::Digest::DigestError
+[ArgumentError, "private key is needed"]

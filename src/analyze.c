@@ -18421,8 +18421,11 @@ static int desugar_enum_method_recv(Compiler *c) {
          (#3604) */
       int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm);
       /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,
-         regroups the windows the receiver yields: no chain arm reads it) */
-      if ((!recv_is_index_enum || ((enum_regroup || (is_each_name(nm) && blk >= 0)) && recv_is_slice_enum)) &&
+         regroups the windows the receiver yields: no chain arm reads it; nor
+         does one read a window or a cycle of the [element, index] pairs,
+         `a.each_with_index.each_slice(2)`, with a block or without) */
+      if ((!recv_is_index_enum || enum_regroup || (blk >= 0 && is_each_window(nm) && !recv_is_slice_enum) ||
+           (is_each_name(nm) && blk >= 0 && recv_is_slice_enum)) &&
           !enum_lazy_driven && !sp_streq(nm, "to_a") && !sp_streq(nm, "entries") &&
           !an_enum_prog_method(c, nm) &&   /* a program's Enumerable method answers an Enumerator */
           (blk >= 0 || enum_terminal || enum_regroup)) {

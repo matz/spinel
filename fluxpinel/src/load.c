@@ -63,6 +63,41 @@ static int fx_embed_find(const char *path) {
 
 static const char *fx_path_clean(const char *path);
 
+/* A path of the table is a directory when a file of the table is below
+   it. path has no "." and ".." (fx_path_clean). */
+static int fx_embed_dir(const char *path) {
+#ifdef FX_EMBED
+  size_t n = strlen(path);
+  /* the first row after path: the rows below a directory follow it */
+  int lo = 0, hi = fx_embed_count;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (strcmp(fx_embed_files[mid].path, path) <= 0) lo = mid + 1; else hi = mid;
+  }
+  for (; lo < fx_embed_count && !strncmp(fx_embed_files[lo].path, path, n); lo++)
+    if (fx_embed_files[lo].path[n] == '/') return 1;
+#else
+  (void)path;
+#endif
+  return 0;
+}
+
+/* The bytes of a file of the table, for a method of File that reads a
+   path (file.c): NULL when the table has no such file. The bytes are
+   those of the table, and they stay. */
+static const char *fx_embed_bytes(const char *path, size_t *len) {
+#ifdef FX_EMBED
+  int i = fx_embed_find(fx_path_clean(path));
+  if (i < 0) return NULL;
+  *len = fx_embed_files[i].len;
+  return (const char *)fx_embed_files[i].src;
+#else
+  (void)path;
+  (void)len;
+  return NULL;
+#endif
+}
+
 /* realpath(path, NULL): for a path of the libraries in the binary, the
    path with no "." and ".." when the table has it. */
 static char *fx_real_path(const char *path) {
@@ -538,6 +573,11 @@ static void fx_fill_kernel(void) {
 }
 #endif
 
+/* What runs before the first statement of the main program, in its frame:
+   the libraries of -r (fx_run_main sets it). TOPLEVEL_BINDING is there
+   before them, as in CRuby, so a library can read it. One run takes it. */
+static void (*fx_before_main)(void);
+
 static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   static int toplevel;
 #ifdef FX_KERNEL_SOURCES
@@ -553,6 +593,12 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   if (main && !toplevel) {
     toplevel = 1;
     fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
+  }
+  if (main && fx_before_main) {
+    void (*before)(void) = fx_before_main;
+    fx_before_main = NULL;
+    before();
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   }
   fx_run_begin_blocks(&top, prog->statements);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
@@ -964,6 +1010,15 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
 static void fx_require_option(const char *lib) {
   if (lib[0] == '/' || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
   else fx_require_lib(lib);
+}
+
+/* The file at path itself, once, as a require runs a file: no .rb joins
+   the path. --irb of a binary with IRB loads its main file so, whose name
+   can end with no .rb (main.c). */
+static void fx_require_exact(const char *path) {
+  char *real = fx_real_path(path);
+  if (!real) sp_raise_load_error(path);
+  fx_load_once(real, NULL);
 }
 
 #undef FX_IS

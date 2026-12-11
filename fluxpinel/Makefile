@@ -217,15 +217,19 @@ KIT_SPINEL = $(FX_HOME)/spinel
 KIT_GEN = $(KIT)/gen
 KIT_CONF = $(KIT)/kit.conf
 KIT_LIB = $(FX_HOME)/lib
+KIT_IRB_LIBS = $(FX_HOME)/libs
 else
 KIT = $(CURDIR)
 KIT_SPINEL = $(SPINEL)
 KIT_GEN = $(CURDIR)/$(BUILD)
 KIT_CONF = $(CURDIR)/$(BUILD)/kit.conf
 KIT_LIB = $(CURDIR)/lib
+KIT_IRB_LIBS = $(IRB_LIBS_DIR)
 endif
 # The three directories of the Ruby files of the libraries, which
-# `xpin compile` puts in a binary (tools/embed_gen.rb).
+# `xpin compile` puts in a binary (tools/embed_gen.rb). KIT_IRB_LIBS is
+# the directory of the libraries of --irb, which `xpin compile --with-irb`
+# puts in a binary too.
 KIT_PACKAGES = $(KIT_SPINEL)/packages
 KIT_BUILTINS = $(KIT_SPINEL)/builtins
 # The runtime of spinel holds a String as its handle (SP_ONE_STRING).
@@ -329,6 +333,7 @@ $(BUILD)/kit.conf: FORCE
 	   printf 'packages=%s\n' '$(KIT_PACKAGES)'; \
 	   printf 'builtins=%s\n' '$(KIT_BUILTINS)'; \
 	   printf 'lib=%s\n' '$(KIT_LIB)'; \
+	   printf 'irb_libs=%s\n' '$(KIT_IRB_LIBS)'; \
 	   printf 'overflow=%s\n' '$(KIT_OVERFLOW)'; \
 	   printf 'cpath=%s\n' '$(KIT_CPATH)'; \
 	   printf 'library_path=%s\n' '$(KIT_LIBRARY_PATH)'; } > $@.tmp

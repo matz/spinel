@@ -74,12 +74,67 @@ static int fx_file_write(int argc, sp_RbVal *argv, sp_RbVal *out) {
   return 1;
 }
 
+/* The text of a file in the binary (the table of FX_EMBED, load.c), as a
+   String: NULL for a path of the disk, and for a path that the table does
+   not have. Such a path then goes to the runtime, which raises
+   Errno::ENOENT for it. */
+static const char *fx_embed_text(const char *path) {
+  size_t len;
+  const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &len) : NULL;
+  return bytes ? sp_str_from_bytes(bytes, len) : NULL;
+}
+
+/* The lines of a file in the binary, for File.readlines and File.foreach:
+   NULL for a path that fx_embed_text does not answer. sep and limit are
+   the arguments after the path, as sp_io_line_args converts them: a NULL
+   sep is nil, which makes one record of the text. An empty file has no
+   record, also with a nil sep, as a read of an open File answers. An
+   empty sep is the paragraph mode: the newlines at the start of the text
+   are in no record, as a File reads them (String#lines keeps them). bin
+   is a binary mode: each record is a binary String. A limit needs an open
+   File, which a file in the binary does not have. */
+static sp_StrArray *fx_embed_lines(const char *path, const char *sep, sp_int limit, int chomp, int bin,
+                                   const char *name) {
+  const char *text = fx_embed_text(path);
+  if (!text) return NULL;
+  SP_GC_ROOT_STR(text);
+  if (limit) fx_gap(sp_sprintf("File.%s with a limit, on a file in the binary", name));
+  sp_StrArray *lines = sp_StrArray_new();
+  SP_GC_ROOT(lines);
+  size_t len = sp_str_byte_len(text);
+  if (!len) return lines;
+  if (bin) sp_str_mark_binary((char *)text);   /* the records take the encoding of the text */
+  if (!sep) {
+    fx_strs_push(lines, text);
+    return lines;
+  }
+  size_t offset = 0;
+  if (!sp_str_byte_len(sep))
+    while (offset < len && text[offset] == '\n') offset++;
+  for (sp_String *line; (line = sp_str_line_next(text, sep, &offset, chomp));) sp_StrArray_push_e(lines, line);
+  return lines;
+}
+
 /* File.read(path[, length[, offset]]): a nil length reads to the end. */
 static sp_RbVal fx_file_read(int bin, int argc, sp_RbVal *argv) {
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
   const char *s;
-  if (argc == 1) {
+  size_t elen;
+  const char *bytes = fx_path_embedded(path) ? fx_embed_bytes(path, &elen) : NULL;
+  if (bytes) {
+    /* a file in the binary: the bytes from offset, length of them at the
+       most; nil when a length asks for bytes after the end, as a read of
+       an open File answers. A read with a length is bytes, as CRuby's. */
+    sp_oint n = argc >= 2 ? sp_poly_arg_perm(argv[1]) : sp_oint_nil();
+    sp_int off = argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0;
+    if (!n.nil && n.v < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n.v));
+    if (off < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative offset %lld given", (long long)off));
+    size_t at = (size_t)off < elen ? (size_t)off : elen, rest = elen - at;
+    if (!n.nil && n.v > 0 && rest == 0) return sp_box_nil();
+    s = sp_str_from_bytes(bytes + at, !n.nil && (size_t)n.v < rest ? (size_t)n.v : rest);
+    if (!n.nil) sp_str_mark_binary((char *)s);
+  } else if (argc == 1) {
     s = sp_file_read(path);
   } else {
     sp_oint n = sp_poly_arg_perm(argv[1]);
@@ -133,6 +188,11 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(sep);
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
+    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
+    if (lines) {
+      *out = sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY);
+      return 1;
+    }
     sp_File *f;
     FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
     SP_GC_ROOT(f);
@@ -259,6 +319,22 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   if (is_one) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
+    /* A path in the binary (the table of FX_EMBED, load.c): the table
+       answers, and never the disk. A directory is a path with a file
+       below it. The binary reads its files and writes none. A method
+       that is not here asks the disk, which has no such path. */
+    if (fx_path_embedded(path) && (FX_IS("exist?") || FX_IS("file?") || FX_IS("directory?") || FX_IS("readable?") ||
+                                   FX_IS("writable?") || FX_IS("size"))) {
+      const char *clean = fx_path_clean(path);
+      size_t len = 0;
+      int file = fx_embed_bytes(clean, &len) != NULL, dir = !file && fx_embed_dir(clean);
+      if (FX_IS("size")) {
+        if (file) { *out = sp_box_int((sp_int)len); return 1; }
+      } else {
+        *out = sp_box_bool(FX_IS("file?") ? file : FX_IS("directory?") ? dir : FX_IS("writable?") ? 0 : file || dir);
+        return 1;
+      }
+    }
     if (FX_IS("exist?")) { *out = sp_box_bool(sp_file_exist(path)); return 1; }
     if (FX_IS("directory?")) { *out = sp_box_bool(sp_file_directory(path)); return 1; }
     /* the kind of the file, by its mode, as CRuby's predicates answer it: a
@@ -421,6 +497,22 @@ static int fx_file_foreach(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVa
   SP_GC_ROOT_STR(sep);
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
+  /* a file in the binary: its lines are there before the first call of
+     the block. A mode with "b" makes them binary, as the open of a file
+     of the disk in that mode does. */
+  int bin = fx_is_string(mode) && strchr(sp_poly_arg_str_chk(mode), 'b');
+  sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, bin, "foreach");
+  if (lines) {
+    SP_GC_ROOT(lines);
+    sp_RbVal each = sp_box_nil();
+    SP_GC_ROOT_RBVAL(each);
+    for (sp_int i = 0; i < lines->len && L.ctl == FX_CTL_NONE; i++) {
+      each = sp_box_str_new(sp_StrArray_get(lines, i));
+      fx_y1(blk, each);
+    }
+    *out = sp_box_nil();
+    return 1;
+  }
   sp_File *f;
   FX_UNLOCKED_ROOT(f = sp_File_open_val(path, mode, sp_oint_nil()), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
   SP_GC_SAVE();

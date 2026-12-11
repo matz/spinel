@@ -63,8 +63,9 @@ static sp_RbVal fx_locations_build(const FxFrameStack *s, int top, int skip, sp_
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int d = top - 1 - skip; d >= 0 && (len < 0 || a->len < len); d--) {
-    SP_GC_SAVE();
     const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    SP_GC_SAVE();
     const pm_node_t *n = t->at ? t->at : t->body;
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);

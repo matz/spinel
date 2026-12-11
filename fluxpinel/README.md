@@ -197,7 +197,7 @@ The version has four commands. They are one binary:
 | `xpin status` | Show the progress of a build in the background. |
 | `xpin console [-- ARGS]` | Open IRB with the native part loaded. `ARGS` are options of IRB. |
 | `xpin doctor` | Check the C compiler and the files that a build needs. |
-| `xpin compile FILE [-o OUT]` | Make one binary from a Ruby file. It needs no `spin.toml`. |
+| `xpin compile [--with-irb] FILE [-o OUT]` | Make one binary from a Ruby file. It needs no `spin.toml`. |
 
 `xpin compile` gives the file to spinel first. A program that spinel
 compiles is a binary of spinel, with no interpreter. When spinel refuses a
@@ -216,6 +216,24 @@ The binary takes no option of `ruby`: each argument goes to `ARGV`. It
 reads no file of the program and no file of Fluxpinel when it runs, so a
 copy of the binary runs in each directory. The interpreter runs all of
 the program in such a binary.
+
+`--with-irb` puts IRB in the binary with the interpreter. The binary runs
+the program as before. With `--irb` as its first argument, it loads the
+program and opens IRB, as `irb -r ./bin/calc.rb` does:
+
+```console
+$ xpin compile --with-irb bin/calc.rb -o calc
+$ ./calc --irb
+irb(main):001> Formula.value("6 * 7")
+=> 42
+```
+
+- The files of IRB are in the binary, so a copy of the binary opens IRB
+  on a machine with no Ruby.
+- The arguments after `--irb` are options of IRB.
+- The binary is about 3.5 MB larger.
+- The option takes a program that spinel refuses. For a program that
+  spinel compiles, the command fails: such a binary has no interpreter.
 
 Fluxpinel has no RubyGems and no Bundler. A library comes as a package of
 spin, so that one line of `spin.toml` serves the interpreter and the

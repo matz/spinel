@@ -367,10 +367,14 @@ static void fx_mark_globals(void) {
   if (fx_mark_hook) fx_mark_hook();
 }
 
-void fx_tu_init(void) {
+/* The hooks of the runtime, once: Fluxpinel keeps those of the kernel and
+   sets its own. A second run would keep the hooks of Fluxpinel as those of
+   the kernel, and each would call itself. */
+void fx_tu_hooks(void) {
+  static int done;
+  if (done) return;
+  done = 1;
 #ifdef FX_KERNEL
-  /* the kernel sets the symbol table, the stack guard and its hooks */
-  FX_KERNEL();
   fx_kernel_hooks.class_name = sp_class_name_fn;
   fx_kernel_hooks.mark = sp_gc_mark_globals_hook;
   fx_kernel_hooks.obj_cls_name = sp_obj_cls_name_fn;
@@ -395,4 +399,14 @@ void fx_tu_init(void) {
 #endif
   sp_class_name_fn = fx_class_to_s;
   sp_gc_mark_globals_hook = fx_mark_globals;
+}
+
+void fx_tu_init(void) {
+#ifdef FX_KERNEL
+  /* the kernel sets the symbol table, the stack guard and its hooks, and
+     runs its top level: a call of Fluxpinel from there starts Fluxpinel
+     (fx_start), which takes the hooks then */
+  FX_KERNEL();
+#endif
+  fx_tu_hooks();
 }

@@ -31,6 +31,9 @@
    before a "--", it listens and then runs the entry with the other
    arguments.
 
+   With FX_KERNEL_PROGRAM too, the kernel is the whole program: its top
+   level runs with ARGV, and the binary calls no entry after it.
+
    A binary of `xpin compile` has its program inside (FX_PROGRAM, the
    path of the main file in the table of FX_EMBED). It takes no option and
    no FILE.rb: each argument goes to ARGV, as in a binary that spinel
@@ -411,16 +414,18 @@ static void fx_run_main(void) {
 
 static int fx_main_rc;   /* the exit status of a program that ends at its last line */
 
-static void fx_body(void) {
-  SP_GC_SAVE();
-  fx_tu_init();
+/* The start of Fluxpinel, once. fx_body runs it after the init of the
+   kernel. A call of the kernel into Fluxpinel from its top level
+   (fx_api_check) runs it first, in the middle of that init: the kernel has
+   set its tables and hooks by then (sp_tu_init is the first step of its
+   init). The roots that stay are those of fx_body, not of this function: a
+   frame of the kernel drops the roots above it at its return. */
+static void fx_start(void) {
+  static int started;
+  if (started) return;
+  started = 1;
+  fx_tu_hooks();
   fx_bop_init();
-  L.ctl_val = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
-  L.console = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
-  L.popens = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
   fx_object_init();
   fx_host_init();
   fx_hash_init();
@@ -451,8 +456,29 @@ static void fx_body(void) {
   sp_sig_install_defaults();
 #endif
   fx_fs_init();
-  /* main holds the walker lock until the program ends (fx_tu.c) */
   fx_lock_init();
+}
+
+static void fx_body(void) {
+  SP_GC_SAVE();
+  L.ctl_val = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
+  L.console = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
+  L.popens = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
+  L.main = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
+#ifdef FX_KERNEL_PROGRAM
+  /* the ARGV of the kernel, which the main of a program of spinel sets */
+  sp_argv.len = L.nargs;
+  sp_argv.data = (const char **)L.args;
+#endif
+  /* the top level of the kernel runs here, with no walker lock, as an
+     entry of the kernel does */
+  fx_tu_init();
+  fx_start();
+  /* main holds the walker lock until the program ends (fx_tu.c) */
   fx_lock();
 
 #ifdef FX_KERNEL_MAIN
@@ -462,7 +488,11 @@ static void fx_body(void) {
     fx_load_main_src(L.path, L.path, strdup(fx_irb_src), sizeof fx_irb_src - 1);
   } else {
     if (fx_irb_port) fx_irb_listen();
+#ifdef FX_KERNEL_PROGRAM
+    const char *src = "";   /* the top level of the kernel was the program */
+#else
     const char *src = FX_KERNEL_MAIN "(ARGV)";
+#endif
     if (L.ctl == FX_CTL_NONE) fx_load_main_src(L.path, L.path, strdup(src), strlen(src));
   }
 #else

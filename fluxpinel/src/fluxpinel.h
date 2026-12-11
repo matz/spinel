@@ -683,6 +683,9 @@ static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out);
 static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
+/* main.c */
+static void fx_start(void);
+
 /* host.c */
 static void fx_host_init(void);
 static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv);

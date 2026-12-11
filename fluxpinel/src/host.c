@@ -285,10 +285,10 @@ static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv) {
 
    AOT code calls these by name (native_func), from any of its threads:
    each runs under the walker lock (FX_LOCKED). The kernel runs its top
-   level before Fluxpinel starts, so a call from there is an error. */
+   level before Fluxpinel starts, so a call from there starts Fluxpinel. */
 
 static void fx_api_check(void) {
-  if (!L.object) sp_raise_cls("RuntimeError", "Fluxpinel has not started: call Fluxpinel from an entry");
+  fx_start();
 }
 
 /* Runs a new source at the top level and answers the value of its last

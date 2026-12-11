@@ -601,6 +601,8 @@ make oracle
   binary. With `KERNEL_MAIN=App.main`, the binary takes no script and
   calls `App.main` with `ARGV`. See [examples/calc](examples/calc), the
   smallest one, and [examples/textkit](examples/textkit).
+  With `KERNEL_PROGRAM=1`, the kernel is the whole program. The binary
+  runs the top level of the kernel with `ARGV` and takes no script.
   `KERNEL_FLAGS` passes more flags to spinel for the kernel, such as the
   flags that `spin flags` prints for a spin project. `HOST_LIBS` adds
   libraries to the link, such as `-lsqlite3`. `KERNEL_EXT_CLASS` names

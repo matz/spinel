@@ -11115,15 +11115,33 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
   return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
 }
 
+/* A Kernel#Complex operand whose type is no number and has no conversion
+   CRuby would take: anything but a number, a String, nil or a Boolean (which
+   have their own arms), such as a Symbol, an Array, a Hash, a Range or one
+   of the program's objects that is no Numeric, while no to_c is defined that
+   Complex would call. It is CRuby's TypeError, or nil under exception: false. */
+int an_complex_operand_no_number(Compiler *c, TyKind t) {
+  if (ty_is_untyped(t) || ty_is_nil_or_void(t) || t == TY_BOOL || ty_is_numeric(t) || t == TY_STRING ||
+      t == TY_COMPLEX || t == TY_RATIONAL)
+    return 0;
+  if (ty_is_object(t)) {
+    int num = comp_builtin_class_named(c, "Numeric");
+    if (num >= 0 && is_descendant(c, ty_object_class(t), num)) return 0;
+  }
+  return !an_user_defines_method(c, "to_c") && !an_user_defines_method(c, "method_missing") &&
+         !an_prog_names_method("to_c");
+}
+
 /* Complex(x, exception: false) or Rational(x, exception: false) can answer
    nil: a String x, or a nil, boxed or nullable numeric x beside a keyword
-   argument (#3893); a Boolean x answers nil under Complex too. */
+   argument (#3893); a Boolean x, or one that is no number, answers nil under
+   Complex too. */
 static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char *name, const int *argv) {
   TyKind a0 = infer_type(c, argv[0]);
   if (a0 == TY_STRING) return 1;
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
-  if (a0 == TY_BOOL && sp_streq(name, "Complex")) return 1;
+  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
 }
 

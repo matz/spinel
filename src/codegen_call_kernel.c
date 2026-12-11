@@ -1732,11 +1732,11 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_kind(nt, argv[0]) != NK_SplatNode &&
         repr_of(c, argv[0]).as_ty == TY_STRING &&
         (recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
-                  : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
+                  : an_kernel_backtick_recv(c, id, recv, 0, view_builtin_arm_call(id)))) {
       /* self in the default can be a BasicObject subclass's instance, which
          has no Kernel#`: it raises, as CRuby does */
       Buf gb; memset(&gb, 0, sizeof gb);
-      if (recv >= 0 && g_poly_builtin_arm && g_pd_skip == id) {
+      if (recv >= 0 && view_builtin_arm_call(id)) {
         Buf rb; memset(&rb, 0, sizeof rb);
         emit_expr(c, recv, &rb);
         const char *rv = rb.p ? rb.p : "sp_box_nil()";
@@ -2339,7 +2339,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
              sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(SP_STR_BOX(_t%d)), %s)", tky,
+          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

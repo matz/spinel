@@ -3420,7 +3420,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
               buf_printf(b, "; %s", _amsp);
               /* (one representation: an assignment whose value is boxed,
                  a writer a subclass overrides, boxes the handle) */
-              if (_avt == TY_POLY) buf_printf(b, "SP_STR_BOX(%s)", _asr);
+              if (_avt == TY_POLY) buf_printf(b, "sp_strface_box_h(%s)", _asr);
               else emit_strbuf_node_read(c, id, _asr, b);
               buf_puts(b, "; })");
             }
@@ -4433,6 +4433,21 @@ int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, c
   arity_message(am, n, argc, 0, 0, NULL);
   return 1;
 }
+/* Whether the class-value reader `id` (Module#name, to_s, inspect) answers its
+   String or nil boxed: a class method of the program named like the reader
+   types the call poly, and the reader boxes for that slot (cls_reader_box_open;
+   its arity raise ends in the boxed nil). Every reader of that fact reads it
+   here. */
+int cls_reader_is_boxed(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  return nm && (is_class_name_name(nm) || is_to_s_name(nm) || is_inspect_name(nm)) &&
+         repr_of(c, id).as_ty == TY_POLY && !native_handle_wanted(c, id);
+}
+/* The nil a reader that cannot be reached answers, in its call's face. */
+static const char *cls_reader_nil_text(Compiler *c, int id) {
+  if (cls_reader_is_boxed(c, id)) return "sp_box_nil()";
+  return native_handle_wanted(c, id) ? "(sp_String *)NULL" : "(const char *)NULL";
+}
 /* ...the raise itself, after the receiver and the arguments are read */
 static int emit_class_name_reader_arity(Compiler *c, int id, const char *nm, int recv, int argc,
                                         const int *argv, Buf *b) {
@@ -4442,7 +4457,7 @@ static int emit_class_name_reader_arity(Compiler *c, int id, const char *nm, int
   for (int i = 0; i < argc; i++) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
   }
-  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); (const char *)NULL; })", am);
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); %s; })", am, cls_reader_nil_text(c, id));
   return 1;
 }
 /* The names class or module k's inherited list of visibilities vm (method_list_vis_mask) holds: what
@@ -4589,7 +4604,7 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
-  else emit_boxed_text(c, t, ref, b);
+  else emit_boxed_text_h(c, t, repr_ivar_is_handle(t), ref, b);
 }
 
 /* `klass.x` / `klass.x = v` on a class value only the run time knows, where x
@@ -4842,7 +4857,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     if (!comp_is_sg_civ(cls, base)) {
       buf_printf(b, "sg_%s_%s = ", cls->name, base);
       if (at == TY_POLY) buf_puts(b, src);
-      else emit_boxed_text(c, at, src, b);
+      else emit_boxed_text_h(c, at, ah, src, b);
       buf_puts(b, "; ");
     } else {
       char ivn[260];
@@ -4855,13 +4870,13 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
         else {
-          Buf bx = {0}; emit_boxed_text(c, at, src, &bx);
+          Buf bx = {0}; emit_boxed_text_h(c, at, ah, src, &bx);
           buf_printf(b, "%s(%s)", oint_unbox(ivt), bx.p ? bx.p : "sp_box_nil()");
           free(bx.p);
         }
       } else if (ivt == TY_POLY) {
         if (at == TY_POLY) buf_puts(b, src);
-        else emit_boxed_text(c, at, src, b);
+        else emit_boxed_text_h(c, at, ah, src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
         if (ivt_h && !ah) buf_printf(b, "SP_STR_HDL(%s)", src);
         else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
@@ -4871,7 +4886,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       } else {
         Buf bx = {0};
         if (at == TY_POLY) buf_puts(&bx, src);
-        else emit_boxed_text(c, at, src, &bx);
+        else emit_boxed_text_h(c, at, ah, src, &bx);
         const char *bxs = bx.p ? bx.p : "sp_box_nil()";
         if (nil_value(ivt)) {
           buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", bxs, nil_value(ivt));
@@ -5069,7 +5084,7 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
    boxed with that nil */
 static void emit_cvar_boxed(Compiler *c, int ccid, int cvi, TyKind ct, const char *ref, Buf *b) {
   if (cvar_is_oint(c, ccid, cvi)) buf_printf(b, "%s(%s)", oint_box(ct), ref);
-  else emit_boxed_text(c, ct, ref, b);
+  else emit_boxed_text_h(c, ct, repr_cvar_is_handle(ct), ref, b);
 }
 /* Is `owner` among class `cid`'s ancestors: a superclass, or a module
    included along the chain? */
@@ -5836,7 +5851,7 @@ static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b)
    types the call poly, as #8102's sub did: the reader's String, or the nil
    name answers, is boxed for that slot. Closed by as many ")" as it answers. */
 static int cls_reader_box_open(Compiler *c, int id, const char *name, int hdl, Buf *b) {
-  if (hdl || repr_of(c, id).as_ty != TY_POLY) return 0;
+  if (hdl || !cls_reader_is_boxed(c, id)) return 0;
   /* (Module#name's String is frozen, as the handle form's sp_str_frozen_name makes it; to_s and inspect are not) */
   if (is_class_name_name(name)) { buf_puts(b, "sp_box_nullable_str_new(sp_str_frozen_name("); return 2; }
   buf_puts(b, "sp_box_str_new(");
@@ -6154,7 +6169,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         }
         if (acid >= 0) {
           buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
-          buf_puts(b, "), (const char *)NULL)");
+          buf_printf(b, "), %s)", cls_reader_nil_text(c, id));
           return 1;
         }
       }
@@ -7707,7 +7722,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           if (want2r.kind == RK_BOXED && unified != TY_POLY && !oarms) {
             char rv[24]; snprintf(rv, sizeof rv, "_t%d", rtmp);
             buf_puts(b, " } ");
-            emit_boxed_text(c, unified, rv, b);
+            emit_boxed_text_h(c, unified, unified_h, rv, b);
             buf_puts(b, "; })");
           }
           else buf_printf(b, " } _t%d; })", rtmp);
@@ -7838,7 +7853,9 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
      site's slot wants one: nil in that slot's type */
   Repr want_repr = repr_of(c, id);
   TyKind want3 = want_repr.as_ty;
-  int want3_h = repr_native_call_handle(c, id) && want3 == TY_STRING;
+  /* (emitted as a builtin default arm, the root method's String stays its handle for the box that takes either face) */
+  int want3_h = want3 == TY_STRING && (repr_native_call_handle(c, id) ||
+                                       (view_builtin_arm_call(id) && repr_method_ret_is_handle(&c->scopes[mi])));
   int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
   if (void3) buf_puts(b, "(");
   Buf call = {0};
@@ -8048,7 +8065,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             if (g_plan_check) ucall_observe(c, id, omi, oc, 0);
             buf_printf(b, "%s(", mc_method(c, &c->scopes[omi]));
             if (ty_is_object(st)) { buf_printf(b, "sp_box_obj(%s, ", g_self); arysub_box_id(c, st, b); buf_puts(b, ")"); }
-            else emit_boxed_text(c, st, g_self, b);
+            else emit_boxed_text_h(c, st, st == TY_STRING && repr_self_kind_for(c, dispatch_cid, (int)(self - c->scopes)) == SA_SELF_STRBUF, g_self, b);
             emit_args_filled(c, omi, nt_ref(nt, id, "arguments"), ", ", b);
             buf_puts(b, ")");
             return 1;

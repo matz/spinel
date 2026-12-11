@@ -1003,6 +1003,12 @@ static int repr_boxed_call_no_user_arm(Compiler *c, int v) {
   return 1;
 }
 
+/* The String a call answers through the program's method mi: that method's handle, or the splice's handle temp
+   where a yielding method is spliced into the call. */
+static int repr_target_answers_handle(Compiler *c, int mi, TyKind t) {
+  return repr_method_ret_is_handle(&c->scopes[mi]) || (c->scopes[mi].yields && t == TY_STRING);
+}
+
 /* A call with a native String result has an object to pass to its caller.
    Reflection keeps its callee's signature. A setter expression selects its
    argument independently of what the invoked method returns. */
@@ -1012,6 +1018,11 @@ int repr_native_call_handle(Compiler *c, int v) {
   NodeKind k = nt_kind(nt, v);
   if (k != NK_CallNode && k != NK_SuperNode && k != NK_ForwardingSuperNode) return 0;
   TyKind t = comp_ntype_settled(c, v);
+  /* a program's reopening of a builtin class answers that method's String (a block that may break wraps the call: its type alone says the answer is the method's) */
+  const CallPlan reopen = cplan_user(c, v);
+  if (k == NK_CallNode && (ty_is_string(t) || (nt_ref(nt, v, "block") < 0 && repr_of(c, v).kind != RK_BOXED)) && reopen.via == UC_REOPEN && reopen.dispatch == CP_DIRECT && reopen.mi >= 0 && !cplan_builtin_call(c, v) &&
+      !repr_boxed_call_no_user_arm(c, v))
+    return repr_target_answers_handle(c, reopen.mi, t);
   if (!ty_is_string(t)) return 0;
   if (k == NK_CallNode) {
     if (cplan_builtin_handle_row(c, v)) return 1;
@@ -1025,6 +1036,9 @@ int repr_native_call_handle(Compiler *c, int v) {
                repr_method_ret_is_handle(&c->scopes[method.mi]);
     }
   }
+  /* the call emitted as the builtin default arm of its own dispatch answers the builtin's face (its row's, above), not the dispatch's */
+  int builtin_arm = k == NK_CallNode && view_builtin_arm_call(v);
+  if (builtin_arm && reopen_arm_returns_handle(c, v)) return 1;
   const CallPlan plan = cplan_user(c, v);
   /* a boxed receiver's call that codegen takes as the builtin, where only a
      class method has the name (`K.pack` beside `@a.pack("n*")`): the
@@ -1040,7 +1054,7 @@ int repr_native_call_handle(Compiler *c, int v) {
   int main_target = plan.mi >= 0 && plan.mi < c->nscopes && c->scopes[plan.mi].class_id < 0 && !c->scopes[plan.mi].is_cmethod;
   int user = plan.dispatch != CP_NONE && !(k == NK_CallNode && !main_target && repr_boxed_call_no_user_arm(c, v));
   if (user && plan.dispatch == CP_DIRECT && plan.mi >= 0)
-    return repr_method_ret_is_handle(&c->scopes[plan.mi]);
+    return repr_target_answers_handle(c, plan.mi, t);
   if (!user || (plan.dispatch != CP_SWITCH && plan.dispatch != CP_PER_ARM)) {
     if (repr_native_string_reader(c, v)) return 1;
     return k == NK_CallNode ? repr_string_iterator_handle(c, v) || repr_boxed_native_handle(c, v)
@@ -1048,7 +1062,7 @@ int repr_native_call_handle(Compiler *c, int v) {
   }
   /* The switch has an explicit join even when its target set exceeds
      CPT_MAX. This says nothing about what an unknown arm does with arguments. */
-  return t == TY_STRING;
+  return t == TY_STRING && !builtin_arm;
 }
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));

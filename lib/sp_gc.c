@@ -122,6 +122,15 @@ int sp_gc_conc_promote = 0;      /* this cycle's mark promotes what it marks (th
 size_t sp_gc_mk_bytes = 0, sp_gc_mk_young_bytes = 0;   /* bytes the mark reached, and of those the young ones */
 SP_TLS int sp_gc_in_sweeper = 0; /* a sweeper thread: finalizers skip the per-worker byte accounting */
 /* ---- Collector-private globals ---- */
+/* -DSP_NO_GC_VERIFY: no SPINEL_GC_VERIFY / SPINEL_GC_VERIFY_GEN (a part with
+   no environment can never turn them on): the flags stay 0, the compiler
+   folds them, and the verifier, its heap snapshot (and qsort) and the
+   generational check leave the link. */
+#ifdef SP_NO_GC_VERIFY
+#define SP_GC_VERIFY_GEN 0
+#else
+#define SP_GC_VERIFY_GEN sp_gc_verify_gen
+#endif
 static int sp_gc_verify = 0;      /* 1: SPINEL_GC_VERIFY; 2: only its membership test on the mark path (SPINEL_GC_STRESS=2) */
 static int sp_gc_mark_special = 0; /* non-zero when verify, a probe, or root_phase is active */
 static inline void sp_gc_mark_special_sync(void) {
@@ -318,21 +327,30 @@ void sp_gc_fault_report(int sig) {
    main. */
 #ifndef SP_GC_NONE   /* (--gc=none: no collector to set the modes of; #10699) */
 SP_CONSTRUCTOR static void sp_gc_debug_env(void){
+#ifndef SP_NO_GC_VERIFY
   const char *v=getenv("SPINEL_GC_VERIFY"); sp_gc_verify=(v&&*v&&*v!='0');
+#endif
   /* SPINEL_GC_STRESS=2 keeps what a sweep frees poisoned and out of reuse
      (lib/sp_slab.c), and what stops a mark that reaches such a slot is the
      verifier's membership test. Only that: the verifier's walks of the whole
      heap (the bitmaps, the remembered set) are per collection, and here a
      collection is per allocation; SPINEL_GC_VERIFY=1 beside it adds them.
      The thresholds are sp_alloc.c's to set. */
-  { const char *st=getenv("SPINEL_GC_STRESS"); if(st&&atoi(st)>=2){ if(!sp_gc_verify)sp_gc_verify=2; sp_slab_quar_on=1; } }
+  { const char *st=getenv("SPINEL_GC_STRESS"); if(st&&atoi(st)>=2){
+#ifndef SP_NO_GC_VERIFY
+    if(!sp_gc_verify)sp_gc_verify=2;
+#endif
+    sp_slab_quar_on=1; } }
   sp_gc_mark_special_sync();
 #ifndef SP_NO_GC_PHASES
   { const char *ph=getenv("SPINEL_GC_PHASES"); sp_gc_ph_on=(ph&&*ph&&*ph!='0'); }
 #endif
   { const char *fi=getenv("SPINEL_GC_FULL_INTERVAL");
     if(fi&&*fi){ int n=atoi(fi); if(n>0&&n<=4096){ sp_gc_full_interval=n; sp_gc_full_interval_fixed=1; } } }
-  { const char *g=getenv("SPINEL_GC_VERIFY_GEN"); sp_gc_verify_gen=(g&&*g&&*g!='0');
+  {
+#ifndef SP_NO_GC_VERIFY
+    const char *g=getenv("SPINEL_GC_VERIFY_GEN"); sp_gc_verify_gen=(g&&*g&&*g!='0');
+#endif
     /* The default since 2026-09-12. What made it one: every test program
        clean under the generational verifier with stress on (every allocation
        collects, so every survivor promotes and any holder the barrier missed
@@ -342,7 +360,7 @@ SP_CONSTRUCTOR static void sp_gc_debug_env(void){
        heap on every cycle, as it did before the barrier landed. */
     const char *mn=getenv("SPINEL_GC_MINOR"); sp_gc_minor_on=!(mn&&*mn&&*mn=='0');
     const char *ag=getenv("SPINEL_GC_AGE"); if(ag&&*ag) sp_gc_age_on=(*ag!='0');
-    if(sp_gc_verify_gen) sp_gc_minor_on=1; }
+    if(SP_GC_VERIFY_GEN) sp_gc_minor_on=1; }
   /* Read here rather than in sp_alloc_worker_tune, which a single-threaded
      program never calls: the budget policy is not a threads-only question. */
   { const char *ob = getenv("SPINEL_GC_OBJ_BUDGET");
@@ -485,7 +503,7 @@ void sp_gc_hdr_flags_check(void) {
    keep, so they drain serially. */
 static void sp_gc_mark_drain_all(void) {
 #ifdef SP_THREADS
-  if (sp_gc_par_mark_hook && sp_gc_par_mark_on && !sp_gc_verify && !sp_gc_verify_gen && !sp_gc_verify_probe_on && !sp_gc_young_probe_on && !sp_gc_age_on) {
+  if (sp_gc_par_mark_hook && sp_gc_par_mark_on && !sp_gc_verify && !SP_GC_VERIFY_GEN && !sp_gc_verify_probe_on && !sp_gc_young_probe_on && !sp_gc_age_on) {
     sp_gc_par_mark = 1; sp_gc_mk_is_collector = 1;
     sp_gc_par_mark_hook();   /* lends helpers, runs sp_gc_mark_par_run itself, joins them */
     sp_gc_mkl_fold();        /* the collector's share, while par_mark still says which it is */
@@ -1594,7 +1612,7 @@ void sp_gc_collect(void){
      mark and sweep (verify, the generational verifier, aging's young probe). */
   if(sp_gc_conc_on<0){ const char*e=getenv("SPINEL_GC_CONC"); sp_gc_conc_on=!(e&&*e=='0'); }
   if(sp_gc_par_mark_on<0){ const char*e=getenv("SPINEL_GC_PAR_MARK"); sp_gc_par_mark_on=!(e&&*e=='0'); }
-  int conc = sp_gc_conc_on && sp_gc_conc_sweep_hook && !sp_gc_verify && !sp_gc_verify_gen &&
+  int conc = sp_gc_conc_on && sp_gc_conc_sweep_hook && !sp_gc_verify && !SP_GC_VERIFY_GEN &&
              !sp_gc_age_on;
 #ifdef SP_CEXT
   /* TypedData mark/free callbacks are extension code. Run them on the
@@ -1653,7 +1671,7 @@ void sp_gc_collect(void){
      mark reaches that the minor did not is a reference the barrier failed to
      record -- the one failure mode of this design, silent until it is a use
      after free. Off unless SPINEL_GC_VERIFY_GEN is set. */
-  if(!full && sp_gc_verify_gen) sp_gc_verify_gen_run();
+  if(!full && SP_GC_VERIFY_GEN) sp_gc_verify_gen_run();
   /* Drop pinned holders that are about to be freed, while the marks are final
      and before any sweep runs -- an entry naming freed memory would be
      dereferenced on the next minor cycle. What a cycle can free decides the

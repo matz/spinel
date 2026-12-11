@@ -3447,7 +3447,7 @@ void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, i
    lists by rank in every class)? A `K.new` is an instance of K itself. */
 static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   ClassInfo *ci = &c->classes[cid];
-  if (ci->is_value_type || ci->is_struct || class_is_exc_subclass(c, cid)) return 0;
+  if (ci->is_value_type || ci->is_struct) return 0;
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && is_new_name(nt_str(c->nt, recv, "name"))) {
     int r = nt_ref(c->nt, recv, "receiver");
     if (r >= 0 && nt_kind(c->nt, r) == NK_ConstantReadNode && const_node_class_index(c, r) == cid &&
@@ -3465,6 +3465,12 @@ static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   }
   free(base);
   return mixed;
+}
+
+/* The class id the exception that the C pointer text `p` holds is of
+   (sp_exc_user_cls_id): an exception's cls_id field is not its class's. */
+void emit_exc_user_cls_id(const char *p, Buf *b) {
+  buf_printf(b, "sp_exc_user_cls_id(sp_box_obj((void *)%s, SP_BUILTIN_EXCEPTION))", p);
 }
 
 /* A presence flag is read after allocating the result Array, so its receiver
@@ -3498,7 +3504,11 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
         if (comp_ivar_on(&c->classes[d], j, IVS_INST)) reads |= ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1;
     }
     buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b);
-    buf_printf(b, "; int _t%dc = _t%d->cls_id;", tro, tro);
+    /* (an exception's own class is the one its name keys to) */
+    if (class_is_exc_subclass(c, ivcid))
+      { char xp[24]; snprintf(xp, sizeof xp, "_t%d", tro);
+        buf_printf(b, "; int _t%dc = ", tro); emit_exc_user_cls_id(xp, b); buf_puts(b, ";"); }
+    else buf_printf(b, "; int _t%dc = _t%d->cls_id;", tro, tro);
     if (reads) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
     buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); switch (_t%dc) {", tia, tia, tro);
     char an[32]; snprintf(an, sizeof an, "_t%d", tia);

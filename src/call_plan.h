@@ -1981,6 +1981,9 @@ int cplan_send_kernel_fn(Compiler *c, int id);
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
 extern int g_kernel_send_arm;
+/* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of
+   the program that define the name have arms of their own there, so cplan_send_kernel_io_split asks for none. */
+extern int g_kernel_send_default;
 /* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
    the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
    CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */

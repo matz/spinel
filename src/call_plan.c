@@ -19213,6 +19213,7 @@ static int send_kernel_builtin_cls(Compiler *c, int id, const char *cls, const c
 
 /* See call_plan.h. */
 int g_kernel_send_arm = -1;
+int g_kernel_send_default = -1;
 
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
@@ -19313,7 +19314,10 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
   int io = comp_builtin_class_named(c, "IO");
   for (int k = 0; io >= 0 && k < c->nclasses; k++)
     if (k != io && is_descendant(c, k, io)) return 0;
-  return !an_user_defines_method(c, name) && !recv_may_lack_kernel(c, recv, name) &&
+  /* (a class of the program's own method of the name takes the receivers it answers, except in a dispatch's
+     default arm, which they have arms of their own ahead of: `t.__send__(:puts, *a)` beside a class's own puts
+     raised NoMethodError for every other receiver, where CRuby's send runs Kernel's) */
+  return (g_kernel_send_default == id || !an_user_defines_method(c, name)) && !recv_may_lack_kernel(c, recv, name) &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 

@@ -1,0 +1,34 @@
+Sub#puts["a", "b"]
+Sub#puts["e1", "e2", "e3", "e4"]
+Sub#print["x", "y", "\n"]
+Sub#puts[]
+Sub#p[1, [2]]
+:sub
+a
+b
+e1
+e2
+e3
+e4
+xy
+
+1
+[2]
+[1, [2]]
+a
+b
+e1
+e2
+e3
+e4
+xy
+
+1
+[2]
+[1, [2]]
+io
+out
+io-print
+NoMethodError
+Sub#puts["pub"]
+nil

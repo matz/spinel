@@ -7269,12 +7269,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
       if (!pv_kw || pv_round_kw) {
         int pv_argc = argc - (pv_round_kw ? 1 : 0);
         if ((is_to_integer(name)) && argc == 0) { *out = TY_POLY; return 1; }
-        /* No argument, or a literal 0 -- both reach the same emitter and are
-           exact. A NEGATIVE literal does not: it rounds to a power of ten by
-           dividing and multiplying in double, which loses bits past 2**53, so
-           (2.0**70).floor(-1) came out ...424 where CRuby says ...420.
-           Widening that would trade a RangeError for a wrong answer, so it
-           keeps raising until the rounding itself is done in Bignum. */
+        /* No argument or a literal digit count <= 0: an Integer, exact past
+           the word (a negative count rounds the Float's Bignum,
+           sp_float_round_digits_v), so 0.1.ceil(-20) is 10**20. */
         /* Float#div is (self / other).floor, the same Integer */
         if (is_div_name(name) && pv_argc == 1) { *out = TY_POLY; return 1; }
         if (is_round_family(name)) {
@@ -7282,7 +7279,7 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
           if (pv_argc == 1) {
             NodeKind pv_ak = nt_kind(nt, argv[0]);
             if (pv_ak == NK_IntegerNode &&
-                nt_int(nt, argv[0], "value", 0) == 0) { *out = TY_POLY; return 1; }
+                nt_int(nt, argv[0], "value", 0) <= 0) { *out = TY_POLY; return 1; }
           }
         }
       }

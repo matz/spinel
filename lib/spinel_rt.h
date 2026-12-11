@@ -12776,9 +12776,8 @@ static sp_int sp_float_round_half_i(double x, sp_int nd, sp_RbVal mode) {
 }
 /* promote mode's answer for the no-digits form: an Integer too wide for the
    machine word widens to a Bignum rather than failing, exactly as the
-   keyword-less `round` does (#4688). Only this shape widens -- a NEGATIVE
-   digit count answers through sp_float_round_digits_i, whose result past
-   the machine word still raises. */
+   keyword-less `round` does (#4688). A negative digit count widens through
+   sp_float_round_half_v. */
 static sp_RbVal sp_float_round_half_p(double x, sp_RbVal mode) {
   int md = sp_round_half_code(mode);
   sp_poly_flo_domain_ck(x);
@@ -12786,6 +12785,7 @@ static sp_RbVal sp_float_round_half_p(double x, sp_RbVal mode) {
 }
 static sp_RbVal sp_float_round_half_v(double x, sp_int nd, sp_RbVal mode) {
   if (nd > 0) return sp_box_float(sp_float_round_half_f(x, nd, mode));
+  if (nd < 0) return sp_float_round_digits_v('r', x, nd, sp_round_half_code(mode));
   return sp_box_int(sp_float_round_half_i(x, nd, mode));
 }
 

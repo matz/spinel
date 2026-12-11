@@ -9496,15 +9496,15 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
   return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
 }
 
-/* Is `id` inside a guarded branch body (`statements` or `consequent`) of
-   conditional `cond`, and not in `cond`'s predicate (which executes before
-   or alongside the predicate query being folded)? */
+/* Is `id` inside a guarded branch body (`statements`, `subsequent`, or
+   `else_clause`) of conditional `cond`, and not in `cond`'s predicate (which
+   executes before or alongside the predicate query being folded)? */
 static int engine_inside_branch(const NodeTable *nt, int cond, int id, int depth) {
   if (cond < 0 || id < 0 || id >= nt->count) return 0;
   const int *par = nt_parents((NodeTable *)nt);
   int stmts = nt_ref(nt, cond, "statements");
-  int cons = nt_ref(nt, cond, "consequent");
-  if ((stmts >= 0 && nt_within(par, id, stmts)) || (cons >= 0 && nt_within(par, id, cons))) return 1;
+  int alt = nt_kind(nt, cond) == NK_UnlessNode ? nt_ref(nt, cond, "else_clause") : nt_ref(nt, cond, "subsequent");
+  if ((stmts >= 0 && nt_within(par, id, stmts)) || (alt >= 0 && nt_within(par, id, alt))) return 1;
   if (nt_nroots(nt) < 2 || depth > 8) return 0;
   int root = id;
   while (par[root] >= 0) root = par[root];

@@ -2740,6 +2740,62 @@ static int cf_index_assign_splices(CF *f, int recv_el, const int *argv, int argc
   }
   return n != 2 || cf_may_be_core(f, idx, CORE_RANGE);
 }
+/* v's own object, for what a blockless iterator answers. The closed
+   walk's objects are its allocation kinds (cf_obj_by_kind), few enough to
+   need no cap; the one of v's kind is the one every call-made container
+   of it shares, and a Thread's value or a define_method parameter would
+   read what was stored there. So the answers of blockless iterators get
+   kinds of their own, by the same key. */
+static int cf_own_obj(CF *f, int v) {
+  if (!CF_CLOSED(f)) return cf_el_obj(f, v);
+  char key[176];
+  snprintf(key, sizeof key, "#own/%s", nt_type(f->nt, v) ? nt_type(f->nt, v) : "?");
+  int o = sp_strint_get(&f->okey, key, -1);
+  if (o < 0) { o = cf_new_obj(f); sp_strint_put_copy(&f->okey, key, o, 1024); }
+  cf_pts_add(f, v, o);
+  return o;
+}
+/* e into v's own container: v may hold its receiver's or its memo's
+   objects too (each answers the receiver, each_with_object the memo), and
+   those must not take e. (The unified walk unites them anyway.) */
+static void cf_store_own(CF *f, int v, int e) {
+  if (f->directed) { int o = cf_own_obj(f, v); cf_edge(f, e, f->obj_cont[o]); }
+  else cf_store(f, v, e);
+}
+/* what the program's to_ary answers, for the classes el may hold: the
+   pair to_h takes apart (cf_proto_ret_names[0]) */
+static void cf_to_ary_parts(CF *f, int el, int u) {
+  int pidx = cf_set_of(f, el);
+  if (pidx == CF_EMPTY) return;
+  if (!f->pr_built) cf_proto_ret_build(f);
+  for (int i = 0; i < f->pr_n[0]; i++)   /* (by index: a load adds sets, and the pool moves) */
+    if (pidx == CF_ALL || cf_sets_meet(&f->pool[pidx], &f->pool[f->pr_disp[0][i]])) cf_load(f, f->ret_el[f->pr_mi[0][i]], u);
+}
+/* An iterator called with no block answers what its block would have been
+   handed: an Enumerator over the receiver (map, min_by, each_with_object),
+   so v holds the receiver's elements (unless it answers the receiver,
+   each's, and holds them already: whole), and for a memo row
+   (each_with_object) the memo, with the [element, memo] pairs it yields
+   as v's own object: it holds itself. An Array's to_h answers its pairs
+   taken apart (`[[k, v]].to_h[k]` is v): their elements, and what a
+   program's to_ary answers for one. All of it goes into v's own
+   container, never into a slot of the walk's own (in the closed walk
+   those share one object) nor into the receiver or the memo v holds. */
+static void cf_blockless_iter(CF *f, int v, int recv_el, const int *pos, int npos, int whole, int memo, int pairs) {
+  int t = cf_entry(f, -(v + 2), "#be");
+  cf_load(f, recv_el, t);
+  if (!whole) cf_store_own(f, v, t);
+  if (pairs) {
+    int u = cf_entry(f, -(v + 2), "#bp");
+    cf_load(f, t, u);
+    cf_to_ary_parts(f, t, u);
+    cf_store_own(f, v, u);
+  }
+  if (memo) {
+    for (int i = 0; i < npos; i++) cf_store_own(f, v, pos[i]);
+    if (f->directed) { int o = cf_own_obj(f, v); int pe = cf_entry(f, -(v + 2), "#bm"); cf_pts_add(f, pe, o); cf_store_own(f, v, pe); }
+  }
+}
 /* the class-fact rule of one share kind (bop_share_kinds): what the
    call's value is made of; known cleared for a kind with no rule */
 static void cf_share_kind_rule(CF *f, int sh, int v, int recv_el, const int *pos, int npos, int blk, int has_blk, int splices, int *known) {
@@ -3095,6 +3151,19 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   int enumer = nm && (is_enumerator_maker(nm) || is_lazy_name(nm));
   for (int i = 0; i < nk && known && !enumer; i++) enumer = kinds[i] >= BSH_ITER && kinds[i] <= BSH_ITER_THEN;
   if (enumer) cf_add_set(f, v, cf_bset_mask(f, 0, 0, 0, cls_bk_subtree(f->c, CORE_ENUMERATOR)));
+  if (enumer && blk < 0) {
+    int whole = 0, memo = 0;
+    for (int i = 0; i < nk && known; i++) {
+      if (kinds[i] == BSH_ITER_MEMO0 || kinds[i] == BSH_ITER_MEMO1) memo = 1;
+      if (kinds[i] == BSH_FROZEN || kinds[i] == BSH_RECV || kinds[i] == BSH_ITER || kinds[i] == BSH_ITER_SELF ||
+          kinds[i] == BSH_ITER_FRESH_RECV || kinds[i] == BSH_ITER_MAP_BANG) whole = 1;
+    }
+    /* an Array's to_h takes the values apart as [key, value] pairs (its
+       row says so: IRF_PAIRS); a Hash's elements are its keys and values
+       already, and an empty set has none yet */
+    int pairs = iter_row_pairs(BOP_ANY_ARRAY, nm) && cf_set_of(f, recv_el) != CF_EMPTY && cf_may_be_core(f, recv_el, CORE_ARRAY);
+    cf_blockless_iter(f, v, recv_el, pos, npos, whole, memo, pairs);
+  }
   /* a fetch answers its default or its block's value for a missing key
      (`h.fetch(:z, C)`, `a.delete(x) { }`), not only an element */
   for (int i = 0; i < nk && known; i++)

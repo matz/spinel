@@ -4160,6 +4160,11 @@ extern CgTimesubView g_timesub_view;
 /* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
+/* codegen_call.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
+   site whose region reads the same, its result temp tr declared ret_ctype and its parameters the temps pid,
+   declared the C types pct; 1 when moved (the region is now `T _t<tr> = sp_pd_<name>(...);`), 0 when it stays */
+int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
+                   const char *ret_ctype, const int *pid, const char *const *pct, int np);
 int proc_literal_is_symbol(const NodeTable *nt, int lit);   /* a Symbol's to_proc literal (codegen_call_method.c) */
 int proc_literal_line(const NodeTable *nt, int lit);   /* a Proc literal's #source_location line (codegen_call_method.c) */
 void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc literal's #source_location path, as __FILE__ is (codegen_call_method.c) */

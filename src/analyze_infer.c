@@ -15259,9 +15259,9 @@ static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int k
   AnRatRewriteCache *rc = c->an_rat_rw;
   const NodeTable *nt = c->nt;
   int cur_ie = holder_ie_class_id();
-  /* NtStamp with renames: codegen's nt_new_local_read and CallNode name swaps
-     leave variable-write nodes unchanged, avoiding per-call rebuilds. Key also
-     on active instance_eval/exec class context so ivar write keys stay valid. */
+  /* NtStamp with renames: CallNode name swaps leave variable-write nodes
+     unchanged, avoiding per-call rebuilds. Key also on active
+     instance_eval/exec class context so ivar write keys stay valid. */
   if (!rc->ready || rc->nscopes != c->nscopes || rc->ie_class_id != cur_ie ||
       rc->ie_cls_ver != c->ie_map.cls_ver || !nt_stamp_holds(nt, rc->stamp, 1)) {
     rc->stamp = nt_stamp(nt); rc->ready = 1; rc->nscopes = c->nscopes;

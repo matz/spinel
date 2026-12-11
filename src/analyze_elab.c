@@ -1254,9 +1254,8 @@ static const int *lr_par(Compiler *c, int tree) {
    an appended one (the table's elab watch, elab_mark): the walk from the
    roots reaches what it reached, so the appended nodes alone are placed
    again, by the climb a rebuild runs (their parents may have changed since
-   the last extension), from the parts the build left (kd). A swap the table
-   made and undid (nt_node_swap_arr) is no change of those nodes. 0 where
-   the record must be built again. */
+   the last extension), from the parts the build left (kd). 0 where the
+   record must be built again. */
 static int lr_points_extend(Compiler *c, LoadRecord *r) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
@@ -1355,35 +1354,13 @@ static LoadRecord *elab_fresh(Compiler *c) {
       memcpy(bits, r->bits, (size_t)n); memcpy(kd, r->kd, (size_t)n);
       elab_points_walk(c, 0);
       int bad = r->n != n;
-      /* (not the nodes a swap holds out of the tree: nothing reads them until
-         it puts them back, where they stand as the extension left them) */
-      int ntodo = 0;
-      unsigned char *out = sp_xcalloc((size_t)(n ? n : 1), 1);
-      int *todo = sp_xmalloc(sizeof(int) * (size_t)(n ? n : 1));
-      /* (each node marked as it is queued, so the list holds each once) */
-      for (int i = 0; i < c->nt->nelab_out; i++) {
-        int x = c->nt->elab_out[i];
-        if (x >= 0 && x < n && !out[x]) { out[x] = 1; todo[ntodo++] = x; }
-      }
-      while (ntodo > 0) {
-        int x = todo[--ntodo];
-        for (int i = 0, nr = nt_num_refs(c->nt, x); i < nr; i++) {
-          int ch = nt_ref_at(c->nt, x, i);
-          if (ch >= 0 && ch < n && !out[ch]) { out[ch] = 1; todo[ntodo++] = ch; }
-        }
-        for (int i = 0, na = nt_num_arrs(c->nt, x); i < na; i++) {
-          int m = 0; const int *ids = nt_arr_at(c->nt, x, i, &m);
-          for (int j = 0; j < m; j++) if (ids[j] >= 0 && ids[j] < n && !out[ids[j]]) { out[ids[j]] = 1; todo[ntodo++] = ids[j]; }
-        }
-      }
-      free(todo);
       for (int id = 0; !bad && id < n; id++)
-        if (!out[id] && (at[id] != r->at[id] || bits[id] != r->bits[id] || up[id] != r->up[id] || kd[id] != r->kd[id])) {
+        if (at[id] != r->at[id] || bits[id] != r->bits[id] || up[id] != r->up[id] || kd[id] != r->kd[id]) {
           fprintf(stderr, "spinel-elab-check: extension differs at node %d: at %d/%d bits %d/%d up %d/%d kd %d/%d\n", id, at[id], r->at[id],
                   bits[id], r->bits[id], up[id], r->up[id], kd[id], r->kd[id]);
           bad = 1;
         }
-      free(at); free(up); free(bits); free(kd); free(out);
+      free(at); free(up); free(bits); free(kd);
       if (bad) abort();
     }
   }
@@ -19577,7 +19554,7 @@ static int lr_const_swaps_harmless(const NodeTable *nt) {
 }
 static int lr_const_cache_sync(LoadRecord *r, const NodeTable *nt) {
   if (!lr_const_swaps_harmless(nt)) return 0;
-  unsigned cur_base = nt->version - nt->read_version - nt->str_swap_ver;
+  unsigned cur_base = nt->version - nt->str_swap_ver;
   if (r->lrc.nt == nt && r->lrc.cnt >= 0 && nt->count >= r->lrc.cnt && r->lrc.base_ver == cur_base) {
     if (nt->count > r->lrc.cnt) {
       lr_const_cache_scan(r, nt, r->lrc.cnt, nt->count);

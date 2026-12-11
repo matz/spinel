@@ -14330,8 +14330,6 @@ typedef struct PivsFacts {
   struct { int call; uint64_t done[4]; unsigned char state[8]; } *seen;
   int nmemo, cmemo, memo_n, memo_count, memo_cap;
   unsigned memo_ver, memo_rb;  /* memo_rb: the rebound marks' version (ie_rebound_marks) */
-  NtStamp memo_stamp;
-  unsigned long memo_edits;
   size_t *dirty_slots;
   int ndirty_slots, cdirty_slots;
   int query, sweep, active;  /* active: the memo entry the query fills, -1 for none */
@@ -15022,19 +15020,16 @@ static void pivs_local_escapes_build(const NodeTable *nt) {
     }
 }
 /* Does a read of a local named vn appear where it is handed on? The names
-   are kept while the table has changed only by local reads appended (each
-   an edit per version bump), calls renamed between names pivs_read_root
-   reads alike, and int fields set: the walk reads no int field, and the
-   boxed `[]` re-entry under the name `new` (emit_boxed_class_aref), which
-   renames its call and sets its index_ctor and puts both back, made a walk
-   of the whole table for each `[]` it emitted. */
+   are kept while the table has changed only by calls renamed between names
+   pivs_read_root reads alike and int fields set: the walk reads no int field,
+   and the boxed `[]` re-entry under the name `new` (emit_boxed_class_aref),
+   which renames its call and sets its index_ctor and puts both back, made a
+   walk of the whole table for each `[]` it emitted. */
 static int pivs_local_escapes(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
-  if (g_esc_nt == nt && g_esc_cnt >= 0 && nt_renames_spare(nt, g_esc_stamp, pivs_rv_reads_name) &&
-      nt->count >= g_esc_cnt &&
-      nt->edits - nt->int_edits == g_esc_edits + (unsigned long)(nt->read_version - g_esc_stamp.reads) &&
-      nt_appended_only_local_reads(nt, g_esc_cnt)) {
-    g_esc_cnt = nt->count; g_esc_stamp = nt_stamp(nt); g_esc_edits = nt->edits - nt->int_edits;
+  if (g_esc_nt == nt && g_esc_cnt == nt->count && nt_renames_spare(nt, g_esc_stamp, pivs_rv_reads_name) &&
+      nt->edits - nt->int_edits == g_esc_edits) {
+    g_esc_stamp = nt_stamp(nt);
     return anh_find(&g_esc_names, vn) >= 0;
   }
   anh_free(&g_esc_names); memset(&g_esc_names, 0, sizeof g_esc_names);
@@ -15682,19 +15677,9 @@ static PivsFacts *pivs_ready(Compiler *c) {
   PivsFacts *f = pivs_facts(c);
   const NodeTable *nt = c->nt;
   ie_rebound_marks(c);
-  if (f->memo_n == c->nclasses && f->memo_rb == c->ie_map.rb_ver && f->memo_count >= 0) {
-    if (f->memo_count == nt->count && f->memo_ver == nt->version) return f;
-    /* Appended NK_LocalVariableReadNode nodes (nt_new_local_read) cannot
-       change existing receiver-class or Hash-origin memo answers. */
-    if (nt_stamp_holds(nt, f->memo_stamp, 0) && nt->count >= f->memo_count &&
-        nt->edits == f->memo_edits + (unsigned long)(nt->version - f->memo_stamp.version) &&
-        nt_appended_only_local_reads(nt, f->memo_count)) {
-      pivs_memo_ensure_cap(f, nt->count);
-      f->memo_count = nt->count; f->memo_ver = nt->version;
-      f->memo_stamp = nt_stamp(nt); f->memo_edits = nt->edits;
-      return f;
-    }
-  }
+  if (f->memo_n == c->nclasses && f->memo_rb == c->ie_map.rb_ver &&
+      f->memo_count == nt->count && f->memo_ver == nt->version)
+    return f;
   for (int i = 0; i < f->nmemo; i++) {
     free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
     free(f->memo[i].key_node); free(f->memo[i].key_kind);
@@ -15705,8 +15690,6 @@ static PivsFacts *pivs_ready(Compiler *c) {
   f->nshared = 0;
   f->ninit_done = 0;
   f->memo_ver = nt->version;
-  f->memo_stamp = nt_stamp(nt);
-  f->memo_edits = nt->edits;
   f->memo_rb = c->ie_map.rb_ver;
   pivs_memo_ensure_cap(f, nt->count);
   if (f->query > 2000000000) {

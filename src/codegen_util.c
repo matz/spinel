@@ -4670,6 +4670,8 @@ static int const_recv_hold(Compiler *c, int id, Buf *b, int *holds_slot, int stm
    reached (a boxed constructor or a folded expression). */
 int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *)) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == id) return 0;
   int r = nt_ref(c->nt, id, "receiver");
   /* a private constant read through its scope, as a call's receiver: the
      read's NameError runs ahead of the call, which is emitted behind it for

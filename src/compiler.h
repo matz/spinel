@@ -2575,7 +2575,6 @@ void lv_set_wname(LocalVar *lv, const char *wname);
 const char *scope_local_wname(Compiler *c, int scope_idx, const LocalVar *lv);
 void local_names_check(Compiler *c);   /* --plan-check: slot-named nodes carry their written name */
 void scope_locals_appended(Scope *s);  /* scope_local's index, after an append */
-void scope_locals_removed(Scope *s);   /* ... after a local is taken out of `locals` */
 
 /* Symbol intern table. comp_sym_intern returns the symbol's id. */
 int comp_sym_intern(Compiler *c, const char *name);

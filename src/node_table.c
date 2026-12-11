@@ -767,12 +767,10 @@ void nt_sof_watch(NodeTable *nt) {
 void nt_elab_watch(NodeTable *nt) {
   nt->elab_mark = nt->count;
   nt->elab_touched = nt->elab_adopted = 0;
-  /* (a record built while a swap is open places the swapped-in tree, which its restore takes back unseen) */
-  if (nt->elab_open) nt->elab_built_open = 1;
 }
-/* an edit of node id (one nt_low_touch does not see: an int, a ref or an array field), outside a swap */
+/* an edit of node id (one nt_low_touch does not see: an int, a ref or an array field) */
 static void nt_elab_touch(NodeTable *nt, int id) {
-  if (id < nt->elab_mark && !nt->elab_swaps) nt->elab_touched = 1;
+  if (id < nt->elab_mark) nt->elab_touched = 1;
 }
 
 /* The node at `id`, the table first extended to it; the slots it grows by
@@ -1318,13 +1316,6 @@ int nt_appended_only_local_reads(const NodeTable *nt, int from) {
     if (nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
   return 1;
 }
-int nt_new_local_read(NodeTable *nt, const char *name) {
-  unsigned v = nt->version;
-  int id = nt_new_node(nt, "LocalVariableReadNode");
-  nt_node_set_str(nt, id, "name", name);
-  nt->read_version += nt->version - v;
-  return id;
-}
 int nt_new_const_path(NodeTable *nt, int like, const char *name, int parent) {
   unsigned cv = nt->const_ver;
   int id = nt_new_node(nt, "ConstantPathNode");
@@ -1338,12 +1329,11 @@ int nt_new_const_path(NodeTable *nt, int like, const char *name, int parent) {
   return id;
 }
 NtStamp nt_stamp(const NodeTable *nt) {
-  NtStamp s = { nt->version, nt->read_version, nt->rename_version };
+  NtStamp s = { nt->version, nt->rename_version };
   return s;
 }
 int nt_stamp_holds(const NodeTable *nt, NtStamp s, int renames) {
-  unsigned counted = nt->read_version - s.reads;
-  if (renames) counted += nt->rename_version - s.renames;
+  unsigned counted = renames ? nt->rename_version - s.renames : 0;
   return nt->version - s.version == counted;
 }
 int nt_renames_spare(const NodeTable *nt, NtStamp s, int (*reads)(const char *name)) {
@@ -1754,39 +1744,6 @@ void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child) {
   par_link(nt, id, child);
 }
 
-int *nt_node_swap_arr(NodeTable *nt, int id, const char *key, const int *ids, int n, int *old_n) {
-  int m = 0;
-  const int *cur = nt_arr(nt, id, key, &m);
-  int *held = sp_xmalloc(sizeof(int) * (size_t)m);
-  if (m) memcpy(held, cur, sizeof(int) * (size_t)m);
-  *old_n = m;
-  for (int k = 0; k < m; k++) {
-    int kept = 0;
-    for (int j = 0; j < n && !kept; j++) kept = ids[j] == held[k];
-    if (kept) continue;
-    SP_VEC_ENSURE(nt->elab_out, nt->celab_out, nt->nelab_out + 1, 8);
-    nt->elab_out[nt->nelab_out++] = held[k];
-  }
-  nt->elab_swaps++;   /* (this edit alone is no edit of the record's nodes) */
-  nt_node_set_arr(nt, id, key, ids, n);
-  nt->elab_swaps--;
-  nt->elab_open++;
-  return held;
-}
-void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int n) {
-  for (int k = 0; k < n; k++)
-    for (int i = nt->nelab_out - 1; i >= 0; i--)
-      if (nt->elab_out[i] == held[k]) { nt->elab_out[i] = nt->elab_out[--nt->nelab_out]; break; }
-  nt->elab_swaps++;
-  nt_node_set_arr(nt, id, key, held, n);
-  nt->elab_swaps--;
-  if (nt->elab_open > 0) nt->elab_open--;
-  if (nt->elab_built_open) {
-    nt->elab_touched = 1;
-    if (!nt->elab_open) nt->elab_built_open = 0;
-  }
-  free(held);
-}
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n) {
   nt_elab_touch(nt, id);
   nt_sof_touch_ref(nt, id, -1);
@@ -1929,7 +1886,6 @@ const int *nt_load_cands(const NodeTable *nt, int node, int *out_n) {
 }
 
 void nt_free(NodeTable *nt) {
-  if (nt) free(nt->elab_out);
   if (!nt) return;
   for (int k = 0; k < nt->count; k++) {
     SpNode *nd = &nt->nodes[k];

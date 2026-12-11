@@ -16940,9 +16940,10 @@ int infer_ivar_types(Compiler *c) {
           only = family;
         }
         /* ...but a value no family's slot can hold as it is typed (a String
-           into a member set to Integers elsewhere) widens each, which ty_unify
-           only boxes: its dispatch arm was dropped, and the write raised
-           NoMethodError */
+           into a member set to Integers elsewhere, a Hash into one set to an
+           Array) widens each, which ty_unify only boxes: the receiver may be
+           any of them, and the write was dropped from its dispatch arm or
+           stored uncast */
         if (only == -2) {
           for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
             ClassInfo *candidate = &c->classes[ci2];
@@ -16953,15 +16954,7 @@ int infer_ivar_types(Compiler *c) {
             if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            int str_v = ty_is_string(vt), str_c = ty_is_string(cur);
-            int scal_v = ty_is_numeric(vt) || vt == TY_BOOL || vt == TY_SYMBOL;
-            int scal_c = ty_is_numeric(cur) || cur == TY_BOOL || cur == TY_SYMBOL;
-            /* (only a String against a scalar, or one scalar kind against
-               another -- a Float into a member set to Integers elsewhere --:
-               other kinds keep their slots, as the distinct families do) */
-            if (merged == TY_POLY && ((str_v && scal_c) || (scal_v && str_c) || (scal_v && scal_c && vt != cur))) {
-              ivar_set_type(candidate, iv, merged); changed = 1;
-            }
+            if (merged == TY_POLY && cur != TY_POLY) { ivar_set_type(candidate, iv, merged); changed = 1; }
           }
           continue;
         }

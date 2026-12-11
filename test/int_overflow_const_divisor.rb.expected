@@ -1,0 +1,10 @@
+RangeError: integer overflow in +
+RangeError: integer overflow in +
+RangeError: integer overflow in -
+RangeError: integer overflow in *
+RangeError: integer overflow in <<
+RangeError: integer overflow in <<
+100
+-9223372036854775803
+-2
+9

@@ -878,6 +878,15 @@ int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n
 
 static int fold_int_const_name(Compiler *c, const char *name, long long *out, int depth);
 
+/* a << s for s >= 0, or 0 when the result does not fit in int64. */
+static int fold_int_shl(long long a, long long s, long long *out) {
+  if (a == 0) { *out = 0; return 1; }
+  if (s >= 63) return 0;
+  long long r = (long long)((unsigned long long)a << s);
+  if ((r >> s) != a) return 0;
+  *out = r; return 1;
+}
+
 /* Fold a compile-time integer-constant expression to its value: integer
    literals, references to other int-literal constants, and binary integer
    arithmetic over folded operands (no `/`/`%` -- Ruby floor semantics differ
@@ -912,20 +921,20 @@ static int fold_int_node(Compiler *c, int id, long long *out, int depth) {
     uint8_t ok = 0;
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
       if (sp_streq(ops[i].op, nm)) { ok = ops[i].kind; break; }
+    /* A result past int64 is not a folded int: Ruby makes it a Bignum, and
+       the default --int-overflow raises at run time. Bail and let the
+       normal emit do what the mode says instead of folding a wrapped value. */
     switch (ok) {
-    case FI_ADD: *out = a + bb2; return 1;
-    case FI_SUB: *out = a - bb2; return 1;
-    case FI_MUL: *out = a * bb2; return 1;
+    case FI_ADD: return !__builtin_add_overflow(a, bb2, out);
+    case FI_SUB: return !__builtin_sub_overflow(a, bb2, out);
+    case FI_MUL: return !__builtin_mul_overflow(a, bb2, out);
     /* Ruby shifts by a negative count shift the other way; a C shift by a
-       negative (or >= width) count is UB. Fold the direction-flipped and
-       saturated cases explicitly; bail on a large `<<` (Ruby promotes to
-       Bignum -- not representable as a folded int). */
+       negative (or >= width) count is UB. */
     case FI_SHL:
       if (bb2 < 0) { long long s = -bb2; *out = s >= 64 ? (a < 0 ? -1 : 0) : (a >> s); return 1; }
-      if (bb2 >= 64) return 0;
-      *out = a << bb2; return 1;
+      return fold_int_shl(a, bb2, out);
     case FI_SHR:
-      if (bb2 < 0) { long long s = -bb2; if (s >= 64) return 0; *out = a << s; return 1; }
+      if (bb2 < 0) return bb2 > -64 && fold_int_shl(a, -bb2, out);
       *out = bb2 >= 64 ? (a < 0 ? -1 : 0) : (a >> bb2); return 1;
     case FI_AND: *out = a & bb2; return 1;
     case FI_OR:  *out = a | bb2; return 1;

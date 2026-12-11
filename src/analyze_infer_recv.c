@@ -55,7 +55,7 @@ static int call_is_chain_receiver_with_block(Compiler *c, int id) {
     /* to_a / entries ignore their block: `arr.map.to_a { }` is the
        Enumerator's elements */
     { const char *cn = nt_str(nt, n, "name");
-      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn))) return 0; }
+      if (cn && (sp_streq(cn, "each") || is_to_array_alias(cn) || is_with_object_alias(cn))) return 0; }
     return 1;
   }
   return 0;

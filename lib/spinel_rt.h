@@ -2597,7 +2597,16 @@ static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int 
     return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational_arg(a));
   }
   if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Rational");
-  if (strict1 && (sp_poly_no_rational(a) || sp_poly_no_rational(b))) sp_raise_cls("TypeError", "not an integer");
+  /* (a non-finite Float in either operand is FloatDomainError first, the
+     first operand's before the second's, as CRuby checks them) */
+  if (strict1 && (sp_poly_no_rational(a) || sp_poly_no_rational(b))) {
+    for (int i = 0; i < 2; i++) {
+      sp_RbVal v = i ? b : a;
+      if (v.tag == SP_TAG_FLT && !isfinite(v.v.f))
+        sp_raise_cls("FloatDomainError", isnan(v.v.f) ? "NaN" : v.v.f > 0 ? "Infinity" : "-Infinity");
+    }
+    sp_raise_cls("TypeError", "not an integer");
+  }
   if (a.tag == SP_TAG_BIGINT || sp_poly_is_brat(a) || b.tag == SP_TAG_BIGINT || sp_poly_is_brat(b)) {
     /* (the other one as a small Rational: a Float its exact value, a String parsed) */
     if (a.tag != SP_TAG_BIGINT && !sp_poly_is_brat(a)) a = sp_box_rational(sp_poly_kernel_rational(a));

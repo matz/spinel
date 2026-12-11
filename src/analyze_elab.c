@@ -13211,6 +13211,17 @@ static int lr_sg_tail_m(Compiler *c, int cls, const char *name, int mod, LoadPoi
   return ELAB_NO;
 }
 
+/* is cls the program's reopening of the core class or module of that name? */
+static int lr_core_reopening(Compiler *c, int cls) {
+  int slot = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
+  return slot >= 0 && comp_core_class(c, slot) == cls;
+}
+/* Does the builtin's own singleton method `name` end a singleton chain at cls, the program's reopening of the builtin
+   (side sg)? CRuby's lookup finds it ahead of the singleton's tail, Module's, Object's and main's methods: `Kernel.format`
+   reaches no top-level def format, whatever the program defines there. */
+static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name) {
+  return sg && name && lr_core_reopening(c, cls) && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner;
+}
 /* The search of `name` (or, with name NULL, of module `mod`) along cls's
    ancestors at p (lr_search_one for each), then its superclass; for a
    singleton, the superclass's singleton, and where that chain ends the
@@ -13232,6 +13243,7 @@ static int lr_search_found_m(Compiler *c, int cls, int sg, const char *name, int
     if (cls == LR_MAIN && oc >= 0 && !obj_seen &&
         (o = lr_search_one_m(c, oc, sg, name, mod, p, late, vis, out, depth, &unsure, LR_SHADOW, memo)) != ELAB_NO) break;
     if ((o = lr_search_one_m(c, cls, sg, name, mod, p, late, vis, out, depth, &unsure, 0, memo)) != ELAB_NO) break;
+    if (lr_builtin_singleton_ends(c, cls, sg, name)) break;
     /* main's top level ends the chain of a class that reaches Object by no superclass: the modules Object includes
        follow it (a search that starts at main asks main's own) */
     if (cls == LR_MAIN && oc >= 0 && !obj_seen) {
@@ -13361,6 +13373,8 @@ typedef struct LrWalker {
   int (*skip)(void *ud, int cls, const LrMixin *m);   /* a mixin to leave out of the walk (NULL: none) */
   int (*phase)(void *ud);   /* optional walk phase (0 or 1) keyed beside mod in seen (NULL: single phase) */
   int object_step;   /* with no core: a superclass step into main's table is Object's step (lr_walk_object), not main's own alone */
+  int builtin_sg;    /* builtin ends only a singleton's chain: a mixin's module, walked as an instance chain, never asks
+                        it, so a chain's cached entries serve where a reopened builtin module is among them */
   const char *name;  /* own does nothing for an owner with no history of name: the walk passes over such owners
                         (lr_chain_holders, lr_mixin_quiet); NULL: every owner is asked */
 } LrWalker;
@@ -13405,7 +13419,7 @@ static int lr_walk_one_m(Compiler *c, const LrWalker *w, void *ud, int cls, int 
   if (depth > lr_chain_bound(c) || !lr_class(c->lrec, cls)) return -1;
   if (!w->skip) {
     const LrChain *ch = lr_chain_get(c, cls, sg);
-    if (ch && !(w->builtin && ch->has_core_mod)) {
+    if (ch && !(w->builtin && !w->builtin_sg && ch->has_core_mod)) {
       int seen0 = seen ? seen->n : 0;
       /* (with a name, the owners that hold it and every builtin module, whose step reads more: lr_chain_holders) */
       int hold[64], nh = w->name ? lr_chain_holders(c, ch, w->name, hold, 64, 1) : -1;
@@ -13554,10 +13568,15 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   v->n = -1;
   return LR_W_STOP;
 }
+/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends) */
+static int lr_vv_builtin(void *ud, int cls, int sg) {
+  LrVers_ *v = ud;
+  return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
+}
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LrVers_ v = { c, name, out, 0, cap, 0 };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
-  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .tail_end = lr_sg_tail_end(name),
+  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */
@@ -26305,11 +26324,6 @@ static int lr_sup_object(LrSup *s) {
   }
   if (vo) at = o;
   return (vm || vo) && lr_sup_take(s, at, 0, vm ? vm : vo);
-}
-/* is cls the program's reopening of the core class or module of that name? */
-static int lr_core_reopening(Compiler *c, int cls) {
-  int slot = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
-  return slot >= 0 && comp_core_class(c, slot) == cls;
 }
 /* The `super` query is a visitor of the record's chain walk (lr_walk): it reads nothing before the def asking
    (s->seen) and answers at the first owner after it. */

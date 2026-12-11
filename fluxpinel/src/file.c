@@ -944,7 +944,8 @@ static void fx_popen_opts_into(sp_PolyPolyHash *h, sp_RbVal hv, sp_RbVal opts) {
    stream or option named in both, or the stream of the pipe, is an
    ArgumentError, as CRuby raises. The IO of the parent's end goes into
    L.popens with the pid (fx_popen_pid): close waits for the child and sets
-   $?. "r+", "-" and the other modes stop as gaps. */
+   $?. The mode is that of CRuby (fx_popen_mode). A mode of both sides
+   ("r+") and the command "-" stop as gaps. */
 /* The mode of an open descriptor, for an IO made on it with no mode: its
    access mode, and "a" for O_APPEND, as CRuby reads the flags of the
    descriptor (rb_io_oflags_fmode). A marked literal, as the handle keeps
@@ -980,6 +981,67 @@ static const char *fx_fd_mode(int fd) {
   return app ? SPL("a+") : SPL("r+");
 }
 
+/* The mode of IO.popen, as CRuby reads it: "r", "w" or "a", then "b" or
+   "t" and "+" in any order and any number of times, then an encoding
+   after ":". *write is 1 for the stdin of the child, *bin is 1 for "b",
+   *plus is 1 for "+". A mode that CRuby does not know, or one with both
+   "b" and "t", is its ArgumentError, with the whole mode in the message,
+   before anything is opened; so is "x" of a "w" mode, which a pipe does
+   not take. The answer is the name of the encoding, or NULL for none. */
+static const char *fx_popen_mode(const char *mode, int *write, int *bin, int *plus) {
+  int text = 0, excl = 0, ok = mode[0] == 'r' || mode[0] == 'w' || mode[0] == 'a';
+  const char *q = mode + (ok ? 1 : 0);
+  *write = mode[0] != 'r';
+  *bin = *plus = 0;
+  for (; ok && *q && *q != ':'; q++) {
+    if (*q == 'b') *bin = 1;
+    else if (*q == 't') text = 1;
+    else if (*q == '+') *plus = 1;
+    else if (*q == 'x' && mode[0] == 'w') excl = 1;
+    else ok = 0;
+  }
+  if (!ok || (*bin && text)) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", mode));
+  if (excl) sp_raise_cls("ArgumentError", "exclusive access mode is not supported");
+  return *q == ':' ? q + 1 : NULL;
+}
+
+const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
+
+/* The mode of IO.popen on the handle f of the pipe. "b" is the binary
+   mode of the handle, and an encoding after it is still that of the
+   handle ("rb:UTF-8"). The encoding goes as set_encoding takes it
+   ("ext:int" too), and one that the runtime refuses raises. A name that
+   no encoding has is the warning of CRuby, and the handle keeps what it
+   has with no encoding: a read has the default external encoding of the
+   runtime, and external_encoding of a handle that writes is nil. With
+   an internal encoding after such a name ("r:NOSUCH:ASCII-8BIT"), a read
+   has the internal one, as in CRuby: the runtime takes the two names
+   apart, warns, and reads the internal one as it is. */
+static void fx_popen_mode_apply(sp_File *f, const char *enc, int write, int bin) {
+  SP_GC_ROOT(f);
+  if (bin) sp_File_set_binmode(f);
+  if (!enc) return;
+  char ext[64];
+  const size_t extlen = strcspn(enc, ":");
+  snprintf(ext, sizeof ext, "%.*s", (int)extlen, enc);
+  if (strncasecmp(ext, "BOM|", 4) && !sp_encoding_canon_name(ext)) {
+    const char *in = enc[extlen] == ':' ? enc + extlen + 1 : NULL;
+    if (in && sp_encoding_canon_name(in)) {
+      sp_RbVal ev = sp_box_str_new(sp_str_dup_external(ext));
+      SP_GC_ROOT_RBVAL(ev);
+      sp_RbVal iv = sp_box_str_new(sp_str_dup_external(in));
+      SP_GC_ROOT_RBVAL(iv);
+      sp_File_set_encoding(f, ev, iv);
+      return;
+    }
+    fprintf(stderr, "warning: Unsupported encoding %s ignored\n", ext);
+    /* the binary mode reads the default external encoding then, as CRuby does */
+    if (bin && !write) sp_File_set_encoding(f, sp_box_nil(), sp_box_nil());
+    return;
+  }
+  sp_File_set_encoding(f, sp_box_str_new(sp_str_dup_external(enc)), sp_box_nil());
+}
+
 static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
   SP_GC_SAVE();
   sp_RbVal env = sp_box_nil(), opts = sp_box_nil(), inner = sp_box_nil();
@@ -997,17 +1059,17 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
     first = 1;
   }
   if (last > first && fx_is_hash(sp_poly_arr_get(cmd, last - 1))) inner = sp_poly_arr_get(cmd, --last);
-  const char *mode = argc == 2 ? sp_poly_arg_str_chk(argv[1]) : SPL("r");   /* rooted: a marked literal */
+  /* a nil mode is the default, as in CRuby */
+  const char *mode = argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[1])
+                                                           : SPL("r");   /* rooted: a marked literal */
   SP_GC_ROOT_STR(mode);
-  int write;
-  if (!strcmp(mode, "r") || !strcmp(mode, "rb")) write = 0;
-  else if (!strcmp(mode, "w") || !strcmp(mode, "wb")) write = 1;
-  else fx_gap(sp_sprintf("IO.popen with the mode %s", mode));
+  int write, bin, plus;
+  const char *enc = fx_popen_mode(mode, &write, &bin, &plus);
+  if (plus) fx_gap(sp_sprintf("IO.popen with the mode %s", mode));
   if (fx_is_string(cmd) && !strcmp(sp_poly_recv_s(cmd, "popen"), "-")) fx_gap("IO.popen(\"-\"), a fork");
-  sp_PolyArray *ends = sp_io_pipe();
-  SP_GC_ROOT(ends);
-  sp_RbVal child_end = ends->data[write ? 0 : 1], ours = ends->data[write ? 1 : 0];
-  /* the options of spawn, plus the child's stream on the pipe */
+  /* the options of spawn, plus the child's stream on the pipe. The pipe
+     opens after the checks of the options, so an ArgumentError of theirs
+     leaves no descriptor open. */
   sp_PolyPolyHash *h = sp_PolyPolyHash_new();
   sp_RbVal hv = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
   SP_GC_ROOT_RBVAL(hv);
@@ -1017,6 +1079,9 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   sp_bool found;
   sp_poly_hash_get_pair_val(hv, stream, &found);
   if (found) fx_popen_option_twice(stream);
+  sp_PolyArray *ends = sp_io_pipe();
+  SP_GC_ROOT(ends);
+  sp_RbVal child_end = ends->data[write ? 0 : 1], ours = ends->data[write ? 1 : 0];
   sp_PolyPolyHash_set(h, stream, child_end);
   /* the arguments of spawn: the environment, the command, the options */
   sp_PolyArray *sa = sp_PolyArray_new();
@@ -1032,10 +1097,13 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    /* an encoding that the runtime refuses raises ahead of the child */
+    fx_popen_mode_apply((sp_File *)ours.v.p, enc, write, bin);
     pid = fx_spawn((int)sa->len, sa->data);
     sp_exc_top--;
   } else {
-    /* a spawn that fails (Errno::ENOENT) leaves no pipe behind */
+    /* an encoding that the runtime refuses, or a spawn that fails
+       (Errno::ENOENT), leaves no pipe behind */
     FX_TRY_LANDED(depth);
     sp_File_close((sp_File *)child_end.v.p);
     sp_File_close((sp_File *)ours.v.p);

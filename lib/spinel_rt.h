@@ -12754,8 +12754,9 @@ static sp_int sp_float_round_half_i(double x, sp_int nd, sp_RbVal mode) {
 /* promote mode's answer for the no-digits form: an Integer too wide for the
    machine word widens to a Bignum rather than failing, exactly as the
    keyword-less `round` does (#4688). Only this shape widens -- a NEGATIVE
-   digit count still rounds by dividing and multiplying in double, which
-   loses bits past 2**53, so it keeps raising until that is done in Bignum. */
+   digit count on a Float outside the machine word still rounds by dividing
+   and multiplying in double, so it keeps raising until that is done in
+   Bignum. */
 static sp_RbVal sp_float_round_half_p(double x, sp_RbVal mode) {
   int md = sp_round_half_code(mode);
   sp_poly_flo_domain_ck(x);

@@ -87,3 +87,14 @@ class PS < PB; end
 #: (Integer) -> PB
 def mp(i) = i.even? ? PS.new : PB.new
 [0, 1].each { |i| begin; mp(i) % 3; rescue NoMethodError => e; puts e.message; end }
+
+# `&.` with an operator given a block: nil skips the call and its argument
+class OB; def %(x) = yield + x; end
+class OS < OB; private :%; end
+#: (Integer) -> OB?
+def mo(i) = i == 0 ? nil : (i.even? ? OS.new : OB.new)
+def eff
+  puts "eff ran"
+  1
+end
+[0, 1, 2].each { |i| begin; p mo(i)&.%(eff) { 7 }; rescue NoMethodError => e; puts e.message; end }

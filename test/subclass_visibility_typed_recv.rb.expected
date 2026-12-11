@@ -22,3 +22,8 @@ private method 'sec' called for an instance of AS
 AS
 private method '%' called for an instance of PS
 private method '%' called for an instance of PB
+nil
+eff ran
+8
+eff ran
+private method '%' called for an instance of OS

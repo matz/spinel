@@ -38865,11 +38865,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
      method of the program's takes the block, by the dispatch over the
      receiver's classes; the builtin arithmetic below would drop it, and
      the method ran with no block. (Not `<<`: the dispatch's arm of it is
-     the containers' push, where the shift below answers an Integer.) */
+     the containers' push, where the shift below answers an Integer. Not a
+     `&.` call ahead of its nil guard, as for the Class value's arm below:
+     armed first, the dispatch raised NoMethodError for a nil receiver.) */
   { const char *on = nt_str(c->nt, id, "name");
     int r = nt_ref(c->nt, id, "receiver");
     if (on && r >= 0 && nt_ref(c->nt, id, "block") >= 0 && !isalpha((unsigned char)on[0]) && on[0] != '_' &&
-        !sp_streq(on, "<<") &&
+        !sp_streq(on, "<<") && !(nt_safe_nav(c->nt, id) && g_sn_skip != id) &&
         repr_of(c, r).kind == RK_BOXED && emit_poly_method_dispatch(c, id, b)) {
       nd_stamp(id, ND_SWITCH);
       return;

@@ -2143,6 +2143,7 @@ typedef struct {
      trampoline declines */
   struct BmtCls { int mi, cls, ok, tmin, tmax; char *name; } *bmt_cls;
   int nbmt_cls;
+  struct CondGroups *cond_groups;   /* the conditional-def groups formed ahead of the lowering, until it has run (analyze_desugar.c) */
   int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to (call_plan.c, feature_limit) */
   /* the open histories no reader names yet, sorted by name (call_plan.c,
      ver_named_one): made once a call names one, taken 1 when asked for and

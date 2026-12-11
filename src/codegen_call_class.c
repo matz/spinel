@@ -8788,11 +8788,7 @@ static int dedit_observer_call(const char *nm) {
 }
 /* ...or lists the methods, every one of them */
 static int dedit_lister_call(const char *nm) {
-  static const char *const lst[] = {
-    "instance_methods", "public_instance_methods", "protected_instance_methods", "private_instance_methods",
-    "methods", "public_methods", "protected_methods", "private_methods", "singleton_methods", NULL };
-  for (int i = 0; lst[i]; i++) if (sp_streq(nm, lst[i])) return 1;
-  return 0;
+  return is_method_presence_query(nm) >= 2;
 }
 /* ...or runs the method a name the run gives names */
 static int dedit_sender_call(const char *nm) {

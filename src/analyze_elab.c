@@ -5339,7 +5339,7 @@ static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
    versions, whose arms read the module's visibility cell the word writes. */
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
 static int lr_call_node_defines(Compiler *c, int n, int direct, int depth);
-static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n);
+static const char *lr_super_name(Compiler *c, int n);
 static int lr_super_uses_block(Compiler *c, const char *name);
 static int lr_variable_op_write(NodeKind k);
 static int lr_marshal_load(Compiler *c, int n);
@@ -5352,6 +5352,41 @@ static int lr_block_eval(Compiler *c, int n) {
   /* (a program's def of the name that no class reaches, a plain class's
      instance method, leaves the call the builtin's) */
   return class_eval_block(c->nt, n) >= 0 && (!lr_named(c, nt_str(c->nt, n, "name")) || !an_program_owns_class_eval(c));
+}
+/* What lr_body_followed's walk reads of the body: the walk's context, and its answer (ok: 0 once a node is code
+   the record cannot follow) */
+typedef struct { Compiler *c; int ok; } LrFollow;
+/* ...its visitor, for node n of the body: a nested def, and a body word, are the walk's own entries (their parts
+   are not the body's, SKIP); a call, super, block argument or operator write that may run code the record cannot
+   follow, a yield, and an argument forwarding or load, ends the walk (STOP) */
+static NtWalkAction lr_follow_visit(const NodeTable *nt, int n, int depth, void *ud) {
+  LrFollow *f = ud;
+  Compiler *c = f->c;
+  NodeKind k = nt_kind(nt, n);
+  if (depth == 0) return NT_WALK_CONTINUE;   /* (the body itself) */
+  if (k == NK_DefNode || (k == NK_CallNode && lr_body_word(nt, n))) return NT_WALK_SKIP;
+  int ok = 1;
+  if (k == NK_CallNode) {
+    if (!nt_int(nt, n, "body_hook", 0)) ok = lr_block_eval(c, n) || lr_call_node_defines(c, n, LR_DEFINES_TREE, 0) != LR_OPAQUE_DEFINES;
+  }
+  else if (nt_is_super_kind(k)) {
+    const char *sup = lr_super_name(c, n);
+    int sblk = nt_ref(nt, n, "block");
+    int fwd_blk = sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode;
+    ok = sup != NULL && (!fwd_blk || !lr_super_uses_block(c, sup)) &&
+         lr_call_defines(c, sup, LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+  }
+  else if (k == NK_BlockArgumentNode) {
+    int be = nt_ref(nt, n, "expression");
+    ok = nt_kind(nt, be) == NK_SymbolNode &&
+         lr_call_defines(c, nt_str(nt, be, "value"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+  }
+  else if (lr_variable_op_write(k))
+    ok = lr_call_defines(c, nt_str(nt, n, "binary_operator"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
+  else if (nt_is_multi_src_kind(k) || k == NK_ForwardingArgumentsNode || k == NK_LoadNode)
+    ok = 0;
+  f->ok = ok;
+  return ok ? NT_WALK_CONTINUE : NT_WALK_STOP;
 }
 /* ...does the method body around node (lr_body_around; none: yes) call only
    code the record can follow? Each call it makes itself (in no def nested
@@ -5375,35 +5410,9 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
   if (body < 0) return 1;
   const LrHist *h = lr_hist(r, LR_KEY_DEFINES, body, "follows", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
-  int m = 0, ok = 1, *ids = nt_subtree_ids((NodeTable *)nt, &body, 1, &m);
-  for (int i = 0; i < m && ok; i++) {
-    int id = ids[i], own = 1;
-    NodeKind k = nt_kind(nt, id);
-    if (!nt_is_multi_src_kind(k) && k != NK_BlockArgumentNode && k != NK_ForwardingArgumentsNode &&
-        k != NK_LoadNode && !lr_variable_op_write(k)) continue;
-    for (int v = id; own && v >= 0 && v < n && v != body; v = par[v])
-      own = v == id || (nt_kind(nt, v) != NK_DefNode && !(nt_kind(nt, v) == NK_CallNode && lr_body_word(nt, v)));
-    if (!own || (k == NK_CallNode && (lr_body_word(nt, id) || nt_int(nt, id, "body_hook", 0)))) continue;
-    if (k == NK_CallNode)
-      ok = lr_block_eval(c, id) || lr_call_node_defines(c, id, LR_DEFINES_TREE, 0) != LR_OPAQUE_DEFINES;
-    else if (nt_is_super_kind(k)) {
-      const char *sup = lr_super_name_in(c, par, n, id);
-      int sblk = nt_ref(nt, id, "block");
-      int fwd_blk = sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode;
-      ok = sup != NULL && (!fwd_blk || !lr_super_uses_block(c, sup)) &&
-           lr_call_defines(c, sup, LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
-    }
-    else if (k == NK_BlockArgumentNode) {
-      int be = nt_ref(nt, id, "expression");
-      ok = nt_kind(nt, be) == NK_SymbolNode &&
-           lr_call_defines(c, nt_str(nt, be, "value"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
-    }
-    else if (lr_variable_op_write(k))
-      ok = lr_call_defines(c, nt_str(nt, id, "binary_operator"), LR_DEFINES_TREE, 0, 0) != LR_OPAQUE_DEFINES;
-    else
-      ok = 0;
-  }
-  free(ids);
+  LrFollow f = { c, 1 };
+  nt_walk_preorder(nt, body, lr_follow_visit, &f);
+  int ok = f.ok;
   lr_version(r, LR_KEY_DEFINES, body, "follows", (LrDef){ body, LR_OPAQUE, (unsigned char)ok, 0, 0, NULL });
   return ok;
 }
@@ -6487,20 +6496,18 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
     const char *on = an > used ? vis_arg_name(nt, av[an - 1]) : NULL;
     return on && lr_name_makes_code(on) ? LR_OPAQUE_DEFINES : 0;
   }
-  static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
-  for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
-    if (sp_streq(sent, makers[i])) {
-      /* (with no name given it is a program's method of the name,
-         `attr_reader :method`: the builtin raises ArgumentError. Not the
-         call a `&:method` was made of, `{ |x| x.method }`: the values
-         yielded after the first are its arguments, the name one) */
-      if (an == used) {
-        int b = par[n] >= 0 ? par[par[n]] : -1;
-        return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
-      }
-      const char *mn = vis_arg_name(nt, av[used]);
-      return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+  if (is_method_object_maker(sent)) {
+    /* (with no name given it is a program's method of the name,
+       `attr_reader :method`: the builtin raises ArgumentError. Not the
+       call a `&:method` was made of, `{ |x| x.method }`: the values
+       yielded after the first are its arguments, the name one) */
+    if (an == used) {
+      int b = par[n] >= 0 ? par[par[n]] : -1;
+      return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
     }
+    const char *mn = vis_arg_name(nt, av[used]);
+    return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
+  }
   return 0;
 }
 static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
@@ -7301,8 +7308,10 @@ static int lr_variable_op_write(NodeKind k) {
    Thread's, Fiber's, Hash's) runs or keeps the block it is given, the
    caller's, and one that walks its argument (Set's) walks it as a call of
    each on the argument does, which its caller's ask reads */
-static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n) {
+static const char *lr_super_name(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
+  const int *par = lr_par(c, 1);
+  int lim = c->lrec->n;
   for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
@@ -7321,10 +7330,6 @@ static const char *lr_super_name_in(Compiler *c, const int *par, int lim, int n)
     }
   }
   return NULL;
-}
-
-static const char *lr_super_name(Compiler *c, int n) {
-  return lr_super_name_in(c, lr_par(c, 1), c->lrec->n, n);
 }
 
 /* Does subtree n write local `name` (an assignment or a target of it, at
@@ -7512,13 +7517,9 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
     o = lr_most(o, lr_call_node_defines(c, n, direct, depth));
   if (lr_variable_op_write(k)) o = lr_most(o, lr_call_defines(c, nt_str(nt, n, "binary_operator"), direct, depth, 0));
   if (o != LR_OPAQUE_DEFINES && !direct && !word && lr_node_dispatches(nt, n)) o = lr_most(o, lr_callbacks_define(c, depth));
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr && o != LR_OPAQUE_DEFINES; i++)
-    o = lr_most(o, lr_node_defines(c, nt_ref_at(nt, n, i), direct, depth));
-  for (int i = 0, na = nt_num_arrs(nt, n); i < na && o != LR_OPAQUE_DEFINES; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m && o != LR_OPAQUE_DEFINES; j++) o = lr_most(o, lr_node_defines(c, ids[j], direct, depth));
-  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); o != LR_OPAQUE_DEFINES && nt_child_next(nt, &it, &ch); )
+    o = lr_most(o, lr_node_defines(c, ch, direct, depth));
   return o;
 }
 

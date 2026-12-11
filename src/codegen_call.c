@@ -30286,9 +30286,7 @@ static int plain_is_word(const char *nm) {
 /* The calls that answer a method by its name, and the visibility words:
    counted only where the name they are handed is not a Symbol literal. */
 static int plain_is_by_name(const char *nm) {
-  static const char *const NAMES[] = {
-    "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
-  return plain_name_in(nm, NAMES);
+  return is_method_object_maker(nm);
 }
 static int plain_is_visibility(const char *nm) {
   static const char *const NAMES[] = {

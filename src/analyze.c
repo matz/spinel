@@ -49183,7 +49183,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_PAREN_DEF_BODY);            /* def m = (a; b) -> def m; a; b; end */
   desugar_def_unless_method_defined(c); /* def m .. end unless method_defined?(:m), answered in program order --
                                            ahead of the runtime-condition defs, which it answers statically */
-  analyze_cond_reopens_and_hooks(c);
+  analyze_cond_def_groups(c);
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
   AN_STEP_V("desugar_method_override_super", desugar_method_override_super(c));   /* super in a program's own def method -> self.method, builtin_only */
@@ -51890,10 +51890,8 @@ static int nil_default_maybe_taken(Compiler *c, Scope *sc, int i) {
   /* A Method object of the name (`method(:m).call`, `&method(:m)`) is
      called with any count, and no call of the name shows it. A name
      only the run time knows (`method(n)`) may be this one too. */
-  static const char *const mref[] = { "method", "public_method", "singleton_method",
-                                      "instance_method", "public_instance_method", NULL };
-  for (int r = 0; mref[r]; r++)
-    for (int u = an_calls_named_first(c, mref[r]); u >= 0; u = an_calls_named_next(u)) {
+  for (int r = 0; method_object_maker_names[r]; r++)
+    for (int u = an_calls_named_first(c, method_object_maker_names[r]); u >= 0; u = an_calls_named_next(u)) {
       int args = nt_ref(nt, u, "arguments"), an = 0;
       const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
       if (an != 1) continue;

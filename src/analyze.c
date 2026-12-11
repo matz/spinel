@@ -19021,10 +19021,16 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
     if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
   }
   if (!own) return 1;
+  const int *par = comp_parent_map(c);
   for (int id = 0; id < lc->n0; id++) {
     if (nt_kind(nt, id) != NK_ClassNode) continue;
     int cp = nt_ref(nt, id, "constant_path");
-    if (cp >= 0 && is_socket_constructor_class(key_name(c, cp))) return 0;
+    if (cp < 0 || !is_socket_constructor_class(key_name(c, cp))) continue;
+    /* (not a class of that name under another, `module Cable; class Socket`: it is not the builtin's reopening) */
+    int nested = nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0;
+    for (int p = par ? par[id] : -1; p >= 0 && !nested; p = par[p])
+      if (nt_is_class_or_mod_kind(nt_kind(nt, p))) nested = 1;
+    if (!nested) return 0;
   }
   return 1;
 }

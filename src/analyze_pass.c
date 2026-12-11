@@ -9798,6 +9798,9 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call_id, "receiver");
   Scope *s = comp_scope_of(c, call_id);
+  /* (not bounded in a C extension's dispatch stub: its receiver is a class the C side holds, an anonymous
+     `Class.new` among them, which no Ruby value of the program carries) */
+  if (s && s->def_node >= 0 && nt_int(nt, s->def_node, "cext_extension", 0) != 0) return 1;
   int self_cid = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     if (s && s->is_cmethod && s->class_id >= 0)

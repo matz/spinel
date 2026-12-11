@@ -4648,8 +4648,8 @@ SP_NORETURN void sp_complex_reject_bool(sp_RbVal re, sp_RbVal im, int argc);
 
 /* lib/sp_cold.c: while sp_convert_soft is set, an unparseable Complex/Rational
    string sets sp_convert_failed instead of raising (Kernel's exception: false). */
-extern sp_bool sp_convert_soft;
-extern sp_bool sp_convert_failed;
+extern SP_TLS sp_bool sp_convert_soft;
+extern SP_TLS sp_bool sp_convert_failed;
 /* Hash subset/superset comparisons (boxed, any variant pairing): every pair
    of `a` present in `b` with an equal value; strict adds len <. */
 void sp_poly_hash_pair(sp_RbVal v, sp_int i, sp_RbVal *k, sp_RbVal *out);

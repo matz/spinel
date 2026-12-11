@@ -6922,7 +6922,7 @@ static int cplan_list_class(Compiler *c, int id, int *own) {
   const int *av = call_args(nt, id, &ac);
   *own = ac == 1 && nt_kind(nt, av[0]) == NK_FalseNode;
   int ci = class_recv_static_ci(c, nt_ref(nt, id, "receiver"));
-  return ci >= 0 && !c->classes[ci].is_builtin_const ? ci : -1;
+  return ci;
 }
 /* The names class-side list id asks the cells of: each candidate of the list the cells may answer
    (cplan_presence_asks) */
@@ -7759,8 +7759,6 @@ int cplan_presence_cells(Compiler *c, int id, int cls, unsigned side, const char
 /* See call_plan.h. */
 int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *name, int mask, CplanCells *out) {
   int own = (side & CT_OWN) != 0, cm = (side & CT_CMETHOD) != 0;
-  /* (a builtin's own singleton list is the keep's, cplan_list_class, none: its names are listed whatever a def of one has run) */
-  if (cm && cls >= 0 && c->classes[cls].is_builtin_const) return 0;
   const char *ln = !cm && id >= 0 ? nt_str(c->nt, id, "name") : NULL;
   int chain = ln && method_list_vis_mask(ln) && !(own && is_instance_method_list(ln)), list = cm || (ln && method_list_vis_mask(ln));
   /* (a list reads them in the shape its asks were made for, presence_asks: a class's own instance methods', or a
@@ -7775,7 +7773,8 @@ int cplan_list_cells(Compiler *c, int id, int cls, unsigned side, const char *na
   if (!ok || out->n <= 0) return 0;
   /* (where no version has run a list leaves the name out, whatever a call there finds: its else; the keep,
      ver_obj_presence_keep, and the list's read ask the same cells) */
-  if (list) out->els = 0;
+  /* (a builtin's own singleton method is listed before a def of it too) */
+  if (list) out->els = cm && cls >= 0 && c->classes[cls].is_builtin_const && builtin_singleton(c->classes[cls].name, name, BSG_CERTAIN).certain;
   return 1;
 }
 /* What class cls holds of qm on its instance side where call id runs, as the call plan answers it (side: CT_REACH to
@@ -19866,7 +19865,8 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   int to[VER_MAX_ARMS], dto[VER_MAX_ARMS], na = 0, nd = 0, blk = c->scopes[mi].blk_param || c->scopes[mi].yields, dc, same = 1, vis = 1, els = -1, fallback = mi, kind = VK_KEEP;
   int spliced = c->scopes[mi].yields;
   char sel[VER_MAX_ARMS][32];
-  int nv = elab_chain_versions(c, rcls, rcls != into ? 0 : sg, name, vs, VER_MAX_ARMS);
+  int nv = elab_chain_versions(c, rcls, rcls != into ? 0 : sg, name, vs, VER_MAX_ARMS), removed = 0;
+  for (int i = 0; i < nv; i++) removed |= vs[i].v->kind == LR_REMOVE;
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) continue;   /* its write passes the search on */
     ver_cell_name(vs[i].cell, sel[na]);
@@ -19924,7 +19924,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && is_initialize_name(name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
-       (sg && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||
+       (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
        (!sg && (vs[nd - 1].v->may || vs[nd - 1].v->body) && !builtin_object_method_known(name) && !builtin_instance_name_known(name)) ||
        (!sg && is_method_missing_method(name) && class_is_blank_slate(c, rcls))))
     kind = ver_named_kind(c, NULL, rcls, sg, name, dto, nd, vs[nd - 1].hist, vis ? vs[0].v->vis : -1, ar, blk, mm);
@@ -21290,6 +21290,12 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       ver_pin(c, call, CT_PIN_BUILTIN, 0);
       return call;
     }
+    /* (a class method of a builtin at a count it does not take: CRuby's ArgumentError, as the call's own lowering raises it
+       where no def of the name comes after) */
+    char cnt[64] = "";
+    if (sg && w->ar >= 0 && ver_builtin_cside(c, cls, name, w->ar).facts & BSF_BAD_COUNT &&
+        builtin_arity_spec_row(c->classes[cls].name, name, 1, w->blk, w->ar, cnt, sizeof cnt) && cnt[0])
+      return disp_raise_arity_text(c, nt_new_int(nt, w->ar), cnt);
     int own = !sg && w->cls >= 0 && w->ar >= 0 && !bop_kernel_answers(name, -1, 0) && ver_builtin_instance_answers(c, w->cls, name, w->ar);
     int ar = bare ? (str_reader ? string_boxed_reader_arity(name) : 0) : w->ar;
     /* (a plain class's `new`, without a receiver: the constructor of the class the entry is in, whose instance its
@@ -21306,7 +21312,18 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
     BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
     if (own_sg.answer == BSA_YES) {
-      if (own_sg.facts & BSF_KERNEL_FN) nt_set_kernel_fn_call(nt, call);
+      if (own_sg.facts & BSF_KERNEL_FN) {
+        nt_set_kernel_fn_call(nt, call);
+        if (own_sg.facts & BSF_ARG_VALUE) {   /* (`(p(x); x)`: the value of the entry is the argument it was given) */
+          int arg = nt_new_node(nt, "LocalVariableReadNode");
+          nt_node_set_str(nt, arg, "name", "__cond0");
+          int seq[2] = { call, arg };
+          int stmts = nt_new_node(nt, "StatementsNode"), par = nt_new_node(nt, "ParenthesesNode");
+          nt_node_set_arr(nt, stmts, "body", seq, 2);
+          nt_node_set_ref(nt, par, "body", stmts);
+          call = par;
+        }
+      }
       else {
         int recv = nt_new_node(nt, "ConstantReadNode");
         nt_node_set_str(nt, recv, "name", c->classes[cls].name);

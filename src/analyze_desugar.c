@@ -23632,9 +23632,15 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
 /* `raise ArgumentError, "wrong number of arguments (given #{given}, expected
    arity)"`, a dispatcher arm's raise for the count node given */
 int disp_raise_arity(Compiler *c, int given, int arity) {
-  NodeTable *nt = (NodeTable *)c->nt;
   char expected[32];
-  snprintf(expected, sizeof expected, ", expected %d)", arity);
+  snprintf(expected, sizeof expected, "%d", arity);
+  return disp_raise_arity_text(c, given, expected);
+}
+/* ...with CRuby's wording of the counts it takes (`1..2`, `1+`) */
+int disp_raise_arity_text(Compiler *c, int given, const char *count) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char expected[64];
+  snprintf(expected, sizeof expected, ", expected %s)", count);
   int msg = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, "wrong number of arguments (given ");
   int es = nt_new_node(nt, "EmbeddedStatementsNode"), tl = nt_new_frozen_str_like(nt, -1, expected);
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, given));

@@ -596,13 +596,14 @@ int bop_class_answers(const char *name, int argc, int has_block);
    call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
    BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc
    (BSF_KERNEL_FN: called bare, as `Kernel.puts x` is), or a class method the arity tables hold, public in CRuby's
-   tables (the count is the lowering's to check). BSA_NO: CRuby's tables hold the builtin and not the name,
+   tables (BSF_BAD_COUNT: not at this count, the ArgumentError of the arity table). BSA_NO: CRuby's tables hold the builtin and not the name,
    NoMethodError. BSA_UNKNOWN: anything else, which keeps the table's answer: no count (a splat), Module's own rows
    (bop_class_answers), `new`, Object, a Kernel method that is no module function (`open`), a function private on
    Kernel's singleton (`pp`), one that reads the caller's frame (BSF_FRAME: `block_given?`), a count the row does not
-   take, a builtin or name the tables leave out. BSF_BLOCK: the lowering takes the caller's block. */
+   take, a builtin or name the tables leave out. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
+   caller of a bare call makes. */
 enum { BSA_UNKNOWN = -1, BSA_NO = 0, BSA_YES = 1 };
-enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4 };
+enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4, BSF_ARG_VALUE = 8, BSF_BAD_COUNT = 16 };
 typedef struct { int answer; unsigned facts; } BuiltinSingletonAt;
 BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc);
 /* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),

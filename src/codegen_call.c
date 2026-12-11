@@ -6278,7 +6278,7 @@ static int emit_dynamic_respond_to(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, int tr, TyKind rct,
+static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np);
 /* Runtime-name `recv.const_get(name)`: desugar_dynamic_const_get stashed one
    literal `recv.const_get(:Name)` arm per constant the receiver can reach.
@@ -6369,6 +6369,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     return 1;
   }
   size_t from = b->len;
+  unsigned long lm = g_lm_moves;
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
@@ -6412,7 +6413,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
                   "_t%d = 0; } ", t, t, t, tr);
     int dpid[2] = { t, ts };
     TyKind dpty[2] = { nty, TY_CLASS };
-    if (!pd_hoist(c, id, "const_defined?", b, from, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
+    if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
     else if (memo) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
     buf_printf(b, " _t%d; })", tr);
     free(sv.p);
@@ -6428,7 +6429,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   buf_printf(b, "_t%d = sp_box_nil(); } ", tr);
   int pid[2] = { t, ts };
   TyKind pty[2] = { nty, TY_CLASS };
-  if (!pd_hoist(c, id, "const_get", b, from, tr, TY_POLY, pid, pty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
+  if (!pd_hoist(c, id, "const_get", b, from, lm, tr, TY_POLY, pid, pty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
   else if (memo) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
   buf_printf(b, " _t%d; })", tr);
   free(sv.p);
@@ -10914,9 +10915,14 @@ static int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out
 /* the hoisted function's result type when the dispatch's slot is an sp_oint /
    sp_ofloat (nil out of band): set by the dispatcher around its pd_hoist */
 static const char *g_pd_ret_ctype = NULL;
-static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, int tr, TyKind rct,
+static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                       const int *pid, const TyKind *pty, const unsigned char *pty_h, int np) {
   if (pd_disabled() || !b->p || b->len <= from) return 0;
+  /* a line directive written since the region began (or one the line map
+     would have written, when it is off) keeps the region in place: its text
+     decides with the map on, and this count decides the same with it off,
+     so --no-line-map does not move out what the mapped build keeps */
+  if (g_lm_moves != lm) return 0;
   /* the region is keyed by its text, and a mark would lengthen it */
   const char *r = b->p + from;
   size_t rn = b->len - from;
@@ -11024,9 +11030,9 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
   free(tnum); free(tdecl); free(canon); free(body.p); free(sig.p); free(key.p);
   return 1;
 }
-static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, int tr, TyKind rct,
+static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np) {
-  return pd_hoist_h(c, id, name, b, from, tr, rct, pid, pty, NULL, np);
+  return pd_hoist_h(c, id, name, b, from, lm, tr, rct, pid, pty, NULL, np);
 }
 
 /* ---- Generic builtin entries ----
@@ -12446,6 +12452,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       int blk_tmp0 = emit_poly_dispatch_block(c, id, name, 1, 1, b);
       emit_poly_vis_precheck(c, id, tv, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
+      unsigned long pd_lm = g_lm_moves;
       /* the result slot: an Integer / Float dispatch whose answer can be nil
          (node_is_oint) holds it as the oint, and every arm assigns that form */
       int tr_o = oint_kind(ret) && repr_opt_producer(c, id);
@@ -12489,7 +12496,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       { int pid0[2] = { tv, blk_tmp0 };
         TyKind pty0[2] = { TY_POLY, TY_PROC };   /* the block's proc, when one was built */
         g_pd_ret_ctype = tr_o ? oint_ctype(ret) : NULL;
-        int hoisted0 = pd_hoist(c, id, name, b, pd_from, tr, is_scalar_ret(ret) ? ret : TY_INT, pid0, pty0, blk_tmp0 >= 0 ? 2 : 1);
+        int hoisted0 = pd_hoist(c, id, name, b, pd_from, pd_lm, tr, is_scalar_ret(ret) ? ret : TY_INT, pid0, pty0, blk_tmp0 >= 0 ? 2 : 1);
         g_pd_ret_ctype = NULL;
         if (!hoisted0) buf_puts(b, " }");
         if (string_result) buf_printf(b, " %s(_t%d); })", native_handle_wanted(c, id) || repr_native_call_handle(c, id)
@@ -12834,6 +12841,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
          as CRuby evaluates them before the visibility check */
       emit_poly_vis_precheck(c, id, tv, b);
       size_t pd_from = b->len;   /* the region pd_hoist may move out of line */
+      unsigned long pd_lm = g_lm_moves;
       /* an Integer / Float answer that can be nil (node_is_oint) is held as
          the oint, as the zero-argument seed does; the arms assign that form */
       int trn_o = oint_kind(ret) && repr_opt_producer(c, id);
@@ -13007,7 +13015,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         if (stk >= 0) { pid[n] = stk; pty[n++] = TY_POLY_ARRAY; }
         if (blk_tmp2 >= 0) { pid[n] = blk_tmp2; pty[n++] = TY_PROC; }   /* the block's proc */
         g_pd_ret_ctype = trn_o && !is_setter_val ? oint_ctype(ret) : NULL;
-        pd_done = pd_hoist_h(c, id, name, b, pd_from, tr, is_scalar_ret(ret) ? ret : TY_INT, pid, pty, pty_h, n);
+        pd_done = pd_hoist_h(c, id, name, b, pd_from, pd_lm, tr, is_scalar_ret(ret) ? ret : TY_INT, pid, pty, pty_h, n);
         g_pd_ret_ctype = NULL;
         free(pid); free(pty); free(pty_h);
       }
@@ -29306,6 +29314,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           size_t chain_at = b->len;
           buf_printf(b, "({ (_t%d.tag == SP_TAG_CLASS) ? (", tv);
           size_t arms_at = b->len;
+          unsigned long arms_lm = g_lm_moves;
           nd_stamp(id, ND_SWITCH);
           char rcls[48];
           snprintf(rcls, sizeof rcls, "sp_unbox_class(_t%d)", tv);
@@ -29445,7 +29454,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                 if (tnum[k] == t && !tdecl[k]) { pid[np] = t; pty[np++] = TY_POLY; break; }
             for (int k = 0; pok && k < ntt; k++)
               if (!tdecl[k] && tnum[k] != tv && (tnum[k] <= targ0 || tnum[k] > targ1)) pok = 0;
-            if (pok && pd_hoist(c, id, nm, &cp, 0, tr, TY_POLY, pid, pty, np)) {
+            if (pok && pd_hoist(c, id, nm, &cp, 0, arms_lm, tr, TY_POLY, pid, pty, np)) {
               /* the site is `sp_RbVal _t<tr> = sp_pd_<fn>(_t<tv>, ...);`: its call */
               char *eq = cp.p ? strstr(cp.p, " = ") : NULL;
               char *semi = eq ? strrchr(eq, ';') : NULL;

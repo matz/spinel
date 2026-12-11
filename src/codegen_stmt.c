@@ -14905,6 +14905,11 @@ int g_debug = 0;  /* --debug build: emit user methods with external linkage so
 static int g_lm_last_line = 0;
 static int g_lm_last_fid = -1;
 static int g_lm_last_depth = 0;
+/* Every directive the line map writes, or would write without it: the state
+   above is kept with the map off too, so a reader of a region of emitted C
+   (an out-of-line dispatch) decides the same way whether or not the map put
+   its `#line` text in the region. */
+unsigned long g_lm_moves = 0;
 
 /* --debug: how many blocks (and lambdas) the node sits in, inside its def,
    class or module body. The directive carries it as a comment, and
@@ -14923,7 +14928,6 @@ static int line_block_depth(Compiler *c, int id) {
 }
 
 void emit_line_directive(Compiler *c, int id, Buf *b) {
-  if (!g_line_map) return;
   int ln = (int)nt_int(c->nt, id, "node_line", 0);
   if (ln <= 0) return;
   int fid = (int)nt_int(c->nt, id, "node_file", 0);
@@ -14932,6 +14936,8 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
   g_lm_last_line = ln;
   g_lm_last_fid = fid;
   g_lm_last_depth = depth;
+  g_lm_moves++;
+  if (!g_line_map) return;
   const char *path = nt_file_path(c->nt, fid);
   if (!path) path = c->nt->source_file;
   if (!path || !*path) path = "source.rb";
@@ -14951,6 +14957,7 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
    function names the call site it was hoisted from, where it would otherwise
    inherit whatever directive preceded it (#4928). Leaves the state alone. */
 void emit_current_line_directive(Compiler *c, Buf *b) {
+  g_lm_moves++;
   if (!g_line_map) return;
   const char *path = g_lm_last_line > 0 ? nt_file_path(c->nt, g_lm_last_fid) : NULL;
   if (g_lm_last_line > 0 && !path) path = c->nt->source_file;
@@ -14970,12 +14977,13 @@ void emit_current_line_directive(Compiler *c, Buf *b) {
    a reader and for spinel-doctor's advice leg; the duplicate-suppression
    state is reset so the next real statement re-asserts its own position. */
 void emit_synth_line_marker(Buf *b) {
-  if (!g_line_map) return;
-  if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
-  buf_puts(b, "#line 1 \"<spinel-synthesized>\"\n");
+  g_lm_moves++;
   g_lm_last_line = 0;
   g_lm_last_fid = -1;
   g_lm_last_depth = 0;
+  if (!g_line_map) return;
+  if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
+  buf_puts(b, "#line 1 \"<spinel-synthesized>\"\n");
 }
 
 /* The candidate a program file is at run time (sp_LoadCand): its path

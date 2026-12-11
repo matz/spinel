@@ -1147,6 +1147,8 @@ const char *proc_ret_slot(void);
    at statement boundaries so a C compile error is reported against the
    original Ruby source line. Set once by codegen_program. */
 extern int g_line_map;
+/* the directives the line map wrote or would have written (codegen_stmt.c) */
+extern unsigned long g_lm_moves;
 void emit_current_line_directive(Compiler *c, Buf *b);
 extern int g_debug;
 extern int g_check_stores;

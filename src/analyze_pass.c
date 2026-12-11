@@ -14026,27 +14026,39 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   /* A value that is one of the method's parameters is, at this call, this
      call's argument for it (`def id(a) = a`), not every caller's. */
   int aargc; const int *aargv = nt_call_args(nt, v, &aargc);
-  int nboxed = 0;
+  int boxed_param = 0, tread[16];
   for (int i = 0; i < n; i++) {
+    tread[i] = -1;
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
     if (arg < 0) continue;
     LocalVar *pl = scope_local(m, m->pnames[pk]);
-    if (pl && pl->type == TY_POLY) nboxed++;
+    if (pl && pl->type == TY_POLY) boxed_param = 1;
+    else tread[i] = lv[i];
     lv[i] = arg;
   }
   /* A boxed parameter the method answers holds what every call passes,
      not this call's arrays alone (a String at another call of
      `def id(a) = a`): pinned, the method's value converted that String as
-     an Array and raised TypeError. Where every value the method answers
-     is such a parameter, each call boxes its argument for it, and the
-     argument is lifted where it is boxed instead (below). Any other value
-     (a typed parameter, an Array the method builds) still pins. */
-  if (n > 0 && nboxed < n && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
+     an Array and raised TypeError. Each call boxes its argument for it,
+     and the argument is lifted where it is boxed instead (below). */
+  if (n > 0 && !boxed_param && leaves_need_pin(c, lv, n, elem) && leaves_widen_to_poly_array(c, lv, n, 0)) {
     ch |= leaves_widen_to_poly_array(c, lv, n, 1);
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
     wbas_touch();
     return ch;
+  }
+  /* ...and a typed array parameter it answers beside one (`f ? a : b`),
+     which no call boxes, is lifted to the general Array where the
+     method's value boxes it, as the argument is where its call does. */
+  for (int i = 0; boxed_param && !g_infer_optimistic && i < n; i++) {
+    int r = tread[i];
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (r < 0 || r >= c->node_cap || c->box_lift_arr[r] || elem == ty_array_elem(rt) ||
+        !(rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY)) continue;
+    c->box_lift_arr[r] = 1;
+    wbas_touch();
+    ch = 1;
   }
   for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
   return ch;

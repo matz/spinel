@@ -38,9 +38,29 @@ w = wrap(ARGV.empty? ? "g h".split : [1])
 w << nil
 p w
 
-# A typed parameter answered beside a boxed one still pins.
+# A typed parameter answered beside a boxed one is lifted where the
+# method's value boxes it, and an Array the method builds beside one is
+# built as the general Array.
 def choose(a, b, f) = f ? a : b
 v = choose("x y".split, "a b".split, false)
 v << 1
 p v
 p choose(+"s", "c d".split, false)
+
+def mixed(a, f) = f ? a : [1]
+p mixed("text", true)
+m = mixed("a b".split, true)
+m << 1
+p m
+k = mixed("text", false)
+k << :tag
+p k
+
+def first_or(a, b, f)
+  return a if f
+  b
+end
+p first_or(+"s", "q r".split, true)
+q = first_or(:sym, "u v".split, false)
+q << 3
+p q

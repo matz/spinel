@@ -36,7 +36,7 @@ static void emit_bm_legacy_casts_boxed(Compiler *c, int tr, int eargc, const int
         char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
         if (pk == TY_NIL) { buf_puts(b, "0"); continue; }
         int hdl = (ty_is_string(pk));   /* (as abi_sig_token says) */
-        buf_puts(b, hdl ? "(sp_int)(uintptr_t)SP_STR_HDL(" : proc_slot_is_ptr(pk) ? "(sp_int)(uintptr_t)(" : "(sp_int)(");
+        buf_puts(b, hdl ? "(sp_int)(uintptr_t)sp_strface_h_bytes(" : proc_slot_is_ptr(pk) ? "(sp_int)(uintptr_t)(" : "(sp_int)(");
         emit_unbox_text(c, pk, tn, b);
         buf_puts(b, ")");
       }
@@ -489,7 +489,7 @@ static void emit_method_params_literal(Compiler *c, int mi, Buf *b) {
    parameters by, and the test of each on the receiver _t<n> (twice) */
 static const char *const BAM_RECV_CLS[] = { "String", "Array", "Hash", "Integer", "Float", "Symbol", "Range", NULL };
 static const char *const BAM_RECV_TST[] = {
-  "sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)",
+  "sp_rbval_is_string(_t%d)",
   "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)",
   "_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT",
@@ -1286,7 +1286,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2)
       if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", bt);
       else snprintf(st, sizeof st, "_t%d", bt);
       buf_puts(b, ", (");
-      emit_boxed_text(c, self_box_ty, st, b);
+      emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
       buf_puts(b, ").cls_id)");
     }
   }
@@ -2485,7 +2485,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         /* (one-String mode: a String goes to the cast as its handle, which
            every String parameter is) */
         int hdl = (ty_is_string(pk));
-        buf_printf(b, "sp_int _t%d = (sp_int)(uintptr_t)(%s_t%d%s)", atmp[k], hdl ? "SP_STR_HDL(" : "", bxtmp[k], hdl ? ")" : "");
+        buf_printf(b, "sp_int _t%d = (sp_int)(uintptr_t)(%s_t%d%s)", atmp[k], hdl ? "sp_strface_h_bytes(" : "", bxtmp[k], hdl ? ")" : "");
       }
       else {
         Repr pkr = repr_of(c, argv[k]);
@@ -2984,7 +2984,7 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
-  emit_boxed_text(c, self_box_ty, st, b);
+  emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
   buf_puts(b, ").cls_id)");
 }
 
@@ -3567,7 +3567,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         TyKind art = method_obj_adapter_ret(brt, sym);
         bop_ret = art == TY_INT_ARRAY ? 2 /* SP_BM_RET_INT_ARRAY */
                 : art == TY_STR_ARRAY ? 3 /* SP_BM_RET_STR_ARRAY */
-                : art == TY_STRING    ? 1 /* SP_BM_RET_STR */
+                : art == TY_STRING    ? 11 /* SP_BM_RET_STRBUF */
                 : 0 /* SP_BM_RET_INT */;
         /* The promote adapter returns sp_RbVal: the call reads it through
            the sp_RbVal cast, which the POLY kind names. Stamped with the
@@ -3585,7 +3585,6 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         bop_sig[8 * bop_argc] = 0;
         if (!bam_done[ki][oi]) {
           bam_done[ki][oi] = 1;
-          const char *cast = (ki == 0) ? "" : "(sp_int)(uintptr_t)";
           const char *uncast = (ki == 0) ? "" : "(const char *)(uintptr_t)";
           if (g_promote_mode) {
             /* promote: bound methods are invoked through the poly ABI, so the
@@ -3628,17 +3627,21 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           }
           else if (oi == 0) {
             buf_printf(&g_proc_protos, "static sp_int _bam_%sArray_get(void *a, sp_int i);\n", bk);
-            buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
-                                 "  return %ssp_%sArray_get((sp_%sArray *)a, i);\n}\n", bk, cast, bk, bk);
+            if (ki == 1)
+              buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
+                                   "  return (sp_int)(uintptr_t)sp_StrArray_get_e((sp_StrArray *)a, i);\n}\n", bk);
+            else
+              buf_printf(&g_procs, "static sp_int _bam_%sArray_get(void *a, sp_int i) {\n"
+                                   "  return sp_IntArray_get((sp_IntArray *)a, i);\n}\n", bk);
           }
           else if (oi == 1) {
             buf_printf(&g_proc_protos, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v);\n", bk);
-            /* (one-String mode: the element comes as its handle, and the
-               value answered is its String, as the stamped kind reads it) */
+            /* (one-String mode: the element comes and returns as its handle,
+               matching SP_BM_RET_STRBUF) */
             if (ki == 1)
               buf_printf(&g_procs, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v) {\n"
                                    "  sp_%sArray_set_e((sp_%sArray *)a, i, (sp_String *)(uintptr_t)v);\n"
-                                   "  return (sp_int)(uintptr_t)SP_STR_B((sp_String *)(uintptr_t)v);\n}\n", bk, bk, bk);
+                                   "  return v;\n}\n", bk, bk, bk);
             else
             buf_printf(&g_procs, "static sp_int _bam_%sArray_set(void *a, sp_int i, sp_int v) {\n"
                                  "  sp_%sArray_set((sp_%sArray *)a, i, %sv);\n  return v;\n}\n", bk, bk, bk, uncast);
@@ -4435,7 +4438,7 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         } \
         else if (mabi_poly) emit_boxed(c, argv[k], b); \
         else if (aptmp && repr_as_ty(c, argv[k]) == TY_STRING) \
-          buf_printf(b, "(sp_int)(uintptr_t)SP_STR_HDL(_t%d)", aptmp[k]); \
+          buf_printf(b, one_face_is(aptmp[k], argv[k]) ? "(sp_int)(uintptr_t)_t%d" : "(sp_int)(uintptr_t)sp_strface_h_bytes(_t%d)", aptmp[k]); \
         else EMIT_POLY_CALL_SLOT(k); \
       } while (0)
       /* both arms yield a BOXED result now that the call types poly: the
@@ -4743,7 +4746,7 @@ int emit_send_blind(Compiler *c, int id, Buf *b) {
         Buf mp = {0}, mb = {0};
         emit_split_pre(c, id, emit_method_call, &mp, &mb);
         buf_puts(b, mp.p ? mp.p : "");
-        emit_boxed_text(c, c->scopes[smi].ret, mb.p ? mb.p : "0", b);
+        emit_boxed_ret_call(c, &c->scopes[smi], mb.p ? mb.p : "0", b);
         free(mp.p); free(mb.p);
         buf_puts(b, "; }))");
         view_unbind(sv_argov);

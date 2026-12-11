@@ -71,46 +71,6 @@ static const QuantArm *quant_arm_find(const char *s) {
   return NULL;
 }
 
-/* A merged keyword hash copies its entries. The last source of buffer:
-   still owns a value-form String's write-back. The ordinary argument
-   bindings keep every source at the value it had when evaluated. */
-static void emit_pack_kw_writeback(Compiler *c, int kwh, int tr, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int en = 0, close = 0;
-  const int *el = nt_arr(nt, kwh, "elements", &en);
-  int sym = comp_sym_intern(c, "buffer");
-  for (int e = en - 1; e >= 0; e--) {
-    int v = nt_ref(nt, el[e], "value"), key = nt_ref(nt, el[e], "key");
-    if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
-      int th = hold_operand(c, v, TY_POLY, 1, ++g_tmp, 1, " ", b);
-      buf_printf(b, "if (!sp_poly_nil_p(_t%d) && sp_poly_has_key(_t%d, sp_box_sym((sp_sym)%d))) { sp_poly_set_sym(_t%d, (sp_sym)%d, _t%d); }\nelse { ", th, th, sym, th, sym, tr);
-      close++;
-      continue;
-    }
-    if (nt_kind(nt, key) == NK_SymbolNode && !sp_streq(nt_str(nt, key, "value"), "buffer")) continue;
-    if (nt_kind(nt, key) == NK_StringNode) continue;
-    int dynamic = nt_kind(nt, key) != NK_SymbolNode;
-    if (dynamic) {
-      buf_puts(b, "if (sp_poly_eq("); emit_boxed(c, key, b);
-      buf_printf(b, ", sp_box_sym((sp_sym)%d))) { ", sym);
-    }
-    HolderRef h; Buf ref; char val[32];
-    memset(&ref, 0, sizeof ref);
-    int vslot = nt_paren_single(c->nt, v), rebound = 0;
-    for (int j = e + 1; j < en; j++)
-      rebound |= read_rebound_by(c, v, nt_ref(nt, el[j], "value"));
-    if (!rebound && holder_of_node(c, vslot, &h) && holder_slot_buf(c, &h, &ref) &&
-        (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
-      snprintf(val, sizeof val, "_t%d", tr);
-      buf_printf(b, "%s = ", ref.p); emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b); buf_puts(b, "; ");
-    }
-    free(ref.p);
-    if (!dynamic) break;
-    buf_puts(b, "}\nelse { "); close++;
-  }
-  while (close-- > 0) buf_puts(b, "} ");
-}
-
 /* A keyword buffer is an operand, then the destination and the answer.
    Keep a carried handle; value slots take the packed bytes back. */
 int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
@@ -154,13 +114,6 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "sp_RbVal _t%d = sp_box_nullable_obj(%s, SP_BUILTIN_STRBUF); SP_GC_ROOT_RBVAL(_t%d); ", tb, ref.p, tb);
   else if (kh < 0) tb = hold_operand(c, ob, TY_POLY, 1, tb, 1, " ", b);
   buf_printf(b, "sp_RbVal _t%d = sp_poly_pack_buffer(_t%d, _t%d, _t%d); ", tr, ta, tf, tb);
-  if (kh >= 0) {
-    buf_printf(b, "if (!sp_poly_nil_p(_t%d) && !sp_poly_is_strbuf(_t%d)) { SP_GC_ROOT_RBVAL(_t%d); ", tb, tb, tr);
-    if (en == 1 && nt_kind(c->nt, el[0]) == NK_AssocSplatNode)
-      buf_printf(b, "sp_poly_set_sym(_t%d, (sp_sym)%d, _t%d); ", kh, comp_sym_intern(c, "buffer"), tr);
-    else emit_pack_kw_writeback(c, argv[1], tr, b);
-    buf_puts(b, "} ");
-  }
   view_unbind(kwmark);
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);
@@ -2644,7 +2597,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* (one representation: a value held as the handle answers the
            String the expression is typed as) */
         else if (vheld && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) {
-          buf_printf(b, "); SP_STR_B(_t%d); })", tv);
+          buf_printf(b, "); sp_strbuf_read(_t%d); })", tv);
         }
         else {
           buf_printf(b, "); _t%d; })", tv);
@@ -2794,23 +2747,19 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     return;
   }
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? ", ti, ti, ti, ti);
-  /* (one-String mode: the splice answers the element, the handle, and the
-     store the String's bytes; both arms answer the bytes) */
-  int one_s = ty_array_elem(rt) == TY_STRING;
-  if (one_s) buf_puts(b, "SP_STR_B(");
   int bind = view_bind(argv[0], "(*(sp_Range *)_t%d.v.p)", ti);
   int v = view_push(c, argv[0], TY_RANGE);
   emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
   view_pop(c, v);
   view_unbind(bind);
-  buf_puts(b, one_s ? ") : SP_STR_B(" : " : ");
+  buf_puts(b, " : ");
   bind = view_bind(argv[0], "sp_poly_arg_int_chk(_t%d)", ti);
   v = view_push(c, argv[0], TY_INT);
   emit_call_array_arms(c, id, b, c->nt, "[]=", recv, 2, argv, rt);
   view_pop(c, v);
   view_unbind(bind);
   view_unbind(rbind);
-  buf_puts(b, one_s ? "); })" : "; })");
+  buf_puts(b, "; })");
 }
 
 /* `arr.slice!(i)` whose boxed index may be a Range (value_may_be_range),
@@ -2842,15 +2791,18 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   v = view_push(c, argv[0], TY_INT);
   /* the row that guards no index kind: the Integer index's row states the
      element, and this branch takes the element's nil beside it (oint_box) */
+  TyKind et = ty_array_elem(rt);
+  int sv_raw = g_one_elem_raw;
+  if (et == TY_STRING) g_one_elem_raw = id;
   if (!emit_builtin_op_unguarded(c, id, recv, rt, "slice!", &ab))
     emit_call_array_arms(c, id, &ab, c->nt, "slice!", recv, 1, argv, rt);
+  g_one_elem_raw = sv_raw;
   view_pop(c, v);
   view_unbind(bind);
   view_unbind(rbind);
-  TyKind et = ty_array_elem(rt);
   const char *e = ab.p ? ab.p : "";
   if (rt == TY_POLY_ARRAY) buf_puts(b, e);
-  else if (et == TY_STRING) buf_printf(b, "SP_STR_BOX(%s)", e);
+  else if (et == TY_STRING) buf_printf(b, "sp_strface_box_h(%s)", e);
   else buf_printf(b, "%s(%s)", oint_box(et), e);
   free(ab.p);
   buf_puts(b, "; })");
@@ -3039,7 +2991,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
                  the oint, and as the String it is typed where it was held as the
                  handle */
               if (voint) { oint_open(c, id, et, b); buf_printf(b, "_t%d", tv); oint_close(c, id, b); buf_puts(b, "; })"); }
-              else if (held_h) buf_printf(b, "SP_STR_B(_t%d); })", tv);
+              else if (held_h && !native_handle_wanted(c, id) && !repr_of(c, id).handle) buf_printf(b, "sp_strbuf_read(_t%d); })", tv);
               else buf_printf(b, "_t%d; })", tv);
               return 1;
             }
@@ -3244,7 +3196,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     /* a method a reopening of String adds (keep): self is the instance,
        as in CRuby; the copy made it another String, so `equal?(self)` was
        false and an ivar it kept was written under the copy and lost */
-    if (keep) return view_bind(n, "_t%d", t);
+    if (keep) { ran_first_bind_read(n, t); return g_n_argov - 1; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
        `m.to_s` answered m) */

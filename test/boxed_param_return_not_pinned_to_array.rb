@@ -37,3 +37,10 @@ def wrap(to) = to
 w = wrap(ARGV.empty? ? "g h".split : [1])
 w << nil
 p w
+
+# A typed parameter answered beside a boxed one still pins.
+def choose(a, b, f) = f ? a : b
+v = choose("x y".split, "a b".split, false)
+v << 1
+p v
+p choose(+"s", "c d".split, false)

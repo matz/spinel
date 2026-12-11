@@ -1,0 +1,15 @@
+Malformed: Any value after quoted field isn't allowed in line 1.
+Malformed: Illegal quoting in line 1.
+Malformed: Any value after quoted field isn't allowed in line 2.
+[["Johnson, Dwayne", "Dwayne \"The Rock\" Johnson"]]
+[["\"quoted\" field"]]
+[["a\"b", "c\"d", "e"]]
+[["a", "b"], ["c", nil]]
+[["a\"b", "c"]]
+[["a", " b", " c"], ["d", " e", " f"]]
+true
+false
+true
+"x\n1,2\n"
+"3\n"
+["\"a\" b"]

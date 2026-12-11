@@ -510,8 +510,8 @@ const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_pa
 /* `exception: false` asks Kernel#Complex / #Rational for nil rather than a
    raise on an unparseable String. The parsers below set this instead of
    raising while it is on; the caller reads it back and answers nil (#3893). */
-sp_bool sp_convert_soft = 0;
-sp_bool sp_convert_failed = 0;
+SP_TLS sp_bool sp_convert_soft = 0;
+SP_TLS sp_bool sp_convert_failed = 0;
 /* A rational-syntax denominator written as digits that reads zero raises
    ZeroDivisionError, as CRuby's does, with `exception: false` too. The raise
    leaves the parse before its caller clears sp_convert_soft, so it is
@@ -545,7 +545,7 @@ static double sp_c_num(const char *p, char **end) {
   }
   size_t n = (size_t)(q - p), k = 0;
   char sb[64], *buf = n < sizeof sb ? sb : (char *)malloc(n + 1);
-  if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  if (!buf) { sp_convert_soft = 0; sp_raise_cls("NoMemoryError", "failed to allocate memory"); }
   for (const char *c = p; c < q; c++) if (*c != '_') buf[k++] = *c;
   buf[k] = '\0';
   double v = strtod(buf, NULL);

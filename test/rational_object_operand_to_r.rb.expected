@@ -1,0 +1,24 @@
+(3/1)
+(3/2)
+(2/3)
+(1/4)
+(1/8)
+(8/1)
+(1/12)
+(1/12)
+(1/2)
+(6/1)
+(4/3)
+TypeError: can't convert ZB to Rational (ZB#to_r gives Integer)
+TypeError: can't convert ZB to Rational (ZB#to_r gives Integer)
+ZeroDivisionError: divided by 0
+(1/12)
+[:a, :b]
+(9/8)
+(1/3)
+TypeError: can't convert P to Rational (P#to_r gives Integer)
+TypeError: can't convert P to Rational (P#to_r gives String)
+(4/3)
+TypeError: can't convert Q into Rational | TypeError: not an integer | TypeError: not an integer
+TypeError: can't convert Q into Rational | TypeError: not an integer | TypeError: not an integer
+TypeError: can't convert Q into Rational | TypeError: not an integer | TypeError: not an integer

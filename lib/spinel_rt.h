@@ -2575,6 +2575,23 @@ static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s);   /* below */
 #else
 # define SP_STR_TO_R_STRICT_BOXED(s) sp_box_rational(sp_str_to_r_strict(s))
 #endif
+/* An object operand's #to_r answer, read where the method's answer is boxed:
+   a Rational (small or big) is the operand, anything else CRuby's TypeError
+   naming the object's class (cn) and what it gave */
+static SP_UNUSED sp_RbVal sp_kernel_rational_to_r_answer(sp_RbVal v, const char *cn) {
+  if (sp_poly_is_rational(v) || sp_poly_is_brat(v)) return v;
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(v)));
+  return v;
+}
+/* An object operand's #to_int answer, read where it is boxed: an Integer
+   (a Bignum too) is the operand; anything else is CRuby's TypeError, which
+   names the object's class (cn) as the lone operand */
+static SP_UNUSED sp_RbVal sp_kernel_rational_to_int_answer(sp_RbVal v, const char *cn, int argc) {
+  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v;
+  if (argc == 1) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", cn));
+  sp_raise_cls("TypeError", "not an integer");
+  return v;
+}
 /* Kernel#Rational on boxed arguments, answered boxed: a Bignum or a big
    Rational among them makes the big Rational, which an sp_Rational's sp_int
    pair cannot hold (where sp_poly_kernel_rational raises RangeError for it);

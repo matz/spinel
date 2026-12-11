@@ -1975,6 +1975,8 @@ typedef struct {
   struct SelKey { unsigned index, edit, shape, mixin, table; int nclasses, nscopes; } sel_key;
   /* the whole program's super/alias names self_scope_runs_only_inherited reads, gathered once */
   struct SelfOnlyFacts *self_only;
+  /* cplan_hold_self_only_facts: 0 off, 1 on and not gathered yet, 2 held */
+  int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;

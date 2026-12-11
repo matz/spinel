@@ -99,6 +99,8 @@ int sp_argf_ensure(void);
 const char *sp_argf_gets(void);
 const char *sp_argf_read(void);
 sp_StrArray *sp_argf_readlines(void);
+const char *sp_argf_gets_limit(const char *sep, sp_oint limit, sp_bool chomp);
+sp_StrArray *sp_argf_readlines_sep(const char *sep, sp_int limit, sp_bool chomp);
 const char *sp_argf_filename(void);
 sp_bool sp_argf_eof(void);
 

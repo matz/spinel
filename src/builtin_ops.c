@@ -3561,6 +3561,7 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "srand",             0, 1,           BF_ANY,      TY_INT,        BOPE_KERNEL_RAND, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 0 },
   { BOP_KERNEL, "gets",              0, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
   { BOP_KERNEL, "readline",          0, 2,           BF_ANY,      TY_UNKNOWN,    BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE | BOPF_INFERRED, 0 },
+  { BOP_KERNEL, "readlines",         0, 3,           BF_ANY,      TY_STR_ARRAY,  BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "select",            1, 4,           BF_ANY,      TY_POLY,       BOPE_KERNEL_INPUT, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "sleep",             0, 1,           BF_ANY,      TY_INT,        BOPE_KERNEL_PROCESS, NULL, 0, 0, BOPF_PRIVATE, 0 },
   { BOP_KERNEL, "fork",              0, 0,           BF_ANY,      TY_INT,        BOPE_KERNEL_PROCESS, NULL, 0, 0, BOPF_PRIVATE, 0 },  /* blockless: the emitter and inference answer poly */

@@ -7868,15 +7868,6 @@ static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char
 }
 /* The count Kernel's function nm expects, as CRuby's ArgumentError words
    it, where argc is fewer than it takes; NULL where argc is enough. */
-static const char *cvb_kernel_too_few(const char *nm, int argc) {
-  static const struct { const char *name; int min; const char *expected; } rows[] = {
-    {"spawn", 1, "1+"}, {"exec", 1, "1+"}, {"system", 1, "1+"}, {"load", 1, "1..2"},
-    {"require", 1, "1"}, {"require_relative", 1, "1"}, {"autoload", 2, "2"},
-  };
-  for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
-    if (sp_streq(nm, rows[i].name)) return argc < rows[i].min ? rows[i].expected : NULL;
-  return NULL;
-}
 /* `raise ArgumentError, "wrong number of arguments (given argc, expected <expected>)"` */
 static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7912,10 +7903,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
   if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 || bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
-  /* a Kernel function given fewer arguments than it takes (spawn, exec, load, system with none): its
+  /* a Kernel function given fewer arguments than it takes (spawn, exec, load, select, putc with none): its
      arm is CRuby's ArgumentError, written out, as the call would lose its receiver (desugar_kernel_recv)
      to a bare call no lowering takes -- a program's own `rel.spawn` or `item.load` was refused */
-  const char *kernel_short = cvb_kernel_too_few(nm, argc);
+  const char *kernel_short = kernel_fn_too_few(nm, argc);
   const char **arms = NULL;
   int *armk = NULL;
   int na = 0, cap = 0, time_arm = 0;

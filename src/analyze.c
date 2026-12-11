@@ -13380,9 +13380,22 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (poly_self && rt == TY_POLY && !bsm && !main_sg && !nt_int(nt, id, "public_capture", 0) &&
           nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
           call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0) {
-        kfn_else = ast_call(nt, -1, sym, cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1);
-        nt_node_set_int(nt, kfn_else, "kernel_recv", 1);
-        nt_mark_builtin_call(nt, kfn_else);
+        /* (a fixed count fewer than the function takes, `m.call` of `x.method(:putc)`: CRuby's ArgumentError, as
+           the bare call it stands for has no lowering of that count) */
+        const char *kexp = nfwd != BAM_VARIADIC ? kernel_fn_too_few(sym, nfwd) : NULL;
+        if (kexp) {
+          char msg[96];
+          snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", nfwd, kexp);
+          int ra[2] = { te_const(nt, "ArgumentError"), nt_new_str_like(nt, -1, msg) };
+          int rargs = nt_new_node(nt, "ArgumentsNode");
+          nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+          kfn_else = te_call(nt, -1, "raise", rargs, -1);
+        }
+        else {
+          kfn_else = ast_call(nt, -1, sym, cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1);
+          nt_node_set_int(nt, kfn_else, "kernel_recv", 1);
+          nt_mark_builtin_call(nt, kfn_else);
+        }
         int guard = -1;
         for (int g = 0; g < nk; g++) {
           int zero = nt_new_node(nt, "IntegerNode");

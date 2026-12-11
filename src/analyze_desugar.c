@@ -27969,6 +27969,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
   for (int ni = 0; chained && ni < 3; ni++)
     for (int id = an_calls_named_first(c, ec_names[ni]); id >= 0 && id < n0; id = an_calls_named_next(id)) {
       if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) continue;
+      /* (a respond_to? probe's `recv.each { }` never runs, and no chain rule takes it) */
+      if (nt_int(nt, id, "rt_probe", 0)) continue;
       int er = nt_ref(nt, id, "receiver");
       /* grep/grep_v answer an Array blockless, never an Enumerator, and their
          block maps rather than iterates: `a.grep(p).each { }` is an each over

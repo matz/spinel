@@ -2897,13 +2897,15 @@ int an_lazy_terminal_fuses(const NodeTable *nt, int id) {
    the lazy emitters fuse too (emit_lazy_pipeline_expr): each item that
    passes the stages runs the block as it comes, and the call answers nil,
    as a Lazy with a stage does. The chain may be held in a local or
-   answered by a method, as for the other terminals. */
+   answered by a method, as for the other terminals. An
+   `each_with_index { }` is one after a with_index stage. */
 int an_lazy_each_fuses(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  if (!nm || !sp_streq(nm, "each") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 ||
+  if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_with_index")) || blk < 0 ||
+      nt_kind(nt, blk) != NK_BlockNode || recv < 0 ||
       nt_ref(nt, id, "arguments") >= 0)
     return 0;
   int ch = lazy_resolve_chain(c, recv);

@@ -11793,14 +11793,16 @@ char **dsend_candidates(Compiler *c, int *out_n) {
   return dsend_candidates_ex(c, out_n, NULL);
 }
 
-static void dsend_param_literals(Compiler *c, int name, ANameHash *out) {
+static void dsend_param_literals(Compiler *c, int name, int rest_first, ANameHash *out) {
   const NodeTable *nt = c->nt;
   const char *vn = nt_kind(nt, name) == NK_LocalVariableReadNode ? nt_str(nt, name, "name") : NULL;
   Scope *sc = comp_scope_of(c, name);
   int pi = -1;
-  for (int k = 0; vn && sc->name && k < sc->nparams; k++)
-    if (k != sc->rest_idx && sc->pnames[k] && sp_streq(sc->pnames[k], vn)) pi = k;
-  int post = sc->rest_idx >= 0 && pi > sc->rest_idx ? pi - sc->rest_idx : 0;
+  /* (the rest parameter too, read as the splat a `public_send(*args)` takes its name from: the first argument
+     the rest gathers, at the rest's position, is the name -- Active Support's `try(:m, ...)`) */
+  for (int k = 0; vn && sc && sc->name && k < sc->nparams; k++)
+    if (sc->pnames[k] && sp_streq(sc->pnames[k], vn) && (k != sc->rest_idx || rest_first)) pi = k;
+  int post = sc && sc->rest_idx >= 0 && pi > sc->rest_idx ? pi - sc->rest_idx : 0;
   if (pi < 0 || post > sc->npost_rest) return;
   /* (a hidden copy, `__prep N m` of an include or a prepend, is called by the name the program wrote) */
   const char *mn = sc->shadow && sc->shadow_user ? sc->shadow_user : sc->name;
@@ -12389,7 +12391,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       int npick = 0;
       TyKind rt = infer_type(c, recv);
       ANameHash answers; memset(&answers, 0, sizeof answers);
-      dsend_param_literals(c, dsend_name_local(c, argv[0]), &answers);
+      dsend_param_literals(c, splat_src >= 0 ? splat_src : dsend_name_local(c, argv[0]), splat_src >= 0, &answers);
       /* (a receiver of no known kind answers every class's names: the memo's set, dsn_all_names) */
       const ANameHash *all_seen = NULL, *all_any = NULL; char **all = NULL; int nall = 0;
       if (ty_is_object(rt)) {

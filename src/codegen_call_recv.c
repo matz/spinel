@@ -3797,6 +3797,16 @@ static const char *fill_range_fn(TyKind t) {
   return t == TY_RANGE ? "sp_array_fill_range" : t == TY_FLOAT_RANGE ? "sp_array_fill_frange" : NULL;
 }
 
+/* A span ending past the end grows sp_<fk>Array _t<t> to _t<tn> with nils
+   before any store, as CRuby's fill resizes first: an empty span past the
+   end ((2...), 3, 0) grows it too. */
+static void emit_fill_grow(Buf *b, const char *fk, int t, int tn) {
+  int num = is_numeric_literal_tag(fk);
+  buf_printf(b, " if (_t%d > sp_%sArray_length(_t%d)) ", tn, fk, t);
+  emit_array_entry(b, fk, num ? "set_nil" : "set");
+  buf_printf(b, "(_t%d, _t%d - 1%s);", t, tn, num ? "" : sp_streq(fk, "Poly") ? ", sp_box_nil()" : ", NULL");
+}
+
 /* The stores of `fill(v, ...)`: slots _t<ts> (0 where ts < 0) up to _t<tn>
    of sp_<fk>Array _t<t> take _t<tv>, and the expression answers _t<t>. An
    Integer or Float Array storing a value that is never nil writes the span
@@ -3809,6 +3819,7 @@ static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, in
   const char *fcls = sp_streq(fk, "Poly") ? "SP_BUILTIN_POLY_ARRAY" : sp_streq(fk, "Ptr") ? "SP_BUILTIN_PTR_ARRAY"
                    : array_frozen_cls(array_kind_ty(fk));
   if (fcls) buf_printf(b, " if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);", t, t, t, fcls);
+  emit_fill_grow(b, fk, t, tn);
   if (!fsfx[0] && is_numeric_literal_tag(fk)) {
     buf_puts(b, " "); emit_array_entry(b, fk, "fill_span");
     buf_printf(b, "(_t%d, %s, _t%d, _t%d); _t%d; })", t, from, tn, tv, t);
@@ -4182,6 +4193,12 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
                          buf_printf(g_pre, "; if (!_tl.nil) { if (_tl.v < 0) _tl.v = 0; _t%d = _t%d + _tl.v; } }", te, ts); }
         buf_puts(g_pre, "\n");
       }
+      emit_indent(g_pre, g_indent);
+      if (flive) {
+        buf_printf(g_pre, "sp_poly_arr_live_grow(_t%d, _t%d);\n", g_face_live_box, te);
+        g_face_live_used = 1;
+      }
+      else { emit_fill_grow(g_pre, fk, trecv, te); buf_puts(g_pre, "\n"); }
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = _t%d; _t%d < _t%d; _t%d++) {\n", ti, ts, ti, te, ti);
       if (ip) {

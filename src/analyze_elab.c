@@ -43,6 +43,7 @@
 #include "analyze_internal.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
+#include "sp_strtab.h"
 #include "call_plan.h"
 #include "holder.h"
 #include "implicit_calls.h"
@@ -6892,16 +6893,18 @@ static int lr_made_method_may_take(Compiler *c, const char *name) {
    method a define_method makes (lr_made_method_may_take) may take the call,
    and that neither calls nor spells `parameters`, whose answer names the
    keyword too. (Of the names the core lists lack, such as Queue's enq,
-   bop_core_name has those the compiler implements.)
-   `bound` keeps the last call name and keyword that held. */
-static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a, const char *bound[2]) {
+   bop_core_name has those the compiler implements.) `bound` keeps the call
+   names and keywords that held. */
+static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a, SpStrSet *bound) {
   const NodeTable *nt = c->nt;
   int as = par[sym], kh = as >= 0 ? par[as] : -1, ar = kh >= 0 ? par[kh] : -1, cl = ar >= 0 ? par[ar] : -1;
   if (cl < 0 || nt_kind(nt, as) != NK_AssocNode || nt_ref(nt, as, "key") != sym || nt_kind(nt, kh) != NK_KeywordHashNode ||
       nt_kind(nt, ar) != NK_ArgumentsNode || nt_kind(nt, cl) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, cl, "name");
   if (!nm) return 0;
-  if (bound[0] && sp_streq(bound[0], nm) && sp_streq(bound[1], a)) return 1;
+  char key[256];
+  int kl = snprintf(key, sizeof key, "%s:%s", nm, a), keyed = kl > 0 && kl < (int)sizeof key;
+  if (keyed && sp_strset_has(bound, key)) return 1;
   if (core_method_name_any(nm) || core_class_value_name_any(nm) || bop_core_name(nm) || lr_defines(c->lrec, "method_missing") || elab_name_spelled(c, nm, -1, 2) ||
       lr_made_method_may_take(c, nm) || lr_made_method_may_take(c, "method_missing")) return 0;
   int n = 0, defs = 0;
@@ -6925,8 +6928,7 @@ static int lr_keyword_bound(Compiler *c, const int *par, int sym, const char *a,
     const char *m = nt_str(nt, v[i], "name");
     if (m && sp_streq(m, "parameters")) return 0;
   }
-  bound[0] = nm;
-  bound[1] = a;
+  if (keyed) sp_strset_add_copy(bound, key, 16);
   return 1;
 }
 static int lr_srcw_next(const LoadRecord *r, const NodeTable *nt, const char *name, int i, int values);
@@ -6987,15 +6989,16 @@ static int lr_private_file_load(Compiler *c, int n) {
     const int *par = ok ? comp_parent_map(c) : NULL;
     int sn = 0;
     const int *sv = ok ? nt_nodes_of_kind(nt, NK_SymbolNode, &sn) : NULL;
-    const char *bound[2] = { NULL, NULL };
+    SpStrSet bound = { 0 };
     for (int i = 0; ok && i < sn; i++) {
       const char *a = nt_str(nt, sv[i], "value");
-      if (!a || !lr_vis_may_expose(a) || lr_keyword_bound(c, par, sv[i], a, bound)) continue;
+      if (!a || !lr_vis_may_expose(a) || lr_keyword_bound(c, par, sv[i], a, &bound)) continue;
       int ar = par[sv[i]], cl = ar >= 0 && nt_kind(nt, ar) == NK_ArgumentsNode ? par[ar] : -1, u = 0, an = 0;
       const int *xv = cl >= 0 && nt_kind(nt, cl) == NK_CallNode ? call_args(nt, cl, &an) : NULL;
       const char *m = xv ? call_sent_name(nt, cl, &u) : NULL;
       ok = m && sp_streq(m, a) && u > 0 && xv[u - 1] == sv[i];
     }
+    sp_strset_free_owned(&bound);
     r->file_load_public = (unsigned char)(ok ? 1 : 2);
   }
   return r->file_load_public == 1;

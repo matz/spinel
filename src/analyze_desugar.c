@@ -26333,12 +26333,15 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
 static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
   NodeTable *nt = (NodeTable *)c->nt;
   int subj = nt_ref(nt, id, "predicate");
-  if (subj < 0 || nt_kind(nt, subj) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, subj, "name");
-  Scope *s = vn ? comp_scope_of(c, subj) : NULL;
-  LocalVar *lv = s ? scope_local(s, vn) : NULL;
-  if (!lv) return 0;
-  TyKind t = lv->type;
+  if (subj < 0) return 0;
+  /* (any other subject is decided only as a Class or Module value, the
+     answer settled_local_is_a gives without the local) */
+  int local = nt_kind(nt, subj) == NK_LocalVariableReadNode;
+  const char *vn = local ? nt_str(nt, subj, "name") : NULL;
+  Scope *s = comp_scope_of(c, subj);
+  LocalVar *lv = s && vn ? scope_local(s, vn) : NULL;
+  if (!s || (local && !lv) || (!local && infer_type(c, subj) != TY_CLASS)) return 0;
+  TyKind t = local ? lv->type : TY_CLASS;
   /* (a boxed array, which may be nil (#4567), is decided too: the `===` form asks nil's answer as well) */
   if (t == TY_UNKNOWN || t == TY_POLY || t == TY_VOID) return 0;
   /* (a nil local is decided only where it cannot be a placeholder: a type
@@ -26386,7 +26389,21 @@ static int fold_case_when_classes(Compiler *c, int id, int *blocks) {
   else {
     int els = nt_ref(nt, id, "else_clause");
     int st = els >= 0 && nt_kind(nt, els) == NK_ElseNode ? nt_ref(nt, els, "statements") : -1;
-    nt_subtree_blank(nt, subj);
+    if (!local) {
+      /* (the subject still runs, before the else) */
+      int bn = 0; const int *bv = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
+      int *body = sp_xmalloc(sizeof(int) * (size_t)(bn + 2));
+      int n = 0;
+      body[n++] = subj;
+      for (int q = 0; q < bn; q++) body[n++] = bv[q];
+      if (bn == 0) body[n++] = nt_new_node(nt, "NilNode");
+      int nst = nt_new_node(nt, "StatementsNode");
+      if (nst < 0 || body[n - 1] < 0) { free(body); free(keep); return 0; }
+      nt_node_set_arr(nt, nst, "body", body, n);
+      free(body);
+      st = nst;
+    }
+    else nt_subtree_blank(nt, subj);
     nt_node_set_ref(nt, id, "predicate", -1);
     nt_node_set_ref(nt, id, "else_clause", -1);
     nt_node_set_arr(nt, id, "conditions", NULL, 0);

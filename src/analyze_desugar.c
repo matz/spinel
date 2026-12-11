@@ -14635,9 +14635,26 @@ int desugar_argv_global(Compiler *c) {
 }
 /* A print with no arguments prints $_ (Kernel#print, IO#print): it is
    given the read, `print($_)`, so the frame reads $_ as a `$_` spelled
-   there does (the gets rewrite, a method's own $_). Not a print the program
-   defines (a def named print: its own may take none), and not one with a
+   there does (the gets rewrite, a method's own $_). Not in a program that
+   may define its own print, which may take none: a def named print, or a
+   symbol or string spelling print (alias, alias_method, define_method,
+   as bare_gets_scan reads them), or an interpolated symbol. Not one with a
    block. The call is given its argument, so it is rewritten once. */
+static int program_may_define_print(const NodeTable *nt) {
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *v = NULL;
+    if (k == NK_DefNode) v = nt_str(nt, i, "name");
+    else if (k == NK_SymbolNode || k == NK_StringNode) {
+      if (nt_int(nt, i, "send_named", 0)) continue;   /* the call names it now */
+      v = nt_str(nt, i, k == NK_SymbolNode ? "value" : "content");
+      if (!v) v = nt_str(nt, i, "unescaped");
+    }
+    else if (k == NK_InterpolatedSymbolNode) return 1;
+    if (v && sp_streq(v, "print")) return 1;
+  }
+  return 0;
+}
 int desugar_print_last_line(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1;
@@ -14647,10 +14664,7 @@ int desugar_print_last_line(Compiler *c) {
     if (argc != 0 || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) != TY_IO) continue;
-    if (own < 0) {
-      own = 0;
-      NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "print")) own = 1;
-    }
+    if (own < 0) own = program_may_define_print(nt);
     if (own) break;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;

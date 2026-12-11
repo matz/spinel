@@ -1,0 +1,10 @@
+NoMethodError
+NoMethodError
+"Target.a bare"
+"Target.b with 2"
+"Target.c with 3"
+"wrong number of arguments (given 0, expected 1)"
+"Other.a bare"
+"Other.b with 2"
+"Other.c with 3"
+"wrong number of arguments (given 0, expected 1)"

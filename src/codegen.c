@@ -4312,6 +4312,10 @@ static void cdefer_finish(Buf *b, size_t from) {
   if (nsw > 1) qsort(sw, (size_t)nsw, sizeof *sw, cd_swap_cmp);
   /* (two declarations over one stretch of the C: not expected either) */
   for (int i = 1; i < nsw && !seq; i++) seq = sw[i].at < sw[i-1].at + sw[i-1].len;
+  /* (an inlined cell whose declaration is not in this C exactly once places nothing, as cdefer_finish_seq passes it
+     over: in a round, another cell of its name may have a declaration here, which is that cell's, not this one's --
+     a Method#to_proc trampoline's cell writes its own declaration into a buffer of its own) */
+  for (int k = 0; k < g_cdefer_n; k++) if (g_cdefer_v[k].eager && ecnt[k] != 1) skip[k] = 1;
   free(eat); free(ecnt);
   if (seq) { free(sw); free(skip); cdefer_finish_seq(b, from, NULL, g_cd_keep_pe); return; }
   if (nsw) {

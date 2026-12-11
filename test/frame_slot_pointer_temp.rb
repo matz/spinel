@@ -67,3 +67,48 @@ def scan(lim)
   t
 end
 p scan(20)
+
+# A `case` arm in a loop ends in its `break`: the arm's slot is cleared
+# before it, so the arm still takes a slot.
+def tally(n)
+  out = []
+  i = 0
+  while i < n
+    case i % 3
+    when 0 then out << pick(i).label
+    when 1 then out << pick(i).label + "!"
+    else out << pick(i).v.to_s
+    end
+    i += 1
+  end
+  out
+end
+puts tally(9)
+
+# Outside a loop a root takes no slot the frame lacks: the frame is
+# zeroed on every call, where the root is pushed only when the branch runs.
+class Node
+  def nx = $nodes[(@v + 1) % 12]
+end
+def cold(i, a)
+  if i < 0
+    a << pick(-i).nx.nx.nx.label
+    a << pick(1 - i).nx.nx.nx.label
+  end
+  a.size + i
+end
+p (0...5).sum { |i| cold(i, []) } + cold(-2, [])
+
+# Nor does a loop under such a branch: the frame's zeroing is paid on
+# every call, the loop's passes only on the calls that take the branch.
+def cold_loop(i, a)
+  if i < 0
+    k = 0
+    while k < 2
+      a << pick(k - i).nx.nx.label
+      k += 1
+    end
+  end
+  a.size + i
+end
+p (0...5).sum { |i| cold_loop(i, []) } + cold_loop(-2, [])

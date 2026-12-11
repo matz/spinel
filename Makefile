@@ -1491,6 +1491,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -qE 'sp_Acc \* _t[0-9]+ = lv_x; SP_GC_ROOT\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Acc \* _t[0-9]+ = lv_x; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a frame slot holds a temporary whose scope a break leaves past the slot's clear)"; ok=0; }; \
 	! grep -qE '[^(]\{ *_gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(NULL\);' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a frame slot is cleared where its block opens: one clear a pass, where the block closes, matches the root's push and pop)"; ok=0; }; \
+	grep -qE '_gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(NULL\); break;' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a case arm in a loop keeps its roots: its closing break is no jump past the slot's clear, which goes before it)"; ok=0; }; \
+	awk '/ sp_(rb_)?cold\(sp_int lv_i.*\{ *$$/,/^}/' "$$tmp/fsp.c" > "$$tmp/fsp_cold.c"; \
+	grep -q 'SP_GC_ROOT(_t' "$$tmp/fsp_cold.c" && ! grep -q 'SP_GC_SLOT_PTR(_t' "$$tmp/fsp_cold.c" || { echo "infer-test: FAIL (a root outside any loop takes a frame slot the frame lacks: the frame is zeroed on every call, where the root is pushed only when its branch runs)"; ok=0; }; \
+	awk '/ sp_(rb_)?cold_loop\(sp_int lv_i.*\{ *$$/,/^}/' "$$tmp/fsp.c" > "$$tmp/fsp_cl.c"; \
+	grep -q 'SP_GC_ROOT(_t' "$$tmp/fsp_cl.c" && ! grep -q 'SP_GC_SLOT_PTR(_t' "$$tmp/fsp_cl.c" || { echo "infer-test: FAIL (a loop under a branch takes a frame slot the frame lacks: every call pays for the zeroing, only the calls taking the branch for the loop's passes)"; ok=0; }; \
 	$(SPINEL) test/infer/hash_one_class_each_value.rb -c --no-line-map -o "$$tmp/hoc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_each_value: -c)"; ok=0; }; \
 	grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; }; \
 	$(SPINEL) test/hash_one_class_value_unbox.rb -c --no-line-map -o "$$tmp/hcu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_value_unbox: -c)"; ok=0; }; \

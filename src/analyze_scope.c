@@ -16954,7 +16954,11 @@ int infer_ivar_types(Compiler *c) {
             if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            if (merged == TY_POLY && cur != TY_POLY) { ivar_set_type(candidate, iv, merged); changed = 1; }
+            /* (an Array into an Array member, a Hash into a Hash one, keeps
+               its slot: an element of another kind widens the container
+               where it is stored, not the member to a box) */
+            int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
+            if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); changed = 1; }
           }
           continue;
         }

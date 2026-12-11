@@ -6936,6 +6936,16 @@ sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
   if (SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_ACQUIRE)) sp_sig_run_pending();
   return 1;
 }
+/* These searches can stop at their first hit, so CRuby gives their
+   Enumerator no size; neither gsub's nor gsub!'s Enumerator has one. */
+sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
+  return e->meth && (strcmp(e->meth, "bsearch") == 0 ||
+                     strcmp(e->meth, "index") == 0 || strcmp(e->meth, "rindex") == 0 ||
+                     strcmp(e->meth, "find_index") == 0 || strcmp(e->meth, "find") == 0 ||
+                     strcmp(e->meth, "detect") == 0 || strcmp(e->meth, "take_while") == 0 ||
+                     strcmp(e->meth, "drop_while") == 0 ||
+                     strncmp(e->meth, "gsub(", 5) == 0 || strncmp(e->meth, "gsub!(", 6) == 0);
+}
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -6945,13 +6955,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->size_nil) return sp_box_nil();
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
-  /* These searches can stop at their first hit, so CRuby gives their
-     Enumerator no size; neither gsub's nor gsub!'s Enumerator has one. */
-  if (e->meth && (strcmp(e->meth, "bsearch") == 0 ||
-                  strcmp(e->meth, "index") == 0 || strcmp(e->meth, "rindex") == 0 ||
-                  strcmp(e->meth, "find_index") == 0 ||
-                  strncmp(e->meth, "gsub(", 5) == 0 || strncmp(e->meth, "gsub!(", 6) == 0))
-    return sp_box_nil();
+  if (sp_enum_meth_sizeless(e)) return sp_box_nil();
   /* over a String handle, the String's count now */
   if (SP_UNLIKELY(e->live)) return sp_enum_live_size(e);
   if (e->items) return sp_box_int(e->items->len);

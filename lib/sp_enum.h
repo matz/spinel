@@ -292,10 +292,11 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
   return e;
 }
 
+sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* An Enumerator built on `e` (with_index, each_slice, cycle, ...) has the size
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
-  if (e && e->size_nil) r->size_nil = TRUE;
+  if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
   return r;
 }
 

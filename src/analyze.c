@@ -32174,7 +32174,8 @@ static int ts_value_may_nil(Compiler *c, int v, int depth) {
   if (depth > 8) return 1;
   switch (nt_kind(nt, v)) {
   case NK_NilNode: return 1;
-  case NK_IntegerNode: case NK_FloatNode: return 0;
+  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_RangeNode:
+  case NK_TrueNode: case NK_FalseNode: return 0;
   case NK_IfNode: case NK_UnlessNode: {
     int st = nt_ref(nt, v, "statements"), el = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
     if (el < 0 && nt_kind(nt, v) == NK_IfNode) el = nt_ref(nt, v, "else_clause");
@@ -32206,8 +32207,32 @@ static int ts_value_may_nil(Compiler *c, int v, int depth) {
     return 1;
   }
 }
-/* Can the argument a, an Integer or Float by its settled type, hold nil at
-   run time? A local is asked of each of its writes, and of its flags. */
+static int ts_subtree_has(const NodeTable *nt, int n, int id, int depth) {
+  if (n < 0 || depth > 512) return 0;
+  if (n == id) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (ts_subtree_has(nt, ch, id, depth + 1)) return 1;
+  return 0;
+}
+/* Is local nm written, as a statement of s's body itself (in no branch,
+   loop or block), before the statement that holds the read a? Its
+   maybe-unset flag is set only after the rounds that key the copies, so a
+   `y = 5 unless cond` read here would look like an Integer with no nil. */
+static int ts_assigned_before(Compiler *c, const Scope *s, const char *nm, int a) {
+  const NodeTable *nt = c->nt;
+  int body = s->body;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (ts_subtree_has(nt, b[i], a, 0)) return 0;
+    if (nt_kind(nt, b[i]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, b[i], "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* Can the argument a, an Integer, Float, Symbol or Range by its settled
+   type, hold nil at run time? A local is asked of each of its writes, of
+   its flags, and whether one write runs before the read on every path. */
 static int ts_arg_may_nil(Compiler *c, int a) {
   const NodeTable *nt = c->nt;
   if (nullable_int_value(c, a) || arg_reads_nil_default_param(c, a)) return 1;
@@ -32234,7 +32259,7 @@ static int ts_arg_may_nil(Compiler *c, int a) {
   for (int k = 0; k < 4; k++)
     NT_FOREACH_KIND(nt, other[k], w)
       if (comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), nm)) return 1;
-  return writes == 0;
+  return writes == 0 || !ts_assigned_before(c, s, nm, a);
 }
 static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
   const NodeTable *nt = c->nt;
@@ -32249,13 +32274,14 @@ static TyKind ts_site_type(Compiler *c, int id, const Scope *s, int pi) {
   switch (t) {
   /* An Integer or a Float that may hold nil at run time (an oint: `s =
      cond ? 5 : nil`) is no value of that class alone: the copy would drop
-     the arm its nil takes, so such a call keeps the method. A String's nil
-     is decided only after the rounds (the nil facts), so a String is no
-     key; a Symbol and a Range that may be nil are boxed, never typed. */
-  case TY_INT: case TY_FLOAT:
-    return ts_arg_may_nil(c, av[pi]) ? TY_UNKNOWN : t;
-  case TY_SYMBOL: case TY_NIL: case TY_BOOL:
+     the arm its nil takes, so such a call keeps the method; so does a
+     Symbol that may hold its nil sentinel, a Boolean and a Range. A
+     String's nil is decided only after the rounds (the nil facts), so a
+     String is no key. */
+  case TY_INT: case TY_FLOAT: case TY_SYMBOL: case TY_BOOL:
   case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE:
+    return ts_arg_may_nil(c, av[pi]) ? TY_UNKNOWN : t;
+  case TY_NIL:
     return t;
   default:
     return TY_UNKNOWN;
@@ -32388,22 +32414,22 @@ int make_type_clones(Compiler *c) {
       while (q < nsites && sites[q] != id) q++;
       if (q == nsites || site_key[q] >= nkeys) left = 1;
     }
+    /* (a super in a method of the same name may run s: it has no call plan
+       here, so any such super keeps s live) */
+    static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int k = 0; k < 2 && !left; k++)
+      NT_FOREACH_KIND(nt, supers[k], id) {
+        if (id >= nn) break;
+        Scope *cs = comp_scope_of(c, id);
+        if (cs && cs != src && cs->reachable && !cs->ts_all_cloned && cs->name && sp_streq(cs->name, src->name)) { left = 1; break; }
+      }
     static const char *const dyn[] = { "send", "__send__", "public_send", "method", "public_method",
                                        "instance_method", "public_instance_method", "singleton_method",
                                        "define_method", "alias_method", NULL };
     for (int r = 0; dyn[r] && !left; r++)
       if (an_calls_named_first(c, dyn[r]) >= 0) left = 1;
-    if (!left && nkeys > 0 && !ts_alias_names(c, src)) src->ts_all_cloned = 1;
-    /* A method some call still reaches keeps the parameter it was split on
-       boxed: its body was inferred for every class the calls pass, and is
-       their general fallback. Narrowed to what the calls left on it pass
-       (a Class value), the folds reshaped a body already typed for the
-       rest, and the C it wrote disagreed with its own return. */
-    else if (nkeys > 0) {
-      LocalVar *plv = scope_local(src, src->pnames[pi]);
-      if (plv) plv->poly_dispatch_widened = 1;
-    }
     for (int k = 0; k < nkeys; k++) {
+      src = &c->scopes[s];   /* (walk_scope below may have moved the scopes) */
       /* (a copy an earlier round made for this type takes the new calls) */
       int have = -1;
       for (int d = n0 - 1; d > s && have < 0; d--)
@@ -32440,6 +32466,22 @@ int make_type_clones(Compiler *c) {
       for (int q = 0; q < nsites; q++)
         if (site_key[q] == k) c->ts_site[sites[q]] = di + 1;
       made = 1;
+    }
+    src = &c->scopes[s];
+    /* every call of s went to a copy: decided after the copies, as a type
+       the copy cap turned away leaves its calls on s */
+    for (int q = 0; q < nsites && !left; q++)
+      if (c->ts_site[sites[q]] <= 0) left = 1;
+    if (!left && nkeys > 0 && !ts_alias_names(c, src)) src->ts_all_cloned = 1;
+    /* A method some call still reaches keeps the parameter it was split on
+       boxed: its body was inferred for every class the calls pass, and is
+       their general fallback. Narrowed to what the calls left on it pass
+       (a Class value), the folds reshaped a body already typed for the
+       rest, and the C it wrote disagreed with its own return. */
+    else if (nkeys > 0 || (left && src->ts_all_cloned)) {
+      src->ts_all_cloned = 0;
+      LocalVar *plv = scope_local(src, src->pnames[pi]);
+      if (plv) plv->poly_dispatch_widened = 1;
     }
     free(sites);
     free(site_key);

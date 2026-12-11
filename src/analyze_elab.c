@@ -6434,7 +6434,7 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
    A call or a yield in one of them runs one of them again: that cycle is
    asked as lr_anon_defines' is, a guess first, the memo answers stored
    meanwhile journaled and taken back where the guess did not hold. */
-static int lr_block_passed_on(Compiler *c, int n);
+static int lr_block_passed_on(Compiler *c, int n, int any);
 static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, int plain);
 /* Does a builtin method `name` hand back code to run later (a Proc, a
    Method, an Enumerator), whose call runs what no method of the name does?
@@ -6484,9 +6484,9 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
     int e = nt_ref(nt, n, "expression");
     if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) return lr_call_defines(c, nt_str(nt, e, "value"), direct, depth, 0);
     if (e < 0) return 0;
-    /* (the def's own block passed on as it came is its caller's: a block
-       of the set or a value of it) */
-    return lr_block_passed_on(c, n) ? 0 : LR_OPAQUE_DEFINES;
+    /* (the def's own block passed on as it came is its caller's, whatever
+       def it is: a block of the set or a value of it) */
+    return lr_block_passed_on(c, n, 1) ? 0 : LR_OPAQUE_DEFINES;
   }
   if (k != NK_CallNode) return 0;
   int used = 0, an = 0;
@@ -6503,10 +6503,23 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
     return rv >= 0 && nt_kind(nt, rv) == NK_SymbolNode ? lr_call_defines(c, nt_str(nt, rv, "value"), direct, depth, 0) :
            lr_any_proc_defines(c, direct, depth);
   }
+  /* (`[obj, :name].inject(:method)` calls the maker with each element) */
+  if (sp_streq(sent, "inject") || sp_streq(sent, "reduce")) {
+    const char *on = an > used ? vis_arg_name(nt, av[an - 1]) : NULL;
+    return on && lr_name_makes_code(on) ? LR_OPAQUE_DEFINES : 0;
+  }
   static const char *const makers[] = { "method", "public_method", "instance_method", "public_instance_method", "singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++)
     if (sp_streq(sent, makers[i])) {
-      const char *mn = an > used ? vis_arg_name(nt, av[used]) : NULL;
+      /* (with no name given it is a program's method of the name,
+         `attr_reader :method`: the builtin raises ArgumentError. Not the
+         call a `&:method` was made of, `{ |x| x.method }`: the values
+         yielded after the first are its arguments, the name one) */
+      if (an == used) {
+        int b = par[n] >= 0 ? par[par[n]] : -1;
+        return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
+      }
+      const char *mn = vis_arg_name(nt, av[used]);
       return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
     }
   return 0;
@@ -7196,8 +7209,10 @@ static int lr_local_written(const NodeTable *nt, int n, const char *name) {
    run it on another self or keep it as a method's), or where the def is
    not one lr_body_defines is asking: that block is its caller's, which
    only the caller's ask reads, and an ask of statements inside the body
-   itself (lr_between_redefines) has no caller */
-static int lr_block_def(Compiler *c, int n, int *blocks) {
+   itself (lr_between_redefines) has no caller. With `any`, the def
+   whether or not it is asked: lr_stored_code_defines asks every caller's
+   block too */
+static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
   const NodeTable *nt = c->nt;
   const int *par = lr_par(c, 1);
   int lim = c->lrec->n;
@@ -7205,6 +7220,7 @@ static int lr_block_def(Compiler *c, int n, int *blocks) {
   for (int p = par && n >= 0 && n < lim ? par[n] : -1; p >= 0 && p < lim; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
+      if (any) return p;
       for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) return p;
       return -1;
     }
@@ -7226,10 +7242,11 @@ static int lr_block_def(Compiler *c, int n, int *blocks) {
    anonymous one, or a named one the def never writes? That block is the
    def's caller's, which the caller's ask reads where it is written (a
    literal block among the call's parts, a Symbol's call by its name); any
-   other block is a value the record does not follow. */
-static int lr_block_passed_on(Compiler *c, int n) {
+   other block is a value the record does not follow. `any` as
+   lr_block_def's. */
+static int lr_block_passed_on(Compiler *c, int n, int any) {
   const NodeTable *nt = c->nt;
-  int blocks = 0, def = lr_block_def(c, n, &blocks);
+  int blocks = 0, def = lr_block_def(c, n, &blocks, any);
   int pn = def >= 0 ? nt_ref(nt, def, "parameters") : -1, bp = pn >= 0 ? nt_ref(nt, pn, "block") : -1;
   if (bp < 0 || nt_kind(nt, bp) != NK_BlockParameterNode) return 0;
   const char *bn = nt_str(nt, bp, "name");
@@ -7305,6 +7322,12 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
     const char *an = nt_str(nt, nt_ref(nt, n, "new_name"), "value");
     return !an || sp_streq(an, c->lrec->watch) ? LR_OPAQUE_DEFINES : 0;
   }
+  if (k == NK_CallNode && !tree && c->lrec->watch && lr_body_call(c, n) >= 0) {   /* (a define_singleton_method or another form that makes it) */
+    char wb[ELAB_FORM_NAME_CAP];
+    const char *wn;
+    for (int i = 0; (wn = elab_call_form_name(nt, n, i, wb, sizeof wb, NULL)); i++)
+      if (sp_streq(wn, c->lrec->watch)) return LR_OPAQUE_DEFINES;
+  }
   if ((k == NK_DefNode || lr_body_call(c, n) >= 0) && (tree || lr_body_held(c, n))) return 0;   /* (the record follows it) */
   int word = k == NK_CallNode && lr_body_word(nt, n) && (tree || lr_body_held(c, n));   /* (it follows the word, and asks its defs) */
   /* (a super calls the next method of its def's name: what the program's
@@ -7312,15 +7335,17 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
      name does, lr_call_defines. The block it passes on is the def's
      caller's, which that caller's ask reads where it is written) */
   const char *sup = nt_is_super_kind(k) ? lr_super_name(c, n) : NULL;
-  int blocks = 0;
+  int blocks = 0, barg = k == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, n, "expression")) != NK_SymbolNode;
+  int passed = barg && !lr_block_passed_on(c, n, 0) && lr_block_passed_on(c, n, 1);
   if (sup) o = lr_most(o, lr_call_defines(c, sup, direct, depth, 0));
   /* (a yield runs the block its def was called with: the caller's, which
      the caller's ask reads where it is written) */
-  else if (k == NK_YieldNode && lr_block_def(c, n, &blocks) >= 0) ;
+  else if (k == NK_YieldNode && lr_block_def(c, n, &blocks, 0) >= 0) ;
   /* (any other runs a block of the program's or one made of a value
      (lr_stored_code_defines), or one a builtin hands the program's method,
-     which calls back what the runtime calls (lr_callbacks_define)) */
-  else if (k == NK_YieldNode) {
+     which calls back what the runtime calls (lr_callbacks_define); so does
+     a call that passes such a def's own block on) */
+  else if (k == NK_YieldNode || passed) {
     o = lr_most(o, lr_stored_code_defines(c, direct, depth));
     if (o == LR_OPAQUE_DEFINES) return o;
     o = lr_most(o, lr_callbacks_define(c, depth));
@@ -7329,7 +7354,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
   else for (int i = 0; i < (int)(sizeof kinds / sizeof *kinds); i++) if (k == kinds[i]) return LR_OPAQUE_DEFINES;
   for (int i = 0; i < nc; i++) if (k == ck[i]) return LR_OPAQUE_DEFINES;
   /* (a block passed on, but the def's own as it came, lr_block_passed_on) */
-  if (k == NK_BlockArgumentNode && nt_kind(nt, nt_ref(nt, n, "expression")) != NK_SymbolNode && !lr_block_passed_on(c, n))
+  if (barg && !passed && !lr_block_passed_on(c, n, 0))
     return LR_OPAQUE_DEFINES;
   /* (a hook call grafted after a body's def, lr_body_hook, is past the
      walk, which recorded the body without it: a check after the graft

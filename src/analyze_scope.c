@@ -17037,7 +17037,8 @@ int infer_ivar_types(Compiler *c) {
       NodeKind k = nt_kind(nt, id);
       int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
                   k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode);
+                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+                  nt_is_super_kind(k));
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
@@ -17277,6 +17278,42 @@ int infer_ivar_types(Compiler *c) {
           if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
         }
       }
+    }
+    else if (nt_is_super_kind(ty_k)) {
+      Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
+      const Scope *st = comp_super_site(c, ss);
+      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+      if (!un || !sp_streq(un, "instance_variable_set")) continue;
+      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
+      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+      TyKind vt = TY_POLY;
+      if (ty_k == NK_SuperNode) {
+        int sargs = nt_ref(nt, id, "arguments"), san = 0;
+        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+        if (san == 2 && sav) vt = infer_type(c, sav[1]);
+      }
+      else if (ss->nparams >= 2 && ss->pnames[1]) {
+        LocalVar *lv = scope_local(ss, ss->pnames[1]);
+        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+      }
+      if (vt == TY_UNKNOWN) vt = TY_POLY;
+      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+        ClassInfo *ck = &c->classes[k];
+        for (int iv = 0; iv < ck->nivars; iv++) {
+          const char *fn = ck->ivars[iv];
+          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
+          else if (!class_ivar_pinned(ck, fn)) {
+            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
+          }
+        }
+      }
+      continue;
     }
     else if (ty_k == NK_CallNode) {
       if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {

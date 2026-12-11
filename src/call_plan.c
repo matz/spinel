@@ -1838,6 +1838,8 @@ static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *un
       cplan_super_reaches_comparable(c, -1, s, uname))
     return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
+  ClassSuperArm csa = class_super_arm(uname);
+  if (csa == CSA_IVAR_GET || csa == CSA_IVAR_SET || csa == CSA_IVAR_DEFINED_P) return "Object";
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
   int on_classes = copy && s->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
   return !on_classes && comp_class_is_module(c, &c->classes[s->class_id]) ? "Module" : "Class";
@@ -1953,6 +1955,9 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   ClassSuperArm csa = class_super_arm(uname);
   const char *own = cplan_count_owner(c, s, uname, NULL), *exp;
   if (csa == CSA_NONE || s->class_id < 0) csa = CSA_NONE;
+  else if ((csa == CSA_IVAR_GET || csa == CSA_IVAR_SET || csa == CSA_IVAR_DEFINED_P) &&
+           (root_reopen_defines(c, id, uname) || cplan_kernel_def(c, uname)))
+    csa = CSA_NONE;
   else if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
   else if (!cplan_super_arm_takes(c, id, s, uname, own, unread)) csa = CSA_NONE;
   switch (csa) {
@@ -1960,6 +1965,9 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   case CSA_ANCESTORS: return BSUP_ANCESTORS;
   case CSA_SUPERCLASS: return BSUP_SUPERCLASS;
   case CSA_INCLUDE_P: return BSUP_INCLUDE_P;
+  case CSA_IVAR_GET: return BSUP_IVAR_GET;
+  case CSA_IVAR_SET: return BSUP_IVAR_SET;
+  case CSA_IVAR_DEFINED_P: return BSUP_IVAR_DEFINED_P;
   default: break;
   }
   int bt_arg;
@@ -12046,8 +12054,15 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
     cm_self_name(c, -1, self_text, cap);
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
-  if (an_scopes_named_first(c, name) < 0) return CM_NONE;
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
+  if (ci >= 0 && ci < c->nclasses && !cplan_builtin_call(c, id) &&
+      cplan_cmethod_undef_at(c, id, ci, name) &&
+      cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
+      !cplan_object_method_named(c, "method_missing")) {
+    if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
+    return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
+  }
+  if (an_scopes_named_first(c, name) < 0) return CM_NONE;
   if (ci < -1 || ci >= c->nclasses || (cr && ci < 0)) return CM_NONE;
   /* a method the tables answer for self, which the record proves is not
      defined where the call runs: a class's class methods, main's (and a

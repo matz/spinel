@@ -3639,6 +3639,7 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
+void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, const char *bst, Buf *b);
 /* the body of an attr reader's (w 0) or writer's thunk of class ci for ivar
    ("@x"), after a signature line naming self and argv (codegen.c) */
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks);

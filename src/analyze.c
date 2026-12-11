@@ -46525,6 +46525,22 @@ int an_defines_for_class_value(Compiler *c, const char *name) {
       if (!un || sp_streq(un, name)) return 1;
     }
   }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int nn = nt_ref(nt, al, "new_name");
+    const char *an = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
+    if (an && sp_streq(an, name)) return 1;
+  }
+  static const char *const def_calls[] = { "define_singleton_method", "define_method", "alias_method", NULL };
+  for (int k = 0; def_calls[k]; k++) {
+    for (int id = an_calls_named_first(c, def_calls[k]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (ac < 1) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *dn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                       ak == NK_StringNode ? (nt_str(nt, av[0], "unescaped") ? nt_str(nt, av[0], "unescaped") : nt_str(nt, av[0], "content")) : NULL;
+      if (dn && sp_streq(dn, name)) return 1;
+    }
+  }
   return 0;
 }
 static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {

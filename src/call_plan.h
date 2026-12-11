@@ -105,6 +105,9 @@ typedef enum {
   BSUP_ANCESTORS,     /* Module#ancestors */
   BSUP_SUPERCLASS,    /* Class#superclass */
   BSUP_INCLUDE_P,     /* Module#include? */
+  BSUP_IVAR_GET,      /* Object#instance_variable_get on a class/module */
+  BSUP_IVAR_SET,      /* Object#instance_variable_set on a class/module */
+  BSUP_IVAR_DEFINED_P,/* Object#instance_variable_defined? on a class/module */
   BSUP_BACKTICK,      /* Kernel#` (an_super_backtick_shape), from either side */
   /* an instance method's */
   BSUP_NATIVE_CTOR,   /* a native class's constructor, from a subclass's initialize (#9269) */

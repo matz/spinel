@@ -703,9 +703,13 @@ typedef enum {
   OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
-/* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?.
+/* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,
+   Object#instance_variable_get, Object#instance_variable_set, Object#instance_variable_defined?.
    CSA_NONE for any other name. */
-typedef enum { CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P } ClassSuperArm;
+typedef enum {
+  CSA_NONE, CSA_SUBCLASSES, CSA_SUPERCLASS, CSA_ANCESTORS, CSA_INCLUDE_P,
+  CSA_IVAR_GET, CSA_IVAR_SET, CSA_IVAR_DEFINED_P
+} ClassSuperArm;
 ClassSuperArm class_super_arm(const char *n);
 int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */

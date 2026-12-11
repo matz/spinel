@@ -19450,6 +19450,80 @@ static void emit_super_include_p(Compiler *c, int id, Scope *s, Buf *b) {
              sr.kind == RK_BOXED ? ")" : "");
   free(ab.p); free(gb.p);
 }
+/* Object#instance_variable_get, _set and _defined? at the end of a class
+   method's super chain: validate the name as CRuby does and access the
+   receiving class's static civ_ slots and bivar map. */
+static void emit_super_class_ivar_arg(Compiler *c, int id, Scope *s, int ga, int sargs, const int *sav, int idx, Buf *out) {
+  if (ga >= 0) buf_printf(out, "_t%d->data[%d]", ga, idx);
+  else if (sargs >= 0) emit_boxed(c, sav[idx], out);
+  else {
+    LocalVar *lv = scope_local(s, s->pnames[idx]);
+    Buf lr; memset(&lr, 0, sizeof lr);
+    emit_local_ref(c, id, s->pnames[idx], &lr);
+    emit_zsuper_boxed(c, lv, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY, lr.p ? lr.p : "sp_box_nil()", out);
+    free(lr.p);
+  }
+}
+static void emit_super_class_ivar(Compiler *c, int id, Scope *s, BsuperArm barm, Buf *b) {
+  int is_set = barm == BSUP_IVAR_SET, is_def = barm == BSUP_IVAR_DEFINED_P;
+  int want = is_set ? 2 : 1;
+  int sargs = nt_kind(c->nt, id) == NK_SuperNode ? nt_ref(c->nt, id, "arguments") : -1;
+  int san = 0;
+  const int *sav = sargs >= 0 ? nt_arr(c->nt, sargs, "arguments", &san) : NULL;
+  Buf gb; memset(&gb, 0, sizeof gb);
+  int ga = emit_super_gathered_args(c, id, s, want, &gb);
+  Buf ab0; memset(&ab0, 0, sizeof ab0);
+  emit_super_class_ivar_arg(c, id, s, ga, sargs, sav, 0, &ab0);
+  Buf ab1; memset(&ab1, 0, sizeof ab1);
+  if (is_set) emit_super_class_ivar_arg(c, id, s, ga, sargs, sav, 1, &ab1);
+  Buf eb; memset(&eb, 0, sizeof eb);
+  if (ga == -1) emit_super_blockarg_effect(c, id, &eb);
+  int tv = ++g_tmp, tc = ++g_tmp;
+  char syv[24], ivn[24], bst[128];
+  snprintf(syv, sizeof syv, "_sy%d", tv);
+  buf_printf(b, "({ %ssp_Class _t%d = ", gb.p ? gb.p : "", tc);
+  if (cmethod_takes_self_cls(c, s)) buf_puts(b, cmethod_cls_token(c, s));
+  else buf_printf(b, "((sp_Class){%d, NULL})", s->class_id);
+  buf_printf(b, "; sp_RbVal _t%d = sp_box_class(_t%d); sp_RbVal _a%d = %s; SP_GC_ROOT_RBVAL(_a%d); ",
+             tv, tc, tv, ab0.p ? ab0.p : "sp_box_nil()", tv);
+  if (is_set)
+    buf_printf(b, "sp_RbVal _ivs%d = %s; SP_GC_ROOT_RBVAL(_ivs%d); ",
+               tv, ab1.p ? ab1.p : "sp_box_nil()", tv);
+  if (eb.p) buf_puts(b, eb.p);
+  buf_printf(b, "sp_ivar_name_check(_a%d); sp_sym %s = _a%d.tag == SP_TAG_SYM ? (sp_sym)_a%d.v.i : sp_sym_intern(sp_poly_to_name(_a%d)); ",
+             tv, syv, tv, tv, tv);
+  if (is_set) {
+    snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, %s, _ivs%d)", tv, syv, tv);
+    emit_class_ivar_by_name(c, tv, syv, 's', bst, b);
+    snprintf(ivn, sizeof ivn, "_ivs%d", tv);
+    emit_ivar_reflect_answer(c, id, ivn, b);
+  }
+  else if (is_def) {
+    buf_printf(b, "sp_bool _ivd%d = FALSE; ", tv);
+    snprintf(bst, sizeof bst, "sp_bivar_defined(_t%d, %s)", tv, syv);
+    emit_class_ivar_by_name(c, tv, syv, 'd', bst, b);
+    Repr sr = repr_of(c, id);
+    buf_printf(b, "%s; })", sr.kind == RK_BOXED ? (snprintf(ivn, sizeof ivn, "sp_box_bool(_ivd%d)", tv), ivn)
+                                                : (snprintf(ivn, sizeof ivn, "_ivd%d", tv), ivn));
+  }
+  else {
+    buf_printf(b, "sp_RbVal _ivg%d = sp_box_nil(); ", tv);
+    snprintf(bst, sizeof bst, "_ivg%d = sp_bivar_get(_t%d, %s)", tv, tv, syv);
+    emit_class_ivar_by_name(c, tv, syv, 'g', bst, b);
+    snprintf(ivn, sizeof ivn, "_ivg%d", tv);
+    emit_ivar_reflect_answer(c, id, ivn, b);
+  }
+  free(ab0.p); free(ab1.p); free(eb.p); free(gb.p);
+}
+/* Class-method builtin super arms handled via dedicated helpers. */
+static int emit_super_class_builtin(Compiler *c, int id, Scope *s, BsuperArm barm, Buf *b) {
+  if (barm == BSUP_INCLUDE_P) { emit_super_include_p(c, id, s, b); return 1; }
+  if (barm == BSUP_IVAR_GET || barm == BSUP_IVAR_SET || barm == BSUP_IVAR_DEFINED_P) {
+    emit_super_class_ivar(c, id, s, barm, b);
+    return 1;
+  }
+  return 0;
+}
 void emit_super(Compiler *c, int id, Buf *b) {
   int read = !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && repr_native_call_handle(c, id);
   if (read) buf_puts(b, "sp_strbuf_read(");
@@ -19757,8 +19831,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
       }
       return;
     }
-    /* Module#include? at the end of the chain */
-    if (cmi < 0 && barm == BSUP_INCLUDE_P) { emit_super_include_p(c, id, s, b); return; }
+    /* Module#include? and Object#instance_variable_* at the end of the chain */
+    if (cmi < 0 && emit_super_class_builtin(c, id, s, barm, b)) return;
     /* `super` in a class-level ` override is Kernel#` too */
     if (cmi < 0 && barm == BSUP_BACKTICK) { emit_super_backtick(c, id, s, b); return; }
     /* a class's own respond_to_missing? at the end of the chain: Kernel#respond_to_missing?, which a class object

@@ -8287,7 +8287,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
       int ci = class_recv_static_ci(c, recv);
-      if (ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0)
+      if ((ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0) &&
+          !root_reopen_defines(c, id, name) && !cplan_kernel_def(c, name))
         { *out = TY_POLY; return 1; }
     }
   }
@@ -14339,12 +14340,15 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     switch (class_super_arm(uname)) {
     case CSA_SUPERCLASS: return TY_CLASS;
     case CSA_SUBCLASSES: case CSA_ANCESTORS: return TY_POLY_ARRAY;
-    case CSA_INCLUDE_P: return TY_BOOL;
+    case CSA_INCLUDE_P: case CSA_IVAR_DEFINED_P: return TY_BOOL;
+    case CSA_IVAR_GET: case CSA_IVAR_SET: return TY_POLY;
     default: return TY_UNKNOWN;
     }
   case BSUP_RESPOND_TO: case BSUP_IS_A: case BSUP_INSTANCE_OF: case BSUP_SAME: case BSUP_FALSE: case BSUP_FROZEN:
-  case BSUP_INCLUDE_P:
+  case BSUP_INCLUDE_P: case BSUP_IVAR_DEFINED_P:
     return TY_BOOL;
+  case BSUP_IVAR_GET: case BSUP_IVAR_SET:
+    return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;

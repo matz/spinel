@@ -9083,6 +9083,38 @@ int infer_write_types(Compiler *c) {
     if (merged != lv->type) lv_set_type(lv, merged);
   }
 
+  /* A read that can run before any write of its local (du_read_maybe_unset:
+     `found = true if cond; p found`) answers nil, as a write of nil ahead of
+     it would. A true/false or a by-value struct (a Range, a Rational, a
+     Complex) has no nil of its own, its zero reads as false or 0..0, so the
+     slot takes the nil join a nil write gives it: the boxed value. */
+  {
+    int *par = NULL;
+    DUPos dp = { NULL, NULL };
+    static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
+                                   NK_LocalVariableOperatorWriteNode };
+    for (int q = 0; q < 3; q++)
+    for (int r = comp_kind_first(c, rk[q]); r >= 0; r = comp_kind_next(c, r)) {
+      if (nt_kind(nt, r) != rk[q]) continue;
+      const char *nm = nt_str(nt, r, "name");
+      Scope *rs = nm ? comp_scope_of(c, r) : NULL;
+      LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
+      if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+      const TyTraits *tr = ty_traits_of(lv->type);
+      if (!tr || !(lv->type == TY_BOOL || tr->struct_valued) || lv->type == TY_CLASS) continue;
+      if (!par) {
+        par = du_parent_map(nt);
+        if (!par) break;
+        dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+        dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
+        for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
+      }
+      if (du_read_maybe_unset(c, par, &dp, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
+    }
+    if (par) du_memo_free();
+    free(par); free(dp.pos); free(dp.done);
+  }
+
   /* Second pass: re-compute proc_ret for proc-typed locals after body-internal
      locals have been typed. The first pass resets all locals to TY_UNKNOWN, so
      computing proc_ret there would see stale TY_UNKNOWN for variables assigned

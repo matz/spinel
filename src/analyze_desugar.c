@@ -14636,22 +14636,82 @@ int desugar_argv_global(Compiler *c) {
 /* A print with no arguments prints $_ (Kernel#print, IO#print): it is
    given the read, `print($_)`, so the frame reads $_ as a `$_` spelled
    there does (the gets rewrite, a method's own $_). Not in a program that
-   may define its own print, which may take none: a def named print, or a
-   symbol or string spelling print (alias, alias_method, define_method,
-   as bare_gets_scan reads them), or an interpolated symbol. Not one with a
-   block. The call is given its argument, so it is rewritten once. */
+   may define its own print, which may take none, and not one with a block.
+   The call is given its argument, so it is rewritten once. */
+/* does name spell print? a Symbol or String literal that says so, or a name
+   not known until run time (an interpolated one, a variable), which may */
+static int ppd_names_print(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SymbolNode || k == NK_StringNode) {
+    const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+    if (!v) v = nt_str(nt, n, "unescaped");
+    return v && sp_streq(v, "print");
+  }
+  return !(k == NK_IntegerNode || k == NK_FloatNode || k == NK_NilNode ||
+           k == NK_TrueNode || k == NK_FalseNode || k == NK_HashNode ||
+           k == NK_KeywordHashNode || k == NK_BlockArgumentNode);
+}
+/* The arguments of a call that name methods it defines, from *from on: the
+   name of define_method / define_singleton_method / alias_method (the
+   first), every name of the attr family and of Struct.new / Data.define,
+   the method names a delegator takes after its accessor, and delegate's
+   names. A send is that of the method its first argument names. -1: no
+   definer. */
+static int ppd_definer_from(const NodeTable *nt, int call, const char *cn, int *upto) {
+  int recv = nt_ref(nt, call, "receiver");
+  const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  *upto = 1 << 30;
+  if (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ||
+      sp_streq(cn, "alias_method")) { *upto = 1; return 0; }
+  if (sp_streq(cn, "attr") || sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_accessor") ||
+      sp_streq(cn, "delegate")) return 0;
+  if ((sp_streq(cn, "new") && rn && sp_streq(rn, "Struct")) ||
+      (sp_streq(cn, "define") && rn && sp_streq(rn, "Data"))) return 0;
+  if (sp_streq(cn, "def_delegator") || sp_streq(cn, "def_instance_delegator") ||
+      sp_streq(cn, "def_single_delegator")) return 1;
+  if (sp_streq(cn, "def_delegators") || sp_streq(cn, "def_instance_delegators") ||
+      sp_streq(cn, "def_single_delegators")) return 1;
+  return -1;
+}
+/* Does the program define a method named print? A def, an alias to it, or
+   a call that defines methods by name (ppd_definer_from) naming it, or
+   naming a method by a value known only at run time; a send of such a call
+   by a name that may be one of them counts as that call. A "print" that
+   defines nothing (a String, an argument to puts) leaves print Kernel's. */
 static int program_may_define_print(const NodeTable *nt) {
   for (int i = 0; i < nt->count; i++) {
     NodeKind k = nt_kind(nt, i);
-    const char *v = NULL;
-    if (k == NK_DefNode) v = nt_str(nt, i, "name");
-    else if (k == NK_SymbolNode || k == NK_StringNode) {
-      if (nt_int(nt, i, "send_named", 0)) continue;   /* the call names it now */
-      v = nt_str(nt, i, k == NK_SymbolNode ? "value" : "content");
-      if (!v) v = nt_str(nt, i, "unescaped");
+    if (k == NK_DefNode) {
+      const char *nm = nt_str(nt, i, "name");
+      if (nm && sp_streq(nm, "print")) return 1;
     }
-    else if (k == NK_InterpolatedSymbolNode) return 1;
-    if (v && sp_streq(v, "print")) return 1;
+    else if (k == NK_AliasMethodNode) {
+      if (ppd_names_print(nt, nt_ref(nt, i, "new_name"))) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, i, "name");
+      if (!cn) continue;
+      int ac = 0; const int *av = nt_call_args(nt, i, &ac);
+      int shift = 0;
+      if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+        if (ac < 1) continue;
+        NodeKind k0 = nt_kind(nt, av[0]);
+        if (k0 != NK_SymbolNode && k0 != NK_StringNode) {
+          /* a method chosen at run time may be a definer: any name after it */
+          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) return 1;
+          continue;
+        }
+        cn = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
+        if (!cn) cn = nt_str(nt, av[0], "unescaped");
+        if (!cn) continue;
+        shift = 1;
+      }
+      int upto, from = ppd_definer_from(nt, i, cn, &upto);
+      if (from < 0) continue;
+      for (int j = shift + from; j < ac && j < shift + upto; j++)
+        if (ppd_names_print(nt, av[j])) return 1;
+    }
   }
   return 0;
 }

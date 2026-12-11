@@ -2295,12 +2295,17 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
         buf_printf(g_pre, " lv_%s = sp_%sArray_get(_t%d, _t%d);\n", bp, k, trecv, ti);
       }
       IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
-      const char *msfx = nil_store_sfx(c, k, bb[bn - 1]);
+      /* a `next` of a boxed value beside the typed tail (a promoted
+         Integer) leaves every answer boxed in the step's slot: stored as a
+         boxed element is, checked against the element's kind */
+      int bstep = st.slot && st.slot_ty == TY_POLY && (et == TY_INT || et == TY_FLOAT);
+      const char *msfx = nil_store_sfx(c, k, bstep ? NIL_STORE_BOXED : bb[bn - 1]);
       int sv = g_indent; g_indent++;
       { /* the value first: what it hoists lands in g_pre ahead of the store */
         Buf sv2; memset(&sv2, 0, sizeof sv2);
         /* the _nilable store takes the block value with its nil */
-        if (msfx[0]) {
+        if (bstep) buf_printf(&sv2, "sp_poly_elem_%s(_t%d)", et == TY_FLOAT ? "f" : "i", st.slot);
+        else if (msfx[0]) {
           if (!emit_iter_step_tail_o(c, &st, et, &sv2)) emit_oint_expr(c, bb[bn - 1], et, &sv2);
         }
         else if (bt_h) {
@@ -4260,7 +4265,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(g_pre, "sp_StrArray_set_e(_t%d, _t%d, SP_STR_HDL(%s));\n", trecv, ti, vb.p ? vb.p : "NULL");
       }
       else {
-        const char *fsfx = nil_store_sfx(c, fk, fbb[fbn - 1]);
+        const char *fsfx = nil_store_sfx(c, fk, st.slot && st.slot_ty == TY_POLY ? NIL_STORE_BOXED : fbb[fbn - 1]);
         /* the _nilable store takes the value with its nil (a block
            parameter that can be nil, a nullable read); the plain store the
            sink's plain value; a boxed value is checked against the

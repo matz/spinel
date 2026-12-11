@@ -37,6 +37,13 @@
    compiles. FX_PROGRAM_NAME is the path of the main file as the user gave
    it to the compile: $0 and the __FILE__ of that file.
 
+   A binary of `xpin compile --with-irb` has the libraries of IRB in the
+   table too. FX_IRB_LIBS names their lib directories in the table, for
+   $LOAD_PATH. With --irb as the first argument, the binary requires its
+   main file and then opens IRB, as `irb -r ./FILE.rb` does: $0 is "irb",
+   and the arguments after --irb are the options of IRB. Any other
+   argument goes to ARGV as it is.
+
    spinel_rt.h declares hooks as static, so all Fluxpinel code that uses the
    runtime is one TU. This file includes the others in order. */
 
@@ -115,13 +122,17 @@ static void fx_load_path_add(const char *list, int at) {
 /* The directories of the build, after -I and RUBYLIB: those of the
    packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
    from the -I of `spin flags`), then the gem directories. A binary of
-   `xpin compile` (FX_PROGRAM) has no gem directory: they are directories
-   of the machine of the build, and the binary reads no file of it. */
+   `xpin compile` (FX_PROGRAM) has no gem directory of the build: they
+   are directories of the machine of the build, and the binary reads no
+   file of it. With --with-irb, its gem directories are those of the
+   table (FX_IRB_LIBS). */
 static void fx_gem_load_path(void) {
 #ifdef FX_XPIN_LOAD_PATH
   fx_load_path_add(FX_XPIN_LOAD_PATH, -1);
 #endif
-#if defined(FX_GEM_DIRS) && !defined(FX_PROGRAM)
+#ifdef FX_IRB_LIBS
+  fx_load_path_add(FX_IRB_LIBS, -1);
+#elif defined(FX_GEM_DIRS) && !defined(FX_PROGRAM)
   fx_load_path_add(FX_GEM_DIRS, -1);
 #endif
 }
@@ -339,12 +350,19 @@ static void fx_run_main(void) {
   const char *real = L.path;
   int file = 0;   /* the program is a file, not -e, stdin or --irb */
 #ifdef FX_PROGRAM
-  /* the main file of the binary: its real path is the one in the table,
-     so a require_relative finds the other files of the program there */
-  buf = fx_read_file(FX_PROGRAM, &len);
-  if (!buf) fx_opt_fail("the binary has no file ", FX_PROGRAM, "LoadError");
-  real = FX_PROGRAM;
-  file = 1;
+  if (fx_irb) {
+    /* --irb of a binary with IRB (FX_IRB_LIBS): the main program is the
+       start of IRB, and the main file of the binary loads before it */
+    buf = strdup(fx_irb_src);
+    len = sizeof fx_irb_src - 1;
+  } else {
+    /* the main file of the binary: its real path is the one in the table,
+       so a require_relative finds the other files of the program there */
+    buf = fx_read_file(FX_PROGRAM, &len);
+    if (!buf) fx_opt_fail("the binary has no file ", FX_PROGRAM, "LoadError");
+    real = FX_PROGRAM;
+    file = 1;
+  }
 #else
   if (fx_irb) {
     buf = strdup(fx_irb_src);
@@ -372,6 +390,12 @@ static void fx_run_main(void) {
     fx_require_option(fx_opt.libs[i]);
     if (L.ctl != FX_CTL_NONE) return;
   }
+#ifdef FX_PROGRAM
+  if (fx_irb) {
+    fx_require_option(FX_PROGRAM);
+    if (L.ctl != FX_CTL_NONE) return;
+  }
+#endif
   if (fx_irb_port) {
     fx_irb_listen();
     if (L.ctl != FX_CTL_NONE) return;
@@ -507,6 +531,15 @@ int main(int argc, char **argv) {
   L.path = FX_PROGRAM_NAME;
   L.args = argv + 1;
   L.nargs = argc - 1;
+#ifdef FX_IRB_LIBS
+  /* a binary with IRB: --irb ARG... opens IRB with ARG... as its options */
+  if (argc > 1 && !strcmp(argv[1], "--irb")) {
+    fx_irb = fx_gap_raises = 1;
+    L.path = "irb";
+    L.args++;
+    L.nargs--;
+  }
+#endif
 #else
   /* the name of the command picks the behavior (xpin.c) */
   int as = fx_invoked_as(argv[0]);

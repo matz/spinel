@@ -576,10 +576,19 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     A `require`, a `load` or `Fluxpinel.load` of that path reads the
     table, and a `require_relative` in such a file reads its neighbor.
     Each `.rb` file under `DIR` goes in (a directory named `test` also;
-    the three directories of the libraries leave theirs out). The table
-    has no listing: `Dir.glob` and `File.exist?` do not see its paths.
+    the three directories of the libraries leave theirs out).
+  - Some methods of File read a path of the table (`src/file.c`):
+    `exist?`, `file?`, `directory?`, `readable?`, `writable?`, `size`,
+    `read`, `binread`, `readlines` and `foreach`. A directory is a path
+    with a file of the table below it. `writable?` answers false.
+    `readlines` and `foreach` take a separator and `chomp:`, and no
+    limit.
+  - The table has no open file and no listing. `File.open`, `File.stat`
+    and `Dir.glob` ask the disk, which has no such path.
   - The libraries of IRB (`--irb`, `--irb-port`, section 4.2) and each
     other file that a program names are files of the disk in each mode.
+    A binary of `xpin compile --with-irb` is the exception: its table
+    has the libraries of IRB (section 3.3.21).
 - **Warnings of the parser.** A source with no error can have warnings
   of prism (a duplicated Hash key, `= literal` in a conditional). Each
   one goes to `Warning.warn` as `path:line: warning: message`, as in
@@ -1291,9 +1300,9 @@ such method from the source, and runs it on the native object.
 
 ### 3.3.21 xpin compile
 
-`xpin compile FILE [-o OUT]` makes one binary from a Ruby file
-(`lib/fluxpinel/xpin/compile.rb`). It reads no `spin.toml`: the program
-names its files with `require_relative`.
+`xpin compile [--with-irb] FILE [-o OUT]` makes one binary from a Ruby
+file (`lib/fluxpinel/xpin/compile.rb`). It reads no `spin.toml`: the
+program names its files with `require_relative`.
 
 - **spinel first.** The command runs `spinel FILE -o OUT`. When spinel
   makes the binary, the command ends there. The binary is the one of
@@ -1363,9 +1372,38 @@ names its files with `require_relative`.
 - **The files of the build.** They are in a temporary directory, which
   the command removes. The binary appears under its name when the link
   is done.
+- **IRB in the binary.** `--with-irb` puts IRB in the binary with the
+  interpreter (`lib/fluxpinel/xpin/irb_libs.rb`).
+  - The table has the libraries of IRB too: each Ruby file of irb,
+    reline, prism, rdoc and did_you_mean, and the C headers of prism.
+    They come from `irb_libs` of `kit.conf`, the directory that
+    `make libs` fills. They are under `/@fluxpinel/libs`, in the layout
+    of that directory.
+  - `FX_IRB_LIBS` names the lib directories of the libraries in the
+    table. They are at the end of `$LOAD_PATH`, in the place of the gem
+    directories of the build (section 4.2).
+  - With `FX_IRB_LIBS`, the binary reads one option. With `--irb` as
+    its first argument, it requires its main file and then starts IRB,
+    as `irb -r ./FILE.rb` does. `$0` is `irb`, so the part of the
+    program after a check `__FILE__ == $0` does not run. The arguments
+    after `--irb` are options of IRB. Each other command line runs the
+    program, as in a binary with no IRB.
+  - IRB reads files with the methods of File, and not only with
+    `require`. The Ruby library of prism reads its C headers with
+    `File.foreach`, and irb looks for its message files with
+    `File.readable?`. These methods read a path of the table
+    (section 3.3.6).
+  - The command fails for a program that spinel compiles. The binary of
+    such a program has no interpreter, and IRB needs one. The command
+    checks this with a compile of spinel in the temporary directory.
+  - `irb --help` fails in such a binary. The help text of irb is not a
+    Ruby file, so the table does not have it, and `File.open` opens no
+    file of the table.
 - **The check.** `test/xpin.rb` compiles the programs of
   `test/xpin/compile`, removes the project, and runs each binary in
   another directory. The output of each binary is the output of CRuby.
+  A binary with IRB runs a session of IRB that reads no file outside
+  the binary.
 
 ### 3.4 User classes
 

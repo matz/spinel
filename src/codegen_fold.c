@@ -1783,7 +1783,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   int gather = (rr.elem == TY_POLY || rr.kind == RK_BOXED) && block_binds_gathered(c, block);
   /* a block that binds nothing (`uniq { 1 }`) keys every element the same */
   int bare = !p0 && !gather;
-  if ((bare && rr.elem != TY_POLY && rr.kind != RK_BOXED) || bn < 1) return 0;
+  if (bn < 1) return 0;
   int bang = sp_streq(name, "uniq!");
 
   /* Typed or poly array receiver (sp_<K>Array): dedup keeping the same element
@@ -1805,7 +1805,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
        element across its params; the survivor pushed is the element */
     char es[64]; typed_elem_getf(es, sizeof es, rt, rk, "_t%d, _t%d", trecv, ti);
     int np = 0; while (block_param_name(c, block, np)) np++;
-    int splat = gather || bare || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
+    int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
     int use_shadow = !splat && clv0 && clv0->type != et && et != TY_UNKNOWN;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
@@ -1845,7 +1845,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
         emit_boxed_step_binds(c, block, vals, g_pre, din, 0);
         snprintf(es, sizeof es, "%s", sel);
       }
-      else if (bare) snprintf(es, sizeof es, "%s", sel);
+      else if (bare) { if (splat) snprintf(es, sizeof es, "%s", sel); }
       else if (!splat || !emit_iter_autosplat(c, block, rt, sel, din)) {
         splat = 0;
         emit_indent(g_pre, din); buf_printf(g_pre, "lv_%s = ", p0);
@@ -1859,10 +1859,15 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     Buf kb; memset(&kb, 0, sizeof kb); emit_iter_step_tail(c, &st, &kb); g_indent = save;
     emit_indent(g_pre, din); buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tkey, kb.p ? kb.p : "sp_box_nil()"); free(kb.p);
     emit_indent(g_pre, din);
-    int keep_nil = !splat && bp_slot_oint(c, block, BP0(c, block), rk);
-    if (splat) {
+    int keep_nil = !splat && (bare ? (sp_streq(rk, "Int") || sp_streq(rk, "Float")) : bp_slot_oint(c, block, BP0(c, block), rk));
+    if (splat || (bare && !keep_nil)) {
       buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) { ", tseen, tkey);
       emit_kind_push(c, g_pre, rk, tres, es); buf_puts(g_pre, "; }\n");
+    }
+    else if (bare) {
+      buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
+      emit_elem_entry(g_pre, 0, rt, rk, "push", "_o");
+      buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, rk, trecv, ti);
     }
     /* (the parameter may hold the handle or its bytes: the String Array holds the handle) */
     else if (rk && typed_elem_is_handle(array_kind_ty(rk)) && !keep_nil) {

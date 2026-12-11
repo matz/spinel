@@ -14843,10 +14843,10 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
   return r && ev && ev->v && ev->v->multi && ev->hist >= 0 && ev->hist < r->nhist ? r->hist[ev->hist].a : -1;
 }
-static int lr_hist_has_multi_own(const LrHist *h) {
+static int lr_hist_has_multi_own(const LoadRecord *r, const LrHist *h) {
   for (int j = 0; h && j < h->n; j++) {
     LrKind k = (LrKind)h->v[j].kind;
-    if (h->v[j].multi > 1 && (k == LR_DEF || k == LR_DEFINE_METHOD || k == LR_READER || k == LR_WRITER || k == LR_ALIAS)) return 1;
+    if (h->v[j].multi > 1 && lr_def_from(r, h->v[j].body) != LR_NEVER && (k == LR_DEF || k == LR_DEFINE_METHOD || k == LR_READER || k == LR_WRITER || k == LR_ALIAS)) return 1;
   }
   return 0;
 }
@@ -14854,7 +14854,7 @@ static int lr_hist_has_multi_own(const LrHist *h) {
 int elab_has_multi_own(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || cls < 0 || !name) return 0;
-  return lr_hist_has_multi_own(lr_hist(r, cls, sg ? 1 : 0, name, 0));
+  return lr_hist_has_multi_own(r, lr_hist(r, cls, sg ? 1 : 0, name, 0));
 }
 /* See analyze.h. */
 const char *elab_multi_own_name(Compiler *c, int cls, int sg, int *iter) {
@@ -14863,7 +14863,7 @@ const char *elab_multi_own_name(Compiler *c, int cls, int sg, int *iter) {
   int s = sg ? 1 : 0;
   while (*iter < r->nhist) {
     const LrHist *h = &r->hist[(*iter)++];
-    if (h->a == cls && h->b == s && h->name && lr_hist_has_multi_own(h)) return h->name;
+    if (h->a == cls && h->b == s && h->name && lr_hist_has_multi_own(r, h)) return h->name;
   }
   return NULL;
 }
@@ -22002,6 +22002,21 @@ static int lr_attr_partial(Compiler *c, const LrDef *d) {
   return s && s->region >= 0 && s->fpartial;
 }
 
+/* Does history h hold a version that may run: one at a point, or a body's whose body some run reaches? */
+static int lr_hist_runs(const LoadRecord *r, const LrHist *h) {
+  for (int j = 0; h && j < h->n; j++)
+    if (lr_is_version(&h->v[j]) && (!h->v[j].body || lr_def_from(r, h->v[j].body) != LR_NEVER)) return 1;
+  return 0;
+}
+/* Is history h a descendant's of an inherited class method's definer whose body no run reaches (LrDef.multi 2 alone),
+   below a class whose history of the name holds a version that runs? The method there is the ancestor's: a method
+   made of h's versions would stand in front of it, the class's own, which no run makes */
+static int lr_hist_shadows_runs(Compiler *c, const LoadRecord *r, const LrHist *h) {
+  if (h->a < 0 || h->a >= c->nclasses || lr_hist_runs(r, h)) return 0;
+  for (int a = lr_super(c, h->a), d = 0; a >= 0 && d < lr_chain_bound(c); a = lr_super(c, a), d++)
+    if (lr_hist_runs(r, lr_hist((LoadRecord *)r, a, h->b, h->name, 0))) return 1;
+  return 0;
+}
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -22020,6 +22035,7 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d) ||
           !(mixed || word || cond || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d))) continue;
+      if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
       out = lr_grow(out, &cap, k, sizeof *out);
       out[k++] = (ElabEntry){ h->a, h->b, d->kind, d->node, h->name, NULL, d->scope };
     }

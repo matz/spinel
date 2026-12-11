@@ -6702,11 +6702,21 @@ static int ct_builtin_reopen_undefined_at(Compiler *c, int id, int cls, const ch
 static int ct_core_hook(Compiler *c, int id, const char *name, unsigned flags) {
   return id >= 0 && (flags & CT_CMETHOD) && !cplan_call_enforces_vis(c, id) && is_definition_hook_name(name) && bop_find(TY_CLASS, name, 1, 0);
 }
+/* Does some call of `name` in the program pass a block (a literal one or `&b`)? A conservative answer for the calls of one
+   entry's key, which the late-def entries share: the entry cannot tell its calls' blocks apart, and the receiver is not
+   asked. */
+static int ver_name_block_called(Compiler *c, const char *name) {
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
+    if (nt_ref(c->nt, id, "block") >= 0) return 1;
+  return 0;
+}
 /* What builtin class or module cls's own singleton does for `name` at ar arguments where a program's def of it runs
-   after the call (bop_builtin_singleton_at): unknown for any class of the program, a subclass of a builtin among them. */
+   after the call (bop_builtin_singleton_at): unknown for any class of the program, a subclass of a builtin among them.
+   Where some call of the name passes a block, the answer is yes only for a builtin whose row records a block. */
 static BuiltinSingletonAt ver_builtin_cside(Compiler *c, int cls, const char *name, int ar) {
-  return cls >= 0 && c->classes[cls].is_builtin_const ? bop_builtin_singleton_at(c->classes[cls].name, name, ar)
-                                                      : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
+  return cls >= 0 && c->classes[cls].is_builtin_const
+             ? bop_builtin_singleton_at(c->classes[cls].name, name, ar, ver_name_block_called(c, name))
+             : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };
 }
 /* ct_undefined_at's ask of the record, once the chain it asks on (rcls) is known: the side of the call's own receiver
    and the builtin self methods apart from it (self_known: builtin_self_method_known of the name, -1 to ask it here;
@@ -21315,8 +21325,9 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       if (own_sg.facts & BSF_KERNEL_FN) {
         nt_set_kernel_fn_call(nt, call);
         if (own_sg.facts & BSF_ARG_VALUE) {   /* (`(p(x); x)`: the value of the entry is the argument it was given) */
-          int arg = nt_new_node(nt, "LocalVariableReadNode");
-          nt_node_set_str(nt, arg, "name", "__cond0");
+          int an, arg = -1;
+          const int *as = nt_call_args(nt, call, &an);
+          if (an == 1) arg = nt_clone_subtree(nt, as[0]);
           int seq[2] = { call, arg };
           int stmts = nt_new_node(nt, "StatementsNode"), par = nt_new_node(nt, "ParenthesesNode");
           nt_node_set_arr(nt, stmts, "body", seq, 2);

@@ -24,3 +24,11 @@ if ARGV.empty?
   end
 end
 p sq
+
+# a class method no row records a block for: with no call passing a block, the builtin's before the def
+def opn = File.open(__FILE__).class
+p opn
+class File
+  def self.open(*) = :own_open
+end
+p opn

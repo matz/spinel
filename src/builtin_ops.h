@@ -600,12 +600,12 @@ int bop_class_answers(const char *name, int argc, int has_block);
    NoMethodError. BSA_UNKNOWN: anything else, which keeps the table's answer: no count (a splat), Module's own rows
    (bop_class_answers), `new`, Object, a Kernel method that is no module function (`open`), a function private on
    Kernel's singleton (`pp`), one that reads the caller's frame (BSF_FRAME: `block_given?`), a count the row does not
-   take, a builtin or name the tables leave out. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
+   take, a builtin or name the tables leave out. blk: some call of the name passes a block, and the answer is yes only where a row records that the builtin takes one (a Kernel function's block form, a class method's arity table with a block count): otherwise unknown. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
    caller of a bare call makes. */
 enum { BSA_UNKNOWN = -1, BSA_NO = 0, BSA_YES = 1 };
 enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4, BSF_ARG_VALUE = 8, BSF_BAD_COUNT = 16 };
 typedef struct { int answer; unsigned facts; } BuiltinSingletonAt;
-BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc);
+BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc, int blk);
 /* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
    at any arity: a call the compiler writes, which the program neither writes
    nor shadows? */

@@ -128,6 +128,9 @@ void vo_memo_free(VoMemo *m);
 
 /* Collect/mark-all mode: returns 1 if dominated (SKIP), 0 if newly recorded (EXPLORE). */
 int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels);
+/* A key's hash and equality (the names compared as strings), for a table keyed by visits */
+unsigned vo_key_hash(VoKey k);
+int vo_key_eq(VoKey a, VoKey b);
 static inline int vo_seen(VoMemo *m, VoKey key, int depth) {
   return vo_seen_2d(m, key, depth, 0);
 }

@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static unsigned vo_key_hash(VoKey k) {
+unsigned vo_key_hash(VoKey k) {
   unsigned h = 2166136261u;
   h = (h ^ (unsigned)k.kind) * 16777619u;
   h = (h ^ (unsigned)k.id) * 16777619u;
@@ -21,7 +21,7 @@ static unsigned vo_key_hash(VoKey k) {
   return h;
 }
 
-static int vo_key_eq(VoKey a, VoKey b) {
+int vo_key_eq(VoKey a, VoKey b) {
   if (a.kind != b.kind || a.id != b.id || a.sub != b.sub) return 0;
   if (a.name == b.name) return 1;
   return a.name && b.name && sp_streq(a.name, b.name);

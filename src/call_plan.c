@@ -14607,11 +14607,15 @@ static int ct_mixed_new_entries(Compiler *c, int id, int *out) {
    or a super's that reaches the builtin one (ct_super_new_initializers);
    -2 for any other call, whose entries are its targets. */
 static int ct_new_entries(Compiler *c, int id, int *out) {
-  if (id < 0 || id >= c->node_cap) return -2;
-  NodeKind k = nt_kind(c->nt, id);
-  if (nt_is_super_kind(k)) return ct_super_new_initializers(c, id, out);
-  if (k != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name"))) return -2;
+  if (!cplan_entries_typed(c, id)) return -2;
+  if (nt_is_super_kind(nt_kind(c->nt, id))) return ct_super_new_initializers(c, id, out);
   return cplan_user_fresh(c, id).dispatch != CP_NONE ? ct_mixed_new_entries(c, id, out) : ct_new_initializers(c, id, out);
+}
+/* See call_plan.h. */
+int cplan_entries_typed(Compiler *c, int id) {
+  if (id < 0 || id >= c->node_cap) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  return nt_is_super_kind(k) || (k == NK_CallNode && is_new_name(nt_str(c->nt, id, "name")));
 }
 
 int cplan_entries(Compiler *c, int id, int *out, int cap) {

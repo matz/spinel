@@ -41214,12 +41214,15 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* nor is a method of the program's own (a class's `add`) a builtin's:
      its splat call reaches it as before (not on a builtin subclass's
      instance that leaves the name to the builtin) */
-  int sub = splat_recv_is_builtin_subclass(c, id, name);
+  /* (a call marked as Kernel's own function, the else of a send's guard that picks a subclass's def of the name
+     (desugar_dynamic_send's dsend_kernel_else), reaches no method of the program's whatever it defines) */
+  int kfn = nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "kernel_recv", 0);
+  int sub = kfn || splat_recv_is_builtin_subclass(c, id, name);
   for (int si = 0; !sub && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, name) &&
         !splat_builtin_ctor_other_cnew(c, &c->scopes[si], id)) return 0;
   /* ...nor a reader it declares of the name */
-  if (comp_name_reader_any(c, name)) return 0;
+  if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -42415,7 +42418,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      for a Kernel function the program does not define (throw, raise, rand):
      its arms are receiverless calls too */
   int kfn_lo, kfn_hi;
-  if (recv < 0 && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm) ||
+  /* (a call marked as Kernel's own function, dsend_kernel_else, reaches none of the program's methods: kfn_own) */
+  int kfn_own = recv < 0 && nt_int(nt, id, "kernel_recv", 0);
+  if (recv < 0 && ((!kfn_own && (call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0 || an_user_defines_method(c, cnm))) ||
                    (!builtin_kernel_fn_span(cnm, 0, &kfn_lo, &kfn_hi) && !kernel_fn_few_counts(cnm, &kfn_lo, &kfn_hi)))) return 0;
   /* `Array[*a]` is Array.[], which takes any count (not the element read
      Array#[] whose 1..2 the table lists): the new Array of its arguments,
@@ -42456,7 +42461,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      one argument, a C error, so the arms take each count, as they do for
      delete and count) */
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  if (variadic != 2 && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
+  if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
@@ -43103,6 +43108,9 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        the program passed none: `count(*[])` answered 1 (#4298). A call with a
        receiver still reaches the builtin, so only the bare form declines. */
     if (nt_ref(nt, id, "receiver") < 0 && call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0) continue;
+    /* ...nor the arm a send's guard picks on self for the subclasses that define a Kernel function's name: it
+       reaches their def, which binds the splat itself (the function is its other branch, dsend_kernel_else) */
+    if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) continue;
     /* Nor is `File.delete(*paths)` the listed `delete` (Hash#delete's): it
        takes any number of paths, and its File arm spreads a lone splat */
     if (argc == 1 && sp_streq(cnm, "delete")) {

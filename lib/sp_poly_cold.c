@@ -6880,11 +6880,13 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
                               (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)))
     return sp_box_poly_array(sp_enum_items_from(v));
+  /* an object is held across its to_a and the wrapping Array's allocation:
+     the caller's copy of it is not a root */
+  SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
     sp_Object *obj = (sp_Object *)v.v.p;
     if (obj->singleton_to_a) {
-      SP_GC_ROOT_RBVAL(v);
       sp_RbVal a = obj->singleton_to_a(v);
       if (a.tag == SP_TAG_NIL) {
         sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -6899,7 +6901,6 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) {
   /* a program object answers its own #to_a, through the generated hook; one
      without it, or whose #to_a answers nil, wraps */
   if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_a_fn) {
-    SP_GC_ROOT_RBVAL(v);
     sp_RbVal a = sp_obj_to_a_fn(v);
     if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
     if (a.tag != SP_TAG_NIL) {

@@ -333,7 +333,7 @@ int ctor_arm_takes(Compiler *c, Scope *is, int argc);
 void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int argc, const int *atmp, Buf *pdpre, Buf *out);
 const char *ctor_blk_lead(const Buf *b);
 int ctor_block_arm_refused(Compiler *c, int id, int ci);
-void ctor_block_refused_arm(Compiler *c, int id, int ci, Buf *b);
+void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
 int ctor_block_splices(Compiler *c, int id);
 void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
 int emit_class_new_call(Compiler *c, int id, Buf *b);

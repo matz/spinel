@@ -11265,6 +11265,7 @@ static int lr_hist_unsure_version(const LrHist *h) {
   return 0;
 }
 static int lr_singleton_mixed(const LoadRecord *r);
+static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name);
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -11284,9 +11285,14 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   /* (on the instance side, a presence reader of the name, a respond_to?, defined? or method_defined? the plan's
      presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
      (refl_fixed) or make a Method keep it off) */
-  int table_read = cside ? lr_refl_has(r->refl, r->nrefl, x->name)
+  /* (a class side's: a reader that reports the class side, not a method_defined? of the instance side's) */
+  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name)
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
-  if (!extent && !beside &&
+  /* (none on a reopened builtin's class side whose own singleton method answers the name ahead of the def,
+     lr_builtin_singleton_ends: a reader finds the name there before the def as after it, so its answer and the
+     calls' agree whichever method the calls run, and a call before the def takes the builtin's) */
+  int held_builtin = cside && lr_builtin_singleton_ends(c, h->a, 1, x->name);
+  if (!extent && !beside && !held_builtin &&
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside) ||
        (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the

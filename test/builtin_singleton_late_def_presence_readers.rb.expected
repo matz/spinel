@@ -1,0 +1,17 @@
+[false, false, false, nil, false]
+[false, false, false, nil, false]
+[false, false, false, nil, false]
+[false, false, false, nil, false]
+[false, false, false, nil, false]
+[false, false, false, nil, false]
+NoMethodError
+NoMethodError
+true
+[true, true, true, "method", true]
+[true, true, true, "method", true]
+[true, true, true, "method", true]
+[true, true, true, "method", true]
+[true, true, true, "method", true]
+[true, true, true, "method", true]
+[[:math, [2]], [:kernel, [2]], [:comparable, [2]], [:integer, [2]], [:struct, [2]], [:process, [2]]]
+true

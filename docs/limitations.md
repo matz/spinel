@@ -2093,6 +2093,15 @@ Complex(Rational(1, 2), Rational(1, 3)) # => (0.5+0.3333333333333333i)
 Rational(3, 4).i                        # => (0+0.75i)        (CRuby: (0+(3/4)*i))
 ```
 
+The same float slot holds an `Integer` component exactly only up to 2**53; a
+larger one keeps its `Integer` class but rounds to the nearest double:
+
+```ruby
+12345678901234567.to_c                  # => (12345678901234568+0i)
+                                        #                     (CRuby: (12345678901234567+0i))
+Complex(2**60 + 1, 0).real == 2**60 + 1 # => false            (CRuby: true)
+```
+
 `Rational` and `Complex` values box into heterogeneous (poly) arrays and hashes
 normally.
 

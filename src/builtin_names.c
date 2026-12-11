@@ -2366,7 +2366,7 @@ int builtin_numeric_owns(const char *cls, const char *m) {
    test/exception_respond_to_gated_accessor*.rb compare every name against
    CRuby for every class, which is what keeps the two in step. */
 static const struct { const char *name; const char *owners[4]; } gated_exc_acc[] = {
-  {"key", {"KeyError"}}, {"receiver", {"NameError", "KeyError", "FrozenError"}},
+  {"key", {"KeyError", "NoMatchingPatternKeyError"}}, {"matchee", {"NoMatchingPatternKeyError"}}, {"receiver", {"NameError", "KeyError", "FrozenError"}},
   {"args", {"NoMethodError"}}, {"private_call?", {"NoMethodError"}},
   {"reason", {"LocalJumpError"}}, {"exit_value", {"LocalJumpError"}},
   {"tag", {"UncaughtThrowError"}}, {"value", {"UncaughtThrowError"}},

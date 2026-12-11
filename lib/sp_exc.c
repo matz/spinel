@@ -1093,7 +1093,8 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
     return sp_exc_cls_matches(c, "NameError") || sp_exc_cls_matches(c, "KeyError") ||
            sp_exc_cls_matches(c, "FrozenError");
   static const char *const OWN[][2] = {
-    {"key", "KeyError"}, {"args", "NoMethodError"}, {"private_call?", "NoMethodError"},
+    {"key", "KeyError"}, {"key", "NoMatchingPatternKeyError"}, {"matchee", "NoMatchingPatternKeyError"},
+    {"args", "NoMethodError"}, {"private_call?", "NoMethodError"},
     {"reason", "LocalJumpError"}, {"exit_value", "LocalJumpError"},
     {"tag", "UncaughtThrowError"}, {"value", "UncaughtThrowError"},
     {"status", "SystemExit"}, {"success?", "SystemExit"},
@@ -1103,7 +1104,7 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
     {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
   };
   for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++)
-    if (!strcmp(acc, OWN[i][0])) return sp_exc_cls_matches(c, OWN[i][1]);
+    if (!strcmp(acc, OWN[i][0]) && sp_exc_cls_matches(c, OWN[i][1])) return 1;
   return 0;
 }
 /* NameError#name (NoMethodError inherits it): the carried missing name.
@@ -1118,11 +1119,19 @@ sp_RbVal sp_exc_name_acc(sp_Exception *e) {SP_GC_ROOT(e);
    union-typed local): unbox and delegate; a non-exception value is CRuby's
    NoMethodError (#3120, #3122). */
 sp_RbVal sp_exc_key_acc(sp_Exception *e) {SP_GC_ROOT(e);
-  sp_exc_acc_gate(e, SP_BCLS_KEYERROR, "KeyError", "key");
+  if (!(e && sp_exc_is_cls(e, SP_BCLS_NOMATCHINGPATTERNKEYERROR, "NoMatchingPatternKeyError")))
+    sp_exc_acc_gate(e, SP_BCLS_KEYERROR, "KeyError", "key");
   /* KeyError.new("m") records no key, and CRuby raises rather than
      answering nil -- nil is a legal key (#3030) */
   if (e && !e->has_key) sp_raise_cls("ArgumentError", "no key is available");
   return e->xkey;
+}
+/* NoMatchingPatternKeyError#matchee: the hash the missing key was looked
+   up in, kept where a KeyError keeps its receiver */
+sp_RbVal sp_exc_matchee_acc(sp_Exception *e) {SP_GC_ROOT(e);
+  sp_exc_acc_gate(e, SP_BCLS_NOMATCHINGPATTERNKEYERROR, "NoMatchingPatternKeyError", "matchee");
+  if (e && !e->has_recv) sp_raise_cls("ArgumentError", "no matchee is available");
+  return e->xrecv;
 }
 sp_RbVal sp_exc_receiver_acc(sp_Exception *e) {SP_GC_ROOT(e);
   if (!(e && (sp_exc_is_cls(e, SP_BCLS_NAMEERROR, "NameError") ||

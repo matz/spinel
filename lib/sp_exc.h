@@ -288,6 +288,7 @@ int sp_exc_name_slot(const char *n, const char *const *keys, int stride,
 sp_RbVal sp_exc_name_acc(sp_Exception *e);
 sp_RbVal sp_exc_key_acc(sp_Exception *e);
 sp_RbVal sp_exc_receiver_acc(sp_Exception *e);
+sp_RbVal sp_exc_matchee_acc(sp_Exception *e);
 sp_RbVal sp_exc_args_acc(sp_Exception *e);
 sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);

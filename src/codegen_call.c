@@ -15118,13 +15118,19 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
    the arm builds for (emit_ctor_rt_arg). */
 int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid, Buf *b) {
   int initm = cplan_new_arm_initialize(c, id, ci);
-  if (initm < 0 || initm != cplan_hook_target(c, id, ci, "initialize", NULL) || !c->scopes[initm].yields || c->classes[ci].is_struct ||
+  if (initm < 0 || initm != cplan_hook_target(c, id, ci, "initialize", NULL) || !c->scopes[initm].yields ||
       comp_class_is_module(c, &c->classes[ci])) return 0;
   /* a proc known only at run time (`k.new(x, &pr)`, the `&` a `...`
      forward passes) goes to the initialize's proc form, as at a static site;
      a yielding version entry has no emitted C function at all, so a blockless
      or `&nil` call splices it inline via emit_ctor_yield_inline. */
-  int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm);
+  /* A Struct's (or Data's) constructor only allocates: its members are set by the spliced body alone, so a
+     blockless or `&nil` call splices it too, where the yield never runs. A block it would run is the site's, typed
+     for every class the arms build, not for this one's members: no arm, as before. */
+  int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
+  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode);
+  if (c->classes[ci].is_struct && !snone) return 0;
+  int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};
   Buf *sv_pre = g_pre; g_pre = &apre;
@@ -15929,7 +15935,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        `k.new(**h)` raised NoMethodError. A splat of no array form, and keywords
        into a class the call cannot reach (whose members were not typed from
        them), have no arm. One with its own initialize is laid out below; a
-       yielding one is spliced at static sites only, and gets no arm. */
+       yielding one is spliced into its arm, as at a static site. */
+    if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields && emit_ctor_splice_arm(c, id, ci, rt2, rtid, b)) continue;
     if (c->classes[ci].is_struct && (initm < 0 || c->scopes[initm].yields)) {
       if (!struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat)) continue;
       Buf apre = {0}, val = {0};

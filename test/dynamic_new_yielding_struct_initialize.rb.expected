@@ -1,0 +1,9 @@
+#<Plain 3>
+#<Plain 3>
+#<Plain 9>
+#<Plain 6>
+#<struct Point x=1, y=2>
+#<struct Point x=1, y=2>
+#<struct Point x=4, y=5>
+#<struct Point x=6, y=nil>
+#<struct Opt a=1, b=2>

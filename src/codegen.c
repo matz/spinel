@@ -9934,6 +9934,16 @@ static int emit_thread_param_unbox(Compiler *c, LocalVar *lv, const char *bpn, c
   return 1;
 }
 
+/* strbuf_var_handle for a fiber body's last statement, which no statement
+   holds: an element read (`cfg.settings["k"]`) emits its receiver's
+   prelude into pre */
+static int fiber_tail_str_handle(Compiler *c, int last, Buf *pre, Buf *ref) {
+  CgPre sv = cg_pre_enter(pre, 1);
+  int ok = strbuf_var_handle(c, last, ref);
+  cg_pre_leave(sv);
+  return ok;
+}
+
 static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int size_node) {
   nd_stamp(nt_ref(c->nt, id, "block"), ND_BLOCK_PROC);   /* the body is a function of its own */
   const NodeTable *nt = c->nt;
@@ -10409,6 +10419,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       Repr lr = repr_of(c, last);
       TyKind lty = lr.as_ty;
       Buf sref_fb; memset(&sref_fb, 0, sizeof sref_fb);
+      Buf pre_fb; memset(&pre_fb, 0, sizeof pre_fb);
       if (as_gen && stmt_is_yielder_push(c, last, bp0)) {
         /* A generator ending in a bare `y << v` yields v, then terminates with
            the yielder as its result, which `<<` answers. */
@@ -10425,13 +10436,16 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
       }
       /* a String the rule shares is the thread's value
          itself (`Thread.new { s }.value << x` changes s): its handle, boxed */
-      else if ((ty_is_string(lty)) && strbuf_var_handle(c, last, &sref_fb)) {
+      else if ((ty_is_string(lty)) && fiber_tail_str_handle(c, last, &pre_fb, &sref_fb)) {
+        if (pre_fb.p) buf_puts(pb, pre_fb.p);
         buf_puts(pb, "    _fb->yielded_value = ");
         str_box_handle(pb, sref_fb.p);
         buf_puts(pb, ";\n");
         free(sref_fb.p);
+        free(pre_fb.p);
       }
       else {
+        free(pre_fb.p);
         Buf pre2 = {0}, vb = {0};
         CgPre sv2 = cg_pre_enter(&pre2, 1);
         /* an Integer / Float with its nil beside the value boxes as that oint */

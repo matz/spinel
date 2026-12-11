@@ -8118,7 +8118,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   /* ...and so does Module#class_variables (emit_class_value_cvars) */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "class_variables") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      !an_user_defines_method(c, name))
+      !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
 
   /* Module.singleton_writer= / Module.singleton_reader */
@@ -12183,9 +12183,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   { TyKind r; if (infer_runtime_value_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  /* Object#instance_variables: a static symbol list for a typed object */
+  /* Object#instance_variables: a static symbol list for a typed object,
+     unless the class has its own method of the name (an attr_reader too) */
   if (recv >= 0 && ty_is_object(rt) && argc == 0 &&
-      sp_streq(name, "instance_variables"))
+      sp_streq(name, "instance_variables") &&
+      !comp_call_reaches_own(c, id, ty_object_class(rt), name))
     return TY_POLY_ARRAY;
   if (infer_methods_listed(c, id, recv, rt, name, argc, argv)) return TY_POLY_ARRAY;
 

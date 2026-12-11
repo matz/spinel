@@ -15917,7 +15917,11 @@ int poly_recv_defines(Compiler *c, int call, const char *name) {
   if (cplan_core_method(c, call, CORE_OBJECT, name) >= 0) return 1;   /* every value is an Object */
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
-    if (poly_recv_may_be(c, call, k) && call_target(c, call, k, name, CT_METHODS, NULL) >= 0) return 1;
+    if (!poly_recv_may_be(c, call, k)) continue;
+    if (call_target(c, call, k, name, CT_METHODS, NULL) >= 0) return 1;
+    /* an attr_reader is the class's own method too */
+    MethodLookup ml = { .def_class = -1 };
+    if (call_attr_target(c, call, k, name, 0, &ml)) return 1;
   }
   return 0;
 }

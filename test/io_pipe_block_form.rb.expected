@@ -1,0 +1,14 @@
+"abc"
+:done
+[true, true]
+"pr"
+[IO, IO]
+2
+2
+""
+[IO, IO]
+:broke
+"boom"
+[true, true]
+["", "pr"]
+true

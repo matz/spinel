@@ -19201,12 +19201,7 @@ int desugar_user_backtick_at(Compiler *c, LowerCtx *lc, int id) {
    Only when that method is there and the call has a block (LR_POPEN_BLOCK's
    row); the blockless form keeps its refusal. */
 int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
-  const NodeTable *nt = c->nt;
-  const LowerRow *row = lower_row_of(LR_POPEN_BLOCK);
-  for (int id = 0; id < lc->n0; id++)
-    if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), row->target)) return 1;
-  return 0;
+  return lower_row_spliced(c->nt, LR_POPEN_BLOCK);
 }
 /* the row of the IO.popen call at id the block form serves, or NULL */
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {

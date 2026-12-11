@@ -23026,17 +23026,8 @@ int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first) */
-  const char *foreach_first = lower_row_of(LR_FOREACH_FIRST)->target;
-  int has_foreach_first = 0;
-  NT_FOREACH_KIND(nt, NK_DefNode, id) {
-    if (id >= n0) break;
-    if (nt_ref(nt, id, "receiver") >= 0 &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), foreach_first)) {
-      has_foreach_first = 1;
-      break;
-    }
-  }
+  /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
+  int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST), has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
   int has_dir_reopen = 0;
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
@@ -23172,6 +23163,14 @@ int desugar_dir_surface(Compiler *c) {
     if (!rn || (!sp_streq(rn, "IO") && !sp_streq(rn, "File") && !sp_streq(rn, "Dir"))) continue;
     /* A resolved user singleton is not a builtin rewrite. */
     if (cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    /* IO.pipe { |r, w| ... } / IO.pipe(&b) -> IO.__sp_pipe: the pair yielded as one Array and both ends closed
+       when the block ends (builtins/io_pipe.rb, LR_PIPE_BLOCK's row) */
+    const LowerRow *ppr = has_pipe_block ? lower_row_nt(nt, id, LR_PIPE_BLOCK) : NULL;
+    if (ppr) {
+      nt_node_set_str(nt, id, "name", ppr->target);
+      changed = 1;
+      continue;
+    }
     /* IO.read/write/readlines/binread/foreach are the File forms (#2793) */
     if (sp_streq(rn, "IO") &&
         (sp_streq(nm, "read") || sp_streq(nm, "write") || sp_streq(nm, "binread") ||

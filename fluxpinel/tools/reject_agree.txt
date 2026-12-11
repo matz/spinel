@@ -266,7 +266,6 @@ instance_eval_def_shadowed_path
 instance_eval_def_unnamed_receiver
 instance_eval_def_value_constant
 instance_exec_default_ivar_write
-io_popen
 io_reopen_yielding_call
 kernel_class_eval_def_class_value_receiver
 lazy_chain_in_global

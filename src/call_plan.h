@@ -985,6 +985,20 @@ typedef struct { int cls, mi, def_class, kind, group; } CplanDisplayArm;
    direct display of cls is every object's), else the arm count, with *out
    an array the caller frees. */
 int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out);
+/* The classes an object held as class cls at operand node site may be: cls
+   first, then the classes below it, less those no reached code names
+   (unreferenced: no object of theirs exists) and those the site's class
+   facts leave out (cls_fact_excludes; site -1 keeps them). Into ks (sized
+   nclasses); answers the count. */
+int cplan_held_classes(Compiler *c, int site, int cls, int *ks);
+/* The classes the switch of call id's dispatch of name on an object held
+   as cid takes its hot arms for (cplan_held_classes at its receiver; every
+   other class takes its arm in the cold switch in the default), or -1
+   where every class below cid takes its arm in the one switch: a call whose dispatch is not
+   its own (a conversion, an operator's delegate), one on self or with no
+   facts at its receiver, and a program whose exception reopening may lend
+   a method to any class. */
+int cplan_dispatch_held(Compiler *c, int id, int cid, const char *name, int *ks);
 /* The def of `name` that holds for an instance of cls at every state node
    id may run in (a def that ran there for sure, the version the window
    proves; an alias or a reader too with `aliased`; sg for the singleton):

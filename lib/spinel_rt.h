@@ -739,6 +739,15 @@ static inline void *sp_gc_freeze(void *p) { if (p) ((sp_gc_hdr *)((char *)p - si
    pushed to again, so Ruby refuses it outright. Names the receiver the way
    CRuby's message does. */
 SP_NORETURN SP_COLD void sp_raise_cannot_freeze(const char *cls, void *p);
+/* Called at the head of a path only an object the class facts miss reaches
+   (a typed dispatch's fallback switch): cold and never inlined, so the C
+   compiler lays that path out of the hot one. (The empty asm keeps the
+   call.) */
+static SP_NOINLINE SP_COLD void sp_cold_path(void) {
+#if defined(__GNUC__)
+  __asm__ __volatile__("");
+#endif
+}
 /* marker-prefixed message: see sp_raise_frozen_array (lib/sp_alloc.h) */
 static SP_NOINLINE SP_COLD void sp_raise_frozen_hash(void){sp_raise_cls("FrozenError",(&("\xff" "can't modify frozen Hash")[1]));}
 /* Pool-aware alloc. The recycle hook is stored in the gc_hdr; sweep

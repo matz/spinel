@@ -4966,26 +4966,23 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
   *out = NULL;
   if (cls < 0 || cls >= c->nclasses) return -1;
   int nd = 0;
-  const int *ds = comp_descendants(c, cls, &nd);
+  (void)comp_descendants(c, cls, &nd);
   if (nd <= 0) return -1;
   /* (a class the facts leave out reaches the switch's default arm, which
      displays by the class id, should one come after all) */
-  const ClsSet *fs = site >= 0 ? cls_fact_node(c, site) : NULL;
   int cmi = cplan_display_target(c, site, cls, inspect, NULL, NULL);
   int base_struct = cmi < 0 && c->classes[cls].is_struct;
   CplanDisplayArm *a = sp_xmalloc(sizeof *a * (size_t)(nd + 1));
+  int *ks = sp_xmalloc(sizeof *ks * (size_t)c->nclasses);
+  int nk = cplan_held_classes(c, site, cls, ks);
   int n = 0, varies = 0;
-  /* (cls first: comp_descendants lists the classes below it) */
-  for (int i = -1; i < nd; i++) {
-    int k = i < 0 ? cls : ds[i];
-    /* (a class no reached code names has no object, as dispatch_ret_over
-       counts) */
-    if ((i >= 0 && k == cls) || c->classes[k].unreferenced || (fs && !fs->all && !cls_set_has(fs, k))) continue;
+  for (int i = 0; i < nk; i++) {
+    int k = ks[i];
     int def = -1, undef = 0;
     int mi = cplan_display_target(c, site, k, inspect, &def, &undef);
     /* (a generated Struct display names its class: one below another's
        prints its own name) */
-    if (i >= 0 && (mi != cmi || base_struct)) varies = 1;
+    if (k != cls && (mi != cmi || base_struct)) varies = 1;
     int kind = undef ? CDA_UNDEF : mi >= 0 ? CDA_METHOD : c->classes[k].is_struct ? CDA_STRUCT : -1;
     /* (a method with no function of its own to call bare, one that yields
        (its proc form takes the block), or one that still takes parameters
@@ -5004,9 +5001,51 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
     a[n].cls = k; a[n].mi = mi; a[n].def_class = def; a[n].kind = kind; a[n].group = g;
     n++;
   }
+  free(ks);
   if (!varies) { free(a); return -1; }
   *out = a;
   return n;
+}
+/* See call_plan.h. */
+/* The class a singleton class (is_singleton_of) was made from, through a
+   singleton's own singleton (extend after def o.m); k for any other */
+static int held_family_root(Compiler *c, int k) {
+  for (int h = 0; c->classes[k].is_singleton_of && h <= c->nclasses; h++) k = c->classes[k].is_singleton_of - 1;
+  return k;
+}
+int cplan_held_classes(Compiler *c, int site, int cls, int *ks) {
+  int n = 0, nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  /* An object with singleton methods (`def o.m`, define_singleton_method,
+     extend) takes a class made for it (is_singleton_of), which no code
+     names, and an object built as its class may take it at run time: the
+     facts may hold either. One held member holds the family, the class and
+     every singleton class made from it. (A class no reached code names has
+     no object, as dispatch_ret_over counts; a singleton class is never one
+     a body names.) */
+  unsigned char *fam = sp_xmalloc((size_t)c->nclasses);
+  memset(fam, 0, (size_t)c->nclasses);
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if ((c->classes[k].unreferenced && !c->classes[k].is_singleton_of) || (site >= 0 && cls_fact_excludes(c, site, k))) continue;
+    fam[held_family_root(c, k)] = 1;
+  }
+  /* (cls first: comp_descendants lists the classes below it) */
+  for (int i = -1; i < nd; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if ((i >= 0 && k == cls) || !fam[held_family_root(c, k)]) continue;
+    ks[n++] = k;
+  }
+  free(fam);
+  return n;
+}
+/* See call_plan.h. */
+int cplan_dispatch_held(Compiler *c, int id, int cid, const char *name, int *ks) {
+  if (id < 0 || id >= c->nt->count || cid < 0 || cid >= c->nclasses) return -1;
+  const char *cnm = nt_str(c->nt, id, "name");
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!cnm || !sp_streq(cnm, name) || recv < 0 || !cls_fact_node(c, recv) || any_exc_reopen(c)) return -1;
+  return cplan_held_classes(c, recv, cid, ks);
 }
 /* The answers of cplan_hook_target, kept by (site, class, name) for the
    record, the method table and the version entries as they stand

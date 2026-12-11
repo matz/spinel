@@ -8890,6 +8890,11 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       { *out = TY_POLY; return 1; }
     }
   }
+  /* remove_instance_variable on a POLY receiver: the value the class that
+     holds the ivar removed, boxed (emit_poly_ivar_remove) */
+  if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
+      is_ivar_remove_name(name) && argc == 1 && nt_ref(nt, id, "block") < 0 && nt_is_str_or_sym_kind(nt_kind(nt, argv[0])))
+    { *out = TY_POLY; return 1; }
   /* instance_variable_defined? and instance_variables on a POLY receiver:
      answered per class, a bare Object from its own table */
   if (recv >= 0 && (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&

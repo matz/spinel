@@ -54732,6 +54732,23 @@ static void an_presence_recv(Compiler *c, int id, int how) {
   for (int i = 0; ks && i < n; i++) an_presence_class(c, id, ks[i], how, 0);
   if (how && (!ks || n == 0)) c->pres.list_any = 1;
 }
+/* A boxed removal of a literal name whose receiver's classes cannot be bounded
+   may reach any class that declares the ivar: each keeps its assigned flag
+   (is seen), so the removal can take the slot back (emit_poly_ivar_remove). */
+static void an_presence_remove_unbounded(Compiler *c, int id, int r, int a) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || a < 0) return;
+  TyKind rt = comp_ntype(c, r);
+  if (rt != TY_POLY && rt != TY_EXCEPTION) return;
+  int an = 0; const int *av = nt_arr(nt, a, "arguments", &an);
+  NodeKind k0 = an == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+  if (!nt_is_str_or_sym_kind(k0)) return;
+  int n = 0; const int *ks = rt == TY_POLY ? poly_recv_classes(c, id, &n) : NULL;
+  if (rt == TY_EXCEPTION || (ks && n > 0)) return;
+  const char *sym = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
+  for (int k = 0; sym && k < c->nclasses; k++)
+    if (comp_inst_ivar_index(&c->classes[k], sym) >= 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
+}
 /* Note every ivar the subtree under n writes as one whose writes no emitter
    marks assigned. */
 static void an_presence_unmarked(Compiler *c, int n, int depth) {
@@ -54903,6 +54920,7 @@ static void an_presence_observe(Compiler *c, int id) {
        removal do not */
     else if (!is_inspect_name(nm)) an_presence_recv(c, id, is_ivar_list_name(nm) ? OBS_LIST : 0);
     else if (ac == 0) an_presence_recv(c, id, OBS_INSPECT);
+    if (is_ivar_remove_name(nm)) an_presence_remove_unbounded(c, id, r, a);
   }
   /* a format's %p is the operand's inspect: a format the analysis cannot
      read (not a literal) or one with a %p lists every operand */

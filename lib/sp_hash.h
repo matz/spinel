@@ -52,6 +52,15 @@ static inline void sp_order_drop_int(sp_int *order, sp_int len, sp_int k) {
 }
 
 SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void);
+/* CRuby refuses a new key while the Hash is being iterated, before the key
+   goes in. The loop's frame is on the recursion path, so a raise, a throw or
+   a break that longjmps out of the loop drops it as the landing restores the
+   path, and a return or a C break pops it by the cleanup. */
+SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void);
+static inline void sp_hash_iter_check_add(const void *h) {
+  if (SP_UNLIKELY(sp_poly_recur_seen(SP_POLY_RECUR_HASH_ITER, h, NULL))) sp_raise_hash_iter_add();
+}
+static inline void sp_hash_iter_leave(int *mark) { sp_poly_recur_pop(*mark); }
 void sp_StrIntHash_fin(void*p);
 void sp_StrIntHash_scan(void*p);
 /* A Hash set up inside a bigger object that starts with it -- a Hash

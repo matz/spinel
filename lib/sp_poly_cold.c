@@ -8508,6 +8508,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
         }
         if (rh->ident == ident_before && rh->cap == cap_before && rh->len == len_before &&
             idx < rh->cap && !rh->occ[idx]) {
+          sp_hash_iter_check_add(rh);
           sp_gc_wb(rh);
           rh->keys[idx] = sk;
           rh->vals[idx] = v;
@@ -14502,6 +14503,7 @@ static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal 
     }
     idx = (idx + 1) & h->mask;
   }
+  sp_hash_iter_check_add(h);
   /* An identity Hash stores the very value whose identity it hashed.
      An ordinary Hash stores a frozen copy of a mutable String key; an
      instance of a String subclass (a String with a scan of its class's
@@ -18677,6 +18679,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     }
     idx = (idx + 1) & h->mask;
   }
+  sp_hash_iter_check_add(h);
   if (!sp_str_is_frozen_val(k)) {
     SP_GC_ROOT(h);
     SP_GC_ROOT_STR(k);

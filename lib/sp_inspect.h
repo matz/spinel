@@ -126,6 +126,9 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    up, only walked */
 #define SP_POLY_RECUR_UPL_CALL    11
 #define SP_POLY_RECUR_UPL_FRAME   12
+/* a Hash an each / select! loop is walking (sp_hash_iter_check_add,
+   lib/sp_hash.h): a new key stored into it raises before it is stored */
+#define SP_POLY_RECUR_HASH_ITER   13
 sp_int sp_poly_recur_enter_inspect(sp_RbVal set);
 sp_int sp_poly_recur_enter_eq(sp_RbVal set, sp_RbVal other);
 sp_int sp_poly_recur_enter_flatten(sp_RbVal set);

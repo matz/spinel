@@ -22914,14 +22914,16 @@ static int fo_default_writes(NodeTable *nt, int params, int req) {
   return hit;
 }
 
-/* `File.open(path) { |f| body }` closes the file when the body ends any way: the body becomes
-   `begin body ensure close end`, whose ensure runs for a raise, break, next, return and throw out of the block.
-   The block form's own close at the normal exit then finds the file closed. The close is of a hidden copy of the
-   file: the body may assign the parameter, and a block with no parameter takes a hidden one.
+/* `File.open(path) { |f| body }` closes the file when the body ends any way, and `Dir.open(path) { |d| body }`
+   the directory (cmethod_block_closes_handle): the body becomes `begin body ensure close end`, whose ensure runs
+   for a raise, break, next, return and throw out of the block. The block form's own close at the normal exit then
+   finds the handle closed. The close is of a hidden copy of the handle: the body may assign the parameter, and a
+   block with no parameter takes a hidden one. A forwarded callable's block (desugar_value_callable_forwards) is
+   met in a later round.
    Not rewritten, so closed at the normal exit only, as before: a block whose own `redo` would run the ensure
-   before the body runs again, a block whose parameter default writes the file's parameter before the copy
-   is taken, and a File.open whose open or close on File is the program's own. */
-int desugar_file_open_ensure(Compiler *c) {
+   before the body runs again, a block whose parameter default writes the handle's parameter before the copy
+   is taken, and an open whose open or close on its class is the program's own. */
+int desugar_open_block_ensure(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, ncalls = 0;
   const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
@@ -22932,17 +22934,18 @@ int desugar_file_open_ensure(Compiler *c) {
     if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-    if (!nm || !sp_streq(nm, "open") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-    if (nt_kind(nt, recv) != NK_ConstantReadNode || !sp_streq(nt_str(nt, recv, "name"), "File")) continue;
+    if (!nm || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, recv) != NK_ConstantReadNode ||
+        !cmethod_block_closes_handle(nt_str(nt, recv, "name"), nm))
+      continue;
     if (nt_int(nt, blk, "file_ensure", 0)) continue;
-    /* a File.open of the program's own yields what it chooses: the class-side lookup of open on File that the
+    /* an open of the program's own yields what it chooses: the class-side lookup of open on the class that the
        call's dispatch asks (a def self.open in File, `class << File`, define_singleton_method, a singleton
        prepend in File's body). A top-level open is Object#open, and neither it nor an open in Kernel or another
-       module is reached: IO's singleton open is found first. */
+       module is reached: the class's singleton open is found first. */
     int fci = class_recv_static_ci(c, recv);
     if (fci >= 0 && call_target(c, id, fci, "open", CT_CMETHOD, NULL) >= 0) continue;
-    /* likewise a close of the program's own on File or IO: the block form's close at the normal exit does not
-       call it, and the ensure's would */
+    /* likewise a close of the program's own on the class or above it: the block form's close at the normal exit
+       does not call it, and the ensure's would */
     if (fci >= 0 && call_target(c, id, fci, "close", 0, NULL) >= 0) continue;
     int body = nt_ref(nt, blk, "body");
     if (body < 0 || fo_own_redo(nt, body)) continue;
@@ -23276,9 +23279,11 @@ int desugar_dir_surface(Compiler *c) {
       continue;
     }
     /* File.foreach(path){|l|} -> readlines.each: preserve a break result,
-       otherwise answer nil; blockless calls enumerate (#2777, #2833). */
+       otherwise answer nil; blockless calls enumerate (#2777, #2833). A
+       passed `&b` is made a literal block first (desugar_value_callable_forwards). */
     if (sp_streq(rn, "File") && sp_streq(nm, "foreach")) {
       int fblk = nt_ref(nt, id, "block");
+      if (fblk >= 0 && nt_kind(nt, fblk) != NK_BlockNode) continue;
       int breaks = call_breaks(c, id);
       int ic = nt_new_node(nt, "CallNode");
       if (ic < 0) continue;
@@ -23325,6 +23330,13 @@ int desugar_dir_surface(Compiler *c) {
     /* plain aliases */
     const char *alias = dir_surface_alias(nm, 0);
     if (alias) {
+      /* the call keeps the block fact of the method it was written as
+         (cplan_call_name): Dir[] ignores a block, where Dir.glob runs it,
+         so a literal one goes; an `&` one stays for the conversion CRuby
+         still makes of it (emit_ignored_block_arg) */
+      if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", nm);
+      if (builtin_cmethod_block_use("Dir", nm, NULL, NULL) == BU_IGNORES && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+        nt_node_set_ref(nt, id, "block", -1);
       nt_node_set_str(nt, id, "name", alias);
       /* Dir[] takes patterns only, where Dir.glob's second is its flags:
          the emitter tells the two apart by this mark */
@@ -23390,64 +23402,6 @@ int desugar_dir_surface(Compiler *c) {
       comp_stamp_scope_from(c, base, id);
       changed = 1; continue;
     }
-    /* a foreach/each_child given &b becomes entries/children (an Array, as
-       on master); one with no block at all answers its own Enumerator
-       (emit_call_file_dir_time_arms) */
-    alias = is_dir_blockless_iter(nm) && blk < 0
-            ? NULL : dir_surface_alias(nm, 1);
-    if (alias) {
-      nt_node_set_str(nt, id, "name", alias);
-      /* Dir[] takes patterns only, where Dir.glob's second is its flags:
-         the emitter tells the two apart by this mark */
-      if (is_aref_name(nm)) nt_pass_flag_set(nt, id, NT_PF_DIR_AREF);
-      nt_mark_builtin_call(nt, id); changed = 1; continue;
-    }
-
-    /* chdir(d, &b): the block a method forwards by name. Only a literal
-       block reached the save/restore splice below, so a forwarded one was
-       dropped -- the chdir became permanent and the block never ran, with
-       nothing said (FileUtils.cd's own block form, #4803). Rewrite it into
-       the literal form `chdir(d) { |__cd_p| b.call(__cd_p) }` and let the
-       splice below do the rest. The parameter carries what Dir.chdir
-       yields, the new directory, so a proc that takes it still gets it. */
-    if (sp_streq(nm, "chdir") && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && an >= 1) {
-      int bx = nt_ref(nt, blk, "expression");
-      if (bx < 0 || nt_kind(nt, bx) == NK_SymbolNode) continue;
-      char pnm[48]; snprintf(pnm, sizeof pnm, "__cd_p_%s", comp_node_tag(c, id));
-      int base2 = nt->count;
-      int req = nt_new_node(nt, "RequiredParameterNode");
-      int params2 = nt_new_node(nt, "ParametersNode");
-      int bparams2 = nt_new_node(nt, "BlockParametersNode");
-      int pread = nt_new_node(nt, "LocalVariableReadNode");
-      int cargs = nt_new_node(nt, "ArgumentsNode");
-      int ccall = nt_new_node(nt, "CallNode");
-      int cbody = nt_new_node(nt, "StatementsNode");
-      int nblk = nt_new_node(nt, "BlockNode");
-      if (req < 0 || params2 < 0 || bparams2 < 0 || pread < 0 || cargs < 0 ||
-          ccall < 0 || cbody < 0 || nblk < 0) continue;
-      nt_node_set_str(nt, req, "name", pnm);
-      nt_node_set_arr(nt, params2, "requireds", &req, 1);
-      nt_node_set_ref(nt, bparams2, "parameters", params2);
-      nt_node_set_str(nt, pread, "name", pnm);
-      { int pa = pread; nt_node_set_arr(nt, cargs, "arguments", &pa, 1); }
-      nt_node_set_ref(nt, ccall, "receiver", bx);
-      nt_node_set_str(nt, ccall, "name", "call");
-      nt_node_set_ref(nt, ccall, "arguments", cargs);
-      nt_node_set_ref(nt, ccall, "block", -1);
-      { int cc = ccall; nt_node_set_arr(nt, cbody, "body", &cc, 1); }
-      nt_node_set_ref(nt, nblk, "parameters", bparams2);
-      nt_node_set_ref(nt, nblk, "body", cbody);
-      nt_node_set_ref(nt, id, "block", nblk);
-      /* the parameter is a new declaration of the new block's: a slot of that block's tag */
-      { const char *slot = nt_slot_name(nt, pnm, comp_node_tag(c, nblk));
-        nt_set_local_name(nt, req, slot); nt_set_local_name(nt, pread, slot);
-        nt_node_set_int(nt, req, "decl", nblk); nt_node_set_int(nt, pread, "decl", nblk); }
-      comp_grow_node_arrays(c);
-      { int encl2 = c->nscope[id];
-        for (int j = base2; j < nt->count; j++) c->nscope[j] = encl2; }
-      changed = 1; continue;
-    }
-
     /* chdir(d) { body }: save, switch, run, restore -- the paren splice; the
        restore sits in an ensure so a body that raises (a failing filesystem
        call is enough now that those raise) does not leave the process in d */
@@ -26513,6 +26467,16 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     const char *p0 = block_param_name(c, block, 0);
     if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
               if (l->type != TY_IO) { lv_set_type(l, TY_IO); changed = 1; } }
+    return changed | 2;
+  }
+  /* Dir.open(path) { |d| ... } (and Dir.new's block form, which the handle's lowering runs the same way): d is
+     the Dir handle, a block that breaks too (the call's own type is then the break's union, which typed no
+     parameter) */
+  if (recv >= 0 && is_open_constructor(name) && const_recv_core_class(c, recv) == CORE_DIR &&
+      cplan_const_user(c, id, recv, 1).mi < 0) {
+    const char *p0 = block_param_name(c, block, 0);
+    if (p0) { LocalVar *l = scope_local_intern(comp_scope_of(c, block), p0); l->is_block_param = 1;
+              if (l->type != TY_DIR) { lv_set_type(l, TY_DIR); changed = 1; } }
     return changed | 2;
   }
 

@@ -6466,6 +6466,7 @@ int is_proc_constant(const NodeTable *nt, int n) {
   }
   return 0;
 }
+static int proc_ctor_binds_builtin(Compiler *c, int id);
 int is_proc_literal(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -6473,9 +6474,39 @@ int is_proc_literal(Compiler *c, int id) {
   if (nt_ref(nt, id, "block") < 0) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 && name && (is_proc_constructor(name))) return 1;
+  if (recv < 0 && name && (is_proc_constructor(name))) return proc_ctor_binds_builtin(c, id);
   if (recv >= 0 && name && sp_streq(name, "new") && is_proc_constant(nt, recv)) return 1;
   return 0;
+}
+/* Is version v (a scope, or -1) a def of the program's made for sure where the call runs: not a conditional def's
+   dispatcher (cond_lone_disp), which the record answers as possibly made, not made, and whose arms fall back to no
+   Kernel method? */
+static int proc_ctor_version_sure(Compiler *c, int v) {
+  return v >= 0 && v < c->nscopes && c->scopes[v].def_node >= 0 &&
+         !nt_int(c->nt, c->scopes[v].def_node, "cond_lone_disp", 0);
+}
+/* Does receiverless `proc { }` or `lambda { }` id bind Kernel's own method, not a def of the program's
+   (`def lambda = nil`)? For each self the call runs with (every object, where the tree lists none), the bare-call
+   owner names the method (BA_TOP, BA_CLASS) or holds its answer (BA_HELD); the call binds the program's def only
+   where the window proves one live at every run of the call (cplan_window_version: a def that ran there for sure,
+   not one under a condition, nor one that comes after a run) and made for sure (proc_ctor_version_sure). Elsewhere
+   Kernel's answers, or the record cannot tell, which keeps the builtin literal. A call the compiler wrote binds it
+   (cplan_builtin_call). */
+static int proc_ctor_binds_builtin(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (cplan_builtin_call(c, id) || !an_user_defines_method(c, nm)) return 1;
+  int sel[64], ns = cplan_bare_selves(c, id, sel, 64);
+  if (ns < 0) { sel[0] = cplan_bare_self_at(c, id, -1, -1); ns = 1; }
+  for (int j = 0; j < ns; j++) {
+    BareKind k = cplan_bare_arm(c, id, sel[j]).kind;
+    int cs = bare_self_class_side(sel[j]);
+    /* (self's chain: an instance's class, or a class's own side; then the top level's defs, Object's) */
+    if ((k == BA_CLASS || k == BA_HELD) && (sel[j] >= 0 || cs >= 0) &&
+        proc_ctor_version_sure(c, cplan_window_version(c, id, sel[j] >= 0 ? sel[j] : cs, nm, cs >= 0, 0)))
+      return 0;
+    if ((k == BA_TOP || k == BA_HELD) && proc_ctor_version_sure(c, cplan_window_version(c, id, -1, nm, 0, 0))) return 0;
+  }
+  return 1;
 }
 /* `Hash.new { |h, k| ... }`, whose block codegen emits as a bare C function
    taking only the hash and the key (emit_class_new_call). */

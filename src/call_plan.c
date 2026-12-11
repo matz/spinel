@@ -12319,7 +12319,7 @@ int cplan_bare_default_nameerror(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int bare_self_of_class(int k) { return BARE_SELF_CLASS0 - k; }
-static int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
+int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
 int cplan_bare_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* (a call the compiler made for a builtin, builtin_only, reaches no method of self's: Kernel's row takes it) */

@@ -93,12 +93,12 @@ class Integer
     # -- caught by test/integer_gcd_arg_check.rb, which the guard-clause
     # draft of this method failed outright.
     if other.is_a?(Integer)
-      a = self < 0 ? -self : self
-      b = other < 0 ? -other : other
+      a = self
+      b = other
       while b != 0
         a, b = b, a % b
       end
-      a
+      a < 0 ? -a : a
     else
       raise TypeError, "not an integer"
     end

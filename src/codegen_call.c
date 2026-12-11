@@ -212,6 +212,26 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
   return 1;
 }
 
+/* Does call id hand class ci's yielding initialize a proc the splice drives its yields through? A Struct's (or
+   Data's), whose constructor takes no proc (ctor_init_proc_form has no clone for it), given `&expr`: one the splice
+   can run ahead of the arguments, and not the `&b` of a body spliced around the call, which is
+   that body's block (resolve_forwarded_block), unless what that body was handed is a real proc (forwarded_real_proc:
+   `def build(k, *a, &b) = k.new(*a, &b)` spliced at `build(Pt, 1, &pr)`). */
+int ctor_struct_proc_block(Compiler *c, int id, int ci) {
+  if (!c->classes[ci].is_struct) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int rb = resolve_forwarded_block(c, blk);
+  if (rb != blk) return forwarded_real_proc(blk, rb) != NULL;
+  int e = nt_ref(c->nt, blk, "expression");
+  if (e < 0 || nt_kind(c->nt, e) == NK_NilNode) return 0;
+  if (!subtree_has_side_effect(c, e)) return 1;
+  /* (or one with an effect, `&method(:m)`, beside arguments with none: which runs first does not show) */
+  int argc = 0; const int *argv = call_args(c->nt, id, &argc);
+  for (int a = 0; a < argc; a++)
+    if (nt_kind(c->nt, argv[a]) != NK_BlockArgumentNode && subtree_has_side_effect(c, argv[a])) return 0;
+  return 1;
+}
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b) {
   const NodeTable *nt = c->nt;
   /* An ordinary new runs the class method first. Only its Class#new super
@@ -232,8 +252,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      emitted constructor skips a yielding initialize, so without this the body
      (including @ivar = ...) would vanish. With g_block_id < 0 a `yield` is dead
      code and `block_given?` folds to false, matching a blockless `new`. */
-  int fwd_block = 0;
-  if (nt_call_has_block_arg(nt, id)) {
+  /* (a Struct's given a proc, which has no constructor taking one (ctor_init_proc_form): the body spliced as for a
+     literal, its yields calling the proc, as a spliced super's do with `super(&pr)` (ctor_struct_proc_block). It
+     was refused, `S.new(1, &pr)`) */
+  int fwd_block = 0, proc_blk = -1;
+  if (ctor_struct_proc_block(c, id, ci)) { proc_blk = block; block = -1; }
+  else if (nt_call_has_block_arg(nt, id)) {
     /* `&b` naming the inlined method's block parameter (or an anonymous `&`)
        is its caller's block, or none when the caller gave none: then this is
        the no-block construction, as `&nil` is. Any other proc is known only at
@@ -260,6 +284,19 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (!is_scalar_ret(lv->type)) return 0;
   }
 
+  /* the proc a Struct's body yields to, held in a rooted temp (proc_blk) */
+  char proc_ref[32] = "";
+  if (proc_blk >= 0) {
+    Buf pb; memset(&pb, 0, sizeof pb);
+    const char *fwd = forwarded_real_proc(proc_blk, resolve_forwarded_block(c, proc_blk));
+    if (fwd) buf_puts(&pb, fwd);
+    else emit_forwarded_proc_arg(c, proc_blk, &pb);
+    int tp = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p ? pb.p : "NULL", tp);
+    free(pb.p);
+    snprintf(proc_ref, sizeof proc_ref, "_t%d", tp);
+  }
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -298,6 +335,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   g_block_id = fwd_block ? saved_block : block;
   g_block_nren = fwd_block ? saved_bnren : saved_nren;
   g_block_param_name = m->blk_param;
+  if (proc_blk >= 0) {
+    g_yield_proc_ref = proc_ref;
+    g_yield_slot_ty = TY_UNKNOWN;
+    g_yield_slot_handle = 0;
+    g_current_scope_is_lowered = 0;
+  }
   /* a literal block's `return` leaves the method it is written in, which
      may itself be spliced into its caller (its `_yretN` funnel) */
   BlockRetHome saved_brh = block_ret_home_enter(g_block_id, saved_block);
@@ -410,7 +453,14 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (L.gather) {
     RenPark park = ren_park(saved_nren);
     CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
+    /* (inside the splice, as the keyword hash above is: the arguments that ran first are temps of the splice, which
+       the gather reads; written ahead of it, it read them before their declaration, `k.new(*f, y: g)`) */
+    Buf gb; memset(&gb, 0, sizeof gb);
+    CgPre sv_gpre = cg_pre_enter(&gb, din);
     gather_tmp = emit_splat_gather(c, m, argv2, &L);
+    cg_pre_leave(sv_gpre);
+    buf_puts(b, gb.p ? gb.p : "");
+    free(gb.p);
     cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
   }
@@ -15137,9 +15187,20 @@ static int ctor_block_by_proc(Compiler *c, int id, int ci) {
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && ctor_init_proc_form(c, ci) >= 0;
 }
 
+/* Does call id's `&b` forward the block of a body spliced around it, whose caller gave none (no literal, no real
+   proc: resolve_forwarded_block, forwarded_real_proc)? Then the call passes no block, as `&nil` does. */
+static int ctor_block_forwards_none(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int rb = resolve_forwarded_block(c, blk);
+  return rb < 0 && !forwarded_real_proc(blk, rb);
+}
+
 int ctor_block_arm_refused(Compiler *c, int id, int ci) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0 || ctor_block_spliceable(c, id)) return 0;
+  /* (nor a `&b` that forwards no block: `def build(k, *a, &b) = k.new(*a, &b)` spliced at `build(Pt, 1)`) */
+  if (ctor_block_forwards_none(c, id)) return 0;
   /* (`&nil` passes no block, as ctor_block_inline_entry reads it) */
   if (nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_ref(c->nt, blk, "expression") >= 0 &&
       nt_kind(c->nt, nt_ref(c->nt, blk, "expression")) == NK_NilNode) return 0;
@@ -15147,7 +15208,7 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
   /* (a class whose own `self.new` the call reaches takes the block there: its arm is the user dispatch's) */
   if (cplan_user_new(c, id, ci) >= 0) return 0;
   int im = cplan_new_arm_initialize(c, id, ci);
-  return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci);
+  return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci) && !ctor_struct_proc_block(c, id, ci);
 }
 
 /* The trailing block slot of a class's constructor: an initialize that keeps
@@ -15201,10 +15262,11 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      or `&nil` call splices it inline via emit_ctor_yield_inline. */
   /* A Struct's (or Data's) constructor only allocates: its members are set by the spliced body alone, so a
      blockless or `&nil` call splices it too, where the yield never runs. A block it would run is the site's, typed
-     for every class the arms build, not for this one's members: no arm, as before. */
+     for every class the arms build, not for this one's members: no arm, as before. A proc it yields to
+     (ctor_struct_proc_block) is the run's, called with the object as built: the splice takes it too. */
   int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
-  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode);
-  if (c->classes[ci].is_struct && !snone) return 0;
+  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode) || ctor_block_forwards_none(c, id);
+  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci)) return 0;
   int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};

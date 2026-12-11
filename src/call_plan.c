@@ -14571,13 +14571,17 @@ int cplan_target_reachable(Compiler *c, int call, int mi) {
   if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].is_cmethod || cplan_user_fresh(c, call).via != UC_POLY)
     return 1;
   int ncc = 0;
-  const PolyCand *ccs = comp_cmethod_candidates(c, c->scopes[mi].name, &ncc);
+  const char *name = comp_scope_user_name(&c->scopes[mi]);
+  const PolyCand *ccs = comp_cmethod_candidates(c, name, &ncc);
   /* and only a class this receiver can hold, as the dispatch arms it
      (poly_cls_value_reaches): `options.fetch(:protocol, "http").sub(...)`
      on a Hash of Strings never reaches `Params.sub`, though Params is a
-     value elsewhere (campfire's ActiveStorage::Current.base_url) */
+     value elsewhere (campfire's ActiveStorage::Current.base_url). The
+     candidate's method is the one its arm calls (cplan_cand_target): for a
+     name with versions, a version or the entry that dispatches them. */
   for (int i = 0; i < ncc; i++)
-    if (ccs[i].mi == mi && comp_class_may_be_value(c, ccs[i].cls) && poly_cls_value_reaches(c, call, ccs[i].cls))
+    if (comp_class_may_be_value(c, ccs[i].cls) && poly_cls_value_reaches(c, call, ccs[i].cls) &&
+        (ccs[i].mi == mi || cplan_cand_target(c, call, name, &ccs[i], CT_CMETHOD) == mi))
       return 1;
   return 0;
 }

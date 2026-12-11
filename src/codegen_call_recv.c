@@ -10260,6 +10260,61 @@ static int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
   return is_float;
 }
 
+/* Integer#chr(enc) on the sp_int r; also BG_CHR's arm for a receiver typed
+   Bignum whose value is a Fixnum */
+void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r) {
+  const NodeTable *nt = c->nt;
+  /* The encoding argument is resolved at compile time from the constant
+     path (Encoding values barely exist as runtime objects). UTF_8 encodes
+     the codepoint (1-4 bytes);
+     the single-byte encodings keep byte semantics. A dynamic or
+     unknown encoding is a loud reject, not a silent byte-truncation
+     (which is what this arm previously did for EVERY chr(enc)). */
+  const char *enm = NULL, *parnm = NULL;
+  NodeKind ek = nt_kind(nt, enc);
+  if (ek == NK_ConstantPathNode) {
+    enm = nt_str(nt, enc, "name");
+    int par = nt_ref(nt, enc, "parent");
+    parnm = (par >= 0 &&
+             nt_kind(nt, par) == NK_ConstantReadNode)
+            ? nt_str(nt, par, "name") : NULL;
+  }
+  /* a name as a string literal ('utf-8', "BINARY"), any case, as
+     Encoding.find reads it */
+  else if (ek == NK_StringNode) {
+    const char *sn = nt_str(nt, enc, "unescaped");
+    if (!sn) sn = nt_str(nt, enc, "content");
+    if (sn) {
+      static char up[32];
+      size_t k = 0;
+      for (; sn[k] && k < sizeof up - 1; k++)
+        up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k] == '-' ? '_' : sn[k];
+      up[k] = 0;
+      enm = up; parnm = "Encoding";
+    }
+  }
+  int is_enc = parnm && sp_streq(parnm, "Encoding") && enm;
+  if (is_enc && sp_streq(enm, "UTF_8"))
+    buf_printf(b, "sp_int_chr_utf8(%s)", r);
+  else if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY")))
+    buf_printf(b, "sp_int_chr_binary(%s)", r);
+  /* US-ASCII holds 0..127 only: a higher code is CRuby's RangeError */
+  else if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII")))
+    buf_printf(b, "sp_int_chr_ascii(%s)", r);
+  /* an encoding named in the source that spinel's Strings cannot be
+     (UTF-8 and ASCII-8BIT only) */
+  else if (ek == NK_ConstantPathNode || ek == NK_StringNode)
+    unsupported(c, id, "Integer#chr with a non-constant or unsupported encoding");
+  /* one computed at run time (an Encoding or a name): sp_int_chr_enc
+     resolves it as Encoding.find does */
+  else {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d_n = (%s); sp_RbVal _t%d = ", te, r, te);
+    emit_boxed(c, enc, b);
+    buf_printf(b, "; sp_int_chr_enc(_t%d_n, _t%d); })", te, te);
+  }
+}
+
 /* An Integer receiver's round(half:) and the rounding family, chr, [] / bit
    reads, and its division family: divmod, div, gcd / lcm, modulo,
    remainder, gcdlcm (emit_scalar_recv_arms's Integer chain; answers 1 when
@@ -10315,57 +10370,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
     }
     else { buf_printf(b, "sp_int_%s(%s, ", name, r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   }
-  else if (sp_streq(name, "chr") && argc == 1) {
-    /* Integer#chr(Encoding::X): the encoding argument is resolved at
-       compile time from the constant path (Encoding values barely exist
-       as runtime objects). UTF_8 encodes the codepoint (1-4 bytes);
-       the single-byte encodings keep byte semantics. A dynamic or
-       unknown encoding is a loud reject, not a silent byte-truncation
-       (which is what this arm previously did for EVERY chr(enc)). */
-    const char *enm = NULL, *parnm = NULL;
-    NodeKind ek = nt_kind(nt, argv[0]);
-    if (ek == NK_ConstantPathNode) {
-      enm = nt_str(nt, argv[0], "name");
-      int par = nt_ref(nt, argv[0], "parent");
-      parnm = (par >= 0 &&
-               nt_kind(nt, par) == NK_ConstantReadNode)
-              ? nt_str(nt, par, "name") : NULL;
-    }
-    /* a name as a string literal ('utf-8', "BINARY"), any case, as
-       Encoding.find reads it */
-    else if (ek == NK_StringNode) {
-      const char *sn = nt_str(nt, argv[0], "unescaped");
-      if (!sn) sn = nt_str(nt, argv[0], "content");
-      if (sn) {
-        static char up[32];
-        size_t k = 0;
-        for (; sn[k] && k < sizeof up - 1; k++)
-          up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k] == '-' ? '_' : sn[k];
-        up[k] = 0;
-        enm = up; parnm = "Encoding";
-      }
-    }
-    int is_enc = parnm && sp_streq(parnm, "Encoding") && enm;
-    if (is_enc && sp_streq(enm, "UTF_8"))
-      buf_printf(b, "sp_int_chr_utf8(%s)", r);
-    else if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY")))
-      buf_printf(b, "sp_int_chr_binary(%s)", r);
-    /* US-ASCII holds 0..127 only: a higher code is CRuby's RangeError */
-    else if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII")))
-      buf_printf(b, "sp_int_chr_ascii(%s)", r);
-    /* an encoding named in the source that spinel's Strings cannot be
-       (UTF-8 and ASCII-8BIT only) */
-    else if (ek == NK_ConstantPathNode || ek == NK_StringNode)
-      unsupported(c, id, "Integer#chr with a non-constant or unsupported encoding");
-    /* one computed at run time (an Encoding or a name): sp_int_chr_enc
-       resolves it as Encoding.find does */
-    else {
-      int te = ++g_tmp;
-      buf_printf(b, "({ sp_int _t%d_n = (%s); sp_RbVal _t%d = ", te, r, te);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, "; sp_int_chr_enc(_t%d_n, _t%d); })", te, te);
-    }
-  }
+  else if (sp_streq(name, "chr") && argc == 1) emit_int_chr_enc(c, id, b, argv[0], r);
   else if (sp_streq(name, "[]") && argc == 1 && repr_as_ty(c, argv[0]) == TY_RANGE) {
     /* bit-slice: n[lo..hi] extracts hi-lo+1 bits starting at lo; an
        endless range keeps everything above lo; a beginless range is 0 or

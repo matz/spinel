@@ -4852,6 +4852,12 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
      prelude counter initialised to 0. */
   struct { int kind; int block; int negate; int arg; int cnt; int lim; } ops[16];
   int nops = 0, cur = recv, lazy_src = -1;
+  /* each_with_index { } is each { } after a with_index stage */
+  if (is_each && sp_streq(tname, "each_with_index")) {
+    ops[0].kind = OP_WITHINDEX; ops[0].block = -1; ops[0].negate = 0;
+    ops[0].arg = -1; ops[0].cnt = -1; ops[0].lim = -1;
+    nops = 1;
+  }
   /* The chain may be held in a variable (`b = arr.lazy.map { }; b.first(2)`).
      Resolve a single-plain-write local back to the chain it was assigned so
      the pipeline fuses the same way the inline form does (#3012). */
@@ -5356,8 +5362,9 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     }
   }
   /* (each's block takes the item as the Lazy hands it, a with_index pair
-     packed in one value) */
-  if (is_each) emit_lazy_each_step(c, each_blk, vbuf, "0", g_indent + 1);
+     packed in one value; each_with_index's yields the pair as two values,
+     a lone |x| taking the item) */
+  if (is_each) emit_lazy_each_step(c, each_blk, vbuf, sp_streq(tname, "each_with_index") ? "SP_PAIR_EACH" : "0", g_indent + 1);
   else {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", tres, vbuf);
@@ -29671,13 +29678,15 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
            stage after it: those fuse only right ahead of the terminal, and
            over a finite source desugar_lazy_stateful_stage makes the chain
            eager; a source that may not end keeps it lazy) */
+        int made = 0;
         for (int up = id, d = 0; d < 16; d++) {
           int nx = -1;
           for (int k = 0; k < nt->count && nx < 0; k++)
             if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == up) nx = k;
           if (nx < 0) break;
           const char *xn = nt_str(nt, nx, "name");
-          if (xn && (sp_streq(xn, "each_slice") || sp_streq(xn, "each_cons"))) {
+          int xwin = xn && (sp_streq(xn, "each_slice") || sp_streq(xn, "each_cons"));
+          if (xwin && nt_ref(nt, nx, "block") < 0) {
             int nn = -1;
             for (int k = 0; k < nt->count && nn < 0; k++)
               if (nt_kind(nt, k) == NK_CallNode && nt_ref(nt, k, "receiver") == nx) nn = k;
@@ -29688,8 +29697,24 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
                                  "(see docs/limitations.md)");
             break;
           }
+          /* (a chain written in place forced by a call the pipeline does
+             not fuse is held nowhere: refused naming that call, past a
+             to_a the compiler added) */
+          if (xn && (!lazy_stage_name(xn) || xwin) && !(is_with_index_alias(xn) && nt_ref(nt, nx, "block") < 0) &&
+              !nt_int(nt, nx, "made_to_a", 0)) {
+            char lmsg[320];
+            snprintf(lmsg, sizeof lmsg, "a lazy chain forced by `%s` (an Enumerator::Lazy is fused into "
+                                        "the call that forces it: first, to_a, force, or each { } or "
+                                        "each_with_index { } after a stage such as map or select)", xn);
+            unsupported(c, nx, lmsg);
+          }
+          made |= nt_int(nt, nx, "made_to_a", 0);
           up = nx;
         }
+        if (made)
+          unsupported(c, id, "a lazy chain forced by a call it is not fused into (an Enumerator::Lazy is "
+                             "fused into the call that forces it: first, to_a, force, or each { } or "
+                             "each_with_index { } after a stage such as map or select)");
         unsupported(c, id, "a lazy chain held in an instance, class or global variable or a "
                            "constant (an Enumerator::Lazy is fused into the call that forces it; "
                            "keep the chain in a local or force it where it is built)");

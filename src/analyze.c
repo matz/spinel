@@ -14614,7 +14614,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
         if (!cn) break;
         int cb = nt_ref(nt, call, "block"), cac = 0;
         { int ar = nt_ref(nt, call, "arguments"); if (ar >= 0) nt_arr(nt, ar, "arguments", &cac); }
-        if (sp_streq(cn, "each")) {
+        if (sp_streq(cn, "each") || (sp_streq(cn, "each_with_index") && cb >= 0)) {
           fuses = cb >= 0 && nt_kind(nt, cb) == NK_BlockNode && cac == 0 && up != id;
           break;
         }

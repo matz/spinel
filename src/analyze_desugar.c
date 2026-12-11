@@ -24136,7 +24136,7 @@ void refuse_cond_core_mixins(Compiler *c) {
 }
 /* The implicit-conversion hooks (to_a, to_ary, to_str, to_hash, to_proc)
    the program defines in a reopened builtin class or module, as pairs of
-   the class's name and the hook's, noted by analyze_cond_reopens_and_hooks
+   the class's name and the hook's, noted by analyze_cond_def_groups
    for refuse_conv_hook_sites */
 static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", NULL };
 static char (*chk_pairs)[2][32];
@@ -24439,56 +24439,115 @@ void refuse_conv_hook_sites(Compiler *c) {
   }
   refuse_to_str_takers(c);
 }
-/* Non-dispatcher metadata gathered over conditional class reopenings and
-   conversion hooks before conditional-def lowering: stamps `cond_reopen` for
-   the load record (elab_child), refuses conditional builtin `to_ary` defs,
-   collects conditional core mixins for refuse_cond_core_mixins, and records
-   redefined conversion hooks for refuse_conv_hook_sites. */
-void analyze_cond_reopens_and_hooks(Compiler *c) {
+/* A name's defs under a condition, formed once (cdef_form_groups) ahead of any lowering: how many (ng, in g, their
+   entries of v in gi), one that has a super or a visibility that differs (bad), one that forwards a block or yields
+   (blk), the one arity they share or -1, whether they are all the same (same), where the group ends in v (jend),
+   whether the lowering leaves it to the load record (left: 1, or 2 for a lone def another method answers), the
+   name (base), the group's first def (d0), and where its entries start in CondGroups.g and .gi (off) */
+typedef struct { int ng, bad, blk, ar, same, jend, left, d0, off; char *base; } CdefGroup;
+/* The groups of the program's conditional defs, and the entries they index, kept from the pass that forms them
+   (analyze_cond_def_groups) to the lowering (desugar_conditional_defs) */
+struct CondGroups { CondDef *v; int nv; CondDef *g; int *gi; CdefGroup *grp; int ngrp; };
+/* The group of conditional defs of name base that starts at v[i] (in the same class body and file, up to a plain
+   def of the name in a reopen after the last one under a condition: that def is a new version of its own, which
+   the dispatcher, placed at the group, does not stand in for; an alias of the name made between them holds the
+   group's), moved out of v (def -1) into g (and gi) */
+static CdefGroup cdef_take_group(const NodeTable *nt, CondDef *v, int n, int i, char *base, CondDef *g, int *gi) {
+  int d0 = v[i].def;
+  CdefGroup r = { 0, 0, 0, cdef_arity(nt, d0), 1, n, 0, d0, 0, base };
+  int jend = n, jl = -1;
+  for (int j = n - 1; j >= i && jl < 0; j--)
+    if (v[j].def >= 0 && v[j].cond && v[j].cm == v[i].cm && !strcmp(v[j].path, v[i].path) &&
+        sp_streq(nt_str(nt, v[j].def, "name"), base)) jl = j;
+  for (int j = jl + 1; j < n && jend == n; j++)
+    if (v[j].def >= 0 && v[j].cls != v[jl].cls && v[j].cm == v[i].cm && !strcmp(v[j].path, v[i].path) &&
+        sp_streq(nt_str(nt, v[j].def, "name"), base)) jend = j;
+  for (int j = 0; j < jend; j++) {
+    if (v[j].def < 0 || v[j].cm != v[i].cm || strcmp(v[j].path, v[i].path) ||
+        !sp_streq(nt_str(nt, v[j].def, "name"), base)) continue;
+    r.bad |= subtree_has_super(nt, v[j].def);
+    r.blk |= fwd_subtree_uses_yield_or_block(nt, v[j].def);
+    r.bad |= !sp_streq(v[j].vis, v[i].vis);
+    if (cdef_arity(nt, v[j].def) != r.ar) r.ar = -1;
+    r.same &= cdef_same(nt, v[j].def, d0);
+    gi[r.ng] = j;
+    g[r.ng++] = v[j];
+    v[j].def = -1;
+  }
+  r.jend = jend;
+  return r;
+}
+/* Is the lone def d0 of base (in the class body g0 is in) one another method answers, so that the lowering leaves
+   it to the load record? A Kernel row's name, respond_to_missing?, answers behind an instance-side def in a class
+   or module body only; where the class has no Kernel, NoMethodError does, which the record tells once it holds
+   the class's chain (ver_named_kind). An instance method of the builtin class the body reopens,
+   `class Array; if c; def size`, has Array's own size for its else */
+static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g0, const char *base, int d0) {
+  return cdef_name_inherited(nt, base, d0) ||
+         (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
+                                      cdef_builtin_reopen_answers(c, g0->cls, base)));
+}
+/* Forms the groups of v into c->cond_groups, which takes v, and decides which the lowering leaves to the load
+   record: a lone def in a class a condition defines, and one another method answers, is marked cond_lone (what
+   the record's entry cannot answer for it is refused: ver_named_one, ver_refl_named). The answers read the tree
+   as the program wrote it: the lowering of an earlier group renames its arms and adds a dispatcher def of the
+   name, so a def of the name stays another def of it either way. An `alias_method` in an earlier group's arm is
+   read before the lowering renames its target, which matters only for a call refused at that site */
+static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
+  struct CondGroups *cg = sp_xmalloc(sizeof *cg);
+  *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
+  cg->g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));   /* (the groups partition the defs of v: each takes its next ng slots) */
+  cg->gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int used = 0;
+  for (int i = 0; i < n; i++) {
+    if (v[i].def < 0 || !v[i].cond) continue;
+    cg->grp = sp_xrealloc(cg->grp, sizeof(CdefGroup) * (size_t)(cg->ngrp + 1));
+    CdefGroup *r = &cg->grp[cg->ngrp++];
+    *r = cdef_take_group(nt, v, n, i, sp_xstrdup(nt_str(nt, v[i].def, "name")), cg->g + used, cg->gi + used);
+    r->off = used;
+    used += r->ng;
+    const CondDef *g0 = &cg->g[r->off];
+    r->left = g0->cls == -2 || (r->ng == 1 && !g0->here);
+    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, r->base, r->d0)) r->left = 2;
+    if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
+  }
+  c->cond_groups = cg;
+}
+static void cdef_free_groups(struct CondGroups *cg) {
+  for (int i = 0; i < cg->ngrp; i++) free(cg->grp[i].base);
+  free(cg->grp);
+  free(cg->g);
+  free(cg->gi);
+  cdef_free_vec(cg->v, cg->nv);
+  free(cg);
+}
+/* What is read of the program's conditional defs ahead of their lowering, in one collection of them: stamps
+   `cond_reopen` for the load record (elab_child), refuses conditional builtin `to_ary` defs, collects conditional
+   core mixins for refuse_cond_core_mixins, records redefined conversion hooks for refuse_conv_hook_sites, and forms
+   the groups of defs of one name (cdef_form_groups), marking `cond_lone` on a lone def left to the load record,
+   for desugar_conditional_defs to lower. */
+void analyze_cond_def_groups(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0;
   cdef_collect(c, nt, 1, &v, &n);
   cdef_refuse_no_use(c, nt, v, n);
   cdef_note_conv_hooks(c, nt, v, n);
-  cdef_free_vec(v, n);
+  cdef_form_groups(c, nt, v, n);
 }
 int desugar_conditional_defs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  CondDef *v = NULL;
-  int n = 0, serial = 0, groups = 0;
+  struct CondGroups *cg = c->cond_groups;
+  if (!cg) return 0;   /* (no groups: nothing to lower) */
+  CondDef *v = cg->v;
+  int serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines */
   int nlone = 0;
-  cdef_collect(c, nt, 0, &v, &n);
-  CondDef *g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));
-  int *gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
-  for (int i = 0; i < n; i++) {
-    if (v[i].def < 0 || !v[i].cond) continue;
-    char *base = sp_xstrdup(nt_str(nt, v[i].def, "name"));
-    int ng = 0, bad = 0, blk = 0, same = 1, d0 = v[i].def, ar = cdef_arity(nt, d0);
-    /* the group ends before a plain def of the name in a reopen after its
-       last def under a condition: that def is a new version of its own,
-       which the dispatcher, placed at the group, does not stand in for (an
-       alias of the name made between them holds the group's) */
-    int jend = n, jl = -1;
-    for (int j = n - 1; j >= i && jl < 0; j--)
-      if (v[j].def >= 0 && v[j].cond && v[j].cm == v[i].cm && !strcmp(v[j].path, v[i].path) &&
-          sp_streq(nt_str(nt, v[j].def, "name"), base)) jl = j;
-    for (int j = jl + 1; j < n && jend == n; j++)
-      if (v[j].def >= 0 && v[j].cls != v[jl].cls && v[j].cm == v[i].cm && !strcmp(v[j].path, v[i].path) &&
-          sp_streq(nt_str(nt, v[j].def, "name"), base)) jend = j;
-    for (int j = 0; j < jend; j++) {
-      if (v[j].def < 0 || v[j].cm != v[i].cm || strcmp(v[j].path, v[i].path) ||
-          !sp_streq(nt_str(nt, v[j].def, "name"), base)) continue;
-      bad |= subtree_has_super(nt, v[j].def);
-      blk |= fwd_subtree_uses_yield_or_block(nt, v[j].def);
-      bad |= !sp_streq(v[j].vis, v[i].vis);
-      if (cdef_arity(nt, v[j].def) != ar) ar = -1;
-      same &= cdef_same(nt, v[j].def, d0);
-      gi[ng] = j;
-      g[ng++] = v[j];
-      v[j].def = -1;
-    }
+  for (int gx = 0; gx < cg->ngrp; gx++) {
+    CdefGroup *r = &cg->grp[gx];
+    CondDef *g = cg->g + r->off;
+    int *gi = cg->gi + r->off, ng = r->ng, bad = r->bad, blk = r->blk, same = r->same, ar = r->ar, jend = r->jend;
+    const char *base = r->base;
     /* one def under a run-time condition is the same choice with no other
        arm: it answers only once its branch has run. Only for a name nothing
        else can answer -- no other def of it, no builtin Object, Kernel or
@@ -24501,18 +24560,9 @@ int desugar_conditional_defs(Compiler *c) {
        lowering would want the name the class does not have yet), are left
        to the load record: the open history's entry runs what answers when
        the branch did not run (ver_named_else). Such a lone def under an
-       `if` of its body is marked cond_lone: what the entry cannot answer
-       for it is refused (ver_named_one, ver_refl_named) */
-    int left = g[0].cls == -2 || (ng == 1 && !g[0].here);
-    /* (a Kernel row's name, respond_to_missing?, answers behind an instance-side def in a class or module body only; where the class has no Kernel, NoMethodError does, which the record tells once it holds the class's chain: ver_named_kind) */
-    if (!left && ng == 1 && (cdef_name_inherited(nt, base, d0) ||
-        (g[0].cls >= 0 && !g[0].cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base))))) left = 2;
-    /* (...and an instance method of the builtin class the body reopens:
-       `class Array; if c; def size`, whose else is Array's own size) */
-    if (!left && ng == 1 && g[0].cls >= 0 && !g[0].cm && cdef_builtin_reopen_answers(c, g[0].cls, base)) left = 2;
-    if (ng == 1 && g[0].here && (g[0].cls == -2 || left == 2)) nt_node_set_int(nt, d0, "cond_lone", 1);
-    if (left) { free(base); continue; }
-    if (bad || (ng >= 2 && same)) { free(base); continue; }
+       `if` of its body is marked cond_lone (cdef_form_groups) */
+    if (r->left) continue;
+    if (bad || (ng >= 2 && same)) continue;
     if (ng == 1) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lone[nlone++] = sp_xstrdup(base);
@@ -24612,11 +24662,9 @@ int desugar_conditional_defs(Compiler *c) {
       c->ncond_lone_disp++;
     cdef_insert_after(nt, g[ng - 1].tst, g[ng - 1].top, *g[0].vis ? fwd_new_call(nt, -1, g[0].vis, def) : def);
     serial += ng;
-    free(base);
   }
-  cdef_free_vec(v, n);
-  free(g);
-  free(gi);
+  cdef_free_groups(cg);
+  c->cond_groups = NULL;
   if (nlone) cdef_refuse_reflection(nt, (const char *const *)lone, nlone);
   for (int i = 0; i < nlone; i++) free(lone[i]);
   free(lone);

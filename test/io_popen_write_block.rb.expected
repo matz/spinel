@@ -19,6 +19,7 @@ Errno::ENOENT
 "wrong exec redirect action"
 "wrong exec redirect symbol: bogus"
 "wrong exec redirect symbol: bogus"
+"string contains null byte"
 0
 c3a9
 #<Encoding:BINARY (ASCII-8BIT)>

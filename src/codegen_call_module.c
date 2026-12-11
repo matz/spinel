@@ -297,7 +297,10 @@ typedef struct {
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
 static void emit_perm_expr(Compiler *c, int n, Buf *b) {
-  if (yield_site_type(c, n) == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, n, b); buf_puts(b, ")"); }
+  TyKind t = yield_site_type(c, n);
+  if (t == TY_POLY) { buf_puts(b, "sp_poly_arg_perm("); emit_expr(c, n, b); buf_puts(b, ")"); }
+  /* (one of another kind -- a String -- is CRuby's TypeError, as a boxed one's is) */
+  else if (t != TY_INT && t != TY_NIL) { buf_puts(b, "sp_poly_arg_perm("); emit_boxed(c, n, b); buf_puts(b, ")"); }
   else emit_oint_expr(c, n, TY_INT, b);
 }
 

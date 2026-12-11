@@ -5461,7 +5461,7 @@ static int if_expr_arm_known(Compiler *c, int pred, int paired) {
   int df = comp_defined_guard_false(c, pred);
   int dt = df ? 0 : comp_defined_guard_true(c, pred);
   int known = df ? 0 : (dt ? 1 : static_isa_cond(c, pred));
-  if (known < 0 && !df && !dt) known = static_respond_to_cond(c, pred);
+  if (known < 0 && !df && !dt) known = cplan_static_respond_to_cond(c, pred);
   if (known < 0 && !df && !dt && paired) known = static_block_given_cond(c, pred);
   return known;
 }

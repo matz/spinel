@@ -35,6 +35,9 @@ module FxKernel
 
     def with_n(k = 1, &blk) = blk.call(@n + k)
 
+    # a Proc that a script passes as a plain argument: the kernel calls it
+    def apply(pr, v) = pr.call(v)
+
     # a yield under an ensure clause, which a jump out of the block runs
     def guarded
       yield @n

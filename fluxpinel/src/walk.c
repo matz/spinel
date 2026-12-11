@@ -1087,6 +1087,54 @@ static void fx_proc_scan(void *p) {
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step) sp_gc_mark(b->ctx);
 }
 
+/* The call of a Proc from the runtime or from native code, under the walker
+   lock: the call of Proc#call, with the keywords of the caller when its
+   last argument is keywords (kw is 2, _sp_proc_kwpos). A jump that the
+   call leaves pending goes to *ctl. */
+static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, FxCtl *ctl) {
+  L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
+  sp_RbVal r = fx_yield_xb(&p->b, argc, argv, NULL);
+  *ctl = L.ctl;
+  L.ctl = FX_CTL_NONE;
+  return r;
+}
+
+/* The fn of each Proc of Fluxpinel (cap is the Proc). The runtime and
+   native code call a Proc through its fn (sp_proc_call): native code that
+   gets a Proc of a script as a plain argument and calls it comes here. The
+   arguments are in the boxed channel of the call (sp_proc_arg), and the
+   answer goes back in it (sp_proc_ret_set), as the fn of a Proc that a
+   host makes does. The caller holds the walker lock (a function of the
+   runtime that walker code called) or does not (native code).
+
+   A break or a return of a Proc that is no lambda would leave the frames
+   of the caller, and the call has no scope to land in: LocalJumpError.
+   CRuby raises the same for the break, and for the return of a Proc whose
+   method has ended. A block that a call passes has a scope (host.c). */
+static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
+  (void)args;
+  SP_GC_SAVE();
+  FxProc *p = (FxProc *)cap;
+  SP_GC_ROOT(p);
+  const int kw = _sp_proc_kwpos;
+  _sp_proc_kwpos = 0;
+  /* the channel of the arguments serves the next call of a Proc too */
+  sp_RbVal argv[SP_PROC_ARG_SLOTS];
+  int n = argc > SP_PROC_ARG_SLOTS ? SP_PROC_ARG_SLOTS : (int)argc;
+  for (int i = 0; i < n; i++) {
+    argv[i] = sp_proc_arg(i);
+    _sp_gc_root_push((void **)((uintptr_t)&argv[i] | (uintptr_t)1));
+  }
+  sp_RbVal r = sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  FxCtl ctl = FX_CTL_NONE;
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, &ctl));
+  if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
+  if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
+  sp_proc_ret_set(r);
+  return 0;
+}
+
 /* A Proc value for a block. A block that a Proc carries answers that Proc.
    The Proc can outlive the scope of the block, so its home frame moves to
    the heap. */
@@ -1095,6 +1143,8 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
   /* the env of a home on the C stack stays a root of that frame here */
   FxFrame *home = b->node && fx_frame_live(b) ? fx_frame_heap(b->home) : b->home;
   FxProc *p = (FxProc *)sp_gc_alloc(sizeof *p, NULL, fx_proc_scan);
+  p->p.fn = (void *)fx_proc_fn;
+  p->p.cap = p;
   p->p.lambda_p = b->lambda ? TRUE : FALSE;
   p->b = *b;
   p->b.home = home;

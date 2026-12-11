@@ -56,3 +56,26 @@ class K
   end
 end
 p [K.new.run {}, K.new.run]
+
+# the block parameter the rewrite adds is no parameter of the program's;
+# an anonymous & keeps its reflection entry and still forwards the block
+def no_param
+  proc { block_given? }
+end
+p method(:no_param).parameters
+
+def g_fwd
+  block_given?
+end
+def anon(&)
+  pr = proc { block_given? }
+  [pr.call, g_fwd(&)]
+end
+p [anon {}, anon]
+p method(:anon).parameters
+
+def anon_yield(&)
+  pr = proc { yield 5 }
+  [pr.call, g_fwd(&)]
+end
+p anon_yield { |x| x + 1 }

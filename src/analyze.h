@@ -1152,6 +1152,12 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
+   with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
+   builtin binds its literal block's `return` (block_return_binder_names, as
+   elab_names_method reads them): such a call's block may be one a method of
+   the program's yields, a proc's, which binds none */
+unsigned elab_return_jumps(Compiler *c);
 /* adds a method the compiler makes for the program to that set */
 void elab_names_add(Compiler *c, const char *name);
 /* the bodies cls runs, in the order they run, each as the tree has it now
@@ -1688,10 +1694,6 @@ int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end unty
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
-/* True if `node` (a block body / statements subtree) contains a top-level
-   `break` that binds to the enclosing block -- i.e. not captured by a nested
-   loop or block-bearing call. */
-int block_has_top_break(Compiler *c, int node);
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
 int loop_has_valued_break(Compiler *c, int root);
 int loop_answers_nil(Compiler *c, int v);

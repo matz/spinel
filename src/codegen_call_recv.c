@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"
+#include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt);
@@ -25,27 +26,32 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
    where the call's consumer takes the oint, raise_tail_value_c's otherwise */
 static const char *raise_tail_c(Compiler *c, int id, TyKind t) { return oint_kind(t) && repr_opt_producer(c, id) ? oint_nil(t) : raise_tail_value_c(c, t); }
 
-/* The value of the block a `fetch` or `delete` runs when it finds nothing, as
-   `({ bind; leading statements; setup; value; })`. `bind` sets the block's
-   parameter to what the call was given, and has to run before the block's own
-   expression: an array or hash literal in it builds its elements in `setup`,
-   which lands in g_pre, ahead of the whole call, unless it is captured here
-   -- there the parameter was still unset, so `{ |k| [k] }` held nil.
-   `lead_always` 0 (`delete`) leaves the leading statements out of a block
-   that has a `next`: spliced here, that `next` would be a C `continue`, which
-   is not a loop's. */
-static void emit_fallback_block_value(Compiler *c, int body, const char *bind,
-                                      int boxed, const char *empty, int lead_always, Buf *b) {
+static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b);
+/* The value of the block blk a `fetch` or `delete` runs when it finds
+   nothing, as `({ bind; leading statements; setup; value; })`, in a slot of
+   kind vt (nil, or vt's default, for an empty body; `boxed` boxes the
+   value). `bind` sets the block's parameter to what the call was given, and
+   has to run before the block's own expression: an array or hash literal in
+   it builds its elements in `setup`, which lands in g_pre, ahead of the
+   whole call, unless it is captured here -- there the parameter was still
+   unset, so `{ |k| [k] }` held nil. A body with a `next` of its own answers
+   through the slot emit_blk_value_via_next keeps, the whole body run:
+   spliced here, that `next` would be a C `continue`, which is not a
+   loop's. */
+static void emit_fallback_block_value(Compiler *c, int blk, const char *bind, int boxed, TyKind vt, Buf *b) {
+  int body = nt_ref(c->nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
+  const char *empty = vt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, vt);
   buf_puts(b, "({ ");
   if (bind) buf_puts(b, bind);
-  int lead = 1;
-  if (!lead_always)
-    for (int k = 0; k < bn; k++) if (subtree_has_own_next(c->nt, bb[k])) lead = 0;
-  emit_block_lead(c, body, lead ? bn - 1 : 0, b, 0);
+  if (emit_blk_value_via_next(c, blk, vt, b)) {
+    buf_puts(b, "; })");
+    return;
+  }
+  emit_block_lead(c, body, bn - 1, b, 0);
   /* a block that ends in `return` leaves the method there: the return is
      a statement, and the value after it is never read */
-  if (lead && bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
+  if (bn > 0 && nt_kind(c->nt, bb[bn - 1]) == NK_ReturnNode) {
     emit_stmt(c, bb[bn - 1], b, 0);
     buf_printf(b, "%s; })", empty);
     return;
@@ -1234,7 +1240,6 @@ static void emit_merge_blk_param(Compiler *c, int blk, const char *pn, TyKind vt
   buf_puts(b, ";");
 }
 
-static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b);
 /* The runtime function that reads a String-keyed Hash of other values as
    the String-to-String replacement Hash sub/gsub take (each value's to_s),
    or NULL for a Hash kind that needs none or cannot be one */
@@ -3345,7 +3350,7 @@ else {
         Buf nbind; memset(&nbind, 0, sizeof nbind);
         if (dp0 && block_param_is_boxed(c, dblk, id, dp0)) { buf_printf(&nbind, "lv_%s = ", rename_local(dp0)); emit_boxed(c, argv[0], &nbind); buf_puts(&nbind, "; "); }
         else { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
-        emit_fallback_block_value(c, dbody, nbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dblk, nbind.p, 1, TY_POLY, b);
         free(nbind.p);
         buf_puts(b, "; })");
         { *out = 1; return 1; }
@@ -3405,7 +3410,7 @@ else {
           emit_expr(c, argv[0], b);
           buf_printf(b, ")); _t%d ? SP_SEBOX(_t%d) : ", tdr, tdr);
         }
-        emit_fallback_block_value(c, dbody, dpbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dblk, dpbind.p, 1, TY_POLY, b);
         free(dpbind.p);
         buf_puts(b, "; })");
         if (held[0]) buf_puts(b, "; })");
@@ -4051,7 +4056,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "sp_PolyArray_push(_t%d, ", to);
         /* Build the fallback value after binding the missing index; its
            literal setup must stay inside this out-of-range branch. */
-        emit_fallback_block_value(c, fbody, bind.p, 1, "sp_box_nil()", 1, b);
+        emit_fallback_block_value(c, fblk, bind.p, 1, TY_POLY, b);
         buf_puts(b, "); }\nelse { ");
         }
         free(bind.p);
@@ -4532,7 +4537,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
         const char *pp0 = block_param_name(c, dblk, 0);
         if (pp0 && block_param_is_boxed(c, dblk, id, pp0)) buf_printf(&pbind, "lv_%s = _t%d; ", rename_local(pp0), tdn);
         buf_printf(b, " _t%d.tag != SP_TAG_NIL ? _t%d : ", tdr, tdr);
-        emit_fallback_block_value(c, dbody, pbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, dblk, pbind.p, 1, TY_POLY, b);
         free(pbind.p);
         buf_puts(b, "; })");
         if (ch) buf_puts(b, "; })");
@@ -6650,7 +6655,7 @@ static int hash_lit_empty(const NodeTable *nt, int n) {
    Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body with no
    next, which the caller reads as leading statements and a tail. */
 static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b) {
-  if (!fold_body_has_next(c, nt_ref(c->nt, blk, "body"))) return 0;
+  if (vp_first_jump(c->nt, nt_ref(c->nt, blk, "body"), VJ_NEXT) < 0) return 0;
   int t = ++g_tmp;
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", t);
   /* (one representation: a String value of either face is held as the handle) */
@@ -6728,7 +6733,7 @@ static void emit_merge_blk_store(Compiler *c, int blk, TyKind rt, const char *hn
 static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   const NodeTable *nt = c->nt;
   int bbody = nt_ref(nt, blk, "body");
-  if (fold_body_has_next(c, bbody)) {
+  if (vp_first_jump(c->nt, bbody, VJ_NEXT) >= 0) {
     buf_printf(b, "%s(", oint_of(vt)); emit_blk_value_as(c, blk, vt, b); buf_puts(b, ")");
     return;
   }
@@ -7754,24 +7759,8 @@ else {
           Buf fbind; memset(&fbind, 0, sizeof fbind);
           if (okf) emit_fetch_blk_okey_param(c, blk, tb, tk, &fbind);
           else emit_fetch_blk_param(c, id, blk, ty_hash_key(rt), tk, &fbind);  /* fetch yields the key */
-          {
-            /* a valued `next` in the block answers through a destination
-               temporary, after the key is bound */
-            Buf fv; memset(&fv, 0, sizeof fv);
-            if (emit_blk_value_via_next(c, blk, (vt == TY_POLY || mismatch) ? TY_POLY : vt, &fv)) {
-              buf_puts(b, "({ ");
-              buf_drain_to(&fbind, b);
-              buf_puts(b, fv.p ? fv.p : "");
-              buf_puts(b, "; })");
-              free(fv.p);
-              buf_puts(b, fvo ? "); })" : "; })");
-              return 1;
-            }
-            free(fv.p);
-          }
-          emit_fallback_block_value(c, bbody, fbind.p,
-                                    (vt == TY_POLY || mismatch) && bvt != TY_POLY,
-                                    (vt == TY_POLY || mismatch) ? "sp_box_nil()" : default_value_from_compiler(c, vt), 1, b);
+          emit_fallback_block_value(c, blk, fbind.p, (vt == TY_POLY || mismatch) && bvt != TY_POLY,
+                                    (vt == TY_POLY || mismatch) ? TY_POLY : vt, b);
           free(fbind.p);
           buf_puts(b, fvo ? "); })" : "; })");
           return 1;
@@ -8475,7 +8464,7 @@ else {
           buf_puts(&dbind, "; ");
         }
         buf_printf(b, " _t%d = ", tvv);
-        emit_fallback_block_value(c, hdb, dbind.p, 1, "sp_box_nil()", 0, b);
+        emit_fallback_block_value(c, hd_blk, dbind.p, 1, TY_POLY, b);
         free(dbind.p);
         buf_puts(b, "; }");
         buf_printf(b, " _t%d; })", tvv);

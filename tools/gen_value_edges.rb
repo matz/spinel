@@ -24,8 +24,10 @@
 # arms of the downward step, and the same entries read the other way (is a
 # child one of the value fields) into src/value_pos_edges.inc, the arms of the
 # upward one. The `hand` entries are written in value_pos.c; --check demands a
-# `case NK_<kind>:` there for each, and one in vp_up_hand unless the entry says
-# `up: climb` or `up: write`.
+# `case NK_<kind>:` for each in the downward dispatch (vp_step and
+# vp_write_kind), and one in vp_up_hand unless the entry says `up: climb` or
+# `up: write`. The file's other switches over node kinds (the jump-target
+# fact's) answer other questions and are not read.
 
 require "yaml"
 require "optparse"
@@ -270,10 +272,20 @@ def iterator_code
   src.gsub(%r{/\*.*?\*/}m, "").gsub(%r{//[^\n]*}, "")
 end
 
+# The functions of value_pos.c that dispatch the downward step's hand arms:
+# vp_step's switch, and the write kinds it hands to vp_write_kind
+DOWN_DISPATCH = %w[vp_step vp_write_kind].freeze
+
+# The text of function `name` in code, from its definition's first line to
+# its closing brace ("" when there is none)
+def function_code(code, name)
+  at = code =~ /^[A-Za-z][^\n;(]*\b#{Regexp.escape(name)}\([^;{]*\)\s*\{/
+  fin = at && code.index("\n}\n", at)
+  at && fin ? code[at..fin] : ""
+end
+
 def up_hand_code(code)
-  up_at = code.index("static int vp_up_hand(")
-  up_end = up_at && code.index("\n}\n", up_at)
-  up_at && up_end ? code[up_at..up_end] : ""
+  function_code(code, "vp_up_hand")
 end
 
 def check_field(kind, f, shape, prism, errors)
@@ -311,28 +323,32 @@ def check_node(kind, e, fields, prism, errors)
   errors << "#{kind}: link #{e[:link]} does not allow #{kind} itself" unless fields.dig(e[:link], :kinds)&.include?(kind)
 end
 
-# A hand entry stands for an arm in value_pos.c, and an arm there stands for a
-# hand entry: the `case NK_<kind>:` labels of its code (comments left out, the
-# generated arms are a file of their own) are exactly the `hand` kinds. A hand
-# arm for a kind the annotation generates would be a second label for it, and
-# one for a kind the annotation does not call hand an arm nothing checks.
+# A hand entry stands for an arm of the downward dispatch, and an arm there
+# stands for a hand entry: the `case NK_<kind>:` labels of DOWN_DISPATCH's
+# functions (comments left out, the generated arms are a file of their own)
+# are exactly the `hand` kinds. A hand arm for a kind the annotation
+# generates would be a second label for it, and one for a kind the
+# annotation does not call hand an arm nothing checks.
 def check_hand(nodes)
   code = iterator_code
+  errors = []
+  down = DOWN_DISPATCH.map do |f|
+    text = function_code(code, f)
+    errors << "src/value_pos.c has no #{f}, which dispatches the hand arms" if text.empty?
+    text
+  end.join
+  labels = down.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
   # vp_up_hand reads the hand kinds the other way: its labels are checked
   # apart from the downward ones
-  up_code = up_hand_code(code)
-  code = code.sub(up_code, "") unless up_code.empty?
-  labels = code.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
-  up_labels = up_code.scan(/\bcase\s+NK_(\w+)\s*:/).flatten
+  up_labels = up_hand_code(code).scan(/\bcase\s+NK_(\w+)\s*:/).flatten
   hand = nodes.select { |_, e| e[:role] == "hand" }.keys
-  errors = []
   (hand - labels).each { |k| errors << "#{k}: role `hand`, but src/value_pos.c has no `case NK_#{k}:`" }
   (labels - hand).each do |k|
     role = nodes.dig(k, :role)
     errors << (role ? "#{k}: has a hand-written `case NK_#{k}:` but its role is `#{role}`" :
                       "#{k}: has a hand-written `case NK_#{k}:` but is not a `hand` entry")
   end
-  errors << "src/value_pos.c repeats a case label" if labels.size != labels.uniq.size
+  errors << "#{DOWN_DISPATCH.join(' and ')} repeat a case label" if labels.size != labels.uniq.size
   # the upward arms: one in vp_up_hand for each hand kind, except where the
   # annotation says the climb or the write rule reads it
   by_rule = hand.select { |k| nodes[k][:up] }

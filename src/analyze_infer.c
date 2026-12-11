@@ -1182,39 +1182,27 @@ static void narrow_memo_put(uint64_t key, int val) {
   g_nmemo[slot].gen = g_narrow_gen; g_nmemo[slot].key = key; g_nmemo[slot].val = (signed char)val;
 }
 
-/* Unify the value type of every splice-bound break/next in `node` (break/next
-   inside a nested loop or block bind there, not to the splice). TY_UNKNOWN if
-   none carry a value. Mirrors codegen's ie_splice_value_ty so the inferred
-   instance_exec result type matches the slot codegen sizes. */
+/* Unify the value type of every break/next that leaves the spliced body
+   `node` (vp_each_jump: one of a nested loop or block binds there).
+   TY_UNKNOWN if none carry a value. Mirrors codegen's ie_splice_value_ty so
+   the inferred instance_exec result type matches the slot codegen sizes. */
+typedef struct { Compiler *c; TyKind ty; } IeJumpTy;
+static int ie_jump_ty(const NodeTable *nt, int jump, void *ud) {
+  IeJumpTy *jt = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  /* `next *x` delivers the splat-built ARRAY, not the element type that
+     infer_type reports for a SplatNode in an array literal; a bare `next`
+     yields nil (`[1,2].map { |v| next if v == 1; v }` is [nil, 2]), and so
+     does a bare `break`, which leaves a lambda with nil (#8277) */
+  TyKind s = an == 0 ? TY_NIL : nt_kind(nt, av[0]) == NK_SplatNode ? TY_POLY_ARRAY : infer_type(jt->c, av[0]);
+  if (s != TY_UNKNOWN) jt->ty = jt->ty == TY_UNKNOWN ? s : ty_unify(jt->ty, s);
+  return 0;
+}
 TyKind ie_block_break_next_ty(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_BreakNode || ty_k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an > 0) {
-      /* `next *x` delivers the splat-built ARRAY, not the element type that
-         infer_type reports for a SplatNode in an array literal. */
-      NodeKind ak = nt_kind(nt, av[0]);
-      if (ak == NK_SplatNode) return TY_POLY_ARRAY;
-      return infer_type(c, av[0]);
-    }
-    /* a bare `next` yields nil: `[1,2].map { |v| next if v == 1; v }` is [nil, 2];
-       so does a bare `break`, which leaves a lambda with nil (#8277) */
-    return TY_NIL;
-  }
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
-    TyKind s = ie_block_break_next_ty(c, ch);
-    if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s);
-  }
-  return r;
+  IeJumpTy jt = { c, TY_UNKNOWN };
+  vp_each_jump(c->nt, node, VJ_BREAK | VJ_NEXT, ie_jump_ty, &jt);
+  return jt.ty;
 }
 
 /* The array kind a `next <v>` arm hands a `then` block's value slot, joined
@@ -1226,34 +1214,29 @@ TyKind ie_block_break_next_ty(Compiler *c, int node) {
 static int then_array_kind_joins(TyKind t) {
   return t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY;
 }
-static TyKind then_next_array_ty(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an != 1) return TY_UNKNOWN;
-    NodeKind ak = nt_kind(nt, av[0]);
-    if (ak == NK_SplatNode) return TY_POLY_ARRAY;
-    if (ak == NK_ArrayNode) {
-      int en = 0; nt_arr(nt, av[0], "elements", &en);
-      if (en == 0) return TY_UNKNOWN;
-    }
-    TyKind t = infer_type(c, av[0]);
-    return then_array_kind_joins(t) ? t : TY_UNKNOWN;
+typedef struct { Compiler *c; TyKind ty; } ThenNextArray;
+static int then_next_array_add(const NodeTable *nt, int jump, void *ud) {
+  ThenNextArray *na = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  if (an != 1) return 0;
+  NodeKind ak = nt_kind(nt, av[0]);
+  TyKind t = ak == NK_SplatNode ? TY_POLY_ARRAY : TY_UNKNOWN;
+  if (ak == NK_ArrayNode) {
+    int en = 0; nt_arr(nt, av[0], "elements", &en);
+    if (en == 0) return 0;
   }
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
-    TyKind s = then_next_array_ty(c, ch);
-    if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN || r == s) ? s : TY_POLY_ARRAY;
+  if (t == TY_UNKNOWN) {
+    t = infer_type(na->c, av[0]);
+    if (!then_array_kind_joins(t)) return 0;
   }
-  return r;
+  na->ty = na->ty == TY_UNKNOWN || na->ty == t ? t : TY_POLY_ARRAY;
+  return 0;
+}
+static TyKind then_next_array_ty(Compiler *c, int body) {
+  ThenNextArray na = { c, TY_UNKNOWN };
+  vp_each_jump(c->nt, body, VJ_NEXT, then_next_array_add, &na);
+  return na.ty;
 }
 
 /* The value of a `then` block is its tail, widened to the poly array when a
@@ -1268,33 +1251,24 @@ static TyKind then_next_array_ty(Compiler *c, int node) {
    another scalar kind, or a bare `next`'s nil? Its value is the block's,
    so the slot boxes it. */
 /* (nil_fits: a bare `next`'s nil is the tail's own nil, an array's NULL) */
-static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil_fits);
-static int then_next_other_scalar(Compiler *c, int node, TyKind tail) {
-  return then_next_other_scalar_ex(c, node, tail, 0);
+typedef struct { Compiler *c; TyKind tail; int nil_fits; } ThenNextScalar;
+static int then_next_other_add(const NodeTable *nt, int jump, void *ud) {
+  ThenNextScalar *ns = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  TyKind t = an == 1 ? infer_type(ns->c, av[0]) : TY_NIL;
+  if (then_array_kind_joins(t) || t == TY_UNKNOWN) return 0;
+  if (ns->nil_fits && t == TY_NIL) return 0;
+  return ty_unify(t, ns->tail) != ns->tail || (t == TY_NIL && ns->tail != TY_NIL && ns->tail != TY_POLY);
 }
-static int then_next_other_scalar_ex(Compiler *c, int node, TyKind tail, int nil_fits) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    TyKind t = an == 1 ? infer_type(c, av[0]) : TY_NIL;
-    if (then_array_kind_joins(t) || t == TY_UNKNOWN) return 0;
-    if (nil_fits && t == TY_NIL) return 0;
-    return ty_unify(t, tail) != tail || (t == TY_NIL && tail != TY_NIL && tail != TY_POLY);
-  }
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (then_next_other_scalar_ex(c, _ch, tail, nil_fits)) return 1; }
-  return 0;
+static int then_next_other_scalar(Compiler *c, int body, TyKind tail, int nil_fits) {
+  ThenNextScalar ns = { c, tail, nil_fits };
+  return vp_each_jump(c->nt, body, VJ_NEXT, then_next_other_add, &ns);
 }
 
 TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
   if (!then_array_kind_joins(tail)) {
-    if (then_next_other_scalar(c, body, tail)) return TY_POLY;
+    if (then_next_other_scalar(c, body, tail, 0)) return TY_POLY;
     /* an Array a `next` hands beside a tail of no array kind (nil, when
        the tail is a modifier `if` the `next` is the body of), or an empty
        `[]` / `{}` beside one of another kind (block_next_value_ty): the
@@ -1311,7 +1285,7 @@ TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
   }
   /* an array tail beside a `next` of a String, a Float or an Integer: only a
      box holds both (an arm's nil is the array's own) */
-  if (then_next_other_scalar_ex(c, body, tail, 1)) return TY_POLY;
+  if (then_next_other_scalar(c, body, tail, 1)) return TY_POLY;
   TyKind a = then_next_array_ty(c, body);
   if (a == TY_UNKNOWN || a == tail) return tail;
   return TY_POLY_ARRAY;
@@ -1321,48 +1295,19 @@ TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
 /* Post-backstop return re-derivation must not newly widen a return to poly
    (see infer_return_types); set only around analyze_program's post-pass. */
 
-/* Top-level `break` detector: a BreakNode binding to the enclosing block,
-   stopping at nested loops and nested block-bearing calls (which capture their
-   own break). Mirrors codegen_stmt's subtree_has_loop_break. */
-int block_has_top_break(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NONE) return 0;
-  if (k == NK_BreakNode) return 1;
-  if (nt_is_loop_kind(k) ||
-      k == NK_LambdaNode || k == NK_DefNode ||
-      nt_is_class_or_mod_kind(k)) return 0;
-  if (k == NK_CallNode && nt_ref(nt, node, "block") >= 0) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_has_top_break(c, _ch)) return 1; }
-  return 0;
+/* Does `root` hold a `break <value>` that leaves it (vp_each_jump: not one
+   of a nested loop, block, lambda or scope)? A valued break makes the loop's
+   value the break value rather than nil: without one a while or until
+   answers nil (infer_uncached), and codegen gives a loop in value position a
+   result slot only for one. */
+static int break_has_value(const NodeTable *nt, int jump, void *ud) {
+  (void)ud;
+  int an = 0;
+  nt_call_args(nt, jump, &an);
+  return an > 0;
 }
-/* True if `root` contains a `break <value>` that binds to the enclosing loop
-   (not one inside a nested loop, block, lambda, or def/class/module scope, which
-   capture their own break -- but a break in a block-bearing call's receiver or
-   arguments does bind to the loop, so those are still traversed). A valued break
-   makes the loop's value the break value rather than nil: without one a while
-   or until answers nil (infer_uncached), and codegen gives a loop in value
-   position a result slot only for one. */
 int loop_has_valued_break(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BreakNode) {
-      int a = nt_ref(nt, root, "arguments");
-      int an = 0;
-      if (a >= 0) nt_arr(nt, a, "arguments", &an);
-      return an > 0;
-    }
-    if (nt_is_loop_kind(k) ||
-        nt_is_callable_kind(k) ||
-        nt_is_module_body_kind(k))
-      return 0;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (loop_has_valued_break(c, _ch)) return 1; }
-  return 0;
+  return vp_each_jump(c->nt, root, VJ_BREAK, break_has_value, NULL);
 }
 
 /* Does node v, a while or until with no `break v` of its own in its body or
@@ -1370,9 +1315,7 @@ int loop_has_valued_break(Compiler *c, int root) {
    facts take it as they take a `nil` literal. */
 int loop_answers_nil(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  return v >= 0 && nt_is_while_or_until_kind(nt_kind(nt, v)) &&
-         !loop_has_valued_break(c, nt_ref(nt, v, "statements")) &&
-         !loop_has_valued_break(c, nt_ref(nt, v, "predicate"));
+  return v >= 0 && nt_is_while_or_until_kind(nt_kind(nt, v)) && !loop_has_valued_break(c, v);
 }
 
 /* Does the try e of a rescue modifier, typed nil, answer that nil on some
@@ -1418,7 +1361,7 @@ int loop_never_completes(Compiler *c, int node) {
   NodeKind pk = pred >= 0 ? nt_kind(nt, pred) : NK_NONE;
   if (pk != (k == NK_WhileNode ? NK_TrueNode : NK_FalseNode)) return 0;
   int body = nt_ref(nt, node, "statements");
-  return body < 0 || !block_has_top_break(c, body);
+  return body < 0 || vp_first_jump(c->nt, body, VJ_BREAK) < 0;
 }
 
 /* A call is a break-wrapped iterator when it takes a literal block whose body
@@ -1603,11 +1546,13 @@ int an_poly_str_upto(Compiler *c, int id) {
 int call_breaks(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if (k != NK_CallNode) return 0;
+  if (k != NK_CallNode && !nt_is_super_kind(k)) return 0;
   int block = nt_ref(nt, id, "block");
   if (block < 0) return 0;
   NodeKind bk = nt_kind(nt, block);
   if (bk != NK_BlockNode) return 0;   /* not &proc / &:sym */
+  /* a super call's block breaks out of the super call */
+  if (k != NK_CallNode) return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
   const char *name = nt_str(nt, id, "name");
   if (name && (is_instance_eval_family(name))) return 0;
   if (nt_ref(nt, id, "receiver") < 0 && comp_self_call_mi(c, id, name) < 0) {
@@ -1619,7 +1564,7 @@ int call_breaks(Compiler *c, int id) {
   /* an inner step of a folded `h.merge(a, b) { break ... }` (analyze.c):
      its break leaves the outer call, whose wrapper it runs inside */
   if (nt_str(nt, id, "merge_fold_step")) return 0;
-  return block_has_top_break(c, nt_ref(nt, block, "body"));
+  return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
 }
 
 /* CRuby (and lib/sp_pack.c) allows '<' / '>' endian modifiers only after
@@ -14063,10 +14008,17 @@ static TyKind infer_super(Compiler *c, int id) {
   int mi = cplan_super_target(c, id, s, &ml);
   if (mi >= 0) IMEMO_DEP_SCOPE(mi);   /* (the method found is what the answer reads next) */
   const Scope *st = comp_super_site(c, s);
-  if (mi < 0) return comp_super_shadow(c, st) ? TY_UNKNOWN : super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
+  /* a block that breaks answers the break value too, the builtin's super as
+     the program's (emit_brk_wrapped_call) */
+  int brk = !c->an.infer_ignore_brk && call_breaks(c, id);
+  if (mi < 0) {
+    if (comp_super_shadow(c, st)) return TY_UNKNOWN;
+    TyKind bt = super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
+    return brk ? TY_POLY : bt;
+  }
   /* (a yielding shadow is spliced as a parent is) */
   an_user_call_record(c, id, mi, UC_SUPER, ml.from);
-  return super_target_ret(c, s, mi, id);
+  return brk ? TY_POLY : super_target_ret(c, s, mi, id);
 }
 /* The ivar nm at node id inside an instance_eval/exec block on a boxed
    receiver: the meeting of the slots of the classes the receiver can be,

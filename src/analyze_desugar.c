@@ -1687,8 +1687,11 @@ int desugar_rest_param_writes_at(Compiler *c, LowerCtx *lc, int id) {
    value: the method's &block parameter, captured by the closure like any
    local (`b.call(x)` inside the proc always worked). So a yield in a
    closure becomes `<bp>.call(args)` on the def's block parameter, and a def
-   with no named one gets `&__blk`. A block attached to any other call
-   (`each { yield }`) is inlined with its method and keeps its yield. */
+   with no named one gets `&__blk`. A block_given? in a closure asks about
+   the same block, so it becomes `!<bp>.nil?`: left alone it was compiled in
+   the closure's own function, which has no block, and answered false. A
+   block attached to any other call (`each { yield }`) is inlined with its
+   method and keeps its yield and block_given?. */
 static int yic_is_closure_call(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") < 0) return 0;
   const char *nm = nt_str(nt, node, "name");
@@ -1699,7 +1702,32 @@ static int yic_is_closure_call(const NodeTable *nt, int node) {
   return sp_streq(nm, "new") && rk == NK_ConstantReadNode &&
     nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Proc");
 }
-/* bp == NULL: count the yields inside closures; else rewrite them */
+/* `block_given?` / `iterator?`, bare or on self: in a closure it asks about
+   the block of the def the closure is written in */
+static int yic_names_block_given(const char *nm) {
+  return nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?"));
+}
+/* Does the program define a method of either name? Then a bare call may be
+   that method's (emit_kernel_fn asks the self chain), so no closure's call
+   is rewritten and each is left to codegen as before. */
+static int yic_program_defines_block_given(const NodeTable *nt) {
+  static const NodeTable *seen;
+  static int answer;
+  if (seen == nt) return answer;
+  seen = nt; answer = 0;
+  for (int id = 0; id < nt->count && !answer; id++)
+    if (nt_kind(nt, id) == NK_DefNode && yic_names_block_given(nt_str(nt, id, "name"))) answer = 1;
+  return answer;
+}
+static int yic_is_block_given(const NodeTable *nt, int node) {
+  const char *nm = nt_str(nt, node, "name");
+  int recv = nt_ref(nt, node, "receiver");
+  return yic_names_block_given(nm) && !yic_program_defines_block_given(nt) &&
+    (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+    nt_ref(nt, node, "arguments") < 0 && nt_ref(nt, node, "block") < 0;
+}
+/* bp == NULL: count the yields and block_given? inside closures; else
+   rewrite them */
 static int yic_walk(NodeTable *nt, int node, int in_closure, const char *bp) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
@@ -1716,6 +1744,21 @@ static int yic_walk(NodeTable *nt, int node, int in_closure, const char *bp) {
         nt_node_set_str(nt, node, "name", "call");
         nt_node_set_ref(nt, node, "block", -1);
         if (nt_ref(nt, node, "arguments") < 0) nt_node_set_ref(nt, node, "arguments", -1);
+      }
+    }
+    return hits;
+  }
+  if (k == NK_CallNode && in_closure && yic_is_block_given(nt, node)) {
+    hits++;
+    /* `!<bp>.nil?`: the def's block, captured by the closure like the
+       `<bp>.call` a yield becomes */
+    if (bp) {
+      int q = ast_call(nt, ast_lvar_read(nt, bp), "nil?", -1);
+      if (q >= 0) {
+        nt_mark_builtin_call(nt, q);
+        nt_node_set_str(nt, node, "name", "!");
+        nt_node_set_ref(nt, node, "receiver", q);
+        nt_mark_builtin_call(nt, node);
       }
     }
     return hits;
@@ -1807,6 +1850,12 @@ int desugar_yield_in_closure_at(Compiler *c, LowerCtx *lc, int id) {
   int bpn = nt_ref(nt, pn, "block");
   const char *bp = (bpn >= 0 && nt_kind(nt, bpn) == NK_BlockParameterNode) ? nt_str(nt, bpn, "name") : NULL;
   char bpc[300];
+  if (bpn >= 0 && nt_kind(nt, bpn) == NK_BlockParameterNode && (!bp || !bp[0])) {
+    /* an anonymous `&`: name it as desugar_anon_block_param does, which also
+       rewrites its `g(&)` forwards to read the name */
+    desugar_anon_block_param_at(c, lc, id);
+    bp = nt_str(nt, bpn, "name");
+  }
   if (!bp || !bp[0]) {
     /* `__blk`, or `__blk1`, `__blk2`, ... when the method has a name that */
     snprintf(bpc, sizeof bpc, "__blk");
@@ -1814,6 +1863,8 @@ int desugar_yield_in_closure_at(Compiler *c, LowerCtx *lc, int id) {
       snprintf(bpc, sizeof bpc, "__blk%d", k);
     if (bpn < 0) { bpn = nt_new_node(nt, "BlockParameterNode"); if (bpn < 0) return 0; nt_node_set_ref(nt, pn, "block", bpn); }
     nt_node_set_str(nt, bpn, "name", bpc);
+    /* no parameter of the program's: Method#parameters does not list it */
+    nt_node_set_int(nt, bpn, "desugared_param", DPN_NONE);
   }
   else snprintf(bpc, sizeof bpc, "%s", bp);
   yic_walk(nt, body, all, bpc);

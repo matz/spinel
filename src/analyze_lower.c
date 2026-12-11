@@ -190,7 +190,7 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_REST_PARAM_WRITES] = { "desugar_rest_param_writes", 0, { NK_DefNode },
     desugar_rest_param_writes_at, desugar_rest_param_writes_left, "a write to a method's `*args` parameter" },
   [LW_YIELD_IN_CLOSURE] = { "desugar_yield_in_closure", 0, { NK_DefNode },
-    desugar_yield_in_closure_at, desugar_yield_in_closure_left, "a `yield` inside a proc or lambda literal" },
+    desugar_yield_in_closure_at, desugar_yield_in_closure_left, "a `yield` or `block_given?` inside a proc or lambda literal" },
   [LW_SAFE_NAV_ATTR_WRITE] = { "desugar_safe_nav_attr_write", 0,
     { NK_CallOperatorWriteNode, NK_CallOrWriteNode, NK_CallAndWriteNode },
     desugar_safe_nav_attr_write_at, desugar_safe_nav_attr_write_left, "`r&.a op= v`" },

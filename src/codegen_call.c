@@ -22513,7 +22513,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     }
   }
   else {
-    emit_call(c, id, &inner);   /* emits the loop into g_pre, result expr into inner */
+    /* emits the loop into g_pre, result expr into inner */
+    if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
+    else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break

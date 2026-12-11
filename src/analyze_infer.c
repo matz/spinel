@@ -1549,11 +1549,13 @@ int an_poly_str_upto(Compiler *c, int id) {
 int call_breaks(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  if (k != NK_CallNode) return 0;
+  if (k != NK_CallNode && !nt_is_super_kind(k)) return 0;
   int block = nt_ref(nt, id, "block");
   if (block < 0) return 0;
   NodeKind bk = nt_kind(nt, block);
   if (bk != NK_BlockNode) return 0;   /* not &proc / &:sym */
+  /* a super call's block breaks out of the super call */
+  if (k != NK_CallNode) return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
   const char *name = nt_str(nt, id, "name");
   if (name && (is_instance_eval_family(name))) return 0;
   if (nt_ref(nt, id, "receiver") < 0 && comp_self_call_mi(c, id, name) < 0) {
@@ -13979,10 +13981,17 @@ static TyKind infer_super(Compiler *c, int id) {
   int mi = cplan_super_target(c, id, s, &ml);
   if (mi >= 0) IMEMO_DEP_SCOPE(mi);   /* (the method found is what the answer reads next) */
   const Scope *st = comp_super_site(c, s);
-  if (mi < 0) return comp_super_shadow(c, st) ? TY_UNKNOWN : super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
+  /* a block that breaks answers the break value too, the builtin's super as
+     the program's (emit_brk_wrapped_call) */
+  int brk = !c->an.infer_ignore_brk && call_breaks(c, id);
+  if (mi < 0) {
+    if (comp_super_shadow(c, st)) return TY_UNKNOWN;
+    TyKind bt = super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
+    return brk ? TY_POLY : bt;
+  }
   /* (a yielding shadow is spliced as a parent is) */
   an_user_call_record(c, id, mi, UC_SUPER, ml.from);
-  return super_target_ret(c, s, mi, id);
+  return brk ? TY_POLY : super_target_ret(c, s, mi, id);
 }
 /* The ivar nm at node id inside an instance_eval/exec block on a boxed
    receiver: the meeting of the slots of the classes the receiver can be,

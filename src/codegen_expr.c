@@ -7809,7 +7809,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (nt_is_super_kind(ty_k)) {
-    if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
+    if (id != g_brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, b);
+    else if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;
   }
   if (emit_and_or_begin_expr(c, id, b, nt, ty_k)) return;

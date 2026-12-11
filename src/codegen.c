@@ -3328,7 +3328,7 @@ static int is_stopiter_loop(Compiler *c, int id) {
    function) needs none of this. */
 static int is_heavy_brk_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") < 0) return 0;
+  if ((nt_kind(nt, id) != NK_CallNode && !nt_is_super_kind(nt_kind(nt, id))) || nt_ref(nt, id, "block") < 0) return 0;
   return call_breaks(c, id) && !brk_wrapper_surely_light(c, id);
 }
 

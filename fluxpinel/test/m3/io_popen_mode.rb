@@ -19,8 +19,17 @@ p IO.popen(["echo", "x"], nil, &:read)
 io = IO.popen(["printf", "ab"], "rb")
 p io.read.encoding
 io.close
+# "b" is the binary mode of the handle, with an encoding after it too; a
+# letter can repeat
+reads = ->(m) { IO.popen(["printf", "ab"], m) { |o| [o.binmode?, o.external_encoding, o.read.encoding] } }
+writes = ->(m) { IO.popen("cat >/dev/null", m) { |w| [w.binmode?, w.external_encoding] } }
+p reads.("r"), reads.("rb"), reads.("rt"), reads.("rb:UTF-8"), reads.("r:BINARY"), reads.("rbb"), reads.("rtt")
+p writes.("w"), writes.("wb"), writes.("wb:UTF-8"), writes.("wbb"), writes.("ab")
+# a name that no encoding has is a warning, and the handle keeps its
+# default
+p reads.("r:"), reads.("r:NOSUCH"), reads.("rb:"), writes.("w:"), writes.("w:NOSUCH")
 before = Dir.children("/dev/fd").size
-["wr", "rw", "x", "", "rbt", "rtb", "rx", "re", "wx", "wxz", "wr:UTF-8"].each do |m|
+["wr", "rw", "x", "", "rbt", "rtb", "rbtb", "rbbt", "rx", "re", "wx", "wxz", "wr:UTF-8"].each do |m|
   IO.popen("true", m) { |o| o.close }
 rescue ArgumentError => e
   p e.message

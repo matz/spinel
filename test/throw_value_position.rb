@@ -264,6 +264,16 @@ def kept_rescue(fail)
   end
 end
 p kept_rescue(false), kept_rescue(true)
+# a bare raise that a subclass answers with its own method is that method's
+# call, so the operands before it are an ordinary call's
+class RaiseBase
+  def run = p(puts("x"), raise)
+  def run2 = (p(1, raise); 0)
+end
+class OwnRaise < RaiseBase
+  def raise = 7
+end
+p OwnRaise.new.run, OwnRaise.new.run2
 # ...and a Range literal whose ends do not compare raises first
 def range_first(tag)
   yield

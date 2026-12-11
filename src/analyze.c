@@ -42440,6 +42440,10 @@ static int diverging_args_keep(Compiler *c, int a) {
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
+  /* (each rewrite takes away a call and operands that never run: the facts
+     the plan's answer to cplan_kernel_diverges reads stand for the pass,
+     where gathering them again after each one walked the whole program) */
+  cplan_hold_self_only_facts(c, 1);
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
     int an = nt_ref(nt, id, "arguments"), n = 0, k = -1;
@@ -42468,6 +42472,7 @@ static void desugar_diverging_args(Compiler *c) {
     comp_grow_node_arrays(c);
     c->nscope[s] = c->nscope[id];
   }
+  cplan_hold_self_only_facts(c, 0);
 }
 
 /* A read of the splat operand local `anm`. Where the local itself is the

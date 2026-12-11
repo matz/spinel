@@ -350,6 +350,14 @@ static int fx_bt_kernel_enter(const char *name) {
   return fx_bt_builtin_enter("Kernel", name, 0);
 }
 
+/* A top frame that has run no statement: it has no line, and a backtrace
+   does not name it. The libraries of -r load in the frame of the main
+   program before its first statement (fx_before_main of load.c), where
+   CRuby has no frame of the main program. */
+static int fx_bt_unstarted(const FxTrace *t) {
+  return t->kind == FX_TR_TOP && !t->levels && !t->at && !t->body;
+}
+
 /* The backtrace of the frames of s below top, the innermost first, after
    the skip innermost ones: "file:line:in 'label'" for each, as CRuby
    writes a frame. */
@@ -358,8 +366,9 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
   for (int d = top - 1 - skip; d >= 0; d--) {
-    SP_GC_SAVE();
     const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    SP_GC_SAVE();
     const pm_node_t *n = t->at ? t->at : t->body;
     const char *label = fx_bt_label(t);
     SP_GC_ROOT_STR(label);

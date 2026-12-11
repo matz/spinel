@@ -84,6 +84,7 @@ interp RuntimeError later
 splat NameError
 defined RuntimeError later
 defined recv caught :thrown
+socket table NameError
 5
 return kraise caught :done
 5
@@ -120,3 +121,11 @@ e
 range raised first
 range sym raised first
 range ok later
+"x"
+"x"
+1
+"x"
+1
+1
+own socket const RuntimeError later
+2

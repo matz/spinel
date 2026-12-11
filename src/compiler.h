@@ -2642,15 +2642,9 @@ int comp_defined_guard_false(Compiler *c, int pred);
    `defined?(v)` is nil and a read of it raises NameError (a segment no
    program constant, class or builtin resolves)? */
 int comp_const_undefined(Compiler *c, int v);
-/* the dual: statically-true defined?(Const / Const::Path) guard */
+/* the dual: statically-true defined?(Const / Const::Path) guard, a read
+   that raises nothing (an_const_read_may_raise) */
 int comp_defined_guard_true(Compiler *c, int pred);
-/* Does a read of constant (path) node v find its constant at compile time,
-   so that it can raise no NameError: every segment resolves with no presence
-   flag (the statically true defined? of comp_defined_guard_true), and a path
-   names no private constant (const_path_is_private) and no top-level one
-   through a class (const_path_misses_toplevel)? Its facts settle before
-   inference (analyze_const.c), so a desugar can ask it. */
-int comp_const_read_resolves(Compiler *c, int v);
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap);
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
 /* Process::CLOCK_UPTIME_RAW or ::Process::RLIMIT_NOFILE (a name of
@@ -2660,6 +2654,10 @@ int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
    time. Returns the kind, SP_PPATH_NONE for another path. */
 enum { SP_PPATH_NONE, SP_PPATH_CLOCK, SP_PPATH_RLIMIT, SP_PPATH_RLIM_SAVED_MAX, SP_PPATH_RLIM_SAVED_CUR };
 int process_platform_path(Compiler *c, int v);
+/* Is constant path v `Socket::NAME` with socket required, NAME no constant
+   the program defines there? Its constants are the system's: a read and
+   defined? ask the run time's table (sp_sock_const). */
+int socket_table_path(Compiler *c, int v);
 /* a constant path whose leaf is no member of the class or module its parent
    names (analyze_util.c) */
 int const_path_misses_member(Compiler *c, int id);

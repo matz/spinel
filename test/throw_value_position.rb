@@ -2,6 +2,12 @@
 # A throw, exit or abort in a value operand: the expression never returns,
 # so the typed operand it sits in (an Integer, a Float, a String, an object)
 # keeps its type and the jump runs.
+require "socket"
+
+class Socket
+  OWN_CONST = 123
+end
+
 class Box
   attr_reader :v
   def initialize(v) = @v = v
@@ -173,6 +179,7 @@ first_error("interp") { p("#{Shout.new}", Kernel.raise("later")) }
 first_error("splat") { p(*[loc], MISSING_CONST, raise("later")) }
 first_error("defined") { p(DEFINED, Scope::INNER, Scope, loc, :sym, raise("later")) }
 first_error("defined recv") { Scope.frob(Kernel.throw(:t, :thrown)) }
+first_error("socket table") { p(Socket::NOPE_XYZ, Kernel.raise("later")) }
 # ...one that leaves by a return, break or next leaves before it
 def ret_kraise(c) = p((c and return 5), Kernel.raise("later"))
 def ret_raise(c) = p((c and return 5), raise("later"))
@@ -268,4 +275,14 @@ end
 range_first("range") { p((1.."a"), Kernel.raise("later")) }
 range_first("range sym") { p((:a.."b"), raise("later")) }
 range_first("range ok") { p((1..2.5), ("a".."b"), (1..nil), Kernel.raise("later")) }
+# a defined? of a constant a read through its scope does not find is nil
+p(defined?(Scope::HIDDEN) ? 1 : "x")
+p(defined?(Scope::DEFINED) ? 1 : "x")
+p(defined?(Scope::INNER) ? 1 : "x")
+p(defined?(Socket::NOPE_XYZ) ? 1 : "x")
+p(defined?(Socket::AF_INET) ? 1 : "x")
+p(defined?(Socket::OWN_CONST) ? 1 : "x")
+first_error("own socket const") { p(Socket::OWN_CONST, Kernel.raise("later")) }
+hidden_or = defined?(Scope::HIDDEN) ? 1 : 2
+p hidden_or
 LATER_CONST = 4

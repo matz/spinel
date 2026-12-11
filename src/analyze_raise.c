@@ -600,16 +600,10 @@ static int rf_node(RF *f, int from_scope, int id, int in_block, int depth) {
       return rf_store_may_raise(c, repr_of_ivar(c, sc->class_id, iv), repr_of(c, val), val);
     }
 
-    case NK_ConstantReadNode: {
-      if (!an_const_effect_runs_nothing(an_const_read_effect(c, id))) return 1;
-      if (const_path_is_private(c, id)) return 1;
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) return 1;
-      if (comp_const_at(c, id) != NULL) return 0;
-      if (const_node_class_index(c, id) >= 0 || is_builtin_class_name(nm) || is_builtin_module_name(nm))
-        return 0;
-      return 1;
-    }
+    /* (a path keeps the default: the emitter answers some members of a
+       builtin scope at run time, which the facts need not show) */
+    case NK_ConstantReadNode:
+      return an_const_read_may_raise(c, id);
 
     case NK_LocalVariableWriteNode:
     case NK_LocalVariableOrWriteNode:

@@ -1,71 +1,31 @@
-# A braceless keyword hash whose parameter the rest of the program made a Hash with keys of any class,
-# on a receiver only known at run time: the method's arm was dropped from the dispatch, and the call
-# answered NoMethodError. (json and net/https bring in the other #update methods.)
-require "json"
-require "net/https"
-
-class Lit
-  attr_reader :sql
-  def initialize(sql) = @sql = sql
-end
-
+# spinel: needs-rbs-parser
+# A braceless keyword hash into a parameter held as a Hash with keys of any class, on a receiver only
+# known at run time: the method's arm was dropped from the dispatch, and the call answered NoMethodError.
+# (The signature is what types the parameter so: an Integer-keyed Hash of any value is that kind.)
 class Table
-  def where(conditions) = [self, 1, nil][conditions.size - 1]
+  # @rbs (Hash[Integer, untyped]) -> Integer
   def update(values)
-    values.each { |name, value| puts "#{name.inspect} #{value.is_a?(Lit) ? value.sql : value.inspect}" }
+    values.each { |name, value| puts "#{name.inspect} #{value.inspect}" }
+    values[0] = :added
     values.size
   end
-end
 
-class Record
-  def self.dataset = raise(NotImplementedError, "dataset")
-  def self.where(conditions) = dataset.where(conditions)
-  def self.checked(values) = values
-  def initialize(row) = @row = row
-  def id = @row["id"]
-
-  def update(values)
-    changed = changes(values)
-    self.class.dataset.where(id: id).update(changed)
-  end
-
-  def changes(values)
-    changed = {}
-    self.class.checked(values).each do |name, value|
-      changed[name] = value unless value == @row[name.to_s]
-    end
-    changed
-  end
-end
-
-class Product < Record
-  def self.dataset = Table.new
+  # @rbs (Integer, Hash[Integer, untyped]) -> String
+  def insert(at, values) = "#{at} #{values.inspect}"
 end
 
 class Archive
-  def where(conditions) = self
   def update(text) = "archive #{text}"
+  def insert(at, text) = "archive #{at} #{text}"
 end
 
-class OldProduct < Record
-  def self.dataset = Archive.new
-end
+def pick(i) = [Table.new, Archive.new, nil][i]
 
-module Checkout
-  def self.validate(params)
-    contact = params["contact"].is_a?(Hash) ? params["contact"] : {}
-    items = params["items"].map { |i| { slug: i["slug"], qty: i["qty"] } }
-    [{ name: contact["name"], items: items }, []]
-  end
+p pick(0).update(stock: 2, "name": "board", sizes: [1, 2])
+p pick(1).update("x")
+puts pick(0).insert(3, stock: 2)
+puts pick(1).insert(4, "y")
 
-  def self.call(params)
-    normalized, errors = validate(params)
-    reserve(normalized)
-  end
-
-  def self.reserve(normalized) = normalized[:items].map { |line| take_stock(line[:slug], line[:qty]) }
-  def self.take_stock(slug, qty) = Product.where(slug: slug).update(stock: Lit.new("stock - #{qty}"))
-end
-
-p Checkout.call({ "contact" => { "name" => "A" }, "items" => [{ "slug" => "board", "qty" => 2 }] })
-p OldProduct.where(id: 1).update("x")
+given = { stock: 5 }
+p pick(0).update(**given, qty: nil)
+p given

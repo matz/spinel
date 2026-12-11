@@ -9676,6 +9676,8 @@ static sp_PolyPolyHash *sp_PolyPolyHash_from_poly(sp_RbVal src) {
    An entry whose key or value is not of the parameter's kind is a TypeError. */
 sp_StrIntHash *sp_StrIntHash_from_poly_hash(sp_PolyPolyHash *src);
 sp_StrStrHash *sp_StrStrHash_from_poly_hash(sp_PolyPolyHash *src);
+sp_IntIntHash *sp_IntIntHash_from_poly_hash(sp_PolyPolyHash *src);
+sp_IntStrHash *sp_IntStrHash_from_poly_hash(sp_PolyPolyHash *src);
 /* A boxed hash entering a slot of a CONCRETE variant. The variants are
    separate C structs, so the pointer cast that served here reinterpreted one
    as another: a Hash[String, String] read as a Hash[String, poly] kept its

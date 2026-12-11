@@ -7218,6 +7218,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     free(lb.p);
     return;
   }
+  if ((ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||
+       ty_k == NK_IndexOperatorWriteNode) && emit_index_string_write_expr(c, id, b))
+    return;
   if (ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode) {
     int is_or2 = ty_k == NK_IndexOrWriteNode;
     int ir = nt_ref(nt, id, "receiver");

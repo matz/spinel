@@ -2212,31 +2212,51 @@ target's writer raises (`@x, o.v = 1, 2` with a raising `v=`), `@x`
 holds its value but `defined?(@x)` still answers nil.
 
 CRuby lists an object's ivars in the order they were first assigned, which
-differs between the objects of a class that assigns some of them on some
-paths only. In a class such a read reaches, whose ivars `initialize` does
-not all assign unconditionally, every ivar keeps beside it the rank of its
-first assignment (a store to an assigned ivar keeps its rank, a removal
-clears it and a later assignment ranks it last), and `instance_variables`,
-the default `inspect` and `Marshal.dump` list by it; `dup` and `clone` copy
-the ranks and `Marshal.load` assigns in the order the stream gives.
-
-A class whose `initialize` assigns every ivar unconditionally lists them in
-the order it does (a `super` standing for the parent's own, or for an included
-module's `initialize` where the class has one), provided nothing before the
-last of those assignments could assign an ivar first: the statements up to it
-must be plain ivar assignments, multiple assignments or a `super` without a
-block, whose values and arguments (and the defaults of the optional parameters
-and keywords) call nothing of the object's own (no call on self or without a
-receiver, no block, `yield`, `super` or ivar write), and not inside a `begin`
-with a `rescue` or `ensure`. This order also applies to exception classes and
-value types, which the ranking leaves out. Otherwise, for a class with an ivar
-the flag cannot follow, for a Struct, and in a program that calls `allocate` or
-`Marshal.load` (their objects run no `initialize`), the ivars list in the order
-the class lays them out, which differs from CRuby's when a method names one
-before `initialize` assigns it, `initialize` calls a method that assigns one,
-or it assigns one conditionally first. A listing through a receiver typed as a
-class whose subclasses list other ivars, or the same in another order, lists
-as the object's own class does.
+differs between the objects of a class when its `initialize` has more than one
+version (a reopening, a `class_eval`, a module's) or assigns some ivars on some
+paths only. A listing of a class (`instance_variables`, the default `inspect`,
+`Marshal.dump`, `dup`, `clone`) has one of two answers. The order is proven
+where one `initialize` assigns every ivar unconditionally, or every version a
+`new` may run assigns them in the same order (a `super` standing for the
+parent's own, or for an included module's `initialize` where the class has
+one), provided nothing before the last of those assignments could assign an
+ivar first and no object of the class is made without `initialize`. A
+statement before it passes when it calls nothing of the object's own and
+writes no ivar: a local assignment, a `puts` or `p` (where the program defines
+no method of that name), an `if` or `case` whose branches write no ivar, a
+`yield` or a block (the caller's code, which cannot reach an object nothing has
+yet handed out); a call without a receiver (other than that print), a call on
+`self`, a `super` and an ivar write anywhere inside it do not. The values and
+arguments (and the defaults of optional parameters and keywords) of the ivar
+writes, multiple assignments and `super`s must call nothing of the object's own
+either. An object made without `initialize` is one of a class named by
+`K.allocate` (and the classes below it), by an `allocate` in a class method
+(the class it runs in), or by a `Marshal.load` of a literal stream (the
+classes it names) or of any stream that is not the program's own
+`Marshal.dump(...)` written in place as the argument (read from a file or held
+in a variable, say: any class), a class with a `marshal_load` or a class
+method `_load` has no proven order when the program loads, and keeps ranks
+only where its own writes need them, as before (the runtime's loader never
+runs the hook, so no order restored from a stream is the hook's); a stream of
+the program's own dump, written in place, lists as the dumped objects did; an
+`allocate` on a class value the program does not name makes every class's.
+Where the order is not proven and a listing (`instance_variables`, `inspect`,
+`p`, a format's `%p`, `Marshal.dump`) reaches the class (where the classes a
+listing reaches cannot be told, a boxed value the analysis cannot trace or a
+method called by a computed name, every class a read of presence reaches
+counts), every ivar of its family keeps beside it the rank of its first
+assignment (a store to an assigned ivar keeps its rank, a removal clears it
+and a later assignment ranks it last), and the listings sort by it; `dup` and
+`clone` copy the ranks and `Marshal.load` assigns in the order the stream
+gives. A class that would be a value type takes the pointer layout then.
+Where no listing reads the order, a class keeps neither. The ivars list in the
+order the class lays them out (which differs from CRuby's when a method names
+one before `initialize` assigns it, `initialize` calls a method that assigns
+one, or it assigns one conditionally first) where the order is not proven, for
+an exception class, for a class with an ivar the flag cannot follow (a
+computed `instance_variable_set`), and for a Struct. A listing through a
+receiver typed as a class whose subclasses list other ivars, or the same in
+another order, lists as the object's own class does.
 
 #### `Hash#compare_by_identity`
 

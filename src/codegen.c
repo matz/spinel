@@ -13802,15 +13802,15 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
   if (class_nilbyte_count(c, cid) > 0) buf_printf(b, "  uint8_t iv__nilb[%d];\n", class_nilbyte_count(c, cid));
-  /* A family that keeps the rank of each ivar's first assignment (ivar_ranked)
+  /* A family that keeps the rank of each ivar's first assignment (ivar_order)
      has the last rank given in the object too, after the ivars the family's
      topmost class lays out and before its subclasses' own, so every class of
      it finds it at one offset and nothing sits between cls_id and the
      ivars. A rank takes the place of each ivar's flag. */
-  int ranked = ivar_ranked(c, cid), ordk = 0;
+  int ranked = (ivar_order(c, cid) == IVAR_ORD_RANKS), ordk = 0;
   if (ranked) {
     int top = cid;
-    for (int a = ci->parent; a >= 0 && !c->classes[a].is_native_class && ivar_ranked(c, a); a = c->classes[a].parent) top = a;
+    for (int a = ci->parent; a >= 0 && !c->classes[a].is_native_class && (ivar_order(c, a) == IVAR_ORD_RANKS); a = c->classes[a].parent) top = a;
     ordk = c->classes[top].nivars;
   }
   if (ranked && ordk == 0) buf_puts(b, "  sp_ivrank _sp_ord;\n");
@@ -13859,11 +13859,11 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
 static void emit_ivar_renumber_dispatch(Compiler *c, Buf *b) {
   int any = 0;
   for (int i = 0; i < c->nclasses && !any; i++)
-    any = !c->classes[i].is_native_class && !is_builtin_reopen(c->classes[i].name) && ivar_ranked(c, i);
+    any = !c->classes[i].is_native_class && !is_builtin_reopen(c->classes[i].name) && (ivar_order(c, i) == IVAR_ORD_RANKS);
   if (!any) return;
   buf_puts(b, "static void sp_ivar_renumber(int cls_id, void *o) {\n  switch (cls_id) {\n");
   for (int i = 0; i < c->nclasses; i++) {
-    if (c->classes[i].is_native_class || is_builtin_reopen(c->classes[i].name) || !ivar_ranked(c, i)) continue;
+    if (c->classes[i].is_native_class || is_builtin_reopen(c->classes[i].name) || !(ivar_order(c, i) == IVAR_ORD_RANKS)) continue;
     buf_printf(b, "    case %d: sp_%s_ivar_renumber((sp_%s *)o); break;\n", i, c->classes[i].c_name, c->classes[i].c_name);
   }
   buf_puts(b, "  }\n}\n");
@@ -17029,7 +17029,7 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   for (int j = 0; j < ci->nivars && !any1; j++)
     if (comp_ivar_on(ci, j, IVS_INST)) any1 = (ivar_set_kind(c, i, ci->ivars[j]) & 1);
   /* a ranked class shows them in the order they were first assigned */
-  int ranked = ivar_ranked(c, i);
+  int ranked = (ivar_order(c, i) == IVAR_ORD_RANKS);
   /* (the object's own: a class-level ivar is the class object's) */
   int niv = comp_inst_ivar_count(ci);
   /* the program's instance_variables_to_inspect picks among them: its
@@ -17653,7 +17653,7 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
     return 1;
   }
   if (!class_marshalable(c, i)) return 0;
-  int exc = class_is_exc_subclass(c, i), ranked = ivar_ranked(c, i), use_ord = 0;
+  int exc = class_is_exc_subclass(c, i), ranked = (ivar_order(c, i) == IVAR_ORD_RANKS), use_ord = 0;
   /* a row per field of the object, in layout order (a class-level ivar is
      the class object's) */
   int niv = comp_inst_ivar_count(ci);

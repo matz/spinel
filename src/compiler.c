@@ -816,11 +816,10 @@ void comp_free(Compiler *c) {
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
   free_str_vec(c->pres.names, c->pres.n);
-  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs); free(c->pres.memo); free(c->pres.rank);
-  c->pres.obs = NULL; c->pres.obs_n = 0; c->pres.memo = NULL; c->pres.memo_n = 0;
-  c->pres.rank = NULL; c->pres.rank_n = 0;
-  for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
-  free(c->pres.ord); c->pres.ord = NULL; c->pres.ord_n = 0;
+  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs);
+  c->pres.obs = NULL; c->pres.obs_n = 0;
+  ivar_order_forget(c);
+  ivs_index_free(c);
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;
   for (int i = 0; i < c->nver_entries; i++) free(c->ver_entries[i].name);
   free(c->ver_entries); c->ver_entries = NULL; c->nver_entries = 0;

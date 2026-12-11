@@ -1369,12 +1369,12 @@ static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
          g_block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
          c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
-         !imemo_dep_on && !ivs_in_flight() && comp_ty_edits != 0;
+         !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }
 
 static inline unsigned repr_cache_epoch(Compiler *c) {
   unsigned long ty_edits = comp_ty_edits - comp_view_ty_edits;
-  unsigned ivs_gen = ivs_flush_gen();
+  unsigned ivs_gen = ivs_flush_gen(c);
   unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
   if (c->node_repr_epoch == 0 ||
       c->node_repr_ty_edits != ty_edits ||

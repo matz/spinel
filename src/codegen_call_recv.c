@@ -14039,19 +14039,21 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       int tv2 = ++g_tmp;
       buf_printf(b, "({ sp_%s _t%d = ", ci2->c_name, tv2); emit_expr(c, recv, b);
       buf_printf(b, "; sp_sprintf(\"#<%s:0x%%016llx", rn2);
-      /* (the object's own ivars: a class-level one is the class object's) */
+      /* (the object's own ivars, in the order they list in: a class-level
+         one is the class object's; a value type is never ranked) */
+      int nvo = 0, *vord = want_ins ? ivar_listing_order_new(c, cid2, &nvo) : NULL;
       if (want_ins)
-        for (int vi = 0, shown = 0; vi < ci2->nivars; vi++)
-          if (comp_ivar_on(ci2, vi, IVS_INST)) buf_printf(b, "%s %s=%%s", shown++ ? "," : "", ci2->ivars[vi]);
+        for (int vk = 0; vk < nvo; vk++) buf_printf(b, "%s %s=%%s", vk ? "," : "", ci2->ivars[vord[vk]]);
       buf_printf(b, ">\", %s(unsigned long long)(uintptr_t)&_t%d", rarg2, tv2);
       if (want_ins)
-        for (int vi = 0; vi < ci2->nivars; vi++) {
-          if (!comp_ivar_on(ci2, vi, IVS_INST)) continue;
+        for (int vk = 0; vk < nvo; vk++) {
+          int vi = vord[vk];
           char fb2[300]; snprintf(fb2, sizeof fb2, "_t%d.iv_%s", tv2, iv_c(ci2->ivars[vi] + 1));
           buf_puts(b, ", sp_poly_inspect(");
           emit_boxed_text(c, ci2->ivar_types[vi], fb2, b);
           buf_puts(b, ")");
         }
+      free(vord);
       buf_puts(b, "); })");
       return 1;
     }

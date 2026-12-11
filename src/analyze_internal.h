@@ -377,6 +377,7 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 /* Does the program define a method of this name that a Class value may
    run: any def but an instance method of a program class whose instances
    are no classes (a class method, a module's, a singleton's, Object's,

@@ -1,0 +1,14 @@
+TypeError: can't convert Symbol into Complex
+TypeError: can't convert Array into Complex
+TypeError: can't convert Hash into Complex
+TypeError: can't convert Range into Complex
+TypeError: not a real
+TypeError: not a real
+TypeError: not a real
+nil
+nil
+nil
+TypeError: not a real
+nil
+TypeError: not a real
+11

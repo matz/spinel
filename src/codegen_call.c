@@ -6842,7 +6842,8 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
                                          const char *klass, Buf *b) {
   TyKind at = repr_as_ty(c, argv[0]);
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
-      !(at == TY_NIL || at == TY_POLY || (at == TY_BOOL && sp_streq(klass, "Complex")) ||
+      !(at == TY_NIL || at == TY_POLY ||
+        ((at == TY_BOOL || an_complex_operand_no_number(c, at)) && sp_streq(klass, "Complex")) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
   int arg = argv[0];
@@ -6860,6 +6861,16 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
     buf_printf(b, "else if (_t%d.tag == SP_TAG_BOOL) {"
                   " if (_t%d.v.b) sp_complex_reject_bool(_t%d, sp_box_int(0), 1);"
                   " _out = sp_box_nil(); }\n", tv, te, tv);
+  /* Complex: an operand it cannot take (a Symbol, an Array, ...) answers
+     nil when the flag is false, and a String that does not parse is read
+     softly, as a String operand of known type is */
+  if (sp_streq(klass, "Complex"))
+    buf_printf(b, "else if (!_t%d.v.b && !sp_poly_complex_takes(_t%d)) _out = sp_box_nil();\n"
+                  "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
+                  " sp_convert_soft = 1; sp_convert_failed = 0;"
+                  " sp_Complex _c = sp_str_to_c_strict(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
+                  " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : sp_box_complex(_c); }\n",
+               te, tv, te, tv, tv, tv);
   buf_puts(b, "else { _out = ");
   /* Preserve the existing non-nil single-argument conversion paths. */
   if (sp_streq(klass, "Rational"))
@@ -7042,6 +7053,12 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        exactly that shape) */
     int re_poly = repr_of(c, argv[0]).kind == RK_BOXED;
     int im_poly = argc >= 2 && repr_of(c, argv[1]).kind == RK_BOXED;
+    /* an operand that is no number (a Symbol, an Array, ...) goes boxed to
+       the runtime, whose TypeError names it as the lone argument and is
+       "not a real" as one of two; the float construction read a Symbol as
+       its id and refused an Array */
+    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0]))) re_poly = 1;
+    if (argc >= 2 && an_complex_operand_no_number(c, repr_as_ty(c, argv[1]))) im_poly = 1;
     if (re_poly || im_poly) {
       /* A boxed component carries its class at RUN time, and the flag says
          which components render as Float. Read off the static type it is

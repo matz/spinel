@@ -228,6 +228,9 @@ void repr_seal(Compiler *c);
 TyKind repr_opt_kind(const Compiler *c, int node);
 /* Whether node has an sp_oint / sp_ofloat form of its own (including a nil literal). */
 int repr_has_opt(const Compiler *c, int node);
+/* Whether node's own C expression produces an sp_oint / sp_ofloat directly
+   (including a nil literal, reading Repr.opt_producer). */
+int repr_opt_producer(const Compiler *c, int node);
 /* Whether an Integer or Float node's box has to read its nil (emit_boxed's
    sp_box_oint / sp_box_ofloat): the node has an sp_oint form of its own. */
 int repr_nil_scalar(const Compiler *c, int node, TyKind t);

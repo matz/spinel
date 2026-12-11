@@ -953,7 +953,7 @@ static int emit_io_timeout_set(Compiler *c, int id, int recv, int value, Buf *b)
   if (call_is_setter_assign(c->nt, id)) {
     char arg[32]; snprintf(arg, sizeof arg, "_t%d", ta);
     if (result.kind == RK_BOXED) buf_puts(b, arg);
-    else if (node_is_oint(c, id)) emit_unbox_nilable_text(c, result.as_ty, arg, b);
+    else if (repr_opt_producer(c, id)) emit_unbox_nilable_text(c, result.as_ty, arg, b);
     else emit_unbox_text(c, result.as_ty, arg, b);
   }
   else if (result.kind == RK_BOXED)
@@ -1422,7 +1422,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", targ[ai], theld[ai]);
       switch (dc->op) {
       case DESC_POS_SET: {
-        int po = node_is_oint(c, id);
+        int po = repr_opt_producer(c, id);
         buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); %s_t%d%s; })", tio2, targ[0],
                    po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
         break;
@@ -1803,11 +1803,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int k = stat_field_slot(name);
       emit_stat_handle_only(tio2, name, b);
       if (k < 0) {
-        if (node_is_oint(c, id)) buf_printf(b, "sp_oint_of(sp_stat_mode(_t%d)); })", tio2);
+        if (repr_opt_producer(c, id)) buf_printf(b, "sp_oint_of(sp_stat_mode(_t%d)); })", tio2);
         else buf_printf(b, "sp_stat_mode(_t%d); })", tio2);
       }
       else {
-        if (node_is_oint(c, id)) buf_printf(b, "sp_stat_field(_t%d, %d); })", tio2, k);
+        if (repr_opt_producer(c, id)) buf_printf(b, "sp_stat_field(_t%d, %d); })", tio2, k);
         else buf_printf(b, "sp_oint_arg(sp_stat_field(_t%d, %d)); })", tio2, k);
       }
     }
@@ -1818,7 +1818,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       emit_stat_handle_only(tio2, name, b);
       if (sp >= 100) buf_printf(b, "sp_stat_type_pred(_t%d, %d); })", tio2, sp - 100);
       else if (sp_streq(name, "size?")) {
-        if (node_is_oint(c, id)) buf_printf(b, "sp_stat_size_q(_t%d); })", tio2);
+        if (repr_opt_producer(c, id)) buf_printf(b, "sp_stat_size_q(_t%d); })", tio2);
         else buf_printf(b, "sp_oint_arg(sp_stat_size_q(_t%d)); })", tio2);
       }
       else buf_printf(b, "sp_stat_pred(_t%d, %d); })", tio2, sp);
@@ -2803,7 +2803,7 @@ static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int t
     snprintf(t, sizeof t, "_t%d", ta);
     if (!ta_boxed) { if (result.kind == RK_BOXED) emit_boxed_text(c, TY_INT_ARRAY, t, b); else buf_puts(b, t); }
     else if (result.kind == RK_BOXED) buf_puts(b, t);
-    else if (node_is_oint(c, id)) emit_unbox_nilable_text(c, result.as_ty, t, b);
+    else if (repr_opt_producer(c, id)) emit_unbox_nilable_text(c, result.as_ty, t, b);
     else emit_unbox_text(c, result.as_ty, t, b);
     return;
   }

@@ -15,7 +15,7 @@
    sp_rational_digits, which raises CRuby's "not an integer" for it. */
 static int rat_digits_plain(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
-  return (t == TY_INT && !node_is_oint(c, node)) || t == TY_BIGINT;
+  return (t == TY_INT && !repr_opt_producer(c, node)) || t == TY_BIGINT;
 }
 
 /* Rational#round / #floor / #ceil / #truncate with a digit count, a
@@ -582,7 +582,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          rest; converting it to a word raised RangeError for a Bignum. */
       int tr = ++g_tmp, te = ++g_tmp, tm = ++g_tmp;
       if (repr_as_ty(c, argv[0]) != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
-          (node_is_oint(c, argv[0]) && nullable_int_value(c, argv[0]))) {
+          (repr_opt_producer(c, argv[0]) && nullable_int_value(c, argv[0]))) {
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tr, r, tr, te);
         emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Bigint *_t%d = ", te, tm);

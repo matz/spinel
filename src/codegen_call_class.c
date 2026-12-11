@@ -194,7 +194,7 @@ static int emit_attr_writer_nilbit(Compiler *c, int id, int cid, int iv, int tmp
   char ov[700]; snprintf(ov, sizeof ov, "((%s) ? %s : %s(_t%d->iv_%s))", bt, oint_nil(t), oint_of(t), tmp, iv_c(name));
   buf_puts(b, "; ");
   if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(%s)", oint_box(t), ov);
-  else if (node_is_oint(c, id)) buf_puts(b, ov);
+  else if (repr_opt_producer(c, id)) buf_puts(b, ov);
   else buf_printf(b, "_t%d->iv_%s", tmp, iv_c(name));   /* a plain consumer (or none): the field */
   buf_puts(b, "; })");
   return 1;
@@ -217,7 +217,7 @@ static void cm_ret_close(const Scope *s, int w, Buf *b) {
    taken, or the call's value is discarded (a statement `K.x = nil`), where
    the oint is left as it is: unwrapped, its nil raised TypeError */
 static int cm_ret_wants_oint(Compiler *c, int id, const Scope *s) {
-  return node_is_oint(c, id) || (method_ret_is_oint(s) && view_discarded(c, id));
+  return repr_opt_producer(c, id) || (method_ret_is_oint(s) && view_discarded(c, id));
 }
 
 /* Does the run-time respond_to? (emit_respond_to_runtime_name) answer call
@@ -2677,7 +2677,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
     /* the value with its nil where the node answers an oint (a
        parameter that may hold a nil Integer, as a method returning
        the assignment takes it, #8569) */
-    else if (oint_kind(at) && node_is_oint(c, id)) emit_oint_expr(c, argv[0], at, b);
+    else if (oint_kind(at) && repr_opt_producer(c, id)) emit_oint_expr(c, argv[0], at, b);
     else emit_expr(c, argv[0], b);
     buf_puts(b, "; })");
     return 1;
@@ -2741,7 +2741,7 @@ static int emit_setter_assign_value(Compiler *c, int id, const int *argv, Buf *b
         char sref[40]; snprintf(sref, sizeof sref, "lv_%s", svn);
         emit_strbuf_node_read(c, id, sref, b);   /* the handle's read */
       }
-      else if (sv_oint && !(node_is_oint(c, id) || repr_of(c, id).kind == RK_OPT))
+      else if (sv_oint && !(repr_opt_producer(c, id) || repr_of(c, id).kind == RK_OPT))
         buf_printf(b, "%s(lv_%s)", oint_arg(at), svn);
       else buf_printf(b, "lv_%s", svn);
       buf_puts(b, "; })");
@@ -3585,7 +3585,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           return 1;
         }
         /* the result slot holds its nil where the consumer takes the oint */
-        int wr = oint_kind(res) && node_is_oint(c, id);
+        int wr = oint_kind(res) && repr_opt_producer(c, id);
         if (wr) buf_printf(b, "%s _t%d_r = %s; ", oint_ctype(res), tcid, oint_nil(res));
         else { emit_ctype_h(c, res, res_h, b); buf_printf(b, " _t%d_r = %s; ", tcid, res_h ? "NULL" : default_value_from_compiler(c, res)); }
         for (int k = 0; k < ncand; k++) {
@@ -6802,7 +6802,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           buf_drain_to(&hp9, b);
           /* a call that can answer nil holds an Integer or Float with its
              nil (#8985) */
-          int onil9 = oint_kind(slot9) && node_is_oint(c, id);
+          int onil9 = oint_kind(slot9) && repr_opt_producer(c, id);
           char kv9[24]; snprintf(kv9, sizeof kv9, "_t%d", tk9);
           if (onil9) buf_printf(b, "%s _t%d = %s; switch (", oint_ctype(slot9), tr9, oint_nil(slot9));
           else {
@@ -7038,7 +7038,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           free(rb_r9.p);
           g_pre = sv_pre_r9;
           buf_drain_to(&hp_r9, b);
-          int onil_r9 = oint_kind(slot_r9) && node_is_oint(c, id);
+          int onil_r9 = oint_kind(slot_r9) && repr_opt_producer(c, id);
           char kv_r9[24]; snprintf(kv_r9, sizeof kv_r9, "_t%d", tk_r9);
           if (onil_r9) buf_printf(b, "%s _t%d = %s; switch (", oint_ctype(slot_r9), tr_r9, oint_nil(slot_r9));
           else {
@@ -7359,7 +7359,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         /* a site whose Integer can be nil (another class's sibling of the
            name answers nil: node_is_oint): this class's answers in that form,
            when it is of the site's kind (or no value at all) */
-        else if (oint_kind(slot_t) && node_is_oint(c, id) && !method_ret_is_oint(ms) &&
+        else if (oint_kind(slot_t) && repr_opt_producer(c, id) && !method_ret_is_oint(ms) &&
                  (kr == slot_t || kr == TY_NIL || method_is_void(ms))) {
           if (method_is_void(ms) || kr == TY_NIL) buf_printf(b, "(%s, %s)", cb.p ? cb.p : "0", oint_nil(slot_t));
           else buf_printf(b, "%s(%s)", oint_of(slot_t), cb.p ? cb.p : "0");

@@ -474,7 +474,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      sp_obj_hash_hook, which comes back into the program's hash, the method holding the super */
   if (is_hash_name(name) && recv >= 0 && argc == 0 && ty_is_object(rt) && cplan_builtin_call(c, id) &&
       !c->classes[ty_object_class(rt)].is_struct) {
-    buf_puts(b, node_is_oint(c, id) ? "sp_oint_of((sp_int)(uintptr_t)(" : "((sp_int)(uintptr_t)(");
+    buf_puts(b, repr_opt_producer(c, id) ? "sp_oint_of((sp_int)(uintptr_t)(" : "((sp_int)(uintptr_t)(");
     emit_expr(c, recv, b);
     buf_puts(b, "))");
     return 1;
@@ -493,9 +493,9 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* The key is never nil, but a user #hash that may answer nil types every
        boxed receiver's #hash as a nullable Integer, and the consumer of such
        a call reads an oint: lift the key into one there. */
-    if (node_is_oint(c, id)) buf_puts(b, "sp_oint_of(");
+    if (repr_opt_producer(c, id)) buf_puts(b, "sp_oint_of(");
     buf_puts(b, "sp_rbval_hash_key("); emit_boxed(c, recv, b); buf_puts(b, ")");
-    if (node_is_oint(c, id)) buf_puts(b, ")");
+    if (repr_opt_producer(c, id)) buf_puts(b, ")");
     return 1;
   }
 
@@ -920,7 +920,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       int nbox = (cls_fwd_tail ? g_result_poly : repr_of(c, id).kind == RK_BOXED) && nbtr.kind != RK_BOXED;
       /* an Integer or Float tail the consumer takes with its nil (a
          receiver without the ivar reads it nil): held as the oint */
-      if (nscalar && oint_kind(nbt) && (node_is_oint(c, id) || (cls_fwd_tail && g_result_oint) || nbox)) {
+      if (nscalar && oint_kind(nbt) && (repr_opt_producer(c, id) || (cls_fwd_tail && g_result_oint) || nbox)) {
         int tr = ++g_tmp;
         Buf vb; memset(&vb, 0, sizeof vb);
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);
@@ -1094,7 +1094,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
          ivar write, a nullable read) is held as its oint, which the call
          answers (node_is_oint follows the tail) */
       int res_oint = scalar_res && oint_kind(body_ty) &&
-                     ((ie_bn > 0 && node_is_oint(c, ie_bb[ie_bn - 1])) || node_is_oint(c, id));
+                     ((ie_bn > 0 && repr_opt_producer(c, ie_bb[ie_bn - 1])) || repr_opt_producer(c, id));
       int tr = ++g_tmp, tres = ++g_tmp;
       int self_is_val = c->classes[cls_id].is_value_type;
       Buf rb; memset(&rb, 0, sizeof rb);
@@ -1440,7 +1440,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
      method of the program's: freeze / dup / clone answer it, nil included
      (the call's oint, node_is_oint), and frozen? is true of both */
   if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && oint_kind(repr_as_ty(c, recv)) &&
-      node_is_oint(c, recv) && (is_self_copy(name) || fdm == FDM_FROZEN_P)) {
+      repr_opt_producer(c, recv) && (is_self_copy(name) || fdm == FDM_FROZEN_P)) {
     CallPlan kp = cplan_user(c, id);
     if (kp.mi < 0 && kp.dispatch == CP_NONE) {
       if (fdm == FDM_FROZEN_P) {
@@ -2954,7 +2954,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
          no method of the program's to the call (another class's `itself`
          is no target): the call answers its oint (node_is_oint), which the
          caller unwraps as it needs */
-      if (ac0 == 0 && oint_kind(irt0) && node_is_oint(c, id)) {
+      if (ac0 == 0 && oint_kind(irt0) && repr_opt_producer(c, id)) {
         CallPlan kp = cplan_user(c, id);
         if (kp.mi < 0 && kp.dispatch == CP_NONE) { emit_oint_expr(c, nt_ref(nt, id, "receiver"), irt0, b); return 1; }
       }
@@ -3558,7 +3558,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
    removal sets the byte. */
 static void ivar_remove_oint_result(Compiler *c, int id, TyKind t, int tv, Buf *b) {
   if (id >= 0 && repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(_t%d); })", oint_box(t), tv);
-  else if (id >= 0 && node_is_oint(c, id)) buf_printf(b, "_t%d; })", tv);
+  else if (id >= 0 && repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tv);
   else buf_printf(b, "%s(_t%d); })", oint_arg(t), tv);
 }
 void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, const char *sym, Buf *b) {
@@ -3714,7 +3714,7 @@ static void emit_nilbit_store_answer(Compiler *c, int id, int cid, int iv, const
                          iv_c(c->classes[cid].ivars[iv] + 1));
   buf_puts(b, "; ");
   if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(%s)", oint_box(t), ov);
-  else if (node_is_oint(c, id)) buf_puts(b, ov);
+  else if (repr_opt_producer(c, id)) buf_puts(b, ov);
   else buf_printf(b, "%siv_%s", objp, iv_c(c->classes[cid].ivars[iv] + 1));   /* a plain consumer (or none) */
   buf_puts(b, "; })");
 }

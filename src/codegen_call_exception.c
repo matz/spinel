@@ -58,7 +58,7 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   int h = repr_native_call_handle(c, id);
   TyKind t = r.as_ty;
   if (r.kind == RK_BOXED) buf_puts(b, box);
-  else if (oint_kind(t) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
+  else if (oint_kind(t) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(t), box);
   else emit_unbox_text_h(c, t, h, box, b);
 }
 
@@ -581,7 +581,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     int sv_sn = g_sn_skip;
     TyKind at = repr_as_ty(c, id);
     /* an Integer / Float answer is the `&.`'s oint, nil where it stops */
-    int so = sn && oint_kind(at) && node_is_oint(c, id);
+    int so = sn && oint_kind(at) && repr_opt_producer(c, id);
     if (sn) {
       const char *nv = nil_value(at);
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv, so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));
@@ -691,7 +691,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       else if (repr_native_call_handle(c, id))
         buf_puts(b, " : SP_STR_HDL(sp_str_frozen_empty))");
       else if (r.as_ty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");
-      else buf_printf(b, " : %s)", oint_kind(r.as_ty) && node_is_oint(c, id)
+      else buf_printf(b, " : %s)", oint_kind(r.as_ty) && repr_opt_producer(c, id)
                                     ? oint_nil(r.as_ty) : default_value_from_compiler(c, r.as_ty));
       return 1;
     }

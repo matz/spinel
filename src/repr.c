@@ -98,22 +98,6 @@ static int node_has_oint_form_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_of_ctx(c, node, ctx).kind == RK_OPT);
 }
 
-/* Codegen asks this while a view overrides a node's type (a re-entered
-   call on its receiver boxed), and the analysis it asks (nullable_int_value)
-   re-derives a receiver's type: asked as a pure read, as repr_of asks
-   (an_pure_read_begin), so the derived type is not recorded over the
-   view's. */
-int node_is_oint(Compiler *c, int node) {
-  if (node < 0) return 0;
-  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
-  if (!oint_kind(comp_ntype(c, node))) return 0;
-  if (repr_cg_ctx_is_plain(node) && repr_cache_eligible(c, node))
-    return (int)repr_of_plain_cached(c, node).opt_producer;
-  an_pure_read_begin();
-  int r = node_is_oint_ctx(c, node, repr_ctx_codegen());
-  an_pure_read_end();
-  return r;
-}
 static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   const NodeTable *nt = c->nt;
   if (node < 0) return 0;
@@ -813,6 +797,13 @@ TyKind repr_opt_kind(const Compiler *c, int node) {
 
 int repr_has_opt(const Compiler *c, int node) {
   return node >= 0 && (nt_kind(c->nt, node) == NK_NilNode || repr_opt_kind(c, node) != TY_UNKNOWN);
+}
+
+int repr_opt_producer(const Compiler *c, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(c->nt, node) == NK_NilNode) return 1;
+  if (!ty_is_int_or_float(comp_ntype(c, node))) return 0;
+  return (int)repr_of(c, node).opt_producer;
 }
 
 /* repr.h: the write's slot holds the rule's handle */

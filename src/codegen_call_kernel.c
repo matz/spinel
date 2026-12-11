@@ -1242,7 +1242,7 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
          value at one site of a yielding method whose `p yield` answers every
          site's, boxed) */
       if (repr_of(c, id).kind == RK_BOXED && repr_of(c, argv[0]).kind != RK_BOXED) buf_puts(b, tv);
-      else if (oint_kind(at) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
+      else if (oint_kind(at) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(at), tv);
       else emit_unbox_text(c, at, tv, b);
       buf_puts(b, "; })");
       return 1;
@@ -1469,7 +1469,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     /* a number answer that can be nil (a thrown nil, a nullable tail, a
        bare `throw` into a nil-typed catch riding the int slot) is held
        with its nil beside the value */
-    int c_oint = oint_kind(bt) && (was_nil_typed || node_is_oint(c, id));
+    int c_oint = oint_kind(bt) && (was_nil_typed || repr_opt_producer(c, id));
     emit_indent(g_pre, g_indent);
     if (c_oint) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(bt), t, oint_nil(bt));
     else { emit_ctype(c, bt, g_pre); buf_printf(g_pre, " _t%d = %s;\n", t, default_value_from_compiler(c, bt)); }
@@ -1673,7 +1673,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     /* a nil-typed catch held its slot as the oint only to take a bare
        throw's nil: its consumer reads the int slot as before */
-    if (c_oint && !node_is_oint(c, id)) buf_printf(b, "_t%d.v", t);
+    if (c_oint && !repr_opt_producer(c, id)) buf_printf(b, "_t%d.v", t);
     else buf_printf(b, "_t%d", t);
     return 1;
   }

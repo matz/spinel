@@ -17220,7 +17220,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
          a boxed result takes its plain box */
       int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
       /* (the call's result slot, one for every arm: asked once) */
-      if (slot_oint < 0) slot_oint = is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id);
+      if (slot_oint < 0) slot_oint = is_scalar_ret(ret) && oint_kind(ret) && repr_opt_producer(c, id);
       int conv = nilbit && (ret == TY_POLY || slot_oint) ? PC_BOX_OR_NIL
                : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
                : cpoly_conv(ret, ivt);
@@ -19252,7 +19252,7 @@ const char *cplan_call_name(const NodeTable *nt, int id) {
    there. */
 static int cplan_nil_converted_arg(Compiler *c, int v) {
   TyKind t = comp_ntype(c, v);
-  return t == TY_POLY || (oint_kind(t) && node_is_oint(c, v));
+  return t == TY_POLY || (oint_kind(t) && repr_opt_producer(c, v));
 }
 static int cplan_nil_arg_converts(Compiler *c, int id) {
   const NodeTable *nt = c->nt;

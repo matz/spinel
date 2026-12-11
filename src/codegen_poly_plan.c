@@ -366,7 +366,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
    (an sp_oint / sp_ofloat, declared so by the dispatcher) where the call's
    consumer wants that form: an arm's plain value is wrapped as never nil,
    a boxed one unboxed with its nil, an oint one assigned as it is. */
-static int plan_slot_oint(Compiler *c, int id, TyKind ret) { return is_scalar_ret(ret) && oint_kind(ret) && node_is_oint(c, id); }
+static int plan_slot_oint(Compiler *c, int id, TyKind ret) { return is_scalar_ret(ret) && oint_kind(ret) && repr_opt_producer(c, id); }
 static void plan_put_plain(int so, TyKind ret, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_of(ret), text); else buf_puts(b, text); }
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as
    given, another type boxed through conv (sp_sock_level_arg(,
@@ -4421,7 +4421,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     buf_printf(b, " sp_oint _t%d = sp_poly_arr_index_val(_t%d, %s, %d); _t%d = ",
                tix, tv, ab4.p ? ab4.p : "sp_box_nil()",
                cop == CN_RINDEX ? 1 : 0, tr);
-    if (ret == TY_INT) buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tix, node_is_oint(c, id) ? "" : ")");
+    if (ret == TY_INT) buf_printf(b, "%s_t%d%s", repr_opt_producer(c, id) ? "" : "sp_oint_arg(", tix, repr_opt_producer(c, id) ? "" : ")");
     else buf_printf(b, "sp_box_oint(_t%d)", tix);
     buf_puts(b, "; break; }");
     /* an Enumerator's find_index walks it only as far as the hit */
@@ -4429,7 +4429,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       int tix2 = ++g_tmp;
       buf_printf(b, " case SP_BUILTIN_ENUMERATOR: { sp_oint _t%d = sp_enum_find_index_val(_t%d, %s); _t%d = ",
                  tix2, tv, ab4.p ? ab4.p : "sp_box_nil()", tr);
-      if (ret == TY_INT) buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tix2, node_is_oint(c, id) ? "" : ")");
+      if (ret == TY_INT) buf_printf(b, "%s_t%d%s", repr_opt_producer(c, id) ? "" : "sp_oint_arg(", tix2, repr_opt_producer(c, id) ? "" : ")");
       else buf_printf(b, "sp_box_oint(_t%d)", tix2);
       buf_puts(b, "; break; }");
     }
@@ -4946,7 +4946,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         /* the result slot carries whatever the call was inferred as: a
            nullable Integer rides as its oint, a poly slot boxes */
         if (ret == TY_POLY) buf_printf(b, "sp_box_oint(_t%d)", tsi);
-        else buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tsi, node_is_oint(c, id) ? "" : ")");
+        else buf_printf(b, "%s_t%d%s", repr_opt_producer(c, id) ? "" : "sp_oint_arg(", tsi, repr_opt_producer(c, id) ? "" : ")");
         buf_puts(b, "; break; }");
       }
       else {
@@ -4954,7 +4954,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                       " sp_oint _t%d = sp_poly_str_index_val(_t%d, %s, %d); _t%d = ",
                    tv, tv, tsi, tv, ab5.p ? ab5.p : "sp_box_nil()",
                    dop == DN_RINDEX ? 1 : 0, tr);
-        if (ret == TY_INT) buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tsi, node_is_oint(c, id) ? "" : ")");
+        if (ret == TY_INT) buf_printf(b, "%s_t%d%s", repr_opt_producer(c, id) ? "" : "sp_oint_arg(", tsi, repr_opt_producer(c, id) ? "" : ")");
         else buf_printf(b, "sp_box_oint(_t%d)", tsi);
         buf_puts(b, "; break; }");
       }
@@ -4972,7 +4972,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
         else emit_poly_temp_boxed(c, T, 0, tn7, &ab7); }
       buf_printf(b, " { sp_oint _t%d; if (sp_poly_enum_find_index_val(_t%d, %s, &_t%d)) { _t%d = ",
                  tsi, tv, ab7.p ? ab7.p : "sp_box_nil()", tsi, tr);
-      if (ret == TY_INT) buf_printf(b, "%s_t%d%s", node_is_oint(c, id) ? "" : "sp_oint_arg(", tsi, node_is_oint(c, id) ? "" : ")");
+      if (ret == TY_INT) buf_printf(b, "%s_t%d%s", repr_opt_producer(c, id) ? "" : "sp_oint_arg(", tsi, repr_opt_producer(c, id) ? "" : ")");
       else buf_printf(b, "sp_box_oint(_t%d)", tsi);
       buf_puts(b, "; break; } }");
       free(ab7.p);

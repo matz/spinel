@@ -96,7 +96,7 @@ static const PolyBinOp *find_poly_binop(const char *op) {
    oint producer, applied here because this emitter decides the form. */
 /* A call the analysis typed nil or void (`:s <=> 3`) has no number to
    unwrap: its oint is left bare, discarded or boxed as nil by the consumer. */
-static int oint_unwrap_wanted(Compiler *c, int id) { return !node_is_oint(c, id) && oint_kind(repr_as_ty(c, id)); }
+static int oint_unwrap_wanted(Compiler *c, int id) { return !repr_opt_producer(c, id) && oint_kind(repr_as_ty(c, id)); }
 static void oint_unwrap_open(Compiler *c, int id, TyKind t, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
 static void oint_unwrap_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wanted(c, id)) buf_puts(b, ")"); }
 /* A plain answer where the call's consumer wants its oint form (the
@@ -1859,7 +1859,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
   TyKind want = wr.as_ty;
   char trn[24]; snprintf(trn, sizeof trn, "_t%d", tr);
   if (wr.kind == RK_BOXED || want == TY_UNKNOWN) buf_puts(b, trn);
-  else if (oint_kind(want) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(want), trn);
+  else if (oint_kind(want) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(want), trn);
   else emit_unbox_text(c, want, trn, b);
   buf_puts(b, "; })");
   return 1;

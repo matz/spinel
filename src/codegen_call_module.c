@@ -2629,12 +2629,12 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     if (sp_streq(name, "find_index") && argc == 1) {
       int t = ++g_tmp;
       int as_int = repr_as_ty(c, id) == TY_INT;
-      if (as_int && !node_is_oint(c, id)) buf_puts(b, "sp_oint_arg(");
+      if (as_int && !repr_opt_producer(c, id)) buf_puts(b, "sp_oint_arg(");
       buf_printf(b, "({ sp_oint _t%d = sp_enum_find_index_val(sp_box_obj(", t);
       emit_expr(c, recv, b);
       buf_puts(b, ", SP_BUILTIN_ENUMERATOR), ");
       emit_boxed(c, argv[0], b);
-      if (as_int) buf_printf(b, "); _t%d; })%s", t, node_is_oint(c, id) ? "" : ")");
+      if (as_int) buf_printf(b, "); _t%d; })%s", t, repr_opt_producer(c, id) ? "" : ")");
       else buf_printf(b, "); sp_box_oint(_t%d); })", t);
       return 1;
     }

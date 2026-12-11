@@ -5456,7 +5456,7 @@ const char *raise_tail_value_c(Compiler *c, TyKind t) {
 const char *raise_tail_value_node(Compiler *c, int id) {
   Repr rp = repr_of(c, id);
   if (rp.kind == RK_BOXED) return "sp_box_nil()";
-  if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || node_is_oint(c, id))) return oint_nil(rp.as_ty);
+  if (oint_kind(rp.as_ty) && (rp.kind == RK_OPT || repr_opt_producer(c, id))) return oint_nil(rp.as_ty);
   return raise_tail_value_c(c, rp.as_ty);
 }
 
@@ -9004,7 +9004,7 @@ int node_may_be_nil(Compiler *c, int node) {
    position): an Integer or Float one holds its nil when an arm can answer
    nil (node_is_oint of the conditional). The C type and the dead value. */
 int cond_res_oint(Compiler *c, int id, TyKind res) {
-  return oint_kind(res) && node_is_oint(c, id);
+  return oint_kind(res) && repr_opt_producer(c, id);
 }
 void emit_res_ctype(Compiler *c, TyKind res, int res_o, Buf *b) {
   if (res_o && oint_kind(res)) buf_puts(b, oint_ctype(res)); else emit_ctype(c, res, b);
@@ -9027,7 +9027,7 @@ void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, 
   char pfx[128], nt[300];
   /* the expression's form (node_is_oint): the field beside its bit, or the
      oint static, where the value can be nil; the value otherwise */
-  int want_o = oint_kind(t) && node_is_oint(c, id);
+  int want_o = oint_kind(t) && repr_opt_producer(c, id);
   if (k == 1 && ivar_has_nilbit(c, cid, iv)) {
     snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
@@ -9221,7 +9221,7 @@ void emit_oint_unwrap_ck(Compiler *c, int node, TyKind t, const char *op, Buf *b
    (`1 << x`: "no implicit conversion of nil into Integer"). 0 when the
    operand cannot be nil, for the caller's own emission. */
 int emit_int_opnd_maybe_nil(Compiler *c, int node, int shift_count, Buf *b) {
-  if (node < 0 || !node_is_oint(c, node) || !nullable_int_value(c, node)) return 0;
+  if (node < 0 || !repr_opt_producer(c, node) || !nullable_int_value(c, node)) return 0;
   if (shift_count) { buf_puts(b, "sp_oint_arg_of("); emit_oint_expr(c, node, TY_INT, b); buf_puts(b, ")"); }
   else emit_oint_unwrap_ck(c, node, TY_INT, g_ck_opnd, b);
   return 1;

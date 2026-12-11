@@ -2102,7 +2102,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (subtree_has_side_effect(c, argv[0]) && !ty_is_nil_void_or_unknown(at) &&
           g_n_argov < MAX_ARG_OVERRIDE) {
         /* (a nullable Integer or Float keeps its nil in its oint) */
-        int so = oint_kind(at) && node_is_oint(c, argv[0]);
+        int so = oint_kind(at) && repr_opt_producer(c, argv[0]);
         int ta = ++g_tmp;
         Buf av; memset(&av, 0, sizeof av);
         if (so) emit_oint_expr(c, argv[0], at, &av); else emit_expr(c, argv[0], &av);
@@ -2654,7 +2654,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        takes one (node_is_oint follows the target), else unwrapped (nil
        raises as a plain consumer's would) */
     int oret = !bm_kinds && tm && method_ret_is_oint(tm);
-    int oret_unwrap = oret && !node_is_oint(c, id);
+    int oret_unwrap = oret && !repr_opt_producer(c, id);
     for (int arm = 0; arm < 2; arm++) {
       if (arm) buf_puts(b, " : ");
       if (oret_unwrap) buf_printf(b, "%s(", oint_arg(tret));

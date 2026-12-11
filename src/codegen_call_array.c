@@ -1452,7 +1452,7 @@ int emit_op_array_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   /* a length where the call's slot holds its nil is lifted, as the template did */
-  int lift = !to_a && !entries && !empty && node_is_oint(c, x->id);
+  int lift = !to_a && !entries && !empty && repr_opt_producer(c, x->id);
   if (lift) buf_printf(b, "%s(", oint_of(TY_INT));
   if (to_a && plain) { /* the receiver itself */ }
   else if (to_a || entries) buf_printf(b, "sp_%sArray_%s(", k, entries ? "entries" : "to_a");
@@ -2613,7 +2613,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         if (voset || vboxo) {
           buf_printf(b, "_t%d); ", tv);
           if (vboxo) buf_printf(b, "sp_box_oint(_t%d); })", tv);
-          else if (node_is_oint(c, id)) buf_printf(b, "_t%d; })", tv);
+          else if (repr_opt_producer(c, id)) buf_printf(b, "_t%d; })", tv);
           else buf_printf(b, "sp_oint_arg(_t%d); })", tv);
           return 1;
         }
@@ -2727,7 +2727,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     if (st == TY_POLY) buf_puts(b, call);
     /* an element that can be nil (an empty receiver's sample) answers its
        oint where the call is one */
-    else if (oint_kind(st) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(st), call);
+    else if (oint_kind(st) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(st), call);
     else emit_unbox_text(c, st, call, b);
     break;
   }
@@ -2787,7 +2787,7 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     Repr ir = repr_of(c, id);
     TyKind et = ty_array_elem(rt), it = ir.as_ty;
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv);
-    if (oint_kind(et) && node_is_oint(c, id)) buf_printf(b, "%s(%s)", oint_unbox(et), tn);
+    if (oint_kind(et) && repr_opt_producer(c, id)) buf_printf(b, "%s(%s)", oint_unbox(et), tn);
     else if (ir.kind == RK_BOXED || it == TY_UNKNOWN) buf_puts(b, tn);
     else emit_unbox_text(c, it, tn, b);
     buf_puts(b, "; })");
@@ -3489,11 +3489,11 @@ int emit_arysub_call(Compiler *c, int id, Buf *b) {
   /* the view below retypes the call as the Array's own: a name that answers
      its oint there (last, pop, ...) is plain to the consumer outside the
      view, which sees the subclass receiver, so the answer is unwrapped */
-  int outer_o = node_is_oint(c, id);
+  int outer_o = repr_opt_producer(c, id);
   if (emit_rangesub_set(c, id, rt, b)) return 1;
   ArysubView v;
   if (!arysub_view_open(c, id, &v)) return 0;
-  int inner_o = node_is_oint(c, id) && oint_kind(repr_as_ty(c, id)) && !outer_o;
+  int inner_o = repr_opt_producer(c, id) && oint_kind(repr_as_ty(c, id)) && !outer_o;
   const char *cn = recv >= 0 && ty_is_object(rt) ? c->classes[ty_object_class(rt)].c_name : NULL;
   /* an unwrap's offer for this call (emit_oint_unwrap_ck, `a[0] + 1`): the
      Array's read takes it and answers the plain value, with the unwrap's

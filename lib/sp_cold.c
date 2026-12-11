@@ -2889,6 +2889,14 @@ const char *sp_file_basename(const char *path) {SP_GC_ROOT_STR(path); sp_file_pa
   buf[n] = 0;
   return buf;
 }
+/* The extension of the n-byte name at base: where its last dot is, past the
+   dots it leads with (".a", "..", "...a" have none); n when it has none. */
+static size_t sp_file_ext_at(const char *base, size_t n) {
+  size_t i = 0, e = n;
+  while (i < n && base[i] == '.') i++;
+  for (; i < n; i++) if (base[i] == '.') e = i;
+  return e;
+}
 /* File.basename(path, suffix): ".*" strips the (non-leading) last extension,
    any other suffix strips a literal tail match (#2774). */
 const char *sp_file_basename2(const char *path, const char *suffix) {
@@ -2903,11 +2911,7 @@ const char *sp_file_basename2(const char *path, const char *suffix) {
   while (start > 0 && path[start - 1] != '/') start--;
   size_t n = end - start;
   const char *base = path + start;
-  if (suffix && strcmp(suffix, ".*") == 0) {
-    for (size_t i = n; i-- > 1; ) {
-      if (base[i] == '.') { n = i; break; }
-    }
-  }
+  if (suffix && strcmp(suffix, ".*") == 0) n = sp_file_ext_at(base, n);
   else if (suffix && suffix[0]) {
     size_t sl = strlen(suffix);
     if (n > sl && memcmp(base + n - sl, suffix, sl) == 0) n -= sl;
@@ -2919,16 +2923,20 @@ const char *sp_file_basename2(const char *path, const char *suffix) {
 }
 
 const char *sp_file_extname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
-  /* (the extension is copied out of the path after the copy allocates) */
-  const char *base = strrchr(path, '/');
-  base = base ? base + 1 : path;
-  const char *dot = strrchr(base, '.');
-  /* CRuby: leading-dot files (".bashrc") return "". Trailing-dot
-     paths ("foo.") keep the dot since Ruby 2.7. */
-  if (!dot || dot == base) return sp_str_empty;
-  size_t n = strlen(dot);
+  /* (the extension is copied out of the path after the copy allocates)
+     CRuby: leading-dot files (".bashrc") return "". Trailing-dot
+     paths ("foo.") keep the dot since Ruby 2.7. Trailing slashes are
+     not part of the name ("x.rb/" is ".rb"). */
+  size_t end = strlen(path);
+  while (end > 0 && path[end - 1] == '/') end--;
+  size_t start = end;
+  while (start > 0 && path[start - 1] != '/') start--;
+  size_t e = start + sp_file_ext_at(path + start, end - start);
+  if (e == end) return sp_str_empty;
+  size_t n = end - e;
   char *buf = sp_str_alloc(n);
-  memcpy(buf, dot, n + 1);
+  memcpy(buf, path + e, n);
+  buf[n] = 0;
   return buf;
 }
 

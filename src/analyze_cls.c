@@ -7694,16 +7694,22 @@ static int cfj_chain_has(Compiler *c, int join, const char *name) { return cfj_c
    methods), a mixin elab_mixin_module does not resolve taken to have every
    name? Without own only the builtin modules count: the join's call runs
    such a module's own method, which no override below the join reaches. */
-static int cfj_mixins_have(Compiler *c, int k, const char *name, int own, int depth) {
+/* (each module once per ask: modules that include each other's includes
+   reach one module by many paths, and a walk per path grew with their
+   number multiplied) */
+static int *cfj_mx_seen, cfj_mx_cap, cfj_mx_stamp;
+static int cfj_mixins_walk(Compiler *c, int k, const char *name, int own) {
   if (own && cfj_has(c, k, name)) return 1;
   int n = 0;
   const LrMixin *mx = elab_class_mixins(c, k, &n);
   for (int i = 0; i < n; i++) {
     int mod = elab_mixin_module(c, &mx[i]);
     if (mod >= 0 && mod < c->nclasses) {
+      if (cfj_mx_seen[mod] == cfj_mx_stamp) continue;
+      cfj_mx_seen[mod] = cfj_mx_stamp;
       const ClassInfo *mc = &c->classes[mod];
       if (mc->is_builtin_const && mc->name && builtin_owns_instance_method(mc->name, name)) return 1;
-      if (depth < 8 && cfj_mixins_have(c, mod, name, own, depth + 1)) return 1;
+      if (cfj_mixins_walk(c, mod, name, own)) return 1;
     }
     /* (a builtin module the program does not reopen, by its id) */
     else if (mod < -1) {
@@ -7713,12 +7719,26 @@ static int cfj_mixins_have(Compiler *c, int k, const char *name, int own, int de
   }
   return 0;
 }
+static int cfj_mixins_have(Compiler *c, int k, const char *name, int own) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (cfj_mx_cap < c->nclasses) {
+    cfj_mx_seen = sp_xrealloc(cfj_mx_seen, sizeof *cfj_mx_seen * (size_t)c->nclasses);
+    for (int i = cfj_mx_cap; i < c->nclasses; i++) cfj_mx_seen[i] = 0;
+    cfj_mx_cap = c->nclasses;
+  }
+  if (++cfj_mx_stamp <= 0) {
+    for (int i = 0; i < cfj_mx_cap; i++) cfj_mx_seen[i] = 0;
+    cfj_mx_stamp = 1;
+  }
+  cfj_mx_seen[k] = cfj_mx_stamp;
+  return cfj_mixins_walk(c, k, name, own);
+}
 /* ... a builtin one, for any class on the join's chain */
 static int cfj_chain_mixin_owns(Compiler *c, int join, const char *name) {
   for (int j = join, h = 0; j >= 0 && h < c->nclasses; j = c->classes[j].parent, h++) {
     const char *cn = c->classes[j].name;
     if (cn && is_object_base_name(cn)) continue;
-    if (cfj_mixins_have(c, j, name, 0, 0)) return 1;
+    if (cfj_mixins_have(c, j, name, 0)) return 1;
   }
   return 0;
 }
@@ -7832,7 +7852,8 @@ static struct {
   int nscopes, nclasses, cap, n;
   unsigned long hgen, mgen;
   unsigned shape, tgen;
-  int *key, *val, *brk;
+  long long *key;   /* (a pair of class numbers: lo * nclasses + hi, wider than an int) */
+  int *val, *brk;
 } cfj_m;
 static void cfj_memo_check(Compiler *c) {
   unsigned long hgen = elab_hist_gen(c), mgen = elab_mixin_gen(c);
@@ -7848,14 +7869,15 @@ static void cfj_memo_check(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) cfj_m.brk[k] = -1;
 }
 /* the slot of pair key in the memo: its entry, or the empty one it would take */
-static int cfj_memo_slot(int key) {
-  unsigned h = (unsigned)key * 2654435761u;
+static int cfj_memo_slot(long long key) {
+  unsigned h = (unsigned)(key ^ (key >> 32)) * 2654435761u;
   for (int i = (int)(h & (unsigned)(cfj_m.cap - 1));; i = (i + 1) & (cfj_m.cap - 1))
     if (cfj_m.key[i] == key || cfj_m.key[i] < 0) return i;
 }
-static void cfj_memo_put(int key, int val) {
+static void cfj_memo_put(long long key, int val) {
   if (2 * (cfj_m.n + 1) > cfj_m.cap) {
-    int ocap = cfj_m.cap, *ok = cfj_m.key, *ov = cfj_m.val;
+    int ocap = cfj_m.cap, *ov = cfj_m.val;
+    long long *ok = cfj_m.key;
     cfj_m.cap = ocap ? ocap * 2 : 64; cfj_m.n = 0;
     cfj_m.key = sp_xmalloc(sizeof *cfj_m.key * (size_t)cfj_m.cap);
     cfj_m.val = sp_xmalloc(sizeof *cfj_m.val * (size_t)cfj_m.cap);
@@ -7887,7 +7909,7 @@ int cls_fact_join(Compiler *c, int a, int b) {
   if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
   cfj_memo_check(c);
   int lo = a < b ? a : b, hi = a < b ? b : a;
-  int key = lo * c->nclasses + hi;
+  long long key = (long long)lo * c->nclasses + hi;
   if (cfj_m.cap) { int i = cfj_memo_slot(key); if (cfj_m.key[i] == key) return cfj_m.val[i]; }
   int join = cfj_join_raw(c, lo, hi);
   cfj_memo_put(key, join);

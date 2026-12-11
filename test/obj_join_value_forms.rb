@@ -1,0 +1,72 @@
+# Values of two subclasses joined at their base class, reaching a slot or
+# an answer through forms the earlier join tests leave out. Each case has
+# its own classes, so no case widens another's slots.
+
+# a kept left operand boxed for `||`: the object's own class answers
+class KBase
+  def tag = "base"
+end
+class KA < KBase
+  def tag = "ka"
+end
+class KB < KBase
+  def tag = "kb"
+end
+def kpick(f) = f ? KA.new : KB.new
+p((kpick(true) || 7).tag)
+p((kpick(false) || "s").tag)
+
+# a hand-written writer's `||=` and `&&=`: the value read back is the reader's class
+class WBase; end
+class WA < WBase; end
+class WB < WBase; end
+class WHolder
+  def value = @value
+  def value=(v)
+    @value = v
+  end
+end
+wh = WHolder.new
+wh.value ||= WA.new
+p wh.value.class
+wh.value &&= WB.new
+p wh.value.class
+wv = (wh.value &&= WA.new)
+p wv.class
+
+# a pattern binding an object of one subclass into a local of the base
+class PBase; end
+class PA < PBase; end
+class PB < PBase; end
+px = PB.new
+case PA.new
+in px
+  puts "bound #{px.class}"
+end
+py = PB.new
+case [PA.new, 1]
+in [py, Integer]
+  puts "in array #{py.class}"
+end
+pz = PB.new
+PA.new => pz
+puts "rightward #{pz.class}"
+
+# a method's last write of one subclass, its other return another
+class TBase; end
+class TA < TBase; end
+class TB < TBase; end
+def tpick(flag)
+  return TB.new if flag
+  x = TA.new
+end
+p tpick(false).class
+p tpick(true).class
+def tpick2(flag)
+  if flag
+    TB.new
+  else
+    y = TA.new
+  end
+end
+p tpick2(false).class

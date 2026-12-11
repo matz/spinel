@@ -6138,7 +6138,11 @@ static void emit_pattern_bind(Compiler *c, int id, int subj, const char *lnm, Ty
   }
   else if (plv && plv->type == TY_POLY && !ty_is_untyped(pt)) emit_boxed_tmp(c, pt, t, b);
   else if (plv && pt == TY_STRING && repr_of_slot(c, plv).handle) emit_pattern_bind_handle(c, subj, t, b);
-  else buf_printf(b, "_t%d", t);
+  else {
+    /* (an object of a class below the local's, through its cast) */
+    if (plv && slot_takes_subclass(c, plv->type, pt)) emit_obj_upcast_prefix(c, plv->type, pt, b);
+    buf_printf(b, "_t%d", t);
+  }
   buf_puts(b, ";\n");
 }
 
@@ -22718,6 +22722,9 @@ static int tail_slot_reaches_ret(Compiler *c, TyKind slot) {
   int want_poly = g_result_var ? g_result_poly : (ret == TY_POLY);
   if (ty_is_unknown_or_void(slot)) return 0;
   if (want_poly || slot == ret) return 1;
+  /* (an object of a class below the return's, read through its cast:
+     emit_tail_slot) */
+  if (slot_takes_subclass(c, ret, slot)) return 1;
   return slot == TY_POLY && !ty_is_nil_void_or_unknown(ret) && unbox_ret_converts(c, ret);
 }
 static void emit_tail_slot(Compiler *c, TyKind slot, const char *ref, Buf *b, int node) {
@@ -22729,6 +22736,10 @@ static void emit_tail_slot(Compiler *c, TyKind slot, const char *ref, Buf *b, in
   else if (!want_poly && slot == TY_POLY && ret != TY_POLY) emit_unbox_ret_text_h(c, ret, ret_h, ref, &bx);
   else if (slot == TY_STRING && ret == TY_STRING)
     buf_printf(&bx, "%s(%s)", ret_h ? "SP_STR_HDL" : "SP_STR_B", ref);
+  else if (!want_poly && slot_takes_subclass(c, ret, slot)) {
+    emit_obj_upcast_prefix(c, ret, slot, &bx);
+    buf_puts(&bx, ref);
+  }
   else buf_puts(&bx, ref);
   buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()");
   free(bx.p);

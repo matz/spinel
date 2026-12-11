@@ -1959,6 +1959,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     if (vt == want && !vt_h) buf_puts(b, sw);
     else if (want == TY_POLY) emit_boxed_text(c, vt, sw, b);
     else if (vt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sw);
+    /* (an object of a class below the reader's, through its cast) */
+    else if (slot_takes_subclass(c, want, vt)) { emit_obj_upcast_prefix(c, want, vt, b); buf_puts(b, sw); }
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
   }
@@ -6284,7 +6286,10 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
                   (arysub_box_id), as emit_boxed / emit_boxed_text do: with
                   the class id the poly empty?/length path treated it as a
                   plain user object and raised NoMethodError (#7449). */ \
-               else if (ty_is_object(lt)) { buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, ", t); \
+               /* (a class with subclasses boxes by the id the object carries,
+                  as emit_boxed does: repr_dyn_cls) */ \
+               else if (ty_is_object(lt)) { buf_printf((TB), "%s((void *)_t%d, ", \
+                                                       repr_dyn_cls(c, lt) ? "sp_box_nullable_obj_dyn" : "sp_box_nullable_obj", t); \
                                             arysub_box_id(c, lt, (TB)); buf_puts((TB), ")"); } \
                else if (ty_is_hash(lt) && hash_box_cls(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, hash_box_cls(lt)); \
                else if (ty_is_array(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, \

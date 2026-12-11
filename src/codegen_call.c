@@ -6843,6 +6843,7 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   TyKind at = repr_as_ty(c, argv[0]);
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY || (at == TY_BOOL && sp_streq(klass, "Complex")) ||
+        (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
   int arg = argv[0];
@@ -6860,6 +6861,19 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
     buf_printf(b, "else if (_t%d.tag == SP_TAG_BOOL) {"
                   " if (_t%d.v.b) sp_complex_reject_bool(_t%d, sp_box_int(0), 1);"
                   " _out = sp_box_nil(); }\n", tv, te, tv);
+  /* Rational: a value it has no conversion for answers nil when the flag is
+     false (unless the program may convert it itself), and a String reads
+     softly, as a String of known type does: text that is no number, or
+     divides by zero, answers nil */
+  if (sp_streq(klass, "Rational")) {
+    if (!an_rational_conv_maybe(c))
+      buf_printf(b, "else if (!_t%d.v.b && sp_poly_no_rational(_t%d)) _out = sp_box_nil();\n", te, tv);
+    buf_printf(b, "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
+                  " sp_convert_soft = 1; sp_convert_failed = 0;"
+                  " sp_RbVal _r = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty);"
+                  " sp_convert_soft = 0; _out = sp_convert_failed ? sp_box_nil() : _r; }\n",
+               te, tv, tv, tv);
+  }
   buf_puts(b, "else { _out = ");
   /* Preserve the existing non-nil single-argument conversion paths. */
   if (sp_streq(klass, "Rational"))
@@ -6933,21 +6947,12 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
   if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
   else buf_printf(b, " _t%d; })", t);
 }
-/* The program may give some object a to_r or to_int that Kernel#Rational
-   would call: it defines either (or method_missing), names either (an
-   attr_reader, a Struct or Data member), or has a Numeric subclass, whose
-   Numeric#to_int calls its own to_i. */
-static int rational_conv_maybe(Compiler *c) {
-  if (an_user_defines_method(c, "to_r") || an_user_defines_method(c, "to_int") ||
-      an_user_defines_method(c, "method_missing") ||
-      an_prog_names_method("to_r") || an_prog_names_method("to_int")) return 1;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(c->nt, dk[dh], cid) {
-    int sup = class_def_is_class(c->nt, cid) ? class_def_super(c->nt, cid) : -1;
-    const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
-    if (sn && sp_streq(sn, "Numeric")) return 1;
-  }
-  return 0;
+/* A Kernel#Rational operand of known type that is no number Rational takes
+   and that no conversion of the program's could answer: a Symbol, an Array,
+   a Range, true, one of the program's objects (an_rational_operand_no_number) */
+static int rat_operand_no_number(Compiler *c, int node) {
+  return repr_of(c, node).kind != RK_BOXED && !repr_of(c, node).big &&
+         an_rational_operand_no_number(c, repr_as_ty(c, node));
 }
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
@@ -7165,7 +7170,26 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         }
         else emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, argc == 1 && !rational_conv_maybe(c));
+      buf_printf(b, ", %d, %d)", argc, !an_rational_conv_maybe(c));
+      return 1;
+    }
+    /* Two operands, one of which is boxed or is no number Rational takes:
+       both go boxed to the runtime's reader (sp_poly_kernel_rational_v),
+       which raises CRuby's TypeError "not an integer" for such a one after
+       nil and a String have been read. A Symbol read as the integer 0 (a
+       ZeroDivisionError as the denominator), an Array as its address, and a
+       Range did not compile. Each operand is held, in source order. Not
+       beside a Complex of known type, which has its own arm, nor in a
+       program that may convert such an operand itself. */
+    if (!soft_convert_r && argc == 2 && !an_rational_conv_maybe(c) &&
+        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX &&
+        (rat_operand_no_number(c, argv[0]) || rat_operand_no_number(c, argv[1]) ||
+         repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[1]).kind == RK_BOXED)) {
+      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, 1)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, boxed ? "" : ")");
       return 1;
     }
     /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
@@ -7265,9 +7289,9 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     /* One argument that has no conversion to Rational (sp_poly_no_rational),
        typed or boxed: the TypeError CRuby raises, where a typed one was cast
        to an integer. Not in a program that may answer to_r or to_int itself
-       (rational_conv_maybe), which CRuby would call, nor with an exception:
+       (an_rational_conv_maybe), which CRuby would call, nor with an exception:
        keyword. */
-    if (argc == 1 && !soft_convert_r && !rational_conv_maybe(c)) {
+    if (argc == 1 && !soft_convert_r && !an_rational_conv_maybe(c)) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||
           (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&

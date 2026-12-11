@@ -64,6 +64,7 @@ src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
 src/analyze_desugar.c:desugar_unpack_block
 src/analyze_desugar.c:desugar_interp_reopened_to_s
+src/analyze_desugar.c:interp_reopened_to_s_owners
 src/analyze_desugar.c:desugar_interp_elided_to_s
 src/analyze_pass.c:widen_shared_cmp_params
 src/analyze_pass.c:boxed_store_hash_subclass_evidence

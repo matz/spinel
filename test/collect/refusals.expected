@@ -2710,6 +2710,14 @@ spinel: 1 refusal, nothing written
 == test/reject/reopened_exception_self_new_keyword_super.rb [promote] rc=1
 spinel: test/reject/reopened_exception_self_new_keyword_super.rb:6: unsupported super in `self.new` of a Struct, Data, exception or native class: node N (ForwardingSuperNode)
 spinel: 1 refusal, nothing written
+== test/reject/reopened_to_s_join.rb [default] rc=1
+spinel: test/reject/reopened_to_s_join.rb:7: join of an Array of Integer values, where the program reopens Integer#to_s, is not supported: it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)
+== test/reject/reopened_to_s_join.rb [promote] rc=1
+spinel: test/reject/reopened_to_s_join.rb:7: join of an Array of Integer values, where the program reopens Integer#to_s, is not supported: it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)
+== test/reject/reopened_to_s_puts_array.rb [default] rc=1
+spinel: test/reject/reopened_to_s_puts_array.rb:8: puts of an Array of Integer values, where the program reopens Integer#to_s, is not supported: it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)
+== test/reject/reopened_to_s_puts_array.rb [promote] rc=1
+spinel: test/reject/reopened_to_s_puts_array.rb:8: puts of an Array of Integer values, where the program reopens Integer#to_s, is not supported: it would not call the reopening's to_s; call to_s explicitly here (see docs/limitations.md)
 == test/reject/require_relative_adjacent_literals.rb [default] rc=0
 spinel: test/reject/require_relative_adjacent_literals.rb:5: warning: uninitialized constant B_VALUE: defined nowhere in the program (raises NameError when reached)
 == test/reject/require_relative_adjacent_literals.rb [promote] rc=0

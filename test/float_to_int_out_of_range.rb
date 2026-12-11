@@ -1,3 +1,4 @@
+# spinel: not-cruby -- the default mode raises RangeError for a Float past int64 where CRuby answers the Bignum
 # A Float whose integer value escapes int64, on its way into a slot that holds
 # sp_int. The bare cast is C UB, and not the harmless kind: it saturated at
 # -O0 and, from -O1, the optimizer took the UB as a promise and deleted the

@@ -158,7 +158,7 @@ static TR_HOOK void tr_open(void) {
   if (!tr_out) { perror(path); exit(1); }
   setvbuf(tr_out, NULL, _IOFBF, 1 << 20);
   tr_put_fn(TR_HEAD, (void *)emit_trace_node);
-  if (tr_analysis) { tr_end(1); atexit(tr_last); }
+  if (tr_analysis) { tr_end(1); atexit(tr_last); g_exit_hooks++; }
 }
 
 /* The marker at the top of emit_call_body, emit_stmt and emit_stmt_tail: the

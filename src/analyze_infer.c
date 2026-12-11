@@ -4,6 +4,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "method_table_check.h"
+extern int g_exit_hooks;  /* main.c (cc_step_handoff) */
 #include "repr.h"
 #include "holder.h"
 #include "builtin_names.h"
@@ -325,7 +326,7 @@ static void imemo_mode_init(void) {
   const char *m = getenv("SPINEL_IMEMO");
   g_imemo_mode = !m ? IMEMO_ROUND : sp_streq(m, "tree") ? IMEMO_TREE :
                  sp_streq(m, "shadow") ? IMEMO_SHADOW : IMEMO_ROUND;
-  if (g_imemo_mode == IMEMO_SHADOW) atexit(imemo_shadow_report);
+  if (g_imemo_mode == IMEMO_SHADOW) { atexit(imemo_shadow_report); g_exit_hooks++; }
   if (getenv("SPINEL_IMEMO_WHY")) comp_touch_log = sp_xcalloc(COMP_TOUCH_LOG_CAP, sizeof(int));
 }
 static int g_infer_depth = 0;

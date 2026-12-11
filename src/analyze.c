@@ -3020,6 +3020,7 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
   switch (infer_type(c, recv)) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return mode;
+    case TY_RANGE: return range_enum_redispatch(c, id) ? mode : 0;
     default: return 0;
   }
 }

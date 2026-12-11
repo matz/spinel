@@ -36320,14 +36320,20 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
    location, allocating only ancestor segments — never an orphan root).
    If `target < 0`, allocates the leaf node like `like` and returns its id.
    Returns -1 without allocating if `name` is not a valid constant path. */
-static int incl_build_const_path(NodeTable *nt, int target, int like, const char *name) {
-  if (!name || name[0] < 'A' || name[0] > 'Z') return -1;
+int incl_const_path_ok(const char *name) {
+  if (!name || !name[0]) return 0;
   for (const char *p = name; p && *p; ) {
     const char *q = strstr(p, "::");
     size_t len = q ? (size_t)(q - p) : strlen(p);
-    if (!len || p[0] < 'A' || p[0] > 'Z') return -1;
+    unsigned char ch = len ? (unsigned char)p[0] : 0;
+    if (!len || !((ch >= 'A' && ch <= 'Z') || ch >= 0x80)) return 0;
     p = q ? q + 2 : NULL;
   }
+  return 1;
+}
+
+static int incl_build_const_path(NodeTable *nt, int target, int like, const char *name) {
+  if (!incl_const_path_ok(name)) return -1;
   int k = -1;
   for (const char *p = name; p && *p; ) {
     const char *q = strstr(p, "::");
@@ -36349,6 +36355,10 @@ static int incl_build_const_path(NodeTable *nt, int target, int like, const char
     p = q ? q + 2 : NULL;
   }
   return k;
+}
+
+int incl_const_path_node(NodeTable *nt, int like, const char *name) {
+  return incl_build_const_path(nt, -1, like, name);
 }
 
 /* Clone `is`'s module reference as a fresh receiver node (rooted path when

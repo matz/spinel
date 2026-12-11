@@ -709,7 +709,8 @@ static void ivs_noinit_mark(Compiler *c, int k) {
    so the name of A is no part of AB's */
 static void ivs_noinit_literal(Compiler *c, const char *s, size_t n) {
   for (int k = 0; k < c->nclasses; k++) {
-    const char *nm = c->classes[k].name;
+    /* (qualified as the loader registers it, `M::K`) */
+    const char *nm = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     size_t l = nm ? strlen(nm) : 0;
     if (!l || l > n) continue;
     for (size_t i = 0; i + l <= n; i++) {

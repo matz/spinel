@@ -54811,18 +54811,49 @@ static void an_presence_families(Compiler *c) {
   free(up);
 }
 /* Does format string s have a %p conversion (flags, width and precision
-   between the % and the p)? A NULL string may. */
+   between the % and the p, and `1$` argument numbers among them)? A NULL
+   string may. */
 static int an_format_may_inspect(const char *s) {
   if (!s) return 1;
   for (; *s; s++) {
     if (*s != '%') continue;
     s++;
-    while (*s && strchr("-+ 0#*.123456789", *s)) s++;
-    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789", *s)) s++; }
+    while (*s && strchr("-+ 0#*.123456789$", *s)) s++;
+    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789$", *s)) s++; }
     if (*s == 'p') return 1;
     if (!*s) break;
   }
   return 0;
+}
+/* Does literal format string s name its arguments (`%{a}`, `%<a>s`), so a
+   Hash argument is the values they read? */
+static int an_format_has_named(const char *s) {
+  for (; s && *s; s++)
+    if (*s == '%' && (s[1] == '{' || s[1] == '<')) return 1;
+  return 0;
+}
+/* The operands a format with no %p shows, observed as an inspect where a %s
+   shows one that is an Array or a Hash (its to_s is its inspect): v is one
+   operand, or with `list` String#%'s right-hand side, the argument list
+   (an Array's elements, or a Hash's values when the format names them). A
+   Hash argument of a named format is its values. format and String#% read
+   their operands here, so the two cannot differ. */
+static void an_format_shown(Compiler *c, int site, int v, int named, int list) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return;
+  NodeKind k = nt_kind(nt, v);
+  int hash = k == NK_HashNode || k == NK_KeywordHashNode;
+  if ((k == NK_ArrayNode && list) || (hash && named)) {
+    int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++)
+      an_format_shown(c, site, nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "value") : el[i], 0, 0);
+    return;
+  }
+  TyKind t = comp_ntype(c, v), e = TY_UNKNOWN;
+  if (list && ty_is_array(t)) e = ty_array_elem(t);
+  else if (named && ty_is_hash(t)) e = ty_hash_val(t);
+  else if (ty_is_array(t) || ty_is_hash(t)) e = t;
+  if (ty_is_array(e) || ty_is_hash(e)) an_presence_node(c, site, v, OBS_INSPECT);
 }
 static void an_presence_observe(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -54872,8 +54903,16 @@ static void an_presence_observe(Compiler *c, int id) {
     int pct = is_mod_operator(nm);
     int fmt = pct ? r : ac > 0 ? av[0] : -1;
     int lit = fmt >= 0 && nt_kind(nt, fmt) == NK_StringNode;
-    if (!lit || an_format_may_inspect(nt_str(nt, fmt, "content")))
+    int all = !lit || an_format_may_inspect(nt_str(nt, fmt, "content"));
+    /* a splatted argument list is the array's elements (sp_str_format_splat);
+       an Array or a Hash operand of a %s is its inspect */
+    if (all)
       for (int i = pct ? 0 : 1; i < ac; i++) an_presence_node(c, id, av[i], OBS_INSPECT);
+    else {
+      int named = an_format_has_named(nt_str(nt, fmt, "content"));
+      for (int i = pct ? 0 : 1; i < ac; i++) an_format_shown(c, id, av[i], named, pct);
+    }
+    if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
   }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {

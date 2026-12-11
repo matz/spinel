@@ -2488,28 +2488,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      a fresh object, boxed poly (#2888). */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "new") &&
       !an_user_recv_defines_method(c, name)) {
-    /* a block goes to each class's `&blk`; a yielding initialize has none,
-       and takes a literal spliced into its arm -- this one, or the one a
-       yielding method forwarding its own block inlines with (codegen's
-       ctor_block_arm_refused) */
-    int blk = nt_ref(nt, id, "block");
-    int blk_ok = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
-    if (!blk_ok && nt_kind(nt, blk) == NK_BlockArgumentNode) {
-      Scope *es = comp_scope_of(c, id);
-      int fx = nt_ref(nt, blk, "expression");
-      const char *fn = nt_kind(nt, fx) == NK_LocalVariableReadNode ? nt_str(nt, fx, "name") : NULL;
-      blk_ok = es && es->yields && es->blk_param && (fx < 0 || (fn && sp_streq(fn, es->blk_param)));
-    }
-    if (!blk_ok) {
-      /* a `&pr` also reaches a yielding initialize's proc form */
-      int by_proc = nt_kind(nt, blk) == NK_BlockArgumentNode;
-      blk_ok = 1;
-      for (int k = 0; k < c->nclasses && blk_ok; k++) {
-        int im = cplan_hook_target(c, id, k, "initialize", NULL);
-        if (im >= 0 && c->scopes[im].yields && !(by_proc && scope_proc_form_of(c, im) >= 0)) blk_ok = 0;
-      }
-    }
-    if (blk_ok) { *out = TY_POLY; return 1; }
+    /* (whatever the block: each class's `&blk` takes it, a yielding initialize a literal spliced into its arm or a
+       `&pr` through its proc form, and a class that can take neither has an arm of its own that raises
+       (codegen's ctor_block_arm_refused). A yielding initialize anywhere in the program left the call untyped,
+       and its object was read as nil where the receiver held another class.) */
+    *out = TY_POLY;
+    return 1;
   }
   return 0;
 }

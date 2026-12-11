@@ -111,8 +111,10 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "    sp_PolyArray_push(_t%d, sp_box_int(-2)); "   /* :close: the child's descriptor is closed (SP_SPAWN_FD_CLOSE) */
       "  }\nelse { "
       "    sp_process_fd_range_box(_v); "   /* (a Bignum, past a C int: RangeError, where sp_int is 32 bits too) */
-      "    sp_process_spawn_fail(_t%d, \"ArgumentError\", _v.tag == SP_TAG_SYM ? "   /* a Symbol names itself, as CRuby's message does */
-      "      sp_sprintf(\"wrong exec redirect symbol: %%s\", sp_sym_name_str((sp_sym)_v.v.i)) : \"wrong exec redirect action\"); "
+      "    { const char *_rs = _v.tag == SP_TAG_SYM ? sp_sym_name_str((sp_sym)_v.v.i) : NULL; "   /* a Symbol names itself, as CRuby's message does; */
+      "      sp_process_spawn_fail(_t%d, \"ArgumentError\", !_rs ? \"wrong exec redirect action\" : "   /* a name with a NUL is CRuby's error for that */
+      "        sp_str_byte_len(_rs) != (sp_int)strlen(_rs) ? \"string contains null byte\" : "
+      "        sp_sprintf(\"wrong exec redirect symbol: %%s\", _rs)); } "
       "  } "
       "}}\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); } }",
       tkv, tfd, tkv, tth, i, tfd,

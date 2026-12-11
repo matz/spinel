@@ -56,6 +56,7 @@ popen_error { IO.popen("cat", "wr") { |io| io.puts 1 } }
 popen_error { IO.popen("cat", "w", out: true) { |io| io.puts 1 } }
 popen_error { IO.popen("cat", "w", err: :bogus) { |io| io.puts 1 } }
 popen_error { Process.spawn("true", out: :bogus) }
+popen_error { Process.spawn("true", out: "a\0b".to_sym) }
 p Dir.children("/dev/fd").size - before
 
 # an encoding suffix that takes the bytes as they are

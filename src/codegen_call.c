@@ -38150,7 +38150,10 @@ int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc,
   /* the class id is read only where a class of the program answers (a
      class-gated accessor's name may have none, and then the program has
      no sp_exc_user_cls_id) */
-  if (own) buf_printf(b, "int _k%d = _t%d ? sp_exc_user_cls_id(sp_box_obj((void *)_t%d, SP_BUILTIN_EXCEPTION)) : 0x7fffffff; ", t, t, t);
+  if (own) {
+    char xp[24]; snprintf(xp, sizeof xp, "_t%d", t);
+    buf_printf(b, "int _k%d = _t%d ? ", t, t); emit_exc_user_cls_id(xp, b); buf_puts(b, " : 0x7fffffff; ");
+  }
   buf_puts(b, "(");
   for (int k = 0; own && k < c->nclasses; k++)
     if (class_is_exc_subclass(c, k) && cplan_respond_to_exact_class(c, k, qm, include_all, 1, -1) == 1)

@@ -51422,6 +51422,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_user_match_operand", desugar_user_match_operand(c));    /* s =~ obj -> obj =~ s for a user =~ */
     ch |= AN_PASS("desugar_exception_super_new", desugar_exception_super_new(c));     /* super in self.exception past the program's -> self.new */
     ch |= AN_PASS("desugar_raise_own_exception", desugar_raise_own_exception(c));     /* raise K, m -> raise K.exception(m) (K's own self.exception) */
+    ch |= AN_PASS("desugar_concurrency_raise_class", desugar_concurrency_raise_class(c));     /* th.raise(K) -> th.raise(K.exception) */
     ch |= AN_PASS("desugar_exception_class_ctor", desugar_exception_class_ctor(c));   /* K.exception(a) -> K.new(a) */
     ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
     ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
@@ -54977,6 +54978,8 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
     ClassInfo *ci = &c->classes[d];
     /* `super` in the program's inspect runs the default one (depth -1) */
     if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
+    /* an exception's inspect shows its class and message, no ivar */
+    if (how == OBS_INSPECT && class_is_exc_subclass(c, d)) continue;
     ci->presence_observed |= OBS_SEEN;
     c->pres.seen = 1;
     /* a listing of the names reaches no value */
@@ -54993,6 +54996,11 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth) {
   if (how && (t == TY_POLY || t == TY_POLY_ARRAY)) c->pres.list_any = 1;
   if (ty_is_object(t)) an_presence_class(c, site, ty_object_class(t), how, depth);
+  /* an exception caught by a rescue is any of the program's exception classes */
+  else if (t == TY_EXCEPTION) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (class_is_exc_subclass(c, k)) an_presence_class(c, site, k, how, depth);
+  }
   else if (ty_is_obj_array(t)) an_presence_class(c, site, ty_obj_array_class(t), how, depth);
   else if (ty_is_array(t) && ty_is_object(ty_array_elem(t))) an_presence_type(c, site, ty_array_elem(t), how, depth);
   else if (ty_is_hash(t)) {
@@ -55051,6 +55059,23 @@ static void an_presence_recv(Compiler *c, int id, int how) {
   int n = 0; const int *ks = poly_recv_classes(c, id, &n);
   for (int i = 0; ks && i < n; i++) an_presence_class(c, id, ks[i], how, 0);
   if (how && (!ks || n == 0)) c->pres.list_any = 1;
+}
+/* A boxed removal of a literal name whose receiver's classes cannot be bounded
+   may reach any class that declares the ivar: each keeps its assigned flag
+   (is seen), so the removal can take the slot back (emit_poly_ivar_remove). */
+static void an_presence_remove_unbounded(Compiler *c, int id, int r, int a) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || a < 0) return;
+  TyKind rt = comp_ntype(c, r);
+  if (rt != TY_POLY && rt != TY_EXCEPTION) return;
+  int an = 0; const int *av = nt_arr(nt, a, "arguments", &an);
+  NodeKind k0 = an == 1 ? nt_kind(nt, av[0]) : NK_NONE;
+  if (!nt_is_str_or_sym_kind(k0)) return;
+  int n = 0; const int *ks = rt == TY_POLY ? poly_recv_classes(c, id, &n) : NULL;
+  if (rt == TY_EXCEPTION || (ks && n > 0)) return;
+  const char *sym = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
+  for (int k = 0; sym && k < c->nclasses; k++)
+    if (comp_inst_ivar_index(&c->classes[k], sym) >= 0) { c->classes[k].presence_observed |= OBS_SEEN; c->pres.seen = 1; }
 }
 /* Note every ivar the subtree under n writes as one whose writes no emitter
    marks assigned. */
@@ -55139,18 +55164,49 @@ static void an_presence_families(Compiler *c) {
   free(up);
 }
 /* Does format string s have a %p conversion (flags, width and precision
-   between the % and the p)? A NULL string may. */
+   between the % and the p, and `1$` argument numbers among them)? A NULL
+   string may. */
 static int an_format_may_inspect(const char *s) {
   if (!s) return 1;
   for (; *s; s++) {
     if (*s != '%') continue;
     s++;
-    while (*s && strchr("-+ 0#*.123456789", *s)) s++;
-    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789", *s)) s++; }
+    while (*s && strchr("-+ 0#*.123456789$", *s)) s++;
+    if (*s == '<') { while (*s && *s != '>') s++; if (*s) s++; while (*s && strchr("-+ 0#*.123456789$", *s)) s++; }
     if (*s == 'p') return 1;
     if (!*s) break;
   }
   return 0;
+}
+/* Does literal format string s name its arguments (`%{a}`, `%<a>s`), so a
+   Hash argument is the values they read? */
+static int an_format_has_named(const char *s) {
+  for (; s && *s; s++)
+    if (*s == '%' && (s[1] == '{' || s[1] == '<')) return 1;
+  return 0;
+}
+/* The operands a format with no %p shows, observed as an inspect where a %s
+   shows one that is an Array or a Hash (its to_s is its inspect): v is one
+   operand, or with `list` String#%'s right-hand side, the argument list
+   (an Array's elements, or a Hash's values when the format names them). A
+   Hash argument of a named format is its values. format and String#% read
+   their operands here, so the two cannot differ. */
+static void an_format_shown(Compiler *c, int site, int v, int named, int list) {
+  const NodeTable *nt = c->nt;
+  if (v < 0) return;
+  NodeKind k = nt_kind(nt, v);
+  int hash = k == NK_HashNode || k == NK_KeywordHashNode;
+  if ((k == NK_ArrayNode && list) || (hash && named)) {
+    int n = 0; const int *el = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++)
+      an_format_shown(c, site, nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "value") : el[i], 0, 0);
+    return;
+  }
+  TyKind t = comp_ntype(c, v), e = TY_UNKNOWN;
+  if (list && ty_is_array(t)) e = ty_array_elem(t);
+  else if (named && ty_is_hash(t)) e = ty_hash_val(t);
+  else if (ty_is_array(t) || ty_is_hash(t)) e = t;
+  if (ty_is_array(e) || ty_is_hash(e)) an_presence_node(c, site, v, OBS_INSPECT);
 }
 static void an_presence_observe(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -55192,6 +55248,7 @@ static void an_presence_observe(Compiler *c, int id) {
        removal do not */
     else if (!is_inspect_name(nm)) an_presence_recv(c, id, is_ivar_list_name(nm) ? OBS_LIST : 0);
     else if (ac == 0) an_presence_recv(c, id, OBS_INSPECT);
+    if (is_ivar_remove_name(nm)) an_presence_remove_unbounded(c, id, r, a);
   }
   /* a format's %p is the operand's inspect: a format the analysis cannot
      read (not a literal) or one with a %p lists every operand */
@@ -55200,8 +55257,16 @@ static void an_presence_observe(Compiler *c, int id) {
     int pct = is_mod_operator(nm);
     int fmt = pct ? r : ac > 0 ? av[0] : -1;
     int lit = fmt >= 0 && nt_kind(nt, fmt) == NK_StringNode;
-    if (!lit || an_format_may_inspect(nt_str(nt, fmt, "content")))
+    int all = !lit || an_format_may_inspect(nt_str(nt, fmt, "content"));
+    /* a splatted argument list is the array's elements (sp_str_format_splat);
+       an Array or a Hash operand of a %s is its inspect */
+    if (all)
       for (int i = pct ? 0 : 1; i < ac; i++) an_presence_node(c, id, av[i], OBS_INSPECT);
+    else {
+      int named = an_format_has_named(nt_str(nt, fmt, "content"));
+      for (int i = pct ? 0 : 1; i < ac; i++) an_format_shown(c, id, av[i], named, pct);
+    }
+    if (!pct && ac > 0 && nt_kind(nt, av[0]) == NK_SplatNode) an_presence_node(c, id, nt_ref(nt, av[0], "expression"), OBS_INSPECT);
   }
   /* a call by a name computed at run time may be an inspect or a listing */
   else if (is_send_family(nm) && ac > 0) {

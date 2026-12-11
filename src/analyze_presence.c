@@ -215,19 +215,21 @@ static void ivs_order_add(Compiler *c, int leaf, const char *ivn, int *ord, int 
   for (int i = 0; ix >= 0 && i < *n; i++) if (ord[i] == ix) return;
   if (ix >= 0) ord[(*n)++] = ix;
 }
-/* Can the code under v run the object's own code or assign an ivar: self
-   or a call on it (or none), a super, an ivar write? The object is not
-   reachable from any other code while the walk has not met one of these, so
-   a call on another receiver, a block, a lambda, a yield or the proc a
-   parameter holds (the caller's code, which has no way to the object) run
-   none of the object's; a block's body counts as the code it holds. A call of
-   no receiver passes only for a print the program defines no method of. */
+/* Can the code under v run the object's own code, assign an ivar or leave
+   the method: self or a call on it (or none), a super, an ivar write, a
+   return? The object is not reachable from any other code while the walk has
+   not met one of these, so a call on another receiver, a block, a lambda, a
+   yield or the proc a parameter holds (the caller's code, which has no way to
+   the object) run none of the object's; a block's body counts as the code it
+   holds. A return leaves the later first writes unmade, so no order past it
+   is proven. A call of no receiver passes only for a print the program
+   defines no method of. */
 static int ivs_order_runs_self(Compiler *c, int v, int depth) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   if (depth > 200) return 1;
   switch (nt_kind(nt, v)) {
-    case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_ReturnNode:
     case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
     case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
       return 1;
@@ -557,29 +559,24 @@ static int ivs_base_kind(Compiler *c, int cid, const char *ivn) {
    analysis noted (Compiler.pres_names), or one a class whose ivars the
    compiler writes itself makes (a Struct's members, which are no ivars,
    among them)? */
-/* Can an instance_variable_set of a computed name (Compiler.pres_dyn) write
-   an ivar of class k? Its name is any name, so it unmarks every ivar of the
-   classes its receiver can be (poly_ivar_set_reaches, as ivs_base_kind
-   asks it); one the analysis bounds to other classes leaves k's flags
-   marked. Every such call unmarked every class of the program before, so a
-   Config writing its own options by name left `compute unless defined? @x`
-   in every other class skipped, its slot nil. */
-static int ivs_dyn_set_reaches(Compiler *c, int k) {
+/* Can an instance_variable_set of a computed name (Compiler.pres_dyn) reach
+   a write no emitter marks? A computed set into a class of the program's
+   marks the ivar it names (ivar_set_mark, by name at run time); a method of
+   the program's of that name may write anything, so a program that has one
+   leaves every class unmarked. */
+static int ivs_dyn_set_user(Compiler *c) {
   for (int i = 0; i < c->pres.ndyn; i++) {
     int u = c->pres.dyn[i];
-    /* (a method of the program's of the name may write anything: every class) */
-    int user = 0;
-    for (int q = 0; q < c->nclasses && !user; q++)
-      user = call_target(c, u, q, "instance_variable_set", CT_OWN | CT_CMETHOD, NULL) >= 0 ||
-             call_target(c, u, q, "instance_variable_set", CT_OWN, NULL) >= 0;
-    if (user || poly_ivar_set_reaches(c, u, k)) return 1;
+    for (int q = 0; q < c->nclasses; q++)
+      if (call_target(c, u, q, "instance_variable_set", CT_OWN | CT_CMETHOD, NULL) >= 0 ||
+          call_target(c, u, q, "instance_variable_set", CT_OWN, NULL) >= 0) return 1;
   }
   return 0;
 }
 static int ivs_unmarked_write(Compiler *c, int k, const char *ivn) {
   ClassInfo *ki = &c->classes[k];
   int ix = comp_ivar_index(ki, ivn);
-  return ivs_dyn_set_reaches(c, k) || (comp_pres_flags(c, ivn) & PRES_UNMARKED) || ki->ncs > 0 || ki->is_native_class ||
+  return ivs_dyn_set_user(c) || (comp_pres_flags(c, ivn) & PRES_UNMARKED) || ki->ncs > 0 || ki->is_native_class ||
          ki->is_data || (ki->is_struct && ix >= 0 && ix < ki->nmembers);
 }
 /* Does ivar ivn of class cid keep an assigned flag? One answer for its
@@ -707,7 +704,8 @@ static void ivs_noinit_mark(Compiler *c, int k) {
    so the name of A is no part of AB's */
 static void ivs_noinit_literal(Compiler *c, const char *s, size_t n) {
   for (int k = 0; k < c->nclasses; k++) {
-    const char *nm = c->classes[k].name;
+    /* (qualified as the loader registers it, `M::K`) */
+    const char *nm = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     size_t l = nm ? strlen(nm) : 0;
     if (!l || l > n) continue;
     for (size_t i = 0; i + l <= n; i++) {
@@ -828,7 +826,7 @@ static int ivs_order_family(Compiler *c, int fam) {
   for (int k = 0; k < c->nclasses && seen; k++) {
     ClassInfo *ki = &c->classes[k];
     if (ki->presence_family != fam) continue;
-    ok &= !ki->is_value_type && !class_is_exc_subclass(c, k);
+    ok &= !ki->is_value_type;
     int late = 0;
     for (int j = 0; j < ki->nivars; j++) {
       if (!comp_ivar_on(ki, j, IVS_INST)) continue;
@@ -873,6 +871,8 @@ int ivar_order(Compiler *c, int cid) {
 }
 int ivar_set_kind(Compiler *c, int cid, const char *ivn) {
   int kind = ivs_kind(c, cid, ivn);
-  if (kind == 3 || cid < 0 || cid >= c->nclasses || comp_inst_ivar_index(&c->classes[cid], ivn) < 0) return kind;
-  return ivar_order(c, cid) == IVAR_ORD_RANKS ? 3 : kind;
+  if (kind == 3 || !c->pres.seen || cid < 0 || cid >= c->nclasses || c->classes[cid].presence_family <= 0 ||
+      comp_inst_ivar_index(&c->classes[cid], ivn) < 0) return kind;
+  /* (the family's cached answer: the class's own proof is the listing's) */
+  return ivs_order_family(c, c->classes[cid].presence_family) == IVAR_ORD_RANKS ? 3 : kind;
 }

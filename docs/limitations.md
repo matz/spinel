@@ -2201,8 +2201,9 @@ p Bar.new(nil).has?               # nil
 
 The flag cannot follow an ivar that a writer reached by name
 (`send(:x=, v)`) or a bitwise op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
-the compiler writes itself holds; nor any ivar once the program calls
-`instance_variable_set` with a computed name. Such an ivar, and one whose reads reach it only
+the compiler writes itself holds; nor any ivar once the program defines a
+method of its own named `instance_variable_set` (which may write anything). A
+computed `instance_variable_set` marks the ivar it names. Such an ivar, and one whose reads reach it only
 through a boxed value the analysis cannot bound, is reported as assigned
 from the start, as before.
 
@@ -2253,8 +2254,11 @@ Where no listing reads the order, a class keeps neither. The ivars list in the
 order the class lays them out (which differs from CRuby's when a method names
 one before `initialize` assigns it, `initialize` calls a method that assigns
 one, or it assigns one conditionally first) where the order is not proven, for
-an exception class, for a class with an ivar the flag cannot follow (a
-computed `instance_variable_set`), and for a Struct. A listing through a
+a class with an ivar the flag cannot follow (a program that defines its own
+`instance_variable_set`), and for a Struct. A name a computed
+`instance_variable_set` adds lists after the declared ivars. An exception class keeps ranks
+where its ivars are listed, dumped or reflected; its `inspect` shows none (as
+CRuby's), so an exception that is only inspected keeps none. A listing through a
 receiver typed as a class whose subclasses list other ivars, or the same in
 another order, lists as the object's own class does.
 

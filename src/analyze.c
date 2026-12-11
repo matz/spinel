@@ -51092,6 +51092,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_user_match_operand", desugar_user_match_operand(c));    /* s =~ obj -> obj =~ s for a user =~ */
     ch |= AN_PASS("desugar_exception_super_new", desugar_exception_super_new(c));     /* super in self.exception past the program's -> self.new */
     ch |= AN_PASS("desugar_raise_own_exception", desugar_raise_own_exception(c));     /* raise K, m -> raise K.exception(m) (K's own self.exception) */
+    ch |= AN_PASS("desugar_concurrency_raise_class", desugar_concurrency_raise_class(c));     /* th.raise(K) -> th.raise(K.exception) */
     ch |= AN_PASS("desugar_exception_class_ctor", desugar_exception_class_ctor(c));   /* K.exception(a) -> K.new(a) */
     ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
     ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
@@ -54649,6 +54650,8 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
     ClassInfo *ci = &c->classes[d];
     /* `super` in the program's inspect runs the default one (depth -1) */
     if (how == OBS_INSPECT && depth >= 0 && cplan_implied_target(c, site, -1, d, "inspect", 0, NULL) >= 0) continue;
+    /* an exception's inspect shows its class and message, no ivar */
+    if (how == OBS_INSPECT && class_is_exc_subclass(c, d)) continue;
     ci->presence_observed |= OBS_SEEN;
     c->pres.seen = 1;
     /* a listing of the names reaches no value */
@@ -54665,6 +54668,11 @@ static void an_presence_class(Compiler *c, int site, int k, int how, int depth) 
 static void an_presence_type(Compiler *c, int site, TyKind t, int how, int depth) {
   if (how && (t == TY_POLY || t == TY_POLY_ARRAY)) c->pres.list_any = 1;
   if (ty_is_object(t)) an_presence_class(c, site, ty_object_class(t), how, depth);
+  /* an exception caught by a rescue is any of the program's exception classes */
+  else if (t == TY_EXCEPTION) {
+    for (int k = 0; k < c->nclasses; k++)
+      if (class_is_exc_subclass(c, k)) an_presence_class(c, site, k, how, depth);
+  }
   else if (ty_is_obj_array(t)) an_presence_class(c, site, ty_obj_array_class(t), how, depth);
   else if (ty_is_array(t) && ty_is_object(ty_array_elem(t))) an_presence_type(c, site, ty_array_elem(t), how, depth);
   else if (ty_is_hash(t)) {

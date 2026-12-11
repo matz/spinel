@@ -13624,6 +13624,57 @@ const char *arysub_array_ctype(Compiler *c, int cid) {
   }
 }
 
+/* the indexes of the ivars of a ranked class (ivar_order) assigned, in the
+   order they were first, and the renumbering of their ranks 1..n for a
+   rank counter that ran out */
+static void emit_ivar_order_fns(Compiler *c, const ClassInfo *ci, Buf *b) {
+  buf_printf(b, "static inline int sp_%s_ivar_order(sp_%s *o, int *ix) {\n", ci->c_name, ci->c_name);
+  buf_printf(b, "  sp_ivrank rk[%d]; int n = 0;\n", ci->nivars > 0 ? ci->nivars : 1);
+  for (int i = 0, f = 0; i < ci->nivars; i++)
+    if (comp_ivar_on(ci, i, IVS_INST))
+      buf_printf(b, "  if (o->_sp_set_%s) { ix[n] = %d; rk[n++] = o->_sp_set_%s; }\n",
+                 iv_c(ci->ivars[i] + 1), f++, iv_c(ci->ivars[i] + 1));
+  buf_puts(b, "  return sp_ivar_sort(ix, rk, n);\n}\n");
+  buf_printf(b, "static inline void sp_%s_ivar_renumber(sp_%s *o) {\n", ci->c_name, ci->c_name);
+  buf_printf(b, "  int ix[%d]; int n = sp_%s_ivar_order(o, ix);\n", ci->nivars > 0 ? ci->nivars : 1, ci->c_name);
+  buf_puts(b, "  for (int k = 0; k < n; k++) switch (ix[k]) {\n");
+  for (int i = 0, f = 0; i < ci->nivars; i++)
+    if (comp_ivar_on(ci, i, IVS_INST))
+      buf_printf(b, "    case %d: o->_sp_set_%s = (sp_ivrank)(k + 1); break;\n", f++, iv_c(ci->ivars[i] + 1));
+  buf_puts(b, "  }\n  o->_sp_ord = (sp_ivrank)n;\n}\n");
+}
+
+/* The ivar fields of class cid's struct (a ranked family's, ivar_order): each
+   ivar, its assigned flag where it keeps one (kind 3), and for a ranked
+   family the last rank too. */
+static void emit_class_ivar_fields(Compiler *c, int cid, ClassInfo *ci, Buf *b) {
+  /* A family that keeps the rank of each ivar's first assignment (ivar_order)
+     has the last rank given in the object too, after the ivars the family's
+     topmost class lays out and before its subclasses' own, so every class of
+     it finds it at one offset and nothing sits between cls_id and the
+     ivars. A rank takes the place of each ivar's flag. */
+  int ranked = (ivar_order(c, cid) == IVAR_ORD_RANKS), ordk = 0;
+  if (ranked) {
+    int top = cid;
+    for (int a = ci->parent; a >= 0 && !c->classes[a].is_native_class && (ivar_order(c, a) == IVAR_ORD_RANKS); a = c->classes[a].parent) top = a;
+    ordk = c->classes[top].nivars;
+  }
+  if (ranked && ordk == 0) buf_puts(b, "  sp_ivrank _sp_ord;\n");
+  for (int i = 0; i < ci->nivars; i++) {
+    /* (a class-level ivar is the class object's: its civ_ slot) */
+    if (comp_ivar_on(ci, i, IVS_INST)) {
+      buf_puts(b, "  ");
+      emit_ivar_field_ctype(c, ci->ivar_types[i], b);
+      /* ivar name includes '@'; strip it for the field (mangled for a member
+         like `verbose?` whose raw name is not a valid C identifier) */
+      buf_printf(b, " iv_%s;\n", iv_c(ci->ivars[i] + 1));
+      if (ivar_set_kind(c, cid, ci->ivars[i]) == 3)
+        buf_printf(b, "  %s _sp_set_%s;\n", ranked ? "sp_ivrank" : "sp_bool", iv_c(ci->ivars[i] + 1));
+    }
+    if (ranked && i + 1 == ordk) buf_puts(b, "  sp_ivrank _sp_ord;\n");
+  }
+}
+
 /* sp_X__alloc: a blank Array subclass instance (#7449), for every site that
    makes one -- new, allocate, dup. It is unpooled, carries the class's own
    scan, which is also how a boxed instance is told from a plain Array
@@ -13745,15 +13796,9 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
     /* the nil bytes follow the base fields: the runtime reads msg_h through
        the sp_Exception cast */
     if (class_nilbyte_count(c, cid) > 0) buf_printf(b, "  uint8_t iv__nilb[%d];\n", class_nilbyte_count(c, cid));
-    for (int i = 0; i < ci->nivars; i++) {
-      if (!comp_ivar_on(ci, i, IVS_INST)) continue;
-      buf_puts(b, "  ");
-      emit_ivar_field_ctype(c, ci->ivar_types[i], b);
-      buf_printf(b, " iv_%s;\n", iv_c(ci->ivars[i] + 1));
-      if (ivar_set_kind(c, cid, ci->ivars[i]) == 3)
-        buf_printf(b, "  sp_bool _sp_set_%s;\n", iv_c(ci->ivars[i] + 1));
-    }
+    emit_class_ivar_fields(c, cid, ci, b);
     buf_puts(b, "} SP_MAY_ALIAS;\n");
+    if (ivar_order(c, cid) == IVAR_ORD_RANKS) emit_ivar_order_fns(c, ci, b);
     return;
   }
   /* the typedef is forward-declared for every class first (see codegen_program)
@@ -13772,31 +13817,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
      ivar i is nil); sized for the whole hierarchy so the fields after it
      sit at one offset in every struct of it (class_nilbyte_count) */
   if (class_nilbyte_count(c, cid) > 0) buf_printf(b, "  uint8_t iv__nilb[%d];\n", class_nilbyte_count(c, cid));
-  /* A family that keeps the rank of each ivar's first assignment (ivar_order)
-     has the last rank given in the object too, after the ivars the family's
-     topmost class lays out and before its subclasses' own, so every class of
-     it finds it at one offset and nothing sits between cls_id and the
-     ivars. A rank takes the place of each ivar's flag. */
-  int ranked = (ivar_order(c, cid) == IVAR_ORD_RANKS), ordk = 0;
-  if (ranked) {
-    int top = cid;
-    for (int a = ci->parent; a >= 0 && !c->classes[a].is_native_class && (ivar_order(c, a) == IVAR_ORD_RANKS); a = c->classes[a].parent) top = a;
-    ordk = c->classes[top].nivars;
-  }
-  if (ranked && ordk == 0) buf_puts(b, "  sp_ivrank _sp_ord;\n");
-  for (int i = 0; i < ci->nivars; i++) {
-    /* (a class-level ivar is the class object's: its civ_ slot) */
-    if (comp_ivar_on(ci, i, IVS_INST)) {
-      buf_puts(b, "  ");
-      emit_ivar_field_ctype(c, ci->ivar_types[i], b);
-      /* ivar name includes '@'; strip it for the field (mangled for a member
-         like `verbose?` whose raw name is not a valid C identifier) */
-      buf_printf(b, " iv_%s;\n", iv_c(ci->ivars[i] + 1));
-      if (ivar_set_kind(c, cid, ci->ivars[i]) == 3)
-        buf_printf(b, "  %s _sp_set_%s;\n", ranked ? "sp_ivrank" : "sp_bool", iv_c(ci->ivars[i] + 1));
-    }
-    if (ranked && i + 1 == ordk) buf_puts(b, "  sp_ivrank _sp_ord;\n");
-  }
+  emit_class_ivar_fields(c, cid, ci, b);
   /* (last, so the parent's fields stay a prefix) */
   if (cplan_rt_site(c, cid)) buf_puts(b, "  sp_int _sp_rtcls;   /* the class made at run time it is an instance of */\n");
   /* A class's struct repeats its parent's fields as a prefix, and an
@@ -13805,24 +13826,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
      kept a stale field across a write through the other (#8673). Every class
      struct may alias any other. */
   buf_puts(b, "} SP_MAY_ALIAS;\n");
-  /* ... the indexes of the ivars assigned, in the order they were first, and
-     the renumbering of their ranks 1..n for a rank counter that ran out */
-  if (ranked) {
-    buf_printf(b, "static inline int sp_%s_ivar_order(sp_%s *o, int *ix) {\n", ci->c_name, ci->c_name);
-    buf_printf(b, "  sp_ivrank rk[%d]; int n = 0;\n", ci->nivars > 0 ? ci->nivars : 1);
-    for (int i = 0, f = 0; i < ci->nivars; i++)
-      if (comp_ivar_on(ci, i, IVS_INST))
-        buf_printf(b, "  if (o->_sp_set_%s) { ix[n] = %d; rk[n++] = o->_sp_set_%s; }\n",
-                   iv_c(ci->ivars[i] + 1), f++, iv_c(ci->ivars[i] + 1));
-    buf_puts(b, "  return sp_ivar_sort(ix, rk, n);\n}\n");
-    buf_printf(b, "static inline void sp_%s_ivar_renumber(sp_%s *o) {\n", ci->c_name, ci->c_name);
-    buf_printf(b, "  int ix[%d]; int n = sp_%s_ivar_order(o, ix);\n", ci->nivars > 0 ? ci->nivars : 1, ci->c_name);
-    buf_puts(b, "  for (int k = 0; k < n; k++) switch (ix[k]) {\n");
-    for (int i = 0, f = 0; i < ci->nivars; i++)
-      if (comp_ivar_on(ci, i, IVS_INST))
-        buf_printf(b, "    case %d: o->_sp_set_%s = (sp_ivrank)(k + 1); break;\n", f++, iv_c(ci->ivars[i] + 1));
-    buf_puts(b, "  }\n  o->_sp_ord = (sp_ivrank)n;\n}\n");
-  }
+  if (ivar_order(c, cid) == IVAR_ORD_RANKS) emit_ivar_order_fns(c, ci, b);
 }
 
 /* sp_ivar_renumber: the renumbering of the ranked class an object is an instance of */

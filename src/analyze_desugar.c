@@ -18070,6 +18070,48 @@ int desugar_raise_own_exception(Compiler *c) {
   return changed;
 }
 
+/* `th.raise(K)` / `fiber.raise(K)` on a class K of the program that is an
+   exception: CRuby delivers what `K.exception` answers, as `raise K` does.
+   Spell the call so (`th.raise(K.exception)`), and the exception is built by
+   the one lowering that builds a raised class: its own `self.exception`, its
+   `initialize` (arguments filled, or an ArgumentError where it needs more)
+   and its ivars, which a runtime that built the class by name would lack.
+   A receiver that is not typed a Thread or a Fiber (a boxed one may be
+   anything, and `K.exception` would run before its NoMethodError) and a
+   program that defines a method named `raise` keep the call as written. */
+int desugar_concurrency_raise_class(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  static const char *const calls_of[] = { "raise", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  int owned = -1;
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (id >= c->node_cap || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), ac = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+    if (recv < 0 || ac != 1 || nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_FORWARDING | NT_ARG_KEYWORDS)) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, av[0]))) continue;
+    int ci = class_recv_static_ci(c, av[0]);
+    if (ci < 0 || !class_is_exc_subclass(c, ci) || class_is_builtin_reopen(c, ci)) continue;
+    if (g_infer_optimistic) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_THREAD && rt != TY_FIBER) continue;
+    if (owned < 0) owned = raise_name_program_defined(c, "raise");
+    if (owned) break;
+    int base = nt->count;
+    int ex = fwd_new_call(nt, av[0], "exception", -1);
+    nt_copy_loc(nt, ex, id);
+    nt_set_ignore_visibility(nt, ex, 1);
+    int moved[1] = { ex };
+    nt_node_set_arr(nt, args, "arguments", moved, 1);
+    comp_stamp_nodes_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* Does e write the variable `name`, at any depth (closures = 0), or only
    inside a block or a lambda (closures = 1)? */
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside) {

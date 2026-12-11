@@ -831,7 +831,7 @@ static int ivs_order_family(Compiler *c, int fam) {
   for (int k = 0; k < c->nclasses && seen; k++) {
     ClassInfo *ki = &c->classes[k];
     if (ki->presence_family != fam) continue;
-    ok &= !ki->is_value_type && !class_is_exc_subclass(c, k);
+    ok &= !ki->is_value_type;
     int late = 0;
     for (int j = 0; j < ki->nivars; j++) {
       if (!comp_ivar_on(ki, j, IVS_INST)) continue;

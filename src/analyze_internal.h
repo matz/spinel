@@ -1304,6 +1304,7 @@ int desugar_exception_class_ctor(Compiler *c);
 int exc_super_in_exception_cmethod(Compiler *c, int id);
 int desugar_exception_super_new(Compiler *c);
 int desugar_raise_own_exception(Compiler *c);
+int desugar_concurrency_raise_class(Compiler *c);
 /* Does `exception` at call id on class ci build as `new` does: a class of
    Exception, with neither a class method `exception` nor a `new` of its own? */
 int exc_ctor_class(Compiler *c, int id, int ci);

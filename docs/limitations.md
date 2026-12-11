@@ -2253,8 +2253,10 @@ Where no listing reads the order, a class keeps neither. The ivars list in the
 order the class lays them out (which differs from CRuby's when a method names
 one before `initialize` assigns it, `initialize` calls a method that assigns
 one, or it assigns one conditionally first) where the order is not proven, for
-an exception class, for a class with an ivar the flag cannot follow (a
-computed `instance_variable_set`), and for a Struct. A listing through a
+a class with an ivar the flag cannot follow (a computed
+`instance_variable_set`), and for a Struct. An exception class keeps ranks
+where its ivars are listed, dumped or reflected; its `inspect` shows none (as
+CRuby's), so an exception that is only inspected keeps none. A listing through a
 receiver typed as a class whose subclasses list other ivars, or the same in
 another order, lists as the object's own class does.
 

@@ -2221,9 +2221,12 @@ where one `initialize` assigns every ivar unconditionally, or every version a
 parent's own, or for an included module's `initialize` where the class has
 one), provided nothing before the last of those assignments could assign an
 ivar first and no object of the class is made without `initialize`. A
-statement before it must be a plain ivar write, a multiple assignment or a
-`super` without a block, and not inside a `begin` with a `rescue` or `ensure`.
-The values and
+statement before it passes when it calls nothing of the object's own and
+writes no ivar: a local assignment, a `puts` or `p` (where the program defines
+no method of that name), an `if` or `case` whose branches write no ivar, a
+`yield` or a block (the caller's code, which cannot reach an object nothing has
+yet handed out); a call without a receiver (other than that print), a call on
+`self`, a `super` and an ivar write anywhere inside it do not. The values and
 arguments (and the defaults of optional parameters and keywords) of the ivar
 writes, multiple assignments and `super`s must call nothing of the object's own
 either. An object made without `initialize` is one of a class named by

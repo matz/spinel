@@ -174,8 +174,10 @@ static int ivs_writes_toplevel(Compiler *c, int body, const char *ivn, int mi, i
    ivar of class leaf is entered once, by its index there. It is exact only
    while nothing else could assign one first, so the walk gives up (answers
    0) at a statement before the last first write that is no plain ivar
-   write, multiple assignment or super, and at a value, a super's argument
-   or a target that could run code of the object's own or write an ivar. */
+   write, multiple assignment or super and that could run code of the
+   object's own or write an ivar (ivs_order_runs_self: a local write, a
+   print, an `if` that writes no ivar pass), and at a value, a super's
+   argument or a target that could. */
 static int ivs_order_walk(Compiler *c, int body, int mi, int leaf, int *ord, int *n, int depth);
 static int ivs_order_runs_self(Compiler *c, int v, int depth);
 static int ivs_order_method(Compiler *c, int mi, int leaf, int *ord, int *n, int depth) {
@@ -214,18 +216,27 @@ static void ivs_order_add(Compiler *c, int leaf, const char *ivn, int *ord, int 
   if (ix >= 0) ord[(*n)++] = ix;
 }
 /* Can the code under v run the object's own code or assign an ivar: self
-   or a call on it (or none), a block, a yield, a super, an ivar write? */
+   or a call on it (or none), a super, an ivar write? The object is not
+   reachable from any other code while the walk has not met one of these, so
+   a call on another receiver, a block, a lambda, a yield or the proc a
+   parameter holds (the caller's code, which has no way to the object) run
+   none of the object's; a block's body counts as the code it holds. A call of
+   no receiver passes only for a print the program defines no method of. */
 static int ivs_order_runs_self(Compiler *c, int v, int depth) {
   const NodeTable *nt = c->nt;
   if (v < 0) return 0;
   if (depth > 200) return 1;
   switch (nt_kind(nt, v)) {
-    case NK_SelfNode: case NK_BlockNode: case NK_LambdaNode: case NK_YieldNode:
-    case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode:
     case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
     case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableTargetNode:
       return 1;
-    case NK_CallNode: if (nt_ref(nt, v, "receiver") < 0) return 1; break;
+    case NK_CallNode: {
+      const char *nm = nt_str(nt, v, "name");
+      if (!nm) return 1;
+      if (nt_ref(nt, v, "receiver") < 0 && (!(is_text_print(nm) || is_inspect_print(nm)) || an_user_defines_or_reads(c, nm))) return 1;
+      break;
+    }
     default: break;
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, v); nt_child_next(nt, &_ci, &_ch); ) if (ivs_order_runs_self(c, _ch, depth + 1)) return 1; }
@@ -266,7 +277,9 @@ static int ivs_order_walk(Compiler *c, int body, int mi, int leaf, int *ord, int
   if (nt_is_super_kind(k))
     return !c->scopes[mi].is_cmethod && nt_ref(nt, body, "block") < 0 && !ivs_order_runs_self(c, nt_ref(nt, body, "arguments"), 0) &&
            ivs_order_method(c, cplan_super_target(c, body, &c->scopes[mi], NULL), leaf, ord, n, depth + 1);
-  return 0;
+  /* any other statement passes when nothing under it can run the object's
+     code or write an ivar: it cannot enter one */
+  return !ivs_order_runs_self(c, body, 0);
 }
 /* A value that is never nil: a literal, a constructor of a class with no
    `new` of its own, an interpolation, an operator on a builtin number or

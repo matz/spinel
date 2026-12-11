@@ -41059,6 +41059,7 @@ int desugar_missing_method_calls(Compiler *c) {
       }
     }
     for (int i = 0; i < ncl; i++) mm_copy_note(nt, r, clones[i], 0);
+    if (replacement != id) mm_copy_note(nt, id, replacement, 0);
     mm_copy_facts(c, nt->count);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
@@ -41312,6 +41313,7 @@ int desugar_method_missing_why(Compiler *c) {
     if (why >= 0) mm_why_put(c, nt, id, p, "__mm_why_set", nt_new_int(nt, why), &put);
     else mm_why_put(c, nt, id, p, "__mm_why_keep", -1, &put);
     if (r >= 0 && nt_ref(nt, id, "receiver") != r) cls_fact_same(c, nt_ref(nt, id, "receiver"), r);
+    cls_fact_same(c, put, id);
     /* (a held operand stands under its write now, which a later call's place may be in: the map takes the
        parents under the call's new place, the one part of the tree the rewrite changed, where a rebuild of the
        whole map for each such call was the square of a program's calls) */

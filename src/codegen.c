@@ -12197,7 +12197,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      top-level-breaks raises LocalJumpError "break from proc-closure" when
      called -- CRuby 4 delivers a break only for a block-converted proc, never
      an explicitly created one. A lambda's break is a return from the lambda. */
-  int brk_proc = !is_lambda && !is_block_node && block_has_top_break(c, body);
+  int brk_proc = !is_lambda && !is_block_node && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
   /* A BLOCK lifted into a proc (the block of a boxed receiver's `each`
      whose class list carries a Ruby each, say) keeps the break its writer
      meant: the call site's break scope (g_brk_ser_var) is captured, and a
@@ -12209,9 +12209,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      and the block's breaks address the call site's, which it keeps) */
   const char *brk_home_var = g_brk_ser_var ? g_brk_ser_var
                            : is_block_node && create == g_block_id ? g_block_brk_var : NULL;
-  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && block_has_top_break(c, body);
+  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
   /* a lambda whose body can top-level-break returns that value: box the ret */
-  if (is_lambda && block_has_top_break(c, body)) ret = TY_POLY;
+  if (is_lambda && vp_first_jump(c->nt, body, VJ_BREAK) >= 0) ret = TY_POLY;
   /* A lambda with an early `return <e>` (possibly non-local, inside a nested
      block) whose type diverges from the fall-through tail must publish the
      wider (boxed) type: otherwise the early boxed return disagrees with the

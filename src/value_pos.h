@@ -139,6 +139,12 @@ int for_each_value_position(const NodeTable *nt, int root, unsigned flags, VpFn 
 typedef enum { VP1_NODE, VP1_NIL, VP1_MANY } Vp1Kind;
 Vp1Kind vp_one(const NodeTable *nt, int root, unsigned flags, int *node);
 
+/* The jump (nt_is_jump) the value of root is, through the wrappers alone
+   (VPS_NONE: parentheses, statement lists, else and `in` clauses): `(break
+   7)`, `(n += 1; next)`. Control leaves there, before any value is made.
+   -1 for any other value. */
+int vp_value_jump(const NodeTable *nt, int root);
+
 /* ---- the upward half ----
 
    The walkers that ask how a node's parent uses its value (is it the method's
@@ -258,6 +264,13 @@ int vp_first_jump(const NodeTable *nt, int root, unsigned kinds);
    leaves it. (Not for a BlockNode: whether it binds `return` is its
    call's to say; pass the call.) */
 int vp_first_exit(const NodeTable *nt, int node, unsigned kinds);
+
+/* Is jump below root, binding to root or leaving it: one of the jumps
+   vp_each_jump finds below root? A walk down from root, not a climb up the
+   parent map: an emitter that builds nodes over part of the tree (a
+   String op-assign's write over its value) becomes that part's parent in
+   the map, where root's own children still hold it. */
+int vp_jump_leaves(const NodeTable *nt, int root, int jump);
 
 /* --dump-value-positions: for the body of each method and of the program, the
    leaves the walk yields with every flag on, one line each (the unit-test

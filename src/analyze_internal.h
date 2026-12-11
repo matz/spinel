@@ -354,10 +354,10 @@ TyKind scan_throw_type(Compiler *c, const char *tag);
 TyKind yield_value_type(Compiler *c, int mi);
 /* Tail expressions of the blocks reaching `mi`'s yield (see analyze_util.c). */
 int yield_block_tails(Compiler *c, int mi, int *out, int max);
-/* The NextNode ids of a block body that leave that block (a nested block's,
-   lambda's, def's or loop's own `next` excluded), at most max; answers how
-   many, or -1 when the walk stopped at its depth cap and may have missed one.
-   A `next v` hands v out as the block's value. */
+/* The NextNode ids of a block body that leave that block (vp_each_jump: a
+   nested block's, lambda's, def's or loop's own `next` excluded), and its
+   BreakNodes too while yield_block_tails_next is 2, at most max; answers how
+   many. A `next v` hands v out as the block's value. */
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max);
 /* The calls whose literal block reaches `mi`'s yield, or -1 when not all
    are known (see analyze_util.c). */
@@ -1042,7 +1042,6 @@ int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
-int block_body_breaks(const NodeTable *nt, int node);   /* a break that leaves this block */
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);

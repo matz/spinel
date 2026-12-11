@@ -6197,7 +6197,6 @@ int desugar_int_enum_with_index(Compiler *c) {
    A block that breaks keeps its shape (the walk's break is not ready), and so
    does one that redoes (its counter would move twice), or an offset that is
    not a plain Integer (nil and to_int need a conversion the counter lacks). */
-int block_body_breaks(const NodeTable *nt, int node);
 static int hwi_new_int(NodeTable *nt, long long v) {
   int n = nt_new_node(nt, "IntegerNode");
   if (n >= 0) nt_node_set_int(nt, n, "value", v);
@@ -6265,7 +6264,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) continue;
-    if (block_body_breaks(nt, body) || vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_BREAK | VJ_REDO) >= 0) continue;
     if (wn == 1 && nt_kind(nt, wv[0]) == NK_NilNode) wn = 0;   /* with_index(nil) counts from 0 */
     if (wn == 1 && (infer_type(c, wv[0]) != TY_INT || nullable_int_value(c, wv[0]))) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -26741,19 +26740,6 @@ int nested_row_iter_call(Compiler *c, int id) {
   return ROW_WALK_SPLITS;
 }
 
-/* Does `node` hold a `break` that leaves the block it sits in, rather than a
-   loop or a block nested inside it? */
-int block_body_breaks(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_BreakNode) return 1;
-  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode ||
-      k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
-      k == NK_SingletonClassNode) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_body_breaks(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* `enum.m(args) { ... break ... }` on an Enumerator -> `__enumw_m(enum, args)
    { ... }` (builtins/enumerator.rb). The typed emitters and enumerable.rb's
    copies of these names take an Enumerator receiver through to_a first,
@@ -34168,7 +34154,7 @@ int desugar_core_initialize_calls(Compiler *c) {
     if (core == CORE_ARRAY) {
       if (ac == 0 && blk < 0) nt_node_set_str(nt, id, "name", "clear");
       else if (ac == 1 && blk < 0 && ty_is_array(a0)) nt_node_set_str(nt, id, "name", "replace");
-      else if (a0 == TY_INT && ((ac == 1 && (blk < 0 || !block_body_breaks(nt, nt_ref(nt, blk, "body")))) ||
+      else if (a0 == TY_INT && ((ac == 1 && (blk < 0 || vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0)) ||
                                 (ac == 2 && blk < 0))) {
         int clr = ast_call(nt, recv, "clear", -1);
         int fa[3], fn = 0;

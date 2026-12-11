@@ -11726,7 +11726,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     /* and a String that is no variable: the (walk; s) form below cannot
        read it again, and the walk alone answered the pieces (the shape is
        LR_STR_WALK's row) */
-    if (swr && (block_body_breaks(nt, nt_ref(nt, wblk, "body")) || !wvar) && ecw_helper_spliced(nt, swr->target)) {
+    if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar) && ecw_helper_spliced(nt, swr->target)) {
       int nargs = nt_new_node(nt, "ArgumentsNode");
       if (nargs < 0) return;
       int na[2] = { wsrc, wan ? wav[0] : -1 };
@@ -14654,7 +14654,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
             nt_ref(nt, call, "arguments") < 0)
           /* (a block that breaks answers what the break carries, and nil
              when the walk runs out: emit_brk_wrapped_call's mark) */
-          nt_node_set_int(nt, call, block_has_top_break(c, nt_ref(nt, lblk, "body")) ? "foreach_nil_result" : "lazy_nil_result", 1);
+          nt_node_set_int(nt, call, vp_first_jump(c->nt, nt_ref(nt, lblk, "body"), VJ_BREAK) >= 0 ? "foreach_nil_result" : "lazy_nil_result", 1);
         break;
       }
       int call = -1;
@@ -17650,7 +17650,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
          mapped copy would break out of the map and sum what it gave (#4918) */
       int sblk = nt_ref(nt, id, "block");
       int sbreaks = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode &&
-                    block_has_top_break(c, nt_ref(nt, sblk, "body"));
+                    vp_first_jump(c->nt, nt_ref(nt, sblk, "body"), VJ_BREAK) >= 0;
       if (srecv >= 0 && sac == 0 && !sbreaks && demr_recv_ty(c, rty) == TY_POLY_ARRAY) {
         int mapc = an_interpose_recv_call(c, id, "map", -1);
         if (mapc < 0) return 0;
@@ -23635,7 +23635,7 @@ static int oa_read_is_param(Compiler *c, int node) {
    Nor is a block that breaks: the map then answers the break's value, not
    a table. */
 static int oa_map_row_evidence(Compiler *c, int block, int tail) {
-  if (tail < 0 || block_body_breaks(c->nt, nt_ref(c->nt, block, "body"))) return -1;
+  if (tail < 0 || vp_first_jump(c->nt, nt_ref(c->nt, block, "body"), VJ_BREAK) >= 0) return -1;
   TyKind et = infer_map_block_elem_ty(c, block);
   int ec = oa_obj_class_of(c, tail);
   if (!OA_CLS_IS_NESTED(ec) || et != (ec == OA_CLS_IA ? TY_INT_ARRAY : TY_FLOAT_ARRAY)) return -1;
@@ -23648,8 +23648,7 @@ static int oa_map_row_evidence(Compiler *c, int block, int tail) {
 static int oa_map_obj_evidence(Compiler *c, OAS *sl, int S, int block, int tail, const int *read_slot) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, block, "body");
-  int nx[1];
-  if (tail < 0 || body < 0 || block_body_breaks(nt, body) || an_block_nexts(nt, body, nx, 1) != 0 ||
+  if (tail < 0 || body < 0 || vp_first_jump(nt, body, VJ_BREAK | VJ_NEXT) >= 0 ||
       !ty_is_object(infer_type(c, tail)))
     return -1;
   int ec = oa_elem_evidence(c, sl, S, tail, read_slot);
@@ -23743,7 +23742,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
        is not known to be the receiver: both stay boxed. */
     else if (cn && is_each_walk_or_with_index(cn) && can == 0 && crecv >= 0 && read_slot[crecv] >= 0 &&
              nt_ref(nt, v, "block") >= 0 && nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode &&
-             !block_body_breaks(nt, nt_ref(nt, nt_ref(nt, v, "block"), "body"))) {
+             vp_first_jump(nt, nt_ref(nt, nt_ref(nt, v, "block"), "body"), VJ_BREAK) < 0) {
       claimed[crecv] = 1;
       if (cplan_builtin_overridden(c, "Array", cn)) sl[read_slot[crecv]].alive = sl[S].alive = 0;
       else oa_uf_union(sl, S, read_slot[crecv]);
@@ -23775,11 +23774,10 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
          the emitted `next` storing it as it is -- and so does such a tail
          beside it, which the join would otherwise give the `next`'s class.
          A bare `next` is a nil element, one with several values or a splat
-         an Array element; more than 32, or a walk too deep to see them all,
-         keeps it boxed. */
+         an Array element; more than 32 keeps it boxed. */
       int nx[32];
       int nn = gbody >= 0 ? an_block_nexts(nt, gbody, nx, 32) : 0;
-      if (nn < 0 || nn >= 32) ec = -2;
+      if (nn >= 32) ec = -2;
       for (int q = 0; q < nn && q < 32; q++) {
         int ac; const int *av = nt_call_args(nt, nx[q], &ac);
         if (ac == 0) continue;
@@ -33346,7 +33344,7 @@ static int map_next_may_be_nil(Compiler *c, int call) {
   enum { NX_READ = 32 };
   int nx[NX_READ + 1];
   int nn = an_block_nexts(nt, body, nx, NX_READ + 1);
-  if (nn < 0 || nn > NX_READ) return 1;
+  if (nn > NX_READ) return 1;
   for (int k = 0; k < nn; k++) {
     int an; const int *av = nt_call_args(nt, nx[k], &an);
     if (an == 0 || (an == 1 && nullable_int_value(c, av[0]))) return 1;

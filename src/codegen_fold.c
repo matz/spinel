@@ -4606,7 +4606,7 @@ int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out) {
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep) {
   const NodeTable *nt = c->nt;
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  int rd_lbl = (body >= 0 && subtree_has_own_redo(nt, body)) ? redo_label_push(body) : 0;
+  int rd_lbl = (body >= 0 && vp_first_jump(nt, body, VJ_REDO) >= 0) ? redo_label_push(body) : 0;
   int rd_head = rd_lbl ? block_param_rebind_len(nt, body) : 0;
   /* (the body's own calls, as emit_iter_loop_stmts reads them: inside a
      dispatch's builtin arm a program class still owns their names -- an
@@ -4678,7 +4678,7 @@ void step_arm_end(Compiler *c, int tok) {
    that setup (g_redo_pending), where it had none. */
 void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
   emit_step_polls(c, body, b, indent);
-  int lbl = (body >= 0 && subtree_has_own_redo(c->nt, body)) ? redo_label_push(body) : 0;
+  int lbl = (body >= 0 && vp_first_jump(c->nt, body, VJ_REDO) >= 0) ? redo_label_push(body) : 0;
   if (lbl) g_redo_pending = lbl;
   int arm = step_arm_begin();
   emit_stmts(c, body, b, indent);
@@ -4690,7 +4690,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
    own (emit_iter_step_value)? */
 int iter_step_needs_frame(Compiler *c, int block) {
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
-  return body >= 0 && (vp_first_jump(c->nt, body, VJ_NEXT) >= 0 || subtree_has_own_redo(c->nt, body));
+  return body >= 0 && (vp_first_jump(c->nt, body, VJ_NEXT | VJ_REDO) >= 0);
 }
 
 /* One step of a builtin iterator's block, as a value, in two parts that

@@ -1694,10 +1694,6 @@ int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end unty
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
-/* True if `node` (a block body / statements subtree) contains a top-level
-   `break` that binds to the enclosing block -- i.e. not captured by a nested
-   loop or block-bearing call. */
-int block_has_top_break(Compiler *c, int node);
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
 int loop_has_valued_break(Compiler *c, int root);
 int loop_answers_nil(Compiler *c, int v);

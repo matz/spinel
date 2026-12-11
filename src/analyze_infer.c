@@ -1282,22 +1282,6 @@ TyKind then_block_value_ty(Compiler *c, int body, TyKind tail) {
 /* Post-backstop return re-derivation must not newly widen a return to poly
    (see infer_return_types); set only around analyze_program's post-pass. */
 
-/* Top-level `break` detector: a BreakNode binding to the enclosing block,
-   stopping at nested loops and nested block-bearing calls (which capture their
-   own break). Mirrors codegen_stmt's subtree_has_loop_break. */
-int block_has_top_break(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NONE) return 0;
-  if (k == NK_BreakNode) return 1;
-  if (nt_is_loop_kind(k) ||
-      k == NK_LambdaNode || k == NK_DefNode ||
-      nt_is_class_or_mod_kind(k)) return 0;
-  if (k == NK_CallNode && nt_ref(nt, node, "block") >= 0) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (block_has_top_break(c, _ch)) return 1; }
-  return 0;
-}
 /* Does `root` hold a `break <value>` that leaves it (vp_each_jump: not one
    of a nested loop, block, lambda or scope)? A valued break makes the loop's
    value the break value rather than nil: without one a while or until
@@ -1364,7 +1348,7 @@ int loop_never_completes(Compiler *c, int node) {
   NodeKind pk = pred >= 0 ? nt_kind(nt, pred) : NK_NONE;
   if (pk != (k == NK_WhileNode ? NK_TrueNode : NK_FalseNode)) return 0;
   int body = nt_ref(nt, node, "statements");
-  return body < 0 || !block_has_top_break(c, body);
+  return body < 0 || vp_first_jump(c->nt, body, VJ_BREAK) < 0;
 }
 
 /* A call is a break-wrapped iterator when it takes a literal block whose body
@@ -1567,7 +1551,7 @@ int call_breaks(Compiler *c, int id) {
   /* an inner step of a folded `h.merge(a, b) { break ... }` (analyze.c):
      its break leaves the outer call, whose wrapper it runs inside */
   if (nt_str(nt, id, "merge_fold_step")) return 0;
-  return block_has_top_break(c, nt_ref(nt, block, "body"));
+  return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
 }
 
 /* CRuby (and lib/sp_pack.c) allows '<' / '>' endian modifiers only after

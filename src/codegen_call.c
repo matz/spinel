@@ -19297,8 +19297,8 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          `break` of the block is no C break (it would leave the inner loop
          only), so a block with one appends as before */
       int fresh = bn > 0 && bb && is_numeric_literal_tag(k) && !*nil_store_sfx(c, k, bb[bn - 1]) &&
-                  !(subtree_has_own_next(nt, bbody) && block_jump_may_be_nil(c, bbody, VJ_NEXT)) &&
-                  !subtree_has_loop_break(c, bbody);
+                  !(vp_first_jump(nt, bbody, VJ_NEXT) >= 0 && block_jump_may_be_nil(c, bbody, VJ_NEXT)) &&
+                  vp_first_jump(c->nt, bbody, VJ_BREAK) < 0;
       emit_indent(g_pre, g_indent);
       int trun = fresh ? ++g_tmp : -1, tend = fresh ? ++g_tmp : -1;
       if (fresh) buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new_fresh(_t%d < SP_FRESH_CAP ? _t%d : SP_FRESH_CAP);\n", k, tr, k, tn, tn);
@@ -19314,7 +19314,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          push reads, as the yielding iterators route it */
       /* (a narrowed pointer array holds unboxed element pointers: its slot
          is a `void *`, which every element pointer and a nil converts to) */
-      int an_next = bn > 0 && bb && subtree_has_own_next(nt, bbody);
+      int an_next = bn > 0 && bb && vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
       CgLoopState sv_loop = g_cg.loop;
       char anbuf[32]; int anv = 0;
       /* an Integer or Float tail that can be nil is pushed with its nil: the
@@ -22488,6 +22488,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      differ only in the preamble, the landing, and the name the breaks
      address, which is rewritten in the text. */
   int vw = view_push(c, id, normal_ty);
+  CgLoopState around = g_cg.loop;
+  g_cg.loop.brk_call = id; g_cg.loop.brk_outer = &around;
   char servar[24]; snprintf(servar, sizeof servar, light ? "_brklt%d" : "_brkser%d", tS);
   const char *sv_ser = g_brk_ser_var; g_brk_ser_var = servar;
   int sv_ebase = g_brk_ensure_base; g_brk_ensure_base = g_ensure_depth;
@@ -22536,6 +22538,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   g_indent--;
   g_pre = sv_pre;
   g_brk_ser_var = sv_ser; g_brk_ensure_base = sv_ebase; g_brk_exc_base = sv_bexc; g_brk_rescue_base = sv_bres; g_brk_skip_id = sv_skip;
+  g_cg.loop.brk_call = around.brk_call; g_cg.loop.brk_outer = around.brk_outer;
   view_pop(c, vw);
   if (spilled_argov) view_unbind(g_n_argov - 1);
   free(inner.p); free(boxed.p);

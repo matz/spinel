@@ -346,6 +346,19 @@ Vp1Kind vp_one(const NodeTable *nt, int root, unsigned flags, int *node) {
   return VP1_NODE;
 }
 
+/* vp_value_jump's callback: the one leaf a walk of the wrappers alone yields */
+typedef struct { const NodeTable *nt; int node; } VpValueJump;
+static int vp_value_jump_leaf(const VpLeaf *leaf, void *ud) {
+  VpValueJump *o = (VpValueJump *)ud;
+  if (leaf->kind != VPK_GAVE_UP && nt_is_jump(o->nt, leaf->node)) o->node = leaf->node;
+  return 1;
+}
+int vp_value_jump(const NodeTable *nt, int root) {
+  VpValueJump o = { nt, -1 };
+  if (root >= 0) for_each_value_position(nt, root, VPS_NONE, vp_value_jump_leaf, &o);
+  return o.node;
+}
+
 /* ---- the upward half ---- */
 
 /* How a child hangs from its parent: not a value position of it, a wrapper's
@@ -582,6 +595,15 @@ int vp_first_exit(const NodeTable *nt, int node, unsigned kinds) {
   int jump = -1;
   vp_walk_jumps(nt, node, kinds, 0, vp_first_jump_fn, &jump);
   return jump;
+}
+
+static int vp_is_jump_fn(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  return jump == *(const int *)ud;
+}
+
+int vp_jump_leaves(const NodeTable *nt, int root, int jump) {
+  return vp_each_jump(nt, root, vp_jump_kind(nt_kind(nt, jump)), vp_is_jump_fn, &jump);
 }
 
 /* ---- --dump-value-positions ---- */

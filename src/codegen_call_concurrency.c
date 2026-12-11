@@ -508,7 +508,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        collecting block's does, its value into the result temp (#8205).
        A body with a break of its own keeps the plain shape, whose break
        is the enclosing loop's. */
-    int via_next = vp_first_jump(c->nt, bdy, VJ_NEXT) >= 0 && !block_has_top_break(c, bdy);
+    int via_next = vp_first_jump(c->nt, bdy, VJ_NEXT) >= 0 && vp_first_jump(c->nt, bdy, VJ_BREAK) < 0;
     if (via_next) {
       char dest[32];
       int dv = rv;

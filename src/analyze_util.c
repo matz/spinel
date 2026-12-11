@@ -5360,33 +5360,19 @@ TyKind yield_value_type(Compiler *c, int mi) {
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
 int yield_block_tails_next = 0;
-typedef struct { int *out; int n, max, cut; } YbtNextCtx;
-static NtWalkAction ybt_collect_next_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  YbtNextCtx *u = (YbtNextCtx *)ud;
-  if (depth > 200) { u->cut = 1; return NT_WALK_SKIP; }
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) {
-    u->out[u->n++] = id;
-    return u->n >= u->max ? NT_WALK_STOP : NT_WALK_SKIP;
-  }
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
-      k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode || k == NK_BlockNode)
-    return NT_WALK_SKIP;
-  return NT_WALK_CONTINUE;
-}
-
-static int ybt_collect_next(const NodeTable *nt, int body, int *out, int max, int *cut) {
-  if (max <= 0) return 0;
-  YbtNextCtx u = { out, 0, max, 0 };
-  nt_walk_preorder(nt, body, ybt_collect_next_cb, &u);
-  if (cut) *cut = u.cut;
-  return u.n;
+typedef struct { int *out; int n, max; } BlockNexts;
+static int block_nexts_add(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  BlockNexts *u = ud;
+  u->out[u->n++] = jump;
+  return u->n >= u->max;
 }
 
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
-  int cut = 0;
-  int n = ybt_collect_next(nt, body, out, max, &cut);
-  return cut ? -1 : n;
+  if (max <= 0) return 0;
+  BlockNexts u = { out, 0, max };
+  vp_each_jump(nt, body, VJ_NEXT | (yield_block_tails_next > 1 ? VJ_BREAK : 0), block_nexts_add, &u);
+  return u.n;
 }
 
 int yield_block_tails(Compiler *c, int mi, int *out, int max) {
@@ -5414,7 +5400,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
         if (pd && pn > 0) out[n++] = pd[pn - 1];
-        if (yield_block_tails_next && pd && n < max) n += ybt_collect_next(nt, pbody, out + n, max - n, NULL);
+        if (yield_block_tails_next && pd && n < max) n += an_block_nexts(nt, pbody, out + n, max - n);
         continue;
       }
       Scope *encl = comp_scope_of(c, cid);
@@ -5425,7 +5411,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     int bb = nt_ref(nt, blk, "body");
     int bn = 0; const int *bd = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
     if (bd && bn > 0) out[n++] = bd[bn - 1];
-    if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, NULL);
+    if (yield_block_tails_next && bb >= 0 && n < max) n += an_block_nexts(nt, bb, out + n, max - n);
   }
   c->an.yvt_depth--;
   return n;
@@ -8754,7 +8740,7 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
-  if ((flags & LR_BREAKS) && !block_body_breaks(nt, nt_ref(nt, blk, "body"))) return 0;
+  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0) return 0;
   return 1;
 }
 /* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */

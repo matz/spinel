@@ -13148,8 +13148,14 @@ int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
     return 1;
   }
   if (s->class_id < 0 || s->class_id >= c->nclasses || cplan_block_self_call(c, id) >= 0) return -1;
-  /* (a module's class method runs on the module alone; its instance method extended into an object, on that object) */
-  if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) return -1;
+  /* (a module's own class method runs on the module alone; a module function is its instance method too, which runs on
+     the objects that include the module, and a def in a block another self runs, a hook's class_eval, defines on that
+     self) */
+  if (s->is_cmethod && comp_class_is_module(c, &c->classes[s->class_id])) {
+    if (s->is_module_function || cap < 1 || ct_block_self_call(c, s->def_node) >= 0) return -1;
+    out[0] = bare_self_of_class(s->class_id);
+    return 1;
+  }
   /* (a class's instance method runs on no descendant whose lookup of its name is another method, cplan_scope_runs_on) */
   return bare_selves_of(c, s->class_id, s->is_cmethod, (int)(s - c->scopes), out, cap);
 }

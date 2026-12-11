@@ -9216,12 +9216,7 @@ sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
   if (v.tag == SP_TAG_FLT) {
     double x = v.v.f;
     if (n > 0) return sp_box_float(sp_float_prec_op(x, n, op));
-    sp_poly_flo_domain_ck(x);
-    double f = pow(10, (double)(-n));
-    if (isinf(f)) return sp_box_int(0);
-    double q = x / f;
-    q = op == SP_PREC_FLOOR ? floor(q) : op == SP_PREC_CEIL ? ceil(q) : trunc(q);
-    return sp_box_int((sp_int)(q * f));
+    return sp_float_round_digits_v(op == SP_PREC_FLOOR ? 'f' : op == SP_PREC_CEIL ? 'c' : 't', x, n, -1);
   }
   /* the typed Integer path's helper, whose multiple may pass the word and
      be a Bignum (-1.floor(-19) is -10**19) */

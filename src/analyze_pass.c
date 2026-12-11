@@ -10428,6 +10428,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
    places there, followed as that method's callers hand it. Asked only of a
    method another of its name reaches by `super` (the scopes of the name are
    few; the supers are scanned only past that). */
+#define SUPER_OF_UNASKED (-3)
 static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   /* the scopes with a super of either kind, kept while the tree and the scopes stand (a walk below re-enters this
@@ -10435,6 +10436,17 @@ static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, Con
      was most of this walk's time on a large program */
   static unsigned char *has_super = NULL; static int cap = 0, stamp_n = -1;
   static unsigned long stamp_edits; static unsigned stamp_ver, stamp_edit;
+  /* (not asked per read: every parameter read of a common name asked it again for each of the name's scopes, round after round) */
+  static int *super_of = NULL; static int super_cap = 0, st_nclasses = -1;
+  static unsigned st_table, st_vis, st_index, st_inst;
+  if (stamp_n != c->nscopes || stamp_ver != c->nt->version || stamp_edits != c->nt->edits || stamp_edit != c->scope_edit_gen ||
+      st_nclasses != c->nclasses || st_table != comp_table_gen || st_vis != comp_vis_gen ||
+      st_index != comp_scope_index_gen() || st_inst != comp_instantiated_gen) {
+    if (super_cap < c->nscopes) { super_cap = c->nscopes + 256; super_of = sp_xrealloc(super_of, sizeof(int) * (size_t)super_cap); }
+    for (int i = 0; i < super_cap; i++) super_of[i] = SUPER_OF_UNASKED;
+    st_nclasses = c->nclasses; st_table = comp_table_gen; st_vis = comp_vis_gen;
+    st_index = comp_scope_index_gen(); st_inst = comp_instantiated_gen;
+  }
   if (stamp_n != c->nscopes || stamp_ver != c->nt->version || stamp_edits != c->nt->edits || stamp_edit != c->scope_edit_gen) {
     if (cap < c->nscopes) { cap = c->nscopes + 256; has_super = sp_xrealloc(has_super, (size_t)cap); }
     memset(has_super, 0, (size_t)cap);
@@ -10449,8 +10461,9 @@ static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, Con
   }
   for (int t = an_scopes_named_first(c, sc->name); t >= 1; t = an_scopes_named_next(c, sc->name, t)) {
     Scope *ms = &c->scopes[t];
-    if (t == si || ms->class_id < 0 || ms->is_cmethod != sc->is_cmethod || ms->is_proc_form ||
-        !has_super[t] || cplan_super_target(c, -1, ms, NULL) != si) continue;
+    if (t == si || ms->class_id < 0 || ms->is_cmethod != sc->is_cmethod || ms->is_proc_form || !has_super[t]) continue;
+    if (super_of[t] == SUPER_OF_UNASKED) super_of[t] = cplan_super_target(c, -1, ms, NULL);
+    if (super_of[t] != si) continue;
     const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int k = 0; k < 2; k++)
       for (int q = comp_kind_first(c, sk[k]); q >= 0; q = comp_kind_next(c, q)) {

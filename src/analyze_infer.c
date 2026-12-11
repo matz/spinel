@@ -12678,6 +12678,12 @@ int an_or_empty_hash_fallback(Compiler *c, int node) {
   return (lt == TY_NIL || lt == TY_UNKNOWN) ? r : -1;
 }
 
+/* an_empty_container_kind of b, or of the empty container b is a plain
+   freeze / dup / clone / itself of (empty_container_copy_recv) */
+int an_empty_operand_kind(Compiler *c, int b) {
+  int r = empty_container_copy_recv(c, b, NULL);
+  return an_empty_container_kind(c, r >= 0 ? r : b);
+}
 /* the other arm's (or the slot's other writes') settled type is not the
    empty literal's kind of container */
 int an_empty_container_disagrees(int kind, TyKind other) {
@@ -14828,7 +14834,8 @@ TyKind infer_uncached(Compiler *c, int id) {
         nt_arr(nt, rnd, "elements", &rn);
         if (rn == 0) rt = TY_STR_POLY_HASH;
       }
-      if (rt != TY_UNKNOWN && (lt == TY_NIL || lt == TY_UNKNOWN)) return rt;
+      if (rt != TY_UNKNOWN && (lt == TY_NIL || lt == TY_UNKNOWN))
+        return lt == TY_UNKNOWN && an_empty_container_disagrees(an_empty_operand_kind(c, lnd), rt) ? TY_POLY : rt;
       /* `Array.new` / `Hash.new` are as untyped as the literals: the nil-guard
          fallback of `||` is the container, and beside a left of another kind
          the answer boxes */
@@ -14843,6 +14850,15 @@ TyKind infer_uncached(Compiler *c, int id) {
         }
         if (an_empty_container_disagrees(ek, lt)) return TY_POLY;
       }
+    }
+    /* The same literal on the left (`[] || 1`, `{}.itself || K.new`) was
+       dropped the same way: the answer took the right's type, and the
+       container was emitted into its slot */
+    if (lt == TY_UNKNOWN && lnd >= 0) {
+      int l = empty_container_copy_recv(c, lnd, NULL);
+      int lk = an_empty_operand_kind(c, lnd);
+      if (an_empty_array_takes(c, l >= 0 ? l : lnd, rt)) return rt;
+      if (an_empty_container_disagrees(lk, rt) || (lk && rt == TY_NIL)) return TY_POLY;
     }
     return ty_unify(lt, rt);  /* value form: a || b -> common type */
   }

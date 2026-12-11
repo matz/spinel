@@ -6034,6 +6034,15 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     Buf lunk; memset(&lunk, 0, sizeof lunk);
     /* the untyped left is a call over a boxed receiver: its text is boxed */
     int lboxed = 0;
+    /* an empty `[]` / `{}` left (or a freeze / dup / clone / itself of one)
+       is built at the result's kind, or at its bare kind for a boxed result,
+       which the kept-left arm boxes */
+    int lempty = 0;
+    if (lt == TY_UNKNOWN) {
+      int ek = an_empty_operand_kind(c, left);
+      if (ek && res == TY_POLY) { lt = ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH; lempty = 1; }
+      else if (ek == 1 ? ty_is_array(res) : ek == 2 && ty_is_hash(res)) { lt = res; lempty = 1; }
+    }
     if (lt == TY_UNKNOWN) {
       emit_expr(c, left, &lunk);
       if (text_diverges(lunk.p ? lunk.p : "")) {
@@ -6084,6 +6093,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        normal left emits unchanged. */
     else if (lt == TY_UNKNOWN) emit_unresolved_coerced_text(c, left, res, ltxt, b);
     else if (lboxed) buf_puts(b, ltxt);   /* the boxed dispatch, emitted above */
+    else if (lempty && emit_empty_literal_as(c, left, lt, b)) { }
     else if (lo) emit_oint_expr(c, left, lt, b);
     else if (lt_hbox) emit_boxed(c, left, b);
     else if (lhandle) emit_strbuf_handle_of(c, left, b);

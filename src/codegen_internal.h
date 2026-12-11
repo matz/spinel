@@ -2938,6 +2938,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
+int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
 TyKind ffi_ret_to_ty(const char *spec);

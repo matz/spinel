@@ -25844,8 +25844,12 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   }
   const BuiltinClass *tbc = tcls < 0 && tcore >= 0 ? builtin_class_at(tcore) : NULL;
   if (!lr_sg_pred_untouched(c, tcls >= 0 ? tcls : -1, tbc ? tbc->name : NULL, md.pred, p)) return -1;
-  if (md.has_bang && (!lr_bang_untouched(c, p) || md_has_pending_body_mutator(c, "!", NULL, p))) return -1;
-  if (md_has_pending_body_mutator(c, md.method, md.pred, p)) return -1;
+  if (md.has_bang && (!lr_bang_untouched(c, p) ||
+                      md_has_pending_body_mutator(c, "!", NULL, p, NULL)))
+    return -1;
+  const char *tname = tcls >= 0 ? c->classes[tcls].name
+                    : tbc ? tbc->name : NULL;
+  if (md_has_pending_body_mutator(c, md.method, md.pred, p, tname)) return -1;
   int ans = -1;
   if (tcls >= 0) {
     if (c->classes[tcls].core_slot >= 0 && c->classes[tcls].enclosing_class < 0 &&

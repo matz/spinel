@@ -9696,7 +9696,9 @@ static int engine_absent(Compiler *c, int e, int in) {
        because Struct/Data synthesize member accessors after the scope walk. */
     if (nt_is_cond_kind(nt_kind(nt, in)) && nt_int(nt, in, "defer_md_guard", 0))
       return -1;
-    if (m && (md_pred_defined_in_ast(nt, en) || md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1 })))
+    if (m && (md_pred_defined_in_ast(nt, en) ||
+              md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1 },
+                                          cls)))
       return -1;
     {
       MdGuardInfo md;
@@ -48090,7 +48092,7 @@ int desugar_def_unless_method_defined(Compiler *c) {
         if (sp.region < 0 ||
             md_pred_defined_in_ast(nt, md.pred) ||
             (md.has_bang && md_pred_defined_in_ast(nt, "!")) ||
-            md_has_pending_body_mutator(c, md.method, md.pred, sp)) {
+            md_has_pending_body_mutator(c, md.method, md.pred, sp, cn)) {
           /* Guard inside a deferred body, or predicate/target mutated dynamically:
              defer to elab_fold_md_guard / runtime cells. */
           dum_mark_defer_chain(nt, st);

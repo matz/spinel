@@ -10008,7 +10008,103 @@ static int md_interp_send_may_hit(const NodeTable *nt, int arg0, const int *rest
   return 0;
 }
 
-int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p) {
+/* The last segment of a class name (`Net::Protocol` is `Protocol`). */
+static const char *md_leaf(const char *n) {
+  const char *s = n ? strrchr(n, ':') : NULL;
+  return s ? s + 1 : n;
+}
+
+static int md_core_name(const char *n) {
+  return core_class_ancestors(n) || is_builtin_reopen_name(n);
+}
+
+/* The superclass leaf the program's headers give class `cur`, in *next
+   (NULL: none written, Object's chain). 0 where it cannot be told: no
+   header, a constant write that makes the class, a superclass no
+   constant names, headers that disagree. */
+static int md_header_super(const NodeTable *nt, const char *cur,
+                           const char **next) {
+  int seen = 0;
+  *next = NULL;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, cur)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = class_def_path(nt, k);
+    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!kn || !sp_streq(kn, cur)) continue;
+    seen = 1;
+    int sup = nt_ref(nt, k, "superclass");
+    if (sup < 0) continue;
+    const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup))
+                     ? nt_str(nt, sup, "name") : NULL;
+    if (!sn || (*next && !sp_streq(*next, sn))) return 0;
+    *next = sn;
+  }
+  return seen;
+}
+
+/* May the program's class leaf-named `cname` be class `tname` or one of
+   its superclasses?  1 where the chain cannot be told. A core class's
+   superclasses are core classes. */
+static int md_class_may_be_super(const NodeTable *nt, const char *tname,
+                                 const char *cname) {
+  const char *cur = md_leaf(tname);
+  for (int depth = 0; cur && depth < 64; depth++) {
+    if (sp_streq(cur, cname)) return 1;
+    if (md_core_name(cur)) return 0;
+    const char *next;
+    if (!md_header_super(nt, cur, &next)) return 1;
+    if (!next) return 0;
+    cur = next;
+  }
+  return 1;
+}
+
+/* A receiverless (or self) call written straight in a `def self.x` or
+   `def C.x` of the body of class C, no block between (a block's self can
+   be rebound), runs with self C or a subclass of C: what it defines
+   lands there. C's leaf name; NULL where that is not so. */
+static const char *md_singleton_def_class(const NodeTable *nt,
+                                          const int *par, int call) {
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return NULL;
+  int a = par[call];
+  for (; a >= 0 && nt_kind(nt, a) != NK_DefNode; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (nt_is_block_kind(k) || nt_is_scope_owner_kind(k)) return NULL;
+  }
+  int dr = a >= 0 ? nt_ref(nt, a, "receiver") : -1;
+  int body = dr >= 0 ? par[a] : -1;
+  int cls = body >= 0 && nt_kind(nt, body) == NK_StatementsNode
+            ? par[body] : -1;
+  if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode ||
+      nt_ref(nt, cls, "body") != body)
+    return NULL;
+  int cp = class_def_path(nt, cls);
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!cn) return NULL;
+  NodeKind drk = nt_kind(nt, dr);
+  if (drk == NK_SelfNode) return cn;
+  if (drk == NK_ConstantReadNode && sp_streq(nt_str(nt, dr, "name"), cn))
+    return cn;
+  return NULL;
+}
+
+/* Can the mutator `call` change what class `target` (NULL: not known)
+   answers?  Not where its self is a class of the program's own that is
+   neither target nor a superclass of it (net/protocol's protocol_param,
+   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`). */
+static int md_call_may_reach(const NodeTable *nt, const int *par,
+                             int call, const char *target) {
+  const char *cn = target ? md_singleton_def_class(nt, par, call) : NULL;
+  if (!cn || md_core_name(cn)) return 1;
+  return md_class_may_be_super(nt, target, cn);
+}
+
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
+                                LoadPoint before_p, const char *target) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   char base_buf[256];
@@ -10060,7 +10156,9 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, Lo
       }
       return 1;
     }
-    if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred)) return 1;
+    if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred) &&
+        md_call_may_reach(nt, par, call, target))
+      return 1;
   }
   return 0;
 }

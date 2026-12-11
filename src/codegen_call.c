@@ -3972,13 +3972,10 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
   }
   emit_int_recv_named(c, recv, "upto", b);
 }
-/* Is node a typed object of one of the program's classes that is boxed as
-   itself (its own class id, which the conversion bridge's rows are keyed
-   by)? An Array, Hash, String, Time or Range subclass instance is boxed as
-   its builtin (arysub_box_id) and is not. */
+/* A Kernel#Rational operand of known type that converts through its own
+   #to_r or #to_int (an_rational_operand_own_conv) */
 static int rat_program_obj(Compiler *c, int node) {
-  TyKind t = repr_as_ty(c, node);
-  return repr_of(c, node).kind != RK_BOXED && ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0;
+  return repr_of(c, node).kind != RK_BOXED && an_rational_operand_own_conv(c, repr_as_ty(c, node));
 }
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
@@ -6959,22 +6956,6 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
   if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
   else buf_printf(b, " _t%d; })", t);
 }
-/* The program may give some object a to_r or to_int that Kernel#Rational
-   would call: it defines either (or method_missing), names either (an
-   attr_reader, a Struct or Data member), or has a Numeric subclass, whose
-   Numeric#to_int calls its own to_i. */
-static int rational_conv_maybe(Compiler *c) {
-  if (an_user_defines_method(c, "to_r") || an_user_defines_method(c, "to_int") ||
-      an_user_defines_method(c, "method_missing") ||
-      an_prog_names_method("to_r") || an_prog_names_method("to_int")) return 1;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(c->nt, dk[dh], cid) {
-    int sup = class_def_is_class(c->nt, cid) ? class_def_super(c->nt, cid) : -1;
-    const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
-    if (sn && sp_streq(sn, "Numeric")) return 1;
-  }
-  return 0;
-}
 
 /* Kernel#Complex and Kernel#Rational (BOPE_KERNEL_NUMERIC, stage 3) */
 int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
@@ -7197,7 +7178,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         }
         else emit_boxed(c, argv[k], b);
       }
-      buf_printf(b, ", %d, %d)", argc, argc == 1 && !rational_conv_maybe(c));
+      buf_printf(b, ", %d, %d)", argc, argc == 1 && !an_rational_conv_maybe(c));
       return 1;
     }
     /* Rational(String): parse "n", "n/d", or "n.d" like String#to_r rather than
@@ -7297,11 +7278,11 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     /* One argument that has no conversion to Rational (sp_poly_no_rational),
        typed or boxed: the TypeError CRuby raises, where a typed one was cast
        to an integer. Not in a program that may answer to_r or to_int itself
-       (rational_conv_maybe), which CRuby would call, nor with an exception:
+       (an_rational_conv_maybe), which CRuby would call, nor with an exception:
        keyword -- but an object of the program's classes takes this path
        there too, converting through its own #to_r or #to_int first
        (sp_kernel_rational_obj). */
-    if (argc == 1 && !soft_convert_r && (!rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
+    if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||
           (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&

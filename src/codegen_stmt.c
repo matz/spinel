@@ -8227,6 +8227,13 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     if (oint_kind(pt)) case_nil_test(t, 1, b);
     else buf_printf(b, "(_t%d == NULL)", t);
   }
+  /* A Boolean, Symbol or Range scrutinee is never nil (one that may be is
+     boxed): compared as a value, nil read as 0 and matched false, or a
+     Range struct met an int the C compiler refuses */
+  else if (nt_kind(c->nt, cond) == NK_NilNode &&
+           (pt == TY_BOOL || pt == TY_SYMBOL || pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE)) {
+    buf_printf(b, "((void)_t%d, 0)", t);
+  }
   else if (reidx >= 0 && pt == TY_STRING) {
     buf_printf(b, "(sp_re_match(%s, _t%d) >= 0)", re_pat_name(reidx), t);
   }

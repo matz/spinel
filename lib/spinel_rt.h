@@ -16115,6 +16115,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk);
    items as they are now, with the receiver itself as its source, so its
    each with a block runs the method on the receiver (sp_enum_collector_op) */
 sp_Enumerator *sp_enum_bang_new(sp_RbVal recv, const char *meth);
+void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth);
 static SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);

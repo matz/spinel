@@ -1831,6 +1831,7 @@ int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
+int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);

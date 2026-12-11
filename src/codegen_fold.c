@@ -7687,11 +7687,12 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);\n", tres, tres);
   /* (the offset is with_index's argument: it is evaluated before the walk starts, so the walk sees a receiver
      the offset expression changed) */
+  Buf ob; memset(&ob, 0, sizeof ob);
+  if (wargc == 1 && wargv) emit_int_expr_bound(c, wargv[0], "0", &ob);
+  else buf_puts(&ob, "0");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_int _t%d = ", toff);
-  if (wargc == 1 && wargv) emit_int_expr(c, wargv[0], g_pre);
-  else buf_puts(g_pre, "0");
-  buf_puts(g_pre, ";\n");
+  buf_printf(g_pre, "sp_int _t%d = %s;\n", toff, ob.p ? ob.p : "0");
+  free(ob.p);
   /* (a gsub or gsub! Enumerator's substitution is walked match by match: each search runs after the block call
      of the match before it, so it reads the pattern and the receiver as that block left them) */
   int tw = ++g_tmp;

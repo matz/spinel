@@ -2378,7 +2378,7 @@ SP_NORETURN static void sp_typed_replace_elem_error(sp_RbVal v, const char *kind
    Float array; any other element raises before the receiver changes. */
 static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
-  sp_int frozen = recv.cls_id == SP_BUILTIN_INT_ARRAY ? ((sp_IntArray *)recv.v.p)->frozen
+  sp_int frozen = recv.cls_id == SP_BUILTIN_INT_ARRAY || recv.cls_id == SP_BUILTIN_SYM_ARRAY ? ((sp_IntArray *)recv.v.p)->frozen
                 : recv.cls_id == SP_BUILTIN_FLT_ARRAY ? ((sp_FloatArray *)recv.v.p)->frozen
                 : recv.cls_id == SP_BUILTIN_STR_ARRAY ? ((sp_StrArray *)recv.v.p)->frozen
                 : ((sp_PtrArray *)recv.v.p)->frozen;
@@ -2393,6 +2393,16 @@ static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) {
         if (e.tag == SP_TAG_INT) sp_IntArray_push(st, e.v.i);
         else if (e.tag == SP_TAG_NIL) sp_IntArray_push_nil(st);
         else sp_typed_replace_elem_error(e, "Integer");
+      }
+      sp_IntArray_replace((sp_IntArray *)recv.v.p, st);
+      break;
+    }
+    case SP_BUILTIN_SYM_ARRAY: {
+      sp_IntArray *st = sp_IntArray_new(); SP_GC_ROOT(st);
+      for (sp_int i = 0; i < els->len; i++) {
+        sp_RbVal e = els->data[i];
+        if (e.tag == SP_TAG_SYM) sp_IntArray_push(st, e.v.i);
+        else sp_typed_replace_elem_error(e, "Symbol");
       }
       sp_IntArray_replace((sp_IntArray *)recv.v.p, st);
       break;
@@ -2446,6 +2456,8 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {SP_GC_ROOT_RBVAL(recv);SP
   if (src.tag != SP_TAG_OBJ) return recv;
   if (recv.cls_id == SP_BUILTIN_INT_ARRAY && src.cls_id == SP_BUILTIN_INT_ARRAY)
     sp_IntArray_replace((sp_IntArray *)recv.v.p, (sp_IntArray *)src.v.p);
+  else if (recv.cls_id == SP_BUILTIN_SYM_ARRAY && src.cls_id == SP_BUILTIN_SYM_ARRAY)
+    sp_IntArray_replace((sp_IntArray *)recv.v.p, (sp_IntArray *)src.v.p);
   else if (recv.cls_id == SP_BUILTIN_FLT_ARRAY && src.cls_id == SP_BUILTIN_FLT_ARRAY)
     sp_FloatArray_replace((sp_FloatArray *)recv.v.p, (sp_FloatArray *)src.v.p);
   else if (recv.cls_id == SP_BUILTIN_STR_ARRAY && src.cls_id == SP_BUILTIN_STR_ARRAY)
@@ -2460,17 +2472,19 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {SP_GC_ROOT_RBVAL(recv);SP
     d->len = 0;
     for (sp_int i = 0; i < sa->len; i++) sp_PtrArray_push(d, sa->data[i]);
   }
-  else if ((recv.cls_id == SP_BUILTIN_INT_ARRAY || recv.cls_id == SP_BUILTIN_FLT_ARRAY ||
-            recv.cls_id == SP_BUILTIN_STR_ARRAY || recv.cls_id == SP_BUILTIN_PTR_ARRAY) &&
-           (src.cls_id == SP_BUILTIN_INT_ARRAY || src.cls_id == SP_BUILTIN_FLT_ARRAY ||
-            src.cls_id == SP_BUILTIN_STR_ARRAY || src.cls_id == SP_BUILTIN_PTR_ARRAY ||
-            src.cls_id == SP_BUILTIN_POLY_ARRAY))
+  else if ((recv.cls_id == SP_BUILTIN_INT_ARRAY || recv.cls_id == SP_BUILTIN_SYM_ARRAY ||
+            recv.cls_id == SP_BUILTIN_FLT_ARRAY || recv.cls_id == SP_BUILTIN_STR_ARRAY ||
+            recv.cls_id == SP_BUILTIN_PTR_ARRAY) &&
+           (src.cls_id == SP_BUILTIN_INT_ARRAY || src.cls_id == SP_BUILTIN_SYM_ARRAY ||
+            src.cls_id == SP_BUILTIN_FLT_ARRAY || src.cls_id == SP_BUILTIN_STR_ARRAY ||
+            src.cls_id == SP_BUILTIN_PTR_ARRAY || src.cls_id == SP_BUILTIN_POLY_ARRAY))
     sp_typed_array_replace_boxed(recv, src);
   else if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) {
     sp_PolyArray *d = (sp_PolyArray *)recv.v.p;
     d->len = 0;
     switch (src.cls_id) {
       case SP_BUILTIN_INT_ARRAY: { sp_IntArray *s = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, sp_IntArray_box_elem(s, i)); break; }
+      case SP_BUILTIN_SYM_ARRAY: { sp_IntArray *s = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, sp_box_sym((sp_sym)s->data[s->start + i])); break; }
       case SP_BUILTIN_FLT_ARRAY: { sp_FloatArray *s = (sp_FloatArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, sp_FloatArray_box_elem(s, i)); break; }
       case SP_BUILTIN_STR_ARRAY: { sp_StrArray *s = (sp_StrArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, SP_SEBOX(s->data[i])); break; }
       case SP_BUILTIN_POLY_ARRAY: { sp_PolyArray *s = (sp_PolyArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, s->data[i]); break; }

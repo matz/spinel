@@ -7863,7 +7863,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       int tx = ++g_tmp, ty2 = ++g_tmp;
       buf_printf(b, "({ double _t%d = ", tx); emit_expr(c, recv, b);
       buf_printf(b, "; double _t%d = sp_rational_to_f(", ty2); emit_expr(c, argv[0], b);
-      buf_printf(b, "); _t%d - _t%d * floor(_t%d / _t%d); })", tx, ty2, tx, ty2);
+      buf_printf(b, "); sp_fmod(_t%d, _t%d); })", tx, ty2);
       return 1;
     }
     /* Integer <op> Rational: lift the Integer to n/1 (covers `2/3r`, `1 + r`). */

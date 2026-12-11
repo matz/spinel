@@ -26350,10 +26350,12 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
   /* a scalar that cannot be nil is an instance of exactly its own class's
      chain (the modules the program mixes into it included) */
   if (settled_scalar_never_nil(c, s, lv, t)) return ty_matches_class(c, t, kn, mod, exact);
-  /* any other scalar of a type clone may still be nil, so it is decided
-     only as no instance, of a class neither its type nor nil is (`first =
-     range.begin; first.is_a?(Integer)` for a Float Range) */
-  if (s && s->ts_source && (t == TY_INT || t == TY_FLOAT || t == TY_SYMBOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE) &&
+  /* any other scalar of a type clone (a true or false one too) may still
+     be nil, so it is decided only as no instance, of a class neither its
+     type nor nil is (`first = range.begin; first.is_a?(Integer)` for a
+     Float Range; `v.is_a?(Float)` in the copy for a true argument, whose
+     arm would type `v - v` on two booleans) */
+  if (s && s->ts_source && (t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE) &&
       ty_matches_class(c, t, kn, mod, exact) == 0 && ty_matches_class(c, TY_NIL, kn, mod, exact) == 0)
     return 0;
   /* a Class or Module value is no instance of a builtin value class (an

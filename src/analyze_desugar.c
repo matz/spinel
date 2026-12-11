@@ -7881,6 +7881,31 @@ static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char
   if (k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls)) return 1;
   return is_builtin_module_name(bn) && rs->bv && rs->bc && cls_bk_has(rs, CORE_MODULE);
 }
+/* The count Kernel's function nm expects, as CRuby's ArgumentError words
+   it, where argc is fewer than it takes; NULL where argc is enough. */
+static const char *cvb_kernel_too_few(const char *nm, int argc) {
+  static const struct { const char *name; int min; const char *expected; } rows[] = {
+    {"spawn", 1, "1+"}, {"exec", 1, "1+"}, {"system", 1, "1+"}, {"load", 1, "1..2"},
+    {"require", 1, "1"}, {"require_relative", 1, "1"}, {"autoload", 2, "2"},
+  };
+  for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
+    if (sp_streq(nm, rows[i].name)) return argc < rows[i].min ? rows[i].expected : NULL;
+  return NULL;
+}
+/* `raise ArgumentError, "wrong number of arguments (given argc, expected <expected>)"` */
+static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char msg[96];
+  snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", argc, expected);
+  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, "ArgumentError");
+  int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode");
+  nt_node_set_str(nt, ec, "name", "ArgumentError");
+  if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);
+  int ra[2] = { ec, nt_new_frozen_str_like(nt, -1, msg) }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+  nt_node_set_ref(nt, raise, "arguments", rargs);
+  return raise;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -7902,10 +7927,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* not a keyword hash: its `**h` the boxed dispatch already counts as the run time's arguments */
   if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || nt_argv_kwh(nt, argv, argc) >= 0 || bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
-  /* not spawn or exec with no argument: Kernel's and Process's take one at least, so the arm is CRuby's
-     ArgumentError, and a Kernel arm loses its receiver (desugar_kernel_recv) to a bare call no pass gives
-     one again (desugar_bare_spawn) -- a program's own `rel.spawn` was refused */
-  if (argc == 0 && (sp_streq(nm, "spawn") || sp_streq(nm, "exec"))) return 0;
+  /* a Kernel function given fewer arguments than it takes (spawn, exec, load, system with none): its
+     arm is CRuby's ArgumentError, written out, as the call would lose its receiver (desugar_kernel_recv)
+     to a bare call no lowering takes -- a program's own `rel.spawn` or `item.load` was refused */
+  const char *kernel_short = cvb_kernel_too_few(nm, argc);
   const char **arms = NULL;
   int *armk = NULL;
   int na = 0, cap = 0, time_arm = 0;
@@ -8071,9 +8096,13 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc, kref);
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
-    int arm = nt_clone_subtree(nt, id);
-    nt_node_set_ref(nt, arm, "receiver", kc2);
-    nt_node_set_int(nt, arm, "cvb_split", 1);
+    int arm;
+    if (kernel_short && armk[i] < 0 && sp_streq(arms[i], "Kernel")) arm = cvb_argument_error(c, argc, kernel_short);
+    else {
+      arm = nt_clone_subtree(nt, id);
+      nt_node_set_ref(nt, arm, "receiver", kc2);
+      nt_node_set_int(nt, arm, "cvb_split", 1);
+    }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
     int test = fwd_new_call(nt, nt_clone_subtree(nt, recv), "equal?", kc);

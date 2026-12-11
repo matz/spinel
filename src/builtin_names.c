@@ -4666,6 +4666,9 @@ static const LowerRow lower_rows[] = {
   /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
   { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
+  /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+    "__sp_pipe", "builtins/io_pipe" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },

@@ -8843,6 +8843,18 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
   }
   return NULL;
 }
+/* Is the class method the family's rows lower to defined: its library spliced
+   by the parser, which matched a call of the row's shape? Only the library's
+   def answers (node_bi: a node of a builtins/ file), not a program's of the
+   same name. */
+int lower_row_spliced(const NodeTable *nt, int family) {
+  const char *target = lower_row_of(family)->target;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name") &&
+        sp_streq(nt_str(nt, d, "name"), target))
+      return 1;
+  return 0;
+}
 
 /* SPINEL_LOWER_ROWS_CHECK, in the table modes: the load graph matches the
    rows on each call's parse before the table exists (spinel_parse.c's

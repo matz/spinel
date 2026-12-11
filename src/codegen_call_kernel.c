@@ -237,6 +237,9 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
   }
   /* (a public_send is held to the function's visibility: Kernel's are private) */
   if (nt_str(nt, id, "vis_enforce")) return 0;
+  /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
+     other branch, dsend_kernel_else, desugar_dynamic_send) */
+  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
   NodeKind rk = nt_kind(nt, recv);
   /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
      defines the name: the plan's answer) */

@@ -14205,6 +14205,10 @@ TyKind infer_uncached(Compiler *c, int id) {
          sp_range_new_box builds as a String Range of their names (sym); a
          Symbol beside anything but a Symbol or nil is its ArgumentError. */
       if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
+      /* (false..), (..true), (x..y) of booleans: a Range of objects
+         (sp_range_new_box), where the Integer representation read them
+         as 0 and 1; true beside false is its ArgumentError. */
+      if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
       if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
           (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
            range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&

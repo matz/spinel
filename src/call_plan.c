@@ -21989,9 +21989,18 @@ static void ver_named_one(void *arg, int cls, int sg, const char *name) {
       if (!i) continue;
       int once = i == hn, near = cv[0].hist == vs[0].hist;
       i = 0;
-      if (once && near)
+      if (once && near) {
         /* (an accessor's version is the def made of it, register_attr_versions) */
         for (; i < nv && (kto[i] = comp_method_version(c, k, name, ksg, ver_cond_accessor(c, &vs[i]) ? c->scopes[to[i]].def_node : vs[i].v->node, &dc)) >= 0 && dc == k; i++) {}
+        /* (a subclass of an includer, whose every version is the includer's: it inherits the includer's
+           entry and holds no copy of its own -- `class Cog < Sprocket` beside `Sprocket`'s include) */
+        if (i == 0 && nv > 0 && kto[0] >= 0 && dc >= 0 && dc != k && k >= 0 && is_descendant(c, k, dc)) {
+          int anc = dc, all = 1;
+          for (int j = 1; j < nv && all; j++)
+            all = comp_method_version(c, k, name, ksg, ver_cond_accessor(c, &vs[j]) ? c->scopes[to[j]].def_node : vs[j].v->node, &dc) >= 0 && dc == anc;
+          if (all) continue;
+        }
+      }
       /* (behind the class's own method, which reaches them only through the copies the include path puts behind it, inc_super_reached) */
       if (once && !near && q->cps[2 * k + 2 + ksg] != q->stamp) continue;
       mtab_enter(c);   /* (entry construction: the method the includer's own table holds, which the versions it was made of must be) */

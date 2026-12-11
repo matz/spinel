@@ -2668,6 +2668,14 @@ spinel: 1 refusal, nothing written
 == test/reject/redo_unlabeled_iterator.rb [promote] rc=1
 spinel: test/reject/redo_unlabeled_iterator.rb:9: redo in this block (its iterator cannot re-run the body)
 spinel: 1 refusal, nothing written
+== test/reject/reinit_base_typed_argument.rb [default] rc=1
+spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
+== test/reject/reinit_base_typed_argument.rb [promote] rc=1
+spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
+== test/reject/reinit_base_typed_receiver.rb [default] rc=1
+spinel: test/reject/reinit_base_typed_receiver.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
+== test/reject/reinit_base_typed_receiver.rb [promote] rc=1
+spinel: test/reject/reinit_base_typed_receiver.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_bound_subclass_initialize.rb [default] rc=1
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_bound_subclass_initialize.rb [promote] rc=1

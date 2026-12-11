@@ -48202,7 +48202,17 @@ static int reinit_reaches(Compiler *c, int si, int k, int depth) {
       continue;
     }
     TyKind t = comp_ntype(c, r);
-    if (ty_is_object(t)) { if (ty_object_class(t) == k) return 1; continue; }
+    /* (a receiver typed as a class above k -- a declared base -- holds a k
+       where its class facts say it may: where they say nothing, or reach
+       no value, it is taken to) */
+    if (ty_is_object(t)) {
+      int rc = ty_object_class(t);
+      if (rc == k) return 1;
+      if (rc < 0 || !is_descendant(c, k, rc)) continue;
+      const ClsSet *s = cls_fact_node(c, r);
+      if (!s || s->all || cls_set_has(s, k) || (s->n == 0 && !s->bv && !s->os && !cls_bk_any(s))) return 1;
+      continue;
+    }
     if (t != TY_POLY) continue;
     int n = 0;
     const int *cl = poly_recv_classes(c, id, &n);

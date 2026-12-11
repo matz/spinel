@@ -5096,6 +5096,7 @@ int bop_share_kinds(const char *name, int *out, int max) {
      peek_values an Array of the elements. */
   static const struct { const char *name; int share; } others[] = {
     { "next", BSH_ELEM }, { "peek", BSH_ELEM }, { "next_values", BSH_SUB }, { "peek_values", BSH_SUB },
+    { "digits", BSH_PURE },   /* Integer#digits, in no family's rows: a new Array of Integers, not the receiver an unknown name may answer (a boxed receiver's set may hold containers) */
     { NULL, 0 } };
   for (int k = 0; others[k].name && n < max; k++) {
     if (!sp_streq(name, others[k].name)) continue;

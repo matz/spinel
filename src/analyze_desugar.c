@@ -26302,6 +26302,12 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
   /* a scalar that cannot be nil is an instance of exactly its own class's
      chain (the modules the program mixes into it included) */
   if (settled_scalar_never_nil(c, s, lv, t)) return ty_matches_class(c, t, kn, mod, exact);
+  /* any other scalar of a type clone may still be nil, so it is decided
+     only as no instance, of a class neither its type nor nil is (`first =
+     range.begin; first.is_a?(Integer)` for a Float Range) */
+  if (s && s->ts_source && (t == TY_INT || t == TY_FLOAT || t == TY_SYMBOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE) &&
+      ty_matches_class(c, t, kn, mod, exact) == 0 && ty_matches_class(c, TY_NIL, kn, mod, exact) == 0)
+    return 0;
   /* a Class or Module value is no instance of a builtin value class (an
      Integer, a Float, a String, a Symbol, an Array, a Hash, nil's class):
      the arm of `other.is_a?(Integer)` a Class argument cannot take is

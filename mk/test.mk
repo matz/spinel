@@ -1055,6 +1055,10 @@ decisions-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	$(SPINEL) test/fixtures/decisions/builtin_split_narrowed.rb -c -o "$$tmp/bs.c" >/dev/null 2>&1 && \
 	  [ "$$(grep -c 'sp_poly_class_name_id(' "$$tmp/bs.c")" = 1 ] && grep 'sp_poly_class_name_id(' "$$tmp/bs.c" | grep -qE '== -120[^0-9]' && grep -q 'sp_message()' "$$tmp/bs.c" || \
 	  { echo "decisions-test: FAIL (a boxed send tested builtin classes its receiver cannot be, or dropped the one it may be)"; ok=0; }; \
+	$(SPINEL) test/type_clone_by_arg.rb -c --no-line-map -o "$$tmp/tc.c" >/dev/null 2>&1 && \
+	  [ "$$(grep -c '^static sp_RbVal sp_SR_s_number_ts[0-9]*(.*;' "$$tmp/tc.c")" = 1 ] && \
+	  ! grep -q '^static sp_RbVal sp_SR_s_rand_ts[0-9]*(' "$$tmp/tc.c" && grep -q '^static .*sp_int sp_SR_s_below(sp_int ' "$$tmp/tc.c" || \
+	  { echo "decisions-test: FAIL (a type clone of SR.number or SR.rand other than the Integer Range one answers a boxed value)"; ok=0; }; \
 	n=$$(printf 'm%0700d' 0); \
 	printf 'class Sprites\n  def initialize; @s = [[1, 2], [3]]; end\n  def %sa(i) = @s[i].size\n  def %sb(i) = @s[i].first\nend\ns = Sprites.new\np s.%sa(0), s.%sb(1)\n' $$n $$n $$n $$n > "$$tmp/long.rb"; \
 	$(SPINEL) --decisions-log="$$tmp/long.keys" "$$tmp/long.rb" -c -o "$$tmp/o.c" >/dev/null 2>&1; \

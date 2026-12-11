@@ -9234,6 +9234,9 @@ static int g_dedit_inner = -1;
    has answered. */
 int emit_dedit_observer(Compiler *c, int id, Buf *b) {
   if (id == g_dedit_inner || nt_kind(c->nt, id) != NK_CallNode || !dedit_on(c) || id >= g_de.nread) return 0;
+  /* a bound argument already ran: its temp holds the observer's answer */
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == id) return 0;
   int kind = dedit_observer_kind(c, id);
   if (!kind) return 0;
   const NodeTable *nt = c->nt;
@@ -10244,6 +10247,8 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int kind = dedit_edit_call(c, id);
   if (!kind) return 0;
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == id) return 0;
   const Scope *s = comp_scope_of(c, id);
   char sb[48];
   const char *self_cls = s ? scope_self_cls_text(c, s, sb, sizeof sb) : NULL;

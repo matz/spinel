@@ -3226,6 +3226,11 @@ int        comp_is_nested_int_array_literal(Compiler *c, int node); /* `[[ints],
    pass did not see, a value it cannot bound). A class the set leaves out
    is one no instance of which reaches the node (analyze_cls.c, #8530). */
 const ClsSet *cls_fact_node(Compiler *c, int node);
+/* Class facts for a 3-argument forwarded `(pos, *rest, **kw)` call whose
+   receiver resolves to a finite set of named program classes, or NULL. */
+const ClsSet *forwarded_record_new_classes(Compiler *c, int recv, const int *argv, int argc, int *rest_out);
+/* 1 when `rc` positively identifies named Struct/Data class `ci` at call `id`. */
+int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci);
 /* May the value of node be the Enumerator Class object: a set that names
    it (ec), one of any builtin class's Class object, or no bound at all */
 int cls_fact_may_be_enum_class(Compiler *c, int node);

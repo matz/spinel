@@ -36396,6 +36396,23 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
        a boxed value's `[]` builds any Struct/Data class via cplan_aref_builds) */
     if (!cplan_as_new(c, id, -1) && !boxed_aref) continue;
     NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+    if (!boxed_aref && rk != NK_SelfNode) {
+      int fan; const int *fav = nt_call_args(nt, id, &fan);
+      const ClsSet *fwd_rec = forwarded_record_new_classes(c, recv, fav, fan, NULL);
+      if (fwd_rec) {
+        if (nullable_int_value(c, fav[0])) {
+          for (int k = 0; k < c->nclasses; k++) {
+            if (!cls_fact_names_record_class(c, fwd_rec, id, k)) continue;
+            if (cplan_new_arm_initialize(c, id, k) >= 0) continue;
+            ClassInfo *ci = &c->classes[k];
+            if (ci->nmembers > 0 && !ci->ivar_nullable_int[0] && ty_is_int_or_float(ci->ivar_types[0])) {
+              ci->ivar_nullable_int[0] = 1; comp_touch_class(ci->idx); changed = 1;
+            }
+          }
+        }
+        continue;
+      }
+    }
     /* the classes the receiver can be: a class value chosen at run time
        (`(c ? A : B).new`, `[A, B][i].new`) is each of them */
     int ks[8], nk = 0;

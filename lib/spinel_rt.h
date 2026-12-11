@@ -2670,6 +2670,9 @@ static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s) {
   p = sp_rstrict_v_scan(p, nd, &ns, &huge);
   if (*p == '/') p = sp_rstrict_v_scan(p + 1, dd, &ds, &dhuge);
   else { dd[0] = '1'; dd[1] = 0; }
+  /* a zero over a nonzero denominator (dhuge says it is one) is 0/1, however
+     far that denominator's exponent goes */
+  if (dhuge && nd[strspn(nd, "0")] == 0) { free(nd); free(dd); return sp_box_rational(sp_rational_new(0, 1)); }
   if (huge || dhuge) { free(nd); free(dd); sp_raise_cls("RangeError", "Rational out of range"); }
   sp_Bigint *bn = sp_bigint_new_str(nd, 10); SP_GC_ROOT(bn);
   sp_Bigint *bd = sp_bigint_new_str(dd, 10); SP_GC_ROOT(bd);

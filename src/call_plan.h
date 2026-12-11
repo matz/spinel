@@ -1822,6 +1822,15 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* a call on an object typed by a class some instantiated descendant of
+   which gives the name another visibility for this caller (a private
+   override, a public one of a private method, a protected one the caller
+   is outside of): dispatched boxed (PB_SUBDISPATCH), whose per-class check
+   (emit_poly_vis_precheck) raises for the classes that refuse, where the
+   typed call took the static class's visibility for every object. A name
+   with one visibility across them keeps the typed call (its refusal names
+   the object's class at run time: emit_vis_refusal_x) */
+int cplan_subclass_vis_differs(Compiler *c, int id);
 /* Does a class value (recv, typed Class) answer `name` with a method of
    CRuby's before Object's instance method: its class's singleton chain
    (File.basename), or Class's and Module's own? A constant names the class;

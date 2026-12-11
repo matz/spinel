@@ -27220,6 +27220,16 @@ const LocalVar *emit_vis_cell_guard_pair(Compiler *c, int id, const CallPlan *pl
   free(ref_prot->p); ref_prot->p = NULL; ref_prot->len = ref_prot->cap = 0;
   return NULL;
 }
+/* May an object typed by class cid be an instance of another class: an
+   instantiated (user) class below it? */
+static int vis_recv_class_varies(Compiler *c, int cid) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd && ds; i++)
+    if (ds[i] != cid && c->classes[ds[i]].instantiated && !c->classes[ds[i]].is_native_class) return 1;
+  return 0;
+}
 static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_override) {
   const NodeTable *nt = c->nt;
   CplanVisRefusal vr;
@@ -27282,6 +27292,11 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
                  vnm, vnm);
     }
     else if (!at_main && !for_nil && anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
+    /* an object whose class has an instantiated subclass is named by its
+       own class, the receiver staged above (sp_nomethod_recv_desc) */
+    else if (!at_main && !for_nil && vrecv >= 0 && vis_recv_class_varies(c, vcid))
+      buf_printf(b, "sp_sprintf(\"%s method '%s' called for %%s\", sp_nomethod_recv_desc(sp_pending_exc_recv)))",
+                 vis == SP_VIS_PRIVATE ? "private" : "protected", vnm);
     else buf_printf(b, "(&(\"\\xff\" \"%s method '%s' called for %s%s\")[1]))",
                     vis == SP_VIS_PRIVATE ? "private" : "protected", vnm, at_main || for_nil ? "" : "an instance of ",
                     for_nil ? "nil" : vrn);
@@ -34205,9 +34220,12 @@ void emit_call(Compiler *c, int id, Buf *b) {
   /* a String, Integer or Float that may be nil, for a name the program's
      NilClass has (cplan_nil_scalar_reach): boxed, the poly dispatch runs
      NilClass's method for nil, and for the rest Object's public method of
-     the name or the raise */
+     the name or the raise. So does an object whose class's descendants
+     give the name other visibilities (cplan_subclass_vis_differs): the
+     boxed dispatch checks each class's before its switch. */
   int nrv = nt_ref(c->nt, id, "receiver");
-  if (nrv >= 0 && g_n_argov < MAX_ARG_OVERRIDE && g_subdispatch_id != id && cplan_nil_scalar_reach(c, id)) {
+  if (nrv >= 0 && g_n_argov < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
+      (cplan_nil_scalar_reach(c, id) || cplan_subclass_vis_differs(c, id))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }

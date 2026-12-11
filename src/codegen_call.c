@@ -972,12 +972,21 @@ static int lazy_src_constant(const NodeTable *nt, int n);
 
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
    break wrapper's no-break result): one that answers the same when evaluated
-   again. A variable read is not one -- the block can rebind the variable --
-   and a literal is one only when its parts are, so the spill below takes
-   `(p(1)..p(2)).each { break if c }` and `x.each { x = y; break if c }`. */
+   again. A literal is one only when its parts are, so the spill below takes
+   `(p(1)..p(2)).each { break if c }`. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
   return nt_kind(c->nt, recv) == NK_SelfNode || lazy_src_constant(c->nt, recv);
+}
+
+/* A variable read: reading it again has no effect, but the block can rebind
+   the variable (`x.each { x = y; break if c }`), so the no-break result is
+   the value read before the loop. The loop keeps reading the variable
+   itself, which the iteration emitters specialize on. */
+static int brk_recv_is_read(Compiler *c, int recv) {
+  NodeKind k = nt_kind(c->nt, recv);
+  return nt_is_lvar_or_ivar_read_kind(k) ||
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
 
 /* Unify the value type of every splice-bound break/next in `node` (same
@@ -22487,8 +22496,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     /* The impure receiver feeds both the call and the no-break result, so it
        MUST be spilled to a temp -- evaluating it twice would double its side
        effects. If the override table is full we cannot substitute it; reject
-       loudly rather than emit a double-evaluating call. */
-    if (g_n_argov >= MAX_ARG_OVERRIDE)
+       loudly rather than emit a double-evaluating call. A variable read is
+       only copied for the result: the call reads the variable as before. */
+    int read_only = brk_recv_is_read(c, wrecv);
+    if (!read_only && g_n_argov >= MAX_ARG_OVERRIDE)
       unsupported(c, id, "break-wrapped iterator with impure receiver (override table full)");
     Buf rb; memset(&rb, 0, sizeof rb);
     emit_expr(c, wrecv, &rb);
@@ -22507,8 +22518,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     free(rb.p);
     if (needs_root(normal_ty)) { buf_puts(g_pre, " "); emit_gc_root_tmp(c, normal_ty, spill, g_pre); }
     buf_puts(g_pre, "\n");
-    view_bind_temp(wrecv, spill);
-    spilled_argov = 1;
+    if (!read_only) {
+      view_bind_temp(wrecv, spill);
+      spilled_argov = 1;
+    }
   }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tG, tG);

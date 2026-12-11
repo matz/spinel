@@ -3580,6 +3580,10 @@ static int node_performs_match(Compiler *c, int id) {
   /* only when a regexp is actually involved: the receiver or an argument */
   int r = nt_ref(nt, id, "receiver");
   if (r >= 0 && repr_of(c, r).as_ty == TY_REGEX) return 1;
+  /* a boxed receiver may be a Regexp: its =~, !~ and match set (or, for a
+     nil subject, clear) the registers, in a program that reads them */
+  if (g_reads_match_regs && r >= 0 && repr_of(c, r).as_ty == TY_POLY &&
+      (sp_streq(nm, "=~") || sp_streq(nm, "!~") || sp_streq(nm, "match"))) return 1;
   int a = nt_ref(nt, id, "arguments");
   int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   for (int k = 0; k < an && av; k++)

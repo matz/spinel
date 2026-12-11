@@ -10503,10 +10503,7 @@ static int int_arms_round_divide(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   else if (sp_streq(name, "lcm") && argc == 1) { buf_printf(b, "sp_lcm(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   else if (sp_streq(name, "modulo") && argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
-    int tb = ++g_tmp;
-    buf_printf(b, "({ double _t%d = ", tb); emit_expr(c, argv[0], b);
-    buf_printf(b, "; (double)(%s) - _t%d * floor((double)(%s) / _t%d); })",
-               r, tb, r, tb);
+    buf_printf(b, "sp_fmod((double)(%s), ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
   }
   else if ((sp_streq(name, "modulo") || sp_streq(name, "%%")) && argc == 1 &&
            repr_as_ty(c, argv[0]) == TY_RATIONAL) {

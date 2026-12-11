@@ -591,9 +591,12 @@ A parameter default that WRITES a local the method body READS -- the
 the call site, where the write could not reach the body: the parameter's
 default becomes the private symbol `:__sp_absent`, the locals are declared
 nil ahead of the body, and a guard binds the parameter from the original
-default when it sees the symbol. The parameter's inferred type therefore
-includes Symbol (a scalar parameter widens to a boxed one), and a caller
-passing that very symbol is taken as omitting the argument.
+default when it sees the symbol (compared by identity: an argument's own `==`
+is not called). A method whose defaults name `$_` runs every default that is
+not a literal the same way, in order, since `$_` there is the method's own.
+The parameter's inferred type therefore includes Symbol (a scalar parameter
+widens to a boxed one), and a caller passing that very symbol is taken as
+omitting the argument.
 
 A module method's optional parameter default is typed in the MODULE's own
 scope, which cannot see the including class's instance-variable types. A

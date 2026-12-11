@@ -1104,6 +1104,29 @@ static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char
   if (bcd) buf_puts(b, bcd);
   else buf_printf(b, "%d", yes);
 }
+/* Builtin constants inherited by a class value outside the literal receiver arms. */
+static int emit_runtime_builtin_const(Compiler *c, const char *owner, const char *name, Buf *b) {
+  if (strstr(name, "::")) return 0;
+  Buf owners = {0};
+  const BuiltinClass *row;
+  for (int i = 0; (row = builtin_class_at(i)); i++) {
+    if (builtin_scoped_const_type(c, -1, row->name, name) == TY_UNKNOWN) continue;
+    if (sp_streq(row->name, "Encoding") && sp_streq(name, "UTF8")) continue;
+    if (owners.p) buf_puts(&owners, " || ");
+    buf_printf(&owners, "(sp_class_le(%s, ", owner);
+    emit_builtin_class_value(c, row->name, &owners);
+    buf_puts(&owners, ")");
+    if (sp_streq(row->name, "Process") && process_rlimit_const(name))
+      buf_printf(&owners, " && sp_process_rlimit_defined(\"%s\")", name + 7);
+    if (sp_streq(row->name, "Process") && (sp_streq(name, "RLIM_SAVED_MAX") || sp_streq(name, "RLIM_SAVED_CUR")))
+      buf_printf(&owners, " && sp_process_rlim_defined(%d)", sp_streq(name, "RLIM_SAVED_MAX"));
+    buf_puts(&owners, ")");
+  }
+  if (!owners.p) return 0;
+  buf_puts(b, owners.p);
+  free(owners.p);
+  return 1;
+}
 /* Runtime class value `recv.const_defined?(:cn0)` for a top-level constant:
    emits per-receiver-class checks for BasicObject, classes below BasicObject,
    and classes with their own/inherited binding differing from Object's, while
@@ -6270,6 +6293,10 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           int tc = ++g_tmp;
           buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
           buf_printf(b, "; (0");
+          char owner[24]; snprintf(owner, sizeof owner, "_t%d", tc);
+          Buf builtin = {0};
+          if (emit_runtime_builtin_const(c, owner, cn0, &builtin)) buf_printf(b, " || %s", builtin.p);
+          free(builtin.p);
           /* each class with the slot it finds: a constant two modules
              own is keyed by its owner, with that key's set flag */
           for (int k = 0; k < c->nclasses; k++) {
@@ -6284,6 +6311,15 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           buf_puts(b, ")");
           buf_puts(b, "; })");
           return 1;
+        }
+        if (!lit0 && !yes) {
+          Buf builtin = {0};
+          if (emit_runtime_builtin_const(c, "_owner", cn0, &builtin)) {
+            buf_puts(b, "({ sp_Class _owner = "); emit_expr(c, recv, b);
+            buf_printf(b, "; %s; })", builtin.p);
+            free(builtin.p);
+            return 1;
+          }
         }
         char bt[160];
         const char *bcd = !yes && vci < 0 && lit0 ? builtin_const_defined_text(c, recv, rk0c, cn0, 0, bt, sizeof bt) : NULL;

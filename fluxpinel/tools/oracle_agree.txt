@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make agree writes this file. spinel: abaef5145c46
+# make agree writes this file. spinel: bac935873fb5
 absolute_class_reopen_inside_module
 abstract_raise_by_value
 abstract_raise_override_return
@@ -474,6 +474,7 @@ array_unshift_recv_root
 array_unshift_return
 array_values_at_float_index
 array_values_at_open_range
+array_values_at_range_before_start
 array_wrap_to_ary_returns_same_array
 array_wrap_to_ary_returns_same_array_dispatch
 array_zip_empty_hash_arg
@@ -515,6 +516,7 @@ at_receiver_without_at
 at_receiver_without_at_arg_order
 attr
 attr_accessor_dead_writer_ptr_array_narrow
+attr_accessor_in_folded_inherited_class_method
 attr_accessor_in_specialized_class_method
 attr_assign_value_arg_mutates
 attr_assign_value_case_in_accessor
@@ -619,6 +621,10 @@ bare_new_default_value_type
 bare_new_in_class_method_nil_int_arg
 bare_new_struct_unknown_keyword
 bare_new_version_arm_args
+bare_print_program_alias
+bare_print_program_alias_method
+bare_print_program_define_method_string
+bare_print_program_define_method_symbol
 bare_raise_in_ensure
 bare_reader_int_operand
 bare_reader_nil_int_operand
@@ -837,6 +843,8 @@ block_given_chain_with_foreign_call
 block_given_else_arm_overflow_modes
 block_given_guard_nested_blockless
 block_given_in_proc_block
+block_given_in_proc_literal
+block_given_in_proc_user_method
 block_given_inline_call_site
 block_given_lifted_yield_memo_boxed
 block_given_lifted_yield_memo_local
@@ -1792,6 +1800,7 @@ class_body_kernel_conversion_statement
 class_body_listing_beside_instance_def_of_name
 class_body_local_scope
 class_body_macro_after_a_load_of_the_class_own
+class_body_macro_after_an_own_load_beside_comparable
 class_body_macro_array_block_param_holds_elements
 class_body_macro_builtin_literal
 class_body_macro_call_of_stored_code
@@ -1800,7 +1809,9 @@ class_body_macro_computed_send_instance_receiver
 class_body_macro_computed_send_reaches_its_receivers
 class_body_macro_expansion
 class_body_macro_hook_calls_guarded_method
+class_body_macro_hook_calls_require_of_a_symbol
 class_body_macro_kwargs_state
+class_body_macro_load_beside_a_public_keyword
 class_body_macro_long_elsif
 class_body_macro_residual_constant
 class_body_macro_residual_constant_reopened_later
@@ -1812,6 +1823,7 @@ class_body_macro_reverse
 class_body_macro_scoped_alias
 class_body_macro_state
 class_body_macro_state_calls_graph
+class_body_macro_stored_code_beside_passed_block
 class_body_macro_stored_to_proc_of_a_value
 class_body_macro_string_to_residual_call
 class_body_method_defined_namespaced_string
@@ -3695,6 +3707,7 @@ file_dirname_separators
 file_expand_path
 file_expand_path_long
 file_expand_path_user
+file_extname_dots
 file_fnmatch_flags
 file_foreach_arg_exprs
 file_foreach_long_nul_lines
@@ -3890,6 +3903,7 @@ format_numeric_conversion
 format_object_argument
 format_raise_dollarbang_symproc
 format_s_and_nonfinite
+format_spec_width_precision
 format_splat_array_variable
 format_splat_fresh_coercion
 format_star_numbered
@@ -5000,6 +5014,7 @@ int_min_range_begin
 int_min_range_iteration
 int_min_sign_mask
 int_modulo_divmod_bignum_divisor
+int_modulo_float_fmod
 int_named_division_boxed_divisor
 int_nil_boxing_at_poly_boundary
 int_nil_boxing_min_max_block
@@ -5068,6 +5083,7 @@ integer_reopen_class_method_and_kwarg
 integer_reopen_keyword_param_block
 integer_reopen_rest_keyrest_block
 integer_reopen_splat_block_param
+integer_round_half_word_edge
 integer_round_large_precision
 integer_round_negative_digits_bignum
 integer_shift_float_and_coerce
@@ -5150,6 +5166,7 @@ io_poly_print_puts
 io_poly_read_nonblock
 io_poly_sync_assign
 io_poly_write
+io_popen_block
 io_popen_comment_beside_eval
 io_popen_text_not_a_call
 io_popen_write_block
@@ -5954,6 +5971,7 @@ lambda_returned_from_lambda
 lambda_strict_arity
 last_match_after_regexp_match
 last_match_named_group
+lastline_defaults_guard
 late_ancestor_ivar_layout
 late_call_kernel_method_missing
 late_hash_widen_holders
@@ -6166,6 +6184,7 @@ map_untyped_block_result
 map_with_index_next_kind
 mapped_array_mutable_elements
 marshal_boxed_shared_string
+marshal_float_link
 marshal_float_string_edges
 marshal_hash_default
 marshal_integer_fixnum_range
@@ -7276,6 +7295,7 @@ operand_order_builder_chain_blocks
 operand_order_calls_and_comparisons
 operand_order_default_param_writes_ivar
 operand_order_direct_user_receiver
+operand_order_expr_hash_range_iow
 operand_order_local_rebound_before
 operand_order_setter_and_store
 operand_order_str_slice_fetch_store
@@ -7357,6 +7377,7 @@ param_container_foreign_writes
 param_default_assigns_local_read_by_body
 param_default_case_then_match_state
 param_default_hash_poly_keys
+param_default_local_absent_identity
 param_default_references_sibling
 param_include_body_widen
 param_inference_if_predicate
@@ -7938,6 +7959,7 @@ poly_recv_find_chunk
 poly_recv_hash_dup
 poly_recv_hash_each_dispatch
 poly_recv_int_iterators
+poly_recv_kwargs_into_any_key_hash
 poly_recv_map_join
 poly_recv_narrowed_boxed_string_arg
 poly_recv_own_named_block_forward
@@ -8451,6 +8473,7 @@ ptr_array_push_poly_local_defs
 ptr_array_push_poly_value
 ptr_array_set_poly_value
 ptr_array_to_poly_array_at_call
+pty_module_own_spawn_block
 public_method
 public_method_runtime_name
 public_send
@@ -9128,6 +9151,7 @@ respond_to_missing_blank_slate_def_reopen
 respond_to_missing_blank_slate_def_super_name
 respond_to_missing_blank_slate_def_taken
 respond_to_missing_builtin_probe
+respond_to_missing_builtin_redefined_in_method
 respond_to_missing_defined_in_method_body
 respond_to_missing_held_def_module_side
 respond_to_missing_held_def_top
@@ -9421,6 +9445,7 @@ seal_collect_route_and_flow
 search_block_next_value
 select_callbacks_each_receiver
 select_callbacks_kernel_to_io
+select_reject_first_symbol_truthy
 select_with_index_truthy
 self_alias_computed_name_deep_reopened_chain
 self_alias_computed_name_instance_namesakes
@@ -10570,6 +10595,7 @@ string_thread_global_arg
 string_thread_ivar_arg
 string_thread_method_param_arg
 string_to_c_lenient
+string_to_c_underscore
 string_to_i_base
 string_to_i_base_zero
 string_to_i_decimal_prefix
@@ -10964,6 +10990,7 @@ thread_anon_class_display_text
 thread_basic
 thread_block_param_array_index
 thread_block_params_typed
+thread_block_tail_or_assign_hash_aref
 thread_block_write_kinds
 thread_body_block_param_condition
 thread_body_local_cell
@@ -11278,6 +11305,7 @@ tuple_inspect
 tuple_taken_apart_in_branch_or_walk
 tuple_taken_apart_keeps_table
 tuple_taken_apart_redefined_walk
+type_clone_by_arg
 typed_array_adapter_method_ret
 typed_array_assoc_nil
 typed_array_boxed_source_held
@@ -11351,6 +11379,7 @@ union_class_value_reflection
 uniq_bang_block_result
 uniq_block
 uniq_block_pair_splat
+uniq_block_without_params_typed_array
 uniq_user_eql_hash
 unix_server_accept_class
 unix_server_default_backlog
@@ -11476,6 +11505,7 @@ visibility_literal_array_beside_runtime_name
 visibility_runtime_name_edit_log
 visibility_runtime_name_extended_copy
 visibility_runtime_name_method_missing
+visibility_word_after_call_at_point
 visibility_word_body_def_order
 visibility_word_cell_decided_name
 visibility_word_chain_not_followed

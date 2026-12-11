@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"
+#include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
 static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt);
@@ -6650,7 +6651,7 @@ static int hash_lit_empty(const NodeTable *nt, int n) {
    Emits `({ T _tN = nil; ...; _tN; })` and answers 1; 0 for a body with no
    next, which the caller reads as leading statements and a tail. */
 static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, Buf *b) {
-  if (!fold_body_has_next(c, nt_ref(c->nt, blk, "body"))) return 0;
+  if (vp_first_jump(c->nt, nt_ref(c->nt, blk, "body"), VJ_NEXT) < 0) return 0;
   int t = ++g_tmp;
   char dest[32]; snprintf(dest, sizeof dest, "_t%d", t);
   /* (one representation: a String value of either face is held as the handle) */
@@ -6728,7 +6729,7 @@ static void emit_merge_blk_store(Compiler *c, int blk, TyKind rt, const char *hn
 static void emit_blk_value_as_o(Compiler *c, int blk, TyKind vt, Buf *b) {
   const NodeTable *nt = c->nt;
   int bbody = nt_ref(nt, blk, "body");
-  if (fold_body_has_next(c, bbody)) {
+  if (vp_first_jump(c->nt, bbody, VJ_NEXT) >= 0) {
     buf_printf(b, "%s(", oint_of(vt)); emit_blk_value_as(c, blk, vt, b); buf_puts(b, ")");
     return;
   }

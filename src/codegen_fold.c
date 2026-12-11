@@ -61,7 +61,7 @@ static int bv_value_may_be_nil(Compiler *c, int block, TyKind t) {
   if (!oint_kind(t) || block < 0) return 0;
   int body = nt_ref(c->nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
-  if (body >= 0 && block_next_may_be_nil(c, body)) return 1;
+  if (body >= 0 && block_jump_may_be_nil(c, body, VJ_NEXT)) return 1;
   return bn > 0 && (repr_opt_producer(c, bb[bn - 1]) || repr_as_ty(c, bb[bn - 1]) == TY_NIL);
 }
 /* Does an `ensure` run inside block body n (not inside a method, class or
@@ -1213,7 +1213,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   /* the block's value carries its nil into a result whose values may be nil:
      an oint-formed value is emitted as its oint, a boxed one unboxed with it */
   int lastv = bb[bn - 1];
-  int has_next = fold_body_has_next(c, body);
+  int has_next = vp_first_jump(c->nt, body, VJ_NEXT) >= 0;
   /* A boxed destination takes a String handle or an optional numeric
      result through ordinary boxing, including a value supplied by next. */
   TyKind result_slot = keys ? dr.key : dr.val;
@@ -2969,7 +2969,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   buf_puts(g_pre, ";\n");
 
   /* a `next <key>` writes the key slot itself */
-  if (fold_body_has_next(c, nt_ref(nt, block, "body"))) {
+  if (vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_NEXT) >= 0) {
     char dst[24]; snprintf(dst, sizeof dst, "_t%d", tkey);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "%s = sp_box_nil();\n", dst);
@@ -3357,7 +3357,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
     emit_chunk_elem_bind(c, ta, ti, p0, p1, ptb != TY_UNKNOWN, lva, lvb, at0, at1, pin_poly);
     Buf kb; memset(&kb, 0, sizeof kb);
     /* a `next <key>` answers the key through a slot the body writes */
-    if (fold_body_has_next(c, body)) {
+    if (vp_first_jump(c->nt, body, VJ_NEXT) >= 0) {
       int tnk = ++g_tmp;
       char dst[24]; snprintf(dst, sizeof dst, "_t%d", tnk);
       emit_indent(g_pre, g_indent + 1);
@@ -4563,18 +4563,6 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
 
 /* Recognise the chain; fill *out_arr (the source array node) and *out_off (the
    with_index offset arg node, or -1). Returns 1 on match. */
-/* True if the block body carries a `next` that is not inside a nested block
-   of its own -- that next leaves THIS block, and its value is the block's
-   answer. Nested blocks own their own next, so the walk stops at them. */
-int fold_body_has_next(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode) return 1;
-  if (nt_is_callable_kind(k)) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (fold_body_has_next(c, _ch)) return 1; }
-  return 0;
-}
 
 /* A fold that reads a block body as "leading statements, then the tail as the
    answer" drops a `next <value>`: the next leaves the block WITH that value and
@@ -4592,7 +4580,7 @@ int fold_body_has_next(Compiler *c, int node) {
    which is where the walk stops. */
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out) {
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
-  if (body < 0 || !fold_body_has_next(c, body)) return 0;
+  if (body < 0 || vp_first_jump(c->nt, body, VJ_NEXT) < 0) return 0;
   int t = ++g_tmp;
   emit_indent(g_pre, indent);
   buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();\n", t);
@@ -4702,7 +4690,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
    own (emit_iter_step_value)? */
 int iter_step_needs_frame(Compiler *c, int block) {
   int body = block >= 0 ? nt_ref(c->nt, block, "body") : -1;
-  return body >= 0 && (fold_body_has_next(c, body) || subtree_has_own_redo(c->nt, body));
+  return body >= 0 && (vp_first_jump(c->nt, body, VJ_NEXT) >= 0 || subtree_has_own_redo(c->nt, body));
 }
 
 /* One step of a builtin iterator's block, as a value, in two parts that
@@ -6749,7 +6737,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* a `next <v>` answers for this element: the body writes a slot and the
        push below reads it, where the bare `continue` of a tail read skipped
        the push and dropped the element */
-    int nx2 = spair < 0 && bn2 >= 1 && fold_body_has_next(c, body2);
+    int nx2 = spair < 0 && bn2 >= 1 && vp_first_jump(c->nt, body2, VJ_NEXT) >= 0;
     if (!nx2) emit_iter_step_lead(c, body2, bn2 - 1, g_pre, g_indent + 2);
     int saveIndent2 = g_indent; g_indent = g_indent + 2;
     Buf vb2; memset(&vb2, 0, sizeof vb2);
@@ -8014,7 +8002,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     int nx_used = 0;
     Buf vb; memset(&vb, 0, sizeof vb);
     int saveIndentP = g_indent;
-    if (fold_body_has_next(c, body)) {
+    if (vp_first_jump(c->nt, body, VJ_NEXT) >= 0) {
       int tnv = ++g_tmp;
       emit_indent(g_pre, bodyIndentP);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();\n", tnv);
@@ -8114,7 +8102,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
   int nx2 = 0;
   Buf vb; memset(&vb, 0, sizeof vb);
   int saveIndent = g_indent;
-  if (fold_body_has_next(c, body)) {
+  if (vp_first_jump(c->nt, body, VJ_NEXT) >= 0) {
     int tnv2 = ++g_tmp;
     emit_indent(g_pre, bodyIndent);
     buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil();\n", tnv2);

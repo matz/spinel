@@ -15582,18 +15582,6 @@ static int builtin_init_mutable(const char *name) {
                   sp_streq(name, "String") || sp_streq(name, "Time"));
 }
 
-/* Does `node` (within a prepended Time#initialize body) contain a `return`
-   outside nested scopes/lambdas that could exit before `super` runs? */
-static int bni_has_return(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
-  if (k == NK_ReturnNode) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
-      if (bni_has_return(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Does `node` read/escape `self` (via `self`, an ivar, or an implicit-self
    bare call) before `Time#initialize` has initialized it? */
 static int bni_touches_self(const NodeTable *nt, int node) {
@@ -15611,30 +15599,16 @@ static int bni_touches_self(const NodeTable *nt, int node) {
   return 0;
 }
 
-/* Does a literal block's body contain a `break` that targets that block
-   (not an inner loop, block, lambda, or scope owner)? */
-static int bni_block_has_break(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (nt_is_scope_owner_kind(k) || k == NK_BlockNode || k == NK_LambdaNode ||
-      k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode)
-    return 0;
-  if (k == NK_BreakNode) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
-      if (bni_block_has_break(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Does `node` unconditionally reach `self.__sp_time_set(...)` (the lowered
    builtin Time#initialize super) or a `super` into the next prepended
    initialize, with no early `return` or `self` access ahead of it (or in
-   its arguments)? */
-static int bni_stmt_inits_time(const NodeTable *nt, int node) {
+   its arguments)? rj: the kinds a walk for `return` asks (elab_return_jumps). */
+static int bni_stmt_inits_time(const NodeTable *nt, int node, unsigned rj) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
     int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
-    return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+    return vp_first_jump(nt, a, rj) < 0 && vp_first_jump(nt, b, rj) < 0 &&
            !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
   }
   if (k == NK_CallNode) {
@@ -15642,39 +15616,40 @@ static int bni_stmt_inits_time(const NodeTable *nt, int node) {
     const char *nm = nt_str(nt, node, "name");
     if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && nm && sp_streq(nm, "__sp_time_set")) {
       int a = nt_ref(nt, node, "arguments"), b = nt_ref(nt, node, "block");
-      return !bni_has_return(nt, a) && !bni_has_return(nt, b) &&
+      return vp_first_jump(nt, a, rj) < 0 && vp_first_jump(nt, b, rj) < 0 &&
              !bni_touches_self(nt, a) && !bni_touches_self(nt, b);
     }
     return 0;
   }
-  if (k == NK_ParenthesesNode) return bni_stmt_inits_time(nt, nt_ref(nt, node, "body"));
+  if (k == NK_ParenthesesNode) return bni_stmt_inits_time(nt, nt_ref(nt, node, "body"), rj);
   if (k == NK_BeginNode)
-    return nt_ref(nt, node, "rescue_clause") < 0 && bni_stmt_inits_time(nt, nt_ref(nt, node, "statements"));
+    return nt_ref(nt, node, "rescue_clause") < 0 && bni_stmt_inits_time(nt, nt_ref(nt, node, "statements"), rj);
   if (k == NK_StatementsNode) {
     int n = 0;
     const int *v = nt_arr(nt, node, "body", &n);
     for (int i = 0; i < n; i++) {
-      if (bni_stmt_inits_time(nt, v[i])) return 1;
-      if (bni_has_return(nt, v[i]) || bni_touches_self(nt, v[i])) return 0;
+      if (bni_stmt_inits_time(nt, v[i], rj)) return 1;
+      if (vp_first_exit(nt, v[i], rj) >= 0 || bni_touches_self(nt, v[i])) return 0;
     }
   }
   return 0;
 }
 
 /* Does any optional or keyword parameter default in `pn` read `self` or
-   return before `super` runs in a prepended `Time#initialize`? */
-static int bni_params_touch_self(const NodeTable *nt, int pn) {
+   return before `super` runs in a prepended `Time#initialize`? rj: as
+   bni_stmt_inits_time's. */
+static int bni_params_touch_self(const NodeTable *nt, int pn, unsigned rj) {
   if (pn < 0) return 0;
   int on = 0, kn = 0;
   const int *ov = nt_arr(nt, pn, "optionals", &on);
   for (int i = 0; ov && i < on; i++) {
     int v = nt_ref(nt, ov[i], "value");
-    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+    if (bni_touches_self(nt, v) || vp_first_exit(nt, v, rj) >= 0) return 1;
   }
   const int *kv = nt_arr(nt, pn, "keywords", &kn);
   for (int i = 0; kv && i < kn; i++) {
     int v = nt_ref(nt, kv[i], "value");
-    if (bni_touches_self(nt, v) || bni_has_return(nt, v)) return 1;
+    if (bni_touches_self(nt, v) || vp_first_exit(nt, v, rj) >= 0) return 1;
   }
   return 0;
 }
@@ -15685,14 +15660,15 @@ static int bni_params_touch_self(const NodeTable *nt, int pn) {
    `super` into Time#initialize before touching `self` or returning normally. */
 static int bni_time_inits_call_super(Compiler *c, int ci) {
   int found = 0;
+  unsigned rj = elab_return_jumps(c);
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *sc = &c->scopes[si];
     if (sc->class_id != ci || sc->is_cmethod || sc->entry == ENTRY_TABLE) continue;
     const char *un = comp_scope_user_name(sc);
     if (!un || !is_initialize_name(un)) continue;
     if (!sc->is_prepend_copy || sc->def_node < 0) return 0;
-    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"))) return 0;
-    if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"))) return 0;
+    if (bni_params_touch_self(c->nt, nt_ref(c->nt, sc->def_node, "parameters"), rj)) return 0;
+    if (!bni_stmt_inits_time(c->nt, nt_ref(c->nt, sc->def_node, "body"), rj)) return 0;
     found = 1;
   }
   return found;
@@ -15757,7 +15733,7 @@ static int bni_lower_alloc_init(Compiler *c, int id) {
   /* A literal block with `break val` would only break out of `__bni.initialize`
      and discard `val` when `seq` returns `__bni`. */
   int blk = nt_ref(nt, id, "block");
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && bni_block_has_break(nt, nt_ref(nt, blk, "body")))
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) >= 0)
     return 0;
   if (sp_streq(cn, "Time") && !bni_time_inits_call_super(c, ci)) return 0;
   int *par = du_parent_map(nt);
@@ -19867,17 +19843,6 @@ static int te_pure_block_guard_return(const NodeTable *nt, int body, int call) {
   return 0;
 }
 
-/* Does `node` hold a next, break or redo that leaves the block it is in
-   (none under a nested block, lambda or def counts)? */
-static int se_leaves_block(const NodeTable *nt, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode) return 1;
-  if (nt_is_callable_kind(k)) return 0;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) if (se_leaves_block(nt, _ch)) return 1; }
-  return 0;
-}
-
 /* Are the parameters of block `blk` none, or plain requireds alone? */
 static int se_plain_block_params(const NodeTable *nt, int blk) {
   int bp = nt_ref(nt, blk, "parameters");
@@ -19910,7 +19875,7 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   int blk = nt_ref(nt, par, "block");
   if (pa || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !se_plain_block_params(nt, blk)) return 0;
   int body = nt_ref(nt, blk, "body");
-  if (se_leaves_block(nt, body)) return 0;
+  if (vp_first_jump(nt, body, VJ_LOOP) >= 0) return 0;
   int recv = nt_ref(nt, te, "receiver");
   int ac = 0; const int *av = nt_call_args(nt, te, &ac);
   if (recv < 0 || ac != 2) return 0;

@@ -938,25 +938,6 @@ static int emit_strchar_cmp(Compiler *c, int recv, int arg, int eq, Buf *b) {
   return 1;
 }
 
-/* Does `node` (an instance_exec body subtree) contain a break/next that binds
-   to the splice itself -- i.e. not consumed by a nested loop or block? */
-int ie_body_has_break_next(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_BreakNode || ty_k == NK_NextNode) return 1;
-  /* constructs that bind their own break/next */
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return 0;
-  int nr = nt_num_refs(nt, node);
-  for (int i = 0; i < nr; i++) if (ie_body_has_break_next(c, nt_ref_at(nt, node, i))) return 1;
-  int na = nt_num_arrs(nt, node);
-  for (int i = 0; i < na; i++) { int n = 0; const int *ids = nt_arr_at(nt, node, i, &n); for (int k = 0; k < n; k++) if (ie_body_has_break_next(c, ids[k])) return 1; }
-  return 0;
-}
-
 /* Iterators whose normal return value is the receiver (Ruby returns self) and
    that have no value-producing emitter -- the valued-break wrapper emits these
    as a statement and uses the receiver as the no-break result. */
@@ -983,27 +964,25 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
   nt_is_str_or_sym_kind(k);
 }
 
-/* Unify the value type of every splice-bound break/next in `node` (same
-   binding rules as ie_body_has_break_next). TY_UNKNOWN if none carry a value.
-   Sizes the splice result temp so a `next <poly>` (e.g. an int ivar widened in
-   promote mode) is not dropped into a narrower sp_int slot. */
+/* Unify the value type of every break/next that leaves the spliced body
+   `node` (vp_each_jump: one of a nested loop or block binds there).
+   TY_UNKNOWN if none carry a value. Sizes the splice result temp so a `next
+   <poly>` (e.g. an int ivar widened in promote mode) is not dropped into a
+   narrower sp_int slot. */
+typedef struct { Compiler *c; TyKind ty; } SpliceTy;
+static int splice_jump_ty(const NodeTable *nt, int jump, void *ud) {
+  SpliceTy *st = ud;
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  /* keep in step with ie_block_break_next_ty */
+  TyKind s = an > 0 ? repr_as_ty(st->c, av[0]) : nt_kind(nt, jump) == NK_NextNode ? TY_NIL : TY_UNKNOWN;
+  if (s != TY_UNKNOWN) st->ty = st->ty == TY_UNKNOWN ? s : ty_unify(st->ty, s);
+  return 0;
+}
 TyKind ie_splice_value_ty(Compiler *c, int node) {
-  const NodeTable *nt = c->nt;
-  if (node < 0) return TY_UNKNOWN;
-  NodeKind ty_k = nt_kind(nt, node);
-  if (ty_k == NK_NONE) return TY_UNKNOWN;
-  if (ty_k == NK_BreakNode || ty_k == NK_NextNode) {
-    int a = nt_ref(nt, node, "arguments"); int an = 0;
-    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (an > 0) return repr_as_ty(c, av[0]);
-    return ty_k == NK_NextNode ? TY_NIL : TY_UNKNOWN;   /* keep in step with ie_block_break_next_ty */
-  }
-  if (nt_is_loop_kind(ty_k) ||
-      nt_is_callable_kind(ty_k) ||
-      nt_is_class_or_mod_kind(ty_k)) return TY_UNKNOWN;
-  TyKind r = TY_UNKNOWN;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) { TyKind s = ie_splice_value_ty(c, _ch); if (s != TY_UNKNOWN) r = (r == TY_UNKNOWN) ? s : ty_unify(r, s); } }
-  return r;
+  SpliceTy st = { c, TY_UNKNOWN };
+  vp_each_jump(c->nt, node, VJ_BREAK | VJ_NEXT, splice_jump_ty, &st);
+  return st.ty;
 }
 
 /* Emit a valid assignment rvalue for an instance_exec block param the caller
@@ -7933,55 +7912,19 @@ int obj_cmp_by_identity(TyKind t) {
   }
 }
 
-/* Can a `next v` of this block body (not one of a nested block, lambda,
-   def or loop, which `next` leaves instead) hand the slot a nil: a bare
-   `next`, `next nil`, or a value that can be nil. A `break` where jk asks
-   for one: it leaves the call the block was given to, with its value. The
-   walk keeps its own stack, so a body nested to any depth costs one visit
-   per node. */
-static int block_jump_may_be_nil(Compiler *c, int root, NodeKind jk) {
-  const NodeTable *nt = c->nt;
-  int local[64], *st = local, cap = 64, n = 0, found = 0;
-  st[n++] = root;
-  while (n > 0 && !found) {
-    int id = st[--n];
-    if (id < 0) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k == jk) {
-      int a = nt_ref(nt, id, "arguments"), an = 0;
-      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-      found = an == 0 || (an == 1 && node_may_be_nil(c, av[0]));
-      continue;
-    }
-    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
-        k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode) continue;
-    /* a nested block's `next` is its own; its receiver and arguments are this body's */
-    int own_block = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
-    int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id), kids = nr;
-    for (int i = 0; i < na; i++) { int m = 0; nt_arr_at(nt, id, i, &m); kids += m; }
-    if (n + kids > cap) {
-      while (n + kids > cap) cap *= 2;
-      int *g = (int *)(st == local ? sp_xmalloc(sizeof(int) * (size_t)cap) : sp_xrealloc(st, sizeof(int) * (size_t)cap));
-      if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-      if (st == local) memcpy(g, local, sizeof(int) * (size_t)n);
-      st = g;
-    }
-    if (own_block) {
-      st[n++] = nt_ref(nt, id, "receiver");
-      st[n++] = nt_ref(nt, id, "arguments");
-      continue;
-    }
-    for (int i = 0; i < nr; i++) st[n++] = nt_ref_at(nt, id, i);
-    for (int i = 0; i < na; i++) {
-      int m = 0; const int *ids = nt_arr_at(nt, id, i, &m);
-      for (int j = 0; j < m; j++) st[n++] = ids[j];
-    }
-  }
-  if (st != local) free(st);
-  return found;
+/* Can a jump of `kind` (VJ_NEXT or VJ_BREAK) that leaves this block body
+   (vp_each_jump: not one of a nested block, lambda, def or loop) hand the
+   slot a nil: a bare one, one of nil, or a value that can be nil? A `next`
+   gives the block's value; a `break` leaves the call the block was given
+   to, with its value. */
+static int jump_may_be_nil(const NodeTable *nt, int jump, void *ud) {
+  int a = nt_ref(nt, jump, "arguments"), an = 0;
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  return an == 0 || (an == 1 && node_may_be_nil((Compiler *)ud, av[0]));
 }
-int block_next_may_be_nil(Compiler *c, int id) { return block_jump_may_be_nil(c, id, NK_NextNode); }
-int block_break_may_be_nil(Compiler *c, int id) { return block_jump_may_be_nil(c, id, NK_BreakNode); }
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind) {
+  return vp_each_jump(c->nt, body, kind, jump_may_be_nil, c);
+}
 
 /* Does the program define `<=>` on Object itself? Every class that has none of
    its own then answers it. */
@@ -13731,18 +13674,6 @@ static void emit_reopen_recv(Compiler *c, int mi, int recv, int boxed, const cha
   else if (boxed) emit_boxed(c, recv, b);
   else emit_expr(c, recv, b);
 }
-static int body_has_return(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  if (nt_kind(nt, id) == NK_ReturnNode) return 1;
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (body_has_return(nt, nt_ref_at(nt, id, i))) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (body_has_return(nt, ids[j])) return 1;
-  }
-  return 0;
-}
 /* Does CRuby make a new String for the interpolation `n`? Proved where a
    plain String literal that is not empty stands among its parts, or where
    it has one part and that part is embedded: `"#{s}#{""}"` answers s
@@ -13788,7 +13719,7 @@ static int recv_new_string(Compiler *c, int n, int depth) {
     return made && an_prog_never_gives(nm, 0);
   }
   if (depth >= 3 || pl.dispatch != CP_DIRECT || nt_attr_write(nt, n) ||
-      body_has_return(nt, c->scopes[pl.mi].body)) return 0;
+      vp_first_jump(nt, c->scopes[pl.mi].body, elab_return_jumps(c)) >= 0) return 0;
   return recv_new_string(c, scope_body_last(c, pl.mi), depth + 1) && an_prog_never_gives(nm, 1);
 }
 /* Does evaluating `n` run none of the program's code and store nothing? A
@@ -19236,7 +19167,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       int bn = 0; const int *bb = hbody >= 0 ? nt_arr(nt, hbody, "body", &bn) : NULL;
       /* a `next <v>` answers the missing key: the body writes a slot the
          function returns, where a bare `continue` had no loop to leave */
-      if (bn > 0 && fold_body_has_next(c, hbody)) {
+      if (bn > 0 && vp_first_jump(c->nt, hbody, VJ_NEXT) >= 0) {
         int vtmp = ++g_tmp;
         char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
         emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
@@ -19366,7 +19297,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          `break` of the block is no C break (it would leave the inner loop
          only), so a block with one appends as before */
       int fresh = bn > 0 && bb && is_numeric_literal_tag(k) && !*nil_store_sfx(c, k, bb[bn - 1]) &&
-                  !(subtree_has_own_next(nt, bbody) && block_next_may_be_nil(c, bbody)) &&
+                  !(subtree_has_own_next(nt, bbody) && block_jump_may_be_nil(c, bbody, VJ_NEXT)) &&
                   !subtree_has_loop_break(c, bbody);
       emit_indent(g_pre, g_indent);
       int trun = fresh ? ++g_tmp : -1, tend = fresh ? ++g_tmp : -1;
@@ -19389,7 +19320,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       /* an Integer or Float tail that can be nil is pushed with its nil: the
          slot (and the `next` slot) is its oint */
       int tail_o = bn > 0 && bb && (sp_streq(k, "Int") || sp_streq(k, "Float")) &&
-                   (nil_store_sfx(c, k, bb[bn - 1])[0] || (an_next && block_next_may_be_nil(c, bbody)));
+                   (nil_store_sfx(c, k, bb[bn - 1])[0] || (an_next && block_jump_may_be_nil(c, bbody, VJ_NEXT)));
       if (an_next) {
         anv = ++g_tmp;
         snprintf(anbuf, sizeof anbuf, "_t%d", anv);

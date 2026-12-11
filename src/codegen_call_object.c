@@ -9,6 +9,7 @@
 #include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
+#include "value_pos.h"
 #include <ctype.h>
 
 /* Table-driven lookup helpers for Object-protocol call arms. */
@@ -1281,7 +1282,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
            loop to target: wrap the body in do{}while(0). `break <v>` captures
            into the result temp via g_loop_break_var; `next <v>` via
            g_ie_next_var. A `return` still returns from the enclosing function. */
-        int ie_bn_wrap = ie_body_has_break_next(c, blk_body);
+        int ie_bn_wrap = vp_first_jump(c->nt, blk_body, VJ_BREAK | VJ_NEXT) >= 0;
         CgLoopState sv_loop = ie_bn_wrap ? cg_loop_enter() : g_cg.loop;
         /* the splice body's break binds to the do/while(0) below, never to an
            enclosing valued-break scope */

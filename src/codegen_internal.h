@@ -2628,7 +2628,6 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
 void emit_block_value_into(Compiler *c, int block, const char *dest,
                            int want_poly, int indent);
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out);
-int fold_body_has_next(Compiler *c, int node);  /* a `next` of the body's own, not a nested block's */
 int iter_step_needs_frame(Compiler *c, int block);
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep);
 /* Drop a dispatch's builtin-arm reading (g_poly_builtin_arm) for a block
@@ -4011,10 +4010,10 @@ void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 #define g_value_discarded (g_cg.fn.value_discarded)
 /* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
-/* can a `next` of this block body (not a nested block's) hand the slot a
-   nil: a bare `next`, `next nil`, a value that can be nil (codegen_call.c) */
-int block_next_may_be_nil(Compiler *c, int id);
-int block_break_may_be_nil(Compiler *c, int id);
+/* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
+   block body hand the slot a nil: a bare one, one of nil, a value that can be
+   nil (codegen_call.c) */
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind);
 /* Struct.new / Data.new of class ci with call id's arguments: the members,
    and the nil bits of members left nil (codegen_call.c) */
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);

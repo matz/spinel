@@ -13772,23 +13772,6 @@ void emit_retry_unwind(Buf *b) {
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
 }
 
-/* Return 1 if the subtree at id contains a RetryNode (not crossing DefNode). */
-static int subtree_has_retry(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_DefNode) return 0;
-  if (ty_k == NK_RetryNode) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (subtree_has_retry(nt, ch)) return 1; }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (subtree_has_retry(nt, ids[k])) return 1;
-  }
-  return 0;
-}
-
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
    branch. Frame counter `fr` makes the saved cls/msg vars unique. */
 void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *resultvar) {
@@ -14559,7 +14542,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     /* retry in the rescue restarts the body; the ensure runs only when the
        begin finally exits (matching CRuby, where an aborted attempt does not
        run it). Same label mechanism as the no-ensure path below. */
-    int ens_has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+    int ens_has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
     char ens_retry_label[32]; ens_retry_label[0] = 0;
     const char *ens_saved_retry = g_retry_label;
     if (ens_has_retry) {
@@ -14810,7 +14793,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   /* No ensure (or ensure depth limit reached): original structure.
      When the rescue handler contains `retry`, wrap with a goto label so retry
      can restart the body. */
-  int has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+  int has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
   int rl = has_retry ? ++g_tmp : -1;
   char retry_label[32]; retry_label[0] = 0;
   if (has_retry) snprintf(retry_label, sizeof retry_label, "_retry_%d", rl);

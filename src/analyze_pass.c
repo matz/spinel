@@ -1235,21 +1235,6 @@ static int pm_is_container_pat(const NodeTable *nt, int pat) {
          pk == NK_HashPatternNode;
 }
 
-/* Does the lambda body `n` leave by anything but its last value: a return
-   (from it, through any block inside it), or a next, break or redo of its
-   own (not one of a loop or block inside it)? */
-static int lambda_body_jumps(const NodeTable *nt, int n, int nested) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (!nested && (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode)) return 1;
-  if (k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
-      k == NK_SingletonClassNode) return 0;
-  if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) nested = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (lambda_body_jumps(nt, _ch, nested)) return 1; }
-  return 0;
-}
-
 static int lv_is_handle_of(const Compiler *c, const LocalVar *lv, TyKind t);
 
 /* See analyze.h. A === the program gives Proc, or a module Proc includes or
@@ -1272,7 +1257,7 @@ int case_in_lambda_param(Compiler *c, int lam) {
   if (rn != 1 || on || kn || qn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
       nt_ref(nt, pn, "block") >= 0) return -1;
   if (nt_kind(nt, reqs[0]) != NK_RequiredParameterNode || !nt_str(nt, reqs[0], "name")) return -1;
-  if (lambda_body_jumps(nt, body, 0)) return -1;
+  if (vp_first_jump(nt, body, VJ_LOOP | elab_return_jumps(c)) >= 0) return -1;
   /* a body that writes its parameter keeps master's path: the parameter is typed from the subject */
   if (subtree_writes_var(c, body, nt_str(nt, reqs[0], "name"), VW_LOCAL)) return -1;
   int pci = comp_builtin_class_named(c, "Proc"), dc = -1;
@@ -2628,37 +2613,27 @@ static void alias_local_writes(Compiler *c, Scope *sc, const char *nm, const Ali
   }
   as->nact--;
 }
-/* The values of the jumps of kind k that bind to the block `node` is the
-   body of, added to out[n..]: a `break v` is a value of the block's call,
-   a `next v` one of the method's `yield`. One in a nested loop, block,
-   lambda or def binds there. Answers the count, or -1 for a jump with
-   several values or more jumps than cap. */
-static int block_jump_values(const NodeTable *nt, int node, NodeKind k, int *out, int n, int cap, int depth) {
-  if (node < 0 || node >= nt->count) return n;
-  if (depth > 200) return -1;
-  NodeKind nk = nt_kind(nt, node);
-  if (nk == k) {
-    int an = 0;
-    const int *av = nt_call_args(nt, node, &an);
-    if (an == 0) return n;
-    if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || n >= cap) return -1;
-    out[n++] = av[0];
-    return n;
-  }
-  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
-      nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return n;
-  for (int i = 0, nr = nt_num_refs(nt, node); i < nr && n >= 0; i++)
-    n = block_jump_values(nt, nt_ref_at(nt, node, i), k, out, n, cap, depth + 1);
-  for (int i = 0, na = nt_num_arrs(nt, node); i < na && n >= 0; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m && n >= 0; j++) n = block_jump_values(nt, ids[j], k, out, n, cap, depth + 1);
-  }
-  return n;
+/* The values of the jumps of `kind` (VJ_) that bind to the block whose body
+   is `body`, added to out[n..]: a `break v` is a value of the block's call, a
+   `next v` one of the method's `yield`. Answers the count, or -1 for a jump
+   with several values or more jumps than cap. */
+typedef struct { int *out, n, cap; } JumpValues;
+static int jump_values_add(const NodeTable *nt, int jump, void *ud) {
+  JumpValues *jv = ud;
+  int an = 0;
+  const int *av = nt_call_args(nt, jump, &an);
+  if (an == 0) return 0;
+  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || jv->n >= jv->cap) return 1;
+  jv->out[jv->n++] = av[0];
+  return 0;
 }
-static void alias_block_jumps(Compiler *c, int body, NodeKind k, const AliasFrame *fr, AliasSlots *as) {
+static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
+  JumpValues jv = { out, n, cap };
+  return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
+}
+static void alias_block_jumps(Compiler *c, int body, unsigned kind, const AliasFrame *fr, AliasSlots *as) {
   int jv[16];
-  int n = block_jump_values(c->nt, body, k, jv, 0, 16, 0);
+  int n = block_jump_values(c->nt, body, kind, jv, 0, 16);
   if (n < 0) as->open = 1;
   for (int i = 0; i < n && !as->open; i++) alias_expr_slots(c, jv[i], -1, fr, as);
 }
@@ -2676,7 +2651,7 @@ static void alias_param_slots(Compiler *c, Scope *sc, const char *pn, const Alia
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) as->open = 1;
     else if (nt_ref(nt, blk, "body") >= 0) {
       alias_expr_slots(c, nt_ref(nt, blk, "body"), -1, fr->up, as);
-      alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_NextNode, fr->up, as);
+      alias_block_jumps(c, nt_ref(nt, blk, "body"), VJ_NEXT, fr->up, as);
     }
     return;
   }
@@ -2778,7 +2753,7 @@ static void alias_call_slots(Compiler *c, int n, const AliasFrame *fr, AliasSlot
   /* (a `break v` in the call's block is a value of the call) */
   int blk = nt_ref(nt, n, "block");
   if (as->durable && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-    alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_BreakNode, fr, as);
+    alias_block_jumps(c, nt_ref(nt, blk, "body"), VJ_BREAK, fr, as);
   if (alias_side(c, n, &s)) { alias_slots_add(as, &s); return; }
   int recv = nt_ref(nt, n, "receiver");
   const char *cn = nt_str(nt, n, "name");
@@ -13952,7 +13927,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
        method returns: a `yield` there is the block's own value */
     int blk = nt_ref(nt, v, "block"), jv[16], lv[16], ch = 0;
     int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-    int nj = body >= 0 ? block_jump_values(nt, body, NK_BreakNode, jv, 0, 16, 0) : 0;
+    int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
     if (nj < 0) return 0;
     for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
     int mi = backprop_call_target(c, v);
@@ -13966,7 +13941,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       }
       int bl[16];
       int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
-      nb = nb < 0 ? -1 : block_jump_values(nt, body, NK_NextNode, bl, nb, 16, 0);
+      nb = nb < 0 ? -1 : block_jump_values(nt, body, VJ_NEXT, bl, nb, 16);
       for (int q = 0; q < nb; q++) ch |= widen_boxed_array_sources(c, bl[q], elem, depth + 1);
     }
     return ch;
@@ -21487,7 +21462,6 @@ static int exec_param_reads_arg(Compiler *c, int body, const char *pn, int arg) 
    reads, not its writes) or a `self.m` the class does not answer
    (self_calls_on_class), as does every such call in a program with a
    method of its own of either name. */
-static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth);
 static int subtree_names(const NodeTable *nt, int id, const char *nm) {
   if (id < 0) return 0;
   if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
@@ -21579,8 +21553,7 @@ int desugar_class_eval_value(Compiler *c) {
     /* (a next, break or redo of the block's own binds to no loop once the
        body stands where the call does: desugar_once_block_next puts a next's
        body in a `then` of its own first) */
-    if (once_block_jump(nt, body, NK_NextNode, 0) >= 0 || once_block_jump(nt, body, NK_BreakNode, 0) >= 0 ||
-        once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_LOOP) >= 0) continue;
     /* (an ivar left unrewritten at the block's own self is the receiver class's
        own: refuse splicing it into a different class's method or a runtime site,
        while allowing ivars inside nested self-rebinding blocks like `w.run { @x }`) */
@@ -21829,29 +21802,6 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
   return ie_subtree_self_calls_cls(c, root, cls, -2, depth);
 }
 
-/* The first jump of kind `k` in the subtree that binds to the block `node`
-   is the body of, or -1. One in a nested loop, block, lambda or def binds
-   there. */
-static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth) {
-  if (node < 0 || node >= nt->count || depth > 200) return -1;
-  NodeKind nk = nt_kind(nt, node);
-  if (nk == k) return node;
-  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
-      nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return -1;
-  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++) {
-    int f = once_block_jump(nt, nt_ref_at(nt, node, i), k, depth + 1);
-    if (f >= 0) return f;
-  }
-  for (int i = 0, _na = nt_num_arrs(nt, node); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, node, i, &_an);
-    for (int j = 0; j < _an; j++) {
-      int f = once_block_jump(nt, _ids[j], k, depth + 1);
-      if (f >= 0) return f;
-    }
-  }
-  return -1;
-}
-
 /* The block of Class.new or Module.new is a class body by now: a
    constant's builder keeps it (class_def_body), an anonymous one's is a
    ClassNode's (desugar_class_new_blocks); the block of Struct.new or
@@ -21995,7 +21945,7 @@ static int desugar_once_block_next(Compiler *c) {
     if (nt_int(nt, blk, "next_wrapped", 0)) continue;   /* fixpoint: wrap once */
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
-    int nx = once_block_jump(nt, body, NK_NextNode, 0) >= 0, br = once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
+    int nx = vp_first_jump(nt, body, VJ_NEXT) >= 0, br = vp_first_jump(nt, body, VJ_BREAK) >= 0;
     if (!nx && !br) continue;
     if (nx && struct_to_h_with_block(c, id)) {
       /* the Hash's to_h runs its block in a loop, where a `next` hands in
@@ -22013,7 +21963,7 @@ static int desugar_once_block_next(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
     { int bp = nt_ref(nt, blk, "parameters");
       NodeKind bpk = bp >= 0 ? nt_kind(nt, bp) : NK_BlockParametersNode;
       if (bpk != NK_BlockParametersNode) continue; }   /* _1 / it name the block they are read in */
@@ -22848,8 +22798,8 @@ static int dir_chdir_control_call(NodeTable *nt, int blk, int body) {
     nt_node_set_arr(nt, body, "body", copy, n); free(copy);
   }
   /* in a one-yield block, next finishes that yield with its value; nested
-     blocks and loops keep their own (once_block_jump stops at them) */
-  for (int nx; (nx = once_block_jump(nt, body, NK_NextNode, 0)) >= 0; )
+     blocks and loops keep their own */
+  for (int nx; (nx = vp_first_jump(nt, body, VJ_NEXT)) >= 0; )
     nt_node_set_type(nt, nx, "BreakNode");
   int call = nt_new_node(nt, "CallNode"), one = nt_new_node(nt, "IntegerNode");
   if (call < 0 || one < 0) return -1;
@@ -22862,20 +22812,6 @@ static int dir_chdir_control_call(NodeTable *nt, int blk, int body) {
   nt_node_set_ref(nt, blk, "parameters", -1);
   nt_node_set_ref(nt, blk, "body", body);
   return call;
-}
-
-/* Does the subtree hold a `redo` of the block it is the body of, one not nested in an inner loop, block, lambda
-   or def (which owns it)? */
-static int fo_own_redo(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_RedoNode) return 1;
-  if (nt_is_class_mod_def_kind(k) || nt_is_loop_kind(k) || k == NK_LambdaNode) return 0;
-  if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 0;
-  int ch;
-  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) if (fo_own_redo(nt, ch)) return 1;
-  return 0;
 }
 
 /* Does a default of the parameters `params` (an optional or a keyword one) write the local that `req` declares? */
@@ -22932,7 +22868,7 @@ int desugar_file_open_ensure(Compiler *c) {
        call it, and the ensure's would */
     if (fci >= 0 && call_target(c, id, fci, "close", 0, NULL) >= 0) continue;
     int body = nt_ref(nt, blk, "body");
-    if (body < 0 || fo_own_redo(nt, body)) continue;
+    if (body < 0 || vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
     int bparams = nt_ref(nt, blk, "parameters");
     int params = bparams >= 0 ? nt_ref(nt, bparams, "parameters") : -1;
     int rn = 0; const int *req = params >= 0 ? nt_arr(nt, params, "requireds", &rn) : NULL;
@@ -23530,7 +23466,7 @@ int desugar_dir_surface(Compiler *c) {
       { int a0 = rdir; nt_node_set_arr(nt, cd1a, "arguments", &a0, 1); }
       nt_node_set_ref(nt, cd1, "arguments", cd1a);
       nt_node_set_ref(nt, cd1, "block", -1);
-      int cd_control = nt_subtree_has_kind(nt, body, NK_ReturnNode) || once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
+      int cd_control = vp_first_jump(nt, body, elab_return_jumps(c) | VJ_BREAK) >= 0;
       { int items[64]; int ni = 0;
         if (!cd_control) { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
         if (plv) items[ni++] = wparam;
@@ -30343,17 +30279,6 @@ static int bi_path_to(const NodeTable *nt, int id, int target, int *path, int *n
   (*n)--;
   return 0;
 }
-/* Whether a `retry` sits under id, outside a nested definition */
-static int bi_has_retry(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_RetryNode) return 1;
-  if (nt_is_class_mod_def_kind(k)) return 0;
-  int _ch;
-  for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); )
-    if (bi_has_retry(nt, _ch)) return 1;
-  return 0;
-}
 /* Does every construct around loop `loop` that can run it again (a block,
    a lambda, a loop of its own, or a begin with a `retry` under it) set
    accumulator `acc` to a value of known width before it, on the way down
@@ -30372,7 +30297,7 @@ static int bi_loop_reentry_resets(Compiler *c, int loop, const char *acc) {
   for (int j = 0; j < n - 1; j++) {
     NodeKind k = nt_kind(nt, path[j]);
     if (!(k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
-          (k == NK_BeginNode && bi_has_retry(nt, path[j]))))
+          (k == NK_BeginNode && vp_first_jump(nt, path[j], VJ_RETRY) >= 0)))
       continue;
     int reset = 0;
     for (int q = j + 1; q < n - 1 && !reset; q++) {

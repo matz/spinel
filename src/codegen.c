@@ -14800,6 +14800,11 @@ static int marshal_container_type(TyKind t) {
       return ty_is_hash(t) || ty_is_ptr_array(t);
   }
 }
+/* Is a container ivar of type t loaded as a copy of the loader's own
+   (always-poly) Array or Hash? Only those two are taken as they are. */
+static int marshal_container_copies(TyKind t) {
+  return marshal_container_type(t) && t != TY_POLY_ARRAY && t != TY_POLY_POLY_HASH;
+}
 static int marshal_ivar_type_ok(TyKind t) {
   switch (t) {
     case TY_INT: case TY_FLOAT: case TY_STRING: case TY_BOOL:
@@ -17583,9 +17588,18 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   char expr[256]; snprintf(expr, sizeof expr, "(*(%s *)s)", ct);
   buf_printf(b, "static sp_RbVal sp_mar_bx_%d(void *s, const uint8_t *nb) { (void)nb; return ", k);
   emit_marshal_box_ivar_n(c, t, expr, oint_kind(t) ? "(nb && *nb)" : NULL, b);
-  buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
-  emit_marshal_unbox_ivar(c, t, b);
-  buf_puts(b, "; }\n");
+  /* a container the ivar's type takes a copy of: one copy per loaded
+     container, so two ivars that shared it share the copy (sp_mar_memo_get) */
+  if (marshal_container_copies(t)) {
+    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, ", k, k, expr, ct, ct, k);
+    emit_marshal_unbox_ivar(c, t, b);
+    buf_puts(b, "); }\n");
+  }
+  else {
+    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
+    emit_marshal_unbox_ivar(c, t, b);
+    buf_puts(b, "; }\n");
+  }
   free(ct);
 }
 static int marshal_name_cmp(const void *a, const void *b) {

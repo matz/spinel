@@ -24,3 +24,20 @@ b.ss = {}
 b.is = nil
 r = Marshal.load(Marshal.dump(b))
 p r.si, r.ss, r.is
+
+# A container two typed ivars share loads as one container, as CRuby's
+# two ivars hold one object.
+class Shared
+  attr_reader :a, :b, :h, :g
+  def initialize
+    @a = [1, 2]
+    @b = @a
+    @h = {"x" => 1}
+    @g = @h
+  end
+end
+r = Marshal.load(Marshal.dump(Shared.new))
+p r.a.equal?(r.b), r.h.equal?(r.g)
+r.a << 3
+r.h["y"] = 2
+p r.b, r.g

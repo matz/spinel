@@ -7052,7 +7052,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
    before its setjmp, which was already below this function's entry. */
 int g_no_root_frame = 0;
 
-typedef struct { char name[24]; int rooted, decls, addr, bad, slot; } FrameTemp;
+typedef struct { char name[24]; int rooted, decls, addr, bad, slot, pdecls, passign, chr; } FrameTemp;
 /* v in first-seen order; h maps a name to its index in v (open addressing,
    -1 empty), so a lookup does not walk every temporary of the function */
 typedef struct { FrameTemp *v; int n, cap; int *h; int hcap; } FrameTemps;
@@ -7195,11 +7195,38 @@ static void frame_collect(const char *p, size_t beg, size_t end, FrameTemps *ts)
           }
           else t->bad = 1;
         }
+        /* a pointer temporary (`T *_tN = v`) and every store to it after
+           that (gc_frame_build gives its root a slot holding a copy) */
+        else {
+          size_t a = k;
+          while (a < end && p[a] == ' ') a++;
+          int asg = a + 1 < end && ((p[a] == '=' && p[a+1] != '=') ||
+                                   ((p[a] == '+' || p[a] == '-') && (p[a+1] == '=' || p[a+1] == p[a])));
+          size_t s = q;
+          int star = s > beg && p[s-1] == '*';
+          if (star) { s--; while (s > beg && p[s-1] == ' ') s--; }
+          size_t w = s;
+          while (w > beg && frame_idch(p[w-1])) w--;
+          if (star && asg && w < s && p[a] == '=' && !(s - w == 6 && !strncmp(p + w, "return", 6))) {
+            t->pdecls++;
+            if (s - w == 4 && !strncmp(p + w, "char", 4)) t->chr = 1;
+          }
+          else if (asg || (q >= beg + 2 && (p[q-1] == '+' || p[q-1] == '-') && p[q-2] == p[q-1])) t->passign++;
+        }
       }
       i = k; continue;
     }
     i = k;
   }
+}
+/* A pointer temporary whose root (`SP_GC_ROOT(_tN);`, below the
+   function's top scope) can be a frame slot holding a copy of it: declared
+   with its value, never stored to again and its address never taken, so
+   the copy names what the variable does for as long as the variable's
+   scope lasts. Not a String (`char *`), which its root marks by its own
+   tag, and not a temporary the scan above saw as an sp_RbVal. */
+static int frame_ptr_convertible(const FrameTemp *t) {
+  return t && t->pdecls >= 1 && !t->passign && !t->addr && !t->bad && !t->chr && !t->rooted && !t->decls;
 }
 static int frame_convertible(FrameTemp *t) {
   return t && t->rooted > 0 && t->decls == 1 && !t->addr && !t->bad;
@@ -7243,7 +7270,11 @@ static void line_map_reanchor(Buf *b) {
 }
 
 enum { GC_NO_FRAME, GC_FRAME, GC_FRAME_WITH_CONTEXT };
-static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const char *site, int context) {
+/* ptr_slots: a pointer temporary's root below the top scope may take a slot
+   (frame_ptr_convertible) -- only in a frame the function builds anyway: a
+   frame those slots alone would make is set up on every call, where the
+   roots it replaces were pushed only on the paths that reach them */
+static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, int context, int ptr_slots) {
   /* the frame is decided by the function's text: its marks go first */
   if (ins >= b->len) return 0;
   const char *p = b->p;
@@ -7255,8 +7286,18 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   if (!any && !text_has_code(p, ins, end, "SP_GC_ROOT")) { free(ts.v); free(ts.h); return 0; }
 
   Buf nb; memset(&nb, 0, sizeof nb);
-  int depth = 1, wm = 0, peak = 0, np = 0;
+  int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0;
   int saved[FRAME_DEPTH_MAX];
+  /* a pointer slot is cleared where its scope opens and where it closes, so
+     it names nothing past the scope its root covered: a pass through a loop
+     does not keep the last pass's object through its own allocations (one
+     kept so lives through a collection and is promoted) (open_at: where
+     each open scope's text starts in nb; sexpr: a statement expression,
+     whose last statement is its value, so it is cleared where it opens
+     only; pslot: each slot's scope depth and index) */
+  size_t open_at[FRAME_DEPTH_MAX];
+  unsigned char sexpr[FRAME_DEPTH_MAX];
+  int *pslot = NULL, npslot = 0, cpslot = 0;
   size_t i = ins, raw = ins;
 #define GCF_FLUSH(to) do { \
     if (!nb.cap) buf_reserve(&nb, (end - ins) + 256); \
@@ -7268,9 +7309,29 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
     char c = p[i];
     if (c == '{') {
       if (depth < FRAME_DEPTH_MAX) saved[depth] = wm;
-      depth++; i++; continue;
+      depth++;
+      if (ptr_slots && depth < FRAME_DEPTH_MAX) {
+        GCF_FLUSH(i + 1); raw = i + 1;
+        open_at[depth] = nb.len;
+        size_t q = i;
+        while (q > ins && (p[q-1] == ' ' || p[q-1] == '\n' || p[q-1] == '\t')) q--;
+        sexpr[depth] = q > ins && p[q-1] == '(';
+      }
+      i++; continue;
     }
     if (c == '}') {
+      if (npslot && pslot[2 * (npslot - 1)] == depth) {
+        Buf cl; memset(&cl, 0, sizeof cl);
+        for (; npslot && pslot[2 * (npslot - 1)] == depth; npslot--)
+          buf_printf(&cl, " _gcf.v[%d] = SP_GC_SLOT_PTR(NULL);", pslot[2 * (npslot - 1) + 1]);
+        GCF_FLUSH(i); raw = i;
+        if (!sexpr[depth]) { buf_puts(&nb, cl.p + 1); buf_puts(&nb, " "); }
+        buf_reserve(&nb, cl.len);
+        memmove(nb.p + open_at[depth] + cl.len, nb.p + open_at[depth], nb.len - open_at[depth] + 1);
+        memcpy(nb.p + open_at[depth], cl.p, cl.len);
+        nb.len += cl.len;
+        free(cl.p);
+      }
       depth--;
       /* past the bound the slots are simply not shared, which is still right */
       if (depth >= 1 && depth < FRAME_DEPTH_MAX) wm = saved[depth];
@@ -7291,6 +7352,24 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
         GCF_FLUSH(i);
         if (nb.len && nb.p[nb.len-1] == ' ') nb.len--;
         i = m + tl + 2; raw = i; continue;
+      }
+      /* a pointer temporary's root below the top scope: a slot of the
+         frame holds a copy of it until the scope closes, where the root
+         was a push and a pop at every pass through the scope */
+      size_t ptl = n == 10 ? frame_temp_len(p + m, end - m) : 0;
+      if (ptr_slots && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
+          p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
+          frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0))) {
+        GCF_FLUSH(i);
+        nptr++;
+        int slot = wm++;
+        if (wm > peak) peak = wm;
+        if (npslot == cpslot) { cpslot = cpslot ? cpslot * 2 : 16; pslot = sp_xrealloc(pslot, (size_t)cpslot * 2 * sizeof(int)); }
+        pslot[2 * npslot] = depth; pslot[2 * npslot + 1] = slot; npslot++;
+        buf_printf(&nb, "_gcf.v[%d] = SP_GC_SLOT_PTR(", slot);
+        buf_putn(&nb, p + m, ptl);
+        buf_puts(&nb, ");");
+        i = m + ptl + 2; raw = i; continue;
       }
       if (depth == 1) {
         size_t q = m; int pd = 1;
@@ -7321,26 +7400,27 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
         size_t r = nb.len;
         while (r > 0 && nb.p[r-1] == ' ') r--;
         if (r >= 8 && !strncmp(nb.p + r - 8, "sp_RbVal", 8)) nb.len = r - 8;
-        t->slot = wm++;
+        t->slot = wm++; nval++;
         if (wm > peak) peak = wm;
         size_t a = k;
         while (a < end && p[a] == ' ') a++;
         if (a < end && p[a] == ';') buf_puts(&nb, "(void)");
       }
-      else if (t->slot < 0) { t->slot = wm++; if (wm > peak) peak = wm; }
+      else if (t->slot < 0) { t->slot = wm++; nval++; if (wm > peak) peak = wm; }
       buf_printf(&nb, "_gcf.v[%d]", t->slot);
       i = k; raw = i; continue;
     }
     i = k;
   }
-  free(ts.v); free(ts.h);
+  free(ts.v); free(ts.h); free(pslot);
+  if (nptr && !nval && !np) { free(nb.p); return gc_frame_build_x(c, b, ins, site, context, 0); }
   if (peak == 0 && np == 0) { free(nb.p); return 0; }
   GCF_FLUSH(end);
 #undef GCF_FLUSH
   if (!decide_fn("root-frame", site, NULL)) { free(nb.p); return 0; }
   if (context && !decide_fn("root-context", site, NULL)) {
     free(nb.p);
-    return gc_frame_build_with_context(c, b, ins, site, 0);
+    return gc_frame_build_x(c, b, ins, site, 0, ptr_slots);
   }
   /* b is the whole program's text so far, the function its tail: the
      frame replaces the tail in place, not by copying the program */
@@ -7353,6 +7433,9 @@ static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const ch
   buf_putn(b, nb.p ? nb.p : "", nb.len);
   free(nb.p);
   return context ? GC_FRAME_WITH_CONTEXT : GC_FRAME;
+}
+static int gc_frame_build_with_context(Compiler *c, Buf *b, size_t ins, const char *site, int context) {
+  return gc_frame_build_x(c, b, ins, site, context, 1);
 }
 static void gc_frame_build(Compiler *c, Buf *b, size_t ins, const char *site) {
   gc_frame_build_with_context(c, b, ins, site, 0);

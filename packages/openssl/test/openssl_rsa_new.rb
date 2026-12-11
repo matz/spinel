@@ -20,7 +20,9 @@ signer = OpenSSL::PKey::RSA.new(PRIVATE_PEM)
 p OpenSSL::PKey::RSA.new(SPKI_DER).verify("SHA256", signer.sign("SHA256", "again"), "again")
 p OpenSSL::PKey::RSA.new(PKCS1_PUBLIC_DER).public_key.verify("SHA256", SIGNATURE, "signed message")
 
-[EC_SPKI_DER, "junk", OpenSSL::ASN1::Sequence.new([OpenSSL::ASN1::Integer.new(5)]).to_der].each do |source|
+# Another kind of key, no DER, a Sequence that is no key, and DER of other types.
+[EC_SPKI_DER, "junk", OpenSSL::ASN1::Sequence.new([OpenSSL::ASN1::Integer.new(5)]).to_der,
+ "\x04\x01x".b, "\x30\x06\x02\x01\x05\x04\x01x".b, "\x05\x00".b].each do |source|
   begin
     OpenSSL::PKey::RSA.new(source)
   rescue OpenSSL::PKey::PKeyError => e

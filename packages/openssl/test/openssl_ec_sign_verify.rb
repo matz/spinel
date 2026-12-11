@@ -32,8 +32,7 @@ p pub.verify("SHA256", key.sign("SHA384", "d"), "d")  # signed with another dige
 p pub.verify(nil, key.sign(nil, "d"), "d")            # no digest named: SHA256
 p pub.verify("SHA256", key.sign(nil, "d"), "d")
 
-# An empty signature does not verify; a raw r || s one is not DER.
-p pub.verify("SHA256", "", "signing input")
+# A raw r || s signature is not DER.
 begin
   p pub.verify("SHA256", key.sign_raw("SHA256", "signing input"), "signing input")
 rescue OpenSSL::PKey::PKeyError => e

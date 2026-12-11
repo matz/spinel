@@ -7,3 +7,6 @@ true
 [OpenSSL::PKey::PKeyError, "incorrect pkey type: id-ecPublicKey"]
 [OpenSSL::PKey::PKeyError, "Neither PUB key nor PRIV key"]
 [OpenSSL::PKey::PKeyError, "Neither PUB key nor PRIV key"]
+[OpenSSL::PKey::PKeyError, "Neither PUB key nor PRIV key"]
+[OpenSSL::PKey::PKeyError, "Neither PUB key nor PRIV key"]
+[OpenSSL::PKey::PKeyError, "Neither PUB key nor PRIV key"]

@@ -10,7 +10,6 @@ true
 false
 true
 true
-false
 OpenSSL::PKey::PKeyError
 OpenSSL::Digest::DigestError
 [ArgumentError, "private key is needed"]

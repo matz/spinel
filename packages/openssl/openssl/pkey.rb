@@ -283,7 +283,8 @@ module OpenSSL
 
       # CRuby's PKey#verify over a DER signature: true or false, and
       # PKeyError for bytes that are not a DER signature at all, as CRuby's
-      # EVP_DigestVerify raises. An empty signature is false there.
+      # EVP_DigestVerify raises. An empty signature is false, CRuby's
+      # answer over OpenSSL 4 (over OpenSSL 3.0 it raises).
       def verify(digest, signature, data)
         hash = hash_of(digest.nil? ? "SHA256" : digest, data)
         signature = OpenSSL.send(:comparison_string, signature)
@@ -389,7 +390,9 @@ module OpenSSL
       def raw_public_key
         return @public_bytes.dup unless @public_bytes.nil?
         raise RuntimeError, "PKey is not initialized" if @seed.nil?
-        Native.ed25519_public(@seed)
+        bytes = Native.ed25519_public(@seed)
+        raise PKeyError, Native.last_error if bytes.empty?
+        bytes
       end
 
       def sign(digest, data)
@@ -506,8 +509,8 @@ module OpenSSL
       def self.pkcs1_public(der)
         node = begin
           ASN1.decode(der)
-        rescue ASN1::ASN1Error
-          nil
+        rescue ASN1::ASN1Error, NotImplementedError
+          nil   # no DER, or a node ASN1.decode does not read: not this key
         end
         return nil unless node.is_a?(ASN1::Sequence)
         parts = node.value

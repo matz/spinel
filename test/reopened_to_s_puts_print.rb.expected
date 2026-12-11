@@ -1,0 +1,19 @@
+INT
+INT
+FLT
+SYM
+INTFLTSYM
+SYM
+FLT
+INT
+INT
+NIL
+YES
+false
+INT
+INT
+a
+b
+[1, :z]
+{a: 1}
+7

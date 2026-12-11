@@ -1488,6 +1488,9 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
+	grep -qE 'sp_Acc \* _t[0-9]+ = lv_x; SP_GC_ROOT\(_t[0-9]+\);' "$$tmp/fsp.c" && \
+	! grep -qE 'sp_Acc \* _t[0-9]+ = lv_x; _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a frame slot holds a temporary whose scope a break leaves past the slot's clear)"; ok=0; }; \
+	! grep -qE '[^(]\{ *_gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(NULL\);' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a frame slot is cleared where its block opens: one clear a pass, where the block closes, matches the root's push and pop)"; ok=0; }; \
 	$(SPINEL) test/infer/hash_one_class_each_value.rb -c --no-line-map -o "$$tmp/hoc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_each_value: -c)"; ok=0; }; \
 	grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; }; \
 	$(SPINEL) test/hash_one_class_value_unbox.rb -c --no-line-map -o "$$tmp/hcu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_value_unbox: -c)"; ok=0; }; \

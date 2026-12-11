@@ -7231,6 +7231,65 @@ static int frame_ptr_convertible(const FrameTemp *t) {
 static int frame_convertible(FrameTemp *t) {
   return t && t->rooted > 0 && t->decls == 1 && !t->addr && !t->bad;
 }
+/* Can control leave the scope that holds the text at i other than through
+   its close: a `break` or `continue` whose loop or switch is outside it, or
+   a `goto`? A pointer slot is cleared where its scope closes, and such a
+   jump passes the clear: the slot would keep its object until the scope ran
+   again or the function returned, where the root it replaces was popped on
+   the way out. (A loop or switch counts as inside when its body is braced;
+   an unbraced one is taken as outside, which keeps the root.) */
+static int frame_scope_jumped_out(const char *p, size_t i, size_t end) {
+  enum { JMAX = 64 };
+  int depth = 0, nb = 0, body[JMAX];
+  unsigned char sw[JMAX];
+  size_t pend = (size_t)-1; unsigned char pend_sw = 0;   /* where the next loop body's `{` opens */
+  while (i < end) {
+    size_t j = frame_skip_noncode(p, i, end);
+    if (j != i) { i = j; continue; }
+    char c = p[i];
+    if (c == '{') {
+      depth++;
+      if (i == pend) { if (nb == JMAX) return 1; body[nb] = depth; sw[nb++] = pend_sw; }
+      i++; continue;
+    }
+    if (c == '}') {
+      if (nb && body[nb - 1] == depth) nb--;
+      if (--depth < 0) return 0;
+      i++; continue;
+    }
+    if (!frame_idch(c)) { i++; continue; }
+    size_t k = i;
+    while (k < end && frame_idch(p[k])) k++;
+    size_t n = k - i;
+#define FJ_IS(w) (n == sizeof(w) - 1 && !strncmp(p + i, w, n))
+    if (FJ_IS("goto")) return 1;
+    if (FJ_IS("break") && !nb) return 1;
+    if (FJ_IS("continue")) {
+      int inloop = 0;
+      for (int q = 0; q < nb; q++) if (!sw[q]) inloop = 1;
+      if (!inloop) return 1;
+    }
+    if (FJ_IS("for") || FJ_IS("while") || FJ_IS("switch") || FJ_IS("do")) {
+      size_t q = k;
+      while (q < end && isspace((unsigned char)p[q])) q++;
+      if (!FJ_IS("do") && q < end && p[q] == '(') {
+        int pd = 0;
+        while (q < end) {
+          size_t s = frame_skip_noncode(p, q, end);
+          if (s != q) { q = s; continue; }
+          if (p[q] == '(') pd++;
+          else if (p[q] == ')' && --pd == 0) { q++; break; }
+          q++;
+        }
+        while (q < end && isspace((unsigned char)p[q])) q++;
+      }
+      if (q < end && p[q] == '{') { pend = q; pend_sw = FJ_IS("switch"); }
+    }
+#undef FJ_IS
+    i = k;
+  }
+  return 0;
+}
 
 #define FRAME_DEPTH_MAX 1024
 
@@ -7288,13 +7347,17 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
   Buf nb; memset(&nb, 0, sizeof nb);
   int depth = 1, wm = 0, peak = 0, np = 0, nptr = 0, nval = 0;
   int saved[FRAME_DEPTH_MAX];
-  /* a pointer slot is cleared where its scope opens and where it closes, so
-     it names nothing past the scope its root covered: a pass through a loop
-     does not keep the last pass's object through its own allocations (one
-     kept so lives through a collection and is promoted) (open_at: where
-     each open scope's text starts in nb; sexpr: a statement expression,
-     whose last statement is its value, so it is cleared where it opens
-     only; pslot: each slot's scope depth and index) */
+  /* a pointer slot is cleared where its scope closes, so it names nothing
+     past the scope its root covered: a pass through a loop does not keep
+     the last pass's object through the next pass's allocations (one kept so
+     lives through a collection and is promoted). One clear a pass, as the
+     root it replaces was one push and one pop: the close of a pass comes
+     before the next pass opens. A statement expression, whose last
+     statement is its value, is cleared where it opens instead: its slot
+     keeps the last value it held until the expression runs again, the
+     slot's index is reused or the function returns (open_at: where each
+     open scope's text starts in nb; sexpr: a statement expression; pslot:
+     each slot's scope depth and index) */
   size_t open_at[FRAME_DEPTH_MAX];
   unsigned char sexpr[FRAME_DEPTH_MAX];
   int *pslot = NULL, npslot = 0, cpslot = 0;
@@ -7326,10 +7389,12 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
           buf_printf(&cl, " _gcf.v[%d] = SP_GC_SLOT_PTR(NULL);", pslot[2 * (npslot - 1) + 1]);
         GCF_FLUSH(i); raw = i;
         if (!sexpr[depth]) { buf_puts(&nb, cl.p + 1); buf_puts(&nb, " "); }
-        buf_reserve(&nb, cl.len);
-        memmove(nb.p + open_at[depth] + cl.len, nb.p + open_at[depth], nb.len - open_at[depth] + 1);
-        memcpy(nb.p + open_at[depth], cl.p, cl.len);
-        nb.len += cl.len;
+        else {
+          buf_reserve(&nb, cl.len);
+          memmove(nb.p + open_at[depth] + cl.len, nb.p + open_at[depth], nb.len - open_at[depth] + 1);
+          memcpy(nb.p + open_at[depth], cl.p, cl.len);
+          nb.len += cl.len;
+        }
         free(cl.p);
       }
       depth--;
@@ -7359,7 +7424,8 @@ static int gc_frame_build_x(Compiler *c, Buf *b, size_t ins, const char *site, i
       size_t ptl = n == 10 ? frame_temp_len(p + m, end - m) : 0;
       if (ptr_slots && depth > 1 && depth < FRAME_DEPTH_MAX && ptl && m + ptl + 1 < end &&
           p[m + ptl] == ')' && p[m + ptl + 1] == ';' &&
-          frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0))) {
+          frame_ptr_convertible(frame_temp(&ts, p + m, ptl, 0)) &&
+          (sexpr[depth] || !frame_scope_jumped_out(p, m + ptl + 2, end))) {
         GCF_FLUSH(i);
         nptr++;
         int slot = wm++;

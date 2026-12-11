@@ -1,0 +1,92 @@
+poly select!: r=[1, 2, 3] same=true a=[1, 2, 3]
+poly select! noop: r=nil a=[1, 2, 3]
+poly keep_if noop: r=[1, 2, 3] same=true
+poly filter!: r=["a", "b"] same=true
+poly reject!: r=["a", "b"] same=true
+poly reject! noop: r=nil
+poly delete_if noop: r=["a", "b"] same=true
+int plain select!: r=[1, 3, 5] a=[1, 3, 5]
+int shifted reject!: r=[30, 50, 60] a=[30, 50, 60]
+int shifted+nil select!: r=[nil, nil, nil, 6] a=[nil, nil, nil, 6]
+int shifted+nil after push: [nil, nil, nil, 6, 7]
+int shifted+nil delete_if nil: r=[6, 7] a=[6, 7]
+int shifted+nil after nil-drop push: [6, 7, 8]
+float plain select!: r=[2.5, 3.5, 4.5] a=[2.5, 3.5, 4.5]
+float nil reject!: r=[nil, nil, nil, 5.0] a=[nil, nil, nil, 5.0]
+float nil drop all nils: r=[5.0] a=[5.0]
+float nil after push: [5.0, 6.0]
+str keep_if: r=["alpha", "gamma"] a=["alpha", "gamma"]
+str nil select!: r=[nil, nil, "y"] a=[nil, nil, "y"]
+sym reject!: r=[:a, :d] a=[:a, :d]
+ptr select!: r=["I(2)", "I(4)"]
+break select!: ret=:stopped x=[1, 3, 4, 5]
+break filter!: ret=:stopped x=[1, 3, 4, 5]
+break reject!: ret=:stopped x=[2, 3, 4, 5]
+break keep_if: ret=:stopped x=[1, 3, 4, 5]
+break delete_if: ret=:stopped x=[2, 3, 4, 5]
+break int shifted+nil: ret=:b xn=[nil, nil, nil, 6]
+break int shifted+nil push: [nil, nil, nil, 6, 9]
+break float nil: ret=:bf xf=[1.0, 5.0]
+break float nil push: [1.0, 5.0, 9.0]
+break str: ret=:bs xs=["b", "d", "e"]
+raise select!: msg=boom x=[1, 3, 4, 5]
+raise filter!: msg=boom x=[1, 3, 4, 5]
+raise reject!: msg=boom x=[2, 4, 5]
+raise keep_if: msg=boom x=[1, 3, 4, 5]
+raise delete_if: msg=boom x=[2, 4, 5]
+throw select!: res=99 xt=[1, 3, 4, 5]
+mutate push: r=[1, 3, 11] a=[1, 3, 11]
+mutate pop (keep): r=nil a=[1, 2, 3, 4]
+mutate clear (keep): r=nil a=[]
+mutate clear (drop): r=[] a=[]
+mutate clear after drop (keep): r=[2] a=[2]
+mutate replace after drop (keep): r=[10, 3] a=[10, 3]
+mutate shift: r=[2, 5] a=[2, 5]
+frozen before: FrozenError
+freeze all kept: ok a=[1, 2, 3]
+freeze drop+keep: FrozenError a=[1, 2, 3]
+freeze at truncate: FrozenError a=[1, 2, 3]
+freeze+break after drop: FrozenError a=[1, 2, 3]
+freeze+break inspect ensure: FrozenError ran=3 msg=can't modify frozen Array: [E(1), E(2), E(3)]
+raise cause:nil in rescue: msg=inner cause=nil a=[1, 3, 4]
+freeze+raise cause: [FrozenError, ArgumentError, "boom"] a=[1, 2, 3]
+uniq large: len=73 first5=[0, 1, 2, 3, 4] last3=[70, 71, 72]
+uniq 1/1.0: [1, 1.0, 2, 2.0]
+uniq NaN: len=2 both_nan=true
+uniq custom: res=[1, 3, 2, 4] hashes=7 eqls=6
+group_by counts: keys=[1, 2] vals=[[1, 1, 1], [2, 2]] hashes=6 eqls=3
+group_by 1/1.0: keys=[1, 1.0, 2] vals=[[1, 1], [1.0, 1.0], [2]]
+poly sum str: "hello world" frozen=false
+str sum str: "pre:foobarbaz"
+enum sum str: "abc"
+srange sum str: "abcde"
+sum str blk: "x:123"
+sum arr blk: [0, 1, 10, 2, 20, 3, 30]
+enum sum arr: [0, 1, 2, 3, 4, 5]
+enc bin+ascii: ASCII-8BIT
+enc bin+utf8: UTF-8
+enc utf8+bin: ASCII-8BIT
+nul bytes: len=6 eq=true
+enc err1: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+enc err2: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+str enc err: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+bad1: TypeError: no implicit conversion of Integer into String
+bad2: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+arr bad: TypeError: no implicit conversion of Integer into Array
+str sub seed: "xa!b!" cls=CustomStr
+str sub seed blk: "xa!b!" cls=CustomStr
+comp float 0.0: 0.6000000000000001
+comp float 0: 0.6000000000000001
+sum str sub append: r="xab" cls=AppendStr src=["a", "b"]
+sum mix str sub append: r="xab" cls=AppendStr src=["a", "b"]
+sum str sub shrink: r="xab" src=["a"]
+sum enum str sub: "xa!b!"
+sym nil select!: r=[nil, nil, :c] a=[nil, nil, :c]
+sym nil reject!: r=[nil, :bb, :c] a=[nil, :bb, :c]
+uniq 1-elem arr: r=[42] ran=[]
+uniq 0-elem arr: r=[]
+uniq 1-elem frozen: r=[42] frozen=false same=false
+uniq 2-elem arr: RuntimeError: hash called
+uniq 2-elem clear: RuntimeError: hash called
+uniq 1-elem enum: RuntimeError: hash called
+uniq 1-elem range: RuntimeError: hash called

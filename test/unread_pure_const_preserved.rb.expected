@@ -1,0 +1,16 @@
+array-freeze
+constant
+constant
+[6, 7]
+2
+[3, 4]
+[5, 6]
+[5, 6]
+2
+[7, 8]
+side-fx
+bad-range-raised
+early-ref-raised
+true
+true
+10

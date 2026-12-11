@@ -34,6 +34,46 @@ static inline char *sp_pool_str(const pm_parser_t *p, pm_constant_id_t id) {
   return buf;
 }
 
+/* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */
+static inline int sp_pm_const_is(const pm_parser_t *p, const pm_node_t *n, const char *name) {
+  if (!n) return 0;
+  if (PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE)
+    return sp_pm_name_is(p, ((const pm_constant_read_node_t *)n)->name, name);
+  if (PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE) {
+    const pm_constant_path_node_t *cp = (const pm_constant_path_node_t *)n;
+    return !cp->parent && sp_pm_name_is(p, cp->name, name);
+  }
+  return 0;
+}
+
+/* Path-expression call shapes shared by prism_eval.c and spinel_parse.c. */
+typedef enum {
+  SP_PM_PATH_NONE = 0,
+  SP_PM_PATH_DIR,          /* __dir__ or File.dirname(__FILE__) */
+  SP_PM_PATH_EXPAND,       /* File.expand_path(path[, dir]) */
+  SP_PM_PATH_EXPAND_FILE,  /* File.expand_path(path, __FILE__) */
+  SP_PM_PATH_JOIN,         /* File.join(a, ...) */
+  SP_PM_PATH_FREEZE        /* expr.freeze */
+} SpPmPathCall;
+
+static inline SpPmPathCall sp_pm_path_call(const pm_parser_t *p, const pm_call_node_t *c) {
+  if (!c || c->block) return SP_PM_PATH_NONE;
+  const pm_node_list_t *args = c->arguments ? &c->arguments->arguments : NULL;
+  size_t argc = args ? args->size : 0;
+  if (!c->receiver)
+    return !argc && sp_pm_name_is(p, c->name, "__dir__") ? SP_PM_PATH_DIR : SP_PM_PATH_NONE;
+  if (!argc && sp_pm_name_is(p, c->name, "freeze")) return SP_PM_PATH_FREEZE;
+  if (!argc || !sp_pm_const_is(p, c->receiver, "File")) return SP_PM_PATH_NONE;
+  if (argc == 1 && sp_pm_name_is(p, c->name, "dirname") &&
+      PM_NODE_TYPE(args->nodes[0]) == PM_SOURCE_FILE_NODE)
+    return SP_PM_PATH_DIR;
+  if (sp_pm_name_is(p, c->name, "expand_path") && argc <= 2)
+    return (argc == 2 && PM_NODE_TYPE(args->nodes[1]) == PM_SOURCE_FILE_NODE)
+      ? SP_PM_PATH_EXPAND_FILE : SP_PM_PATH_EXPAND;
+  if (sp_pm_name_is(p, c->name, "join")) return SP_PM_PATH_JOIN;
+  return SP_PM_PATH_NONE;
+}
+
 /* Target-width integer decoding (defined in spinel_parse.c). */
 long long sp_pm_int_value(const pm_integer_t *integer);
 int sp_pm_int_overflows(const pm_integer_t *integer);

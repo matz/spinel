@@ -77,7 +77,7 @@ int (*sp_user_exc_mod_match_fn)(const char *, const char *) = 0;
    IO::EWOULDBLOCKWait* and IO::EAGAINWait* pairs; a name-keyed hierarchy has to
    fold them together or `rescue Errno::EWOULDBLOCK` would miss an EAGAIN. */
 const char *sp_exc_canonical_name(const char *cls) {
-  if (!cls) return cls;
+  if (!cls || (cls[0] != 'E' && cls[0] != 'I')) return cls;
   if (!strcmp(cls, "Errno::EWOULDBLOCK")) return SPL("Errno::EAGAIN");
   if (!strcmp(cls, "IO::EWOULDBLOCKWaitReadable")) return SPL("IO::EAGAINWaitReadable");
   if (!strcmp(cls, "IO::EWOULDBLOCKWaitWritable")) return SPL("IO::EAGAINWaitWritable");
@@ -256,10 +256,23 @@ static int sp_exc_level_matches(const char *cls, const char *target) {
 int sp_exc_cls_matches(const char *raised, const char *target) {
   if (!raised || !target) return 0;
 #ifdef SP_CEXT
-  if (!strcmp(raised, "fatal")) return 0; /* rb_fatal runs ensures, bypasses rescues */
+  if (raised[0] == 'f' && !strcmp(raised, "fatal")) return 0; /* rb_fatal runs ensures, bypasses rescues */
 #endif
-  raised = sp_exc_canonical_name(raised);
-  target = sp_exc_canonical_name(target);
+  if (raised == target) return 1;
+  if (raised[0] == 'E' || raised[0] == 'I') raised = sp_exc_canonical_name(raised);
+  if (target[0] == 'E' || target[0] == 'I') target = sp_exc_canonical_name(target);
+  if (!strcmp(raised, target)) return 1;
+  /* O(1) builtin exception hierarchy check by class id; returns -1 for
+     non-exception classes, modules (IO::WaitReadable/WaitWritable), or
+     user classes/modules so the name/module walk below handles them. */
+  int rid = sp_builtin_class_id_of(raised);
+  if (SP_EXC_IX_OK(rid)) {
+    int tid = sp_builtin_class_id_of(target);
+    if (SP_EXC_IX_OK(tid)) {
+      int r = sp_exc_id_is_a(rid, tid);
+      if (r >= 0) return r;
+    }
+  }
   /* The builtin hierarchy lives in sp_exc_parent_of_name -- there used to be a
      second copy here, and the two drifted (Errno::* / SystemCallError reached
      only one of them, so `rescue SystemCallError` missed what #is_a? matched). */
@@ -322,6 +335,11 @@ SP_COLD void sp_exc_acc_gate_slow(sp_Exception *e, int tid, const char *cls, con
    subclasses answer false. */
 int sp_exc_is_standard_error(const char *raised) {
   if (!raised) return 0;
+  int id = sp_builtin_class_id_of(raised);
+  if (SP_EXC_IX_OK(id)) {
+    int r = sp_exc_id_is_a(id, SP_BCLS_STANDARDERROR);
+    if (r >= 0) return r;
+  }
   static const char *const NONSTD[] = {
     "Exception", "NoMemoryError", "ScriptError", "LoadError",
     "NotImplementedError", "SyntaxError", "SecurityError", "SignalException",
@@ -413,17 +431,11 @@ static inline sp_String *sp_exc_one_owner(const char *m) {
   return NULL;
 }
 /* (a constructor reads the message's owner, `_one_h`, before the message is
-   copied to the heap, and roots it) */
+   copied to the heap, and roots it. For a message with no caller-supplied
+   handle, msg_h stays NULL and sp_exc_message allocates and caches the
+   handle lazily on first read.) */
 static inline void sp_exc_one_attach(sp_Exception *e, sp_String *h) {
-  if (e && h) { sp_gc_wb((void *)e); e->msg_h = h; return; }
-  /* a message no one else holds (a new String): the exception's own handle
-     over its copy, so #message answers one String each time, which a change
-     through it shows in, as CRuby's does; a frozen one stays as it is */
-  if (e && !e->msg_h && e->msg && !sp_str_is_frozen_val(e->msg) && e->msg != sp_exc_no_msg) {
-    SP_GC_ROOT(e);
-    sp_String *nh = sp_String_new_fresh(e->msg);
-    sp_gc_wb((void *)e); e->msg_h = nh;
-  }
+  if (e && h) { sp_gc_wb((void *)e); e->msg_h = h; }
 }
 static const char *sp_exc_msg_copy(const char *m) {
   if (sp_cmsg_p(m)) {   /* the counted message decodes to its payload, a NUL kept */
@@ -468,32 +480,28 @@ static sp_Exception *sp_exc_alloc_named(size_t sz, const char *cls_name) {
   void (*scan)(void *) = NULL;
   size_t usz = cls_name && sp_user_exc_layout_fn ? sp_user_exc_layout_fn(cls_name, &scan) : 0;
   if (usz > sz) sz = usz;
+  /* sp_gc_alloc guarantees zero-filled memory on every path (slab and malloc) */
   sp_Exception *e = (sp_Exception *)sp_gc_alloc(sz, NULL, usz ? scan : sp_exc_gc_scan);
-  memset(e, 0, sz);
   if (usz) {
     e->cls_name = cls_name;
     if (sp_user_exc_ivinit_fn) sp_user_exc_ivinit_fn(e);
   }
   return e;
 }
+static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
+                                     sp_String *_one_h, int msg_owned);
 sp_Exception *sp_exc_new_for_catch(const char *cls, const char *msg) {
   /* every caller hands a message with a marker byte (a raise's, from the
-     handler stack, or sp_exc_msg_given's): a frozen one stays frozen */
-  int fz = msg && msg != sp_exc_no_msg && !sp_cmsg_p(msg) &&
-           (((const unsigned char *)msg)[-1] == 0xfa);
-  /* the caller's message may be held by nothing else: rooted before the
-     copy allocates (#8323) */
-  const char *msg0 = msg; SP_GC_ROOT_STR(msg0);
-  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
-  if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
-  sp_Exception *e = sp_exc_new(cls, msg);
-  if (fz && e->msg) {
-    ((unsigned char *)e->msg)[-1] = 0xfa;
-    /* sp_exc_new gave the copy, unmarked then, a handle of its own; a
-       frozen message keeps none, and #message makes it frozen */
-    if (!_one_h) e->msg_h = NULL;
-  }
-  sp_exc_one_attach(e, (sp_String *)_one_h);
+     handler stack, or sp_exc_msg_given's): a frozen one (0xfa) stays frozen.
+     A non-counted 0xfe/0xfa heap string from sp_raise_cls is already owned
+     and GC-rooted in sp_exc_new_impl, avoiding redundant copies. */
+  unsigned char mk = (msg && !sp_exc_msg_empty_given(msg)) ? ((const unsigned char *)msg)[-1] : 0;
+  int already_heap = (mk == 0xfe || mk == 0xfa) && !sp_cmsg_p(msg);
+  sp_String *_one_h = already_heap ? NULL : sp_exc_one_owner(msg);
+  SP_GC_ROOT(_one_h);
+  if (!already_heap && !sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg))
+    msg = sp_msg_heapify(msg);
+  sp_Exception *e = sp_exc_new_impl(cls, msg, _one_h, 1);
   if (sp_user_exc_parent_fn) {
     const char *par = sp_user_exc_parent_fn(cls);
     if (par) {
@@ -524,35 +532,34 @@ void *sp_exc_ensure_obj(void **obj, const char **msg, const char *cls) {
    where a user subclass with ivars was raised without a carried object
    (#1415). The class the name says decides the size, the scan and the
    ivars' unset state (sp_exc_alloc_named). */
-void *sp_exc_new_sub_sized(size_t sz, const char *cls_name, const char *msg) {sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
+void *sp_exc_new_sub_sized(size_t sz, const char *cls_name, const char *msg) {
+  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+  if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+  SP_GC_ROOT_STR(msg);
   sp_Exception *e = sp_exc_alloc_named(sz, cls_name);
   e->cls_name = cls_name ? cls_name : "RuntimeError";
   sp_exc_set_cls_id(e);
-  e->result = sp_box_nil();   /* memset left tag 0 (int 0); StopIteration#result wants nil */
+  e->result = sp_box_nil();   /* zero-fill left tag 0 (int 0); StopIteration#result wants nil */
   e->xname = sp_box_nil();
   e->xkey = sp_box_nil();
   e->xrecv = sp_box_nil();
   if (sp_user_exc_parent_fn) e->parent_cls_name = sp_user_exc_parent_fn(e->cls_name);
   if (e->parent_cls_name) sp_exc_syserr_init(e);
-  /* heap-launder the message (see sp_exc_new); memset left msg NULL, so a GC
+  /* heap-launder the message (see sp_exc_new); zero-fill left msg NULL, so a GC
      during the copy scans a consistent struct */
   SP_GC_ROOT(e);
   /* an explicitly given message stays, even empty (#3713); none given leaves
      msg NULL, and #message answers the class name when it is asked */
   if ((msg && msg[0]) || sp_exc_msg_empty_given(msg)) {
-    e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-    /* (the copy may have collected and aged e: a handle's copy, one-String,
-       is an object the old exception now holds) */
+    if (msg && msg[0] && !sp_cmsg_p(msg)) {
+      e->msg = sp_str_retained(msg);
+    } else {
+      e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
+    }
     sp_gc_wb((void *)e);
-    if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
-    /* (after the copy: a message no one else holds gets the exception's
-       own handle over it, which reads e->msg and its frozen mark) */
     sp_exc_one_attach(e, (sp_String *)_one_h);
   }
-  /* The copy can collect, and a collection promotes the rooted object it
-     is filling: an old holder then receives a young string. Recorded after
-     the store, since the allocation would clear a record made before it. */
-  sp_gc_wb((void *)e);
   return e;
 }
 void sp_exc_gc_scan(void *p) {
@@ -611,13 +618,16 @@ sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
    collection in between (sp_msg_heapify), so an unrooted heap message cannot
    be swept out from under it either. The no-message sentinel keeps its
    identity: it is what tells an empty message apart from none at all. */
-sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
+static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
+                                     sp_String *_one_h, int msg_owned) {
+  SP_GC_ROOT(_one_h);
+  if (!msg_owned && !sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg))
+    msg = sp_msg_heapify(msg);
+  SP_GC_ROOT_STR(msg);
   sp_Exception *e = sp_exc_alloc_named(sizeof(sp_Exception), cls_name);
   e->cls_name = cls_name ? cls_name : "RuntimeError";
   sp_exc_set_cls_id(e);
-  e->parent_cls_name = NULL;
-  e->msg = NULL;    /* set below; scan-safe if the copy triggers a GC */
-  e->cause = NULL;  /* set all fields explicitly; sp_exc_gc_scan reads cause */
+  /* sp_exc_alloc_named zero-fills e (parent_cls_name, msg, cause, msg_h are NULL) */
   e->result = sp_box_nil();
   e->xname = sp_box_nil();
   /* An Interrupt carries SIGINT as its #signo however it was constructed --
@@ -636,17 +646,21 @@ sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {sp_String *_one
      raise site's rodata literal would under-read one byte before it. */
   SP_GC_ROOT(e);
   if ((msg && msg[0]) || sp_exc_msg_empty_given(msg)) {
-    e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-    /* (the copy may have collected and aged e: a handle's copy, one-String,
-       is an object the old exception now holds) */
+    if (msg_owned && msg && msg[0] && !sp_cmsg_p(msg)) {
+      e->msg = sp_str_retained(msg);
+    } else {
+      e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
+    }
     sp_gc_wb((void *)e);
-    if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;   /* `raise C, ""` */
-    /* (after the copy: a message no one else holds gets the exception's
-       own handle over it, which reads e->msg and its frozen mark) */
-    sp_exc_one_attach(e, (sp_String *)_one_h);
+    sp_exc_one_attach(e, _one_h);
   }
-  sp_gc_wb((void *)e);   /* same reason as sp_exc_new_sub_sized */
   return e;
+}
+sp_Exception *sp_exc_new(const char *cls_name, const char *msg) {
+  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+  if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+  return sp_exc_new_impl(cls_name, msg, _one_h, 1);
 }
 /* Exception#==: same class and message (CRuby value equality); #equal?
    stays pointer identity at the emit site. */
@@ -671,9 +685,10 @@ sp_bool sp_exc_eq(sp_Exception *a, sp_Exception *b) {
     size_t al = sp_str_byte_len(am), bl = sp_str_byte_len(bm);
     return al == bl && memcmp(am, bm, al) == 0; }
 }
-sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const char *msg) {sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
-  sp_Exception *e = sp_exc_new(cls_name, msg);   /* empty msg already fell back to cls_name */
-  sp_exc_one_attach(e, (sp_String *)_one_h);
+sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const char *msg) {
+  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+  if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+  sp_Exception *e = sp_exc_new_impl(cls_name, msg, _one_h, 1);   /* empty msg already fell back to cls_name */
   e->parent_cls_name = parent_cls;
   sp_exc_syserr_init(e);
   /* `.new` records no key or receiver (KeyError#key raises for it) */
@@ -685,9 +700,15 @@ sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const
    ivar fields copy along (as references, matching Object#dup). */
 sp_Exception *sp_exc_dup(sp_Exception *e) {
   if (!e) return e;
+  SP_GC_ROOT(e);
+  /* Materialize msg_h before copying so dup shares the same message String
+     handle with the receiver (matching CRuby's e.message.equal?(e.dup.message)). */
+  if (!e->msg_h && e->msg && !sp_exc_msg_absent(e)) {
+    sp_String *mh = sp_String_new_shared(e->msg);
+    sp_exc_attach_msg(e, mh);
+  }
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)e - sizeof(sp_gc_hdr));
   size_t payload = h->size - sizeof(sp_gc_hdr);
-  SP_GC_ROOT(e);
   sp_Exception *n = (sp_Exception *)sp_gc_alloc(payload, h->finalize, h->scan);
   memcpy(n, e, payload);
   return n;
@@ -701,9 +722,13 @@ sp_Exception *sp_exc_clone(sp_Exception *e) {
 }
 /* Write the staged introspection values (receiver/key/value) into the carried
    exception, creating one when the raise had none (see sp_raise_cls). */
-void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
+void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
   sp_Exception *e = (sp_Exception *)obj;
-  if (!e) { e = sp_exc_new(cls, msg); sp_exc_one_attach(e, (sp_String *)_one_h); }
+  if (!e) {
+    sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+    if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+    e = sp_exc_new_impl(cls, msg, _one_h, 1);
+  }
   /* `obj` is a caller-supplied exception that may have been promoted long ago
      (`raise SomeError` on a constant instance, a re-raised one), and the three
      stores below put young values into it. */
@@ -728,30 +753,43 @@ int sp_exc_exit_status(void *obj) {
 /* Exception#exception(msg): a copy of the receiver carrying the new message. */
 /* e's message, as sp_exc_new takes it, in place of the one before: a copy on
    the heap, with the String it is a view of as the handle. NULL clears it. */
-void sp_exc_set_msg(sp_Exception *e, const char *msg) {SP_GC_ROOT(e);sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
+void sp_exc_set_msg(sp_Exception *e, const char *msg) {
+  SP_GC_ROOT(e);
+  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+  if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+  SP_GC_ROOT_STR(msg);
   e->msg = NULL;
   e->msg_h = NULL;
   if ((msg && msg[0]) || sp_exc_msg_empty_given(msg)) {
-    e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
+    if (msg && msg[0] && !sp_cmsg_p(msg)) {
+      e->msg = sp_str_retained(msg);
+    } else {
+      e->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;
+    }
     sp_gc_wb((void *)e);
-    if (msg == sp_exc_no_msg_frozen) ((unsigned char *)e->msg)[-1] = 0xfa;
     sp_exc_one_attach(e, (sp_String *)_one_h);
   }
   sp_gc_wb((void *)e);
 }
-sp_Exception *sp_exc_exception(sp_Exception *e, const char *msg) {SP_GC_ROOT(e);sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h); if (!sp_exc_msg_empty_given(msg)) msg = sp_msg_heapify(msg); SP_GC_ROOT_STR(msg);
+sp_Exception *sp_exc_exception(sp_Exception *e, const char *msg) {
+  SP_GC_ROOT(e);
+  sp_String *_one_h = sp_exc_one_owner(msg); SP_GC_ROOT(_one_h);
+  if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
+  SP_GC_ROOT_STR(msg);
   sp_Exception *n = sp_exc_dup(e);
   SP_GC_ROOT(n);
   /* an explicitly given empty message stays empty, frozen for a literal's,
      as sp_exc_new keeps it; none given (exception(nil)) clears the message */
   n->msg = NULL;
   if ((msg && msg[0]) || sp_exc_msg_empty_given(msg)) {
-    sp_exc_one_attach(n, (sp_String *)_one_h);
-    n->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
-    /* (the copy may have collected and aged n: a handle's copy, one-String,
-       is an object the old exception now holds) */
+    if (msg && msg[0] && !sp_cmsg_p(msg)) {
+      n->msg = sp_str_retained(msg);
+    } else {
+      n->msg = sp_exc_msg_copy(msg && msg[0] ? msg : "");
+      if (msg == sp_exc_no_msg_frozen) ((unsigned char *)n->msg)[-1] = 0xfa;
+    }
     sp_gc_wb((void *)n);
-    if (msg == sp_exc_no_msg_frozen) ((unsigned char *)n->msg)[-1] = 0xfa;
   }
   n->msg_h = NULL;   /* the new message, not the receiver's handle */
   sp_gc_wb((void *)n);   /* for the message: the ivar copy below can allocate and promote n first */
@@ -1363,6 +1401,14 @@ sp_int sp_exc_is_a(volatile sp_Exception *ve, const char *cn) {
     if (r >= 0) return r;
   }
   if (sp_exc_cls_matches(e->cls_name, cn)) return 1;
+  /* sp_exc_cls_matches already walked both user and builtin hierarchies plus
+     Object/BasicObject/Kernel; only an explicit parent_cls_name fallback (or
+     NULL/fatal cls_name) needs the secondary walk below. */
+#ifdef SP_CEXT
+  if (!e->parent_cls_name && e->cls_name && strcmp(e->cls_name, "fatal") != 0) return 0;
+#else
+  if (!e->parent_cls_name && e->cls_name) return 0;
+#endif
   /* find the exception's class chain and check if cn appears in it */
   const char *cls = e->cls_name;
   int used_parent = 0;
@@ -1743,7 +1789,7 @@ static void *sp_exc_recover_named(const char *cls, const char *msg) {
     if (n == 0) return NULL;
     memcpy(nb, p, n); nb[n] = 0;
   }
-  sp_Exception *e = sp_exc_new(cls, msg);   /* launders msg into the GC heap */
+  sp_Exception *e = sp_exc_new_impl(cls, msg, NULL, 1);   /* msg already heapified by sp_raise_cls */
   SP_GC_ROOT(e);
   /* (the program's interner, which its TU installs; one with no Symbol has
      none, and nothing there reads the name) */
@@ -1949,9 +1995,13 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   sp_exc_user_raise = 0;
   int cont = sp_reraise_continues;   /* an ensure resuming its exception (see there) */
   sp_reraise_continues = 0;
-  if (!sp_exc_msg_sentinel(msg)) msg = sp_msg_heapify(msg);
-  /* a frozen message (a literal's) as frozen text (sp_exc_msg_plain) */
-  if (!sp_exc_msg_sentinel(msg)) msg = sp_exc_msg_plain(msg);
+  if (msg && !sp_exc_msg_sentinel(msg)) {
+    /* A counted message (sp_exc_msg_counted*) is already a fresh GC-heap
+       string; unwrap a NUL-free frozen one to plain 0xfa text directly
+       without an intermediate sp_msg_heapify copy. */
+    if (sp_cmsg_p(msg)) msg = sp_exc_msg_plain(msg);
+    else msg = sp_msg_heapify(msg);
+  }
   SP_GC_ROOT_STR(msg);
 #if SP_BT_AVAILABLE
   /* A pass-through, a bare raise, or an ensure resuming its saved exception
@@ -2111,7 +2161,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   if (sp_user_exc_message_fn) {
     sp_Exception *pending = sp_pending_exc_obj;
     SP_GC_ROOT(pending);
-    sp_Exception *e = pending ? pending : sp_exc_new(cls, msg);
+    sp_Exception *e = pending ? pending : sp_exc_new_impl(cls, msg, NULL, 1);
     SP_GC_ROOT(e);
     /* the cause it was raised with (an explicit `cause:`, the exception a
        rescue was handling, or the one in flight through an ensure), as a

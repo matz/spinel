@@ -1,0 +1,24 @@
+[:dv]
+[:initialize, :pv]
+[:ep]
+[:dv, :mp, :pv]
+true
+true
+false
+[:Array, :Complex, :Float, :Hash, :Integer, :Pathname]
+true
+true
+true
+true
+true
+true
+[:initialize, :pv, :sm]
+[:pub]
+false
+[C, true, true]
+[Integer, true, false]
+[String, true, false]
+[NilClass, true, false]
+[D, true, true]
+[Symbol, true, false]
+[Float, true, false]

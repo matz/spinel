@@ -344,11 +344,26 @@ static const BuiltinZeroOp bop_zero_ops[] = {
 #undef BZ_STR
 };
 
+#define BOP_NZERO ((int)(sizeof bop_zero_ops / sizeof bop_zero_ops[0]))
+#define BOP_ZERO_CAP 128
+_Static_assert(BOP_NZERO * 2 <= BOP_ZERO_CAP, "bop_zero_ht load factor <= 50%");
+static unsigned char bop_zero_ht[BOP_ZERO_CAP];
+static int bop_zero_built;
+
 const BuiltinZeroOp *bop_zero_find(TyKind recv, const char *name) {
   if (!name) return NULL;
-  for (unsigned i = 0; i < sizeof bop_zero_ops / sizeof bop_zero_ops[0]; i++) {
-    if (bop_zero_ops[i].recv != recv) continue;
-    if (sp_streq(name, bop_zero_ops[i].name)) return &bop_zero_ops[i];
+  if (!bop_zero_built) {
+    for (int i = 0; i < BOP_NZERO; i++) {
+      unsigned h = (((unsigned)bop_zero_ops[i].recv * 2654435761u) ^ sp_strhash(bop_zero_ops[i].name)) & (BOP_ZERO_CAP - 1);
+      while (bop_zero_ht[h]) h = (h + 1) & (BOP_ZERO_CAP - 1);
+      bop_zero_ht[h] = (unsigned char)(i + 1);
+    }
+    bop_zero_built = 1;
+  }
+  unsigned h = (((unsigned)recv * 2654435761u) ^ sp_strhash(name)) & (BOP_ZERO_CAP - 1);
+  for (unsigned slot; (slot = bop_zero_ht[h]) != 0; h = (h + 1) & (BOP_ZERO_CAP - 1)) {
+    const BuiltinZeroOp *r = &bop_zero_ops[slot - 1];
+    if (r->recv == recv && sp_streq(r->name, name)) return r;
   }
   return NULL;
 }
@@ -1267,7 +1282,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_OBJ_RANGE, "step", 1, 1, BF_REQUIRED, TY_OBJ_RANGE, BOPE_NONE },  /* the receiver too; codegen_iter walks it by the begin's + */
   /* without a block: the members by the same walk, as an Enumerator */
   { TY_OBJ_RANGE, "step", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"step\", 1, _a$T); })", 0 },
-  { TY_OBJ_RANGE, "%", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"step\", 1, _a$T); })", 0 },
+  { TY_OBJ_RANGE, "%", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_RbVal _a$T = $b0; sp_orange_send(_t$T, \"%\", 1, _a$T); })", 0 },
   { TY_OBJ_RANGE, "first", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_first_n(_t$T, $i0); })", 0 },
   { TY_OBJ_RANGE, "take", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "({ sp_ObjRange *_t$T = $r; SP_GC_ROOT(_t$T); sp_orange_take(_t$T, $i0); })", 0 },
   { TY_OBJ_RANGE, "to_a", 0, 0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_orange_to_a($r)", 0 },
@@ -2002,13 +2017,13 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "birthtime",      0,   0, BF_ANY, TY_TIME,     BOPE_TEMPLATE, "sp_io_birthtime($r)", TY_UNKNOWN },
   { TY_IO, "birthtime",      0, 127, BF_ANY, TY_TIME,     BOPE_NONE },
   /* io/console's size, [rows, cols], and its writer, which answers its
-     Integer Array: a writer's other operand is left to the refusal after
-     the lookup rather than guessed into a size. Rows of the library, which
+     Integer Array: a writer's other operand is converted when it runs
+     (sp_poly_winsize_arg). Rows of the library, which
      the default require mode provides whether or not the program requires
      it; under strict require a program without the require has none. */
   { TY_IO, "winsize",        0,   0, BF_ANY, TY_INT_ARRAY, BOPE_TEMPLATE, "sp_File_winsize($r)", 0, 0, 0, 0, "io/console" },
   { TY_IO, "winsize",        0, 127, BF_ANY, TY_INT_ARRAY, BOPE_NONE, NULL, 0, 0, 0, 0, "io/console" },
-  { TY_IO, "winsize=",       1,   1, BF_ANY, TY_INT_ARRAY, BOPE_IO_SET_WINSIZE, NULL, BOP_K(TY_INT_ARRAY), 0, 0, 0, "io/console" },
+  { TY_IO, "winsize=",       1,   1, BF_ANY, TY_INT_ARRAY, BOPE_IO_SET_WINSIZE, NULL, 0, 0, 0, 0, "io/console" },
   { TY_IO, "winsize=",       0, 127, BF_ANY, TY_INT_ARRAY, BOPE_NONE, NULL, 0, 0, 0, 0, "io/console" },
 
   /* Regexp: result kinds; emission stays in emit_call_body. */
@@ -3462,23 +3477,44 @@ static const BuiltinClassOp bop_class_rows[] = {
   { "Module", { TY_CLASS, "new", 0, 0, BF_NONE, TY_CLASS, BOPE_CLASS_NEW, NULL, 0, 0, BOPF_OWN_CLASS } },
 };
 
+#define BOP_NCLASS ((int)(sizeof bop_class_rows / sizeof bop_class_rows[0]))
+enum { BOP_CLASS_BUCKETS = 32 };
+static int bop_class_head[BOP_CLASS_BUCKETS], bop_class_next[BOP_NCLASS];
+static int bop_class_built;
+static int bop_class_chain(const char *name) {
+  if (!bop_class_built) {
+    for (int b = 0; b < BOP_CLASS_BUCKETS; b++) bop_class_head[b] = -1;
+    for (int i = BOP_NCLASS - 1; i >= 0; i--) {
+      unsigned b = sp_strhash(bop_class_rows[i].op.name) & (BOP_CLASS_BUCKETS - 1);
+      bop_class_next[i] = bop_class_head[b];
+      bop_class_head[b] = i;
+    }
+    bop_class_built = 1;
+  }
+  return bop_class_head[sp_strhash(name) & (BOP_CLASS_BUCKETS - 1)];
+}
+
 const char *bop_class_owner(const char *cls, const char *name) {
   if (!cls || !name) return NULL;
+  int head = bop_class_chain(name);
+  if (head < 0) return NULL;
   const char *a;
   for (int i = 0; (a = builtin_ancestor_at(cls, i)); i++)
-    for (size_t k = 0; k < sizeof bop_class_rows / sizeof bop_class_rows[0]; k++)
+    for (int k = head; k >= 0; k = bop_class_next[k])
       if (sp_streq(bop_class_rows[k].cls, a) && sp_streq(bop_class_rows[k].op.name, name)) return bop_class_rows[k].cls;
   return NULL;
 }
 
 int bop_class_name_kwless(const char *name) {
-  for (size_t k = 0; name && k < sizeof bop_class_rows / sizeof bop_class_rows[0]; k++)
+  if (!name) return 0;
+  for (int k = bop_class_chain(name); k >= 0; k = bop_class_next[k])
     if (sp_streq(bop_class_rows[k].op.name, name) && !(bop_class_rows[k].op.flags & BOPF_KEYWORDS)) return 1;
   return 0;
 }
 int bop_class_keywords(const char *cls, const char *name) {
+  if (!cls || !name) return -1;
   int kw = -1;
-  for (size_t k = 0; cls && name && k < sizeof bop_class_rows / sizeof bop_class_rows[0]; k++)
+  for (int k = bop_class_chain(name); k >= 0; k = bop_class_next[k])
     if (sp_streq(bop_class_rows[k].cls, cls) && sp_streq(bop_class_rows[k].op.name, name))
       kw = kw > 0 || (bop_class_rows[k].op.flags & BOPF_KEYWORDS) ? 1 : 0;
   return kw;
@@ -3486,7 +3522,8 @@ int bop_class_keywords(const char *cls, const char *name) {
 
 const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc, int has_block) {
   const char *own = bop_class_owner(cls, name);
-  for (size_t k = 0; own && k < sizeof bop_class_rows / sizeof bop_class_rows[0]; k++) {
+  if (!own) return NULL;
+  for (int k = bop_class_chain(name); k >= 0; k = bop_class_next[k]) {
     const BuiltinClassOp *r = &bop_class_rows[k];
     if (!sp_streq(r->cls, own) || !sp_streq(r->op.name, name)) continue;
     if ((sp_streq(own, cls) || !(r->op.flags & BOPF_OWN_CLASS)) && bop_row_fits(&r->op, argc, has_block)) return r;
@@ -3494,7 +3531,7 @@ const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc
   return NULL;
 }
 
-int bop_class_row_count(void) { return (int)(sizeof bop_class_rows / sizeof bop_class_rows[0]); }
+int bop_class_row_count(void) { return BOP_NCLASS; }
 const BuiltinClassOp *bop_class_row(int i) { return i >= 0 && i < bop_class_row_count() ? &bop_class_rows[i] : NULL; }
 
 /* Kernel's hand-lowered functions, one row per name and arity form: CRuby's arity (from the tables above;
@@ -3555,10 +3592,26 @@ static const BuiltinOp bop_kernel_fn_rows[] = {
   { BOP_KERNEL, "require_relative",  1, 1,           BF_ANY,      TY_BOOL,       BOPE_KERNEL_REQUIRE, NULL, 0, 0, BOPF_PRIVATE | BOPF_ARM_COUNT, 4 },
 };
 #define BOP_NKFN ((int)(sizeof bop_kernel_fn_rows / sizeof bop_kernel_fn_rows[0]))
+enum { BOP_KFN_BUCKETS = 128 };
+static int bop_kfn_head[BOP_KFN_BUCKETS], bop_kfn_next[BOP_NKFN];
+static int bop_kfn_built;
+static int bop_kfn_chain(const char *name) {
+  if (!bop_kfn_built) {
+    for (int b = 0; b < BOP_KFN_BUCKETS; b++) bop_kfn_head[b] = -1;
+    for (int i = BOP_NKFN - 1; i >= 0; i--) {
+      unsigned b = sp_strhash(bop_kernel_fn_rows[i].name) & (BOP_KFN_BUCKETS - 1);
+      bop_kfn_next[i] = bop_kfn_head[b];
+      bop_kfn_head[b] = i;
+    }
+    bop_kfn_built = 1;
+  }
+  return bop_kfn_head[sp_strhash(name) & (BOP_KFN_BUCKETS - 1)];
+}
 
 const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int stage) {
+  if (!name) return NULL;
   const BuiltinOp *arm = NULL;
-  for (int i = 0; name && i < BOP_NKFN; i++) {
+  for (int i = bop_kfn_chain(name); i >= 0; i = bop_kfn_next[i]) {
     const BuiltinOp *r = &bop_kernel_fn_rows[i];
     if (r->name[0] != name[0] || !sp_streq(r->name, name) || (stage >= 0 && r->stage != stage)) continue;
     if (bop_row_fits(r, argc, has_block)) return r;
@@ -3567,7 +3620,8 @@ const BuiltinOp *bop_kernel_fn(const char *name, int argc, int has_block, int st
   return arm;
 }
 const BuiltinOp *bop_kernel_fn_named(const char *name) {
-  for (int i = 0; name && i < BOP_NKFN; i++)
+  if (!name) return NULL;
+  for (int i = bop_kfn_chain(name); i >= 0; i = bop_kfn_next[i])
     if (bop_kernel_fn_rows[i].name[0] == name[0] && sp_streq(bop_kernel_fn_rows[i].name, name)) return &bop_kernel_fn_rows[i];
   return NULL;
 }
@@ -4027,14 +4081,9 @@ static const BopShareRow bop_share_rows[] = {
   { BOP_ANY_ARRAY, "find_index", BSH_QUERY },
   { BOP_ANY_ARRAY, "bsearch_index", BSH_QUERY },   /* an index, or without a block an Enumerator over the receiver */
   { BOP_ANY_ARRAY, "rindex",    BSH_QUERY },
-  { BOP_ANY_ARRAY, "count",     BSH_PURE },
   { BOP_ANY_ARRAY, "size",      BSH_PURE },
   { BOP_ANY_ARRAY, "length",    BSH_PURE },
   { BOP_ANY_ARRAY, "empty?",    BSH_PURE },
-  { BOP_ANY_ARRAY, "any?",      BSH_PURE },
-  { BOP_ANY_ARRAY, "all?",      BSH_PURE },
-  { BOP_ANY_ARRAY, "none?",     BSH_PURE },
-  { BOP_ANY_ARRAY, "one?",      BSH_PURE },
   { BOP_ANY_ARRAY, "==",        BSH_PURE },
   { BOP_ANY_ARRAY, "!=",        BSH_PURE },
   { BOP_ANY_ARRAY, "eql?",      BSH_PURE },
@@ -4079,13 +4128,9 @@ static const BopShareRow bop_share_rows[] = {
   { BOP_ANY_HASH, "member?",    BSH_PURE },
   { BOP_ANY_HASH, "value?",     BSH_PURE },
   { BOP_ANY_HASH, "has_value?", BSH_PURE },
-  { BOP_ANY_HASH, "count",      BSH_PURE },
   { BOP_ANY_HASH, "size",       BSH_PURE },
   { BOP_ANY_HASH, "length",     BSH_PURE },
   { BOP_ANY_HASH, "empty?",     BSH_PURE },
-  { BOP_ANY_HASH, "any?",       BSH_PURE },
-  { BOP_ANY_HASH, "all?",       BSH_PURE },
-  { BOP_ANY_HASH, "none?",      BSH_PURE },
   { BOP_ANY_HASH, "to_s",       BSH_PURE },
   { BOP_ANY_HASH, "inspect",    BSH_PURE },
   { BOP_ANY_HASH, "==",         BSH_PURE },
@@ -4535,7 +4580,7 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_ARRAY, "drop_while",      0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
   { BOP_ANY_ARRAY, "uniq",            0, 0, 1, { YS_ELEM }, IA_SOME, IRF_GAP_FWD },
   { BOP_ANY_ARRAY, "uniq!",           0, 0, 1, { YS_ELEM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { BOP_ANY_ARRAY, "to_h",            0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHARE | IRF_GAP_SHAPE, IR_EACH },
+  { BOP_ANY_ARRAY, "to_h",            0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_PAIRS, IR_EACH },
   { BOP_ANY_ARRAY, "each_slice",      1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "each_cons",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "combination",     1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
@@ -4618,7 +4663,7 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_HASH, "one?",             0, 0, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHARE },
   { BOP_ANY_HASH, "take_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE },
   { BOP_ANY_HASH, "drop_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE },
-  { BOP_ANY_HASH, "to_h",             0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_BLOCKVALS, IRF_GAP_SHAPE },
+  { BOP_ANY_HASH, "to_h",             0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_BLOCKVALS, IRF_GAP_SHAPE | IRF_PAIRS },
   { BOP_ANY_HASH, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "transform_values", 0, 0, 1, { YS_PAIR_VAL }, IA_BLOCKVALS, IRF_GAP_SHAPE | IRF_GAP_FWD },
@@ -4662,7 +4707,7 @@ static const IterRow iter_rows[] = {
   { TY_RANGE, "one?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
   { TY_RANGE, "take_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
   { TY_RANGE, "drop_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
-  { TY_RANGE, "to_h",             0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHAPE },
+  { TY_RANGE, "to_h",             0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHAPE | IRF_PAIRS },
   { TY_RANGE, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED },
   { TY_RANGE, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED },
   { TY_RANGE, "inject",           1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_FWD },
@@ -4703,7 +4748,7 @@ static const IterRow iter_rows[] = {
    (entry BOP_NSHARE + i), built on first use: the analysis asks for every
    call node, every round of the fixpoint it runs in. A chain lists its
    entries in table order, the share rows first. */
-enum { BOP_SHARE_BUCKETS = 512 };
+enum { BOP_SHARE_BUCKETS = 2048 };
 static int bop_share_head[BOP_SHARE_BUCKETS], bop_share_next[BOP_NSHARE + ITER_NROWS];
 static int bop_share_built;
 static unsigned bop_share_hash(TyKind fam, const char *name) {
@@ -4739,6 +4784,11 @@ const IterRow *iter_row(TyKind fam, const char *name, int argc, unsigned skip) {
     return r;
   }
   return NULL;
+}
+
+int iter_row_pairs(TyKind fam, const char *name) {
+  const IterRow *r = iter_row(fam, name, -1, 0);
+  return r && (r->flags & IRF_PAIRS);
 }
 
 int object_iter_runs_now(const char *name) {
@@ -4986,14 +5036,6 @@ static int iter_share_family(TyKind fam) {
          fam == BOP_ANY_RECV || fam == TY_RANGE || fam == TY_FLOAT_RANGE || fam == TY_INT || fam == TY_FLOAT;
 }
 
-/* the hand row's answer for the name, or 0 */
-static int bop_share_hand(TyKind fam, const char *name) {
-  for (int i = bop_share_chain(fam, name); i >= 0 && i < BOP_NSHARE; i = bop_share_next[i])
-    if (bop_share_rows[i].fam == fam && sp_streq(bop_share_rows[i].name, name))
-      return bop_share_rows[i].share;
-  return 0;
-}
-
 /* The share answer of the iterator row the analysis reads for the name,
    or 0: the first one (the analysis reads the argument count itself). */
 static int iter_share(TyKind fam, const char *name) {
@@ -5002,10 +5044,21 @@ static int iter_share(TyKind fam, const char *name) {
   return r ? iter_row_share(r) : 0;
 }
 
-/* a name's hand row, else its iterator row's answer */
+/* a name's hand row, else its iterator row's answer (one chain walk: hand rows precede iterator rows) */
 static int bop_share_find(TyKind fam, const char *name) {
-  int s = bop_share_hand(fam, name);
-  return s ? s : iter_share(fam, name);
+  int iter_ok = iter_share_family(fam);
+  for (int i = bop_share_chain(fam, name); i >= 0; i = bop_share_next[i]) {
+    if (i < BOP_NSHARE) {
+      if (bop_share_rows[i].fam == fam && sp_streq(bop_share_rows[i].name, name))
+        return bop_share_rows[i].share;
+    } else {
+      if (!iter_ok) break;
+      const IterRow *r = &iter_rows[i - BOP_NSHARE];
+      if (r->fam == fam && !(r->flags & IRF_GAP_SHARE) && sp_streq(r->name, name))
+        return iter_row_share(r);
+    }
+  }
+  return 0;
 }
 
 int bop_share_named(TyKind fam, const char *name) {
@@ -5082,13 +5135,28 @@ static int bop_share_pure_family(TyKind fam) {
 }
 /* ...except the reflective names, which run any method, or code, on the
    receiver: what those hand on is unknown */
+enum { BOP_REFL_CAP = 64 };
+static const char *bop_refl_ht[BOP_REFL_CAP];
+static int bop_refl_built;
 static int bop_share_reflective(const char *name) {
-  static const char *const names[] = {
-    "send", "__send__", "public_send", "instance_eval", "instance_exec", "extend",
-    "instance_variable_get", "instance_variable_set", "remove_instance_variable",
-    "method", "public_method", "singleton_method", "define_singleton_method",
-    "tap", "then", "yield_self", NULL };
-  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  if (!bop_refl_built) {
+    static const char *const names[] = {
+      "send", "__send__", "public_send", "instance_eval", "instance_exec", "extend",
+      "instance_variable_get", "instance_variable_set", "remove_instance_variable",
+      "method", "public_method", "singleton_method", "define_singleton_method",
+      "tap", "then", "yield_self", NULL };
+    for (int i = 0; names[i]; i++) {
+      unsigned h = sp_strhash(names[i]) & (BOP_REFL_CAP - 1);
+      while (bop_refl_ht[h]) h = (h + 1) & (BOP_REFL_CAP - 1);
+      bop_refl_ht[h] = names[i];
+    }
+    bop_refl_built = 1;
+  }
+  unsigned h = sp_strhash(name) & (BOP_REFL_CAP - 1);
+  while (bop_refl_ht[h]) {
+    if (sp_streq(bop_refl_ht[h], name)) return 1;
+    h = (h + 1) & (BOP_REFL_CAP - 1);
+  }
   return 0;
 }
 
@@ -5163,7 +5231,7 @@ static const char *iter_row_malformed(const IterRow *r) {
     if (r->yield[k] == YS_SUB) sub = 1;
   }
   if (r->answer > IA_OTHER) return "no answer";
-  if (r->flags & ~(IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_GAP_FWD | IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED))
+  if (r->flags & ~(IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_GAP_FWD | IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED | IRF_PAIRS))
     return "an unknown flag";
   if ((r->flags & IRF_GAP_RUN_BOXED) && !sub) return "IRF_GAP_RUN_BOXED on a row yielding no run";
   if (r->runs > IR_MANY || (r->runs == IR_COUNT_RECV && r->fam != TY_INT)) return "a bad run count";
@@ -5193,12 +5261,17 @@ void iter_rows_check(void) {
      hand rows rather than overriding iterator rows. */
   for (int i = 0; i < BOP_NSHARE; i++) {
     const BopShareRow *h = &bop_share_rows[i];
-    if (!iter_share_family(h->fam) || h->share < BSH_ITER || h->share > BSH_ITER_THEN) continue;
-    const char *why = !iter_row(h->fam, h->name, -1, IRF_GAP_SHARE) ? "names no iterator row"
-                    : h->share == iter_share(h->fam, h->name) ? "repeats the answer its iterator row derives"
-                    : NULL;
-    if (why) fprintf(stderr, "plan-check: iter-row-error: %s (family %d): its hand share row %s\n",
-                     h->name, (int)h->fam, why);
+    if (!iter_share_family(h->fam)) continue;
+    if (h->share >= BSH_ITER && h->share <= BSH_ITER_THEN) {
+      const char *why = !iter_row(h->fam, h->name, -1, IRF_GAP_SHARE) ? "names no iterator row"
+                      : h->share == iter_share(h->fam, h->name) ? "repeats the answer its iterator row derives"
+                      : NULL;
+      if (why) fprintf(stderr, "plan-check: iter-row-error: %s (family %d): its hand share row %s\n",
+                       h->name, (int)h->fam, why);
+    } else if (!h->generated && h->share == BSH_PURE && iter_share(h->fam, h->name) == BSH_PURE) {
+      fprintf(stderr, "plan-check: iter-row-error: %s (family %d): its hand share row repeats the answer its iterator row derives\n",
+              h->name, (int)h->fam);
+    }
   }
 }
 

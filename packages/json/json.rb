@@ -93,10 +93,56 @@ module JSON
   # flags: the compiler sends such a call here (desugar_json_parse_core).
   # The answer is the C core's tree and nothing else, so it is typed as
   # JSON's core values, where JSON.parse's own answer may be any class the
-  # Loader makes (object_class, create_additions).
+  # Loader makes (object_class, create_additions). Avoids Parser and Loader
+  # so core JSON.parse calls do not pull in Loader#__addition / Object.const_get.
   def self.__parse_core(source, opts = nil) # :nodoc:
     return __parse(source, DEFAULT_MAX_NESTING, PARSE_DUPLICATES) if opts.nil? && source.is_a?(String)
-    Parser.new(source, opts).__core_tree
+    src = __string(source)
+    return __parse(src, DEFAULT_MAX_NESTING, PARSE_DUPLICATES) if opts.nil?
+    max_nesting = DEFAULT_MAX_NESTING
+    flags = PARSE_DUPLICATES
+    opts.each do |k, v|
+      case k
+      when :max_nesting
+        max_nesting = __nesting(v)
+      when :allow_duplicate_key
+        flags = v ? (flags | PARSE_DUPLICATES) : (flags & ~PARSE_DUPLICATES)
+      when :allow_nan
+        flags |= PARSE_NAN if v
+      when :allow_trailing_comma
+        flags |= PARSE_TRAILING if v
+      when :allow_control_characters
+        flags |= PARSE_CONTROL if v
+      when :symbolize_names
+        flags |= PARSE_SYMBOLIZE if v
+      end
+    end
+    __parse(src, max_nesting, flags)
+  end
+
+  # the source as StringValue reads it
+  def self.__string(v) # :nodoc:
+    return v if v.is_a?(String)
+    return v.to_str if v.respond_to?(:to_str)
+    what = v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class.to_s
+    raise TypeError, "no implicit conversion of #{what} into String"
+  end
+
+  # max_nesting as json's parser reads it: false or nil turns the check
+  # off, anything else converts as a C int does (rb_num2int).
+  def self.__nesting(v) # :nodoc:
+    return 0 unless v
+    unless v.is_a?(Integer)
+      unless v.respond_to?(:to_int)
+        what = v == true ? "true" : v.class.to_s
+        raise TypeError, "no implicit conversion of #{what} into Integer"
+      end
+      v = v.to_int
+    end
+    if v > 2147483647 || v < -2147483648
+      raise RangeError, "integer #{v} too #{v < 0 ? "small" : "big"} to convert to 'int'"
+    end
+    v
   end
 
   def self.parse!(source, opts = nil)
@@ -119,7 +165,7 @@ module JSON
     end
 
     def initialize(source, opts = nil)
-      @source = __string(source)
+      @source = JSON.__string(source)
       @max_nesting = DEFAULT_MAX_NESTING
       @flags = PARSE_DUPLICATES
       @loader = nil
@@ -132,10 +178,6 @@ module JSON
       @source.dup
     end
 
-    def __core_tree # :nodoc:
-      JSON.__parse(@source, @max_nesting, @flags)
-    end
-
     def parse
       __run(@source)
     end
@@ -143,7 +185,7 @@ module JSON
     # one parse of source with this Parser's options: #parse, and Config#parse
     # with a source of its own
     def __run(source) # :nodoc:
-      tree = JSON.__parse(__string(source), @max_nesting, @flags)
+      tree = JSON.__parse(JSON.__string(source), @max_nesting, @flags)
       loader = @loader
       return tree if loader.nil?
       if @decimal
@@ -156,7 +198,7 @@ module JSON
     private
 
     def __configure(opts)
-      @max_nesting = __nesting(opts[:max_nesting]) if opts.key?(:max_nesting)
+      @max_nesting = JSON.__nesting(opts[:max_nesting]) if opts.key?(:max_nesting)
       __flag(PARSE_DUPLICATES, opts[:allow_duplicate_key]) if opts.key?(:allow_duplicate_key)
       __flag(PARSE_NAN, opts[:allow_nan])
       __flag(PARSE_TRAILING, opts[:allow_trailing_comma])
@@ -183,31 +225,6 @@ module JSON
         @loader.decimal_class = dc if dc
         @loader.freeze_values = true if @freeze
       end
-    end
-
-    # the source as StringValue reads it
-    def __string(v)
-      return v if v.is_a?(String)
-      return v.to_str if v.respond_to?(:to_str)
-      what = v.nil? ? "nil" : v == true ? "true" : v == false ? "false" : v.class.to_s
-      raise TypeError, "no implicit conversion of #{what} into String"
-    end
-
-    # max_nesting as json's parser reads it: false or nil turns the check
-    # off, anything else converts as a C int does (rb_num2int).
-    def __nesting(v)
-      return 0 unless v
-      unless v.is_a?(Integer)
-        unless v.respond_to?(:to_int)
-          what = v == true ? "true" : v.class.to_s
-          raise TypeError, "no implicit conversion of #{what} into Integer"
-        end
-        v = v.to_int
-      end
-      if v > 2147483647 || v < -2147483648
-        raise RangeError, "integer #{v} too #{v < 0 ? "small" : "big"} to convert to 'int'"
-      end
-      v
     end
 
     def __flag(bit, on)

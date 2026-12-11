@@ -604,11 +604,14 @@ static int header_under_branch(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || !elab_point_may(c, node)) return 0;
   const int *par = comp_parent_map(c);
-  for (int p = par[node]; p >= 0; p = par[p]) {
+  for (int v = node, p = par[v]; p >= 0; v = p, p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_RescueNode) return 0;
     if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
-        nt_is_loop_kind(k) || k == NK_AndNode || k == NK_OrNode) return 1;
+        nt_is_loop_kind(k) || k == NK_AndNode || k == NK_OrNode || k == NK_RescueModifierNode ||
+        (k == NK_CallNode && nt_safe_nav(nt, p) && nt_ref(nt, p, "receiver") != v)) return 1;
+    int wmay = 0;
+    if (elab_write_value_kind(k, &wmay) && wmay) return 1;
     if (k == NK_ProgramNode) {
       int f = -1;
       for (int i = 0; i < nt_nroots(nt); i++) if (nt_root(nt, i) == p) { f = i; break; }

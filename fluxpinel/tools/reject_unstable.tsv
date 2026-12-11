@@ -1,0 +1,4 @@
+# Programs of test/reject of spinel whose answer is not stable. One per
+# line, tab-separated: program name, why. tools/reject.rb does not run a
+# listed program, and make regress does not check it.
+bind_call_class_value_block_target	picks the class with Array#sample, so CRuby prints "A" in one run and "B" in the next

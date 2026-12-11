@@ -8,7 +8,6 @@
 # See OptionParser for documentation.
 #
 require 'set' unless defined?(Set)
-require 'did_you_mean'
 
 #--
 # == Developer Documentation (not for RDoc output)
@@ -926,7 +925,14 @@ class OptionParser
     # block is given. If it isn't found, nil is returned.
     #
     def search(id, key)
-      if list = __send__(id)
+      list = case id
+      when :short, "short" then short
+      when :long, "long" then long
+      when :atype, "atype" then atype
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
+      end
+      if list
         val = list.fetch(key) {return nil}
         block_given? ? yield(val) : val
       end
@@ -939,11 +945,22 @@ class OptionParser
     # returned.
     #
     def complete(id, opt, icase = false, *pat, &block)
-      __send__(id).complete(opt, icase, *pat, &block)
+      case id
+      when :short, "short" then short
+      when :long, "long" then long
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
+      end.complete(opt, icase, *pat, &block)
     end
 
     def get_candidates(id)
-      yield __send__(id).keys
+      yield(case id
+      when :short, "short" then short
+      when :long, "long" then long
+      when :atype, "atype" then atype
+      when Symbol, String then raise NoMethodError, "undefined method `#{id}' for #{self}"
+      else raise TypeError, "#{id.inspect} is not a symbol nor a string"
+      end.keys)
     end
 
     #
@@ -958,12 +975,13 @@ class OptionParser
     # newline). The arguments +args+ are passed along to the summarize
     # method which is called on every option.
     #
-    def summarize(*args, &block)
+    def summarize(sdone = {}, ldone = {}, width = 1, max = width - 1, indent = "", &block)
       sum = []
       list.reverse_each do |opt|
         if opt.respond_to?(:summarize) # perhaps OptionParser::Switch
           s = []
-          opt.summarize(*args) {|l| s << l}
+          cb = proc {|l| s << l}
+          opt.summarize(sdone, ldone, width, max, indent, &cb)
           sum.concat(s.reverse)
         elsif !opt or opt.empty?
           sum << ""
@@ -985,10 +1003,10 @@ class OptionParser
       to
     end
 
-    def compsys(*args, &block)  # :nodoc:
+    def compsys(sdone = {}, ldone = {}, &block)  # :nodoc:
       list.each do |opt|
         if opt.respond_to?(:compsys)
-          opt.compsys(*args, &block)
+          opt.compsys(sdone, ldone, &block)
         end
       end
     end
@@ -1024,11 +1042,14 @@ class OptionParser
   # short style, only portion matched to argument pattern is treated as
   # argument.
   #
-  ArgumentStyle = {}
-  NoArgument.each {|el| ArgumentStyle[el] = Switch::NoArgument}
-  RequiredArgument.each {|el| ArgumentStyle[el] = Switch::RequiredArgument}
-  OptionalArgument.each {|el| ArgumentStyle[el] = Switch::OptionalArgument}
-  ArgumentStyle.freeze
+  ArgumentStyle = {
+    NO_ARGUMENT => Switch::NoArgument,
+    nil => Switch::NoArgument,
+    REQUIRED_ARGUMENT => Switch::RequiredArgument,
+    true => Switch::RequiredArgument,
+    OPTIONAL_ARGUMENT => Switch::OptionalArgument,
+    false => Switch::OptionalArgument,
+  }.freeze
 
   #
   # Switches common used such as '--', and also provides default
@@ -1049,8 +1070,12 @@ XXX
   def compsys(to, name = File.basename($0)) # :nodoc:
     to << "#compdef #{name}\n"
     to << COMPSYS_HEADER
-    visit(:compsys, {}, {}) {|o, d|
-      to << %Q[  "#{o}[#{d.gsub(/[\\\"\[\]]/, '\\\\\&')}]" \\\n]
+    sdone = {}
+    ldone = {}
+    @stack.reverse_each {|el|
+      el.compsys(sdone, ldone) {|o, d|
+        to << %Q[  "#{o}[#{d.gsub(/[\\\"\[\]]/, '\\\\\&')}]" \\\n]
+      }
     }
     to << "  '*:file:_files' && return 0\n"
   end
@@ -1275,7 +1300,7 @@ XXX
   def banner
     unless @banner
       @banner = +"Usage: #{program_name} [options]"
-      visit(:add_banner, @banner)
+      @stack.reverse_each {|el| el.add_banner(@banner)}
     end
     @banner
   end
@@ -1405,7 +1430,9 @@ XXX
   def summarize(to = [], width = @summary_width, max = width - 1, indent = @summary_indent, &blk)
     nl = "\n"
     blk ||= proc {|l| to << (l.index(nl, -1) ? l : l + nl)}
-    visit(:summarize, {}, {}, width, max, indent, &blk)
+    sdone = {}
+    ldone = {}
+    @stack.reverse_each {|el| el.summarize(sdone, ldone, width, max, indent, &blk)}
     to
   end
 
@@ -1460,6 +1487,20 @@ XXX
   end
 
   SPLAT_PROC = proc {|*a| a.length <= 1 ? a.first : a} # :nodoc:
+
+  private def new_switch(klass, pattern, conv, sdesc, ldesc, arg, desc, block, values = nil) # :nodoc:
+    if klass == Switch::NoArgument
+      Switch::NoArgument.new(pattern, conv, sdesc, ldesc, arg, desc, block, values)
+    elsif klass == Switch::RequiredArgument
+      Switch::RequiredArgument.new(pattern, conv, sdesc, ldesc, arg, desc, block, values)
+    elsif klass == Switch::OptionalArgument
+      Switch::OptionalArgument.new(pattern, conv, sdesc, ldesc, arg, desc, block, values)
+    elsif klass == Switch::PlacedArgument
+      Switch::PlacedArgument.new(pattern, conv, sdesc, ldesc, arg, desc, block, values)
+    else
+      Switch.new(pattern, conv, sdesc, ldesc, arg, desc, block, values)
+    end
+  end
 
   # :call-seq:
   #   make_switch(params, block = nil)
@@ -1596,8 +1637,8 @@ XXX
       if has_arg and default_style == Switch::NoArgument
         default_style = Switch::RequiredArgument
       end
-      s = (style || default_style).new(pattern || default_pattern,
-                                       conv, sdesc, ldesc, arg, desc, block, values)
+      s = new_switch(style || default_style, pattern || default_pattern,
+                     conv, sdesc, ldesc, arg, desc, block, values)
     elsif !block
       if style or pattern
         raise ArgumentError, "no switch given", ParseError.filter_backtrace(caller)
@@ -1605,11 +1646,11 @@ XXX
       s = desc
     else
       short << pattern
-      s = (style || default_style).new(pattern,
-                                       conv, nil, nil, arg, desc, block, values)
+      s = new_switch(style || default_style, pattern,
+                     conv, nil, nil, arg, desc, block, values)
     end
     return s, short, long,
-      (not_style.new(not_pattern, not_conv, sdesc, ldesc, nil, desc, block) if not_style),
+      (new_switch(not_style, not_pattern, not_conv, sdesc, ldesc, nil, desc, block) if not_style),
       nolong
   end
 
@@ -1799,9 +1840,11 @@ XXX
         # non-option argument
         else
           catch(:prune) do
-            visit(:each_option) do |sw0|
-              sw = sw0
-              sw.block.call(arg) if Switch === sw and sw.match_nonswitch?(arg)
+            @stack.reverse_each do |el|
+              el.each_option do |sw0|
+                sw = sw0
+                sw.block.call(arg) if Switch === sw and sw.match_nonswitch?(arg)
+              end
             end
             nonopt.call(arg)
           end
@@ -1811,7 +1854,7 @@ XXX
       nil
     }
 
-    visit(:search, :short, nil) {|sw| sw.block.call(*argv) if !sw.pattern}
+    @stack.reverse_each {|el| el.search(:short, nil) {|sw| sw.block.call(*argv) if !sw.pattern}}
 
     argv
   end
@@ -1960,9 +2003,12 @@ XXX
   #
   private def search(id, key) # :nodoc:
     block_given = block_given?
-    visit(:search, id, key) do |k|
-      return block_given ? yield(k) : k
+    @stack.reverse_each do |el|
+      el.search(id, key) do |k|
+        return block_given ? yield(k) : k
+      end
     end
+    nil
   end
 
   #
@@ -1979,20 +2025,31 @@ XXX
       search(typ, opt) {|sw| return [sw, opt]} # exact match or...
     end
     ambiguous = catch(:ambiguous) {
-      visit(:complete, typ, opt, icase, *pat) {|o, *sw| return sw}
+      @stack.reverse_each do |el|
+        el.complete(typ, opt, icase, *pat) {|o, *sw| return sw}
+      end
+      nil
     }
-    exc = ambiguous ? AmbiguousOption : InvalidOption
-    raise exc.new(opt, additional: proc {|o| additional_message(typ, o)})
+    additional = proc {|o| additional_message(typ, o)}
+    if ambiguous
+      raise AmbiguousOption.new(opt, additional: additional)
+    else
+      raise InvalidOption.new(opt, additional: additional)
+    end
   end
 
   #
   # Returns additional info.
   #
   def additional_message(typ, opt)
-    return unless typ and opt and defined?(DidYouMean::SpellChecker)
+    return unless typ and opt
+    require 'did_you_mean'
+    return unless defined?(DidYouMean::SpellChecker)
     all_candidates = []
-    visit(:get_candidates, typ) do |candidates|
-      all_candidates.concat(candidates)
+    @stack.reverse_each do |el|
+      el.get_candidates(typ) do |candidates|
+        all_candidates.concat(candidates)
+      end
     end
     all_candidates.select! {|cand| cand.is_a?(String) }
     checker = DidYouMean::SpellChecker.new(dictionary: all_candidates)
@@ -2015,19 +2072,21 @@ XXX
       short = true
     end
     pat = Completion.regexp(word, long)
-    visit(:each_option) do |opt|
-      next unless Switch === opt
-      opts = (long ? opt.long : []) + (short ? opt.short : [])
-      opts = Completion.candidate(word, true, pat, opts).map(&:first) if pat
-      if /\A=/ =~ opt.arg
-        opts.map! {|sw| sw + "="}
-        if arg and CompletingHash === opt.pattern
-          if opts = opt.pattern.candidate(arg, false, argpat)
-            opts.map!(&:last)
+    @stack.reverse_each do |el|
+      el.each_option do |opt|
+        next unless Switch === opt
+        opts = (long ? opt.long : []) + (short ? opt.short : [])
+        opts = Completion.candidate(word, true, pat, opts).map(&:first) if pat
+        if /\A=/ =~ opt.arg
+          opts.map! {|sw| sw + "="}
+          if arg and CompletingHash === opt.pattern
+            if opts = opt.pattern.candidate(arg, false, argpat)
+              opts.map!(&:last)
+            end
           end
         end
+        list.concat(opts)
       end
-      list.concat(opts)
     end
     list
   end

@@ -25,17 +25,21 @@
 #define RE_MAX_CLASSES 65535
 /* the literal record (literal_cp) a compile keeps in its own frame before
    it moves to the GC arena */
-#define RE_LITERAL_CP_INLINE 256
+#define RE_LITERAL_CP_INLINE 32
 /* the chains literal_class() finds a codepoint's class through, by its low
    bits */
-#define RE_LITERAL_BUCKETS 256
+#define RE_LITERAL_BUCKETS 64
+/* the chains dedup_class() finds an equal character class through */
+#define RE_CLASS_DEDUP_BUCKETS 64
 
-/* A class's entry in the literal record: the codepoint whose /i literal it
-   stands for (0 for a class made by anything else), and the class before it
-   in that codepoint's bucket chain (its id + 1, 0 for none). */
+/* A class's compiler-side record: for a /i literal class, `cp` is the
+   codepoint it stands for (0 for any other class) and `next` chains that
+   codepoint's bucket in `literal_head`; `dedup_next` independently chains
+   committed classes in `class_head` (id + 1, 0 for none). */
 typedef struct re_literal {
   uint32_t cp;
   uint16_t next;
+  uint16_t dedup_next;
 } re_literal;
 
 /* What opened a nesting level of the parse; see re_level. */
@@ -161,7 +165,8 @@ typedef struct {
   mrb_bool needs_backtrack;
   mrb_bool binary;      /* the pattern string is byte-indexed: its bytes
                             spell no characters (see mrb_re_compile()) */
-  mrb_bool synthetic;   /* parsing an internal expansion (e.g. `\R`), not user source */
+  mrb_bool synthetic;   /* reading a spelling the engine substitutes (`\R`),
+                           not the pattern's own source */
   mrb_bool dont_capture;    /* pattern declares a named group: plain (...) does not capture */
   uint16_t max_backref;     /* the largest group number the pattern refers
                                back to, whichever of `\NN` and `\k<n>` spelled
@@ -190,9 +195,12 @@ typedef struct {
                                keeps for the compile once it outgrows that */
   uint32_t literal_capa;
   mrb_value literal_store;  /* nil while the record is inline */
-  re_literal literal_cp_inline[RE_LITERAL_CP_INLINE];
   uint16_t literal_head[RE_LITERAL_BUCKETS];  /* by cp % RE_LITERAL_BUCKETS: the
                                newest literal class of the bucket, id + 1 */
+  uint16_t class_head[RE_CLASS_DEDUP_BUCKETS]; /* by class_hash(): newest
+                               committed class of the bucket, id + 1 */
+  uint16_t shorthand_id[8];  /* cached class id + 1 for standalone
+                                \d \D \w \W \s \S \h \H (0 = unset) */
   uint32_t depth;           /* nesting levels open at the parse point: the
                                levels on the stack below and the character
                                classes open inside one another; bounded by
@@ -205,7 +213,6 @@ typedef struct {
   uint32_t level_count;
   uint32_t level_capa;
   mrb_value level_store;    /* nil while the levels are inline */
-  re_level levels_inline[RE_LEVELS_INLINE];
   /* The character classes the parse has open, innermost last; see
      re_class_level. They are held as the levels above are, and are the same
      answer to the same question: a class written inside a class is a level
@@ -216,7 +223,6 @@ typedef struct {
   uint32_t class_level_count;
   uint32_t class_level_capa;
   mrb_value class_level_store;  /* nil while the class levels are inline */
-  re_class_level class_levels_inline[RE_CLASS_LEVELS_INLINE];
   /* The alternation that finished last, as the span it covers and how many
      branches it has. The lookbehind arm reads it to tell a body that *is*
      an alternation from one that merely holds one: only the first may give
@@ -242,6 +248,12 @@ typedef struct {
                                arena keeps for the compile; nil until the
                                first one */
   uint16_t num_pending;
+  /* Inline scratch buffers kept at the tail so mrb_re_compile() can zero-init
+     only the prefix up to `levels_inline`. Every element is initialized before
+     use in open_level(), open_class_level(), and add_class(). */
+  re_level levels_inline[RE_LEVELS_INLINE];
+  re_class_level class_levels_inline[RE_CLASS_LEVELS_INLINE];
+  re_literal literal_cp_inline[RE_LITERAL_CP_INLINE];
 } re_compiler;
 
 /* Take the message as a String rather than as a C string, for the messages
@@ -339,11 +351,14 @@ op_holds_code_index(uint8_t op)
 
 /* Open `count` slots at position `pos` by shifting the code once, and leave
    RE_JMP placeholders in them for the caller to fill. Adjusts code indices
-   so they still point at the same instructions. An alternation reserves its
-   whole SPLIT chain here in one call: the shift and the fixup below each walk
-   the code, so a reservation per branch would walk it once per branch. */
+   from `fixup_from` onwards so they still point at the same instructions:
+   during left-to-right parsing no completed construct before `pos` holds a
+   patched index past `pos`, so callers pass `pos + count` except
+   add_lookbehind_widths(), which inserts into an already-closed alternation
+   and passes `sub_start`. An alternation reserves its whole SPLIT chain here
+   in one call so the shift and fixup each run once for the whole group. */
 static void
-insert_insts(re_compiler *c, uint32_t pos, uint32_t count)
+insert_insts(re_compiler *c, uint32_t pos, uint32_t count, uint32_t fixup_from)
 {
   /* The alternation record is positions this does not adjust, so an insertion
      is the end of it; see the record in re_compiler. The alternation that
@@ -351,11 +366,21 @@ insert_insts(re_compiler *c, uint32_t pos, uint32_t count)
      read what it needs of the record before it inserts anything, so nothing
      that needs the record loses it here. */
   c->alt_count = 0;
-  for (uint32_t i = 0; i < count; i++) {
-    emit(c, RE_JMP, 0, 0);  /* grow array */
+  if (count > RE_MAX_CODE_LEN || c->code_len > RE_MAX_CODE_LEN - count) {
+    compile_error(c, "regexp too large");
   }
-  uint32_t len = c->code_len - count - pos;
-  memmove(&c->pat->code[pos + count], &c->pat->code[pos], sizeof(re_inst) * len);
+  uint32_t need = c->code_len + count;
+  if (need > c->code_capa) {
+    uint32_t capa = c->code_capa ? c->code_capa : 64;
+    while (capa < need) capa *= 2;
+    c->code_capa = capa;
+    c->pat->code = (re_inst*)mrb_realloc(c->mrb, c->pat->code, sizeof(re_inst) * capa);
+  }
+  uint32_t len = c->code_len - pos;
+  c->code_len = need;
+  if (len > 0) {
+    memmove(&c->pat->code[pos + count], &c->pat->code[pos], sizeof(re_inst) * len);
+  }
   for (uint32_t i = 0; i < count; i++) {
     c->pat->code[pos + i].op = RE_JMP;
     c->pat->code[pos + i].a = 0;
@@ -373,7 +398,7 @@ insert_insts(re_compiler *c, uint32_t pos, uint32_t count)
        lies ahead of it: leaving the end at `pos` puts the inserted
        instruction after the sub-pattern rather than inside it, which is what
        the quantifier wrapping the whole group wants. */
-  for (uint32_t i = 0; i < c->code_len; i++) {
+  for (uint32_t i = fixup_from; i < c->code_len; i++) {
     if (i >= pos && i < pos + count) continue;
     if (op_holds_code_index(c->pat->code[i].op) &&
         (c->pat->code[i].offset > pos || (c->pat->code[i].offset == pos && i >= pos + count))) {
@@ -382,14 +407,23 @@ insert_insts(re_compiler *c, uint32_t pos, uint32_t count)
   }
 }
 
+/* Insert one instruction at position `pos`, fixing code indices from
+   `fixup_from` onwards; see insert_insts(). */
+static void
+insert_inst_from(re_compiler *c, uint32_t pos, uint32_t fixup_from,
+                 uint8_t op, uint8_t a, uint32_t offset)
+{
+  insert_insts(c, pos, 1, fixup_from);
+  c->pat->code[pos].op = op;
+  c->pat->code[pos].a = a;
+  c->pat->code[pos].offset = offset;
+}
+
 /* Insert one instruction at position `pos`; see insert_insts(). */
 static void
 insert_inst(re_compiler *c, uint32_t pos, uint8_t op, uint8_t a, uint32_t offset)
 {
-  insert_insts(c, pos, 1);
-  c->pat->code[pos].op = op;
-  c->pat->code[pos].a = a;
-  c->pat->code[pos].offset = offset;
+  insert_inst_from(c, pos, pos + 1, op, a, offset);
 }
 
 static int
@@ -460,6 +494,8 @@ add_class(re_compiler *c)
     c->literal_capa = capa;
   }
   c->literal_cp[id].cp = 0;
+  c->literal_cp[id].next = 0;
+  c->literal_cp[id].dedup_next = 0;
   c->pat->num_classes = id + 1;
   return id;
 }
@@ -474,13 +510,97 @@ static void
 drop_class(re_compiler *c, uint16_t id)
 {
   mrb_assert(id + 1 == c->pat->num_classes);
-  mrb_free(c->mrb, c->pat->classes[id].ranges);
-  memset(&c->pat->classes[id], 0, sizeof(re_charclass));
+  if (c->pat->classes[id].ranges) {
+    mrb_free(c->mrb, c->pat->classes[id].ranges);
+    c->pat->classes[id].ranges = NULL;
+  }
   /* the newest class is its bucket's head */
   if (c->literal_cp[id].cp)
     c->literal_head[c->literal_cp[id].cp % RE_LITERAL_BUCKETS] = c->literal_cp[id].next;
   c->literal_cp[id].cp = 0;
+  c->literal_cp[id].next = 0;
+  c->literal_cp[id].dedup_next = 0;
   c->pat->num_classes = id;
+}
+
+static uint32_t
+class_hash(const re_charclass *cc)
+{
+  uint64_t w0, w1;
+  memcpy(&w0, cc->bitmap, 8);
+  memcpy(&w1, cc->bitmap + 8, 8);
+  uint64_t h = w0 ^ (w1 * 0x9e3779b97f4a7c15ULL);
+  uint64_t meta = ((uint64_t)cc->num_ranges << 1) | (uint64_t)(cc->utf8_any ? 1u : 0u);
+#ifdef RE_UNICODE_CTYPE
+  meta ^= ((uint64_t)cc->ctype_yes << 16) | ((uint64_t)cc->ctype_no << 32) |
+          ((uint64_t)cc->ctype_all << 48);
+  meta ^= ((uint64_t)cc->ctype_none << 8) ^ (cc->ctype_fold ? 0x100000000ULL : 0ULL);
+#endif
+  h ^= meta;
+  for (uint32_t i = 0; i < cc->num_ranges; i++) {
+    uint64_t r = ((uint64_t)cc->ranges[2 * i] << 32) | cc->ranges[2 * i + 1];
+    h ^= r;
+    h *= 0xbf58476d1ce4e5b9ULL;
+  }
+  h ^= h >> 30;
+  h *= 0xbf58476d1ce4e5b9ULL;
+  h ^= h >> 27;
+  h *= 0x94d049bb133111ebULL;
+  h ^= h >> 31;
+  return (uint32_t)h;
+}
+
+static mrb_bool
+class_equal(const re_charclass *a, const re_charclass *b)
+{
+  uint64_t a0, a1, b0, b1;
+  memcpy(&a0, a->bitmap, 8);
+  memcpy(&b0, b->bitmap, 8);
+  if (a0 != b0) return FALSE;
+  memcpy(&a1, a->bitmap + 8, 8);
+  memcpy(&b1, b->bitmap + 8, 8);
+  if (a1 != b1) return FALSE;
+  if (a->num_ranges != b->num_ranges) return FALSE;
+  if (!!a->utf8_any != !!b->utf8_any) return FALSE;
+#ifdef RE_UNICODE_CTYPE
+  if (a->ctype_yes != b->ctype_yes ||
+      a->ctype_no != b->ctype_no ||
+      a->ctype_all != b->ctype_all ||
+      a->ctype_none != b->ctype_none ||
+      !!a->ctype_fold != !!b->ctype_fold) {
+    return FALSE;
+  }
+#endif
+  if (a->num_ranges > 0 &&
+      memcmp(a->ranges, b->ranges, sizeof(uint32_t) * 2 * (size_t)a->num_ranges) != 0) {
+    return FALSE;
+  }
+  return TRUE;
+}
+
+/* Reuse an identical already-committed class if one exists in the pattern,
+   dropping the newly finished top-of-table class `id` on a hit; otherwise
+   record `id` in the dedup table so later classes can share it. */
+static uint16_t
+dedup_class(re_compiler *c, uint16_t id)
+{
+  const re_charclass *cc = &c->pat->classes[id];
+  uint32_t h = class_hash(cc);
+  uint16_t *head = &c->class_head[h & (RE_CLASS_DEDUP_BUCKETS - 1)];
+
+  int probes = 0;
+  for (uint16_t e = *head; e && probes < 32; e = c->literal_cp[e - 1].dedup_next, probes++) {
+    uint16_t existing = (uint16_t)(e - 1);
+    if (class_equal(&c->pat->classes[existing], cc)) {
+      mrb_assert(existing < id);
+      mrb_assert(c->literal_cp[id].cp == 0);
+      drop_class(c, id);
+      return existing;
+    }
+  }
+  c->literal_cp[id].dedup_next = *head;
+  *head = (uint16_t)(id + 1);
+  return id;
 }
 
 /* The class a /i literal for `cp` compiles to, whether it exists yet or not.
@@ -703,66 +823,104 @@ class_fold_add(void *user, uint32_t lo, uint32_t hi)
 }
 #endif
 
+/* Unified ASCII bitmap (and Unicode ctype) table shared by POSIX bracket
+   classes, \p{...} POSIX properties, and shorthand escapes (\d/\w/\s/\h and
+   their negated forms \D/\W/\S/\H). The first four entries match the four
+   shorthands so class_add_shorthand() indexes this table directly. */
+enum {
+  RE_POSIX_DIGIT,
+  RE_POSIX_WORD,
+  RE_POSIX_SPACE,
+  RE_POSIX_XDIGIT,
+  RE_POSIX_ALPHA,
+  RE_POSIX_ALNUM,
+  RE_POSIX_UPPER,
+  RE_POSIX_LOWER,
+  RE_POSIX_BLANK,
+  RE_POSIX_CNTRL,
+  RE_POSIX_PRINT,
+  RE_POSIX_GRAPH,
+  RE_POSIX_ASCII,
+  RE_POSIX_PUNCT,
+  RE_POSIX_COUNT
+};
+
+typedef struct {
+  uint8_t bits[RE_CLASS_BITMAP_SIZE];
+#ifdef RE_UNICODE_CTYPE
+  uint16_t ctype;
+#endif
+} re_posix_entry;
+
+#ifdef RE_UNICODE_CTYPE
+# define RE_POSIX_ROW(ct, ...) { { __VA_ARGS__ }, ct }
+#else
+# define RE_POSIX_ROW(ct, ...) { { __VA_ARGS__ } }
+#endif
+
+static const re_posix_entry re_posix_table[RE_POSIX_COUNT] = {
+  /* digit  */ RE_POSIX_ROW(RE_CTYPE_DIGIT, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+  /* word   */ RE_POSIX_ROW(RE_CTYPE_WORD,  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x03, 0xfe, 0xff, 0xff, 0x87, 0xfe, 0xff, 0xff, 0x07),
+  /* space  */ RE_POSIX_ROW(RE_CTYPE_SPACE, 0x00, 0x3e, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+  /* xdigit */ RE_POSIX_ROW(0,              0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x03, 0x7e, 0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x00),
+  /* alpha  */ RE_POSIX_ROW(RE_CTYPE_ALPHA, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff, 0xff, 0x07, 0xfe, 0xff, 0xff, 0x07),
+  /* alnum  */ RE_POSIX_ROW(RE_CTYPE_ALNUM, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0x03, 0xfe, 0xff, 0xff, 0x07, 0xfe, 0xff, 0xff, 0x07),
+  /* upper  */ RE_POSIX_ROW(RE_CTYPE_UPPER, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff, 0xff, 0x07, 0x00, 0x00, 0x00, 0x00),
+  /* lower  */ RE_POSIX_ROW(RE_CTYPE_LOWER, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff, 0xff, 0x07),
+  /* blank  */ RE_POSIX_ROW(RE_CTYPE_BLANK, 0x00, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+  /* cntrl  */ RE_POSIX_ROW(RE_CTYPE_CNTRL, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80),
+  /* print  */ RE_POSIX_ROW(RE_CTYPE_PRINT, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f),
+  /* graph  */ RE_POSIX_ROW(RE_CTYPE_GRAPH, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f),
+  /* ascii  */ RE_POSIX_ROW(0,              0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff),
+  /* punct  */ RE_POSIX_ROW(RE_CTYPE_PUNCT, 0x00, 0x00, 0x00, 0x00, 0xfe, 0xff, 0x00, 0xfc, 0x01, 0x00, 0x00, 0xf8, 0x01, 0x00, 0x00, 0x78)
+};
+
+#undef RE_POSIX_ROW
+
+/* Look up a POSIX class name in the packed name table matching re_posix_table[].
+   Returns the RE_POSIX_* index, or -1 if unknown. */
+static int
+posix_class_find(const char *name, size_t len)
+{
+  static const char names[] =
+    "digit\0word\0space\0xdigit\0alpha\0alnum\0upper\0"
+    "lower\0blank\0cntrl\0print\0graph\0ascii\0punct";
+  const char *p = names;
+  for (int i = 0; i < RE_POSIX_COUNT; i++) {
+    size_t n = strlen(p);
+    if (n == len && memcmp(name, p, len) == 0) return i;
+    p += n + 1;
+  }
+  return -1;
+}
+
+/* The slot of shorthand `\ch` -- its re_posix_table[] index times two, plus
+   one for the negated uppercase form -- or -1 when `ch` names none. */
+static int
+shorthand_slot(int ch)
+{
+  int idx;
+  switch (ch | 0x20) {
+  case 'd': idx = RE_POSIX_DIGIT; break;
+  case 'w': idx = RE_POSIX_WORD; break;
+  case 's': idx = RE_POSIX_SPACE; break;
+  case 'h': idx = RE_POSIX_XDIGIT; break;
+  default: return -1;
+  }
+  return idx * 2 + (ch < 'a');
+}
+
 static void
 class_add_shorthand(re_charclass *cc, int ch)
 {
-  switch (ch) {
-  case 'd':
-    class_set_range(cc, '0', '9');
-    break;
-  case 'D':
-    class_set_range(cc, 0, '0'-1);
-    class_set_range(cc, '9'+1, 127);
-    cc->utf8_any = TRUE;
-    break;
-  case 'w':
-    class_set_range(cc, 'a', 'z');
-    class_set_range(cc, 'A', 'Z');
-    class_set_range(cc, '0', '9');
-    class_set_bit(cc, '_');
-    break;
-  case 'W':
-    for (int i = 0; i < 128; i++) {
-      if (!mrb_re_is_word_char(i)) class_set_bit(cc, (uint8_t)i);
-    }
-    cc->utf8_any = TRUE;
-    break;
-  case 's':
-    class_set_bit(cc, ' ');
-    class_set_bit(cc, '\t');
-    class_set_bit(cc, '\n');
-    class_set_bit(cc, '\r');
-    class_set_bit(cc, '\f');
-    class_set_bit(cc, '\v');
-    break;
-  case 'S':
-    for (int i = 0; i < 128; i++) {
-      if (i != ' ' && i != '\t' && i != '\n' && i != '\r' && i != '\f' && i != '\v')
-        class_set_bit(cc, (uint8_t)i);
-    }
-    cc->utf8_any = TRUE;
-    break;
-  case 'h':
-    /* hex digit: [0-9a-fA-F] */
-    class_set_range(cc, '0', '9');
-    class_set_range(cc, 'a', 'f');
-    class_set_range(cc, 'A', 'F');
-    break;
-  case 'H':
-    /* non-hex-digit: complement of [0-9a-fA-F]. Built as an explicit
-       positive set so the top-level dispatcher can emit it as RE_CLASS
-       and the `[...]` path can add it directly -- both contexts need the
-       complement bits present (the uppercase->RE_NCLASS auto-route used
-       by \D/\W/\S is deliberately bypassed for \H). */
-    for (int i = 0; i < 128; i++) {
-      mrb_bool is_hex = (i >= '0' && i <= '9') ||
-                        (i >= 'a' && i <= 'f') ||
-                        (i >= 'A' && i <= 'F');
-      if (!is_hex) class_set_bit(cc, (uint8_t)i);
-    }
-    cc->utf8_any = TRUE;
-    break;
+  int slot = shorthand_slot(ch);
+  if (slot < 0) return;
+  mrb_bool neg = slot & 1;
+  const uint8_t *bm = re_posix_table[slot >> 1].bits;
+  for (int i = 0; i < RE_CLASS_BITMAP_SIZE; i++) {
+    cc->bitmap[i] |= neg ? (uint8_t)~bm[i] : bm[i];
   }
+  if (neg) cc->utf8_any = TRUE;
 }
 
 /* Everything `src` holds joins `dst`. class_match() reads a class as one OR
@@ -1102,60 +1260,6 @@ utf8_lead_byte(uint32_t cp)
   return 0xF0 | (cp >> 18);
 }
 
-/* Set ASCII bits for a POSIX class name (e.g. "alpha") into a 128-bit map.
-   Returns FALSE for an unknown name. What the name holds above ASCII is
-   answered separately, by the re_ctype bit written to *ctype: a build with
-   the table reads the rest of the type off it, and one without has ASCII and
-   nothing more, like this gem's \w/\d shorthands, so it writes nothing there
-   and the caller does not read. [:xdigit:] and [:ascii:] are sets ASCII
-   defines, so they hold nothing above it on any build and have no bit.
-
-   *ascii_set is TRUE for a name whose ASCII set is one ASCII defines, [:word:]
-   and [:ascii:], as opposed to one ASCII merely bounds here; the distinction
-   is what compile_charclass() folds by. */
-static mrb_bool
-posix_class_bits(uint8_t *bits, const char *name, size_t len, mrb_bool *ascii_set,
-                 uint16_t *ctype)
-{
-#define NAME_IS(s) (len == sizeof(s) - 1 && memcmp(name, s, len) == 0)
-#define BSET(ch)   (bits[(ch) >> 3] |= (uint8_t)(1u << ((ch) & 7)))
-#define BRANGE(lo, hi) do { for (int i = (lo); i <= (hi); i++) BSET(i); } while (0)
-#ifdef RE_UNICODE_CTYPE
-#define TYPE(t)    (*ctype = (t))
-#else
-#define TYPE(t)    ((void)0)
-#endif
-  *ascii_set = NAME_IS("word") || NAME_IS("ascii");
-  TYPE(0);
-  if (NAME_IS("alpha")) { BRANGE('a','z'); BRANGE('A','Z'); TYPE(RE_CTYPE_ALPHA); }
-  else if (NAME_IS("digit")) { BRANGE('0','9'); TYPE(RE_CTYPE_DIGIT); }
-  else if (NAME_IS("alnum")) { BRANGE('a','z'); BRANGE('A','Z'); BRANGE('0','9'); TYPE(RE_CTYPE_ALNUM); }
-  else if (NAME_IS("upper")) { BRANGE('A','Z'); TYPE(RE_CTYPE_UPPER); }
-  else if (NAME_IS("lower")) { BRANGE('a','z'); TYPE(RE_CTYPE_LOWER); }
-  else if (NAME_IS("space")) { BSET(' '); BRANGE('\t','\r'); TYPE(RE_CTYPE_SPACE); }
-  else if (NAME_IS("blank")) { BSET(' '); BSET('\t'); TYPE(RE_CTYPE_BLANK); }
-  else if (NAME_IS("xdigit")) { BRANGE('0','9'); BRANGE('a','f'); BRANGE('A','F'); }
-  else if (NAME_IS("word")) { BRANGE('a','z'); BRANGE('A','Z'); BRANGE('0','9'); BSET('_'); TYPE(RE_CTYPE_WORD); }
-  else if (NAME_IS("cntrl")) { BRANGE(0, 0x1f); BSET(0x7f); TYPE(RE_CTYPE_CNTRL); }
-  else if (NAME_IS("print")) { BRANGE(0x20, 0x7e); TYPE(RE_CTYPE_PRINT); }
-  else if (NAME_IS("graph")) { BRANGE(0x21, 0x7e); TYPE(RE_CTYPE_GRAPH); }
-  else if (NAME_IS("ascii")) { BRANGE(0, 0x7f); }
-  else if (NAME_IS("punct")) {
-    for (int i = 0x21; i <= 0x7e; i++) {
-      mrb_bool alnum = (i >= 'a' && i <= 'z') || (i >= 'A' && i <= 'Z') ||
-                       (i >= '0' && i <= '9');
-      if (!alnum) BSET(i);
-    }
-    TYPE(RE_CTYPE_PUNCT);
-  }
-  else return FALSE;
-  return TRUE;
-#undef NAME_IS
-#undef BSET
-#undef BRANGE
-#undef TYPE
-}
-
 /* Value of one hex digit, or -1 for anything else (including the -1 that
    peek() returns at the end of the pattern). */
 static int
@@ -1193,13 +1297,14 @@ parse_control_escape(re_compiler *c)
 }
 
 /* A byte past ASCII that an escape spells (`\xFF`, `\377`) in a //n pattern
-   makes the pattern BINARY, as it does to CRuby: /\xFF/n is ASCII-8BIT and
-   fixed, /\x41/n stays US-ASCII. Returns the byte. */
+   fixes the pattern to BINARY, as it does in CRuby: /\xFF/n is ASCII-8BIT,
+   where /\x41/n stays US-ASCII. Answers the byte. */
 static int
 note_escaped_byte(re_compiler *c, int val)
 {
-  if (val >= 0x80 && !c->synthetic && (c->orig_flags & RE_FLAG_NOENCODING))
+  if (val >= 0x80 && !c->synthetic && (c->orig_flags & RE_FLAG_NOENCODING)) {
     c->pat->flags |= RE_FLAG_FIXEDENCODING;
+  }
   return val;
 }
 
@@ -1284,6 +1389,8 @@ check_unicode_cp(re_compiler *c, uint32_t cp)
   if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
     compile_error(c, "invalid Unicode range");
   }
+  /* A character past ASCII fixes the pattern to UTF-8, which a //n pattern
+     cannot be, as CRuby answers both. */
   if (cp >= 0x80 && !c->synthetic) {
     if (c->orig_flags & (RE_FLAG_NOENCODING | RE_FLAG_ENC_EUCJP | RE_FLAG_ENC_SJIS)) {
       compile_error(c, "incompatible character encoding");
@@ -1485,36 +1592,26 @@ static mrb_bool
 at_shorthand_class(const char *src, const char *end)
 {
   if (*src != '\\' || src + 1 >= end) return FALSE;
-  switch (src[1]) {
-  case 'd': case 'D': case 'w': case 'W':
-  case 's': case 'S': case 'h': case 'H':
-    return TRUE;
-  default:
-    return FALSE;
-  }
+  return shorthand_slot((uint8_t)src[1]) >= 0;
 }
 
-/* Put the POSIX type `name` into the operand being read, or its complement
-   where `neg` says so: the members of [:name:] or [:^name:]. The ASCII of a
-   set ASCII defines goes to `ascii_set` rather than into the class; see
-   compile_charclass(). `drop`, where given, is ASCII the type is to hold
-   without, taken out before any complement is. FALSE where there is no type
-   of that name. */
-static mrb_bool
-class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
-                const char *name, size_t len, mrb_bool neg, const char *drop)
+/* Put the POSIX type `idx` (from re_posix_table[]) into the operand being read,
+   or its complement where `neg` says so: the members of [:name:] or [:^name:].
+   The ASCII of a set ASCII defines ([:word:] and [:ascii:]) goes to `ascii_set`
+   rather than into the class; see compile_charclass(). `drop`, where given, is
+   ASCII the type is to hold without, taken out before any complement is. */
+static void
+class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
+                    int idx, mrb_bool neg, const char *drop)
 {
-  uint8_t bits[16] = {0};
-  mrb_bool by_ascii;
-  uint16_t ctype;
-  if (!posix_class_bits(bits, name, len, &by_ascii, &ctype)) return FALSE;
+  uint8_t bits[RE_CLASS_BITMAP_SIZE];
+  memcpy(bits, re_posix_table[idx].bits, RE_CLASS_BITMAP_SIZE);
   for (; drop && *drop; drop++) {
     bits[(uint8_t)*drop >> 3] &= (uint8_t)~(1u << (*drop & 7));
   }
-  re_charclass *dst = by_ascii ? ascii_set : cc;
-  for (int i = 0; i < 128; i++) {
-    mrb_bool in = (bits[i >> 3] >> (i & 7)) & 1;
-    if (in != neg) class_set_bit(dst, (uint8_t)i);
+  re_charclass *dst = (idx == RE_POSIX_WORD || idx == RE_POSIX_ASCII) ? ascii_set : cc;
+  for (int i = 0; i < RE_CLASS_BITMAP_SIZE; i++) {
+    dst->bitmap[i] |= neg ? (uint8_t)~bits[i] : bits[i];
   }
   /* Above ASCII a type is read off the table at match time, in either
      polarity. A set ASCII defines holds nothing there, so its negation
@@ -1522,6 +1619,7 @@ class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
      and every byte that is no character. Without the table, every
      bracket is such a set. */
 #ifdef RE_UNICODE_CTYPE
+  uint16_t ctype = re_posix_table[idx].ctype;
   if (ctype) {
     /* The bracket joins as a union, which is another type the class
        admits, and a class already holding an intersection of brackets
@@ -1537,7 +1635,6 @@ class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
   (void)c;
   if (neg) dst->utf8_any = TRUE;
 #endif
-  return TRUE;
 }
 
 /* ---- character properties ------------------------------------------------
@@ -1554,63 +1651,52 @@ class_add_posix(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 
 enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
 
-/* The POSIX names, as [:name:] spells them and as a property name normalizes
-   to: \p{Alpha} is [[:alpha:]] and \p{XDigit} [[:xdigit:]]. */
-static const char *const prop_posix_names[] = {
-  "alpha", "alnum", "word", "space", "upper", "lower", "digit",
-  "punct", "graph", "print", "blank", "cntrl", "xdigit", "ascii",
-};
-
 #ifdef RE_UNICODE_CTYPE
-/* The long names of the general categories, normalized, with the short ones
-   each stands for: \p{Letter} is \p{L} and \p{Uppercase_Letter} \p{Lu}.
-   LC, a cased letter, has no category of its own and is the three it lists.
-   CRuby reads all of these. Digit, Cntrl and Punct are long names too, but
-   the POSIX names come first and hold the same characters. */
-static const struct {
-  const char *name;
-  char codes[3][3];
-} prop_gc_long_names[] = {
-  {"lc", {"Lu", "Ll", "Lt"}},
-  {"casedletter", {"Lu", "Ll", "Lt"}},
-  {"letter", {"L"}},
-  {"uppercaseletter", {"Lu"}},
-  {"lowercaseletter", {"Ll"}},
-  {"titlecaseletter", {"Lt"}},
-  {"modifierletter", {"Lm"}},
-  {"otherletter", {"Lo"}},
-  {"mark", {"M"}},
-  {"combiningmark", {"M"}},
-  {"nonspacingmark", {"Mn"}},
-  {"spacingmark", {"Mc"}},
-  {"enclosingmark", {"Me"}},
-  {"number", {"N"}},
-  {"decimalnumber", {"Nd"}},
-  {"letternumber", {"Nl"}},
-  {"othernumber", {"No"}},
-  {"punctuation", {"P"}},
-  {"connectorpunctuation", {"Pc"}},
-  {"dashpunctuation", {"Pd"}},
-  {"openpunctuation", {"Ps"}},
-  {"closepunctuation", {"Pe"}},
-  {"initialpunctuation", {"Pi"}},
-  {"finalpunctuation", {"Pf"}},
-  {"otherpunctuation", {"Po"}},
-  {"symbol", {"S"}},
-  {"mathsymbol", {"Sm"}},
-  {"currencysymbol", {"Sc"}},
-  {"modifiersymbol", {"Sk"}},
-  {"othersymbol", {"So"}},
-  {"separator", {"Z"}},
-  {"spaceseparator", {"Zs"}},
-  {"lineseparator", {"Zl"}},
-  {"paragraphseparator", {"Zp"}},
-  {"other", {"C"}},
-  {"control", {"Cc"}},
-  {"format", {"Cf"}},
-  {"privateuse", {"Co"}},
-  {"surrogate", {"Cs"}},
-  {"unassigned", {"Cn"}},
+/* Look up `norm` in a flat NUL-separated string table (terminated by an empty
+   entry), returning its 0-based index or -1 if absent. */
+static int
+prop_find_name(const char *table, const char *norm)
+{
+  const char *p = table;
+  for (int i = 0; *p; i++) {
+    if (strcmp(norm, p) == 0) return i;
+    p += strlen(p) + 1;
+  }
+  return -1;
+}
+
+/* The long names of the general categories, normalized, paired with the
+   precomputed category bitmask each stands for: \p{Letter} is \p{L} and
+   \p{Uppercase_Letter} \p{Lu}. LC, a cased letter, has no category of its own
+   and is Lu|Ll|Lt. CRuby reads all of these. Digit, Cntrl and Punct are long
+   names too, but the POSIX names come first and hold the same characters. */
+static const char prop_gc_long_names[] =
+  "lc\0casedletter\0"
+  "letter\0uppercaseletter\0lowercaseletter\0titlecaseletter\0"
+  "modifierletter\0otherletter\0"
+  "mark\0combiningmark\0nonspacingmark\0spacingmark\0enclosingmark\0"
+  "number\0decimalnumber\0letternumber\0othernumber\0"
+  "punctuation\0connectorpunctuation\0dashpunctuation\0openpunctuation\0"
+  "closepunctuation\0initialpunctuation\0finalpunctuation\0otherpunctuation\0"
+  "symbol\0mathsymbol\0currencysymbol\0modifiersymbol\0othersymbol\0"
+  "separator\0spaceseparator\0lineseparator\0paragraphseparator\0"
+  "other\0control\0format\0privateuse\0surrogate\0unassigned\0";
+
+static const uint32_t prop_gc_long_masks[40] = {
+  0x00000007u, 0x00000007u, /* lc, casedletter (Lu|Ll|Lt) */
+  0x0000001Fu, (uint32_t)1 << 0, (uint32_t)1 << 1, (uint32_t)1 << 2,
+  (uint32_t)1 << 3, (uint32_t)1 << 4, /* L, Lu..Lo */
+  0x000000E0u, 0x000000E0u, (uint32_t)1 << 5, (uint32_t)1 << 6,
+  (uint32_t)1 << 7, /* M, Mn..Me */
+  0x00000700u, (uint32_t)1 << 8, (uint32_t)1 << 9, (uint32_t)1 << 10, /* N, Nd..No */
+  0x0003F800u, (uint32_t)1 << 11, (uint32_t)1 << 12, (uint32_t)1 << 13,
+  (uint32_t)1 << 14, (uint32_t)1 << 15, (uint32_t)1 << 16,
+  (uint32_t)1 << 17, /* P, Pc..Po */
+  0x003C0000u, (uint32_t)1 << 18, (uint32_t)1 << 19, (uint32_t)1 << 20,
+  (uint32_t)1 << 21, /* S, Sm..So */
+  0x01C00000u, (uint32_t)1 << 22, (uint32_t)1 << 23, (uint32_t)1 << 24, /* Z, Zs..Zp */
+  0x3E000000u, (uint32_t)1 << 25, (uint32_t)1 << 26, (uint32_t)1 << 27,
+  (uint32_t)1 << 28, (uint32_t)1 << 29, /* C, Cc..Cn */
 };
 
 /* The categories the short name `code`, `n` letters long and in either case,
@@ -1620,48 +1706,26 @@ prop_gc_mask(const char *code, size_t n)
 {
   uint32_t m = 0;
   for (int i = 0; i < RE_PROP_GC_COUNT; i++) {
-    const char *gc = re_prop_gc_names[i];
+    const char *gc = &re_prop_gc_names[i * 2];
     if ((gc[0] | 32) == (code[0] | 32) && (n == 1 || gc[1] == (code[1] | 32))) {
       m |= (uint32_t)1 << i;
     }
   }
   return m;
 }
-
-/* The binary properties that are one run of codepoints, by their normalized
-   names: \p{RI} (Regional_Indicator), the flags' letters. */
-static const struct {
-  const char *name;
-  uint32_t lo, hi;
-} prop_range_names[] = {
-  {"ri", 0x1F1E6, 0x1F1FF},
-  {"regionalindicator", 0x1F1E6, 0x1F1FF},
-};
-
-/* TRUE where `raw`, normalized, is `norm`. */
-static mrb_bool
-prop_name_is(const char *norm, const char *raw)
-{
-  for (; *raw; raw++) {
-    char ch = *raw;
-    if (ch == '_') continue;
-    if (ch >= 'A' && ch <= 'Z') ch += 32;
-    if (*norm++ != ch) return FALSE;
-  }
-  return *norm == '\0';
-}
 #endif
 
-/* What the property `name` is, with its name normalized into `norm`: CRuby
-   reads one without regard to case or to '_', '-' and ' ', and so does this.
-   For a category the members are `*want` as a mask of the categories it
-   holds, a letter standing for every category it begins and a long name for
-   the ones prop_gc_long_names lists; for an emoji property they are its
-   bit, for a property of one run its row in prop_range_names, and for a
-   script its number in re_script.h, by its long name or a short one. */
+/* What the property `name` is: CRuby reads one without regard to case or to
+   '_', '-' and ' ', and so does this. For a category the members are `*want`
+   as a mask of the categories it holds, a letter standing for every category
+   it begins and a long name for the ones prop_gc_long_names lists; for an
+   emoji property they are its bit, for Regional_Indicator RE_PROP_RANGE, and
+   for a script its number in re_script.h, by its long name or a 4-character
+   short one. */
 static int
-prop_lookup(const char *name, size_t len, char *norm, uint32_t *want)
+prop_lookup(const char *name, size_t len, uint32_t *want)
 {
+  char norm[RE_PROP_NAME_MAX + 1];
   size_t n = 0;
   for (size_t i = 0; i < len; i++) {
     char ch = name[i];
@@ -1670,8 +1734,10 @@ prop_lookup(const char *name, size_t len, char *norm, uint32_t *want)
     norm[n++] = (ch >= 'A' && ch <= 'Z') ? (char)(ch + 32) : ch;
   }
   norm[n] = '\0';
-  for (size_t i = 0; i < sizeof(prop_posix_names) / sizeof(prop_posix_names[0]); i++) {
-    if (strcmp(norm, prop_posix_names[i]) == 0) return RE_PROP_POSIX;
+  int posix_idx = posix_class_find(norm, n);
+  if (posix_idx >= 0) {
+    *want = (uint32_t)posix_idx;
+    return RE_PROP_POSIX;
   }
 #ifdef RE_UNICODE_CTYPE
   if (n == 1 || n == 2) {
@@ -1681,42 +1747,32 @@ prop_lookup(const char *name, size_t len, char *norm, uint32_t *want)
       return RE_PROP_GC;
     }
   }
-  for (size_t i = 0; i < sizeof(prop_gc_long_names) / sizeof(prop_gc_long_names[0]); i++) {
-    if (strcmp(norm, prop_gc_long_names[i].name) != 0) continue;
-    uint32_t m = 0;
-    for (int j = 0; j < 3 && prop_gc_long_names[i].codes[j][0]; j++) {
-      const char *code = prop_gc_long_names[i].codes[j];
-      m |= prop_gc_mask(code, strlen(code));
-    }
-    *want = m;
+  int idx = prop_find_name(prop_gc_long_names, norm);
+  if (idx >= 0) {
+    *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
-  for (int i = 0; i < RE_PROP_EMOJI_COUNT; i++) {
-    if (prop_name_is(norm, re_prop_emoji_names[i])) {
-      *want = (uint32_t)1 << i;
-      return RE_PROP_EMOJI;
+  idx = prop_find_name(re_prop_emoji_names, norm);
+  if (idx >= 0) {
+    *want = (uint32_t)1 << idx;
+    return RE_PROP_EMOJI;
+  }
+  if (strcmp(norm, "ri") == 0 || strcmp(norm, "regionalindicator") == 0) {
+    return RE_PROP_RANGE;
+  }
+  idx = prop_find_name(re_script_names, norm);
+  if (idx >= 0) {
+    *want = (uint32_t)idx;
+    return RE_PROP_SCRIPT;
+  }
+  if (n == RE_SCRIPT_ALIAS_LEN) {
+    for (size_t i = 0; i < RE_SCRIPT_ALIAS_COUNT; i++) {
+      if (memcmp(norm, re_script_aliases[i].name, RE_SCRIPT_ALIAS_LEN) == 0) {
+        *want = re_script_aliases[i].script;
+        return RE_PROP_SCRIPT;
+      }
     }
   }
-  for (size_t i = 0; i < sizeof(prop_range_names) / sizeof(prop_range_names[0]); i++) {
-    if (strcmp(norm, prop_range_names[i].name) == 0) {
-      *want = (uint32_t)i;
-      return RE_PROP_RANGE;
-    }
-  }
-  for (int i = 0; i < RE_SCRIPT_COUNT; i++) {
-    if (strcmp(norm, re_script_names[i]) == 0) {
-      *want = (uint32_t)i;
-      return RE_PROP_SCRIPT;
-    }
-  }
-  for (size_t i = 0; i < RE_SCRIPT_ALIAS_COUNT; i++) {
-    if (strcmp(norm, re_script_aliases[i].name) == 0) {
-      *want = re_script_aliases[i].script;
-      return RE_PROP_SCRIPT;
-    }
-  }
-#else
-  (void)want;
 #endif
   return RE_PROP_NONE;
 }
@@ -1741,34 +1797,54 @@ class_add_span(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi)
   class_add_range(c, cc, lo, hi);
 }
 
-/* The runs of one of re_prop.h's tables that `want` admits join the class.
-   A run's value is one category where `set` is FALSE, which `want` holds as a
-   bit, and a set of properties where it is TRUE, any of which will do. The
-   runs ascend, so every range lands at the end of the list. */
+/* Decode packed byte runs from re_prop.h or re_script.h and add the runs
+   admitted by `want` to `cc`. Each run starts with one byte holding the value
+   in its low `bits` bits and (when bits < 8) an inline length in the high bits;
+   inline length 0 (always for bits == 8) is followed by a ULEB128 length.
+   For RE_PROP_GC, values 30/31 encode alternating Lu/Ll and Ll/Lu runs. */
 static void
-class_add_runs(re_compiler *c, re_charclass *cc, const uint32_t *runs, size_t count,
-               int bits, uint32_t want, mrb_bool set)
+class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
+                      size_t size, int bits, uint32_t want, int kind)
 {
-  for (size_t i = 0; i < count; i++) {
-    uint32_t v = runs[i] & (((uint32_t)1 << bits) - 1);
-    if (set ? (v & want) == 0 : ((want >> v) & 1) == 0) continue;
-    uint32_t lo = runs[i] >> bits;
-    uint32_t hi = i + 1 < count ? (runs[i + 1] >> bits) - 1 : 0x10FFFF;
-    class_add_span(c, cc, lo, hi);
-  }
-}
+  const uint8_t *p = runs;
+  const uint8_t *end = runs + size;
+  uint32_t cp = 0;
+  uint32_t vmask = ((uint32_t)1 << bits) - 1;
 
-/* The runs of the script `script` join the class. A script's number is a
-   value rather than a bit, there being more scripts than a mask holds. */
-static void
-class_add_script(re_compiler *c, re_charclass *cc, uint32_t script)
-{
-  const uint32_t mask = ((uint32_t)1 << RE_SCRIPT_BITS) - 1;
-  for (size_t i = 0; i < RE_SCRIPT_RUN_COUNT; i++) {
-    if ((re_script_runs[i] & mask) != script) continue;
-    uint32_t lo = re_script_runs[i] >> RE_SCRIPT_BITS;
-    uint32_t hi = i + 1 < RE_SCRIPT_RUN_COUNT ? (re_script_runs[i + 1] >> RE_SCRIPT_BITS) - 1 : 0x10FFFF;
-    class_add_span(c, cc, lo, hi);
+  while (p < end) {
+    uint8_t b = *p++;
+    uint32_t v = b & vmask;
+    uint32_t len = bits < 8 ? (uint32_t)(b >> bits) : 0;
+    if (len == 0) {
+      uint32_t shift = 0;
+      for (;;) {
+        uint8_t u = *p++;
+        len |= (uint32_t)(u & 0x7f) << shift;
+        if ((u & 0x80) == 0) break;
+        shift += 7;
+      }
+    }
+    uint32_t lo = cp;
+    uint32_t hi = cp + len - 1;
+    cp += len;
+
+    if (kind == RE_PROP_GC && v >= RE_PROP_GC_COUNT) {
+      uint32_t pair = want & 3;
+      if (pair == 3) {
+        class_add_span(c, cc, lo, hi);
+      }
+      else if (pair != 0) {
+        uint32_t first = lo + (((pair >> (v - RE_PROP_GC_COUNT)) & 1) ? 0 : 1);
+        for (uint32_t ch = first; ch <= hi; ch += 2) {
+          class_add_span(c, cc, ch, ch);
+        }
+      }
+      continue;
+    }
+    mrb_bool hit = kind == RE_PROP_SCRIPT ? (v == want)
+                 : kind == RE_PROP_EMOJI  ? ((v & want) != 0)
+                                          : (((want >> v) & 1) != 0);
+    if (hit) class_add_span(c, cc, lo, hi);
   }
 }
 #endif
@@ -1785,10 +1861,12 @@ class_add_script(re_compiler *c, re_charclass *cc, uint32_t script)
    \P{Lu} under /i reject every cased letter, as it does in CRuby, where
    [\P{Lu}] under /i closes the complement and accepts them all.
 
-   A category, an emoji property or a script is spelled out in a class of its own, added
-   to the table for the time it takes, so that an error or a refused
-   allocation leaves nothing the pattern's release would not find. That can
-   move the table: a caller holding a pointer into it takes it again. */
+   A negated category, emoji property or script inside a bracket class is
+   spelled out in a temporary class of its own, added to the table for the time
+   it takes so that an error or a refused allocation leaves nothing the
+   pattern's release would not find, then complemented and unioned into `id`.
+   That can move the table: a caller holding a pointer into it takes it again.
+   A positive property populates `id` directly. */
 static void
 class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
                    mrb_bool *negated)
@@ -1809,37 +1887,39 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     neg = FALSE;
   }
 
-  char norm[RE_PROP_NAME_MAX + 1];
   uint32_t want = 0;
-  int kind = prop_lookup(name, len, norm, &want);
+  int kind = prop_lookup(name, len, &want);
   if (kind == RE_PROP_POSIX) {
     /* \p{Punct} is the punctuation categories, where [[:punct:]] holds the
        ASCII symbols as well, in CRuby as here. Above ASCII the two agree. */
-    const char *drop = strcmp(norm, "punct") == 0 ? "$+<=>^`|~" : NULL;
-    class_add_posix(c, &c->pat->classes[id], ascii_set, norm, strlen(norm), neg, drop);
+    const char *drop = (want == RE_POSIX_PUNCT) ? "$+<=>^`|~" : NULL;
+    class_add_posix_idx(c, &c->pat->classes[id], ascii_set, (int)want, neg, drop);
     return;
   }
 #ifdef RE_UNICODE_CTYPE
   if (kind != RE_PROP_NONE) {
-    uint16_t tmp = add_class(c);
+    uint16_t tmp = neg ? add_class(c) : id;
     re_charclass *set = &c->pat->classes[tmp];
     if (kind == RE_PROP_GC) {
-      class_add_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_COUNT,
-                     RE_PROP_GC_BITS, want, FALSE);
+      class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
+                            RE_PROP_GC_BITS, want, RE_PROP_GC);
     }
     else if (kind == RE_PROP_RANGE) {
-      class_add_range(c, set, prop_range_names[want].lo, prop_range_names[want].hi);
+      class_add_range(c, set, 0x1F1E6, 0x1F1FF);
     }
     else if (kind == RE_PROP_SCRIPT) {
-      class_add_script(c, set, want);
+      class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,
+                            RE_SCRIPT_BITS, want, RE_PROP_SCRIPT);
     }
     else {
-      class_add_runs(c, set, re_prop_emoji_runs, RE_PROP_EMOJI_RUN_COUNT,
-                     RE_PROP_EMOJI_BITS, want, TRUE);
+      class_add_packed_runs(c, set, re_prop_emoji_runs, RE_PROP_EMOJI_RUN_SIZE,
+                            RE_PROP_EMOJI_BITS, want, RE_PROP_EMOJI);
     }
-    if (neg) class_complement(c, set);
-    class_union(c, &c->pat->classes[id], set);
-    drop_class(c, tmp);
+    if (neg) {
+      class_complement(c, set);
+      class_union(c, &c->pat->classes[id], set);
+      drop_class(c, tmp);
+    }
     return;
   }
 #endif
@@ -2020,9 +2100,11 @@ parse_class_operand(re_compiler *c, re_class_level *lv)
       const char *name = c->p;
       while (peek(c) >= 0 && peek(c) != ':' && peek(c) != ']') next_char(c);
       if (peek(c) == ':' && c->p + 1 < c->src_end && c->p[1] == ']') {
-        if (!class_add_posix(c, cc, ascii_set, name, (size_t)(c->p - name), neg, NULL)) {
+        int idx = posix_class_find(name, (size_t)(c->p - name));
+        if (idx < 0) {
           compile_error(c, "invalid POSIX bracket type");
         }
+        class_add_posix_idx(c, cc, ascii_set, idx, neg, NULL);
         next_char(c);  /* ':' */
         next_char(c);  /* ']' */
         reject_set_as_range_start(c);
@@ -2049,8 +2131,7 @@ parse_class_operand(re_compiler *c, re_class_level *lv)
         reject_set_as_range_start(c);
         continue;
       }
-      if (esc == 'd' || esc == 'D' || esc == 'w' || esc == 'W' ||
-          esc == 's' || esc == 'S' || esc == 'h' || esc == 'H') {
+      if (shorthand_slot(esc) >= 0) {
         next_char(c);  /* '\\' */
         next_char(c);  /* spec  */
         class_add_shorthand((esc == 'w' || esc == 'W') ? ascii_set : cc, esc);
@@ -2377,7 +2458,34 @@ finish_charclass(re_compiler *c, uint16_t id, uint8_t *cross, mrb_bool negated)
   cc->ctype_fold = (c->flags & RE_FLAG_IGNORECASE) && RE_CLASS_HAS_CTYPE(cc) != 0;
 #endif
 
-  cc->negated = negated;
+  /* A positive class whose final closed membership is a single ASCII byte
+     matches identically to RE_CHAR, unlocking literal prefix extraction,
+     is_literal fast-path matching, and avoiding a class table slot. */
+  if (!negated && cc->num_ranges == 0 && !cc->utf8_any
+#ifdef RE_UNICODE_CTYPE
+      && !RE_CLASS_HAS_CTYPE(cc)
+#endif
+  ) {
+    int bit = -1;
+    for (int i = 0; i < RE_CLASS_BITMAP_SIZE; i++) {
+      uint8_t byte = cc->bitmap[i];
+      if (!byte) continue;
+      if (bit >= 0 || (byte & (uint8_t)(byte - 1)) != 0) {
+        bit = -2;
+        break;
+      }
+      int pos = i << 3;
+      while ((byte >>= 1) != 0) pos++;
+      bit = pos;
+    }
+    if (bit >= 0) {
+      drop_class(c, id);
+      emit(c, RE_CHAR, (uint8_t)bit, 0);
+      return;
+    }
+  }
+
+  id = dedup_class(c, id);
   emit(c, negated ? RE_NCLASS : RE_CLASS, 0, id);
 }
 
@@ -2902,7 +3010,7 @@ add_lookbehind_widths(re_compiler *c, uint32_t lb_pos, uint32_t sub_start,
      measures is the branch behind each rewind, which the inserted
      instructions have moved but not changed. */
   for (uint32_t i = n; i > 0; i--) {
-    insert_inst(c, branch_head(c, sub_start, n, i - 1), RE_LB_WIDTH, 0, 0);
+    insert_inst_from(c, branch_head(c, sub_start, n, i - 1), sub_start, RE_LB_WIDTH, 0, 0);
   }
   body_end += n;
   for (uint32_t i = 0; i < n; i++) {
@@ -3875,23 +3983,22 @@ compile_atom(re_compiler *c)
         emit_char(c, (uint8_t)parse_escape(c));
       }
     }
-    else if (ch == 'd' || ch == 'D' || ch == 'w' || ch == 'W' || ch == 's' || ch == 'S') {
-      next_char(c);
-      uint16_t id = add_class(c);
-      class_add_shorthand(&c->pat->classes[id], ch);
+    else if (shorthand_slot(ch) >= 0) {
       /* class_add_shorthand already builds the complemented set for the
-         uppercase forms (\D, \W, \S include utf8_any), so always emit
-         RE_CLASS. Emitting RE_NCLASS here would negate a second time and
-         make \D/\W/\S behave like \d/\w/\s (issue: negated shorthands). */
-      emit(c, RE_CLASS, 0, id);
-    }
-    else if (ch == 'h' || ch == 'H') {
-      /* \h / \H both carry their full positive set (hex digits /
-         non-hex-digits), so emit RE_CLASS for both rather than routing
-         \H through an RE_NCLASS path that would double-negate. */
+         uppercase forms (\D, \W, \S, \H include utf8_any), so always emit
+         RE_CLASS. Emitting RE_NCLASS here would negate a second time. */
       next_char(c);
-      uint16_t id = add_class(c);
-      class_add_shorthand(&c->pat->classes[id], ch);
+      int slot = shorthand_slot(ch);
+      uint16_t id;
+      if (c->shorthand_id[slot]) {
+        id = (uint16_t)(c->shorthand_id[slot] - 1);
+      }
+      else {
+        id = add_class(c);
+        class_add_shorthand(&c->pat->classes[id], ch);
+        id = dedup_class(c, id);
+        c->shorthand_id[slot] = (uint16_t)(id + 1);
+      }
       emit(c, RE_CLASS, 0, id);
     }
     else if (ch == 'A') {
@@ -4069,22 +4176,21 @@ compile_atom(re_compiler *c)
       }
     }
     else if (ch == 'G') {
-      /* spinel: \G, the position the search started from -- the string
-         start for a plain #match, the end of the previous match for a
-         scan/gsub step (spinel #3637). Only the backtracking engine keeps
-         that position. */
+      /* \G, the position the search started from: the string start for a
+         plain match, the end of the previous match for a scan or gsub step.
+         Only the backtracking engine keeps that position. */
       next_char(c);
       emit(c, RE_GPOS, 0, 0);
       c->needs_backtrack = TRUE;
     }
     else if (ch == 'K') {
-      /* spinel: \K, keep: what was matched before it stays out of the
-         match, so $& and group 0 begin where it stood and the pre-match
-         takes the rest. It records its position in a pair of slots past the
-         groups, which a backtrack past it puts back as it does any capture;
-         keep_apply() moves the position into group 0 once the match is
-         made. Inside a lookaround CRuby's reading of it is not one this
-         follows, so it is refused there. */
+      /* \K, keep: what was matched before it stays out of the match, so $&
+         and group 0 begin where it stood and the pre-match takes the rest.
+         It records its position in a pair of slots past the groups, which a
+         backtrack past it puts back as it does any capture; keep_apply()
+         moves the position into group 0 once the match is made. Inside a
+         lookaround CRuby's reading of it is not one this follows, so it is
+         refused there. */
       for (uint32_t i = 0; i < c->level_count; i++) {
         uint8_t k = c->levels[i].kind;
         if (k == RE_LEVEL_LOOKAHEAD || k == RE_LEVEL_LOOKBEHIND || k == RE_LEVEL_ABSENT)
@@ -4109,12 +4215,12 @@ compile_atom(re_compiler *c)
       next_char(c);
       const char *sub = c->binary ? lb_bytes : lb_utf8;
       const char *sv_p = c->p, *sv_end = c->src_end;
-      mrb_bool sv_syn = c->synthetic;
+      mrb_bool sv_synthetic = c->synthetic;
       c->p = sub;
       c->src_end = sub + strlen(sub);
       c->synthetic = TRUE;
       compile_levels(c);
-      c->synthetic = sv_syn;
+      c->synthetic = sv_synthetic;
       c->p = sv_p;
       c->src_end = sv_end;
     }
@@ -4544,7 +4650,7 @@ close_alternation(re_compiler *c, re_level *lv)
   if (lv->branches == 0) return;
   uint32_t n = lv->branches + 1;
   uint32_t split_count = n - 1;
-  insert_insts(c, lv->alt_start, split_count);
+  insert_insts(c, lv->alt_start, split_count, lv->alt_start + split_count);
   uint32_t first = lv->alt_start + split_count;  /* where branch 0 now begins */
   uint32_t end = c->code_len;
   uint32_t k = 0;
@@ -5073,7 +5179,12 @@ preprocess_pattern(mrb_state *mrb, const char *src, mrb_int len,
 static mrb_bool
 has_named_group(const char *src, mrb_int len)
 {
+  if (len < 3) return FALSE;
   const char *end = src + len;
+  const char *lp = (const char*)memchr(src, '(', (size_t)len);
+  if (!lp || end - lp < 3 || !memchr(lp + 1, '?', (size_t)(end - (lp + 1)))) {
+    return FALSE;
+  }
   uint32_t class_depth = 0;
 
   while (src < end) {
@@ -5184,6 +5295,10 @@ first_set_walk(const re_inst *code, uint32_t code_len,
         pc++;
         continue;  /* zero-width, keep walking */
       case RE_JMP:
+      case RE_LOOKAHEAD:
+      case RE_NEG_LOOKAHEAD:
+      case RE_LOOKBEHIND:
+      case RE_NEG_LOOKBEHIND:
         pc = code[pc].offset;
         continue;
       case RE_CALL:
@@ -5273,12 +5388,16 @@ anchor_walk(const re_inst *code, uint32_t code_len, uint32_t pc, uint8_t *seen,
         here = RE_ANCHOR_BOL;
         goto joined;
       case RE_SAVE:
-      case RE_EOL: case RE_EOT: case RE_EOTNL:
+      case RE_EOL: case RE_EOT: case RE_EOTNL: case RE_GPOS:
       case RE_WBOUND: case RE_NWBOUND:
       case RE_ATOMIC: case RE_ATOMIC_END:
         pc++;
         continue;
       case RE_JMP:
+      case RE_LOOKAHEAD:
+      case RE_NEG_LOOKAHEAD:
+      case RE_LOOKBEHIND:
+      case RE_NEG_LOOKBEHIND:
         pc = code[pc].offset;
         continue;
       case RE_CALL:
@@ -5324,7 +5443,7 @@ compute_anchor(mrb_state *mrb, const re_inst *code, uint32_t code_len)
   }
   memset(seen, 0, n);
   uint8_t anchor = anchor_walk(code, code_len, 0, seen, stack);
-  mrb_free(mrb, heap);
+  if (heap) mrb_free(mrb, heap);
   return anchor;
 }
 
@@ -5407,20 +5526,21 @@ epsilon_path(const re_inst *code, uint32_t code_len, uint32_t pc, uint32_t goal,
    Returns how deeply the marked loops nest, which bounds the VM's epsilon
    passes and the thread lists sized from them; see RE_MAX_PASS and
    RE_LIST_CAPA. */
-static uint8_t
+#if defined(__GNUC__) || defined(__clang__)
+# define RE_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+# define RE_NOINLINE __declspec(noinline)
+#else
+# define RE_NOINLINE
+#endif
+
+static RE_NOINLINE uint8_t
 mark_empty_loops(mrb_state *mrb, re_inst *code, uint32_t code_len)
 {
-  /* One block holds all three arrays. Asking three times puts a raising call
-     between the first allocation and anything that could free it: mrb_calloc()
-     raises when it cannot answer, and this frame is the only owner `delta` has.
-     code_len is capped at RE_MAX_CODE_LEN, so the tripled element count stays
-     well inside the overflow check mrb_calloc() makes. */
-  uint32_t n = code_len + 1;
-  int32_t *delta = (int32_t*)mrb_calloc(mrb, 3 * (size_t)n, sizeof(int32_t));
-  uint32_t *seen = (uint32_t*)(delta + n);
-  uint32_t *stack = seen + n;  /* the forks epsilon_path() has yet to take */
-  uint32_t mark = 0;
-
+  /* Pass 1: clear `a` on every edge opcode before RE_MATCH and check whether
+     any backward edge (loop) exists at all. Most patterns have no loops and
+     return immediately without allocating or zeroing workspace. */
+  uint32_t first_back = code_len;
   for (uint32_t pc = 0; pc < code_len; pc++) {
     re_inst in = code[pc];
     /* The parsed pattern ends at its RE_MATCH; what follows are the
@@ -5435,24 +5555,58 @@ mark_empty_loops(mrb_state *mrb, re_inst *code, uint32_t code_len)
     if (in.op == RE_MATCH) break;
     if (in.op != RE_JMP && in.op != RE_SPLIT && in.op != RE_SPLITNG) continue;
     code[pc].a = 0;                /* this pass owns `a` on the edge opcodes */
+    if (in.offset <= pc && first_back == code_len) {
+      first_back = pc;
+    }
+  }
+  if (first_back == code_len) return 0;
+
+  /* One block holds all three arrays (inline when n <= RE_WALK_INLINE).
+     Asking three times puts a raising call between the first allocation and
+     anything that could free it: mrb_calloc() raises when it cannot answer,
+     and this frame is the only owner `delta` has. code_len is capped at
+     RE_MAX_CODE_LEN, so the tripled element count stays well inside the
+     overflow check mrb_calloc() makes. */
+  uint32_t n = code_len + 1;
+  int32_t inline_buf[3 * RE_WALK_INLINE];
+  int32_t *delta = inline_buf;
+  if (n > RE_WALK_INLINE) {
+    delta = (int32_t*)mrb_calloc(mrb, 3 * (size_t)n, sizeof(int32_t));
+  }
+  else {
+    memset(inline_buf, 0, sizeof(int32_t) * 2 * (size_t)n);
+  }
+  uint32_t *seen = (uint32_t*)(delta + n);
+  uint32_t *stack = seen + n;  /* the forks epsilon_path() has yet to take */
+  uint32_t mark = 0;
+  mrb_bool has_empty = FALSE;
+
+  for (uint32_t pc = first_back; pc < code_len; pc++) {
+    re_inst in = code[pc];
+    if (in.op == RE_MATCH) break;
+    if (in.op != RE_JMP && in.op != RE_SPLIT && in.op != RE_SPLITNG) continue;
     if (in.offset > pc) continue;  /* forward edge: alternation, not a loop */
     if (!epsilon_path(code, code_len, in.offset, pc, seen, ++mark, stack)) continue;
     code[pc].a = 1;
     if (in.op == RE_JMP) {
-      /* The head was passed earlier in this scan, so its mark stays. */
+      /* The head was cleared in pass 1, so its mark stays. */
       mrb_assert(code[in.offset].op == RE_SPLIT || code[in.offset].op == RE_SPLITNG);
       code[in.offset].a = 1;
     }
     delta[in.offset]++;
     delta[pc + 1]--;  /* the closing edge itself still sits inside the loop */
+    has_empty = TRUE;
   }
 
-  int32_t depth = 0, max = 0;
-  for (uint32_t pc = 0; pc < code_len; pc++) {
-    depth += delta[pc];
-    if (depth > max) max = depth;
+  int32_t max = 0;
+  if (has_empty) {
+    int32_t depth = 0;
+    for (uint32_t pc = 0; pc < code_len; pc++) {
+      depth += delta[pc];
+      if (depth > max) max = depth;
+    }
   }
-  mrb_free(mrb, delta);
+  if (delta != inline_buf) mrb_free(mrb, delta);
   return max > UINT8_MAX ? UINT8_MAX : (uint8_t)max;
 }
 
@@ -5474,7 +5628,7 @@ compute_first_set(mrb_state *mrb, const re_inst *code, uint32_t code_len,
   }
   memset(seen, 0, n);
   mrb_bool narrow = first_set_walk(code, code_len, classes, 0, bm, seen, stack);
-  mrb_free(mrb, heap);
+  if (heap) mrb_free(mrb, heap);
   if (!narrow) return FALSE;
   /* Check if bitmap is all-ones (no benefit to skip) */
   int set_bits = 0;
@@ -5497,6 +5651,108 @@ class_max_width(const re_charclass *cc)
   if (RE_CLASS_HAS_CTYPE(cc)) return 4;
 #endif
   return (cc->num_ranges == 0 && !cc->utf8_any) ? 1 : 4;
+}
+
+/* Offset of the first occurrence of `needle` in `hay`, or -1 if absent. */
+static int32_t
+bytes_find(const uint8_t *hay, uint32_t hay_len,
+           const uint8_t *needle, uint32_t needle_len)
+{
+  for (uint32_t i = 0; i + needle_len <= hay_len; i++) {
+    if (memcmp(hay + i, needle, needle_len) == 0) return (int32_t)i;
+  }
+  return -1;
+}
+
+/* Forward-DAG maximum byte distance from pc 0.
+ * When `lit == NULL`, stops at end assertions (compute_end_anchor()) and
+ * writes the weakest assertion reached to `*end_kind_out`.
+ * When `lit != NULL`, stops at the first literal run holding `lit`
+ * (compute_required()).
+ * Returns UINT32_MAX if any path loops or reaches an unmeasurable op. */
+static RE_NOINLINE uint32_t
+dag_max_reach(const re_inst *code, uint32_t code_len,
+              const re_charclass *classes,
+              const uint32_t *run, const uint8_t *bytes,
+              const uint8_t *lit, uint32_t lit_len,
+              int32_t *dist, uint8_t *end_kind_out)
+{
+  for (uint32_t i = 0; i < code_len; i++) dist[i] = -1;
+  if (code_len > 0) dist[0] = 0;
+
+  uint8_t kind = RE_END_NONE;
+  uint32_t reach = 0;
+  mrb_bool ok = TRUE;
+  for (uint32_t pc = 0; ok && pc < code_len; pc++) {
+    int32_t d = dist[pc];
+    if (d < 0) continue;
+    if (lit && run[pc]) {
+      int32_t off = bytes_find(bytes + pc, run[pc], lit, lit_len);
+      if (off >= 0) {
+        uint32_t total = (uint32_t)d + (uint32_t)off;
+        if (total > reach) reach = total;
+        continue;
+      }
+    }
+    re_inst in = code[pc];
+    uint32_t succ[2];
+    int nsucc = 0;
+    uint32_t width = 0;
+    uint8_t here = RE_END_NONE;
+    switch (in.op) {
+    case RE_EOT: case RE_EOTNL: case RE_EOL:
+      if (!lit) {
+        here = (in.op == RE_EOT) ? RE_END_EOT
+             : (in.op == RE_EOTNL) ? RE_END_EOTNL : RE_END_EOL;
+        break;
+      }
+      succ[nsucc++] = pc + 1;
+      break;
+    case RE_SAVE:
+    case RE_BOL: case RE_BOT: case RE_GPOS:
+    case RE_WBOUND: case RE_NWBOUND:
+    case RE_ATOMIC: case RE_ATOMIC_END:
+      succ[nsucc++] = pc + 1;
+      break;
+    case RE_CHAR: case RE_BYTE:
+      width = 1;
+      succ[nsucc++] = pc + 1;
+      break;
+    case RE_ANY: case RE_ANY_NL: case RE_NCLASS:
+      width = 4;
+      succ[nsucc++] = pc + 1;
+      break;
+    case RE_CLASS:
+      width = class_max_width(&classes[in.offset]);
+      succ[nsucc++] = pc + 1;
+      break;
+    case RE_JMP:
+    case RE_LOOKAHEAD: case RE_NEG_LOOKAHEAD:
+    case RE_LOOKBEHIND: case RE_NEG_LOOKBEHIND:
+      succ[nsucc++] = in.offset;
+      break;
+    case RE_SPLIT: case RE_SPLITNG: case RE_COND:
+      succ[nsucc++] = pc + 1;
+      succ[nsucc++] = in.offset;
+      break;
+    default:
+      ok = FALSE;
+      continue;
+    }
+    if (here != RE_END_NONE) {
+      if (here > kind) kind = here;
+      if ((uint32_t)d > reach) reach = (uint32_t)d;
+      continue;
+    }
+    for (int i = 0; i < nsucc; i++) {
+      if (succ[i] <= pc || succ[i] >= code_len) { ok = FALSE; break; }
+      int32_t nd = d + (int32_t)width;
+      if (nd > dist[succ[i]]) dist[succ[i]] = nd;
+    }
+  }
+  if (!ok) return UINT32_MAX;
+  if (end_kind_out) *end_kind_out = kind;
+  return reach;
 }
 
 /*
@@ -5531,70 +5787,11 @@ compute_end_anchor(mrb_state *mrb, const re_inst *code, uint32_t code_len,
     dist = (int32_t*)mrb_malloc_simple(mrb, sizeof(int32_t) * code_len);
     if (!dist) return RE_END_NONE;
   }
-  for (uint32_t i = 0; i < code_len; i++) dist[i] = -1;
-  if (code_len > 0) dist[0] = 0;
-
   uint8_t kind = RE_END_NONE;
-  uint32_t reach = 0;
-  mrb_bool ok = TRUE;
-  for (uint32_t pc = 0; ok && pc < code_len; pc++) {
-    int32_t d = dist[pc];
-    if (d < 0) continue;
-    re_inst in = code[pc];
-    uint32_t succ[2];
-    int nsucc = 0;
-    uint32_t width = 0;
-    uint8_t here = RE_END_NONE;
-    switch (in.op) {
-    case RE_EOT:   here = RE_END_EOT; break;
-    case RE_EOTNL: here = RE_END_EOTNL; break;
-    case RE_EOL:   here = RE_END_EOL; break;
-    case RE_SAVE:
-    case RE_BOL: case RE_BOT: case RE_GPOS:
-    case RE_WBOUND: case RE_NWBOUND:
-    case RE_ATOMIC: case RE_ATOMIC_END:
-      succ[nsucc++] = pc + 1;
-      break;
-    case RE_CHAR: case RE_BYTE:
-      width = 1;
-      succ[nsucc++] = pc + 1;
-      break;
-    case RE_ANY: case RE_ANY_NL: case RE_NCLASS:
-      width = 4;
-      succ[nsucc++] = pc + 1;
-      break;
-    case RE_CLASS:
-      width = class_max_width(&classes[in.offset]);
-      succ[nsucc++] = pc + 1;
-      break;
-    case RE_JMP:
-    case RE_LOOKAHEAD: case RE_NEG_LOOKAHEAD:
-    case RE_LOOKBEHIND: case RE_NEG_LOOKBEHIND:
-      succ[nsucc++] = in.offset;
-      break;
-    case RE_SPLIT: case RE_SPLITNG: case RE_COND:
-      succ[nsucc++] = pc + 1;
-      succ[nsucc++] = in.offset;
-      break;
-    default:
-      /* RE_MATCH reached with no end assertion on the way, or something the
-         walk cannot measure. */
-      ok = FALSE;
-      continue;
-    }
-    if (here != RE_END_NONE) {
-      if (here > kind) kind = here;
-      if ((uint32_t)d > reach) reach = (uint32_t)d;
-      continue;
-    }
-    for (int i = 0; i < nsucc; i++) {
-      if (succ[i] <= pc || succ[i] >= code_len) { ok = FALSE; break; }
-      int32_t nd = d + (int32_t)width;
-      if (nd > dist[succ[i]]) dist[succ[i]] = nd;
-    }
-  }
+  uint32_t reach = dag_max_reach(code, code_len, classes,
+                                 NULL, NULL, NULL, 0, dist, &kind);
   if (dist != inline_dist) mrb_free(mrb, dist);
-  if (!ok) return RE_END_NONE;
+  if (reach == UINT32_MAX) return RE_END_NONE;
   *reach_out = reach;
   return kind;
 }
@@ -5636,17 +5833,6 @@ match_reachable(const re_inst *code, uint32_t code_len, uint8_t *seen,
   }
 }
 
-/* Whether `needle` stands anywhere in `hay`. */
-static mrb_bool
-bytes_contain(const uint8_t *hay, uint32_t hay_len,
-              const uint8_t *needle, uint32_t needle_len)
-{
-  for (uint32_t i = 0; i + needle_len <= hay_len; i++) {
-    if (memcmp(hay + i, needle, needle_len) == 0) return TRUE;
-  }
-  return FALSE;
-}
-
 /* How many runs of literal bytes compute_required() tries as the answer. */
 #define RE_REQUIRED_TRIES 16
 
@@ -5670,7 +5856,7 @@ bytes_contain(const uint8_t *hay, uint32_t hay_len,
  * A run the literal prefix already holds is nothing to add: the prefix
  * search answers the same question at every attempt, and does it first.
  */
-static void
+static RE_NOINLINE void
 compute_required(mrb_state *mrb, mrb_regexp_pattern *pat, uint32_t code_len)
 {
   const re_inst *code = pat->code;
@@ -5678,25 +5864,56 @@ compute_required(mrb_state *mrb, mrb_regexp_pattern *pat, uint32_t code_len)
 
   /* A call jumps out to a trampoline and back, and an absent repeater's body
      is a test the scan runs rather than text a match passes through; neither
-     is a shape this walk reads. */
+     is a shape this walk reads. At the same time, check whether any RE_CHAR
+     exists outside lookarounds; if not, no required literal can be found. */
+  mrb_bool has_char = FALSE;
+  mrb_bool past_match = FALSE;
+  uint32_t look_end = 0;
   for (uint32_t pc = 0; pc < code_len; pc++) {
     uint8_t op = code[pc].op;
     if (op == RE_CALL || op == RE_RETURN || op == RE_ABSENT_START ||
         op == RE_ABSENT || op == RE_ABSENT_END) {
       return;
     }
+    if (!past_match) {
+      if (op == RE_MATCH) {
+        past_match = TRUE;
+      }
+      else if (pc >= look_end) {
+        if (op == RE_LOOKAHEAD || op == RE_NEG_LOOKAHEAD ||
+            op == RE_LOOKBEHIND || op == RE_NEG_LOOKBEHIND) {
+          look_end = code[pc].offset;
+        }
+        else if (op == RE_CHAR) {
+          has_char = TRUE;
+        }
+      }
+    }
   }
+  if (!has_char) return;
 
-  /* One block: the walk's stack, the length of the run starting at each pc
-     (0 where none does), the walk's marks, and each pc's literal byte. */
-  uint32_t *stack = (uint32_t*)mrb_malloc_simple(
-      mrb, (size_t)n * (2 * sizeof(uint32_t) + 2));
-  if (!stack) return;
-  uint32_t *run = stack + n;
-  uint8_t *seen = (uint8_t*)(run + n);
-  uint8_t *bytes = seen + n;
+  /* Inline workspace for short programs; one heap block for longer ones: the
+     walk's stack, the length of the run starting at each pc (0 where none
+     does), the walk's marks, and each pc's literal byte. */
+  uint32_t inline_stack[RE_WALK_INLINE];
+  uint32_t inline_run[RE_WALK_INLINE];
+  uint8_t inline_seen[RE_WALK_INLINE];
+  uint8_t inline_bytes[RE_WALK_INLINE];
+  uint32_t *heap = NULL;
+  uint32_t *stack = inline_stack;
+  uint32_t *run = inline_run;
+  uint8_t *seen = inline_seen;
+  uint8_t *bytes = inline_bytes;
+  if (n > RE_WALK_INLINE) {
+    heap = (uint32_t*)mrb_malloc_simple(
+        mrb, (size_t)n * (2 * sizeof(uint32_t) + 2));
+    if (!heap) return;
+    stack = heap;
+    run = stack + n;
+    seen = (uint8_t*)(run + n);
+    bytes = seen + n;
+  }
   memset(run, 0, sizeof(uint32_t) * n);
-  memset(bytes, 0, n);
   for (uint32_t pc = 0; pc < code_len; pc++) {
     uint8_t op = code[pc].op;
     if (op == RE_MATCH) break;
@@ -5743,25 +5960,33 @@ compute_required(mrb_state *mrb, mrb_regexp_pattern *pat, uint32_t code_len)
     const uint8_t *lit = bytes + try_at[t];
     uint32_t len = try_len[t];
     if (pat->prefix_len > 0 &&
-        bytes_contain(pat->prefix, pat->prefix_len, lit, len)) {
+        bytes_find(RE_PAT_PREFIX(pat), pat->prefix_len, lit, len) >= 0) {
       continue;
     }
     /* Mark the first pc of every run holding the bytes, then ask whether a
        path to the match goes around all of them. */
     memset(seen, 0, n);
     for (uint32_t pc = 0; pc < code_len; pc++) {
-      if (run[pc] && bytes_contain(bytes + pc, run[pc], lit, len)) seen[pc] = 1;
+      if (run[pc] && bytes_find(bytes + pc, run[pc], lit, len) >= 0) seen[pc] = 1;
     }
     if (match_reachable(code, code_len, seen, stack)) continue;
-    uint8_t *req = (uint8_t*)mrb_malloc_simple(mrb, len);
-    if (req) {
-      memcpy(req, lit, len);
-      pat->required = req;
+    if (len <= RE_INLINE_BYTES) {
+      memcpy(pat->required.inl, lit, len);
       pat->required_len = (uint8_t)len;
     }
+    else {
+      uint8_t *req = (uint8_t*)mrb_malloc_simple(mrb, len);
+      if (!req) break;
+      memcpy(req, lit, len);
+      pat->required.ptr = req;
+      pat->required_len = (uint8_t)len;
+    }
+    pat->required_max_off = dag_max_reach(code, code_len, pat->classes,
+                                          run, bytes, lit, len,
+                                          (int32_t*)stack, NULL);
     break;
   }
-  mrb_free(mrb, stack);
+  if (heap) mrb_free(mrb, heap);
 }
 
 /* ---- subexpression calls -------------------------------------------------
@@ -6112,13 +6337,26 @@ resolve_calls(re_compiler *c)
   measure_deferred_lookbehinds(c);
 }
 
+static void
+free_classes(mrb_state *mrb, mrb_regexp_pattern *pat)
+{
+  if (pat->classes) {
+    for (uint16_t i = 0; i < pat->num_classes; i++) {
+      mrb_free(mrb, pat->classes[i].ranges);
+    }
+    mrb_free(mrb, pat->classes);
+    pat->classes = NULL;
+    pat->num_classes = 0;
+  }
+}
+
 void
 mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
                const char *pattern, mrb_int len, uint32_t flags,
                mrb_bool binary)
 {
   re_compiler c;
-  memset(&c, 0, sizeof(c));
+  memset(&c, 0, offsetof(re_compiler, levels_inline));
 
   c.binary = binary;
   c.mrb = mrb;
@@ -6208,25 +6446,30 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
   pat->num_captures = c.num_captures;
   pat->num_named = c.num_named;
 
-  /* Copy capture names into an owned arena. Until this point the names point
-     into the pattern source, or into the preprocessed copy of it, which the
-     GC arena owns and drops once this frame is gone. After this loop the
-     regexp owns its names. */
+  /* Copy capture names inline at the tail of named_captures (one allocation).
+     Until this point the names point into the pattern source, or into the
+     preprocessed copy of it, which the GC arena owns and drops once this
+     frame is gone. After this loop the regexp owns its names. */
   if (c.num_named > 0) {
+    size_t entries_sz = sizeof(re_named_capture) * (size_t)c.num_named;
     size_t total = 0;
     for (uint16_t i = 0; i < c.num_named; i++) total += pat->named_captures[i].name_len;
     /* total is zero only when every registered name is empty, which the
-       parser rejects, so today the arena is always taken. Allocate a byte
-       for that case anyway rather than skipping the copy: skipping it leaves
+       parser rejects, so today the tail is always taken. Reserve a byte for
+       that case anyway rather than skipping the copy: skipping it leaves
        name borrowing memory the pattern does not own, and nulling name
        instead would hand a NULL to the memcmp() in matchdata_name_to_group(),
        which is declared nonnull even for a zero length. */
-    pat->named_arena = (char*)mrb_malloc(mrb, total ? total : 1);
+    size_t arena_sz = total ? total : 1;
+    re_named_capture *nc = (re_named_capture*)mrb_realloc(mrb, pat->named_captures,
+                                                          entries_sz + arena_sz);
+    pat->named_captures = nc;
+    char *arena = (char*)nc + entries_sz;
     size_t off = 0;
     for (uint16_t i = 0; i < c.num_named; i++) {
-      uint32_t n = pat->named_captures[i].name_len;
-      memcpy(pat->named_arena + off, pat->named_captures[i].name, n);
-      pat->named_captures[i].name = pat->named_arena + off;
+      uint32_t n = nc[i].name_len;
+      memcpy(arena + off, nc[i].name, n);
+      nc[i].name = arena + off;
       off += n;
     }
   }
@@ -6247,16 +6490,22 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
      bytes after it still begin at the position a match would start at; the
      skip only proposes candidate positions, and the engine still runs the
      test there. */
-  pat->prefix = NULL;
+  pat->prefix.ptr = NULL;
   pat->prefix_len = 0;
+  uint8_t pbuf[256];
+  int plen = 0;
   if (pat->anchor != RE_ANCHOR_BOT) {
-    uint8_t pbuf[256];
-    int plen = 0;
     for (uint32_t i = 0; i < code_len && plen < 255; i++) {
       uint8_t op = pat->code[i].op;
       if (op == RE_SAVE ||
-          op == RE_BOL || op == RE_EOL || op == RE_BOT || op == RE_EOT || op == RE_GPOS ||
-          op == RE_EOTNL || op == RE_WBOUND || op == RE_NWBOUND) {
+          op == RE_BOL || op == RE_EOL || op == RE_BOT || op == RE_EOT ||
+          op == RE_EOTNL || op == RE_GPOS || op == RE_WBOUND || op == RE_NWBOUND ||
+          op == RE_ATOMIC || op == RE_ATOMIC_END) {
+        continue;
+      }
+      if (op == RE_LOOKAHEAD || op == RE_NEG_LOOKAHEAD ||
+          op == RE_LOOKBEHIND || op == RE_NEG_LOOKBEHIND) {
+        i = pat->code[i].offset - 1;
         continue;
       }
       if (op == RE_CHAR) {
@@ -6265,45 +6514,71 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
       }
       break;
     }
-    if (plen > 0) {
-      pat->prefix = (uint8_t*)mrb_malloc(mrb, plen);
-      memcpy(pat->prefix, pbuf, plen);
-      pat->prefix_len = (uint8_t)plen;
-    }
   }
 
-  /* Check if pattern is pure literal: SAVE CHAR* SAVE MATCH only.
-     prefix_len already holds the literal char count if so. */
-  pat->is_literal = FALSE;
-  if (pat->prefix_len > 0 && pat->num_captures == 1 &&
-      !pat->has_backref && !pat->needs_backtrack) {
-    /* bytecode should be: SAVE(0), CHAR*N, SAVE(1), MATCH
-       = 2 + prefix_len + 2 = prefix_len + 2 instructions
-       (SAVE(0) at 0, CHARs at 1..N, SAVE(1) at N+1, MATCH at N+2) */
-    if (code_len == (uint32_t)(pat->prefix_len + 3) &&
-        pat->code[0].op == RE_SAVE &&
-        pat->code[code_len - 2].op == RE_SAVE &&
-        pat->code[code_len - 1].op == RE_MATCH) {
-      pat->is_literal = TRUE;
-    }
-  }
-
-  /* Compute first-byte bitmap: set of bytes that could start a match.
-     Used when prefix is empty (e.g. alternation, character class patterns). */
+  /* Check if pattern is pure literal (exact or case-insensitive ASCII):
+     SAVE (CHAR | /i ASCII-letter CLASS)+ SAVE MATCH. */
+  pat->is_literal = 0;
   pat->has_first_bytes = FALSE;
-  if (pat->anchor != RE_ANCHOR_BOT) {
+  if (pat->num_captures == 1 && !pat->has_backref && !pat->needs_backtrack &&
+      code_len >= 4 && code_len <= 258 &&
+      pat->code[0].op == RE_SAVE &&
+      pat->code[code_len - 2].op == RE_SAVE &&
+      pat->code[code_len - 1].op == RE_MATCH) {
+    if (code_len == (uint32_t)(plen + 3)) {
+      pat->is_literal = 1;
+    }
+    else {
+      uint32_t i = 1;
+      for (; i < code_len - 2; i++) {
+        re_inst inst = pat->code[i];
+        uint32_t cp = (inst.op == RE_CHAR) ? inst.a :
+                      (inst.op == RE_CLASS) ? c.literal_cp[inst.offset].cp : 128;
+        if (cp >= 128) break;
+        mrb_bool is_alpha = ((cp | 32u) - (uint32_t)'a' <= (uint32_t)('z' - 'a'));
+        if (is_alpha != (inst.op == RE_CLASS)) break;
+        pbuf[i - 1] = (uint8_t)(is_alpha ? (cp | 32u) : cp);
+      }
+      if (i == code_len - 2) {
+        plen = (int)(code_len - 3);
+        uint8_t b0 = pbuf[0];
+        uint8_t n = 1;
+        pat->first_byte[0] = b0;
+        if (b0 >= 'a' && b0 <= 'z') {
+          pat->first_byte[n++] = (uint8_t)(b0 - 32);
+#ifdef MRB_UTF8_STRING
+          if (b0 == 's') pat->first_byte[n++] = 0xC5;
+          else if (b0 == 'k') pat->first_byte[n++] = 0xE2;
+#endif
+        }
+        pat->first_byte_count = n;
+        pat->has_first_bytes = TRUE;
+        pat->is_literal = 2;
+      }
+    }
+  }
+
+  if (plen > 0) {
+    if ((size_t)plen <= RE_INLINE_BYTES) {
+      memcpy(pat->prefix.inl, pbuf, (size_t)plen);
+    }
+    else {
+      pat->prefix.ptr = (uint8_t*)mrb_malloc(mrb, (size_t)plen);
+      memcpy(pat->prefix.ptr, pbuf, (size_t)plen);
+    }
+    pat->prefix_len = (uint8_t)plen;
+  }
+
+  /* Compute first-byte set: bytes that could start a match.
+     Used only when prefix is empty (e.g. alternation, character class patterns).
+     A set of up to three bytes is kept inline in first_byte[]; only wider
+     sets heap-allocate the 32-byte bitmap. */
+  if (pat->anchor != RE_ANCHOR_BOT && pat->prefix_len == 0) {
     uint8_t bm[32];
     memset(bm, 0, sizeof(bm));
     pat->has_first_bytes = compute_first_set(mrb, pat->code, code_len,
                                              pat->classes, bm);
     if (pat->has_first_bytes) {
-      memcpy(pat->first_bytes, bm, sizeof(bm));
-      /* A set of up to three bytes is also kept enumerated, so the skip can
-         ask memchr for each member instead of walking the subject a byte at
-         a time; see skip_to_first_byte(). Three covers the common shapes: an
-         alternation on one letter is one byte, a case-folded letter under /i
-         is two, and three with the lead of a counterpart outside ASCII ('k'
-         and U+212A KELVIN SIGN). */
       int n = 0;
       for (int b = 0; b < 256; b++) {
         if (bm[b >> 3] & (1 << (b & 7))) {
@@ -6312,35 +6587,76 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
         }
       }
       pat->first_byte_count = (uint8_t)n;
+      if (n == 0) {
+        pat->first_bytes = (uint8_t*)mrb_malloc_simple(mrb, sizeof(bm));
+        if (pat->first_bytes) {
+          memcpy(pat->first_bytes, bm, sizeof(bm));
+        }
+        else {
+          pat->has_first_bytes = FALSE;
+        }
+      }
     }
   }
 
-  /* Where every match has to end, and what every match has to hold: two
-     more ways for a search to leave positions untried, answered once here.
-     Under \A there is one position to try and no scan to shorten, and a
-     literal pattern's search is the prefix search alone. */
-  pat->end_anchor = compute_end_anchor(mrb, pat->code, code_len, pat->classes,
-                                       &pat->end_reach);
-  if (!pat->is_literal && pat->anchor != RE_ANCHOR_BOT) {
-    compute_required(mrb, pat, code_len);
+  /* Where every match has to end, what every match has to hold, and which
+     loops can match empty: skipped for pure literals, which have no end
+     anchors, no loops, and match directly through the prefix search. */
+  pat->required_max_off = UINT32_MAX;
+  if (pat->is_literal) {
+    pat->end_anchor = RE_END_NONE;
+    pat->loop_depth = 0;
+  }
+  else {
+    pat->end_anchor = compute_end_anchor(mrb, pat->code, code_len, pat->classes,
+                                         &pat->end_reach);
+    if (pat->anchor != RE_ANCHOR_BOT) {
+      compute_required(mrb, pat, code_len);
+    }
+    pat->loop_depth = mark_empty_loops(mrb, pat->code, code_len);
   }
 
-  pat->loop_depth = mark_empty_loops(mrb, pat->code, code_len);
+  /* pike_vm's cached state is allocated lazily on the first pike_vm search
+     (cache_alloc() in re_exec.c) so compiled-only, literal, and backtracking
+     patterns never allocate it. */
 
-  /* spinel: pike_vm's cached state is taken by the first search that uses
-     it (cache_alloc() in re_exec.c), not here */
-
-  /* spinel: the program and the class table grew by doubling, so as much as
-     half of each is room no instruction fills; give it back now that both
-     are complete. A shrink the allocator refuses keeps the larger block. */
-  if (code_len) {
-    re_inst *code = (re_inst*)mrb_realloc_simple(mrb, pat->code, sizeof(re_inst) * code_len);
+  /* Pure literals match exclusively via prefix and never execute bytecode, so
+     release the bytecode and class buffers while keeping pat->code_len
+     non-zero (which marks the pattern as initialized). For all other patterns,
+     shrink the bytecode, class table, and per-class range arrays that grew by
+     doubling. */
+  if (pat->is_literal) {
+    mrb_free(mrb, pat->code);
+    pat->code = NULL;
+    free_classes(mrb, pat);
+  }
+  else if (code_len) {
+    re_inst *code = (re_inst*)mrb_realloc_simple(mrb, pat->code,
+                                                 sizeof(re_inst) * code_len);
     if (code) pat->code = code;
   }
   if (pat->num_classes) {
     re_charclass *classes = (re_charclass*)mrb_realloc_simple(mrb, pat->classes,
                                                               sizeof(re_charclass) * pat->num_classes);
     if (classes) pat->classes = classes;
+    for (uint16_t i = 0; i < pat->num_classes; i++) {
+      re_charclass *cc = &pat->classes[i];
+      if (cc->ranges && cc->range_capa > cc->num_ranges) {
+        if (cc->num_ranges == 0) {
+          mrb_free(mrb, cc->ranges);
+          cc->ranges = NULL;
+          cc->range_capa = 0;
+        }
+        else {
+          uint32_t *r = (uint32_t*)mrb_realloc_simple(mrb, cc->ranges,
+                                                      sizeof(uint32_t) * 2 * cc->num_ranges);
+          if (r) {
+            cc->ranges = r;
+            cc->range_capa = cc->num_ranges;
+          }
+        }
+      }
+    }
   }
 
   /* Nothing above allocates any more, so the pattern is complete: publish
@@ -6353,19 +6669,12 @@ mrb_re_free(mrb_state *mrb, mrb_regexp_pattern *pat)
 {
   if (pat) {
     mrb_free(mrb, pat->code);
-    if (pat->classes) {
-      for (uint16_t i = 0; i < pat->num_classes; i++) {
-        mrb_free(mrb, pat->classes[i].ranges);
-      }
-      mrb_free(mrb, pat->classes);
-    }
+    free_classes(mrb, pat);
     mrb_free(mrb, pat->named_captures);
-    mrb_free(mrb, pat->named_arena);
-    mrb_free(mrb, pat->prefix);
-    mrb_free(mrb, pat->required);
-    mrb_free(mrb, pat->cached_visited);
-    mrb_free(mrb, pat->cached_threads[0]);
-    mrb_free(mrb, pat->cached_threads[1]);
+    if (pat->prefix_len > RE_INLINE_BYTES) mrb_free(mrb, pat->prefix.ptr);
+    if (pat->required_len > RE_INLINE_BYTES) mrb_free(mrb, pat->required.ptr);
+    mrb_free(mrb, pat->first_bytes);
+    mrb_free(mrb, pat->cached_vm);
     mrb_free(mrb, pat);
   }
 }

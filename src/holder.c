@@ -243,10 +243,10 @@ int holder_of_node_in(const Compiler *c, int node, int body, HolderRef *out) {
        unless the load record statically resolved the target or its constant
        alias parent, e.g. `O = Object; O::O2 ||= 21`) */
     if (nk == NK_ConstantPathNode &&
-        const_path_on_class_value(c, key_node, repr_of(c, nt_ref(c->nt, key_node, "parent")).as_ty)) return 0;
+        const_path_on_class_value(c, key_node, repr_as_ty(c, nt_ref(c->nt, key_node, "parent")))) return 0;
     if ((nk == NK_ConstantPathOperatorWriteNode || nk == NK_ConstantPathOrWriteNode ||
          nk == NK_ConstantPathAndWriteNode) &&
-        const_path_on_class_value(c, key_node, repr_of(c, nt_ref(c->nt, key_node, "parent")).as_ty)) {
+        const_path_on_class_value(c, key_node, repr_as_ty(c, nt_ref(c->nt, key_node, "parent")))) {
       int par = nt_ref(c->nt, key_node, "parent"), core = -1;
       int bound = elab_const_node_id(mc, key_node) >= 0 ||
                   (par >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, par)) &&

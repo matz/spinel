@@ -1,0 +1,3 @@
+true
+1
+"no implicit conversion of Thread::Mutex into Integer"

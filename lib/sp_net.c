@@ -106,8 +106,89 @@ static void sp_net_resolve_run(void *p) {
     struct sp_net_resolve_job *j = p;
     j->rc = getaddrinfo(j->host, j->port, j->hints, j->res);
 }
+static int sp_net_is_numeric_host(const char *host, int family) {
+    if (!host || !*host || strchr(host, '%')) return 0;
+    struct in_addr a4;
+    struct in6_addr a6;
+    if (family == AF_INET)  return inet_pton(AF_INET, host, &a4) == 1;
+    if (family == AF_INET6) return inet_pton(AF_INET6, host, &a6) == 1;
+    return inet_pton(AF_INET, host, &a4) == 1 || inet_pton(AF_INET6, host, &a6) == 1;
+}
+
+static int sp_net_is_numeric_port(const char *port) {
+    if (!port) return 1;
+    if (!*port) return 0;
+    unsigned int val = 0;
+    int digits = 0;
+    for (const char *p = port; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        if (++digits > 5) return 0;
+        val = val * 10u + (unsigned int)(*p - '0');
+    }
+    return val <= 65535u;
+}
+
+/* Numeric-IP fast path: fill sockaddr_in / sockaddr_in6 directly via inet_pton
+   without getaddrinfo, sp_offload_call, or heap allocation. Falls through (-1)
+   on scope IDs ('%'), hostnames, out-of-range ports, NULL/empty host, family
+   mismatch, or insufficient output buffer capacity. */
+static int sp_net_parse_numeric_sockaddr(int family, const char *host, int port,
+                                         void *out, int cap) {
+    if (!host || !*host || port < 0 || port > 65535 || !out || cap <= 0) return -1;
+    if (strchr(host, '%')) return -1;
+    if (family == AF_UNSPEC || family == AF_INET) {
+        struct in_addr a4;
+        if (inet_pton(AF_INET, host, &a4) == 1) {
+            if (cap < (int)sizeof(struct sockaddr_in)) return -1;
+            struct sockaddr_in sa4;
+            memset(&sa4, 0, sizeof sa4);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+            sa4.sin_len = (unsigned char)sizeof sa4;
+#endif
+            sa4.sin_family = AF_INET;
+            sa4.sin_port   = htons((unsigned short)port);
+            sa4.sin_addr   = a4;
+            memcpy(out, &sa4, sizeof sa4);
+            sp_net_gai_error = 0;
+            return (int)sizeof sa4;
+        }
+    }
+    if (family == AF_UNSPEC || family == AF_INET6) {
+        struct in6_addr a6;
+        if (inet_pton(AF_INET6, host, &a6) == 1) {
+            if (cap < (int)sizeof(struct sockaddr_in6)) return -1;
+            struct sockaddr_in6 sa6;
+            memset(&sa6, 0, sizeof sa6);
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+            sa6.sin6_len = (unsigned char)sizeof sa6;
+#endif
+            sa6.sin6_family = AF_INET6;
+            sa6.sin6_port   = htons((unsigned short)port);
+            sa6.sin6_addr   = a6;
+            memcpy(out, &sa6, sizeof sa6);
+            sp_net_gai_error = 0;
+            return (int)sizeof sa6;
+        }
+    }
+    return -1;
+}
+
 static int sp_net_resolve(const char *host, const char *port,
                           const struct addrinfo *hints, struct addrinfo **res) {
+#if defined(AI_NUMERICHOST) && defined(AI_NUMERICSERV)
+    int want_fam = hints ? hints->ai_family : AF_UNSPEC;
+    if ((!hints || !(hints->ai_flags & AI_CANONNAME)) &&
+        sp_net_is_numeric_host(host, want_fam) && sp_net_is_numeric_port(port)) {
+        struct addrinfo nhints;
+        if (hints) nhints = *hints;
+        else memset(&nhints, 0, sizeof nhints);
+        nhints.ai_flags |= AI_NUMERICHOST;
+        if (port) nhints.ai_flags |= AI_NUMERICSERV;
+        int rc = getaddrinfo(host, port, &nhints, res);
+        sp_net_gai_error = rc;
+        return rc;
+    }
+#endif
     char buf[NI_MAXHOST];
     if (host) {
         if (strlen(host) >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
@@ -507,6 +588,8 @@ int sp_net_fd_family(int fd) {
    parks: the caller takes its use of the handle for the call alone, as a
    use spans no park (sp_io.c). */
 int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap) {SP_GC_ROOT_STR(host);
+    int fast = sp_net_parse_numeric_sockaddr(family, host, port, to, cap);
+    if (fast >= 0) return fast;
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family;
@@ -688,32 +771,32 @@ int sp_net_getaddress(const char *host, char *ipbuf, int ipcap, const char **err
     return ok;
 }
 
-int sp_net_getaddrinfo_at(const char *host, int port, int want_family, int socktype, int idx,
-                          int *family, int *stype, int *proto,
-                          char *ipbuf, int ipcap, int *port_out) {
-    struct addrinfo hints, *res = NULL, *ai;
+/* getaddrinfo, one lookup returning up to `cap` entries in `rows`.
+   Returns the entry count (>= 0) on success, or -1 on failure (with
+   sp_net_gai_error set by sp_net_resolve). */
+int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
+                           sp_net_addr_row *rows, int cap) {
+    if (!rows || cap <= 0) { sp_net_gai_error = 0; return -1; }
+    struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = want_family > 0 ? want_family : AF_UNSPEC;
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
     if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0) return -1;
-    int i = 0, rc = -1;
-    for (ai = res; ai; ai = ai->ai_next, i++) {
-        if (i != idx) continue;
-        if (family) *family = ai->ai_family;
-        if (stype)  *stype  = ai->ai_socktype;
-        if (proto)  *proto  = ai->ai_protocol;
-        if (ipbuf && ipcap > 0) {
-            ipbuf[0] = '\0';
-            if (sp_net_sa_ip(ai->ai_addr, ipbuf, ipcap, port_out) < 0 && port_out)
-                *port_out = 0;
-        }
-        rc = 0;
-        break;
+    int n = 0;
+    for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
+        rows[n].family   = ai->ai_family;
+        rows[n].socktype = ai->ai_socktype;
+        rows[n].protocol = ai->ai_protocol;
+        rows[n].port     = 0;
+        rows[n].ip[0]    = '\0';
+        if (sp_net_sa_ip(ai->ai_addr, rows[n].ip, (int)sizeof rows[n].ip, &rows[n].port) < 0)
+            rows[n].port = 0;
+        n++;
     }
     freeaddrinfo(res);
-    return rc;
+    return n;
 }
 
 /* ---- socket options ---- */
@@ -1434,7 +1517,10 @@ int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap) {
     struct addrinfo hints, *res = NULL;
     char portbuf[16];
     if (!out || cap <= 0) return -1;
-    snprintf(portbuf, sizeof portbuf, "%d", port < 0 ? 0 : port);
+    int p = port < 0 ? 0 : port;
+    int fast = sp_net_parse_numeric_sockaddr(AF_UNSPEC, host, p, out, cap);
+    if (fast >= 0) return fast;
+    snprintf(portbuf, sizeof portbuf, "%d", p);
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;

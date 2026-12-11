@@ -1,0 +1,23 @@
+true
+true
+135
+[:hush, :initialize, :initialize_copy]
+184
+[:%, :&, :*, :**, :+, :-, :-@, :/, :<, :<<, :<=, :<=>]
+[:<, :<=, :==, :>, :>=, :between?, :clamp]
+[:<, :<=, :==, :>, :>=, :between?, :clamp]
+[:all?, :any?, :chain, :chunk, :chunk_while, :collect]
+[:initialize, :initialize_copy]
+73
+[:==, :[], :[]=, :deconstruct]
+[:!, :!=, :==, :__id__, :__send__, :equal?, :instance_eval, :instance_exec]
+[:initialize, :method_missing, :singleton_method_added, :singleton_method_removed, :singleton_method_undefined]
+true
+false
+true
+false
+[:Array, :Complex, :Float, :Hash, :Integer, :Pathname, :Rational, :String]
+[]
+true
+false
+true

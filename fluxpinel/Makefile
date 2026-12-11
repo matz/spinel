@@ -15,10 +15,11 @@
 #   make oracle run the spinel test corpus under CRuby, Fluxpinel and AOT
 #   make agree  run the spinel test corpus under Fluxpinel only and write
 #               the tests that give the CRuby answer to
-#               tools/oracle_agree.txt
+#               tools/oracle_agree.txt; do the same for the programs that
+#               spinel refuses (tools/reject_agree.txt)
 #   make regress
 #               run the tests of tools/oracle_agree.txt under Fluxpinel
-#               only
+#               only, and the programs of tools/reject_agree.txt
 #   make test-embed
 #               build with the libraries in the binary (EMBED=1) and run
 #               the tests on that build
@@ -665,13 +666,20 @@ oracle: $(BUILD)/fluxpinel
 agree: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/agree --agree tools/oracle_agree.txt
+	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
+	  --out $(BUILD)/agree-reject --agree tools/reject_agree.txt
 	$(MAKE) regress
 
 # The tests of the agree list, under Fluxpinel only. It finds in seconds a
-# change of spinel that breaks Fluxpinel.
+# change of spinel that breaks Fluxpinel. The programs that spinel refuses
+# (test/reject of spinel) have a list of their own, tools/reject_agree.txt:
+# the refusals that the interpreter covers. CRuby gives their answer in the
+# run (tools/reject.rb).
 regress: $(BUILD)/fluxpinel
 	ruby tools/oracle.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
 	  --int-overflow promote --out $(BUILD)/regress --regress tools/oracle_agree.txt
+	ruby tools/reject.rb --spinel $(SPINEL) --fluxpinel $(BUILD)/fluxpinel --timeout $(ORACLE_TIMEOUT) \
+	  --out $(BUILD)/regress-reject --regress tools/reject_agree.txt
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
 # The counts of the builtin layer (docs/design.md, section 3.2.2): the

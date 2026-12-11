@@ -14,8 +14,8 @@
    which the Integer conversion takes): any other kind is boxed for
    sp_rational_digits, which raises CRuby's "not an integer" for it. */
 static int rat_digits_plain(Compiler *c, int node) {
-  TyKind t = repr_of(c, node).as_ty;
-  return (t == TY_INT && !node_is_oint(c, node)) || t == TY_BIGINT;
+  TyKind t = repr_as_ty(c, node);
+  return (t == TY_INT && !repr_opt_producer(c, node)) || t == TY_BIGINT;
 }
 
 /* Rational#round / #floor / #ceil / #truncate with a digit count, a
@@ -335,7 +335,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          and answer it as the call's Enumerator unless it is kept as the
          array for the call on it (an_int_step_range_chain) */
       int up = arm->a[0] == '1';
-      int en = repr_of(c, id).as_ty == TY_ENUMERATOR;
+      int en = repr_as_ty(c, id) == TY_ENUMERATOR;
       int tr = ++g_tmp, tl = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       Repr ar = repr_of(c, argv[0]);
@@ -397,7 +397,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       break;
     }
     case BG_MOD:
-      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+      if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         buf_printf(b, "sp_fmod(sp_bigint_to_double(%s), ", r);
         emit_expr(c, argv[0], b);
         buf_puts(b, ")");
@@ -411,7 +411,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       else emit_bigint_binop_call(c, b, r, arm->b, argv[0]);
       break;
     case BG_REMAINDER:
-      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+      if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         buf_printf(b, "%s(sp_bigint_to_double(%s), ", arm->a, r);
         emit_expr(c, argv[0], b);
         buf_puts(b, ")");
@@ -419,7 +419,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       else emit_bigint_binop_call(c, b, r, arm->b, argv[0]);
       break;
     case BG_DIVMOD:
-      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+      if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         int tx = ++g_tmp, ty = ++g_tmp, td = ++g_tmp, tm = ++g_tmp, tq = ++g_tmp, tp = ++g_tmp;
         buf_printf(b, "({ sp_float _t%d = sp_bigint_to_double(%s); sp_float _t%d = ", tx, r, ty);
         emit_expr(c, argv[0], b);
@@ -451,14 +451,14 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       else emit_bigint_pair_call(c, b, r, arm->a, arm->b, argv[0]);
       break;
     case BG_DIV:
-      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+      if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         int tx = ++g_tmp, ty = ++g_tmp;
         buf_printf(b, "({ sp_float _t%d = sp_bigint_to_double(%s); sp_float _t%d = ", tx, r, ty);
         emit_expr(c, argv[0], b);
         buf_printf(b, "; if (_t%d == 0.0) sp_raise_cls(\"ZeroDivisionError\", \"divided by 0\");"
                       " sp_box_f_to_int(_t%d / _t%d); })", ty, tx, ty);
       }
-      else if (repr_of(c, argv[0]).as_ty == TY_RATIONAL) {
+      else if (repr_as_ty(c, argv[0]) == TY_RATIONAL) {
         int tr = ++g_tmp, ta = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Rational _t%d = ", tr, r, tr, ta);
         emit_expr(c, argv[0], b);
@@ -540,7 +540,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tn);
         /* a bit index typed Bignum past the word reads past every limb: the
            sign bit, or 0 below bit 0 (sp_bigint_shift_count saturates it) */
-        if (repr_of(c, argv[0]).kind != RK_BOXED && repr_of(c, argv[0]).as_ty == TY_BIGINT) {
+        if (repr_of(c, argv[0]).kind != RK_BOXED && repr_as_ty(c, argv[0]) == TY_BIGINT) {
           buf_puts(b, "sp_bigint_shift_count("); emit_expr(c, argv[0], b); buf_puts(b, ")");
         }
         else emit_int_expr(c, argv[0], b);
@@ -581,8 +581,8 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          one through sp_bigint_powmod_big and raises pow's own TypeError for the
          rest; converting it to a word raised RangeError for a Bignum. */
       int tr = ++g_tmp, te = ++g_tmp, tm = ++g_tmp;
-      if (repr_of(c, argv[0]).as_ty != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
-          (node_is_oint(c, argv[0]) && nullable_int_value(c, argv[0]))) {
+      if (repr_as_ty(c, argv[0]) != TY_INT || repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED ||
+          (repr_opt_producer(c, argv[0]) && nullable_int_value(c, argv[0]))) {
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tr, r, tr, te);
         emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Bigint *_t%d = ", te, tm);
@@ -615,7 +615,7 @@ int emit_call_range_literal_arms(Compiler *c, Buf *b, const NodeTable *nt, const
       nt_kind(nt, nt_paren_single(c->nt, recv)) == NK_RangeNode) {
     int rnode = nt_paren_single(c->nt, recv);
     int lo = nt_ref(nt, rnode, "left"), hi = nt_ref(nt, rnode, "right");
-    if (lo >= 0 && hi >= 0 && repr_of(c, lo).as_ty == TY_STRING && repr_of(c, hi).as_ty == TY_STRING) {
+    if (lo >= 0 && hi >= 0 && repr_as_ty(c, lo) == TY_STRING && repr_as_ty(c, hi) == TY_STRING) {
       int excl = nt_range_excl(nt, rnode);
       if (is_range_membership(name) && argc == 1) {
         if (a0 != TY_STRING) {
@@ -673,11 +673,11 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      A Rational receiver only steps. */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 &&
       (((is_integer_iteration(name)) &&
-        repr_of(c, recv).as_ty == TY_INT) ||
+        repr_as_ty(c, recv) == TY_INT) ||
        /* a Float steps too, and a boxed receiver's Float arm re-enters here
           in expression position (#4763) */
        (is_step_call(name) &&
-        (repr_of(c, recv).as_ty == TY_RATIONAL || repr_of(c, recv).as_ty == TY_FLOAT ||
+        (repr_as_ty(c, recv) == TY_RATIONAL || repr_as_ty(c, recv) == TY_FLOAT ||
          repr_of(c, recv).big || an_rat_value(c, recv))))) {
     /* the receiver is read twice, by the loop and as the answer: one that
        acts (`next_n.times { }`) is bound once */
@@ -695,7 +695,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     /* ...and where the blockless form is not kept as its Range for the call
        on it (an_int_step_range_chain), the Enumerator CRuby answers, over the
        same Integers, with the receiver read once */
-    if (repr_of(c, id).as_ty == TY_ENUMERATOR &&
+    if (repr_as_ty(c, id) == TY_ENUMERATOR &&
         ((!bounded && argc == 0) || (bounded && argc == 1))) {
       int tr = ++g_tmp;
       buf_printf(b, "({ sp_int _t%d = ", tr);
@@ -707,14 +707,14 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       int tl = ++g_tmp;
-      if (repr_of(c, argv[0]).as_ty == TY_FLOAT) {
+      if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
         /* a Float limit is not truncated: upto floors it, downto ceils it */
         buf_printf(b, "sp_float _t%d = ", tl); emit_expr(c, argv[0], b);
         if (up) buf_printf(b, "; sp_int_step_enum((sp_Range){ .first = _t%d, .last = sp_flt_range_bound(_t%d, 1), .excl = 0 }", tr, tl);
         else buf_printf(b, "; sp_int_step_enum(sp_range_new_step(_t%d, sp_flt_range_bound(_t%d, 0), 0, -1LL)", tr, tl);
         buf_printf(b, ", _t%d, \"%s\", sp_box_float(_t%d)); })", tr, name, tl);
       }
-      else if (ty_never_compares_int(repr_of(c, argv[0]).as_ty)) {
+      else if (ty_never_compares_int(repr_as_ty(c, argv[0]))) {
         /* a limit that never compares with an Integer (a String in a local):
            the Enumerator raises the comparison's ArgumentError when walked,
            where the limit was read as an offset */
@@ -751,7 +751,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       if (argc == 1) {
         /* a boxed or Bignum limit is read by its kind (sp_int_step_range), as
            is one that never compares with an Integer */
-        if (boxed_or_big_operand(c, argv[0]) || ty_never_compares_int(repr_of(c, argv[0]).as_ty)) {
+        if (boxed_or_big_operand(c, argv[0]) || ty_never_compares_int(repr_as_ty(c, argv[0]))) {
           buf_puts(b, "sp_int_step_range(");
           if (up) emit_upto_recv(c, recv, argv[0], b); else emit_int_recv_named(c, recv, name, b);
           buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_printf(b, ", %d)", up);
@@ -759,7 +759,7 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         }
         /* a Float limit is not truncated: upto floors it, downto ceils it;
            descending downto uses step=-1 so .to_a keeps the direction. */
-        int lf = repr_of(c, argv[0]).as_ty == TY_FLOAT;
+        int lf = repr_as_ty(c, argv[0]) == TY_FLOAT;
         if (up) { buf_puts(b, "(sp_Range){ .first = "); emit_upto_recv(c, recv, argv[0], b); buf_puts(b, ", .last = "); }
         else { buf_puts(b, "sp_range_new_step("); emit_int_recv_named(c, recv, name, b); buf_puts(b, ", "); }
         if (lf) { buf_puts(b, "sp_flt_range_bound("); emit_expr(c, argv[0], b); buf_printf(b, ", %d)", up); }
@@ -811,7 +811,7 @@ int emit_op_float_rationalize(Compiler *c, const BopCtx *x, Buf *b) {
   else emit_expr(c, x->recv, &rf);
   if (x->rt == TY_RATIONAL) buf_puts(&rf, ")");
   const char *r = rf.p ? rf.p : "";
-  TyKind et = repr_of(c, arg).as_ty;
+  TyKind et = repr_as_ty(c, arg);
   if (!rationalize_eps_is_number(et)) {
     buf_printf(b, "({ (void)(%s); ", r);
     emit_rationalize_eps_raise(c, arg, b);

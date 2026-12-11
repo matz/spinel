@@ -127,6 +127,10 @@ int repr_boxed_to_s_operand(Compiler *c, int v);
 int repr_boxed_reader_handle(Compiler *c, int v);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
+/* repr_of(c, node).as_ty alone: the type the value is stored as, without
+   the rest of the Repr (the nil-scalar form, whose query on a poly receiver
+   walks every class it may hold) */
+TyKind repr_as_ty(const Compiler *c, int node);
 /* Pure static representation of `node`, ignoring dynamic codegen overlay
    globals (instance_eval, class body, safe-nav/IO/poly-dispatch skips). */
 Repr repr_of_static(const Compiler *c, int node);
@@ -162,6 +166,54 @@ TyKind repr_poly_result_slot(TyKind result);
 TyKind repr_method_ret_ty(const Scope *sc);
 int repr_method_ret_is_handle(const Scope *sc);
 Repr repr_of_ret(const Compiler *c, const Scope *sc);
+int method_is_void(const Scope *s);
+int method_ret_is_oint(const Scope *s);
+int scope_takes_self_by_value(const Compiler *c, const Scope *s);
+
+/* Settled C-ABI representation of a method's `self` parameter (and of a
+   class's instance receiver in a dispatch arm). One source of truth read by
+   method signatures, prologues, poly dispatch arms, self-boxing helpers,
+   proc self-captures, and bound-method trampolines. */
+typedef enum {
+  SA_SELF_NONE = 0,  /* top-level def, or class method without _sp_cls */
+  SA_SELF_CLS,       /* class method taking `sp_Class _sp_cls` */
+  SA_SELF_BOXED,     /* `sp_RbVal self` (Object/Numeric/Array/Hash/boxed Range) */
+  SA_SELF_STRBUF,    /* `sp_String *self` (String reopen handle) */
+  SA_SELF_STR_BYTES, /* `const char *self` (raw-bytes String reopen) */
+  SA_SELF_INT,       /* `sp_int self` */
+  SA_SELF_FLOAT,     /* `double self` */
+  SA_SELF_SYM,       /* `sp_int self` (Symbol) */
+  SA_SELF_NIL,       /* `int self` (NilClass) */
+  SA_SELF_BOOL,      /* `int self` (TrueClass / FalseClass) */
+  SA_SELF_RANGE,     /* `sp_Range self` (by-value Range) */
+  SA_SELF_TIME,      /* `sp_Time *self` */
+  SA_SELF_THREAD,    /* `sp_thread *self` */
+  SA_SELF_FIBER,     /* `sp_Fiber *self` */
+  SA_SELF_RANDOM,    /* `sp_Random *self` (class c_name is u_Random) */
+  SA_SELF_EXC,       /* `sp_Exception *self` */
+  SA_SELF_IO,        /* `sp_File *self` */
+  SA_SELF_CLASS,     /* `sp_Class self` */
+  SA_SELF_VOBJ,      /* `sp_<cn> self` (by-value user class, non-initialize) */
+  SA_SELF_PTR        /* `sp_<cn> *self` (ordinary user class pointer) */
+} ScopeSelfKind;
+
+typedef struct {
+  ScopeSelfKind self_kind;
+  const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
+  TyKind ret_ty;             /* repr_method_ret_ty(s) */
+  unsigned takes_self:1;     /* instance method taking `self` parameter */
+  unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
+  unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
+  unsigned ret_void:1;       /* C function returns `void` */
+  unsigned ret_oint:1;       /* C function returns `sp_oint` / `sp_ofloat` */
+  unsigned ret_handle:1;     /* C function returns `sp_String *` handle */
+} ScopeAbi;
+
+/* Classify the C representation of `self` for instance method `mi` (or -1)
+   when invoked on receiver class `cls_id`. */
+ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi);
+/* Settled C-ABI contract for method scope `si` (0 <= si < c->nscopes). */
+ScopeAbi repr_scope_abi(Compiler *c, int si);
 /* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
    classes): what inference asks of a global's or constant's slot on every
    read. */
@@ -176,6 +228,9 @@ void repr_seal(Compiler *c);
 TyKind repr_opt_kind(const Compiler *c, int node);
 /* Whether node has an sp_oint / sp_ofloat form of its own (including a nil literal). */
 int repr_has_opt(const Compiler *c, int node);
+/* Whether node's own C expression produces an sp_oint / sp_ofloat directly
+   (including a nil literal, reading Repr.opt_producer). */
+int repr_opt_producer(const Compiler *c, int node);
 /* Whether an Integer or Float node's box has to read its nil (emit_boxed's
    sp_box_oint / sp_box_ofloat): the node has an sp_oint form of its own. */
 int repr_nil_scalar(const Compiler *c, int node, TyKind t);
@@ -186,6 +241,12 @@ int repr_dyn_cls(const Compiler *c, TyKind t);
 /* the flag readers that decide it (old names: box_nullable_arg, the local
    arm of call_returns_nullable_int) */
 int repr_box_nullable_arg(Compiler *c, int v);
+/* Receiver type for method dispatch, coercing untyped empty literals
+   (`[].m` -> poly array, `{}.m` -> str-keyed poly hash). */
+TyKind comp_recv_type(Compiler *c, int recv);
+/* Is v a String-element read/removal on a String Array or String-valued Hash
+   that answers the container's handle directly? */
+int one_str_elem_call(Compiler *c, int v, TyKind rt);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

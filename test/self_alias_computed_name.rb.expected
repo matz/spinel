@@ -1,0 +1,14 @@
+2
+[:bar, :bar]
+[:baz, :baz]
+[:qux, :qux]
+[NameError, "undefined method 'nope' for class 'Foo'", :nope]
+[NameError, "undefined method 'q' for class 'Foo'", :q]
+[NameError, "undefined method 'bar' for module 'M'", :bar]
+[NameError, "undefined method 'baz' for module 'M'", :baz]
+[NameError, "undefined method 'qux' for module 'M'", :qux]
+[NameError, "undefined method 'nope' for module 'M'", :nope]
+[:q, :q]
+nil
+[NameError, "undefined method 'upcase' for module 'Sh'", :upcase]
+[NameError, "undefined method 'nope' for class 'Kl'", :nope]

@@ -1,0 +1,31 @@
+:own_zsuper_priv
+:prot_yes
+:not_own
+:priv_present
+:prot_is_md
+:priv_not_md
+:inc_not_own
+:pre_not_own
+:inc_inherited
+:pre
+:path_yes
+:alias_missing
+:str_upcase_own
+:str_obj_inherited
+:top_yes
+:top_added
+:added_own
+:str_ok
+:builtin_ok
+:custom_ran
+:custom_const_ran
+:enum_yes
+:top_priv_yes
+nil
+:absent_before_def
+:ce_yes
+:arr_size_pub
+:removed_own
+[:sees_base, :removed_own]
+[[:ok, :ok, :ok, :ok, :ok], [:ok, :ok, :ok]]
+[[:ok, :ok, :ok], [:ok, :ok, :ok]]

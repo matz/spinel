@@ -1,0 +1,22 @@
+false
+true
+true
+true
+true
+false
+false
+true
+false
+true
+true
+false
+[C, true, true, true, true, true, false]
+[Bl, false, false, false, false, false, false]
+[Kernel, true, true, true, true, false, true]
+[Comparable, false, false, false, false, false, false]
+[Object, true, true, true, true, true, false]
+[M, false, false, false, false, false, false]
+[String, true, true, true, true, true, false]
+true
+1
+3

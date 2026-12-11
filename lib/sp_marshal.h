@@ -40,6 +40,7 @@ typedef struct sp_mar_buf_s {
      `;<index>` (indices count symbols only, separate from object links). */
   sp_mar_wsym *wsyms; size_t nws, cws;
   char *sym_pool; size_t sym_pool_len, sym_pool_cap;
+  int e_sym_id_plus1;  /* cached symbol-link id + 1 for "E" (0 = not yet written) */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);

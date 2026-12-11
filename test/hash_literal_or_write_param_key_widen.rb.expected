@@ -1,0 +1,3 @@
+"/properties/name/type"
+true
+[:name, :parent, "name", :resolve]

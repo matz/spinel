@@ -1,0 +1,8 @@
+# A project whose files are all below bin: the directory of the project,
+# which spin puts in $LOAD_PATH, is above each file of the program.
+[package]
+name = "below"
+version = "0.1.0"
+
+[fluxpinel]
+native_root = "bin/native/meter.rb"

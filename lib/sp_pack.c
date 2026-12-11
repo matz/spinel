@@ -119,9 +119,68 @@ static int pk_utf8(unsigned char *out, int64_t v) {
   return -1;
 }
 
-static int pk_host_big(void) {
+#if !defined(SP_PORTABLE) && defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && defined(__ORDER_LITTLE_ENDIAN__)
+# define PK_HOST_BIG (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+# define PK_HAVE_CONST_ENDIAN 1
+#else
+# define PK_HAVE_CONST_ENDIAN 0
+#endif
+
+static inline int pk_host_big(void) {
+#if PK_HAVE_CONST_ENDIAN
+  return PK_HOST_BIG;
+#else
   const uint16_t x = 1;
   return *(const unsigned char *)&x == 0;
+#endif
+}
+
+#if !defined(SP_PORTABLE) && (SP_HAS_BUILTIN(__builtin_bswap16) || SP_GNUC_PREREQ(4, 8))
+static inline uint16_t pk_bswap16(uint16_t x) { return __builtin_bswap16(x); }
+static inline uint32_t pk_bswap32(uint32_t x) { return __builtin_bswap32(x); }
+static inline uint64_t pk_bswap64(uint64_t x) { return __builtin_bswap64(x); }
+#else
+static inline uint16_t pk_bswap16(uint16_t x) {
+  return (uint16_t)((x >> 8) | (x << 8));
+}
+static inline uint32_t pk_bswap32(uint32_t x) {
+  return ((x & 0x000000FFu) << 24) | ((x & 0x0000FF00u) << 8) |
+         ((x & 0x00FF0000u) >> 8)  | ((x & 0xFF000000u) >> 24);
+}
+static inline uint64_t pk_bswap64(uint64_t x) {
+  return ((x & 0x00000000000000FFULL) << 56) | ((x & 0x000000000000FF00ULL) << 40) |
+         ((x & 0x0000000000FF0000ULL) << 24) | ((x & 0x00000000FF000000ULL) << 8)  |
+         ((x & 0x000000FF00000000ULL) >> 8)  | ((x & 0x0000FF0000000000ULL) >> 24) |
+         ((x & 0x00FF000000000000ULL) >> 40) | ((x & 0xFF00000000000000ULL) >> 56);
+}
+#endif
+
+static inline void pk_put_u16(char *out, uint16_t v, int big) {
+  if (big != pk_host_big()) v = pk_bswap16(v);
+  memcpy(out, &v, 2);
+}
+static inline void pk_put_u32(char *out, uint32_t v, int big) {
+  if (big != pk_host_big()) v = pk_bswap32(v);
+  memcpy(out, &v, 4);
+}
+static inline void pk_put_u64(char *out, uint64_t v, int big) {
+  if (big != pk_host_big()) v = pk_bswap64(v);
+  memcpy(out, &v, 8);
+}
+static inline uint16_t pk_get_u16(const unsigned char *u, int big) {
+  uint16_t v;
+  memcpy(&v, u, 2);
+  return big != pk_host_big() ? pk_bswap16(v) : v;
+}
+static inline uint32_t pk_get_u32(const unsigned char *u, int big) {
+  uint32_t v;
+  memcpy(&v, u, 4);
+  return big != pk_host_big() ? pk_bswap32(v) : v;
+}
+static inline uint64_t pk_get_u64(const unsigned char *u, int big) {
+  uint64_t v;
+  memcpy(&v, u, 8);
+  return big != pk_host_big() ? pk_bswap64(v) : v;
 }
 
 static int pk_allows_endian_mods(char spec) {
@@ -172,27 +231,41 @@ static char pk_native_spec(char spec, const char *p) {
   return spec;
 }
 /* Serialize / deserialize an integer as `n` bytes, little- or
-   big-endian, via shifts (host-endianness independent, like the
-   n/N/v/V paths). pk_put_bits takes the raw unsigned pattern so the
-   float directives can pass IEEE-754 bits without a narrowing
-   uint64 -> int64 conversion (implementation-defined for values with
-   the sign bit set). */
+   big-endian, using unaligned memcpy + optional byte-swap for 2/4/8-byte
+   widths. pk_put_bits takes the raw unsigned pattern so the float directives
+   can pass IEEE-754 bits without a narrowing uint64 -> int64 conversion. */
 static inline void pk_put_bits(char *out, uint64_t uv, size_t n, int big) {
-  for (size_t i = 0; i < n; i++) {
-    size_t sh = big ? (n - 1 - i) : i;
-    out[i] = (char)((uv >> (8 * sh)) & 0xff);
+  switch (n) {
+    case 1: out[0] = (char)(uv & 0xff); return;
+    case 2: pk_put_u16(out, (uint16_t)uv, big); return;
+    case 4: pk_put_u32(out, (uint32_t)uv, big); return;
+    case 8: pk_put_u64(out, uv, big); return;
+    default:
+      for (size_t i = 0; i < n; i++) {
+        size_t sh = big ? (n - 1 - i) : i;
+        out[i] = (char)((uv >> (8 * sh)) & 0xff);
+      }
+      return;
   }
 }
 static inline void pk_put_int(char *out, int64_t v, size_t n, int big) {
   pk_put_bits(out, (uint64_t)v, n, big);
 }
 static inline uint64_t pk_get_int(const unsigned char *u, size_t n, int big) {
-  uint64_t v = 0;
-  for (size_t i = 0; i < n; i++) {
-    size_t sh = big ? (n - 1 - i) : i;
-    v |= (uint64_t)u[i] << (8 * sh);
+  switch (n) {
+    case 1: return u[0];
+    case 2: return pk_get_u16(u, big);
+    case 4: return pk_get_u32(u, big);
+    case 8: return pk_get_u64(u, big);
+    default: {
+      uint64_t v = 0;
+      for (size_t i = 0; i < n; i++) {
+        size_t sh = big ? (n - 1 - i) : i;
+        v |= (uint64_t)u[i] << (8 * sh);
+      }
+      return v;
+    }
   }
-  return v;
 }
 
 /* Float/double directives: D/d/F/f native byte order, E/e explicit
@@ -251,27 +324,25 @@ static inline void pk_put_fixed_int(char spec, int64_t v, int big, char *dst) {
       dst[0] = (char)(v & 0xff);
       break;
     case 'n':
-      dst[0] = (char)((v >> 8) & 0xff); dst[1] = (char)(v & 0xff);
+      pk_put_u16(dst, (uint16_t)v, 1);
       break;
     case 'N':
-      dst[0] = (char)((v >> 24) & 0xff); dst[1] = (char)((v >> 16) & 0xff);
-      dst[2] = (char)((v >> 8) & 0xff);  dst[3] = (char)(v & 0xff);
+      pk_put_u32(dst, (uint32_t)v, 1);
       break;
     case 'v':
-      dst[0] = (char)(v & 0xff); dst[1] = (char)((v >> 8) & 0xff);
+      pk_put_u16(dst, (uint16_t)v, 0);
       break;
     case 'V':
-      dst[0] = (char)(v & 0xff);        dst[1] = (char)((v >> 8) & 0xff);
-      dst[2] = (char)((v >> 16) & 0xff); dst[3] = (char)((v >> 24) & 0xff);
+      pk_put_u32(dst, (uint32_t)v, 0);
       break;
     case 's': case 'S':
-      pk_put_int(dst, v, 2, big);
+      pk_put_u16(dst, (uint16_t)v, big);
       break;
     case 'l': case 'L':
-      pk_put_int(dst, v, 4, big);
+      pk_put_u32(dst, (uint32_t)v, big);
       break;
     case 'q': case 'Q':
-      pk_put_int(dst, v, 8, big);
+      pk_put_u64(dst, (uint64_t)v, big);
       break;
     case 'i': case 'I': /* native int, as unpack reads it */
       pk_put_int(dst, v, sizeof(int), big);
@@ -463,8 +534,13 @@ size_t sp_bigint_to_le_bytes(sp_Bigint *b, unsigned char *out, size_t cap);
 sp_Bigint *sp_bigint_new_double(double d);
 
 static void pk_ber_int(int64_t sv, char **buf, size_t *len, size_t *cap) {
-  if (sv < 0) { free(*buf); sp_raise_cls("ArgumentError", "can't compress negative numbers"); }
+  if (SP_UNLIKELY(sv < 0)) { free(*buf); sp_raise_cls("ArgumentError", "can't compress negative numbers"); }
   uint64_t v = (uint64_t)sv;
+  if (v < 0x80) {
+    pk_reserve_add(buf, cap, *len, 1);
+    (*buf)[(*len)++] = (char)v;
+    return;
+  }
   unsigned char tmp[10]; int ti = 0;
   tmp[ti++] = (unsigned char)(v & 0x7F); v >>= 7;
   while (v > 0) { tmp[ti++] = (unsigned char)((v & 0x7F) | 0x80); v >>= 7; }
@@ -533,13 +609,6 @@ static SP_NOINLINE double pk_poly_to_flt_slow(sp_RbVal v, char *buf) {
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float",
                                        sp_rbval_is_string(v) ? "String" : pk_val_name(v)));
   return 0.0;
-}
-static inline double pk_poly_to_flt(sp_RbVal v, char *buf) {
-  switch (v.tag) {
-    case SP_TAG_FLT:  return v.v.f;
-    case SP_TAG_INT:  return (double)v.v.i;
-    default:          return pk_poly_to_flt_slow(v, buf);
-  }
 }
 
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
@@ -661,30 +730,101 @@ static void pk_emit_base64(char **buf, size_t *len, size_t *cap,
   *len = (size_t)(dst - *buf);
 }
 
+/* Byte classes for quoted-printable (`M`) encoding:
+   0 = literal printable ASCII (32..126 except '=') or '\t'
+   1 = '\n'
+   2 = escape as =XX (< 32 except '\n'/'\t', '=', or > 126). */
+static const uint8_t pk_qp_cls[256] = {
+  2,2,2,2,2,2,2,2, 2,0,1,2,2,2,2,2, /* 0x00..0x0F: '\t'=0x09(0), '\n'=0x0A(1) */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0x10..0x1F */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x20..0x2F */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,2,0,0, /* 0x30..0x3F: '='=0x3D(2) */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x40..0x4F */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x50..0x5F */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, /* 0x60..0x6F */
+  0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,2, /* 0x70..0x7F: 0x7F(2) */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0x80..0x8F */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0x90..0x9F */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0xA0..0xAF */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0xB0..0xBF */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0xC0..0xCF */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0xD0..0xDF */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2, /* 0xE0..0xEF */
+  2,2,2,2,2,2,2,2, 2,2,2,2,2,2,2,2  /* 0xF0..0xFF */
+};
+
 /* `M` directive (quoted-printable), faithful to CRuby pack.c qpencode: a bare
    `M` (count 1) or `M0`/`M1` uses a 72-char soft-wrap; `MN` wraps at N. */
 static void pk_emit_qp(char **buf, size_t *len, size_t *cap,
                        const unsigned char *s, size_t sl, int64_t count) {
   static const char HEX[] = "0123456789ABCDEF";
+  if (sl == 0) return;
+  size_t room = (SIZE_MAX - 1) - *len;
+  size_t init_add = (sl <= room / 2 && sl + 64 <= room) ? sl + (sl >> 2) + 64 : sl;
+  pk_reserve_add(buf, cap, *len, init_add);
   int64_t line = (count <= 1) ? 72 : count;
-  long n = 0;
+  int64_t n = 0;
   int prev = -1;
-  for (size_t k = 0; k < sl; k++) {
-    unsigned char ch = s[k];
-    if (ch > 126 || (ch < 32 && ch != '\n' && ch != '\t') || ch == '=') {
-      char o[3] = { '=', HEX[ch >> 4], HEX[ch & 0x0f] };
-      pk_append(buf, len, cap, o, 3); n += 3; prev = -1;
+  char *dst = *buf + *len;
+  size_t k = 0;
+  while (k < sl) {
+    size_t cl = (size_t)(dst - *buf);
+    size_t avail_out = (*cap - 1) - cl;
+    size_t rem_in = sl - k;
+    if (avail_out < 5) {
+      size_t want = rem_in < 2048 ? rem_in : 2048;
+      size_t max_safe = ((SIZE_MAX - 1) - cl) / 5;
+      size_t add = want <= max_safe ? want * 5 : 5;
+      if (add < 64 && 64 <= (SIZE_MAX - 1) - cl) add = 64;
+      pk_reserve_add(buf, cap, cl, add);
+      dst = *buf + cl;
+      avail_out = (*cap - 1) - cl;
     }
-    else if (ch == '\n') {
-      if (prev == ' ' || prev == '\t') { char e[2] = { '=', '\n' }; pk_append(buf, len, cap, e, 2); }
-      pk_append(buf, len, cap, "\n", 1); n = 0; prev = ch;
+    /* Every input byte emits at most 5 output bytes (=XX + =\n). */
+    size_t max_in = avail_out / 5;
+    size_t end_k = k + (max_in < rem_in ? max_in : rem_in);
+    for (; k < end_k; k++) {
+      unsigned char ch = s[k];
+      uint8_t cls = pk_qp_cls[ch];
+      if (SP_LIKELY(cls == 0)) {
+        *dst++ = (char)ch;
+        n++;
+        prev = ch;
+      } else if (cls == 1) {
+        if (prev == ' ' || prev == '\t') {
+          dst[0] = '=';
+          dst[1] = '\n';
+          dst += 2;
+        }
+        *dst++ = '\n';
+        n = 0;
+        prev = '\n';
+      } else {
+        dst[0] = '=';
+        dst[1] = HEX[ch >> 4];
+        dst[2] = HEX[ch & 0x0f];
+        dst += 3;
+        n += 3;
+        prev = -1;
+      }
+      if (SP_UNLIKELY(n > line)) {
+        dst[0] = '=';
+        dst[1] = '\n';
+        dst += 2;
+        n = 0;
+        prev = '\n';
+      }
     }
-    else {
-      pk_append(buf, len, cap, (const char *)&ch, 1); n++; prev = ch;
-    }
-    if (n > line) { char e[2] = { '=', '\n' }; pk_append(buf, len, cap, e, 2); n = 0; prev = '\n'; }
   }
-  if (n > 0) { char e[2] = { '=', '\n' }; pk_append(buf, len, cap, e, 2); }
+  if (n > 0) {
+    size_t cl = (size_t)(dst - *buf);
+    pk_reserve_add(buf, cap, cl, 2);
+    dst = *buf + cl;
+    dst[0] = '=';
+    dst[1] = '\n';
+    dst += 2;
+  }
+  *len = (size_t)(dst - *buf);
 }
 
 /* Shared m/M dispatch for the string-directive branch of both pack paths. */
@@ -993,6 +1133,20 @@ static sp_RbVal pk_src_str_elem(PkSrcKind kind, void *arr, sp_int idx, int have)
   return sp_box_nil();
 }
 
+static inline int64_t pk_poly_next_int(sp_PolyArray *pa, sp_int *idx, char *buf) {
+  if (SP_UNLIKELY(*idx >= pa->len)) pk_too_few(buf);
+  sp_RbVal ev = pa->data[(*idx)++];
+  return SP_LIKELY(ev.tag == SP_TAG_INT) ? (int64_t)ev.v.i : pk_poly_to_int(ev, buf);
+}
+
+static inline double pk_poly_next_flt(sp_PolyArray *pa, sp_int *idx, char *buf) {
+  if (SP_UNLIKELY(*idx >= pa->len)) pk_too_few(buf);
+  sp_RbVal ev = pa->data[(*idx)++];
+  return SP_LIKELY(ev.tag == SP_TAG_FLT) ? ev.v.f
+       : SP_LIKELY(ev.tag == SP_TAG_INT) ? (double)ev.v.i
+       : pk_poly_to_flt_slow(ev, buf);
+}
+
 static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const char *initial) {
   if (SP_UNLIKELY(!arr)) sp_nil_recv("pack");
   if (!fmt) return sp_str_empty;
@@ -1058,22 +1212,88 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
     /* w: BER-compressed integers (base-128, high bit = continuation). */
     if (spec == 'w') {
       int64_t wc = count < 0 ? pk_src_len(kind, arr) - idx : count;
-      for (int64_t k = 0; k < wc; k++) {
-        if (kind == PK_SRC_INT) {
-          sp_IntArray *ia = (sp_IntArray *)arr;
-          if (idx < ia->len && sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(0, buf);
-          int64_t sv = (idx < ia->len) ? ia->data[ia->start + idx] : (pk_too_few(buf), 0);
-          idx++;
-          pk_ber_int(sv, &buf, &len, &cap);
-        } else if (kind == PK_SRC_FLT) {
-          sp_FloatArray *fa = (sp_FloatArray *)arr;
-          if (idx >= fa->len) pk_too_few(buf);
-          if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(0, buf);
-          pk_ber_poly(sp_box_float(fa->data[idx++]), &buf, &len, &cap);
-        } else {
-          sp_PolyArray *pa = (sp_PolyArray *)arr;
-          if (idx >= pa->len) pk_too_few(buf);
-          pk_ber_poly(pa->data[idx++], &buf, &len, &cap);
+      if (wc <= 0) continue;
+      if (kind == PK_SRC_INT && SP_LIKELY(!((sp_IntArray *)arr)->nilbits)) {
+        sp_IntArray *ia = (sp_IntArray *)arr;
+        int64_t rem = idx < ia->len ? (int64_t)(ia->len - idx) : 0;
+        int64_t avail = wc < rem ? wc : rem;
+        const sp_int *src = ia->data + ia->start + idx;
+        if (avail > 0) {
+          if ((uint64_t)avail > SIZE_MAX) { free(buf); sp_oom_die(); }
+          pk_reserve_add(&buf, &cap, len, (size_t)avail);
+        }
+        char *dst = buf + len;
+        int64_t k = 0;
+        while (k < avail) {
+          size_t cl = (size_t)(dst - buf);
+          if ((cap - 1) - cl < 10) {
+            size_t rem_k = (size_t)(avail - k);
+            size_t max_safe = ((SIZE_MAX - 1) - cl) / 4;
+            size_t add = rem_k <= max_safe ? rem_k * 4 : rem_k;
+            if (add < 64 && 64 <= (SIZE_MAX - 1) - cl) add = 64;
+            pk_reserve_add(&buf, &cap, cl, add);
+            dst = buf + cl;
+          }
+          char *safe_end = buf + cap - 1 - 10;
+          while (k < avail && dst <= safe_end) {
+            int64_t sv = (int64_t)src[k];
+            uint64_t v = (uint64_t)sv;
+            if (v < 0x80) {
+              *dst++ = (char)v;
+            } else if (v < 0x4000) {
+              dst[0] = (char)((v >> 7) | 0x80);
+              dst[1] = (char)(v & 0x7F);
+              dst += 2;
+            } else if (v < 0x200000) {
+              dst[0] = (char)((v >> 14) | 0x80);
+              dst[1] = (char)(((v >> 7) & 0x7F) | 0x80);
+              dst[2] = (char)(v & 0x7F);
+              dst += 3;
+            } else if (v < 0x10000000) {
+              dst[0] = (char)((v >> 21) | 0x80);
+              dst[1] = (char)(((v >> 14) & 0x7F) | 0x80);
+              dst[2] = (char)(((v >> 7) & 0x7F) | 0x80);
+              dst[3] = (char)(v & 0x7F);
+              dst += 4;
+            } else {
+              if (SP_UNLIKELY(sv < 0)) {
+                free(buf);
+                sp_raise_cls("ArgumentError", "can't compress negative numbers");
+              }
+              unsigned char tmp[10];
+              int ti = 0;
+              tmp[ti++] = (unsigned char)(v & 0x7F);
+              v >>= 7;
+              while (v > 0) {
+                tmp[ti++] = (unsigned char)((v & 0x7F) | 0x80);
+                v >>= 7;
+              }
+              for (int j = ti - 1; j >= 0; j--) *dst++ = (char)tmp[j];
+            }
+            k++;
+          }
+        }
+        len = (size_t)(dst - buf);
+        idx += (sp_int)avail;
+        if (avail < wc) pk_too_few(buf);
+      } else {
+        for (int64_t k = 0; k < wc; k++) {
+          if (kind == PK_SRC_INT) {
+            sp_IntArray *ia = (sp_IntArray *)arr;
+            if (idx < ia->len && sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(0, buf);
+            int64_t sv = (idx < ia->len) ? ia->data[ia->start + idx] : (pk_too_few(buf), 0);
+            idx++;
+            pk_ber_int(sv, &buf, &len, &cap);
+          } else if (kind == PK_SRC_FLT) {
+            sp_FloatArray *fa = (sp_FloatArray *)arr;
+            if (idx >= fa->len) pk_too_few(buf);
+            if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(0, buf);
+            pk_ber_poly(sp_box_float(fa->data[idx++]), &buf, &len, &cap);
+          } else {
+            sp_PolyArray *pa = (sp_PolyArray *)arr;
+            if (idx >= pa->len) pk_too_few(buf);
+            pk_ber_poly(pa->data[idx++], &buf, &len, &cap);
+          }
         }
       }
       continue;
@@ -1096,7 +1316,55 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
       if (kind == PK_SRC_FLT && SP_LIKELY(!((sp_FloatArray *)arr)->nilbits)) {
         const sp_float *src = ((sp_FloatArray *)arr)->data + idx;
         char *dst = buf + len;
-        for (int64_t k = 0; k < avail; k++, dst += esize) pk_put_fixed_flt(spec, src[k], dst);
+        if (avail > 0) {
+          switch (spec) {
+            case 'D': case 'd':
+              memcpy(dst, src, (size_t)avail * 8);
+              break;
+            case 'E':
+              if (!pk_host_big()) {
+                memcpy(dst, src, (size_t)avail * 8);
+              } else {
+                for (int64_t k = 0; k < avail; k++, dst += 8) {
+                  uint64_t bits; memcpy(&bits, &src[k], 8);
+                  bits = pk_bswap64(bits); memcpy(dst, &bits, 8);
+                }
+              }
+              break;
+            case 'G':
+              if (pk_host_big()) {
+                memcpy(dst, src, (size_t)avail * 8);
+              } else {
+                for (int64_t k = 0; k < avail; k++, dst += 8) {
+                  uint64_t bits; memcpy(&bits, &src[k], 8);
+                  bits = pk_bswap64(bits); memcpy(dst, &bits, 8);
+                }
+              }
+              break;
+            case 'F': case 'f':
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                float f = isnan(src[k]) ? (float)NAN : (float)src[k];
+                memcpy(dst, &f, 4);
+              }
+              break;
+            default: { /* 'e' / 'g' */
+              int sw = (spec == 'g') != pk_host_big();
+              if (sw) {
+                for (int64_t k = 0; k < avail; k++, dst += 4) {
+                  float f = isnan(src[k]) ? (float)NAN : (float)src[k];
+                  uint32_t bits; memcpy(&bits, &f, 4);
+                  bits = pk_bswap32(bits); memcpy(dst, &bits, 4);
+                }
+              } else {
+                for (int64_t k = 0; k < avail; k++, dst += 4) {
+                  float f = isnan(src[k]) ? (float)NAN : (float)src[k];
+                  memcpy(dst, &f, 4);
+                }
+              }
+              break;
+            }
+          }
+        }
         idx += (sp_int)avail;
         len += (size_t)avail * esize;
         if (avail < count) pk_too_few(buf);
@@ -1104,32 +1372,118 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
         sp_IntArray *ia = (sp_IntArray *)arr;
         const sp_int *src = ia->data + ia->start + idx;
         char *dst = buf + len;
-        for (int64_t k = 0; k < avail; k++, dst += esize) pk_put_fixed_flt(spec, (double)src[k], dst);
+        switch (spec) {
+          case 'D': case 'd':
+            for (int64_t k = 0; k < avail; k++, dst += 8) { double dv = (double)src[k]; memcpy(dst, &dv, 8); }
+            break;
+          case 'E': case 'G': {
+            int sw = (spec == 'G') != pk_host_big();
+            if (sw) {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                double dv = (double)src[k]; uint64_t bits; memcpy(&bits, &dv, 8);
+                bits = pk_bswap64(bits); memcpy(dst, &bits, 8);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 8) { double dv = (double)src[k]; memcpy(dst, &dv, 8); }
+            }
+            break;
+          }
+          case 'F': case 'f':
+            for (int64_t k = 0; k < avail; k++, dst += 4) { float f = (float)src[k]; memcpy(dst, &f, 4); }
+            break;
+          default: { /* 'e' / 'g' */
+            int sw = (spec == 'g') != pk_host_big();
+            if (sw) {
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                float f = (float)src[k]; uint32_t bits; memcpy(&bits, &f, 4);
+                bits = pk_bswap32(bits); memcpy(dst, &bits, 4);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 4) { float f = (float)src[k]; memcpy(dst, &f, 4); }
+            }
+            break;
+          }
+        }
         idx += (sp_int)avail;
         len += (size_t)avail * esize;
         if (avail < count) pk_too_few(buf);
-      } else {
-        for (int64_t k = 0; k < count; k++) {
-          double dv;
-          if (kind == PK_SRC_INT) {
-            sp_IntArray *ia = (sp_IntArray *)arr;
-            if (idx < ia->len && sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(1, buf);
-            dv = (idx < ia->len) ? (double)ia->data[ia->start + idx] : (pk_too_few(buf), 0.0);
-          } else if (kind == PK_SRC_FLT) {
-            sp_FloatArray *fa = (sp_FloatArray *)arr;
-            dv = (idx < fa->len) ? fa->data[idx] : (pk_too_few(buf), 0.0);
-            if (idx < fa->len && sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(1, buf);
-          } else {
-            sp_PolyArray *pa = (sp_PolyArray *)arr;
-            if (idx >= pa->len) pk_too_few(buf);
-            if (pa->data[idx].tag == SP_TAG_NIL) pk_nil_elem(1, buf);
-            dv = pk_poly_to_flt(pa->data[idx], buf);
+      } else if (kind == PK_SRC_POLY) {
+        sp_PolyArray *pa = (sp_PolyArray *)arr;
+        char *dst = buf + len;
+        switch (spec) {
+          case 'D': case 'd':
+            for (int64_t k = 0; k < avail; k++, dst += 8) {
+              double dv = pk_poly_next_flt(pa, &idx, buf);
+              memcpy(dst, &dv, 8);
+            }
+            break;
+          case 'E': case 'G': {
+            int sw = (spec == 'G') != pk_host_big();
+            if (sw) {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                double dv = pk_poly_next_flt(pa, &idx, buf);
+                uint64_t bits; memcpy(&bits, &dv, 8);
+                bits = pk_bswap64(bits); memcpy(dst, &bits, 8);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                double dv = pk_poly_next_flt(pa, &idx, buf);
+                memcpy(dst, &dv, 8);
+              }
+            }
+            break;
           }
-          idx++;
+          case 'F': case 'f':
+            for (int64_t k = 0; k < avail; k++, dst += 4) {
+              double dv = pk_poly_next_flt(pa, &idx, buf);
+              float f = isnan(dv) ? (float)NAN : (float)dv;
+              memcpy(dst, &f, 4);
+            }
+            break;
+          default: { /* 'e' / 'g' */
+            int sw = (spec == 'g') != pk_host_big();
+            if (sw) {
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                double dv = pk_poly_next_flt(pa, &idx, buf);
+                float f = isnan(dv) ? (float)NAN : (float)dv;
+                uint32_t bits; memcpy(&bits, &f, 4);
+                bits = pk_bswap32(bits); memcpy(dst, &bits, 4);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                double dv = pk_poly_next_flt(pa, &idx, buf);
+                float f = isnan(dv) ? (float)NAN : (float)dv;
+                memcpy(dst, &f, 4);
+              }
+            }
+            break;
+          }
+        }
+        len += (size_t)avail * esize;
+        for (int64_t k = avail; k < count; k++) {
+          double dv = pk_poly_next_flt(pa, &idx, buf);
           pk_reserve_add(&buf, &cap, len, esize);
           pk_put_fixed_flt(spec, dv, buf + len);
           len += esize;
         }
+      } else {
+        char *dst = buf + len;
+        for (int64_t k = 0; k < avail; k++, dst += esize) {
+          double dv;
+          if (kind == PK_SRC_INT) {
+            sp_IntArray *ia = (sp_IntArray *)arr;
+            if (sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(1, buf);
+            dv = (double)ia->data[ia->start + idx];
+          } else {
+            sp_FloatArray *fa = (sp_FloatArray *)arr;
+            if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(1, buf);
+            dv = fa->data[idx];
+          }
+          idx++;
+          pk_put_fixed_flt(spec, dv, dst);
+        }
+        len += (size_t)avail * esize;
+        if (avail < count) pk_too_few(buf);
       }
       continue;
     }
@@ -1147,63 +1501,58 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
           case 'C': case 'c':
             for (int64_t k = 0; k < avail; k++) dst[k] = (char)(src[k] & 0xff);
             break;
-          case 'n':
-            for (int64_t k = 0; k < avail; k++, dst += 2) {
-              uint16_t v = (uint16_t)src[k];
-              dst[0] = (char)(v >> 8); dst[1] = (char)v;
-            }
-            break;
-          case 'v':
-            for (int64_t k = 0; k < avail; k++, dst += 2) {
-              uint16_t v = (uint16_t)src[k];
-              dst[0] = (char)v; dst[1] = (char)(v >> 8);
-            }
-            break;
-          case 'N':
-            for (int64_t k = 0; k < avail; k++, dst += 4) {
-              uint32_t v = (uint32_t)src[k];
-              dst[0] = (char)(v >> 24); dst[1] = (char)(v >> 16);
-              dst[2] = (char)(v >> 8);  dst[3] = (char)v;
-            }
-            break;
-          case 'V':
-            for (int64_t k = 0; k < avail; k++, dst += 4) {
-              uint32_t v = (uint32_t)src[k];
-              dst[0] = (char)v;         dst[1] = (char)(v >> 8);
-              dst[2] = (char)(v >> 16); dst[3] = (char)(v >> 24);
-            }
-            break;
-          case 's': case 'S':
-            if (big) {
+          case 'n': case 'v': case 's': case 'S': {
+            int is_big = (spec == 'n') ? 1 : (spec == 'v') ? 0 : big;
+            if (is_big != pk_host_big()) {
               for (int64_t k = 0; k < avail; k++, dst += 2) {
-                uint16_t v = (uint16_t)src[k];
-                dst[0] = (char)(v >> 8); dst[1] = (char)v;
+                uint16_t v = pk_bswap16((uint16_t)src[k]);
+                memcpy(dst, &v, 2);
               }
             } else {
               for (int64_t k = 0; k < avail; k++, dst += 2) {
                 uint16_t v = (uint16_t)src[k];
-                dst[0] = (char)v; dst[1] = (char)(v >> 8);
+                memcpy(dst, &v, 2);
               }
             }
             break;
-          case 'l': case 'L':
-            if (big) {
+          }
+          case 'N': case 'V': case 'l': case 'L': {
+            int is_big = (spec == 'N') ? 1 : (spec == 'V') ? 0 : big;
+            if (is_big != pk_host_big()) {
               for (int64_t k = 0; k < avail; k++, dst += 4) {
-                uint32_t v = (uint32_t)src[k];
-                dst[0] = (char)(v >> 24); dst[1] = (char)(v >> 16);
-                dst[2] = (char)(v >> 8);  dst[3] = (char)v;
+                uint32_t v = pk_bswap32((uint32_t)src[k]);
+                memcpy(dst, &v, 4);
               }
             } else {
               for (int64_t k = 0; k < avail; k++, dst += 4) {
                 uint32_t v = (uint32_t)src[k];
-                dst[0] = (char)v;         dst[1] = (char)(v >> 8);
-                dst[2] = (char)(v >> 16); dst[3] = (char)(v >> 24);
+                memcpy(dst, &v, 4);
               }
             }
             break;
+          }
           case 'q': case 'Q':
-            for (int64_t k = 0; k < avail; k++, dst += 8)
-              pk_put_int(dst, (int64_t)src[k], 8, big);
+            if (sizeof(sp_int) == 8 && big == pk_host_big()) {
+              if (avail > 0) memcpy(dst, src, (size_t)avail * 8);
+            } else if (big != pk_host_big()) {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                uint64_t v = pk_bswap64((uint64_t)(int64_t)src[k]);
+                memcpy(dst, &v, 8);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                uint64_t v = (uint64_t)(int64_t)src[k];
+                memcpy(dst, &v, 8);
+              }
+            }
+            break;
+          case 'j': case 'J':
+            if (big == pk_host_big()) {
+              if (avail > 0) memcpy(dst, src, (size_t)avail * sizeof(sp_int));
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += sizeof(intptr_t))
+                pk_put_int(dst, (int64_t)src[k], sizeof(intptr_t), big);
+            }
             break;
           default:
             for (int64_t k = 0; k < avail; k++, dst += esize)
@@ -1214,39 +1563,190 @@ static const char *pk_pack_run(PkSrcKind kind, void *arr, const char *fmt, const
         len += (size_t)avail * esize;
         if (avail < count) pk_too_few(buf);
       } else if (kind == PK_SRC_POLY) {
-        for (int64_t k = 0; k < count; k++) {
-          sp_PolyArray *pa = (sp_PolyArray *)arr;
-          if (idx >= pa->len) pk_too_few(buf);
-          sp_RbVal ev = pa->data[idx++];
-          int64_t v = SP_LIKELY(ev.tag == SP_TAG_INT) ? (int64_t)ev.v.i : pk_poly_to_int(ev, buf);
+        sp_PolyArray *pa = (sp_PolyArray *)arr;
+        char *dst = buf + len;
+        switch (spec) {
+          case 'C': case 'c':
+            for (int64_t k = 0; k < avail; k++)
+              dst[k] = (char)(pk_poly_next_int(pa, &idx, buf) & 0xff);
+            break;
+          case 'n': case 'v': case 's': case 'S': {
+            int is_big = (spec == 'n') ? 1 : (spec == 'v') ? 0 : big;
+            if (is_big != pk_host_big()) {
+              for (int64_t k = 0; k < avail; k++, dst += 2) {
+                uint16_t v = pk_bswap16((uint16_t)pk_poly_next_int(pa, &idx, buf));
+                memcpy(dst, &v, 2);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 2) {
+                uint16_t v = (uint16_t)pk_poly_next_int(pa, &idx, buf);
+                memcpy(dst, &v, 2);
+              }
+            }
+            break;
+          }
+          case 'N': case 'V': case 'l': case 'L': {
+            int is_big = (spec == 'N') ? 1 : (spec == 'V') ? 0 : big;
+            if (is_big != pk_host_big()) {
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                uint32_t v = pk_bswap32((uint32_t)pk_poly_next_int(pa, &idx, buf));
+                memcpy(dst, &v, 4);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 4) {
+                uint32_t v = (uint32_t)pk_poly_next_int(pa, &idx, buf);
+                memcpy(dst, &v, 4);
+              }
+            }
+            break;
+          }
+          case 'q': case 'Q':
+            if (big != pk_host_big()) {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                uint64_t v = pk_bswap64((uint64_t)pk_poly_next_int(pa, &idx, buf));
+                memcpy(dst, &v, 8);
+              }
+            } else {
+              for (int64_t k = 0; k < avail; k++, dst += 8) {
+                uint64_t v = (uint64_t)pk_poly_next_int(pa, &idx, buf);
+                memcpy(dst, &v, 8);
+              }
+            }
+            break;
+          default:
+            for (int64_t k = 0; k < avail; k++, dst += esize)
+              pk_put_fixed_int(spec, pk_poly_next_int(pa, &idx, buf), big, dst);
+            break;
+        }
+        len += (size_t)avail * esize;
+        for (int64_t k = avail; k < count; k++) {
+          int64_t v = pk_poly_next_int(pa, &idx, buf);
           pk_reserve_add(&buf, &cap, len, esize);
           pk_put_fixed_int(spec, v, big, buf + len);
           len += esize;
         }
       } else {
-        for (int64_t k = 0; k < count; k++) {
+        char *dst = buf + len;
+        for (int64_t k = 0; k < avail; k++, dst += esize) {
           int64_t v;
           if (kind == PK_SRC_INT) {
             sp_IntArray *ia = (sp_IntArray *)arr;
-            if (idx >= ia->len) pk_too_few(buf);
             if (sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(0, buf);
             v = ia->data[ia->start + idx];
           } else {
             sp_FloatArray *fa = (sp_FloatArray *)arr;
-            if (idx >= fa->len) pk_too_few(buf);
             if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(0, buf);
             v = pk_flt_to_int(fa->data[idx], buf);
           }
           idx++;
-          pk_reserve_add(&buf, &cap, len, esize);
-          pk_put_fixed_int(spec, v, big, buf + len);
-          len += esize;
+          pk_put_fixed_int(spec, v, big, dst);
         }
+        len += (size_t)avail * esize;
+        if (avail < count) pk_too_few(buf);
       }
       continue;
     }
-    if (spec == 'U' && avail > 0 && (uint64_t)avail <= SIZE_MAX) {
-      pk_reserve_add(&buf, &cap, len, (size_t)avail);
+    if (spec == 'U') {
+      if (avail > 0) {
+        if ((uint64_t)avail > SIZE_MAX) { free(buf); sp_oom_die(); }
+        pk_reserve_add(&buf, &cap, len, (size_t)avail);
+      }
+      if (kind == PK_SRC_INT && SP_LIKELY(!((sp_IntArray *)arr)->nilbits)) {
+        sp_IntArray *ia = (sp_IntArray *)arr;
+        const sp_int *src = ia->data + ia->start + idx;
+        char *dst = buf + len;
+        int64_t k = 0;
+        while (k < avail) {
+          size_t cl = (size_t)(dst - buf);
+          size_t space = (cap - 1) - cl;
+          size_t rem_k = (size_t)(avail - k);
+          size_t ascii_run = rem_k < space ? rem_k : space;
+          int64_t ascii_end = k + (int64_t)ascii_run;
+          while (k < ascii_end) {
+            uint64_t uv = (uint64_t)(int64_t)src[k];
+            if (SP_UNLIKELY(uv >= 0x80)) break;
+            *dst++ = (char)uv;
+            k++;
+          }
+          if (k >= avail) break;
+          cl = (size_t)(dst - buf);
+          if ((cap - 1) - cl < 6) {
+            size_t rem_after = (size_t)(avail - k);
+            size_t max_safe = ((SIZE_MAX - 1) - cl) / 4;
+            size_t add = rem_after <= max_safe ? rem_after * 4 : rem_after;
+            if (add < 64 && 64 <= (SIZE_MAX - 1) - cl) add = 64;
+            pk_reserve_add(&buf, &cap, cl, add);
+            dst = buf + cl;
+          }
+          char *safe_end = buf + cap - 1 - 6;
+          while (k < avail && dst <= safe_end) {
+            int64_t sv = (int64_t)src[k];
+            uint64_t uv = (uint64_t)sv;
+            if (uv < 0x80) {
+              *dst++ = (char)uv;
+            } else if (uv <= 0x7FF) {
+              dst[0] = (char)(0xC0 | (uv >> 6));
+              dst[1] = (char)(0x80 | (uv & 0x3F));
+              dst += 2;
+            } else if (uv <= 0xFFFF) {
+              dst[0] = (char)(0xE0 | (uv >> 12));
+              dst[1] = (char)(0x80 | ((uv >> 6) & 0x3F));
+              dst[2] = (char)(0x80 | (uv & 0x3F));
+              dst += 3;
+            } else if (uv <= 0x1FFFFF) {
+              dst[0] = (char)(0xF0 | (uv >> 18));
+              dst[1] = (char)(0x80 | ((uv >> 12) & 0x3F));
+              dst[2] = (char)(0x80 | ((uv >> 6) & 0x3F));
+              dst[3] = (char)(0x80 | (uv & 0x3F));
+              dst += 4;
+            } else {
+              int ulen = pk_utf8((unsigned char *)dst, sv);
+              if (SP_UNLIKELY(ulen < 0)) {
+                free(buf);
+                sp_raise_cls("RangeError", "pack(U): value out of range");
+              }
+              dst += ulen;
+            }
+            k++;
+          }
+        }
+        len = (size_t)(dst - buf);
+        idx += (sp_int)avail;
+        if (avail < count) pk_too_few(buf);
+      } else {
+        for (int64_t k = 0; k < count; k++) {
+          int64_t sv;
+          if (kind == PK_SRC_INT) {
+            sp_IntArray *ia = (sp_IntArray *)arr;
+            if (idx >= ia->len) pk_too_few(buf);
+            if (sp_IntArray_elem_nil(ia, idx)) pk_nil_elem(0, buf);
+            sv = ia->data[ia->start + idx++];
+          } else if (kind == PK_SRC_FLT) {
+            sp_FloatArray *fa = (sp_FloatArray *)arr;
+            if (idx >= fa->len) pk_too_few(buf);
+            if (sp_FloatArray_elem_nil(fa, idx)) pk_nil_elem(0, buf);
+            sv = pk_flt_to_u(fa->data[idx++], buf);
+          } else {
+            sp_PolyArray *pa = (sp_PolyArray *)arr;
+            if (idx >= pa->len) pk_too_few(buf);
+            sp_RbVal ev = pa->data[idx++];
+            sv = SP_LIKELY(ev.tag == SP_TAG_INT) ? (int64_t)ev.v.i : pk_poly_to_u(ev, buf);
+          }
+          if (SP_LIKELY((uint64_t)sv < 0x80)) {
+            pk_reserve_add(&buf, &cap, len, 1);
+            buf[len++] = (char)sv;
+          } else {
+            pk_reserve_add(&buf, &cap, len, 6);
+            int ulen = pk_utf8((unsigned char *)(buf + len), sv);
+            if (SP_UNLIKELY(ulen < 0)) {
+              free(buf);
+              sp_raise_cls("RangeError", "pack(U): value out of range");
+            }
+            len += (size_t)ulen;
+          }
+        }
+      }
+      continue;
     }
     for (int64_t k = 0; k < count; k++) {
       int64_t v;
@@ -1413,29 +1913,133 @@ static char *uk_b64_decode(const char *src, size_t n) {
   out[o] = 0; sp_str_set_len(out, o);
   return out;
 }
+static const int8_t uk_hex_tab[256] = {
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+   0, 1, 2, 3, 4, 5, 6, 7,  8, 9,-1,-1,-1,-1,-1,-1,
+  -1,10,11,12,13,14,15,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,10,11,12,13,14,15,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1,
+  -1,-1,-1,-1,-1,-1,-1,-1, -1,-1,-1,-1,-1,-1,-1,-1
+};
+
 /* Decode `n` quoted-printable bytes into a fresh GC string (the `M` directive):
-   `=XX` is a hex byte, `=\n` (soft line break) is dropped, everything else is
-   literal. */
+   `=XX` is a hex byte, `=\n` / `=\r\n` (soft line break) is dropped,
+   everything else is literal. */
 static char *uk_qp_decode(const char *src, size_t n) {
   char *out = sp_str_alloc(n);
-  size_t o = 0;
-  for (size_t i = 0; i < n; i++) {
-    unsigned char ch = (unsigned char)src[i];
-    if (ch == '=' && i + 2 < n) {
-      char h1 = src[i + 1], h2 = src[i + 2];
-      int d1 = (h1 >= '0' && h1 <= '9') ? h1 - '0' : (h1 >= 'A' && h1 <= 'F') ? h1 - 'A' + 10
-             : (h1 >= 'a' && h1 <= 'f') ? h1 - 'a' + 10 : -1;
-      int d2 = (h2 >= '0' && h2 <= '9') ? h2 - '0' : (h2 >= 'A' && h2 <= 'F') ? h2 - 'A' + 10
-             : (h2 >= 'a' && h2 <= 'f') ? h2 - 'a' + 10 : -1;
-      if (d1 >= 0 && d2 >= 0) { out[o++] = (char)((d1 << 4) | d2); i += 2; continue; }
+  size_t o = 0, i = 0;
+  while (i < n) {
+    if (src[i] != '=') {
+      const char *eq = (const char *)memchr(src + i, '=', n - i);
+      if (!eq) {
+        size_t rem = n - i;
+        memcpy(out + o, src + i, rem);
+        o += rem;
+        break;
+      }
+      size_t lit = (size_t)(eq - (src + i));
+      memcpy(out + o, src + i, lit);
+      o += lit;
+      i += lit;
     }
-    if (ch == '=' && i + 1 < n && (src[i + 1] == '\n')) { i += 1; continue; }
-    if (ch == '=' && i + 2 < n && src[i + 1] == '\r' && src[i + 2] == '\n') { i += 2; continue; }
-    out[o++] = (char)ch;
+    /* src[i] == '=' */
+    if (i + 2 < n) {
+      int d1 = uk_hex_tab[(unsigned char)src[i + 1]];
+      int d2 = uk_hex_tab[(unsigned char)src[i + 2]];
+      if ((d1 | d2) >= 0) {
+        out[o++] = (char)((d1 << 4) | d2);
+        i += 3;
+        continue;
+      }
+      if (src[i + 1] == '\r' && src[i + 2] == '\n') {
+        i += 3;
+        continue;
+      }
+    }
+    if (i + 1 < n && src[i + 1] == '\n') {
+      i += 2;
+      continue;
+    }
+    out[o++] = '=';
+    i++;
   }
   out[o] = 0; sp_str_set_len(out, o);
   return out;
 }
+
+#define UK_HEX_HI_ROW(h) \
+  {h,'0'},{h,'1'},{h,'2'},{h,'3'},{h,'4'},{h,'5'},{h,'6'},{h,'7'}, \
+  {h,'8'},{h,'9'},{h,'a'},{h,'b'},{h,'c'},{h,'d'},{h,'e'},{h,'f'}
+static const char uk_hex_hi[256][2] = {
+  UK_HEX_HI_ROW('0'), UK_HEX_HI_ROW('1'), UK_HEX_HI_ROW('2'), UK_HEX_HI_ROW('3'),
+  UK_HEX_HI_ROW('4'), UK_HEX_HI_ROW('5'), UK_HEX_HI_ROW('6'), UK_HEX_HI_ROW('7'),
+  UK_HEX_HI_ROW('8'), UK_HEX_HI_ROW('9'), UK_HEX_HI_ROW('a'), UK_HEX_HI_ROW('b'),
+  UK_HEX_HI_ROW('c'), UK_HEX_HI_ROW('d'), UK_HEX_HI_ROW('e'), UK_HEX_HI_ROW('f')
+};
+#undef UK_HEX_HI_ROW
+
+#define UK_HEX_LO_ROW(h) \
+  {'0',h},{'1',h},{'2',h},{'3',h},{'4',h},{'5',h},{'6',h},{'7',h}, \
+  {'8',h},{'9',h},{'a',h},{'b',h},{'c',h},{'d',h},{'e',h},{'f',h}
+static const char uk_hex_lo[256][2] = {
+  UK_HEX_LO_ROW('0'), UK_HEX_LO_ROW('1'), UK_HEX_LO_ROW('2'), UK_HEX_LO_ROW('3'),
+  UK_HEX_LO_ROW('4'), UK_HEX_LO_ROW('5'), UK_HEX_LO_ROW('6'), UK_HEX_LO_ROW('7'),
+  UK_HEX_LO_ROW('8'), UK_HEX_LO_ROW('9'), UK_HEX_LO_ROW('a'), UK_HEX_LO_ROW('b'),
+  UK_HEX_LO_ROW('c'), UK_HEX_LO_ROW('d'), UK_HEX_LO_ROW('e'), UK_HEX_LO_ROW('f')
+};
+#undef UK_HEX_LO_ROW
+
+#define UK_BITS_MSB_ROW(a,b,c,d) \
+  {a,b,c,d,'0','0','0','0'}, {a,b,c,d,'0','0','0','1'}, \
+  {a,b,c,d,'0','0','1','0'}, {a,b,c,d,'0','0','1','1'}, \
+  {a,b,c,d,'0','1','0','0'}, {a,b,c,d,'0','1','0','1'}, \
+  {a,b,c,d,'0','1','1','0'}, {a,b,c,d,'0','1','1','1'}, \
+  {a,b,c,d,'1','0','0','0'}, {a,b,c,d,'1','0','0','1'}, \
+  {a,b,c,d,'1','0','1','0'}, {a,b,c,d,'1','0','1','1'}, \
+  {a,b,c,d,'1','1','0','0'}, {a,b,c,d,'1','1','0','1'}, \
+  {a,b,c,d,'1','1','1','0'}, {a,b,c,d,'1','1','1','1'}
+static const char uk_bits_msb[256][8] = {
+  UK_BITS_MSB_ROW('0','0','0','0'), UK_BITS_MSB_ROW('0','0','0','1'),
+  UK_BITS_MSB_ROW('0','0','1','0'), UK_BITS_MSB_ROW('0','0','1','1'),
+  UK_BITS_MSB_ROW('0','1','0','0'), UK_BITS_MSB_ROW('0','1','0','1'),
+  UK_BITS_MSB_ROW('0','1','1','0'), UK_BITS_MSB_ROW('0','1','1','1'),
+  UK_BITS_MSB_ROW('1','0','0','0'), UK_BITS_MSB_ROW('1','0','0','1'),
+  UK_BITS_MSB_ROW('1','0','1','0'), UK_BITS_MSB_ROW('1','0','1','1'),
+  UK_BITS_MSB_ROW('1','1','0','0'), UK_BITS_MSB_ROW('1','1','0','1'),
+  UK_BITS_MSB_ROW('1','1','1','0'), UK_BITS_MSB_ROW('1','1','1','1')
+};
+#undef UK_BITS_MSB_ROW
+
+#define UK_BITS_LSB_ROW(e,f,g,h) \
+  {'0','0','0','0',e,f,g,h}, {'1','0','0','0',e,f,g,h}, \
+  {'0','1','0','0',e,f,g,h}, {'1','1','0','0',e,f,g,h}, \
+  {'0','0','1','0',e,f,g,h}, {'1','0','1','0',e,f,g,h}, \
+  {'0','1','1','0',e,f,g,h}, {'1','1','1','0',e,f,g,h}, \
+  {'0','0','0','1',e,f,g,h}, {'1','0','0','1',e,f,g,h}, \
+  {'0','1','0','1',e,f,g,h}, {'1','1','0','1',e,f,g,h}, \
+  {'0','0','1','1',e,f,g,h}, {'1','0','1','1',e,f,g,h}, \
+  {'0','1','1','1',e,f,g,h}, {'1','1','1','1',e,f,g,h}
+static const char uk_bits_lsb[256][8] = {
+  UK_BITS_LSB_ROW('0','0','0','0'), UK_BITS_LSB_ROW('1','0','0','0'),
+  UK_BITS_LSB_ROW('0','1','0','0'), UK_BITS_LSB_ROW('1','1','0','0'),
+  UK_BITS_LSB_ROW('0','0','1','0'), UK_BITS_LSB_ROW('1','0','1','0'),
+  UK_BITS_LSB_ROW('0','1','1','0'), UK_BITS_LSB_ROW('1','1','1','0'),
+  UK_BITS_LSB_ROW('0','0','0','1'), UK_BITS_LSB_ROW('1','0','0','1'),
+  UK_BITS_LSB_ROW('0','1','0','1'), UK_BITS_LSB_ROW('1','1','0','1'),
+  UK_BITS_LSB_ROW('0','0','1','1'), UK_BITS_LSB_ROW('1','0','1','1'),
+  UK_BITS_LSB_ROW('0','1','1','1'), UK_BITS_LSB_ROW('1','1','1','1')
+};
+#undef UK_BITS_LSB_ROW
 
 /* unknown_directive in CRuby's pack.c */
 static SP_NORETURN void uk_unknown_directive(char type, const char *fmt, size_t flen) {
@@ -1453,18 +2057,18 @@ static inline int64_t uk_get_int_spec(char spec, const unsigned char *u, int big
   switch (spec) {
     case 'C': return u[0];
     case 'c': return (int8_t)u[0];
-    case 'n': return ((int64_t)u[0] << 8) | u[1];
-    case 'N': return ((int64_t)u[0] << 24) | ((int64_t)u[1] << 16) | ((int64_t)u[2] << 8) | u[3];
-    case 'v': return ((int64_t)u[1] << 8) | u[0];
-    case 'V': return ((int64_t)u[3] << 24) | ((int64_t)u[2] << 16) | ((int64_t)u[1] << 8) | u[0];
-    case 's': return (int16_t)pk_get_int(u, 2, big);
-    case 'S': return (uint16_t)pk_get_int(u, 2, big);
-    case 'l': return (int32_t)pk_get_int(u, 4, big);
-    case 'L': return (uint32_t)pk_get_int(u, 4, big);
-    case 'q': return (int64_t)pk_get_int(u, 8, big);
-    case 'i': return (int32_t)pk_get_int(u, 4, big);
-    case 'I': return (uint32_t)pk_get_int(u, 4, big);
-    case 'j': return (int64_t)(intptr_t)pk_get_int(u, (int)sizeof(intptr_t), big);
+    case 'n': return pk_get_u16(u, 1);
+    case 'N': return pk_get_u32(u, 1);
+    case 'v': return pk_get_u16(u, 0);
+    case 'V': return pk_get_u32(u, 0);
+    case 's': return (int16_t)pk_get_u16(u, big);
+    case 'S': return pk_get_u16(u, big);
+    case 'l': return (int32_t)pk_get_u32(u, big);
+    case 'L': return pk_get_u32(u, big);
+    case 'q': return (int64_t)pk_get_u64(u, big);
+    case 'i': return (int32_t)pk_get_u32(u, big);
+    case 'I': return pk_get_u32(u, big);
+    case 'j': return (int64_t)(intptr_t)pk_get_int(u, sizeof(intptr_t), big);
     default: return 0;
   }
 }
@@ -1516,12 +2120,13 @@ sp_PolyArray *sp_str_unpack_off(const char *str, const char *fmt, sp_int byteoff
 sp_PolyArray *sp_str_unpack(const char *str, const char *fmt) {SP_GC_ROOT_STR(str);SP_GC_ROOT_STR(fmt); return sp_str_unpack_off(str, fmt, 0); }
 
 /* String#unpack(fmt, offset: n): decode starting at byte offset n. A negative
-   offset or one past the end raises ArgumentError, matching MRI. With `one`
-   (unpack1) the walk stops at the first value, as CRuby's UNPACK_PUSH does;
-   a nil for short input is no value there. */
-#define UK_PUSH(v) do { sp_PolyArray_push(out, (v)); if (one) return out; } while (0)
-static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff, int one) {
-  if (!str) sp_nil_recv(one ? "unpack1" : "unpack");
+   offset or one past the end raises ArgumentError, matching MRI. When `one_out`
+   is non-NULL (unpack1), no PolyArray is allocated and the walk stops at the
+   first value, writing it to `*one_out` as CRuby's UNPACK_PUSH does; a nil for
+   short input is no value there. */
+#define UK_PUSH(v) do { if (one_out) { *one_out = (v); return NULL; } sp_PolyArray_push(out, (v)); } while (0)
+static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff, sp_RbVal *one_out) {
+  if (!str) sp_nil_recv(one_out ? "unpack1" : "unpack");
   /* Root the source string across every allocation below: `str` is very often a
      fresh, otherwise-unrooted substring (`data[4, 4].unpack1('V')` in doom's
      binary WAD parsing). sp_PolyArray_new and the per-element boxes/pushes can
@@ -1532,7 +2137,8 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
      exposed as `str`: a fresh, unrooted format string (e.g. `unpack1("V" * n)`)
      could be swept mid-parse, leaving `p` dangling. Root it too. NUL-safe. */
   SP_GC_ROOT_STR(fmt);
-  sp_PolyArray *out = sp_PolyArray_new();
+  if (one_out) *one_out = sp_box_nil();
+  sp_PolyArray *out = one_out ? NULL : sp_PolyArray_new();
   SP_GC_ROOT(out);
   if (!str || !fmt) return out;
   /* sp_ext_str_byte_len honors the heap-string header so embedded
@@ -1639,27 +2245,21 @@ else if (spec == 'Z') {
     /* H/h: hex-nibble string (H high nibble first, h low first). `count` is a
        nibble (hex-digit) count; `*` takes every remaining nibble. */
     if (spec == 'H' || spec == 'h') {
-      static const char HEX[] = "0123456789abcdef";
       size_t rem_bytes = slen - off;
       size_t max_n = rem_bytes <= SIZE_MAX / 2 ? rem_bytes * 2 : SIZE_MAX;
       size_t n = (count < 0 || (uint64_t)count > max_n) ? max_n : (size_t)count;
       char *s = sp_str_alloc(n);
       const unsigned char *src = (const unsigned char *)(str + off);
       size_t whole = n / 2;
+      char *dst = s;
       if (spec == 'H') {
-        for (size_t bi = 0; bi < whole; bi++) {
-          unsigned char byte = src[bi];
-          s[2 * bi]     = HEX[byte >> 4];
-          s[2 * bi + 1] = HEX[byte & 15];
-        }
-        if (n & 1) s[2 * whole] = HEX[src[whole] >> 4];
+        for (size_t bi = 0; bi < whole; bi++, dst += 2)
+          memcpy(dst, uk_hex_hi[src[bi]], 2);
+        if (n & 1) *dst = uk_hex_hi[src[whole]][0];
       } else {
-        for (size_t bi = 0; bi < whole; bi++) {
-          unsigned char byte = src[bi];
-          s[2 * bi]     = HEX[byte & 15];
-          s[2 * bi + 1] = HEX[byte >> 4];
-        }
-        if (n & 1) s[2 * whole] = HEX[src[whole] & 15];
+        for (size_t bi = 0; bi < whole; bi++, dst += 2)
+          memcpy(dst, uk_hex_lo[src[bi]], 2);
+        if (n & 1) *dst = uk_hex_lo[src[whole]][0];
       }
       s[n] = 0; sp_str_set_len(s, n);
       UK_PUSH(sp_box_str_new(s));
@@ -1677,35 +2277,15 @@ else if (spec == 'Z') {
       size_t rem = n & 7;
       char *dst = s;
       if (spec == 'B') {
-        for (size_t bi = 0; bi < whole; bi++) {
-          unsigned char byte = src[bi];
-          dst[0] = (char)('0' + ((byte >> 7) & 1));
-          dst[1] = (char)('0' + ((byte >> 6) & 1));
-          dst[2] = (char)('0' + ((byte >> 5) & 1));
-          dst[3] = (char)('0' + ((byte >> 4) & 1));
-          dst[4] = (char)('0' + ((byte >> 3) & 1));
-          dst[5] = (char)('0' + ((byte >> 2) & 1));
-          dst[6] = (char)('0' + ((byte >> 1) & 1));
-          dst[7] = (char)('0' +  (byte       & 1));
-          dst += 8;
-        }
+        for (size_t bi = 0; bi < whole; bi++, dst += 8)
+          memcpy(dst, uk_bits_msb[src[bi]], 8);
         if (rem) {
           unsigned char byte = src[whole];
           for (size_t j = 0; j < rem; j++) dst[j] = (char)('0' + ((byte >> (7 - j)) & 1));
         }
       } else {
-        for (size_t bi = 0; bi < whole; bi++) {
-          unsigned char byte = src[bi];
-          dst[0] = (char)('0' +  (byte       & 1));
-          dst[1] = (char)('0' + ((byte >> 1) & 1));
-          dst[2] = (char)('0' + ((byte >> 2) & 1));
-          dst[3] = (char)('0' + ((byte >> 3) & 1));
-          dst[4] = (char)('0' + ((byte >> 4) & 1));
-          dst[5] = (char)('0' + ((byte >> 5) & 1));
-          dst[6] = (char)('0' + ((byte >> 6) & 1));
-          dst[7] = (char)('0' + ((byte >> 7) & 1));
-          dst += 8;
-        }
+        for (size_t bi = 0; bi < whole; bi++, dst += 8)
+          memcpy(dst, uk_bits_lsb[src[bi]], 8);
         if (rem) {
           unsigned char byte = src[whole];
           for (size_t j = 0; j < rem; j++) dst[j] = (char)('0' + ((byte >> j) & 1));
@@ -1733,20 +2313,41 @@ else if (spec == 'Z') {
        (or end of input) terminates. */
     if (spec == 'u') {
       char *s = sp_str_alloc(slen - off);   /* decoded <= input */
+      const unsigned char *us = (const unsigned char *)str;
       size_t o = 0, i = off;
       while (i < slen) {
-        int L = (((unsigned char)str[i++]) - 0x20) & 0x3F;
+        int L = (int)(((unsigned)(us[i++] - 0x20)) & 0x3Fu);
         if (L == 0) break;
         int produced = 0;
-        while (produced < L && i < slen) {
-          int c[4];
-          for (int j = 0; j < 4; j++) c[j] = i < slen ? ((((unsigned char)str[i++]) - 0x20) & 0x3F) : 0;
-          if (produced < L) { s[o++] = (char)((c[0] << 2) | (c[1] >> 4)); produced++; }
-          if (produced < L) { s[o++] = (char)((c[1] << 4) | (c[2] >> 2)); produced++; }
-          if (produced < L) { s[o++] = (char)((c[2] << 6) | c[3]); produced++; }
+        while (produced + 3 <= L && i + 4 <= slen) {
+          uint32_t c0 = ((unsigned)(us[i]     - 0x20)) & 0x3Fu;
+          uint32_t c1 = ((unsigned)(us[i + 1] - 0x20)) & 0x3Fu;
+          uint32_t c2 = ((unsigned)(us[i + 2] - 0x20)) & 0x3Fu;
+          uint32_t c3 = ((unsigned)(us[i + 3] - 0x20)) & 0x3Fu;
+          uint32_t v = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+          s[o]     = (char)(v >> 16);
+          s[o + 1] = (char)(v >> 8);
+          s[o + 2] = (char)v;
+          o += 3;
+          i += 4;
+          produced += 3;
         }
-        while (i < slen && str[i] != '\n') i++;   /* skip to end of line */
-        if (i < slen) i++;
+        while (produced < L && i < slen) {
+          int c[4] = {0, 0, 0, 0};
+          int ngot = 0;
+          for (; ngot < 4 && i < slen; ngot++) c[ngot] = (int)(((unsigned)(us[i++] - 0x20)) & 0x3Fu);
+          if (produced < L && ngot >= 1) { s[o++] = (char)((c[0] << 2) | (c[1] >> 4)); produced++; }
+          if (produced < L && ngot >= 2) { s[o++] = (char)((c[1] << 4) | (c[2] >> 2)); produced++; }
+          if (produced < L && ngot >= 3) { s[o++] = (char)((c[2] << 6) | c[3]); produced++; }
+        }
+        if (i < slen) {
+          if (str[i] == '\n') {
+            i++;
+          } else {
+            const char *nl = (const char *)memchr(str + i, '\n', slen - i);
+            i = nl ? (size_t)(nl - str) + 1 : slen;
+          }
+        }
       }
       s[o] = 0; sp_str_set_len(s, o);
       sp_str_mark_binary(s);   /* unpack answers BYTES here: ASCII-8BIT, as CRuby (the b/B/h/H arms build ASCII TEXT and stay on the text side) */
@@ -1756,23 +2357,165 @@ else if (spec == 'Z') {
     }
     /* U: UTF-8 codepoints as integers. `count` codepoints, `*` all remaining. */
     if (spec == 'U') {
-      int64_t got = 0;
-      while ((count < 0 || got < count) && off < slen) {
-        UK_PUSH(sp_box_int((sp_int)uk_utf8_cp(str, slen, &off)));
-        got++;
+      if (one_out) {
+        if (count != 0 && off < slen) {
+          unsigned char b0 = (unsigned char)str[off];
+          int64_t cp = (b0 < 0x80) ? (off++, (int64_t)b0) : uk_utf8_cp(str, slen, &off);
+          *one_out = sp_box_int((sp_int)cp);
+          return NULL;
+        }
+        continue;
+      }
+      if (count == 0 || off >= slen) continue;
+      const unsigned char *s = (const unsigned char *)str;
+      size_t limit = (count < 0 || (uint64_t)count > slen - off) ? (slen - off) : (size_t)count;
+      size_t got = 0;
+      while (got < limit && off < slen) {
+        size_t rem_bytes = slen - off;
+        size_t rem_want = limit - got;
+        size_t rem_max = rem_want < rem_bytes ? rem_want : rem_bytes;
+        size_t cap_avail = (size_t)(out->cap - out->len);
+        if (cap_avail == 0) {
+          size_t batch = rem_max / 4;
+          if (batch < 256) batch = rem_max < 256 ? rem_max : 256;
+          uk_poly_reserve(out, batch);
+          cap_avail = (size_t)(out->cap - out->len);
+        }
+        size_t run = rem_max < cap_avail ? rem_max : cap_avail;
+        sp_RbVal *dst = out->data + out->len;
+        size_t n = 0;
+        while (n < run) {
+          unsigned char b0 = s[off];
+          if (SP_UNLIKELY(b0 >= 0x80)) break;
+          dst[n++] = sp_box_int((sp_int)b0);
+          off++;
+        }
+        while (n < run && off < slen) {
+          unsigned char b0 = s[off];
+          if (b0 < 0x80) {
+            dst[n++] = sp_box_int((sp_int)b0);
+            off++;
+          } else if ((b0 >> 5) == 0x6 && off + 2 <= slen) {
+            unsigned char b1 = s[off + 1];
+            if (SP_UNLIKELY((b1 & 0xC0) != 0x80)) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x1F) << 6) | (b1 & 0x3F)));
+            off += 2;
+          } else if ((b0 >> 4) == 0xE && off + 3 <= slen) {
+            unsigned char b1 = s[off + 1], b2 = s[off + 2];
+            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)));
+            off += 3;
+          } else if ((b0 >> 3) == 0x1E && off + 4 <= slen) {
+            unsigned char b1 = s[off + 1], b2 = s[off + 2], b3 = s[off + 3];
+            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80) | ((b3 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)));
+            off += 4;
+          } else {
+            out->len += (sp_int)n;
+            (void)uk_utf8_cp(str, slen, &off);
+          }
+        }
+        out->len += (sp_int)n;
+        got += n;
       }
       continue;
     }
     /* w: BER-compressed integers (base-128, high bit = continuation). */
     if (spec == 'w') {
-      int64_t got = 0;
-      while ((count < 0 || got < count) && off < slen) {
-        size_t start = off;
-        while (off < slen && ((unsigned char)str[off++] & 0x80)) {}
-        /* A trailing continuation has no value until its final byte arrives. */
-        if ((unsigned char)str[off - 1] & 0x80) break;
-        UK_PUSH(uk_ber_value((const unsigned char *)str + start, off - start));
-        got++;
+      if (one_out) {
+        if (count != 0 && off < slen) {
+          unsigned char b0 = (unsigned char)str[off];
+          if (b0 < 0x80) {
+            off++;
+            *one_out = sp_box_int((sp_int)b0);
+            return NULL;
+          }
+          size_t start = off;
+          while (off < slen && ((unsigned char)str[off++] & 0x80)) {}
+          if (!((unsigned char)str[off - 1] & 0x80)) {
+            *one_out = uk_ber_value((const unsigned char *)str + start, off - start);
+            return NULL;
+          }
+        }
+        continue;
+      }
+      if (count == 0 || off >= slen) continue;
+      const unsigned char *s = (const unsigned char *)str;
+      size_t limit = (count < 0 || (uint64_t)count > slen - off) ? (slen - off) : (size_t)count;
+      size_t got = 0;
+      int ber_trunc = 0;
+      while (got < limit && off < slen && !ber_trunc) {
+        size_t rem_bytes = slen - off;
+        size_t rem_want = limit - got;
+        size_t rem_max = rem_want < rem_bytes ? rem_want : rem_bytes;
+        size_t cap_avail = (size_t)(out->cap - out->len);
+        if (cap_avail == 0) {
+          size_t batch = rem_max < 1024 ? rem_max : 1024;
+          uk_poly_reserve(out, batch);
+          cap_avail = (size_t)(out->cap - out->len);
+        }
+        size_t run = rem_max < cap_avail ? rem_max : cap_avail;
+        sp_RbVal *dst = out->data + out->len;
+        size_t n = 0;
+        while (n < run && off < slen) {
+          unsigned char b = s[off];
+          if (b < 0x80) {
+            dst[n++] = sp_box_int((sp_int)b);
+            off++;
+            continue;
+          }
+          size_t start = off;
+          uint64_t v = b & 0x7F;
+          off++;
+          size_t max_end = start + 9;
+          if (max_end > slen) max_end = slen;
+          int done_fast = 0;
+          while (off < max_end) {
+            unsigned char nb = s[off++];
+            v = (v << 7) | (nb & 0x7F);
+            if (!(nb & 0x80)) {
+#if INTPTR_MAX == INT64_MAX
+              dst[n++] = sp_box_int((sp_int)v);
+              done_fast = 1;
+#else
+              if (v <= (uint64_t)INTPTR_MAX) {
+                dst[n++] = sp_box_int((sp_int)v);
+                done_fast = 1;
+              } else {
+                out->len += (sp_int)n;
+                got += n;
+                n = 0;
+                sp_RbVal bv = pk_box_u64(v);
+                if (SP_UNLIKELY(bv.tag == SP_TAG_BIGINT)) sp_gc_wb((void *)out);
+                out->data[out->len++] = bv;
+                got++;
+                done_fast = 2;
+              }
+#endif
+              break;
+            }
+          }
+          if (done_fast == 1) continue;
+          if (done_fast == 2) break;
+          while (off < slen && (s[off++] & 0x80)) {}
+          /* A trailing continuation has no value until its final byte arrives. */
+          if (s[off - 1] & 0x80) {
+            ber_trunc = 1;
+            break;
+          }
+          out->len += (sp_int)n;
+          got += n;
+          n = 0;
+          {
+            sp_RbVal bv = uk_ber_value(s + start, off - start);
+            if (SP_UNLIKELY(bv.tag == SP_TAG_BIGINT)) sp_gc_wb((void *)out);
+            out->data[out->len++] = bv;
+            got++;
+          }
+          break;
+        }
+        out->len += (sp_int)n;
+        got += n;
       }
       continue;
     }
@@ -1784,21 +2527,22 @@ else if (spec == 'Z') {
     if (star) count = (int64_t)avail;
     if (count <= 0) continue;
     size_t fast_n = (uint64_t)count < avail ? (size_t)count : avail;
-    if (one) {
+    if (one_out) {
       if (fast_n == 0) continue;
       const unsigned char *u = (const unsigned char *)(str + off);
       if (pk_is_flt_spec(spec)) {
-        UK_PUSH(sp_box_float((sp_float)uk_get_flt(spec, u)));
+        *one_out = sp_box_float((sp_float)uk_get_flt(spec, u));
       } else if (spec == 'p' || spec == 'P') {
         if (pk_get_int(u, sizeof(intptr_t), pk_host_big()))
           sp_raise_cls("ArgumentError", "no associated pointer");
-        UK_PUSH(sp_box_nil());
+        *one_out = sp_box_nil();
       } else if (spec == 'J' || spec == 'Q') {
         uint64_t uv = pk_get_int(u, spec == 'J' ? sizeof(intptr_t) : 8, big);
-        UK_PUSH(pk_box_u64(uv));
+        *one_out = pk_box_u64(uv);
       } else {
-        UK_PUSH(pk_box_i64(uk_get_int_spec(spec, u, big)));
+        *one_out = pk_box_i64(uk_get_int_spec(spec, u, big));
       }
+      return NULL;
     }
     if (fast_n > 0) {
       uk_poly_reserve(out, fast_n);
@@ -1838,39 +2582,39 @@ else if (spec == 'Z') {
             break;
           case 'n':
             for (size_t k = 0; k < fast_n; k++, u += 2)
-              dst[k] = sp_box_int(((sp_int)u[0] << 8) | u[1]);
+              dst[k] = sp_box_int((sp_int)pk_get_u16(u, 1));
             break;
           case 'v':
             for (size_t k = 0; k < fast_n; k++, u += 2)
-              dst[k] = sp_box_int(((sp_int)u[1] << 8) | u[0]);
+              dst[k] = sp_box_int((sp_int)pk_get_u16(u, 0));
             break;
           case 'N':
             for (size_t k = 0; k < fast_n; k++, u += 4)
-              dst[k] = sp_box_int(((sp_int)u[0] << 24) | ((sp_int)u[1] << 16) | ((sp_int)u[2] << 8) | u[3]);
+              dst[k] = sp_box_int((sp_int)pk_get_u32(u, 1));
             break;
           case 'V':
             for (size_t k = 0; k < fast_n; k++, u += 4)
-              dst[k] = sp_box_int(((sp_int)u[3] << 24) | ((sp_int)u[2] << 16) | ((sp_int)u[1] << 8) | u[0]);
+              dst[k] = sp_box_int((sp_int)pk_get_u32(u, 0));
             break;
           case 's':
             for (size_t k = 0; k < fast_n; k++, u += 2)
-              dst[k] = sp_box_int((sp_int)(int16_t)pk_get_int(u, 2, big));
+              dst[k] = sp_box_int((sp_int)(int16_t)pk_get_u16(u, big));
             break;
           case 'S':
             for (size_t k = 0; k < fast_n; k++, u += 2)
-              dst[k] = sp_box_int((sp_int)(uint16_t)pk_get_int(u, 2, big));
+              dst[k] = sp_box_int((sp_int)pk_get_u16(u, big));
             break;
           case 'l': case 'i':
             for (size_t k = 0; k < fast_n; k++, u += 4)
-              dst[k] = sp_box_int((sp_int)(int32_t)pk_get_int(u, 4, big));
+              dst[k] = sp_box_int((sp_int)(int32_t)pk_get_u32(u, big));
             break;
           case 'L': case 'I':
             for (size_t k = 0; k < fast_n; k++, u += 4)
-              dst[k] = sp_box_int((sp_int)(uint32_t)pk_get_int(u, 4, big));
+              dst[k] = sp_box_int((sp_int)pk_get_u32(u, big));
             break;
           case 'q':
             for (size_t k = 0; k < fast_n; k++, u += 8)
-              dst[k] = sp_box_int((sp_int)(int64_t)pk_get_int(u, 8, big));
+              dst[k] = sp_box_int((sp_int)(int64_t)pk_get_u64(u, big));
             break;
           default:
             for (size_t k = 0; k < fast_n; k++, u += fsize)
@@ -1899,11 +2643,44 @@ else if (spec == 'Z') {
 }
 #undef UK_PUSH
 sp_PolyArray *sp_str_unpack_off(const char *str, const char *fmt, sp_int byteoff) {
-  return uk_unpack(str, fmt, byteoff, 0);
+  return uk_unpack(str, fmt, byteoff, NULL);
 }
 /* String#unpack1(fmt, offset: n): the first value, or nil */
 sp_RbVal sp_str_unpack1_off(const char *str, const char *fmt, sp_int byteoff) {
-  return sp_PolyArray_get(uk_unpack(str, fmt, byteoff, 1), 0);
+  if (SP_UNLIKELY(!str)) sp_nil_recv("unpack1");
+  if (SP_UNLIKELY(!fmt)) return sp_box_nil();
+  size_t slen = sp_str_byte_len(str);
+  if (SP_UNLIKELY(byteoff < 0)) sp_raise_cls("ArgumentError", "offset can't be negative");
+  if (SP_UNLIKELY((size_t)byteoff > slen)) sp_raise_cls("ArgumentError", "offset outside of string");
+  size_t flen = sp_str_byte_len(fmt);
+  if (SP_LIKELY(flen == 1)) {
+    size_t rem = slen - (size_t)byteoff;
+    const unsigned char *u = (const unsigned char *)(str + (size_t)byteoff);
+    switch (fmt[0]) {
+      case 'C': return rem >= 1 ? sp_box_int((sp_int)u[0]) : sp_box_nil();
+      case 'c': return rem >= 1 ? sp_box_int((sp_int)(int8_t)u[0]) : sp_box_nil();
+      case 'n': return rem >= 2 ? sp_box_int((sp_int)pk_get_u16(u, 1)) : sp_box_nil();
+      case 'v': return rem >= 2 ? sp_box_int((sp_int)pk_get_u16(u, 0)) : sp_box_nil();
+      case 's': return rem >= 2 ? sp_box_int((sp_int)(int16_t)pk_get_u16(u, pk_host_big())) : sp_box_nil();
+      case 'S': return rem >= 2 ? sp_box_int((sp_int)pk_get_u16(u, pk_host_big())) : sp_box_nil();
+#if INTPTR_MAX == INT64_MAX
+      case 'N': return rem >= 4 ? sp_box_int((sp_int)pk_get_u32(u, 1)) : sp_box_nil();
+      case 'V': return rem >= 4 ? sp_box_int((sp_int)pk_get_u32(u, 0)) : sp_box_nil();
+      case 'l': case 'i': return rem >= 4 ? sp_box_int((sp_int)(int32_t)pk_get_u32(u, pk_host_big())) : sp_box_nil();
+      case 'L': case 'I': return rem >= 4 ? sp_box_int((sp_int)pk_get_u32(u, pk_host_big())) : sp_box_nil();
+      case 'q': return rem >= 8 ? sp_box_int((sp_int)(int64_t)pk_get_u64(u, pk_host_big())) : sp_box_nil();
+#endif
+      case 'd': case 'D': case 'E': case 'G':
+        return rem >= 8 ? sp_box_float((sp_float)uk_get_flt(fmt[0], u)) : sp_box_nil();
+      case 'f': case 'F': case 'e': case 'g':
+        return rem >= 4 ? sp_box_float((sp_float)uk_get_flt(fmt[0], u)) : sp_box_nil();
+      default:
+        break;
+    }
+  }
+  sp_RbVal res = sp_box_nil();
+  uk_unpack(str, fmt, byteoff, &res);
+  return res;
 }
 sp_RbVal sp_str_unpack1(const char *str, const char *fmt) { return sp_str_unpack1_off(str, fmt, 0); }
 
@@ -1926,8 +2703,58 @@ sp_IntArray *sp_str_unpack_ints(const char *str, const char *fmt) {
     int big = 0;
     int64_t count = pk_parse_count_mods(spec, &p, &big, NULL);
     if (spec == 'U') {
-      for (int64_t got = 0; (count < 0 || got < count) && off < slen; got++)
-        sp_IntArray_push(out, (sp_int)uk_utf8_cp(str, slen, &off));
+      if (count == 0 || off >= slen) continue;
+      const unsigned char *s = (const unsigned char *)str;
+      size_t limit = (count < 0 || (uint64_t)count > slen - off) ? (slen - off) : (size_t)count;
+      size_t got = 0;
+      while (got < limit && off < slen) {
+        size_t rem_bytes = slen - off;
+        size_t rem_want = limit - got;
+        size_t rem_max = rem_want < rem_bytes ? rem_want : rem_bytes;
+        size_t cap_avail = (size_t)(out->cap - out->len);
+        if (cap_avail == 0) {
+          size_t batch = rem_max / 4;
+          if (batch < 256) batch = rem_max < 256 ? rem_max : 256;
+          uk_int_reserve(out, batch);
+          cap_avail = (size_t)(out->cap - out->len);
+        }
+        size_t run = rem_max < cap_avail ? rem_max : cap_avail;
+        sp_int *dst = out->data + out->len;
+        size_t n = 0;
+        while (n < run) {
+          unsigned char b0 = s[off];
+          if (SP_UNLIKELY(b0 >= 0x80)) break;
+          dst[n++] = (sp_int)b0;
+          off++;
+        }
+        while (n < run && off < slen) {
+          unsigned char b0 = s[off];
+          if (b0 < 0x80) {
+            dst[n++] = (sp_int)b0;
+            off++;
+          } else if ((b0 >> 5) == 0x6 && off + 2 <= slen) {
+            unsigned char b1 = s[off + 1];
+            if (SP_UNLIKELY((b1 & 0xC0) != 0x80)) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = (sp_int)(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+            off += 2;
+          } else if ((b0 >> 4) == 0xE && off + 3 <= slen) {
+            unsigned char b1 = s[off + 1], b2 = s[off + 2];
+            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = (sp_int)(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F));
+            off += 3;
+          } else if ((b0 >> 3) == 0x1E && off + 4 <= slen) {
+            unsigned char b1 = s[off + 1], b2 = s[off + 2], b3 = s[off + 3];
+            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80) | ((b3 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
+            dst[n++] = (sp_int)(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F));
+            off += 4;
+          } else {
+            out->len += (sp_int)n;
+            (void)uk_utf8_cp(str, slen, &off);
+          }
+        }
+        out->len += (sp_int)n;
+        got += n;
+      }
       continue;
     }
     size_t fsize = spec == 'C' || spec == 'c' ? 1
@@ -1950,35 +2777,35 @@ sp_IntArray *sp_str_unpack_ints(const char *str, const char *fmt) {
           break;
         case 'n':
           for (size_t k = 0; k < fast_n; k++, u += 2)
-            dst[k] = ((sp_int)u[0] << 8) | u[1];
+            dst[k] = (sp_int)pk_get_u16(u, 1);
           break;
         case 'v':
           for (size_t k = 0; k < fast_n; k++, u += 2)
-            dst[k] = ((sp_int)u[1] << 8) | u[0];
+            dst[k] = (sp_int)pk_get_u16(u, 0);
           break;
         case 'N':
           for (size_t k = 0; k < fast_n; k++, u += 4)
-            dst[k] = (sp_int)(((uint32_t)u[0] << 24) | ((uint32_t)u[1] << 16) | ((uint32_t)u[2] << 8) | (uint32_t)u[3]);
+            dst[k] = (sp_int)pk_get_u32(u, 1);
           break;
         case 'V':
           for (size_t k = 0; k < fast_n; k++, u += 4)
-            dst[k] = (sp_int)(((uint32_t)u[3] << 24) | ((uint32_t)u[2] << 16) | ((uint32_t)u[1] << 8) | (uint32_t)u[0]);
+            dst[k] = (sp_int)pk_get_u32(u, 0);
           break;
         case 's':
           for (size_t k = 0; k < fast_n; k++, u += 2)
-            dst[k] = (sp_int)(int16_t)pk_get_int(u, 2, big);
+            dst[k] = (sp_int)(int16_t)pk_get_u16(u, big);
           break;
         case 'S':
           for (size_t k = 0; k < fast_n; k++, u += 2)
-            dst[k] = (sp_int)(uint16_t)pk_get_int(u, 2, big);
+            dst[k] = (sp_int)pk_get_u16(u, big);
           break;
         case 'l': case 'i':
           for (size_t k = 0; k < fast_n; k++, u += 4)
-            dst[k] = (sp_int)(int32_t)pk_get_int(u, 4, big);
+            dst[k] = (sp_int)(int32_t)pk_get_u32(u, big);
           break;
         case 'L': case 'I':
           for (size_t k = 0; k < fast_n; k++, u += 4)
-            dst[k] = (sp_int)(uint32_t)pk_get_int(u, 4, big);
+            dst[k] = (sp_int)pk_get_u32(u, big);
           break;
         default:
           for (size_t k = 0; k < fast_n; k++, u += fsize)

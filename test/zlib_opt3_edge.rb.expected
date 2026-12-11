@@ -1,0 +1,69 @@
+L0 0: hdr=true z=true g=true raw=true
+L0 1: hdr=true z=true g=true raw=true
+L0 2: hdr=true z=true g=true raw=true
+L0 15: hdr=true z=true g=true raw=true
+L0 65534: hdr=true z=true g=true raw=true
+L0 65535: hdr=true z=true g=true raw=true
+L0 65536: hdr=true z=true g=true raw=true
+L0 140000: hdr=true z=true g=true raw=true
+L0 stream flush: true
+small inputs 0..64 + 4095..4097: true
+overlap dist1_rle: true
+overlap dist2: true
+overlap dist3: true
+overlap dist7: true
+overlap dist17: true
+overlap dist_ge_len: true
+overlap dist_32k_edge: true
+overlap dist_32768: true
+overlap dist_32769: true
+dyn 15-bit oneshot: true
+dyn 15-bit zlib: true
+stream dyn15_raw one: true
+stream dyn15_raw three: true
+stream dyn15_raw rand: true
+stream dyn15_zlib one: true
+stream dyn15_zlib three: true
+stream dyn15_zlib rand: true
+stream fixed one: true
+stream fixed three: true
+stream fixed rand: true
+stream stored_multi three: true
+stream stored_multi rand: true
+stream stored_small one: true
+err bad_btype3: DataError
+err stored_bad_nlen: DataError
+err stored_trunc_hdr: Zlib::Error
+err stored_trunc_body: Zlib::Error
+err dyn15_trunc_oneshot: Zlib::Error
+err dyn15_trunc_stream_finish: BufError
+err bad_adler: DataError
+err bad_dist_before_start: DataError
+err oversubscribed_clen: DataError
+gzip sio L0: ["edge_0.dat", "round3", 1700000000, true]
+gzip sio L1: ["edge_1.dat", "round3", 1700000000, true]
+gzip sio L6: ["edge_6.dat", "round3", 1700000000, true]
+gzip sio L9: ["edge_9.dat", "round3", 1700000000, true]
+gzip file L0: true
+adler32 0: 1
+adler32 1: 14745825
+adler32 2: 20644111
+adler32 15: 1167984768
+adler32 16: 939787891
+adler32 17: 1144784653
+adler32 31: 4231008425
+adler32 32: 4011462225
+adler32 33: 520688099
+adler32 5551: 1774049302
+adler32 5552: 3033127578
+adler32 5553: 2824257789
+adler32 5567: 3007502429
+adler32 5568: 145152058
+adler32 5569: 167045197
+adler32 11104: 968005076
+adler32 20000: 2733174804
+adler32 ff 5552: 4052720524
+adler32 ff 5553: 2385091723
+adler32 ff 11104: 4285478694
+adler32 split: true
+adler32 high_seed: 3324943242

@@ -1,0 +1,48 @@
+#<data P a=5, b=2>
+#<data P a=6, b=2>
+#<data P a=70, b=2>
+#<data P a=80, b=2>
+p-str: unknown keyword: "a"
+#<data Q x=11, y=2>
+#<data Q x=11, y=2>
+#<data Q x=110, y=2>
+#<data Q x=110, y=2>
+#<data R a=0, b=2>
+#<data R a=11, b=2>
+r-str: unknown keyword: "a"
+m-miss: missing keyword: :req
+m-unk: unknown keywords: :b, :z
+#<struct SK a=1, b=2>
+#<struct SP x=3, y=4>
+[:override_aref, [3, 4]]
+[:override_aref, [5, 6]]
+[:custom_new, [7, 8]]
+[11, 12]
+[101, 102]
+#<data WD a=2, b="WD">
+[:ran, :ran]
+#<data WD a=9, b="WD">
+[:ran, :ran]
+#<data MK a=1, b=3>
+#<data MK a=2, b=3>
+#<struct SK2 a=1, b=2>
+#<struct SK2 a=42, b=2>
+1
+#<struct SK2 a="hi", b=3>
+[-1, 6]
+[-2, 15]
+[]
+3
+30
+"D_self"
+"v2"
+[true, 2, 1]
+[true, 2, 1]
+[true, 2, 1]
+[true, 2, 1]
+[2, [true, 0]]
+{a: "x"}
+[2, [:tag, :extra], [true, 0, true, 1]]
+[[2], [3], [:b, :a, :lead, :tail], [true, 10, true, 20]]
+[[4], [5], [:b1, :a, :b2, :lead, :tail], [true, 10, true, 20]]
+[[9], [6], [:b, :sp, :lead, :tail], [true, 10, true, 20]]

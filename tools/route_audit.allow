@@ -299,7 +299,7 @@ src/call_plan.c module_own a module's own definition of a listed name
 src/call_plan.c ct_member comp_method_in_chain the table's method of the name, which call_target ranks an attribute against (the plan's own table answer, not a call's target)
 src/compiler.c comp_time_reopen_defines whether the program's reopen of Time defines a name, so a Time subclass's call of it is not taken for Time's in-place conversion or copy
 src/analyze.c rms_builtin_receiver whether a fold's receiver class defines reduce/inject itself, so the fold is the builtin's
-src/codegen_call.c class_value_builtin_answers whether a reopened Class or Module defines a Module method's name, so the builtin answers a class value
+src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Module defines a Module method's name, so the builtin answers a class value
 src/codegen_call.c root_reopen_defines_own whether a reopening of Object, Kernel or BasicObject defines a name itself, for respond_to?
 src/codegen_call.c bool_side_responds whether true's or false's class defines a name itself, for respond_to?
 src/analyze_pass.c sg_override_ret the parent's method of a singleton override's own name, whose answer the override's return must also hold

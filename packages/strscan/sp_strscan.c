@@ -34,7 +34,8 @@
    program lifetime (SP_BUILTIN_REGEX is never traced by the GC). */
 typedef struct mrb_regexp_pattern mrb_regexp_pattern;
 extern int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary);
-extern int re_exec_attempt(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary, int *attempt);
+extern int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
+extern SP_NORETURN void spinel_re_raise_err(int err);
 /* Named-capture introspection (lib/regexp/re_compile.c, lib/sp_re.c) */
 extern int re_num_named(const mrb_regexp_pattern *pat);
 extern const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
@@ -201,10 +202,37 @@ static void sc_shift_caps(int *caps, int ncap, int64_t pos) {
    CRuby's strscan does: the one group, the match itself. */
 static int sc_lit_at(const char *lit, const char *str, int64_t slen, int64_t at, int *caps) {
   int64_t llen = (int64_t)sp_str_byte_len(lit);
-  if (at + llen > slen || memcmp(str + at, lit, (size_t)llen) != 0) return 0;
+  if (at < 0 || llen > slen - at) return 0;
+  if (llen == 1) {
+    if (str[at] != lit[0]) return 0;
+  } else if (llen > 1) {
+    if (str[at] != lit[0] || memcmp(str + at + 1, lit + 1, (size_t)(llen - 1)) != 0) return 0;
+  }
   caps[0] = (int)at;
   caps[1] = (int)(at + llen);
   return 2;
+}
+
+/* Portable byte-oriented literal search (NUL-safe, uses memchr + memcmp). */
+static const char *sc_find_lit(const char *hay, size_t hn, const char *need, size_t nn) {
+  if (nn == 0) return hay;
+  if (nn > hn) return NULL;
+  unsigned char first = (unsigned char)need[0];
+  if (nn == 1) return (const char *)memchr(hay, first, hn);
+  char last = need[nn - 1];
+  const char *p = hay;
+  const char *limit = hay + (hn - nn + 1);
+  while (p < limit) {
+    if ((unsigned char)*p != first) {
+      if (++p == limit) return NULL;
+      p = (const char *)memchr(p, first, (size_t)(limit - p));
+      if (!p) return NULL;
+    }
+    if (p[nn - 1] == last && (nn == 2 || memcmp(p + 1, need + 1, nn - 2) == 0))
+      return p;
+    p++;
+  }
+  return NULL;
 }
 
 /* Anchored match: succeed only when the match starts exactly at the scan
@@ -221,9 +249,11 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
   sp_re_check_subject(str);
   int at;
   int64_t base = fixed ? 0 : pos;
-  int n = re_exec_attempt(pat, str + base, slen - base, pos - base, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
+  int64_t off = pos - base;
+  int n = re_exec_attempt_range_raw(pat, str + base, slen - base, off, off, off, caps, SP_SS_MAXCAP, sp_str_is_binary(str), &at);
+  if (n < 0) spinel_re_raise_err(n);
   *ncap_out = sc_clamp_ncaps(n);
-  if (n <= 0 || at != pos - base) { *ncap_out = 0; return -1; }
+  if (n == 0 || at != off) { *ncap_out = 0; return -1; }
   sc_shift_caps(caps, *ncap_out, base);
   return caps[1] - pos;
 }
@@ -232,15 +262,17 @@ static int64_t sc_match_at_pos(const mrb_regexp_pattern *pat, const char *lit, c
    after pos, and writes matched length to *mlen. -1 on miss. */
 static int64_t sc_match_forward(const mrb_regexp_pattern *pat, const char *lit, const char *str, int64_t slen, int64_t pos, int fixed, int64_t *mlen, int *caps, int *ncap_out) {
   if (!pat) {
-    for (int64_t at = pos; at <= slen; at++) {
-      if (sc_lit_at(lit, str, slen, at, caps)) {
-        if (*ncap_out < 2) *ncap_out = 2;
-        for (int i = 2; i < *ncap_out; i++) caps[i] = -1;
-        *mlen = caps[1] - caps[0];
-        return at;
-      }
-    }
-    return -1;
+    if (pos < 0 || pos > slen) return -1;
+    size_t llen = sp_str_byte_len(lit);
+    const char *hit = sc_find_lit(str + pos, (size_t)(slen - pos), lit, llen);
+    if (!hit) return -1;
+    int64_t at = (int64_t)(hit - str);
+    caps[0] = (int)at;
+    caps[1] = (int)(at + (int64_t)llen);
+    if (*ncap_out < 2) *ncap_out = 2;
+    for (int i = 2; i < *ncap_out; i++) caps[i] = -1;
+    *mlen = (int64_t)llen;
+    return at;
   }
   sp_re_check_subject(str);
   int64_t base = fixed ? 0 : pos;

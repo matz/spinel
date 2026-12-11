@@ -46,7 +46,14 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
   unsigned char m = ((const unsigned char *)s)[-1];
+#ifdef SP_THREADS
+  /* sp_str_lcache is per-worker TLS and sp_str_lcache_drop only clears the
+     mutating worker's slots, so mutable strings (0xfd, 0xfe) cannot safely
+     live in sp_str_lcache under SP_THREADS. */
+  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
+#else
   return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
+#endif
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */
@@ -308,6 +315,9 @@ sp_oint sp_str_rindex_opt(const char *s, const char *sub);
    Ruby; nil == nil is true, so falling back to pointer equality on the
    NULL path covers both. */
 static SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b) {
+  /* (the callers test NULL first; said again here so a constant-propagated
+     copy of a NULL operand at -O2 is not read through by -Wnonnull) */
+  if (!a || !b) return a == b;
   int has_a = sp_str_has_hdr(a), has_b = sp_str_has_hdr(b);
   if (has_a && has_b) {
     const sp_str_hdr *ha = ((const sp_str_hdr *)(a - 1)) - 1;
@@ -315,7 +325,7 @@ static SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b) {
     size_t la = ha->len != SP_STR_LEN_UNSET ? (size_t)ha->len : strlen(a);
     size_t lb = hb->len != SP_STR_LEN_UNSET ? (size_t)hb->len : strlen(b);
     if (la != lb || memcmp(a, b, la) != 0) return 0;
-    if (((ha->size ^ hb->size) & SP_STR_SIZE_BINARY) == 0) return 1;
+    if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0) return 1;
     return sp_bytes_all_ascii(a, la);
   }
   if (!has_a && !has_b) return strcmp(a, b) == 0;
@@ -324,7 +334,7 @@ static SP_NOINLINE int sp_str_eq_slow(const char *a, const char *b) {
   const sp_str_hdr *hh = ((const sp_str_hdr *)(hs - 1)) - 1;
   size_t sl = strlen(has_a ? b : a);
   if (hh->len != SP_STR_LEN_UNSET && hh->len != sl) return 0;
-  if (!(hh->size & SP_STR_SIZE_BINARY)) return 1;
+  if (!(sp_str_hdr_size_load(hh) & SP_STR_SIZE_BINARY)) return 1;
   return sp_bytes_all_ascii(hs, sl);
 }
 static inline int sp_str_eq(const char *a, const char *b) {
@@ -336,7 +346,7 @@ static inline int sp_str_eq(const char *a, const char *b) {
     uint32_t la = ha->len, lb = hb->len;
     if (SP_LIKELY(la != SP_STR_LEN_UNSET && lb != SP_STR_LEN_UNSET)) {
       if (la != lb || memcmp(a, b, la) != 0) return 0;
-      if (SP_LIKELY(((ha->size ^ hb->size) & SP_STR_SIZE_BINARY) == 0)) return 1;
+      if (SP_LIKELY(((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hb)) & SP_STR_SIZE_BINARY) == 0)) return 1;
       return sp_bytes_all_ascii(a, la);
     }
   }
@@ -352,7 +362,7 @@ static SP_NOINLINE int sp_str_key_eq(const char *a, const char *k) {
     uint32_t la = ha->len, lk = hk->len;
     if (la != SP_STR_LEN_UNSET && lk != SP_STR_LEN_UNSET) {
       if (la != lk || memcmp(a, k, la) != 0) return 0;
-      if (((ha->size ^ hk->size) & SP_STR_SIZE_BINARY) == 0) return 1;
+      if (((sp_str_hdr_size_load(ha) ^ sp_str_hdr_size_load(hk)) & SP_STR_SIZE_BINARY) == 0) return 1;
       return sp_bytes_all_ascii(a, la);
     }
   }
@@ -446,7 +456,7 @@ static SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
   if(sp_str_marker_has_hdr(m)){
     sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
     if(SP_UNLIKELY(hd->len>(size_t)(q-s)))return sp_str_hash_miss_nul(s,m);
-    if(hi&&(hd->size&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
+    if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
     /* A retired view uses the hash word for its mark generation. */
     if(m==0xfd||m==0xf9)return h;
     hd->hash=h?h:1;

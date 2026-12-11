@@ -8,8 +8,8 @@
 # - The binary of `xpin build` is up to date: IRB runs in the binary
 #   (`--irb`), with the native classes.
 # - The binary is old or absent: `on_stale` of [fluxpinel] decides. In the
-#   interpreter, IRB starts after the file of `aot` loads, so the classes
-#   of the native part are there as Ruby.
+#   interpreter, IRB starts after the file of `native_root` loads, so the
+#   classes of the native part are there as Ruby.
 # - A package has C code: the build runs first.
 
 module Fluxpinel
@@ -34,7 +34,7 @@ module Fluxpinel
       # arguments of IRB after it
       def interpret(_script, rest, flags)
         cmd = [RbConfig.ruby, *flags.dirs.flat_map { |d| ["-I", d] }]
-        cmd.push("-r", File.expand_path(@settings.aot, @root)) if @settings.aot
+        cmd.push("-r", File.expand_path(@settings.native_root, @root)) if @settings.native_root
         start(cmd + ["--irb", *rest])
       end
     end

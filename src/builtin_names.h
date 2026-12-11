@@ -366,6 +366,7 @@ int is_push_operator(const char *n); /* << push */
 int is_eq_or_eql(const char *n); /* == eql? */
 int is_element_access(const char *n); /* [] []= */
 int is_index_assign(const char *n); /* []= */
+int is_writer_name(const char *n); /* name= []=, not == != <= >= === */
 const char *typed_array_adapter_op(const char *n); /* [] get, []= set, push: a typed array's Method adapter */
 int is_fill_name(const char *n);        /* fill */
 
@@ -988,4 +989,6 @@ const char *allocator_undefined_class_at(int i);
 const char *builtin_enumerator_flag_field(const char *cls);
 int is_forwardable_mod_name(const char *n);
 int is_forwardable_reserved_name(const char *n);
+int is_object_space_name(const char *n);
+int is_pure_numeric_const(const char *mod, const char *name);
 #endif

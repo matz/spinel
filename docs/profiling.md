@@ -116,12 +116,13 @@ The name is the best one available, in this order:
 2. **The C function** (`sp_Tree_walk.constprop.0.isra.0`, `_sp_main_body`,
    `sp_str_repeat`) from the executable's own symbol table. Methods compile to
    `static` functions, which only that table lists; on Linux the report reads
-   it from `/proc/self/exe`. `--profile` and `-g` builds keep it, and so does
-   the default build -- only an explicitly stripped binary loses it.
+   it from `/proc/self/exe`. Build with `--profile` or `-g` to keep it --
+   default release builds strip local/debug symbols.
 3. **What the dynamic symbol table knows**, else the raw address
-   (`./app(+0x2bc5) [0x5a0a1e7acbc5]`) -- a stripped binary, or a platform
-   other than Linux/ELF. `addr2line -f -e ./app 0x2bc5` on an unstripped copy
-   of the same build still turns that into a name.
+   (`./app(+0x2bc5) [0x5a0a1e7acbc5]`) -- a stripped release binary, or a
+   platform other than Linux/ELF. `addr2line -f -e ./app 0x2bc5` on an
+   unstripped (`--profile` / `-g`) copy of the same build still turns that
+   into a name.
 
 A site names the function the allocation's caller ended up in after C
 inlining, which is not always a method: a method the compiler inlined into

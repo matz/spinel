@@ -22,7 +22,8 @@ cd "$ROOT" || exit 2
 # keyword_init?) and cls_record_obj_fallback (whether Object has a method of either name the other class values
 # answer), emit_exc_text_tail (the exception text hooks), emit_display_overrides
 # (the object display hooks), emit_obj_to_str_bridge (implicit String conversion),
-# emit_exc_reinit_dispatch (the initializer for errors the runtime raises), and user_aset_absent (the `[]=` hook's
+# emit_exc_reinit_dispatch (the initializer for errors the runtime raises), hook_op_scope (shared scope lookup for the
+# per-class operator/protocol hook switches), and user_aset_plain_nomm / user_aset_absent (the `[]=` hook's
 # NoMethodError arm for a class with neither `[]=` nor method_missing). No call
 # stands behind an arm: the switch is the class's, so its question is the table's with no site, asked for every class
 # of the program, as the others of this list are. The readers of the compiler's own synthesized helpers: obj_each_elems_text,
@@ -88,6 +89,7 @@ src/codegen.c:user_write_scope
 src/analyze_pass.c:widen_stream_writer_params
 src/codegen.c:class_is_hashonly_key
 src/codegen.c:class_is_valuekey
+src/codegen.c:hook_op_scope
 src/codegen.c:emit_user_op_dispatch
 src/codegen.c:program_has_user_eql
 src/codegen.c:emit_obj_valeq_dispatch
@@ -108,6 +110,7 @@ src/codegen.c:emit_obj_succ_dispatch
 src/codegen.c:hash_reader_ivar
 src/codegen.c:emit_cls_answers_dispatch
 src/codegen.c:cls_record_obj_fallback
+src/codegen.c:user_aset_plain_nomm
 src/codegen.c:user_aset_absent
 src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope

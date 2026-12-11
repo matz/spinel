@@ -43,19 +43,80 @@ abort "false positive: \"pack\" leaked into String's array (Array#pack's " \
       "buffer-argument TY_POLY row, not a real String method)" if string_body.include?('"pack"')
 checks += 1
 
-# Dedup against the shared manual arrays sp_poly_responds_builtin_ex already
-# ORs in: uni[] (every class), enumm[] (Array/Hash only), numm[] (Integer/
-# Float only). A name already covered there must not also be duplicated
-# into the generated array -- the manual tables never did, and the point
-# is to shrink the generated output, not just add to it.
+# Dedup against the shared generated arrays sp_poly_responds_builtin_ex
+# already ORs in: Object (every class), Enumerable (Array/Hash/Range/
+# Enumerator/Enumerator_Chain), Numeric (Integer/Float). A name already
+# covered there must not also be duplicated into the per-class array.
 out = GenRespondToTables.generate(RT_HEADER)
 array_body = out[/sp_gen_responds_array\[\] = \{(.*?)\};/m, 1]
-abort "\"each\" (in enumm) was not deduped out of Array's array" if array_body.include?('"each"')
-abort "\"clone\" (in uni) was not deduped out of Array's array" if array_body.include?('"clone"')
+abort "\"each\" (in Enumerable) was not deduped out of Array's array" if array_body.include?('"each"')
+abort "\"clone\" (in Object) was not deduped out of Array's array" if array_body.include?('"clone"')
 abort "\"uniq!\" (real Array-only name) was wrongly deduped away" unless array_body.include?('"uniq!"')
+
+basic_body = out[/sp_gen_responds_basicobject\[\] = \{(.*?)\};/m, 1] or abort "missing BasicObject"
+%w[== != ! equal? instance_eval instance_exec __send__ __id__].each do |m|
+  abort "BasicObject missing #{m.inspect}" unless basic_body.include?("\"#{m}\"")
+end
+abort "BasicObject should not contain Object#to_s" if basic_body.include?('"to_s"')
+
+obj_body = out[/sp_gen_responds_object\[\] = \{(.*?)\};/m, 1] or abort "missing Object"
+%w[to_s inspect class clone equal? __send__ respond_to?].each do |m|
+  abort "Object missing #{m.inspect}" unless obj_body.include?("\"#{m}\"")
+end
+
+num_body = out[/sp_gen_responds_numeric\[\] = \{(.*?)\};/m, 1] or abort "missing Numeric"
+%w[abs round ceil floor truncate between? clamp coerce nonzero?].each do |m|
+  abort "Numeric missing #{m.inspect}" unless num_body.include?("\"#{m}\"")
+end
+abort "\"clone\" (in Object) was not deduped out of Numeric's array" if num_body.include?('"clone"')
+
 integer_body2 = out[/sp_gen_responds_integer\[\] = \{(.*?)\};/m, 1]
-abort "\"round\" (in numm) was not deduped out of Integer's array" if integer_body2.include?('"round"')
-abort "\"digits\" (real Integer-only name) was wrongly deduped away" unless integer_body2.include?('"digits"')
+abort "\"round\" (in Numeric) was not deduped out of Integer's array" if integer_body2.include?('"round"')
+%w[digits & << >> ^ pow | ~ **].each do |m|
+  abort "Integer missing #{m.inspect}" unless integer_body2.include?("\"#{m}\"")
+end
+
+float_body = out[/sp_gen_responds_float\[\] = \{(.*?)\};/m, 1]
+abort "\"round\" (in Numeric) was not deduped out of Float's array" if float_body.include?('"round"')
+%w[next_float ** to_i].each do |m|
+  abort "Float missing #{m.inspect}" unless float_body.include?("\"#{m}\"")
+end
+
+range_body = out[/sp_gen_responds_range\[\] = \{(.*?)\};/m, 1] or abort "missing Range"
+%w[% begin bsearch cover? end exclude_end? last overlap? step].each do |m|
+  abort "Range missing #{m.inspect}" unless range_body.include?("\"#{m}\"")
+end
+abort "\"each\" (in Enumerable) was not deduped out of Range's array" if range_body.include?('"each"')
+abort "\"===\" (in Object) was not deduped out of Range's array" if range_body.include?('"==="')
+%w[reverse join index].each do |m|
+  abort "false positive #{m.inspect} leaked into Range's array" if range_body.include?("\"#{m}\"")
+end
+
+enumr_body = out[/sp_gen_responds_enumerator\[\] = \{(.*?)\};/m, 1] or abort "missing Enumerator"
+%w[next next_values peek peek_values rewind with_index].each do |m|
+  abort "Enumerator missing #{m.inspect}" unless enumr_body.include?("\"#{m}\"")
+end
+%w[+ feed with_object each].each do |m|
+  abort "excluded/shared #{m.inspect} leaked into Enumerator's array" if enumr_body.include?("\"#{m}\"")
+end
+
+enumc_body = out[/sp_gen_responds_enumerator_chain\[\] = \{(.*?)\};/m, 1] or abort "missing Enumerator_Chain"
+%w[rewind with_index].each do |m|
+  abort "Enumerator_Chain missing #{m.inspect}" unless enumc_body.include?("\"#{m}\"")
+end
+%w[next next_values peek peek_values feed + with_object each].each do |m|
+  abort "excluded/shared #{m.inspect} leaked into Enumerator_Chain's array" if enumc_body.include?("\"#{m}\"")
+end
+
+exc_body = out[/sp_gen_responds_exception\[\] = \{(.*?)\};/m, 1] or abort "missing Exception"
+%w[backtrace backtrace_locations cause detailed_message exception full_message message set_backtrace].each do |m|
+  abort "Exception missing #{m.inspect}" unless exc_body.include?("\"#{m}\"")
+end
+abort "\"to_s\" (in Object) was not deduped out of Exception's array" if exc_body.include?('"to_s"')
+%w[key errno receiver].each do |m|
+  abort "subclass-gated #{m.inspect} leaked into Exception's array" if exc_body.include?("\"#{m}\"")
+end
+
 proc_body = out[/sp_gen_responds_proc\[\] = \{(.*?)\};/m, 1]
 abort "refused method \"ruby2_keywords\" leaked into Proc's array" if proc_body.include?('"ruby2_keywords"')
 cpx_body = out[/sp_gen_responds_complex\[\] = \{(.*?)\};/m, 1]

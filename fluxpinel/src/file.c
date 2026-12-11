@@ -1013,14 +1013,27 @@ const char *sp_encoding_canon_name(const char *n);   /* lib/sp_cold.c */
    ("ext:int" too), and one that the runtime refuses raises. A name that
    no encoding has is the warning of CRuby, and the handle keeps what it
    has with no encoding: a read has the default external encoding of the
-   runtime, and external_encoding of a handle that writes is nil. */
+   runtime, and external_encoding of a handle that writes is nil. With
+   an internal encoding after such a name ("r:NOSUCH:ASCII-8BIT"), a read
+   has the internal one, as in CRuby: the runtime takes the two names
+   apart, warns, and reads the internal one as it is. */
 static void fx_popen_mode_apply(sp_File *f, const char *enc, int write, int bin) {
   SP_GC_ROOT(f);
   if (bin) sp_File_set_binmode(f);
   if (!enc) return;
   char ext[64];
-  snprintf(ext, sizeof ext, "%.*s", (int)strcspn(enc, ":"), enc);
+  const size_t extlen = strcspn(enc, ":");
+  snprintf(ext, sizeof ext, "%.*s", (int)extlen, enc);
   if (strncasecmp(ext, "BOM|", 4) && !sp_encoding_canon_name(ext)) {
+    const char *in = enc[extlen] == ':' ? enc + extlen + 1 : NULL;
+    if (in && sp_encoding_canon_name(in)) {
+      sp_RbVal ev = sp_box_str_new(sp_str_dup_external(ext));
+      SP_GC_ROOT_RBVAL(ev);
+      sp_RbVal iv = sp_box_str_new(sp_str_dup_external(in));
+      SP_GC_ROOT_RBVAL(iv);
+      sp_File_set_encoding(f, ev, iv);
+      return;
+    }
     fprintf(stderr, "warning: Unsupported encoding %s ignored\n", ext);
     /* the binary mode reads the default external encoding then, as CRuby does */
     if (bin && !write) sp_File_set_encoding(f, sp_box_nil(), sp_box_nil());

@@ -28,6 +28,10 @@ p writes.("w"), writes.("wb"), writes.("wb:UTF-8"), writes.("wbb"), writes.("ab"
 # a name that no encoding has is a warning, and the handle keeps its
 # default
 p reads.("r:"), reads.("r:NOSUCH"), reads.("rb:"), writes.("w:"), writes.("w:NOSUCH")
+# an internal encoding after such a name is that of a read
+internal = ->(m) { IO.popen(["printf", "ab"], m) { |o| [o.binmode?, o.read.encoding] } }
+p internal.("r:NOSUCH:ASCII-8BIT"), internal.("r::BINARY"), internal.("rb:NOSUCH:BINARY")
+p internal.("r:NOSUCH:UTF-8"), internal.("r:NOSUCH:NOSUCH2"), writes.("w:NOSUCH:UTF-8")
 before = Dir.children("/dev/fd").size
 ["wr", "rw", "x", "", "rbt", "rtb", "rbtb", "rbbt", "rx", "re", "wx", "wxz", "wr:UTF-8"].each do |m|
   IO.popen("true", m) { |o| o.close }

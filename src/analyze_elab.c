@@ -8960,21 +8960,24 @@ int elab_runs_with_body(Compiler *c, int node, int body) {
   return par && node >= 0 && node < r->n && body >= 0 && lr_runs_with_body(c->nt, par, r->n, node, body);
 }
 /* May node leave the body it is in early: does it hold a return, break,
-   next, redo, retry or a throw outside any def or lambda of its own? */
-static int lr_jumps(const NodeTable *nt, int node) {
+   next, redo, retry or a throw outside any def or lambda of its own? A
+   break, next or redo inside a loop or a block of its own ends that one. */
+static int lr_jumps_in(const NodeTable *nt, int node, int own) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
-  if (k == NK_ReturnNode || k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode || k == NK_RetryNode ||
+  if (k == NK_ReturnNode || k == NK_RetryNode || (!own && (k == NK_BreakNode || k == NK_NextNode || k == NK_RedoNode)) ||
       (k == NK_CallNode && is_throw_name(nt_str(nt, node, "name")))) return 1;
   if (k == NK_DefNode || k == NK_LambdaNode) return 0;
-  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) if (lr_jumps(nt, nt_ref_at(nt, node, i))) return 1;
+  if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || nt_is_block_kind(k)) own = 1;
+  for (int i = 0, nr = nt_num_refs(nt, node); i < nr; i++) if (lr_jumps_in(nt, nt_ref_at(nt, node, i), own)) return 1;
   for (int i = 0, na = nt_num_arrs(nt, node); i < na; i++) {
     int m = 0;
     const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m; j++) if (lr_jumps(nt, ids[j])) return 1;
+    for (int j = 0; j < m; j++) if (lr_jumps_in(nt, ids[j], own)) return 1;
   }
   return 0;
 }
+static int lr_jumps(const NodeTable *nt, int node) { return lr_jumps_in(nt, node, 0); }
 
 /* The versions bodies make (LrDef.body): each keyword def with no point,
    in a method's body, a lambda, a block or an END, is a version of the

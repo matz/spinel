@@ -1,1 +1,1 @@
-puts "alias lib loaded"; ViaAlias = 2
+ViaAlias = 2

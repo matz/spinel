@@ -1,1 +1,3 @@
-puts "other owner lib loaded"
+module OtherOwner
+  X = 1
+end

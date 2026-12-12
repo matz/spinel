@@ -816,14 +816,11 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
   else if (rt == TY_STR_STR_HASH || rt == TY_INT_STR_HASH) {
     buf_printf(b, is_nil ? " if (_t%d) _t%d->default_v = " : " if (_t%d) { _t%d->default_v = ", t, t);
     /* (one representation: the values' slot holds the element, the handle) */
-    int one_h = !is_nil;
-    if (one_h) buf_puts(b, "SP_STR_HDL(");
     if (is_nil) buf_puts(b, "NULL");
     else if (str_default) buf_puts(b, av);
-    else if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_s(%s)", av);
-    else if (held) emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b);
-    else emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b);
-    if (one_h) buf_puts(b, ")");
+    else if (held && at == TY_POLY) buf_printf(b, "sp_strface_h_bytes(sp_poly_hval_s(%s))", av);
+    else if (held) { buf_puts(b, "sp_strface_h_bytes("); emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b); buf_puts(b, ")"); }
+    else { buf_puts(b, "sp_strface_h_bytes("); emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b); buf_puts(b, ")"); }
     if (is_nil) buf_puts(b, ";");
     else buf_printf(b, "; sp_gc_wb((void *)_t%d); }", t);
   }
@@ -1090,31 +1087,27 @@ int emit_hash_has_value(Compiler *c, int recv, int arg, TyKind rt, const char *h
     int nil_needle = string_values && (ty_is_nil_or_void(needle.ty) ||
                                        ty_is_nil_or_void(needle.as_ty));
     Buf pre = {0}, value = {0};
-    emit_split_pre(c, arg, nil_needle ? emit_expr_for_effect : poly ? emit_boxed : emit_expr,
+    emit_split_pre(c, arg, nil_needle ? emit_expr_for_effect : poly ? emit_boxed : string_values ? emit_strbuf_handle_of : emit_expr,
                    &pre, &value);
     if (pre.p) buf_puts(b, pre.p);
     int ta = ++g_tmp;
     if (nil_needle)
-      buf_printf(b, "const char *_t%d = ((void)(%s), (const char *)NULL); ",
+      buf_printf(b, "sp_String *_t%d = ((void)(%s), (sp_String *)NULL); ",
                  ta, value.p && value.p[0] ? value.p : "0");
     else {
-      /* The element conversion accepts either String form. Preserve the
-         form that the needle's emitter wrote across the receiver check. */
-      const char *type = poly ? "sp_RbVal" : string_values ? "__auto_type" : c_type_name(ty_hash_val(rt));
+      const char *type = poly ? "sp_RbVal" : string_values ? "sp_String *" : c_type_name(ty_hash_val(rt));
       buf_printf(b, "%s _t%d = %s; ", type, ta, value.p ? value.p : poly ? "sp_box_nil()" : "0");
     }
     free(pre.p); free(value.p);
     if (guard) nil_recv_check(name, t, b);
-    char nd[24]; snprintf(nd, sizeof nd, "_t%d", ta);
-    buf_puts(b, " "); emit_hash_entry(b, rt, "has_value"); buf_printf(b, "(_t%d, ", t);
-    emit_typed_elem_hold(c, arg, rt, nd, b);
-    buf_puts(b, "); })");
+    buf_puts(b, " "); emit_hash_entry(b, rt, "has_value"); buf_printf(b, "(_t%d, _t%d); })", t, ta);
     return 1;
   }
   emit_hash_entry(b, rt, "has_value"); buf_puts(b, "(");
   emit_expr(c, recv, b); buf_puts(b, ", ");
   if (poly) emit_boxed(c, arg, b);
-  else { Buf ab = expr_buf(c, arg); emit_typed_elem_hold(c, arg, rt, ab.p ? ab.p : "NULL", b); free(ab.p); }
+  else if (typed_elem_is_handle(rt)) emit_strbuf_handle_of(c, arg, b);
+  else emit_expr(c, arg, b);
   buf_puts(b, ")");
   return 1;
 }
@@ -1235,8 +1228,8 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   int one_k = env && !is_rassoc && repr_as_ty(c, argv[0]) == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {
-    buf_printf(b, " sp_String *_t%d = SP_STR_HDL(", tk); emit_expr(c, argv[0], b);
-    buf_printf(b, "); SP_GC_ROOT(_t%d); const char *_t%d = sp_env_chk(SP_STR_B(_t%d), 0);", tk, ta, tk);
+    buf_printf(b, " sp_String *_t%d = ", tk); emit_strbuf_handle_of(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); const char *_t%d = sp_env_chk(sp_strbuf_read(_t%d), 0);", tk, ta, tk);
   }
   else if (!is_rassoc) {
     buf_printf(b, " %s _t%d = ", hash_key_ctype(c, argv[0], kt), ta); emit_hash_key_o(c, argv[0], kt, b); buf_puts(b, ";");

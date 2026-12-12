@@ -319,8 +319,13 @@ module OpenSSL
     # than answering a hash from the wrong function. HMAC-MD5 is one of
     # those: CRuby has it, the runtime's crypto does not (its MD5 is the
     # digest alone).
+    # The key and the data are converted here, key before algorithm before
+    # data, as CRuby does it: a nil in a String-or-nil slot reaches the
+    # runtime as NULL, which it reads as the empty String.
     def self.hexdigest(algo, key, data)
+      key = OpenSSL.send(:comparison_string, key)
       algo = HMAC.algorithm(algo)
+      data = OpenSSL.send(:comparison_string, data)
       case algo
       when "SHA256" then Crypto.hmac_sha256_hex(key, data)
       when "SHA1"   then Crypto.hmac_sha1_hex(key, data)
@@ -342,7 +347,9 @@ module OpenSSL
     # Same algorithm set and the same refusal as `hexdigest`: whatever one
     # answers, the other answers.
     def self.digest(algo, key, data)
+      key = OpenSSL.send(:comparison_string, key)
       algo = HMAC.algorithm(algo)
+      data = OpenSSL.send(:comparison_string, data)
       case algo
       when "SHA256" then Crypto.hmac_sha256_bin(key, data)
       when "SHA1"   then Crypto.hmac_sha1_bin(key, data)
@@ -363,8 +370,6 @@ module OpenSSL
     end
 
     def self.platform_digest(algo, key, data)
-      key = OpenSSL.send(:comparison_string, key)
-      data = OpenSSL.send(:comparison_string, data)
       Native.hmac_bytes(algo, key, data)
     end
     private_class_method :platform_digest

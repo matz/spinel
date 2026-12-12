@@ -1,5 +1,4 @@
 main
-mix path lib loaded
 "inc"
 "ext"
 "pre"
@@ -10,6 +9,5 @@ mix path lib loaded
 "own"
 "base"
 MixPath::Base
-mix path base lib loaded
 "base2"
 MixPathBase

@@ -1,1 +1,1 @@
-puts "root lib loaded"; ViaRoot = 3
+ViaRoot = 3

@@ -1,5 +1,5 @@
 # The spinel tests that Fluxpinel answers right, for make regress.
-# make agree writes this file. spinel: bac935873fb5
+# make agree writes this file. spinel: 819d75172549
 absolute_class_reopen_inside_module
 abstract_raise_by_value
 abstract_raise_override_return
@@ -107,10 +107,12 @@ an_value_dropped_logic
 an_value_dropped_rescue_mod
 ancestors_basic_object_include
 ancestors_basic_object_kernel
+ancestors_follow_late_mixin
 and_arm_returns_nil
 and_kept_left_time_boxed
 and_nullable_container_poly
 and_or_empty_literal
+and_or_empty_literal_left
 and_or_parenthesized_jump
 and_short_circuit_nil
 and_write_value_nil_into_number
@@ -515,7 +517,9 @@ at_exit_thread_join
 at_receiver_without_at
 at_receiver_without_at_arg_order
 attr
+attr_accessor_beside_mixin_hook_extend
 attr_accessor_dead_writer_ptr_array_narrow
+attr_accessor_in_case_arm_of_specialized_class_method
 attr_accessor_in_folded_inherited_class_method
 attr_accessor_in_specialized_class_method
 attr_assign_value_arg_mutates
@@ -549,7 +553,10 @@ attr_or_write_slot_kinds
 attr_or_write_unset_slot
 attr_override_dispatch
 attr_pow_assign_under_defined
+attr_reader_ancestors_poly
 attr_reader_float_ivar_unset_stays_float
+attr_reader_instance_variables_poly
+attr_reader_instance_variables_typed
 attr_reader_level_through_boxed_element
 attr_reader_override_type
 attr_splat_const_names
@@ -739,6 +746,7 @@ bignum_to_f_rounds_once
 bignum_to_i_slot_width
 bignum_to_s_base_rooted
 bignum_truncate
+bignum_typed_fixnum_chr
 bignum_variable_writes
 bigrational_integer_surface
 binary_string_index_byte_offsets
@@ -842,7 +850,10 @@ block_given_blockless_tail_yield_value
 block_given_chain_with_foreign_call
 block_given_else_arm_overflow_modes
 block_given_guard_nested_blockless
+block_given_in_proc_alias
+block_given_in_proc_alias_method
 block_given_in_proc_block
+block_given_in_proc_define_method
 block_given_in_proc_literal
 block_given_in_proc_user_method
 block_given_inline_call_site
@@ -975,6 +986,7 @@ body_word_name_error
 body_word_sent_def_visibility
 body_word_version
 bool_case_equality
+bool_eq_other_kind
 bool_is_a_true_false
 bool_literal_method_prepend
 bool_local_bitwise_op_assign
@@ -1069,6 +1081,7 @@ boxed_container_read_at
 boxed_cv_wait_beside_process_value
 boxed_dig_receiver_checked
 boxed_dig_splat_keys
+boxed_dir_children
 boxed_dir_inspect
 boxed_dir_io_names
 boxed_dispatch_built_string_arg_handle
@@ -1208,11 +1221,13 @@ boxed_respond_to_override_answers
 boxed_respond_to_size_values_at
 boxed_respond_to_with_override
 boxed_round_float_digits_beside_class
+boxed_row_copy_push_widens
 boxed_safe_nav_dispatch_mutator
 boxed_scan_capture_params
 boxed_self_rooted
 boxed_set_join
 boxed_setter_nilable_number
+boxed_setter_other_kinds
 boxed_setter_scalar_kinds
 boxed_signal_exception_signo
 boxed_slice_receiver_checked
@@ -1297,6 +1312,7 @@ boxed_top_def_fallback
 boxed_transform_poly_answer
 boxed_transform_result_handles
 boxed_two_index_store
+boxed_unbound_method_bind
 boxed_unbound_method_bind_call
 boxed_user_exception_accessors
 boxed_value_builtin_module_method
@@ -1317,7 +1333,6 @@ break_from_block_in_poly_dispatch
 break_in_value_position
 break_scope_return_from_block
 break_wrapped_object_each_answer
-break_wrapper_void_receiver
 bsearch_find_any_mixed
 bsearch_nilable_int_elements
 builder_block_body_define_method
@@ -1371,6 +1386,7 @@ builtin_mixin_ivars
 builtin_mixin_module_implicit_self
 builtin_module_eval_define_method
 builtin_module_kind
+builtin_module_singleton_def_after_call
 builtin_new_own_class_method_beside_initialize
 builtin_numeric_operator_reaches_coerce
 builtin_override_before_object_def
@@ -1433,6 +1449,7 @@ builtin_splice_module_in_comment
 builtin_string_new_keywords_skip_initialize
 builtin_subclass_alias
 builtin_subclass_initialize_super_own_replace
+builtin_subclass_leaf_self_class_new_args
 builtin_subclass_operator_boxed_receiver
 builtin_subclass_reopen_alias
 builtin_subclass_super_reaches_body_versions
@@ -1643,6 +1660,7 @@ case_arm_handle_in_map_bang
 case_arm_ivar_op_assign_line
 case_array_range_arm
 case_basic_object_reopened_nil
+case_class_expr_subject_dead_when
 case_class_subject_when_nil
 case_container_arm_dispatch
 case_empty_literal_branch
@@ -1705,6 +1723,7 @@ case_tail_all_arms_return
 case_tail_nil_with_return
 case_user_exception_builtin_ancestor
 case_value_array_hash_when
+case_value_subject_when_nil
 case_value_untaken_arm_effects
 case_when_base_slot_subclass_eqq
 case_when_boxed_module_eq
@@ -1762,6 +1781,7 @@ cell_value_struct_time_capture
 celled_op_assign_types
 census_after_typed_reach_ctor
 cext_no_extension_names
+cgi_html_escape
 chain_append_captured_strbuf
 chained_aset_on_poly_hash_recv
 chained_attr_write_empty_hash
@@ -2115,6 +2135,7 @@ class_value_cmethod_splat
 class_value_cmethod_string_in_ternary
 class_value_collection_nomethod
 class_value_const_from_method
+class_value_const_get_many_classes
 class_value_const_new_census
 class_value_constants_helper_many_sites
 class_value_dispatch_args
@@ -2288,6 +2309,7 @@ cmethod_method_missing_setter
 cmethod_new_subclass_arity_arm
 cmethod_override_without_super_leaves_ancestor_out
 cmethod_receiving_class_cycle
+cmethod_runs_block_before_def
 cmethod_self_and_default
 cmethod_self_call_block_beats_instance_method
 cmethod_self_call_nullable_boxed
@@ -2352,6 +2374,7 @@ comparable_rational_operand
 comparable_reopen_bare_call
 comparable_reopen_string_symbol
 comparable_reopen_time
+compare_args_rooted
 compare_by_identity_boxed_mixed_keys
 compare_by_identity_boxed_struct_keys
 compare_by_identity_hash_value_keys
@@ -2376,6 +2399,7 @@ complex_as_real_component
 complex_bignum_part_rooted
 complex_boxed_component
 complex_boxed_float_operand
+complex_boxed_operand_exception_false
 complex_case_equality
 complex_coerce_boxed
 complex_coerce_error_names
@@ -2396,6 +2420,7 @@ complex_rational_class
 complex_rational_interop
 complex_rect_arg_polar
 complex_rect_boxed_parts_keep_class
+complex_soft_convert_per_thread
 complex_spaceship_widened
 complex_string_number_syntax
 complex_string_zero_denominator
@@ -2707,6 +2732,7 @@ control_flow_until_modifier_method
 control_flow_while_modifier_method
 conv_alias_inherited_method
 conv_bridge_boxed_answer
+conv_bridge_optional_params
 conv_typeerror_names_the_right_class
 core_crypto_format_edges
 core_reopen_hook_def_bare_builtin_call
@@ -2850,6 +2876,7 @@ define_method_capture_visibility
 define_method_computed_name_implicit_rescue
 define_method_each_block_params
 define_method_each_loop_var_arg
+define_method_each_subst_defined_and_frozen
 define_method_each_unroll_include
 define_method_each_unroll_prepend
 define_method_each_unroll_typed_apart
@@ -2936,6 +2963,7 @@ delegators_loop_over_nested_constant
 delegators_loop_single_line
 delegators_self_accessor
 delete_block_arg_forward
+delete_block_statement_jumps
 deprecate_constant_class_body
 destructure_splat_underflow
 destructure_typed_ptr_array_return
@@ -2992,6 +3020,7 @@ dispatch_block_param_arms
 dispatch_default_args_rooted
 dispatch_default_reads_captured_param
 dispatch_descendant_only_miss
+dispatch_fact_arms
 dispatch_handle_or_literal_into_shared_param
 dispatch_inline_only_override
 dispatch_inline_only_override_variants
@@ -3033,8 +3062,10 @@ dsend_table_args
 dsend_table_attr
 dsend_table_builtin_reopen
 dsend_table_kernel_function_on_self
+dsend_table_kernel_function_with_blank_slate
 dsend_table_params
 dsend_table_poly
+dsend_table_self_holding_chain
 dsend_table_undef
 dsend_table_vis
 dsend_wrong_count_argument_error
@@ -3059,11 +3090,15 @@ dynamic_class_new_defaults
 dynamic_is_a
 dynamic_method_name
 dynamic_new_block_beside_yielding_initialize
+dynamic_new_forwarded_proc_arg
 dynamic_new_initialize_proc_form_super
 dynamic_new_module_operators
 dynamic_new_post_params_reach
+dynamic_new_proc_beside_yielding_struct
 dynamic_new_skips_modules
+dynamic_new_struct_proc_evaluates_args
 dynamic_new_toplevel_ivar
+dynamic_new_yielding_struct_initialize
 dynamic_send
 dynamic_send_block
 dynamic_send_boxed_builtin
@@ -3108,6 +3143,7 @@ each_params_literal_empty_row
 each_return_value
 each_row_boxed_params
 each_slice_cons_enumerator
+each_slice_cons_nonpositive
 each_slice_cons_shapes
 each_slice_cons_to_a
 each_slice_map
@@ -3355,6 +3391,7 @@ enumerator_produce_pair
 enumerator_range
 enumerator_result_source
 enumerator_reyield_packed_item
+enumerator_size
 enumerator_symbol_proc_step_arity
 enumerator_to_a
 enumerator_with_index_gc
@@ -3718,6 +3755,7 @@ file_join_path_snapshot
 file_join_poly_component
 file_join_splat_unknown_length
 file_mtime
+file_new_perm_string_type_error
 file_null_constant
 file_open_block_closes_on_every_exit
 file_open_block_next
@@ -3757,6 +3795,7 @@ filter_return_through_rescue_ensure
 find_block_poly_array
 find_ifnone
 find_ifnone_poly_receiver
+find_ifnone_string_box_face
 find_index_miss_nil_local
 find_index_miss_own_def
 find_index_value_block_own
@@ -3777,6 +3816,7 @@ float_arg_signed_zero_nan
 float_array_array
 float_array_first_last_nil
 float_array_insert_uniq_combination
+float_array_search
 float_bignum_compare
 float_bignum_or_write_nil_slot
 float_clamp
@@ -3796,7 +3836,9 @@ float_ivar_unset_by_ctor_reads_nil
 float_limit_constants
 float_mod_pow_op_assign
 float_modulo
+float_nan_identity
 float_nan_payload_slots
+float_negative_infinity_to_r
 float_negative_zero_hash
 float_no_fma_contraction
 float_op_assign_nil
@@ -3824,6 +3866,7 @@ float_round_half
 float_round_half_mode
 float_round_n_boxed_tie
 float_round_ndigits_return_type
+float_round_neg_digits_wide
 float_round_nonliteral
 float_round_truncate_ndigits
 float_round_value_based_type
@@ -3861,6 +3904,7 @@ for_multi_index_over_range
 for_over_boxed_collection
 for_over_hash_and_bigint_when
 for_over_paren_collection
+for_over_program_each
 for_over_range_value
 for_range_nil_bound
 for_var_two_element_types
@@ -3873,6 +3917,7 @@ format_arg_rooting
 format_binary
 format_c_conversion
 format_dynamic_named
+format_f_exact_integer
 format_fixed_precision_rounding
 format_flags_mro_errinfo
 format_float_ruby_dtoa_rounding
@@ -3960,6 +4005,7 @@ forwarding_leading_args_block
 forwarding_namespace_visibility_and_include
 forwarding_params_unused
 forwarding_to_receiver_sites
+frame_slot_pointer_temp
 frange_inspect_roots
 freeze_class_value_beside_class_method_freeze
 freeze_override_beside_enumerable_freeze
@@ -4206,6 +4252,7 @@ hash_each_with_index_answers_hash
 hash_each_with_object
 hash_element_push_each_bang
 hash_empty_block_methods
+hash_empty_hash_literal_key_misses
 hash_empty_literal_alias_key
 hash_empty_literal_alias_mixed_keys
 hash_empty_literal_and_map
@@ -4351,6 +4398,7 @@ hash_param_element_read_back
 hash_param_widen_from_callee_slot
 hash_pattern_class_union
 hash_pattern_empty_matches_empty_only
+hash_pattern_rest_poly_scrutinee
 hash_poly_key_tag_check
 hash_poly_value_local
 hash_range_enum_extensions
@@ -4388,6 +4436,7 @@ hash_slot_source_widen
 hash_solo_block_pair
 hash_sort_by
 hash_sort_by_key_rooted
+hash_sort_by_string_key_poly_array
 hash_sort_pairs
 hash_spaceship_equal
 hash_splat_to_a
@@ -5063,6 +5112,7 @@ integer_div_by_zero
 integer_div_zero_float
 integer_extra_methods
 integer_gcd_arg_check
+integer_gcd_int64_min
 integer_include_yielding_method
 integer_leading_zero_octal
 integer_literal_no_int32_overflow
@@ -5161,6 +5211,7 @@ io_pipe
 io_pipe_at_descriptor_limit
 io_pipe_close_on_exec
 io_pipe_sync_write
+io_pipe_wown_unrelated_fcntl
 io_poly_flush_write
 io_poly_print_puts
 io_poly_read_nonblock
@@ -5794,6 +5845,7 @@ joint_guard_past_end
 json_parse_object_keys
 json_parse_ostruct_member_names
 json_parse_temp_source
+jump_in_call_arguments
 kept_block_index_write_non_string
 kept_block_later_def
 kept_block_mixin_reach
@@ -5861,6 +5913,8 @@ kernel_respond_to_missing_blank_slate
 kernel_rows_internal
 kernel_rows_internal_share
 kernel_select
+kernel_singleton_def_after_call
+kernel_singleton_def_straight_line
 kernel_spawn_bare
 kernel_underscore_id
 kernel_wrapper_takes_string_argument
@@ -6205,6 +6259,7 @@ marshal_restore_and_value
 marshal_roundtrip
 marshal_string_subclass
 marshal_symlink_float
+marshal_typed_hash_ivars
 marshal_unset_ivar
 masgn_array_kind_mixed_local
 masgn_array_literal_untracked_local
@@ -6253,6 +6308,7 @@ masgn_param_target_widens
 masgn_poly_receiver_const_nil_element
 masgn_poly_receiver_missing_element
 masgn_poly_rest_local
+masgn_poly_slice_string_handle
 masgn_rest_into_poly_slot
 masgn_scalar_const_targets
 masgn_setter_boxed_receiver
@@ -6316,6 +6372,7 @@ matchdata_named_capture_value_identity
 matchdata_named_groups
 matchdata_object_method
 matchdata_offset_unmatched_nil
+matchdata_reopen_op_arity
 matchdata_splat
 matchdata_unmatched_group_offset_in_local
 matchdata_values_at_arg_order
@@ -6336,6 +6393,7 @@ max_by_count_tie_order
 max_by_n_cut_sign
 max_min_n_block_beside_own_max
 may_version_branch_reach
+md_guard_module_def_includer_subclass
 mega
 members_alias_reader_boxed
 members_class_method_boxed
@@ -6424,14 +6482,19 @@ method_defined_boxed_beside_program_accessor
 method_defined_dynamic
 method_defined_guard_after_loop
 method_defined_guard_before_def
+method_defined_guard_beside_hook_extend
+method_defined_guard_beside_hook_include
+method_defined_guard_beside_string_prepend
 method_defined_guard_body
 method_defined_guard_computed_send_after_require
 method_defined_guard_computed_setter_send
+method_defined_guard_core_named_user_class
 method_defined_guard_in_proc
 method_defined_guard_in_tap
 method_defined_guard_keyword_prepend
 method_defined_guard_rescue_retry
 method_defined_guard_runtime_cells
+method_defined_guard_unrelated_singleton_eval
 method_defined_interp_send_before_time
 method_defined_missing_const
 method_defined_on_constant_path
@@ -6458,6 +6521,7 @@ method_list_class_from_global_array
 method_local_nil_receiver_raises
 method_local_self_write
 method_missing_abstract_base_getter
+method_missing_answer_chained_call
 method_missing_beside_builtin_literal
 method_missing_beside_builtin_literal_hook
 method_missing_beside_builtin_literal_hook_module
@@ -6589,6 +6653,7 @@ mixin
 mixin_after_call_ahead_of_class
 mixin_after_dynamic_send_arm
 mixin_cell_kernel_reopening_def
+mixin_class_methods_block_guards
 mixin_class_under_condition
 mixin_cond_bare_call_other_class
 mixin_cond_builtin_behind_params
@@ -6609,6 +6674,9 @@ mixin_copy_calls_version_live_when_it_runs
 mixin_copy_renamed_twice
 mixin_extend_self_relative_const_in_hook
 mixin_extend_under_static_const_guard
+mixin_feature_hook_deps_array_each
+mixin_feature_hook_deps_array_vis
+mixin_feature_hook_deps_left
 mixin_feature_hook_left
 mixin_feature_hook_own_include
 mixin_forms_from_load_record
@@ -6882,6 +6950,7 @@ nested_ensure_handler
 nested_ensure_self
 nested_fiber_body_ensure
 nested_function_bodies_deep
+nested_guard_class_is_own
 nested_hash_param_store_other_key
 nested_index_op_assign_into_block_built_rows
 nested_index_op_assign_rational_rhs
@@ -7007,6 +7076,7 @@ nil_oint_consumers
 nil_only_local_int_param
 nil_only_local_into_number
 nil_poly_array_ivar_dup
+nil_program_yield_string_box
 nil_push_arguments_run_first
 nil_rationalize_variable
 nil_receiver_program_method
@@ -7285,6 +7355,7 @@ opassign_poly_slot_holds_class
 opassign_poly_slot_kwrest_operator
 opassign_poly_slot_rest_operator
 opassign_poly_slot_result_class
+open_block_implicit_param_close
 open_class
 open_class_array_builtin
 open_class_bool_builtin
@@ -7354,6 +7425,7 @@ p_value_with_splat_argument
 p_value_yield_sites_boxed
 pack_base64
 pack_ber_bignum
+pack_bitstring_short_padding
 pack_buffer_appends
 pack_buffer_nonarray_receiver
 pack_cursor_star
@@ -7374,6 +7446,7 @@ param_body_hash_inference
 param_chain_boxed_after_integer
 param_chain_boxed_after_integer_stored
 param_container_foreign_writes
+param_default_absent_symbol_eq_reopened
 param_default_assigns_local_read_by_body
 param_default_case_then_match_state
 param_default_hash_poly_keys
@@ -7462,6 +7535,7 @@ platform_guard_match_state_def_first
 platform_guard_match_state_param_default
 pm_deconstruct_keys_rest_param
 pm_deconstruct_non_array
+pm_deconstruct_string_type_error
 pm_typed_hash_cond_builtin_prepend_nil
 pointer_type_miscompiles
 poll_dynamic_call_reacher
@@ -7655,6 +7729,7 @@ poly_dispatch_hash_param_variant
 poly_dispatch_held_block_argument
 poly_dispatch_inherited_attr_reader
 poly_dispatch_inherited_method
+poly_dispatch_inherited_yield_version_entry
 poly_dispatch_keyword_args
 poly_dispatch_kwargs_builtin_name
 poly_dispatch_kwsplat
@@ -7717,9 +7792,11 @@ poly_enumerator_peek
 poly_enumerator_size
 poly_eq_immediates
 poly_eq_large_integers
+poly_eq_nil_typed_call_user_eq
 poly_eq_nil_user_eq
 poly_eq_number_hands_back
 poly_eq_user_cross_class
+poly_equal_float_bits
 poly_equality_mixed_sites
 poly_ewi_chain_user_method
 poly_exact_numeric_ops
@@ -7747,6 +7824,7 @@ poly_forwarded_block_builtin_read
 poly_from_typed_array_widen_root
 poly_frozen_string_mutation
 poly_frozen_user_defined
+poly_fwd_proc_driver_beside_user_each
 poly_gather_string_handle
 poly_gc
 poly_getbyte_beside_native_getbyte
@@ -8005,6 +8083,7 @@ poly_slice_non_object_receiver
 poly_slice_three_keys_compare
 poly_slot_op_assign
 poly_slot_typed_array_read
+poly_slot_unset_length_string
 poly_sort_by_keys_first
 poly_splat_anonymous_rest
 poly_splice_float_array_keeps_integer
@@ -8025,6 +8104,7 @@ poly_str_search_oint_beside_user_method
 poly_str_transform_receiver_error_first
 poly_string_append_integer
 poly_string_aref_regexp
+poly_string_arg_no_implicit_conversion
 poly_string_arm
 poly_string_aset_beside_struct
 poly_string_aset_keys
@@ -8063,6 +8143,7 @@ poly_sub_regexp_user_method_name
 poly_sub_runtime_regexp
 poly_sum_non_numeric_elements
 poly_sym_index_with_user_aref
+poly_symbol_copy_to_proc
 poly_symbol_range_slice
 poly_symbol_to_proc_branch_value
 poly_symbol_to_proc_call
@@ -8300,6 +8381,7 @@ proc_literal_through_poly_slot
 proc_literal_two_writes
 proc_literals_reaching_shorter_path
 proc_local_assign_value_in_lambda
+proc_maker_conditional_def
 proc_name_copy_params
 proc_next_in_value_begin
 proc_next_runs_ensure
@@ -8415,17 +8497,21 @@ promote_class_macro_int_overflow
 promote_const_from_boxed_local_array
 promote_float_div_bignum
 promote_float_divmod_bignum_quotient
+promote_float_round_neg_digits
 promote_float_to_r_exact
 promote_global_op_assign
 promote_instance_exec_value_boxed_as_oint
 promote_int_table_ivar_seed
+promote_integer_gcd_int64_min
 promote_ivar_set_int_array
 promote_literal_overflow
 promote_literal_shift_pow_word
 promote_poly_int_fast_overflow
+promote_poly_int_gcd_lcm_overflow
 promote_poly_int_overflow
 promote_poly_overflow
 promote_poly_slot_method_call
+promote_poly_to_i_bignum
 promote_poly_unbox_bigint
 promote_pow_runtime_exponent
 promote_range_sum_overflow
@@ -8473,6 +8559,7 @@ ptr_array_push_poly_local_defs
 ptr_array_push_poly_value
 ptr_array_set_poly_value
 ptr_array_to_poly_array_at_call
+pty_lookalike_package_path
 pty_module_own_spawn_block
 public_method
 public_method_runtime_name
@@ -8494,6 +8581,7 @@ push_splat_poly_receiver
 push_through_boxed_param_into_literal
 push_through_call_answer_read_by_recursive_helper
 push_widens_through_boxed_and_sequence
+pushed_local_first_of_hash_or_range
 putc_boxed_nil
 puts_array_call_once
 puts_class_value
@@ -8583,6 +8671,7 @@ range_and_array_range_args
 range_begin_end_polyarr_include_delete_bang
 range_beginless_each_no_param
 range_blockless_sort_by_enumerator
+range_bool_bound
 range_box_temps_rooted
 range_boxed_bignum_bound
 range_boxed_endpoints
@@ -8688,6 +8777,7 @@ rational_arithmetic
 rational_bigint_and_complex_zero
 rational_boxed_bignum_arg
 rational_boxed_nil
+rational_boxed_operand_exception_false
 rational_boxed_strings
 rational_cmp_float_hash
 rational_coerce_user_object
@@ -8713,6 +8803,7 @@ rational_rationalize_eps_abs
 rational_reduce_wide_and_min
 rational_remainder_float_nan
 rational_round_digits_integer
+rational_round_digits_past_word
 rational_round_half_keyword
 rational_round_inferred_plan
 rational_to_i_from_sum
@@ -8830,6 +8921,7 @@ regexp_atomic_group_quantified
 regexp_backref_ignorecase
 regexp_backtrack_heap_stack
 regexp_boxed_match_char_position
+regexp_boxed_match_in_method_keeps_caller
 regexp_brace_zero_lower
 regexp_capture_ceiling
 regexp_capture_ivar_hash
@@ -9012,6 +9104,7 @@ reopened_builtin_kwrest_keys
 reopened_builtin_method_block_captures
 reopened_builtin_optional_block
 reopened_builtin_self_class
+reopened_builtin_string_identity
 reopened_copy_name_beside_builtin_ivars
 reopened_exception_method_params_from_builtin_receiver
 reopened_hash_self_builtin
@@ -9077,6 +9170,7 @@ rescue_mod_nil_cond_value
 rescue_mod_nil_loop_value
 rescue_mod_yield_nil_value
 rescue_modifier_assign
+rescue_modifier_backtrace
 rescue_modifier_builtin_no_method
 rescue_modifier_empty_container
 rescue_modifier_next_block_value
@@ -9128,6 +9222,7 @@ respond_to_core_class_and_module
 respond_to_core_class_surface
 respond_to_deep_mixin
 respond_to_def_self_method
+respond_to_each_on_enum_call
 respond_to_exception_own_class
 respond_to_folded_dead_branch
 respond_to_generated_tables
@@ -9221,6 +9316,7 @@ return_empty_literal_beside_nil
 return_empty_literal_recursive_tail
 return_from_block_in_spliced_yielder
 return_in_begin_value_poly_method
+return_in_nested_proc
 return_multi_in_ensure_poly
 return_multi_in_poly_method
 return_nil_call_scalar_return
@@ -9526,6 +9622,7 @@ send_implicit_self_runtime_name
 send_ivar_computed_name
 send_kernel_conv_boxed_receiver_class_defines
 send_kernel_fn_boxed_receiver
+send_kernel_output_beside_blank_slate
 send_kernel_output_boxed_receiver
 send_kwsplat_untyped_conditional_arm
 send_literal_and_user
@@ -9557,6 +9654,8 @@ send_param_handed_computed_name
 send_param_literals_hidden_copy
 send_param_name_past_literal_cap
 send_private_name_from_method_result_table
+send_private_name_from_table_depth
+send_private_name_from_table_shapes
 send_private_new
 send_quoted_method_name
 send_reaches_toplevel_def
@@ -9809,8 +9908,10 @@ socket_handle_kind
 socket_large_read_n
 socket_large_write_slow_reader
 socket_nonblock
+socket_open_beside_nested_socket_class
 socket_open_without_block
 socket_pack_sockaddr
+socket_read_nonblock_large_buf
 socket_read_partial_while_allocating
 socket_readpartial_idle_thread_gc
 socket_readpartial_then_write
@@ -9957,6 +10058,7 @@ static_class_building_names
 static_class_test_on_array
 static_error_runs_receiver_first
 static_literal_table
+static_nil_reader_class
 std_stream_singleton_gc
 std_streams_not_reassigned
 stderr_reassigned_to_stdout
@@ -10077,6 +10179,7 @@ strbuf_write_as_arg
 strftime_case_flags
 strftime_modifiers
 strftime_width_space_pad
+strftime_z_flags
 strh_array_ignored_case
 strh_array_ignored_parens
 strh_array_returned_implicit_begin
@@ -10350,6 +10453,7 @@ string_index_assign_through_reader
 string_index_multibyte_offsets
 string_index_negative_start
 string_index_nil_typeerror
+string_index_op_write
 string_index_poly_pattern
 string_index_regex
 string_index_regexp_param
@@ -10398,6 +10502,7 @@ string_listing_iter_block_arg
 string_literal_element_alias
 string_literal_mutator_frozen
 string_logic_handle_receiver
+string_logical_value_box_face
 string_lshift_int_codepoint
 string_match_block
 string_match_op_nilable_pattern_user_eqtilde
@@ -10762,6 +10867,7 @@ struct_value_equality
 struct_values_fresh_receiver_root
 struct_valuesat_hash_set_init_wave10
 struct_yield_initialize
+struct_yield_initialize_runtime_proc
 sub_bang_answers_by_its_own_match
 sub_block_value_operands
 sub_gsub_hash_any_values
@@ -10779,15 +10885,18 @@ subclass_namespaced_builtin_name
 subclass_of_exception_alias_constant
 subclass_only_method_answer
 subclass_only_method_with_args
+subclass_only_reader_answer
 subclass_ring_dispatch
 subclass_shares_array_reopen_ivars
 subclass_shares_exception_reopen_ivars
 subclass_shares_string_reopen_ivars
 subclass_through_base_slot
 subclass_via_parent_accessor
+subclass_visibility_typed_recv
 subclass_without_methods_lists_reopen_ivars
 subclass_yield_method_base_answer
 subclasses_super_before_header
+subdispatch_box_in_call
 subdispatch_box_unrooted
 subjectless_when_truthiness
 sum_block_nil_coercion
@@ -10807,6 +10916,8 @@ super_attr_mid_redeclare
 super_bare_assigned_rest
 super_blank_slate_alias
 super_block_arg_explicit
+super_block_break
+super_block_break_string_face
 super_block_pass_own_proc
 super_block_pass_proc_next_return
 super_block_prepend_proc
@@ -10964,6 +11075,7 @@ tail_system_p_value
 take_while_boxed_predicate
 take_while_param_widened_slot
 tap_block_param_cell
+tap_block_param_widens_receiver
 tap_param_unread_slot
 tap_string_result_view
 tap_then_expr
@@ -11305,7 +11417,10 @@ tuple_inspect
 tuple_taken_apart_in_branch_or_walk
 tuple_taken_apart_keeps_table
 tuple_taken_apart_redefined_walk
+type_clone_bool_arg_is_a_float
+type_clone_bool_arg_is_a_true
 type_clone_by_arg
+type_clone_nil_args
 typed_array_adapter_method_ret
 typed_array_assoc_nil
 typed_array_boxed_source_held
@@ -11328,6 +11443,7 @@ typed_array_nil_lo_rises
 typed_array_param_source_follow
 typed_array_read_asks_the_receiver_class
 typed_array_return_widen
+typed_dispatch_cold_shared
 typed_elem_store_slot_read_ran_first
 typed_find_nilable_slot
 typed_float_array_nil_pop_shift_min_max
@@ -11336,6 +11452,7 @@ typed_hash_inspect_and_each_value
 typed_hash_missing_returns_nil
 typed_hash_value_boxed_arg
 typed_int_array_nil_pop_shift_min_max
+typed_literal_static_table
 typed_unshift_arg_order
 typed_when_class_alias
 unary_minus_on_negative_literal
@@ -11425,6 +11542,7 @@ upto_downto_boxed_fractional_limit
 uri_decode_bad_escape
 uri_decode_non_ascii
 uri_hostname_ipv6
+user_aset_rest_nil_str
 user_bang_value_object
 user_class_aset_dispatch
 user_class_named_like_runtime_type
@@ -11472,6 +11590,7 @@ value_leaves_begin
 value_leaves_case_in
 value_leaves_logic
 value_leaves_rescue_modifier
+value_local_read_before_write
 value_obj_boxed_to_s
 value_obj_default_inspect_in_container
 value_object_nil_loop_reset

@@ -1,6 +1,5 @@
-# A String argument of a poly call is held across a later argument that
-# autoloads a file: the file allocates and rebinds the global, so under GC
-# stress the held handle was collected and the call saw another String.
+# A String argument of a poly call, held across a later argument that reads
+# a constant an autoload registered (its file allocated when it loaded).
 $s = +"a"
 $s << "b"
 autoload :LRB, File.join(__dir__, "inert_const_lazy_rb_lib")

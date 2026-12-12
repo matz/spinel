@@ -90,7 +90,7 @@ module OpenSSL
     # The last two of connect_nb and accept_nb are the context's protocol
     # bounds, 0 for none; proto_check is min_version= and max_version='s
     # check, 0 or which bound OpenSSL refused.
-    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int], :int,
+    native_func :connect_nb,   [:int, :string, :string, :int, :int, :any, :string, :string, :string, :int, :int, :string], :int,
                 "sp_ssl_connect_nb"
     native_func :handshake_cont, [:int],              :int,    "sp_ssl_handshake_cont"
     native_func :read_nb,      [:int, :int],          :string, "sp_ssl_read_nb"
@@ -99,7 +99,10 @@ module OpenSSL
     # A context's own certificates as x509_load lays them out, the leaf
     # first, and its key as its curve and scalar: a server's, and a client's
     # for a server that asks. See SSLContext below.
-    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int], :int, "sp_ssl_accept_nb"
+    native_func :accept_nb,    [:int, :string, :string, :string, :int, :any, :int, :int, :int], :int, "sp_ssl_accept_nb"
+    native_func :alpn_offered, [:int],                :cbinstr, "sp_ssl_alpn_offered"
+    native_func :alpn_select,  [:int, :string],       :int,     "sp_ssl_alpn_select"
+    native_func :alpn_protocol, [:int],               :cbinstr, "sp_ssl_alpn_protocol"
     native_func :server_check, [:string, :string, :string],       :int, "sp_ssl_server_check"
     native_func :proto_check,  [:int, :int],                      :int, "sp_ssl_proto_check"
 
@@ -186,6 +189,15 @@ module OpenSSL
     native_new [], "sp_X509_Store_new"
     native_method :set_default_paths, [], :int, "sp_X509_Store_set_default_paths"
   end
+  module AlpnCallback
+    ffi_source <<~C
+      #include <stdint.h>
+      void sp_ssl_set_alpn_dispatcher(void (*)(int64_t, int64_t));
+    C
+    ffi_callback :alpn_dispatch_fn, [:int64, :int64], :void
+    ffi_func :sp_ssl_set_alpn_dispatcher, [:alpn_dispatch_fn], :void
+  end
+
   module SSL
     VERIFY_NONE = 0
     VERIFY_PEER = 1
@@ -244,6 +256,8 @@ module OpenSSL
       attr_accessor :cert
       attr_accessor :key
       attr_accessor :extra_chain_cert
+      attr_accessor :alpn_protocols
+      attr_reader :alpn_select_cb
 
       def initialize
         @verify_mode = VERIFY_PEER
@@ -252,11 +266,18 @@ module OpenSSL
         @cert = nil
         @key = nil
         @extra_chain_cert = nil
+        @alpn_protocols = nil
+        @alpn_select_cb = nil
         @added_chain = ""
         @added_key = nil
         @verify_mode_set = false
         @min_proto = 0
         @max_proto = 0
+      end
+
+      def alpn_select_cb=(cb)
+        AlpnCallback.sp_ssl_set_alpn_dispatcher(SSL.method(:alpn_dispatch)) if cb
+        @alpn_select_cb = cb
       end
 
       def verify_mode=(mode)
@@ -408,6 +429,69 @@ module OpenSSL
         (extra || []).each { |c| out << [c.to_der.bytesize].pack("N") << c.to_der }
         out
       end
+
+      def alpn_protos_bytes
+        protos = @alpn_protocols
+        return "" if protos.nil?
+        SSLContext.encode_alpn(protos)
+      end
+
+      def self.encode_alpn(protos)
+        out = "".b
+        protos.each do |p|
+          s = OpenSSL.send(:comparison_string, p)
+          if s.empty? || s.bytesize > 255
+            raise SSLError, "Advertised protocol must have length 1..255"
+          end
+          out << [s.bytesize].pack("C") << s.b
+        end
+        out
+      end
+
+      def self.decode_alpn(wire)
+        out = []
+        i = 0
+        n = wire.bytesize
+        while i < n
+          len = wire.getbyte(i)
+          i += 1
+          break if len.nil? || i + len > n
+          out << wire.byteslice(i, len)
+          i += len
+        end
+        out
+      end
+    end
+
+    ALPN_LOCK = Thread::Mutex.new
+    ALPN_SOCKETS = {}
+
+    def self.alpn_register(sock)
+      ALPN_LOCK.synchronize do
+        @alpn_next_token = (@alpn_next_token || 0) + 1
+        token = @alpn_next_token
+        ALPN_SOCKETS[token] = sock
+        token
+      end
+    end
+
+    def self.alpn_unregister(token)
+      return if token == 0
+      ALPN_LOCK.synchronize { ALPN_SOCKETS.delete(token) }
+      nil
+    end
+
+    def self.alpn_dispatch(token, slot)
+      sock = nil
+      begin
+        sock = ALPN_LOCK.synchronize { ALPN_SOCKETS[token] }
+        return nil unless sock
+        wire = Native.alpn_offered(slot)
+        sock.__alpn_select(slot, wire)
+      rescue Exception => e
+        sock.__alpn_record_error(e) if sock
+      end
+      nil
     end
 
     class SSLSocket
@@ -430,6 +514,9 @@ module OpenSSL
         @hostname = nil
         @hostname_bytes = ""
         @sync_close = false
+        @alpn_token = 0
+        @alpn_error = nil
+        @alpn_slot = -1
       end
 
       # CRuby's: set the SNI and hostname-verification name, or nil to clear it.
@@ -493,10 +580,20 @@ module OpenSSL
         if @handle < 0
           start_accept
         else
-          Native.handshake_cont(@handle)
+          cont_ok = false
+          begin
+            Native.handshake_cont(@handle)
+            cont_ok = true
+          ensure
+            unless cont_ok
+              clear_alpn_token
+              @handle = -1
+            end
+          end
         end
         case Native.want
         when 0
+          clear_alpn_token
           self
         when 1
           return :wait_readable unless exception
@@ -509,8 +606,14 @@ module OpenSSL
           # a failed handshake closes the TCP socket and drops this object,
           # and on a public port failed handshakes are routine.
           reason = Native.last_error
-          Native.discard(@handle)
-          @handle = -1
+          err = @alpn_error
+          @alpn_error = nil
+          clear_alpn_token
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise err, cause: err.cause if err
           raise SSLError, "SSL_accept returned an error: #{reason}"
         end
       end
@@ -558,14 +661,18 @@ module OpenSSL
       def sysread(maxlen)
         raise SSLError, "not connected" if @handle < 0
         loop do
-          s = Native.read_nb(@handle, maxlen)
-          return s unless s.empty?
+          s = read_nb_guarded(maxlen)
+          unless s.empty?
+            clear_alpn_token
+            return s
+          end
           want = Native.want
           if want == 1
             IO.select([@io])
           elsif want == 2
             IO.select(nil, [@io])
           else
+            finish_alpn_error
             return nil
           end
         end
@@ -575,15 +682,20 @@ module OpenSSL
         raise SSLError, "not connected" if @handle < 0
         return 0 if data.bytesize == 0
         loop do
-          n = Native.write_nb(@handle, data, data.bytesize)
-          return n if n > 0
+          n = write_nb_guarded(data, data.bytesize)
+          if n > 0
+            clear_alpn_token
+            return n
+          end
           want = Native.want
           if want == 1
             IO.select([@io])
           elsif want == 2
             IO.select(nil, [@io])
           else
-            raise SSLError, "SSL_write returned an error: #{Native.last_error}"
+            reason = Native.last_error
+            finish_alpn_error
+            raise SSLError, "SSL_write returned an error: #{reason}"
           end
         end
       end
@@ -597,8 +709,11 @@ module OpenSSL
       def sysread_nonblock(maxlen, exception: true)
         raise SSLError, "not connected" if @handle < 0
         return "" if maxlen == 0
-        s = Native.read_nb(@handle, maxlen)
-        return s unless s.empty?
+        s = read_nb_guarded(maxlen)
+        unless s.empty?
+          clear_alpn_token
+          return s
+        end
         case Native.want
         when 1
           return :wait_readable unless exception
@@ -607,10 +722,13 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         when 3
+          finish_alpn_error
           return nil unless exception
           raise EOFError, "end of file reached"
         else
-          raise SSLError, "SSL_read returned an error: #{Native.last_error}"
+          reason = Native.last_error
+          finish_alpn_error
+          raise SSLError, "SSL_read returned an error: #{reason}"
         end
       end
 
@@ -622,8 +740,11 @@ module OpenSSL
         raise SSLError, "not connected" if @handle < 0
         s = data.to_s
         return 0 if s.empty?
-        n = Native.write_nb(@handle, s, s.bytesize)
-        return n if n > 0
+        n = write_nb_guarded(s, s.bytesize)
+        if n > 0
+          clear_alpn_token
+          return n
+        end
         case Native.want
         when 1
           return :wait_readable unless exception
@@ -632,10 +753,13 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         when 3
+          finish_alpn_error
           return nil unless exception
           raise EOFError, "end of file reached"
         else
-          raise SSLError, "SSL_write returned an error: #{Native.last_error}"
+          reason = Native.last_error
+          finish_alpn_error
+          raise SSLError, "SSL_write returned an error: #{reason}"
         end
       end
 
@@ -652,10 +776,11 @@ module OpenSSL
       # ever finished, as in CRuby: SSLServer#accept closes a failed one
       # through this.
       def sysclose
-        if @handle >= 0
-          Native.close(@handle)
-          @handle = -1
-        end
+        clear_alpn_token
+        h = @handle >= 0 ? @handle : @alpn_slot
+        @handle = -1
+        @alpn_slot = -1
+        Native.close(h) if h >= 0
         @io.close if @sync_close && @io && !@io.closed?
         nil
       end
@@ -698,6 +823,38 @@ module OpenSSL
         @handle < 0 ? "" : Native.cipher(@handle)
       end
 
+      def alpn_protocol
+        return nil if @handle < 0
+        s = Native.alpn_protocol(@handle)
+        s.empty? ? nil : s
+      end
+
+      def __alpn_record_error(err)
+        @alpn_error ||= err
+        nil
+      end
+
+      def __alpn_select(slot, wire)
+        @alpn_slot = slot
+        begin
+          protos = SSLContext.decode_alpn(wire)
+          cb = @context.alpn_select_cb
+          return unless cb
+          chosen = cb.call(protos)
+          return if @alpn_slot < 0
+          s = OpenSSL.send(:comparison_string, chosen)
+          if s.empty? || s.bytesize > 255
+            raise SSLError, "Selected protocol name must have length 1..255"
+          end
+          Native.alpn_select(slot, s)
+        rescue Exception => e
+          @alpn_error = e
+        ensure
+          @alpn_slot = -1
+        end
+        nil
+      end
+
       private
 
       # The client's certificate and key go with every connect, and OpenSSL
@@ -724,7 +881,8 @@ module OpenSSL
                               verify, verify_hostname,
                               @context.cert_store, @context.own_chain,
                               key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
-                              @context.proto_min, @context.proto_max)
+                              @context.proto_min, @context.proto_max,
+                              @context.alpn_protos_bytes)
         if h < 0
           raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
         end
@@ -732,15 +890,83 @@ module OpenSSL
       end
 
       def start_accept
+        raise SSLError, "re-entrant TLS handshake" if @alpn_slot >= 0
         key = own_key
-        h = Native.accept_nb(@io.fileno, @context.own_chain,
-                             key ? SSLContext.key_curve(key) : "", key ? SSLContext.key_bytes(key) : "",
-                             @context.accept_verify_mode, @context.cert_store,
-                             @context.proto_min, @context.proto_max)
+        fd = @io.fileno
+        chain = @context.own_chain
+        curve = key ? SSLContext.key_curve(key) : ""
+        key_bytes = key ? SSLContext.key_bytes(key) : ""
+        @alpn_error = nil
+        clear_alpn_token
+        @alpn_token = @context.alpn_select_cb ? SSL.alpn_register(self) : 0
+        h = -1
+        begin
+          h = Native.accept_nb(fd, chain, curve, key_bytes,
+                               @context.accept_verify_mode, @context.cert_store,
+                               @context.proto_min, @context.proto_max, @alpn_token)
+        ensure
+          clear_alpn_token if h < 0
+        end
         if h < 0
-          raise SSLError, "SSL_accept returned an error: #{Native.last_error}"
+          reason = Native.last_error
+          err = @alpn_error
+          @alpn_error = nil
+          raise err, cause: err.cause if err
+          raise SSLError, "SSL_accept returned an error: #{reason}"
         end
         @handle = h
+      end
+
+      def clear_alpn_token
+        if @alpn_token != 0
+          tok = @alpn_token
+          @alpn_token = 0
+          SSL.alpn_unregister(tok)
+        end
+      end
+
+      def read_nb_guarded(maxlen)
+        return Native.read_nb(@handle, maxlen) if @alpn_token == 0
+        ok = false
+        begin
+          s = Native.read_nb(@handle, maxlen)
+          ok = true
+          s
+        ensure
+          unless ok
+            clear_alpn_token
+            @handle = -1
+          end
+        end
+      end
+
+      def write_nb_guarded(data, len)
+        return Native.write_nb(@handle, data, len) if @alpn_token == 0
+        ok = false
+        begin
+          n = Native.write_nb(@handle, data, len)
+          ok = true
+          n
+        ensure
+          unless ok
+            clear_alpn_token
+            @handle = -1
+          end
+        end
+      end
+
+      def finish_alpn_error
+        err = @alpn_error
+        @alpn_error = nil
+        clear_alpn_token
+        if err
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise err, cause: err.cause
+        end
+        nil
       end
 
       # A key without its private half raises here, CRuby's ArgumentError,
@@ -767,13 +993,29 @@ module OpenSSL
             IO.select(nil, [@io])
           else
             reason = Native.last_error
-            Native.discard(@handle)
-            @handle = -1
+            err = @alpn_error
+            @alpn_error = nil
+            clear_alpn_token
+            if @handle >= 0
+              Native.discard(@handle)
+              @handle = -1
+            end
+            raise err, cause: err.cause if err
             raise SSLError, "#{what} returned an error: #{reason}"
           end
-          Native.handshake_cont(@handle)
+          cont_ok = false
+          begin
+            Native.handshake_cont(@handle)
+            cont_ok = true
+          ensure
+            unless cont_ok
+              clear_alpn_token
+              @handle = -1
+            end
+          end
           want = Native.want
         end
+        clear_alpn_token
         self
       end
     end

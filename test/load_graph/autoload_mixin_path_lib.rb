@@ -1,4 +1,3 @@
-puts "mix path lib loaded"
 module MixPath
   module Inner
     module Inc

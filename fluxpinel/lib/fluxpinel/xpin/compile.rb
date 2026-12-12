@@ -1,6 +1,6 @@
 # compile.rb -- xpin compile: one binary from a Ruby file.
 #
-#   xpin compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT]
+#   xpin compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT]
 #
 # spinel compiles FILE first. A program that spinel compiles is a binary
 # of spinel alone, and the command adds nothing to it. When spinel refuses
@@ -16,6 +16,17 @@
 # no rule of the choice, the binary is the one with no --select, and the
 # command tells the reason. --rewritten DIR keeps the files that spinel
 # compiled in the new directory DIR.
+#
+# The native part of such a binary has the Integer of the interpreter
+# (--int-overflow promote), and spinel refuses with it another set of
+# places. With --select, the command thus runs spinel alone once more with
+# that option, before the choice. A program that spinel compiles so is a
+# binary of spinel alone, with no interpreter.
+#
+# --dry-run tells the choice and makes no binary: the places that the
+# interpreter runs, or the reason for no choice. Its lines are on stdout.
+# The C compiler takes most of the time of a build, and it does not run:
+# each run of spinel stops at the C source (-c).
 #
 # --with-irb puts IRB in the binary with the interpreter (irb_libs.rb).
 # The binary runs the program as it does with no IRB. With --irb as its
@@ -47,10 +58,17 @@ require "tmpdir"
 module Fluxpinel
   module Xpin
     class Compile
-      USAGE = "compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT]"
+      USAGE = "compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT]"
       WITH_IRB = "--with-irb"
       SELECT = "--select"
       REWRITTEN = "--rewritten"
+      DRY_RUN = "--dry-run"
+      # the option of spinel for the Integer of a program, and the value
+      # of spinel with no option
+      OVERFLOW = "--int-overflow"
+      SPINEL_OVERFLOW = "raise"
+      # the option of spinel that stops it at the C source
+      C_ONLY = "-c"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -59,11 +77,13 @@ module Fluxpinel
       end
 
       def run(args)
-        file, out, irb, select, rewritten = arguments(args)
+        file, out, irb, select, rewritten, dry = arguments(args)
+        @dry = dry
+        @to = dry ? $stdout : $stderr
         raise Failure, "#{file} is not a file" unless File.file?(at(file))
         out ||= File.basename(file, ".rb")
         # spinel and the link write the binary over a file of that name
-        if File.identical?(at(out), at(file))
+        if !dry && File.identical?(at(out), at(file))
           raise Failure, "#{out} is the Ruby file itself: give the binary another name with -o"
         end
         if rewritten && File.exist?(at(rewritten))
@@ -75,23 +95,38 @@ module Fluxpinel
         Dir.mktmpdir("xpin-compile") do |work|
           @work = work
           @log = File.join(work, "build.log")
-          # with IRB, the binary of spinel alone is not the result: it
-          # stays in the directory of the work
-          said = libs ? native(file, File.join(work, "native"), show: false) : native(file, out)
+          # with IRB or --dry-run, the output of spinel alone is not the
+          # result: it stays in the directory of the work
+          said = libs || dry ? native(file, File.join(work, "native"), show: false) : native(file, out)
           if said.nil?
+            if dry
+              say "spinel compiles #{file}, and the binary has no interpreter"
+              return 0
+            end
             return 0 unless libs
             raise Failure, "spinel compiles #{file} with no interpreter, and IRB needs the interpreter: " \
                            "#{WITH_IRB} takes a program that spinel refuses"
           end
+          # the interpreter has no place in a program that spinel compiles
+          # with the Integer of the interpreter
+          if select && as_interpreter(file, dry ? File.join(work, "native") : out, show: !dry)
+            say "spinel compiles #{file} with #{OVERFLOW} #{@kit.overflow}, and the binary has no interpreter"
+            return 0
+          end
           start = now
-          selection = select ? selected(file, out, rewritten) : nil
+          selection = select ? selected(file, out, rewritten, dry) : nil
           if selection&.native?
             count = selection.parts.size
-            say "built #{out} with the interpreter for #{count == 1 ? 'that place' : "those #{count} places"} " \
-                "in #{format('%.1f s', now - start)}"
+            places = count == 1 ? "that place" : "those #{count} places"
+            if dry
+              say "spinel compiles the rest of the program, and the binary has the interpreter for #{places}"
+            else
+              say "built #{out} with the interpreter for #{places} in #{format('%.1f s', now - start)}"
+            end
           else
             notice(said)
             say "the interpreter runs all of the program: #{selection.reason}" if selection
+            return 0 if dry
             with_interpreter(file, out, libs)
             say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
           end
@@ -126,13 +161,16 @@ module Fluxpinel
         end
         irb = !rest.delete(WITH_IRB).nil?
         select = !rest.delete(SELECT).nil?
+        dry = !rest.delete(DRY_RUN).nil?
         option = rest.find { |a| a.start_with?("-") }
         raise Failure, "compile has no option #{option} (#{@prog} #{USAGE})" if option
         raise Failure, "compile takes one file (#{@prog} #{USAGE})" unless rest.size == 1
         raise Failure, "#{REWRITTEN} goes with #{SELECT} (#{@prog} #{USAGE})" if rewritten && !select
+        raise Failure, "#{DRY_RUN} goes with #{SELECT} (#{@prog} #{USAGE})" if dry && !select
+        raise Failure, "#{DRY_RUN} makes no binary, and takes no -o (#{@prog} #{USAGE})" if dry && out
         # a binary with IRB has the program as files for the interpreter
         raise Failure, "compile takes #{SELECT} or #{WITH_IRB}, and not the two (#{@prog} #{USAGE})" if select && irb
-        [rest.first, out, irb, select, rewritten]
+        [rest.first, out, irb, select, rewritten, dry]
       end
 
       # spinel alone. nil when it made the binary, else the places that
@@ -141,9 +179,7 @@ module Fluxpinel
       # the output of spinel. With show false, the lines of a compile
       # that works stay out: they name a binary that is not the result.
       def native(file, out, show: true)
-        text = File.join(@work, "spinel.out")
-        ok = system("cd #{@root.shellescape} && #{[@kit.spinel, file, '-o', out].shelljoin} > #{text.shellescape} 2>&1")
-        said = Select::Refusals.new(ok, File.readlines(text, chomp: true))
+        said = alone(file, out)
         if said.ok?
           said.lines.each { |l| $stderr.puts l } if show
           return nil
@@ -153,6 +189,30 @@ module Fluxpinel
           raise Failure, "spinel failed on #{file}"
         end
         said
+      end
+
+      # --select: spinel alone once more, with the Integer of the
+      # interpreter (--int-overflow of the kit). The native part of a
+      # binary with the interpreter has that Integer, and spinel refuses
+      # with it another set of places. A program that spinel compiles so
+      # has no place for the interpreter. It answers true when spinel made
+      # the binary. A kit with the Integer of spinel has no second run.
+      def as_interpreter(file, out, show:)
+        return false if @kit.overflow == SPINEL_OVERFLOW
+        said = alone(file, out, OVERFLOW, @kit.overflow)
+        return false unless said.ok?
+        said.lines.each { |l| $stderr.puts l } if show
+        true
+      end
+
+      # One run of spinel on the program, for a binary of spinel alone.
+      # With --dry-run, spinel writes the C source only: it refuses the
+      # same places, and the C compiler does not run.
+      def alone(file, out, *options)
+        text = File.join(@work, "spinel.out")
+        line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, file, "-o", out].shelljoin
+        ok = system("cd #{@root.shellescape} && #{line} > #{text.shellescape} 2>&1")
+        Select::Refusals.new(ok, File.readlines(text, chomp: true))
       end
 
       # The places that spinel refuses go to the user, as the reason for
@@ -181,14 +241,15 @@ module Fluxpinel
 
       # --select: the choice of the places that the interpreter runs
       # (select.rb), and the binary of a program that has one. It answers
-      # the choice. rewritten: the directory of --rewritten, or nil.
+      # the choice. rewritten: the directory of --rewritten, or nil. dry:
+      # --dry-run, which stops after the choice.
       #
       # The binary is the interpreter with the program as its native part.
       # Its table has the files of the program as the user wrote them: the
       # interpreter reads the source of a native file for the methods that
       # it runs itself (src/walk.c, the fill of the kernel), and it takes
       # a require of such a file as done.
-      def selected(file, out, rewritten)
+      def selected(file, out, rewritten, dry)
         File.write(@log, "")
         main = File.realpath(at(file))
         # spinel reads the program at the same path in another directory
@@ -212,6 +273,7 @@ module Fluxpinel
         selection.parts.each do |part|
           say "#{part.file.delete_prefix(@root + '/')}:#{part.line}: the interpreter runs the #{part.what}"
         end
+        return selection if dry
         kernel = File.read(kernel_c)
         File.write(File.join(@work, "kernel_defines.h"), NativePart.defines(kernel))
         tool("entry_gen.rb", "", File.join(@work, "kernel.h"), to: "entries.c")
@@ -271,8 +333,10 @@ module Fluxpinel
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
+      # A line of the command: on stderr, and on stdout for --dry-run,
+      # where the lines are the result.
       def say(text)
-        $stderr.puts "#{@prog}: #{text}"
+        @to.puts "#{@prog}: #{text}"
       end
 
       # Runs a line of the shell in the directory of the user, with its

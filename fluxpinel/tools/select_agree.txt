@@ -1,0 +1,4 @@
+# The programs of test/reject of spinel that xpin compile --select builds with the
+# interpreter for some places, and that answer as CRuby does. Each line has
+# the name and the count of the places. make select-agree writes this file.
+# spinel: 377c2aebd2fa

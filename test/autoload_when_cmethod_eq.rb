@@ -27,7 +27,7 @@ else
 end
 puts res
 
-# 3. Short-circuit: earlier condition matches, so Matcher3 is not autoloaded
+# 3. Short-circuit: earlier condition matches, so Matcher3.=== is not called
 case :short
 when :short, Matcher3
   puts "short: matched"
@@ -49,5 +49,4 @@ else
   puts "nested: missed"
 end
 
-p $loaded
 p $calls

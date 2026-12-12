@@ -1003,9 +1003,10 @@ void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int 
    to elab_call_meet), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
-   itself in three places: cplan_window_version, which has no answer at the
-   point, and user_new_at and capture_live_at, whose answer there is
-   elab_call_method's, not elab_method_at's. */
+   itself where it needs no answer at the point (cplan_window_version and
+   the absence tests beside it: a hook, an initialize, a class method a
+   call makes) or where its answer there is elab_call_method's, not
+   elab_method_at's (capture_live_at). */
 enum { ELAB_SPAN_NO_WINDOW = -3 };
 int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int open, ElabWindow *w, const LrDef **out, int cap);
 /* does the program reach the version made at def node `def` on cls's
@@ -1683,6 +1684,15 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
+/* A reduce block binds the accumulator and the element, or the accumulator
+   and an indexed element (one pair or its two leaves). */
+typedef struct {
+  LocalVar *slot[3];
+  TyKind type[3], saved[3];
+  int changed;
+} FoldBinding;
+FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);

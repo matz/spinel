@@ -2897,13 +2897,15 @@ int an_lazy_terminal_fuses(const NodeTable *nt, int id) {
    the lazy emitters fuse too (emit_lazy_pipeline_expr): each item that
    passes the stages runs the block as it comes, and the call answers nil,
    as a Lazy with a stage does. The chain may be held in a local or
-   answered by a method, as for the other terminals. */
+   answered by a method, as for the other terminals. An
+   `each_with_index { }` is one after a with_index stage. */
 int an_lazy_each_fuses(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  if (!nm || !sp_streq(nm, "each") || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 ||
+  if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_with_index")) || blk < 0 ||
+      nt_kind(nt, blk) != NK_BlockNode || recv < 0 ||
       nt_ref(nt, id, "arguments") >= 0)
     return 0;
   int ch = lazy_resolve_chain(c, recv);
@@ -6773,7 +6775,12 @@ int comp_scope_is_private_helper(Compiler *c, int si) {
   const Scope *s = si >= 0 && si < c->nscopes ? &c->scopes[si] : NULL;
   if (!s || !s->name || s->def_node < 0) return 0;
   if (nt_pass_flag(c->nt, s->def_node, NT_PF_PRIVATE_HELPER)) return 1;
-  return nt_int(c->nt, s->def_node, "node_bi", 0) != 0 && is_builtin_helper_name(s->name);
+  return comp_scope_is_prelude(c, si) && is_builtin_helper_name(s->name);
+}
+/* See compiler.h. */
+int comp_scope_is_prelude(Compiler *c, int si) {
+  const Scope *s = si >= 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+  return s && s->def_node >= 0 && nt_int(c->nt, s->def_node, "node_bi", 0) != 0;
 }
 int comp_name_is_private_helper(Compiler *c, const char *m) {
   if (!m || m[0] != '_' || m[1] != '_') return 0;
@@ -7061,8 +7068,7 @@ int method_user_override_recv(Compiler *c, int node) {
   }
   if (k < 0 || k >= c->nclasses) return 0;
   int mi = call_target(c, node, k, "method", 0, NULL);
-  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
-         !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0);
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 && !comp_scope_is_prelude(c, mi);
 }
 
 /* True if `node` is a `method(:sym)` / `<recv>.method(:sym)` call. */
@@ -10331,13 +10337,50 @@ static int md_includers_may_reach(const NodeTable *nt, const int *par, const cha
   return 0;
 }
 
+/* A receiverless (or self) call in the body of class C itself, outside any
+   def, or in the block of a literal Array's iterator there
+   (`%w[id name].each { |c| define_method(c) { ... } }`, whose block keeps
+   the body's self), maybe the value of an assignment: self is C, and what
+   it defines lands there. C's leaf name; NULL where that is not so, or
+   where the name may stand for another class (md_const_rebound). */
+static const char *md_class_body_self(const NodeTable *nt, const int *par, int call) {
+  static const char *const iters[] = { "each", "each_with_index", "each_with_object", "map", "each_slice", NULL };
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return NULL;
+  for (int a = par[call]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_StatementsNode) {
+      int cls = par[a];
+      if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode) continue;
+      if (nt_ref(nt, cls, "body") != a) return NULL;
+      int cp = class_def_path(nt, cls);
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      return cn && !md_const_rebound(nt, cn) ? cn : NULL;
+    }
+    if (k == NK_BlockNode) {
+      int owner = par[a], ok = 0;
+      const char *on = owner >= 0 && nt_kind(nt, owner) == NK_CallNode && nt_ref(nt, owner, "block") == a
+                       ? nt_str(nt, owner, "name") : NULL;
+      int orv = on ? nt_ref(nt, owner, "receiver") : -1;
+      for (int i = 0; on && iters[i]; i++) ok |= sp_streq(on, iters[i]);
+      if (!ok || orv < 0 || nt_kind(nt, orv) != NK_ArrayNode) return NULL;
+      a = owner;
+      continue;
+    }
+    if (k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode) continue;
+    return NULL;
+  }
+  return NULL;
+}
+
 /* Can the mutator `call` change what class `target` (NULL: not known)
    answers?  Not where its self is a class of the program's own that is
    neither target nor a superclass of it (net/protocol's protocol_param,
-   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`),
-   nor where its self is the class a mixin hook fires on
-   (md_hook_self_owner) and the hook's module cannot reach target's
-   ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
+   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`;
+   a model's reader loop in its class body, which cannot reach Time's
+   `method_defined?(:to_date)`), nor where its self is the class a mixin
+   hook fires on (md_hook_self_owner) and the hook's module cannot reach
+   target's ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
    included hook includes LoggerThreadSafeLevel in a logger, never a
    Hash), or the inherited hook's class is not target or a superclass of
    it. */
@@ -10345,6 +10388,7 @@ static int md_call_may_reach(const NodeTable *nt, const int *par,
                              int call, const char *target) {
   if (!target) return 1;
   const char *cn = md_singleton_def_class(nt, par, call);
+  if (!cn) cn = md_class_body_self(nt, par, call);
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
@@ -10407,6 +10451,9 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
         if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) return 1;
         continue;
       }
+      /* (a name the run time gives with nothing else, `t.send(m)`: no mutator above changes a method given no
+         argument and no block, md_mutator_may_hit) */
+      if (ac == 1 && nt_ref(nt, call, "block") < 0) continue;
       return 1;
     }
     if (md_extend_of_hook_param(nt, par, call)) continue;

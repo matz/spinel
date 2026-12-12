@@ -46,6 +46,11 @@ const char *ffi_spec_canon(const char *spec);
    under one width and read at another. */
 const char *ffi_scalar_ctype(const char *kind);
 
+/* Does the suffix load and store a C float or double ("f32", "f64")? Its
+   value is a Float on the Ruby side, where every other scalar is an Integer;
+   the inference and both emitters ask here. */
+int ffi_scalar_is_float(const char *kind);
+
 /* The byte width that suffix loads and stores ("ptr" is a pointer), or 0 for
    a suffix outside the vocabulary. The bounds check against a declared
    `ffi_buffer` needs the width the access really touches, and taking it from

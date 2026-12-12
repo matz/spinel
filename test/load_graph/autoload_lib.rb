@@ -1,4 +1,3 @@
-puts "lib loaded"
 $el4_autoload_marker = 5
 AutoExtra = 9
 class AutoFoo

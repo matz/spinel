@@ -1,0 +1,58 @@
+ai pop(nil) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai shift('1') => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai pop(Idx) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai shift(arg) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai pop(-1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai shift(-1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai pop(note(nil)) => arg
+FrozenError: can't modify frozen Array: [1, 2, 3]
+ai insert(Idx) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai insert(arg, 9) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai insert(Idx, 9, 8) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai insert(-10, 9) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai insert(-10, 9, 8) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai slice!(nil) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai slice!(Idx, 1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai slice!(0, nil) => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai[arg] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai[Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+ai[0, arg] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+as pop('1') => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+as shift(Idx) => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+as insert(Idx, 'z') => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+as insert(-10, 'z') => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+as slice!(arg) => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+as[Idx] = 'z' => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+af pop(nil) => FrozenError: can't modify frozen Array: [1.5, 2.5]
+af insert(arg, 9.5) => FrozenError: can't modify frozen Array: [1.5, 2.5]
+af slice!(Idx) => FrozenError: can't modify frozen Array: [1.5, 2.5]
+ap pop(nil) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap shift(-1) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap insert(Idx, 9) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap insert(arg, 9, 8) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap insert(-10, 9, 8) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap slice!('1') => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap slice!(arg, 1) => FrozenError: can't modify frozen Array: [1, "b", :c]
+ap[Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, "b", :c]
+ai[arg] = 9; FrozenError
+as[Idx] = 'z'; FrozenError
+ai[arg, 1] = 9; FrozenError
+b pop(1.9) => [6]
+b shift(Idx) => to_int
+[1]
+b pop(nil) => TypeError: no implicit conversion from nil to integer
+b pop(-1) => ArgumentError: negative array size
+b insert(Idx, 9) => to_int
+[2, 9, 3, 4, 5]
+b insert(-10, 9) => IndexError: index -10 too small for array; minimum: -6
+b slice!(Idx, 1) => to_int
+[9]
+b[Idx] = 7 => to_int
+7
+b[1.0, 1] = 8 => 8
+to_int
+[2, 5, 4, 5]
+s insert(Idx, 'z') => to_int
+["a", "z", "b", "c"]
+to_int
+["a", "y", "b", "c"]

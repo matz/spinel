@@ -1,12 +1,12 @@
 # tools/arch_kpi.baseline -- monotonic ceilings for #7100 Layer 1 and #11391 KPIs.
 # Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).
 # Only lower these numbers; never raise them without explicit architectural justification.
-cg_infer_calls           35  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
+cg_infer_calls           26  # infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen
 cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
 cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
 cg_call_target          333  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass         90  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
-cg_type_mut             107  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
+cg_type_mut              83  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
 cg_view_push            220  # view_push*() overrides in codegen
 cg_view_bind            261  # view_bind*() text overrides in codegen
 cg_unsupported          219  # unsupported() refusals remaining in codegen instead of CP_REFUSE

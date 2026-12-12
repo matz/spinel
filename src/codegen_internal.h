@@ -356,7 +356,14 @@ int strh_elem_slot(Compiler *c, int v);
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
 void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
 int one_face_is(int t, int node);
-static inline const char *str_slot_face_open(int is_handle) { return is_handle ? "SP_STR_HDL(" : "SP_STR_B("; }
+static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
+static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
+static inline const char *str_bytes_face_open(int dst_h) { return dst_h ? "sp_strface_h_bytes(" : ""; }
+static inline const char *str_bytes_face_close(int dst_h) { return dst_h ? ")" : ""; }
+static inline const char *str_face_conv_open(int src_h, int dst_h) {
+  return src_h == dst_h ? "" : dst_h ? "sp_strface_h_bytes(" : "sp_strbuf_read(";
+}
+static inline const char *str_face_conv_close(int src_h, int dst_h) { return src_h == dst_h ? "" : ")"; }
 /* When set, the arms of a boxed `new` (emit_call_new_arms) are only the
    classes it marks: a caller that has already tested the receiver's cls_id
    (emit_boxed_class_aref) keeps the switch to the classes that test admits. */
@@ -1724,7 +1731,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
    defines: both operands boxed, the receiver first, sp_poly_equal */
 void emit_value_identity(Compiler *c, int recv, int arg, Buf *b);
 /* The hold of String `node` that a slot or a container keeps, as its
-   handle: `sp_String *_t<t> = SP_STR_HDL(<handle>);` and, when `root`, its
+   handle: `sp_String *_t<t> = <handle>;` and, when `root`, its
    root, into b. The bytes are taken where the hold is read (SP_STR_B), so
    an operand that runs between the hold and the read and changes the
    String in place is seen, and one that rebinds the slot is not. */
@@ -2434,6 +2441,17 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
 /* The class id sp_raise_frozen_array_at names for an Array of kind rt;
    NULL for a type that is not an Array. */
 const char *array_frozen_cls(TyKind rt);
+/* An Array mutator's index or count as an sp_int, for a mutator CRuby
+   converts it in only after its modify check (pop(n), shift(n), insert,
+   slice!, []=). Anything but a plain Integer (nil, a String, a Float, an
+   object's #to_int) is evaluated boxed, the receiver held in _t<t> raises
+   FrozenError, and then it converts. A plain Integer, which cannot raise,
+   converts as before; `always` checks the receiver after it too, for a
+   count whose own checks (a negative count's) come after CRuby's. */
+void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
+/* Is arg an index that converts, and so may raise or run a #to_int: anything
+   but a plain Integer (codegen_call.c) */
+int poly_index_converts(Compiler *c, int node);
 const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
@@ -3322,6 +3340,17 @@ const char *view_held_text(int node);
    Only a ran-first slot takes it. */
 void view_hold(int slot);
 /* ...and the temp is a String handle (an sp_String *), not the bytes. */
+static inline void emit_argov_handle(int slot, Buf *b) {
+  const char *t = g_argov_text[slot];
+  if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
+  int ht = -1, n = 0;
+  if (sscanf(t, "sp_strbuf_read(_t%d)%n", &ht, &n) == 1 && t[n] == '\0') {
+    buf_printf(b, "_t%d", ht);
+    return;
+  }
+  buf_printf(b, "sp_strface_h_bytes(%s)", t);
+}
 void view_hold_handle(int slot);
 /* The node's latest binding is held, and its temp is a String handle. */
 int view_held_handle(int node);
@@ -4195,4 +4224,19 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
 int proc_literal_is_symbol(const NodeTable *nt, int lit);   /* a Symbol's to_proc literal (codegen_call_method.c) */
 int proc_literal_line(const NodeTable *nt, int lit);   /* a Proc literal's #source_location line (codegen_call_method.c) */
 void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc literal's #source_location path, as __FILE__ is (codegen_call_method.c) */
+/* shared by codegen_call.c and codegen_call_ctor.c (the emission of `.new`) */
+void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b);
+int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
+void emit_ctor_block_value(Compiler *c, int id, Buf *b);
+int block_arg_typed_nil(Compiler *c, int id);
+int ctor_block_fresh(Compiler *c, int id);
+int np_check_ahead_ok(Compiler *c, int id, int fe);
+int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
+void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);
+void emit_fiber_pass_spread(Compiler *c, int argc, const int *argv, int ta, Buf *b);
+void emit_sysexit_alloc(Compiler *c, int ci, const char **dim, Buf *b);
+int exc_attrs_family_name(const char *cn);
+void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
+int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
+void emit_raise_placeholder(Compiler *c, int id, Buf *b);
 #endif

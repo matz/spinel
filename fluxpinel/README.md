@@ -232,8 +232,14 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   the program makes when it runs.
 - For a program with any other refused place, the command tells the
   reason. The binary is then the one of a compile with no `--select`.
+- The native part of the binary has the Integer of the interpreter
+  (`--int-overflow promote` of spinel). When spinel compiles all of the
+  program with that option, the binary is one of spinel, with no
+  interpreter.
 - `--rewritten DIR` keeps the files that spinel compiled in the new
   directory `DIR`.
+- `--dry-run` tells the same lines on stdout and makes no binary. It
+  takes about a second.
 - `docs/design.md`, section 3.3.22, has the way of the choice and its
   limits.
 

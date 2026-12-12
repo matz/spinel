@@ -1446,6 +1446,12 @@ spinel refuses. spinel compiles the rest of the program. With no
   - `rules.rb` lists the rules. A rule is a file of `rules/`.
   - `stage.rb` holds the files that spinel reads.
   - `Select.run` runs the rounds.
+- **The Integer of the interpreter.** The native part of a binary with
+  the interpreter has the Integer of the interpreter (`--int-overflow
+  promote` of spinel, section 4.3). spinel refuses another set of
+  places with that option. Before the choice, the command thus runs
+  spinel alone with the option. A program that spinel compiles so has no
+  place for the interpreter, and its binary is the one of spinel alone.
 - **spinel is the judge.** The choice has no list of what spinel
   compiles. It reads the kind and the name of the node from the line of
   the refusal, such as ``CallNode `load` ``. The number of the node is
@@ -1531,6 +1537,30 @@ spinel refuses. spinel compiles the rest of the program. With no
     runs (sections 3.6.3 and 3.6.6).
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
   command leaves it there. The command fails when `DIR` exists.
+- **`--dry-run`.** The command stops after the choice and makes no
+  binary. The C compiler does not run on the interpreter, so the command
+  takes about a second. Its lines are on stdout. The last line tells the
+  form of the binary:
+  - spinel compiles the program, and the binary has no interpreter. The
+    line names `--int-overflow promote` when spinel needs that option.
+  - spinel compiles the rest of the program, and the binary has the
+    interpreter for the places of the lines before.
+  - The interpreter runs all of the program, with the reason.
+- **A new rule.** A rule is one file of `rules/` and one row of
+  `Rules::ALL`. It reads the node and the text of its file only.
+  1. Run `make select-agree` (section 4.1). The file
+     `build/select-agree/reasons.tsv` counts the programs for each reason
+     that ends the choice. Choose a kind of place from it.
+  2. Write the rule. `takes?` reads the kind and the name of the refusal.
+     `rewrite` gives the new text of the node, or the reason to leave the
+     node.
+  3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
+     program with such a place. Read the new text in `DIR`.
+  4. Add a program to `test/xpin/select` and its checks to
+     `test/xpin.rb`.
+  5. Run `make select-agree` again. The diff of `tools/select_agree.txt`
+     shows the programs that the rule adds. A name that leaves the list
+     is a program that the rule breaks.
 - **The check.** `test/xpin.rb` compiles the programs of
   `test/xpin/select`. Three runs give the same output: the program under
   CRuby, the binary, and the files of `--rewritten` under CRuby with
@@ -2000,6 +2030,26 @@ spinel, so the list tells which refusals the interpreter covers.
   answer.
 - **The programs that are not stable.** `tools/reject_unstable.tsv` names
   them with the reason. The tool does not run them.
+
+The same programs are the material for the rules of the choice of the
+build (section 3.3.22). `make select-agree` runs `xpin compile --select`
+on each one (`tools/select_agree.rb`). The tool reads the command and the
+binary only, so another way of the choice gets the same counts.
+
+- **The form.** `--dry-run` tells the form of the binary of each program,
+  with no build. This step takes seconds.
+- **The build.** A program that spinel compiles with the interpreter for
+  some places gets a build. Its binary runs against CRuby, as
+  `tools/reject.rb` does it. The interpreter runs all of each other
+  program, and `tools/reject_agree.txt` covers that.
+- **The list.** `make select-agree` writes `tools/select_agree.txt`: the
+  names of the built programs that give the CRuby answer, each with the
+  count of its places. A new rule adds names.
+- **The reasons.** `build/select-agree/reasons.tsv` counts the programs
+  for each reason that ends the choice. A reason with many programs is a
+  place for a new rule.
+- **The time.** Each build runs the C compiler on the interpreter. `make
+  test` and the CI thus do not run this target.
 
 ### 4.2 The libraries of IRB
 

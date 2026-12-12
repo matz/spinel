@@ -1,0 +1,28 @@
+[:hash_count2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:hash_delete2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:array_count2, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:string_count2, :ran, 0]
+[:string_delete2, :ran, "abc"]
+[:string_chr1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:string_slice3, ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[:symbol_slice0, ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[:int_chr0, :ran, "A"]
+[:string_slice2, :ran, "bc"]
+[:symbol_slice2, :ran, "ab"]
+[:array_slice2, :ran, [1]]
+[:hash_slice2, :ran, {a: 1}]
+[:count2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:slice2, :ran, {}]
+[:count2, TypeError]
+[:slice2, :ran, "a"]
+[:count2, NoMethodError]
+[:slice2, :ran, "a"]
+[:count2, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:slice2, :ran, [1]]
+[:count2, NoMethodError]
+[:slice2, NoMethodError]
+1
+1
+"a"
+"a"
+{a: 1}

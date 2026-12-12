@@ -57,6 +57,7 @@ static const struct { const char *kind; const char *c_type; int width; } FFI_SCA
   { "u16", "uint16_t", 2 }, { "i16", "int16_t", 2 },
   { "u32", "uint32_t", 4 }, { "i32", "int32_t", 4 },
   { "u64", "uint64_t", 8 }, { "i64", "int64_t", 8 },
+  { "f32", "float",    4 }, { "f64", "double",  8 },
 };
 
 /* The spelling the emitters test for: the ffi gem's "pointer" is the DSL's
@@ -85,6 +86,10 @@ const char *ffi_scalar_ctype(const char *kind) {
   for (unsigned i = 0; i < sizeof(FFI_SCALAR_KINDS) / sizeof(FFI_SCALAR_KINDS[0]); i++)
     if (sp_streq(FFI_SCALAR_KINDS[i].kind, kind)) return FFI_SCALAR_KINDS[i].c_type;
   return NULL;
+}
+
+int ffi_scalar_is_float(const char *kind) {
+  return kind && (sp_streq(kind, "f32") || sp_streq(kind, "f64"));
 }
 
 int ffi_scalar_width(const char *kind) {

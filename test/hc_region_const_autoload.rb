@@ -1,8 +1,6 @@
-# A constant read that autoloads, inside a loop that caches array headers,
-# runs the loaded file's code, which can change an array the loop holds:
-# the loop keeps that array's header out of the cache. The first read of
-# Added loads the file that empties $added_into, so the store b[0] = i
-# reaches the emptied array.
+# A read of a constant an autoload registered, inside a loop that caches
+# array headers: the read runs no code of the file (it loaded where the
+# autoload registered it), and the store b[0] = i reaches the array.
 autoload :Added, File.join(__dir__, "hc_region_const_autoload", "added.rb")
 $added_into = [7]
 

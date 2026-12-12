@@ -363,7 +363,22 @@ sp_bool sp_sym_simple_p(const char *n) {SP_GC_ROOT_STR(n);
      stop at it -- `:"a\0b"` would read as the plain name "a" and print bare
      (#nul symbols). Quote it, and sp_str_inspect spells the byte. */
   if (sp_str_byte_len(n) != strlen(n)) return FALSE;
-  if (*n == '$') return sp_sym_plain_name_p(n + 1, FALSE);
+  if (*n == '$') {
+    /* the special globals print bare too, as CRuby's symbol name rule reads
+       them: one punctuation byte ($! $~ $0 ...), $- and one identifier
+       character ($-w), and the numbered match groups ($1 $12) */
+    const char *g = n + 1;
+    if (g[0] && !g[1] && strchr("~*$?!@/\\;,.=:<>\"&`'+0", g[0])) return TRUE;
+    if (g[0] == '-' && g[1] && !g[2]) {
+      unsigned char d = (unsigned char)g[1];
+      return (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_' || d >= 0x80;
+    }
+    if (g[0] >= '1' && g[0] <= '9') {
+      for (g++; *g; g++) if (*g < '0' || *g > '9') return FALSE;
+      return TRUE;
+    }
+    return sp_sym_plain_name_p(n + 1, FALSE);
+  }
   if (*n == '@') { const char *p = n + 1; if (*p == '@') p++; return sp_sym_plain_name_p(p, FALSE); }
   if (sp_sym_plain_name_p(n, TRUE)) return TRUE;
   static const char *const ops[] = {

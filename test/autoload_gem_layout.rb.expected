@@ -1,0 +1,5 @@
+AglKit::Worker(a)
+RUN 1.0
+AGLKIT::REPORT(R)
+AglKit::Base
+true

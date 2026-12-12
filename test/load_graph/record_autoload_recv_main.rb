@@ -1,10 +1,8 @@
 # Code the load record has not seen (--dump-load-record,
-# record_autoload_recv_main.rb.load-record): an autoload with a receiver,
-# which the parse leaves in the tree, loads a file when its constant is
-# first read, so a version of Box#get may run outside its interval. Only a
-# require or a load on no receiver, Object or Kernel counted, and an
-# autoload is one on any receiver.
-# Graph mode now registers this closed target and sees every file.
+# record_autoload_recv_main.rb.load-record): an autoload with a receiver
+# under a condition notes that it ran, and its file loads at the end of
+# the file's body when it did, as a require of the path does, so the record
+# sees every file.
 class Box
   def get = 1
   def get = 2

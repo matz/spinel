@@ -20,6 +20,39 @@
 #include "analyze_internal.h"
 #include "repr.h"
 
+FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
+  Scope *sc = comp_scope_of(c, block);
+  FoldBinding b = { .type = { acc, elem, TY_INT } };
+  const char *names[] = { block_param_name(c, block, 0), block_param_name(c, block, 1), NULL };
+  if (indexed && block_param_is_multi(c, block, 1)) {
+    names[1] = block_param_multi_leaf(c, block, 1, 0);
+    names[2] = block_param_multi_leaf(c, block, 1, 1);
+  }
+  else if (indexed) b.type[1] = elem == TY_INT ? TY_INT_ARRAY : TY_POLY_ARRAY;
+  for (int i = 0; sc && i < 3; i++) {
+    if (!names[i]) continue;
+    LocalVar *lv = scope_local(sc, names[i]);
+    if (!lv) continue;
+    b.slot[i] = lv;
+    b.saved[i] = lv->type;
+    if (lv->type != b.type[i]) b.changed = 1;
+  }
+  return b;
+}
+
+/* The tail under the loop's parameter types decides whether the seed's
+   slot can take the next value. An Array of another element kind needs
+   a general Array (#3854, #3966). Under --int-overflow=promote a numeric
+   operation can answer a box or a Bignum (#4681). */
+TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail) {
+  Repr br = repr_of(c, tail);
+  if (ty_is_array(acc)) {
+    if (br.kind == RK_BOXED || (ty_is_array(br.as_ty) && br.elem != ty_array_elem(acc))) return TY_POLY_ARRAY;
+  }
+  else if (br.kind == RK_BOXED || br.big) return TY_POLY;
+  return acc;
+}
+
 /* the iterations whose block codegen retypes per arm (codegen_iter.c,
    codegen_fold.c, codegen_call_object.c), and the parameter type each
    asks with: the box, the receiver's own kind, or a String */

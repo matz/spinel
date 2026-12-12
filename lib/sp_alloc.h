@@ -796,6 +796,27 @@ extern const sp_raise_site_t sp_raise_site_none;
 SP_NORETURN SP_COLD void sp_raise_zerodiv_at(const sp_raise_site_t *s);   /* lib/sp_exc.c */
 /* ...with the line and column its #line / #column answer (lib/sp_exc.c) */
 SP_NORETURN void sp_raise_parse_error(const char *cls, const char *msg, sp_int line, sp_int column);
+/* Non-local exit barrier for C library callbacks (lib/sp_exc.c):
+   sp_exc_call_guarded invokes fn(ctx) under an exception/unwind frame so
+   raise, throw, break, proc-return, and exit never longjmp across foreign C
+   frames. When sp_exc_call_guarded returns 1, the caller finishes unwinding
+   its own C state and replays the saved exit via sp_exc_replay. */
+typedef struct {
+  int has_exit;
+  int stack_overflow;
+  const char *cls;
+  const char *msg;
+  void *obj;
+  void *cause;
+  const void *raise_site;
+  int uw_kind;
+  int uw_target;
+  int uw_exc_top;
+  void *uw_home;
+  sp_RbVal uw_value;
+} sp_exc_guard_state;
+int sp_exc_call_guarded(void (*fn)(void *), void *ctx, sp_exc_guard_state *out);
+SP_NORETURN void sp_exc_replay(const sp_exc_guard_state *st);
 SP_NORETURN void sp_raise_frozen_str(const char *s);              /* lib/sp_str.c */
 /* The message carries the rodata marker byte: an in-flight exception's msg is
    marked by the GC (sp_mark_string reads s[-1]), so a bare literal -- whose

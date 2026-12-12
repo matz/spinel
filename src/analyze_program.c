@@ -705,6 +705,21 @@ int prog_sclass_call_executable(Compiler *c, int id) {
   return n || is_stmt_output_name(nt_str(c->nt, id, "name"));
 }
 
+/* Is the load of an autoload in a singleton class body that no emitter
+   runs: one with an implicit rescue/ensure, or of a value that is neither
+   self nor a class of the program? */
+static int prog_autoload_load_dropped(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int n; const int *up = elab_node_parents(c, &n);
+  for (int ch = id, p = id >= 0 && id < n ? up[id] : -1; p >= 0; ch = p, p = up[p]) {
+    if (nt_kind(nt, p) != NK_SingletonClassNode) continue;
+    if (ch == nt_ref(nt, p, "body") && nt_kind(nt, ch) != NK_StatementsNode) return 1;
+    int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
+    if (xk != NK_SelfNode && !(nt_is_const_ref_kind(xk) && const_node_class_index(c, x) >= 0)) return 1;
+  }
+  return 0;
+}
+
 /* A registration must survive every body/statement filter on its recorded
    path. Method bodies run separately; their declaration's operands do not. */
 static int prog_registration_dropped(Compiler *c, int id) {
@@ -814,6 +829,12 @@ void prog_refuse_loads(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
+    /* an autoload call the parse could not tell from a method of the program's (sp_autoload_settle) */
+    int au_refuse = (int)nt_int(nt, id, "autoload_refuse", 0);
+    if (au_refuse == 1)
+      unsupported_feature(c, id, "load model: an autoload call that may run a method of the program named autoload or the builtin one");
+    if (au_refuse == 2)
+      unsupported_feature(c, id, "load model: an autoload call through the program's own autoload, which calls super, names no path the compiler reads");
     if (c->nautoloads && (is_const_query_name(name) || is_constants_list_name(name) || is_autoload_query_name(name)))
       unsupported_feature(c, id, "load model: constant-table query with autoload registrations, for now");
     /* a receiverless include of an autoloaded module that is not a plain
@@ -830,6 +851,7 @@ void prog_refuse_loads(Compiler *c) {
       if (elab_autoload_read(c, mav[j]))
         unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
     if (!is_autoload_name(name)) continue;
+    if (nt_int(nt, id, "autoload_own", 0)) continue;   /* (the parse found the program's own method, which runs as any call) */
     int rv = nt_ref(nt, id, "receiver");
     int shadow = elab_autoload_shadow(c, id);
     if (shadow == ELAB_YES || (shadow == ELAB_UNKNOWN && rv < 0)) {
@@ -863,6 +885,13 @@ void prog_refuse_loads(Compiler *c) {
         unsupported_feature(c, id, "load model: autoload registrations sharing a file that does not define each one's constant, for now");
     }
   }
+  /* An autoload's load stands where the call stood: in a singleton class
+     body whose emitter runs no statement of its own, it would not run. */
+  /* (the load, or where its file loads later the note that the call ran) */
+  NodeKind auk[] = { NK_LoadNode, NK_GlobalVariableWriteNode };
+  for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, auk[ki], id)
+    if (nt_int(nt, id, "autoload", 0) && prog_autoload_load_dropped(c, id))
+      unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one with a rescue or ensure clause, or of a value that is no class of the program)");
   if (c->nautoloads) {
     NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
       if (elab_autoload_scope_open(c, id))

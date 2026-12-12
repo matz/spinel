@@ -434,7 +434,7 @@ def section_commands(checks, root, _prefix, _sources)
 end
 
 # the usage of `xpin compile`, as a failure of the command shows it
-COMPILE_USAGE = "(xpin compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT])"
+COMPILE_USAGE = "(xpin compile [--select [--dry-run] [--rewritten DIR]] [--with-irb] FILE [-o OUT])"
 
 # Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
 # the binary to a directory of its own. It answers the path of the binary,
@@ -648,8 +648,49 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = run(XPIN, "compile", "--select", "--with-irb", "bin/plug.rb", dir: dir)
   checks << ["failure: --select with --with-irb",
              st.exitstatus == 1 && err == "xpin: compile takes --select or --with-irb, and not the two #{COMPILE_USAGE}\n", out + err]
+  out, err, st = run(XPIN, "compile", "--dry-run", "bin/plug.rb", dir: dir)
+  checks << ["failure: --dry-run with no --select",
+             st.exitstatus == 1 && err == "xpin: --dry-run goes with --select #{COMPILE_USAGE}\n", out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/plug.rb", "-o", "plug", dir: dir)
+  checks << ["failure: --dry-run with -o",
+             st.exitstatus == 1 && err == "xpin: --dry-run makes no binary, and takes no -o #{COMPILE_USAGE}\n", out + err]
   files = %w[bin/plug.rb lib/counter.rb lib/deep.rb lib/host.rb lib/words.rb]
   before = files.map { |f| File.read(File.join(dir, f)) }
+  # --dry-run: the lines of the choice on stdout, and no binary
+  entries = Dir.children(dir).sort
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/plug.rb", dir: dir)
+  told = [12, 13, 17].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +
+         "xpin: lib/deep.rb:7: the interpreter runs the load\n" \
+         "xpin: spinel compiles the rest of the program, and the binary has the interpreter for those 4 places\n"
+  checks << ["select: --dry-run tells each place that the interpreter runs", st.success? && out == told && err.empty?, out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/wrap.rb", dir: dir)
+  told = "xpin: bin/wrap.rb:5: unsupported call\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n"
+  checks << ["select: --dry-run tells the reason of a place with no rule", st.success? && out == told && err.empty?, out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "lib/words.rb", dir: dir)
+  checks << ["select: --dry-run on a program that spinel compiles",
+             st.success? && out == "xpin: spinel compiles lib/words.rb, and the binary has no interpreter\n" && err.empty?, out + err]
+  # bin/big.rb: spinel refuses it with its own Integer, and compiles it
+  # with the Integer of the interpreter
+  alone = "xpin: spinel compiles bin/big.rb with --int-overflow promote, and the binary has no interpreter\n"
+  out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/big.rb", dir: dir)
+  checks << ["select: --dry-run on a program that spinel compiles with the Integer of the interpreter",
+             st.success? && out == alone && err.empty?, out + err]
+  # a C compiler that fails, first on the PATH: each run of spinel of
+  # --dry-run stops at the C source
+  Dir.mktmpdir do |fake|
+    File.write(File.join(fake, "cc"), "#!/bin/sh\nexit 1\n")
+    File.chmod(0o755, File.join(fake, "cc"))
+    env = ENV_OF_RUN.merge("PATH" => "#{fake}:#{ENV.fetch('PATH')}")
+    told = %w[lib/words.rb bin/big.rb].map do |file|
+      Open3.capture3(env, XPIN, "compile", "--select", "--dry-run", file, chdir: dir)
+    end
+    checks << ["select: --dry-run does not run the C compiler",
+               told.all? { |_, e, s| s.success? && e.empty? } && told[0][0].end_with?("no interpreter\n") && told[1][0] == alone,
+               told.flatten.join]
+  end
+  checks << ["select: --dry-run makes no file in the directory of the user", Dir.children(dir).sort == entries, Dir.children(dir).sort.inspect]
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "kept", "bin/plug.rb", "-o", "plug", dir: dir)
   places = [12, 13, 17].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +
            "xpin: lib/deep.rb:7: the interpreter runs the load\n" \
@@ -710,6 +751,14 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = run(File.join(dir, "own"), "plugins/sum.rb", dir: dir)
   checks << ["select: the binary of the program with two calls gives the output of CRuby",
              st.success? && out == want_own && err.empty?, out + err]
+  # a program with no place for the interpreter is a binary of spinel
+  # alone: the binary with the interpreter is many times its size
+  want_big, = Open3.capture2("ruby", "bin/big.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/big.rb", "-o", "big", dir: dir)
+  checks << ["select: a program that spinel compiles with the Integer of the interpreter has no interpreter",
+             st.success? && err.lines.last == alone && File.size(File.join(dir, "big")) * 4 < File.size(File.join(dir, "plug")), err]
+  out, err, st = run(File.join(dir, "big"), dir: dir)
+  checks << ["select: the binary of that program gives the output of CRuby", st.success? && out == want_big && err.empty?, out + err]
 end
 
 # The sections in threads, and their checks in the order of the list.

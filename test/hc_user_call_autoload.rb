@@ -1,7 +1,6 @@
-# A method whose constant read autoloads a file runs that file's code, which
-# can change an array a caller's loop holds: its call keeps the loop's array
-# headers out of the cache. `touch`'s first call loads the file that empties
-# $a, so a[1] and a[2] are nil after it.
+# A method that reads a constant an autoload registered, called in a loop
+# over an array: the read runs no code of the file (it loaded where the
+# autoload registered it), and the loop reads every element.
 autoload :Emptied, File.join(__dir__, "hc_user_call_autoload", "emptied.rb")
 $a = [1, 2, 3]
 

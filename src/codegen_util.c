@@ -2365,36 +2365,15 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
   TyKind et = typed_elem_kind(rt), from = TY_UNKNOWN;
   if (typed_elem_is_handle(rt) && repr_coerce_plan(c, node, et, CO_HOLD, &from) == CF_FIT &&
       (ty_is_string(from))) {
-    if (!arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-      emit_native_string_handle(c, node, b);
-      return 1;
-    }
-    if (repr_of(c, node).kind != RK_BOXED && one_str_elem_call(c, node, TY_UNKNOWN)) {
-      strh_elem_handle_text(c, node, b);
-      return 1;
-    }
-    /* A read of a String slot (an ivar, a global, a class variable, a
-       constant) is stored as that slot's own handle, the String itself: a
-       copy of its bytes would be a second String that a change through the
-       element does not reach. A read that ran first (the operand order)
-       is the String it read then, held in its temp: a later operand may
-       have rebound the slot since (`a.push(@s, (@s = +"z"; "w"))`). */
-    int vn = nt_paren_single(c->nt, node);
-    NodeKind vk = nt_kind(c->nt, vn);
-    int held = ran_first_handle(node);
-    if (held < 0) held = ran_first_handle(vn);
-    if (held >= 0) { buf_printf(b, "_t%d", held); return 1; }
-    if (repr_slot_read_kind(vk) && !arg_ran_first(node, 0) && !arg_ran_first(vn, 0) &&
-        strbuf_var_handle(c, vn, b)) return 1;
-    emit_expr(c, node, b);
-    return 0;
+    emit_strbuf_handle_of(c, node, b);
+    return 1;
   }
   emit_coerce(c, node, et, CO_HOLD, what, b);
   return 0;
 }
 /* text, the value node is written as on its way into an element of rt, as
-   the element is held: for the handle, the handle of either face (SP_STR_HDL:
-   a handle is itself; bytes adopt the handle they were born in, or name a
+   the element is held: for the handle, the handle of either face (a handle
+   is itself; bytes, sp_strface_h_bytes, adopt the handle they were born in, or name a
    payload's owner, or get a new handle) and a frozen literal's static object (strbuf_new_of_text),
    nil's NULL; for any other kind the text as it is. */
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b) {
@@ -3269,21 +3248,22 @@ void strh_elem_handle_text(Compiler *c, int v, Buf *b) {
   /* (a read an emitter has bound to a temp of its own is that temp, in the
      face its binder chose; the binder names the node it was handed, the
      read or the parentheses around it) */
-  int bound = 0;
-  for (int i = g_n_argov - 1; i >= 0 && !bound; i--) bound = g_argov_node[i] == call || g_argov_node[i] == v;
-  if (!bound && recv >= 0 && typed_elem_is_handle(repr_as_ty(c, recv)) &&
+  int bound = -1;
+  for (int i = g_n_argov - 1; i >= 0 && bound < 0; i--)
+    if (g_argov_node[i] == call || g_argov_node[i] == v) bound = i;
+  if (bound >= 0) {
+    emit_argov_handle(bound, b);
+  }
+  else if (recv >= 0 && typed_elem_is_handle(repr_as_ty(c, recv)) &&
       one_str_elem_call(c, call, TY_UNKNOWN)) {
-    /* a read of an Array, or of a Hash's value, that holds the handle, as
-       written (no sequence in parentheses), is the element as the
-       container holds it: the read's own text (typed_elem_read_raw) */
+    /* a read of an Array, or of a Hash's value, that holds the handle is the
+       element as the container holds it: the read's own text (typed_elem_read_raw) */
     g_one_elem_raw = call;
     emit_expr(c, call, b);
   }
   else {
-    /* (a read in a parenthesised sequence, or a temp an emitter bound it
-       to, of either face; the handle is its owner, SP_STR_HDL) */
     g_one_elem_raw = v;
-    buf_puts(b, "SP_STR_HDL(");
+    buf_puts(b, "sp_strface_h_bytes(");
     emit_expr(c, v, b);
     buf_puts(b, ")");
   }
@@ -3422,7 +3402,7 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     emit_expr(c, recv, &rb3);
     g_ivg_box_node = sv3;
     int fit = rb3.p != NULL;
-    if (fit) buf_printf(b, "SP_STR_HDL(%s)", rb3.p);   /* (one representation: of either face) */
+    if (fit) buf_printf(b, "sp_strface_h_box(%s)", rb3.p);
     free(rb3.p);
     return fit;
   }
@@ -4432,7 +4412,7 @@ void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind s
                         const char *text, const char *what, Buf *b) {
   /* (one representation: bytes into a handle slot are the String the
      handle names: a payload view's owner, a new handle over other bytes) */
-  if (slot == TY_STRING && slot_h && from == TY_STRING && !from_h && text) { buf_printf(b, "SP_STR_HDL(%s)", text); return; }
+  if (slot == TY_STRING && slot_h && from == TY_STRING && !from_h && text) { buf_printf(b, "sp_strface_h_bytes(%s)", text); return; }
   /* the form is repr_coerce_text_form_h's (repr.c) */
   switch (repr_coerce_text_form_h(c, node, from, from_h, slot, slot_h, how)) {
   case CF_FIT:
@@ -4532,7 +4512,8 @@ void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b) {
     return;
   }
   if (t == TY_STRING) {
-    buf_puts(b, handle ? "SP_STR_HDL(" : "SP_STR_B(");
+    if (handle) { emit_strbuf_handle_of(c, node, b); return; }
+    buf_puts(b, "SP_STR_B(");
     emit_expr(c, node, b);
     buf_puts(b, ")");
     return;
@@ -5381,6 +5362,16 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b) {
   emit_expr(c, recv, b);
   buf_printf(b, "; if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); _t%d; })",
              t, t, t, cls, t);
+}
+void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b) {
+  int plain = !poly_index_converts(c, arg);
+  if ((plain && !always) || !array_frozen_cls(rt)) { emit_int_expr(c, arg, b); return; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ %s _t%d = ", plain ? "sp_int" : "sp_RbVal", tv);
+  if (plain) emit_int_expr(c, arg, b); else emit_boxed(c, arg, b);
+  buf_printf(b, "; if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ",
+             t, t, t, array_frozen_cls(rt));
+  buf_printf(b, plain ? "_t%d; })" : "sp_poly_arg_int_chk(_t%d); })", tv);
 }
 void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
@@ -7145,7 +7136,7 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
-    if (!n || builtin_class_id(n) == 0) continue;
+    if (!n || (builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
     if (tmc_includes(c, k, mod) != 0) return 1;
   }
   return 0;
@@ -7226,6 +7217,21 @@ int class_is_builtin_class_reopen(Compiler *c, int cid) {
   return qn && is_builtin_class_name(qn);
 }
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
+  if (t == TY_METHOD) {
+    if (mod >= 0 && mod < c->nclasses &&
+        !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod)) {
+      if (exact) return 0;
+      int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
+      int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
+      return m1 == m2 ? m1 : -1;
+    }
+    if (cn && (sp_streq(cn, "Method") || sp_streq(cn, "UnboundMethod"))) return -1;
+    if (exact) return 0;
+    if (is_object_root(cn)) return 1;
+    int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
+    int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
+    return m1 == m2 ? m1 : -1;
+  }
   const char *self_cls = NULL;
   switch (t) {
   case TY_STRING: self_cls = "String"; break;
@@ -7247,7 +7253,6 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   case TY_REGEX: self_cls = "Regexp"; break;
   case TY_MATCHDATA: self_cls = "MatchData"; break;
   case TY_PROC: self_cls = "Proc"; break;
-  case TY_METHOD: self_cls = "Method"; break;
   case TY_RANDOM: self_cls = "Random"; break;
   case TY_IO: self_cls = "IO"; break;
   case TY_OPENSTRUCT: self_cls = "OpenStruct"; break;

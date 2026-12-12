@@ -6,7 +6,7 @@
 files: src/analyze.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_infer.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
-files: src/codegen.c src/codegen_call.c src/codegen_call_array.c
+files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
 files: src/codegen_call_kernel.c src/codegen_call_method.c src/codegen_call_module.c

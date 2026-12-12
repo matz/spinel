@@ -1,5 +1,5 @@
-# The same scoped read inside a method, run twice: the file loads once, at
-# the first read, and both reads raise NameError.
+# The same scoped read inside a method, run twice: the file loads once, and
+# both reads raise NameError.
 class Holder; end
 autoload :Scoped, File.join(__dir__, "autoload_scoped_class_method_lib")
 def probe

@@ -1,0 +1,32 @@
+[true, true]
+match_h2_block: server=ok:"h2" client=ok:"h2":ok:h2:ping
+match_h2_nonblock: server=ok:"h2" client=ok:"h2":ok:h2:ping
+match_h1: server=ok:"http/1.1" client=ok:"http/1.1":ok:http/1.1:ping
+[["h2", "http/1.1"], ["h2", "http/1.1"], ["http/1.1"]]
+cb_nil: server=err:TypeError client=err:OpenSSL::SSL::SSLError
+cb_empty: server=err:OpenSSL::SSL::SSLError client=err:OpenSSL::SSL::SSLError
+cb_raise: server=err:OpenSSL::SSL::SSLError client=err:OpenSSL::SSL::SSLError
+cb_raise_nb: server=err:OpenSSL::SSL::SSLError client=err:OpenSSL::SSL::SSLError
+no_client_alpn: server=ok:nil client=ok:nil:ok::ping
+no_client_alpn_called=false
+no_server_cb: server=ok:nil client=ok:nil:ok::ping
+bad_len_0: OpenSSL::SSL::SSLError
+bad_len_256: OpenSSL::SSL::SSLError
+utf8_pick_offered: server=[128, true, true] client=[128, true, true]
+utf8_pick_utf8: server=[128, true, true] client=[128, true, true]
+closed_accept: [IOError, IOError, IOError, IOError] leaked=false
+other_ssl_nb_false: server=ok:"h2" client=ok:"h2":ok:h2:ping
+other_ssl_nb_probe_false: :wait_readable
+other_ssl_nb_true: server=ok:"h2" client=ok:"h2":ok:h2:ping
+other_ssl_nb_probe_true: :wait_readable
+cb_rescue_cause_nil: OpenSSL::SSL::SSLError:boom:cause=nil
+outer_rescue_cb_cause_nil: OpenSSL::SSL::SSLError:boom:cause=nil
+outer_rescue_cb_default_cause: OpenSSL::SSL::SSLError:boom:cause=RuntimeError:outer_err
+throw_in_cb_nb=false: server=caught::aborted leaked=false
+throw_in_cb_nb=true: server=caught::aborted leaked=false
+mid_read_nb_ok: server=ok:"data:\"hello\":\"h2\"" leaked=false
+mid_write_nb_ok: server=ok:"wrote:2:\"h2\"" leaked=false
+mid_read_nb_raise: server=err:ArgumentError:bad_alpn leaked=false
+mid_write_nb_raise: server=err:ArgumentError:bad_alpn leaked=false
+mid_read_nb_throw: server=ok::from_read_nb leaked=false
+mid_write_nb_throw: server=ok::from_write_nb leaked=false

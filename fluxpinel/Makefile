@@ -694,6 +694,19 @@ regress: $(BUILD)/fluxpinel
 	  --out $(BUILD)/regress-reject --regress tools/reject_agree.txt
 	ruby tools/builtin_census.rb $(BUILD)/manifest.tsv $(BUILD)/regress/shadowed.txt
 
+# The choice of the build (xpin compile --select) on the programs that
+# spinel refuses (test/reject of spinel). The command tells the form of the
+# binary of each program, with no build. A program that spinel compiles
+# with the interpreter for some places gets a build, and runs against
+# CRuby. tools/select_agree.txt gets the names of those that give the
+# CRuby answer: a new rule of the choice adds names. Each build takes the
+# time of the C compiler, so the run is no part of make test.
+# SELECT_JOBS sets the builds at one time.
+SELECT_JOBS ?= $(SPINEL_JOBS)
+select-agree: all
+	ruby tools/select_agree.rb --spinel $(SPINEL) --xpin $(BUILD)/xpin --out $(BUILD)/select-agree \
+	  --list tools/select_agree.txt --jobs $(SELECT_JOBS)
+
 # The counts of the builtin layer (docs/design.md, section 3.2.2): the
 # methods written by hand against the generated wrappers, and the shadows
 # the last make regress found. A hand-written method that a wrapper of the
@@ -926,5 +939,5 @@ deps:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress select-agree census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         clean FORCE

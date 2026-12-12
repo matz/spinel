@@ -151,6 +151,26 @@ class Counts
   def keyword = kw((puts :arg; 0), b: @count, &self)
   def splat_then_arg = take(*@xs, (puts :arg; 0), &self)
   def arg_then_splat = take((puts :arg; 0), *@xs, &self)
+  # (a local naming the Array to_proc appends to)
+  def alias_splat = (xs = @xs; take((puts :arg; 0), *xs, 5, &self))
+  def joined_splats = (xs = @xs; take((puts :arg; 0), *xs, *xs, &self))
 end
 p Counts.new.fill, Counts.new.safe_fill([0, 0, 0]), Counts.new.safe_fill(nil)
 p Counts.new.keyword, Counts.new.splat_then_arg, Counts.new.arg_then_splat
+p Counts.new.alias_splat, Counts.new.joined_splats
+
+# a splat expanded where it is evaluated runs a program's to_a in its turn:
+# after the arguments ahead of it are read, before the conversion
+class Spread
+  def initialize(o) = @o = o
+  def to_a = (@o.saw(:to_a); [[2]])
+end
+class Zips
+  def initialize = (@xa = [1]; @seen = [])
+  def saw(x) = @seen << x
+  def to_proc = (@seen << :to_proc; @xa = [77]; proc { |t| @seen << t })
+  def zip_in(b) = (s = Spread.new(self); [0].zip(@xa, *s, *b, &self); @seen)
+  def safe_zip = (r = [0]; s = Spread.new(self); r&.zip(@xa, *s, [4], &self); @seen)
+  def safe_nil = (r = nil; s = Spread.new(self); r&.zip(@xa, *s, [4], &self); @seen)
+end
+p Zips.new.zip_in([[3]]), Zips.new.safe_zip, Zips.new.safe_nil

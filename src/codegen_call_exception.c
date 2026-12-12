@@ -689,7 +689,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       Repr r = repr_of(c, id);
       if (r.kind == RK_BOXED) buf_puts(b, " : sp_box_str_new(sp_str_frozen_empty))");
       else if (repr_native_call_handle(c, id))
-        buf_puts(b, " : SP_STR_HDL(sp_str_frozen_empty))");
+        buf_puts(b, " : sp_strface_h_bytes(sp_str_frozen_empty))");
       else if (r.as_ty == TY_STRING) buf_puts(b, " : sp_str_frozen_empty)");
       else buf_printf(b, " : %s)", oint_kind(r.as_ty) && repr_opt_producer(c, id)
                                     ? oint_nil(r.as_ty) : default_value_from_compiler(c, r.as_ty));

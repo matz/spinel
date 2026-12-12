@@ -35,7 +35,7 @@ static void list(sp_RbVal recv) {
 
 int main(void) {
   Init_ext_methods();
-  sp_RbVal c = sp_ExtMethods_s_make(SP_STR_HDL(sp_str_from_bytes("c", 1)));
+  sp_RbVal c = sp_ExtMethods_s_make(sp_String_new_shared(sp_str_from_bytes("c", 1)));
   SP_GC_ROOT_RBVAL(c);
   sp_RbVal one = sp_box_int(1), colon = str(":");
   call(c, "bump", 1, &one);
@@ -52,7 +52,7 @@ int main(void) {
   call(c, "secret", 0, NULL);
   call(c, "nothing", 0, NULL);
   list(c);
-  sp_RbVal l = sp_ExtMethods_s_loud(SP_STR_HDL(sp_str_from_bytes("l", 1)));
+  sp_RbVal l = sp_ExtMethods_s_loud(sp_String_new_shared(sp_str_from_bytes("l", 1)));
   SP_GC_ROOT_RBVAL(l);
   call(l, "bump", 1, &one);
   call(l, "shout", 0, NULL);

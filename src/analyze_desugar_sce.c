@@ -2307,6 +2307,94 @@ int desugar_guarded_include_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* How many times subtree n writes local `name` (an assignment or a target of
+   one, at any depth); a call of binding, through which a local may be
+   written, counts as two. */
+static int const_local_writes(const NodeTable *nt, int n, const char *name) {
+  if (n < 0) return 0;
+  int w = 0;
+  switch (nt_kind(nt, n)) {
+    case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+    case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
+      w += sp_streq(nt_str(nt, n, "name"), name);
+      break;
+    case NK_CallNode:
+      if (sp_streq(nt_str(nt, n, "name"), "binding")) w += 2;
+      break;
+    default: break;
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) w += const_local_writes(nt, nt_ref_at(nt, n, i), name);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) w += const_local_writes(nt, ids[j], name);
+  }
+  return w;
+}
+
+/* `include m` (extend, prepend; on a receiver too: `base.include m`) as a
+   statement, an argument of it a local the same statement list wrote
+   earlier from a constant, `m = M`, at the same depth, and its scope writes
+   no other value to it. The argument at *argi then names the module M does:
+   its constant node in *val. Action View's UrlHelper hook writes
+   `navigation_helper = NavigationHelper; base.include navigation_helper`, so
+   that a documentation tool does not read the include as a dependency. */
+static int const_local_mixin_parts(Compiler *c, LowerCtx *lc, int call, int *argi, int *val) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, call, "name");
+  if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(nt, call, &ac);
+  const int *par = lower_parents(c, lc);
+  int list = par ? par[call] : -1;
+  if (ac < 1 || list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  int bn = 0;
+  const int *bb = nt_arr(nt, list, "body", &bn);
+  int at = -1;
+  for (int i = 0; i < bn && at < 0; i++) if (bb[i] == call) at = i;
+  if (at < 0) return 0;
+  int scope = par[list];
+  while (scope >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, scope)) && nt_kind(nt, scope) != NK_BlockNode &&
+         nt_kind(nt, scope) != NK_LambdaNode && nt_kind(nt, scope) != NK_ProgramNode)
+    scope = par[scope];
+  if (scope < 0) return 0;
+  for (int a = 0; a < ac; a++) {
+    if (nt_kind(nt, av[a]) != NK_LocalVariableReadNode) continue;
+    const char *ln = nt_str(nt, av[a], "name");
+    long long depth = nt_int(nt, av[a], "depth", 0);
+    for (int i = at - 1; ln && depth == 0 && i >= 0; i--) {
+      int w = bb[i];
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), ln)) continue;
+      int v = nt_ref(nt, w, "value");
+      if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v)) || nt_int(nt, w, "depth", 0) != 0) break;
+      if (const_local_writes(nt, scope, ln) != 1) break;
+      *argi = a;
+      *val = v;
+      return 1;
+    }
+  }
+  return 0;
+}
+int desugar_const_local_mixin_left(Compiler *c, LowerCtx *lc, int id) {
+  int a, v;
+  return const_local_mixin_parts(c, lc, id, &a, &v);
+}
+int desugar_const_local_mixin_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int a, v;
+  if (!const_local_mixin_parts(c, lc, id, &a, &v)) return 0;
+  int args = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = nt_arr(nt, args, "arguments", &ac);
+  int k = nt_clone_subtree(nt, v);
+  if (k < 0 || a >= ac) return 0;
+  int *nv = sp_xmalloc(sizeof(int) * (size_t)ac);
+  memcpy(nv, av, sizeof(int) * (size_t)ac);
+  nv[a] = k;
+  nt_node_set_arr(nt, args, "arguments", nv, ac);
+  free(nv);
+  return 1;
+}
+
 /* What the graft asks of the whole program, once per step (HostStep): a
    program that hooks or reopens what a graft would bypass grafts nothing,
    asked at the step's first candidate (sce_program_reflects_scoped), and
@@ -3096,6 +3184,9 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
     int rp = fw_new_at(nt, "RestParameterNode", at);
     nt_node_set_str(nt, rp, "name", "_fw_a");
     nt_node_set_ref(nt, ps, "rest", rp);
+    /* (one that hands its arguments on to the same name takes the counts
+       of whatever it reaches: splat_builtin_spec_range) */
+    if (ml == al && memcmp(meth, als, al) == 0) nt_node_set_int(nt, d, "fw_same", 1);
     int blk = (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
     if (blk) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);

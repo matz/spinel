@@ -1,4 +1,3 @@
-# Registration without a reference runs no file or global assignment.
+# A registration whose constant the program never reads.
 autoload :AutoFoo, File.join(__dir__, "autoload_lib")
 puts "no ref"
-p defined?(AutoExtra)

@@ -14,7 +14,11 @@
 # when it compiles, unless a rescue its begin runs catches it), and a
 # --debug build reports a required file's frames as CRuby does
 # (`<top (required)>`, `Kernel#require_relative`). What graph mode does not
-# compile yet it refuses by name: an autoload or a load of the entry file.
+# compile yet it refuses by name: a load of the entry file. An autoload
+# at file level loads its file before the first statement after it that
+# reaches its constant (the others where they run); a call the trees do not
+# settle between the
+# program's own autoload and the builtin is refused by name.
 # A required file that only defines things costs no C. A require whose path is computed when it
 # runs names a set of files, or any file of the program, and loads the one
 # its path names (test/load_graph/computed_*).
@@ -425,15 +429,116 @@ do
 done
 
 mkdir "$tmp/autoload" "$tmp/entry" "$tmp/end" "$tmp/mixin"
-printf 'module Lib; end\n' > "$tmp/autoload/lib.rb"
-printf 'autoload :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp/autoload/main.rb"
-# A program method on the receiver's chain keeps the graph refusal.
-printf 'puts "must not load"\nclass Lib; end\n' > "$tmp/autoload/lib.rb"
+# prints NAME OUTPUT: $tmp/NAME/main.rb compiles and prints OUTPUT (its lines joined by `|`)
+prints() {
+  if "$SPINEL" "$tmp/$1/main.rb" -o "$tmp/$1/bin" >"$tmp/$1/out" 2>&1; then
+    got=$("$tmp/$1/bin" 2>&1 | tr '\n' '|')
+    [ "$got" = "$2" ] || { fail "$1 prints '$got', not '$2'"; sed -n 1,8p "$tmp/$1/main.rb"; }
+  else
+    fail "$1 did not compile"; sed -n 1,3p "$tmp/$1/out"; sed -n 1,8p "$tmp/$1/main.rb"
+  fi
+}
+# An autoload at file level loads its file before the first statement after
+# it that reaches the constant, as a require of the path there does: by its
+# name, or through a method it calls; at the end of the file when none does.
+printf 'puts "loaded"\nmodule Lib; def hi = 1; class Box; end; end\n' > "$tmp/autoload/lib.rb"
+printf 'autoload :Lib, File.join(__dir__, "lib")\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\ndef inner = Lib\ndef outer = inner\nputs "main"\np outer\nputs "end"\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|end|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\nputs "main"\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|'
+# a class body runs where it stands, and the load stands in it
+printf 'module Outer\n  autoload :Lib, File.join(__dir__, "lib")\n  puts "body"\n  class Base; include Lib; end\n  puts "end"\nend\n' > "$tmp/autoload/main.rb"
+prints autoload 'body|loaded|end|'
+# under a condition, only when the call ran
+printf 'autoload :Lib, File.join(__dir__, "lib") if ARGV.empty?\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|Lib|'
+printf 'autoload :Lib, File.join(__dir__, "lib") unless ARGV.empty?\nputs "main"\np defined?(Lib)\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|nil|'
+# in a method body or a block, where the call runs
+printf 'def reg = autoload(:Lib, File.join(__dir__, "lib"))\nputs "main"\nreg\nputs "end"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'main|loaded|end|Lib|'
+printf '[1].each { autoload :Lib, File.join(__dir__, "lib") }\nputs "main"\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'loaded|main|Lib|'
+# A method of the program named autoload that does not call super takes the
+# calls that reach it: they load nothing.
 cat > "$tmp/autoload/main.rb" <<'RUBY'
 def autoload(*) = puts("user top")
 autoload(:Lib, File.join(__dir__, "lib"))
 RUBY
-refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
+prints autoload 'user top|'
+cat > "$tmp/autoload/main.rb" <<'RUBY'
+module Lazy
+  def autoload(*) = puts("user mixin")
+end
+module Holder
+  extend Lazy
+  autoload :Lib, File.join(__dir__, "lib")
+end
+RUBY
+prints autoload 'user mixin|'
+for change in \
+  'class Module; def autoload(*) = puts("own"); end' \
+  'class Class; def autoload(*) = puts("own"); end' \
+  'def Holder.autoload(*) = puts("own")' \
+  'class Holder; def self.autoload(*) = puts("own"); end' \
+  'class Holder; class << self; def autoload(*) = puts("own"); end; end'; do
+  cat > "$tmp/autoload/main.rb" <<RUBY
+class Holder; end
+$change
+class Holder
+  autoload :Lib, File.join(__dir__, "lib")
+end
+RUBY
+  prints autoload 'own|'
+done
+# One a class's own chain does not reach (Module#autoload comes before
+# Object's and Kernel's methods, and Class's are no module's) leaves the
+# registration, which loads the file.
+for change in \
+  'class Object; def autoload(*) = puts("own"); end' \
+  'module Kernel; def autoload(*) = puts("own"); end' \
+  'def autoload(*) = puts("own")' \
+  'class Other; def self.autoload(*) = puts("own"); end' \
+  'class Other; def autoload(*) = puts("own"); end'; do
+  cat > "$tmp/autoload/main.rb" <<RUBY
+class Holder; end
+$change
+class Holder
+  autoload :Lib, File.join(__dir__, "lib")
+end
+RUBY
+  prints autoload 'loaded|'
+done
+printf 'class Class; def autoload(*) = puts("own"); end\nmodule Holder\n  autoload :Lib, File.join(__dir__, "lib")\nend\n' > "$tmp/autoload/main.rb"
+prints autoload 'loaded|'
+# One whose body calls super wraps the registration: the call loads the file
+# it names, and a call that names none is refused.
+cat > "$tmp/autoload/main.rb" <<'RUBY'
+module Lazy
+  def autoload(name, path = nil) = super(name, path || "#{name}.rb")
+end
+module Holder
+  extend Lazy
+  autoload :Lib, File.join(__dir__, "lib")
+end
+p Lib
+RUBY
+prints autoload 'loaded|Lib|'
+cat > "$tmp/autoload/main.rb" <<'RUBY'
+module Lazy
+  def autoload(name, path = nil) = super(name, path || "#{name}.rb")
+end
+module Holder
+  extend Lazy
+  autoload :Lib
+end
+RUBY
+refused autoload "an autoload call through the program's own autoload, which calls super, names no path"
+# A call the trees do not settle between a method of the program and the
+# builtin is refused: a method made or removed by its name, a mixin that
+# may not run, a constant holding a class made at run time.
 cat > "$tmp/autoload/main.rb" <<'RUBY'
 class Holder
   def x(*) = puts("user alias")
@@ -444,192 +549,69 @@ class Holder
 end
 Holder.new.run
 RUBY
-refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-# A mixin that supplies autoload, even conditionally, prevents registration.
-for form in 'extend Lazy' 'extend Lazy if ARGV.empty?'; do
-  cat > "$tmp/autoload/main.rb" <<RUBY
+refused autoload "an autoload call that may run a method of the program named autoload or the builtin one"
+cat > "$tmp/autoload/main.rb" <<'RUBY'
 module Lazy
   def autoload(*) = puts("user mixin")
 end
 module Holder
-  $form
+  extend Lazy if ARGV.empty?
   autoload :Lib, File.join(__dir__, "lib")
 end
 RUBY
-  refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-done
-
-# A change to autoload in the receiver's lookup chain must not register a file.
+refused autoload "an autoload call that may run a method of the program named autoload or the builtin one"
 for change in \
-  'class Module; def autoload(*) = nil; end' \
-  'class Class; def autoload(*) = nil; end' \
-  'class Object; def autoload(*) = nil; end' \
-  'module Kernel; def autoload(*) = nil; end' \
-  'def autoload(*) = nil' \
-  'def Holder.autoload(*) = nil' \
-  'class << Holder; define_method("auto#{:load}") { |*| nil }; end' \
-  'Holder.define_singleton_method("auto#{:load}") { |*| nil }' \
-  'class Module; define_method("auto#{:load}") { |*| nil }; end' \
-  'class Class; define_method("auto#{:load}") { |*| nil }; end' \
-  'class Object; define_method("auto#{:load}") { |*| nil }; end' \
-  'module Kernel; define_method("auto#{:load}") { |*| nil }; end' \
-  'define_method("auto#{:load}") { |*| nil }' \
-  'obj = Holder; obj.define_singleton_method("auto#{:load}") { |*| nil }' \
-  'Holder.send(:define_singleton_method, "auto#{:load}") { |*| nil }' \
-  'Holder.class_eval(ARGV.first)' \
   'class Module; undef autoload; def method_missing(*) = nil; end' \
   'class Module; remove_method :autoload; end' \
-  'class Module; class_eval "def autoload(*) = nil"; end' \
-  'class Object; class_eval "def require(*) = false"; end' \
-  'module Kernel; module_eval "def require_relative(*) = false"; end' \
-  'class Object; class_eval "def load(*) = false"; end' \
-  'class Object; class_eval "attr_reader :require"; end' \
-  'class Module; class_eval "undef_method :autoload"; end' \
-  'class Module; class_eval "private :autoload"; end' \
-  'class Module; class_eval "undef autoload"; end' \
-  'class Module; class_eval "private [:autoload]"; end' \
-  'class Object; class_eval "undef_method :require"; end' \
-  'class Object; class_eval "remove_method :load"; end' \
-  'class Module; class_eval "private(*[:autoload])"; end' \
-  'class Module; class_eval "names = [:autoload]; private(*names)"; end' \
-  'class Module; class_eval "send(:private, :autoload)"; end' \
-  'class Module; class_eval "private 1 ? :autoload : :x"; end' \
-  'class Module; class_eval "public_send(:private, :autoload)"; end' \
-  'class Module; class_eval "__send__(:undef_method, :require)"; end' \
-  'class Module; class_eval "private SOME_NAME"; end' \
-  'class Module; class_eval "private pick_name"; end' \
-  'class Module; class_eval "send(:remove_method, *[:load])"; end' \
-  'class Module; class_eval "public_send(:public_class_method, :autoload)"; end' \
-  'class Module; class_eval "alias_method(*[:autoload, :x])"; end' \
-  'class Module; class_eval "alias_method pick, :x"; end' \
-  'class Module; class_eval "attr_reader(*[:autoload])"; end' \
-  'class Module; class_eval "attr_accessor pick"; end' \
-  'class Module; class_eval "public_send(:attr_reader, pick)"; end' \
-  'class Module; class_eval "define_singleton_method(pick) { 1 }"; end' \
-  'class Module; class_eval "alias_method :autoload, pick"; end' \
-  'class Module; class_eval "attr_writer(*names)"; end' \
-  'module Kernel; module_eval "private :require_relative"; end' \
-  'class Module; %w[harmless autoload].each { |m| class_eval "def #{m}(*) = nil" }; end' \
-  'class Module; %w[a b autoload].each { |m| class_eval "attr_reader :#{m}" }; end' \
-  'class Module; %w[a b].each { |m| class_eval "def #{m}(*) = nil; define_method" }; end' \
-  'class Object; %w[a require].each { |m| class_eval "def_delegator :x, :y, :#{m}" }; end' \
-  'class Module; class_eval "def_delegator :x, :y, :autoload"; end' \
-  'class Module; class_eval "def_delegators :x, :autoload"; end' \
-  'class Module; class_eval "delegate :autoload, to: :x"; end' \
-  'class Module; class_eval "delegate [:autoload] => :x"; end' \
-  'class Module; class_eval "instance_delegate autoload: :x"; end' \
-  'class Object; class_eval "def_delegator :x, :y, :require"; end' \
-  'class Object; class_eval "def_instance_delegator :x, :y, :load"; end' \
-  'class Object; class_eval "def_instance_delegators :x, :require_relative"; end' \
-  'class Module; class_eval "def_delegators :x, *names"; end' \
-  'class Module; class_eval "wrap(:autoload)"; end' \
-  'class Object; class_eval "x.wrap(\"require\")"; end' \
-  'class Module; class_eval "undef :\"\#{:autoload}\""; end' \
-  'class Module; class_eval "define_method"; end' \
-  'class Module; class_eval "define_singleton_method"; end' \
-  'class Module; class_eval "public_send(:def_delegator, :x, :y, :autoload)"; end' \
-  'class Object; class_eval "send(:def_delegators, :x, :require)"; end' \
-  'class Object; class_eval "__send__(:delegate, :load, to: :x)"; end' \
-  'class Object; class_eval "send(:instance_delegate, require_relative: :x)"; end' \
-  'class Module; class_eval "public_send(:def_delegators, :x, *names)"; end' \
-  'class Module; class_eval "send(:wrap, :autoload)"; end'; do
+  'class Module; define_method(:autoload) { |*| nil }; end' \
+  'class Base; def self.autoload(*) = nil; end; Holder = Class.new(Base)' \
+  'module Lazy; def autoload(*) = nil; end; class Base; def self.inherited(k) = k.extend(Lazy); end'; do
   cat > "$tmp/autoload/main.rb" <<RUBY
-class Holder; end
 $change
 class Holder
   autoload :Lib, File.join(__dir__, "lib")
 end
 RUBY
-  refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
+  refused autoload "an autoload call that may run a method of the program named autoload or the builtin one"
 done
-# A scoped read through a class whose superclass chain the record does not
-# know may reach Object's registration: refused as on master.
-printf 'puts "loaded"\nclass Scoped; end\n' > "$tmp/autoload/lib.rb"
-cat > "$tmp/autoload/main.rb" <<'RUBY'
-Base = (ARGV.size > 5 ? Class.new(BasicObject) : Object)
-class Holder < Base; end
-autoload :Scoped, File.join(__dir__, "lib")
-begin
-  Holder::Scoped
-rescue NameError
-  puts "ne"
-end
-RUBY
-refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-# A top-level include of an autoloaded module, a scoped read through a builtin
-# class, and a query of the constant table beside a registration are refused.
-printf 'puts "loaded"\nmodule Lib; def hi = 1; end\n' > "$tmp/autoload/lib.rb"
+# What a pending registration kept refused is a constant like any other
+# once its file has loaded: a mixin outside a plain class-body statement, a
+# scoped read through a builtin class, autoload?, a header in its scope.
 printf 'autoload :Lib, File.join(__dir__, "lib")\ninclude Lib\np hi\n' > "$tmp/autoload/main.rb"
-refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-# ... and so are a conditional include and a send of include in a class body.
+prints autoload 'loaded|1|'
 for form in 'include Lib if ARGV.empty?' 'send(:include, Lib)'; do
   printf 'autoload :Lib, File.join(__dir__, "lib")\nclass Holder\n  %s\nend\np Holder.new.hi\n' "$form" > "$tmp/autoload/main.rb"
-  refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
+  prints autoload 'loaded|1|'
 done
 printf 'autoload :Lib, File.join(__dir__, "lib")\nbegin\n  String::Lib\nrescue NameError\n  puts "ne"\nend\n' > "$tmp/autoload/main.rb"
-refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-# A feature name with no directory is looked up on the load path, not beside the file.
-printf 'autoload :Lib, "lib"\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-for form in 'p Object.autoload?(:Lib)' 'p Object.constants'; do
-  printf 'autoload :Lib, File.join(__dir__, "lib")\n%s\n' "$form" > "$tmp/autoload/main.rb"
-  refused autoload "load model: constant-table query with autoload registrations, for now"
+prints autoload 'loaded|ne|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\np Object.autoload?(:Lib)\n' > "$tmp/autoload/main.rb"
+prints autoload 'nil|loaded|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; def m = 2; end\nclass Lib::Box; include M; end\np Lib::Box.new.m\n' > "$tmp/autoload/main.rb"
+prints autoload 'loaded|2|'
+printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; def m = 2; end\nLib::Box.include(M)\np Lib::Box.new.m\n' > "$tmp/autoload/main.rb"
+prints autoload 'loaded|2|'
+# ...and so is a registration in a class body with a rescue or an ensure clause
+for body in 'class Holder' 'module Holder'; do
+  printf '%s\n  autoload :Lib, File.join(__dir__, "lib")\nensure\n  puts "clause"\nend\n' "$body" > "$tmp/autoload/main.rb"
+  prints autoload 'clause|loaded|'
 done
-printf 'module Lib; end\n' > "$tmp/autoload/lib.rb"
-for form in 'define_method(["other"].first.to_sym) {}' 'def old; end; alias :"#{:other}" old'; do
-  printf 'class Holder\n  %s\n  autoload :Lib, File.join(__dir__, "lib")\nend\n' "$form" > "$tmp/autoload/main.rb"
-  refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
+# (a singleton class body with one runs no statement of its own: refused)
+for clause in rescue ensure; do
+  printf 'class Holder; end; class << Holder\n  autoload :Lib, File.join(__dir__, "lib")\n%s\n  puts "clause"\nend\n' "$clause" > "$tmp/autoload/main.rb"
+  refused autoload "an autoload in a singleton class body the compiler does not run"
 done
-printf 'autoload :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp/autoload/main.rb"
-# Closed autoload registrations compile; unresolved names and path sets are refused.
-"$SPINEL" "$tmp/autoload/main.rb" -o "$tmp/autoload/bin" >"$tmp/autoload/out" 2>&1 || fail "autoload did not compile"
-printf 'autoload ARGV.first, File.join(__dir__, "lib")\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-printf 'autoload :Lib, ARGV.first\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-printf '%%w[lib other].each { |path| autoload :Lib, File.join(__dir__, path) }\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-# a call on the path's local may change its String before the registration
-printf 'path = File.join(__dir__, "lib")\npath.replace(File.join(__dir__, "other"))\nautoload :Lib, path\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-printf 'path = File.join(__dir__, "lib")\n[1].each { path << "" }\nautoload :Lib, path\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-# ...through another name for its String or a method it is passed to, and a
-# write that may not run leaves it nil
-printf 'path = File.join(__dir__, "lib")\nother = path\nother.replace(File.join(__dir__, "x"))\nautoload :Lib, path\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-printf 'def retarget(s) = s.replace(File.join(__dir__, "x"))\npath = File.join(__dir__, "lib")\nretarget(path)\nautoload :Lib, path\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-printf 'path = File.join(__dir__, "lib") if ARGV.size > 5\nautoload :Lib, path\np Lib\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload registration"
-# a header whose scope an autoload defines runs the file before it opens the
-# class, after the scope walk registered it; an explicit-receiver mixin
-# becomes such a header
-printf 'module Lib; class Box; end; end\n' > "$tmp/autoload/lib.rb"
-printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; end\nclass Lib::Box; include M; end\np Lib::Box.new\n' > "$tmp/autoload/main.rb"
-refused autoload "a class header whose scope an autoload defines"
-printf 'autoload :Lib, File.join(__dir__, "lib")\nmodule M; end\nLib::Box.include(M)\np Lib::Box.new\n' > "$tmp/autoload/main.rb"
-refused autoload "a class header whose scope an autoload defines"
-# after one registration ran the shared file, CRuby answers defined? of the
-# other "constant" until its own autoload runs
-printf 'Lib = 1\n' > "$tmp/autoload/lib.rb"
-printf 'autoload :Lib, File.join(__dir__, "lib")\nautoload :Other, File.join(__dir__, "lib")\np Lib\np defined?(Other)\n' > "$tmp/autoload/main.rb"
-refused autoload "autoload registrations sharing a file that does not define each one's constant"
-# the file defines the constant only in another scope, whose class of that
-# leaf the read (bare or scoped) would take
-printf 'module Holder; class Lib; end; end\n' > "$tmp/autoload/lib.rb"
-printf 'autoload :Lib, File.join(__dir__, "lib")\nbegin; Lib; rescue NameError; end\np defined?(Lib)\n' > "$tmp/autoload/main.rb"
-refused autoload "an autoloaded constant the program defines only in another scope"
-printf 'class Lib; end\n' > "$tmp/autoload/lib.rb"
-printf 'class S\n  autoload :Lib, File.join(__dir__, "lib")\nend\nbegin; S::Lib; rescue NameError; end\np defined?(S::Lib)\n' > "$tmp/autoload/main.rb"
-refused autoload "an autoloaded constant the program defines only in another scope"
-# An implicit rescue/ensure wraps the whole body, which its emitter cannot
-# dispatch. Keep the graph refusal; an explicit begin statement is executable.
-for body in 'class Holder' 'module Holder' 'class Holder; end; class << Holder'; do
-  for clause in rescue ensure; do
-    printf '%s\n  autoload :Lib, File.join(__dir__, "lib")\n%s\n  puts "clause"\nend\n' "$body" "$clause" > "$tmp/autoload/main.rb"
-    refused autoload "the load model loads an autoload's file at its constant's first reference only later, for now"
-  done
+# A name the call computes is not needed: the path alone says what loads.
+printf 'autoload ARGV.first || :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp/autoload/main.rb"
+prints autoload 'loaded|Lib|'
+# A feature name with no directory is looked up on the load path, not beside
+# the file, and a path the compiler does not read names no file of the
+# program: the require raises LoadError where the autoload runs.
+for form in 'autoload :Lib, "lib"' 'autoload :Lib, ARGV.first.to_s' \
+            'path = File.join(__dir__, "lib"); path.replace(File.join(__dir__, "other")); autoload :Lib, path' \
+            'path = File.join(__dir__, "lib"); other = path; other.replace(File.join(__dir__, "x")); autoload :Lib, path'; do
+  printf 'begin\n  %s\nrescue LoadError\n  puts "load error"\nend\n' "$form" > "$tmp/autoload/main.rb"
+  prints autoload 'load error|'
 done
 printf 'require_relative "main"\n' > "$tmp/entry/lib.rb"
 printf 'require_relative "lib"\nputs "main"\n' > "$tmp/entry/main.rb"
@@ -676,7 +658,7 @@ RUBY
 refused autoload "unresolved autoload owner"
 # a value that may be a module (CRuby registers on it) stays refused
 printf 'module Holder; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
-refused autoload "unresolved autoload owner"
+refused autoload "unresolved autoload registration"
 printf 'module Holder; end\n[Holder].first.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
 refused autoload "unresolved autoload owner"
 printf 'class K < Module; end\nK.new.autoload(:X, File.join(__dir__, "lib"))\n' > "$tmp/autoload/main.rb"

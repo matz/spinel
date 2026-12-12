@@ -113,6 +113,14 @@ Codegen still calls back into inference in a few places (`infer_type`,
 the type it needs. Each one is a fact a layer should carry; they are being retired,
 and a new one is the old way.
 
+For `reduce` and `inject`, `fold_binding` compares the loop's accumulator,
+element and optional index with the block's local slots. When they agree,
+the accumulator probe and the loop body read the settled types. A different
+binding still needs `fold_retype` while emitting that body. It restores
+the slots and refreshes the body before another dispatch arm uses it.
+`--arm-check` forces the refresh even for matching slots so the generated
+C can be compared with the read-only path.
+
 ## Adding analysis state
 
 First find the layer that owns the fact in

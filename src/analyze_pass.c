@@ -10187,9 +10187,14 @@ int is_fresh_array(Compiler *c, int v) {
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver");
   if (!nm || r < 0 || !ty_is_array(infer_type(c, v))) return 0;
-  if (nt_kind(nt, r) == NK_ConstantReadNode)
-    return sp_streq(nm, "new") && sp_streq(nt_str(nt, r, "name"), "Array") &&
-           cplan_const_user(c, v, r, 1).mi < 0;
+  if (nt_kind(nt, r) == NK_ConstantReadNode) {
+    const char *rn = nt_str(nt, r, "name");
+    /* (Dir's listings build a new Array of Strings each call) */
+    int fresh = (sp_streq(nm, "new") && sp_streq(rn, "Array")) ||
+                (sp_streq(rn, "Dir") && (sp_streq(nm, "entries") || sp_streq(nm, "children") ||
+                                         sp_streq(nm, "glob") || sp_streq(nm, "[]")));
+    return fresh && cplan_const_user(c, v, r, 1).mi < 0;
+  }
   TyKind rt = infer_type(c, r);
   /* an Array subclass's object answers a new Array for `to_a` and
      `entries`, as a Hash's and a Range's do, where no method of the
@@ -28670,7 +28675,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
          has no rule and lands on poly, which then boxes the return of a
          `return x if cond; raise` guard method and everything downstream
          of its callers. Same rule the branch arms got for raise. */
-      else if (cplan_kernel_diverges(c, last, -1, -1))
+      else if (cplan_diverges(c, last, -1, -1))
         tail_unreachable = 1;
     }
   }

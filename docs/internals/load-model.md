@@ -954,9 +954,13 @@ tables are a list on a receiver that is neither a
 constant nor an object (a module value in a variable), and a `respond_to?` or `method_defined?` of a
 program that defines `respond_to_missing?`, whose answers a body's
 version a reader names keeps from the start on either side (`lr_late_asked`:
-the instance side's presence readers, the class side's too with its lists and
-a Method's maker; reading the cells there, with `respond_to_missing?` as the else, removes it): the def is listed, and answers
-`respond_to?`, before it runs. A receiverless or `self.` list in a class body
+the instance side's presence readers; on the class side the table readers that
+report class methods, with its lists, and a Method's maker, not an instance
+side's `method_defined?` kin; none on a reopened builtin's class side whose own
+singleton method answers the name ahead of the def (`lr_builtin_singleton_ends`),
+where the reader finds that method before the def as after it; reading the cells
+there, with `respond_to_missing?` as the else, removes it): the def is listed,
+and answers `respond_to?`, before it runs. A receiverless or `self.` list in a class body
 or class method, or in a plain block, lambda or proc in either, reads the cells of the class, and of the classes below it
 where the method takes its receiving class (`cplan_self_list_classes`); one in a module's body or class method, in a
 `class << self` body, or in a block that rebinds self (`instance_eval`, `class_eval`, `class_exec`: `self_class_body`

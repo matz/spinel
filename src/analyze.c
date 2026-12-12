@@ -14636,7 +14636,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
         if (!cn) break;
         int cb = nt_ref(nt, call, "block"), cac = 0;
         { int ar = nt_ref(nt, call, "arguments"); if (ar >= 0) nt_arr(nt, ar, "arguments", &cac); }
-        if (sp_streq(cn, "each")) {
+        if (sp_streq(cn, "each") || (sp_streq(cn, "each_with_index") && cb >= 0)) {
           fuses = cb >= 0 && nt_kind(nt, cb) == NK_BlockNode && cac == 0 && up != id;
           break;
         }
@@ -20246,9 +20246,15 @@ static int oa_boxed_class_of(Compiler *c, int node) {
   if (!s || s->all || s->os) return -1;
   int builtin = s->bv || cls_bk_any(s);
   if (s->n == 0) return builtin ? -2 : -1;
-  if (builtin) return -1;
+  /* Several classes of the program, or a Class object, can never be the
+     one class of a pointer array, whatever builtin the value may also be:
+     left neutral, a box that may be a builtin as well as an Ok or an Ng
+     let a push of Skip narrow the array to Skip, and the Ok and the Ng
+     pushed into it were read as Skips. */
   int k = cls_set_next(s, -1);
-  return s->n == 1 && k < c->nclasses ? k : -2;
+  if (s->n != 1 || k >= c->nclasses) return -2;
+  if (builtin) return -1;
+  return k;
 }
 /* the single user-object class of a node's value, a nested scalar-array
    sentinel, or -1 if neither a lone object nor a lone scalar array. */
@@ -26840,10 +26846,11 @@ static int narrow_object_arrays(Compiler *c) {
    This removes per-iteration boxing from hot loops where a value picks up the
    poly type from a single poly source (e.g. optcarrot's render_pixel `pixel`,
    which is `sprite[2]` -- a poly-array element -- on one branch but is only ever
-   used `% 4`, `==`, and as `@output_color[pixel]`). Requiring at least one index
-   use proves the value is genuinely an integer, so coercing a poly source is
-   sound -- unless a Range can reach the slot (range_held), which indexes
-   too and takes the slice. Strictly conservative: any non-int use, op-assign, or non-int/poly
+   used `% 4`, `==`, and as `@output_color[pixel]`). An index use is not
+   proof of an Integer by itself: a Range indexes too and takes the slice
+   (range_held), and an object with #to_int, a Float or a Rational index as
+   well, so a write that may hold any of those (value_may_be_non_int) keeps
+   the local boxed. Strictly conservative: any non-int use, op-assign, or non-int/poly
    write source leaves it TY_POLY. */
 /* Arithmetic/bitwise operators only -- NOT comparisons (`==`/`<`/`<=>`...),
    which are polymorphic (a string compares with `==` too), so a comparison
@@ -26918,6 +26925,10 @@ static void narrow_poly_int_locals(Compiler *c) {
              one whose facts admit a Range (an element of a mixed Array)
              is no Integer, as a range_held slot's is not */
           else if (vt == TY_POLY && index_may_be_range(c, v)) ok = 0;
+          /* nor one that may hold another kind: an index converts an
+             object through its #to_int, truncates a Float and refuses a
+             String, and arithmetic beside it sees the value itself */
+          else if (vt == TY_POLY && value_may_be_non_int(c, v)) ok = 0;
         }
       }
       if (!ok || !saw_write) continue;
@@ -31797,7 +31808,7 @@ static int narrow_params_from_arrays(Compiler *c) {
    quiet method then reads freed memory. The program-wide answer is
    deliberately coarse: such programs keep the copy. */
 static int an_ruby_runs_unseen(Compiler *c) {
-  if (c->n_ffi_callbacks > 0) return 1;
+  if (c->has_active_ffi_callback) return 1;
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int recv = nt_ref(nt, n, "receiver");
@@ -37126,8 +37137,8 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->reach & VPR_TRUTHY) return 0;
   if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP) return 1;
   if (leaf->kind == VPK_JUMP || leaf->node == w->root) return 0;
-  /* (an arm that raises gives no value: cplan_kernel_diverges) */
-  if (cplan_kernel_diverges(w->c, leaf->node, -1, -1)) return 0;
+  /* (an arm that raises gives no value: cplan_diverges) */
+  if (cplan_diverges(w->c, leaf->node, -1, -1)) return 0;
   if (leaf->parent >= 0 && nt_is_logical_op_kind(nt_kind(w->c->nt, leaf->parent)) &&
       ty_is_nil_or_void(nn_node_type(w->c, leaf->node))) return 1;
   return nullable_int_value(w->c, leaf->node);
@@ -41454,6 +41465,29 @@ static int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
     if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
   return 0;
 }
+/* Is the splat call `id` of `name` one a method of the program's own of
+   the name may take with counts other than the builtin's l..h? Its splat
+   call reaches such a method as before, rather than the builtin's arms. A
+   method of exactly the builtin's counts (Pathname#directory? beside
+   File::Stat's) takes the same arms, each count reaching whichever method
+   the receiver has, and a delegator's forward of the name to the same name
+   (`def_delegators :@stat, :directory?`) hands its list on to what it
+   reaches, whose counts decide. */
+static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
+  const NodeTable *nt = c->nt;
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
+    if (s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
+    int req = 0;
+    for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0) req++;
+    if (req != l || s->nparams != h) return 1;
+  }
+  return 0;
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -41468,9 +41502,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      (desugar_dynamic_send's dsend_kernel_else), reaches no method of the program's whatever it defines) */
   int kfn = nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "kernel_recv", 0);
   int sub = kfn || splat_recv_is_builtin_subclass(c, id, name);
-  for (int si = 0; !sub && si < c->nscopes; si++)
-    if (c->scopes[si].name && sp_streq(c->scopes[si].name, name) &&
-        !splat_builtin_ctor_other_cnew(c, &c->scopes[si], id)) return 0;
   /* ...nor a reader it declares of the name */
   if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
@@ -41485,6 +41516,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      the C call took the Array for the tag */
   if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
+    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -41492,6 +41524,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
     if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -41500,6 +41533,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
   if (!builtin_name_arity_span(name, 0, &l, &h) || h < 0 || h > l + 3) return 0;
+  if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
   return 1;
@@ -42727,6 +42761,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
       if (splat_builtin_ctor_other_cnew(c, s, id)) continue;
+      /* (a delegator's forward to the same name of a name only the tables
+         give counts for: what it reaches decides, splat_builtin_spec_range) */
+      if (spec && s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
       if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of
@@ -49444,6 +49481,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* `m(&nil)` is the blockless call */
   lower_run(c, &lc, LW_NIL_BLOCK_ARG);
   lower_run(c, &lc, LW_GUARDED_INCLUDE);            /* include M unless include?(M) -> include M */
+  lower_run(c, &lc, LW_CONST_LOCAL_MIXIN);          /* m = M; include m -> m = M; include M */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
@@ -53060,6 +53098,7 @@ static void an_phase_procs(Compiler *c) {
      are dead code; skipping them avoids type-checking uninvoked methods
      (e.g. a never-called method with an uninferrable param). */
   AN_STEP_V("compute_reachable", compute_reachable(c, 1));
+  ffi_check_active_callbacks(c);
   /* a module method named by Mod.instance_method(:m) is referenced directly */
   unmark_referenced_module_sources(c);
   /* Which exact cls_ids can appear at runtime -- lets the poly-dispatch switch
@@ -57149,6 +57188,7 @@ void analyze_program(Compiler *c) {
   /* once more on the settled types, which tell a builtin receiver's call
      from a program method's (cr_recv_builtin_value) */
   AN_STEP_V("compute_reachable", compute_reachable(c, 2));
+  ffi_check_active_callbacks(c);
   mark_warn_uplevel(c);
   /* the cells the reached code reads, now that no entry is made or reached anew */
   AN_STEP_V("ver_cells_settle", ver_cells_settle(c));

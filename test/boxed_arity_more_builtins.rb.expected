@@ -1,0 +1,56 @@
+[:time_year1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:time_round2, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:rat_round3, ArgumentError, "wrong number of arguments (given 3, expected 0..1)"]
+[:rat_numerator1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:cpx_real1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:cpx_rect1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:re_source1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:re_match0, ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[:md_pre1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:md_captures1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:en_next1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:en_size1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:me_arity1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:me_owner1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:pr_arity1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:pr_lambda1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:q_empty1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:q_length1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:mu_locked1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:q_push0, ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[:q_push2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:q_push2_log, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:a, :b]
+[:q_shovel0, ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[:q_enq0, ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[:sq_push0, ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[:sq_enq3, ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[:sr_first2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:fr_exclude1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:ir_last2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:sym_year1, NoMethodError]
+1970
+1970
+(3/10)
+1
+1
+[1, 2]
+"a(b)"
+""
+["b"]
+1
+2
+2
+Object
+1
+false
+true
+0
+false
+["a", "b"]
+false
+1
+1
+2
+2
+[2, 3]

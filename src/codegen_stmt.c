@@ -21186,6 +21186,15 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     buf_puts(b, ");\n");
     return 1;
   }
+  /* `$~ = v`: nil clears the match registers, a MatchData loads them, another class raises */
+  if (ty_k == NK_GlobalVariableWriteNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "$~")) {
+    int v = nt_ref(nt, id, "value");
+    emit_indent(b, indent);
+    buf_puts(b, "sp_re_assign_last_match(");
+    if (v >= 0) emit_boxed(c, v, b); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ");\n");
+    return 1;
+  }
   /* `$/ = s`: the default line separator (sp_rs) the readers and chomp
      take; nil or a String, another class raises */
   /* `$-i = s` (-i): ARGF's in-place edit, the backup suffix (sp_argf_inplace) */

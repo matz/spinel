@@ -110,6 +110,8 @@ typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *type
   /* A fold has up to three parameters. Its first type is kind. */
   int fold;
   TyKind second, third, accumulator;
+  struct ArmInput { int read; TyKind type; } *inputs;
+  int ninputs;
 } ArmFact;
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
@@ -1696,7 +1698,7 @@ typedef struct {
 } FoldBinding;
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
-const ArmFact *fold_fact_find(const Compiler *c, int block, const FoldBinding *binding);
+const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *binding);
 typedef struct {
   TyKind acc;
   int empty_array, empty_hash, boxed_string;

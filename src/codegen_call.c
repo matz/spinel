@@ -1638,6 +1638,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          sp_streq(n, "Time") || sp_streq(n, "Range") ||
          sp_streq(n, "Array") || sp_streq(n, "Hash") ||
          sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
+         sp_streq(n, "MatchData") ||
          /* an IO or socket reopening: its instances are the runtime's handles */
          io_family_class(c, k) ||
          /* a builtin exception's reopening: its instances are the runtime's */
@@ -2060,10 +2061,12 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
                     "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)) ? %d : ", tv, tv, tv, tv, ri);
     }
     else if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
-    /* a boxed thread / fiber is a handle box naming the builtin, like a Time's */
+    /* a boxed thread / fiber / matchdata is a handle box naming the builtin, like a Time's */
     { int thi = poly_key_reopen(c, CORE_THREAD, pick_name), fbi = poly_key_reopen(c, CORE_FIBER, pick_name);
+      int mdi = poly_key_reopen(c, CORE_MATCHDATA, pick_name);
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }
-      if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); } }
+      if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
+      if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); } }
     /* a boxed array / hash of any element kind is its reopen's; the box's
        cls_id names the container kind, which the runtime's predicates read */
     if (ai >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) ? %d : ", tv, tv, ai); }
@@ -20314,9 +20317,10 @@ static void emit_cmp_derived_eq(Compiler *c, int id, int recv, int arg, int ecid
    defines `==` (or `!=`) answers by it, which need not be a Boolean
    (`def ==(o) = nil`). */
 static int poly_nil_eq_is_users(Compiler *c, int id, int eq) {
+  int md = comp_core_class(c, CORE_MATCHDATA);
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    if (ci->is_native_class || (!ci->instantiated && k != md) || comp_class_is_module(c, ci)) continue;
     if (cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0) return 1;
     if (!eq && cplan_implied_target(c, id, -1, k, "!=", 0, NULL) >= 0) return 1;
   }
@@ -20659,6 +20663,42 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       emit_timesub_ne(c, recv, argv[0], b);
       return 1;
     }
+    /* When MatchData reopens == or != (e.g. `self == nil`, `self != {a: 1}`,
+       or safe-nav `m&.==(x)`), let emit_call_reopen_arms run the reopened
+       method (or negate MatchData#== for !=, via its proc form if it yields)
+       ahead of the nil, hash, array, and boxed folds. */
+    if (recv >= 0 && rt == TY_MATCHDATA && !cplan_builtin_call(c, id)) {
+      int mci = comp_core_class(c, CORE_MATCHDATA);
+      if (mci >= 0) {
+        int mdmi = call_target(c, id, mci, name, 0, NULL);
+        if (mdmi >= 0 && !cplan_reopen_runs_builtin(c, id, mdmi)) return 0;
+        if (!eq) {
+          int eqmi = call_target(c, id, mci, "==", 0, NULL);
+          if (eqmi >= 0 && !cplan_reopen_runs_builtin(c, id, eqmi)) {
+            int fn = scope_unspliced_fn(c, eqmi);
+            if (fn >= 0) {
+              Scope *um = &c->scopes[fn];
+              int uretb = (um->ret == TY_BOOL);
+              Buf cb = {0};
+              buf_printf(&cb, "%s(", mc_method(c, um));
+              int open = emit_reopen_recv_args(c, id, fn, recv, repr_self_boxed(c, fn), NULL, 0, &cb);
+              emit_callee_block_arg(c, id, um, &cb);
+              buf_puts(&cb, open ? "); })" : ")");
+              buf_puts(b, "(!");
+              if (uretb) buf_puts(b, cb.p);
+              else {
+                buf_puts(b, "sp_poly_truthy(");
+                emit_boxed_ret_call(c, um, cb.p, b);
+                buf_puts(b, ")");
+              }
+              buf_puts(b, ")");
+              free(cb.p);
+              return 1;
+            }
+          }
+        }
+      }
+    }
     if (a_nil || r_nil || a_niltyped || r_niltyped) {
       int other = (a_nil || a_niltyped) ? recv : argv[0];
       Repr otr = repr_of(c, other);
@@ -20931,6 +20971,19 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       /* (a != of the program's own, in the class or under it, is the method to call, not =='s opposite) */
       if (call_target(c, id, ty_object_class(rt), "!=", 0, NULL) >= 0) below_eq = 0;
       for (int q = 0; q < nd && below_eq; q++) if (call_target(c, id, ds[q], "!=", CT_OWN, NULL) >= 0) below_eq = 0;
+    }
+    /* A builtin_only == / != on MatchData (super in a prepended module or an
+       alias of the builtin) runs sp_MatchData_eq directly even for a boxed
+       operand, avoiding re-entry into MatchData's reopened hook. */
+    if (recv >= 0 && rt == TY_MATCHDATA && a0r.kind == RK_BOXED && cplan_builtin_call(c, id)) {
+      int tm = ++g_tmp, ta = ++g_tmp;
+      buf_printf(b, "({ sp_MatchData *_t%d = ", tm); emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tm, ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; (sp_bool)%s(_t%d == NULL ? _t%d.tag == SP_TAG_NIL : "
+                    "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && "
+                    "sp_MatchData_eq(_t%d, (sp_MatchData *)_t%d.v.p))); })",
+                 eq ? "" : "!", tm, ta, ta, ta, tm, ta);
+      return 1;
     }
     if (rr.kind == RK_BOXED || a0r.kind == RK_BOXED || below_eq ||
         (eq && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) && repr_of(c, id).kind == RK_BOXED &&
@@ -21297,7 +21350,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       else emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
       return 1;
     }
-    /* MatchData#== : structural equality with another MatchData, else false (#2529) */
+    /* MatchData#== : structural equality with another MatchData, else false (#2529). */
     if (recv >= 0 && rt == TY_MATCHDATA) {
       if (a0 == TY_MATCHDATA) {
         buf_printf(b, "(%ssp_MatchData_eq(", eq ? "" : "!"); emit_expr(c, recv, b);
@@ -34573,7 +34626,8 @@ void emit_call(Compiler *c, int id, Buf *b) {
      boxed dispatch checks each class's before its switch. */
   int nrv = nt_ref(c->nt, id, "receiver");
   if (nrv >= 0 && g_n_argov < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
-      (cplan_nil_scalar_reach(c, id) || cplan_subclass_vis_differs(c, id))) {
+      !(id != g_brk_skip_id && call_breaks(c, id)) &&
+      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }
@@ -38689,6 +38743,7 @@ static int reopen_pf_raw_self(Compiler *c, int ci) {
          ci == comp_core_class(c, CORE_SYMBOL) || ci == comp_core_class(c, CORE_FIBER) ||
          ci == comp_core_class(c, CORE_THREAD) || ci == comp_core_class(c, CORE_NILCLASS) ||
          (ci == comp_core_class(c, CORE_RANGE) && !g_range_self_boxed) || ci == comp_core_class(c, CORE_TIME) ||
+         ci == comp_core_class(c, CORE_MATCHDATA) ||
          ci == comp_core_class(c, CORE_TRUECLASS) || ci == comp_core_class(c, CORE_FALSECLASS);
 }
 /* Does the load record put the include of the module `mi` is a copy from
@@ -38816,6 +38871,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
      refused here rather than named and left to the C compiler. */
   int pci = c->scopes[mi].class_id;
   if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
+      pci != comp_core_class(c, CORE_MATCHDATA) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
   int cblk = nt_ref(nt, id, "block") >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
@@ -39731,8 +39787,11 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   {
     NodeKind rvty0_k = nt_kind(nt, recv);
     int recv_is_tilde =
+        !nt_safe_nav(nt, id) &&
         (rvty0_k == NK_GlobalVariableReadNode || rvty0_k == NK_BackReferenceReadNode) &&
-        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "$~");
+        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "$~") &&
+        (cplan_builtin_call(c, id) || comp_core_class(c, CORE_MATCHDATA) < 0 ||
+         call_target(c, id, comp_core_class(c, CORE_MATCHDATA), name, 0, NULL) < 0);
     /* a Symbol or String key names a capture group, so resolve it through the
        MatchData face instead of coercing the key to an index (#3601) */
     if (recv_is_tilde && sp_streq(name, "[]") && argc == 1 &&

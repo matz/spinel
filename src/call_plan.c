@@ -445,6 +445,7 @@ static int cplan_reopen_class(TyKind rt) {
   case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
+  case TY_MATCHDATA:
     return core_of_type(rt);
   /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
   case TY_STR_RANGE: case TY_FLOAT_RANGE:
@@ -2737,7 +2738,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     }
   }
   int rc = cplan_reopen_class(rt);
-  if (rc >= 0) {
+  if (rc >= 0 && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt)) {
     int ci = comp_core_class(c, rc);
     int mi = ci >= 0 ? call_target(c, id, ci, rname, 0, NULL) : -1;
     /* (a String reopening's yielding method of a name,
@@ -2769,7 +2770,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   /* (not a String, Integer or Float that may be nil, where NilClass has the
      name too: the boxed dispatch, cplan_poly_sub, picks by the value) */
   /* (a singleton accessor of a class answers its name ahead of the top level's def: it is no scope) */
-  if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) && !cplan_nil_scalar_reach(c, id))
+  if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) &&
+      !cplan_nil_scalar_reach(c, id) && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt))
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
 }
 
@@ -10282,8 +10284,11 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   if (!c->has_arysub && !c->has_record && !is_aref_name(nt_str(c->nt, id, "name"))) return CVC_NONE;
   int recv = nt_ref(c->nt, id, "receiver");
   /* a `[]` on any other type than a Class is an index: the cheap answer for
-     most `[]`, ahead of the shape's receiver walks */
-  if (recv < 0 || (is_aref_name(nt_str(c->nt, id, "name")) && infer_type(c, recv) != TY_CLASS)) return CVC_NONE;
+     most `[]`, ahead of the shape's receiver walks. Once types are sealed
+     read the current view (comp_ntype) rather than re-inferring, which would
+     overwrite an active view_push on recv (e.g. emit_call_reboxed). */
+  if (recv < 0 || (is_aref_name(nt_str(c->nt, id, "name")) &&
+                   (c->repr_sealed ? comp_ntype(c, recv) : infer_type(c, recv)) != TY_CLASS)) return CVC_NONE;
   CvCtor f = cplan_cv_ctor_shape(c, id);
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
@@ -18771,6 +18776,24 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   return k < 0 || call_target(c, id, k, name, 0, NULL) < 0;
 }
 
+int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || cplan_builtin_call(c, id)) return 0;
+  if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || rt != TY_MATCHDATA) return 0;
+  int mci = comp_core_class(c, CORE_MATCHDATA);
+  if (mci < 0) return 0;
+  int mi = call_target(c, id, mci, name, 0, NULL);
+  if (mi < 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) mi = call_target(c, id, mci, "==", 0, NULL);
+  return mi >= 0 && !cplan_reopen_runs_builtin(c, id, mi);
+}
+int cplan_matchdata_reopen_boxed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  return cplan_matchdata_reopen_boxed_rt(c, id, cplan_call_name(nt, id), recv, comp_ntype(c, recv));
+}
+
 /* See call_plan.h. */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
@@ -18834,7 +18857,7 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
   if (!name || recv < 0) return cpoly_keep(c, sp);
-  if (cplan_nil_scalar_reach(c, id) || cplan_subclass_vis_differs(c, id)) {
+  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id)) {
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
     return cpoly_keep(c, sp);
   }
@@ -23410,7 +23433,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       if (comp_class_is_module(c, &c->classes[k])) continue;
       const char *kn = c->classes[k].name;
       int breopen = kn && is_builtin_reopen(kn);
-      if (breopen && !is_range_or_time_class(kn) && !(is_string_class_name(kn) && sp_streq(op, "<<"))) continue;
+      if (breopen && !is_range_or_time_class(kn) && !sp_streq(kn, "MatchData") && !(is_string_class_name(kn) && sp_streq(op, "<<"))) continue;
       int nv = hook_versions(c, k, op, vs, VER_MAX_ARMS);
       if (nv < 1) continue;
       int ns = elab_instance_span(c, k, op, ds, VER_MAX_ARMS);

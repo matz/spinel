@@ -5575,8 +5575,8 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
         !nt_pass_flag(nt, recv, NT_PF_SCLASS_VALUE) &&
         is_builtin_reopen(c->classes[g_emitting_class_id].name)) {
       const char *ecn = c->classes[g_emitting_class_id].name;
-      /* an IO reopening's self is the sp_File handle, an Enumerator's the sp_Enumerator */
-      if (!sp_streq(ecn, "TrueClass") && !sp_streq(ecn, "FalseClass") && !io_family_class(c, g_emitting_class_id) && !sp_streq(ecn, "Enumerator"))
+      /* an IO reopening's self is the sp_File handle, an Enumerator's the sp_Enumerator, a MatchData's the sp_MatchData */
+      if (!sp_streq(ecn, "TrueClass") && !sp_streq(ecn, "FalseClass") && !io_family_class(c, g_emitting_class_id) && !sp_streq(ecn, "Enumerator") && !sp_streq(ecn, "MatchData"))
         rt = TY_POLY;
     }
     /* self in the program's String is any String or String subclass instance:
@@ -7911,7 +7911,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_STRING: case TY_INT:
     case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
     case TY_TIME: case TY_THREAD: case TY_FIBER:
-    case TY_ENUMERATOR: case TY_IO: case TY_CLASS:
+    case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
       oc_cn = core_of_type(rt); break;
     /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
     case TY_STR_RANGE: case TY_FLOAT_RANGE:

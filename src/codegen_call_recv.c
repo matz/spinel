@@ -15043,7 +15043,10 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
      (nil) on a miss; the NULL-aware string output operators render that. */
   /* StringScanner dispatch: native-bound (packages/strscan); no arms here. */
   /* MatchData instance methods (sp_MatchData *, nullable on no-match). */
-  if (recv >= 0 && rt == TY_MATCHDATA) {
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_MATCHDATA) {
+    /* a method the program defines on MatchData answers first (for `self`
+       inside MatchData or inside safe-navigation's non-NULL branch) */
+    if (!g_arm.builtin_arm && emit_call_reopen_arms(c, id, b, nt, name, recv, TY_MATCHDATA)) return 1;
     Buf rs = expr_buf(c, recv);
     const char *r = rs.p ? rs.p : "";
     /* the plain readers: builtin-op rows (builtin_ops.c) */
@@ -15088,9 +15091,20 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
     }
     /* MatchData#=== is Object's: == (structural, above); #equal? is identity */
     else if ((sp_streq(name, "===") || sp_streq(name, "equal?")) && argc == 1) {
-      Buf as = expr_buf(c, argv[0]);
-      emit_native_object_protocol_text(c, name, TY_MATCHDATA, r, repr_as_ty(c, argv[0]), as.p ? as.p : "0", b);
-      free(as.p);
+      if (!g_arm.builtin_arm && !cplan_builtin_call(c, id) && sp_streq(name, "===") &&
+          comp_core_class(c, CORE_MATCHDATA) >= 0 &&
+          call_target(c, id, comp_core_class(c, CORE_MATCHDATA), "==", 0, NULL) >= 0) {
+        int tm = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(%s), SP_BUILTIN_MATCHDATA); "
+                      "SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, ", tm, r, tm, tm);
+        emit_boxed(c, argv[0], b);
+        buf_puts(b, "); })");
+      }
+      else {
+        Buf as = expr_buf(c, argv[0]);
+        emit_native_object_protocol_text(c, name, TY_MATCHDATA, r, repr_as_ty(c, argv[0]), as.p ? as.p : "0", b);
+        free(as.p);
+      }
     }
     /* named_captures(symbolize_names: true): symbol keys (#2530) */
     else if (sp_streq(name, "named_captures") && argc == 1) {
@@ -22072,6 +22086,15 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   free(ct.p);
 }
 
+int matchdata_reopen_defines_op(Compiler *c, int id, const char *name) {
+  int mci = comp_core_class(c, CORE_MATCHDATA);
+  if (mci < 0 || !name) return 0;
+  if (call_target(c, id, mci, name, 0, NULL) >= 0) return 1;
+  if ((sp_streq(name, "!=") || sp_streq(name, "===")) &&
+      call_target(c, id, mci, "==", 0, NULL) >= 0) return 1;
+  return 0;
+}
+
 int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -22085,6 +22108,7 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
   /* a rescued value is typed TY_EXCEPTION, not as its user class: a user
      exception subclass defining the method keeps it */
   if (rt == TY_EXCEPTION && exc_subclass_defines(c, name)) return 0;
+  if (rt == TY_MATCHDATA && !cplan_builtin_call(c, id) && matchdata_reopen_defines_op(c, id, name)) return 0;
   Buf rs = expr_buf(c, recv);
   Buf as; memset(&as, 0, sizeof as);
   if (argc == 1) as = expr_buf(c, argv[0]);
@@ -22098,6 +22122,16 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
    same way there as an explicit `===` does (subj_ref is the subject's temp). */
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b) {
   TyKind ct = repr_as_ty(c, cond);
+  if (ct == TY_MATCHDATA && matchdata_reopen_defines_op(c, cond, "===")) {
+    int tc = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tc);
+    emit_boxed(c, cond, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, ", tc, tc);
+    if (subj_t == TY_REGEX) buf_printf(b, "sp_box_regexp(%s)", subj_ref);
+    else emit_boxed_text(c, subj_t, subj_ref, b);
+    buf_puts(b, "); })");
+    return 1;
+  }
   if (!ty_object_protocol_answers(ct, subj_t, "===", 1)) return 0;
   if (ct == TY_EXCEPTION && exc_subclass_defines(c, "===")) return 0;
   Buf cs = expr_buf(c, cond);

@@ -3956,12 +3956,15 @@ static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
 /* (every plan an_reopen_head_call answers binds a method of a root class, of
    Enumerator or a top-level def: a name none of them answers asks no plan) */
 static int reopen_head_name_answered(Compiler *c, const char *name, TyKind hrt) {
-  static const int slots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_NILCLASS, CORE_NUMERIC, CORE_ENUMERATOR };
+  static const int slots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_NILCLASS, CORE_NUMERIC, CORE_ENUMERATOR, CORE_MATCHDATA };
   if (!name) return 1;
   for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
     if (slots[i] == CORE_ENUMERATOR && hrt != TY_ENUMERATOR) continue;
+    if (slots[i] == CORE_MATCHDATA && hrt != TY_MATCHDATA) continue;
     int ci = comp_core_class(c, slots[i]);
-    if (ci >= 0 && (call_target(c, -1, ci, name, 0, NULL) >= 0 || call_target(c, -1, ci, "method_missing", 0, NULL) >= 0)) return 1;
+    if (ci >= 0 && (call_target(c, -1, ci, name, 0, NULL) >= 0 || call_target(c, -1, ci, "method_missing", 0, NULL) >= 0 ||
+                    (slots[i] == CORE_MATCHDATA && (sp_streq(name, "!=") || sp_streq(name, "===")) &&
+                     call_target(c, -1, ci, "==", 0, NULL) >= 0))) return 1;
   }
   if (an_scopes_named_top_def(c, name) >= 0) return 1;
   int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
@@ -3970,7 +3973,12 @@ static int reopen_head_name_answered(Compiler *c, const char *name, TyKind hrt) 
 static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   TyKind hrt = infer_type(c, recv);
   if (an_builtin_only || ty_is_untyped(hrt) || cplan_builtin_call(c, id)) return 0;
-  if (!reopen_head_name_answered(c, nt_str(c->nt, id, "name"), hrt)) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  if (!reopen_head_name_answered(c, name, hrt)) return 0;
+  if (cplan_matchdata_reopen_boxed_rt(c, id, name, recv, hrt)) {
+    *out = TY_POLY;
+    return 1;
+  }
   const CallPlan p = cplan_user_fresh(c, id);
   /* (every answer below is a method the plan binds: with none, the closed
      ask is not made, the walk of the receiver's roots it takes for each
@@ -3978,7 +3986,10 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   if (p.mi < 0) return 0;
   /* (a method closed to the call binds none: the call raises) */
   if (cplan_root_closed(c, id, NULL) >= 0) return 0;
-  if (p.mi >= 0 && p.via == UC_REOPEN && hrt == TY_ENUMERATOR) *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+  if (p.mi >= 0 && p.via == UC_REOPEN && (hrt == TY_ENUMERATOR || hrt == TY_MATCHDATA)) {
+    *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+    if (!c->an.infer_ignore_brk && call_breaks(c, id)) *out = TY_POLY;
+  }
   else if (p.mi >= 0 && p.owner_ci == comp_core_class(c, CORE_OBJECT) && cplan_nil_scalar_boxed(c, id, nt_str(c->nt, id, "name"), recv, hrt)) {
     an_user_call_record(c, id, p.mi, UC_REOPEN, p.owner_ci);   /* (typed boxed below, but bound) */
     return 0;
@@ -8803,7 +8814,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_STRING: case TY_INT: case TY_FLOAT:
     case TY_SYMBOL: case TY_RANGE: case TY_TIME:
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
-    case TY_RANDOM: case TY_IO: case TY_CLASS:
+    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
       oc_cn = core_of_type(rt); break;
     case TY_STR_RANGE: case TY_FLOAT_RANGE:
       if (g_range_self_boxed) oc_cn = CORE_RANGE;
@@ -11740,12 +11751,16 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
 
   /* $~'s MatchData face over the match registers (codegen reads the same
-     backing the back-references use): nullable strings. */
-  if (recv >= 0 && nt_type(nt, recv) &&
+     backing the back-references use): nullable strings, unless MatchData
+     reopens the method (or safe navigation checks nil first). */
+  if (recv >= 0 && !nt_safe_nav(nt, id) && nt_type(nt, recv) &&
       (nt_kind(nt, recv) == NK_GlobalVariableReadNode ||
        nt_kind(nt, recv) == NK_BackReferenceReadNode) &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "$~") &&
-      (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")))
+      (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")) &&
+      (bonly || cplan_builtin_call(c, id) ||
+       comp_core_class(c, CORE_MATCHDATA) < 0 ||
+       call_target(c, id, comp_core_class(c, CORE_MATCHDATA), name, 0, NULL) < 0))
     return TY_STRING;
 
   /* A block with a top-level `break <v>` makes this call return <v>, so its
@@ -13350,6 +13365,7 @@ TyKind infer_builtin_self(Compiler *c, int self_cls) {
   /* an Enumerator reopen's method is called on the runtime's Enumerator,
      and the C function takes it so (mc_reopen_cls) */
   if (sp_streq(cn, "Enumerator")) return TY_ENUMERATOR;
+  if (sp_streq(cn, "MatchData"))  return TY_MATCHDATA;
   TyKind bk = builtin_value_kind(cn);
   /* (File, IO and the sockets only at the top level: `M::File` is the
      program's own class) */

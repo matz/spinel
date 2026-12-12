@@ -453,7 +453,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
       unsupported(c, arg, "print argument");
   }
 }
-static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
+static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_p(", b, indent)) return;
   Repr tr = repr_of(c, arg);
@@ -615,8 +615,90 @@ static void emit_p_one(Compiler *c, int arg, Buf *b, int indent) {
     return;
   }
   else if (t == TY_MATCHDATA) {
-    /* p and inspect coincide for MatchData; nil (NULL) prints nil */
+    /* p and inspect coincide for MatchData; nil (NULL) prints nil,
+       unless MatchData or NilClass reopens inspect. */
     int tm2 = ++g_tmp;
+    int mci = comp_core_class(c, CORE_MATCHDATA);
+    int mmi = mci >= 0 ? cplan_implied_target(c, call_id, arg, mci, "inspect", 0, NULL) : -1;
+    int nci = comp_core_class(c, CORE_NILCLASS);
+    int nmi = nci >= 0 ? cplan_implied_target(c, call_id, arg, nci, "inspect", 0, NULL) : -1;
+    int emi = (mmi >= 0 && c->scopes[mmi].reachable) ? scope_unspliced_fn(c, mmi) : -1;
+    int eni = (nmi >= 0 && c->scopes[nmi].reachable) ? scope_unspliced_fn(c, nmi) : -1;
+    if (emi >= 0 || eni >= 0) {
+      Buf md_pre = {0}, md_expr = {0}, nil_pre = {0}, nil_expr = {0};
+      if (emi >= 0) {
+        const Scope *ms = &c->scopes[emi];
+        if (ms->nrequired > 0) {
+          int mx = (ms->rest_idx >= 0 || ms->kwrest_idx >= 0) ? -1 : ms->nparams;
+          buf_printf(&md_expr, "(sp_raise_arity(0, %d, %d, NULL), \"\")", ms->nrequired, mx);
+        }
+        else {
+          char md_self[64];
+          if (repr_self_boxed(c, emi)) snprintf(md_self, sizeof md_self, "sp_box_obj(_t%d, SP_BUILTIN_MATCHDATA)", tm2);
+          else snprintf(md_self, sizeof md_self, "_t%d", tm2);
+          Buf cb = {0};
+          CgPre sv_pre = cg_pre_enter(&md_pre, indent + 1);
+          buf_printf(&cb, "%s(%s", mc_method(c, ms), md_self);
+          ArmDflt sv_arm = arm_dflt_enter(md_self, ms);
+          emit_args_filled(c, emi, -1, ", ", &cb);
+          arm_dflt_leave(sv_arm);
+          if (ms->blk_param && ms->blk_param[0] && !ms->yields) buf_puts(&cb, ", NULL");
+          buf_puts(&cb, ")");
+          if (method_is_void(ms)) buf_printf(&md_expr, "(%s, \"\")", cb.p);
+          else if (repr_method_ret_ty(ms) == TY_STRING) buf_printf(&md_expr, "SP_STR_B(%s)", cb.p);
+          else {
+            buf_puts(&md_expr, "sp_poly_to_s(");
+            emit_boxed_ret_call(c, ms, cb.p, &md_expr);
+            buf_puts(&md_expr, ")");
+          }
+          cg_pre_leave(sv_pre);
+          free(cb.p);
+        }
+      }
+      else buf_printf(&md_expr, "sp_MatchData_inspect(_t%d)", tm2);
+      if (eni >= 0) {
+        const Scope *ns = &c->scopes[eni];
+        if (ns->nrequired > 0) {
+          int mx = (ns->rest_idx >= 0 || ns->kwrest_idx >= 0) ? -1 : ns->nparams;
+          buf_printf(&nil_expr, "(sp_raise_arity(0, %d, %d, NULL), \"\")", ns->nrequired, mx);
+        }
+        else {
+          const char *nil_self = repr_self_boxed(c, eni) ? "sp_box_nil()" : "0";
+          Buf cb = {0};
+          CgPre sv_pre = cg_pre_enter(&nil_pre, indent + 1);
+          buf_printf(&cb, "%s(%s", mc_method(c, ns), nil_self);
+          ArmDflt sv_arm = arm_dflt_enter(nil_self, ns);
+          emit_args_filled(c, eni, -1, ", ", &cb);
+          arm_dflt_leave(sv_arm);
+          if (ns->blk_param && ns->blk_param[0] && !ns->yields) buf_puts(&cb, ", NULL");
+          buf_puts(&cb, ")");
+          if (method_is_void(ns)) buf_printf(&nil_expr, "(%s, \"\")", cb.p);
+          else if (repr_method_ret_ty(ns) == TY_STRING) buf_printf(&nil_expr, "SP_STR_B(%s)", cb.p);
+          else {
+            buf_puts(&nil_expr, "sp_poly_to_s(");
+            emit_boxed_ret_call(c, ns, cb.p, &nil_expr);
+            buf_puts(&nil_expr, ")");
+          }
+          cg_pre_leave(sv_pre);
+          free(cb.p);
+        }
+      }
+      else buf_puts(&nil_expr, "SPL(\"nil\")");
+      buf_printf(b, "{ sp_MatchData *_t%d = ", tm2); emit_expr(c, arg, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); if (_t%d) {\n", tm2, tm2);
+      if (md_pre.p && md_pre.len) buf_puts(b, md_pre.p);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_p_line(%s);\n", md_expr.p);
+      emit_indent(b, indent);
+      buf_puts(b, "} else {\n");
+      if (nil_pre.p && nil_pre.len) buf_puts(b, nil_pre.p);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_p_line(%s);\n", nil_expr.p);
+      emit_indent(b, indent);
+      buf_puts(b, "} }\n");
+      free(md_pre.p); free(md_expr.p); free(nil_pre.p); free(nil_expr.p);
+      return;
+    }
     buf_printf(b, "{ sp_MatchData *_t%d = ", tm2); emit_expr(c, arg, b);
     buf_printf(b, "; puts(_t%d ? sp_MatchData_inspect(_t%d) : \"nil\"); }\n", tm2, tm2);
     return;
@@ -1043,7 +1125,7 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
     return 1;
   }
   if (is_inspect_print(name)) {
-    for (int k = 0; k < argc; k++) emit_p_one(c, argv[k], b, indent);
+    for (int k = 0; k < argc; k++) emit_p_one(c, id, argv[k], b, indent);
     if (io_frozen && sp_streq(name, "p")) { emit_indent(b, indent); buf_puts(b, "sp_io_stdout_check_frozen();\n"); }
     if (p_flush) { emit_indent(b, indent); buf_puts(b, "fflush(stdout);\n"); }
     return 1;
@@ -7609,7 +7691,8 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
          takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
          its parameter before it collects */
       if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
-          when_obj_arm_dispatches(c, conds[k], pt, subj_nil)) return 1;
+          when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+          (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && matchdata_reopen_defines_op(c, conds[k], "==="))) return 1;
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
       if (nt_kind(nt, conds[k]) == NK_SplatNode) {
@@ -8395,6 +8478,10 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
       emit_expr(c, cond, b);
       buf_puts(b, "), 0)");
     }
+  }
+  else if (repr_of(c, cond).as_ty == TY_MATCHDATA && matchdata_reopen_defines_op(c, cond, "===")) {
+    char sref[24]; snprintf(sref, sizeof sref, "_t%d", t);
+    if (!emit_native_case_eq(c, cond, pt, sref, b)) return 0;
   }
   else if (eq_family(pt) && eq_family(repr_of(c, cond).as_ty) && eq_family(pt) != eq_family(repr_of(c, cond).as_ty)) {
     /* a when value of a different comparable family never matches; one

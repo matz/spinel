@@ -1847,6 +1847,12 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* a call on a nullable MatchData receiver (not `self` inside MatchData,
+   not safe-navigation) whose name a reopening of MatchData defines:
+   dispatched boxed (PB_SUBDISPATCH) so a NULL receiver runs NilClass's
+   method (or raises NoMethodError) instead of the MatchData reopening */
+int cplan_matchdata_reopen_boxed(Compiler *c, int id);
+int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int recv, TyKind rt);
 /* a call on an object typed by a class some instantiated descendant of
    which gives the name another visibility for this caller (a private
    override, a public one of a private method, a protected one the caller

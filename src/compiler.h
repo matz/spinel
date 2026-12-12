@@ -2605,6 +2605,9 @@ int value_may_be_range(Compiler *c, int node);
    or a rest whose calls pass one, which a splat spreads into the call).
    An index that may be a Range takes the slice. */
 int index_may_be_range(Compiler *c, int node);
+/* Whether a value of a kind other than Integer (or nil) can reach node by
+   form: narrow_poly_int_locals keeps such a local boxed. */
+int value_may_be_non_int(Compiler *c, int node);
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
 /* A rule sets the slot to `t` and says why in its own words, with `node`
    its subject (a default's expression, an argument) or -1. The why is

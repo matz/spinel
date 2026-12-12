@@ -14,3 +14,6 @@ nil
 [false, false, nil]
 [false, false, nil, false]
 [false, false, nil]
+[:qf, true, "method", 7]
+[:qm, true, true]
+[:qn, true, true, "method"]

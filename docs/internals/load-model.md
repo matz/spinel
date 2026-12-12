@@ -122,12 +122,16 @@ below); a constant write marked `LR_LATE`, held as a possible write
 (`lr_record_unplaced`); and a visibility word that runs later or is sent,
 held on the table it names (`lr_unplaced_words`). A class or module body in a
 value (`z = [(class K; def m = 1; end; 0)]`, an argument, a multiple
-assignment's value, a hash value, a parenthesised value) that surely runs
-whenever its statement does (`lr_runs_up_to`: no condition, rescue modifier,
-block, lambda, safe navigation or `defined?` between) is placed at that
-statement: its forms are recorded as a top-level body's are, ordered against
-the calls the statement holds by `lr_run_order`, up to the first statement
-that is a `raise` or may jump out of the body (`lr_nested_body`). Each
+assignment's value, a hash value, a parenthesised value) with no block,
+lambda, def, `defined?` or `begin` between it and its statement
+(`lr_nested_up_to`; a condition, a rescue modifier or a safe navigation
+between makes its versions may) is placed at that statement: its forms are
+recorded as a top-level body's are, ordered against the calls the statement
+holds by `lr_run_order`, up to the first statement that is a `raise` or may
+jump out of the body (`lr_nested_body`). One ahead of a call on a path that
+may not run (`(class K; def self.m = 1; self; end if c)&.m`) may have run
+there, and one after it in a statement that runs again has run on its last
+run (`lr_last_before`). Each
 placed statement of the body has the frame facts a top-level body's statement
 has (`LrNbody.f`, `lr_form_stmt`): in a `begin` with a rescue clause or an
 iterator's block the body runs whole once it opens, so its forms apply as the

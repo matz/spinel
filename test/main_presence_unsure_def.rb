@@ -24,3 +24,6 @@ public
 ARGV.size > 0 && (def qi = 10)
 private
 p [respond_to?(:qi), respond_to?(:qi, true), defined?(qi)]
+p [(ARGV.empty? && (def qf = 7)), respond_to?(:qf, true), defined?(qf), qf]
+p [(ARGV.empty? && (public def qm = 2)), respond_to?(:qm), respond_to?(:qm, true)]
+p [(ARGV.empty? && (def self.qn = 2)), respond_to?(:qn), respond_to?(:qn, true), defined?(qn)]

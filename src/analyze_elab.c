@@ -12367,49 +12367,6 @@ static long long lr_entry_key(const LoadRecord *r, const LrDef *v) {
   int e = v->node >= 0 && v->node < r->n ? r->at[v->node] : -1;
   return ((long long)(e >= 0 ? e : INT_MAX) << 32) | (unsigned)v->node;
 }
-/* The last entry of history h before p (late: of the load phase), with
-   those of its twin t (lr_table_twin; NULL: none) in the record's order,
-   in *out (when asked): ELAB_YES, ELAB_NO for none, ELAB_UNKNOWN when one in
-   another region or one that may not have run comes after the last sure
-   one -- at the load phase's end too, as elab_written_before answers.
-   A may entry counts as sure at a p its branch has run it for
-   (lr_may_dominates). skip_vis passes over the visibility versions of a
-   method. A constant history with only uncertain writes supplies a
-   candidate in *out. An entry in the statement of p's node, a method
-   body's or a block's in it too, runs as lr_run_order orders it against
-   that node, under the condition the node runs under; where that order
-   is not sure, the statement's answers. */
-static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p, int late);
-static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
-  int unsure = 0;
-  LoadRecord *r = c->lrec;
-  r->last_def_write = 0;
-  int take = r->collect && h && h->a == -2 - (int)ELAB_CONST;   /* a constant's writes, for elab_class_candidates */
-  int at = !late && p.region >= 0 && p.node >= 0 && p.node < r->n && r->at[p.node] == p.seq;
-  for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
-    const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
-    const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
-    if (take && v->unplaced) r->cand_bad = 1;
-    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
-    int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
-    int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
-    if (o == PROG_UNKNOWN) o = lr_version_order(c, vh, v, p, late);
-    if (o == PROG_UNKNOWN || (o == PROG_BEFORE && !in && v->may && (late == 1 || !lr_may_dominates(c->lrec, v, p)))) {
-      unsure = 1;
-      if (out && h->a == LR_KEY_CONST && !*out) *out = v;
-      if (take) r->cand = lr_grow(r->cand, &r->ccand, r->ncand, sizeof *r->cand), r->cand[r->ncand++] = v;
-      continue;
-    }
-    if (o != PROG_BEFORE) continue;
-    if (out) *out = v;
-    r->last_def_write = 1;
-    if (take) r->cand = lr_grow(r->cand, &r->ccand, r->ncand, sizeof *r->cand), r->cand[r->ncand++] = v;
-    return unsure ? ELAB_UNKNOWN : ELAB_YES;
-  }
-  r->last_def_write = 0;
-  return unsure ? ELAB_UNKNOWN : ELAB_NO;
-}
-
 /* Does a body around point p run again, and hold statement q (any when q is -1): one a loop or an iterator makes
    (LrStmt.rep: a loop's, an iterator's block, a begin body a rescue may retry), or a begin with a rescue clause,
    which `retry` runs over from its start and whose clauses it reaches again? A statement after p in such a body may
@@ -12427,6 +12384,56 @@ static int lr_stmt_repeats(const LoadRecord *r, const NodeTable *nt, LoadPoint p
   NodeKind k = nt_kind(nt, r->st[p.seq].node);
   return nt_is_while_or_until_kind(k) || lr_repeat_holds(r, nt, p, -1);
 }
+/* The last entry of history h before p (late: of the load phase), with
+   those of its twin t (lr_table_twin; NULL: none) in the record's order,
+   in *out (when asked): ELAB_YES, ELAB_NO for none, ELAB_UNKNOWN when one in
+   another region or one that may not have run comes after the last sure
+   one -- at the load phase's end too, as elab_written_before answers.
+   A may entry counts as sure at a p its branch has run it for
+   (lr_may_dominates). skip_vis passes over the visibility versions of a
+   method. A constant history with only uncertain writes supplies a
+   candidate in *out. An entry in the statement of p's node, a method
+   body's or a block's in it too, runs as lr_run_order orders it against
+   that node, under the condition the node runs under; one ahead of the
+   node on a path that may not run (`(class K; def self.m; end if c)&.m`)
+   may have run there, as a mixin's (lr_mixed_before), and so may one after
+   it where the statement runs again (`[(K.m rescue 0), (class K; def
+   self.m; end)]` in a block a loop runs). */
+static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p, int late);
+static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
+  int unsure = 0;
+  LoadRecord *r = c->lrec;
+  r->last_def_write = 0;
+  int take = r->collect && h && h->a == -2 - (int)ELAB_CONST;   /* a constant's writes, for elab_class_candidates */
+  int at = !late && p.region >= 0 && p.node >= 0 && p.node < r->n && r->at[p.node] == p.seq;
+  for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
+    const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
+    const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
+    if (take && v->unplaced) r->cand_bad = 1;
+    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+    int in = at && !v->body && v->node >= 0 && v->node < r->n && r->at[v->node] == p.seq;
+    int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
+    /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again
+       has run there on its last run) */
+    int other = in && v->node != p.node;
+    if (o == PROG_UNKNOWN && !other) o = lr_version_order(c, vh, v, p, late);
+    else if (other && o == PROG_AFTER && lr_stmt_repeats(r, c->nt, p)) o = PROG_UNKNOWN;
+    if (o == PROG_UNKNOWN || (o == PROG_BEFORE && !in && v->may && (late == 1 || !lr_may_dominates(c->lrec, v, p)))) {
+      unsure = 1;
+      if (out && h->a == LR_KEY_CONST && !*out) *out = v;
+      if (take) r->cand = lr_grow(r->cand, &r->ccand, r->ncand, sizeof *r->cand), r->cand[r->ncand++] = v;
+      continue;
+    }
+    if (o != PROG_BEFORE) continue;
+    if (out) *out = v;
+    r->last_def_write = 1;
+    if (take) r->cand = lr_grow(r->cand, &r->ccand, r->ncand, sizeof *r->cand), r->cand[r->ncand++] = v;
+    return unsure ? ELAB_UNKNOWN : ELAB_YES;
+  }
+  r->last_def_write = 0;
+  return unsure ? ELAB_UNKNOWN : ELAB_NO;
+}
+
 /* May node's statement, which comes after p, also run before p: is it in
    a body around p that runs again (lr_repeat_holds), or in the body of a
    loop whose condition p is? */

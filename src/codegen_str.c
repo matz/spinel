@@ -20,7 +20,7 @@ static int str_handle_slot(Compiler *c, int v, Buf *b) {
      a view of it, in its temp: the String the variable had) */
   if (arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v)))
     for (int i = g_n_argov - 1; i >= 0; i--)
-      if (g_argov_node[i] == v) { buf_printf(b, "SP_STR_HDL(%s)", g_argov_text[i]); return 1; }
+      if (g_argov_node[i] == v) { emit_argov_handle(i, b); return 1; }
   if ((arg_ran_first(v, 0) && repr_var_read_kind(nt_kind(c->nt, v))) || !strbuf_slot_text(c, v, b)) return 0;
   return 1;
 }

@@ -1958,7 +1958,7 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
 /* Opens `({ sp_String *_t<t> = <the receiver's handle>;` and answers t. A
    slot hands over its own handle (strbuf_recv_handle: a variable's, a
    captured cell's, a route's over one); any other receiver is the handle
-   of its value (SP_STR_HDL finds the String a payload view belongs to),
+   of its value (sp_strface_h_bytes finds the String a payload view belongs to),
    rooted while the arguments allocate -- a slot's too when an argument can
    run code. *nilchk says whether the handle can be nil, for
    str_mut_nil_check once the arguments ran. */
@@ -1966,11 +1966,11 @@ static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
   Buf hb = {0};
   int hr = x->rtext ? 0 : strbuf_recv_handle(c, x->id, x->recv, &hb);
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
-  if (x->rtext) buf_puts(b, x->rtext);
+  buf_printf(b, "({ sp_String *_t%d = ", t);
+  if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
   else if (hr) buf_puts(b, hb.p ? hb.p : "NULL");
-  else emit_expr(c, x->recv, b);
-  buf_puts(b, ");");
+  else emit_strbuf_handle_of(c, x->recv, b);
+  buf_puts(b, ";");
   free(hb.p);
   /* (an argument that runs code can rebind the slot, `@s.insert(m, v)`
      with m setting @s, and the row changes the String it took) */

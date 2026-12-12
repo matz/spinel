@@ -148,20 +148,20 @@ nodes:
   # ---- assignments that read or write through a method ----
   CallTargetNode:          {calls: [{name_field: name, operand: receiver, side: inst}]}
   IndexTargetNode:         {calls: [{name: "[]=", operand: receiver, side: inst}]}
-  CallOperatorWriteNode:   {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
+  CallOperatorWriteNode:   {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
                                     {name_field: binary_operator, operand: none, side: inst},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  CallOrWriteNode:         {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  CallAndWriteNode:        {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  IndexOperatorWriteNode:  {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  CallOrWriteNode:         {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  CallAndWriteNode:        {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexOperatorWriteNode:  {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
                                     {name_field: binary_operator, operand: none, side: inst},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
-  IndexOrWriteNode:        {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
-  IndexAndWriteNode:       {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexOrWriteNode:        {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexAndWriteNode:       {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
   # `x += 1` calls + on the variable's value
   LocalVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst}]}
   InstanceVariableOperatorWriteNode: {calls: [{name_field: binary_operator, operand: node, side: inst}]}

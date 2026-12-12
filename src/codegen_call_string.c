@@ -1813,26 +1813,20 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   buf_puts(b, " ");
   if (!two) {
     buf_printf(b, "if (sp_rbval_is_string(_t%d)) { _t%d = ", ta, tr);
-    bind = view_bind(arg, "sp_rbval_string_bytes(_t%d)", ta);
-    v = view_push(c, arg, TY_STRING);
+    v = bind_boxed_index_arm(c, arg, ta, TY_STRING);
     emit_op_string_slice(c, &arm, b);
-    view_pop(c, v);
-    view_unbind(bind);
+    view_unwind(v);
     buf_puts(b, "; }\nelse ");
   }
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX) { _t%d = ", ta, ta, tr);
-  bind = view_bind(arg, "((mrb_regexp_pattern *)_t%d.v.p)", ta);
-  v = view_push(c, arg, TY_REGEX);
+  v = bind_boxed_index_arm(c, arg, ta, TY_REGEX);
   emit_op_string_slice(c, &arm, b);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   if (!two) {
     buf_printf(b, "; }\nelse if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) { _t%d = ", ta, ta, tr);
-    bind = view_bind(arg, "(*(sp_Range *)_t%d.v.p)", ta);
-    v = view_push(c, arg, TY_RANGE);
+    v = bind_boxed_index_arm(c, arg, ta, TY_RANGE);
     emit_op_string_slice(c, &arm, b);
-    view_pop(c, v);
-    view_unbind(bind);
+    view_unwind(v);
   }
   /* the Integer form takes the box, converted after its frozen check */
   buf_printf(b, "; }\nelse { _t%d = ", tr);

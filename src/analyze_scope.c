@@ -748,23 +748,154 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
   return NULL;
 }
 
-/* TyKind of an int/string/symbol literal node (for the unrolled method's
-   subst-var type and return type). */
+/* TyKind of an int/frozen-string/symbol literal node (for the unrolled
+   method's subst-var type and return type). Only frozen String literals
+   (`fzl != 0`) are substituted, so every cloned read resolves to the single
+   shared frozen String handle rather than allocating a new String per read. */
 static TyKind dm_lit_type(Compiler *c, int lit) {
   const char *ty = nt_type(c->nt, lit);
   NodeKind k = nt_kind(c->nt, lit);
   if (!ty) return TY_UNKNOWN;
   if (k == NK_IntegerNode) return TY_INT;
-  if (k == NK_StringNode)  return TY_STRING;
+  if (k == NK_StringNode)  return nt_int(c->nt, lit, "fzl", 0) ? TY_STRING : TY_UNKNOWN;
   if (k == NK_SymbolNode)  return TY_SYMBOL;
   return TY_UNKNOWN;
 }
 
+/* Does parameter subtree `node` declare a parameter or block-local named `nm`?
+   Default-value expressions (e.g. `|x = n|`) are not declarations and do not shadow `nm`. */
+static int dm_params_bind(const NodeTable *nt, int node, const char *nm) {
+  if (node < 0 || !nm) return 0;
+  switch (nt_kind(nt, node)) {
+  case NK_RequiredParameterNode:
+  case NK_OptionalParameterNode:
+  case NK_RestParameterNode:
+  case NK_RequiredKeywordParameterNode:
+  case NK_OptionalKeywordParameterNode:
+  case NK_KeywordRestParameterNode:
+  case NK_BlockParameterNode:
+  case NK_BlockLocalVariableNode:
+  case NK_LocalVariableTargetNode: {
+    const char *pn = nt_str(nt, node, "name");
+    return pn && sp_streq(pn, nm);
+  }
+  case NK_BlockParametersNode:
+  case NK_ParametersNode:
+  case NK_MultiTargetNode:
+  case NK_SplatNode: {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+      if (dm_params_bind(nt, ch, nm)) return 1;
+    return 0;
+  }
+  default:
+    return 0;
+  }
+}
+
+/* Does `node`'s subtree contain an unshadowed local write to `nm`? */
+static int dm_writes_var(const NodeTable *nt, int node, const char *nm) {
+  if (node < 0 || !nm) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  if (k == NK_SingletonClassNode) return dm_writes_var(nt, nt_ref(nt, node, "expression"), nm);
+  if (nt_is_block_kind(k) && dm_params_bind(nt, nt_ref(nt, node, "parameters"), nm)) return 0;
+  if (nt_is_lvar_write_kind(k)) {
+    const char *wn = nt_str(nt, node, "name");
+    if (wn && sp_streq(wn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (dm_writes_var(nt, ch, nm)) return 1;
+  return 0;
+}
+
+static int dm_is_defined_var(NodeTable *nt, int ch, const char *nm) {
+  if (ch < 0 || nt_kind(nt, ch) != NK_DefinedNode) return 0;
+  int v = nt_paren_single(nt, nt_ref(nt, ch, "value"));
+  if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *rn = nt_str(nt, v, "name");
+  return rn && sp_streq(rn, nm);
+}
+
+static int dm_make_local_var_str(NodeTable *nt) {
+  int s = nt_new_node(nt, "StringNode");
+  nt_node_set_str(nt, s, "content", "local-variable");
+  nt_node_set_int(nt, s, "fzl", 1);
+  return s;
+}
+
+/* Replace every unshadowed LocalVariableReadNode of `nm` in `node`'s subtree
+   with a fresh clone of literal `lit`, and fold direct `defined?(nm)` /
+   `defined?((nm))` to the frozen String `"local-variable"` so nested lambdas
+   or blocks do not retain an uncaptured read of the unrolled loop variable.
+   Stops at inner defs/classes/modules and at blocks/lambdas whose parameters
+   bind `nm`. */
+static void dm_subst_var(NodeTable *nt, int node, const char *nm, int lit) {
+  if (node < 0 || !nm || lit < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode) return;
+  if (k == NK_SingletonClassNode) {
+    int expr = nt_ref(nt, node, "expression");
+    if (expr >= 0) {
+      if (dm_is_defined_var(nt, expr, nm)) { nt_replace_child(nt, node, expr, dm_make_local_var_str(nt)); return; }
+      if (nt_kind(nt, expr) == NK_LocalVariableReadNode) {
+        const char *rn = nt_str(nt, expr, "name");
+        if (rn && sp_streq(rn, nm)) { nt_replace_child(nt, node, expr, nt_clone_subtree(nt, lit)); return; }
+      }
+      dm_subst_var(nt, expr, nm, lit);
+    }
+    return;
+  }
+  if (nt_is_block_kind(k) && dm_params_bind(nt, nt_ref(nt, node, "parameters"), nm)) return;
+  int nr = nt_num_refs(nt, node);
+  for (int j = 0; j < nr; j++) {
+    int ch = nt_ref_at(nt, node, j);
+    if (ch < 0) continue;
+    if (dm_is_defined_var(nt, ch, nm)) {
+      nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+      continue;
+    }
+    if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
+      const char *rn = nt_str(nt, ch, "name");
+      if (rn && sp_streq(rn, nm)) {
+        nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
+        continue;
+      }
+    }
+    dm_subst_var(nt, ch, nm, lit);
+  }
+  int na = nt_num_arrs(nt, node);
+  for (int j = 0; j < na; j++) {
+    int an = 0; const int *ids0 = nt_arr_at(nt, node, j, &an);
+    if (an <= 0) continue;
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)an);
+    memcpy(ids, ids0, sizeof(int) * (size_t)an);
+    for (int m = 0; m < an; m++) {
+      int ch = ids[m];
+      if (ch < 0) continue;
+      if (dm_is_defined_var(nt, ch, nm)) {
+        nt_replace_child(nt, node, ch, dm_make_local_var_str(nt));
+        continue;
+      }
+      if (nt_kind(nt, ch) == NK_LocalVariableReadNode) {
+        const char *rn = nt_str(nt, ch, "name");
+        if (rn && sp_streq(rn, nm)) {
+          nt_replace_child(nt, node, ch, nt_clone_subtree(nt, lit));
+          continue;
+        }
+      }
+      dm_subst_var(nt, ch, nm, lit);
+    }
+    free(ids);
+  }
+}
+
 /* Detect `[lit, ...].each { |v| define_method("m_#{v}") { body } }` in a
    class body and synthesize one method scope per literal element, each with
-   a compile-time substitution of `v`. In a Struct.new block class_id is
-   still -1; the load record's body gives the scopes their class
-   (lr_unrolled_owners). The loop itself still
+   `v` substituted by a clone of that element's literal in its block AST. In a
+   Struct.new block class_id is still -1; the load record's body gives the
+   scopes their class (lr_unrolled_owners). The loop itself still
    runs in the walk's scope, binding `v` to each element there, so `v` is a
    local of that scope too: a class body's is the program's, but a method's
    (a class method that defines them when called) had no such local. Returns
@@ -806,6 +937,9 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     int dkn0 = 0;
     if (dps0 >= 0) (void)nt_arr(nt, dps0, "keywords", &dkn0);
     if (dkn0 > 0) return 0; }
+  /* If the define_method block writes the loop variable (unshadowed), it
+     mutates a captured variable rather than reading a constant literal. */
+  if (dm_writes_var(nt, dblk, bv)) return 0;
   /* A block in a def's body that closes over that def's locals is a scope of its own that reads them through the
      environment its definer stores (scope_env_link), one definer a method each: the unrolled copies have no
      definer of their own to store it, so such a loop is left to the refusal */
@@ -838,22 +972,29 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
     names[k] = mname;
   }
   if (scope_idx >= 0 && scope_idx < c->nscopes) scope_local_intern(&c->scopes[scope_idx], bv);
+  /* Snapshot element node ids and variable name before mutating NodeTable.
+     Clone dblk for k > 0 BEFORE substituting into kblks[0] == dblk so every
+     method starts from the untouched template and no orphaned AST remains. */
+  int *el = sp_xmalloc(sizeof(int) * (size_t)en);
+  memcpy(el, elems, sizeof(int) * (size_t)en);
+  char *bv_copy = sp_xstrdup(bv);
+  int *kblks = sp_xmalloc(sizeof(int) * (size_t)en);
+  kblks[0] = dblk;
+  for (int k = 1; k < en; k++) kblks[k] = nt_clone_subtree((NodeTable *)nt, dblk);
+  for (int k = 0; k < en; k++) dm_subst_var((NodeTable *)nt, kblks[k], bv_copy, el[k]);
+  comp_grow_node_arrays(c);
+  free(el);
+  free(bv_copy);
   for (int k = 0; k < en; k++) {
     /* each method gets its own copy of the block: the methods' bodies are
        typed apart (`|v| options[n] = v` stores an Integer in one and false
        in the next) */
-    int kblk = dblk;
-    if (k > 0) {
-      kblk = nt_clone_subtree((NodeTable *)nt, dblk);
-      comp_grow_node_arrays(c);
-    }
+    int kblk = kblks[k];
     int kbody = nt_ref(nt, kblk, "body");
     Scope *ms = comp_scope_new(c, names[k], dc);
     free(names[k]);
     { ms->body = kbody; comp_touch_scope(ms->idx); }
     { ms->class_id = class_id; comp_touch_scope_shape(c, ms->idx); }
-    ms->dm_subst_name = sp_xstrdup(bv);
-    ms->dm_subst_node = elems[k];
     /* the define_method block's parameters are the method's, as for a
        literal name (`|*args|`, `|w, fill = "-"|`): left out, the body read
        parameters the method did not have */
@@ -864,15 +1005,12 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
       if (dps >= 0) (void)nt_arr(nt, dps, "requireds", &drn);
       ms->nrequired = drn;
     }
-    /* the loop var reads inside the body resolve to the literal type */
-    LocalVar *lv = scope_local_intern(ms, bv);
-    lv_set_type(lv, dm_lit_type(c, elems[k]));
-    lv->is_param = 1;  /* not a real C param, but keeps it out of decls */
     int ms_idx = c->nscopes - 1;
     if (kbody >= 0) walk_scope_from(c, kbody, w, (ElabPos){ .e = -1 }, ms_idx, class_id, 0);
     /* the body is a method's: its `next` is a `return` */
     method_body_next_to_return((NodeTable *)nt, kbody);
   }
+  free(kblks);
   free(names);
   return 1;
 }
@@ -4454,18 +4592,6 @@ void scope_copy_method_shape(Scope *dst, Scope *src) {
       lv_set_wname(lv, sb ? sb->wname : NULL);
       lv_set_type(lv, TY_PROC);
     }
-  }
-  /* A method unrolled from `[lits].each { |v| define_method(..) { .. } }`
-     reads v as its literal (collect_dm_each_unroll): the copy reads the same
-     literal node, which sits in the class body and not in the cloned method
-     body, and v stays a typed non-C local as in the original. */
-  if (src->dm_subst_name) {
-    dst->dm_subst_name = sp_xstrdup(src->dm_subst_name);
-    dst->dm_subst_node = src->dm_subst_node;
-    LocalVar *sv = scope_local(src, src->dm_subst_name);
-    LocalVar *lv = scope_local_intern(dst, dst->dm_subst_name);
-    lv->is_param = 1;
-    if (sv) lv_set_type(lv, sv->type);
   }
   { dst->nparams = src->nparams; comp_touch_scope(dst->idx); }
   /* the posts after a rest are part of the layout: a copy without them laid

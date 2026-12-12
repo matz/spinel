@@ -363,14 +363,30 @@ only need a few fields, or for reading back what a C function wrote
 into a buffer you handed it.
 
 The width suffix is one of `u8`, `u16`, `u32`, `u64`, `i8`, `i16`,
-`i32`, `i64`, and it is the width of the load: `ffi_read_u8` reads one
-byte, not four. A signed suffix sign-extends. `ffi_read_ptr` reads a
-`void *`. Any other suffix is refused at the call site rather than
-guessed at.
+`i32`, `i64`, `f32`, `f64`, and it is the width of the load: `ffi_read_u8`
+reads one byte, not four. A signed suffix sign-extends. `f32` reads a C
+`float` and `f64` a `double`, and both answer a Float; every other width
+answers an Integer. `ffi_read_ptr` reads a `void *`. Any other suffix is
+refused at the call site rather than guessed at.
 
 `ffi_write_<width> :name, <offset>` / `ffi_write_ptr` is the mirror
 image: `Module.name(buf, val)` stores `val` at `offset` and returns it,
-with the same suffixes and the same widths.
+with the same suffixes and the same widths. `ffi_write_f32` and
+`ffi_write_f64` take a Float or an Integer, as a `:double` argument does,
+and return the value as stored: `ffi_write_f32` gives back 0.1 rounded to a
+`float`.
+
+```ruby
+# getloadavg(3) fills an array of three doubles.
+module Load
+  ffi_func :getloadavg, [:ptr, :int], :int
+  ffi_buffer :avg, 24
+  ffi_read_f64 :one_minute, 0
+end
+
+Load.getloadavg(Load.avg, 3)
+puts Load.one_minute(Load.avg)
+```
 
 Applied to a declared `ffi_buffer`, the access is bounds-checked while
 compiling: `offset + width` past the buffer's size is refused at the call

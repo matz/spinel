@@ -8191,12 +8191,12 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       if (fi >= 0) { *out = ffi_ret_to_ty(c->ffi_funcs[fi].ret); return 1; }
       /* ffi_buffer: Module.buf_name returns the static char* (ptr type -> TY_POLY) */
       if (ffi_find_buf(c, rcmod, name) >= 0) { *out = TY_POLY; return 1; }
-      /* ffi_read_*: Module.reader_name(buf) returns int or ptr */
+      /* ffi_read_*: Module.reader_name(buf) returns int, float or ptr */
       int ri = ffi_find_reader(c, rcmod, name);
       if (ri >= 0) {
         const char *kind = c->ffi_readers[ri].kind;
         if (kind && sp_streq(kind, "ptr")) { *out = TY_POLY; return 1; }
-        { *out = TY_INT; return 1; }
+        { *out = ffi_scalar_is_float(kind) ? TY_FLOAT : TY_INT; return 1; }
       }
       /* ffi_struct: Name_new -> ptr, Name_get_<f> -> the field's type,
          Name_set_<f> -> nil. */
@@ -8210,7 +8210,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       if (wi >= 0) {
         const char *kind = c->ffi_writers[wi].kind;
         if (kind && sp_streq(kind, "ptr")) { *out = TY_POLY; return 1; }
-        { *out = TY_INT; return 1; }
+        { *out = ffi_scalar_is_float(kind) ? TY_FLOAT : TY_INT; return 1; }
       }
     }
   }

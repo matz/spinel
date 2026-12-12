@@ -3234,7 +3234,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
             else {
               /* `+ off` must apply to the char* (byte offset), not the typed
                  pointer (which would scale it by sizeof(elem)). */
-              buf_printf(b, "((sp_int)(*(%s *)((char *)(", ctype);
+              buf_printf(b, "((%s)(*(%s *)((char *)(", ffi_scalar_is_float(kind) ? "sp_float" : "sp_int", ctype);
               if (repr_of(c, argv[0]).kind == RK_BOXED) { emit_expr(c, argv[0], b); buf_puts(b, ").v.p"); }
               else { emit_expr(c, argv[0], b); buf_puts(b, ")"); }
               buf_printf(b, " + %d)))", off);
@@ -3318,12 +3318,16 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           else {
             const char *ctype = ffi_scalar_ctype(kind);
             if (!ctype) ctype = "uint32_t";
+            int fl = ffi_scalar_is_float(kind);
             buf_printf(b, "({ %s _t%d = (%s)(", ctype, tv, ctype);
-            emit_int_expr(c, argv[1], b);
+            /* a float store converts its value as a :double argument does: an
+               Integer widens, a boxed value is checked, nil is the TypeError */
+            if (fl) emit_ffi_num_arg(c, argv[1], repr_of(c, argv[1]).as_ty, "double", 1, b);
+            else emit_int_expr(c, argv[1], b);
             buf_printf(b, "); *(%s *)((char *)(", ctype);
             if (repr_of(c, argv[0]).kind == RK_BOXED) { emit_expr(c, argv[0], b); buf_puts(b, ").v.p"); }
             else { emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-            buf_printf(b, " + %d) = _t%d; (sp_int)_t%d; })", off, tv, tv);
+            buf_printf(b, " + %d) = _t%d; (%s)_t%d; })", off, tv, fl ? "sp_float" : "sp_int", tv);
           }
           return 1;
         }

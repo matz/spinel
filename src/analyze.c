@@ -26840,10 +26840,11 @@ static int narrow_object_arrays(Compiler *c) {
    This removes per-iteration boxing from hot loops where a value picks up the
    poly type from a single poly source (e.g. optcarrot's render_pixel `pixel`,
    which is `sprite[2]` -- a poly-array element -- on one branch but is only ever
-   used `% 4`, `==`, and as `@output_color[pixel]`). Requiring at least one index
-   use proves the value is genuinely an integer, so coercing a poly source is
-   sound -- unless a Range can reach the slot (range_held), which indexes
-   too and takes the slice. Strictly conservative: any non-int use, op-assign, or non-int/poly
+   used `% 4`, `==`, and as `@output_color[pixel]`). An index use is not
+   proof of an Integer by itself: a Range indexes too and takes the slice
+   (range_held), and an object with #to_int, a Float or a Rational index as
+   well, so a write that may hold any of those (value_may_be_non_int) keeps
+   the local boxed. Strictly conservative: any non-int use, op-assign, or non-int/poly
    write source leaves it TY_POLY. */
 /* Arithmetic/bitwise operators only -- NOT comparisons (`==`/`<`/`<=>`...),
    which are polymorphic (a string compares with `==` too), so a comparison
@@ -26918,6 +26919,10 @@ static void narrow_poly_int_locals(Compiler *c) {
              one whose facts admit a Range (an element of a mixed Array)
              is no Integer, as a range_held slot's is not */
           else if (vt == TY_POLY && index_may_be_range(c, v)) ok = 0;
+          /* nor one that may hold another kind: an index converts an
+             object through its #to_int, truncates a Float and refuses a
+             String, and arithmetic beside it sees the value itself */
+          else if (vt == TY_POLY && value_may_be_non_int(c, v)) ok = 0;
         }
       }
       if (!ok || !saw_write) continue;

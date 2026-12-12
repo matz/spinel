@@ -1547,6 +1547,84 @@ int index_may_be_range(Compiler *c, int node) {
   return value_may_be_range(c, node);
 }
 
+/* ---- may a boxed value be other than an Integer? -----------------------
+   The question narrow_poly_int_locals asks of a boxed local's writes before
+   it reads the local as an Integer: an Array index converts an object
+   through its #to_int, truncates a Float or a Rational and raises for a
+   String, and arithmetic beside it sees the value itself, so a value of any
+   of those kinds keeps the local boxed. Answered like value_may_be_range,
+   from positive evidence: a value whose static type is a kind other than
+   Integer (or nil, which an index refuses either way) reaching the node by
+   form -- an arm of a conditional, a local's write, an element read out of
+   an Array literal holding one. */
+static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || recv >= nt->count) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++)
+      r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  if (rk == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, recv, "name");
+    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
+    if (!vn || !sc) return 0;
+    int si = (int)(sc - c->scopes);
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0;
+    for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0 && !r; wi = comp_lvw_next_sc(c, wi)) {
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
+      const char *wn = nt_str(nt, wi, "name");
+      int v = nt_ref(nt, wi, "value");
+      if (wn && sp_streq(wn, vn) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode &&
+          array_src_holds_non_int(w, c, v, depth + 1))
+        r = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  return 0;
+}
+
+static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  TyKind t = comp_ntype(c, node);
+  if (t == TY_INT || t == TY_NIL) return VO_STOP_0;
+  if (t != TY_POLY && t != TY_UNKNOWN) return VO_STOP_1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int recv = nt_ref(nt, node, "receiver");
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
+    return recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_non_int(w, c, recv, depth + 1)
+         ? VO_STOP_1 : VO_STOP_0;
+  }
+  return VO_CONT;
+}
+
+int value_may_be_non_int(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_LOCALS,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = non_int_value_node,
+    .on_vp_special = range_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
+}
+
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose
    name matches one gets a `u_`-prefixed C stem (`sp_u_<name>`) so its emitted
    struct/typedef/methods never collide with the runtime's own type. (Builtin

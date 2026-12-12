@@ -973,7 +973,10 @@ typedef struct {
   int else_clause;    /* ElseNode or elsif IfNode (-1 if none) */
 } MdGuardInfo;
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
-int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
+/* target: the class the guard asks (NULL: not known), so a mutator whose
+   self cannot be it or a superclass of it is passed over */
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
+                                LoadPoint before_p, const char *target);
 int elab_point_repeats(Compiler *c, int node);
 int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p);
 int elab_node_in_unentered_deferred_file(Compiler *c, int node);

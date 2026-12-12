@@ -13048,47 +13048,44 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
    `sp_box_nil()` carries no side-effect prelude, so discarding it is safe, and
    any other emission (e.g. a poly-dispatch `({...})`) is passed through
    unchanged. */
-/* Does call `node` name a program method, every definition of which is a
-   C void function (a value the program never gets back)? A call whose
-   type is merely unknown -- a builtin's, a reopened class's -- answers a
-   value and is not this. */
-/* An implicit-self call in an instance method runs a method of the class the
-   body is emitted for, or of a subclass: only those definitions decide.
-   Answers -1 when that set cannot be told (no class, or a module whose
-   includers hold their own copies of its methods). */
-static int self_call_only_void(Compiler *c, int node, const char *nm) {
-  int recv = nt_ref(c->nt, node, "receiver");
-  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
-  Scope *self = comp_scope_of(c, node);
-  if (!self || self->is_cmethod || self->class_id < 0) return -1;
-  int cid = self->class_id;
-  for (int k = 0; k < c->nclasses; k++)
-    for (int i = 0; i < c->classes[k].nincluded_mods; i++)
-      if (c->classes[k].included_mods[i] == cid) return -1;
-  int any = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    int a = k;
-    while (a >= 0 && a != cid) a = c->classes[a].parent;
-    if (a != cid) continue;
-    int mi = call_target(c, node, k, nm, 0, NULL);
-    if (mi < 0 || c->scopes[mi].def_node < 0 || !method_is_void(&c->scopes[mi])) return 0;
-    any = 1;
-  }
-  return any;
-}
+/* Returns 1 when call `node` resolves through the call plan to non-yielding
+   void user methods alone. Builtin calls, native calls, and calls with a
+   value-returning target return 0 when an unrelated class defines a void
+   method of the same name. */
 int call_names_only_void_methods(Compiler *c, int node) {
   const char *nm = nt_str(c->nt, node, "name");
   if (!nm || sp_streq(nm, "initialize")) return 0;
-  int own = self_call_only_void(c, node, nm);
-  if (own >= 0) return own;
-  int any = 0;
-  for (int s = 1; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, nm) || sc->def_node < 0) continue;
-    if (!method_is_void(sc)) return 0;
-    any = 1;
+  /* An attribute or index assignment evaluates to its right-hand value when
+     the writer method is void. */
+  if (call_is_setter_assign(c->nt, node) || sp_streq(nm, "[]=")) return 0;
+  const CallPlan pl = cplan_user(c, node);
+  if (pl.dispatch == CP_NONE || pl.dispatch == CP_REFUSE || pl.mi < 0) return 0;
+  if (pl.dispatch == CP_DIRECT) {
+    if (pl.vis_cell) return 0;
+    const Scope *sc = &c->scopes[pl.mi];
+    return sc->def_node >= 0 && !sc->yields && method_is_void(sc);
   }
-  return any;
+  /* A boxed or dynamic-class dispatch returns an sp_RbVal; treat it as void
+     when repr_as_ty is TY_UNKNOWN and each target in cplan_targets is void. */
+  if (pl.via == UC_POLY || pl.by_name) {
+    if (repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+    if (pl.via == UC_POLY) {
+      int recv = nt_ref(c->nt, node, "receiver");
+      const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+      if (cs && !cs->all) {
+        for (int k = cls_set_next(cs, -1); k >= 0; k = cls_set_next(cs, k))
+          if (k < c->nclasses && c->classes[k].is_native_class) return 0;
+      }
+    }
+  }
+  if (view_depth() > 0 || g_ie_class_id >= 0) return 0;
+  int tg[CPT_MAX], n = cplan_targets(c, node, tg, CPT_MAX);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    const Scope *sc = &c->scopes[tg[i]];
+    if (sc->def_node < 0 || sc->yields || !method_is_void(sc)) return 0;
+  }
+  return 1;
 }
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;

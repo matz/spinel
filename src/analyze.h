@@ -113,11 +113,6 @@ typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *type
   struct ArmInput { int read; TyKind type; } *inputs;
   int ninputs;
 } ArmFact;
-/* A temporary typing of the body must also restore the methods and
-   builtin rows inference chose at its calls. */
-typedef struct ArmSnapshot ArmSnapshot;
-ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n);
-void arm_restore(Compiler *c, ArmSnapshot *saved);
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
 
@@ -1714,7 +1709,13 @@ void arm_bind_slots(const ArmBinding *binding, int restore);
 ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
 ArmBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
-const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding *binding);
+TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn);
+/* A recorded fact is borrowed. A synthetic arm, or an independent
+   check, uses a temporary result owned by this read. */
+typedef struct { ArmFact fact; int owned; } ArmRead;
+ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
+                 const int *body, int n);
+void arm_read_release(ArmRead *read);
 typedef struct {
   TyKind acc;
   int empty_array, empty_hash, boxed_string;

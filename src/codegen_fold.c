@@ -2348,7 +2348,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   LocalVar *blv = (bsc && p0) ? scope_local(bsc, p0) : NULL;
   TyKind saved = blv ? blv->type : TY_UNKNOWN;
   if (blv) lv_set_storage_type(blv, TY_POLY);
-  arm_body_infer(c, ARM_SITE_FOLD_POLY, block, TY_POLY, bb, bn);
+  arm_body_apply(c, block, TY_POLY, bb, bn);
 
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tr = ++g_tmp;
   /* the receiver, then the initial value, then the receiver's check: nil, a
@@ -4066,18 +4066,6 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
     buf_printf(b, "(_t%d > 0 ? %s(_t%d) : %s)", tn, oint_of(et), tacc, oint_nil(et));
   else
     buf_printf(b, "(_t%d > 0 ? _t%d : %s(%s))", tn, tacc, oint_arg(et), oint_nil(et));
-}
-
-/* A widening probe reads the tail recorded under the seed binding. */
-static TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn) {
-  ArmBinding b = fold_binding(c, block, acc, elem, indexed);
-  if (!b.changed && !g_arm_check) return fold_accumulator_after_body(c, acc, bb[bn - 1]);
-  const ArmFact *f = arm_binding_fact(c, block, &b);
-  if (f && !g_arm_check) return f->accumulator;
-  int tok = view_push_binding(c, block, &b, bb, bn);
-  TyKind result = fold_accumulator_after_body(c, acc, bb[bn - 1]);
-  if (tok >= 0) view_pop(c, tok);
-  return result;
 }
 
 /* reduce/inject with a block { |acc, elem| body } as an expression.
@@ -6445,10 +6433,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     LocalVar *clv2 = (csc2 && p0p) ? scope_local(csc2, p0p) : NULL;
     TyKind csaved2 = clv2 ? clv2->type : TY_UNKNOWN;
     if (clv2) lv_set_storage_type(clv2, TY_POLY);
-    arm_body_infer(c, ARM_SITE_FOLD_POLY2, block, TY_POLY, bb2, bn2);
+    arm_body_apply(c, block, TY_POLY, bb2, bn2);
     int spair = tpair2 && np2 == 1 && nt_str(nt, block, "sym_proc_arg") ? nt_ref(nt, block, "sym_proc_pair") : -1;
     int tpacked2 = 0;
-    if (spair >= 0) arm_node_infer(c, ARM_SITE_FOLD_PAIR, block, TY_POLY, spair);
+    if (spair >= 0) arm_body_apply(c, -2 - spair, TY_POLY, &spair, 1);
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "{\n");
     int celled2 = 0;

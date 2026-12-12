@@ -1950,7 +1950,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* Pin block param type early so body_ty is computed with correct cache */
         if (use_shadow_th && tlv0) {
           lv_set_storage_type(tlv0, rtype);
-          arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
+          arm_body_apply(c, blk, rtype, then_bb, then_bn);
         }
         /* the tail's type as the arm typed it (the fact just applied), or
            as the analysis settled it */

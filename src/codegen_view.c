@@ -575,8 +575,7 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
    the fact, so an inner block restores the outer view even on refusal. */
 typedef struct {
   ArmBinding binding;
-  const ArmFact *fact;
-  ArmSnapshot *retyped;
+  ArmRead read;
   TyKind saved[];
 } BindingView;
 
@@ -588,37 +587,26 @@ static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
 static void binding_view_restore(Compiler *c, BindingView *v) {
   unsigned long e0 = comp_ty_edits;
   arm_bind_slots(&v->binding, 1);
-  if (v->retyped) arm_restore(c, v->retyped);
-  else arm_types(c, v->fact, v->saved);
+  arm_types(c, &v->read.fact, v->saved);
+  arm_read_release(&v->read);
   comp_view_ty_edits += comp_ty_edits - e0;
 }
 
 int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
   if (!b->changed && !g_arm_check) return -1;
-  const ArmFact *f = b->changed ? arm_binding_fact(c, block, b) : NULL;
-  int tok = view_open_mark(VK_BINDING, block, 0, NULL);
-  int replay = f && !g_arm_check;
-  BindingView *v = sp_xmalloc(sizeof *v + (replay ? (size_t)f->n : 0) * sizeof *v->saved);
-  *v = (BindingView){ *b, f, replay ? NULL : arm_snapshot_body(c, bb, bn) };
-  view_stack[tok].c = c;
-  view_stack[tok].pre = v;
-  view_nodes++;
   unsigned long e0 = comp_ty_edits;
+  ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
+  int tok = view_open_mark(VK_BINDING, block, 0, NULL);
+  view_stack[tok].c = c;
+  view_nodes++;
+  const ArmFact *f = &read.fact;
+  BindingView *v = sp_xmalloc(sizeof *v + (size_t)f->n * sizeof *v->saved);
+  *v = (BindingView){ *b, read };
+  view_stack[tok].pre = v;
   arm_bind_slots(b, 0);
-  if (replay) {
-    for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
-    arm_types(c, f, f->types);
-  }
-  else for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
+  arm_types(c, f, f->types);
   comp_view_ty_edits += comp_ty_edits - e0;
-  if (g_arm_check && b->changed) {
-    if (!f) fprintf(stderr, "arm-check: MISSING bound block %d line %lld (%s, %s)\n", block, (long long)nt_int(c->nt, block, "node_line", 0), ty_name(b->type[0]), ty_name(b->type[1]));
-    for (int i = 0; f && i < f->n; i++)
-      if (f->nodes[i] < c->node_cap && c->ntype[f->nodes[i]] != f->types[i]) {
-        fprintf(stderr, "arm-check: MISMATCH bound block %d node %d\n", block, f->nodes[i]);
-        break;
-      }
-  }
   return tok;
 }
 
@@ -680,42 +668,10 @@ void view_unwind(int mark) {
 
 /* ---- per-arm facts (#7483) ---- */
 
-/* the sites that read the recorded fact instead of typing the body again */
-static int arm_site_reads(int site) {
-  return site == ARM_SITE_TAP || site == ARM_SITE_EACH_SLICE || site == ARM_SITE_SPLIT ||
-         site == ARM_SITE_SCAN || site == ARM_SITE_STR_UPTO || site == ARM_SITE_COMB_CONS ||
-         site == ARM_SITE_FOLD_POLY || site == ARM_SITE_FOLD_POLY2 || site == ARM_SITE_FOLD_PAIR ||
-         site == ARM_SITE_THEN;
-}
-
-/* a node typed after the body under the same arm (the pair call of a
-   `map(&:sym)`), from its own fact (keyed by -2 - node) */
-void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node) {
-  arm_body_infer(c, site, -2 - node, kind, &node, 1);
-  (void)block;
-}
-
-void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n) {
-  const ArmFact *rf = !g_arm_check && arm_site_reads(site) ? arm_fact_find(c, block, kind) : NULL;
-  if (rf) {
-    /* the body's types under this arm, as the analysis recorded them */
-    arm_types(c, rf, rf->types);
-  }
-  else for (int j = 0; j < n; j++) infer_type(c, body[j]);
-  if (g_arm_check) {
-    const ArmFact *f = arm_fact_find(c, block, kind);
-    if (!f) fprintf(stderr, "arm-check: MISSING site %d block %d line %lld kind %s\n", site, block,
-                    (long long)(block >= 0 ? nt_int(c->nt, block, "node_line", 0) : 0), ty_name(kind));
-    else
-      for (int i = 0; i < f->n; i++)
-        if (f->nodes[i] < c->node_cap && c->ntype[f->nodes[i]] != f->types[i]) {
-          fprintf(stderr, "arm-check: MISMATCH site %d block %d kind %s node %d (%s) line %lld: fact %s, codegen %s\n",
-                  site, block, ty_name(kind), f->nodes[i], nt_type(c->nt, f->nodes[i]) ? nt_type(c->nt, f->nodes[i]) : "?",
-                  (long long)nt_int(c->nt, f->nodes[i], "node_line", 0), ty_name(f->types[i]),
-                  ty_name(c->ntype[f->nodes[i]]));
-          break;
-        }
-  }
+void arm_body_apply(Compiler *c, int block, TyKind kind, const int *body, int n) {
+  ArmRead read = arm_read(c, block, kind, NULL, body, n);
+  arm_types(c, &read.fact, read.fact.types);
+  arm_read_release(&read);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

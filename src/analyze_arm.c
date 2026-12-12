@@ -4,18 +4,11 @@
    emitted inside each arm of the receiver's dispatch, with its first
    parameter typed by that arm (the parameter of `xs.each_slice(2) { |s| }`
    is the slice of whichever Array the arm holds; a `map` over a boxed
-   receiver pins its parameter to the box). The analysis records one type
-   per node, so codegen typed the body again under each arm's assumption
-   (arm_body_infer, codegen_view.c), and the types it settled on there were
-   not the ones recorded.
-
-   This file types those bodies once, after the analysis has settled: for
-   each block a site of that kind can ask about, and each parameter type it
-   can ask with, the body's node types under that parameter type, keyed by
-   (block, kind). The node types and the parameter's slot are put back as
-   they were, so nothing the analysis recorded changes. --arm-check holds
-   these facts against the typing codegen runs, reporting missing facts
-   and differences.
+   receiver pins its parameter to the box). Analysis records these types after the ordinary
+   answer has settled. An arm read borrows them or computes a private
+   result for a synthetic call or --arm-check. Both paths give the
+   emitter the same data. The independent computation restores its
+   node and call metadata before the emitter can apply the result.
    A bound block also depends on the local slots read by its body. */
 
 #include "analyze_internal.h"
@@ -306,10 +299,10 @@ typedef struct {
   const struct BuiltinOp *row;
 } ArmSavedNode;
 
-struct ArmSnapshot {
+typedef struct ArmSnapshot {
   int n;
   ArmSavedNode state[];
-};
+} ArmSnapshot;
 
 static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
   ArmSnapshot *saved = sp_xmalloc(sizeof *saved + (size_t)n * sizeof *saved->state);
@@ -326,7 +319,7 @@ static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
   return saved;
 }
 
-ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n) {
+static ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n) {
   int *nodes = NULL, len = 0, cap = 0;
   for (int j = 0; j < n; j++) arm_collect(c->nt, body[j], &nodes, &len, &cap, 0);
   ArmSnapshot *saved = arm_snapshot_nodes(c, nodes, len);
@@ -334,7 +327,7 @@ ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n) {
   return saved;
 }
 
-void arm_restore(Compiler *c, ArmSnapshot *saved) {
+static void arm_restore(Compiler *c, ArmSnapshot *saved) {
   for (int i = 0; i < saved->n; i++) {
     const ArmSavedNode *v = &saved->state[i];
     comp_set_ntype(c, v->node, v->type);
@@ -365,13 +358,82 @@ static int arm_inputs_match(Compiler *c, const ArmFact *f) {
   return 1;
 }
 
-const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding *b) {
+static const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding *b) {
   for (int i = 0; i < c->narm_facts; i++) {
     const ArmFact *f = &c->arm_facts[i];
     if (f->bound && f->block == block && f->kind == b->type[0] &&
         f->second == b->type[1] && f->third == b->type[2] && arm_inputs_match(c, f)) return f;
   }
   return NULL;
+}
+
+/* Bound parameters require a children-first refresh so a call can
+   read its argument types. Single-parameter dispatch arms type the
+   statements in order, then the optional symbol-proc pair. */
+static void measure_arm(Compiler *c, ArmFact *f, const ArmBinding *binding,
+                        const int *body, int n, int extra) {
+  for (int j = 0; j < n; j++) {
+    if (binding) infer_subtree(c, body[j]);
+    else infer_type(c, body[j]);
+  }
+  if (extra >= 0) infer_type(c, extra);
+  for (int i = 0; i < f->n; i++) f->types[i] = comp_ntype_settled(c, f->nodes[i]);
+  if (binding) f->accumulator = n ? fold_accumulator_after_body(c, f->kind, body[n - 1]) : f->kind;
+}
+
+/* The arm pass owns both the replay and its independent check. A
+   synthetic call can lack a fact. Measure it locally, undoing method
+   and builtin selections before the caller can observe them. Never
+   publish a result obtained under an emission view in the permanent
+   table. */
+ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
+                 const int *body, int n) {
+  const ArmFact *stored = binding ? arm_binding_fact(c, block, binding) : arm_fact_find(c, block, kind);
+  if (stored && !g_arm_check) return (ArmRead){ .fact = *stored };
+  ArmRead read = { .owned = 1 };
+  ArmFact *f = &read.fact;
+  f->block = block;
+  f->kind = kind;
+  int cap = 0;
+  for (int i = 0; i < n; i++) arm_collect(c->nt, body[i], &f->nodes, &f->n, &cap, 0);
+  f->types = sp_xmalloc((size_t)(f->n ? f->n : 1) * sizeof *f->types);
+  ArmSnapshot *saved = arm_snapshot_nodes(c, f->nodes, f->n);
+  if (binding) arm_bind_slots(binding, 0);
+  measure_arm(c, f, binding, body, n, -1);
+  if (binding) arm_bind_slots(binding, 1);
+  arm_restore(c, saved);
+  if (g_arm_check && (!binding || binding->changed)) {
+    if (!stored)
+      fprintf(stderr, "arm-check: MISSING block %d line %lld kind %s\n", block,
+              (long long)(block >= 0 ? nt_int(c->nt, block, "node_line", 0) : 0), ty_name(kind));
+    else if (stored->n != f->n)
+      fprintf(stderr, "arm-check: MISMATCH block %d node count %d vs %d\n", block, stored->n, f->n);
+    else for (int i = 0; i < f->n; i++) {
+      if (stored->nodes[i] == f->nodes[i] && stored->types[i] == f->types[i]) continue;
+      fprintf(stderr, "arm-check: MISMATCH block %d kind %s node %d (%s vs %s)\n",
+              block, ty_name(kind), f->nodes[i], ty_name(stored->types[i]), ty_name(f->types[i]));
+      break;
+    }
+  }
+  return read;
+}
+
+void arm_read_release(ArmRead *read) {
+  if (read->owned) {
+    free(read->fact.nodes);
+    free(read->fact.types);
+  }
+}
+
+/* A widening query only needs the measured tail. It does not open a
+   codegen view or expose different node types to its caller. */
+TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn) {
+  ArmBinding b = fold_binding(c, block, acc, elem, indexed);
+  if (!b.changed && !g_arm_check) return fold_accumulator_after_body(c, acc, bb[bn - 1]);
+  ArmRead r = arm_read(c, block, acc, &b, bb, bn);
+  TyKind result = r.fact.accumulator;
+  arm_read_release(&r);
+  return result;
 }
 
 static int record_iteration_site(Compiler *c, int id);
@@ -420,20 +482,14 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     }
   }
   if (lv) lv_set_storage_type(lv, kind);
-  if (binding) {
-    arm_bind_slots(binding, 0);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-  }
-  else for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
-  if (extra >= 0) infer_type(c, extra);
-  for (int i = 0; i < len; i++) types[i] = comp_ntype_settled(c, nodes[i]);
+  if (binding) arm_bind_slots(binding, 0);
+  measure_arm(c, &fact, binding, bb, bn, extra);
   if (extra < 0)
     for (int j = 0; j < bn; j++) record_nested(c, bb[j], 0);
   if (binding) {
     fact.bound = 1;
     fact.second = binding->type[1];
     fact.third = binding->type[2];
-    fact.accumulator = bn ? fold_accumulator_after_body(c, kind, bb[bn - 1]) : kind;
     arm_bind_slots(binding, 1);
   }
   if (lv) lv_set_storage_type(lv, lsaved);
@@ -556,6 +612,11 @@ static int record_iteration(Compiler *c, int id, int block) {
      Ordinary projections and uniqueness keys see one element. */
   if (ty_iter_shape(nm) != TY_ITER_NONE || is_uniq_family(nm)) {
     ArmBinding b = element_binding(c, block, r);
+    /* A window Enumerator over a box can be materialized as an Array
+       of boxed slices. The ordinary Enumerator has no element kind. */
+    if (b.type[0] == TY_UNKNOWN && nt_kind(nt, r) == NK_CallNode &&
+        is_each_window(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0)
+      b = uniform_binding(c, block, 1, TY_POLY);
     return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
   return 0;
@@ -599,6 +660,12 @@ void an_arm_facts(Compiler *c) {
     /* the sites run in the arms of a dispatch over a boxed value, or over
        a boxed Array's elements */
     TyKind rt = comp_ntype(c, r);
+    /* A subclass call can run through its builtin representation,
+       including a Range presented as a boxed receiver. */
+    if (ty_is_object(rt)) {
+      TyKind face;
+      if (comp_arysub_call(c, id, rt, &face)) rt = face;
+    }
     if (rt != TY_POLY && rt != TY_POLY_ARRAY) continue;
     const char *p0 = block_param_name(c, block, 0);
     Scope *bs = p0 ? comp_scope_of(c, block) : NULL;

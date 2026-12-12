@@ -14189,6 +14189,10 @@ int desugar_defined_method_call(Compiler *c) {
    Hash / Range / Enumerator / poly receivers, whose #first is a different
    method. */
 int desugar_array_first_last(Compiler *c) {
+  /* the rewrite cannot be taken back, so it waits for settled types: a
+     receiver an optimistic round took for an Array (a push's evidence) may
+     widen after to a Hash or a Range, whose #first `[0]` is not */
+  if (g_infer_optimistic) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int user_fl = 0;

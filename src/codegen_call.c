@@ -21482,8 +21482,9 @@ static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
                ta, tg, ta, tg, ta, ta);
   }
   else {
-    buf_printf(b, "sp_int _s%d = ", ta); emit_int_expr(c, start_node, b);
-    buf_printf(b, "; sp_int _l%d = ", ta); emit_int_expr(c, len_node, b);
+    /* each converts after the frozen check, as CRuby's modify check runs first */
+    buf_printf(b, "sp_int _s%d = ", ta); emit_index_after_frozen(c, start_node, ta, rt, 0, b);
+    buf_printf(b, "; sp_int _l%d = ", ta); emit_index_after_frozen(c, len_node, ta, rt, 0, b);
     buf_puts(b, "; ");
   }
 }

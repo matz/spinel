@@ -25521,8 +25521,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
        set's argument list, C left the order to the C compiler, and gcc ran
        `@data[swap(i)] = v`'s swap ahead of @data. The hold goes to the
        prelude, ahead of any statement the index or the value puts there (a
-       block's, a rescue's). */
-    int hold = store_recv_needs_root(c, id, recv, argv, 2, 1);
+       block's, a rescue's). An index that converts is held too: it converts
+       after the receiver's frozen check (emit_index_after_frozen). */
+    int hold = store_recv_needs_root(c, id, recv, argv, 2, 1) || array_index_converts(c, argv[0]);
     int th = hold ? ++g_tmp : 0;
     if (hold) {
       emit_indent(g_pre, g_indent);
@@ -25552,7 +25553,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       } else buf_puts(b, "{ ");
       Buf ib = {0};
       g_pre = b;
-      emit_int_expr(c, argv[0], &ib);
+      emit_index_after_frozen(c, argv[0], th, rt, 0, &ib);
       g_pre = sv_pre_ti;
       buf_printf(b, "sp_int _t%d = %s; ", ti, ib.p ? ib.p : "0");
       free(ib.p);
@@ -25573,7 +25574,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
     if (th) buf_printf(b, "_t%d", th);
     else emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    if (ti) buf_printf(b, "_t%d", ti); else emit_int_expr(c, argv[0], b);
+    if (ti) buf_printf(b, "_t%d", ti); else emit_index_after_frozen(c, argv[0], th, rt, 0, b);
     buf_puts(b, ", ");
     if (*nsfx || is_held) buf_puts(b, vb.p ? vb.p : "");
     else emit_typed_elem_hold(c, argv[1], rt, vb.p ? vb.p : "", b);

@@ -2433,6 +2433,17 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
 /* The class id sp_raise_frozen_array_at names for an Array of kind rt;
    NULL for a type that is not an Array. */
 const char *array_frozen_cls(TyKind rt);
+/* An Array mutator's index or count as an sp_int, for a mutator CRuby
+   converts it in only after its modify check (pop(n), shift(n), insert,
+   slice!, []=). Anything but a plain Integer (nil, a String, a Float, an
+   object's #to_int) is evaluated boxed, the receiver held in _t<t> raises
+   FrozenError, and then it converts. A plain Integer, which cannot raise,
+   converts as before; `always` checks the receiver after it too, for a
+   count whose own checks (a negative count's) come after CRuby's. */
+void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
+/* Is arg an index emit_index_after_frozen converts after the check: anything
+   but a plain Integer */
+int array_index_converts(Compiler *c, int arg);
 const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);

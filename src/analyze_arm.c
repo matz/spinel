@@ -19,6 +19,7 @@
 
 #include "analyze_internal.h"
 #include "repr.h"
+#include "call_plan.h"
 
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
   Scope *sc = comp_scope_of(c, block);
@@ -348,37 +349,53 @@ static void record_fold(Compiler *c, int id, int block, int recv) {
   }
 }
 
+/* A method may pass its caller's literal block on to an iterator. The
+   slots belong to the caller, the receiver and arguments to the forward. */
+static void record_iteration(Compiler *c, int id, int block) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
+  if (!nm || r < 0) return;
+  if (is_reduce_alias(nm)) { record_fold(c, id, block, r); return; }
+  if (is_sort_family(nm) || is_minmax_query(nm)) {
+    Repr rr = repr_of(c, r);
+    /* A Hash sorts its pairs. A boxed collection and a materialized
+       Range compare the elements of the Array they are walked as. */
+    TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
+                  ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
+                  ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
+    FoldBinding b = fold_binding(c, block, elem, elem, 0);
+    if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+  }
+  if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+      (is_map_alias(nm) || ty_iter_shape(nm) == TY_ITER_SELECT || ty_iter_shape(nm) == TY_ITER_REJECT ||
+       is_quantifier_or_count(nm) || is_each_name(nm))) {
+    int src = an_indexed_each_source(nt, r);
+    if (src >= 0) {
+      Repr rr = repr_of(c, src);
+      if (ty_is_array(rr.as_ty) || rr.kind == RK_BOXED) {
+        TyKind elem = rr.kind == RK_BOXED ? TY_POLY : rr.elem;
+        FoldBinding b = indexed_terminal_binding(c, block, elem);
+        if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+      }
+    }
+  }
+}
+
 void an_arm_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
+  block_sites_index(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int block = nt_ref(nt, id, "block");
     int r = nt_ref(nt, id, "receiver");
-    if (!nm || block < 0 || r < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
-    if (is_reduce_alias(nm)) { record_fold(c, id, block, r); continue; }
-    if (is_sort_family(nm) || is_minmax_query(nm)) {
-      Repr rr = repr_of(c, r);
-      /* A Hash sorts its pairs. A boxed collection and a materialized
-         Range compare the elements of the Array they are walked as. */
-      TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
-                    ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
-                    ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
-      FoldBinding b = fold_binding(c, block, elem, elem, 0);
-      if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
-    }
-    if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
-        (is_map_alias(nm) || ty_iter_shape(nm) == TY_ITER_SELECT || ty_iter_shape(nm) == TY_ITER_REJECT ||
-         is_quantifier_or_count(nm) || is_each_name(nm))) {
-      int src = an_indexed_each_source(nt, r);
-      if (src >= 0) {
-        Repr rr = repr_of(c, src);
-        if (ty_is_array(rr.as_ty) || rr.kind == RK_BOXED) {
-          TyKind elem = rr.kind == RK_BOXED ? TY_POLY : rr.elem;
-          FoldBinding b = indexed_terminal_binding(c, block, elem);
-          if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
-        }
-      }
-    }
+    if (!nm || block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
+    record_iteration(c, id, block);
+    int mi = cplan_user(c, id).mi;
+    const int *sites;
+    int n = block_forward_sites(mi, &sites);
+    for (int j = 0; j < n; j++) record_iteration(c, sites[j], block);
+    if (r < 0) continue;
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;
     /* then / yield_self (codegen_call_object.c): the parameter typed by the

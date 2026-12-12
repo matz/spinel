@@ -48107,30 +48107,70 @@ static int def_params_all_optional(const NodeTable *nt, int pn) {
    call's, and the runtime's callers call that (display_method_scope). The
    space keeps the name out of the program's reach, as `__inc` does: no
    `def` the program writes is taken for it. */
-/* Is the statement d a `def inspect(..)` / `def to_s(..)` that takes no argument
-   it must be given, and has parameters to default? */
-static int noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d) {
-  if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
-  const char *dn = nt_str(nt, d, "name");
-  int pn = nt_ref(nt, d, "parameters");
-  if (!(dn && (sp_streq(dn, "inspect") || sp_streq(dn, "to_s")) && pn >= 0 && def_params_all_optional(nt, pn))) return 0;
-  /* the sibling already follows it: this def has been through */
-  int at = lower_stmt_at(nt, lc, d), bn = 0;
+/* The names an `alias new old` or `alias_method :new, :old` statement s
+   binds (NULL when it is neither, or a name is not written out). */
+static void noarg_alias_names(const NodeTable *nt, int s, const char **nw, const char **od) {
+  *nw = *od = NULL;
+  if (nt_kind(nt, s) == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, s, "new_name"), on = nt_ref(nt, s, "old_name");
+    *nw = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    *od = on >= 0 ? nt_str(nt, on, "value") : NULL;
+  }
+  else if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
+           nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), "alias_method")) {
+    int ac; const int *av = nt_call_args(nt, s, &ac);
+    for (int i = 0; ac == 2 && i < 2; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *v = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (k == NK_StringNode) v = nt_str(nt, av[i], "unescaped") ? nt_str(nt, av[i], "unescaped") : nt_str(nt, av[i], "content");
+      if (i == 0) *nw = v;
+      else *od = v;
+    }
+  }
+}
+/* Is the statement d a `def inspect(..)` / `def to_s(..)` that takes no
+   argument it must be given, and has parameters to default? An
+   `alias to_s m` (or `alias_method :to_s, :m`) of such a `def m(..)` earlier
+   in the same body is one too: the display calls the aliased method by its
+   new name. Answers "to_s" or "inspect", or NULL. */
+static const char *noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d) {
+  const char *dn = NULL;
+  int pn = -1, at = lower_stmt_at(nt, lc, d), bn = 0;
   const int *bb = nt_arr(nt, lc->body, "body", &bn);
+  if (nt_kind(nt, d) == NK_DefNode) {
+    if (nt_ref(nt, d, "receiver") >= 0) return NULL;
+    dn = nt_str(nt, d, "name");
+    pn = nt_ref(nt, d, "parameters");
+  }
+  else {
+    const char *od = NULL;
+    noarg_alias_names(nt, d, &dn, &od);
+    if (!od || !dn) return NULL;
+    /* the last def of the old name ahead of the alias is the one it copies */
+    for (int k = at - 1; k >= 0 && pn < 0; k--)
+      if (nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0 &&
+          nt_str(nt, bb[k], "name") && sp_streq(nt_str(nt, bb[k], "name"), od)) {
+        pn = nt_ref(nt, bb[k], "parameters");
+        if (pn < 0) return NULL;
+      }
+  }
+  if (!(dn && (sp_streq(dn, "inspect") || sp_streq(dn, "to_s")) && pn >= 0 && def_params_all_optional(nt, pn))) return NULL;
+  /* the sibling already follows it: this def has been through */
   if (at + 1 < bn && nt_kind(nt, bb[at + 1]) == NK_DefNode && nt_ref(nt, bb[at + 1], "receiver") < 0) {
     const char *sn = nt_str(nt, bb[at + 1], "name");
-    if (sn && !strncmp(sn, "__noarg ", 8) && sp_streq(sn + 8, dn)) return 0;
+    if (sn && !strncmp(sn, "__noarg ", 8) && sp_streq(sn + 8, dn)) return NULL;
   }
-  return 1;
+  return sp_streq(dn, "to_s") ? "to_s" : "inspect";
 }
 int desugar_noarg_display_wrappers_left(Compiler *c, LowerCtx *lc, int id) {
-  return noarg_display_def(c->nt, lc, id);
+  return noarg_display_def(c->nt, lc, id) != NULL;
 }
 int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int d = id;
-  if (!noarg_display_def(nt, lc, d)) return 0;
-  int to_s = sp_streq(nt_str(nt, d, "name"), "to_s");
+  const char *dn = noarg_display_def(nt, lc, d);
+  if (!dn) return 0;
+  int to_s = sp_streq(dn, "to_s");
   long long line = nt_int(nt, d, "node_line", 0), file = nt_int(nt, d, "node_file", 0);
   int call = nt_new_node(nt, "CallNode");
   int st = nt_new_node(nt, "StatementsNode");

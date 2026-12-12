@@ -3528,6 +3528,10 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a hundred-link append chain nests $$d levels deep in its C: the links past the 64th nested one inside the next, which clang's parser refuses, see str_append_chain)"; exit 1; }; \
 	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/ccl.c" test/string_concat_chain_long.rb ) >/dev/null 2>&1 || \
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a concat chain's receiver was emitted twice per link, see emit_recv_snapshot)"; exit 1; }; \
+	for f in poly_user_operator_nested_arg builtin_arm_results; do \
+	  ( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/$$f.c" test/$$f.rb ) >/dev/null 2>&1 || \
+	    { rm -rf "$$tmp"; echo "scale-test: FAIL (nested builtin arguments in $$f must be inferred once per outer ask)"; exit 1; }; \
+	done; \
 	gen str_chain 100 k1.rb; gen str_chain 400 k4.rb; \
 	ka=$$(sw --emit-rbs -o "$$tmp/k1.rbs" "$$tmp/k1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	kb=$$(sw --emit-rbs -o "$$tmp/k4.rbs" "$$tmp/k4.rb") || { rm -rf "$$tmp"; exit 1; }; \

@@ -57,8 +57,12 @@ static int an_some_cmp_answers_bigint(Compiler *c) {
 }
 static struct { int node; TyKind kind; int soft; } an_pin[16];
 static int an_npin;
+static void bomemo_new_gen(void);
 void an_face_push(int node, TyKind kind) {
   if (an_npin >= 16) { fprintf(stderr, "spinel: internal error: face pins nested too deep\n"); exit(1); }
+  /* The same receiver can be tried under several different faces,
+     one after another at the same depth. Each has its own answers. */
+  bomemo_new_gen();
   an_pin[an_npin].node = node; an_pin[an_npin].kind = kind; an_pin[an_npin].soft = 0; an_npin++;
 }
 /* A pin that retypes its node and is no face: a Range subclass instance read
@@ -68,7 +72,9 @@ void an_retype_push(int node, TyKind kind) {
   an_face_push(node, kind);
   an_pin[an_npin - 1].soft = 1;
 }
-void an_face_pop(void) { if (an_npin > 0) an_npin--; }
+void an_face_pop(void) {
+  if (an_npin > 0) { an_npin--; bomemo_new_gen(); }
+}
 /* node is pinned anywhere in the inference's own stack */
 int an_face_pinned(int node) {
   for (int i = 0; i < an_npin; i++) if (an_pin[i].node == node) return 1;
@@ -272,6 +278,7 @@ static void imemo_rec_merge(int id) {
    memo holds them for one outermost an_builtin_answer, keyed by the
    receiver it pins, while no table changes. */
 static unsigned g_bomemo_gen = 1;
+static int g_bomemo_reads;
 static unsigned long g_bomemo_edits;
 static unsigned *g_bomemo_stamp;
 static int *g_bomemo_recv;
@@ -377,7 +384,7 @@ void an_pure_read_begin(void) { an_pure_reads++; }
 void an_pure_read_end(void) { an_pure_reads--; }
 int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 /* What call `id` would be typed if no user class owned the name: the
-   builtin answer alone. Nothing is cached and no node's type is written
+   builtin answer alone. Only the per-ask memo is filled and no node's type is written
    under the flag (see infer_type), so this is safe to ask after analysis --
    the why-chain asks it of a send on a poly receiver, to tell a result the
    builtin already makes untyped from one a user candidate's return made so. */
@@ -513,7 +520,12 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
 }
 TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   int was = an_builtin_only, was_recv = an_bo_recv;
-  if (!was) bomemo_new_gen();
+  if (!was) {
+    /* A pure read can reuse answers within this ask. They never enter
+       the ordinary inference memo or the node's settled type. */
+    bomemo_new_gen();
+    g_bomemo_reads = an_pure_reads;
+  }
   an_builtin_only = 1;
   an_bo_recv = nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
   /* a block handed on as `&b` to a builtin that leaves it unused
@@ -15596,7 +15608,8 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && !an_pure_reads && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && an_pure_reads == g_bomemo_reads &&
+              an_ie_class_id < 0 && g_infer_blv_pin == 0;
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

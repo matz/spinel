@@ -510,9 +510,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
   const char *kl = class_leaf_name(c->classes[k].name);
   if (kl != c->classes[k].name && program_writes_const_in(c, kl, nm)) return 0;
   if (program_places_const_dynamically(c, nm)) return 0;
-  /* an autoload registers the name (the parser turns the call into a
-     require, so no call node is left), and an ffi_const defines it */
-  for (int i = 0; i < nt->nautoloads; i++) if (sp_streq(nt->autoloads[i].name, nm)) return 0;
+  /* an ffi_const defines it */
   for (int i = 0; i < c->n_ffi_consts; i++) if (sp_streq(c->ffi_consts[i].name, nm)) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");

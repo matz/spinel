@@ -3717,8 +3717,6 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   return !ty_is_unknown_or_void(kt);
 }
 TyKind infer_call(Compiler *c, int id) {
-  int n; comp_autoloads(c, id, &n);
-  if (n) return TY_NIL;
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
      (desugar_builtin_scalar_calls' bx_big_call) */

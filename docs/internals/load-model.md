@@ -201,8 +201,7 @@ The record holds, for each:
   load (`lr_region_time`, after every other body's extent): a require in a
   method starts where the method does, one no run reaches leaves the
   region `never`. A require of a set of files (an open one, or one of
-  candidates) may load any of them, and a file an autoload names keeps its
-  entry, as the constant's first read loads it; a node of a body that has no point of its own
+  candidates) may load any of them; a node of a body that has no point of its own
   starts no earlier than the body around it. A lambda or proc starts at the
   first statement one of the calls that invoke it may run on, where the
   record knows them all (`lr_closure_sites`): its value goes to a local
@@ -1227,13 +1226,11 @@ call plan through `elab_version_extent`), so a call of region 0 before the
 region's `from` does not meet it and one after its `sure` does. A version
 of a class the region makes, or nested in one, keeps its point (no call
 reaches the class before the statement that makes it): a class whose every
-open is in the region, or one an autoload registers whose file is the
-region's (`LoadRecord.rmade`, `lr_region_classes`). That point orders the
+open is in the region (`LoadRecord.rmade`, `lr_region_classes`). That point orders the
 version right against a call of another region where the region runs to
 its end once entered. It does not tell apart a region that raises before
-its later definitions (the raise rescued), one that calls back into code of
-another region before them, or an autoload of a constant already defined,
-which never loads its file. `--dump-load-graph` prints the
+its later definitions (the raise rescued), or one that calls back into code of
+another region before them. `--dump-load-graph` prints the
 files and what each require resolves to. What the load model does not
 compile it refuses by name (`prog_refuse_loads`).
 

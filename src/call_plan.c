@@ -15163,7 +15163,7 @@ static int body_extend_const_ref_ready(Compiler *c, int ref, int depth) {
   LocalVar *lv = comp_const_at(c, ref);
   if (lv && lv->const_early && !const_has_flag(lv)) {
     ConstReadEffect ce = an_const_read_effect(c, ref);
-    if (!ce.class_presence && !ce.autoload) return 0;
+    if (!ce.class_presence) return 0;
   }
   return 1;
 }

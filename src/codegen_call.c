@@ -24830,8 +24830,7 @@ int operand_is_held_read(Compiler *c, int id) {
    variable or a global? A write to one does, and so can anything that runs
    Ruby code the subtree does not show -- a user method, a yield, a super.
    A call that runs none (order_call_runs_no_code) cannot, recursively;
-   every other call counts, conservatively, and so does a constant read that
-   autoloads. */
+   every other call counts, conservatively. */
 int node_may_reassign_state(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -24846,8 +24845,6 @@ int node_may_reassign_state(Compiler *c, int id) {
     mtab_pop(c, mt_was);
     if (runs_code) return 1;
   }
-  /* a constant read that autoloads runs a file, which may assign any of them */
-  if (nt_kind_is_constant(k) && an_const_read_effect(c, id).autoload) return 1;
   return -1;
 }
 int subtree_may_reassign_state(Compiler *c, int id) {
@@ -28427,7 +28424,6 @@ void emit_call(Compiler *c, int id, Buf *b) {
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;
-  if (emit_autoload_register(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;
   if (emit_const_class_call_wrap(c, id, b, emit_call)) return;

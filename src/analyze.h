@@ -144,14 +144,14 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
-typedef struct { const LocalVar *presence; int autoload, class_presence; } ConstReadEffect;
+typedef struct { const LocalVar *presence; int class_presence; } ConstReadEffect;
 /* Does a constant read with this effect run nothing of its own: no autoload,
    no presence check that can raise NameError, no class-presence check? The
    one answer the value-position predicates ask (poly_inert, the order
    record's walk_value_only, the String operand binder, the read's prefix).
    A path's parent is asked separately. */
 static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
-  return !e.presence && !e.autoload && !e.class_presence;
+  return !e.presence && !e.class_presence;
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
@@ -1128,9 +1128,6 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
-int elab_autoload_read(Compiler *c, int id);
-int elab_autoload_scope_open(Compiler *c, int id);
-int elab_autoload_file_defines(Compiler *c, int slot, int file);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */

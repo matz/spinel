@@ -9687,19 +9687,6 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *c
   return inside;
 }
 
-/* Is a registration of x one a `defined?(x)` may find pending? Any of the
-   name, unless the query is a top-level one, which looks in Object alone:
-   then only a registration Object owns, a receiverless call outside every
-   class body (`module A; autoload :X, ...; end` registers A::X). */
-static int engine_autoload_reaches(NodeTable *nt, const char *x, int top) {
-  for (int k = 0; x && k < nt->nautoloads; k++) {
-    int rn = nt->autoloads[k].node;
-    if (sp_streq(nt->autoloads[k].name, x) &&
-        (!top || (nt_ref(nt, rn, "receiver") < 0 && !engine_lexically_nested(nt, rn)))) return 1;
-  }
-  return 0;
-}
-
 /* Is a constant named `leaf` written nowhere in the program: no constant
    write, class or module of that name (as the leaf of any path), no
    const_set of it or of a name only the run time knows, no autoload of it? */
@@ -9721,7 +9708,6 @@ static int engine_leaf_unwritten(NodeTable *nt, const char *leaf, const EngineAb
     const char *set = ac > via ? vis_arg_name(nt, av[via]) : NULL;
     if (!set || sp_streq(set, leaf)) return 0;
   }
-  for (int k = 0; k < nt->nautoloads; k++) if (sp_streq(nt->autoloads[k].name, leaf)) return 0;
   return 1;
 }
 /* Is every writer of `x` a module, or a class with no superclass, whose
@@ -10041,9 +10027,6 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
      `require "ffi" unless defined?(FFI)` guard) is not the one it asks about. */
   int top = nt_kind(nt, e) == NK_DefinedNode && !engine_lexically_nested(nt, e) &&
             !engine_object_mixes_in(nt, ix);
-  /* (an autoload's name is defined while its registration is pending,
-     whatever the file defines: the run time answers) */
-  if (engine_autoload_reaches(nt, x, top)) return -1;
   /* `defined?(A::B)` where nothing in the program writes a B anywhere
      (engine_leaf_unwritten) and A is a plain module or class of the
      program's (engine_root_plain): nil, whatever the load order, since A

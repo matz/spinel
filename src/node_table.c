@@ -1832,17 +1832,6 @@ void nt_replace_child(NodeTable *nt, int parent, int old, int with) {
   }
 }
 
-void nt_add_autoload(NodeTable *nt, int node, int file, const char *name, const char *path) {
-  SP_VEC_ENSURE(nt->autoloads, nt->cautoloads, nt->nautoloads + 1, 8);
-  nt->autoloads[nt->nautoloads++] = (AutoloadRegistration){ node, file, 0, 0, dup_n(name, strlen(name)), path ? dup_n(path, strlen(path)) : NULL };
-}
-
-int nt_autoload_named(const NodeTable *nt, const char *name) {
-  for (int k = 0; name && k < nt->nautoloads; k++)
-    if (sp_streq(nt->autoloads[k].name, name)) return 1;
-  return 0;
-}
-
 void nt_add_load_cands(NodeTable *nt, int node, const int *files, int n) {
   if (n <= 0 || !files) return;
   int *copy = sp_xmalloc(sizeof(int) * (size_t)n);
@@ -1911,8 +1900,6 @@ void nt_free(NodeTable *nt) {
   free(nt->file_defers);
   free(nt->file_tier);
   free(nt->file_roots);
-  for (int i = 0; i < nt->nautoloads; i++) { free(nt->autoloads[i].name); free(nt->autoloads[i].path); }
-  free(nt->autoloads);
   for (int i = 0; i < nt->nload_cands; i++) free(nt->load_cands[i].files);
   free(nt->load_cands);
   free(nt->aux);

@@ -11982,7 +11982,7 @@ static int body_extend_const_ref_ok(Compiler *c, int call_id, int ref, int depth
     if (par >= 0 && !body_extend_const_ref_ok(c, call_id, par, depth + 1)) return 0;
   }
   ConstReadEffect ce = an_const_read_effect(c, ref);
-  if (ce.class_presence || ce.autoload) return 1;
+  if (ce.class_presence) return 1;
   LocalVar *lv = comp_const_at(c, ref);
   LoadPoint mp = elab_point_from(c, ref);
   if (lv) {
@@ -17571,13 +17571,6 @@ static void bc_check(Bc *b, int id, int in_defined) {
   int r = bc_lookup(b, n, &hit);
   free(hit);
   if (r != 0) return;
-  /* a name an autoload registers, which the program defines only in scopes
-     the read does not look in: once the file runs, the read and defined?
-     would take the leaf's class from those scopes */
-  if (nt_autoload_named(nt, n)) {
-    unsupported_feature(b->c, id, "load model: an autoloaded constant the program defines only in another scope, for now");
-    return;
-  }
   if (in_defined) {
     /* defined?(X) answers nil, as for a name defined nowhere */
     nt_set_str((NodeTable *)nt, id, "name", "SpinelNoSuchConstant__");
@@ -17675,14 +17668,8 @@ static void bc_check_scoped(Bc *b, int v) {
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
-    if (!nt_autoload_named(nt, nm)) {
-      nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
-      comp_node_set_class(b->c, v, CLASS_REF_NONE);
-    }
-    /* a registration of the leaf: refused where the leaf names a constant
-       elsewhere, as bc_check refuses a bare read */
-    else if (bc_has(&b->nested, nm) || bc_has(&b->defs, nm))
-      unsupported_feature(b->c, v, "load model: an autoloaded constant the program defines only in another scope, for now");
+    nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+    comp_node_set_class(b->c, v, CLASS_REF_NONE);
   }
   free(p);
 }

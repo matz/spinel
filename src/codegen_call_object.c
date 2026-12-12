@@ -1296,7 +1296,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         char bvbuf[32];
         if (ie_bn_wrap) {
           emit_indent(g_pre, g_indent); buf_puts(g_pre, "do {\n"); g_indent++;
-          if (scalar_res) { snprintf(bvbuf, sizeof bvbuf, "_t%d", tres); g_loop_break_var = bvbuf; g_ie_next_var = bvbuf; }
+          if (scalar_res) { snprintf(bvbuf, sizeof bvbuf, "_t%d", tres); g_loop_break_var = bvbuf; g_ie_next_var = bvbuf; g_loop_break_ty = body_ty; }
           else { g_loop_break_var = NULL; g_ie_next_var = NULL; }
         }
         /* A forwarded block's body runs in its definition site's block

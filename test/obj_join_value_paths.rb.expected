@@ -1,0 +1,37 @@
+["bcf 1", "tl 2", RTl]
+["bcf 3", "tl 4", ABcf]
+["bcf 5", "tl 6"]
+["bcf 7", "tl 8", LTl]
+["bcf 9", "tl 10"]
+bcf 11
+tl 12
+tl 14
+bcf 13
+tl 16
+17
+bcf 18
+tl 19
+bcf 21
+tl 22
+bcf 20
+tl 23
+tl 24
+bcf 25
+tl 26
+tl 28
+bcf 27
+tl 29
+bcf 30
+tl 62
+tl 33
+tl 35
+bcf 1
+bcf 1
+tl 36
+even
+bcf 37
+odd
+tl 38
+bcf 39
+tl 40
+none

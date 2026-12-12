@@ -1426,6 +1426,10 @@ static void emit_block_arg_coerced_h(Compiler *c, int node, TyKind ot, int ot_h,
   /* a String into a parameter whose slot holds a String handle takes the
      handle face */
   else if (ot_h && at == TY_STRING) emit_str_form_handle(c, node, b);
+  /* an object of a class below the parameter's: the store spells the cast
+     (not every value: a nil-typed one into a plain Integer slot would take
+     an oint's nil there) */
+  else if (ar.kind != RK_BOXED && slot_takes_subclass(c, ot, at)) emit_expr_slot(c, node, ot, b);
   else emit_expr(c, node, b);
 }
 

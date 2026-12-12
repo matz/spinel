@@ -1457,6 +1457,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       g_ie_res_poly = (bt == TY_POLY);   /* box a scalar `break <v>` into the poly slot */
       char lb_buf[32]; snprintf(lb_buf, sizeof lb_buf, "_t%d", t);
       g_loop_break_var = lb_buf;
+      g_loop_break_ty = bt;
       int lbody = nt_ref(nt, blk, "body");
       emit_stmts(c, lbody, g_pre, ind + 1);
       if (frame) g_exc_frame_depth--;
@@ -1668,7 +1669,8 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
           emit_unbox_text(c, bt, ub.p ? ub.p : "sp_box_nil()", &cvb);
           free(ub.p);
         }
-        else emit_expr(c, last, &cvb);
+        /* (an object of a class below the catch's value's: the store spells the cast) */
+        else emit_expr_slot(c, last, bt, &cvb);
         g_indent = sv_ind;
         emit_indent(g_pre, g_indent + 1);
         buf_printf(g_pre, "_t%d = %s;\n", t, cvb.p ? cvb.p : "0");

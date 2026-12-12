@@ -392,6 +392,7 @@ typedef struct CgLoopState {
   int         next_oint;
   int         res_poly;
   const char *break_var;
+  TyKind      break_ty;   /* the C slot break_var names: its kind (TY_UNKNOWN where not known) */
   const char *brk_ser_var;
   int         brk_ensure_base;
   int         brk_exc_base;
@@ -554,6 +555,7 @@ extern CgEmitState g_cg;
 #define g_ie_next_oint                     (g_cg.loop.next_oint)
 #define g_ie_res_poly                      (g_cg.loop.res_poly)
 #define g_loop_break_var                   (g_cg.loop.break_var)
+#define g_loop_break_ty                    (g_cg.loop.break_ty)
 #define g_brk_ser_var                      (g_cg.loop.brk_ser_var)
 #define g_brk_ensure_base                  (g_cg.loop.brk_ensure_base)
 #define g_brk_exc_base                     (g_cg.loop.brk_exc_base)
@@ -2704,6 +2706,10 @@ void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]);
 /* `(sp_Parent *)` when an object value flows into an ancestor-typed slot; the
    layouts match by construction, but C needs the cast spelled (#3418). */
 void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b);
+/* The same around a whole expression: opens `((sp_Base *)(`, which the
+   caller closes with `))`; 0 when no cast is needed, nothing written
+   (codegen_util.c) */
+int emit_obj_upcast_open(Compiler *c, TyKind slot, TyKind from, Buf *b);
 /* Does a slot of class type take `val` through emit_obj_upcast_prefix: an
    object of a class below the slot's, neither of them a value type?
    (codegen_stmt.c) */

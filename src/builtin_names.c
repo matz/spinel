@@ -1041,6 +1041,14 @@ int is_reflective_access(const char *n) {
 int is_unspelled_ivar_writer(const char *n) {
   return bn_has(n, BN_UNSPELLED_IVAR_WRITER);
 }
+/* The calls that reach an object's instance variables or methods by a name
+   or a block they are given, or hand the object on as a receiver: the ivar
+   reflections, the method lookups and sends, a block run with the object as
+   self, an Enumerator or Method made of it */
+int is_object_reach_reflection(const char *n) {
+  return n && (is_ivar_reflection_name(n) || is_unspelled_ivar_writer(n) || is_instance_eval_family(n) ||
+               is_method_name_reflection(n) || is_object_receiver_handoff(n));
+}
 /* The methods whose CRuby answer turns on the name they are given: a
    NameError for one not allowed as a name of its kind, or for one that is
    not there. The reflective accesses of a variable or constant by name and

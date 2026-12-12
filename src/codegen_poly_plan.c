@@ -377,6 +377,15 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
    a boxed one unboxed with its nil, an oint one assigned as it is. */
 static int plan_slot_oint(Compiler *c, int id, TyKind ret) { return is_scalar_ret(ret) && oint_kind(ret) && repr_opt_producer(c, id); }
 static void plan_put_plain(int so, TyKind ret, const char *text, Buf *b) { if (so) buf_printf(b, "%s(%s)", oint_of(ret), text); else buf_puts(b, text); }
+/* An object of a class below the slot's into the slot: the cast C needs
+   spelled (emit_obj_upcast_prefix). 0: not such a pair, nothing written.
+   (Its C is `(sp_B *)(x)`, which emit_coerce_text_h would parenthesize.) */
+static int plan_put_upcast(Compiler *c, TyKind ret, TyKind from, const char *text, Buf *b) {
+  if (!slot_takes_subclass(c, ret, from)) return 0;
+  emit_obj_upcast_prefix(c, ret, from, b);
+  buf_printf(b, "(%s)", text);
+  return 1;
+}
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as
    given, another type boxed through conv (sp_sock_level_arg(,
    sp_sock_optname_arg(level, or sp_sock_optval( ) */
@@ -519,6 +528,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
           pconv = PC_UNBOX;
         }
         else if (ret == TY_STRING && kept) buf_printf(b, "sp_strbuf_read(%s)", nbuf);
+        else if (plan_put_upcast(c, ret, mret, nbuf, b)) {}
         else plan_put_plain(so, ret, nbuf, b);
       }
       buf_puts(b, "; break;");
@@ -654,6 +664,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
       /* a String subclass instance into the String slot: its bytes (the
          plan records this pair as the plain store it was) */
       else if (plan_put_strsub(c, ret, cret9, call, b)) {}
+      else if (plan_put_upcast(c, ret, cret9, call, b)) {}
       else plan_put_plain(so, ret, call, b);
     }
     buf_puts(b, pdpre.p ? "; } break;" : "; break;");
@@ -708,6 +719,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     str_read_handle(b, fld);
     pconv = PC_COPY;
   }
+  else if (plan_put_upcast(c, ret, ivt, fld, b)) {}
   else plan_put_plain(so, ret, fld, b);
   buf_puts(b, "; break;");
   if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
@@ -1083,6 +1095,7 @@ int emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mr
     /* a String subclass instance into the String slot: its bytes (as the
        zero-argument arm) */
     else if (plan_put_strsub(c, ret, mret, call, b)) {}
+    else if (plan_put_upcast(c, ret, mret, call, b)) {}
     else plan_put_plain(so, ret, call, b);
   }
   buf_puts(b, "; break;");
@@ -1415,6 +1428,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
             pconv = PC_UNBOX;
           }
           else if (so && method_ret_is_oint(&c->scopes[obj_pf])) buf_puts(b, oc.p);
+          else if (plan_put_upcast(c, ret, pr, oc.p, b)) {}
           else plan_put_plain(so, ret, oc.p, b);
         }
         buf_puts(b, "; break;");
@@ -1487,6 +1501,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
           }
           else if (so && method_ret_is_oint(&c->scopes[obj_mi])) buf_puts(b, ocall);
           else if (method_ret_is_oint(&c->scopes[obj_mi])) buf_printf(b, "%s(%s)", oint_arg(c->scopes[obj_mi].ret), ocall);
+          else if (plan_put_upcast(c, ret, repr_method_ret_ty(&c->scopes[obj_mi]), ocall, b)) {}
           else plan_put_plain(so, ret, ocall, b);
         }
         if (apre.p && apre.p[0]) buf_puts(b, "; }");

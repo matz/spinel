@@ -515,6 +515,11 @@ int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned fl
 /* Does a method or an attribute answer this ask (call_target's scope, or
    ML_ATTR)? Its negation is "nothing of the program's answers". */
 int call_answers(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out);
+/* Does the program give every object `name`, as call id asks it (-1: as the
+   load phase ends): a method of Object's or Kernel's (with basic,
+   BasicObject's too), or of a module one of them mixes in, by call_answers
+   with flags (CT_METHODS: the method alone; 0: an attribute too)? */
+int cplan_object_side_answers(Compiler *c, int id, const char *name, unsigned flags, int basic);
 /* Does call id of `name` on a receiver typed as class cls dispatch on the
    receiver's run-time class: cls cannot answer the name as a call asks it
    (an attr_writer's `x=` is no method of it), while a subclass can? The

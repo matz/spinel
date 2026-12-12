@@ -828,6 +828,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         sv_loop = cg_loop_enter();
         g_ie_next_var = g_loop_break_var = scalar ? result : NULL;
+        g_loop_break_ty = res;
         g_ie_res_poly = rr.kind == RK_BOXED; g_ie_next_ty = res; g_ie_next_oint = 0;
         g_brk_ser_var = NULL;
         sv_pre = cg_pre_enter(b, 0);

@@ -1180,6 +1180,13 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     else if (ab.p && repr_of(c, un).kind == RK_BOXED && res != TY_POLY && !ty_is_untyped(res) &&
              res != TY_VOID && (ty_is_array(res) || ty_is_hash(res)))
       emit_unbox_text(c, res, ab.p, b);
+    /* an arm answering an object of a class below the result's: the cast C
+       needs spelled (by hand: emit_coerce_text_h spells `((sp_B *)(x))`
+       where this arm's C is `(sp_B *)(x)`, so routing it changes the C) */
+    else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty)) {
+      emit_obj_upcast_prefix(c, res, repr_of(c, un).as_ty, b);
+      buf_printf(b, "(%s)", ab.p);
+    }
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
   }
@@ -1866,6 +1873,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (want == TY_POLY) emit_boxed_text_h(c, rdt, rdt_h, sv, b);
     /* (one-String mode: the other face of the same String) */
     else if (rdt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sv);
+    /* (an object of a class below the node's, through its cast) */
+    else if (slot_takes_subclass(c, want, rdt)) { emit_obj_upcast_prefix(c, want, rdt, b); buf_puts(b, sv); }
     /* nil-preserving: the reader can answer nil, and this arm is exactly the
        one taken when it did (`&&=` on a nil attribute). Plain unboxing lands
        on the payload under the tag -- 0 for an int slot, where nil is
@@ -1967,6 +1976,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     if (vt == want && !vt_h) buf_puts(b, sw);
     else if (want == TY_POLY) emit_boxed_text_h(c, vt, vt_h, sw, b);
     else if (vt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sw);
+    /* (an object of a class below the reader's, through its cast) */
+    else if (slot_takes_subclass(c, want, vt)) { emit_obj_upcast_prefix(c, want, vt, b); buf_puts(b, sw); }
     else emit_unbox_text(c, want, sw, b);
     if (wo) buf_puts(b, ")");
   }
@@ -2352,6 +2363,10 @@ static void emit_if_arm_value(Compiler *c, int last, TyKind res, int res_o, int 
   else if (emit_arm_text_as_bigint(res, lt, le.p ? le.p : default_value_from_compiler(c, lt), g_pre)) { }
   /* (one representation: the arm of either face into the bytes result temp) */
   else if (le.p && ty_is_string(res)) { buf_puts(g_pre, "SP_STR_B("); buf_puts(g_pre, le.p); buf_puts(g_pre, ")"); }
+  /* an arm answering an object of a class below the result's: the store
+     spells the cast C needs (emit_coerce_text_h's fit) */
+  else if (le.p && lr.kind != RK_BOXED && slot_takes_subclass(c, res, lt))
+    emit_coerce_text_h(c, last, lt, 0, res, 0, CO_HOLD, le.p, "an if arm's value", g_pre);
   else buf_puts(g_pre, le.p ? le.p : default_value_from_compiler(c, res));
   buf_puts(g_pre, ";\n");
   free(le.p);
@@ -3450,7 +3465,12 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     buf_printf(b, " ? %s : (%s = ", ref.p, ref.p);
     if (ot == TY_POLY) emit_boxed(c, v, b);
     else if (oo) emit_oint_expr(c, v, ot, b);
-    else emit_expr(c, v, b);
+    else {
+      /* (an object of a class below the variable's, through its cast) */
+      int up = repr_of(c, v).kind != RK_BOXED && emit_obj_upcast_open(c, ot, repr_as_ty(c, v), b);
+      emit_expr(c, v, b);
+      if (up) buf_puts(b, "))");
+    }
     emit_cvar_set_flag_after(c, cid, nm, b);
     buf_puts(b, "))");
     free(ref.p);
@@ -3477,7 +3497,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     buf_printf(b, " ? (%s = ", ref.p);
     if (at == TY_POLY) emit_boxed(c, v, b);
     else if (ao) emit_oint_expr(c, v, at, b);
-    else emit_expr(c, v, b);
+    else {
+      int up = repr_of(c, v).kind != RK_BOXED && emit_obj_upcast_open(c, at, repr_as_ty(c, v), b);
+      emit_expr(c, v, b);
+      if (up) buf_puts(b, "))");
+    }
     buf_printf(b, ") : %s)", ref.p);
     free(ref.p);
     return 1;
@@ -6015,8 +6039,11 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
   int e_diverges = (er.untyped || et == TY_VOID || (et == TY_NIL && rt != TY_POLY && e_yields)) &&
                    !an_empty_container_kind(c, e);
   int hdem = 0;
+  /* (an object of a class below the result's is a value it holds, the
+     cast spelled: emit_expr_slot) */
   if (!e_diverges && e >= 0 && rt != TY_POLY && et != rt && !(hdem && et == TY_STRING) &&
-      !ty_is_numeric(rt) && nt_kind(nt, e_val) == NK_CallNode)
+      !ty_is_numeric(rt) && !(ty_is_object(et) && ty_is_object(rt) && repr_store_fits(c, et, rt)) &&
+      nt_kind(nt, e_val) == NK_CallNode)
     e_diverges = 1;
   *e_nil_out = e_nil;
   *hdem_out = hdem;
@@ -6291,7 +6318,10 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
                   (arysub_box_id), as emit_boxed / emit_boxed_text do: with
                   the class id the poly empty?/length path treated it as a
                   plain user object and raised NoMethodError (#7449). */ \
-               else if (ty_is_object(lt)) { buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, ", t); \
+               /* (a class with subclasses boxes by the id the object carries,
+                  as emit_boxed does: repr_dyn_cls) */ \
+               else if (ty_is_object(lt)) { buf_printf((TB), "%s((void *)_t%d, ", \
+                                                       repr_dyn_cls(c, lt) ? "sp_box_nullable_obj_dyn" : "sp_box_nullable_obj", t); \
                                             arysub_box_id(c, lt, (TB)); buf_puts((TB), ")"); } \
                else if (ty_is_hash(lt) && hash_box_cls(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, hash_box_cls(lt)); \
                else if (ty_is_array(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, \
@@ -6328,7 +6358,10 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
              else if (lt == TY_POLY && res != TY_POLY) { \
                char kept[32]; snprintf(kept, sizeof kept, "_t%d", t); \
                emit_unbox_text(c, res, kept, (TB)); } \
-             else buf_printf((TB), "_t%d", t); } \
+             /* (a subclass's object kept in a result typed as the class \
+                both sides share: cast up, as the right arm is; by hand, \
+                as `(sp_B *)_tN`, which emit_coerce_text_h would parenthesize) */ \
+             else { emit_obj_upcast_prefix(c, res, lt, (TB)); buf_printf((TB), "_t%d", t); } } \
     } while (0)
     EMIT_ARM(0, &larm);
     { Buf *sv_pre2 = g_pre; g_pre = &rpre; EMIT_ARM(1, &rarm); g_pre = sv_pre2; }

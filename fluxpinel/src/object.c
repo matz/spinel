@@ -2000,8 +2000,13 @@ static FX_ANC_FN int fx_hook_class_kind_of_name(int cls_id, const char *name) {
     const FxClass *k = fx_class_by_id(cls_id);
     const FxClass *anc[128];
     int n = k ? fx_ancestors(k, anc, 128) : 0;
-    for (int i = 0; i < n; i++)
-      if (anc[i] != k && !strcmp(anc[i]->name, name)) { found = 1; break; }
+    /* A constant can be rebound to a module with the same name. Only
+       the builtin itself justifies a runtime reader using its layout. */
+    sp_int builtin = fx_builtin_id(name);
+    for (int i = 0; i < n; i++) {
+      if (anc[i] == k) continue;
+      if (builtin ? anc[i]->cls_id == builtin : !strcmp(anc[i]->name, name)) { found = 1; break; }
+    }
   });
   return found;
 }

@@ -53,3 +53,16 @@ s = +"old"
 arg = Object.new
 arg.define_singleton_method(:to_str) { s.replace("new"); "ne" }
 p s.start_with?(arg, nil), s
+
+# A String subclass supplies bytes directly. A module replacing the
+# constant does not give its includers String storage.
+class Prefix < String
+  def to_str = raise("unexpected conversion")
+end
+p "keep".start_with?(Prefix.new("k"))
+Object.const_set(:String, Module.new)
+class NamedAncestor
+  include String
+  def to_str = "ep"
+end
+p "keep".end_with?(NamedAncestor.new)

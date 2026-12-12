@@ -42810,6 +42810,11 @@ static void lower_builtin_supers(Compiler *c) {
   /* (the parents of the nodes there are now: the lowering adds nodes, which rebuilds the map the next ask) */
   int *par0 = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   memcpy(par0, comp_parent_map(c), sizeof(int) * (size_t)n0);
+  /* (a block that reads the match state, which CRuby's String#sub sets in the frame of the prepended method and
+     the block of the caller reads its own of: a super into String keeps its own block only, where one is read) */
+  int blocks_read_match = 0;
+  for (int id = 0; id < n0 && !blocks_read_match; id++)
+    if (nt_kind(nt, id) == NK_BlockNode && subtree_reads_match_globals(c, id)) blocks_read_match = 1;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_super_kind(k)) continue;
@@ -42867,10 +42872,13 @@ static void lower_builtin_supers(Compiler *c) {
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
     int range[2], spread = (path == BSP_OBJECT || path == BSP_ARRAY) && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
-       passing it would make the method a yielding one, spliced at each call) */
+       passing it would make the method a yielding one, spliced at each call. A super from a module prepended to Array, Hash
+   or String hands the method's block on; one prepended to another builtin, whose reopened yielding methods are
+   refused, hands none) */
     int pre = nt->count;
     int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
-                                 : (path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
+                                 : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
+                                    (path == BSP_OBJECT && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
     if (elems && nt_kind(nt, id) == NK_CallNode) {

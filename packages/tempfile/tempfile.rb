@@ -30,10 +30,11 @@
 # RDWR|CREAT|EXCL as CRuby does (so a String mode is a NoMethodError
 # there too); `encoding:` is passed to File.open; `binmode:` is applied
 # with #binmode once the file is open. `create(anonymous: true)` is the
-# create-then-unlink CRuby falls back to where O_TMPFILE is missing, with
-# one difference: CRuby rewraps the descriptor as `File.new(fd, path:
-# "#{tmpdir}/")`, which spinel's File.new does not take, so the unlinked
-# File's #path still names the file it was. `textmode:` is not accepted.
+# create-then-unlink CRuby falls back to where O_TMPFILE is missing; the
+# descriptor is rewrapped as `File.new(fd, path: "#{tmpdir}/")`, as CRuby
+# does. `textmode:` is not accepted. An `encoding:` other than UTF-8 or
+# ASCII-8BIT is not kept (spinel's Strings are one or the other):
+# #external_encoding answers UTF-8 for it.
 #
 # ONE MORE DIVERGENCE WORTH NAMING. CRuby's block form asks
 # `File.identical?(file, file.path)` before it unlinks, so a block that
@@ -105,6 +106,12 @@ class Tempfile
         file.close
         raise
       end
+      # rewrapped as CRuby does: the descriptor, named "#{tmpdir}/"
+      # (the first handle disowns the descriptor, or collecting it would
+      # close the new one's)
+      dir = File.dirname(file.path)
+      file.autoclose = false
+      file = File.new(file.fileno, "w+", path: "#{dir}/")
       return file unless block
       begin
         return yield(file)

@@ -10173,6 +10173,50 @@ static int md_call_may_reach(const NodeTable *nt, const int *par,
   return md_class_may_be_super(nt, target, cn);
 }
 
+/* Is `call` an extend of the class a mixin hook fires on: `base.extend M`
+   where base is the one parameter, never written, of a module's `def
+   self.included(base)` or `def self.prepended(base)` (or the same def in
+   its `class << self`), or of a class's inherited hook? Ruby passes these
+   the class or module that mixes the module in or subclasses the class,
+   never an object (an extended hook's is the object extended, which may be
+   nil, whose extend mixes into NilClass). An extend of a class gives it
+   singleton methods only: it changes no answer of method_defined? on any
+   class (a guard in a `class << self` body is not folded); what it may run
+   besides, an extended hook or an extend_object, is a method body this scan
+   reads too. */
+static int md_extend_of_hook_param(const NodeTable *nt, const int *par, int call) {
+  int r = nt_ref(nt, call, "receiver");
+  if (!sp_streq(nt_str(nt, call, "name"), "extend") || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, r, "name");
+  int d = par[call], blocks = 0;
+  for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = par[d]) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
+    blocks += k == NK_BlockNode;
+  }
+  if (d < 0 || !vn || nt_int(nt, r, "depth", 0) != blocks) return 0;
+  const char *dn = nt_str(nt, d, "name");
+  int hook_of_module = dn && (sp_streq(dn, "included") || sp_streq(dn, "prepended"));
+  if (!hook_of_module && !(dn && sp_streq(dn, "inherited"))) return 0;
+  int dr = nt_ref(nt, d, "receiver"), body = par[d], owner = body >= 0 ? par[body] : -1;
+  if (owner < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  if (dr >= 0) {
+    if (nt_kind(nt, dr) != NK_SelfNode) return 0;
+  } else {
+    /* `def included(base)` in the module's `class << self` */
+    int e = nt_kind(nt, owner) == NK_SingletonClassNode ? nt_ref(nt, owner, "expression") : -1;
+    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+    owner = par[owner] >= 0 ? par[par[owner]] : -1;
+    if (owner < 0) return 0;
+  }
+  if (nt_kind(nt, owner) != (hook_of_module ? NK_ModuleNode : NK_ClassNode)) return 0;
+  int ps = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), vn)) return 0;
+  /* (nor in another parameter's default, `def self.included(base, o = (base = nil))`) */
+  return !lr_local_written(nt, ps, vn) && !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
+}
+
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
                                 LoadPoint before_p, const char *target) {
   const NodeTable *nt = c->nt;
@@ -10226,6 +10270,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
       }
       return 1;
     }
+    if (md_extend_of_hook_param(nt, par, call)) continue;
     if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred) &&
         md_call_may_reach(nt, par, call, target))
       return 1;

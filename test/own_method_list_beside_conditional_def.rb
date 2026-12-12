@@ -24,7 +24,21 @@ class Visitor
   p instance_methods(false).sort
 end
 
+# (a module's conditional def an include copies in is the module's)
+module Maybe
+  if ENV["NEVER_SET_FLAG"]
+    def maybe = :there
+  end
+end
+
+class Holder
+  include Maybe
+  def own = :own
+end
+
 v = Visitor.new
 p v.accept([:LIT, 1])
 p v.accept([:CAT, 2])
 p Visitor::DISPATCH
+p Holder.instance_methods(false)
+p Holder.new.own

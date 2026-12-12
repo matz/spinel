@@ -15048,10 +15048,12 @@ static int ver_list_vis_named(const char *list, int vis) {
 static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
-    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s) || (own && s->class_id != k)) continue;
+    /* (a module's method an include copies into k, origin_module_ci, is the module's, not k's own) */
+    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s) || (own && (s->class_id != k || s->origin_module_ci))) continue;
     if (own && !sg && k >= 0 && !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
     int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
-    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) && (!own || c->scopes[m].class_id == k)) return 1;
+    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) &&
+        (!own || (c->scopes[m].class_id == k && !c->scopes[m].origin_module_ci))) return 1;
   }
   return 0;
 }

@@ -307,25 +307,137 @@ static void sp_sock_raise_if_unresolved(const char *what) {
    socket takes it when it is made, and keeps its own copy after that */
 sp_bool sp_sock_dnrl_default = 1;
 
-/* Counts the spawns that have handed descriptors to a child. A write end
-   that cached its O_NONBLOCK flag under an older count asks again. */
+/* Counts child-spawn handoffs (give_blocking in sp_process.c) that may have
+   given a newly created IO.pipe write end to a child blocking. */
 static unsigned int sp_io_child_fds_gen;
+/* Counts every event (child spawn, fcntl F_SETFL clear, ioctl FIONBIO,
+   fluxpinel exec) that may have cleared O_NONBLOCK on a descriptor. A handle
+   that cached its O_NONBLOCK flag under an older count asks again. */
+static unsigned int sp_io_nb_clear_gen;
 
-/* A handle with own_buf: whether its descriptor is still O_NONBLOCK. A
-   spawn that gives the descriptor to a child clears the flag on the open
-   file the two share (give_blocking, sp_process.c); the handle asks again
-   after a spawn, and does not set it back while the child may hold it.
-   Blocking, a socket's writes take the socket path a stdio handle takes,
-   and a pipe's reads ask poll first (sp_io_own_read); a socket's reads say
-   MSG_DONTWAIT per recv(2) and need no answer from here. */
-static int sp_io_own_nb(sp_File *f, int fd) {
-  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
-  if (!f->wnonblock || (f->wnonblock == 1 && f->wgen != gen)) {
-    int fl = fcntl(fd, F_GETFL);
-    f->wnonblock = (fl >= 0 && (fl & O_NONBLOCK)) ? 1 : 2;
-    f->wgen = gen;
+/* O_NONBLOCK belongs to the open file, which the handles on a dup of a
+   descriptor share: each F_GETFL, F_SETFL, read(2), F_SETFL sequence (the
+   macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds the writer lock
+   (sp_io_nb_lock), so a read(2) that set the flag sees it until it returns;
+   so does sp_sock_accept's set of the flag and its first accept(2), and
+   give_blocking's clear of the flag on a spawn's descriptors (sp_process.c).
+   Connected stream sockets with own_buf keep O_NONBLOCK set, so write_nonblock
+   on platforms without send(MSG_DONTWAIT) takes one per-worker cacheline-padded
+   stripe (sp_io_nb_rdlock), while writers take all stripes in ascending order
+   (sp_io_nb_lock: 1 stripe on Linux where send(MSG_DONTWAIT) handles socket
+   write_nonblock directly, 32 stripes on macOS and the BSDs). Lock-ordering
+   invariant: a thread holding a reader stripe via sp_io_nb_rdlock must never
+   call sp_io_nb_lock. */
+#ifdef SP_THREADS
+#if defined(__linux__) && defined(MSG_DONTWAIT)
+#define SP_IO_NB_STRIPES 1
+#else
+#define SP_IO_NB_STRIPES 32
+#endif
+typedef union {
+  pthread_mutex_t mu;
+  char pad[128];
+} sp_io_nb_stripe;
+static sp_io_nb_stripe sp_io_nb_stripes[SP_IO_NB_STRIPES] = {
+#if SP_IO_NB_STRIPES == 1
+  { .mu = PTHREAD_MUTEX_INITIALIZER },
+#else
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+  { .mu = PTHREAD_MUTEX_INITIALIZER }, { .mu = PTHREAD_MUTEX_INITIALIZER },
+#endif
+};
+#if SP_IO_NB_STRIPES > 1
+static unsigned int sp_io_nb_next_stripe = 0;
+static SP_TLS int sp_io_nb_my_stripe = -1;
+#endif
+static inline int sp_io_nb_rdlock(void) {
+#if SP_IO_NB_STRIPES == 1
+  pthread_mutex_lock(&sp_io_nb_stripes[0].mu);
+  return 0;
+#else
+  int s = sp_io_nb_my_stripe;
+  if (s < 0) {
+    s = (int)(SP_ATOMIC_FETCH_ADD(&sp_io_nb_next_stripe, 1u, __ATOMIC_RELAXED) % SP_IO_NB_STRIPES);
+    sp_io_nb_my_stripe = s;
   }
-  return f->wnonblock == 1;
+  pthread_mutex_lock(&sp_io_nb_stripes[s].mu);
+  return s;
+#endif
+}
+static inline void sp_io_nb_rdunlock(int s) {
+  pthread_mutex_unlock(&sp_io_nb_stripes[s].mu);
+}
+#endif
+void sp_io_nb_lock(void) {
+#ifdef SP_THREADS
+  for (int i = 0; i < SP_IO_NB_STRIPES; i++) pthread_mutex_lock(&sp_io_nb_stripes[i].mu);
+#endif
+}
+void sp_io_nb_unlock(void) {
+#ifdef SP_THREADS
+  for (int i = SP_IO_NB_STRIPES - 1; i >= 0; i--) pthread_mutex_unlock(&sp_io_nb_stripes[i].mu);
+#endif
+}
+
+/* Pack (sp_io_nb_clear_gen, nonblock state) into one atomic word so readers
+   and writers observe a single coherent (generation, state) pair. */
+#define SP_WNB_STATE_MASK 3u
+#define SP_WNB_GEN_MASK   0x3fffffffu
+#define SP_WNB_PACK(gen, st) ((((unsigned int)(gen) & SP_WNB_GEN_MASK) << 2) | ((unsigned int)(st) & SP_WNB_STATE_MASK))
+#define SP_WNB_STATE(v)   ((unsigned int)(v) & SP_WNB_STATE_MASK)
+#define SP_WNB_GEN(v)     (((unsigned int)(v) >> 2) & SP_WNB_GEN_MASK)
+static inline int sp_io_wnb_is_nb(const sp_File *f) {
+  return SP_WNB_STATE(SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE)) == 1u;
+}
+
+/* A handle with own_buf: whether its descriptor is O_NONBLOCK. Caller holds a
+   reader stripe (sp_io_nb_rdlock), so neither a concurrent writer (give_blocking,
+   fcntl F_SETFL, ioctl FIONBIO) nor a transient sp_io_nb_begin/end toggle can
+   change O_NONBLOCK or sp_io_nb_clear_gen during the probe. */
+static int sp_io_own_nb_locked(sp_File *f, int fd) {
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
+  unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
+  unsigned int st = SP_WNB_STATE(v);
+  if (st == 1u && SP_WNB_GEN(v) == gen) return 1;
+  if (st == 2u) return 0;
+  int fl = fcntl(fd, F_GETFL);
+  unsigned int nst = (fl >= 0 && (fl & O_NONBLOCK)) ? 1u : 2u;
+  unsigned int nv = SP_WNB_PACK(gen, nst);
+  SP_ATOMIC_CAS(&f->wnb_gen, &v, nv, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+  return nst == 1u;
+}
+
+/* Unlocked entry point for callers that do not hold a stripe: fast-path hits
+   read the packed atomic cache without locking, and misses take a stripe so
+   probing and publishing are synchronized with flag writers. */
+static int sp_io_own_nb(sp_File *f, int fd) {
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
+  unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
+  unsigned int st = SP_WNB_STATE(v);
+  if (st == 1u && SP_WNB_GEN(v) == gen) return 1;
+  if (st == 2u) return 0;
+#ifdef SP_THREADS
+  int stripe = sp_io_nb_rdlock();
+#endif
+  int nb = sp_io_own_nb_locked(f, fd);
+#ifdef SP_THREADS
+  sp_io_nb_rdunlock(stripe);
+#endif
+  return nb;
 }
 
 /* SPINEL_SOCK_STDIO=1 keeps every socket and pipe on the stdio read side. */
@@ -386,17 +498,19 @@ sp_File *sp_io_pipe_writer(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("w"));
   if (f) {
     f->sync_on = 1; setvbuf(f->fp, NULL, _IONBF, 0); f->wown = 1;
-    f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);   /* made before any child had it */
+    f->wown_gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);   /* made before any child had it */
+    SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELAXED);
   }
   return f;
 }
 sp_File *sp_io_pipe_reader(int fd) {
   sp_File *f = sp_io_fdopen(fd, SPL("r"));
   if (!f || sp_io_stdio_forced()) return f;
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fd, F_GETFL);
   if (fl < 0 || (!(fl & O_NONBLOCK) && fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0)) return f;
   f->own_buf = SP_OWN_PIPE;
-  f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+  SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
   return f;
 }
 
@@ -421,14 +535,22 @@ static sp_File *sp_io_fdopen_sock_try(int fd, const char *kind, int owns_fd) {SP
     if (owns_fd) close(fd);
     return NULL;
   }
-  { int fl = fcntl(fd, F_GETFL); if (fl >= 0) fcntl(fd, F_SETFL, own ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK)); }
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
+  int nb_ok = 0;
+  {
+    int fl = fcntl(fd, F_GETFL);
+    if (fl >= 0) {
+      if (own) nb_ok = (fl & O_NONBLOCK) || fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0;
+      else fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
+    }
+  }
   f->path = NULL;
   f->mode = kind;
   f->lineno = 0;
   f->is_sock = 1; f->rev_lookup = !sp_sock_dnrl_default;
   if (own) {
     f->own_buf = SP_OWN_SOCK; f->wstream = 1;
-    f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+    SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, nb_ok ? 1 : 2), __ATOMIC_RELEASE);
   }
   return f;
 }
@@ -680,26 +802,6 @@ static void sp_io_park_fd_readable(int fd, const unsigned char *closed) {
 #endif
 }
 
-/* O_NONBLOCK belongs to the open file, which the handles on a dup of a
-   descriptor share: each F_GETFL, F_SETFL, read(2), F_SETFL sequence (the
-   macOS FIFO probe, sp_io_nb_begin to sp_io_nb_end) holds sp_io_nb_mu, so a
-   read(2) that set the flag sees it until it returns; so does sp_sock_accept's
-   set of the flag and its first accept(2), and give_blocking's clear of
-   the flag on a spawn's descriptors (sp_process.c). */
-#ifdef SP_THREADS
-static pthread_mutex_t sp_io_nb_mu = PTHREAD_MUTEX_INITIALIZER;
-#endif
-void sp_io_nb_lock(void) {
-#ifdef SP_THREADS
-  pthread_mutex_lock(&sp_io_nb_mu);
-#endif
-}
-void sp_io_nb_unlock(void) {
-#ifdef SP_THREADS
-  pthread_mutex_unlock(&sp_io_nb_mu);
-#endif
-}
-
 #ifdef __APPLE__
 /* On macOS, once the reader of a named FIFO (a pipe's st_dev is 0) has
    taken the bytes, poll(2) and kqueue return no event at the writer's
@@ -722,31 +824,28 @@ static int sp_io_named_fifo(int fd) {
    ungetc. The probe, from the pending check to the clearerr, holds the
    stream's lock (flockfile), so two workers probing one handle put their
    bytes back in the order they took them. Under threads, the F_SETFL,
-   read(2), F_SETFL sequence also holds sp_io_nb_mu, taken after the
-   stream's lock: O_NONBLOCK belongs to the open file, which two handles on
+   read(2), F_SETFL sequence also holds the writer lock (sp_io_nb_lock,
+   acquiring all stripes of sp_io_nb_stripes in ascending order), taken after
+   the stream's lock: O_NONBLOCK belongs to the open file, which two handles on
    a dup of the descriptor share, and the second worker would read F_GETFL's
    O_NONBLOCK from the first, skip its own F_SETFL, and then sit in a
    blocking read(2) once the first had cleared the flag. */
 static int sp_io_fifo_state(sp_File *f) {
   FILE *fp = sp_io_use(f);
   int fd = fileno(fp), n = 0, ans = 1;
-  /* the stream's lock first, then the mutex: the mutex is never held while
-     waiting for a stream that another thread holds in a read(2) */
+  /* the stream's lock first, then sp_io_nb_lock: sp_io_nb_lock is never held
+     while waiting for a stream that another thread holds in a read(2) */
   flockfile(fp);
   if (sp_io_pending(f) == 0 && (ioctl(fd, FIONREAD, &n) != 0 || n <= 0)) {
     char ch;
     ssize_t r;
-#ifdef SP_THREADS
-    pthread_mutex_lock(&sp_io_nb_mu);
-#endif
+    sp_io_nb_lock();
     int fl = fcntl(fd, F_GETFL);
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     do { r = read(fd, &ch, 1); } while (r < 0 && errno == EINTR);
     int e = errno;
     if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl);
-#ifdef SP_THREADS
-    pthread_mutex_unlock(&sp_io_nb_mu);
-#endif
+    sp_io_nb_unlock();
     if (r == 1) ungetc((unsigned char)ch, fp);
     else if (r == 0) ans = 0;
     else if (e == EAGAIN || e == EWOULDBLOCK) ans = -1;
@@ -1383,8 +1482,13 @@ static int sp_io_wait_readable_probe(sp_File *f, int probe) {SP_GC_ROOT(f);
 }
 int sp_io_wait_readable(sp_File *f) { return sp_io_wait_readable_probe(f, 1); }
 
+void sp_io_nb_flags_cleared(void) {
+  SP_ATOMIC_FETCH_ADD(&sp_io_nb_clear_gen, 1u, __ATOMIC_RELEASE);
+}
+
 void sp_io_child_fds_given(void) {
   SP_ATOMIC_FETCH_ADD(&sp_io_child_fds_gen, 1u, __ATOMIC_RELEASE);
+  SP_ATOMIC_FETCH_ADD(&sp_io_nb_clear_gen, 1u, __ATOMIC_RELEASE);
 }
 
 /* Whether a pipe's write end is O_NONBLOCK, setting it on a write end the
@@ -1394,24 +1498,38 @@ void sp_io_child_fds_given(void) {
    flags, and its writes poll for room and take at most PIPE_BUF at a time.
    Asked again after each park: a #reopen meanwhile clears the state. */
 static int sp_io_pipe_write_nb(sp_File *f, int fd) {
-  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
-  if (!f->wnonblock) {
+  unsigned int clear_gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
+  unsigned int v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
+  unsigned int st = SP_WNB_STATE(v);
+  if (st == 1u && SP_WNB_GEN(v) == clear_gen) return 1;
+  if (st == 2u) return 0;
+  if (!st) {
     /* (not once a child may have been given it since it was made: the
        child takes it blocking, and the flag would be set under it) */
-    int own = f->wown && f->wgen == gen;
-    int fl = fcntl(fd, F_GETFL);
-    f->wnonblock = (fl >= 0 && (fl & O_NONBLOCK ? 1 : own && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0)) ? 1 : 2;
-    f->wgen = gen;
+    int own = f->wown && f->wown_gen == SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+    if (own) sp_io_nb_lock();
+#ifdef SP_THREADS
+    int stripe = own ? -1 : sp_io_nb_rdlock();
+#endif
+    clear_gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE) & SP_WNB_GEN_MASK;
+    v = SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE);
+    st = SP_WNB_STATE(v);
+    if (!st) {
+      int ok_own = own && f->wown_gen == SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+      int fl = fcntl(fd, F_GETFL);
+      unsigned int nst = (fl >= 0 && (fl & O_NONBLOCK ? 1 : ok_own && fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0)) ? 1u : 2u;
+      SP_ATOMIC_CAS(&f->wnb_gen, &v, SP_WNB_PACK(clear_gen, nst), 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+      st = nst;
+    }
+    if (own) sp_io_nb_unlock();
+#ifdef SP_THREADS
+    else sp_io_nb_rdunlock(stripe);
+#endif
+    return st == 1u;
   }
-  else if (f->wnonblock == 1 && f->wgen != gen) {
-    /* A child may have been given this pipe since the flag was set, and
-       it takes its descriptors blocking (sp_process.c). The flag is not
-       set again: the child can still be writing to the pipe. */
-    int fl = fcntl(fd, F_GETFL);
-    f->wnonblock = (fl >= 0 && (fl & O_NONBLOCK)) ? 1 : 2;
-    f->wgen = gen;
-  }
-  return f->wnonblock == 1;
+  /* A child or flag clear may have cleared O_NONBLOCK since it was set.
+     The flag is not set again: a child can still be writing to the pipe. */
+  return sp_io_own_nb(f, fd);
 }
 
 /* The socket write path: straight to the descriptor, looping over short
@@ -1647,12 +1765,13 @@ void sp_io_check_readable(sp_File *f) {
    file of an IO.pipe write end (wown: the end itself, a dup of it, a
    stream reopened onto it): another handle on that open file can set
    O_NONBLOCK on it later. So does a handle whose descriptor is O_NONBLOCK
-   (wnonblock, as a write here set it), which `sync = false` leaves set:
-   stdio would drop bytes on EAGAIN. IO#write, IO#puts, IO#print, IO#putc
-   and Kernel#warn all write through sp_File_write_len, which asks this. */
+   (cached in the atomic wnb_gen field, read via sp_io_wnb_is_nb), which
+   `sync = false` leaves set: stdio would drop bytes on EAGAIN. IO#write,
+   IO#puts, IO#print, IO#putc and Kernel#warn all write through
+   sp_File_write_len, which asks this. */
 static int sp_io_write_parks(sp_File *f) {
   if (f->is_sock || f->own_buf == SP_OWN_SOCK) return 1;
-  return (f->sync_on || f->fp == stderr || f->wown || f->wnonblock == 1) && sp_io_parkable(f);
+  return (f->sync_on || f->fp == stderr || f->wown || sp_io_wnb_is_nb(f)) && sp_io_parkable(f);
 }
 /* A stdio write or flush of handle f that stopped: for a reason other than
    a full O_NONBLOCK pipe (EPIPE, the reader of the pipe is gone; ENOSPC) it
@@ -1925,7 +2044,7 @@ int sp_io_stdout_closed;
 static void sp_io_stdout_raw_note(sp_File *f) {
   struct stat st;
   if (f->fp != stdout) return;
-  int raw = (f->wown || f->wnonblock == 1) && !(fstat(fileno(stdout), &st) == 0 && S_ISREG(st.st_mode));
+  int raw = (f->wown || sp_io_wnb_is_nb(f)) && !(fstat(fileno(stdout), &st) == 0 && S_ISREG(st.st_mode));
 #ifdef SP_NO_NONBLOCK_STDOUT
   /* a build for a console that stays the console (docs/baremetal-exceptions.md)
      has no cooperative write for bare puts / print / p: STDOUT made
@@ -1945,10 +2064,18 @@ static void sp_io_stdout_raw_note(sp_File *f) {
    fails with EAGAIN, and STDOUT's writes wait for room. The callers have
    flushed what stdio held. */
 void sp_io_stdout_nb_note(void) {
+#ifdef SP_THREADS
+  int stripe = sp_io_nb_rdlock();
+#endif
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
   int fl = fcntl(fileno(stdout), F_GETFL);
-  if (fl < 0 || !(fl & O_NONBLOCK)) return;
+  int nb = fl >= 0 && (fl & O_NONBLOCK);
   sp_File *f = sp_io_stdout();
-  f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE);
+  if (nb) SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
+#ifdef SP_THREADS
+  sp_io_nb_rdunlock(stripe);
+#endif
+  if (!nb) return;
   setvbuf(stdout, NULL, _IONBF, 0);
   sp_io_stdout_raw_note(f);
 }
@@ -1982,7 +2109,7 @@ void sp_io_stdout_put_raw(const char *s, size_t n, int nl) {
   }
   /* a spawn gave the descriptor to a child, blocking (sp_io_pipe_write_nb):
      stdio's writes are whole again */
-  if (f->wnonblock != 1 && !f->wown) sp_io_stdout_raw = 0;
+  if (!sp_io_wnb_is_nb(f) && !f->wown) sp_io_stdout_raw = 0;
 }
 
 /* fflush(stdout) on an O_NONBLOCK descriptor, waiting for room after each
@@ -3472,21 +3599,19 @@ sp_int sp_sock_listen(sp_File *f, sp_int backlog) {SP_GC_ROOT(f);
 /* O_NONBLOCK is set for the duration of one call and put back: leaving it on
    would make a later blocking #gets treat EAGAIN as EOF. `fd` is the
    descriptor of a handle the caller holds a use of, for the call between.
-   The two hold sp_io_nb_mu, so the call between must not raise: its read(2)
+   The two hold the writer lock (sp_io_nb_lock, all stripes of sp_io_nb_stripes;
+   a thread holding a reader stripe via sp_io_nb_rdlock must never call
+   sp_io_nb_lock), so the call between must not raise: its read(2)
    is a plain one, which O_NONBLOCK keeps from waiting. */
 static int sp_io_nb_begin(int fd) {
-#ifdef SP_THREADS
-  pthread_mutex_lock(&sp_io_nb_mu);
-#endif
+  sp_io_nb_lock();
   int fl = fcntl(fd, F_GETFL);
   if (fl >= 0 && !(fl & O_NONBLOCK)) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
   return fl;
 }
 static void sp_io_nb_end(int fd, int saved) {
   if (saved >= 0 && !(saved & O_NONBLOCK)) fcntl(fd, F_SETFL, saved);
-#ifdef SP_THREADS
-  pthread_mutex_unlock(&sp_io_nb_mu);
-#endif
+  sp_io_nb_unlock();
 }
 
 static ssize_t sp_io_read_chunk_timed(sp_File *f, char *buf, size_t count) {
@@ -3863,6 +3988,24 @@ SP_NORETURN void sp_io_raise_path_errno(sp_File *f, const char *func) {
   int e = errno;
   sp_raise_cls(sp_errno_class_name(e), strerror(e));
 }
+static SP_TLS char  *sp_sock_nb_rdbuf = NULL;
+static SP_TLS size_t sp_sock_nb_rdcap = 0;
+#define SP_SOCK_NB_TLS_MAX (256 * 1024)
+
+static inline void sp_sock_nb_rdbuf_return(char *buf, size_t cap) {
+  if (!buf) return;
+  if (!sp_sock_nb_rdbuf) {
+    sp_sock_nb_rdbuf = buf;
+    sp_sock_nb_rdcap = cap;
+  } else if (cap > sp_sock_nb_rdcap) {
+    free(sp_sock_nb_rdbuf);
+    sp_sock_nb_rdbuf = buf;
+    sp_sock_nb_rdcap = cap;
+  } else {
+    free(buf);
+  }
+}
+
 const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv, sp_bool *eof) {SP_GC_ROOT(f);
   /* a negative count (or out-of-int count for recv_nonblock) raises ahead of
      the stream, with or without `exception: false`, as CRuby does */
@@ -3880,14 +4023,47 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   if (len <= 0) { char *e = (char *)sp_str_from_bytes("", 0); sp_str_mark_binary(e); return e; }
   if ((size_t)len > SP_IO_STR_MAX_LEN)
     sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
-  /* Small reads use a stack buffer so EAGAIN polling loops do zero heap/GC
-     allocations; larger reads malloc/free cleanly (sp_sock_read_nb never parks). */
+  /* Small reads use a stack buffer; medium reads (up to 256 KiB, such as a
+     server's 64 KiB read buffer) take ownership of a per-worker TLS scratch
+     buffer (leaving sp_sock_nb_rdbuf NULL while in use so any re-entrant call
+     on the same worker allocates its own buffer and cannot overwrite or realloc
+     this one); larger reads fall back to malloc/free (sp_sock_read_nb never
+     parks). */
   char sbuf[1024];
-  char *buf = (size_t)len <= sizeof sbuf ? sbuf : (char *)malloc((size_t)len);
-  if (!buf) sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
+  char *buf;
+  size_t tls_cap = 0;
+  int heap_buf = 0;
+  if ((size_t)len <= sizeof sbuf) {
+    buf = sbuf;
+  } else if ((size_t)len <= SP_SOCK_NB_TLS_MAX) {
+    buf = sp_sock_nb_rdbuf;
+    tls_cap = sp_sock_nb_rdcap;
+    sp_sock_nb_rdbuf = NULL;
+    sp_sock_nb_rdcap = 0;
+    if ((size_t)len > tls_cap) {
+      size_t nc = tls_cap ? tls_cap : 65536;
+      while (nc < (size_t)len) nc *= 2;
+      if (nc > SP_SOCK_NB_TLS_MAX) nc = SP_SOCK_NB_TLS_MAX;
+      char *nb = (char *)realloc(buf, nc);
+      if (!nb) {
+        sp_sock_nb_rdbuf_return(buf, tls_cap);
+        sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
+      }
+      buf = nb;
+      tls_cap = nc;
+    }
+  } else {
+    buf = (char *)malloc((size_t)len);
+    if (!buf) sp_raise_cls("NoMemoryError", is_recv ? "recv_nonblock" : "read_nonblock");
+    heap_buf = 1;
+  }
   ssize_t n;
   FILE *fp = sp_io_try_use(f);
-  if (!fp) { if (buf != sbuf) free(buf); sp_raise_cls("IOError", "stream closed in another thread"); }
+  if (!fp) {
+    if (tls_cap) sp_sock_nb_rdbuf_return(buf, tls_cap);
+    else if (heap_buf) free(buf);
+    sp_raise_cls("IOError", "stream closed in another thread");
+  }
   long pend = (long)sp_io_pending(f);
   n = 0;
   if (pend > 0) {   /* serve what stdio already holds, as CRuby does */
@@ -3914,11 +4090,17 @@ const char *sp_sock_read_nb(sp_File *f, sp_int len, sp_bool exc, sp_bool is_recv
   { int e = errno; sp_io_unuse(f); errno = e; }
   if (n > 0) {
     char *s = (char *)sp_str_from_bytes(buf, (size_t)n);
-    if (buf != sbuf) free(buf);
+    if (tls_cap) sp_sock_nb_rdbuf_return(buf, tls_cap);
+    else if (heap_buf) free(buf);
     sp_str_mark_binary(s);
     return s;
   }
-  if (buf != sbuf) { int e = errno; free(buf); errno = e; }
+  if (tls_cap || heap_buf) {
+    int e = errno;
+    if (tls_cap) sp_sock_nb_rdbuf_return(buf, tls_cap);
+    else free(buf);
+    errno = e;
+  }
   if (n == 0) {
     if (eof) *eof = 1;
     /* recv_nonblock answers nil at EOF in BOTH forms (Ruby 3.3 and later;
@@ -3950,14 +4132,32 @@ static sp_oint sp_sock_write_nb_len(sp_File *f, const char *data, size_t len, sp
 #if defined(__linux__) && defined(MSG_DONTWAIT)
   /* Linux honours MSG_DONTWAIT on send(2) even on a blocking socket (Darwin
      and the BSDs ignore it and sleep when the send buffer is full), so a
-     SOCK_STREAM / SOCK_DGRAM write_nonblock avoids the global sp_io_nb_mu +
+     SOCK_STREAM / SOCK_DGRAM write_nonblock avoids the sp_io_nb lock and
      fcntl round-trip. SOCK_SEQPACKET keeps write(2) so Linux sets MSG_EOR. */
-  if (f->is_sock && sp_sock_wstream(f, fd) <= 2) {
+  if ((f->is_sock || f->own_buf == SP_OWN_SOCK) && sp_sock_wstream(f, fd) <= 2) {
     do { n = send(fd, data ? data : "", len, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
     we = errno;
     if (n >= 0 || we != ENOTSOCK) did_nb = 1;
   }
 #endif
+  if (!did_nb && f->own_buf == SP_OWN_SOCK) {
+    /* Connected stream sockets with their own read buffer keep O_NONBLOCK set
+       (until a child spawn, fcntl F_SETFL, or ioctl FIONBIO clears it, which
+       takes the writer lock and bumps sp_io_nb_clear_gen before releasing it).
+       Taking our own reader stripe prevents a concurrent writer from clearing
+       O_NONBLOCK mid-write without contending across workers. */
+#ifdef SP_THREADS
+    int stripe = sp_io_nb_rdlock();
+#endif
+    if (sp_io_own_nb_locked(f, fd)) {
+      do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
+      we = errno;
+      did_nb = 1;
+    }
+#ifdef SP_THREADS
+    sp_io_nb_rdunlock(stripe);
+#endif
+  }
   if (!did_nb) {
     int saved = sp_io_nb_begin(fd);
     do { n = write(fd, data ? data : "", len); } while (n < 0 && errno == EINTR);
@@ -4083,20 +4283,16 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
   {
     /* the listen fd stays non-blocking, as the threaded sp_net_accept_unless
        leaves it: an O_NONBLOCK set and cleared around one try would race
-       another thread waiting in that accept. The set and the try hold
-       sp_io_nb_mu, so an accept_nonblock's sp_io_nb_end, which puts back
-       the flags it read before the set, cannot leave the try's accept(2)
-       waiting on a blocking descriptor. */
+       another thread waiting in that accept. The set and the try hold the
+       writer lock (sp_io_nb_lock), so an accept_nonblock's sp_io_nb_end, which
+       puts back the flags it read before the set, cannot leave the try's
+       accept(2) waiting on a blocking descriptor. */
     int lfd = fileno(sp_io_use(f));
-#ifdef SP_THREADS
-    pthread_mutex_lock(&sp_io_nb_mu);
-#endif
+    sp_io_nb_lock();
     sp_net_set_nonblock(lfd);
     int fd = sp_net_accept_nb(lfd);
     int e = errno;
-#ifdef SP_THREADS
-    pthread_mutex_unlock(&sp_io_nb_mu);
-#endif
+    sp_io_nb_unlock();
     sp_io_unuse(f);
     if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
     errno = e;
@@ -4460,15 +4656,15 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
      on the open file of an IO.pipe write end (wown) stays unbuffered too: its
      writes park (sp_io_write_parks), and bytes a bare print or puts left in
      the stream would reach the pipe after them. So does a handle whose
-     descriptor is O_NONBLOCK (wnonblock), where a flush of a full pipe
-     fails with EAGAIN. */
+     descriptor is O_NONBLOCK (cached in wnb_gen, read via sp_io_wnb_is_nb),
+     where a flush of a full pipe fails with EAGAIN. */
   fflush(f->fp);
   if (f->fp != sp_io_closed_sentinel()) {
     /* FreeBSD's setvbuf drops what a read had buffered without seeking
        back, so a seekable stream holding such bytes is put back at its
        logical offset */
     off_t pos = !f->own_buf && sp_io_pending(f) > 0 ? ftello(f->fp) : -1;
-    setvbuf(f->fp, NULL, (on || f->wown || f->wnonblock == 1 || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
+    setvbuf(f->fp, NULL, (on || f->wown || sp_io_wnb_is_nb(f) || isatty(fileno(f->fp))) ? _IONBF : _IOFBF, 0);
     if (pos >= 0) fseeko(f->fp, pos, SEEK_SET);
   }
   sp_io_stdout_raw_note(f);
@@ -4484,8 +4680,9 @@ void sp_File_set_autoclose(sp_File *f, sp_bool on) { SP_IO_OPEN(f); f->no_autocl
    asked again on its first write */
 static void sp_io_write_state_reopened(sp_File *f) {
   SP_ATOMIC_STORE(&f->park, 0, __ATOMIC_RELAXED);
-  f->wnonblock = 0;
+  SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELEASE);
   f->wown = 0;   /* a descriptor the reopen took over: its flags are left alone */
+  f->wown_gen = 0;
   f->park_first = 0;
   f->park_first_run = 0;
   sp_io_stdout_raw_note(f);
@@ -4495,7 +4692,7 @@ static void sp_io_own_buf_reopened(sp_File *f) {
   f->rpos = f->rlen = 0;
   sp_io_runlock(f);
   f->own_buf = 0;
-  f->wnonblock = 0;
+  SP_ATOMIC_STORE(&f->wnb_gen, 0, __ATOMIC_RELEASE);
   f->park_first = 0;
   f->park_first_run = 0;
   sp_io_take_own_buf(f);
@@ -4524,16 +4721,28 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* and the other's open file is the program's own IO.pipe end, made
      before any child had it: a write may set it non-blocking, so two
      writers between a poll and a write cannot sleep in the kernel either */
-  if (other->wown) { f->wown = 1; f->wgen = other->wgen; }
+  if (other->wown) {
+    f->wown = 1;
+    f->wown_gen = other->wown_gen;
+  }
   /* the descriptor shares the other's open file, and O_NONBLOCK with it: a
      buffered write past the room would lose bytes on EAGAIN in stdio, so a
      write parks (sp_io_write_parks), and the stream is unbuffered */
-  { int fl = fcntl(fileno(f->fp), F_GETFL);
-    if (fl >= 0 && (fl & O_NONBLOCK)) { f->wnonblock = 1; f->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE); } }
+  {
+#ifdef SP_THREADS
+    int stripe = sp_io_nb_rdlock();
+#endif
+    unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
+    int fl = fcntl(fileno(f->fp), F_GETFL);
+    if (fl >= 0 && (fl & O_NONBLOCK)) SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
+#ifdef SP_THREADS
+    sp_io_nb_rdunlock(stripe);
+#endif
+  }
   sp_io_stdout_raw_note(f);
   { int osync = other->is_sock || other->sync_on;
     if (osync && !f->sync_on) sp_File_set_sync(f, 1);
-    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown or wnonblock */
+    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown or O_NONBLOCK (wnb_gen) */
   /* a thread parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it writes
      to the new one, as #reopen(path) does */
@@ -4605,15 +4814,24 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   g->shut = f->shut;            /* a side shut down stays shut in the copy */
   if (f->own_buf) {   /* the dup shares the open file, and its flag */
     g->own_buf = f->own_buf; g->wstream = f->wstream;
-    g->wnonblock = f->wnonblock; g->wgen = f->wgen;
+    SP_ATOMIC_STORE(&g->wnb_gen, SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
   }
   g->wown = f->wown;   /* the same open file, given to the same children */
-  if (f->wown && !f->own_buf) { g->wnonblock = f->wnonblock; g->wgen = f->wgen; }
+  g->wown_gen = f->wown_gen;
+  if (f->wown && !f->own_buf)
+    SP_ATOMIC_STORE(&g->wnb_gen, SP_ATOMIC_LOAD(&f->wnb_gen, __ATOMIC_ACQUIRE), __ATOMIC_RELAXED);
   /* the descriptor shares the open file, and O_NONBLOCK with it: a write
      parks (sp_io_write_parks), as on a stream reopened onto it */
-  if (!g->wnonblock) {
+  if (!SP_WNB_STATE(SP_ATOMIC_LOAD(&g->wnb_gen, __ATOMIC_RELAXED))) {
+#ifdef SP_THREADS
+    int stripe = sp_io_nb_rdlock();
+#endif
+    unsigned int gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_ACQUIRE);
     int fl = fcntl(d, F_GETFL);
-    if (fl >= 0 && (fl & O_NONBLOCK)) { g->wnonblock = 1; g->wgen = SP_ATOMIC_LOAD(&sp_io_child_fds_gen, __ATOMIC_ACQUIRE); }
+    if (fl >= 0 && (fl & O_NONBLOCK)) SP_ATOMIC_STORE(&g->wnb_gen, SP_WNB_PACK(gen, 1), __ATOMIC_RELEASE);
+#ifdef SP_THREADS
+    sp_io_nb_rdunlock(stripe);
+#endif
   }
   g->rev_lookup = f->rev_lookup;
   g->is_file = f->is_file;
@@ -4663,6 +4881,12 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
   if (cmd == F_SETFL) sp_io_nb_lock();
   int r = fcntl(fileno(f->fp), (int)cmd, (long)arg);
   int fe = errno;
+  unsigned int clear_gen = 0;
+  if (clear && r >= 0) {
+    sp_io_nb_flags_cleared();
+    clear_gen = SP_ATOMIC_LOAD(&sp_io_nb_clear_gen, __ATOMIC_RELAXED);
+    SP_ATOMIC_STORE(&f->wnb_gen, SP_WNB_PACK(clear_gen, 2), __ATOMIC_RELEASE);
+  }
   if (cmd == F_SETFL) sp_io_nb_unlock();
   errno = fe;
   if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
@@ -4674,10 +4898,14 @@ sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg) {SP_GC_ROOT(f);
      the file is stdout's. 2 from here on, also before the first write
      asked (0), so a write on an IO.pipe end leaves the flag clear. */
   if (clear) {
-    f->wnonblock = 2; sp_io_stdout_raw_note(f);
+    sp_io_stdout_raw_note(f);
     /* (a file opened twice has two sets of flags: STDOUT's own is read) */
     int ofl = so ? fcntl(fileno(stdout), F_GETFL) : -1;
-    if (so && ofl >= 0 && !(ofl & O_NONBLOCK)) { sp_File *o = sp_io_stdout(); o->wnonblock = 2; sp_io_stdout_raw_note(o); }
+    if (so && ofl >= 0 && !(ofl & O_NONBLOCK)) {
+      sp_File *o = sp_io_stdout();
+      SP_ATOMIC_STORE(&o->wnb_gen, SP_WNB_PACK(clear_gen, 2), __ATOMIC_RELEASE);
+      sp_io_stdout_raw_note(o);
+    }
   }
   return (sp_int)r;
 }

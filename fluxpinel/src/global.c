@@ -760,7 +760,25 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       }
     }
     int rc;
-    FX_UNLOCKED(rc = buf ? ioctl(fd, req, buf) : ioctl(fd, req, val));
+    int ie = 0;
+#ifdef FIONBIO
+    extern void sp_io_nb_lock(void), sp_io_nb_unlock(void), sp_io_nb_flags_cleared(void);
+    int nb_req = (req == (unsigned long)FIONBIO);
+#endif
+    FX_UNLOCKED({
+#ifdef FIONBIO
+      if (nb_req) sp_io_nb_lock();
+#endif
+      rc = buf ? ioctl(fd, req, buf) : ioctl(fd, req, val);
+      ie = errno;
+#ifdef FIONBIO
+      if (nb_req) {
+        if (rc >= 0) sp_io_nb_flags_cleared();
+        sp_io_nb_unlock();
+      }
+#endif
+    });
+    errno = ie;
     if (rc < 0) {
       int e = errno;
       free(buf);

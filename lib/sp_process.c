@@ -208,9 +208,11 @@ static void close_redirect_srcs(int in_fd, int out_fd, int err_fd) {
 static void give_blocking(int in_fd, int out_fd, int err_fd) {
   int fds[3] = { in_fd, out_fd, err_fd };
   int given = 0;
-  /* sp_io_nb_mu: a clear between another thread's set of the flag and its
-     read(2) would leave that read(2) waiting (sp_io.c) */
+  /* sp_io_nb_lock (all stripes of sp_io_nb_stripes): a clear between another
+     thread's set of the flag and its read(2) or write(2) would leave that
+     call waiting (sp_io.c) */
   extern void sp_io_nb_lock(void), sp_io_nb_unlock(void);
+  extern void sp_io_child_fds_given(void);
   sp_io_nb_lock();
   for (int i = 0; i < 3; i++) {
     if (fds[i] < 0) continue;
@@ -218,11 +220,8 @@ static void give_blocking(int in_fd, int out_fd, int err_fd) {
     int fl = fcntl(fds[i], F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(fds[i], F_SETFL, fl & ~O_NONBLOCK);
   }
+  if (given) sp_io_child_fds_given();
   sp_io_nb_unlock();
-  if (given) {
-    extern void sp_io_child_fds_given(void);
-    sp_io_child_fds_given();
-  }
 }
 
 /* The fds this spawn opened itself, one slot each for in/out/err and -1

@@ -5819,6 +5819,29 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
   int ak = comp_core_class(c, CORE_ARRAY);
   return ak >= 0 && call_target(c, id, ak, nm, CT_METHODS, NULL) >= 0;
 }
+static int store_recv_passes_value(Compiler *c, int recv);
+/* The receiver of the `tap` / `then` call whose block parameter the read
+   `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
+   fills the literal as `[1] << :s` does. -1 otherwise. */
+static int tap_param_recv(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  if (!nm || !sc) return -1;
+  static const char *const names[] = { "tap", "then", "yield_self" };
+  int found = -1;
+  for (int i = 0; i < 3 && found != -2; i++)
+    for (int q = an_calls_named_first(c, names[i]); q >= 0 && found != -2; q = an_calls_named_next(q)) {
+      int blk = nt_ref(nt, q, "block"), r = nt_ref(nt, q, "receiver");
+      if (nt_kind(nt, q) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+          comp_scope_of(c, blk) != sc) continue;
+      const char *pn = block_param_name(c, blk, 0);
+      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
+      if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
+    }
+  if (found < 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
+  return found;
+}
 /* The container a store's receiver names: a parenthesized sequence stores
    into its value, the last statement's (`(log << :d; a).push(x)` fills a as
    `a.push(x)` does); a single parenthesized expression keeps its own
@@ -5827,6 +5850,16 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
    `r[1] += 0.5`, through which b widens as it does for a local alias. */
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
+  for (int hop = 0; hop < 8; hop++) {
+    NodeKind k = nt_kind(nt, recv);
+    int r = k == NK_LocalVariableReadNode ? tap_param_recv(c, recv) : -1;
+    /* (`h.tap { }["s"] = 2` stores into h: tap answers its receiver) */
+    if (k == NK_CallNode && store_recv_passes_value(c, recv) && sp_streq(nt_str(nt, recv, "name"), "tap") &&
+        !cplan_object_method_named(c, "tap"))
+      r = nt_ref(nt, recv, "receiver");
+    if (r < 0) break;
+    recv = nt_paren_single(nt, r);
+  }
   int recv1 = nt_paren_single(nt, recv);
   if (nt_kind(nt, recv1) == NK_ParenthesesNode) {
     int leaf = -1;
@@ -7398,10 +7431,17 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                          : push_escape_widen(c, id, recv, 1, (TyKind)vt);
       continue;
     }
-    else if (is_push && rk == NK_ArrayNode) {
-      /* a literal nothing holds (`["q"].concat([1])`): it is built as the
-         general Array when the push stores a kind it cannot hold */
-      changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+    else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && rk == NK_ArrayNode) {
+      /* a literal nothing holds (`["q"].concat([1])`, `[1].tap { |a| a[0] =
+         :s }`): it is built as the general Array when the store puts a kind
+         it cannot hold */
+      changed |= is_push ? push_escape_widen_each(c, id, recv, is_push, (TyKind)vt)
+                         : push_escape_widen(c, id, recv, 1, (TyKind)vt);
+      continue;
+    }
+    else if (is_idx_write && !is_push && !is_splice && rk == NK_HashNode) {
+      /* (a Hash literal's, `{a: 1}.tap { |h| h["s"] = 2 }`, as a call's) */
+      changed |= widen_call_recv_hash(c, recv, (TyKind)kt, (TyKind)vt);
       continue;
     }
     else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && !concat_scalar &&

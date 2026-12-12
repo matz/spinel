@@ -76,7 +76,7 @@
 enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_FOLD = -19 };
 static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -570,6 +570,60 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
   return 0;
 }
 
+/* One view for a whole body. A node per entry would make VIEW_MAX a
+   limit on block size. The saved types belong to this particular use of
+   the fact, so an inner fold restores the outer view even on refusal. */
+typedef struct {
+  FoldBinding binding;
+  const ArmFact *fact;
+  const int *body;
+  int n;
+  TyKind saved[];
+} FoldView;
+
+static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
+  for (int i = 0; i < f->n; i++)
+    if (f->nodes[i] < c->node_cap) comp_set_ntype(c, f->nodes[i], types[i]);
+}
+
+static void fold_view_apply(Compiler *c, FoldView *v, int restore) {
+  unsigned long e0 = comp_ty_edits;
+  const FoldBinding *b = &v->binding;
+  for (int i = 0; i < 3; i++)
+    if (b->slot[i]) lv_set_storage_type(b->slot[i], restore ? b->saved[i] : b->type[i]);
+  if (v->fact && (restore || !g_arm_check))
+    arm_types(c, v->fact, restore ? v->saved : v->fact->types);
+  else {
+    /* The verifier and a forwarded block whose binding was unknown to
+       the arm pass use the original children-first typing. */
+    for (int j = 0; j < v->n; j++) infer_subtree(c, v->body[j]);
+  }
+  comp_view_ty_edits += comp_ty_edits - e0;
+}
+
+int view_push_fold(Compiler *c, int block, const FoldBinding *b, const int *bb, int bn) {
+  if (!b->changed && !g_arm_check) return -1;
+  const ArmFact *f = b->changed ? fold_fact_find(c, block, b) : NULL;
+  int tok = view_open_mark(VK_FOLD, block, 0, NULL);
+  FoldView *v = sp_xmalloc(sizeof *v + (f ? (size_t)f->n : 0) * sizeof *v->saved);
+  *v = (FoldView){ *b, f, bb, bn };
+  view_stack[tok].c = c;
+  view_stack[tok].pre = v;
+  view_nodes++;
+  for (int i = 0; f && i < f->n; i++)
+    if (f->nodes[i] < c->node_cap) v->saved[i] = c->ntype[f->nodes[i]];
+  fold_view_apply(c, v, 0);
+  if (g_arm_check && b->changed) {
+    if (!f) fprintf(stderr, "arm-check: MISSING fold block %d line %lld (%s, %s)\n", block, (long long)nt_int(c->nt, block, "node_line", 0), ty_name(b->type[0]), ty_name(b->type[1]));
+    for (int i = 0; f && i < f->n; i++)
+      if (f->nodes[i] < c->node_cap && c->ntype[f->nodes[i]] != f->types[i]) {
+        fprintf(stderr, "arm-check: MISMATCH fold block %d node %d\n", block, f->nodes[i]);
+        break;
+      }
+  }
+  return tok;
+}
+
 /* the entry on top, put back */
 static void view_close(int tok) {
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
@@ -580,7 +634,11 @@ static void view_close(int tok) {
     if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
-  if (view_stack[tok].kind == VK_TYPE) {
+  if (view_stack[tok].kind == VK_FOLD) {
+    FoldView *v = (FoldView *)view_stack[tok].pre;
+    fold_view_apply(view_stack[tok].c, v, 1);
+    free(v);
+  } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;
     comp_set_ntype(view_stack[tok].c, view_stack[tok].id, (TyKind)view_stack[tok].saved);
     comp_view_ty_edits += comp_ty_edits - e0;
@@ -643,7 +701,7 @@ void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *bo
   const ArmFact *rf = !g_arm_check && arm_site_reads(site) ? arm_fact_find(c, block, kind) : NULL;
   if (rf) {
     /* the body's types under this arm, as the analysis recorded them */
-    for (int i = 0; i < rf->n; i++) if (rf->nodes[i] < c->node_cap) comp_set_ntype(c, rf->nodes[i], rf->types[i]);
+    arm_types(c, rf, rf->types);
   }
   else for (int j = 0; j < n; j++) infer_type(c, body[j]);
   if (g_arm_check) {

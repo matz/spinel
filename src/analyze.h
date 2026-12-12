@@ -106,7 +106,13 @@ int an_range_step_rat(Compiler *c, int id, int infer);
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
 /* the per-arm facts (analyze_arm.c, #7483) */
-typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
+typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types;
+  /* A fold has up to three parameters. Its first type is kind. */
+  int fold;
+  TyKind second, third, accumulator;
+  struct ArmInput { int read; TyKind type; } *inputs;
+  int ninputs;
+} ArmFact;
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
 
@@ -1690,6 +1696,12 @@ typedef struct {
 } FoldBinding;
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
+const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *binding);
+typedef struct {
+  TyKind acc;
+  int empty_array, empty_hash, boxed_string;
+} FoldSeed;
+FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind elem, int indexed);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);

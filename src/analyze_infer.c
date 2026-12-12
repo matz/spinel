@@ -7,6 +7,7 @@
 #include "repr.h"
 #include "holder.h"
 #include "builtin_names.h"
+#include "implicit_calls.h"
 #include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
@@ -8286,6 +8287,7 @@ static int kernel_kw_argc(const NodeTable *nt, int argc, const int *argv) {
   return argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argc - 1 : argc;
 }
 
+static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out);
 /* Kernel's conversions on a receiver, and the backtick's, typed (infer_receiverless_call's) */
 static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Kernel conversion with an explicit user-object receiver: obj.send(:Float, x)
@@ -8310,6 +8312,9 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
         if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
         { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
       }
+      /* (typed as the bare call: a Bignum, a boxed or an exception: false
+         operand, or an object whose conversion is a big Rational, is boxed) */
+      if (sp_streq(name, "Rational") && infer_kernel_numeric(c, nt, name, -1, argc, argv, out)) return 1;
       if (sp_streq(name, "Rational")) { *out = bop_kernel_fn_named(name)->result; return 1; }
       if (sp_streq(name, "Complex"))  { *out = bop_kernel_fn_named(name)->result; return 1; }
       if (kw_argc == 1) {
@@ -8346,6 +8351,11 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
    (infer_receiverless_call's) */
 static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
   int kw_argc = kernel_kw_argc(nt, argc, argv);
+  /* Kernel#Rational reached here (a send of it) is typed as the bare call,
+     before the row's fixed Rational below: a Bignum, a boxed or an
+     exception: false operand, or an object converting to a big Rational,
+     answers boxed */
+  if (sp_streq(name, "Rational") && infer_kernel_numeric(c, nt, name, -1, argc, argv, out)) return 1;
   /* Kernel conversions */
   if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
     if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }   /* see above (#4688) */
@@ -11330,6 +11340,22 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
 /* The type call node id answers, from its receiver, name and arguments:
    the rules below, in their order, the first that knows the call deciding
    it. */
+/* A Kernel#Rational operand of the program's classes that converts
+   through its own #to_r or #to_int (an_rational_operand_own_conv), where
+   that answer may be more than an sp_Rational holds: a #to_r answering a
+   boxed value (a big Rational), a #to_int a boxed value or a Bignum. The
+   call is then boxed (sp_poly_kernel_rational_v converts it). The methods
+   are the ones the call reaches (its site, ic_operand_host). */
+static int rat_obj_conv_wide(Compiler *c, int arg) {
+  TyKind t = infer_type(c, arg);
+  if (!an_rational_operand_own_conv(c, t) || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t), site = ic_operand_host(c, arg);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  int mi = cplan_implied_target(c, site, arg, cid, "to_r", 0, NULL);
+  if (mi >= 0) return c->scopes[mi].ret == TY_POLY;
+  mi = cplan_implied_target(c, site, arg, cid, "to_int", 0, NULL);
+  return mi >= 0 && (c->scopes[mi].ret == TY_POLY || c->scopes[mi].ret == TY_BIGINT);
+}
 /* Kernel#Complex and #Rational, typed (infer_call_inner's) */
 static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Exception-suppressed String or nullable conversion can answer nil, so it
@@ -11357,6 +11383,7 @@ static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *na
        Rational (sp_poly_kernel_rational_v) */
     if (infer_type(c, argv[0]) == TY_POLY ||
         (argc == 2 && infer_type(c, argv[1]) == TY_POLY)) { *out = TY_POLY; return 1; }
+    if (rat_obj_conv_wide(c, argv[0]) || (argc == 2 && rat_obj_conv_wide(c, argv[1]))) { *out = TY_POLY; return 1; }
     *out = bop_kernel_fn_named(name)->result;
     return 1;
   }

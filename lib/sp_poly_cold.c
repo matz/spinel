@@ -11728,17 +11728,15 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
 
 /* See spinel_rt.h. (The bridge roots the object across its method; the
    answer is read before anything else allocates.) */
-sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
+sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
   sp_RbVal a = sp_box_nil();
   int soft = mode == 2, r;
   *had = 0;
-  if (!v.v.p) return sp_rational_new(0, 1);
+  if (!v.v.p) return a;
   if ((r = sp_obj_conv(v, 8, soft, &a)) != 0) {
     *had = 1;
-    if (r == 1 && sp_poly_is_rational(a) && a.v.p) return *(sp_Rational *)a.v.p;
-    if (soft) { *had = 2; return sp_rational_new(0, 1); }
-    if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_BIG_RATIONAL)
-      sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    if (r == 1 && ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a))) return a;
+    if (soft) { *had = 2; return sp_box_nil(); }
     /* (the two-argument form's #to_r answering nil is no conversion, and
        CRuby then calls no #to_int either) */
     if (mode == 1 && a.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "not an integer");
@@ -11749,13 +11747,36 @@ sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
      raises its own TypeError) */
   if ((r = sp_obj_conv(v, 0, 1, &a)) != 0) {
     *had = 1;
-    if (r == 1 && a.tag == SP_TAG_INT) return sp_rational_new(a.v.i, 1);
-    if (soft) { *had = 2; return sp_rational_new(0, 1); }
-    if (r == 1 && a.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    if (r == 1 && sp_obj_conv_is_integer(a)) return a;
+    if (soft) { *had = 2; return sp_box_nil(); }
     if (mode == 1) sp_raise_cls("TypeError", "not an integer");
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
   }
+  return a;
+}
+sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
+  sp_RbVal a = sp_kernel_rational_obj_v(v, mode, had);
+  if (*had != 1) return sp_rational_new(0, 1);
+  if (a.tag == SP_TAG_INT) return sp_rational_new(a.v.i, 1);
+  if (sp_poly_is_rational(a)) return *(sp_Rational *)a.v.p;
+  /* (a Bignum or a big Rational, where the call is typed the small one) */
+  sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_rational_new(0, 1);
+}
+sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step) {
+  sp_RbVal a = sp_box_nil();
+  if (!sp_poly_is_user_obj(v) || !v.v.p) return v;
+  int has_r = sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 8, NULL);
+  if (step == 0) {
+    if (!has_r && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
+    return v;
+  }
+  if (!has_r || sp_obj_conv(v, 8, 0, &a) != 1) return v;
+  if ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a)) return a;
+  if (a.tag == SP_TAG_NIL) return v;
+  const char *cn = sp_poly_class_name(v);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(a)));
+  return v;
 }
 
 sp_Rational sp_poly_kernel_rational(sp_RbVal v) {

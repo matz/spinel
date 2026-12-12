@@ -3446,17 +3446,33 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
   for (int pi = 0; pi < npc; pi++) {
     int k = pcs[pi].cls;
     if (!an_poly_class_live(c, k)) continue;
-    if (c->classes[k].is_native_class || pcs[pi].rdcls >= 0) return TY_POLY;
-    int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);   /* (the method its arm calls) */
-    if (mi < 0 || mi >= c->nscopes) return TY_POLY;
-    const Scope *s = &c->scopes[mi];
-    TyKind kr = (TyKind)s->ret;
+    if (c->classes[k].is_native_class) return TY_POLY;
+    TyKind kr;
+    if (pcs[pi].rdcls >= 0) {
+      /* a reader's arm answers its ivar, as the boxed dispatch's union
+         takes it (an_reader_ret); a call passing an argument gets no
+         reader arm, only the raise */
+      if (nt_ref(nt, id, "arguments") >= 0) return TY_POLY;
+      kr = an_reader_ret(c, k, pcs[pi].rdcls, name);
+      /* (an Integer or a Float only: their slots carry a nil the ivar may
+         hold (poly_dispatch_nullable). Any other answer is read unchecked
+         where the nil facts miss a nil -- one a writer through the base,
+         instance_variable_set or a subclass's own initialize leaves --
+         where the boxed dispatch raised NoMethodError on it) */
+      if (kr != TY_INT && kr != TY_FLOAT && kr != TY_UNKNOWN) return TY_POLY;
+    } else {
+      int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);   /* (the method its arm calls) */
+      if (mi < 0 || mi >= c->nscopes) return TY_POLY;
+      if (c->scopes[mi].yields) return TY_POLY;
+      kr = (TyKind)c->scopes[mi].ret;
+    }
     /* (an answer not typed yet waits while inference is optimistic. An
        Integer that may be nil is the boxed dispatch's too: the call's slot
        carries its nil, as nullable_int_value marks the call for it
-       (poly_dispatch_nullable), which is settled after these rounds) */
+       (poly_dispatch_nullable, which counts a reader over a scalar ivar),
+       settled after these rounds) */
     if (kr == TY_UNKNOWN) return g_infer_optimistic ? TY_UNKNOWN : TY_POLY;
-    if (s->yields || kr == TY_VOID || kr == TY_NIL) return TY_POLY;
+    if (kr == TY_VOID || kr == TY_NIL) return TY_POLY;
     /* (--int-overflow=promote widens an Integer return after these rounds,
        so the answer is boxed there: an Integer typed here would go stale,
        a block parameter fed by it kept Integer) */

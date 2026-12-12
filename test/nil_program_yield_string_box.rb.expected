@@ -1,0 +1,13 @@
+"from_nil"
+"only_nil"
+42
+"from_box"
+"from_nil"
+3
+4
+7
+"plain_box"
+"plain_nil"
+"only_nil"
+"raised"
+["direct:nil", "direct:only", "nil", "stmt:nil", "only"]

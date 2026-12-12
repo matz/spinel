@@ -13830,7 +13830,7 @@ int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) 
     if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     return rt == TY_NIL || !an_user_defines_method(c, name) || (recv >= 0 && an_builtin_reading(recv)) ||
-           (g_poly_builtin_arm && g_pd_skip == id);
+           (view_builtin_arm_call(id));
   }
   return !an_user_defines_method(c, name);
 }
@@ -13971,7 +13971,7 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
   const BuiltinOp *op = rt == TY_POLY ? cplan_boxed_fallback_row(c, id, name, TY_STRING, NULL)
                                       : cplan_builtin_op_row(c, id, rt, name, 0, NULL);
   if (!cplan_handle_emitter(op)) return NULL;
-  if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (g_poly_builtin_arm && g_pd_skip == id)) return op;
+  if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (view_builtin_arm_call(id))) return op;
   if (rt == TY_POLY && (an_user_defines_or_reads(c, name) || ostruct_member_read(c, id, rt))) return NULL;
   return (fresh ? cplan_user_fresh(c, id) : cplan_user(c, id)).dispatch == CP_NONE ? op : NULL;
 }
@@ -19295,7 +19295,7 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   /* (the default arm of the dispatch on the receiver's class, the builtin reading of the call, which views the
      receiver boxed where it emits: the receivers no class's method of the name takes, of that class or a class below
      it; not an arm that pins it to a builtin's face) */
-  int dflt = an_builtin_reading(recv) || (g_poly_builtin_arm && g_pd_skip == id);
+  int dflt = an_builtin_reading(recv) || (view_builtin_arm_call(id));
   TyKind rt = comp_ntype(c, recv);
   if (dflt && rt == TY_POLY) rt = cg_natural_type(c, recv);
   if (!bop_kernel_fn(name, argc, 0, -1)) return 0;

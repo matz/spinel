@@ -1,0 +1,29 @@
+abc
+true
+abcd
+[nil, "abcd"]
+true
+true
+["e0!", 7]
+true
+42
+str
+str?
+"yes"
+nil
+bad arg
+false
+key not found: "k"
+invalid value for Integer(): "zz"
+1..3
+"a".."c"
+#<struct Pt a=1, b="x">
+#<data Dt x=1, y="y">
+widget:w
+#<W w>
+TypeError
+true
+true
+true
+["abcd199", 199]
+200

@@ -329,8 +329,8 @@ void str_read_handle_tmp(Buf *b, int tmp);
    field `h`, String field `e`), written in one place (codegen_str.c) */
 void str_new_handle_open(Buf *b);
 void str_new_handle_close(Buf *b);
-/* The box face of a String value by its representation: SP_STR_BOX, into a
-   rooted temp when the value may allocate (codegen_str.c) */
+/* The box face of a String value by its representation: sp_strface_box_h or
+   sp_box_str_new, into a rooted temp when the value may allocate (codegen_str.c) */
 void emit_str_box_rooted(Compiler *c, int v, Buf *b);
 /* A write in value position (a local's whose slot is a String buffer, any
    other whose slot holds the shared handle) as the handle it writes, into
@@ -1835,6 +1835,7 @@ int conv_takes_no_args(Compiler *c, int mi);
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
+void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
 /* Did the analysis mark `node`, a new Array of Integers, Floats or Strings
    of kind t, one its holder keeps as the general Array (box_lift_arr: a
@@ -3231,10 +3232,26 @@ extern ArmCtx g_arm;
 #define g_prbd_skip (g_arm.prbd_skip)
 #define g_poly_builtin_arm (g_arm.builtin_arm)
 #define g_native_handle_node (g_arm.native_handle_node)
+/* Is call `id` the one emitted as the builtin default arm of its own dispatch (ArmCtx: the dispatch's skip node, under
+   the builtin-arm reading)? */
+static inline int view_builtin_arm_call(int id) { return g_poly_builtin_arm && g_pd_skip == id; }
 static inline int native_handle_wanted(const Compiler *c, int id) {
   if (id < 0) return 0;
   return g_native_handle_node == id && repr_of(c, id).kind != RK_BOXED;
 }
+/* Does a site that emits call `id`'s String handle read it as bytes? No native handle was asked for, and the call is
+   not emitted as a builtin default arm (its dispatch boxes it, asking for the handle where it knows the face). */
+static inline int call_reads_bytes_face(const Compiler *c, int id) {
+  return !native_handle_wanted(c, id) && !view_builtin_arm_call(id);
+}
+/* Whether emit_call_lifted wraps call `id`'s handle result in SP_STR_B(...). */
+static inline int call_lifted_reads_bytes(Compiler *c, int id) {
+  return call_reads_bytes_face(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
+}
+/* Whether call `id`, emitted as the builtin default arm of its dispatch, runs a program reopening's method of its builtin
+   receiver and that method returns a String handle. An emission-side answer (codegen_call.c) that repr_native_call_handle
+   reads until the arm carries its face as a call-plan fact (String plan PR 1b). */
+int reopen_arm_returns_handle(Compiler *c, int id);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
@@ -3321,6 +3338,12 @@ int view_push_const_slot(Compiler *c, int id, int temp);
 /* A node emitted where its value is thrown away (emit_expr_for_effect). */
 int view_push_discarded(Compiler *c, int id);
 int view_discarded(const Compiler *c, int id);
+/* Whether a site that emits call `id`'s String handle wraps it as the bytes its
+   consumer reads: no native handle was asked for, and emit_call_lifted does not
+   wrap it itself. */
+static inline int call_handle_read_as_bytes(Compiler *c, int id) {
+  return call_reads_bytes_face(c, id) && !view_discarded(c, id) && !call_lifted_reads_bytes(c, id);
+}
 /* A String receiver bound to a shadow copy of a handle's bytes (1: boxed
    face receiver; 2: held chain shadow). */
 int view_push_str_shadow(Compiler *c, int id, int mode);

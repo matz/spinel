@@ -8503,11 +8503,9 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                ta, tr, rb.p ? rb.p : "", tr, ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_INT_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
     int done = emit_iteration_stmt(c, id, b, indent);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return done;
   }
 

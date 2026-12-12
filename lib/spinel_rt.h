@@ -2691,7 +2691,8 @@ sp_Bigint *sp_bigint_new_str(const char *s, int base);
    value's terms leave sp_int (a big Rational, which sp_box_brat brings back
    to a small one when it fits). Float#to_r: the Float's exact value. */
 static SP_UNUSED sp_RbVal sp_float_to_r_v(double f) {
-  if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
+  /* (-Infinity named with its sign, as sp_float_to_rational) */
+  if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
   if (f == 0.0) return sp_box_rational(sp_rational_new(0, 1));
   int e;
   double m = ldexp(frexp(f, &e), 53);

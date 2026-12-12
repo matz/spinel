@@ -9110,7 +9110,7 @@ sp_RbVal sp_rand_poly(sp_Random *g, sp_RbVal v, int kernel) {
     case SP_TAG_FLT: {
       sp_float f = v.v.f;
       if (!kernel) return sp_box_float(sp_Random_rand_float_bound(g, f));
-      if (!isfinite(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
+      if (!isfinite(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
       sp_int n = (sp_int)f; if (n < 0) n = -n;
       return n > 0 ? sp_box_int(sp_Random_rand_int(g, n)) : sp_box_float(sp_Random_rand_float(g));
     }

@@ -551,6 +551,7 @@ class BigDecimal < Numeric
   # none. Not strict, a blank or anything unexpected ends the number, and
   # nothing valid at the start is nil.
   def self.__scan(s, strict)
+    raise ArgumentError, "string contains null byte" if s.include?("\0")
     n = s.bytesize
     j = 0
     j += 1 while j < n && __space?(s.getbyte(j))
@@ -1544,21 +1545,33 @@ end
 # shortest decimal kept to 16 digits or, given digits (at most 16), rounded
 # to them, and a Rational is numerator.div(denominator, digits), which it
 # cannot omit.
-#
-# exception: false is refused rather than modelled: answering nil would
-# make every BigDecimal() result in a program nilable, and every method
-# called on one a run-time dispatch.
+# With exception: false, invalid values and invalid precisions yield nil
+# instead of raising; non-boolean exception: values, non-integer digit
+# arguments, null bytes in Strings, and FloatDomainError from
+# BigDecimal.mode raise as in CRuby.
 def BigDecimal(v, *args, exception: true)
   raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
-  raise ArgumentError, "BigDecimal(..., exception: false) is not supported by Spinel's bigdecimal" unless exception
-  BigDecimal.__convert(v, args.length == 1 ? BigDecimal.__digits_arg(args[0]) : -1)
+  unless exception == true || exception == false
+    raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
+  end
+  if args.length == 1
+    n = args[0]
+    raise TypeError, "no implicit conversion of nil into Integer" if n.nil?
+    digs = BigDecimal.__precision(n)
+    if digs < 0
+      return nil unless exception
+      raise ArgumentError, "negative precision"
+    end
+  else
+    digs = -1
+  end
+  exception ? BigDecimal.__convert(v, digs) : BigDecimal.__try_convert(v, digs)
 end
 
 class BigDecimal
-  # The body of BigDecimal(); digs is -1 when omitted. It always answers
-  # a BigDecimal or raises. bigdecimal/util's to_d methods call this
-  # rather than BigDecimal(), which a method of a reopened Integer or
-  # String cannot reach in Spinel yet.
+  # The body of BigDecimal(); digs is -1 when omitted. It returns a
+  # BigDecimal or raises. bigdecimal/util's to_d methods call this
+  # directly so their return stays non-nilable.
   def self.__convert(v, digs)
     raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
     return __chk(v, false) if v.is_a?(BigDecimal)
@@ -1569,7 +1582,43 @@ class BigDecimal
       return __from(v.numerator).__quotient(__from(v.denominator), digs)
     end
     return __chk(__parse(v), false) if v.is_a?(String)
+    if v.respond_to?(:to_str)
+      s = v.to_str
+      raise TypeError, "can't convert #{v.class} into BigDecimal" if s.nil?
+      raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      return __chk(__parse(s), false)
+    end
     raise TypeError, "can't convert #{v.class} into BigDecimal"
+  end
+
+  # The exception: false body of BigDecimal(); returns a BigDecimal or nil.
+  def self.__try_convert(v, digs)
+    return nil if v.nil? || v == true || v == false
+    return __chk(v, false) if v.is_a?(BigDecimal)
+    return __parse(v.to_s) if v.is_a?(Integer)
+    if v.is_a?(Float)
+      d = digs < 0 ? 0 : digs
+      return nil if !v.nan? && !v.infinite? && v != 0.0 && d > double_fig
+      return __chk(__from_float(v, d), false)
+    end
+    if v.is_a?(Rational)
+      return nil if digs < 0
+      return __from(v.numerator).__quotient(__from(v.denominator), digs)
+    end
+    if v.is_a?(String)
+      b = __scan(v, true)
+      return nil if b.nil?
+      return __chk(b, false)
+    end
+    if v.respond_to?(:to_str)
+      s = v.to_str
+      return nil if s.nil?
+      raise TypeError, "can't convert #{v.class} to String (#{v.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      b = __scan(s, true)
+      return nil if b.nil?
+      return __chk(b, false)
+    end
+    nil
   end
 end
 

@@ -90,9 +90,21 @@ module OpenSSL
 
     # The class-method forms name the algorithm first, except file, which
     # takes the path first; each subclass answers them for its own algorithm.
-    def self.digest(name, data)       = new(name).digest(data)
-    def self.hexdigest(name, data)    = new(name).hexdigest(data)
-    def self.base64digest(name, data) = new(name).base64digest(data)
+    # The data is converted before the object is made, as CRuby does it.
+    def self.digest(name, data)
+      bytes = OpenSSL.send(:comparison_string, data)
+      new(name).digest(bytes)
+    end
+
+    def self.hexdigest(name, data)
+      bytes = OpenSSL.send(:comparison_string, data)
+      new(name).hexdigest(bytes)
+    end
+
+    def self.base64digest(name, data)
+      bytes = OpenSSL.send(:comparison_string, data)
+      new(name).base64digest(bytes)
+    end
     def self.file(path, name)         = new(name).file(path)
 
     # All supported algorithms stream through fixed-size runtime C state.
@@ -141,9 +153,11 @@ module OpenSSL
       self
     end
 
-    # With `data`, the digest of `data` alone, and the object is reset.
-    def digest(data = nil)
-      return Digest.finish(@name, @state) if data.nil?
+    # With `data`, the digest of `data` alone, and the object is reset. A nil
+    # passed in is an argument, and raises; only a call with none reads the
+    # object's state.
+    def digest(data = (omitted = true; nil))
+      return Digest.finish(@name, @state) if omitted
       reset
       Digest.raw(@name, data)
     end
@@ -152,8 +166,20 @@ module OpenSSL
     # call, so its answer is boxed; the interpolation types it. #to_s is
     # #hexdigest, and in a program that requires openssl every `x.to_s` on a
     # boxed receiver takes #to_s's type too.
-    def hexdigest(data = nil) = "#{digest(data).unpack1("H*")}"
-    def base64digest(data = nil) = [digest(data)].pack("m0")
+    # Neither form goes through #digest, as CRuby's does not: a subclass's
+    # own leaves #hexdigest (and #to_s) alone.
+    def hexdigest(data = (omitted = true; nil))
+      if omitted
+        value = Digest.finish(@name, @state)
+      else
+        reset
+        value = Digest.raw(@name, data)
+      end
+      "#{value.unpack1("H*")}"
+    end
+
+    # CRuby's takes a nil as no argument here, unlike the two above.
+    def base64digest(data = nil) = [data ? digest(data) : digest].pack("m0")
 
     # The `!` forms answer the digest and reset the object.
     def digest!

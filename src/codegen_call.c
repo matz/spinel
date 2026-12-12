@@ -1770,19 +1770,6 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
 static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
-/* A spread at a source site may still change its argument list.
-   Never use the original answer for another signature.
-   Keep the old query only for a shape the analysis could not record. */
-TyKind builtin_arm_result(Compiler *c, int id, int omit_block) {
-  TyKind t = omit_block ? TY_UNKNOWN : cplan_builtin_result(c, id);
-  if (t != TY_UNKNOWN) return t;
-  an_pure_read_begin();
-  t = an_builtin_answer_form(c, id, omit_block);
-  if (omit_block && t == TY_UNKNOWN) t = an_builtin_answer_form(c, id, 0);
-  an_pure_read_end();
-  return t;
-}
-
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
@@ -1791,7 +1778,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   /* this may run inside another call's re-emission (an argument's call) */
   int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
   g_io_skip_reopen = 1; g_io_skip_node = id;
-  TyKind bt = builtin_arm_result(c, id, 0);
+  TyKind bt = an_read_builtin_arm(c, id, 0);
   Repr cr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   int ct_h = cr.kind != RK_BOXED && nh;
@@ -10752,7 +10739,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
       return 0;
   }
   TyKind bt = cplan_builtin_default(c, id, name, argc, omit_block, g_arm.count_arm);
-  if (bt == TY_UNKNOWN) bt = builtin_arm_result(c, id, omit_block);
+  if (bt == TY_UNKNOWN) bt = an_read_builtin_arm(c, id, omit_block);
   /* a reflective read of a String ivar beside a user arm
      answers the slot's box, a shared String's handle's, boxed as it is
      (its bytes boxed anew are another String) */
@@ -29560,7 +29547,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* The Hash's answer, where the call is typed boxed (the default arm of
          a dispatch a program class's own method opened, `l&.slice` beside a
          user `slice`): the Hash emitters answer their own type, boxed here */
-      TyKind hft = repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_POLY;
+      TyKind hft = repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_POLY;
       int hbox = hft != TY_POLY && hft != TY_UNKNOWN && hft != TY_VOID;
       int sv_ppb = g_pp_hash_boxes; g_pp_hash_boxes = hbox;
       Buf hcb; memset(&hcb, 0, sizeof hcb);
@@ -34045,7 +34032,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     }
   }
   else {
-    t = builtin_arm_result(c, id, 0);
+    t = an_read_builtin_arm(c, id, 0);
     int slot = view_bind_temp(recv, tb);
     int va = view_push_arm(id, g_prbd_skip, 1);
     int vw = !ty_is_untyped(t) ? view_push(c, id, t) : -1;
@@ -34857,7 +34844,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed */
-      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_UNKNOWN;
+      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);
         Buf nb; memset(&nb, 0, sizeof nb);

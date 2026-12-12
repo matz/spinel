@@ -10895,7 +10895,7 @@ const BuiltinSpread *cplan_spread(const Compiler *c, int id) {
 }
 
 /* The regular call, the same call without a block the builtin ignores,
-   and the Hash face of a boxed call. Keep these apart from poly_builtin_ty,
+   and the collection faces of a boxed call. Keep these apart from poly_builtin_ty,
    which may already hold a join over argument counts. */
 void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results) {
   struct CplanMemo *m = cplan_memo(c);
@@ -10978,12 +10978,15 @@ static TyKind builtin_result_for(Compiler *c, int id, const char *name, int omit
   int block = omit_block ? -1 : nt_ref(c->nt, id, "block");
   if (r->rt == rt && r->block == block) return r->results.answer;
   if (r->rt == rt && block < 0) return r->results.bare;
-  if (r->rt == TY_POLY && rt == TY_POLY_POLY_HASH && r->block == block) return r->results.hash;
+  if (r->rt == TY_POLY && r->block == block) {
+    if (rt == TY_POLY_POLY_HASH) return r->results.hash;
+    if (rt == TY_POLY_ARRAY) return r->results.array;
+  }
   return TY_UNKNOWN;
 }
 
-TyKind cplan_builtin_result(Compiler *c, int id) {
-  return builtin_result_for(c, id, view_call_name(c, id), 0);
+TyKind cplan_builtin_result(Compiler *c, int id, int omit_block) {
+  return builtin_result_for(c, id, view_call_name(c, id), omit_block);
 }
 
 TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm) {

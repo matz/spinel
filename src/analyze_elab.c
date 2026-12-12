@@ -5589,7 +5589,6 @@ static int lr_body_object_recv(const NodeTable *nt, const LrBodyNames *x, int re
   NodeKind k = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   return k != NK_SelfNode && ((!nt_is_const_ref_kind(k)) || anh_has(&x->cw, lr_leaf(nt, recv)));
 }
-static int lr_local_written(const NodeTable *nt, int n, const char *name);
 /* ...or is recv a read of the one parameter of a module's mixin hook, `def self.included(base)` (or `def included(base)`
    in `class << self`; extended, prepended), which the walk splices into each mixing class's body (lr_fire_mixin): the
    class or module that mixes it in, never an object, where the hook writes no value to the parameter. The read
@@ -7372,7 +7371,7 @@ static const char *lr_super_name(Compiler *c, int n) {
 
 /* Does subtree n write local `name` (an assignment or a target of it, at
    any depth), or call binding, through which a local may be written? */
-static int lr_local_written(const NodeTable *nt, int n, const char *name) {
+int lr_local_written(const NodeTable *nt, int n, const char *name) {
   if (n < 0) return 0;
   switch (nt_kind(nt, n)) {
     case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:

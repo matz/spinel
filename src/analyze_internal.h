@@ -975,6 +975,9 @@ typedef struct {
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
 /* target: the class the guard asks (NULL: not known), so a mutator whose
    self cannot be it or a superclass of it is passed over */
+/* Does subtree n write local `name` (an assignment or a target of it, at
+   any depth), or call binding, through which a local may be written? */
+int lr_local_written(const NodeTable *nt, int n, const char *name);
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
                                 LoadPoint before_p, const char *target);
 int elab_point_repeats(Compiler *c, int node);

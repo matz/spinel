@@ -59,3 +59,15 @@ p ret_home, $1
 p brk_through { break :broke }, $1
 def deep_match(n) = n == 0 ? ("dm" =~ /(dm)/; $1) : deep_match(n - 1)
 p deep_match(2), $1
+
+# a method that starts with no match of its own, and raises before matching
+def reads_then_raises
+  p $1
+  raise "x"
+end
+"rr" =~ /(rr)/
+begin
+  reads_then_raises
+rescue
+  p $1
+end

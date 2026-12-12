@@ -4040,6 +4040,19 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
 static int rat_program_obj(Compiler *c, int node) {
   return repr_of(c, node).kind != RK_BOXED && an_rational_operand_own_conv(c, repr_as_ty(c, node));
 }
+/* Such an operand whose #to_r takes a block (block_given?, yield): it is
+   spliced where it is called and has no function of its own, so the
+   conversion bridge has no row for it, and the object read as one with no
+   #to_r. Refused. */
+static void rat_refuse_to_r_block(Compiler *c, int node) {
+  if (!rat_program_obj(c, node)) return;
+  int cid = ty_object_class(repr_as_ty(c, node));
+  if (cid < 0 || cid >= c->nclasses) return;
+  int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_r", 0, NULL);
+  if (mi >= 0 && c->scopes[mi].yields)
+    unsupported_feature(c, node, "Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): "
+                                 "the conversion has no function of it to call");
+}
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
 static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
@@ -7255,6 +7268,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (recv < 0 && sp_streq(name, "Rational")) {
+    for (int k = 0; k < argc && k < 2; k++) rat_refuse_to_r_block(c, argv[k]);
     int soft_convert_r = 0, exception_node = -1;
     /* The exception keyword is not a denominator (#3869).
        String parsing and nullable conversion handle it below. */
@@ -7435,6 +7449,13 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        keyword -- but an object of the program's classes takes this path
        there too, converting through its own #to_r or #to_int first
        (sp_kernel_rational_obj). */
+    /* One object of the program's classes whose conversion may answer more
+       than an sp_Rational holds (the call is typed boxed): the boxed reader,
+       a Bignum's answer its big Rational */
+    if (argc == 1 && !soft_convert_r && rat_program_obj(c, argv[0]) && repr_of(c, id).kind == RK_BOXED) {
+      buf_puts(b, "sp_kernel_rational1_obj_v("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)");
+      return 1;
+    }
     if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||
@@ -7455,10 +7476,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        its conversion fails, raises or is missing, as CRuby answers (the call
        is typed boxed, conv_arg_can_answer_nil) */
     if (argc == 1 && soft_convert_r && rat_program_obj(c, argv[0]) && repr_of(c, id).kind == RK_BOXED) {
-      int th = ++g_tmp, tr = ++g_tmp;
-      buf_printf(b, "({ int _t%d = 0; sp_Rational _t%d = sp_kernel_rational_obj(", th, tr);
-      emit_boxed(c, argv[0], b);
-      buf_printf(b, ", 2, &_t%d); _t%d == 1 ? sp_box_rational(_t%d) : sp_box_nil(); })", th, th, tr);
+      buf_puts(b, "sp_kernel_rational1_obj_v("); emit_boxed(c, argv[0], b); buf_puts(b, ", 2)");
       return 1;
     }
     /* Rational(a, b) with a Float or Rational operand: the exact quotient of

@@ -4674,7 +4674,7 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     { "is_a?", 1 }, { "kind_of?", 1 }, { "instance_of?", 1 },
     { "to_s", 0 }, { "inspect", 0 },
     { "itself", 0 }, { "dup", 0 }, { "clone", 0 }, { "tap", 0 },
-    { "display", 0 }, { "instance_variables", 0 },
+    { "display", 0 }, { "display", 1 }, { "instance_variables", 0 },
     { "instance_variable_get", 1 }, { "instance_variable_set", 2 },
     /* BasicObject's __id__ (object_id comes from the table), yield_self
        (a bare `then` is the keyword), and the method lists */
@@ -4688,9 +4688,13 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
+    int cargc = 0;
+    { int an = nt_ref(nt, id, "arguments");
+      if (an >= 0) nt_arr(nt, an, "arguments", &cargc); }
+    /* (a name may be listed once per arity it takes: display and display(port)) */
     int want = -1;
     for (size_t k = 0; k < sizeof preds / sizeof preds[0]; k++)
-      if (sp_streq(nm, preds[k].name)) { want = preds[k].argc; break; }
+      if (sp_streq(nm, preds[k].name) && (want < 0 || preds[k].argc == cargc)) want = preds[k].argc;
     if (want < 0) want = an_poly_raw_argc(nm);   /* the universal table decides the rest */
     if (want < 0) continue;
     Scope *osc = comp_scope_of(c, id);
@@ -47265,6 +47269,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("give_exception_self_calls_a_receiver", give_exception_self_calls_a_receiver(c));  /* exception class: message on implicit self -> self.message */
     ch |= AN_PASS("give_object_methods_a_class_self", give_object_methods_a_class_self(c));    /* class method: Object#m on implicit self -> self.m */
     ch |= AN_PASS("give_self_predicates_a_receiver", give_self_predicates_a_receiver(c));    /* is_a?(X) on implicit self -> self.is_a?(X) */
+    ch |= AN_PASS("desugar_display_port", desugar_display_port(c));    /* x.display(io) -> (t = x; io.write(t); nil) */
     ch |= AN_PASS("desugar_rangesub_splat", desugar_rangesub_splat(c));           /* *r of a Range subclass instance -> *r.to_a */
     ch |= AN_PASS("desugar_for_enumerable", desugar_for_enumerable(c));           /* for x in obj -> for x in obj.__enum_to_a */
     ch |= AN_PASS("desugar_lazy_nilable_local", desugar_lazy_nilable_local(c));  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */

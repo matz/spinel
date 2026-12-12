@@ -16923,6 +16923,23 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
+  /* A class below BasicObject (`class B < BasicObject`): BasicObject's own
+     methods, and the program's reopening of it, follow the chain, and no
+     Object or Kernel method is among them. */
+  if (class_is_blank_slate(c, cid)) {
+    int bo = comp_core_class(c, CORE_BASIC_OBJECT), in_chain = 0;
+    for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
+      if (k == bo) in_chain = 1;
+    if (bo >= 0 && !in_chain) refl_own_instance_methods(c, bo, pub, prot, priv, 1, r);
+    ReflCoreCtx bx = { r, pub, priv };
+    core_own_methods_each("BasicObject", 11, refl_note_core_public, &bx);
+    if (class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0))
+      core_own_methods_each("Enumerable", 10, refl_note_core_public, &bx);
+    if (class_is_comparable(c, cid))
+      core_own_methods_each("Comparable", 10, refl_note_core_public, &bx);
+    mtab_build_leave(c);
+    return;
+  }
   /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
      defs among them, which the chain does not reach) */
   if (priv || !pub) {

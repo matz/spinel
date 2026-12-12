@@ -2142,6 +2142,17 @@ int cplan_block_arg(Compiler *c, int id, const char **cn);
    nil. An emitter that runs the call only on a receiver that is not nil
    checks the value as CRuby converts it there. */
 int cplan_block_arg_value(Compiler *c, int id, const char **cn);
+/* What converts the `&` argument fe of block argument blk, an instance of
+   class cls, as the plan answers the implied to_proc there, the one answer
+   the block argument's lowering (desugar_to_proc_block_arg) and its
+   binding (cplan_block_arg) read: BTP_CONVERTS a to_proc of the
+   program's, cls's own or one Object's chain holds (a Kernel or top-level
+   def) for a class that is no blank slate, which the lowering calls;
+   BTP_NONE none, the record proves, for cls, Object or a subclass (a
+   method_missing of the program's answers no none: ct_implied_at), so
+   CRuby's TypeError; BTP_UNKNOWN neither, bound as written */
+enum { BTP_UNKNOWN, BTP_CONVERTS, BTP_NONE };
+int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls);
 /* CB_BINDS where only the builtins convert: no program method runs on the
    way to the block (cplan_block_arg_value) */
 int cplan_block_arg_builtin_binds(Compiler *c, int id);

@@ -16623,17 +16623,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
        value (`class Array; def to_proc`, `&[9]`), or a reopened Object's for either (not a Proc, a Method,
        a Symbol, nil or a Hash, which the builtins convert, nor a boxed value, which is decided at run time) */
     /* (the block argument makes the call on its expression: the plan's site and operand) */
-    int objk = comp_core_class(c, CORE_OBJECT);
-    int obj_tp = objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0;
     if (ty_is_object(ct)) {
-      int cid = ty_object_class(ct);
-      if (cid < 0) continue;
-      if (cplan_implied_target(c, blk, ex, cid, "to_proc", 0, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
+      if (cplan_block_arg_to_proc(c, blk, ex, ty_object_class(ct)) != BTP_CONVERTS) continue;
     }
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
           ct == TY_METHOD || ct == TY_CURRY || ty_is_hash(ct)) continue;
-      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 && !obj_tp) continue;
+      int objk = comp_core_class(c, CORE_OBJECT);
+      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 &&
+          !(objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0)) continue;
     }
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
@@ -25070,9 +25068,12 @@ static int chk_temp_value(Compiler *c, int v) {
 /* A `&` operand: each value it can be, seen through the compiler's temps
    (a boxed operand is converted at run time, by __blk_conv, which takes a
    Proc, a Method, a Symbol or nil, and a builtin's value through no
-   to_proc of the program's) */
+   to_proc of the program's); not the answer of the to_proc the block
+   argument's lowering calls (implied_conv) where it is typed a Proc, which
+   the block takes as it is (another answer is checked as any value) */
 static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) {
   int v = chk_temp_value(c, e);
+  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) return;
   int lv[8], nl = chk_value_leaves(c->nt, v, lv, 0, 8);
   if (nl <= 0 || depth >= 4) { refuse_conv_hook_at(c, site, v, "to_proc"); return; }
   for (int l = 0; l < nl; l++) {

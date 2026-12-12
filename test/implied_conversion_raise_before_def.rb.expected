@@ -3,6 +3,7 @@
 [:before, "no implicit conversion of SubOpts into Hash"]
 [:before, "no implicit conversion of Dbl into Proc"]
 [:before, "no implicit conversion of Spoof into Proc", "no implicit conversion of spoof into Hash"]
+[:inline, "no implicit conversion of Inl into Proc"]
 [:hash_only, "no implicit conversion of Dbl into Proc"]
 [:hash_only, {b: 2}, {a: 1, b: 2}]
 [:hash_only, {b: 2}]
@@ -13,3 +14,4 @@
 [:after, {b: 2}]
 [:after, [[30], {b: 2}]]
 [:after, [2, 3], {s: 1}]
+[:inline, [2, 3], [1, 2]]

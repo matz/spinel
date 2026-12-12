@@ -1402,13 +1402,24 @@ int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node) {
   return slot_set(c, lv, ty_unify(lv->type, t), t, node);
 }
 
+/* Check whether local or parameter `nm` in scope `s` may be a Range.
+   A proc-form clone is called through dispatch arms while bind_call_params
+   records range_held on its source scope, so check `pf_source` as well. */
+static int local_slot_range_held(Compiler *c, Scope *s, const char *nm) {
+  LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
+  if (!lv) return 0;
+  if (lv->range_held) return 1;
+  if (lv->is_param && s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) {
+    LocalVar *olv = scope_local(&c->scopes[s->pf_source - 1], nm);
+    if (olv && olv->range_held) return 1;
+  }
+  return 0;
+}
+
 /* Is node a read of a local or parameter that a Range was written into? */
 static int local_range_held(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_LocalVariableReadNode) return 0;
-  Scope *s = comp_scope_of(c, node);
-  const char *nm = nt_str(c->nt, node, "name");
-  LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
-  return lv && lv->range_held;
+  return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
 /* Can the Array `recv` names hold a Range, by its own sources: a literal
@@ -1436,8 +1447,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
     if (!vn || !sc) return 0;
     if (comp_scope_rest_param_is(sc, vn)) {
-      LocalVar *lv = scope_local(sc, vn);
-      if (bam_is_wrapper(c, sc->idx) || (lv && lv->range_held)) return 1;
+      if (bam_is_wrapper(c, sc->idx) || local_slot_range_held(c, sc, vn)) return 1;
     }
     int si = (int)(sc - c->scopes);
     VoFrame fr;
@@ -1448,7 +1458,8 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
       const char *wn = nt_str(nt, wi, "name");
       int v = nt_ref(nt, wi, "value");
-      if (wn && sp_streq(wn, vn) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode &&
+      if (wn && sp_streq(wn, vn) && v >= 0 &&
+          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
           array_src_holds_range(w, c, v, depth + 1))
         r = 1;
     }

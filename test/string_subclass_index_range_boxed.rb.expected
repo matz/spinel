@@ -1,0 +1,19 @@
+"fo"
+"fo"
+"fo"
+"fo"
+"oo"
+"oo"
+"f"
+"oo"
+nil
+String
+"fo"
+"fo"
+[Buf, "fo", "fo", "oo", "oo", "f", "oo", nil]
+[String, "fo", "fo", "oo", "oo", "f", "oo", nil]
+["bcd", "bc", "cd", "cd", "a", nil]
+["bcd", "bc", "cd", "cd", "a", nil]
+["bcd", "bc", "ab"]
+[1, 2]
+[[1, 2], [1, 2], [1, 2], 1, nil]

@@ -38,7 +38,7 @@ if ARGV.first == "session"
   hogs = [1, 2].map { |h| Thread.new { Fluxpinel.eval("b = []; 40000.times { |j| b << j.to_s }; b.size + #{h}") } }
   rs = []
   60.times { |m| rs << Fluxpinel.feed(ses, "#{m} + #{m * 2}\n") }
-  p rs.size, rs.first, rs.last, rs.all? { |r| r.start_with?("=> ") }
+  p rs
   p hogs.map { |t| t.value }
 end
 

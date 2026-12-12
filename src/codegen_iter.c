@@ -4149,23 +4149,9 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* a boxed receiver that may be one goes through the dispatch, whose
      builtin arm comes back here (user_defines_or_reads is 0 inside it) */
   if (et == TY_POLY && user_defines_or_reads(c, name)) return 0;
-  /* An empty array literal receiver (`[].tap { |a| a << x }.join`) has no
-     element type of its own, so comp_ntype leaves it unknown. Adopt the block
-     param's container type (it was typed from the pushes) and materialize a
-     FRESH container of it below -- matching the analyze-side tap result type so
-     a downstream `.join` / `p` dispatches correctly (#3200, #3208). */
-  int empty_arr_adopt = 0;
-  if (is_tap) {
-    NodeKind rk = nt_kind(nt, recv);
-    int rel = 0;
-    if (rk == NK_ArrayNode) nt_arr(nt, recv, "elements", &rel);
-    if (rk == NK_ArrayNode && rel == 0) {
-      const char *bp = block_param_name(c, block, 0);
-      Scope *bsc2 = bp ? comp_scope_of(c, block) : NULL;
-      LocalVar *blv = bsc2 ? scope_local(bsc2, rename_local(bp)) : NULL;
-      if (blv && ty_is_array(blv->type)) { et = blv->type; empty_arr_adopt = 1; }
-    }
-  }
+  LocalVar *empty = is_tap ? tap_empty_array_slot(c, block, recv) : NULL;
+  int empty_arr_adopt = empty && ty_is_array(empty->type);
+  if (empty_arr_adopt) et = empty->type;
   if (et == TY_UNKNOWN) return 0;
   /* a nil receiver (`nil.tap { }`) has no scalar C type: carry it boxed.
      A receiver with no value (void: a method answering nothing usable, or
@@ -4240,42 +4226,20 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     if (needs_root(rett)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, rett, rett_h, tres, g_pre); buf_puts(g_pre, "\n"); }
   }
 
-  /* pin the block param to the receiver type if inference widened it */
   Scope *tsc = p0 ? comp_scope_of(c, block) : NULL;
-  /* (by the parameter's own name: inside an inlined method p0 is the
-     renamed one, and the lookup by it found no slot, so a parameter whose
-     slot holds its nil was bound plain and the C did not build) */
-  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
-  TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
+  ArmBinding binding = tap_binding(c, block, et);
+  LocalVar *tlv0 = binding.slot[0];
   Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){0};
-  int use_shadow = tlv0 && (tlvr.as_ty != et || tlvr.handle != et_h) && et != TY_UNKNOWN;
-  /* A boxed receiver over a SCALAR block parameter keeps the parameter typed
-     and unboxes the value into it, rather than shadowing the parameter as
-     boxed: the body was inferred against the scalar and reads it as one
-     (`v.negative?` on an sp_int), and the shadow's retype does not reach the
-     cached node types, so the two disagreed and the C did not build. Under
-     --int-overflow=promote every Integer local is boxed while a block
-     parameter is not, which is where this shape lives (#4730). The unbox
-     raises past the word, as the other typed sinks do. */
-  /* A boxed nil is the parameter's nil, which an oint parameter keeps as
-     any narrowing unbox keeps it: sp_poly_to_i read it as 0, so under
-     promote `x = nil; x.then { |y| y.nil? }` answered false. */
+  int unbox_scalar = et == TY_POLY && ty_is_int_or_float(binding.type[0]);
   const char *unbox = NULL;
-  if (use_shadow && et == TY_POLY && tsaved0 == TY_INT) unbox = slot_is_oint(tlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
-  else if (use_shadow && et == TY_POLY && tsaved0 == TY_FLOAT) unbox = slot_is_oint(tlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
-  /* A parameter default filled in at the call site binds the parameter
-     under its declare_default_locals spelling, declared from the slot the
-     Ruby name finds */
-  LocalVar *dlv0 = (!tlv0 && tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
-  if (dlv0 && et == TY_POLY && dlv0->type == TY_INT) unbox = slot_is_oint(dlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
-  else if (dlv0 && et == TY_POLY && dlv0->type == TY_FLOAT) unbox = slot_is_oint(dlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
-  /* the body reads the parameter typed: its cached types follow (the tail's
-     kind decides the result slot's conversion below) */
-  if (unbox) { use_shadow = 0; for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
+  if (unbox_scalar && binding.type[0] == TY_INT)
+    unbox = slot_is_oint(tlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
+  else if (unbox_scalar)
+    unbox = slot_is_oint(tlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
+  int use_shadow = tlv0 && !unbox && (tlvr.as_ty != et || tlvr.handle != et_h);
+  int view = use_shadow || unbox ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int din = g_indent;
   if (use_shadow) {
-    lv_set_storage_type(tlv0, et);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
     din = g_indent + 1;
     emit_indent(g_pre, din); emit_ctype_h(c, et, et_h, g_pre);
@@ -4346,7 +4310,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   step_arm_end(c, arm);
   g_indent = sv;
   if (use_shadow) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-  if (tlv0) lv_set_storage_type(tlv0, tsaved0);
+  if (view >= 0) view_pop(c, view);
 
   /* The retained receiver supplies tap's result after the block. Its
      bytes view uses the live payload so a subsequent box keeps the

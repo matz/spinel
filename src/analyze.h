@@ -1703,6 +1703,8 @@ typedef struct {
   /* A numeric element narrowed from a box retains its nil bit. */
   int nullable_element, saved_nullable;
 } ArmBinding;
+LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv);
+ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding element_binding(Compiler *c, int block, int recv);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);

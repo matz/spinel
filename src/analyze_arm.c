@@ -45,6 +45,32 @@ ArmBinding element_binding(Compiler *c, int block, int recv) {
   return uniform_binding(c, block, 1, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
+/* Pushes through the parameter can give [].tap its array kind. Both
+   inference and materialization need the original, unrenamed slot. */
+LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv) {
+  if (block < 0 || nt_kind(c->nt, recv) != NK_ArrayNode) return NULL;
+  int n = 0;
+  nt_arr(c->nt, recv, "elements", &n);
+  if (n) return NULL;
+  const char *name = block_param_name(c, block, 0);
+  Scope *sc = name ? comp_scope_of(c, block) : NULL;
+  return sc ? scope_local(sc, name) : NULL;
+}
+
+ArmBinding tap_binding(Compiler *c, int block, TyKind receiver) {
+  if (receiver == TY_NIL || receiver == TY_VOID) receiver = TY_POLY;
+  ArmBinding b = uniform_binding(c, block, 1, receiver);
+  /* A boxed receiver delivered to a scalar parameter is unboxed into
+     the original slot, including its nil flag. Its body stays typed. */
+  if (receiver == TY_POLY && b.slot[0] && ty_is_int_or_float(b.saved[0])) {
+    b.type[0] = b.saved[0];
+    /* The receiver was boxed, so the settled body can still describe
+       a boxed value even though the parameter keeps its scalar slot. */
+    b.changed = 1;
+  }
+  return b;
+}
+
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver) {
   if (ty_is_hash(receiver))
     return fold_binding(c, block, ty_hash_key(receiver), ty_hash_val(receiver), 0);
@@ -467,6 +493,16 @@ static int record_iteration(Compiler *c, int id, int block) {
   int r = nt_ref(nt, id, "receiver");
   if (!nm || r < 0) return 0;
   if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
+  if (is_tap_alias(nm)) {
+    LocalVar *empty = is_tap_name(nm) ? tap_empty_array_slot(c, block, r) : NULL;
+    TyKind rt = empty && ty_is_array(empty->type) ? empty->type : repr_as_ty(c, r);
+    ArmBinding b = tap_binding(c, block, rt);
+    /* A per-yield receiver can be boxed in one inlining of the
+       method even if the joined receiver and slot are scalar. */
+    if (rt != TY_POLY && b.slot[0] && ty_is_int_or_float(b.saved[0]))
+      record_binding(c, block, tap_binding(c, block, TY_POLY));
+    return rt != TY_UNKNOWN && record_binding(c, block, b);
+  }
   if (is_select_bang(nm)) {
     TyKind rt = repr_as_ty(c, r);
     if (rt == TY_POLY) {

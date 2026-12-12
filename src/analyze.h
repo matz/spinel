@@ -446,6 +446,11 @@ int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_obje
    hook (`inherited`, `included`, `method_added`, ...) is asked as the
    singleton method it is: sg = 1. */
 int elab_method_at(Compiler *c, int cls, const char *name, int sg, LoadPoint p, const LrDef **out);
+/* while the walk records: does the record hold a def or a definer form of `name` (a def, an alias, an attr form, a
+   define_method) a method body makes as that body's version (lr_body_held), one that may act on the class side of
+   class cls (-1: any)? Such a version is in no history yet, so elab_method_at answers past it; a body that ran before
+   the point may have replaced the method it answers */
+int elab_name_body_held(Compiler *c, const char *name, int cls);
 /* does a call of `name` on class cls at p meet an undef first on the class side: the class's own singleton, its
    extends' (a mixin's undef stops the lookup, as in CRuby), then its superclasses'? 0 also where the record cannot
    tell, or for p with no point */

@@ -217,6 +217,7 @@ struct LoadRecord {
   LrSite *defs; int ndefs, cdefs;       /* ...and its defs, sorted by name */
   LrSite *accs; int naccs, caccs;       /* ...and its attr forms' readers and writers (a writer's name with its =), sorted by name, at the form */
   LrSite *als; int nals, cals;          /* ...and its aliases of an old name the source spells, by the name they make, at the alias (lr_alias_old) */
+  LrSite *dms; int ndms, cdms;          /* ...and its define_method and define_singleton_method calls of a name the source spells, sorted by name, at the call */
   unsigned char callbacks;              /* lr_callbacks_define's memo: 1 + what they may do (LR_OPAQUE_*) */
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
   unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
@@ -4024,6 +4025,7 @@ static void lr_names_take(Compiler *c) {
       }
       lr_name(r, dn, "");
       if (dn && is_alias_method_name(nm) && lr_alias_old(nt, n)) lr_site(r, &r->als, &r->nals, &r->cals, n);
+      if (dn && !is_alias_method_name(nm)) lr_site(r, &r->dms, &r->ndms, &r->cdms, n);
     }
     else if (c->nautoloads && (is_undef_method_name(nm) || is_remove_method_name(nm) ||
                              visibility_of_name(nm) || class_method_vis_of_name(nm)))
@@ -4041,6 +4043,7 @@ static void lr_names_take(Compiler *c) {
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
   if (r->naccs > 1) qsort(r->accs, (size_t)r->naccs, sizeof *r->accs, lr_name_cmp);
   if (r->nals > 1) qsort(r->als, (size_t)r->nals, sizeof *r->als, lr_name_cmp);
+  if (r->ndms > 1) qsort(r->dms, (size_t)r->ndms, sizeof *r->dms, lr_name_cmp);
   sce_text_names_drop();   /* (the record has them now) */
 }
 
@@ -6303,6 +6306,42 @@ static int lr_body_held(Compiler *c, int def) {
   if (held || c->lrec->recorded)
     lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
   return held;
+}
+/* ...may the body's version at site n lie on the lookup of a call on class
+   cls's object, its class side (lr_body_target: cls's singleton or a
+   superclass's; the instance side of a module, which an extend or an
+   include may bring, of a core class, or main's)? Yes where the record
+   cannot tell */
+static int lr_body_site_on_side(Compiler *c, int n, int cls) {
+  LoadRecord *r = c->lrec;
+  int tc, ts;
+  if (cls < 0 || cls >= c->nclasses || !lr_body_target(c, lr_par(c, 1), r->n, n, 1, &tc, &ts) || tc < 0 || tc >= c->nclasses) return 1;
+  if (!ts) return comp_class_is_module(c, &c->classes[tc]) || c->classes[tc].core_slot >= 0;
+  for (int k = cls, d = 0; k >= 0 && d < lr_chain_bound(c); k = lr_super(c, k), d++)
+    if (k == tc) return 1;
+  return 0;
+}
+/* See analyze.h. The versions a body makes enter the histories once the
+   walk is done (lr_body_versions), but the walk already takes a call that
+   runs such a body for one that does nothing the record misses
+   (lr_node_defines): a query at a point of the walk answers the method
+   the version replaces. Every site of the name (a def, an alias, an attr
+   form's reader or writer, a define_method or define_singleton_method)
+   that may act on cls's class side is asked, wherever the body runs */
+int elab_name_body_held(Compiler *c, const char *name, int cls) {
+  LoadRecord *r = c->lrec;
+  if (!r || r->recorded || !name) return 0;
+  const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
+  const int nv[] = { r->ndefs, r->nals, r->naccs, r->ndms };
+  for (int k = 0; k < 4; k++) {
+    int ns = 0;
+    const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
+    for (int i = 0; i < ns; i++) {
+      int n = s[i].node;
+      if (n < r->n && r->at[n] >= 0 && (r->bits[n] & LR_LATE) && lr_body_held(c, n) && lr_body_site_on_side(c, n, cls)) return 1;
+    }
+  }
+  return 0;
 }
 
 /* ...does class-method word id, which takes literal names only, name first one no method or accessor of the
@@ -24845,7 +24884,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nrefl_capt; i++) free(r->refl_capt[i]);
   for (int i = 0; i < r->nrefl_maker; i++) free(r->refl_maker[i]);
   free(r->refl_cell); free(r->refl_capt); free(r->refl_maker);
-  free(r->names); free(r->defs); free(r->accs); free(r->als); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr); free(r->auto_owner); free(r->auto_forms);
+  free(r->names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr); free(r->auto_owner); free(r->auto_forms);
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);

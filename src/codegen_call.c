@@ -212,6 +212,39 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
   return 1;
 }
 
+/* Does call id hand class ci's yielding initialize a proc the splice drives its yields through? A Struct's (or
+   Data's), whose constructor takes no proc (ctor_init_proc_form has no clone for it), given `&expr`, which the splice
+   takes after the arguments are bound, as CRuby takes a block argument after the others; not the `&b` of a body spliced around the call, which is
+   that body's block (resolve_forwarded_block), unless what that body was handed is a real proc (forwarded_real_proc:
+   `def build(k, *a, &b) = k.new(*a, &b)` spliced at `build(Pt, 1, &pr)`). */
+/* Does a default of initialize mi's parameters yield or ask for its block? It runs as the parameters are bound,
+   ahead of the proc the splice takes after them (ctor_struct_proc_block). */
+static NtWalkAction ctor_default_yield_walk(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (nt_kind(nt, id) == NK_YieldNode || (nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?")))) {
+    *(int *)ud = 1;
+    return NT_WALK_STOP;
+  }
+  return NT_WALK_CONTINUE;
+}
+static int ctor_defaults_yield(Compiler *c, int mi) {
+  if (mi < 0) return 0;
+  const Scope *m = &c->scopes[mi];
+  int hit = 0;
+  for (int i = 0; i < m->nparams && !hit; i++)
+    if (m->pdefault && m->pdefault[i] >= 0) nt_walk_preorder(c->nt, m->pdefault[i], ctor_default_yield_walk, &hit);
+  return hit;
+}
+int ctor_struct_proc_block(Compiler *c, int id, int ci) {
+  if (!c->classes[ci].is_struct) return 0;
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int rb = resolve_forwarded_block(c, blk);
+  if (rb != blk) return forwarded_real_proc(blk, rb) != NULL;
+  int e = nt_ref(c->nt, blk, "expression");
+  return e >= 0 && nt_kind(c->nt, e) != NK_NilNode && !ctor_defaults_yield(c, cplan_hook_target(c, id, ci, "initialize", NULL));
+}
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b) {
   const NodeTable *nt = c->nt;
   /* An ordinary new runs the class method first. Only its Class#new super
@@ -232,8 +265,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
      emitted constructor skips a yielding initialize, so without this the body
      (including @ivar = ...) would vanish. With g_block_id < 0 a `yield` is dead
      code and `block_given?` folds to false, matching a blockless `new`. */
-  int fwd_block = 0;
-  if (nt_call_has_block_arg(nt, id)) {
+  /* (a Struct's given a proc, which has no constructor taking one (ctor_init_proc_form): the body spliced as for a
+     literal, its yields calling the proc, as a spliced super's do with `super(&pr)` (ctor_struct_proc_block). It
+     was refused, `S.new(1, &pr)`) */
+  int fwd_block = 0, proc_blk = -1;
+  if (ctor_struct_proc_block(c, id, ci)) { proc_blk = block; block = -1; }
+  else if (nt_call_has_block_arg(nt, id)) {
     /* `&b` naming the inlined method's block parameter (or an anonymous `&`)
        is its caller's block, or none when the caller gave none: then this is
        the no-block construction, as `&nil` is. Any other proc is known only at
@@ -260,6 +297,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (!is_scalar_ret(lv->type)) return 0;
   }
 
+  /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound;
+     or the one the call's own dispatch already took it into (hoist_ctor_block), which the arms share: taken again,
+     the block expression ran twice */
+  char proc_ref[32] = "";
+  int proc_hoisted = proc_blk >= 0 ? ctor_blk_tmp_of(id) : -1;
+  if (proc_blk >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", proc_hoisted >= 0 ? proc_hoisted : ++g_tmp);
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -298,6 +341,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   g_block_id = fwd_block ? saved_block : block;
   g_block_nren = fwd_block ? saved_bnren : saved_nren;
   g_block_param_name = m->blk_param;
+  if (proc_blk >= 0) {
+    g_yield_proc_ref = proc_ref;
+    g_yield_slot_ty = TY_UNKNOWN;
+    g_yield_slot_handle = 0;
+    g_current_scope_is_lowered = 0;
+  }
   /* a literal block's `return` leaves the method it is written in, which
      may itself be spliced into its caller (its `_yretN` funnel) */
   BlockRetHome saved_brh = block_ret_home_enter(g_block_id, saved_block);
@@ -310,6 +359,10 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
 
   int st = ++g_tmp;
   buf_puts(b, "({\n");
+  if (proc_blk >= 0 && proc_hoisted < 0) {
+    emit_indent(b, g_indent + 1);
+    buf_printf(b, "sp_Proc *%s = NULL; SP_GC_ROOT(%s);\n", proc_ref, proc_ref);
+  }
   /* The binding below runs in parameter order, but CRuby evaluates the
      arguments in source order, and each value of a key written twice though
      only the last binds: a call whose binding would run one out of that
@@ -410,7 +463,18 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (L.gather) {
     RenPark park = ren_park(saved_nren);
     CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
-    gather_tmp = emit_splat_gather(c, m, argv2, &L);
+    /* (where the arguments ran first, inside the splice, as the keyword hash above is: they are temps of the splice,
+       which the gather reads; written ahead of it, it read them before their declaration, `k.new(*f, y: g)`. Else
+       ahead of it with the rest of the binding's preludes, a gathered parameter's own read of it among them) */
+    if (ran_first) {
+      Buf gb; memset(&gb, 0, sizeof gb);
+      CgPre sv_gpre = cg_pre_enter(&gb, din);
+      gather_tmp = emit_splat_gather(c, m, argv2, &L);
+      cg_pre_leave(sv_gpre);
+      buf_puts(b, gb.p ? gb.p : "");
+      free(gb.p);
+    }
+    else gather_tmp = emit_splat_gather(c, m, argv2, &L);
     cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
   }
@@ -514,6 +578,23 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   inl_dflt_leave(sv_dflt);
   view_unbind(argov_saved);
   arg_layout_free(&L);
+  /* the proc (proc_blk), the call-site code that runs after the arguments, as CRuby takes a block argument after them */
+  if (proc_blk >= 0 && proc_hoisted < 0) {
+    RenPark park = ren_park(saved_nren);
+    CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
+    Buf pv = {0}, pp = {0};
+    CgPre sv_ppre = cg_pre_enter(&pp, din);
+    const char *fwd = forwarded_real_proc(proc_blk, resolve_forwarded_block(c, proc_blk));
+    if (fwd) buf_puts(&pv, fwd);
+    else emit_forwarded_proc_arg(c, proc_blk, &pv);
+    cg_pre_leave(sv_ppre);
+    buf_puts(b, pp.p ? pp.p : "");
+    emit_indent(b, din);
+    buf_printf(b, "%s = %s;\n", proc_ref, pv.p ? pv.p : "NULL");
+    free(pv.p); free(pp.p);
+    cg_self_unbind(sv_arg_self);
+    ren_unpark(&park);
+  }
   /* the call-site code is bound: the body runs under the callee's block context */
   inline_block_ctx_restore(&callee_bc);
 
@@ -15187,6 +15268,24 @@ static int ctor_recv_may_be_builtin(Compiler *c, int id) {
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   return !cs || cs->all || cs->bc;
 }
+/* The call each hoisted block temp was made for (hoist_ctor_block): g_ctor_blk_tmp is restored by number alone, and
+   while a dispatch's arguments are written it is the enclosing dispatch's. The latest record of a temp's number is
+   the current one (a function's temps start over). */
+static int (*g_ctor_blk_owner)[2];
+static int g_n_ctor_blk_owner, g_cap_ctor_blk_owner;
+static void ctor_blk_owner_note(int t, int id) {
+  SP_VEC_ENSURE(g_ctor_blk_owner, g_cap_ctor_blk_owner, g_n_ctor_blk_owner + 1, 64);
+  g_ctor_blk_owner[g_n_ctor_blk_owner][0] = t;
+  g_ctor_blk_owner[g_n_ctor_blk_owner++][1] = id;
+}
+/* The temp call id's own dispatch hoisted its block into, or -1 */
+int ctor_blk_tmp_of(int id) {
+  int t = g_ctor_blk_tmp;
+  if (t < 0) return -1;
+  for (int i = g_n_ctor_blk_owner - 1; i >= 0; i--)
+    if (g_ctor_blk_owner[i][0] == t) return g_ctor_blk_owner[i][1] == id ? t : -1;
+  return -1;
+}
 int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   int sv = g_ctor_blk_tmp;
   g_ctor_blk_tmp = -1;
@@ -15203,6 +15302,7 @@ int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
   free(pb.p);
   g_ctor_blk_tmp = t;
+  ctor_blk_owner_note(t, id);
   return sv;
 }
 
@@ -15246,9 +15346,20 @@ static int ctor_block_by_proc(Compiler *c, int id, int ci) {
   return blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode && ctor_init_proc_form(c, ci) >= 0;
 }
 
+/* Does call id's `&b` forward the block of a body spliced around it, whose caller gave none (no literal, no real
+   proc: resolve_forwarded_block, forwarded_real_proc)? Then the call passes no block, as `&nil` does. */
+static int ctor_block_forwards_none(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockArgumentNode) return 0;
+  int rb = resolve_forwarded_block(c, blk);
+  return rb < 0 && !forwarded_real_proc(blk, rb);
+}
+
 int ctor_block_arm_refused(Compiler *c, int id, int ci) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0 || ctor_block_spliceable(c, id)) return 0;
+  /* (nor a `&b` that forwards no block: `def build(k, *a, &b) = k.new(*a, &b)` spliced at `build(Pt, 1)`) */
+  if (ctor_block_forwards_none(c, id)) return 0;
   /* (`&nil` passes no block, as ctor_block_inline_entry reads it) */
   if (nt_kind(c->nt, blk) == NK_BlockArgumentNode && nt_ref(c->nt, blk, "expression") >= 0 &&
       nt_kind(c->nt, nt_ref(c->nt, blk, "expression")) == NK_NilNode) return 0;
@@ -15256,7 +15367,7 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
   /* (a class whose own `self.new` the call reaches takes the block there: its arm is the user dispatch's) */
   if (cplan_user_new(c, id, ci) >= 0) return 0;
   int im = cplan_new_arm_initialize(c, id, ci);
-  return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci);
+  return im >= 0 && c->scopes[im].yields && !ctor_block_by_proc(c, id, ci) && !ctor_struct_proc_block(c, id, ci);
 }
 
 /* The trailing block slot of a class's constructor: an initialize that keeps
@@ -15310,10 +15421,11 @@ int emit_ctor_splice_arm(Compiler *c, int id, int ci, int rt2, const char *rtid,
      or `&nil` call splices it inline via emit_ctor_yield_inline. */
   /* A Struct's (or Data's) constructor only allocates: its members are set by the spliced body alone, so a
      blockless or `&nil` call splices it too, where the yield never runs. A block it would run is the site's, typed
-     for every class the arms build, not for this one's members: no arm, as before. */
+     for every class the arms build, not for this one's members: no arm, as before. A proc it yields to
+     (ctor_struct_proc_block) is the run's, called with the object as built: the splice takes it too. */
   int sblock = nt_ref(c->nt, id, "block"), sbx = sblock >= 0 && nt_kind(c->nt, sblock) == NK_BlockArgumentNode ? nt_ref(c->nt, sblock, "expression") : -1;
-  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode);
-  if (c->classes[ci].is_struct && !snone) return 0;
+  int snone = sblock < 0 || (sbx >= 0 && nt_kind(c->nt, sbx) == NK_NilNode) || ctor_block_forwards_none(c, id);
+  if (c->classes[ci].is_struct && !snone && !ctor_struct_proc_block(c, id, ci)) return 0;
   int by_proc = !ctor_block_spliceable(c, id) && !ctor_block_inline_entry(c, id, initm) && !c->classes[ci].is_struct;
   if (by_proc && !ctor_block_by_proc(c, id, ci)) return 0;
   Buf apre = {0}, yb = {0};

@@ -2563,6 +2563,8 @@ const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
 int  proc_form_source(Compiler *c, int s);
 int  ctor_site_on_cycle(Compiler *c, int id, int initm);
 int  ctor_init_proc_form(Compiler *c, int cid);
+/* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
+int  ctor_struct_proc_block(Compiler *c, int id, int ci);
 int scope_has_callable_symbol(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);

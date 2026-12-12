@@ -18,7 +18,7 @@ cruby = ["ruby", "--enable-frozen-string-literal", "-r", File.expand_path("../ke
          File.expand_path(kernel)]
 STRESS = { "SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1" }
 
-CASES = [[], %w[x y], %w[deep], %w[raise], %w[exit]]
+CASES = [[], %w[x y], %w[deep], %w[threads], %w[thread], %w[raise], %w[exit]]
 
 def run(env, *cmd)
   out, err, st = Open3.capture3(env, *cmd)

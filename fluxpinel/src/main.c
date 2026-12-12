@@ -419,11 +419,24 @@ static int fx_main_rc;   /* the exit status of a program that ends at its last l
    (fx_api_check) runs it first, in the middle of that init: the kernel has
    set its tables and hooks by then (sp_tu_init is the first step of its
    init). The roots that stay are those of fx_body, not of this function: a
-   frame of the kernel drops the roots above it at its return. */
+   frame of the kernel drops the roots above it at its return.
+
+   Two threads of the kernel can come here at the same time. The first
+   runs the start. Another waits for its end and gives its turn away
+   meanwhile, at a safepoint: a collection of the first thread can then stop
+   it. */
 static void fx_start(void) {
-  static int started;
-  if (started) return;
-  started = 1;
+  enum { FX_START_NONE, FX_START_RUNS, FX_START_DONE };
+  static int state;
+  if (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) == FX_START_DONE) return;
+  int none = FX_START_NONE;
+  if (!SP_ATOMIC_CAS(&state, &none, FX_START_RUNS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    while (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) != FX_START_DONE) {
+      if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint();
+      sp_Thread_pass();
+    }
+    return;
+  }
   fx_tu_hooks();
   fx_bop_init();
   fx_object_init();
@@ -457,6 +470,7 @@ static void fx_start(void) {
 #endif
   fx_fs_init();
   fx_lock_init();
+  SP_ATOMIC_STORE(&state, FX_START_DONE, __ATOMIC_RELEASE);
 }
 
 static void fx_body(void) {
@@ -470,9 +484,11 @@ static void fx_body(void) {
   L.main = sp_box_nil();
   _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
 #ifdef FX_KERNEL_PROGRAM
-  /* the ARGV of the kernel, which the main of a program of spinel sets */
+  /* the ARGV of the kernel, which the main of a program of spinel sets: a
+     copy of each argument as a String of the runtime, which ARGV freezes */
   sp_argv.len = L.nargs;
-  sp_argv.data = (const char **)L.args;
+  sp_argv.data = (const char **)malloc(sizeof(const char *) * (size_t)(L.nargs > 0 ? L.nargs : 1));
+  for (int i = 0; i < L.nargs; i++) sp_argv.data[i] = sp_str_retained(sp_str_dup_external(L.args[i]));
 #endif
   /* the top level of the kernel runs here, with no walker lock, as an
      entry of the kernel does */

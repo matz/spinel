@@ -1776,9 +1776,18 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 
 Fluxpinel starts after the top level of the kernel. A call of one of these
 functions from the top level or from a class body of the kernel starts
-Fluxpinel at that call (`fx_start`, `src/main.c`). With `KERNEL_PROGRAM=1`,
-the kernel is the whole program: the binary runs the top level of the
-kernel with `ARGV`, and it runs no script and calls no entry.
+Fluxpinel at that call (`fx_start`, `src/main.c`). Threads of the kernel can
+make the first call at the same time. One thread runs the start, and each
+other thread waits for the end of the start.
+
+With `KERNEL_PROGRAM=1`, the kernel is the whole program: the binary runs
+the top level of the kernel with `ARGV`, and it runs no script and calls no
+entry. spinel compiles the kernel as a library (`--ext-init`), so two points
+differ from CRuby:
+
+- spinel drops a top-level `if __FILE__ == $0` statement of the kernel. The
+  body of the statement does not run.
+- `$0` is the empty String in the kernel.
 
 `kernel/fluxpinel_cruby.rb` gives the same functions under CRuby, so the
 same program runs there for the answer of a test.

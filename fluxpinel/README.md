@@ -603,6 +603,8 @@ make oracle
   smallest one, and [examples/textkit](examples/textkit).
   With `KERNEL_PROGRAM=1`, the kernel is the whole program. The binary
   runs the top level of the kernel with `ARGV` and takes no script.
+  In that form, the body of a top-level `if __FILE__ == $0` statement
+  does not run, and `$0` is the empty String.
   `KERNEL_FLAGS` passes more flags to spinel for the kernel, such as the
   flags that `spin flags` prints for a spin project. `HOST_LIBS` adds
   libraries to the link, such as `-lsqlite3`. `KERNEL_EXT_CLASS` names

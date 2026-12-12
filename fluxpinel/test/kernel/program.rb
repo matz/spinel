@@ -17,6 +17,18 @@ def deep(n)
 end
 p deep(5) if ARGV.first == "deep"
 
+# With "threads", threads of the kernel and the top level make the first
+# calls at the same time: one of them starts Fluxpinel, and the others wait
+# for the end of the start.
+if ARGV.first == "threads"
+  ts = [1, 2, 3].map { |n| Thread.new { Fluxpinel.eval("#{n} * 10") } }
+  p Fluxpinel.eval("#{ts.size + 1} * 10")
+  p ts.map { |t| t.value }
+end
+
+# With "thread", a thread makes the first call and the top level waits for it.
+p Thread.new { Fluxpinel.eval("$t = [5]; $t * 2") }.value if ARGV.first == "thread"
+
 class Item
   def initialize = @h = { "name" => "pen", "price" => 3 }
 
@@ -50,7 +62,7 @@ p Calc.pick("size"), Calc.pick("y")
 p helper(i)
 p Fluxpinel.eval("zz") if ARGV.first == "deep"
 p Fluxpinel.eval("self.inspect"), Fluxpinel.eval("begin; raise 'in'; rescue => e; e.message; end")
-p ARGV
+p ARGV, ARGV.all? { |s| s.frozen? }
 at_exit { puts "at_exit runs" }
 raise ArgumentError, "boom" if ARGV.first == "raise"
 exit 3 if ARGV.first == "exit"

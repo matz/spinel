@@ -37,7 +37,14 @@ end
 
 class Logger
   include Silence
+
+  # (Ruby fires the inherited hook as a class is made: not an explicit call)
+  def self.inherited(sub)
+    super
+  end
 end
+
+LogError = Class.new(Logger)
 
 class BroadcastLogger < Logger
   prepend Tagged
@@ -54,6 +61,16 @@ class Table < Hash
   def fetch_name(k) = regular_reader(k.to_s)
 end
 
+# (a send whose name the run decides, in a method no call before the guard
+# reaches, cannot mix the hook module in ahead of it)
+class Proxy
+  def initialize(target)
+    @target = target
+  end
+
+  def forward(m, *args) = @target.__send__(m, *args)
+end
+
 t = Table.new
 t.store_name(:a, 1)
 t.store_name("b", 2)
@@ -66,3 +83,4 @@ p l.level
 l.silence { |x| p x.level }
 p l.level
 p Logger.include?(Level)
+p Proxy.new(t).forward(:fetch_name, :b)

@@ -312,8 +312,11 @@ static void record_fold(Compiler *c, int id, int block, int recv) {
             ? an_indexed_each_source(nt, recv) : -1;
   int indexed = arr >= 0;
   Repr rr = repr_of(c, indexed ? arr : recv);
-  if (!ty_is_array(rr.as_ty) && (indexed || (rr.as_ty != TY_RANGE && !ty_is_ptr_array(rr.as_ty)))) return;
-  TyKind elem = rr.as_ty == TY_RANGE ? TY_INT : rr.elem;
+  if (indexed && !ty_is_array(rr.as_ty)) return;
+  /* A Hash walks its pairs and a boxed receiver or Enumerable walks
+     its materialized Array (sp_poly_arr_recv). */
+  TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
+                ty_is_array(rr.as_ty) || ty_is_ptr_array(rr.as_ty) ? rr.elem : TY_POLY;
   if (!indexed && elem == TY_POLY && comp_is_nested_int_array_literal(c, recv)) elem = TY_INT_ARRAY;
   int body = nt_ref(nt, block, "body"), bn = 0, argc = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;

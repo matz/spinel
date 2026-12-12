@@ -4081,27 +4081,16 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
     buf_printf(b, "(_t%d > 0 ? _t%d : %s(%s))", tn, tacc, oint_arg(et), oint_nil(et));
 }
 
-/* Most folds already have the bindings the loop needs. In that case the
-   settled body is the one to read, including for the accumulator probe.
-   A shared block or a widened accumulator can still need a different
-   binding. Keep that legacy retyping here until those bodies have facts
-   for each binding, as the single-parameter arms do in analyze_arm.c. */
-static void fold_retype(Compiler *c, const FoldBinding *binding, const int *bb, int bn, int restore) {
-  /* --arm-check also compiles with the old unconditional refresh so the
-     corpus comparison can catch a stale body even when its slots agree. */
-  if (!binding->changed && !g_arm_check) return;
-  for (int i = 0; i < 3; i++)
-    if (binding->slot[i])
-      lv_set_storage_type(binding->slot[i], restore ? binding->saved[i] : binding->type[i]);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-}
-
+/* A widening probe reads the tail recorded under the seed binding. */
 static TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn) {
-  FoldBinding binding = fold_binding(c, block, acc, elem, indexed);
-  fold_retype(c, &binding, bb, bn, 0);
-  acc = fold_accumulator_after_body(c, acc, bb[bn - 1]);
-  fold_retype(c, &binding, bb, bn, 1);
-  return acc;
+  FoldBinding b = fold_binding(c, block, acc, elem, indexed);
+  if (!b.changed && !g_arm_check) return fold_accumulator_after_body(c, acc, bb[bn - 1]);
+  const ArmFact *f = fold_fact_find(c, block, &b);
+  if (f && !g_arm_check) return f->accumulator;
+  int tok = view_push_fold(c, block, &b, bb, bn);
+  TyKind result = fold_accumulator_after_body(c, acc, bb[bn - 1]);
+  if (tok >= 0) view_pop(c, tok);
+  return result;
 }
 
 /* reduce/inject with a block { |acc, elem| body } as an expression.
@@ -4280,7 +4269,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   FoldBinding binding = fold_binding(c, block, acc_ty, et, 0);
   LocalVar *rlv0 = binding.slot[0], *rlv1 = binding.slot[1];
-  fold_retype(c, &binding, bb, bn, 0);
+  int fold_view = view_push_fold(c, block, &binding, bb, bn);
   /* The element a step binds is a shadow of its own, not the function's
      rooted local, and the block may take it out of the array (`a.clear`)
      and then allocate, or a poll at the step's head (emit_step_polls) run
@@ -4432,7 +4421,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "_t%d; })", tacc);
   /* A program method beside the builtin can emit this block again with
      boxed parameters (#10931). Restore the body's types with the slots. */
-  fold_retype(c, &binding, bb, bn, 1);
+  if (fold_view >= 0) view_pop(c, fold_view);
   return 1;
 }
 
@@ -4842,7 +4831,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   buf_puts(b, "; ");
 
   FoldBinding binding = fold_binding(c, block, acc_ty, elem_t, 1);
-  fold_retype(c, &binding, bb, bn, 0);
+  int fold_view = view_push_fold(c, block, &binding, bb, bn);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) { ",
              ti, ti, k, ta, ti, tidx);
   buf_puts(b, "{ ");
@@ -4892,7 +4881,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   else if (acc_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) buf_printf(b, "SP_STR_B(_t%d); })", tacc);
   else buf_printf(b, "_t%d; })", tacc);
 
-  fold_retype(c, &binding, bb, bn, 1);
+  if (fold_view >= 0) view_pop(c, fold_view);
   return 1;
 }
 

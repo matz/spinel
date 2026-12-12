@@ -3167,6 +3167,8 @@ void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
    saves view_mark() and view_unwind()s back to it after a refusal.
    view_depth() counts the views of nodes open. */
 int view_push(Compiler *c, int id, TyKind t);
+/* A fold arm, or -1 if the settled binding already applies. */
+int view_push_fold(Compiler *c, int block, const FoldBinding *binding, const int *bb, int bn);
 /* A borrowed CallPlan, erased here to avoid a circular header dependency.
    *node is in/out; -1 matches any open conversion and receives its node. */
 int view_push_conversion(Compiler *c, int node, const void *plan);

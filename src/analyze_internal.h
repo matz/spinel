@@ -1789,4 +1789,21 @@ void sce_text_names_fail(int stmt);
 int dmc_local_kind(NodeKind k);
 int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname);
 extern int sce_names_only;
+/* shared by analyze.c and analyze_capture.c (proc capture detection); the
+   (key, scope) -> node list index is analyze.c's (mp_add) */
+typedef struct MpEnt { const char *key; int sc; int *ids; int n, cap; struct MpEnt *next; } MpEnt;
+typedef struct { MpEnt **tab; int nb; } MpIx;
+int aname_has(ANameSet *s, const char *nm);
+void a_mark_subtree(Compiler *c, int id, char *inproc);
+int a_call_lifts_block(Compiler *c, int id);
+int a_block_forwarded_to_proc(Compiler *c, int id);
+int a_scope_returns_a_yield(Compiler *c, int mi);
+void detect_bigint_loop_vars(Compiler *c);
+void propagate_bigint_cascade(Compiler *c);
+int cmp_int_asc(const void *a, const void *b);
+int an_alias_first(Compiler *c, const char *nm);
+int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
+void mp_add(MpIx *ix, const char *k, int sc, int id);
+const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
+void mp_free(MpIx *ix);
 #endif

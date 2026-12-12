@@ -10451,6 +10451,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
   ClLocal x = { sc, nm };
   container_kept(c, vo_key_local(si, nm), out, depth, cl_local_step, &x);
 }
+static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiterals *out, int depth);
 static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
@@ -10464,8 +10465,12 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_lvw_next_valued(c, w, si, nm) >= 0) break;
     int v = value_node_or_self(nt, nt_ref(nt, w, "value"));
     if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) break;
-    sc = comp_scope_of(c, v);
-    nm = nt_str(nt, v, "name");
+    Scope *vsc = comp_scope_of(c, v);
+    const char *vnm = nt_str(nt, v, "name");
+    LocalVar *vlv = vsc && vnm ? scope_local(vsc, vnm) : NULL;
+    if (vlv && vlv->is_block_param) break;
+    sc = vsc;
+    nm = vnm;
     if (!sc || !nm) return;
     si = (int)(sc - c->scopes);
     if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
@@ -10473,6 +10478,12 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
     container_literals(c, nt_ref(nt, w, "value"), out, depth + 1);
+  }
+  for (int w = comp_lvw_first_sc(c, si, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (c->nscope[w] != si || nt_kind(nt, w) != NK_LocalVariableTargetNode) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, nm)) continue;
+    container_masgn_target_literals(c, w, out, depth);
   }
   /* a method's parameter: the containers its callers pass there
      (`def add(h) = h[:attrs]["y"] = v` with `add({attrs: {x: 1}})`) */
@@ -10688,9 +10699,65 @@ static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, 
   }
   free_container_literals(&outer);
 }
-/* ...and those the first parameter of a block an Array's each, map or
-   the like calls with each element can be (`g.each { |row| row[1] += 0.5 }`),
-   for the read `n` of that parameter `nm` */
+/* Destructure slot `di` of each container in `rows` into `out`
+   (e.g. `[[h, 1]].each { |b, w| ... }`: slot 0 of `[h, 1]` is `h`). */
+static void container_destructure_list(Compiler *c, const ContainerLiterals *rows, int di,
+                                       ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int q = 0; q < rows->count; q++) {
+    int row = rows->items[q];
+    if (nt_kind(nt, row) == NK_ArrayNode) {
+      int en = 0; const int *ev = nt_arr(nt, row, "elements", &en);
+      int splat = 0;
+      for (int e = 0; e < en && e <= di; e++) splat |= nt_kind(nt, ev[e]) == NK_SplatNode;
+      if (splat) {
+        for (int e = 0; e < en; e++) {
+          int el = nt_kind(nt, ev[e]) == NK_SplatNode ? nt_ref(nt, ev[e], "expression") : ev[e];
+          container_literals(c, el, out, depth + 1);
+        }
+      } else if (di < en) {
+        container_literals(c, ev[di], out, depth + 1);
+      }
+    } else if (di == 0) {
+      add_container_literal(out, row, nt->count);
+    }
+  }
+}
+static void container_destructure_rows(Compiler *c, int r, int di, ContainerLiterals *out, int depth) {
+  ContainerLiterals rows = cl_sub_open(out, 1, 0);
+  container_elem_literals(c, r, &rows, depth);
+  cl_join(out, NULL, 0, rows.typed, c->nt->count);
+  container_destructure_list(c, &rows, di, out, depth);
+  free_container_literals(&rows);
+}
+/* A local written as a target of a multiple assignment (`b, w = pair`,
+   or desugared `|(b, w), i|`): slot `di` of the RHS value. */
+static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || depth > 4) return;
+  int mw = par[tgt];
+  if (mw < 0 || nt_kind(nt, mw) != NK_MultiWriteNode) return;
+  int ln = 0; const int *lefts = nt_arr(nt, mw, "lefts", &ln);
+  int di = -1;
+  for (int i = 0; i < ln && di < 0; i++) if (lefts[i] == tgt) di = i;
+  if (di < 0) return;
+  int val = nt_ref(nt, mw, "value");
+  if (val < 0) return;
+  if (masgn_tuple_rhs(nt, val)) {
+    int en = 0; const int *ev = nt_arr(nt, val, "elements", &en);
+    if (di < en) container_literals(c, ev[di], out, depth + 1);
+    return;
+  }
+  ContainerLiterals rows = cl_sub_open(out, 1, 0);
+  container_literals(c, val, &rows, depth + 1);
+  cl_join(out, NULL, 0, rows.typed, nt->count);
+  container_destructure_list(c, &rows, di, out, depth);
+  free_container_literals(&rows);
+}
+/* ...and those a parameter of a block an Array's or Hash's each, map or
+   the like binds (single parameter, destructured `|b, w|`, or nested
+   `|(b, w), i|`), for the read `n` of that parameter `nm` */
 static void container_block_param_rows(Compiler *c, int n, const char *nm, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -10702,19 +10769,28 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     int bp = nt_ref(nt, up, "parameters");
     int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
     int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-    int at = -1;
+    int at = -1, sub_at = -1;
     for (int i = 0; i < rn && at < 0; i++) {
-      const char *pn = nt_kind(nt, rq[i]) == NK_RequiredParameterNode ? nt_str(nt, rq[i], "name") : NULL;
-      if (pn && sp_streq(pn, nm)) at = i;
+      NodeKind rk = nt_kind(nt, rq[i]);
+      if (rk == NK_RequiredParameterNode) {
+        const char *pn = nt_str(nt, rq[i], "name");
+        if (pn && sp_streq(pn, nm)) at = i;
+      } else if (rk == NK_MultiTargetNode) {
+        int ln = 0; const int *ls = nt_arr(nt, rq[i], "lefts", &ln);
+        for (int j = 0; j < ln && sub_at < 0; j++) {
+          const char *pn = nt_kind(nt, ls[j]) == NK_RequiredParameterNode ? nt_str(nt, ls[j], "name") : NULL;
+          if (pn && sp_streq(pn, nm)) { at = i; sub_at = j; }
+        }
+      }
     }
     if (at < 0) continue;   /* (a local of an outer scope the block reads) */
-    if (at != 0) return;
     int call = par[up];
     if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != up) return;
     const char *cn = nt_str(nt, call, "name");
     int r = nt_ref(nt, call, "receiver");
-    static const char *const elem_iters[] = { "each", "each_with_index", "map", "collect", "flat_map",
-      "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by", "max_by", NULL };
+    static const char *const elem_iters[] = { "each", "each_pair", "each_value", "each_with_index", "map", "collect",
+      "flat_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by", "max_by",
+      NULL };
     /* (an iteration a Ruby-defined builtin serves, `__enum_each_with_index`,
        takes the receiver as its first argument) */
     char ebuf[64];
@@ -10728,8 +10804,36 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     for (int i = 0; cn && elem_iters[i] && !hit; i++) hit = sp_streq(cn, elem_iters[i]);
     if (!hit || r < 0) return;
     out->typed = 1;
-    if (!ty_is_array(infer_type(c, r)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
-    container_elem_literals(c, r, out, depth + 1);
+    TyKind rt = infer_type(c, r);
+    if ((!ty_is_array(rt) && !ty_is_hash(rt)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
+    int indexed = sp_streq(cn, "each_with_index") || sp_streq(cn, "each_with_object");
+    if (ty_is_hash(rt)) {
+      if (sp_streq(cn, "each_value")) {
+        if (at != 0) return;
+        if (sub_at >= 0) container_destructure_rows(c, r, sub_at, out, depth);
+        else container_elem_literals(c, r, out, depth);
+      } else if (indexed) {
+        if (at == 0 && sub_at == 1) container_elem_literals(c, r, out, depth);
+      } else if (rn >= 2 && at == 1) {
+        if (sub_at >= 0) container_destructure_rows(c, r, sub_at, out, depth);
+        else container_elem_literals(c, r, out, depth);
+      } else if (rn == 1 && at == 0 && sub_at == 1) {
+        container_elem_literals(c, r, out, depth);
+      }
+      return;
+    }
+    if (sp_streq(cn, "each_value")) return;
+    if (indexed) {
+      if (at != 0) return;
+      if (sub_at >= 0) container_destructure_rows(c, r, sub_at, out, depth);
+      else container_elem_literals(c, r, out, depth);
+      return;
+    }
+    if (rn == 1 && sub_at < 0) {
+      if (at == 0) container_elem_literals(c, r, out, depth);
+    } else {
+      container_destructure_rows(c, r, sub_at >= 0 ? sub_at : at, out, depth);
+    }
     return;
   }
 }
@@ -11342,9 +11446,25 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     for (int w = si >= 0 ? comp_lvw_first_valued(c, si, rn) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, rn)) {
       if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       int wv = nt_paren_single(c->nt, nt_ref(nt, w, "value"));
-      if (wv < 0 || nt_kind(nt, wv) != NK_CallNode) continue;
+      if (wv < 0) continue;
+      if (nt_kind(nt, wv) == NK_LocalVariableReadNode) {
+        const char *wn = nt_str(nt, wv, "name");
+        Scope *ws = wn ? comp_scope_of(c, wv) : NULL;
+        LocalVar *wlv = ws ? scope_local(ws, wn) : NULL;
+        if (wlv && wlv->is_block_param) container_block_param_rows(c, wv, wn, &lits, 0);
+        continue;
+      }
+      if (nt_kind(nt, wv) != NK_CallNode) continue;
       container_literals(c, wv, &lits, 0);
       rows |= lift_read_rows(c, wv, is_push, kt, vt);
+    }
+    if (si >= 0) {
+      for (int w = comp_lvw_first_sc(c, si, rn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+        if (c->nscope[w] != si || nt_kind(nt, w) != NK_LocalVariableTargetNode) continue;
+        const char *wn = nt_str(nt, w, "name");
+        if (!wn || !sp_streq(wn, rn)) continue;
+        container_masgn_target_literals(c, w, &lits, 0);
+      }
     }
     /* a block's parameter an Array's each or map hands each row
        (`g.each { |row| row[1] += 0.5 }`): the rows of that Array */

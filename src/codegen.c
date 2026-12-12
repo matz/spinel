@@ -16907,12 +16907,14 @@ static int conv_bridge_callee(Compiler *c, int i, const char *mname, TyKind want
   MethodLookup ml_tmi = { .def_class = tdef };
   int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml_tmi);
   tdef = ml_tmi.def_class;
-  /* a no-parameter method only (a `&block` parameter is not in nparams; the
+  /* a method callable with no arguments only: none, or only optional ones
+     whose defaults the bridge can evaluate (conv_takes_no_args), as the
+     typed conversions take it (a `&block` parameter is not in nparams; the
      bridges pass it as no block, which is what a bare call passes). A method
      that yields is inlined at its call sites and has no function of its own
      to call, so the bridge cannot reach it: the class counts as not having
      the method, which is also what the Kernel#Integer site answered before. */
-  if (tmi < 0 || !c->scopes[tmi].reachable || c->scopes[tmi].nparams != 0 ||
+  if (tmi < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) ||
       c->scopes[tmi].yields) return -1;
   /* the Kernel#Integer / #Float bridge takes the method whatever it answers
      (`any_shape` 1), and a value-type class's too, called on the boxed copy;
@@ -16954,6 +16956,25 @@ const char *obj_str_blockarg(Compiler *c, int site, int cid, int want_inspect) {
   return mi >= 0 ? bridge_blk_arg(c, mi) : "";
 }
 
+/* The forward declaration of bridge callee `tmi`: self (and a named block)
+   for a method without parameters; one with optional parameters is declared
+   with its whole signature. */
+static void emit_bridge_decl(Compiler *c, int tmi, int callee, Buf *b) {
+  Scope *m = &c->scopes[tmi];
+  if (m->nparams) { emit_method_signature(c, m, b); buf_puts(b, ";\n"); return; }
+  buf_puts(b, g_debug ? "" : "static ");
+  emit_method_ret_ctype(c, m, b);   /* as the definition (an oint answer included) */
+  buf_printf(b, " %s(sp_%s %sself%s);\n", mc_method(c, m), c->classes[callee].c_name,
+             comp_ty_value_obj(c, ty_object(callee)) ? "" : "*", bridge_blk_param(c, tmi));
+}
+/* The arguments after self a bridge passes callee `tmi`: each optional
+   parameter's default, then no block (emit_conv_dflt_args) */
+static const char *bridge_call_args(Compiler *c, int tmi) {
+  static Buf a;
+  a.len = 0;
+  emit_conv_dflt_args(c, tmi, &a);
+  return a.p ? a.p : "";
+}
 /* The receiver a conversion bridge hands method `tmi` of class `callee`:
    the object as a pointer to its struct, or boxed for a method that takes
    its self boxed (one a reopened Numeric or Object defines,
@@ -16975,10 +16996,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
     int callee = conv_bridge_callee(c, i, mname, want, shape, &tmi);
     if (callee != i) continue;   /* an ancestor's own row declares it */
     if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
-    buf_puts(b, g_debug ? "" : "static ");
-    emit_method_ret_ctype(c, &c->scopes[tmi], b);
-    buf_printf(b, " %s(sp_%s *self%s);\n", mc_method(c, &c->scopes[tmi]),
-               c->classes[callee].c_name, bridge_blk_param(c, tmi));
+    emit_bridge_decl(c, tmi, callee, b);
   }
   buf_printf(b, "%s {\n  switch (cls_id) {\n", sig);
   for (int i = 0; i < c->nclasses; i++) {
@@ -16993,7 +17011,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       char self_arg[128];
       conv_bridge_self(c, tmi, callee, self_arg, sizeof self_arg);
       buf_printf(&call, "%s(%s%s)", mc_method(c, &c->scopes[tmi]),
-                 self_arg, bridge_blk_arg(c, tmi));
+                 self_arg, bridge_call_args(c, tmi));
       buf_printf(b, "    case %d: %sreturn sp_obj_to_int_answer(cls_id, ", i, with_ok ? "*ok = 1; " : "");
       emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
       buf_puts(b, ");\n");
@@ -17002,10 +17020,11 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
     }
     if (want == TY_STRING) {
       Scope *m = &c->scopes[tmi];
-      char call[256], self_arg[128];
+      char self_arg[128];
       conv_bridge_self(c, tmi, callee, self_arg, sizeof self_arg);
-      snprintf(call, sizeof call, "%s(%s%s)", mc_method(c, m),
-               self_arg, bridge_blk_arg(c, tmi));
+      Buf cb; memset(&cb, 0, sizeof cb);
+      buf_printf(&cb, "%s(%s%s)", mc_method(c, m), self_arg, bridge_call_args(c, tmi));
+      const char *call = cb.p;
       buf_printf(b, "    case %d: ", i);
       if (repr_method_ret_is_handle(m) ||
           (ty_is_object(m->ret) && comp_ary_is_str(c, ty_object_class(m->ret)))) {
@@ -17016,6 +17035,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
         emit_boxed_ret_call(c, m, call, b);
         buf_puts(b, "; return sp_poly_unbox_s(r); }\n");
       }
+      free(cb.p);
       continue;
     }
     /* a target answering its nil beside the value: nil is no conversion */
@@ -17025,7 +17045,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
     buf_printf(b, "    case %d: %sreturn %s%s(%s%s)%s;\n",
                i, with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "",
                mc_method(c, &c->scopes[tmi]),
-               self_arg, bridge_blk_arg(c, tmi), oret ? ")" : "");
+               self_arg, bridge_call_args(c, tmi), oret ? ")" : "");
   }
   buf_printf(b, "    default: %s\n  }\n}\n", dflt);
 }
@@ -17064,16 +17084,17 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
   if (callee < 0) return;
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-  char call[256];
+  Buf call; memset(&call, 0, sizeof call);
   if (repr_self_boxed(c, tmi))
-    snprintf(call, sizeof call, "%s(sp_box_obj(p, cls_id)%s)", mc_method(c, &c->scopes[tmi]), bridge_blk_arg(c, tmi));
+    buf_printf(&call, "%s(sp_box_obj(p, cls_id)%s)", mc_method(c, &c->scopes[tmi]), bridge_call_args(c, tmi));
   else
-    snprintf(call, sizeof call, "%s(%s(sp_%s *)p%s)", mc_method(c, &c->scopes[tmi]),
-             comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name,
-             bridge_blk_arg(c, tmi));
+    buf_printf(&call, "%s(%s(sp_%s *)p%s)", mc_method(c, &c->scopes[tmi]),
+               comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name,
+               bridge_call_args(c, tmi));
   buf_printf(b, "      case %d: if (out) *out = ", w);
-  emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
+  emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
   buf_puts(b, "; return 1;\n");
+  free(call.p);
 }
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
@@ -17083,10 +17104,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
       int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
       if (callee != i) continue;   /* an ancestor's own row declares it */
       if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
-      buf_puts(b, g_debug ? "" : "static ");
-      emit_method_ret_ctype(c, &c->scopes[tmi], b);   /* as the definition (an oint answer included) */
-      buf_printf(b, " %s(sp_%s %sself%s);\n", mc_method(c, &c->scopes[tmi]), c->classes[callee].c_name,
-                 comp_ty_value_obj(c, ty_object(callee)) ? "" : "*", bridge_blk_param(c, tmi));
+      emit_bridge_decl(c, tmi, callee, b);
     }
   }
   buf_puts(b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) {\n");
@@ -17104,13 +17122,14 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
       int callee = conv_bridge_callee(c, i, "to_f", TY_UNKNOWN, 1, &tmi);
       if (callee >= 0) {
         if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-        char call[256];
-        snprintf(call, sizeof call, "%s(%s(sp_%s *)p%s)", mc_method(c, &c->scopes[tmi]),
-                 comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name,
-                 bridge_blk_arg(c, tmi));
+        Buf call; memset(&call, 0, sizeof call);
+        buf_printf(&call, "%s(%s(sp_%s *)p%s)", mc_method(c, &c->scopes[tmi]),
+                   comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name,
+                   bridge_call_args(c, tmi));
         buf_puts(b, "      case 4: if (out) *out = ");
-        emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
+        emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
         buf_puts(b, "; return 1;\n");
+        free(call.p);
       }
       /* one with no #to_f at all is rb_to_float's TypeError, which is also
          Numeric#coerce's beside a Float (a division by it) */

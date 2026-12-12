@@ -62,7 +62,10 @@
 #               (ct_implied_row): a row without it keeps the last definition,
 #               and gets no entry that nothing would call. Every lowering of
 #               a planned row's sites calls the plan's answer, a version or
-#               the entry (emit_boxed_to_ary_arms). Needs an operand. Temporary: each row gets it in the
+#               the entry (emit_boxed_to_ary_arms), or makes the call
+#               explicit (`*x` as `x.to_a`, `&x` as `x.to_proc`, a `for` as
+#               `each`), which binds as any call of the name and so meets
+#               what the plan answers at the row. Needs an operand. Temporary: each row gets it in the
 #               change that moves its reader onto the plan, and the key goes
 #               once every row has it (#10866, step 4). Until then the readers of
 #               an unplanned row ask cplan_implied_target at its site, which
@@ -92,28 +95,28 @@ nodes:
   # ---- conversions: a value is made into the type the syntax needs ----
   EmbeddedStatementsNode:  {calls: [{name: to_s, operand: statements, side: inst, when: nonliteral}]}
   EmbeddedVariableNode:    {calls: [{name: to_s, operand: variable, side: inst}]}
-  SplatNode:               {calls: [{name: to_a, operand: expression, side: inst, when: nonliteral}]}
-  AssocSplatNode:          {calls: [{name: to_hash, operand: value, side: inst, when: nonliteral}]}
-  BlockArgumentNode:       {calls: [{name: to_proc, operand: expression, side: inst, when: nonliteral}]}
+  SplatNode:               {calls: [{name: to_a, operand: expression, side: inst, when: nonliteral, planned: true}]}
+  AssocSplatNode:          {calls: [{name: to_hash, operand: value, side: inst, when: nonliteral, planned: true}]}
+  BlockArgumentNode:       {calls: [{name: to_proc, operand: expression, side: inst, when: nonliteral, planned: true}]}
   MultiWriteNode:          {calls: [{name: to_ary, operand: value, side: inst, when: nonliteral, planned: true}]}
   MultiTargetNode:         {calls: [{name: to_ary, operand: yielded, side: inst, planned: true}]}
-  ImplicitRestNode:        {calls: [{name: to_ary, operand: yielded, side: inst}]}
+  ImplicitRestNode:        {calls: [{name: to_ary, operand: yielded, side: inst, planned: true}]}
   BlockParametersNode:     {calls: [{name: to_ary, operand: yielded, side: inst, when: multi_target, planned: true}]}
   NumberedParametersNode:  {calls: [{name: to_ary, operand: yielded, side: inst, when: multi_target, planned: true}]}
-  XStringNode:             {calls: [{name: "`", operand: self, side: both}]}
-  InterpolatedXStringNode: {calls: [{name: "`", operand: self, side: both}]}
+  XStringNode:             {calls: [{name: "`", operand: self, side: both, planned: true}]}
+  InterpolatedXStringNode: {calls: [{name: "`", operand: self, side: both, planned: true}]}
 
   # ---- a Hash literal hashes its keys (and compares those that meet), as
   # does a keyword argument whose key is not a symbol ----
-  AssocNode:               {calls: [{name: hash, operand: key, side: both, when: nonliteral},
-                                    {name: eql?, operand: key, side: both, when: nonliteral}]}
+  AssocNode:               {calls: [{name: hash, operand: key, side: both, when: nonliteral, planned: true},
+                                    {name: eql?, operand: key, side: both, when: nonliteral, planned: true}]}
 
   # ---- iteration and comparison ----
-  ForNode:                 {calls: [{name: each, operand: collection, side: inst}]}
+  ForNode:                 {calls: [{name: each, operand: collection, side: inst, planned: true}]}
   WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both}]}
   RescueNode:              {calls: [{name: "===", operand: exceptions.*, side: class}]}
-  RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral},
-                                    {name: "<=>", operand: right, side: inst, when: nonliteral}]}
+  RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral, planned: true},
+                                    {name: "<=>", operand: right, side: inst, when: nonliteral, planned: true}]}
   CaseMatchNode:           {calls: [{name: inspect, operand: predicate, side: inst, when: no_else}]}
   MatchRequiredNode:       {calls: [{name: inspect, operand: value, side: inst},
                                     {name: "===", operand: pattern, side: both}]}

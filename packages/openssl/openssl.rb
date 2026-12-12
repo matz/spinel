@@ -38,6 +38,9 @@ require "openssl/x509"
 require "openssl/random"
 
 module OpenSSL
+  # CRuby 4.0's bundled openssl gem: net/smtp and net/http test `defined?(OpenSSL::VERSION)` before any TLS.
+  VERSION = "4.0.2"
+
   def self.fixed_length_secure_compare(a, b)
     a = comparison_string(a)
     b = comparison_string(b)

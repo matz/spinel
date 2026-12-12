@@ -813,14 +813,21 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     if (*p != '%') { out[oi++] = *p; continue; }
     const char *tok = p++;
     int upcase = 0, downcase = 0, pad0 = 0, padsp = 0, nopad = 0, colon = 0;
+    /* the padding the last of `0` `_` `-` asks for, as CRuby keeps one */
+    char padc = 0;
     for (; p < fend; p++) {
       if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
-      else if (*p == '0') pad0 = 1; else if (*p == '_') padsp = 1;
-      else if (*p == '-') nopad = 1; else break;
+      else if (*p == '0') { pad0 = 1; padc = '0'; }
+      else if (*p == '_') { padsp = 1; padc = ' '; }
+      else if (*p == '-') { nopad = 1; padc = 0; } else break;
     }
     while (p < fend && *p == ':') { colon++; p++; }
+    /* CRuby takes one to three colons only right before `z`; any other
+       token with them is copied as written */
+    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
+    if (colon_bad && p >= fend) p = fend - 1;
     int width = -1;
-    if (p < fend && *p >= '0' && *p <= '9') {
+    if (!colon_bad && p < fend && *p >= '0' && *p <= '9') {
       width = 0;
       while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
@@ -829,10 +836,10 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     }
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean (#3705) */
-    while (p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
+    while (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
     if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
-    char d = *p;
+    char d = colon_bad ? 0 : *p;
     char val[128];
     size_t vl = 0;
     int is_space_pad_num = 0;
@@ -1002,7 +1009,9 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       int64_t a = off < 0 ? -off : off;
       int64_t oh = a / 3600;
       int om = (int)((a / 60) % 60), os = (int)(a % 60);
-      val[0] = off < 0 ? '-' : '+';
+      /* `-` writes a UTC time's zero offset as -0000, RFC 2822's "no
+         information" zone, as CRuby does */
+      val[0] = off < 0 || (nopad && t.is_utc == 1) ? '-' : '+';
       size_t pos = 1 + sp_time_put_off_hour(val + 1, oh);
       if (colon == 0) {
         sp_time_put2(val + pos, om);
@@ -1028,6 +1037,13 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
         }
       }
       vl = pos;
+      /* the width counts the whole field and never drops below its own
+         size; `_` writes the hour unpadded and pads with spaces before the
+         sign, anything else pads with zeros after it */
+      if (width < (int)vl) width = (int)vl;
+      padsp = padc == ' ';
+      nopad = 0;
+      if (padsp && val[1] == '0') { memmove(val + 1, val + 2, vl - 2); vl--; }
       break;
     }
     case 'Z':

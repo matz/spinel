@@ -1,0 +1,9 @@
+gadget load
+gadget system
+gadget spawn
+gadget exec
+gadget system
+gadget load
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1+)
+[1]

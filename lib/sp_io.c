@@ -2031,6 +2031,18 @@ sp_File *sp_io_stdin(void) {
   return &s.f;
 }
 
+/* ARGF's stream as a handle, for its reads that take a separator, a limit or
+   chomp: (sp_argf_gets_limit). Another stream (NULL once one ends) starts it
+   afresh. */
+sp_File *sp_io_argf(FILE *fp) {
+  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("ARGF"), SPL("r") } };
+  if (s.f.fp != fp) {
+    sp_File z = { fp, SPL("ARGF"), SPL("r") };
+    s.f = z;
+  }
+  return &s.f;
+}
+
 /* IO.console (io/console): the controlling terminal, a File on /dev/tty
    opened for reading and writing on the first ask and kept for the program's
    life, as CRuby keeps it; nil where the process has none (the open fails).

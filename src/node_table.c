@@ -2396,6 +2396,23 @@ void nt_rekey_scope(NodeTable *nt, int id, int from, int to) {
   }
 }
 
+/* the family of a literal range end that compares with its kin: 1 a number,
+   2 a String, 3 a Symbol; 0 for any other node */
+static int nt_range_end_family(const NodeTable *nt, int e) {
+  switch (nt_kind(nt, e)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: return 1;
+  case NK_StringNode: return 2;
+  case NK_SymbolNode: return 3;
+  default: return 0;
+  }
+}
+/* See node_table.h. */
+int nt_range_lit_builds(const NodeTable *nt, int id) {
+  int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
+  if (l < 0 || r < 0 || nt_kind(nt, l) == NK_NilNode || nt_kind(nt, r) == NK_NilNode) return 1;
+  int f = nt_range_end_family(nt, l);
+  return f != 0 && f == nt_range_end_family(nt, r);
+}
 /* A condition's predicate as a constant: 1 always truthy, 0 always falsy,
    -1 a value known only when it runs. Only a literal folds: true and the
    other non-nil literals, false and nil; parentheses around one statement

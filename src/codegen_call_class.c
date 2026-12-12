@@ -181,9 +181,10 @@ static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int iv_
    name or through send): the store keeps the bit in step, and the
    assignment's value is the field read back with its bit: boxed, the oint,
    or the field for a plain consumer (a discarded value must not raise
-   on the nil it stored). Answers 0 for any other field. */
+   on the nil it stored). `mark` (or NULL) is the slot's assigned mark
+   (ivar_set_mark), set after the store. Answers 0 for any other field. */
 static int emit_attr_writer_nilbit(Compiler *c, int id, int cid, int iv, int tmp,
-                                   const char *name, int arg, Buf *b) {
+                                   const char *name, int arg, const char *mark, Buf *b) {
   if (iv < 0) return 0;
   TyKind t = c->classes[cid].ivar_types[iv];
   if (!oint_kind(t) || !ivar_has_nilbit(c, cid, iv)) return 0;
@@ -193,6 +194,7 @@ static int emit_attr_writer_nilbit(Compiler *c, int id, int cid, int iv, int tmp
   char bt[320]; ivar_nilbit_test(c, cid, iv, pfx, bt, sizeof bt);
   char ov[700]; snprintf(ov, sizeof ov, "((%s) ? %s : %s(_t%d->iv_%s))", bt, oint_nil(t), oint_of(t), tmp, iv_c(name));
   buf_puts(b, "; ");
+  if (mark) buf_printf(b, "%s ", mark);
   if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "%s(%s)", oint_box(t), ov);
   else if (repr_opt_producer(c, id)) buf_puts(b, ov);
   else buf_printf(b, "_t%d->iv_%s", tmp, iv_c(name));   /* a plain consumer (or none): the field */
@@ -1570,7 +1572,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "; !sp_class_nil_p(_cl%d)", tk);
           const BuiltinClass *br;
           for (int i = 0; (br = builtin_class_at(i)); i++)
-            if (br->id && (br->flags & BC_CLASS) && builtin_singleton_undefines(br->name, qm))
+            if (br->id && (br->flags & BC_CLASS) && builtin_singleton(br->name, qm, BSG_CHAIN).undefines)
               buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
           /* (a program's reopening of one, unless it defines the name) */
           for (int k = 0; k < c->nclasses; k++)
@@ -3386,7 +3388,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
           char _amsp[304]; snprintf(_amsp, sizeof _amsp, "%s%s", _am ? _am : "", _am ? " " : "");
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[_arc].c_name, _atmp); emit_expr(c, recv, b); buf_puts(b, "; ");
           emit_frozen_obj_guard(c, _arc, _aself, b);
-          if (argc >= 1 && emit_attr_writer_nilbit(c, id, _adefc < 0 ? _arc : _adefc, _aiv, _atmp, _abase, argv[0], b))
+          if (argc >= 1 && emit_attr_writer_nilbit(c, id, _adefc < 0 ? _arc : _adefc, _aiv, _atmp, _abase, argv[0], _am, b))
             return 1;
           /* a typed slot (an --rbs seed pins one) given a boxed value: the
              slot takes it unboxed, and the assignment's value is still the
@@ -5873,8 +5875,8 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
 int builtin_cmethod_name_any(const char *name);
 static int cls_value_call_unanswered(Compiler *c, int id, const char *name) {
   int n = 0;
-  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
-      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+  if (!name || builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
       builtin_method_known("Kernel", name) || is_kernel_module_function(name)) return 0;
   comp_cmethod_candidates(c, name, &n);
   if (n > 0 || cplan_object_method_named(c, name)) return 0;
@@ -6018,8 +6020,8 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   if (sk < 0 && (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
   int k = sk >= 0 ? sk : const_node_class_index(c, recv);
   if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
-  if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0, 0) ||
-      builtin_method_answers("Module", name, 0, 0) || builtin_cmethod_name_any(name) ||
+  if (builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
+      builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
       builtin_method_known("Kernel", name) || is_kernel_module_function(name) ||
       cplan_object_method_named(c, name) || cplan_object_method_named(c, "method_missing")) return 0;
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);

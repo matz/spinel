@@ -157,6 +157,24 @@ int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
 int an_class_presence_write(Compiler *c, int id);
 ConstReadEffect an_const_read_effect(Compiler *c, int id);
+/* Do the segments of constant / constant path node v all resolve at compile
+   time? Those with a presence flag (a segment whose assignment a read can
+   precede, LocalVar.const_early, is defined only once it has run) have their
+   keys put in early (at most cap), in the order the path is walked, and are
+   counted in the answer; -1 when a segment does not resolve, more have a flag
+   than fit, or the path is no plain one. */
+int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *reads);
+/* Can a read of constant (path) node id raise NameError: a segment does not
+   resolve at compile time or may be read before its assignment
+   (an_const_path_keys), a segment of a path names a private constant
+   (const_path_is_private), a top-level one through a class
+   (const_path_misses_toplevel) or one the scope the load record settles
+   holds none of (elab_path_names_none), or the read checks a presence flag
+   (an_const_read_effect: also a constant whose value never returns, which
+   only inference shows)? 1 for any other node. The one answer for the raise
+   facts, the defined? fold and the desugars before inference, which read
+   the same facts less the inferred one. */
+int an_const_read_may_raise(Compiler *c, int id);
 int an_const_read_keeps_class(Compiler *c, int id);
 int an_const_read_is_value(Compiler *c, int id);
 /* The program's files (analyze_program.c, #9898):
@@ -1134,6 +1152,12 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
+   with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
+   builtin binds its literal block's `return` (block_return_binder_names, as
+   elab_names_method reads them): such a call's block may be one a method of
+   the program's yields, a proc's, which binds none */
+unsigned elab_return_jumps(Compiler *c);
 /* adds a method the compiler makes for the program to that set */
 void elab_names_add(Compiler *c, const char *name);
 /* the bodies cls runs, in the order they run, each as the tree has it now
@@ -1670,10 +1694,6 @@ int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end unty
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
-/* True if `node` (a block body / statements subtree) contains a top-level
-   `break` that binds to the enclosing block -- i.e. not captured by a nested
-   loop or block-bearing call. */
-int block_has_top_break(Compiler *c, int node);
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
 int loop_has_valued_break(Compiler *c, int root);
 int loop_answers_nil(Compiler *c, int v);
@@ -1813,6 +1833,7 @@ int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
+int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);

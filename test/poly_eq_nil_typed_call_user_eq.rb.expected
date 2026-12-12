@@ -1,0 +1,7 @@
+.false
+.nil
+.true
+...true
+true
+false
+.NoMethodError: Gizmo#== is unavailable

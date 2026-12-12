@@ -887,11 +887,12 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
   else if (spec == 'B' || spec == 'b') {
     if (count >= 0 && (uint64_t)count > SIZE_MAX) { free(*buf); sp_oom_die(); }
     size_t n = (count < 0) ? sl : (size_t)count;
-    size_t out_n = (n / 8) + ((n & 7) ? 1 : 0);
+    size_t have = (n < sl) ? n : sl;
+    size_t out_n = (have / 8) + ((have & 7) ? 1 : 0);
+    if (n > sl) out_n += (n - sl) / 2 + ((n - sl) & 1);
     if (out_n == 0) return;
     pk_reserve_add(buf, cap, *len, out_n);
     char *dst = *buf + *len;
-    size_t have = (n < sl) ? n : sl;
     size_t full_bytes = have / 8;
     if (spec == 'B') {
       for (size_t bi = 0; bi < full_bytes; bi++) {

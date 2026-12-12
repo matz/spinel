@@ -8,6 +8,7 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
+#include "value_pos.h"
 
 int emit_op_thread_raise(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
@@ -507,7 +508,7 @@ int emit_call_synchronize_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        collecting block's does, its value into the result temp (#8205).
        A body with a break of its own keeps the plain shape, whose break
        is the enclosing loop's. */
-    int via_next = fold_body_has_next(c, bdy) && !block_has_top_break(c, bdy);
+    int via_next = vp_first_jump(c->nt, bdy, VJ_NEXT) >= 0 && vp_first_jump(c->nt, bdy, VJ_BREAK) < 0;
     if (via_next) {
       char dest[32];
       int dv = rv;

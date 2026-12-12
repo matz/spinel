@@ -53,8 +53,8 @@ sp_Rational sp_str_to_r_strict(const char *s);   /* Kernel#Rational(String) */
 sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf);
 /* Kernel's `exception: false`: while set, an unparseable string sets
    sp_convert_failed instead of raising (defined in lib/sp_cold.c). */
-extern sp_bool sp_convert_soft;
-extern sp_bool sp_convert_failed;
+extern SP_TLS sp_bool sp_convert_soft;
+extern SP_TLS sp_bool sp_convert_failed;
 sp_Rational sp_rational_add(sp_Rational a, sp_Rational b);
 sp_Rational sp_rational_sub(sp_Rational a, sp_Rational b);
 sp_Rational sp_rational_mul(sp_Rational a, sp_Rational b);

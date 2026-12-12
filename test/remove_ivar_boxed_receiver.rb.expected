@@ -1,0 +1,39 @@
+[:@b, :@c, :@a]
+[:@b, :@c, :@a]
+2
+[:@a, :@c]
+3
+NameError
+"b1"
+[:@f]
+false
+"s2"
+[:@f, :@n]
+false
+"instance variable @s not defined"
+"instance variable @s not defined"
+1
+[FrozenError, "can't modify frozen NilClass: nil"]
+[FrozenError, "can't modify frozen Integer: 1"]
+[FrozenError, "can't modify frozen String: \"x\""]
+[NameError, "instance variable @a not defined"]
+[NameError, "instance variable @a not defined"]
+[NameError, "instance variable @a not defined"]
+[5, 1]
+false
+1
+[:@b]
+1
+[:@w]
+0
+[:@y]
+FrozenError
+[:@x, :@w]
+[NameError, "'@x\"' is not allowed as an instance variable name"]
+[NameError, "'x' is not allowed as an instance variable name"]
+[NameError, "'@a-b' is not allowed as an instance variable name"]
+[NameError, "instance variable @aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+[NameError, "'@x\"' is not allowed as an instance variable name"]
+[NameError, "'x' is not allowed as an instance variable name"]
+[NameError, "'@a-b' is not allowed as an instance variable name"]
+[FrozenError, "can't modify frozen Integer: 1"]

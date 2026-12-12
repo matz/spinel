@@ -569,9 +569,27 @@ int cplan_super_names_class(Compiler *c, int id);
 /* Is super node id, in a class method, the call of a definition hook (`inherited`, `method_added`) that only a builtin's no-op answers? */
 int cplan_core_hook(Compiler *c, int id);
 int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name's top-level history is a program Kernel def */
-/* Does call id run Kernel's raise: a receiverless `raise` or `fail` that no
-   method of the program answers (a class's own `raise`, a top-level def)? */
-int cplan_kernel_raise(Compiler *c, int id);
+/* Is the one value of id (past parentheses and statement lists, vp_one:
+   `(eff; throw :t)`, the form desugar_diverging_args builds, too) a call
+   to a Kernel function that never returns: a receiverless raise, fail,
+   throw, exit, exit! or abort that no method of the program answers (a
+   class's own `exit`, a top-level def: cplan_kernel_shadowed; a
+   descendant's, which the plan binds: cplan_user_in's CPX_BOUND)? The row's flag
+   (is_diverging_call) names the functions; iec and emc are the classes the call is read in, -1 for the
+   tree's own. The owner of "this call never returns" for inference, the
+   plan and the emitters; only the load record (analyze_elab.c lr_stmt_leaves and
+   lr_body_leaves, built before any plan exists) reads the row flag alone. */
+int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc);
+/* ...of those, a raise or fail */
+int cplan_kernel_raise(Compiler *c, int id, int iec, int emc);
+/* Keep (on) the whole program's facts cplan_scope_runs_only_inherited reads
+   as first gathered, or gather them again at the next edit (off), for a pass
+   whose edits only take away code that never runs (desugar_diverging_args):
+   every fact is a name or form that may be there, so facts gathered before
+   such an edit still hold, and answer no narrowing the program lost. The
+   pass's edits leave the table marked, so the first ask after it gathers
+   them again. */
+void cplan_hold_self_only_facts(Compiler *c, int on);
 /* Does the Class row for call id, named name, on the class value recv answer
    the call? Not where a class method of the program's does (the plan binds
    it a target), nor where the row is a private method's and the call names
@@ -1260,6 +1278,10 @@ enum { CPT_WHY_NONE = 0, CPT_WHY_CAP, CPT_WHY_RECV_UNTYPED };
    its cplan_targets. Same answers as cplan_targets otherwise (n >= 0,
    CPT_UNKNOWN). Never what the call answers: that is cplan_targets'. */
 int cplan_entries(Compiler *c, int id, int *out, int cap);
+/* 1 when call id's cplan_entries may be more than its targets (held
+   until cplan_targets_drop): a `new` call's, whose initializers follow the
+   types inference gives its receiver now, or a super's */
+int cplan_entries_typed(Compiler *c, int id);
 /* Can call `call` reach its target `mi`? Not a class method a boxed
    receiver's call lists for the class objects a box may hold, where no
    class reaching it by that name can be a value (comp_class_may_be_value):
@@ -1424,9 +1446,12 @@ const char *cplan_remove_method_why(void);
    descendant overrides it); a miss is no plan, except under CPX_IE, where
    the call resolves as its own (the instance_exec receiver is asked first).
    It is computed afresh and never kept: only cplan_user memoizes. A
-   self_ci < 0 is the node's own context, cplan_user. */
-/* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases. */
-enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8 };
+   self_ci < 0 is the node's own context, cplan_user (afresh under CPX_BOUND). */
+/* CPX_TARGET reads only the direct chain target under its name view, respecting builtin-only aliases.
+   CPX_BOUND, with a self_ci < 0: the node's own plan (cplan_user_fresh's), asked only for the method it
+   binds: its target, owner and way are the full plan's, its dispatch form is no answer (a switch over
+   the descendants, whose form walks every one, is left CP_SWITCH, a chain call CP_DIRECT). */
+enum { CPX_IE = 1, CPX_EMIT = 2, CPX_ARM = 4, CPX_TARGET = 8, CPX_BOUND = 16 };
 CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags);
 /* Is the node codegen is at read as itself: no view, no instance_exec scope
    move or class, no inline splice? Only there may a memo per node answer
@@ -1822,6 +1847,18 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* a call on an object typed by a class some instantiated descendant of
+   which gives the name another visibility for this caller (a private
+   override, a public one of a private method, a protected one the caller
+   is outside of): dispatched boxed (PB_SUBDISPATCH), whose per-class check
+   (emit_poly_vis_precheck) raises for the classes that refuse, where the
+   typed call took the static class's visibility for every object. A name
+   with one visibility across them keeps the typed call (its refusal names
+   the object's class at run time: emit_vis_refusal_x) */
+int cplan_subclass_vis_differs(Compiler *c, int id);
+/* The same, any subclass counted, instantiated or not: asked before
+   instantiation is known (pf_wanted's proc-form clone). */
+int cplan_subclass_vis_may_differ(Compiler *c, int id);
 /* Does a class value (recv, typed Class) answer `name` with a method of
    CRuby's before Object's instance method: its class's singleton chain
    (File.basename), or Class's and Module's own? A constant names the class;
@@ -1947,7 +1984,14 @@ int cplan_send_kernel_fn(Compiler *c, int id);
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
+/* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
+   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
+   all classes of the program's (a BasicObject made directly). */
+int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap);
 extern int g_kernel_send_arm;
+/* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of
+   the program that define the name have arms of their own there, so cplan_send_kernel_io_split asks for none. */
+extern int g_kernel_send_default;
 /* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
    the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
    CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */

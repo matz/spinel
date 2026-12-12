@@ -987,13 +987,14 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-/* Kernel#select, #gets and #readline (BOPE_KERNEL_INPUT) */
+/* Kernel#select, #gets, #readline and #readlines (BOPE_KERNEL_INPUT) */
 int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
-  enum { KIN_NONE = 0, KIN_SELECT, KIN_GETS, KIN_READLINE };
+  enum { KIN_NONE = 0, KIN_SELECT, KIN_GETS, KIN_READLINE, KIN_READLINES };
   static const KernelOpRow k_input_ops[] = {
-    {"select",   KIN_SELECT},
-    {"gets",     KIN_GETS},
-    {"readline", KIN_READLINE},
+    {"select",    KIN_SELECT},
+    {"gets",      KIN_GETS},
+    {"readline",  KIN_READLINE},
+    {"readlines", KIN_READLINES},
   };
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
@@ -1006,6 +1007,12 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
     return recv < 0 ? emit_io_select(c, argc, argv, b) : 0;
 
   if (!kernel_fn_reaches(c, id, recv, name)) return 0;
+  /* Kernel#readlines is ARGF.readlines: every line left, under the
+     separator, limit and chomp: it is given */
+  if (op == KIN_READLINES) {
+    if (!emit_argf_line_args(c, name, argc, argv, b)) buf_puts(b, "sp_argf_readlines()");
+    return 1;
+  }
   /* Kernel#gets reads the next line of ARGF, as `ARGF.gets` does; nil at
      end of input. Only the bare form (a separator, limit or `chomp:`
      would be dropped here), and only in the programs comp_bare_gets_is_argf
@@ -1640,9 +1647,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
     if (bn > 0) {
       int last = bb[bn - 1];
-      const char *lnm = nt_kind(nt, last) == NK_CallNode ? nt_str(nt, last, "name") : NULL;
-      int last_throw = (lnm && is_throw_name(lnm) && nt_ref(nt, last, "receiver") < 0 &&
-                        cplan_user_fresh(c, last).mi < 0);
+      int last_throw = cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
       Repr lr = repr_of(c, last);
       TyKind lt = lr.as_ty;
       /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
@@ -1694,7 +1699,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else {
       buf_printf(g_pre, "_t%d = ", t);
-      emit_unbox_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+      emit_unbox_nilable_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
       buf_puts(g_pre, ";\n");
     }
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

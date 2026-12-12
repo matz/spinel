@@ -293,6 +293,7 @@ int is_object_copy(const char *n);   /* dup clone */
 int is_ivar_set_name(const char *n); /* instance_variable_set */
 int is_marshal_dump(const char *recv, const char *meth); /* Marshal.dump */
 int is_marshal_load(const char *recv, const char *meth); /* Marshal.load */
+int is_marshal_load_hook(const char *n, int cmethod); /* marshal_load (instance), _load (class method): what rebuilds an object from a stream */
 int is_object_loader(const char *recv, const char *meth, int argc); /* Marshal.load/restore, YAML/Psych.load family, JSON.load, JSON.parse with options, ObjectSpace._id2ref */
 int is_method_bind_name(const char *n); /* bind bind_call */
 int is_source_location_name(const char *n); /* source_location */
@@ -307,6 +308,8 @@ int class_object_builtin_responds(const char *n, int is_module, int exc, int rec
 int is_enumerator_maker(const char *n); /* to_enum enum_for */
 int is_allocate_name(const char *n); /* allocate */
 int is_ivar_remove_name(const char *n); /* remove_instance_variable */
+int is_ivar_list_name(const char *n); /* instance_variables */
+int is_format_call_name(const char *n); /* format sprintf printf: formats its operands, %p among them (String#% too: is_mod_operator on a String receiver) */
 int is_ivar_presence_read(const char *n); /* instance_variables instance_variable_defined? remove_instance_variable inspect p pp */
 int is_bivar_keyed_class(const char *n);  /* Array Hash Random */
 int is_string_class_name(const char *n);   /* String */
@@ -697,6 +700,7 @@ int is_struct_core_name(const char *n, int kind);   /* a name a Struct (kind 1) 
 int is_method_presence_query(const char *n); /* 1: respond_to? *method_defined? (public_)instance_method (public_)method; 2: (public_)instance_methods (public_)methods, answered for the whole program; 3: private_/protected_instance_methods, private_/protected_methods, singleton_methods, answered by the receiver's chain */
 int is_instance_method_list(const char *n); /* (public_|private_|protected_)instance_methods */
 int method_list_vis_mask(const char *n); /* the visibilities a method list shows, 1 << SP_VIS_* each: public and protected for instance_methods, methods, singleton_methods; the prefixed forms one; 0 for no list */
+int is_method_list(const char *n);   /* any method list, whatever visibilities it shows */
 int is_chain_method_list(const char *n); /* methods, public_methods and the instance-method lists: lists of a chain's methods (not singleton_methods) */
 int is_instance_method_table_read(const char *n); /* is_instance_method_list names, instance_method */
 int is_class_value_reflection(const char *n); /* a listing, const_defined?, class_variable_get/set/defined?: from the receiver's class */
@@ -716,9 +720,8 @@ int core_class_value_name_any(const char *m); /* some core class or module answe
 typedef struct { const char *name; int module; unsigned flags; const char *const *inst; const unsigned short *iflags; int ninst;
                  const char *const *sing; const unsigned short *sflags; int nsing; const char *const *ancestors; const unsigned short *aflags; int nanc;
                  const char *const *undef; int nundef; const char *const *sundef; int nsundef; } BuiltinMethodTable;
-/* Does CRuby's builtin class or module cls, or an ancestor of it, have a
-   method `name` (sg: on its class side: its singleton methods and its
-   ancestors', then Class's or Module's instance methods)? A name CRuby
+/* Does CRuby's builtin class or module cls, or an ancestor of it, have an
+   instance method `name` (its class side: builtin_singleton)? A name CRuby
    undefines on the way (Complex#floor, Rational.allocate) is not there. A builtin the tables
    do not hold (a builtin class row, a reopened builtin) answers 1, unknown, so
    it never raises; 0 for any other name. With certain, only a method CRuby
@@ -726,7 +729,10 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    version CRuby ships: a reader that drops a method_missing or a
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
-int builtin_method_answers(const char *cls, const char *name, int sg, int certain);
+int builtin_method_answers(const char *cls, const char *name, int certain);
+/* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
+   any say nothing: the builtin may have the method. */
+int builtin_method_table_has(const char *cls);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);
@@ -735,18 +741,26 @@ const char *builtin_method_alias_group(const char *cls, const char *canonical);
 /* One number for every name that is an alias of another in any builtin class. */
 unsigned builtin_name_group_hash(const char *name);
 char *builtin_method_class_canon_map(const char *name, int (*skip)(void *, const char *), void *ud);
-/* The builtin class or module whose own singleton methods hold public `name`
-   first on the class side of builtin class or module cls, in a library the
-   program has, as CRuby's lookup finds it ahead of Class's or Module's
-   instance methods: cls's own or a superclass's (Array.new; File.open, IO's;
-   Class.constants, Module's), a module's own (Kernel.global_variables). NULL
-   where none holds it there, or an undefine ends the lookup first
-   (Rational.allocate). */
-const char *builtin_singleton_owner(const char *cls, const char *name);
-/* Does builtin class cls (or a superclass) undefine class method `name`
-   ahead of Class's instance methods (Integer.new, Rational.allocate), so a
-   class object of it does not answer the Class method of the name? */
-int builtin_singleton_undefines(const char *cls, const char *name);
+/* What CRuby's own tables say of the class side of builtin class or module cls for `name`: its singleton chain (a
+   class's own and its superclasses' singleton methods, a module's own), then Class's or Module's instance methods,
+   walked once for each answer asked in `want`. certain (BSG_CERTAIN): the lookup finds a public method, in the
+   libraries the program requires, as builtin_method_answers' certain does (0 where the tables hold no such builtin).
+   any (BSG_ANY): it finds the method at any visibility or in any library, or the builtin has no table of its own and
+   may have it (a core class the tables leave out, a reopened builtin). owner, with BSG_CHAIN or BSG_CERTAIN: the
+   builtin whose own singleton holds the public method ahead of Class's or Module's instance methods (cls's own or a
+   superclass's: Array.new, File.open, IO's; Class.constants, Module's; a module's own: Kernel.global_variables), NULL
+   where none holds it there. undefines, likewise: a class (or a superclass) undefines the name ahead of Class's
+   instance methods (Integer.new, Rational.allocate), so its class object does not answer the Class method of the
+   name. BSG_OWN narrows the chain owner and undefines read to cls's own singleton methods, a superclass's left out
+   (what singleton_methods(false) lists). Each is 0 unless its bit is in want. */
+typedef struct {
+  int certain;
+  int any;
+  const char *owner;
+  int undefines;
+} BuiltinSingleton;
+enum { BSG_CHAIN = 1, BSG_CERTAIN = 2, BSG_ANY = 4, BSG_OWN = 8 };
+BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned want);
 /* Does a builtin answer `name` on a self of the kind: main (Kernel's,
    Object's and main's own methods), a module (also Module's) or a class
    (also Class's)? */
@@ -767,6 +781,9 @@ extern const char RT_BODY_METHOD_NAME[];  /* the class method a run-time site's 
 extern const char ORPHANED_CALL_NAME[];   /* the name a desugar gives a call node it leaves out of the tree: one no pass
                                             matches (is_compiler_call_name) */
 int is_define_singleton_method_name(const char *n); /* define_singleton_method */
+extern const char *const block_return_binder_names[];   /* lambda define_method define_singleton_method: a builtin's
+                                                          literal block's `return` leaves only the block, NULL-terminated */
+int is_block_return_binder_name(const char *n);   /* a name in block_return_binder_names */
 int is_singleton_class_name(const char *n); /* singleton_class */
 int is_reopen_self_name(const char *n);       /* __self: the receiver of a method a builtin's reopening defines */
 int is_math_fn_name(const char *n);         /* sqrt sin log ...: Math's module functions */
@@ -776,6 +793,7 @@ int is_ffi_decl_name(const char *n);        /* ffi_lib attach_function attach_va
 int is_method_defined_query(const char *n); /* method_defined? public_/private_/protected_method_defined? */
 int method_defined_vis_mask(const char *n); /* the visibilities that query counts: 1 public, 2 protected, 4 private; 0 for any other name */
 int is_method_presence_name_query(const char *n);   /* respond_to? or a method_defined? query above */
+int is_method_presence_reader(const char *n);   /* a presence query above or a method list: reads whether a method of a name is there, runs it not */
 int is_undef_method_name(const char *n);  /* undef_method */
 int is_remove_method_name(const char *n); /* remove_method */
 int is_check_funcall_name(const char *n);   /* respond_to? respond_to_missing? method_missing: what rb_check_funcall asks */

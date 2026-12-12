@@ -1,0 +1,10 @@
+Proc
+4
+[true, true, true]
+NoMethodError
+4.0
+Symbol
+:own_sqrt
+[true, true, true]
+:own_zz
+:own_sqrt_cond

@@ -6709,7 +6709,11 @@ static void cf_dump_facts(Compiler *c) {
    set went past the cap (a summary), a local that may hold an untracked
    container, whose set is the contents classes the flow joined rather
    than the containers it holds, and a rest parameter, whose Array is a
-   new one at every call, are left out. */
+   new one at every call, are left out. So is a site in a scalar helper
+   (cf_scal_bind): the walk hands its value to every call of the name, one
+   the desugar leaves on the runtime's method too (a boxed receiver's
+   `digits`, whose Array is the runtime's own), and joined there that
+   call's local took a Bignum copy's boxed Array. */
 static int cf_container_site(CF *f, int x) {
   const NodeTable *nt = f->nt;
   NodeKind k = nt_kind(nt, x);
@@ -6743,7 +6747,7 @@ static void cf_alias_groups(CF *f) {
       *oidx = sp_xmalloc(sizeof(int) * ((size_t)f->nobj + 1));
   for (int o = 0; o < f->nobj; o++) { osite[o] = -1; oidx[o] = -1; }
   for (int x = 0; x < f->nnodes && x < f->nel; x++)
-    if (f->elobj[x] >= 0 && f->elobj[x] < f->nobj && cf_container_site(f, x)) osite[f->elobj[x]] = x;
+    if (f->elobj[x] >= 0 && f->elobj[x] < f->nobj && cf_container_site(f, x) && !f->scal_mi[cf_scope_of(f, x)]) osite[f->elobj[x]] = x;
   for (int s = 0; s < ns; s++)
     for (int i = 0; i < c->scopes[s].nlocals; i++) {
       int e = cf_alias_local_el(f, s, i);

@@ -375,7 +375,7 @@ static inline sp_String*sp_str_born_owner(const char*s){
 static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
   sp_str_hdr*h=((sp_str_hdr*)(s-1))-1;
   unsigned char mk=((const unsigned char*)s)[-1];
-  o->len=(int64_t)h->len;
+  o->len=(int64_t)sp_str_byte_len(s);
   o->binary=(h->size&SP_STR_SIZE_BINARY)!=0;
   if(mk!=0xfe)sp_String_freeze(o);
   ((unsigned char*)s)[-1]=0xfd;

@@ -1235,21 +1235,6 @@ static int pm_is_container_pat(const NodeTable *nt, int pat) {
          pk == NK_HashPatternNode;
 }
 
-/* Does the lambda body `n` leave by anything but its last value: a return
-   (from it, through any block inside it), or a next, break or redo of its
-   own (not one of a loop or block inside it)? */
-static int lambda_body_jumps(const NodeTable *nt, int n, int nested) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (!nested && (k == NK_NextNode || k == NK_BreakNode || k == NK_RedoNode)) return 1;
-  if (k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode ||
-      k == NK_SingletonClassNode) return 0;
-  if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) nested = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (lambda_body_jumps(nt, _ch, nested)) return 1; }
-  return 0;
-}
-
 static int lv_is_handle_of(const Compiler *c, const LocalVar *lv, TyKind t);
 
 /* See analyze.h. A === the program gives Proc, or a module Proc includes or
@@ -1272,7 +1257,7 @@ int case_in_lambda_param(Compiler *c, int lam) {
   if (rn != 1 || on || kn || qn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 ||
       nt_ref(nt, pn, "block") >= 0) return -1;
   if (nt_kind(nt, reqs[0]) != NK_RequiredParameterNode || !nt_str(nt, reqs[0], "name")) return -1;
-  if (lambda_body_jumps(nt, body, 0)) return -1;
+  if (vp_first_jump(nt, body, VJ_LOOP | elab_return_jumps(c)) >= 0) return -1;
   /* a body that writes its parameter keeps master's path: the parameter is typed from the subject */
   if (subtree_writes_var(c, body, nt_str(nt, reqs[0], "name"), VW_LOCAL)) return -1;
   int pci = comp_builtin_class_named(c, "Proc"), dc = -1;
@@ -1580,6 +1565,9 @@ static int map_bang_with_index_local(Compiler *c, int id) {
   Scope *ls = rnm ? comp_scope_of(c, arr) : NULL;
   LocalVar *lv = ls ? scope_local(ls, rnm) : NULL;
   if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return -1;
+  /* (a boxed local's Array takes the values as a map! block's do: the
+     Enumerator's with_index stores them through the box, sp_enum_bang_new) */
+  if (lv->type == TY_POLY) return arr;
   return local_writes_all_fresh(c, ls, rnm) ? arr : -1;
 }
 
@@ -2625,37 +2613,27 @@ static void alias_local_writes(Compiler *c, Scope *sc, const char *nm, const Ali
   }
   as->nact--;
 }
-/* The values of the jumps of kind k that bind to the block `node` is the
-   body of, added to out[n..]: a `break v` is a value of the block's call,
-   a `next v` one of the method's `yield`. One in a nested loop, block,
-   lambda or def binds there. Answers the count, or -1 for a jump with
-   several values or more jumps than cap. */
-static int block_jump_values(const NodeTable *nt, int node, NodeKind k, int *out, int n, int cap, int depth) {
-  if (node < 0 || node >= nt->count) return n;
-  if (depth > 200) return -1;
-  NodeKind nk = nt_kind(nt, node);
-  if (nk == k) {
-    int an = 0;
-    const int *av = nt_call_args(nt, node, &an);
-    if (an == 0) return n;
-    if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || n >= cap) return -1;
-    out[n++] = av[0];
-    return n;
-  }
-  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
-      nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return n;
-  for (int i = 0, nr = nt_num_refs(nt, node); i < nr && n >= 0; i++)
-    n = block_jump_values(nt, nt_ref_at(nt, node, i), k, out, n, cap, depth + 1);
-  for (int i = 0, na = nt_num_arrs(nt, node); i < na && n >= 0; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, node, i, &m);
-    for (int j = 0; j < m && n >= 0; j++) n = block_jump_values(nt, ids[j], k, out, n, cap, depth + 1);
-  }
-  return n;
+/* The values of the jumps of `kind` (VJ_) that bind to the block whose body
+   is `body`, added to out[n..]: a `break v` is a value of the block's call, a
+   `next v` one of the method's `yield`. Answers the count, or -1 for a jump
+   with several values or more jumps than cap. */
+typedef struct { int *out, n, cap; } JumpValues;
+static int jump_values_add(const NodeTable *nt, int jump, void *ud) {
+  JumpValues *jv = ud;
+  int an = 0;
+  const int *av = nt_call_args(nt, jump, &an);
+  if (an == 0) return 0;
+  if (an != 1 || nt_kind(nt, av[0]) == NK_SplatNode || jv->n >= jv->cap) return 1;
+  jv->out[jv->n++] = av[0];
+  return 0;
 }
-static void alias_block_jumps(Compiler *c, int body, NodeKind k, const AliasFrame *fr, AliasSlots *as) {
+static int block_jump_values(const NodeTable *nt, int body, unsigned kind, int *out, int n, int cap) {
+  JumpValues jv = { out, n, cap };
+  return vp_each_jump(nt, body, kind, jump_values_add, &jv) ? -1 : jv.n;
+}
+static void alias_block_jumps(Compiler *c, int body, unsigned kind, const AliasFrame *fr, AliasSlots *as) {
   int jv[16];
-  int n = block_jump_values(c->nt, body, k, jv, 0, 16, 0);
+  int n = block_jump_values(c->nt, body, kind, jv, 0, 16);
   if (n < 0) as->open = 1;
   for (int i = 0; i < n && !as->open; i++) alias_expr_slots(c, jv[i], -1, fr, as);
 }
@@ -2673,7 +2651,7 @@ static void alias_param_slots(Compiler *c, Scope *sc, const char *pn, const Alia
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) as->open = 1;
     else if (nt_ref(nt, blk, "body") >= 0) {
       alias_expr_slots(c, nt_ref(nt, blk, "body"), -1, fr->up, as);
-      alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_NextNode, fr->up, as);
+      alias_block_jumps(c, nt_ref(nt, blk, "body"), VJ_NEXT, fr->up, as);
     }
     return;
   }
@@ -2775,7 +2753,7 @@ static void alias_call_slots(Compiler *c, int n, const AliasFrame *fr, AliasSlot
   /* (a `break v` in the call's block is a value of the call) */
   int blk = nt_ref(nt, n, "block");
   if (as->durable && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-    alias_block_jumps(c, nt_ref(nt, blk, "body"), NK_BreakNode, fr, as);
+    alias_block_jumps(c, nt_ref(nt, blk, "body"), VJ_BREAK, fr, as);
   if (alias_side(c, n, &s)) { alias_slots_add(as, &s); return; }
   int recv = nt_ref(nt, n, "receiver");
   const char *cn = nt_str(nt, n, "name");
@@ -5928,6 +5906,7 @@ typedef struct {
   int builders; /* collect the Array constructors whose elements a store reaches */
   int calls;    /* take a row `Array.new(n, v)` builds too (container_block_rows) */
   int or_writes; /* follow `h[k] ||= v` to v (widen_boxed_store_hash_sources) */
+  int typed;     /* the walk read a type or a plan inference answers afresh (container_kept) */
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth);
@@ -10355,15 +10334,39 @@ static void container_hand_on(Compiler *c, int arg, Scope *sc, const char *nm, C
   else container_local_literals(c, sc, nm, out, depth);
   out->levels--;
 }
+typedef void (*ClStep)(Compiler *c, ContainerLiterals *out, int depth, const void *arg);
+/* A sub-walk's own list, under the walk's hand-on levels, with its flags */
+static ContainerLiterals cl_sub_open(const ContainerLiterals *out, int builders, int calls) {
+  return (ContainerLiterals){ .levels = out->levels, .builders = builders, .calls = calls };
+}
+/* What a sub-walk, or a kept answer of one, hands the walk that asked: the
+   literals `items` it adds to out, and whether it read a type (typed). Every
+   sub-result reaches its parent through here, so a read a sub-walk made
+   marks every answer that holds it. */
+static void cl_join(ContainerLiterals *out, const int *items, int count, int typed, int nodes) {
+  for (int q = 0; q < count; q++) add_container_literal(out, items[q], nodes);
+  out->typed |= typed;
+}
+static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg);
+typedef struct { Scope *sc; const char *nm; } ClLocal;
+static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth);
+static void cl_local_step(Compiler *c, ContainerLiterals *out, int depth, const void *arg) {
+  const ClLocal *x = arg;
+  container_local_literals_walk(c, x->sc, x->nm, out, depth);
+}
 static void container_local_literals(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
-  const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
   if (depth > 4) return;
+  ClLocal x = { sc, nm };
+  container_kept(c, vo_key_local(si, nm), out, depth, cl_local_step, &x);
+}
+static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes);
   /* A sole assignment from another local is the same container. Follow
-     those aliases iteratively, without spending a level of nested values. */
-  while (1) {
-    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
-    if (!out->builders) break;
+     those aliases iteratively, without spending a level of nested values
+     (the first local's visit is container_kept's). */
+  while (out->builders) {
     int w = comp_lvw_first_valued(c, si, nm);
     LocalVar *lv = scope_local(sc, nm);
     if (w < 0 || !lv || lv->is_param || lv->is_block_param ||
@@ -10374,6 +10377,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
     nm = nt_str(nt, v, "name");
     if (!sc || !nm) return;
     si = (int)(sc - c->scopes);
+    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
   }
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
@@ -10400,6 +10404,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
         }
         if (resume != -2 || q == e->n) break;
         int call = e->call[q];
+        if (cplan_entries_typed(c, call)) out->typed = 1;
         container_hand_on(c, e->arg[q], NULL, NULL, out, depth);
         if (clp_epoch != ep || !clp_holds(c)) resume = an_calls_named_next(call);
         else e = clp_find(si, pi);   /* (the walk may have grown the table) */
@@ -10410,6 +10415,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
          call >= 0;
          call = an_calls_named_next(call)) {
       int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
+      if (cplan_entries_typed(c, call)) out->typed = 1;
       for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
       if (!hit) continue;
       int an; const int *av = nt_call_args(nt, call, &an);
@@ -10425,6 +10431,7 @@ static void container_local_literals(Compiler *c, Scope *sc, const char *nm, Con
    places there, followed as that method's callers hand it. Asked only of a
    method another of its name reaches by `super` (the scopes of the name are
    few; the supers are scanned only past that). */
+#define SUPER_OF_UNASKED (-3)
 static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   /* the scopes with a super of either kind, kept while the tree and the scopes stand (a walk below re-enters this
@@ -10432,6 +10439,17 @@ static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, Con
      was most of this walk's time on a large program */
   static unsigned char *has_super = NULL; static int cap = 0, stamp_n = -1;
   static unsigned long stamp_edits; static unsigned stamp_ver, stamp_edit;
+  /* (not asked per read: every parameter read of a common name asked it again for each of the name's scopes, round after round) */
+  static int *super_of = NULL; static int super_cap = 0, st_nclasses = -1;
+  static unsigned st_table, st_vis, st_index, st_inst;
+  if (stamp_n != c->nscopes || stamp_ver != c->nt->version || stamp_edits != c->nt->edits || stamp_edit != c->scope_edit_gen ||
+      st_nclasses != c->nclasses || st_table != comp_table_gen || st_vis != comp_vis_gen ||
+      st_index != comp_scope_index_gen() || st_inst != comp_instantiated_gen) {
+    if (super_cap < c->nscopes) { super_cap = c->nscopes + 256; super_of = sp_xrealloc(super_of, sizeof(int) * (size_t)super_cap); }
+    for (int i = 0; i < super_cap; i++) super_of[i] = SUPER_OF_UNASKED;
+    st_nclasses = c->nclasses; st_table = comp_table_gen; st_vis = comp_vis_gen;
+    st_index = comp_scope_index_gen(); st_inst = comp_instantiated_gen;
+  }
   if (stamp_n != c->nscopes || stamp_ver != c->nt->version || stamp_edits != c->nt->edits || stamp_edit != c->scope_edit_gen) {
     if (cap < c->nscopes) { cap = c->nscopes + 256; has_super = sp_xrealloc(has_super, (size_t)cap); }
     memset(has_super, 0, (size_t)cap);
@@ -10446,8 +10464,9 @@ static void container_super_literals(Compiler *c, int si, Scope *sc, int pi, Con
   }
   for (int t = an_scopes_named_first(c, sc->name); t >= 1; t = an_scopes_named_next(c, sc->name, t)) {
     Scope *ms = &c->scopes[t];
-    if (t == si || ms->class_id < 0 || ms->is_cmethod != sc->is_cmethod || ms->is_proc_form ||
-        !has_super[t] || cplan_super_target(c, -1, ms, NULL) != si) continue;
+    if (t == si || ms->class_id < 0 || ms->is_cmethod != sc->is_cmethod || ms->is_proc_form || !has_super[t]) continue;
+    if (super_of[t] == SUPER_OF_UNASKED) super_of[t] = cplan_super_target(c, -1, ms, NULL);
+    if (super_of[t] != si) continue;
     const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int k = 0; k < 2; k++)
       for (int q = comp_kind_first(c, sk[k]); q >= 0; q = comp_kind_next(c, q)) {
@@ -10493,40 +10512,47 @@ static int container_write_literals(Compiler *c, int w, void *ctx) {
   ClWrites *x = ctx;
   if (const_body_cond_write(c, w)) return 0;
   int form = slot_write_form(nt_kind(c->nt, w));
+  /* (whether the right side is taken apart is the type's: masgn_target_value) */
+  if (form == SW_TARGET) x->out->typed = 1;
   int v = form == SW_VALUE ? nt_ref(c->nt, w, "value")
         : form == SW_TARGET ? masgn_target_value(c, w, NULL, NULL, NULL) : -1;
   if (v >= 0) container_literals(c, v, x->out, x->depth + 1);
   return 0;
 }
 /* Is `v` `Array.new(n, v)` with no block, a new Array a fill builds
-   (built as the general Array where arr_want says so)? */
-static int array_new_fill_call(Compiler *c, int v) {
+   (built as the general Array where arr_want says so)? Where the answer
+   reads the plan and the type, out is typed. */
+static int array_new_fill_call(Compiler *c, int v, ContainerLiterals *out) {
   const NodeTable *nt = c->nt;
   if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
-  const char *cn = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), an = 0;
   nt_call_args(nt, v, &an);
-  return cn && sp_streq(cn, "new") && an == 2 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
-         sp_streq(nt_str(nt, r, "name"), "Array") && cplan_const_user(c, v, r, 1).mi < 0 &&
-         ty_is_array(infer_type(c, v));
+  if (an != 2 || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
+      !is_array_new(nt_str(nt, r, "name"), nt_str(nt, v, "name"))) return 0;
+  out->typed = 1;
+  return cplan_const_user(c, v, r, 1).mi < 0 && ty_is_array(infer_type(c, v));
 }
 /* A builtin that supplies its elements from a block tail or a fill
-   argument. Only its value sources belong to an element write. */
-static int container_row_builder(Compiler *c, int call, const char *name, int recv) {
+   argument. Only its value sources belong to an element write. Where the
+   answer reads the types and the plan, out is typed. */
+static int container_row_builder(Compiler *c, int call, const char *name, int recv, ContainerLiterals *out) {
   if (recv < 0 || !name) return 0;
   const NodeTable *nt = c->nt;
-  if (sp_streq(name, "new")) {
+  if (is_new_name(name)) {
     /* a class only the run time knows (`[Array, 1][0].new(2) { [0, 0] }`,
        `@k.new(2) { [0, 0] }`) may be Array: the call answers a boxed value */
     if (!nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      out->typed = 1;
       TyKind rt = infer_type(c, recv);
       return (rt == TY_POLY || rt == TY_CLASS) && infer_type(c, call) == TY_POLY;
     }
-    return nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(nt_str(nt, recv, "name"), "Array") &&
-           ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
+    if (nt_kind(nt, recv) != NK_ConstantReadNode || !is_array_new(nt_str(nt, recv, "name"), name)) return 0;
+    out->typed = 1;
+    return ty_is_array(infer_type(c, call)) && cplan_const_user(c, call, recv, 1).mi < 0;
   }
-  return (sp_streq(name, "map") || sp_streq(name, "collect")) &&
-         ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
+  if (!is_map_alias(name)) return 0;
+  out->typed = 1;
+  return ty_is_array(infer_type(c, call)) && cplan_user_fresh(c, call).mi < 0;
 }
 
 static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int depth) {
@@ -10537,21 +10563,23 @@ static void container_block_rows(Compiler *c, int r, ContainerLiterals *out, int
     int nl = value_leaves_ex(c, nt_ref(nt, blk, "body"), lv, 0, 16, VL_NIL);
     for (int i = 0; i < nl; i++) {
       int l = value_node_or_self(nt, lv[i]);
-      if (out->calls && array_new_fill_call(c, l)) add_container_literal(out, l, nt->count);
+      if (out->calls && array_new_fill_call(c, l, out)) add_container_literal(out, l, nt->count);
       else container_literals(c, lv[i], out, depth + 1);
     }
     return;
   }
   int an; const int *av = nt_call_args(nt, r, &an);
-  if (blk < 0 && an == 2 && sp_streq(nt_str(nt, r, "name"), "new")) container_literals(c, av[1], out, depth + 1);
+  if (blk < 0 && an == 2 && is_new_name(nt_str(nt, r, "name"))) container_literals(c, av[1], out, depth + 1);
 }
 /* The container literals an element of the container `r` can be: the
    container literals among the elements of each literal r can be, and
    the rows a block builds (`Array.new(2) { [0, 0] }`) */
 static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
-  ContainerLiterals outer = { .levels = out->levels, .builders = 1 };
+  ContainerLiterals outer = cl_sub_open(out, 1, 0);
   container_literals(c, r, &outer, depth + 1);
+  /* (the literals r can be are the walk's steps, not its answer) */
+  cl_join(out, NULL, 0, outer.typed, nt->count);
   for (int q = 0; q < outer.count; q++) {
     if (nt_kind(nt, outer.items[q]) == NK_CallNode) {
       container_block_rows(c, outer.items[q], out, depth);
@@ -10563,7 +10591,7 @@ static void container_elem_literals(Compiler *c, int r, ContainerLiterals *out, 
       NodeKind ek = nt_kind(nt, el);
       if (ek == NK_ArrayNode || ek == NK_HashNode) container_literals(c, el, out, depth + 1);
       /* (a row a fill builds, `[Array.new(3, 0)]`, as container_block_rows takes one) */
-      else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el)))
+      else if (out->calls && array_new_fill_call(c, value_node_or_self(nt, el), out))
         add_container_literal(out, value_node_or_self(nt, el), nt->count);
     }
   }
@@ -10607,80 +10635,223 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     }
     int hit = 0;
     for (int i = 0; cn && elem_iters[i] && !hit; i++) hit = sp_streq(cn, elem_iters[i]);
-    if (!hit || r < 0 || !ty_is_array(infer_type(c, r)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
+    if (!hit || r < 0) return;
+    out->typed = 1;
+    if (!ty_is_array(infer_type(c, r)) || (!lowered && cplan_user_fresh(c, call).mi >= 0)) return;
     container_elem_literals(c, r, out, depth + 1);
     return;
   }
 }
-/* The answers of container_literals asked from outside any walk of its own
-   (a fresh list: no literal and no visit in it yet), kept while the
-   generation of infer_param_types' shared walks holds (wbas_shared_gen).
-   That pass asks one value again for each parameter a call binds, and a
-   parameter's literals follow every caller's argument, several levels up:
-   on a large program nearly every ask repeated one of the same generation,
-   and the walks were most of the pass. A generation ends wherever the walk
-   or the pass may write the analysis state (wbas_touch), so an answer kept
-   is the one the walk would give again. The tree's version and edits are
-   part of the key, for a splice the generation does not see. The same
-   table keeps what a call's methods answer inside a walk
-   (container_call_answers), under the walk's hand-on levels; an outermost
-   ask is kept under levels -1. */
+/* What container_literals answers, kept per visit that has a key (a
+   local, a named slot, a call's answers, an outermost ask's node) and the
+   depth and hand-on levels it is reached at: each such visit is walked
+   afresh, its literals kept, and the walk that reached it takes them.
+   An outermost ask is kept under levels -1.
+
+   A walk reads the tree and its indexes, the scopes, the class tables, the
+   constants' keys and the call targets, which the plan holds until it
+   drops them (cplan_targets_drops); the lists it keeps on the way (clp_entry,
+   cla_layout_arg) hold as long. While those stand (ClStamp) the walk takes
+   the same path to the same literals, so an answer is kept across passes
+   and rounds: kept only within a generation of the widen walks (each
+   change a binding reported ended one), the walks were asked again after
+   every change, the same answers each time, and on a large program they
+   were most of the analysis. A walk that also read a type or a plan that
+   inference answers afresh (a row builder's, a fill's, a constructor's
+   entries, a multiple assignment's split: ContainerLiterals.typed) is kept
+   only while the generation of infer_param_types' shared walks holds
+   (wbas_shared_gen), where nothing was written; a sub-walk hands what it
+   read to the walk that asked through cl_join. An ask within an
+   inference that records what it reads walks unkept, and so does one
+   that follows `h[k] ||= v`. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
+   answer afresh and reports where the two differ. */
 typedef struct {
-  unsigned gen; int n, depth, levels, builders, calls;
-  unsigned ver; unsigned long edits;
+  const NodeTable *nt; unsigned long edits; unsigned ver, sgen, sedit, tgen, vgen, igen, shape, mixin, drops;
+  int count, nscopes, nclasses, kgen, ver_built;
+} ClStamp;
+typedef struct {
+  VoKey key; char *name;   /* (the key's name, owned) */
+  int depth, levels, builders, calls, typed;
+  unsigned gen;            /* the generation a typed answer was walked in */
   int *items, count;
-} ClMemo;
-enum { CL_MEMO_SLOTS = 1 << 16, CL_MEMO_PROBE = 16 };
-static ClMemo *cl_memo;
-static int cl_walking;
-static unsigned cl_memo_hash(int n, int depth, int levels, int builders, int calls) {
-  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
-  return ((unsigned)n * 2654435761u ^ v * 40503u) & (CL_MEMO_SLOTS - 1);
-}
-static ClMemo *cl_memo_find(const NodeTable *nt, unsigned gen, int n, int depth, int levels, int builders, int calls, int put) {
-  if (!cl_memo) cl_memo = sp_xcalloc(CL_MEMO_SLOTS, sizeof *cl_memo);
-  unsigned h = cl_memo_hash(n, depth, levels, builders, calls);
-  for (int i = 0; i < CL_MEMO_PROBE; i++, h = (h + 1) & (CL_MEMO_SLOTS - 1)) {
-    ClMemo *e = &cl_memo[h];
-    int live = e->gen == gen && e->ver == nt->version && e->edits == nt->edits;
-    if (live && e->n == n && e->depth == depth && e->levels == levels && e->builders == builders && e->calls == calls) return e;
-    if (!live) {
-      if (!put) return NULL;
-      free(e->items);
-      memset(e, 0, sizeof *e);
-      e->gen = gen; e->n = n; e->depth = depth; e->levels = levels; e->builders = builders; e->calls = calls;
-      e->ver = nt->version; e->edits = nt->edits;
-      e->count = -1;
-      return e;
-    }
-  }
-  return NULL;
-}
-static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
+} ClKept;
+struct ContainerMemo {
+  ClStamp at; ClKept *e; int cap, used;
+  int walking;     /* (the walks under way: an ask inside one goes on in its list) */
+  int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
+};
+static ClStamp cl_stamp(Compiler *c) {
   const NodeTable *nt = c->nt;
-  unsigned gen = !cl_walking && !imemo_dep_on && out->count == 0 && out->levels == 0 && out->seen.n == 0 && !out->or_writes
-                 ? wbas_shared_gen() : 0;
-  if (!gen) {
-    cl_walking++;
+  return (ClStamp){ nt, nt->edits, nt->version, comp_scope_index_gen(), c->scope_edit_gen, comp_table_gen,
+                    comp_vis_gen, comp_instantiated_gen, comp_class_shape_gen(), c->mixin_gen, cplan_targets_drops(),
+                    nt->count, c->nscopes, c->nclasses, elab_const_keys_gen(c), c->ver_built };
+}
+static int cl_stamp_eq(const ClStamp *a, const ClStamp *b) {
+  return a->nt == b->nt && a->edits == b->edits && a->ver == b->ver && a->sgen == b->sgen && a->sedit == b->sedit &&
+         a->tgen == b->tgen && a->vgen == b->vgen && a->igen == b->igen && a->shape == b->shape &&
+         a->mixin == b->mixin && a->drops == b->drops &&
+         a->count == b->count && a->nscopes == b->nscopes && a->nclasses == b->nclasses && a->kgen == b->kgen &&
+         a->ver_built == b->ver_built;
+}
+static void cl_kept_clear(ClKept *e) {
+  free(e->items); free(e->name);
+  memset(e, 0, sizeof *e);
+}
+void container_memo_free(Compiler *c) {
+  struct ContainerMemo *m = c->container_memo;
+  if (!m) return;
+  if (m->shadow) fprintf(stderr, "container-memo-shadow: %lu kept answers, %lu differ\n", m->shadow_hits, m->shadow_bad);
+  for (int i = 0; i < m->cap; i++) cl_kept_clear(&m->e[i]);
+  free(m->e); free(m);
+  c->container_memo = NULL;
+}
+/* The table, emptied when what its answers rest on moved */
+static struct ContainerMemo *cl_memo(Compiler *c) {
+  struct ContainerMemo *m = c->container_memo;
+  if (!m) {
+    m = c->container_memo = sp_xcalloc(1, sizeof *m);
+    m->shadow = getenv("SPINEL_CONTAINER_MEMO_SHADOW") != NULL;
+  }
+  ClStamp now = cl_stamp(c);
+  if (!cl_stamp_eq(&m->at, &now)) {
+    for (int i = 0; i < m->cap; i++) cl_kept_clear(&m->e[i]);
+    m->used = 0; m->at = now;
+  }
+  return m;
+}
+static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls) {
+  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
+  return vo_key_hash(key) ^ v * 40503u;
+}
+/* The slot of (key, depth, levels, builders, calls): its entry, or the
+   free slot it goes in (key.kind 0) */
+static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int levels, int builders, int calls) {
+  if (!m->cap) return NULL;
+  unsigned mask = (unsigned)(m->cap - 1), h = cl_kept_hash(key, depth, levels, builders, calls) & mask;
+  for (;; h = (h + 1) & mask) {
+    ClKept *e = &m->e[h];
+    if (!e->key.kind || (vo_key_eq(e->key, key) && e->depth == depth && e->levels == levels &&
+                         e->builders == builders && e->calls == calls)) return e;
+  }
+}
+/* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
+static const ClKept *cl_kept_find(Compiler *c, VoKey key, int depth, const ContainerLiterals *out, int levels) {
+  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls);
+  if (!e || !e->key.kind) return NULL;
+  unsigned gen = wbas_shared_gen();
+  return !e->typed || (gen && e->gen == gen) ? e : NULL;
+}
+/* Keeps the walk's answer `got`, begun at stamp `at` in generation `gen`,
+   where it holds: nothing it rests on moved during the walk */
+static void cl_kept_put(Compiler *c, VoKey key, int depth, int levels, const ContainerLiterals *got,
+                        const ClStamp *at, unsigned gen) {
+  struct ContainerMemo *m = cl_memo(c);
+  if (!cl_stamp_eq(&m->at, at) || (got->typed && (!gen || wbas_shared_gen() != gen))) return;
+  if (2 * (m->used + 1) > m->cap) {
+    struct ContainerMemo old = *m;
+    m->cap = old.cap ? old.cap * 2 : 1024; m->used = 0;
+    m->e = sp_xcalloc((size_t)m->cap, sizeof *m->e);
+    for (int i = 0; i < old.cap; i++) {
+      if (!old.e[i].key.kind) continue;
+      *cl_kept_slot(m, old.e[i].key, old.e[i].depth, old.e[i].levels, old.e[i].builders, old.e[i].calls) = old.e[i];
+      m->used++;
+    }
+    free(old.e);
+  }
+  ClKept *e = cl_kept_slot(m, key, depth, levels, got->builders, got->calls);
+  if (e->key.kind) cl_kept_clear(e);
+  else m->used++;
+  e->key = key; e->depth = depth; e->levels = levels; e->builders = got->builders; e->calls = got->calls;
+  if (key.name) e->key.name = e->name = sp_xstrdup(key.name);
+  e->typed = got->typed; e->gen = gen;
+  e->count = got->count;
+  e->items = got->count ? sp_xmalloc(sizeof *e->items * (size_t)got->count) : NULL;
+  if (got->count) memcpy(e->items, got->items, sizeof *e->items * (size_t)got->count);
+}
+/* SPINEL_CONTAINER_MEMO_SHADOW=1: the kept answer e against a fresh walk
+   from its visit, reported where they differ. The walks inside the check
+   take kept answers as they are; each is checked where a walk outside a
+   check reaches it. A check whose walk moved the stamp is skipped, as
+   cl_kept_put keeps no answer across one. */
+static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
+  struct ContainerMemo *m = cl_memo(c);
+  ClKept was = *e;
+  was.items = sp_xmalloc(sizeof *was.items * (size_t)(e->count + 1));
+  memcpy(was.items, e->items, sizeof *was.items * (size_t)e->count);
+  /* (the entry, its name too, is freed if the walk empties the table) */
+  was.name = was.key.name ? sp_xstrdup(was.key.name) : NULL;
+  was.key.name = was.name;
+  ClStamp at = m->at;
+  ContainerLiterals fresh = cl_sub_open(out, out->builders, out->calls);
+  vo_seen_2d(&fresh.seen, was.key, depth, fresh.levels);
+  m->shadowing++; m->walking++;
+  step(c, &fresh, depth, arg);
+  m->shadowing--; m->walking--;
+  int same = fresh.count == was.count && fresh.typed == was.typed;
+  for (int q = 0; same && q < was.count; q++) same = fresh.items[q] == was.items[q];
+  if (cl_stamp_eq(&cl_memo(c)->at, &at)) m->shadow_hits++;
+  else same = 1;
+  if (!same) {
+    m->shadow_bad++;
+    fprintf(stderr, "container-memo-shadow: key %d/%d/%s depth %d levels %d: kept %d literals (typed %d), fresh %d (typed %d)\n",
+            was.key.kind, was.key.id, was.key.name ? was.key.name : "-", depth, out->levels, was.count, was.typed,
+            fresh.count, fresh.typed);
+  }
+  free_container_literals(&fresh);
+  cl_join(out, was.items, was.count, was.typed, c->nt->count);
+  free(was.items); free(was.name);
+}
+static void cl_node_step(Compiler *c, ContainerLiterals *out, int depth, const void *arg) {
+  container_literals_walk(c, *(const int *)arg, out, depth);
+}
+/* An ask from outside any walk (a fresh list) is a visit kept as the others
+   are; one from inside a walk goes on in that walk's list */
+static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth) {
+  struct ContainerMemo *m = cl_memo(c);
+  if (m->walking || out->count || out->levels || out->seen.n) {
+    m->walking++;
     container_literals_walk(c, n, out, depth);
-    cl_walking--;
+    m->walking--;
     return;
   }
-  ClMemo *e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 0);
-  if (e && e->count >= 0) {
-    for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
+  container_kept(c, vo_key_node(n), out, depth, cl_node_step, &n);
+}
+/* A visit with a key walked afresh and kept (above), its literals and
+   whether it read a type joined to out: a fresh walk from it finds the
+   literals the walk that reached it would, since vo_seen_2d prunes only a
+   visit an earlier one of no greater depth and levels dominates and the
+   walk is cut only by depth; each lands once through add_container_literal.
+   The visit's own pruning is here: a visit an earlier one in out dominates
+   adds nothing, and the visit is marked in the list it walks into, so a
+   cycle back to it inside its own walk stops there. */
+static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
+  struct ContainerMemo *m = cl_memo(c);
+  if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
+  if (imemo_dep_on || out->or_writes) {
+    m->walking++;
+    step(c, out, depth, arg);
+    m->walking--;
     return;
   }
-  cl_walking++;
-  container_literals_walk(c, n, out, depth);
-  cl_walking--;
-  /* (the walk may have ended the generation: its answer is kept only under the one it began in) */
-  if (wbas_shared_gen() != gen) return;
-  e = cl_memo_find(nt, gen, n, depth, -1, out->builders, out->calls, 1);
-  if (!e) return;
-  e->items = out->count ? sp_xmalloc(sizeof *e->items * (size_t)out->count) : NULL;
-  if (out->count) memcpy(e->items, out->items, sizeof *e->items * (size_t)out->count);
-  e->count = out->count;
+  const ClKept *e = cl_kept_find(c, key, depth, out, out->levels);
+  if (e && m->shadow && !m->shadowing) {
+    cl_kept_shadow(c, e, out, depth, step, arg);
+    return;
+  }
+  if (e) {
+    cl_join(out, e->items, e->count, e->typed, c->nt->count);
+    return;
+  }
+  ClStamp at = m->at;
+  unsigned gen = wbas_shared_gen();
+  ContainerLiterals own = cl_sub_open(out, out->builders, out->calls);
+  vo_seen_2d(&own.seen, key, depth, own.levels);
+  m->walking++;
+  step(c, &own, depth, arg);
+  m->walking--;
+  cl_join(out, own.items, own.count, own.typed, c->nt->count);
+  cl_kept_put(c, key, depth, out->levels, &own, &at, gen);
+  free_container_literals(&own);
 }
 /* The values the methods a call reaches (targets) answer, each handed on
    as an argument's is (container_literals_walk, a call of the program). */
@@ -10707,35 +10878,23 @@ static void container_call_answers_walk(Compiler *c, int n, const int *targets, 
     }
   }
 }
-/* ...kept per (call, depth, levels) while the generation of
-   infer_param_types' shared walks holds, as container_literals keeps an
-   outermost ask: each outermost ask that reached a call walked its answers
-   again. The kept answer is a fresh walk's from the call; vo_seen_2d prunes
-   only a visit an earlier one of no greater depth and levels dominates, and
-   the walk is cut only by depth, so the outer walk's own visits find the
-   same literals there, and each lands once through add_container_literal. */
+/* ...kept per (call, depth, levels) (container_kept): each outermost ask
+   that reached a call walked its answers again */
+typedef struct { int n; const int *targets; int ntg; } ClCall;
+static void cl_call_step(Compiler *c, ContainerLiterals *out, int depth, const void *arg) {
+  const ClCall *x = arg;
+  container_call_answers_walk(c, x->n, x->targets, x->ntg, out, depth);
+}
 static void container_call_answers(Compiler *c, int n, const int *targets, int ntg, ContainerLiterals *out, int depth) {
-  const NodeTable *nt = c->nt;
-  /* (an ask that follows `h[k] ||= v` walks unkept, as container_literals') */
-  unsigned gen = !imemo_dep_on && !out->or_writes ? wbas_shared_gen() : 0;
-  if (!gen) {
-    container_call_answers_walk(c, n, targets, ntg, out, depth);
-    return;
-  }
-  ClMemo *e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 0);
-  if (e && e->count >= 0) {
-    for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
-    return;
-  }
-  ContainerLiterals own = { .levels = out->levels, .builders = out->builders, .calls = out->calls };
-  container_call_answers_walk(c, n, targets, ntg, &own, depth);
-  for (int q = 0; q < own.count; q++) add_container_literal(out, own.items[q], nt->count);
-  if (wbas_shared_gen() == gen && (e = cl_memo_find(nt, gen, n, depth, out->levels, out->builders, out->calls, 1))) {
-    e->items = own.count ? sp_xmalloc(sizeof *e->items * (size_t)own.count) : NULL;
-    if (own.count) memcpy(e->items, own.items, sizeof *e->items * (size_t)own.count);
-    e->count = own.count;
-  }
-  free_container_literals(&own);
+  ClCall x = { n, targets, ntg };
+  container_kept(c, vo_key_call(n), out, depth, cl_call_step, &x);
+}
+/* ...and a named slot's writes' (container_literals_walk) */
+typedef struct { int fam; const char *key; int cls; } ClSlot;
+static void cl_slot_step(Compiler *c, ContainerLiterals *out, int depth, const void *arg) {
+  const ClSlot *x = arg;
+  ClWrites w = { out, depth };
+  slot_writes_each(c, x->fam, x->key, x->cls, container_write_literals, &w);
 }
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
@@ -10760,9 +10919,8 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
     if (key) {
       VoKeyKind vk = fam == NS_IVAR ? VOK_IVAR : fam == NS_CVAR ? VOK_CVAR
                    : fam == NS_GVAR ? VOK_GVAR : VOK_CONST;
-      if (vo_seen_2d(&out->seen, vo_key_slot(vk, cls, key), depth, out->levels)) return;
-      ClWrites x = { out, depth };
-      slot_writes_each(c, fam, key, cls, container_write_literals, &x);
+      ClSlot x = { fam, key, cls };
+      container_kept(c, vo_key_slot(vk, cls, key), out, depth, cl_slot_step, &x);
     }
     return;
   }
@@ -10790,7 +10948,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
   if (k == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver"), a = nt_ref(nt, n, "arguments"), an = 0;
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
-    if (out->builders && container_row_builder(c, n, nm, r)) {
+    if (out->builders && container_row_builder(c, n, nm, r, out)) {
       add_container_literal(out, n, nt->count);
       return;
     }
@@ -10809,13 +10967,13 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
        argument's is */
     if (out->builders) {
       int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
+      if (cplan_entries_typed(c, n)) out->typed = 1;
       if (ntg > 0) {
         /* each call once per walk, as each local is: what a call's answers
            hand on is the call's own (its targets, their answers, its
            arguments), so a visit another one bounds adds no literal. A
            chain of methods answering calls was otherwise followed once
-           per path to each call */
-        if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
+           per path to each call (container_kept) */
         container_call_answers(c, n, targets, ntg, out, depth);
         return;
       }
@@ -13465,7 +13623,7 @@ static struct { int cap; WbasRec *rec[2]; } wbas_memo;
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 static unsigned wbas_gen = 1, wbas_gen_next = 1;
 static int wbas_shared = 0;
-/* the generation container_literals keeps its answers under: 0 outside infer_param_types' shared walks */
+/* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks */
 static unsigned wbas_shared_gen(void) { return wbas_shared ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
@@ -13949,7 +14107,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
        method returns: a `yield` there is the block's own value */
     int blk = nt_ref(nt, v, "block"), jv[16], lv[16], ch = 0;
     int body = nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-    int nj = body >= 0 ? block_jump_values(nt, body, NK_BreakNode, jv, 0, 16, 0) : 0;
+    int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
     if (nj < 0) return 0;
     for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
     int mi = backprop_call_target(c, v);
@@ -13963,7 +14121,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       }
       int bl[16];
       int nb = value_leaves_ex(c, body, bl, 0, 16, VL_NIL);
-      nb = nb < 0 ? -1 : block_jump_values(nt, body, NK_NextNode, bl, nb, 16, 0);
+      nb = nb < 0 ? -1 : block_jump_values(nt, body, VJ_NEXT, bl, nb, 16);
       for (int q = 0; q < nb; q++) ch |= widen_boxed_array_sources(c, bl[q], elem, depth + 1);
     }
     return ch;
@@ -14026,13 +14184,15 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   /* A value that is one of the method's parameters is, at this call, this
      call's argument for it (`def id(a) = a`), not every caller's. */
   int aargc; const int *aargv = nt_call_args(nt, v, &aargc);
-  int boxed_param = 0;
+  int boxed_param = 0, tread[16];
   for (int i = 0; i < n; i++) {
+    tread[i] = -1;
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
     if (arg < 0) continue;
     LocalVar *pl = scope_local(m, m->pnames[pk]);
     if (pl && pl->type == TY_POLY) boxed_param = 1;
+    else tread[i] = lv[i];
     lv[i] = arg;
   }
   /* A boxed parameter the method answers holds what every call passes,
@@ -14045,6 +14205,18 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
     if (!m->ret_poly_array_pin) { { m->ret_poly_array_pin = 1; comp_touch_scope(m->idx); } ch = 1; }
     wbas_touch();
     return ch;
+  }
+  /* ...and a typed array parameter it answers beside one (`f ? a : b`),
+     which no call boxes, is lifted to the general Array where the
+     method's value boxes it, as the argument is where its call does. */
+  for (int i = 0; boxed_param && !g_infer_optimistic && i < n; i++) {
+    int r = tread[i];
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (r < 0 || r >= c->node_cap || c->box_lift_arr[r] || elem == ty_array_elem(rt) ||
+        !(rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY || rt == TY_STR_ARRAY)) continue;
+    c->box_lift_arr[r] = 1;
+    wbas_touch();
+    ch = 1;
   }
   for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
   return ch;
@@ -21482,7 +21654,6 @@ static int exec_param_reads_arg(Compiler *c, int body, const char *pn, int arg) 
    reads, not its writes) or a `self.m` the class does not answer
    (self_calls_on_class), as does every such call in a program with a
    method of its own of either name. */
-static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth);
 static int subtree_names(const NodeTable *nt, int id, const char *nm) {
   if (id < 0) return 0;
   if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), nm)) return 1;
@@ -21574,8 +21745,7 @@ int desugar_class_eval_value(Compiler *c) {
     /* (a next, break or redo of the block's own binds to no loop once the
        body stands where the call does: desugar_once_block_next puts a next's
        body in a `then` of its own first) */
-    if (once_block_jump(nt, body, NK_NextNode, 0) >= 0 || once_block_jump(nt, body, NK_BreakNode, 0) >= 0 ||
-        once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_LOOP) >= 0) continue;
     /* (an ivar left unrewritten at the block's own self is the receiver class's
        own: refuse splicing it into a different class's method or a runtime site,
        while allowing ivars inside nested self-rebinding blocks like `w.run { @x }`) */
@@ -21824,29 +21994,6 @@ static int ie_subtree_self_calls(Compiler *c, int root, const char *cls, int dep
   return ie_subtree_self_calls_cls(c, root, cls, -2, depth);
 }
 
-/* The first jump of kind `k` in the subtree that binds to the block `node`
-   is the body of, or -1. One in a nested loop, block, lambda or def binds
-   there. */
-static int once_block_jump(const NodeTable *nt, int node, NodeKind k, int depth) {
-  if (node < 0 || node >= nt->count || depth > 200) return -1;
-  NodeKind nk = nt_kind(nt, node);
-  if (nk == k) return node;
-  if (nk == NK_WhileNode || nk == NK_UntilNode || nk == NK_ForNode || nk == NK_BlockNode ||
-      nk == NK_LambdaNode || nk == NK_DefNode || nk == NK_ClassNode || nk == NK_ModuleNode) return -1;
-  for (int i = 0, _nr = nt_num_refs(nt, node); i < _nr; i++) {
-    int f = once_block_jump(nt, nt_ref_at(nt, node, i), k, depth + 1);
-    if (f >= 0) return f;
-  }
-  for (int i = 0, _na = nt_num_arrs(nt, node); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, node, i, &_an);
-    for (int j = 0; j < _an; j++) {
-      int f = once_block_jump(nt, _ids[j], k, depth + 1);
-      if (f >= 0) return f;
-    }
-  }
-  return -1;
-}
-
 /* The block of Class.new or Module.new is a class body by now: a
    constant's builder keeps it (class_def_body), an anonymous one's is a
    ClassNode's (desugar_class_new_blocks); the block of Struct.new or
@@ -21990,7 +22137,7 @@ static int desugar_once_block_next(Compiler *c) {
     if (nt_int(nt, blk, "next_wrapped", 0)) continue;   /* fixpoint: wrap once */
     int body = nt_ref(nt, blk, "body");
     if (body < 0) continue;
-    int nx = once_block_jump(nt, body, NK_NextNode, 0) >= 0, br = once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
+    int nx = vp_first_jump(nt, body, VJ_NEXT) >= 0, br = vp_first_jump(nt, body, VJ_BREAK) >= 0;
     if (!nx && !br) continue;
     if (nx && struct_to_h_with_block(c, id)) {
       /* the Hash's to_h runs its block in a loop, where a `next` hands in
@@ -22008,7 +22155,7 @@ static int desugar_once_block_next(Compiler *c) {
       changed = 1;
       continue;
     }
-    if (once_block_jump(nt, body, NK_RedoNode, 0) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
     { int bp = nt_ref(nt, blk, "parameters");
       NodeKind bpk = bp >= 0 ? nt_kind(nt, bp) : NK_BlockParametersNode;
       if (bpk != NK_BlockParametersNode) continue; }   /* _1 / it name the block they are read in */
@@ -22843,8 +22990,8 @@ static int dir_chdir_control_call(NodeTable *nt, int blk, int body) {
     nt_node_set_arr(nt, body, "body", copy, n); free(copy);
   }
   /* in a one-yield block, next finishes that yield with its value; nested
-     blocks and loops keep their own (once_block_jump stops at them) */
-  for (int nx; (nx = once_block_jump(nt, body, NK_NextNode, 0)) >= 0; )
+     blocks and loops keep their own */
+  for (int nx; (nx = vp_first_jump(nt, body, VJ_NEXT)) >= 0; )
     nt_node_set_type(nt, nx, "BreakNode");
   int call = nt_new_node(nt, "CallNode"), one = nt_new_node(nt, "IntegerNode");
   if (call < 0 || one < 0) return -1;
@@ -22857,20 +23004,6 @@ static int dir_chdir_control_call(NodeTable *nt, int blk, int body) {
   nt_node_set_ref(nt, blk, "parameters", -1);
   nt_node_set_ref(nt, blk, "body", body);
   return call;
-}
-
-/* Does the subtree hold a `redo` of the block it is the body of, one not nested in an inner loop, block, lambda
-   or def (which owns it)? */
-static int fo_own_redo(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_RedoNode) return 1;
-  if (nt_is_class_mod_def_kind(k) || nt_is_loop_kind(k) || k == NK_LambdaNode) return 0;
-  if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 0;
-  int ch;
-  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) if (fo_own_redo(nt, ch)) return 1;
-  return 0;
 }
 
 /* Does a default of the parameters `params` (an optional or a keyword one) write the local that `req` declares? */
@@ -22927,7 +23060,7 @@ int desugar_file_open_ensure(Compiler *c) {
        call it, and the ensure's would */
     if (fci >= 0 && call_target(c, id, fci, "close", 0, NULL) >= 0) continue;
     int body = nt_ref(nt, blk, "body");
-    if (body < 0 || fo_own_redo(nt, body)) continue;
+    if (body < 0 || vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
     int bparams = nt_ref(nt, blk, "parameters");
     int params = bparams >= 0 ? nt_ref(nt, bparams, "parameters") : -1;
     int rn = 0; const int *req = params >= 0 ? nt_arr(nt, params, "requireds", &rn) : NULL;
@@ -23525,7 +23658,7 @@ int desugar_dir_surface(Compiler *c) {
       { int a0 = rdir; nt_node_set_arr(nt, cd1a, "arguments", &a0, 1); }
       nt_node_set_ref(nt, cd1, "arguments", cd1a);
       nt_node_set_ref(nt, cd1, "block", -1);
-      int cd_control = nt_subtree_has_kind(nt, body, NK_ReturnNode) || once_block_jump(nt, body, NK_BreakNode, 0) >= 0;
+      int cd_control = vp_first_jump(nt, body, elab_return_jumps(c) | VJ_BREAK) >= 0;
       { int items[64]; int ni = 0;
         if (!cd_control) { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
         if (plv) items[ni++] = wparam;
@@ -28484,7 +28617,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
          has no rule and lands on poly, which then boxes the return of a
          `return x if cond; raise` guard method and everything downstream
          of its callers. Same rule the branch arms got for raise. */
-      else if (an_call_diverges(c, last))
+      else if (cplan_kernel_diverges(c, last, -1, -1))
         tail_unreachable = 1;
     }
   }
@@ -30338,17 +30471,6 @@ static int bi_path_to(const NodeTable *nt, int id, int target, int *path, int *n
   (*n)--;
   return 0;
 }
-/* Whether a `retry` sits under id, outside a nested definition */
-static int bi_has_retry(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_RetryNode) return 1;
-  if (nt_is_class_mod_def_kind(k)) return 0;
-  int _ch;
-  for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); )
-    if (bi_has_retry(nt, _ch)) return 1;
-  return 0;
-}
 /* Does every construct around loop `loop` that can run it again (a block,
    a lambda, a loop of its own, or a begin with a `retry` under it) set
    accumulator `acc` to a value of known width before it, on the way down
@@ -30367,7 +30489,7 @@ static int bi_loop_reentry_resets(Compiler *c, int loop, const char *acc) {
   for (int j = 0; j < n - 1; j++) {
     NodeKind k = nt_kind(nt, path[j]);
     if (!(k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
-          (k == NK_BeginNode && bi_has_retry(nt, path[j]))))
+          (k == NK_BeginNode && vp_first_jump(nt, path[j], VJ_RETRY) >= 0)))
       continue;
     int reset = 0;
     for (int q = j + 1; q < n - 1 && !reset; q++) {

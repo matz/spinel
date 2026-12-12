@@ -816,11 +816,10 @@ void comp_free(Compiler *c) {
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
   free_str_vec(c->pres.names, c->pres.n);
-  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs); free(c->pres.memo); free(c->pres.rank);
-  c->pres.obs = NULL; c->pres.obs_n = 0; c->pres.memo = NULL; c->pres.memo_n = 0;
-  c->pres.rank = NULL; c->pres.rank_n = 0;
-  for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
-  free(c->pres.ord); c->pres.ord = NULL; c->pres.ord_n = 0;
+  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs);
+  c->pres.obs = NULL; c->pres.obs_n = 0;
+  ivar_order_forget(c);
+  ivs_index_free(c);
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;
   for (int i = 0; i < c->nver_entries; i++) free(c->ver_entries[i].name);
   free(c->ver_entries); c->ver_entries = NULL; c->nver_entries = 0;
@@ -860,7 +859,7 @@ void comp_free(Compiler *c) {
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
-  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c);
+  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c);
   free(c->send_param_memo);
   free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
@@ -4186,61 +4185,21 @@ int comp_const_undefined(Compiler *c, int v) {
   return 0;
 }
 
-/* Do the segments of the constant / constant path under defined? node `pred`
-   all resolve at compile time? Those with a presence flag (a segment whose
-   assignment a read can precede, LocalVar.const_early, is defined only once
-   it has run) have their keys put in early (at most cap), in the order the
-   path is walked, and are counted in the answer; -1 when a segment does not
-   resolve, more have a flag than fit, or the path is no plain one. */
-static int defined_path_keys(Compiler *c, int pred, const char **early, int cap, int *reads) {
+/* The operand of defined? node pred, -1 for no defined? */
+static int defined_operand(const NodeTable *nt, int pred) {
+  return pred >= 0 && nt_kind(nt, pred) == NK_DefinedNode ? nt_ref(nt, pred, "value") : -1;
+}
+
+/* See compiler.h. */
+int socket_table_path(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  int ne = 0;
-  if (pred < 0 || nt_kind(nt, pred) != NK_DefinedNode) return -1;
-  int v = nt_ref(nt, pred, "value");
-  if (v < 0) return -1;
-  NodeKind vk = nt_kind(nt, v);
-  if (!nt_is_const_ref_kind(vk)) return -1;
-  /* (the platform's <time.h> or sys/resource.h decides, at run time:
-     emit_defined_value) */
-  if (vk == NK_ConstantPathNode && process_platform_path(c, v)) return -1;
-  /* each leaf must be a member of what its parent names, not only resolve
-     by its own name somewhere in the program */
-  if (vk == NK_ConstantPathNode && !elab_autoload_read(c, v) && const_path_misses_member(c, v)) return -1;
-  for (int seg = v; ; ) {
-    const char *nm = const_key_at(c, seg);
-    ConstReadEffect ce = an_const_read_effect(c, seg);
-    /* (a registered segment may name a constant though no write defines it) */
-    if (!const_seg_resolves(c, seg) && !ce.autoload) return -1;
-    LocalVar *lv = comp_const(c, nm);
-    int check = (lv && lv->const_early) || ce.autoload || ce.class_presence;
-    if (check && ne < cap) {
-      if (early) early[ne] = lv ? lv->name : nm;
-      if (reads) reads[ne] = seg;
-      ne++;
-    }
-    else if (check) return -1;
-    if (vk != NK_ConstantPathNode) return ne;
-    int par = nt_ref(nt, seg, "parent");
-    /* `::Root` anchor: the root must be defined at the TOP level, not
-       through a same-named nested module (#3320) */
-    if (par < 0) return const_name_resolves_top_level(c, nm) || const_seg_builtin(c, seg) || ce.autoload ? ne : -1;
-    if (nt_kind(nt, par) == NK_ConstantPathNode) { seg = par; continue; }
-    if (nt_kind(nt, par) == NK_ConstantReadNode) {
-      const char *pn = const_key_at(c, par);
-      ConstReadEffect pe = an_const_read_effect(c, par);
-      if (!const_seg_resolves(c, par) && !pe.autoload) return -1;
-      LocalVar *plv = comp_const(c, pn);
-      int check = (plv && plv->const_early) || pe.autoload || pe.class_presence;
-      if (check && ne < cap) {
-        if (early) early[ne] = plv ? plv->name : pn;
-        if (reads) reads[ne] = par;
-        ne++;
-      }
-      else if (check) return -1;
-      return ne;
-    }
-    return -1;                                  /* dynamic parent: no fold */
-  }
+  int par = nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || !sp_streq(nt_str(nt, par, "name"), "Socket") ||
+      !sp_feature_required("socket"))
+    return 0;
+  /* (a constant the program defines in Socket is its own, as
+     process_platform_path reads one) */
+  return !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v));
 }
 
 /* See compiler.h. */
@@ -4259,8 +4218,10 @@ int process_platform_path(Compiler *c, int v) {
   return k;
 }
 
-/* The dual: a defined? guard that is statically TRUE -- every segment of the
-   constant / constant path resolves at compile time. Lets value-position
+/* The dual: a defined? guard that is statically TRUE -- a read of the
+   constant / constant path raises nothing (an_const_read_may_raise): every
+   segment resolves at compile time, and the path names no private constant
+   and no top-level one through a class. Lets value-position
    `defined?(K) ? K : fallback` drop its dead fallback arm (which may not
    type-unify with the live one). Deliberately narrow like
    comp_defined_guard_false: plain constants / constant paths only, no `&&`
@@ -4268,18 +4229,18 @@ int process_platform_path(Compiler *c, int v) {
    read can precede the assignment of is not defined yet, so no guard on one
    is static. */
 int comp_defined_guard_true(Compiler *c, int pred) {
-  const char *early[1];
-  return defined_path_keys(c, pred, early, 0, NULL) == 0;
+  int v = defined_operand(c->nt, pred);
+  return v >= 0 && !an_const_read_may_raise(c, v);
 }
 
 /* The constants a statically resolved defined? path holds a presence flag
    for, whose flags say whether it is defined now (the count, their keys in
    early); -1 when the path is not one that resolves at compile time. */
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap) {
-  return defined_path_keys(c, pred, early, cap, NULL);
+  return an_const_path_keys(c, defined_operand(c->nt, pred), early, cap, NULL);
 }
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap) {
-  return defined_path_keys(c, pred, NULL, cap, reads);
+  return an_const_path_keys(c, defined_operand(c->nt, pred), NULL, cap, reads);
 }
 
 /* A literal ArrayNode that is built as an sp_IntArray: one element at least,

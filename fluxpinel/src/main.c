@@ -485,9 +485,11 @@ static void fx_body(void) {
   _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
 #ifdef FX_KERNEL_PROGRAM
   /* the ARGV of the kernel, which the main of a program of spinel sets: a
-     copy of each argument as a String of the runtime, which ARGV freezes */
+     copy of each argument as a String of the runtime, which ARGV freezes.
+     The slots start as NULL: a copy can collect, and the collector reads
+     each slot */
   sp_argv.len = L.nargs;
-  sp_argv.data = (const char **)malloc(sizeof(const char *) * (size_t)(L.nargs > 0 ? L.nargs : 1));
+  sp_argv.data = (const char **)calloc((size_t)(L.nargs > 0 ? L.nargs : 1), sizeof(const char *));
   for (int i = 0; i < L.nargs; i++) sp_argv.data[i] = sp_str_retained(sp_str_dup_external(L.args[i]));
 #endif
   /* the top level of the kernel runs here, with no walker lock, as an

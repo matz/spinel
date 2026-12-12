@@ -367,13 +367,11 @@ static void fx_mark_globals(void) {
   if (fx_mark_hook) fx_mark_hook();
 }
 
-/* The hooks of the runtime, once: Fluxpinel keeps those of the kernel and
-   sets its own. A second run would keep the hooks of Fluxpinel as those of
-   the kernel, and each would call itself. */
+/* The hooks of the runtime: Fluxpinel keeps those of the kernel and sets
+   its own. Only fx_start calls it, so it runs once and no two threads run
+   it: a second run would keep the hooks of Fluxpinel as those of the
+   kernel, and each would call itself. */
 void fx_tu_hooks(void) {
-  static int done;
-  if (done) return;
-  done = 1;
 #ifdef FX_KERNEL
   fx_kernel_hooks.class_name = sp_class_name_fn;
   fx_kernel_hooks.mark = sp_gc_mark_globals_hook;
@@ -408,5 +406,4 @@ void fx_tu_init(void) {
      (fx_start), which takes the hooks then */
   FX_KERNEL();
 #endif
-  fx_tu_hooks();
 }

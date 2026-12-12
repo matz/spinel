@@ -19269,6 +19269,7 @@ static int send_kernel_builtin_cls(Compiler *c, int id, const char *cls, const c
 
 /* See call_plan.h. */
 int g_kernel_send_arm = -1;
+int g_kernel_send_default = -1;
 
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
@@ -19354,6 +19355,27 @@ static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
   return 0;
 }
 /* See call_plan.h. */
+int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, name)) && !cls_fact_excludes(c, recv, k)) {
+      if (n == cap) return -1;
+      out[n++] = k;
+    }
+  /* (a BasicObject made directly is no class of the program's: unknown) */
+  if (recv_may_lack_kernel(c, recv, name) && n == 0) return -1;
+  int nb = 0;
+  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &nb);
+  for (int i = 0; i < nb; i++) {
+    if (!is_basic_object_name(nt_str(c->nt, ids[i], "name"))) continue;
+    int is_super = 0, nc = 0;
+    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
+    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
+    if (!is_super) return -1;
+  }
+  return n;
+}
+/* See call_plan.h. */
 int cplan_send_kernel_io_split(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -19369,7 +19391,14 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
   int io = comp_builtin_class_named(c, "IO");
   for (int k = 0; io >= 0 && k < c->nclasses; k++)
     if (k != io && is_descendant(c, k, io)) return 0;
-  return !an_user_defines_method(c, name) && !recv_may_lack_kernel(c, recv, name) &&
+  /* (a class of the program's own method of the name takes the receivers it answers, except in a dispatch's
+     default arm, which they have arms of their own ahead of: `t.__send__(:puts, *a)` beside a class's own puts
+     raised NoMethodError for every other receiver, where CRuby's send runs Kernel's) */
+  /* (a receiver that may lack Kernel's, a blank slate, takes the split too where those classes are known: the arm
+     raises for their instances, cplan_kernel_lacking_classes) */
+  int lack[16];
+  return (g_kernel_send_default == id || !an_user_defines_method(c, name)) &&
+         cplan_kernel_lacking_classes(c, recv, name, lack, 16) >= 0 &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 

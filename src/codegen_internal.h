@@ -3760,6 +3760,7 @@ int tail_iter_receiver(Compiler *c, int id);
 int num_iter_answers_recv(Compiler *c, int id);
 int expr_is_arr_or_nil(Compiler *c, int v);
 void emit_stmt_inner(Compiler *c, int id, Buf *b, int indent);
+int emit_ver_cell_cls_write(Compiler *c, int id, Buf *b, int indent);  /* 1 when handled: the write was emitted under its class test, or emits nothing in another class's copy of the method */
 void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent);
 void emit_stmts(Compiler *c, int id, Buf *b, int indent);
 void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent);

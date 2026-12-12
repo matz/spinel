@@ -15246,6 +15246,26 @@ void emit_upl_call(Compiler *c, int id, Buf *b) {
              (int)nt_int(c->nt, id, "upl_n", 1), (int)nt_int(c->nt, id, "upl_tail", 0), t, t,
              (int)nt_int(c->nt, id, "upl_id", 0), t);
 }
+/* A self-receiver definer (or its event hook, or its version cell's write) in an inherited class method acts only
+   on the receiving class (ver_cell_cls): emitted under a test of self's class where the method takes it, not at all
+   in another class's copy. 1 where handled so, as a statement; 0 where the node is emitted as usual. */
+int emit_ver_cell_cls_write(Compiler *c, int id, Buf *b, int indent) {
+  NodeKind vk = nt_kind(c->nt, id);
+  int vc_cls = (vk == NK_GlobalVariableWriteNode || vk == NK_CallNode) ? (int)nt_int(c->nt, id, "ver_cell_cls", 0) : 0;
+  if (vc_cls <= 0) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  if (sc && cmethod_takes_self_cls(c, sc)) {
+    Buf cls; memset(&cls, 0, sizeof cls);
+    buf_printf(&cls, "(%s)", cmethod_self_cls(c, sc));
+    emit_indent(b, indent); buf_puts(b, "if ("); emit_class_value_key(c, -1, cls.p, b);
+    buf_printf(b, " == %d) {\n", vc_cls - 1);
+    free(cls.p);
+    emit_with_prelude(c, id, b, indent + 1, emit_stmt_inner);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+    return 1;
+  }
+  return sc && sc->is_cmethod && sc->class_id >= 0 && sc->class_id != vc_cls - 1;
+}
 void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
 #ifdef SP_EMIT_TRACE
   emit_trace_node(c, id, 's');
@@ -15265,23 +15285,7 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
     } }
   /* a version cell no emitted code reads is not written (ver_cells_settle) */
   if (cplan_cell_write_dropped(c, id)) return;
-  /* a self-receiver definer (or its event hook) in an inherited class method acts only on the receiving class */
-  NodeKind vk = nt_kind(c->nt, id);
-  int vc_cls = (vk == NK_GlobalVariableWriteNode || vk == NK_CallNode) ? (int)nt_int(c->nt, id, "ver_cell_cls", 0) : 0;
-  if (vc_cls > 0) {
-    Scope *sc = comp_scope_of(c, id);
-    if (sc && cmethod_takes_self_cls(c, sc)) {
-      Buf cls; memset(&cls, 0, sizeof cls);
-      buf_printf(&cls, "(%s)", cmethod_self_cls(c, sc));
-      emit_indent(b, indent); buf_puts(b, "if ("); emit_class_value_key(c, -1, cls.p, b);
-      buf_printf(b, " == %d) {\n", vc_cls - 1);
-      free(cls.p);
-      emit_with_prelude(c, id, b, indent + 1, emit_stmt_inner);
-      emit_indent(b, indent); buf_puts(b, "}\n");
-      return;
-    }
-    if (sc && sc->is_cmethod && sc->class_id >= 0 && sc->class_id != vc_cls - 1) return;
-  }
+  if (emit_ver_cell_cls_write(c, id, b, indent)) return;
   /* (a site class's `inherited` call and its block's statements run at each evaluation instead) */
   if (cplan_stmt_at_evaluation(c, id)) return;
   if (upl_call_site(c, id)) {

@@ -1,0 +1,9 @@
+FloatDomainError: NaN
+FloatDomainError: Infinity
+ArgumentError: invalid value for convert(): "a"
+ArgumentError: invalid value for convert(): "a"
+FloatDomainError: NaN
+FloatDomainError: NaN
+ArgumentError: invalid value for convert(): "a"
+ArgumentError: invalid value for convert(): "b"
+(3/1000000000000000000000000000000)

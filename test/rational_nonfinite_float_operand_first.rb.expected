@@ -1,0 +1,13 @@
+FloatDomainError: Infinity
+FloatDomainError: Infinity
+FloatDomainError: -Infinity
+FloatDomainError: NaN
+FloatDomainError: NaN
+FloatDomainError: Infinity
+FloatDomainError: NaN
+TypeError: not an integer
+FloatDomainError: Infinity | FloatDomainError: Infinity
+FloatDomainError: -Infinity | FloatDomainError: -Infinity
+FloatDomainError: NaN | FloatDomainError: NaN
+TypeError: not an integer | TypeError: not an integer
+TypeError: not an integer | TypeError: not an integer

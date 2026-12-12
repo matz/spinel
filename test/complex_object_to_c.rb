@@ -5,6 +5,7 @@ class ToC;   def to_c = Complex(1, 2); end
 class GivesInt; def to_c = 5; end
 class GivesNil; def to_c = nil; end
 class NoToC; end
+class Aliased; def value = Complex(5, 6); alias_method :to_c, :value; end
 
 def t
   yield.inspect
@@ -16,6 +17,7 @@ puts t { Complex(ToC.new) }
 puts t { Complex(GivesInt.new) }
 puts t { Complex(GivesNil.new) }
 puts t { Complex(NoToC.new) }
+puts t { Complex(Aliased.new) }
 puts t { Complex(ToC.new, 1) }
 puts t { Complex(1, ToC.new) }
 puts t { Complex(NoToC.new, exception: false) }

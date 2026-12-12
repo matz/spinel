@@ -1576,6 +1576,30 @@ spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [promote] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_array_subclass.rb [default] rc=1
+spinel: test/reject/complex_to_c_array_subclass.rb:6: Kernel#Complex of an object whose #to_c is defined on a subclass of Array or Hash: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_array_subclass.rb [promote] rc=1
+spinel: test/reject/complex_to_c_array_subclass.rb:6: Kernel#Complex of an object whose #to_c is defined on a subclass of Array or Hash: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_method_missing.rb [default] rc=1
+spinel: test/reject/complex_to_c_method_missing.rb:6: Kernel#Complex of an object whose #to_c would be answered by method_missing: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_method_missing.rb [promote] rc=1
+spinel: test/reject/complex_to_c_method_missing.rb:6: Kernel#Complex of an object whose #to_c would be answered by method_missing: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_reader.rb [default] rc=1
+spinel: test/reject/complex_to_c_reader.rb:7: Kernel#Complex of an object whose #to_c is an attribute reader: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_reader.rb [promote] rc=1
+spinel: test/reject/complex_to_c_reader.rb:7: Kernel#Complex of an object whose #to_c is an attribute reader: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_takes_args.rb [default] rc=1
+spinel: test/reject/complex_to_c_takes_args.rb:6: Kernel#Complex of an object whose #to_c takes arguments, a rest parameter, or a default the conversion cannot evaluate: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/complex_to_c_takes_args.rb [promote] rc=1
+spinel: test/reject/complex_to_c_takes_args.rb:6: Kernel#Complex of an object whose #to_c takes arguments, a rest parameter, or a default the conversion cannot evaluate: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/computed_ivar_set_poly_user_method.rb [default] rc=1
 spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_variable_set with a non-literal name on a receiver that may be an instance of a class defining its own instance_variable_set is not supported (see docs/limitations.md)
 spinel: 1 refusal, nothing written

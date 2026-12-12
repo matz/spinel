@@ -2,6 +2,7 @@
 TypeError: can't convert GivesInt to Complex (GivesInt#to_c gives Integer)
 TypeError: can't convert GivesNil to Complex (GivesNil#to_c gives NilClass)
 TypeError: can't convert NoToC into Complex
+(5+6i)
 TypeError: not a real
 TypeError: not a real
 nil

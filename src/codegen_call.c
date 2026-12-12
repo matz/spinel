@@ -17583,10 +17583,14 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
    asks the per-class check or only the builtin surface. */
 int any_class_responds(Compiler *c, const char *qm) {
   if (any_class_defines(c, qm)) return 1;
+  int uni = 0;
+  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(qm, respond_universal[u]);
   for (int k = 0; k < c->nclasses; k++) {
     CplanPresence pr;
     cplan_table_presence(c, k, 0, qm, &pr);
     if (pr.table || pr.implied) return 1;
+    /* a name every object answers that a class makes private or protected, or undefines, with no def of its own */
+    if (uni && (c->classes[k].instantiated || (c->classes[k].name && is_object_root(c->classes[k].name))) && (pr.undef || pr.vis != SP_VIS_PUBLIC)) return 1;
   }
   return 0;
 }

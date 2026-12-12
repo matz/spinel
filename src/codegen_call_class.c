@@ -284,6 +284,16 @@ static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
   /* and the methods of a program's Object reopening the chain does not
      reach (the class table keeps Object apart), by Object's visibility */
   emit_object_reopen_responds(c, k, NULL, pb, vb);
+  /* a name every object answers that the class makes private or protected with no def of its own: only the
+     include_all answers it (the builtin surface is not asked, _h) */
+  for (int u = 0; respond_universal[u]; u++) {
+    int vat = -1;
+    if (c->classes[k].instantiated && !cplan_undefined(c, k, 0, respond_universal[u]) &&
+        call_target(c, -1, k, respond_universal[u], CT_METHODS, NULL) < 0 &&
+        cplan_method_vis(c, -1, k, respond_universal[u], 0, &vat) != SP_VIS_PUBLIC && vat >= 0) {
+      buf_puts(vb, "\""); emit_c_escaped(vb, respond_universal[u]); buf_puts(vb, "\", ");
+    }
+  }
 }
 /* Class k's lists (the plan keeps them from one emission to the next: the dynamic send's default-arm probes emit a
    respond_to? over and over, 39 emissions on an application, a billion chain lookups between them). An empty list is
@@ -383,6 +393,15 @@ static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, v
 }
 /* respond_to? asked at run time, by the name's string: each class's own
    methods by the value's class, then what every object has. */
+/* The names every object answers that class k undefines with no def of its own, as the list a run-time respond_to?
+   tests (`"a", "b", `); an empty Buf where none. */
+static void rtr_undef_universal(Compiler *c, int k, Buf *out) {
+  if (!c->classes[k].instantiated) return;
+  for (int u = 0; respond_universal[u]; u++)
+    if (cplan_undefined(c, k, 0, respond_universal[u]) && call_target(c, -1, k, respond_universal[u], CT_METHODS, NULL) < 0) {
+      buf_puts(out, "\""); emit_c_escaped(out, respond_universal[u]); buf_puts(out, "\", ");
+    }
+}
 static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv,
                                          const char *literal) {
   const NodeTable *nt = c->nt;
@@ -444,7 +463,12 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
      _h is set, and sp_poly_responds_builtin below is not called for it */
   int hides = 0;
   for (int k = 0; k < c->nclasses && !hides; k++)
-    if (!comp_class_is_module(c, &c->classes[k]) && rtr_lists(c, k)->priv) hides = 1;
+    if (!comp_class_is_module(c, &c->classes[k])) {
+      Buf uh; memset(&uh, 0, sizeof uh);
+      rtr_undef_universal(c, k, &uh);
+      if (rtr_lists(c, k)->priv || uh.len) hides = 1;
+      free(uh.p);
+    }
   if (hides) buf_printf(b, "sp_bool _h%d = 0; ", tv);
   if (guarded.p) {
     buf_puts(b, guarded.p);
@@ -458,17 +482,27 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     if (comp_class_is_module(c, &c->classes[k])) continue;
     const CplanRtrLists *rl = rtr_lists(c, k);
     const char *pub = rl->pub, *priv = rl->priv;
+    Buf und; memset(&und, 0, sizeof und);
+    rtr_undef_universal(c, k, &und);
     /* a class with no names answers none (its undef took them): the
        default arm below is a builtin value's */
-    if (!pub && !priv) buf_printf(b, " case %d: break;", k);
+    if (!pub && !priv) {
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_puts(b, " break;");
+    }
     if (pub || priv) {
-      buf_printf(b, " case %d: _r%d = ", k, tv);
+      buf_printf(b, " case %d:", k);
+      if (und.len) buf_printf(b, " _h%d = sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, und.p);
+      buf_printf(b, " _r%d = ", tv);
       if (pub) buf_printf(b, "sp_str_in_list(_n%d, (const char *const[]){%sNULL}) || ", tv, pub);
       if (priv) buf_printf(b, "(_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL})) || ", tv, tv, priv);
       buf_puts(b, "0;");
-      if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
+      if (priv && und.len) buf_printf(b, " _h%d = _h%d || (!_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL}));", tv, tv, tv, tv, priv);
+      else if (priv) buf_printf(b, " _h%d = !_a%d && sp_str_in_list(_n%d, (const char *const[]){%sNULL});", tv, tv, tv, priv);
       buf_puts(b, " break;");
     }
+    free(und.p);
   }
   /* a builtin value, or an object of a class with no names of its own,
      answers the Object reopening's methods */
@@ -771,6 +805,13 @@ static int root_method_vis(Compiler *c, int id, const char *qm) {
     int k = comp_core_class(c, roots[i]);
     /* (-1: an undef on Object hides the lower roots' method) */
     if (k >= 0 && roots[i] == CORE_OBJECT && cplan_undefined(c, k, 0, qm)) return -1;
+    /* (a universal name `class Object` makes private or protected with no def of its own) */
+    if (k >= 0) {
+      int rat = -1, rv;
+      for (int u = 0; respond_universal[u]; u++)
+        if (sp_streq(qm, respond_universal[u]) && call_target(c, -1, k, qm, CT_OWN, NULL) < 0 &&
+            (rv = cplan_method_vis(c, -1, k, qm, 0, &rat)) != SP_VIS_PUBLIC && rat >= 0) return rv;
+    }
     if (k >= 0 && (call_target(c, -1, k, qm, CT_OWN, NULL) >= 0 || call_attr_target(c, -1, k, qm, CT_ATTR, NULL) ||
                    (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL))))
       return cplan_method_vis(c, -1, k, qm, 0, NULL);
@@ -1446,7 +1487,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             emit_presence_arms(c, &pl, key, b);
           }
           buf_puts(b, "(");
-          int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0;
+          int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
+          for (int u = 0; !uni_hid && respond_universal[u]; u++) uni_hid = sp_streq(qm, respond_universal[u]);
           for (int k = 0; k < c->nclasses; k++) {
             int arm = 0;
             for (int i = 0; listed && i < pl.n; i++) arm |= pl.arm[i].cls == k;
@@ -1456,12 +1498,19 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
             if (pr.undef) {
               if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
+              if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
               continue;
             }
+            /* a universal name the class makes private or protected with no def: its values answer by the
+               include_all alone, as a method of its own would */
+            int kroot = c->classes[k].name && is_object_root(c->classes[k].name);
+            int hid = uni_hid && (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
+            if (hid && kroot) root_hid = 1;
+            else if (hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
             int nk = comp_native_binding_class(c, k, qm);
             int native = nk >= 0 && comp_native_method_find(c, nk, qm, 0, 0) >= 0;
             /* (the names the class carries without a method entry answer as they do on the typed receiver) */
-            int has = (pk != PR_ABSENT && pr.table) || native || pr.implied;
+            int has = (pk != PR_ABSENT && pr.table) || native || pr.implied || hid;
             /* a private or protected method, the program's own as much as a
                native one, answers only to a true include_all */
             int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
@@ -1549,10 +1598,14 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* a builtin member of the union cannot carry a user method, but it
              does have its own surface: Array really responds to :each. Ask
              the runtime rather than answering a flat false here (#3072). */
-          buf_printf(b, ") || sp_poly_responds_builtin(_t%d, ", tv);
+          buf_printf(b, ") || %ssp_poly_responds_builtin(_t%d, ", nhide || root_hid ? "(" : "", tv);
           buf_puts(b, "\"");
           emit_c_escaped(b, qm);
           buf_puts(b, "\")");
+          for (int i = 0; i < nhide; i++) buf_printf(b, " && _k%d != %d", tv, hide[i]);
+          /* (a root class's private name leaves the builtin surface to the root term above) */
+          if (root_hid) buf_puts(b, " && 0");
+          if (nhide || root_hid) buf_puts(b, ")");
           emit_io_reopen_responds(c, id, tv, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode, b);
           if (class_value_arms(c, id, qm, &cvl, &cv)) { class_value_responds(c, &cvl, tv, b); cplan_presence_list_free(&cvl); }
           buf_puts(b, "; })");

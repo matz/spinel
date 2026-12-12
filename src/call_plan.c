@@ -32,7 +32,8 @@ typedef struct {
   int recv, args, block, argc;
   BuiltinOperand *argv;
   char *name;
-  TyKind rt, answer, bare, hash;
+  TyKind rt;
+  CallArmResults results;
 } BuiltinResult;
 
 struct CplanMemo {
@@ -10871,7 +10872,7 @@ int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntr
 /* The regular call, the same call without a block the builtin ignores,
    and the Hash face of a boxed call. Keep these apart from poly_builtin_ty,
    which may already hold a join over argument counts. */
-void cplan_record_builtin(Compiler *c, int id, TyKind rt, TyKind answer, TyKind bare, TyKind hash) {
+void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results) {
   struct CplanMemo *m = cplan_memo(c);
   const NodeTable *nt = c->nt;
   if (!m->builtin_at) {
@@ -10886,35 +10887,43 @@ void cplan_record_builtin(Compiler *c, int id, TyKind rt, TyKind answer, TyKind 
   SP_VEC_ENSURE(m->builtin, m->cbuiltin, m->nbuiltin + 1, 16);
   m->builtin[m->nbuiltin] = (BuiltinResult){
     nt_ref(nt, id, "receiver"), nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"),
-    argc, argv, sp_xstrdup(nt_str(nt, id, "name")), rt, answer, bare, hash
+    argc, argv, sp_xstrdup(nt_str(nt, id, "name")), rt, results
   };
   m->builtin_at[id] = ++m->nbuiltin;
 }
 
-static TyKind builtin_result_for(Compiler *c, int id, const char *name, int omit_block) {
-  const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || !name) return TY_UNKNOWN;
-  TyKind rt = comp_ntype(c, recv);
-  int block = omit_block ? -1 : nt_ref(nt, id, "block");
+/* A source call may be re-entered under another name or a rewritten
+   argument list. A result belongs only to its recorded operands. */
+static const BuiltinResult *arm_results_for(Compiler *c, int id, const char *name) {
   const struct CplanMemo *m = c->cplan_memo;
   int at = m && id >= 0 && id < m->builtin_cap ? m->builtin_at[id] : 0;
-  if (at) {
-    const BuiltinResult *r = &m->builtin[at - 1];
-    if (r->recv == recv && r->args == nt_ref(nt, id, "arguments") && sp_streq(name, r->name)) {
-      /* Even the original ArgumentsNode may have a different operand
-         list or contain a value seen through an enclosing view. */
-      int argc;
-      const int *av = nt_call_args(nt, id, &argc);
-      if (argc != r->argc) return TY_UNKNOWN;
-      for (int i = 0; i < argc; i++)
-        if (av[i] != r->argv[i].node || comp_ntype(c, av[i]) != r->argv[i].type) return TY_UNKNOWN;
-      if (r->rt == rt && r->block == block) return r->answer;
-      if (r->rt == rt && block < 0) return r->bare;
-      if (r->rt == TY_POLY && rt == TY_POLY_POLY_HASH && r->block == block) return r->hash;
-    }
-  }
+  if (!at || !name) return NULL;
+  const BuiltinResult *r = &m->builtin[at - 1];
+  const NodeTable *nt = c->nt;
+  if (r->recv != nt_ref(nt, id, "receiver") || r->args != nt_ref(nt, id, "arguments") ||
+      !sp_streq(name, r->name)) return NULL;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != r->argc) return NULL;
+  for (int i = 0; i < argc; i++)
+    if (av[i] != r->argv[i].node || comp_ntype(c, av[i]) != r->argv[i].type) return NULL;
+  return r;
+}
 
+TyKind cplan_splat_conversion(Compiler *c, int id) {
+  const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
+  if (!r || r->block != nt_ref(c->nt, id, "block") || r->rt != comp_ntype(c, r->recv)) return TY_UNKNOWN;
+  return r->results.conversion;
+}
+
+static TyKind builtin_result_for(Compiler *c, int id, const char *name, int omit_block) {
+  const BuiltinResult *r = arm_results_for(c, id, name);
+  if (!r) return TY_UNKNOWN;
+  TyKind rt = comp_ntype(c, r->recv);
+  int block = omit_block ? -1 : nt_ref(c->nt, id, "block");
+  if (r->rt == rt && r->block == block) return r->results.answer;
+  if (r->rt == rt && block < 0) return r->results.bare;
+  if (r->rt == TY_POLY && rt == TY_POLY_POLY_HASH && r->block == block) return r->results.hash;
   return TY_UNKNOWN;
 }
 

@@ -26325,9 +26325,7 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   int r = nt_ref(c->nt, id, "receiver");
   TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
-  an_pure_read_begin();
-  TyKind t = infer_call(c, id);
-  an_pure_read_end();
+  TyKind t = cplan_splat_conversion(c, id);
   if (t == TY_UNKNOWN || ty_is_array(t)) return 0;
   const char *cn = c->classes[ty_object_class(rt)].name;
   int tr = ++g_tmp, tb = ++g_tmp, ta = ++g_tmp;

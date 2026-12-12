@@ -596,6 +596,15 @@ void an_builtin_arm_facts(Compiler *c) {
     const char *name = nt_str(nt, id, "name");
     if (recv < 0 || !name || id >= c->node_cap) continue;
     TyKind rt = comp_ntype(c, recv);
+    /* Splat lowering widens a non-array answer to the checked Array.
+       Retain the unwrapped answer for the actual conversion call. */
+    if (nt_int(nt, id, "splat_to_a", 0) && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
+      an_pure_read_begin();
+      TyKind raw = infer_call(c, id);
+      an_pure_read_end();
+      cplan_record_arm_results(c, id, rt, (CallArmResults){ .conversion = raw });
+      continue;
+    }
     int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
     if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
         !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
@@ -617,7 +626,7 @@ void an_builtin_arm_facts(Compiler *c) {
       comp_set_ntype(c, recv, saved);
     }
     an_pure_read_end();
-    cplan_record_builtin(c, id, rt, answer, bare, hash);
+    cplan_record_arm_results(c, id, rt, (CallArmResults){ .answer = answer, .bare = bare, .hash = hash });
   }
 }
 

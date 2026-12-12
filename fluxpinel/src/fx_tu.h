@@ -15,5 +15,6 @@
 #define FX_EXC_CLS_BASE (-1000)
 
 void fx_tu_init(void);
+void fx_tu_hooks(void);
 
 #endif

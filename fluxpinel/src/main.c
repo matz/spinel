@@ -31,6 +31,9 @@
    before a "--", it listens and then runs the entry with the other
    arguments.
 
+   With FX_KERNEL_PROGRAM too, the kernel is the whole program: its top
+   level runs with ARGV, and the binary calls no entry after it.
+
    A binary of `xpin compile` has its program inside (FX_PROGRAM, the
    path of the main file in the table of FX_EMBED). It takes no option and
    no FILE.rb: each argument goes to ARGV, as in a binary that spinel
@@ -411,16 +414,74 @@ static void fx_run_main(void) {
 
 static int fx_main_rc;   /* the exit status of a program that ends at its last line */
 
-static void fx_body(void) {
-  SP_GC_SAVE();
-  fx_tu_init();
+/* The start of Fluxpinel, once. fx_body runs it after the init of the
+   kernel. A call of the kernel into Fluxpinel from its top level
+   (fx_api_check) runs it first, in the middle of that init: the kernel has
+   set its tables and hooks by then (sp_tu_init is the first step of its
+   init). The roots that stay are those of fx_body, not of this function: a
+   frame of the kernel drops the roots above it at its return.
+
+   Two threads of the kernel can come here at the same time. The first
+   runs the start. Another waits for its end and gives its turn away
+   meanwhile, at a safepoint: a collection of the first thread can then stop
+   it.
+
+   An exception can leave the start: a SystemStackError, when the first
+   call comes near the limit of the stack. The start has failed then, for
+   good: a second run would repeat the steps that ran. The exception goes on
+   to the caller, and each later call raises a RuntimeError. */
+static void fx_start_steps(void);
+
+static void fx_start(void) {
+  enum { FX_START_NONE, FX_START_RUNS, FX_START_DONE, FX_START_FAILED };
+  static int state;
+  /* set on the OS thread that runs the steps, which stays on that thread
+     until their end */
+  static SP_TLS int here;
+  if (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) == FX_START_DONE) return;
+  /* A call of the API from the steps themselves: an allocation with no room
+     in the heap collects and runs the finalizers that wait, and a finalizer
+     of the kernel can call the API. A wait here would wait for itself. */
+  if (here) sp_raise_cls("RuntimeError", "Fluxpinel has not started: a call of Fluxpinel from its start");
+  int none = FX_START_NONE;
+  if (SP_ATOMIC_CAS(&state, &none, FX_START_RUNS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    /* the frame of an ensure, as the runtime writes it */
+    sp_exc_check_depth();
+    sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;
+    sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+    sp_exc_msg[sp_exc_top] = 0;
+    sp_exc_obj[sp_exc_top] = 0;
+    sp_exc_top++;
+    here = 1;
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_start_steps();
+      here = 0;
+      sp_exc_top--;
+      SP_ATOMIC_STORE(&state, FX_START_DONE, __ATOMIC_RELEASE);
+      return;
+    }
+    here = 0;
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top];
+    sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    SP_ATOMIC_STORE(&state, FX_START_FAILED, __ATOMIC_RELEASE);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    sp_pending_exc_obj = sp_exc_obj[sp_exc_top];
+    sp_reraise_continues = 1;
+    sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);
+  }
+  for (;;) {
+    int now = SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE);
+    if (now == FX_START_DONE) return;
+    if (now == FX_START_FAILED) sp_raise_cls("RuntimeError", "Fluxpinel did not start: an exception ended its start");
+    if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint();
+    sp_Thread_pass();
+  }
+}
+
+static void fx_start_steps(void) {
+  fx_tu_hooks();
   fx_bop_init();
-  L.ctl_val = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
-  L.console = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
-  L.popens = sp_box_nil();
-  _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
   fx_object_init();
   fx_host_init();
   fx_hash_init();
@@ -451,8 +512,33 @@ static void fx_body(void) {
   sp_sig_install_defaults();
 #endif
   fx_fs_init();
-  /* main holds the walker lock until the program ends (fx_tu.c) */
   fx_lock_init();
+}
+
+static void fx_body(void) {
+  SP_GC_SAVE();
+  L.ctl_val = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.ctl_val | (uintptr_t)1));
+  L.console = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.console | (uintptr_t)1));
+  L.popens = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.popens | (uintptr_t)1));
+  L.main = sp_box_nil();
+  _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
+#ifdef FX_KERNEL_PROGRAM
+  /* the ARGV of the kernel, which the main of a program of spinel sets: a
+     copy of each argument as a String of the runtime, which ARGV freezes.
+     The slots start as NULL: a copy can collect, and the collector reads
+     each slot */
+  sp_argv.len = L.nargs;
+  sp_argv.data = (const char **)calloc((size_t)(L.nargs > 0 ? L.nargs : 1), sizeof(const char *));
+  for (int i = 0; i < L.nargs; i++) sp_argv.data[i] = sp_str_retained(sp_str_dup_external(L.args[i]));
+#endif
+  /* the top level of the kernel runs here, with no walker lock, as an
+     entry of the kernel does */
+  fx_tu_init();
+  fx_start();
+  /* main holds the walker lock until the program ends (fx_tu.c) */
   fx_lock();
 
 #ifdef FX_KERNEL_MAIN
@@ -462,7 +548,11 @@ static void fx_body(void) {
     fx_load_main_src(L.path, L.path, strdup(fx_irb_src), sizeof fx_irb_src - 1);
   } else {
     if (fx_irb_port) fx_irb_listen();
+#ifdef FX_KERNEL_PROGRAM
+    const char *src = "";   /* the top level of the kernel was the program */
+#else
     const char *src = FX_KERNEL_MAIN "(ARGV)";
+#endif
     if (L.ctl == FX_CTL_NONE) fx_load_main_src(L.path, L.path, strdup(src), strlen(src));
   }
 #else

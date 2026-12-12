@@ -2042,8 +2042,7 @@ static void fx_object_init(void) {
 #else
   sp_user_coerce_hook = fx_hook_coerce;
 #endif
-  L.main = fx_new_object(L.object);
-  _sp_gc_root_push((void **)((uintptr_t)&L.main | (uintptr_t)1));
+  L.main = fx_new_object(L.object);   /* a root of fx_body */
 }
 
 /* ---- builtin methods of every object ---- */

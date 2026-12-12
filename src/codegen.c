@@ -17691,22 +17691,28 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
        follow the declared ones (#8219): the builder's length tells whether
        one was shown before them */
     "  int64_t _hl = _s->len;\n"
+    "%s"
     "  if (d->ranked) {\n"
     "    int _ixv[d->niv > 0 ? d->niv : 1]; int _ixn = d->order(p, _ixv);\n"
     "    for (int k = 0; k < _ixn; k++) {\n"
     "      const sp_insp_iv *v = &d->ivs[_ixv[k]];\n"
-    "      sp_String_append(_s, k ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name); sp_String_append(_s, \"=\");\n"
+    "%s"
+    "      sp_String_append(_s, %s ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name); sp_String_append(_s, \"=\");\n"
     "      sp_String_append(_s, sp_insp_value(v, o));\n"
     "    }\n"
+    "%s"
     "  }\n"
     "  else {\n"
     "    int _ivsep = 0;\n"
     "    for (int jj = 0; jj < d->niv; jj++) {\n"
     "      const sp_insp_iv *v = &d->ivs[jj];\n"
     "      if (d->any1 && !sp_insp_set(v, o)) continue;\n"
-    "      sp_String_append(_s, (d->any1 ? _ivsep++ : jj) ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name);\n"
+    "%s"
+    "      sp_String_append(_s, %s ? \", \" : \" \"); sp_String_append(_s, sp_insp_pool + v->name);\n"
     "      sp_String_append(_s, \"=\"); sp_String_append(_s, sp_insp_value(v, o));\n"
+    "%s"
     "    }\n"
+    "%s"
     "  }\n"
     "%s"
     "  sp_String_append(_s, \">\");\n"
@@ -17719,12 +17725,37 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
     "}\n",
     !any_anon ? "d->name" : cplan_rt_site(c, -1) ? "d->name ? d->name : ({ sp_int _k = sp_obj_rtclass_fn(sp_box_obj(p, cls_id)); sp_class_display((sp_Class){_k >= 0 ? _k : cls_id}); })"
                                                  : "d->name ? d->name : sp_class_display((sp_Class){cls_id})",
-    any_computed ? "  if (d->computed) sp_bivar_inspect_into(_s, (const void *)o, _s->len > _hl);\n" : "",
+    /* a computed instance_variable_set's names sit among the declared ivars by their cuts (sp_bivar_cut) */
+    any_computed ? "  int64_t _npos = 0;\n" : "",
+    any_computed ? "      if (d->computed) sp_bivar_inspect_at(_s, (const void *)o, k, _s->len > _hl);\n" : "",
+    any_computed ? "_s->len > _hl" : "k",
+    any_computed ? "    _npos = _ixn;\n" : "",
+    any_computed ? "      if (d->computed) sp_bivar_inspect_at(_s, (const void *)o, d->any1 ? _ivsep : jj, _s->len > _hl);\n" : "",
+    any_computed ? "_s->len > _hl" : "(d->any1 ? _ivsep++ : jj)",
+    any_computed ? "      if (d->any1) _ivsep++;\n" : "",
+    any_computed ? "    _npos = d->any1 ? _ivsep : d->niv;\n" : "",
+    any_computed ? "  if (d->computed) sp_bivar_inspect_into(_s, (const void *)o, _s->len > _hl, _npos);\n" : "",
     c->nclasses > 0 ? c->nclasses : 1);
 }
 /* The name of a program class by its id, which a class value is asked for too
    (the C extension bridge, pack, a poly value's class): written wherever a
    program class exists, among the object switches or, with none, alone. */
+/* How many declared ivars of a program object are set (sp_bivar_nstatic_fn): where a computed instance_variable_set
+   puts a name, it goes after that many of them in the listings */
+static void emit_bivar_nstatic(Compiler *c, Buf *b) {
+  if (!comp_any_computed_ivar_set(c)) return;
+  buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id) {\n  sp_PolyArray *a = NULL;\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!ci->instantiated || !ci->computed_ivar_set || ci->is_value_type || ci->is_native_class || class_is_exc_subclass(c, k))
+      continue;
+    char ob[96]; snprintf(ob, sizeof ob, "((sp_%s *)p)", ci->c_name);
+    buf_printf(b, "  case %d: {", k);
+    emit_ivar_list_fill_declared(c, k, ob, "a", 1, b);
+    buf_puts(b, " SP_GC_ROOT(a); return a->len; }\n");
+  }
+  buf_puts(b, "  default: return -1;\n  }\n}\n");
+}
 static void emit_obj_cls_name_rt(Compiler *c, Buf *b) {
   buf_puts(b, "static const char *sp_obj_cls_name_rt(int cls_id) {\n"
               "  sp_Class _c = {cls_id}; return sp_class_to_s(_c);\n}\n");
@@ -22550,7 +22581,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (hash_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
+  if (comp_any_computed_ivar_set(c)) buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
   buf_puts(b, "static void sp_tu_init(void) {\n");
+  if (comp_any_computed_ivar_set(c)) buf_puts(b, "  sp_bivar_nstatic_fn = sp_bivar_nstatic;\n");
   if (dsend_table_used(c)) buf_puts(b, "  sp_dtab_install();\n");
   /* SPINEL_ALLOC_REPORT type names: attach human names to the scan-fn keys
      the allocation counters use. Runtime-gated on the same flag, so a normal
@@ -29983,7 +30016,7 @@ char *codegen_program(const NodeTable *nt) {
   for (int k = 0; k < c->nclasses && !g_gen_obj_valeq; k++) g_gen_obj_valeq = class_gen_valeq(c, k);
 
   /* sp_tu_init is worth emitting only if it would set at least one hook. */
-  g_re_init_needed = g_uses_symbols || g_emit_sym_rt || g_uses_marshal || g_uses_regex || g_needs_class_machinery ||
+  g_re_init_needed = comp_any_computed_ivar_set(c) || g_uses_symbols || g_emit_sym_rt || g_uses_marshal || g_uses_regex || g_needs_class_machinery ||
                      g_has_user_global_marks || g_bigl_n ||
                      std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr") ||
                      g_has_user_cmp || g_gen_obj_hash || g_gen_obj_to_h || g_gen_obj_with || g_gen_obj_hashkey ||
@@ -30320,6 +30353,7 @@ char *codegen_program(const NodeTable *nt) {
     emit_display_overrides(c, &hooks);
   }
   if (!g_ext_init_name) emit_cls_user_display_hooks(c, &hooks);
+  emit_bivar_nstatic(c, &hooks);
   emit_super_nomethod_text(c, &hooks);
   emit_exc_text_tail(c, &hooks);
   emit_exc_reinit_dispatch(c, &hooks);

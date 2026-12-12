@@ -10333,6 +10333,8 @@ static const void *sp_bivar_key(sp_RbVal o) {
     return (const void *)(((uintptr_t)sp_sym_intern(o.v.s) << 4) | 10);
   return NULL;
 }
+int sp_bivar_marker_p(sp_sym k);
+sp_sym sp_bivar_marker_of(sp_sym k);
 static int sp_bivar_keyed(sp_RbVal o) { return sp_bivar_key(o) != NULL; }
 static sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
   const void *key = sp_bivar_key(o);
@@ -10357,7 +10359,7 @@ static sp_PolyArray *sp_bivar_list(sp_RbVal o) {
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
   SP_GC_ROOT(t);
-  for (sp_int i = 0; t && i < t->len; i++) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
+  for (sp_int i = 0; t && i < t->len; i++) if (!sp_bivar_marker_p(t->order[i])) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
   sp_ivtbl_tables_unlock();
   return a;
 }
@@ -10371,7 +10373,7 @@ sp_PolyArray *sp_bivar_tbl_pairs(sp_SymPolyHash *t);
 static const char *sp_bivar_tbl_inspect(void *tp) {
   sp_PolyArray *pr = sp_bivar_tbl_pairs((sp_SymPolyHash *)tp); SP_GC_ROOT(pr);
   sp_String *s = sp_String_new(""); SP_GC_ROOT(s);
-  for (sp_int i = 0; i + 1 < sp_PolyArray_length(pr); i += 2) {
+  for (sp_int i = 0; i + 2 < sp_PolyArray_length(pr); i += 3) {
     sp_String_append(s, i ? ", " : " ");
     sp_String_append(s, sp_sym_to_s((sp_sym)sp_PolyArray_get(pr, i).v.i));
     sp_String_append(s, "=");
@@ -10382,6 +10384,7 @@ static const char *sp_bivar_tbl_inspect(void *tp) {
 /* A program object's names a computed instance_variable_set put in its
    table (#8219), after its declared ivars: into instance_variables' Array,
    and into its default inspect (sep: an ivar was shown before them) */
+sp_PolyArray *sp_bivar_tbl_pairs(sp_SymPolyHash *t);
 static sp_bool sp_bivar_defined_p(const void *obj, sp_sym k) {
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = obj ? (sp_SymPolyHash *)sp_ivtbl_get(obj) : NULL;
@@ -10393,11 +10396,24 @@ static void sp_bivar_names_into(sp_PolyArray *a, const void *obj) {
   sp_SymPolyHash *t = obj ? (sp_SymPolyHash *)sp_ivtbl_get(obj) : NULL;
   if (!t) return;
   SP_GC_ROOT(a); SP_GC_ROOT(t);
-  sp_ivtbl_tables_lock();
-  for (sp_int i = 0; i < t->len; i++) sp_PolyArray_push(a, sp_box_sym(t->order[i]));
-  sp_ivtbl_tables_unlock();
+  /* the declared ones already in a, then each name after as many of them as were set when it was (its cut) */
+  sp_int n = sp_PolyArray_length(a);
+  sp_PolyArray *st = sp_PolyArray_new(); SP_GC_ROOT(st);
+  for (sp_int i = 0; i < n; i++) sp_PolyArray_push(st, sp_PolyArray_get(a, i));
+  sp_PolyArray *pr = sp_bivar_tbl_pairs(t); SP_GC_ROOT(pr);
+  a->len = 0;
+  for (sp_int p = 0; p <= n; p++) {
+    for (sp_int i = 0; i + 2 < sp_PolyArray_length(pr); i += 3) {
+      sp_int cut = sp_PolyArray_get(pr, i + 2).v.i;
+      if (p == n ? (cut < 0 || cut >= n) : cut == p) sp_PolyArray_push(a, sp_PolyArray_get(pr, i));
+    }
+    if (p < n) sp_PolyArray_push(a, sp_PolyArray_get(st, p));
+  }
 }
-void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep);
+int sp_bivar_marker_p(sp_sym k);
+sp_sym sp_bivar_marker_of(sp_sym k);
+void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep);
+void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos);
 /* A name on a builtin value (a boxed receiver the map holds) cannot be set on
    or removed from a frozen one: FrozenError. A class value keeps its ivars
    elsewhere and is not checked. */
@@ -10418,6 +10434,10 @@ static sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
                  sp_sprintf("instance_variable_set on a %s is not supported: the value keeps no identity "
                             "for the variable to live on", sp_poly_class_name(o)));
   SP_GC_ROOT_RBVAL(o); SP_GC_ROOT_RBVAL(v);
+  /* a new name of a program object is placed after the declared ivars set so far (its cut), which the class's
+     function counts (sp_bivar_nstatic_fn) */
+  sp_int cut = -1;
+  if (sp_bivar_nstatic_fn && o.tag == SP_TAG_OBJ && !sp_bivar_defined(o, k)) cut = sp_bivar_nstatic_fn(o.v.p, o.cls_id);
   /* (the table is made and written under the tables' lock: two threads
      setting two names on one object each keep theirs, #12254) */
   sp_ivtbl_tables_lock();
@@ -10428,6 +10448,7 @@ static sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
     sp_ivtbl_inspect_fn = sp_bivar_tbl_inspect;
   }
   sp_SymPolyHash_set(t, k, v);
+  if (cut >= 0) sp_SymPolyHash_set(t, sp_bivar_marker_of(k), sp_box_int(cut));
   sp_ivtbl_tables_unlock();
   return v;
 }
@@ -10478,7 +10499,7 @@ SP_UNUSED static sp_RbVal sp_bivar_remove_obj(const void *obj, sp_sym k) {
   sp_SymPolyHash *t = obj ? (sp_SymPolyHash *)sp_ivtbl_get(obj) : NULL;
   sp_int idx = t ? sp_SymPolyHash_find_slot(t, k) : -1;
   int has = idx >= 0;
-  if (has) { v = t->vals[idx]; sp_SymPolyHash_delete(t, k); }
+  if (has) { v = t->vals[idx]; sp_SymPolyHash_delete(t, k); sp_SymPolyHash_delete(t, sp_bivar_marker_of(k)); }
   sp_ivtbl_tables_unlock();
   /* (raised with the lock released) */
   if (!has) sp_raise_cls("NameError", sp_sprintf("instance variable %s not defined", sp_sym_to_s(k)));

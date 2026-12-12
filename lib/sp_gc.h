@@ -760,6 +760,9 @@ void sp_ivtbl_hidden_put(const void *obj, void *tbl);
 #endif
 /* the TU's rendering of an ivar table, for Random#inspect (set with the first table) */
 extern const char *(*sp_ivtbl_inspect_fn)(void *tbl);
+/* the declared ivars of a program object p (class cls_id) that are set: where the program sets names by a computed
+   instance_variable_set, the generated count that places a new name among them */
+extern int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id);
 
 /* ---- Embedder callbacks supplied by the generated TU ---- */
 extern void (*sp_gc_mark_globals_hook)(void);

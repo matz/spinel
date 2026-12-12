@@ -1379,6 +1379,7 @@ static void sp_ivt_reindex(int icap) {
 }
 
 const char *(*sp_ivtbl_inspect_fn)(void *tbl) = NULL;
+int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id) = NULL;
 
 /* One lock for the contents of every table (sp_ivtbl_tables_lock): the
    registry's own lock above covers which object has which table, and a

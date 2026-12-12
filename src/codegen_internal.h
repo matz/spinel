@@ -1648,6 +1648,7 @@ int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
+void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
 void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b);

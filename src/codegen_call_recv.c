@@ -18361,9 +18361,12 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        promotion survives: assign to a local/ivar lvalue, or write to outer's slot
        for a computed `outer[idx]` receiver; otherwise splice in place. */
     /* a key that may be a Regexp picks the form when it runs (a String's
-       s[re, n] = v), boxed with its group (sp_poly_splice_key) */
+       s[re, n] = v), boxed with its group (sp_poly_splice_key); a start or
+       length that converts goes boxed too, so a frozen Array raises before
+       it converts */
     TyKind k0 = repr_as_ty(c, argv[0]);
-    int keyed = k0 == TY_POLY || k0 == TY_REGEX;
+    int keyed = k0 == TY_POLY || k0 == TY_REGEX ||
+                poly_index_converts(c, argv[0]) || poly_index_converts(c, argv[1]);
     const char *fsfx = keyed ? "_key" : "";
     if (recv_is_lvalue) {
       emit_recv_slot(c, recv, b); buf_printf(b, " = sp_poly_splice%s(", fsfx); emit_expr(c, recv, b);

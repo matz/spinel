@@ -1550,7 +1550,7 @@ SP_TLS int sp_rescue_sp = 0;
 SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
 SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 SP_TLS void *sp_re_frame_top = NULL;
-void (*sp_re_unwind_hook)(int mark) = NULL;
+void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
 void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 SP_TLS int sp_unwind_target = -1;
@@ -2290,7 +2290,7 @@ void sp_unwind_resume(void) {
   }
   sp_catch_top = sp_unwind_target + 1;
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
-  if (sp_re_frame_top) sp_re_unwind_hook(sp_catch_rootmark[sp_unwind_target]);
+  if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
 }
 void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();

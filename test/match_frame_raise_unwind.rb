@@ -71,3 +71,38 @@ begin
 rescue
   p $1
 end
+
+# a rescue or a catch inside the method that matched keeps its frame, and a
+# loop that StopIteration ends lands inside it too
+def rescues_inside
+  "ri" =~ /(ri)/
+  begin
+    raise "x"
+  rescue
+    p $1
+  end
+  p $1
+end
+rescues_inside
+def catches_inside
+  "ci" =~ /(ci)/
+  catch(:x) { throw :x }
+  p $1
+  catch(:y) { thrower2 }
+  p $1
+end
+def thrower2
+  "t2" =~ /(t2)/
+  throw :y
+end
+catches_inside
+def loop_stops
+  "ls" =~ /(ls)/
+  loop { raise StopIteration }
+  p $1
+  i = 0
+  loop { i += 1; raise StopIteration if i > 2 }
+  p $1
+end
+loop_stops
+p $1

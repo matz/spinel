@@ -151,14 +151,13 @@ extern SP_TLS int sp_exc_mm_why;
    over, installed by the first frame pushed: defined in lib/sp_exc.c, so a
    program without a Regexp links no regexp code for them. */
 extern SP_TLS void *sp_re_frame_top;
-extern void (*sp_re_unwind_hook)(int mark);
+extern void (*sp_re_unwind_hook)(int to_catch, int idx);
 /* ...and what pops them down to a given one, for a break or a proc's return:
    their landings record the frame live where they were armed */
 extern void (*sp_re_unwind_to_hook)(void *top);
 static inline void sp_re_unwind_to(void *top) {
   if (sp_re_frame_top != top) sp_re_unwind_to_hook(top);
 }
-extern SP_TLS int sp_exc_rootmark[];
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
@@ -171,7 +170,7 @@ static inline void sp_poly_recur_unwind(void) {
 #endif
   if (sp_exc_top > 0) sp_poly_recur_pop(sp_poly_recur_mark[sp_exc_top - 1]);
   /* and the methods' $~ frames it jumps over (sp_re_frames_unwind) */
-  if (sp_re_frame_top && sp_exc_top > 0) sp_re_unwind_hook(sp_exc_rootmark[sp_exc_top - 1]);
+  if (sp_re_frame_top && sp_exc_top > 0) sp_re_unwind_hook(0, sp_exc_top - 1);
 }
 #define sp_cur_handled() (sp_rescue_sp > 0 ? sp_exc_handling[sp_rescue_sp-1] : NULL)
 SP_NORETURN SP_COLD void sp_stack_too_deep(void);   /* lib/sp_exc.c */

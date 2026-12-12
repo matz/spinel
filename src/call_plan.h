@@ -631,6 +631,18 @@ void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEn
 int cplan_is_entry_call(const Compiler *c, int id);
 int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out);
 
+/* The fallback of a program dispatch can spread a source splat at
+   zero, one or two arguments. Keep those shapes local to the site. */
+typedef struct {
+  int call, recv, block, lo, hi, el[2], args[3];
+  const char *name;
+  TyKind result[3];
+} BuiltinSpread;
+void cplan_record_spread(Compiler *c, BuiltinSpread spread);
+BuiltinSpread *cplan_spread_at(Compiler *c, int index); /* analysis writer */
+const BuiltinSpread *cplan_spread(const Compiler *c, int id);
+BuiltinSpread an_spread_operands(Compiler *c, int id);
+
 /* Results of the builtin side of a call that also reaches program
    methods. Analysis records the unjoined answers before codegen. A view
    with a different signature cannot use the original call's result. */

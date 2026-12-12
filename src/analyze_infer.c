@@ -548,13 +548,66 @@ static TyKind io_builtin_answer(Compiler *c, int id) {
   return result;
 }
 
+/* A source-site spread keeps the call's original identity, scope
+   and visibility. Its parameters are the boxed elements of the list. */
+BuiltinSpread an_spread_operands(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BuiltinSpread sp = { .call = id, .recv = nt_ref(nt, id, "receiver"),
+                       .block = nt_ref(nt, id, "block"), .name = nt_str(nt, id, "name") };
+  for (int k = 0; k < 2; k++) sp.el[k] = ast_lvar_read(nt, "__spinel_splat_elem");
+  for (int n = 0; n < 3; n++) sp.args[n] = ast_args(nt, sp.el, n);
+  comp_grow_node_arrays(c);
+  for (int k = 0; k < 2; k++) {
+    c->nscope[sp.el[k]] = c->nscope[id];
+    comp_set_ntype(c, sp.el[k], TY_POLY);
+  }
+  for (int n = 0; n < 3; n++) c->nscope[sp.args[n]] = c->nscope[id];
+  return sp;
+}
+
+static void prepare_spread(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || comp_ntype(c, recv) != TY_POLY) return;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc < 1 || argc > 2 || nt_kind(nt, av[0]) != NK_SplatNode) return;
+  const char *name = nt_str(nt, id, "name");
+  int lo, hi;
+  if (!name || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || hi < lo) return;
+  BuiltinSpread sp = an_spread_operands(c, id);
+  /* The caller can forward &b to a program method even when the
+     builtin reader takes no block. Measure the actual builtin form. */
+  if (sp.block >= 0 && builtin_read_ignores_block(name)) sp.block = -1;
+  sp.lo = lo < 0 ? 0 : lo;
+  sp.hi = hi;
+  cplan_record_spread(c, sp);
+}
+
+/* The operand nodes must exist before representation sealing. Read
+   the answers afterwards, alongside the other builtin arm facts. */
+static void spread_arm_facts(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BuiltinSpread *sp;
+  for (int i = 0; (sp = cplan_spread_at(c, i)); i++) {
+    int args = nt_ref(nt, sp->call, "arguments");
+    an_pure_read_begin();
+    for (int n = sp->lo; n <= sp->hi; n++) {
+      nt_node_set_ref(nt, sp->call, "arguments", sp->args[n]);
+      sp->result[n] = an_builtin_answer_form(c, sp->call, sp->block < 0);
+    }
+    nt_node_set_ref(nt, sp->call, "arguments", args);
+    an_pure_read_end();
+  }
+}
+
 /* Materialize only the bounded counts a generic splat entry can
    render. The arguments are the entry's own parameters, independent
    of the original splat and of the source method's local variables. */
 void an_prepare_builtin_entries(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!an_bi_generic_splat(c, id)) continue;
+    if (!an_bi_generic_splat(c, id)) { prepare_spread(c, id); continue; }
     const char *name = nt_str(nt, id, "name");
     if (cplan_bind_builtin_entry(c, id, name)) continue;
     BuiltinEntry entry = { .most = -1 };
@@ -605,6 +658,7 @@ static TyKind class_arm_answer(Compiler *c, int id, int recv, const char *name) 
    Preserve the original poly result (which can join several arities).
    As for a per-yield result, ask with a face for a concrete Hash arm. */
 void an_builtin_arm_facts(Compiler *c) {
+  spread_arm_facts(c);
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");

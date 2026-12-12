@@ -10317,17 +10317,11 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   int keep_blk = blk >= 0 && !pat_only && !blk_unused && !builtin_read_ignores_block(name);
   if (blk >= 0 && !pat_only && !keep_blk && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
-  int el[2];
-  for (int k = 0; k < 2; k++) {
-    el[k] = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, el[k], "name", "__spinel_splat_elem");
-  }
-  int an[3];
-  for (int n = 0; n < 3; n++) an[n] = nt_new_node(nt, "ArgumentsNode");
-  comp_grow_node_arrays(c);
-  for (int k = 0; k < 2; k++) comp_set_ntype(c, el[k], TY_POLY);
-  nt_node_set_arr(nt, an[0], "arguments", NULL, 0);
-  for (int n = 1; n < 3; n++) nt_node_set_arr(nt, an[n], "arguments", el, n);
+  const BuiltinSpread *prepared = cplan_spread(c, id);
+  /* A call synthesized after analysis has no source entry. Keep its
+     private operands out of the settled table. */
+  BuiltinSpread spread = prepared ? *prepared : an_spread_operands(c, id);
+  int *el = spread.el, *an = spread.args;
   Buf arms; memset(&arms, 0, sizeof arms);
   int any = 0;
   for (int n = pat_only && lo < 1 ? 1 : lo; n <= hi; n++) {

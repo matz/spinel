@@ -39,6 +39,8 @@ typedef struct {
 struct CplanMemo {
   struct { const char *name; BuiltinEntry entry; } *entries;
   int nentries, centries;
+  BuiltinSpread *spreads;
+  int nspreads, cspreads;
   int *entry_at, entry_cap;  /* positive for sites, negative for prepared calls */
   int *builtin_at, builtin_cap;
   BuiltinResult *builtin;
@@ -203,6 +205,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].name);
     free(m->builtin[i].argv);
   }
+  free(m->spreads);
   free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
   cplan_omit_free(m);
   cplan_rtr_free(&m->loose);
@@ -10871,6 +10874,26 @@ int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntr
   return 1;
 }
 
+void cplan_record_spread(Compiler *c, BuiltinSpread spread) {
+  struct CplanMemo *m = cplan_memo(c);
+  SP_VEC_ENSURE(m->spreads, m->cspreads, m->nspreads + 1, 4);
+  spread.name = cplan_keep(c, sp_xstrdup(spread.name));
+  m->spreads[m->nspreads++] = spread;
+}
+
+BuiltinSpread *cplan_spread_at(Compiler *c, int index) {
+  struct CplanMemo *m = c->cplan_memo;
+  return m && index >= 0 && index < m->nspreads ? &m->spreads[index] : NULL;
+}
+
+const BuiltinSpread *cplan_spread(const Compiler *c, int id) {
+  const struct CplanMemo *m = c->cplan_memo;
+  if (!m) return NULL;
+  for (int i = 0; i < m->nspreads; i++)
+    if (m->spreads[i].call == id) return &m->spreads[i];
+  return NULL;
+}
+
 /* The regular call, the same call without a block the builtin ignores,
    and the Hash face of a boxed call. Keep these apart from poly_builtin_ty,
    which may already hold a join over argument counts. */
@@ -10975,6 +10998,19 @@ TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, in
   /* respond_to? is every value's: a class overriding it gets an arm, and
      any other value the answer the program would give without the override */
   if (bt == TY_UNKNOWN && argc >= 1 && argc <= 2 && is_respond_to_name(name)) bt = TY_BOOL;
+  if (bt == TY_UNKNOWN && count_arm && argc >= 0 && argc <= 2 && !omit_block) {
+    const BuiltinSpread *sp = cplan_spread(c, id);
+    if (sp && argc >= sp->lo && argc <= sp->hi && sp->args[argc] == nt_ref(nt, id, "arguments") &&
+        sp->block == nt_ref(nt, id, "block") && sp->recv == nt_ref(nt, id, "receiver") &&
+        comp_ntype(c, sp->recv) == TY_POLY && sp_streq(name, sp->name)) {
+      int n;
+      const int *av = nt_call_args(nt, id, &n);
+      int same = n == argc;
+      for (int i = 0; same && i < n; i++)
+        same = av[i] == sp->el[i] && comp_ntype(c, av[i]) == TY_POLY;
+      if (same) bt = sp->result[argc];
+    }
+  }
   if (bt == TY_UNKNOWN) bt = builtin_result_for(c, id, name, omit_block);
   /* a then's answer is its block's value, the Array its tail is typed as
      now, which the answer recorded for the arm may not be: under

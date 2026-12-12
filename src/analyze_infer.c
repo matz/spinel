@@ -11133,6 +11133,15 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
    have their own arms), such as a Symbol, an Array, a Hash, a Range or one
    of the program's objects that is no Numeric, while no to_c is defined that
    Complex would call. It is CRuby's TypeError, or nil under exception: false. */
+/* A Kernel#Complex operand that is one of the program's objects and no
+   Numeric: the runtime converts a lone one through its #to_c and answers
+   "not a real" for one of two, so it goes boxed */
+int an_complex_operand_object(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int num = comp_builtin_class_named(c, "Numeric");
+  return !(num >= 0 && is_descendant(c, ty_object_class(t), num));
+}
+
 int an_complex_operand_no_number(Compiler *c, TyKind t) {
   if (ty_is_untyped(t) || ty_is_nil_or_void(t) || t == TY_BOOL || ty_is_numeric(t) || t == TY_STRING ||
       t == TY_COMPLEX || t == TY_RATIONAL)
@@ -11196,7 +11205,8 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
-  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
+  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
+      sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
 }

@@ -1882,6 +1882,9 @@ typedef struct {
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_rat_conv;
+  /* Kernel#Complex converts a lone program object through its #to_c (row 9
+     of the bridge): the program calls Complex and defines a to_c */
+  int uses_c_conv;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;

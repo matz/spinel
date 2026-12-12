@@ -6958,7 +6958,8 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   TyKind at = repr_as_ty(c, argv[0]);
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY ||
-        ((at == TY_BOOL || an_complex_operand_no_number(c, at)) && sp_streq(klass, "Complex")) ||
+        ((at == TY_BOOL || an_complex_operand_no_number(c, at) || an_complex_operand_object(c, at)) &&
+         sp_streq(klass, "Complex")) ||
         (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
@@ -6980,6 +6981,10 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   /* Complex: an operand it cannot take (a Symbol, an Array, ...) answers
      nil when the flag is false, and a String that does not parse is read
      softly, as a String operand of known type is */
+  /* Complex: a program object converts through its #to_c under protection,
+     a raise or an answer that is no Complex being nil (rb_protect) */
+  if (sp_streq(klass, "Complex"))
+    buf_printf(b, "else if (!_t%d.v.b && sp_poly_is_user_obj(_t%d)) _out = sp_poly_complex_soft_obj(_t%d);\n", te, tv, tv);
   if (sp_streq(klass, "Complex"))
     buf_printf(b, "else if (!_t%d.v.b && !sp_poly_complex_takes(_t%d)) _out = sp_box_nil();\n"
                   "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
@@ -7177,8 +7182,10 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        the runtime, whose TypeError names it as the lone argument and is
        "not a real" as one of two; the float construction read a Symbol as
        its id and refused an Array */
-    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0]))) re_poly = 1;
-    if (argc >= 2 && an_complex_operand_no_number(c, repr_as_ty(c, argv[1]))) im_poly = 1;
+    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0])) ||
+        an_complex_operand_object(c, repr_as_ty(c, argv[0]))) re_poly = 1;
+    if (argc >= 2 && (an_complex_operand_no_number(c, repr_as_ty(c, argv[1])) ||
+                      an_complex_operand_object(c, repr_as_ty(c, argv[1])))) im_poly = 1;
     if (re_poly || im_poly) {
       /* A boxed component carries its class at RUN time, and the flag says
          which components render as Float. Read off the static type it is

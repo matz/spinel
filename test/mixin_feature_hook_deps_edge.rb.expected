@@ -1,0 +1,41 @@
+:é_cm
+:é_m
+true
+[DupOuter, DupA, DupA]
+[DupDep, DupDep]
+[false, true]
+true
+false
+[ResetDep2]
+false
+true
+false
+:dep2_cm
+:outer_cm
+[]
+false
+false
+[:string, :stdin, :ruby_ver, :pi]
+:long_cm
+:long_m
+268
+[:no, :if_no, :ret_no]
+false
+[:no]
+[:scoped, :name_error]
+[:initialized]
+[:beg_mid, [:beg_dep, :beg_c]]
+[false, true]
+[false, true]
+[[], [:de_outer, :de_c], nil]
+[[:not_defined], false]
+[[MoD, MoB, MoA, MoC], [:A, :C, :D, :B, :A, :C]]
+[:present]
+[:from_own, :only_provider]
+[:me_cm, [MultiExtDep]]
+[true, true]
+[:rc_dep_cm, :rc_mid_cm, 1]
+[[], [:me2_outer, :me2_c], nil]
+[[], [:ae2_outer, :ae2_c], nil]
+false
+false

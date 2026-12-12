@@ -13409,11 +13409,19 @@ const char *class_ruby_name(Compiler *c, int ci) {
      it here directly -- the class is leaf-keyed and has no enclosing-class
      chain to rebuild the path from (see register_ffi_decls) */
   if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
-  /* collect ancestry: max 16 levels deep. An encloser that carries its
-     name (a class under a builtin, `module Comparable::Ext`, or one whose
-     leaf collided) gives the whole path above it. */
-  int chain[16]; int depth = 0;
-  for (int k = ci; k >= 0 && depth < 16; ) {
+  /* collect ancestry. An encloser that carries its name (a class under a
+     builtin, `module Comparable::Ext`, or one whose leaf collided) gives the
+     whole path above it. */
+  int chain_buf[16], *chain = chain_buf, depth = 0, cap = 16;
+  for (int k = ci; k >= 0 && depth < 1024; ) {
+    if (depth >= cap) {
+      int ncap = cap * 2;
+      int *nc = sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(nc, chain, sizeof(int) * (size_t)depth);
+      if (chain != chain_buf) free(chain);
+      chain = nc;
+      cap = ncap;
+    }
     chain[depth++] = k;
     if (k != ci && c->classes[k].ruby_name_cache) break;
     k = c->classes[k].enclosing_class;
@@ -13421,7 +13429,7 @@ const char *class_ruby_name(Compiler *c, int ci) {
        `class Object; B = Class.new; end` B, not Object::B */
     if (k >= 0 && k == comp_core_class(c, CORE_OBJECT)) break;
   }
-  if (depth == 1) return c->classes[ci].name; /* top-level: no qualification needed */
+  if (depth == 1) { if (chain != chain_buf) free(chain); return c->classes[ci].name; } /* top-level: no qualification needed */
   /* Built once and kept on the class. This used to answer out of a shared
      static buffer, so the name was only good until the NEXT call -- and a
      caller that took it, emitted an expression, and then wrote it into a
@@ -13429,20 +13437,34 @@ const char *class_ruby_name(Compiler *c, int ci) {
      wrong class in a TypeError, and made every `is_a?` compare its receiver
      against itself (#4133). The name is derived from immutable class data, so
      caching it is also less work. */
-  if (c->classes[ci].ruby_name_cache) return c->classes[ci].ruby_name_cache;
-  char buf[256];
-  buf[0] = '\0';
+  if (c->classes[ci].ruby_name_cache) { if (chain != chain_buf) free(chain); return c->classes[ci].ruby_name_cache; }
+  size_t total = 0;
+  int parts = 0;
   for (int i = depth - 1; i >= 0; i--) {
     const char *seg = elab_class_walk_name(c, chain[i]);
     if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
     else if (!seg) continue;
-    if (buf[0]) strncat(buf, "::", sizeof(buf) - strlen(buf) - 1);
-    strncat(buf, seg, sizeof(buf) - strlen(buf) - 1);
+    if (parts++) total += 2;
+    total += strlen(seg);
   }
-  c->classes[ci].ruby_name_cache = sp_xstrdup(buf);
+  char *buf = sp_xmalloc(total + 1);
+  char *wp = buf;
+  parts = 0;
+  for (int i = depth - 1; i >= 0; i--) {
+    const char *seg = elab_class_walk_name(c, chain[i]);
+    if (i == depth - 1 && i > 0 && c->classes[chain[i]].ruby_name_cache) seg = c->classes[chain[i]].ruby_name_cache;
+    else if (!seg) continue;
+    if (parts++) { memcpy(wp, "::", 2); wp += 2; }
+    size_t sl = strlen(seg);
+    memcpy(wp, seg, sl);
+    wp += sl;
+  }
+  *wp = '\0';
+  c->classes[ci].ruby_name_cache = buf;
   c->classes[ci].ruby_name_derived = 1;
   if (depth > 1 && (c->classes[chain[depth - 1]].ruby_name_cache || strstr(buf, "__")))
     comp_class_path_moved_at(ci);
+  if (chain != chain_buf) free(chain);
   return c->classes[ci].ruby_name_cache;
 }
 

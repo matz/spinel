@@ -1530,6 +1530,8 @@ typedef struct {
 } InclSubst;
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 int incl_self_ivar_call(const NodeTable *nt, int node);   /* `instance_variable_get(:@x)`, `_set` or `_defined?` on self, the name a literal: its accessor kind + 1 */
+int incl_const_path_ok(const char *name);   /* is name a valid Ruby constant path for incl_const_path_node? */
+int incl_const_path_node(NodeTable *nt, int like, const char *name);   /* `::A::B` for the Ruby path name, a new node like `like`; -1 for no path */
 const char *incl_self_ivar_call_name(const NodeTable *nt, int node);   /* ...and the ivar it names */
 void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst *is);   /* each such call of a hook's body, where self is the module: the module's accessor's */
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);

@@ -5235,12 +5235,13 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
   /* A callable forwarded to a name the enumerable driver serves
      (`xs.sort_by(&f)`) has no block body for the array emitters to splice:
      re-entered as an Array call, it found no emitter and raised
-     NoMethodError naming Array. The driver takes it, where it answers for
-     every value the receiver holds (cplan_driver_walks_recv). A literal
-     block the forward resolves to (a spliced caller's) is spliced. */
+     NoMethodError naming Array. The driver takes it: this arm is the
+     builtin container's, a class with an each of its own having its own arm,
+     and a nil callable answers the blockless form there. A literal block the
+     forward resolves to (a spliced caller's) is spliced. */
   int blk = nt_ref(nt, id, "block"), rfb = resolve_forwarded_block(c, blk);
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && (rfb < 0 || nt_kind(nt, rfb) == NK_BlockArgumentNode) &&
-      argc == 0 && poly_enum_op_for(name) && cplan_driver_walks_recv(c, id)) return 0;
+      argc == 0 && poly_enum_op_for(name)) return 0;
   enum {
     PRD_BLK_ANY  = 1 << 0, /* sort_by: block >= 0, any argc */
     PRD_BLK0     = 1 << 1, /* sort, min, max: block >= 0, argc == 0, !user */

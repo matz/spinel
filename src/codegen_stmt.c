@@ -23290,10 +23290,10 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                          tail_iter_receiver(c, id) < 0;
   /* A callable forwarded to an iterator on a boxed receiver goes to the
      enumerable driver, whose answer the statement form drops: `b ? a.sum(&b)
-     : 0` answered nil. The value form hands the driver's answer back, where
-     the plan has the driver answer the call (cplan_driver_walks_recv). */
+     : 0` answered nil. The value form hands the answer back, from the driver
+     or from the arm of a class with an each of its own. */
   int is_tail_fwd_proc = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
-                         iter_fwd_proc_to_driver(c, id) && cplan_driver_walks_recv(c, id);
+                         iter_fwd_proc_to_driver(c, id);
   if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc &&
       k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
       !call_breaks(c, id) &&

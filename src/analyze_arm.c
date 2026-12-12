@@ -14,8 +14,9 @@
    can ask with, the body's node types under that parameter type, keyed by
    (block, kind). The node types and the parameter's slot are put back as
    they were, so nothing the analysis recorded changes. --arm-check holds
-   these facts against the typing codegen runs (arm_body_infer), with no
-   reader yet: a missing fact or a type that differs is reported. */
+   these facts against the typing codegen runs, reporting missing facts
+   and differences.
+   A fold also depends on the local slots read by its body. */
 
 #include "analyze_internal.h"
 #include "repr.h"
@@ -216,13 +217,43 @@ const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {
   return NULL;
 }
 
-const ArmFact *fold_fact_find(const Compiler *c, int block, const FoldBinding *b) {
+/* The same binding can run inside different outer arms. Key on the
+   local slots the body reads in addition to the parameters we pin.
+   Resolve through the read's own scope, including for a nested block. */
+static TyKind arm_input(Compiler *c, int read) {
+  const char *name = nt_str(c->nt, read, "name");
+  LocalVar *lv = name ? scope_local(comp_scope_of(c, read), name) : NULL;
+  return lv ? lv->type : TY_UNKNOWN;
+}
+
+static int arm_inputs_match(Compiler *c, const ArmFact *f) {
+  for (int i = 0; i < f->ninputs; i++)
+    if (arm_input(c, f->inputs[i].read) != f->inputs[i].type) return 0;
+  return 1;
+}
+
+const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *b) {
   for (int i = 0; i < c->narm_facts; i++) {
     const ArmFact *f = &c->arm_facts[i];
     if (f->fold && f->block == block && f->kind == b->type[0] &&
-        f->second == b->type[1] && f->third == b->type[2]) return f;
+        f->second == b->type[1] && f->third == b->type[2] && arm_inputs_match(c, f)) return f;
   }
   return NULL;
+}
+
+static int record_iteration_site(Compiler *c, int id);
+
+/* Visit nested iterations under the active outer slots. When an
+   iteration records its own view, that view visits its body. Visiting
+   the same body here too would enumerate subsets of enclosing arms
+   that codegen can never see. Still visit the receiver and arguments. */
+static void record_nested(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 4096 || nt_kind(nt, n) == NK_DefNode) return;
+  int skip = nt_kind(nt, n) == NK_CallNode && record_iteration_site(c, n) ? nt_ref(nt, n, "block") : -1;
+  int child;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &child); )
+    if (child != skip) record_nested(c, child, depth + 1);
 }
 
 /* the fact for (block, kind), or with `extra` >= 0 the one for that node
@@ -265,6 +296,16 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     int n = i < len ? nodes[i] : bnodes[i - len];
     rsaved[i] = n < c->node_cap ? c->bop_inf[n] : NULL;
   }
+  ArmFact fact = { .block = key, .kind = kind, .n = len, .nodes = nodes, .types = types };
+  if (fold) {
+    int cap = 0;
+    for (int i = 0; i < len; i++) {
+      int n = nodes[i];
+      if (nt_kind(nt, n) != NK_LocalVariableReadNode) continue;
+      SP_VEC_ENSURE(fact.inputs, cap, fact.ninputs + 1, 4);
+      fact.inputs[fact.ninputs++] = (struct ArmInput){ n, arm_input(c, n) };
+    }
+  }
   if (lv) lv_set_storage_type(lv, kind);
   if (fold) {
     for (int i = 0; i < 3; i++)
@@ -274,7 +315,8 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   else for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
   if (extra >= 0) infer_type(c, extra);
   for (int i = 0; i < len; i++) types[i] = comp_ntype_settled(c, nodes[i]);
-  ArmFact fact = { .block = key, .kind = kind, .n = len, .nodes = nodes, .types = types };
+  if (extra < 0)
+    for (int j = 0; j < bn; j++) record_nested(c, bb[j], 0);
   if (fold) {
     fact.fold = 1;
     fact.second = fold->type[1];
@@ -306,13 +348,13 @@ static void arm_record(Compiler *c, int block, LocalVar *lv, TyKind kind) {
 
 /* Only a different binding needs a second set of node types. A probe
    that widens the accumulator needs the body under the wider type too. */
-static void record_fold(Compiler *c, int id, int block, int recv) {
+static int record_fold(Compiler *c, int id, int block, int recv) {
   const NodeTable *nt = c->nt;
   int arr = nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0
             ? an_indexed_each_source(nt, recv) : -1;
   int indexed = arr >= 0;
   Repr rr = repr_of(c, indexed ? arr : recv);
-  if (indexed && !ty_is_array(rr.as_ty)) return;
+  if (indexed && !ty_is_array(rr.as_ty)) return 0;
   /* A Hash walks its pairs and a boxed receiver or Enumerable walks
      its materialized Array (sp_poly_arr_recv). */
   TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
@@ -320,7 +362,7 @@ static void record_fold(Compiler *c, int id, int block, int recv) {
   if (!indexed && elem == TY_POLY && comp_is_nested_int_array_literal(c, recv)) elem = TY_INT_ARRAY;
   int body = nt_ref(nt, block, "body"), bn = 0, argc = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (!bn) return;
+  if (!bn) return 0;
   const int *args = nt_call_args(nt, id, &argc);
   int init = argc ? args[0] : -1;
   TyKind acc = fold_seed(c, id, block, init, bb[bn - 1], elem, indexed).acc;
@@ -335,6 +377,29 @@ static void record_fold(Compiler *c, int id, int block, int recv) {
       if (b.changed) arm_record_x(c, block, NULL, next, -1, &b);
     }
   }
+  return b.changed;
+}
+
+static int record_iteration_site(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int block = nt_ref(nt, id, "block");
+  if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || r < 0) return 0;
+  if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
+  if (is_sort_family(nm) || is_minmax_query(nm)) {
+    Repr rr = repr_of(c, r);
+    /* A Hash sorts its pairs. A boxed collection and a materialized
+       Range compare the elements of the Array they are walked as. */
+    TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
+                  ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
+                  ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
+    FoldBinding b = fold_binding(c, block, elem, elem, 0);
+    if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+    return b.changed;
+  }
+  return 0;
 }
 
 void an_arm_facts(Compiler *c) {
@@ -344,17 +409,7 @@ void an_arm_facts(Compiler *c) {
     int block = nt_ref(nt, id, "block");
     int r = nt_ref(nt, id, "receiver");
     if (!nm || block < 0 || r < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
-    if (is_reduce_alias(nm)) { record_fold(c, id, block, r); continue; }
-    if (is_sort_family(nm) || is_minmax_query(nm)) {
-      Repr rr = repr_of(c, r);
-      /* A Hash sorts its pairs. A boxed collection and a materialized
-         Range compare the elements of the Array they are walked as. */
-      TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
-                    ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
-                    ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
-      FoldBinding b = fold_binding(c, block, elem, elem, 0);
-      if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
-    }
+    record_iteration_site(c, id);
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;
     /* then / yield_self (codegen_call_object.c): the parameter typed by the

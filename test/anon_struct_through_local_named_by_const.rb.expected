@@ -1,0 +1,12 @@
+C
+"C"
+#<struct C v=1>
+nil
+E
+"E"
+#<struct E w=2>
+B::Context
+"B::Context"
+"B::Context"
+#<struct B::Context v=3>
+A::Context

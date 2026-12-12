@@ -9687,19 +9687,6 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *c
   return inside;
 }
 
-/* Is a registration of x one a `defined?(x)` may find pending? Any of the
-   name, unless the query is a top-level one, which looks in Object alone:
-   then only a registration Object owns, a receiverless call outside every
-   class body (`module A; autoload :X, ...; end` registers A::X). */
-static int engine_autoload_reaches(NodeTable *nt, const char *x, int top) {
-  for (int k = 0; x && k < nt->nautoloads; k++) {
-    int rn = nt->autoloads[k].node;
-    if (sp_streq(nt->autoloads[k].name, x) &&
-        (!top || (nt_ref(nt, rn, "receiver") < 0 && !engine_lexically_nested(nt, rn)))) return 1;
-  }
-  return 0;
-}
-
 /* Is a constant named `leaf` written nowhere in the program: no constant
    write, class or module of that name (as the leaf of any path), no
    const_set of it or of a name only the run time knows, no autoload of it? */
@@ -9721,7 +9708,6 @@ static int engine_leaf_unwritten(NodeTable *nt, const char *leaf, const EngineAb
     const char *set = ac > via ? vis_arg_name(nt, av[via]) : NULL;
     if (!set || sp_streq(set, leaf)) return 0;
   }
-  for (int k = 0; k < nt->nautoloads; k++) if (sp_streq(nt->autoloads[k].name, leaf)) return 0;
   return 1;
 }
 /* Is every writer of `x` a module, or a class with no superclass, whose
@@ -10041,9 +10027,6 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
      `require "ffi" unless defined?(FFI)` guard) is not the one it asks about. */
   int top = nt_kind(nt, e) == NK_DefinedNode && !engine_lexically_nested(nt, e) &&
             !engine_object_mixes_in(nt, ix);
-  /* (an autoload's name is defined while its registration is pending,
-     whatever the file defines: the run time answers) */
-  if (engine_autoload_reaches(nt, x, top)) return -1;
   /* `defined?(A::B)` where nothing in the program writes a B anywhere
      (engine_leaf_unwritten) and A is a plain module or class of the
      program's (engine_root_plain): nil, whatever the load order, since A
@@ -32199,6 +32182,28 @@ static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
   return 0;
 }
 
+/* An arm of a computed send (`recv.__send__(mid) { |a, b| }`) shares the
+   send's block with the other arms, which may be methods of the program
+   yielding several values. Rewritten for this arm's builtin (`then` yields
+   one), the block took one value at every arm, and the second value the
+   program's own method yielded was lost. Such an arm takes a copy of its
+   own first (dsend_arm_block); 1 when it did, and the rewrite waits for the
+   next round, which sees the copy. */
+static int bs_unshare_arm_block(Compiler *c, NodeTable *nt, int id, int blk) {
+  if (!nt_int(nt, id, "dyn_arm", 0)) return 0;
+  int shared = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, o) {
+    if (o != id && nt_ref(nt, o, "block") == blk) { shared = 1; break; }
+  }
+  if (!shared) return 0;
+  int base = nt->count;
+  int cp = dsend_arm_block(c, nt, blk, comp_scope_of(c, id));
+  if (cp == blk) return 0;
+  comp_stamp_nodes_from(c, base, id);
+  nt_node_set_ref(nt, id, "block", cp);
+  return 1;
+}
+
 /* A block given to a builtin iterator with a parameter list the typed
    emitters do not distribute: optionals (`|c, a = 10|`), posts (`|*r, c|`),
    or a rest a yielded pair or Array is spread across. The emitters bind the
@@ -32293,10 +32298,14 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     }
     if (m == 0) {
       /* no Enumerator passes its block keywords, whatever it yields */
-      if (has_kw && rt == TY_ENUMERATOR && bs_strip_keywords(c, blk, bp, pn)) changed = 1;
+      if (has_kw && rt == TY_ENUMERATOR) {
+        if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
+        if (bs_strip_keywords(c, blk, bp, pn)) changed = 1;
+      }
       continue;
     }
     if (has_kw) {
+      if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
       if (!bs_strip_keywords(c, blk, bp, pn)) continue;
       changed = 1;
       s.pre = nt_arr(nt, pn, "requireds", &s.P);
@@ -32346,6 +32355,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       if (s.O == 0 && s.Q == 0 && splat && !hash_pair && !dyn && rest_bound && !extras && !conv) continue; }
     if (plain && !dyn && !extras && !conv) continue;
     int dyn_conv = dyn == 2 && !via_enum && cplan_any_to_ary(c);
+    if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
 
     BsB b = { nt, 1, blk };
     int base = nt->count;
@@ -35613,7 +35623,9 @@ int desugar_struct_block_anonymous(Compiler *c) {
     int val = nt_ref(nt, id, "value");
     if (!class_def_is_record_call(nt, val)) continue;
     int blk = nt_ref(nt, val, "block");
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    /* a local's record class without a block is anonymous too: a constant
+       the local is written to later (`C = _ = Struct.new(:v)`) names it */
+    if ((blk < 0 || nt_kind(nt, blk) != NK_BlockNode) && k == NK_ConstantWriteNode) continue;
     if (k == NK_ConstantWriteNode && block_only_declares(nt, blk, hooks, &defnames)) continue;
     nt_node_set_int(nt, id, "class_new_anonymous", k == NK_ConstantWriteNode ? 1 : 2);
     changed = 1;

@@ -1,0 +1,7 @@
+{String => 1}
+{Integer => 2}
+{String => 3}
+{String => 4}
+{String => 5}
+{z: 6}
+[{a: 7}, {String => 8}]

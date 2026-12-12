@@ -2880,7 +2880,11 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (c->classes[k].is_native_class) return 0;
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
-      if (class_def_super(nt, c->classes[k].def_node) >= 0) return 0;
+      /* (a class below BasicObject lists its chain and BasicObject's own
+         methods, refl_object_methods_vis; an instance of one has no
+         #methods to answer) */
+      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
+          !(is_instance_method_list(name) && class_is_blank_slate(c, k))) return 0;
     }
   }
   return 1;
@@ -3717,8 +3721,6 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   return !ty_is_unknown_or_void(kt);
 }
 TyKind infer_call(Compiler *c, int id) {
-  int n; comp_autoloads(c, id, &n);
-  if (n) return TY_NIL;
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
      (desugar_builtin_scalar_calls' bx_big_call) */
@@ -11091,9 +11093,13 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
   int n = ks ? nk : c->nclasses, any = 0;
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;
+    /* (a class of its own reader or method of the name rules the list out
+       whether or not the census has seen it built yet: compute_instantiated
+       re-derives types while every class reads as not built, and a list
+       typed then stayed where the dispatch's arm answers the reader) */
     if (call_answers(c, id, k, name, 0, NULL)) return 0;
-    if (an_object_methods_listable(c, id, k, name)) any = 1;
+    if (c->classes[k].instantiated && an_object_methods_listable(c, id, k, name)) any = 1;
   }
   return any;
 }
@@ -11109,7 +11115,8 @@ const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, 
   const int *ks = poly_recv_classes(c, id, &nk);
   for (int i = 0, n = ks ? nk : c->nclasses; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k >= 0 && k < c->nclasses && c->classes[k].instantiated && call_answers(c, id, k, name, 0, NULL))
+    /* (built or not yet seen built: see an_poly_object_methods_listable) */
+    if (k >= 0 && k < c->nclasses && call_answers(c, id, k, name, 0, NULL))
       return NULL;
   }
   return cn;

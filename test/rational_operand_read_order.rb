@@ -1,3 +1,4 @@
+# spinel: int64
 # Kernel#Rational reads its two operands in order: when both readings
 # raise, the first operand's is the error
 def t

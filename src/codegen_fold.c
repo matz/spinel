@@ -6248,6 +6248,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             emit_indent(g_pre, g_indent);
             { Buf ib_; memset(&ib_, 0, sizeof ib_); emit_int_expr(c, es_argv[0], &ib_); buf_printf(g_pre, "sp_int _t%d = %s;\n", ts_es, ib_.p ? ib_.p : "0"); free(ib_.p); }
             emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid slice size\");\n", ts_es);
+            emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", rk_es, tres_es, rk_es);
             emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tres_es);
             emit_indent(g_pre, g_indent);
@@ -6341,6 +6343,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             Buf nb_ec; memset(&nb_ec, 0, sizeof nb_ec); emit_int_expr(c, ec_argv[0], &nb_ec);
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_int _t%d = %s;\n", tn_ec, nb_ec.p ? nb_ec.p : "0"); free(nb_ec.p);
+            emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tn_ec);
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", rk_ec, tres_ec, rk_ec);
             emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tres_ec);
@@ -6459,6 +6463,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
               Buf nb_wi; memset(&nb_wi, 0, sizeof nb_wi); emit_int_expr(c, ec_argv2[0], &nb_wi);
               emit_indent(g_pre, g_indent);
               buf_printf(g_pre, "sp_int _t%d = %s;\n", tn_wi, nb_wi.p ? nb_wi.p : "0"); free(nb_wi.p);
+              emit_indent(g_pre, g_indent);
+              buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tn_wi);
               Buf ob_wi; memset(&ob_wi, 0, sizeof ob_wi);
               if (wi_argc > 0 && wi_argv) emit_int_expr(c, wi_argv[0], &ob_wi);
               emit_indent(g_pre, g_indent);

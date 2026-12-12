@@ -8410,7 +8410,9 @@ static int lr_quiet_ahead(const NodeTable *nt, const int *par, int node, int top
    opened runs whole, where it is unconditional and the blocks around its statement surely run it (LrStmt.skip,
    unsure), while a conditional value edge (`&&`, `||`, `?:`, `&.`), a rescued-begin statement after one that may
    raise (prog_rescue_sure), or one behind a part of the statement that may raise (lr_quiet_ahead) marks its
-   versions as LR_MAY_IN (and its mixins with LrMixin.may). */
+   versions as LR_MAY_IN (and its mixins with LrMixin.may).
+   A class builder's block in a value (`p(Struct.new(:a) { def self.new(*a) = a }.new(1))`) is such a body: node is
+   then the write the builders' lowering left around the call in the value, its class's def_node (lr_builder_class). */
 static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   ElabRec *x = n->x;
   const NodeTable *nt = x->c->nt;
@@ -8470,6 +8472,9 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
       lr_nested_header(n->x, ch, q->e, q->may || cond);
     lr_nested_body(n, ch, q->e, q->may);
   }
+  /* a class builder's write in a value: its block is its class's body, placed so as a header's */
+  if ((k == NK_LocalVariableWriteNode || k == NK_ConstantWriteNode) && lr_builder_class(n->x->c, ch) >= 0)
+    lr_nested_body(n, ch, q->e, q->may);
   if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode ||
       k == NK_LambdaNode || k == NK_DefinedNode) return 0;
   /* q->may is a condition inside the statement (lr_record_stmt starts the

@@ -125,10 +125,13 @@ value (`z = [(class K; def m = 1; end; 0)]`, an argument, a multiple
 assignment's value, a hash value, a parenthesised value) with no block,
 lambda, def, `defined?` or `begin` between it and its statement
 (`lr_nested_up_to`; a condition, a rescue modifier or a safe navigation
-between makes its versions may) is placed at that statement: its forms are
-recorded as a top-level body's are, ordered against the calls the statement
-holds by `lr_run_order`, up to the first statement that is a `raise` or may
-jump out of the body (`lr_nested_body`). One ahead of a call on a path that
+between makes its versions may) is placed at that statement, and so is a
+class builder's block in a value (`p(Struct.new(:a) { def self.z = 1 }.z)`),
+which the builders' lowering writes to a local where the call stood
+(`desugar_inline_struct_blocks`, its nodes `NT_PF_NODE_IN_PLACE`): its forms
+are recorded as a top-level body's are, ordered against the calls the
+statement holds by `lr_run_order`, up to the first statement that is a
+`raise` or may jump out of the body (`lr_nested_body`). One ahead of a call on a path that
 may not run (`(class K; def self.m = 1; self; end if c)&.m`) may have run
 there, and one after it in a statement that runs again has run on its last
 run (`lr_last_before`). Each
@@ -156,12 +159,12 @@ defs of its own versions, so the holds close over the names they reach in one
 worklist (`lr_nested_hold_close`); the record is then made again with the held
 bodies unplaced, and asked once more (`lr_nested_hold`). A class body that is no
 statement of the load phase otherwise (in a lambda, in a block kept to run
-later, a class builder's block in an expression, a body behind a condition,
-a body held) is its class's body all the same: its public defs are versions
-of the body around it, and its other definitions (and the forms of a placed
-body past a `raise` or a jump) are recorded after the placed bodies,
-`unplaced`, so the registrations apply them but no query at a point sees
-them (`lr_record_unplaced`, `lr_body_defs`).
+later, a class builder's block in a method body, a body held) is its class's
+body all the same: its public defs are versions of the body around it, and
+its other definitions (and the forms of a placed body past a `raise` or a
+jump) are recorded after the placed bodies, `unplaced`, so the registrations
+apply them but no query at a point sees them (`lr_record_unplaced`,
+`lr_body_defs`).
 
 Some answers wait for the whole record. A file in a region after region 0
 is walked after everything the entry does, so the answers recorded on the

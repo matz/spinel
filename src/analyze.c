@@ -55616,6 +55616,22 @@ static void an_phase_value_types(Compiler *c) {
         TyKind rt = comp_ntype(c, recv);
         if (ty_is_object(rt)) { int q = ty_object_class(rt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
       }
+      /* inspect on a class with an instance_variables_to_inspect runs the
+         generated walk, which roots the object it is given: the class has the
+         pointer layout */
+      if (nm && is_inspect_name(nm)) {
+        int q = -1;
+        if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
+          TyKind rt = comp_ntype(c, recv);
+          if (ty_is_object(rt)) q = ty_object_class(rt);
+        } else {
+          Scope *s = comp_scope_of(c, id);
+          if (s && !s->is_cmethod) q = s->class_id;
+        }
+        if (q >= 0 && q < c->nclasses && c->classes[q].is_value_type &&
+            cplan_implied_target(c, id, recv, q, "instance_variables_to_inspect", 0, NULL) >= 0)
+          c->classes[q].is_value_type = 0;
+      }
       /* `method(:foo)` with no receiver captures `self`; a bound Method needs a
          stable heap pointer, so the enclosing class can't be a value type. */
       if (nm && sp_streq(nm, "method") && recv < 0) {

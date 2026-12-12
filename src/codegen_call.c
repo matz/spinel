@@ -1770,6 +1770,19 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
 static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
+/* A count arm of a generic splat entry can be a new call made during
+   emission. Never use the original site's answer for another signature.
+   Keep the old query only for a shape the analysis could not record. */
+TyKind builtin_arm_result(Compiler *c, int id, int omit_block) {
+  TyKind t = omit_block ? TY_UNKNOWN : cplan_builtin_result(c, id);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = an_builtin_answer_form(c, id, omit_block);
+  if (omit_block && t == TY_UNKNOWN) t = an_builtin_answer_form(c, id, 0);
+  an_pure_read_end();
+  return t;
+}
+
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
@@ -1778,7 +1791,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   /* this may run inside another call's re-emission (an argument's call) */
   int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
   g_io_skip_reopen = 1; g_io_skip_node = id;
-  TyKind bt = an_builtin_answer(c, id);
+  TyKind bt = builtin_arm_result(c, id, 0);
   Repr cr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   int ct_h = cr.kind != RK_BOXED && nh;
@@ -10635,7 +10648,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      builtin. What the emission hoists is captured, for the arm. */
   BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0, root_mi, 0 };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
-     emitters take the call without one (an_builtin_answer asks the same) */
+     emitters take the call without one (the plan records the same form) */
   int dblk = nt_ref(nt, id, "block");
   int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
@@ -10773,33 +10786,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;
   }
-  TyKind bt = (c->poly_builtin_ty && id < c->node_cap && !g_arm.count_arm && !omit_block)
-                ? c->poly_builtin_ty[id] : TY_UNKNOWN;
-  /* `to_s` / `inspect` answer a String on every builtin receiver, with or
-     without an argument (Integer#to_s(base)); the analysis types them by the
-     object protocol and never records the builtin answer. */
-  if (bt == TY_UNKNOWN && argc <= 1 && (is_text_conversion(name)))
-    bt = TY_STRING;
-  /* respond_to? is every value's: a class overriding it gets an arm, and
-     any other value the answer the program would give without the override */
-  if (bt == TY_UNKNOWN && argc >= 1 && argc <= 2 && sp_streq(name, "respond_to?")) bt = TY_BOOL;
-  if (bt == TY_UNKNOWN && omit_block) {
-    int fb1 = nt_ref(nt, id, "block");
-    nt_node_set_ref((NodeTable *)nt, id, "block", -1);
-    bt = an_builtin_answer(c, id);
-    nt_node_set_ref((NodeTable *)nt, id, "block", fb1);
-  }
-  if (bt == TY_UNKNOWN) bt = an_builtin_answer(c, id);
-  /* a then's answer is its block's value, the Array its tail is typed as
-     now, which the answer recorded for the arm may not be: under
-     --int-overflow=promote a dispatched call's Integer comes back boxed, and
-     a map of it builds a boxed Array (emit_tap_then_expr's slot is this) */
-  if (is_then_alias(name) && argc == 0 && ty_is_array(bt)) {
-    int blk = nt_ref(nt, id, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, bn = 0;
-    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    TyKind tt = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_UNKNOWN;
-    if (ty_is_array(tt)) bt = tt;
-  }
+  TyKind bt = cplan_builtin_default(c, id, name, argc, omit_block, g_arm.count_arm);
+  if (bt == TY_UNKNOWN) bt = builtin_arm_result(c, id, omit_block);
   /* a reflective read of a String ivar beside a user arm
      answers the slot's box, a shared String's handle's, boxed as it is
      (its bytes boxed anew are another String) */
@@ -29639,7 +29627,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* The Hash's answer, where the call is typed boxed (the default arm of
          a dispatch a program class's own method opened, `l&.slice` beside a
          user `slice`): the Hash emitters answer their own type, boxed here */
-      TyKind hft = repr_of(c, id).kind == RK_BOXED ? an_builtin_answer(c, id) : TY_POLY;
+      TyKind hft = repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_POLY;
       int hbox = hft != TY_POLY && hft != TY_UNKNOWN && hft != TY_VOID;
       int sv_ppb = g_pp_hash_boxes; g_pp_hash_boxes = hbox;
       Buf hcb; memset(&hcb, 0, sizeof hcb);
@@ -34124,7 +34112,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     }
   }
   else {
-    t = an_builtin_answer(c, id);
+    t = builtin_arm_result(c, id, 0);
     int slot = view_bind_temp(recv, tb);
     int va = view_push_arm(id, g_prbd_skip, 1);
     int vw = !ty_is_untyped(t) ? view_push(c, id, t) : -1;
@@ -34936,7 +34924,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed */
-      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_builtin_answer(c, id) : TY_UNKNOWN;
+      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);
         Buf nb; memset(&nb, 0, sizeof nb);

@@ -619,6 +619,13 @@ int cplan_builtin_hash_positionals(Compiler *c, int id, const char *cls, const c
    every element is `key:` or spreads nothing; -1 where a key or a `**`
    operand is the run time's (`k => v`, `**h`). */
 int cplan_hash_holds_key_past(Compiler *c, int h, const char *key);
+/* Results of the builtin side of a call that also reaches program
+   methods. Analysis records the unjoined answers before codegen. A view
+   with a different signature cannot use the original call's result. */
+void cplan_record_builtin(Compiler *c, int id, TyKind rt, TyKind answer, TyKind bare, TyKind hash);
+TyKind cplan_builtin_result(Compiler *c, int id);
+TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm);
+
 /* Match the builtin row at the supplied receiver family's emission stage.
    A negative stage accepts any stage and only unguarded rows. When argcp
    is supplied, it receives the call's operand count when the family has rows. */

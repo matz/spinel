@@ -511,7 +511,7 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
   }
   return 1;
 }
-TyKind an_builtin_answer(Compiler *c, int id) {
+TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
   an_builtin_only = 1;
@@ -520,7 +520,7 @@ TyKind an_builtin_answer(Compiler *c, int id) {
      (`def take(*a, &b) = to_a.take(*a, &b)`): the builtin's answer is the
      call's without it, which the rows know */
   TyKind t;
-  if (an_block_unused_by_builtin(c, id)) {
+  if (omit_block || an_block_unused_by_builtin(c, id)) {
     NodeTable *nt = (NodeTable *)c->nt;
     int blk = nt_ref(nt, id, "block");
     nt_node_set_ref(nt, id, "block", -1);
@@ -530,6 +530,57 @@ TyKind an_builtin_answer(Compiler *c, int id) {
   an_builtin_only = was;
   an_bo_recv = was_recv;
   return t;
+}
+
+TyKind an_builtin_answer(Compiler *c, int id) {
+  return an_builtin_answer_form(c, id, 0);
+}
+
+/* A typed IO's builtin arm runs without the program's reopening.
+   As in infer_type, arguments see their own reopenings. */
+static TyKind io_builtin_answer(Compiler *c, int id) {
+  int skip = g_io_skip_reopen, node = g_io_skip_node;
+  g_io_skip_reopen = 1;
+  g_io_skip_node = id;
+  TyKind result = an_builtin_answer(c, id);
+  g_io_skip_reopen = skip;
+  g_io_skip_node = node;
+  return result;
+}
+
+/* Only the dispatch arms that can ask for a separate builtin answer.
+   Preserve the original poly result (which can join several arities).
+   As for a per-yield result, ask with a face for a concrete Hash arm. */
+void an_builtin_arm_facts(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || id >= c->node_cap) continue;
+    TyKind rt = comp_ntype(c, recv);
+    int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
+    if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
+        !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
+    if (!hash_face && rt != TY_IO && !an_user_defines_or_reads(c, name) &&
+        !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
+    an_pure_read_begin();
+    TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);
+    TyKind bare = answer, hash = TY_UNKNOWN;
+    if (nt_ref(nt, id, "block") >= 0 && !an_block_unused_by_builtin(c, id))
+      bare = an_builtin_answer_form(c, id, 1);
+    if (hash_face) {
+      /* Both the call plan (the settled receiver) and inference (its
+         face) must see the Hash, including for arity refusals. */
+      TyKind saved = comp_ntype_settled(c, recv);
+      comp_set_ntype(c, recv, TY_POLY_POLY_HASH);
+      an_face_push(recv, TY_POLY_POLY_HASH);
+      hash = an_builtin_answer(c, id);
+      an_face_pop();
+      comp_set_ntype(c, recv, saved);
+    }
+    an_pure_read_end();
+    cplan_record_builtin(c, id, rt, answer, bare, hash);
+  }
 }
 
 /* What call `id`, on a chain from a yield, answers at a site whose receiver
@@ -11838,10 +11889,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
        two answer different types */
     if (emi >= 0 && rt == TY_IO && io_reopen_leaves_builtin(c, id, name)) {
       TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
-      int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
-      g_io_skip_reopen = 1; g_io_skip_node = id;
-      TyKind bt = an_builtin_answer(c, id);
-      g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
+      TyKind bt = io_builtin_answer(c, id);
       if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
       return ur;
     }

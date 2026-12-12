@@ -32182,6 +32182,28 @@ static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
   return 0;
 }
 
+/* An arm of a computed send (`recv.__send__(mid) { |a, b| }`) shares the
+   send's block with the other arms, which may be methods of the program
+   yielding several values. Rewritten for this arm's builtin (`then` yields
+   one), the block took one value at every arm, and the second value the
+   program's own method yielded was lost. Such an arm takes a copy of its
+   own first (dsend_arm_block); 1 when it did, and the rewrite waits for the
+   next round, which sees the copy. */
+static int bs_unshare_arm_block(Compiler *c, NodeTable *nt, int id, int blk) {
+  if (!nt_int(nt, id, "dyn_arm", 0)) return 0;
+  int shared = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, o) {
+    if (o != id && nt_ref(nt, o, "block") == blk) { shared = 1; break; }
+  }
+  if (!shared) return 0;
+  int base = nt->count;
+  int cp = dsend_arm_block(c, nt, blk, comp_scope_of(c, id));
+  if (cp == blk) return 0;
+  comp_stamp_nodes_from(c, base, id);
+  nt_node_set_ref(nt, id, "block", cp);
+  return 1;
+}
+
 /* A block given to a builtin iterator with a parameter list the typed
    emitters do not distribute: optionals (`|c, a = 10|`), posts (`|*r, c|`),
    or a rest a yielded pair or Array is spread across. The emitters bind the
@@ -32276,10 +32298,14 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     }
     if (m == 0) {
       /* no Enumerator passes its block keywords, whatever it yields */
-      if (has_kw && rt == TY_ENUMERATOR && bs_strip_keywords(c, blk, bp, pn)) changed = 1;
+      if (has_kw && rt == TY_ENUMERATOR) {
+        if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
+        if (bs_strip_keywords(c, blk, bp, pn)) changed = 1;
+      }
       continue;
     }
     if (has_kw) {
+      if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
       if (!bs_strip_keywords(c, blk, bp, pn)) continue;
       changed = 1;
       s.pre = nt_arr(nt, pn, "requireds", &s.P);
@@ -32329,6 +32355,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       if (s.O == 0 && s.Q == 0 && splat && !hash_pair && !dyn && rest_bound && !extras && !conv) continue; }
     if (plain && !dyn && !extras && !conv) continue;
     int dyn_conv = dyn == 2 && !via_enum && cplan_any_to_ary(c);
+    if (bs_unshare_arm_block(c, nt, id, blk)) { changed = 1; continue; }
 
     BsB b = { nt, 1, blk };
     int base = nt->count;

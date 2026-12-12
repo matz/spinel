@@ -27391,7 +27391,9 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   if (md.has_bang && (!lr_bang_untouched(c, p) ||
                       md_has_pending_body_mutator(c, "!", NULL, p, NULL)))
     return -1;
-  const char *tname = tcls >= 0 ? c->classes[tcls].name
+  /* (its Ruby name, `Support::Table`, whose leaf the headers spell: not
+     the C stem a namespaced class has, `Table_qcp4`) */
+  const char *tname = tcls >= 0 ? class_ruby_name(c, tcls)
                     : tbc ? tbc->name : NULL;
   if (md_has_pending_body_mutator(c, md.method, md.pred, p, tname)) return -1;
   int ans = -1;

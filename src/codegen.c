@@ -23034,6 +23034,12 @@ static int rbs_internal_name(const char *name) {
     if (strncmp(name, pre[i], strlen(pre[i])) == 0) return 1;
   return 0;
 }
+/* A method --emit-rbs leaves out: one the compiler made for itself, by its
+   prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
+   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`). */
+static int rbs_left_out(Compiler *c, const char *name) {
+  return rbs_internal_name(name) || name_is_synth_method(c, name);
+}
 /* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
    identifier in ASCII letters only, so such a method name is written quoted,
    `def `café`:`, and such an ivar, which RBS cannot quote, is left out. */
@@ -23077,7 +23083,7 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s->class_id != ci || !!s->is_cmethod != !!cmeth || done[si]) continue;
-    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_internal_name(s->name)) continue;
+    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, s->name)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
     rbs_def_prefix(&pre, cmeth, s->name);
@@ -23095,13 +23101,13 @@ static char *build_rbs_text(Compiler *c) {
   int has_top = 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id < 0 && s->name && *s->name && !rbs_internal_name(s->name)) { has_top = 1; break; }
+    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name)) { has_top = 1; break; }
   }
   if (has_top) {
     buf_puts(&b, "class Object\n");
     for (int si = 1; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && s->name && *s->name && !rbs_internal_name(s->name) && !done[si]) {
+      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name) && !done[si]) {
         done[si] = 1;
         Buf pre; memset(&pre, 0, sizeof pre);
         rbs_def_prefix(&pre, 0, s->name);

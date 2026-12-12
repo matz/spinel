@@ -510,9 +510,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
   const char *kl = class_leaf_name(c->classes[k].name);
   if (kl != c->classes[k].name && program_writes_const_in(c, kl, nm)) return 0;
   if (program_places_const_dynamically(c, nm)) return 0;
-  /* an autoload registers the name (the parser turns the call into a
-     require, so no call node is left), and an ffi_const defines it */
-  for (int i = 0; i < nt->nautoloads; i++) if (sp_streq(nt->autoloads[i].name, nm)) return 0;
+  /* an ffi_const defines it */
   for (int i = 0; i < c->n_ffi_consts; i++) if (sp_streq(c->ffi_consts[i].name, nm)) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
@@ -2668,9 +2666,14 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_is_const_ref_kind(k) ? const_key_at(c, node) : NULL;
   if (!nm || class_recv_static_ci(c, node) >= 0 || is_builtin_class_name(nm) || resolve_class_alias_chain(c, nm)) return 0;
+  /* the record knows the constant by the leaf the program wrote: a slot key
+     the record gave a value constant whose leaf another constant also
+     names (`B::Context` beside a class A::Context, keyed B__Context) is no
+     name it holds */
+  const char *leaf = const_key_differs(c, node) && nt_str(nt, node, "name") ? nt_str(nt, node, "name") : nm;
   const LrDef *d = NULL;
   if (k == NK_ConstantReadNode)
-    return elab_const_at(c, node, nm, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+    return elab_const_at(c, node, leaf, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
            const_write_holds_value(nt, d->node);
   /* `M::X` (or `::X`): the write must be the constant of the class or
      module the parent names (Object's for `::X`) where the read stands, as
@@ -2678,7 +2681,7 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   int par = nt_ref(nt, node, "parent");
   int owner = par < 0 ? -1 : class_recv_static_ci(c, par);
   if (par >= 0 && owner < 0) return 0;
-  return elab_const_own_at(c, owner, nm, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+  return elab_const_own_at(c, owner, leaf, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
          const_write_holds_value(nt, d->node);
 }
 
@@ -7136,6 +7139,10 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
         if (ss && ss->is_cmethod && ss->class_id >= 0) k = ss->class_id;
         else if (recv < 0) { int cb = self_class_body(c, node); k = cb >= 0 && cb < c->nclasses && c->classes[cb].name ? cb : -1; }
       }
+      /* `@k.instance_method(:m)` on an ivar holding one class: that class's instance method, as `@k.method`
+         takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
+      if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
+        k = class_ivar_static_ci(c, recv);
       goto found;
     }
   }
@@ -7263,6 +7270,19 @@ const char *class_value_instance_method_sym(Compiler *c, int node) {
   if (rt == TY_POLY || (rt == TY_CLASS && class_recv_is_dynamic(c, recv))) return sym;
   int ci = rt == TY_CLASS ? class_recv_static_ci(c, recv) : -1;
   return ci >= 0 && !is_builtin_reopen(c->classes[ci].name) ? sym : NULL;
+}
+
+/* The method `recv.instance_method(:sym)` (call id, its receiver boxed) captures when the receiver holds the Class
+   object of k itself, or -1 where k has no such method or the receiver cannot hold k (emit_boxed_class_instance_method's
+   case for k, and the targets a bind of the capture may meet, bind_call_held_targets). A class or module the value
+   only inherits from, which poly_cls_value_reaches also counts, takes no case: the switch keys on the class the value
+   is. Where the receiver's class facts are bounded they say which Class objects it holds. */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml) {
+  if (k < 0 || k >= c->nclasses || !sym || !poly_cls_value_reaches(c, id, k)) return -1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+  if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_has(cs, k + c->cls_fact_ncls)) return -1;
+  return call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, ml);
 }
 
 /* The instance method that class `ci` binds for such a bind_call, or -1 when

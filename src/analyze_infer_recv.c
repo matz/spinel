@@ -1020,7 +1020,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
           TyKind bt = infer_type(c, rbb[rbn - 1]);
-          if (ty_is_numeric(bt)) it = ty_unify(it, bt);
+          if (ty_is_numeric(bt)) it = fold_accumulator_type(it, bt);
           /* A boxed block result (a poly element mixing into the fold, as
              on a user Enumerable's materialized element array) cannot be
              narrowed back to the seed's type without truncating: an int

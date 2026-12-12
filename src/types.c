@@ -992,6 +992,16 @@ TyKind ty_unify(TyKind a, TyKind b) {
   return TY_POLY;
 }
 
+/* A fold passes the seed, then the previous block result. An object
+   returned by the block can be a nullable element, even when it has
+   the seed's class. Keep the boxed parameter and slot in agreement. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value) {
+  if (seed == TY_NIL || value == TY_POLY || ty_is_object(value) ||
+      value == TY_RATIONAL || value == TY_COMPLEX) return TY_POLY;
+  if (ty_is_numeric(value) || ty_is_object(seed)) return ty_unify(seed, value);
+  return seed;
+}
+
 /* Numeric operands of an arithmetic operation promote to the wider type
    (float > bigint > int). A block accumulator instead takes successive
    Ruby values, so its slot uses ty_unify. */

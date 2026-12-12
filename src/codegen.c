@@ -24334,7 +24334,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (gp < 0 || !nt_is_module_body_kind(nt_kind(nt, gp)) || nt_ref(nt, gp, "body") != p) continue;
     if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
         nt_str(nt, id, "alias_absent")) continue;
-    if (dk == 2 && (c->nautoloads > 0 || nt_int(nt, id, "mixin_class_arg", 0) ||
+    if (dk == 2 && (nt_int(nt, id, "mixin_class_arg", 0) ||
                     nt_int(nt, id, "mixin_const_later", 0))) continue;
     int ci = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
     if (nt_kind(nt, gp) == NK_SingletonClassNode) {
@@ -29374,13 +29374,6 @@ static void emit_file_top_decls(Compiler *c, Buf *b) {
   for (int f = 1; f < n; f++)
     if (has[f]) buf_printf(b, "static int sp_loaded_%d;\n%svoid sp_file_%d_top(void);\n", f, file_top_storage(), f);
   emit_class_presence_decls(c, b);
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (!a->first) continue;
-    int slot = a->slot;
-    buf_printf(b, "static int sp_auto_%d_registered;\nstatic int *sp_auto_%d_loaded;\n"
-                  "static void (*sp_auto_%d_top)(void);\nstatic const char *sp_auto_%d_feature;\n", slot, slot, slot, slot);
-  }
   emit_required_table(c, b, has);
   free(has);
 }

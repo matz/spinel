@@ -20857,6 +20857,14 @@ int block_sites(Compiler *c, int si, const int **sites) {
   return bsi_len[si];
 }
 
+/* The calls handing on this method's block, from block_reach's index. */
+int block_forward_sites(int si, const int **sites) {
+  *sites = NULL;
+  if (!bsi_fstart || si < 0 || si >= bsi_ns || !bsi_flen[si]) return 0;
+  *sites = bsi_fnode + bsi_fstart[si];
+  return bsi_flen[si];
+}
+
 /* The arguments site `site` of scope `si` binds the block of `call` (the
    call that passes it) with. A site that is the method's whole body and
    hands on exactly the method's own parameters -- `def run(*a, &b) =
@@ -26234,10 +26242,7 @@ static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
   if (seed == TY_POLY) return seed;
   int tail = ic_block_value(c->nt, block);
   TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
-  if (value == TY_POLY || ty_is_object(value) || value == TY_RATIONAL ||
-      value == TY_COMPLEX || value == TY_BIGINT) return TY_POLY;
-  if (ty_is_numeric(seed) && ty_is_numeric(value)) return ty_unify(seed, value);
-  return seed;
+  return fold_accumulator_type(seed, value);
 }
 
 /* infer_block_params's per-call arms for the Enumerable family's blocks:
@@ -30087,6 +30092,16 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
   for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  /* A call site bound to a type clone (`ts_site`) runs that copy under its
+     clone name (`name#ts<k>`), so mark the copy by scope: a dynamic-send arm
+     (`dyn_arm`) skips `cr_count_name` and earlier reachability passes run
+     before `g_cr_typed` is set, leaving the copy unemitted while the call
+     site invokes it. */
+  if (k0 == NK_CallNode && id < c->ts_site_cap && c->ts_site[id] > 0) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", c->ts_site[id] - 1);
+    cr_add_name(out, n, cap, mark);
+  }
   if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
   for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
   if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap);

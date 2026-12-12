@@ -243,6 +243,8 @@ TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
    emitters, so the two can never disagree about which fold is emitted. */
 int fold_seed_typed(TyKind seed, TyKind elem);
 TyKind fold_sum_type(TyKind seed, TyKind elem, int promote);
+/* Shared type for a block fold's accumulator binding and result slot. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value);
 /* The seed kind a fold decides by, from the kind already resolved for the node
    and the node's own type name. An empty `[]` or `{}` literal resolves to
    TY_UNKNOWN so that a later push can narrow it, and TY_UNKNOWN is the one

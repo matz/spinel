@@ -16923,6 +16923,23 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
+  /* A class below BasicObject (`class B < BasicObject`): BasicObject's own
+     methods, and the program's reopening of it, follow the chain, and no
+     Object or Kernel method is among them. */
+  if (class_is_blank_slate(c, cid)) {
+    int bo = comp_core_class(c, CORE_BASIC_OBJECT), in_chain = 0;
+    for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
+      if (k == bo) in_chain = 1;
+    if (bo >= 0 && !in_chain) refl_own_instance_methods(c, bo, pub, prot, priv, 1, r);
+    ReflCoreCtx bx = { r, pub, priv };
+    core_own_methods_each("BasicObject", 11, refl_note_core_public, &bx);
+    if (class_mixes_in(c, cid, elab_module_named(c, "Enumerable"), 0))
+      core_own_methods_each("Enumerable", 10, refl_note_core_public, &bx);
+    if (class_is_comparable(c, cid))
+      core_own_methods_each("Comparable", 10, refl_note_core_public, &bx);
+    mtab_build_leave(c);
+    return;
+  }
   /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
      defs among them, which the chain does not reach) */
   if (priv || !pub) {
@@ -19601,7 +19618,9 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR",
-    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD",
+    /* (an UnboundMethod shares the id, marked by sp_bm_set_unbound, and has
+       no rows: it lacks Method's receiver, unbind and curry) */
+    "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && !((sp_BoundMethod *)_t%d.v.p)->unbound",
     "_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX",
@@ -24830,8 +24849,7 @@ int operand_is_held_read(Compiler *c, int id) {
    variable or a global? A write to one does, and so can anything that runs
    Ruby code the subtree does not show -- a user method, a yield, a super.
    A call that runs none (order_call_runs_no_code) cannot, recursively;
-   every other call counts, conservatively, and so does a constant read that
-   autoloads. */
+   every other call counts, conservatively. */
 int node_may_reassign_state(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -24846,8 +24864,6 @@ int node_may_reassign_state(Compiler *c, int id) {
     mtab_pop(c, mt_was);
     if (runs_code) return 1;
   }
-  /* a constant read that autoloads runs a file, which may assign any of them */
-  if (nt_kind_is_constant(k) && an_const_read_effect(c, id).autoload) return 1;
   return -1;
 }
 int subtree_may_reassign_state(Compiler *c, int id) {
@@ -28427,7 +28443,6 @@ void emit_call(Compiler *c, int id, Buf *b) {
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;
-  if (emit_autoload_register(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;
   if (emit_const_class_call_wrap(c, id, b, emit_call)) return;
@@ -31793,8 +31808,19 @@ int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
     const char *nm = nt_str(nt, cid, "name");
     if (!nm || (!sp_streq(nm, "instance_method") && !sp_streq(nm, "public_instance_method"))) continue;
     int mi = method_obj_target_mi(c, cid);
-    if (mi < 0) continue;
-    int h = cplan_method_held(c, mi, cid, to);
+    int h = 0;
+    if (mi >= 0) h = cplan_method_held(c, mi, cid, to);
+    else {
+      /* (a boxed receiver's capture, emit_boxed_class_instance_method: the method of each class it may hold) */
+      int recv = nt_ref(nt, cid, "receiver");
+      const char *sym = method_sym_arg(c, cid);
+      if (recv < 0 || !sym || comp_ntype(c, recv) != TY_POLY || !sp_streq(nm, "instance_method")) continue;
+      for (int k = 0; k < c->nclasses && h < (int)(sizeof to / sizeof to[0]); k++) {
+        if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
+        int t = boxed_class_instance_method_target(c, cid, k, sym, NULL);
+        if (t >= 0 && !comp_scope_copied_away(c, t)) to[h++] = t;
+      }
+    }
     for (int i = 0; i < h; i++) {
       int t = to[i];
       if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry) continue;

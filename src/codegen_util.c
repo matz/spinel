@@ -814,7 +814,7 @@ int  g_indent = 0;
    them. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
-  Compiler *c = (Compiler *)ud;
+  (void)ud;
   if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_CallNode || k == NK_ArrayNode ||
@@ -824,9 +824,6 @@ static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth,
       k == NK_LambdaNode || k == NK_SuperNode ||
       k == NK_ForwardingSuperNode || k == NK_YieldNode)
     return NT_WALK_STOP;
-  /* A constant read that autoloads runs its file, which allocates; a path's
-     parent is asked below, with the node's other children. */
-  if (nt_kind_is_constant(k) && an_const_read_effect(c, id).autoload) return NT_WALK_STOP;
   /* Prism reads the match globals as plain globals as often as not. */
   if (k == NK_GlobalVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");
@@ -1010,7 +1007,7 @@ static int node_has_side_effect(Compiler *c, int id) {
   if (k == NK_NONE) return 0;
   if (view_const_read_done(c, id)) return 0;
   ConstReadEffect ce = an_const_read_effect(c, id);
-  if (ce.autoload || ce.class_presence) return 1;
+  if (ce.class_presence) return 1;
   if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
   if (nt_is_super_kind(k) ||
       k == NK_YieldNode || nt_is_write_kind(k))
@@ -3782,15 +3779,6 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
 }
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
-  if (ce.autoload) {
-    char nm[256]; const_read_name(c, id, nm, sizeof nm);
-    buf_puts(b, "((");
-    if (ce.class_presence) buf_printf(b, "sp_class_present_%d ? (void)0 : ", ce.class_presence - 1);
-    else if (ce.presence) buf_printf(b, "cst_%s__set ? (void)0 : ", ce.presence->name);
-    buf_printf(b, "sp_auto_%d_registered ? (void)sp_Kernel_require(sp_auto_%d_feature, sp_auto_%d_loaded, sp_auto_%d_top)"
-                  " : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ",
-               ce.autoload, ce.autoload, ce.autoload, ce.autoload, nm);
-  }
   if (ce.class_presence) {
     char nm[256]; const_read_name(c, id, nm, sizeof nm);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
@@ -3816,21 +3804,6 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
   const_read_name(c, id, nm, sizeof nm);
   buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", lv->name, nm);
 }
-/* defined? evaluates the parents of a scoped path, not its leaf: a registration
-   there runs its file, without the NameError an unset parent's read raises.
-   Opens a comma expression the caller closes; 0 when no parent runs a file. */
-int emit_const_autoload_run(Compiler *c, int id, Buf *b) {
-  if (!nt_kind_is_constant(nt_kind(c->nt, id))) return 0;
-  int n = nt_kind(c->nt, id) == NK_ConstantPathNode ? emit_const_autoload_run(c, nt_ref(c->nt, id, "parent"), b) : 0;
-  ConstReadEffect ce = an_const_read_effect(c, id);
-  if (!ce.autoload) return n;
-  buf_puts(b, n ? "" : "(");
-  if (ce.class_presence) buf_printf(b, "sp_class_present_%d ? (void)0 : ", ce.class_presence - 1);
-  else if (ce.presence) buf_printf(b, "cst_%s__set ? (void)0 : ", ce.presence->name);
-  buf_printf(b, "sp_auto_%d_registered ? (void)sp_Kernel_require(sp_auto_%d_feature, sp_auto_%d_loaded, sp_auto_%d_top) : (void)0, ",
-             ce.autoload, ce.autoload, ce.autoload, ce.autoload);
-  return 1;
-}
 void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (view_const_read_done(c, id)) return;
   ConstReadEffect ce = an_const_read_effect(c, id);
@@ -3840,7 +3813,6 @@ void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
 static void emit_const_read_close_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   if (ce.presence) buf_puts(b, const_recv_held(c, id) >= 0 ? "; })" : ")");
   if (ce.class_presence) buf_puts(b, ")");
-  if (ce.autoload) buf_puts(b, ")");
 }
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b) {
   if (view_const_read_done(c, id)) return;
@@ -4092,7 +4064,7 @@ static int const_lit_read(Compiler *c, const LocalVar *lv) {
 }
 void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *key, int slot, int own, Buf *b) {
   int lit = slot ? -1 : const_lit_read(c, lv);
-  if (!const_has_flag(lv) && !an_const_read_effect(c, id).autoload) {
+  if (!const_has_flag(lv)) {
     if (lit >= 0) emit_expr(c, lit, b);
     else buf_printf(b, "%scst_%s", slot ? "&" : "", key);
     return;
@@ -7826,23 +7798,6 @@ const char *oint_arg(TyKind t)   { return t == TY_FLOAT ? "sp_ofloat_arg" : "sp_
 const char *oint_box(TyKind t)   { return t == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint"; }
 const char *oint_unbox(TyKind t) { return t == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint"; }
 
-/* A local's slot holds its nil beside the value when the analysis says a
-   write can leave nil in it (nullable_int), when only its boxing has to
-   answer nil (box_nullable, a parameter bound from an unset ivar), when a
-   call passes a literal nil to the proc parameter (nil_passed), or when a
-   read can run before any write (or_written / maybe_unset: the slot starts
-   nil). A parameter is bound at entry, so the last two do not apply. */
-int slot_is_oint(const LocalVar *lv) {
-  if (!lv || !oint_kind(lv->type)) return 0;
-  /* the receiver parameter of a builtin written in Ruby (`__int_digits(self,
-     ...)`, enumerable.rb's inline frames): a nil receiver is a NoMethodError
-     naming the method, raised where the call unwraps it (sp_oint_val), so
-     the slot itself is plain */
-  if (lv->is_param && lv->name && sp_streq(lv->name, "__self")) return 0;
-  if (lv->nullable_int || lv->box_nullable || lv->nil_passed) return 1;
-  return (lv->or_written || lv->maybe_unset) && !lv->is_param && !lv->is_block_param;
-}
-
 void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b) {
   if (slot_is_oint(lv)) buf_puts(b, oint_ctype(lv->type));
   else emit_ctype_h(c, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), b);
@@ -8811,7 +8766,7 @@ static const char *cp_builtin_class_of_node(Compiler *c, int id) {
   }
 }
 
-/* Is p a static, already-defined class/module path with no autoload and no
+/* Is p a static, already-defined class/module path with no
    pending presence flag (so reading p cannot raise or load anything)? */
 static int cp_static_class_path_pure(Compiler *c, int p, int depth) {
   const NodeTable *nt = c->nt;
@@ -8819,7 +8774,6 @@ static int cp_static_class_path_pure(Compiler *c, int p, int depth) {
   if (p < 0) return 1;
   NodeKind k = nt_kind(nt, p);
   if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
-  if (elab_autoload_read(c, p)) return 0;
   if (k == NK_ConstantPathNode && !cp_static_class_path_pure(c, nt_ref(nt, p, "parent"), depth + 1))
     return 0;
   int ci = const_node_class_index(c, p);
@@ -8838,10 +8792,10 @@ static int cp_static_class_path_pure(Compiler *c, int p, int depth) {
 
 static int cp_is_wellknown_float_or_math_const(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_ConstantPathNode || elab_autoload_read(c, id)) return 0;
+  if (nt_kind(nt, id) != NK_ConstantPathNode) return 0;
   if (comp_const_at(c, id)) return 0;
   int par = nt_ref(nt, id, "parent");
-  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || elab_autoload_read(c, par)) return 0;
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode) return 0;
   int pci = const_node_class_index(c, par);
   if (pci >= 0 && !(c->classes[pci].enclosing_class < 0 &&
                     (c->classes[pci].is_builtin_const || is_builtin_reopen(c->classes[pci].name))))
@@ -8998,7 +8952,6 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
     }
     case NK_ConstantReadNode:
     case NK_ConstantPathNode: {
-      if (elab_autoload_read(c, id)) return 0;
       if (cp_is_wellknown_float_or_math_const(c, id)) return 1;
       if (nt_kind(nt, id) == NK_ConstantPathNode) {
         int par = nt_ref(nt, id, "parent");

@@ -1579,9 +1579,7 @@ void emit_trace_node(Compiler *c, int id, int kind);
 #endif
 /* A require, as its value (codegen_stmt.c) */
 void emit_load_call(Compiler *c, int id, Buf *b);
-int emit_autoload_register(Compiler *c, int id, Buf *b);
 int ivar_slot_below(Compiler *c, int k, const char *nm);
-int emit_const_autoload_run(Compiler *c, int id, Buf *b);   /* codegen_util.c */
 void emit_file_feature(const NodeTable *nt, int f, Buf *b);
 void emit_load_path_seed(Compiler *c, Buf *b);
 void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n);
@@ -3178,6 +3176,8 @@ void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
    saves view_mark() and view_unwind()s back to it after a refusal.
    view_depth() counts the views of nodes open. */
 int view_push(Compiler *c, int id, TyKind t);
+/* A fold arm, or -1 if the settled binding already applies. */
+int view_push_fold(Compiler *c, int block, const FoldBinding *binding, const int *bb, int bn);
 /* A borrowed CallPlan, erased here to avoid a circular header dependency.
    *node is in/out; -1 matches any open conversion and receives its node. */
 int view_push_conversion(Compiler *c, int node, const void *plan);

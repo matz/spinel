@@ -8949,6 +8949,10 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     { "itself", 0 }, { "dup", 0 }, { "clone", 0 }, { "tap", 0 },
     { "display", 0 }, { "instance_variables", 0 },
     { "instance_variable_get", 1 }, { "instance_variable_set", 2 },
+    /* BasicObject's __id__ (object_id comes from the table), yield_self
+       (a bare `then` is the keyword), and the method lists */
+    { "__id__", 0 }, { "yield_self", 0 },
+    { "methods", 0 }, { "public_methods", 0 }, { "singleton_methods", 0 },
   };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -11812,7 +11816,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     }
   }
   else if ((is_with_object_alias(nm)) &&
-           sp_streq(rn, "each")) {
+           sp_streq(rn, "each") &&
+           /* (a program's own each may answer an Enumerator over itself, whose
+              with_object walks that each: the receiver need not have an
+              each_with_object of its own) */
+           !ecw_helper_spliced(nt, "each")) {
     int inner = nt_ref(nt, recv, "receiver");
     if (inner < 0) return;
     nt_node_set_str(nt, id, "name", "each_with_object");
@@ -48107,30 +48115,70 @@ static int def_params_all_optional(const NodeTable *nt, int pn) {
    call's, and the runtime's callers call that (display_method_scope). The
    space keeps the name out of the program's reach, as `__inc` does: no
    `def` the program writes is taken for it. */
-/* Is the statement d a `def inspect(..)` / `def to_s(..)` that takes no argument
-   it must be given, and has parameters to default? */
-static int noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d) {
-  if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
-  const char *dn = nt_str(nt, d, "name");
-  int pn = nt_ref(nt, d, "parameters");
-  if (!(dn && (sp_streq(dn, "inspect") || sp_streq(dn, "to_s")) && pn >= 0 && def_params_all_optional(nt, pn))) return 0;
-  /* the sibling already follows it: this def has been through */
-  int at = lower_stmt_at(nt, lc, d), bn = 0;
+/* The names an `alias new old` or `alias_method :new, :old` statement s
+   binds (NULL when it is neither, or a name is not written out). */
+static void noarg_alias_names(const NodeTable *nt, int s, const char **nw, const char **od) {
+  *nw = *od = NULL;
+  if (nt_kind(nt, s) == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, s, "new_name"), on = nt_ref(nt, s, "old_name");
+    *nw = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    *od = on >= 0 ? nt_str(nt, on, "value") : NULL;
+  }
+  else if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 &&
+           nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), "alias_method")) {
+    int ac; const int *av = nt_call_args(nt, s, &ac);
+    for (int i = 0; ac == 2 && i < 2; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *v = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (k == NK_StringNode) v = nt_str(nt, av[i], "unescaped") ? nt_str(nt, av[i], "unescaped") : nt_str(nt, av[i], "content");
+      if (i == 0) *nw = v;
+      else *od = v;
+    }
+  }
+}
+/* Is the statement d a `def inspect(..)` / `def to_s(..)` that takes no
+   argument it must be given, and has parameters to default? An
+   `alias to_s m` (or `alias_method :to_s, :m`) of such a `def m(..)` earlier
+   in the same body is one too: the display calls the aliased method by its
+   new name. Answers "to_s" or "inspect", or NULL. */
+static const char *noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d) {
+  const char *dn = NULL;
+  int pn = -1, at = lower_stmt_at(nt, lc, d), bn = 0;
   const int *bb = nt_arr(nt, lc->body, "body", &bn);
+  if (nt_kind(nt, d) == NK_DefNode) {
+    if (nt_ref(nt, d, "receiver") >= 0) return NULL;
+    dn = nt_str(nt, d, "name");
+    pn = nt_ref(nt, d, "parameters");
+  }
+  else {
+    const char *od = NULL;
+    noarg_alias_names(nt, d, &dn, &od);
+    if (!od || !dn) return NULL;
+    /* the last def of the old name ahead of the alias is the one it copies */
+    for (int k = at - 1; k >= 0 && pn < 0; k--)
+      if (nt_kind(nt, bb[k]) == NK_DefNode && nt_ref(nt, bb[k], "receiver") < 0 &&
+          nt_str(nt, bb[k], "name") && sp_streq(nt_str(nt, bb[k], "name"), od)) {
+        pn = nt_ref(nt, bb[k], "parameters");
+        if (pn < 0) return NULL;
+      }
+  }
+  if (!(dn && (sp_streq(dn, "inspect") || sp_streq(dn, "to_s")) && pn >= 0 && def_params_all_optional(nt, pn))) return NULL;
+  /* the sibling already follows it: this def has been through */
   if (at + 1 < bn && nt_kind(nt, bb[at + 1]) == NK_DefNode && nt_ref(nt, bb[at + 1], "receiver") < 0) {
     const char *sn = nt_str(nt, bb[at + 1], "name");
-    if (sn && !strncmp(sn, "__noarg ", 8) && sp_streq(sn + 8, dn)) return 0;
+    if (sn && !strncmp(sn, "__noarg ", 8) && sp_streq(sn + 8, dn)) return NULL;
   }
-  return 1;
+  return sp_streq(dn, "to_s") ? "to_s" : "inspect";
 }
 int desugar_noarg_display_wrappers_left(Compiler *c, LowerCtx *lc, int id) {
-  return noarg_display_def(c->nt, lc, id);
+  return noarg_display_def(c->nt, lc, id) != NULL;
 }
 int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int d = id;
-  if (!noarg_display_def(nt, lc, d)) return 0;
-  int to_s = sp_streq(nt_str(nt, d, "name"), "to_s");
+  const char *dn = noarg_display_def(nt, lc, d);
+  if (!dn) return 0;
+  int to_s = sp_streq(dn, "to_s");
   long long line = nt_int(nt, d, "node_line", 0), file = nt_int(nt, d, "node_file", 0);
   int call = nt_new_node(nt, "CallNode");
   int st = nt_new_node(nt, "StatementsNode");
@@ -52544,13 +52592,10 @@ static void an_phase_post_fixpoint(Compiler *c) {
         local_all_writes_empty_hash_or_new(c, s, nm)) {
       /* a use context on this write's literal (an indexing key, a compared
          peer) picks the variant; otherwise the local's own `[]=` keys do.
-         The StrPolyHash default is only safe for a String (or absent) key:
-         codegen reads a StrPolyHash key out of the boxed value as `.v.s`, so
-         defaulting an Integer- or poly-keyed hash to it hands a boxed int to
-         a `const char *` slot and segfaults. The key context pass could not
-         see this key -- it runs during the fixpoint, and a key that is a
-         block's return value has no type yet -- but here, post-fixpoint, it
-         does (#3397). */
+         A String key selects StrPolyHash, a Symbol key selects SymPolyHash,
+         and an unresolved key (such as an empty local hash whose key stores
+         happen later through a container or block tail) selects
+         PolyPolyHash, matching a bare `{}` (#3397). */
       TyKind want = (c->hash_want && v < c->node_cap) ? c->hash_want[v] : TY_UNKNOWN;
       /* The key context marks only a `{}` literal, so a bare `Hash.new` has
          no variant here. It takes the boxed slot such a local always ended
@@ -52559,10 +52604,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
          and a local read out of one, follow as they do for `{}`. */
       if (vk == NK_CallNode && !ty_is_hash(want)) want = TY_POLY;
       else if (!ty_is_hash(want)) {
-        int nkw = 0;
-        TyKind kt = local_aset_key_type(c, s, nm, &nkw);
+        TyKind kt = local_aset_key_type(c, s, nm, NULL);
         want = (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH
-             : (kt == TY_STRING || nkw == 0) ? TY_STR_POLY_HASH
+             : (kt == TY_STRING) ? TY_STR_POLY_HASH
              : TY_POLY_POLY_HASH;
       }
       lv_set_type(lv, want);
@@ -55555,6 +55599,29 @@ static void an_phase_value_types(Compiler *c) {
       if (q >= 0 && q < c->nclasses &&
           (cplan_builtin_call(c, id) || (is_identity_value_name(inm) && !call_answers(c, id, q, inm, 0, NULL))))
         c->classes[q].is_value_type = 0;
+    }
+    /* Object's to_s and inspect (and display, which writes to_s) print the
+       object's address, the same one on every call: a by-value copy has no
+       stable address to print, so a class whose instances print it keeps the
+       pointer layout */
+    if (ty_k == NK_CallNode) {
+      const char *dnm = nt_str(c->nt, id, "name");
+      if (dnm && (is_to_s_name(dnm) || sp_streq(dnm, "inspect") || sp_streq(dnm, "display"))) {
+        int drecv = nt_ref(c->nt, id, "receiver");
+        int q = -1;
+        if (drecv >= 0 && nt_kind(c->nt, drecv) != NK_SelfNode) {
+          TyKind drt = comp_ntype(c, drecv);
+          if (ty_is_object(drt)) q = ty_object_class(drt);
+        }
+        else {
+          Scope *s = comp_scope_of(c, id);
+          if (s && !s->is_cmethod) q = s->class_id;
+        }
+        const char *answers = sp_streq(dnm, "display") ? "to_s" : dnm;
+        if (q >= 0 && q < c->nclasses && c->classes[q].is_value_type &&
+            !call_answers(c, id, q, answers, 0, NULL))
+          c->classes[q].is_value_type = 0;
+      }
     }
     /* a raise that names self hands the exception the object itself as its
        receiver (NameError#receiver): self escapes, as in `$s = self`, and a

@@ -23767,6 +23767,16 @@ static void emit_value_methods_list(Compiler *c, const char *cls, int form, cons
   buf_printf(b, "sp_value_methods(%d)", value_methods_index(cls, form));
 }
 
+static void emit_refl_names_table(Compiler *c, int cid, const ReflNames *r, Buf *b) {
+  mtab_build_enter(c);
+  for (int j = 0; j < r->n; j++) {
+    if (!(r->show[j] & REFL_SHOWN) || cplan_undefined(c, cid, 0, r->v[j])) continue;
+    emit_str_literal(b, r->v[j]);
+    buf_puts(b, ", ");
+  }
+  mtab_build_leave(c);
+}
+
 /* sp_value_methods(k): a fresh Array of the names of class k/3 of
    value_methods_classes, the list of form k%3 (value_methods_index,
    refl_value_methods), one static table per list. sp_value_methods_poly(v,
@@ -23778,7 +23788,6 @@ static void emit_value_methods_list(Compiler *c, const char *cls, int form, cons
    finished program calls them (as pd_emit_used writes its helpers). */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs) {
-  /* the lists the calls name (a typed site names its own by number) */
   enum { NVM = 3 * (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) };
   unsigned char used[NVM] = {0};
   int poly = 0, any = 0;
@@ -23791,9 +23800,14 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
     }
   }
   if (!any) return;
+  buf_puts(protos, "static sp_PolyArray *sp_value_methods_from_table(const char *const *n);\n");
   buf_puts(protos, "static sp_PolyArray *sp_value_methods(int k);\n");
   if (poly) buf_puts(protos, "static sp_PolyArray *sp_value_methods_poly(sp_RbVal v, int form);\n");
   Buf *b = defs;
+  buf_puts(b, "static sp_PolyArray *sp_value_methods_from_table(const char *const *n) {\n"
+              "  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);\n"
+              "  for (int i = 0; n && n[i]; i++) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n[i])));\n"
+              "  return a;\n}\n");
   buf_puts(b, "static sp_PolyArray *sp_value_methods(int k) {\n  const char *const *n = NULL;\n  switch (k) {\n");
   for (int form = 0; form < 3; form++) {
     for (int i = 0; value_methods_classes[i]; i++) {
@@ -23802,18 +23816,12 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
       refl_value_methods(c, value_methods_classes[i], form, &r);
       int leaf = comp_builtin_class_named(c, value_methods_classes[i]);
       buf_printf(b, "  case %d: { static const char *const t[] = { ", 3 * i + form);
-      for (int j = 0; j < r.n; j++) {
-        if (!(r.show[j] & REFL_SHOWN) || cplan_undefined(c, leaf, 0, r.v[j])) continue;
-        emit_str_literal(b, r.v[j]);
-        buf_puts(b, ", ");
-      }
+      emit_refl_names_table(c, leaf, &r, b);
       buf_puts(b, "NULL }; n = t; break; }\n");
       refl_free(&r);
     }
   }
-  buf_puts(b, "  }\n  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);\n"
-              "  for (int i = 0; n && n[i]; i++) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n[i])));\n"
-              "  return a;\n}\n");
+  buf_puts(b, "  }\n  return sp_value_methods_from_table(n);\n}\n");
   if (!poly) return;
   buf_puts(b, "static sp_PolyArray *sp_value_methods_poly(sp_RbVal v, int form) {\n  SP_GC_ROOT_RBVAL(v);\n"
               "  if (v.tag == SP_TAG_NIL) return sp_value_methods(form);\n"
@@ -23821,21 +23829,24 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
               "  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_value_methods(9 + form);\n"
               "  if (v.tag == SP_TAG_FLT) return sp_value_methods(12 + form);\n"
               "  if (v.tag == SP_TAG_SYM) return sp_value_methods(15 + form);\n"
-              "  if (sp_poly_is_user_obj(v)) {\n");
+              "  if (sp_poly_is_user_obj(v)) {\n    const char *const *n = NULL;\n");
   for (int form = 0; form < 3; form++) {
     const char *name = value_methods_form_name(form);
-    int prot = form == 1;
+    int pub = form != 2, prot = form == 1, priv = form == 2;
     buf_printf(b, "    if (form == %d) switch (v.cls_id) {\n", form);
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].instantiated || c->classes[k].is_singleton_of ||
           !an_object_methods_listable(c, -1, k, name)) continue;
-      buf_printf(b, "    case %d: return ", k);
-      emit_object_methods_list(c, -1, k, name, 1, prot, 0, 1, -1, b);
-      buf_puts(b, ";\n");
+      ReflNames r = {0};
+      refl_object_methods_vis(c, k, pub, prot, priv, 0, &r);
+      buf_printf(b, "    case %d: { static const char *const t[] = { ", k);
+      emit_refl_names_table(c, k, &r, b);
+      buf_puts(b, "NULL }; n = t; break; }\n");
+      refl_free(&r);
     }
     buf_puts(b, "    default: break;\n    }\n");
   }
-  buf_puts(b, "  } else {\n    const char *cn = sp_poly_class_name(v);\n");
+  buf_puts(b, "    if (n) return sp_value_methods_from_table(n);\n  } else {\n    const char *cn = sp_poly_class_name(v);\n");
   for (int i = value_methods_by_name_from; value_methods_classes[i]; i++)
     buf_printf(b, "    if (!strcmp(cn, \"%s\")) return sp_value_methods(%d + form);\n",
                value_methods_classes[i], 3 * i);

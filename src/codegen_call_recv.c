@@ -183,10 +183,10 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
     if (rtext)
       buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str_in(%s, _t%d.v.i)"
-                    " : sp_poly_to_s(_t%d); })", ta, rtext, ta, ta);
+                    " : sp_poly_arg_str_chk(_t%d); })", ta, rtext, ta, ta);
     else
       buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str(_t%d.v.i)"
-                    " : sp_poly_to_s(_t%d); })", ta, ta, ta);
+                    " : sp_poly_arg_str_chk(_t%d); })", ta, ta, ta);
     return;
   }
   emit_str_expr(c, arg, b);

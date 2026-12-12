@@ -210,6 +210,8 @@ ScopeAbi repr_scope_abi(Compiler *c, int si);
 /* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
    classes): what inference asks of a global's or constant's slot on every
    read. */
+/* A block parameter seen at the element type of one iteration arm. */
+ReprKind repr_slot_kind_as(const Compiler *c, const LocalVar *lv, TyKind type);
 ReprKind repr_slot_kind(const Compiler *c, const LocalVar *lv);
 /* Is r a Hash that holds its keys as `key` and its values as `val`? */
 int repr_hash_is(Repr r, TyKind key, TyKind val);

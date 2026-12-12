@@ -386,7 +386,20 @@ static int record_iteration_site(Compiler *c, int id) {
   if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   int r = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
-  return nm && r >= 0 && is_reduce_alias(nm) && record_fold(c, id, block, r);
+  if (!nm || r < 0) return 0;
+  if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
+  if (is_sort_family(nm) || is_minmax_query(nm)) {
+    Repr rr = repr_of(c, r);
+    /* A Hash sorts its pairs. A boxed collection and a materialized
+       Range compare the elements of the Array they are walked as. */
+    TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
+                  ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
+                  ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
+    FoldBinding b = fold_binding(c, block, elem, elem, 0);
+    if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+    return b.changed;
+  }
+  return 0;
 }
 
 void an_arm_facts(Compiler *c) {

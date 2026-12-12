@@ -11,6 +11,12 @@
 # and, for each answer of call_target that is the table's last definition
 # because the record cannot tell (ML_TABLE):
 #   method-table-check: table <why> <file>:<line> <side>:<Class>#<name>
+# where an answer the record was not asked for (unasked) names where the ask
+# comes from as `unasked:<origin>`: row (an implied call's syntax row the plan
+# does not answer yet), callback (a builtin's callback), nomatch (an ask at
+# another node or operand than a row's), table (a reader that asks for the
+# table's answer), siteless, included, othername (a name the node does not
+# call) or guard (a mixin's guarded method); the totals count each apart.
 # The family is the reader's: call, implied, presence, super, send, lists,
 # other, or pass for a read made with no node open; the next field is the
 # pass's name for a pass, - otherwise. <file>:<line> is the program's site

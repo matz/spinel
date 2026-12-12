@@ -5185,7 +5185,9 @@ static int masgn_to_ary_call(NodeTable *nt, int v) {
   if (tp < 0) return -1;
   nt_node_set_ref(nt, tp, "receiver", v);
   nt_node_set_str(nt, tp, "name", "to_ary");
-  nt_node_set_int(nt, tp, "masgn_conv", 1);   /* (a nil answer keeps the value: the destructure reads it) */
+  /* (the row's implied call: with no to_ary yet, none made, ct_call_face; a nil answer keeps the value, which the
+     destructure reads, NTM_KEEP) */
+  nt_node_set_int(nt, tp, "implied_conv", 1);
   nt_set_ignore_visibility(nt, tp, 1);
   nt_set_safe_nav(nt, tp, 1);
   nt_node_set_ref(nt, tp, "arguments", -1);
@@ -16620,12 +16622,13 @@ int desugar_to_proc_block_arg(Compiler *c) {
     /* Only a value with a #to_proc of the program's: a user object's own, a reopened builtin's for its typed
        value (`class Array; def to_proc`, `&[9]`), or a reopened Object's for either (not a Proc, a Method,
        a Symbol, nil or a Hash, which the builtins convert, nor a boxed value, which is decided at run time) */
+    /* (the block argument makes the call on its expression: the plan's site and operand) */
     int objk = comp_core_class(c, CORE_OBJECT);
-    int obj_tp = objk >= 0 && call_target(c, id, objk, "to_proc", CT_METHODS, NULL) >= 0;
+    int obj_tp = objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0;
     if (ty_is_object(ct)) {
       int cid = ty_object_class(ct);
       if (cid < 0) continue;
-      if (call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
+      if (cplan_implied_target(c, blk, ex, cid, "to_proc", 0, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
     }
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
@@ -16640,6 +16643,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     if (exclone < 0 || tpcall < 0) continue;
     nt_node_set_ref(nt, tpcall, "receiver", exclone);
     nt_node_set_str(nt, tpcall, "name", "to_proc");
+    nt_node_set_int(nt, tpcall, "implied_conv", 1);   /* (the row's implied call: with no to_proc yet, TypeError, ct_call_face) */
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
     if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC, 1)) changed = 1;
@@ -16701,7 +16705,7 @@ int desugar_to_hash_splat(Compiler *c) {
     int cid = ty_object_class(t);
     int sub = cid >= 0 && comp_ary_is_hash(c, cid);
     MethodLookup hml = { .def_class = -1 };
-    int hmi = cid >= 0 ? call_target(c, id, cid, "to_hash", CT_METHODS, &hml) : -1, hdc = hml.def_class;
+    int hmi = cid >= 0 ? cplan_implied_target(c, id, val, cid, "to_hash", 0, &hml) : -1, hdc = hml.def_class;
     if (sub && hmi >= 0 && hdc == comp_arysub_reopen(c, cid)) sub = 0;
     if (cid < 0 || (!sub && hmi < 0)) continue;
     int base = nt->count;
@@ -16724,6 +16728,7 @@ int desugar_to_hash_splat(Compiler *c) {
       nt_mark_builtin_call(nt, call);
       nt_node_set_int(nt, call, "hashsub_splat", 1);
     }
+    else nt_node_set_int(nt, call, "implied_conv", 1);   /* (the row's implied call: with no to_hash yet, TypeError, ct_call_face) */
     nt_node_set_ref(nt, id, "value", call);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
@@ -24241,6 +24246,20 @@ int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, i
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
   return disp_raise_with(c, name, em, ar, vcall);
+}
+/* `begin; <body>; rescue NoMethodError; <answer>; end`: a method_missing an implied conversion calls, whose
+   NoMethodError CRuby takes as no method found (check_funcall_failed), the conversion's answer for none */
+int disp_rescue_no_method(Compiler *c, int body, int answer) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, "NoMethodError");
+  int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode"), rs = nt_new_node(nt, "RescueNode"), bg = nt_new_node(nt, "BeginNode");
+  nt_node_set_str(nt, ec, "name", "NoMethodError");
+  if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);   /* (::NoMethodError, as disp_raise_parts_named spells it) */
+  nt_node_set_arr(nt, rs, "exceptions", &ec, 1);
+  nt_node_set_ref(nt, rs, "statements", cdef_stmts(nt, answer));
+  nt_node_set_ref(nt, bg, "statements", cdef_stmts(nt, body));
+  nt_node_set_ref(nt, bg, "rescue_clause", rs);
+  return bg;
 }
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -39833,16 +39852,46 @@ static int mms_class_text(NodeTable *nt, int obj, int kc) {
    slate, which has none, or past a program's own `class`; not for a subclass of
    a builtin such as Hash, whose builtin `class` would name Hash), the class's
    name by Module's own to_s (mms_class_text or builtin self.to_s). */
+/* Which of nil, true and false (1, 2, 3) class cls's one instance is, as CRuby's messages name it itself
+   (NilClass, TrueClass, FalseClass); 0 for any other class */
+static int mms_itself(Compiler *c, int cls) {
+  int k = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
+  return k == CORE_NILCLASS ? 1 : k == CORE_TRUECLASS ? 2 : k == CORE_FALSECLASS ? 3 : 0;
+}
 /* The words between the name and the receiver in the message for an instance
    of class cls (when !sg): nil, true and false are named themselves, as
    CRuby's message does ("undefined method 'x' for nil"), with no class after
    them (mms_message) */
 static const char *mms_mid(Compiler *c, int cls, int sg, int called) {
-  const char *cn = !sg && cls >= 0 && cls < c->nclasses ? c->classes[cls].name : NULL;
-  if (cn && sp_streq(cn, "NilClass")) return called ? "' called for nil" : "' for nil";
-  if (cn && sp_streq(cn, "TrueClass")) return called ? "' called for true" : "' for true";
-  if (cn && sp_streq(cn, "FalseClass")) return called ? "' called for false" : "' for false";
-  return called ? "' called for an instance of " : "' for an instance of ";
+  const char *const mid[2][4] = {
+    { "' for an instance of ", "' for nil", "' for true", "' for false" },
+    { "' called for an instance of ", "' called for nil", "' called for true", "' called for false" } };
+  return mid[called != 0][sg ? 0 : mms_itself(c, cls)];
+}
+/* `raise TypeError, "no implicit conversion of #{self.class} into <class>"`, CRuby's error for the implied
+   conversion cv that finds no method of its name on the object it runs on, class cls's instance (an entry's else
+   arm, VK_UNMADE with NTM_RAISE): nil, true and false named themselves where cv's message does (immediates) */
+int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *const names[4] = { NULL, "nil", "true", "false" };
+  const char *itself = cv->immediates ? names[mms_itself(c, cls)] : NULL;
+  char text[160];
+  snprintf(text, sizeof text, " into %s", cv->target);
+  int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode");
+  int who = itself ? nt_new_frozen_str_like(nt, -1, itself) : fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
+  if (!itself) nt_mark_builtin_call(nt, who);   /* (the class the object is, as disp_raise_no_method_self names it) */
+  nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
+  int parts[3] = { nt_new_frozen_str_like(nt, -1, "no implicit conversion of "), es, nt_new_frozen_str_like(nt, -1, text) };
+  nt_node_set_arr(nt, em, "parts", parts, 3);
+  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, "TypeError");
+  int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode");
+  nt_node_set_str(nt, ec, "name", "TypeError");
+  if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);   /* ::TypeError, as disp_raise_parts_named spells NoMethodError */
+  int ea[2] = { ec, em };
+  int raise = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_ref(nt, raise, "arguments", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, raise, "kernel_recv", 1);   /* (Kernel's raise, as disp_raise_parts_named's) */
+  return raise;
 }
 static int mms_mid_whole(const char *mid) {
   size_t n = strlen(mid);

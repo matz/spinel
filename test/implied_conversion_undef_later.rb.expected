@@ -1,0 +1,8 @@
+[:before, [Integer, 2], [10, 20], {a: 1}, [1, 2]]
+[:before, [Ghost, nil], "no implicit conversion of Ghost into Proc"]
+[:before, [Bad, nil]]
+[:after, [Pair, nil], "no implicit conversion of Dbl into Proc", "no implicit conversion of Opts into Hash", NoMethodError]
+[:after, [Integer, 4], [2, 3]]
+[:after, "can't convert Bad to Array (Bad#to_ary gives Integer)"]
+[:lambda, Slot, nil]
+[:lambda, "no implicit conversion of Table into Hash"]

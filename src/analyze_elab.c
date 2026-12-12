@@ -47,6 +47,7 @@
 #include "call_plan.h"
 #include "holder.h"
 #include "implicit_calls.h"
+#include "implied_calls.h"
 #include "method_table_check.h"
 #include "timing.h"
 #include <limits.h>
@@ -10954,6 +10955,12 @@ static int lr_hist_may_dominates(const LoadRecord *r, const LrHist *h, LoadPoint
   }
   return 0;
 }
+/* Does history h hold an undef or a removal of its name? */
+static int lr_hist_removes(const LrHist *h) {
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind == LR_UNDEF || h->v[j].kind == LR_REMOVE) return 1;
+  return 0;
+}
 /* Does history h hold a version whose statement the record cannot tell has run where a call of the name does: one in
    a body the walk does not place (a class body in a lambda or a proc), one under a run-time condition, or one a method
    body makes? */
@@ -11126,6 +11133,21 @@ static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
   }
   return 0;
 }
+/* Does a call at node id run on history y before its first version that surely runs, its window *w opened the first
+   time it is asked (*win: -1 not yet, 0 none, 1 open)? 1 where it does, 0 where it does not or the record places no
+   such version, -1 where the call has no window */
+static int lr_call_before(Compiler *c, const LrHist *y, int id, int *win, ElabWindow *w) {
+  const LrDef *fv = lr_first_version(y);
+  int may_lack = lr_version_may_lack(c, y, fv);
+  const LrDef *sv = may_lack ? lr_first_sure_version(c, y) : fv;
+  LoadPoint q = sv ? elab_point_of(c, sv->node) : (LoadPoint){ -1, -1, -1 };
+  if (!may_lack && q.region < 0) return 0;
+  if (*win < 0) *win = elab_call_window(c, id, w) == ELAB_YES;
+  if (!*win) return -1;
+  int before = sv ? (q.region >= 0 && ((w->from.region == q.region && w->from.seq < q.seq) || (may_lack && w->from.region != q.region)))
+                  : 1;
+  return before && (!may_lack || !lr_hist_may_dominates(c->lrec, y, w->from));
+}
 static void lr_late_make(Compiler *c) {
   LoadRecord *r = c->lrec;
   lr_vers_index(r);
@@ -11181,16 +11203,28 @@ static void lr_late_make(Compiler *c) {
             if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
           }
         }
-        const LrDef *fv = lr_first_version(y);
-        int may_lack = lr_version_may_lack(c, y, fv);
-        const LrDef *sv = may_lack ? lr_first_sure_version(c, y) : fv;
-        LoadPoint q = sv ? elab_point_of(c, sv->node) : (LoadPoint){ -1, -1, -1 };
-        if (!may_lack && q.region < 0) continue;
-        if (win < 0) win = elab_call_window(c, id, &w) == ELAB_YES;
-        if (!win) break;
-        int before = sv ? (q.region >= 0 && ((w.from.region == q.region && w.from.seq < q.seq) || (may_lack && w.from.region != q.region)))
-                        : 1;
-        if (before && (!may_lack || !lr_hist_may_dominates(r, y, w.from))) { y->late = x->late = 2; x->pend--; }
+        int before = lr_call_before(c, y, id, &win, &w);
+        if (before < 0) break;
+        if (before) { y->late = x->late = 2; x->pend--; }
+      }
+    }
+  }
+  /* (and an implied conversion's: the call CRuby makes where the object has a method of the name, for which the
+     plan's entry answers none made where it runs before the first version or where an undef or a removal is in
+     force, VF_IMPLIED) */
+  for (int id = 0; id < c->nt->count; id++) {
+    if (!nt_implied_possible(c->nt, id)) continue;
+    NtImplied rows[8];
+    int n = nt_implied_calls(c->nt, id, rows, 8), win = -1;
+    ElabWindow w;
+    for (int k = 0; k < n && k < 8; k++) {
+      LrVers *x = nt_implied_conversion(rows[k].name) ? lr_vers(r, rows[k].name) : NULL;
+      for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
+        LrHist *y = &r->hist[h];
+        if (y->late != 1) continue;
+        int before = lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, &win, &w);
+        if (before < 0) break;
+        if (before) { y->late = x->late = 2; x->pend--; }
       }
     }
   }
@@ -13658,11 +13692,14 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
     if (lr_is_version(&h->v[j]) && h->v[j].scope == scope) return 1;
   return 0;
 }
-int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name) {
+int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int removals) {
   LoadRecord *r = c->lrec;
   const LrHist *h = r && r->recorded ? lr_hist(r, cls, sg != 0, name, 0) : NULL;
-  for (int j = 0; h && j < h->n; j++)
-    if ((h->v[j].unplaced || !h->v[j].scope) && (h->v[j].kind == LR_DEF || h->v[j].kind == LR_DEFINE_METHOD)) return 1;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *d = &h->v[j];
+    if (d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD ? d->unplaced || !d->scope
+                                                         : removals && d->unplaced && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)) return 1;
+  }
   return 0;
 }
 int elab_main_object_one_entry(Compiler *c, const char *name) {

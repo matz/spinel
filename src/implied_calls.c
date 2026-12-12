@@ -24,7 +24,7 @@ typedef struct {
   const char *name, *name_field;
   NtiStep step[3];
   unsigned char planned;   /* the row's `planned` (temporary: tools/implied_calls.yml) */
-  const char *target;      /* its name's conversion target (the yml's `conversions`) */
+  unsigned char conv;      /* its name's conversion (the yml's `conversions`): nt_implied_conversion_at(conv - 1), 0 for none */
 } NtiRow;
 
 static const NtiRow nti_rows[] = {
@@ -118,7 +118,7 @@ static void nti_emit(NtiSink *s, int operand) {
     s->out[s->n].operand = operand;
     s->out[s->n].side = s->row->side;
     s->out[s->n].planned = s->row->planned;
-    s->out[s->n].target = s->row->target;
+    s->out[s->n].target = s->row->conv ? nt_implied_conversion_at(s->row->conv - 1)->target : NULL;
   }
   s->n++;
 }
@@ -216,6 +216,24 @@ unsigned nt_implied_name_sides(const char *name) {
   for (int i = 0; name && i < NTI_ROWS; i++)
     if (nti_rows[i].name && sp_streq(nti_rows[i].name, name)) sides |= nti_rows[i].side;
   return sides;
+}
+
+/* See implied_calls.h */
+const NtConversion *nt_implied_conversion(const char *name) {
+  const NtConversion *cv;
+  for (int i = 0; name && (cv = nt_implied_conversion_at(i)); i++)
+    if (sp_streq(cv->name, name)) return cv;
+  return NULL;
+}
+
+/* See implied_calls.h */
+const NtConversion *nt_implied_conversion_at(int i) {
+  static const NtConversion convs[] = {
+#define NTI_PART 6
+#include "implied_calls.inc"
+#undef NTI_PART
+  };
+  return i >= 0 && i < (int)(sizeof convs / sizeof convs[0]) ? &convs[i] : NULL;
 }
 
 static void nti_dump_operand(const NodeTable *nt, int operand, FILE *out) {

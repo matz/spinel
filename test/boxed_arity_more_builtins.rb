@@ -7,7 +7,8 @@
 # A Queue and a SizedQueue share a kind: push, << and enq take one argument
 # on a Queue and one or two on a SizedQueue, each raising with its own range.
 # Range#last counts its arguments itself only between Integers. push counts
-# them after it has evaluated them.
+# them after it has evaluated them. An UnboundMethod shares Method's runtime
+# id but has no receiver, unbind or curry: those still raise NoMethodError.
 def try(label)
   r = yield
   p [label, :ran, r]
@@ -21,8 +22,8 @@ def two(a, b) = a
 
 x = [Time.at(0).utc, Rational(1, 3), Complex(1, 2), /a(b)/, "ab".match(/a(b)/),
      [1, 2].each, method(:two), proc { |a| a }, Queue.new, Mutex.new,
-     ("a".."c"), (1.0..2.0), :sym, SizedQueue.new(2), (1..3)]
-t, r, c, re, md, en, me, pr, q, mu, sr, fr, sy, sq, ir = (0...x.size).map { |i| x[i + ARGV.size] }
+     ("a".."c"), (1.0..2.0), :sym, SizedQueue.new(2), (1..3), method(:two).unbind]
+t, r, c, re, md, en, me, pr, q, mu, sr, fr, sy, sq, ir, um = (0...x.size).map { |i| x[i + ARGV.size] }
 
 try(:time_year1) { t.year(1) }
 try(:time_round2) { t.round(1, 2) }
@@ -38,6 +39,10 @@ try(:en_next1) { en.next(1) }
 try(:en_size1) { en.size(1) }
 try(:me_arity1) { me.arity(1) }
 try(:me_owner1) { me.owner(1) }
+try(:me_receiver1) { me.receiver(1) }
+try(:um_receiver1) { um.receiver(1) }
+try(:um_unbind1) { um.unbind(1) }
+try(:um_curry3) { um.curry(1, 2, 3) }
 try(:pr_arity1) { pr.arity(1) }
 try(:pr_lambda1) { pr.lambda?(1) }
 try(:q_empty1) { q.empty?(1) }

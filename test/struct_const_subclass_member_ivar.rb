@@ -47,3 +47,16 @@ end
 q = Q.new(3)
 q.put
 p [q.x, q.get]
+
+# defined? of a write to such an ivar is "assignment", the write not run;
+# of a read, nil until it is set
+class Q
+  def defs = [defined?(@x = 1), defined?(@x += 1), defined?(@x ||= 1), defined?(@x &&= 1)]
+  def def_read = defined?(@x)
+end
+q2 = Q.new(4)
+p [q2.defs, q2.def_read, q2.x, q2.get]
+class V < Struct.new(:a)
+  def defs = [defined?(@a = 1), defined?(@a)]
+end
+p V.new(2).defs

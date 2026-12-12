@@ -2308,12 +2308,16 @@ int desugar_guarded_include_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 /* How many times subtree n writes local `name` (an assignment or a target of
-   one, at any depth); a call of binding, through which a local may be
-   written, counts as two. */
-static int const_local_writes(const NodeTable *nt, int n, const char *name) {
+   one, at any depth, a block's included: a block shares its scope's locals);
+   a call of binding, through which a local may be written, counts as two. A
+   def, class or module body nested in n starts locals of its own: its
+   writes bind another local of the name. */
+static int const_local_writes(const NodeTable *nt, int n, const char *name, int root) {
   if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (n != root && (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode)) return 0;
   int w = 0;
-  switch (nt_kind(nt, n)) {
+  switch (k) {
     case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
     case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableTargetNode:
       w += sp_streq(nt_str(nt, n, "name"), name);
@@ -2323,23 +2327,53 @@ static int const_local_writes(const NodeTable *nt, int n, const char *name) {
       break;
     default: break;
   }
-  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) w += const_local_writes(nt, nt_ref_at(nt, n, i), name);
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) w += const_local_writes(nt, nt_ref_at(nt, n, i), name, root);
   for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
     int m = 0;
     const int *ids = nt_arr_at(nt, n, i, &m);
-    for (int j = 0; j < m; j++) w += const_local_writes(nt, ids[j], name);
+    for (int j = 0; j < m; j++) w += const_local_writes(nt, ids[j], name, root);
   }
   return w;
 }
 
+/* Is v a constant read that runs nothing: `M`, `A::M`, `::M` (each
+   parent a constant too, not `factory::M`, whose call a copy would run
+   again)? */
+static int const_local_static_ref(const NodeTable *nt, int v) {
+  while (v >= 0 && nt_kind(nt, v) == NK_ConstantPathNode) v = nt_ref(nt, v, "parent");
+  return v < 0 || nt_kind(nt, v) == NK_ConstantReadNode;
+}
+/* A statement `x = <static constant>`: its constant node, or -1. */
+static int const_local_write_value(const NodeTable *nt, int w) {
+  if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_int(nt, w, "depth", 0) != 0) return -1;
+  int v = nt_ref(nt, w, "value");
+  return v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v)) && const_local_static_ref(nt, v) ? v : -1;
+}
+
+/* For argument arg of a mixin statement at bb[at]: a local the same
+   statement list wrote from a constant, `m = M`, at the same depth, with
+   only such writes of locals between it and the mixin (nothing between
+   rebinds M, so M names at the mixin the module m holds), and which its
+   scope writes no other value to. Its constant node, or -1. */
+static int const_local_mixin_value(const NodeTable *nt, const int *bb, int at, int scope, int arg) {
+  if (nt_kind(nt, arg) != NK_LocalVariableReadNode || nt_int(nt, arg, "depth", 0) != 0) return -1;
+  const char *ln = nt_str(nt, arg, "name");
+  for (int i = at - 1; ln && i >= 0; i--) {
+    int v = const_local_write_value(nt, bb[i]);
+    if (v < 0) return -1;
+    if (!sp_streq(nt_str(nt, bb[i], "name"), ln)) continue;
+    return const_local_writes(nt, scope, ln, scope) == 1 ? v : -1;
+  }
+  return -1;
+}
+
 /* `include m` (extend, prepend; on a receiver too: `base.include m`) as a
-   statement, an argument of it a local the same statement list wrote
-   earlier from a constant, `m = M`, at the same depth, and its scope writes
-   no other value to it. The argument at *argi then names the module M does:
-   its constant node in *val. Action View's UrlHelper hook writes
+   statement, some argument of it a local const_local_mixin_value finds the
+   constant of. Action View's UrlHelper hook writes
    `navigation_helper = NavigationHelper; base.include navigation_helper`, so
-   that a documentation tool does not read the include as a dependency. */
-static int const_local_mixin_parts(Compiler *c, LowerCtx *lc, int call, int *argi, int *val) {
+   that a documentation tool does not read the include as a dependency. The
+   call's statement list, its index there and the locals' scope, or 0. */
+static int const_local_mixin_site(Compiler *c, LowerCtx *lc, int call, const int **bb, int *at, int *scope) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
   if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return 0;
@@ -2349,50 +2383,43 @@ static int const_local_mixin_parts(Compiler *c, LowerCtx *lc, int call, int *arg
   int list = par ? par[call] : -1;
   if (ac < 1 || list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
   int bn = 0;
-  const int *bb = nt_arr(nt, list, "body", &bn);
-  int at = -1;
-  for (int i = 0; i < bn && at < 0; i++) if (bb[i] == call) at = i;
-  if (at < 0) return 0;
-  int scope = par[list];
-  while (scope >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, scope)) && nt_kind(nt, scope) != NK_BlockNode &&
-         nt_kind(nt, scope) != NK_LambdaNode && nt_kind(nt, scope) != NK_ProgramNode)
-    scope = par[scope];
-  if (scope < 0) return 0;
-  for (int a = 0; a < ac; a++) {
-    if (nt_kind(nt, av[a]) != NK_LocalVariableReadNode) continue;
-    const char *ln = nt_str(nt, av[a], "name");
-    long long depth = nt_int(nt, av[a], "depth", 0);
-    for (int i = at - 1; ln && depth == 0 && i >= 0; i--) {
-      int w = bb[i];
-      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), ln)) continue;
-      int v = nt_ref(nt, w, "value");
-      if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v)) || nt_int(nt, w, "depth", 0) != 0) break;
-      if (const_local_writes(nt, scope, ln) != 1) break;
-      *argi = a;
-      *val = v;
-      return 1;
-    }
-  }
+  *bb = nt_arr(nt, list, "body", &bn);
+  *at = -1;
+  for (int i = 0; i < bn && *at < 0; i++) if ((*bb)[i] == call) *at = i;
+  if (*at < 0) return 0;
+  int s = par[list];
+  while (s >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, s)) && nt_kind(nt, s) != NK_BlockNode &&
+         nt_kind(nt, s) != NK_LambdaNode && nt_kind(nt, s) != NK_ProgramNode)
+    s = par[s];
+  if (s < 0) return 0;
+  *scope = s;
+  for (int a = 0; a < ac; a++) if (const_local_mixin_value(nt, *bb, *at, s, av[a]) >= 0) return 1;
   return 0;
 }
 int desugar_const_local_mixin_left(Compiler *c, LowerCtx *lc, int id) {
-  int a, v;
-  return const_local_mixin_parts(c, lc, id, &a, &v);
+  const int *bb;
+  int at, scope;
+  return const_local_mixin_site(c, lc, id, &bb, &at, &scope);
 }
+/* every such argument takes a copy of its constant node */
 int desugar_const_local_mixin_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int a, v;
-  if (!const_local_mixin_parts(c, lc, id, &a, &v)) return 0;
+  const int *bb;
+  int at, scope;
+  if (!const_local_mixin_site(c, lc, id, &bb, &at, &scope)) return 0;
   int args = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = nt_arr(nt, args, "arguments", &ac);
-  int k = nt_clone_subtree(nt, v);
-  if (k < 0 || a >= ac) return 0;
-  int *nv = sp_xmalloc(sizeof(int) * (size_t)ac);
+  int *nv = sp_xmalloc(sizeof(int) * (size_t)ac * 2), *vals = nv + ac, changed = 0;
   memcpy(nv, av, sizeof(int) * (size_t)ac);
-  nv[a] = k;
-  nt_node_set_arr(nt, args, "arguments", nv, ac);
+  /* (every argument's constant first: a clone may move the table bb reads) */
+  for (int a = 0; a < ac; a++) vals[a] = const_local_mixin_value(nt, bb, at, scope, nv[a]);
+  for (int a = 0; a < ac; a++) {
+    int k = vals[a] >= 0 ? nt_clone_subtree(nt, vals[a]) : -1;
+    if (k >= 0) nv[a] = k, changed = 1;
+  }
+  if (changed) nt_node_set_arr(nt, args, "arguments", nv, ac);
   free(nv);
-  return 1;
+  return changed;
 }
 
 /* What the graft asks of the whole program, once per step (HostStep): a

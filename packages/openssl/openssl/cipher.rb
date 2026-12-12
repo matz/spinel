@@ -102,6 +102,11 @@ module OpenSSL
     # program set another with #iv_len=, as CRuby's GCM takes any
     def iv_len  = @iv_len || CIPHERS[@name][1]
 
+    def authenticated?
+      raise RuntimeError, "Cipher not initialized!" if @name.nil?
+      !@ctr
+    end
+
     def iv_len=(n)
       raise ::OpenSSL::Cipher::CipherError, "cipher does not support AEAD" if @ctr
       n = n.to_int

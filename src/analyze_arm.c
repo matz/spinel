@@ -122,20 +122,9 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
              bt != acc_ty)
       acc_ty = TY_POLY;
     else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
-    /* Folding a POLY element array: the block's value is boxed, and the
-       seed's slot cannot take it back -- a numeric seed would truncate
-       (#2982), an object or value-type seed cannot hold an sp_RbVal at all
-       (#2886, served by sp_user_binop_hook). Keep the accumulator boxed. */
-    else if (acc_ty != TY_POLY && init >= 0 && et == TY_POLY &&
-             (br.kind == RK_BOXED || ty_is_object(bt) || bt == TY_RATIONAL ||
-              bt == TY_COMPLEX || bt == TY_BIGINT))
-      acc_ty = TY_POLY;
-    /* Even over a concretely-typed (int/float) element array, a block whose
-       value is boxed (a Rational/Complex, or poly because a fold OPERAND is
-       poly -- a parameter called with Integer and Rational call sites), or
-       an object, cannot fold back into a scalar numeric accumulator slot --
-       keep the accumulator boxed (#3220, #3308). */
-    else if (init >= 0 && ty_is_numeric(acc_ty))
+    /* The binding, result and slot see the same successive values.
+       A boxed tail cannot be assigned to a concrete object pointer. */
+    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY))
       acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --

@@ -1020,22 +1020,11 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
           TyKind bt = infer_type(c, rbb[rbn - 1]);
-          if (ty_is_numeric(bt)) it = fold_accumulator_type(it, bt);
-          /* A boxed block result (a poly element mixing into the fold, as
-             on a user Enumerable's materialized element array) cannot be
-             narrowed back to the seed's type without truncating: an int
-             seed folded over floats came out an Integer (#2982). */
-          else if (it != TY_POLY && ty_array_elem(rt) == TY_POLY &&
-                   (bt == TY_POLY || ty_is_object(bt) || bt == TY_RATIONAL ||
-                    bt == TY_COMPLEX || bt == TY_BIGINT)) it = TY_POLY;
-          /* a block yielding a boxed value (a Rational/Complex, or poly
-             because a fold OPERAND is poly -- a parameter called with
-             Integer and Rational call sites), or an object (an element of
-             an Array of one class), cannot fold back into a scalar numeric
-             seed slot, even over an int/float array (#3220, #3308) */
-          else if (it != TY_POLY && ty_is_numeric(it) &&
-                   (bt == TY_RATIONAL || bt == TY_COMPLEX ||
-                    bt == TY_POLY || bt == TY_BIGINT || ty_is_object(bt))) it = TY_POLY;
+          /* A block can change the accumulator's class even when the
+             array itself has a single concrete element type. */
+          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
+              ty_array_elem(rt) == TY_POLY)
+            it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
              nil, an arm without a value) leaves nil in the accumulator,
              which the slot of a number, a Symbol or a boolean seed cannot

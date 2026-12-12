@@ -21,3 +21,4 @@ class Other; end
 p [1, 2].each.with_index(1).inject(Token.new) { |acc, pair| copy = acc; copy }.class
 p [1, 2].reduce(Token.new) { |acc, v| copy = acc; copy }.class
 p [1, 2].each_with_index.inject(Token.new) { |acc, pair| p acc.class; Other.new }.class
+p [1, 2].reduce(Token.new) { |acc, v| p acc.class; Other.new }.class

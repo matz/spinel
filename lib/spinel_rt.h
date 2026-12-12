@@ -5220,6 +5220,13 @@ SP_COLD static const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
   if (sp_nomethod_kernel_private(m)) return sp_sprintf("private method '%s' called for %s", m, d);
   return sp_sprintf("undefined method '%s' for %s", m, d);
 }
+/* The NoMethodError of a call of method m that a `private :m` word of the program closed, on receiver v with arguments a */
+SP_NORETURN SP_COLD static void sp_raise_private_call(const char *m, sp_RbVal v, sp_PolyArray *a) {
+  sp_exc_stage_recv(v);
+  if (a) { sp_pending_exc_key = sp_box_poly_array(a); sp_pending_exc_flags |= 2; }
+  sp_raise_nomethod(sp_sprintf("private method '%s' called for %s", m, sp_nomethod_recv_desc(v)));
+  abort();
+}
 /* The NameError of `recv.method(:m)` where the receiver has no such method:
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */

@@ -2466,6 +2466,13 @@ int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char
    dependencies (a class's method_missing, its chain), so a type that
    rests on its answer is asked again when they move. */
 int cplan_root_closed(Compiler *c, int id, int *vis);
+/* Is call id, on an explicit receiver that enforces visibility, closed by a `private :name` word of an Object or
+   Kernel reopening on a builtin method of Object's or Kernel's that no program method of the name stands before?
+   It raises CRuby's NoMethodError, 'private method ... called for' the receiver (emit_root_word_refusal). */
+int cplan_root_word_closed(Compiler *c, int id);
+/* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
+   hands the call to it (desugar_missing_method_calls) asks. */
+int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);
 /* The private arm of a call a visibility cell guards (CallPlan.vis_cell): the def's scope, and
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */

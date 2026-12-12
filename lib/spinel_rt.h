@@ -4663,11 +4663,24 @@ static SP_INLINE sp_bool sp_poly_eq(sp_RbVal a, sp_RbVal b) {
 /* CRuby's rb_equal, the equality its containers and Object#=== use: the
    same object is equal to itself before any `==` runs, so `[k].include?(k)`
    answers true without calling a user `==` (one that may answer false).
-   The `==` operator itself is sp_poly_eq, which calls the user method. */
+   The `==` operator itself is sp_poly_eq, which calls the user method.
+   A NaN is held by value, so its identity is its bits: the very same NaN
+   is still found though it is not == to itself, as a typed Float Array's
+   include?, index and delete find it (#3650). */
 static SP_INLINE sp_bool sp_poly_rb_equal(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.cls_id == b.cls_id && a.v.p && a.v.p == b.v.p)
     return TRUE;
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
+    return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
   return sp_poly_eq(a, b);
+}
+/* Float#=== and Float#<=> answer by Float#== itself, so a NaN matches no
+   NaN there. Array#== and Hash#== keep any two NaNs apart too, as the typed
+   Float Array's == does: two NaNs made apart are unequal in CRuby, and
+   their bits cannot tell them from one NaN met twice. */
+static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
+  return sp_poly_rb_equal(a, b);
 }
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object), `!=` its
@@ -6201,7 +6214,7 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
       sp_obj_comparable_hook(a.cls_id)) return sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
-  if (sp_poly_rb_equal(a, b)) return sp_oint_of(0);
+  if (sp_poly_rb_equal_nan_apart(a, b)) return sp_oint_of(0);
   return sp_oint_nil();
 }
 static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b) { return sp_poly_spaceship_body(a, b); }
@@ -15034,7 +15047,7 @@ static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
   }
   /* Equality reads String handles directly; a program's == keeps its
      original argument when Object#=== calls it. */
-  return sp_poly_rb_equal(pat, e);
+  return sp_poly_rb_equal_nan_apart(pat, e);
 }
 /* `pattern === element` as a value: a class method `===` of the program's
    own answers what it answers (nil, a match index); the rest answer true or

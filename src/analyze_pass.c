@@ -10381,7 +10381,7 @@ static void cl_local_step(Compiler *c, ContainerLiterals *out, int depth, const 
 }
 static void container_local_literals(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   int si = (int)(sc - c->scopes);
-  if (depth > 4 || vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
+  if (depth > 4) return;
   ClLocal x = { sc, nm };
   container_kept(c, vo_key_local(si, nm), out, depth, cl_local_step, &x);
 }
@@ -10389,10 +10389,9 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes);
   /* A sole assignment from another local is the same container. Follow
-     those aliases iteratively, without spending a level of nested values. */
-  while (1) {
-    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
-    if (!out->builders) break;
+     those aliases iteratively, without spending a level of nested values
+     (the first local's visit is container_kept's). */
+  while (out->builders) {
     int w = comp_lvw_first_valued(c, si, nm);
     LocalVar *lv = scope_local(sc, nm);
     if (w < 0 || !lv || lv->is_param || lv->is_block_param ||
@@ -10403,6 +10402,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     nm = nt_str(nt, v, "name");
     if (!sc || !nm) return;
     si = (int)(sc - c->scopes);
+    if (vo_seen_2d(&out->seen, vo_key_local(si, nm), depth, out->levels)) return;
   }
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
@@ -10795,6 +10795,7 @@ static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out,
   was.key.name = was.name;
   ClStamp at = m->at;
   ContainerLiterals fresh = cl_sub_open(out, out->builders, out->calls);
+  vo_seen_2d(&fresh.seen, was.key, depth, fresh.levels);
   m->shadowing++; m->walking++;
   step(c, &fresh, depth, arg);
   m->shadowing--; m->walking--;
@@ -10831,9 +10832,13 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
    whether it read a type joined to out: a fresh walk from it finds the
    literals the walk that reached it would, since vo_seen_2d prunes only a
    visit an earlier one of no greater depth and levels dominates and the
-   walk is cut only by depth; each lands once through add_container_literal */
+   walk is cut only by depth; each lands once through add_container_literal.
+   The visit's own pruning is here: a visit an earlier one in out dominates
+   adds nothing, and the visit is marked in the list it walks into, so a
+   cycle back to it inside its own walk stops there. */
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
   struct ContainerMemo *m = cl_memo(c);
+  if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
   if (imemo_dep_on || out->or_writes) {
     m->walking++;
     step(c, out, depth, arg);
@@ -10852,6 +10857,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   ClStamp at = m->at;
   unsigned gen = wbas_shared_gen();
   ContainerLiterals own = cl_sub_open(out, out->builders, out->calls);
+  vo_seen_2d(&own.seen, key, depth, own.levels);
   m->walking++;
   step(c, &own, depth, arg);
   m->walking--;
@@ -10925,7 +10931,6 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
     if (key) {
       VoKeyKind vk = fam == NS_IVAR ? VOK_IVAR : fam == NS_CVAR ? VOK_CVAR
                    : fam == NS_GVAR ? VOK_GVAR : VOK_CONST;
-      if (vo_seen_2d(&out->seen, vo_key_slot(vk, cls, key), depth, out->levels)) return;
       ClSlot x = { fam, key, cls };
       container_kept(c, vo_key_slot(vk, cls, key), out, depth, cl_slot_step, &x);
     }
@@ -10980,8 +10985,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
            hand on is the call's own (its targets, their answers, its
            arguments), so a visit another one bounds adds no literal. A
            chain of methods answering calls was otherwise followed once
-           per path to each call */
-        if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
+           per path to each call (container_kept) */
         container_call_answers(c, n, targets, ntg, out, depth);
         return;
       }

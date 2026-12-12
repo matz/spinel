@@ -11022,7 +11022,13 @@ static int lift_added_rows(Compiler *c, int lit, TyKind elem, int depth, int app
    those rows can (row_lifts). Returns 1 on a change. */
 static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt) {
   const NodeTable *nt = c->nt;
+  /* (a copy of the row is built as the row: container_literals) */
   const char *nm = nt_str(nt, v, "name");
+  while (nm && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0 &&
+         (is_object_copy(nm) || sp_streq(nm, "freeze"))) {
+    v = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+    nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  }
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0, ch = 0;
   if (a >= 0) nt_arr(nt, a, "arguments", &an);
   /* (rows widen once the optimistic rounds have settled) */

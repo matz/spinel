@@ -10162,59 +10162,192 @@ static const char *md_singleton_def_class(const NodeTable *nt,
   return NULL;
 }
 
-/* Can the mutator `call` change what class `target` (NULL: not known)
-   answers?  Not where its self is a class of the program's own that is
-   neither target nor a superclass of it (net/protocol's protocol_param,
-   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`). */
-static int md_call_may_reach(const NodeTable *nt, const int *par,
-                             int call, const char *target) {
-  const char *cn = target ? md_singleton_def_class(nt, par, call) : NULL;
-  if (!cn || md_core_name(cn)) return 1;
-  return md_class_may_be_super(nt, target, cn);
-}
-
-/* Is `call` an extend of the class a mixin hook fires on: `base.extend M`
-   where base is the one parameter, never written, of a module's `def
-   self.included(base)` or `def self.prepended(base)` (or the same def in
-   its `class << self`), or of a class's inherited hook? Ruby passes these
-   the class or module that mixes the module in or subclasses the class,
-   never an object (an extended hook's is the object extended, which may be
-   nil, whose extend mixes into NilClass). An extend of a class gives it
-   singleton methods only: it changes no answer of method_defined? on any
-   class (a guard in a `class << self` body is not folded); what it may run
-   besides, an extended hook or an extend_object, is a method body this scan
-   reads too. */
-static int md_extend_of_hook_param(const NodeTable *nt, const int *par, int call) {
-  int r = nt_ref(nt, call, "receiver");
-  if (!sp_streq(nt_str(nt, call, "name"), "extend") || r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
-  const char *vn = nt_str(nt, r, "name");
-  int d = par[call], blocks = 0;
+/* Is `rd` a read of the one parameter, never written, of a mixin hook: a
+   module's `def self.included(base)` or `def self.prepended(base)` (or the
+   same def in its `class << self`), or a class's `def self.inherited(base)`?
+   Ruby passes these the class or module that mixes the module in or
+   subclasses the class, never an object (an extended hook's is the object
+   extended, which may be nil, whose extend mixes into NilClass). The read
+   is at the depth of the hook's scope: a block between that declares the
+   name holds its own. The hook's module or class node (ModuleNode for an
+   included or prepended hook, ClassNode for an inherited one), or -1. */
+static int md_hook_param_owner(const NodeTable *nt, const int *par, int rd) {
+  if (rd < 0 || nt_kind(nt, rd) != NK_LocalVariableReadNode) return -1;
+  const char *vn = nt_str(nt, rd, "name");
+  int d = par[rd], blocks = 0;
   for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = par[d]) {
     NodeKind k = nt_kind(nt, d);
-    if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
+    if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return -1;
     blocks += k == NK_BlockNode;
   }
-  if (d < 0 || !vn || nt_int(nt, r, "depth", 0) != blocks) return 0;
+  if (d < 0 || !vn || nt_int(nt, rd, "depth", 0) != blocks) return -1;
   const char *dn = nt_str(nt, d, "name");
   int hook_of_module = dn && (sp_streq(dn, "included") || sp_streq(dn, "prepended"));
-  if (!hook_of_module && !(dn && sp_streq(dn, "inherited"))) return 0;
+  if (!hook_of_module && !(dn && sp_streq(dn, "inherited"))) return -1;
   int dr = nt_ref(nt, d, "receiver"), body = par[d], owner = body >= 0 ? par[body] : -1;
-  if (owner < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  if (owner < 0 || nt_kind(nt, body) != NK_StatementsNode) return -1;
   if (dr >= 0) {
-    if (nt_kind(nt, dr) != NK_SelfNode) return 0;
+    if (nt_kind(nt, dr) != NK_SelfNode) return -1;
   } else {
     /* `def included(base)` in the module's `class << self` */
     int e = nt_kind(nt, owner) == NK_SingletonClassNode ? nt_ref(nt, owner, "expression") : -1;
-    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return 0;
+    if (e < 0 || nt_kind(nt, e) != NK_SelfNode) return -1;
     owner = par[owner] >= 0 ? par[par[owner]] : -1;
-    if (owner < 0) return 0;
+    if (owner < 0) return -1;
   }
-  if (nt_kind(nt, owner) != (hook_of_module ? NK_ModuleNode : NK_ClassNode)) return 0;
+  if (nt_kind(nt, owner) != (hook_of_module ? NK_ModuleNode : NK_ClassNode)) return -1;
   int ps = nt_ref(nt, d, "parameters"), rn = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
-  if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), vn)) return 0;
+  if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), vn)) return -1;
   /* (nor in another parameter's default, `def self.included(base, o = (base = nil))`) */
-  return !lr_local_written(nt, ps, vn) && !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
+  if (lr_local_written(nt, ps, vn) || lr_local_written(nt, nt_ref(nt, d, "body"), vn)) return -1;
+  return owner;
+}
+
+/* Is `call` an extend of the class a mixin hook fires on, `base.extend M`
+   (md_hook_param_owner)? An extend of a class gives it singleton methods
+   only: it changes no answer of method_defined? on any class (a guard in a
+   `class << self` body is not folded); what it may run besides, an
+   extended hook or an extend_object, is a method body this scan reads too. */
+static int md_extend_of_hook_param(const NodeTable *nt, const int *par, int call) {
+  return sp_streq(nt_str(nt, call, "name"), "extend") &&
+         md_hook_param_owner(nt, par, nt_ref(nt, call, "receiver")) >= 0;
+}
+
+/* The module or class of the mixin hook whose class `call` acts on
+   (md_hook_param_owner): `base.include M`, or a receiverless or self call
+   straight in the block of `base.class_eval do ... end` (module_eval,
+   class_exec, module_exec), whose self is base. -1 where it is not so. */
+static int md_hook_self_owner(const NodeTable *nt, const int *par, int call) {
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return md_hook_param_owner(nt, par, r);
+  int a = par[call];
+  for (; a >= 0 && nt_kind(nt, a) != NK_BlockNode; a = par[a])
+    if (nt_is_scope_owner_kind(nt_kind(nt, a)) || nt_kind(nt, a) == NK_LambdaNode) return -1;
+  int holder = a >= 0 ? par[a] : -1;
+  if (holder < 0 || nt_kind(nt, holder) != NK_CallNode || nt_ref(nt, holder, "block") != a) return -1;
+  const char *hn = nt_str(nt, holder, "name");
+  if (!hn || !(sp_streq(hn, "class_eval") || sp_streq(hn, "module_eval") ||
+               sp_streq(hn, "class_exec") || sp_streq(hn, "module_exec"))) return -1;
+  return md_hook_param_owner(nt, par, nt_ref(nt, holder, "receiver"));
+}
+
+/* The class or module whose own body holds `call` straight (a modifier
+   `if` or `unless` between, no def, block or other scope), or -1. */
+static int md_body_owner(const NodeTable *nt, const int *par, int call) {
+  int a = par[call];
+  while (a >= 0 && (nt_kind(nt, a) == NK_StatementsNode || nt_kind(nt, a) == NK_IfNode ||
+                    nt_kind(nt, a) == NK_UnlessNode)) {
+    int up = par[a];
+    if (up >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, up)) && nt_ref(nt, up, "body") == a) return up;
+    a = up;
+  }
+  return -1;
+}
+
+static const char *md_def_leaf(const NodeTable *nt, int def) {
+  int cp = class_def_path(nt, def);
+  return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+}
+
+/* May module `mod` (leaf name) reach class `target`'s ancestors, so that
+   its included or prepended hook fires on target or a superclass of it?
+   Its includers are the classes and modules whose own bodies include or
+   prepend it, and, through a module, that module's includers in turn. 1
+   where that cannot be told: an include given what may be a module no
+   constant names, one outside a class or module body (in a method, a
+   block, a `class << self`), a send of include, an explicit call of the
+   hook, or too many modules to follow. */
+static int md_includers_may_reach(const NodeTable *nt, const int *par, const char *mod, const char *target) {
+  const char *set[64];
+  int ns = 0, done = 0;
+  set[ns++] = mod;
+  while (!done) {
+    done = 1;
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      const char *kn = nt_str(nt, k, "name");
+      if (!kn) continue;
+      if (is_send_family(kn)) {
+        int ac = 0;
+        const int *av = nt_call_args(nt, k, &ac);
+        const char *sn = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+        if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend") || sp_streq(sn, "included") ||
+            sp_streq(sn, "prepended") || sp_streq(sn, "append_features") || sp_streq(sn, "prepend_features"))
+          return 1;
+        continue;
+      }
+      if (sp_streq(kn, "included") || sp_streq(kn, "prepended") || sp_streq(kn, "append_features") ||
+          sp_streq(kn, "prepend_features")) {
+        int r = nt_ref(nt, k, "receiver");
+        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 1;
+        continue;
+      }
+      if (!sp_streq(kn, "include") && !sp_streq(kn, "prepend")) continue;
+      int ac = 0, hit = 0;
+      const int *av = nt_call_args(nt, k, &ac);
+      for (int i = 0; i < ac && !hit; i++) {
+        if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) {
+          if (!md_arg_no_module(nt, av[i]) && nt_kind(nt, av[i]) != NK_KeywordHashNode) return 1;
+          continue;
+        }
+        const char *an = nt_str(nt, av[i], "name");
+        if (!an) return 1;
+        for (int j = 0; j < ns && !hit; j++) hit = sp_streq(set[j], an);
+      }
+      if (!hit) continue;
+      int r = nt_ref(nt, k, "receiver"), own = -1;
+      const char *on = NULL;
+      if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+        own = md_body_owner(nt, par, k);
+        if (own < 0 || !(on = md_def_leaf(nt, own))) return 1;
+      } else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
+        on = nt_str(nt, r, "name");
+        if (!on) return 1;
+        NT_FOREACH_KIND(nt, NK_ModuleNode, mn) {
+          const char *ml = md_def_leaf(nt, mn);
+          if (ml && sp_streq(ml, on)) { own = mn; break; }
+        }
+      } else {
+        return 1;
+      }
+      if (own >= 0 && nt_kind(nt, own) == NK_ModuleNode) {
+        int seen = 0;
+        for (int j = 0; j < ns && !seen; j++) seen = sp_streq(set[j], on);
+        if (seen) continue;
+        if (ns == (int)(sizeof set / sizeof set[0])) return 1;
+        set[ns++] = on;
+        done = 0;
+      } else if (md_class_may_be_super(nt, target, on)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+/* Can the mutator `call` change what class `target` (NULL: not known)
+   answers?  Not where its self is a class of the program's own that is
+   neither target nor a superclass of it (net/protocol's protocol_param,
+   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`),
+   nor where its self is the class a mixin hook fires on
+   (md_hook_self_owner) and the hook's module cannot reach target's
+   ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
+   included hook includes LoggerThreadSafeLevel in a logger, never a
+   Hash), or the inherited hook's class is not target or a superclass of
+   it. */
+static int md_call_may_reach(const NodeTable *nt, const int *par,
+                             int call, const char *target) {
+  if (!target) return 1;
+  const char *cn = md_singleton_def_class(nt, par, call);
+  if (!cn) {
+    int own = md_hook_self_owner(nt, par, call);
+    const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
+    if (!on) return 1;
+    if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(nt, par, on, target);
+    return md_core_name(on) || md_class_may_be_super(nt, target, on);
+  }
+  if (md_core_name(cn)) return 1;
+  return md_class_may_be_super(nt, target, cn);
 }
 
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,

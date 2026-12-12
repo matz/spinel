@@ -5392,6 +5392,9 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
      #to_int, and anything else is the TypeError the static path raises rather
      than a write to drop on the floor (#3926). */
   if (sp_poly_is_array_kind(v.cls_id)) {
+    /* a frozen Array raises before the key converts, as CRuby's modify
+       check comes first */
+    if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
     /* a Range index, held boxed: the splice over its span */
     if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE) {
       (void)sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
@@ -6439,6 +6442,9 @@ sp_RbVal sp_poly_splice_key(sp_RbVal recv, sp_RbVal key, sp_RbVal n, sp_RbVal sr
     (void)sp_str_aset_box_key3((sp_String *)recv.v.p, key, n, src);
     return recv;
   }
+  /* a frozen Array raises before the start and length convert */
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id) && sp_poly_frozen(recv))
+    sp_raise_frozen_array_v(recv);
   sp_int start = sp_poly_arg_int_chk(key), len = sp_poly_arg_int_chk(n);
   return sp_poly_splice(recv, start, len, src);
 }
@@ -12616,7 +12622,11 @@ sp_RbVal sp_marv_hash_default(sp_RbVal h, int *has_proc) {
 }
 
 void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) return;
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) {
+    /* delete_at converts its index first, and answers nil out of range */
+    if (sp_poly_frozen(v) && strcmp(m, "delete_at") != 0) sp_raise_frozen_array_v(v);
+    return;
+  }
   int pop = strcmp(m, "pop") == 0 || strcmp(m, "shift") == 0;
   /* a Queue reads pop's argument as non_block (sp_poly_pop_any) */
   if (pop && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return;

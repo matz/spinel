@@ -9400,8 +9400,9 @@ sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front);
    checked before the index converts: nil, a number, a Symbol or a Hash has
    no such method in CRuby (Hash#shift takes no argument, and String#insert
    exactly two), so its NoMethodError or ArgumentError comes before the
-   index's TypeError, and a count of 0 does not answer []. argc is the
-   call's. */
+   index's TypeError, and a count of 0 does not answer []. A frozen Array
+   raises FrozenError here too, as CRuby's modify check comes before the
+   index, except for delete_at, which converts first. argc is the call's. */
 void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc);
 /* pop(n) / shift(n) with a count that converts (nil, a Float, an object's
    #to_int): the receiver is checked first */
@@ -10646,8 +10647,11 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
   /* An Array indexed by a String is a TypeError, not a write to be dropped:
      the static path raises it, and a boxed receiver reaching the same call
      used to absorb the assignment instead (#3925). */
-  if (sp_poly_is_array_kind(v.cls_id))
+  if (sp_poly_is_array_kind(v.cls_id)) {
+    /* a frozen Array raises before the key converts */
+    if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
     sp_raise_cls("TypeError", SPL("no implicit conversion of String into Integer"));
+  }
   if (v.cls_id == SP_BUILTIN_STR_POLY_HASH) { sp_StrPolyHash_set((sp_StrPolyHash*)v.v.p, key, val); return val; }
   /* OpenStruct#["name"] = v sets the member of that name; the write was
      dropped. Interning a new name allocates, so the value is rooted. */

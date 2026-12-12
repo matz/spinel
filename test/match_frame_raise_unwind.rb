@@ -39,3 +39,23 @@ p $1
 rescues_inside
 p $1
 p Regexp.last_match(0)
+
+# a proc's `return` and a block's `break` jump past the frame the same way
+def ret_through(pr)
+  "rt" =~ /(rt)/
+  pr.call
+  :unreached
+end
+def ret_home
+  ret_through(proc { return :returned })
+end
+def brk_through(&b)
+  "bk" =~ /(bk)/
+  b.call
+  :unreached
+end
+"a" =~ /(a)/
+p ret_home, $1
+p brk_through { break :broke }, $1
+def deep_match(n) = n == 0 ? ("dm" =~ /(dm)/; $1) : deep_match(n - 1)
+p deep_match(2), $1

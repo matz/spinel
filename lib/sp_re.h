@@ -229,6 +229,10 @@ void sp_re_frame_pop(sp_re_frame *f);
    handler it lands in, the one whose root mark is `mark` (lib/sp_exc.c calls
    it through sp_re_unwind_hook). */
 void sp_re_frames_unwind(int mark);
+/* A break or a proc's return pops them down to the frame live where its
+   landing was armed (sp_re_unwind_to_hook). */
+void sp_re_frames_unwind_to(void *top);
+extern void (*sp_re_unwind_to_hook)(void *top);
 /* (both defined in lib/sp_exc.c, and declared with it in lib/sp_exc_ctx.h) */
 extern SP_TLS void *sp_re_frame_top;
 extern void (*sp_re_unwind_hook)(int mark);

@@ -1551,6 +1551,7 @@ SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
 SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 SP_TLS void *sp_re_frame_top = NULL;
 void (*sp_re_unwind_hook)(int mark) = NULL;
+void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 SP_TLS int sp_unwind_target = -1;
 SP_TLS int sp_unwind_exc_top = 0;
@@ -1568,6 +1569,7 @@ SP_TLS sp_RbVal *sp_brk_val;
 SP_TLS sp_int *sp_brk_serial;
 SP_TLS int *sp_brk_exc_top;
 SP_TLS int *sp_brk_recur_mark;
+SP_TLS void **sp_brk_re_top;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
 
@@ -1631,6 +1633,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
     memcpy(&f->jb, &sp_brk_stack[i], sizeof(jmp_buf));
     f->val = sp_brk_val[i]; f->serial = sp_brk_serial[i];
     f->exc_top = sp_brk_exc_top[i]; f->recur_mark = sp_brk_recur_mark[i];
+    f->re_top = sp_brk_re_top[i];
   }
   x->bn = bn;
   x->prhead = sp_proc_ret_head;
@@ -1684,6 +1687,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
     memcpy(&sp_brk_stack[i], &f->jb, sizeof(jmp_buf));
     sp_brk_val[i] = f->val; sp_brk_serial[i] = f->serial;
     sp_brk_exc_top[i] = f->exc_top; sp_brk_recur_mark[i] = f->recur_mark;
+    sp_brk_re_top[i] = f->re_top;
   }
   sp_brk_top = x->bn;
   sp_proc_ret_head = x->prhead;
@@ -2275,11 +2279,13 @@ void sp_unwind_resume(void) {
      the way here) */
   if (kind == SP_UNWIND_PROCRET) {
     sp_poly_recur_pop(sp_unwind_home->recur_mark);
+    sp_re_unwind_to(sp_unwind_home->re_top);
     longjmp(sp_unwind_home->jb, 1);
   }
   if (kind == SP_UNWIND_BREAK) {
     sp_brk_top = sp_unwind_target + 1;
     sp_poly_recur_pop(sp_brk_recur_mark[sp_unwind_target]);
+    sp_re_unwind_to(sp_brk_re_top[sp_unwind_target]);
     longjmp(sp_brk_stack[sp_unwind_target], 1);
   }
   sp_catch_top = sp_unwind_target + 1;

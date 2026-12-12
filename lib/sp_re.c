@@ -145,6 +145,7 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->prev = (sp_re_frame *)sp_re_frame_top;
   sp_re_frame_top = f;
   sp_re_unwind_hook = sp_re_frames_unwind;
+  sp_re_unwind_to_hook = sp_re_frames_unwind_to;
   if (!sp_re_last_str) {
     f->last_str = NULL;
     return;
@@ -205,6 +206,10 @@ void sp_re_frame_pop(sp_re_frame *f) {
 }
 void sp_re_frames_unwind(int mark) {
   while (sp_re_frame_top && ((sp_re_frame *)sp_re_frame_top)->nroots >= mark)
+    sp_re_frame_pop((sp_re_frame *)sp_re_frame_top);
+}
+void sp_re_frames_unwind_to(void *top) {
+  while (sp_re_frame_top && sp_re_frame_top != top)
     sp_re_frame_pop((sp_re_frame *)sp_re_frame_top);
 }
 void sp_re_switch_out(sp_re_switch *s) {

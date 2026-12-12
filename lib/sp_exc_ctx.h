@@ -42,6 +42,7 @@ typedef struct sp_proc_home {
   int brk_top;                /* sp_brk_top at the method's entry: the break scopes a
                                  return longjmps past are dropped at the landing */
   int recur_mark;             /* walk-path depth at the method's entry (see sp_poly_recur_mark) */
+  void *re_top;               /* the $~ frame live at the method's entry (sp_re_frame_top) */
   sp_int id;                 /* fresh id captured by the home's returning procs */
   struct sp_proc_home *prev;  /* enclosing home, forming the per-fiber chain */
 } sp_proc_home;
@@ -88,6 +89,7 @@ typedef struct {
   sp_int serial;
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_brk_recur_mark) */
+  void *re_top;                      /* $~ frame live at entry (sp_brk_re_top) */
 } sp_brk_saved_frame;
 
 /* The live prefix of every handler array, saved into the outgoing fiber's
@@ -150,6 +152,12 @@ extern SP_TLS int sp_exc_mm_why;
    program without a Regexp links no regexp code for them. */
 extern SP_TLS void *sp_re_frame_top;
 extern void (*sp_re_unwind_hook)(int mark);
+/* ...and what pops them down to a given one, for a break or a proc's return:
+   their landings record the frame live where they were armed */
+extern void (*sp_re_unwind_to_hook)(void *top);
+static inline void sp_re_unwind_to(void *top) {
+  if (sp_re_frame_top != top) sp_re_unwind_to_hook(top);
+}
 extern SP_TLS int sp_exc_rootmark[];
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];

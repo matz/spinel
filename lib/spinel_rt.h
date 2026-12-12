@@ -2795,6 +2795,7 @@ sp_bool sp_poly_has_binop(sp_RbVal recv, const char *op);
 static const char *sp_method_desc_cstr(sp_BoundMethod *m) {
   if (!m) return SPL("#<Method>");
   if (m->desc) return m->desc;
+  if (sp_bm_desc_fn) return sp_bm_desc_fn(m);
   return sp_sprintf("#<Method: %s>", m->name ? m->name : "?");
 }
 /* A boxed String holds its own handle. */

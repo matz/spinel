@@ -655,6 +655,7 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_obj_to_path_fn = fx_hook_to_path;
+  sp_bm_desc_fn = fx_method_desc_hook;
 }
 
 #undef FX_IS

@@ -30094,6 +30094,16 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
   for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  /* A call site bound to a type clone (`ts_site`) runs that copy under its
+     clone name (`name#ts<k>`), so mark the copy by scope: a dynamic-send arm
+     (`dyn_arm`) skips `cr_count_name` and earlier reachability passes run
+     before `g_cr_typed` is set, leaving the copy unemitted while the call
+     site invokes it. */
+  if (k0 == NK_CallNode && id < c->ts_site_cap && c->ts_site[id] > 0) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", c->ts_site[id] - 1);
+    cr_add_name(out, n, cap, mark);
+  }
   if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
   for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
   if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap);

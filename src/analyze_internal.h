@@ -7,6 +7,7 @@
 #include "value_pos.h"
 #include "ffi_spec.h"
 #include "ast_build.h"
+#include "implied_calls.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1405,6 +1406,7 @@ int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
+int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
 int disp_rescue_no_method(Compiler *c, int body, int answer);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
 int disp_self_call(NodeTable *nt, const char *callee, int ar, int blk);

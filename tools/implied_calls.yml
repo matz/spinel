@@ -220,12 +220,22 @@ nodes:
 # makes such a call only where the object has a method of the name, and
 # `missing` says what the conversion answers where it has none (no program
 # version has run yet): keep, it is not made and the value stays as it is
-# (rb_check_array_type answers nil, as a to_ary that answers nil does). The
+# (rb_check_array_type answers nil, as a to_ary that answers nil does), or
+# raise, CRuby's TypeError "no implicit conversion of <its class> into
+# <class>" (rb_convert_type, a block argument's and a double splat's), whose
+# `immediates` says how it names nil, true and false: as themselves (value,
+# "of nil") or by their class (class, "of NilClass"). The
 # call plan's entry for an implied call that may run before any version
-# answers that in its else arm (NtConversion, VF_IMPLIED). A name
-# joins when the readers of its rows ask the plan.
+# answers that in its else arm (NtConversion, VF_IMPLIED). `boxed:
+# arms` says a boxed operand converts through the plan's arms, which the
+# lowering asks for only as it emits them (cplan_boxed_to_ary_classes, to_ary's
+# alone), so the demand asks them ahead (ver_conversions_ask); without it a boxed
+# operand converts through the run-time hook (sp_obj_conv_sw), which takes
+# no entry. A name joins when the readers of its rows ask the plan.
 conversions:
-  to_ary: {class: Array, missing: keep}
+  to_ary:  {class: Array, missing: keep, boxed: arms}
+  to_proc: {class: Proc, missing: raise, immediates: class}
+  to_hash: {class: Hash, missing: raise, immediates: value}
 
 # Node kinds that hold a scalar literal: a value no method of the program's can
 # be called on, which `nonliteral` tests.

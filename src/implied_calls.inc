@@ -9,7 +9,7 @@
      3  a case label for each kind that is a pattern or a target, not a value
      4  a case label for each kind that is a super: the builtin of its def's name
      5  a case label for each kind that has rows
-     6  one conversion per name of the yml's `conversions`: { name, class, missing } */
+     6  one conversion per name of the yml's `conversions`: { name, class, missing, boxed arms, immediates } */
 #if NTI_PART == 1
   { NK_AliasMethodNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "method_added", NULL, { { NULL, 0, 0, 0 } } },
   { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "left", 0, 0, 0 } } },
@@ -20,8 +20,8 @@
   { NK_ArrayPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "posts", 0, 1, 0 } } },
   { NK_AssocNode, NTS_INST | NTS_CLASS, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "hash", NULL, { { "key", 0, 0, 0 } }, .planned = 1 },
   { NK_AssocNode, NTS_INST | NTS_CLASS, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "eql?", NULL, { { "key", 0, 0, 0 } }, .planned = 1 },
-  { NK_AssocSplatNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_hash", NULL, { { "value", 0, 0, 0 } }, .planned = 1 },
-  { NK_BlockArgumentNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_proc", NULL, { { "expression", 0, 0, 0 } }, .planned = 1 },
+  { NK_AssocSplatNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_hash", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .conv = 3 },
+  { NK_BlockArgumentNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_proc", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .conv = 2 },
   { NK_BlockParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1 },
   { NK_CallAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "name", { { "receiver", 0, 0, 0 } } },
   { NK_CallAndWriteNode, NTS_INST, NTC_NONE, NTA_SELF, NTO_PATH, 1, NULL, "write_name", { { "receiver", 0, 0, 0 } } },
@@ -198,5 +198,7 @@
   case NK_WhenNode:
   case NK_XStringNode:
 #elif NTI_PART == 6
-  { "to_ary", "Array", NTM_KEEP },
+  { "to_ary", "Array", NTM_KEEP, 1, 0 },
+  { "to_proc", "Proc", NTM_RAISE, 0, 0 },
+  { "to_hash", "Hash", NTM_RAISE, 0, 1 },
 #endif

@@ -25,7 +25,7 @@
 #   3  a `case NK_<kind>:` for each kind of `not_value`
 #   4  a `case NK_<kind>:` for each kind of `super`
 #   5  a `case NK_<kind>:` for each kind that has rows
-#   6  one `{ name, class, missing }` per name under
+#   6  one `{ name, class, missing, boxed arms, immediates }` per name under
 #      `conversions`, in the yml's order
 # A row of a name under `conversions` carries that name's index there, plus 1,
 # as `.conv`.
@@ -48,7 +48,9 @@ CONDS = { nil => "NTC_NONE", "nonliteral" => "NTC_NONLITERAL", "no_else" => "NTC
           "multi_target" => "NTC_MULTI_TARGET", "gvar_port" => "NTC_GVAR_PORT" }.freeze
 ABSENTS = { nil => "NTA_SKIP", "skip" => "NTA_SKIP", "self" => "NTA_SELF", "none" => "NTA_NONE" }.freeze
 # A conversion's answer where the object has no method of its name
-MISSINGS = { "keep" => "NTM_KEEP" }.freeze
+MISSINGS = { "keep" => "NTM_KEEP", "raise" => "NTM_RAISE" }.freeze
+# How a raising conversion's message names nil, true and false: as themselves, or by their class
+IMMEDIATES = { "value" => 1, "class" => 0 }.freeze
 # The operands that no child field holds
 WORDS = { "node" => "NTO_NODE", "self" => "NTO_SELF", "yielded" => "NTO_YIELDED",
           "matched" => "NTO_MATCHED", "none" => "NTO_NONE" }.freeze
@@ -118,10 +120,15 @@ def load_rows(errors)
   (errors << "#{CALLS}: `conversions` is a map of a name to its class and missing answer" and conv = {}) unless conv.is_a?(Hash)
   classes = File.exist?(BUILTIN_CLASSES) ? File.read(BUILTIN_CLASSES).scan(/X\(\w+, "([^"]+)"/).flatten : []
   conv.each do |name, e|
-    (errors << "conversions: #{name}: needs `class` and `missing`" and next) unless e.is_a?(Hash) && (e.keys - %w[class missing]).empty?
+    (errors << "conversions: #{name}: needs `class` and `missing`" and next) unless e.is_a?(Hash) && %w[class missing].all? { |k| e.key?(k) } && (e.keys - %w[class missing boxed immediates]).empty?
     errors << "conversions: #{name} names no row" unless rows.any? { |r| r.name == name }
     errors << "conversions: #{name}: #{e["class"].inspect} is not a builtin class (#{BUILTIN_CLASSES})" unless classes.include?(e["class"])
     errors << "conversions: #{name}: unknown missing #{e["missing"].inspect}" unless MISSINGS.key?(e["missing"])
+    errors << "conversions: #{name}: boxed is `arms` or absent" unless [nil, "arms"].include?(e["boxed"])
+    # (the arms' one reader, cplan_boxed_to_ary_classes, is to_ary's)
+    errors << "conversions: #{name}: only to_ary converts a boxed operand through the plan's arms" if e["boxed"] == "arms" && name != "to_ary"
+    errors << "conversions: #{name}: `immediates` (value or class) is a raising conversion's, and it needs one" unless
+      e["missing"] == "raise" ? IMMEDIATES.key?(e["immediates"]) : !e.key?("immediates")
   end
   names = conv.keys
   rows.each { |r| r.conv = names.index(r.name)&.+(1) }
@@ -233,7 +240,7 @@ def generate(rows, literal, not_value, sup, conv)
   out << "     3  a case label for each kind that is a pattern or a target, not a value\n"
 out << "     4  a case label for each kind that is a super: the builtin of its def's name\n"
 out << "     5  a case label for each kind that has rows\n"
-  out << "     6  one conversion per name of the yml's `conversions`: { name, class, missing } */\n"
+  out << "     6  one conversion per name of the yml's `conversions`: { name, class, missing, boxed arms, immediates } */\n"
   out << "#if NTI_PART == 1\n"
   rows.sort_by.with_index { |r, i| [order.fetch(r.kind), i] }.each do |r|
     steps = r.steps.map { |s| "{ #{s.field.dump}, #{s.kind ? "NK_#{s.kind}" : 0}, #{s.list ? 1 : 0}, #{s.chain ? 1 : 0} }" }
@@ -251,7 +258,10 @@ out << "     5  a case label for each kind that has rows\n"
   out << "#elif NTI_PART == 5\n"
   rows.map(&:kind).uniq.sort_by { |k| order.fetch(k, 0) }.each { |k| out << "  case NK_#{k}:\n" }
   out << "#elif NTI_PART == 6\n"
-  conv.each { |name, e| out << "  { #{c_string(name)}, #{c_string(e["class"])}, #{MISSINGS.fetch(e["missing"])} },\n" }
+  conv.each do |name, e|
+    out << "  { #{c_string(name)}, #{c_string(e["class"])}, #{MISSINGS.fetch(e["missing"])}, #{e["boxed"] == "arms" ? 1 : 0}, " \
+           "#{IMMEDIATES.fetch(e["immediates"], 0)} },\n"
+  end
   out << "#endif\n"
   out
 end

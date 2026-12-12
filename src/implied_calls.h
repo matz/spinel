@@ -24,14 +24,20 @@ enum {
 /* What an implied conversion (the yml's `conversions`) answers where the
    object has no method of its name: NTM_CALL it is no such conversion, the
    lookup's answer, as any call's; NTM_KEEP the conversion is not made, and
-   the value stays as it is */
-enum { NTM_CALL, NTM_KEEP };
+   the value stays as it is; NTM_RAISE CRuby's TypeError, "no implicit
+   conversion of <the object's class> into <the conversion's class>" */
+enum { NTM_CALL, NTM_KEEP, NTM_RAISE };
 
 /* An implied conversion, a row of the yml's `conversions` */
 typedef struct {
   const char *name;           /* the method */
   const char *target;         /* the builtin class it converts to, whose values it leaves as they are */
-  unsigned char missing;      /* NTM_KEEP: its answer where the object has no method of the name */
+  unsigned char missing;      /* NTM_KEEP or NTM_RAISE: its answer where the object has no method of the name */
+  unsigned char boxed_arms;   /* a boxed operand converts through the call plan's arms, which its lowering asks for
+                                 only as it emits them (cplan_boxed_to_ary_classes), rather than through a run-time
+                                 hook that calls the method (the yml's `boxed`) */
+  unsigned char immediates;   /* NTM_RAISE's message names nil, true and false themselves ("of nil"), else by their
+                                 class ("of NilClass") (the yml's `immediates`) */
 } NtConversion;
 
 typedef struct {

@@ -20028,9 +20028,9 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
    handling it had (its last version taken as run); a version entry's
    else arm the same, VK_KEEP its last version (ver_entry_make);
    VK_UNMADE an implied conversion's entry (VF_IMPLIED) where the lookup
-   finds no method: no conversion made, what the conversion answers then
-   (NtConversion.missing); VK_MM_UNMADE its method_missing of the
-   program's, whose NoMethodError is that answer (check_funcall_failed) */
+   finds no method: what the conversion answers then (NtConversion.missing),
+   the value kept or CRuby's TypeError; VK_MM_UNMADE its method_missing of
+   the program's, whose NoMethodError is that answer (check_funcall_failed) */
 enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
@@ -21517,7 +21517,11 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   switch (w->els) {
   case VK_SUPER: return disp_super_call(nt, w->ar, w->blk);
   case VK_NOOP: return nt_new_node(nt, "NilNode");
-  case VK_UNMADE: return nt_new_node(nt, "NilNode");   /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it) */
+  case VK_UNMADE: {
+    /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it; NTM_RAISE: CRuby's TypeError) */
+    const NtConversion *cv = nt_implied_conversion(name);
+    return cv && cv->missing == NTM_RAISE ? disp_raise_no_conversion(c, sg ? -1 : cls, cv) : nt_new_node(nt, "NilNode");
+  }
   case VK_MM_UNMADE: {
     VerNamed mm = *w, none = *w;
     mm.els = VK_MM;
@@ -24891,14 +24895,18 @@ static unsigned long ver_entries_sum(const Compiler *c) {
 /* An implied conversion of a planned row asked where the program runs it, ahead of its readers, which ask at
    emission: the classes of its arms (cplan_boxed_to_ary_classes, the one decider of them), so that a call that may
    run before the name's first version notes the entry it takes, whose else arm makes none (VF_IMPLIED,
-   ver_late_make). Only for a name whose history the late bit marks (elab_method_late). The nodes that make such a
-   call are collected once, those a round adds as it comes (Compiler.conv_sites). */
+   ver_late_make). Only for a name whose history the late bit marks (elab_method_late), and whose boxed operand
+   converts through those arms (NtConversion.boxed_arms): another's lowering asks while it lowers, and converts a
+   boxed operand through the run-time hook, which takes no entry. The nodes that make such a call are collected
+   once, those a round adds as it comes (Compiler.conv_sites). */
 static int ver_conversion_row(const NtImplied *r) {
-  return r->planned && nt_implied_conversion(r->name);
+  const NtConversion *cv = r->planned ? nt_implied_conversion(r->name) : NULL;
+  return cv && cv->boxed_arms;
 }
 static void ver_conversions_ask(Compiler *c) {
   int any = 0;
-  for (int i = 0; !any && nt_implied_conversion_at(i); i++) any = elab_method_late(c, nt_implied_conversion_at(i)->name);
+  for (int i = 0; !any && nt_implied_conversion_at(i); i++)
+    any = nt_implied_conversion_at(i)->boxed_arms && elab_method_late(c, nt_implied_conversion_at(i)->name);
   if (!any) return;
   struct ConvSites *s = &c->conv_sites;
   for (; s->upto < c->nt->count; s->upto++) {

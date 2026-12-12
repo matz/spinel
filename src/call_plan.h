@@ -634,8 +634,10 @@ int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntr
 /* Results of the builtin side of a call that also reaches program
    methods. Analysis records the unjoined answers before codegen. A view
    with a different signature cannot use the original call's result. */
-typedef struct { TyKind answer, bare, hash, conversion; } CallArmResults;
+typedef struct { TyKind answer, bare, hash, conversion, class_value; } CallArmResults;
 void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results);
+int cplan_class_builtin_arm(Compiler *c, int id, const char *name);
+TyKind cplan_class_arm_result(Compiler *c, int id);
 TyKind cplan_splat_conversion(Compiler *c, int id);
 TyKind cplan_builtin_result(Compiler *c, int id);
 TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm);

@@ -10175,7 +10175,9 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
      method where it has one and the row elsewhere. Not a receiver an
      enclosing dispatch bound: its arms took the classes that define one. */
   if (ci < 0 && recv >= 0) {
-    int bound = 0;
+    /* Analysis asks under the Class face of that same builtin arm,
+       before the dispatch has a temp to hold its receiver. */
+    int bound = an_builtin_reading(recv) && face_of(recv) == TY_CLASS;
     for (int i = 0; i < g_n_argov && !bound; i++) bound = g_argov_node[i] == recv;
     for (int k = 0; !bound && k < c->nclasses; k++)
       if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
@@ -10908,6 +10910,36 @@ static const BuiltinResult *arm_results_for(Compiler *c, int id, const char *nam
   for (int i = 0; i < argc; i++)
     if (av[i] != r->argv[i].node || comp_ntype(c, av[i]) != r->argv[i].type) return NULL;
   return r;
+}
+
+/* Does the program give a class value the name through a method of its own on what every class value is an
+   object of: Object, Module, Class, Kernel or BasicObject (`class Object; private def top`)? Such a method answers
+   for a class value whatever the builtin tables hold (`Integer.send(:top)`). As the plan answers class-value call id
+   for the name: the version live where it runs. */
+static int cls_side_program_answers(Compiler *c, int id, const char *name) {
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    if (k >= 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
+/* The class side must actually answer the name. A builtin that ignores
+   its block can be tried blockless unless the program owns the name. */
+int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
+  if (!name) return 0;
+  int builtin = builtin_singleton("Object", name, BSG_ANY).any;
+  if (nt_ref(c->nt, id, "block") < 0)
+    return builtin || cls_side_program_answers(c, id, name);
+  return builtin && !object_method_reads_block(name) && !is_class_eval_family(name) &&
+         !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name);
+}
+
+TyKind cplan_class_arm_result(Compiler *c, int id) {
+  const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
+  if (!r || comp_ntype(c, r->recv) != TY_CLASS || nt_ref(c->nt, id, "block") >= 0) return TY_UNKNOWN;
+  return r->results.class_value;
 }
 
 TyKind cplan_splat_conversion(Compiler *c, int id) {

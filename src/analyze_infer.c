@@ -586,6 +586,21 @@ void an_prepare_builtin_entries(Compiler *c) {
   }
 }
 
+/* The class-tag switch tries the call with a Class receiver and
+   without an ignored block. Class#freeze returns the Class itself even
+   if an override beside it widens the result of the entire dispatch. */
+static TyKind class_arm_answer(Compiler *c, int id, int recv, const char *name) {
+  const NodeTable *nt = c->nt;
+  TyKind saved = comp_ntype_settled(c, recv);
+  comp_set_ntype(c, recv, TY_CLASS);
+  an_face_push(recv, TY_CLASS);
+  TyKind answer = an_builtin_answer_form(c, id, nt_ref(nt, id, "block") >= 0);
+  an_face_pop();
+  comp_set_ntype(c, recv, saved);
+  if (answer != TY_UNKNOWN && is_freeze_name(name) && nt_ref(nt, id, "arguments") < 0) return TY_CLASS;
+  return answer;
+}
+
 /* Only the dispatch arms that can ask for a separate builtin answer.
    Preserve the original poly result (which can join several arities).
    As for a per-yield result, ask with a face for a concrete Hash arm. */
@@ -608,7 +623,8 @@ void an_builtin_arm_facts(Compiler *c) {
     int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
     if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
         !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
-    if (!hash_face && rt != TY_IO && !cplan_is_entry_call(c, id) && !an_user_defines_or_reads(c, name) &&
+    int class_face = rt == TY_POLY && (is_class_value_reflection(name) || cplan_class_builtin_arm(c, id, name));
+    if (!class_face && !hash_face && rt != TY_IO && !cplan_is_entry_call(c, id) && !an_user_defines_or_reads(c, name) &&
         !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
     an_pure_read_begin();
     TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);
@@ -625,8 +641,11 @@ void an_builtin_arm_facts(Compiler *c) {
       an_face_pop();
       comp_set_ntype(c, recv, saved);
     }
+    TyKind cls = class_face ? class_arm_answer(c, id, recv, name) : TY_UNKNOWN;
     an_pure_read_end();
-    cplan_record_arm_results(c, id, rt, (CallArmResults){ .answer = answer, .bare = bare, .hash = hash });
+    cplan_record_arm_results(c, id, rt, (CallArmResults){
+      .answer = answer, .bare = bare, .hash = hash, .class_value = cls
+    });
   }
 }
 

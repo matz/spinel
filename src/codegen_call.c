@@ -2471,12 +2471,7 @@ static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *n
 typedef struct { TyKind ret, got; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
-  TyKind got = infer_type(c, id);
-  /* Class#freeze answers the class itself, an sp_Class (emit_class_call),
-     whatever the call's own type, the join with the program's own freeze,
-     says */
-  const char *pn = nt_str(c->nt, id, "name");
-  if (got != TY_UNKNOWN && pn && sp_streq(pn, "freeze") && nt_ref(c->nt, id, "arguments") < 0) got = TY_CLASS;
+  TyKind got = cplan_class_arm_result(c, id);
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && repr_opt_producer(c, id))) return;
   pr->got = got;
@@ -2501,18 +2496,6 @@ static int cls_value_answer_raises(const char *t) {
    is a raise, whose message the switch's own default already gives, where
    it would read an argument with a side effect a second time, or where its
    answer does not fit the slot the dispatch assigns. */
-/* Does the program give a class value the name through a method of its own on what every class value is an
-   object of: Object, Module, Class, Kernel or BasicObject (`class Object; private def top`)? Such a method answers
-   for a class value whatever the builtin tables hold (`Integer.send(:top)`). As the plan answers class-value call id
-   for the name: the version live where it runs. */
-static int cls_side_program_answers(Compiler *c, int id, const char *name) {
-  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
-  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
-    int k = comp_core_class(c, owners[i]);
-    if (k >= 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 1;
-  }
-  return 0;
-}
 /* Does an arm of boxed call id's dispatch read argument v from the temp the
    dispatch took it into, in Ruby's order, rather than emit it again? One
    that runs code does (it runs once, there), and so does a read a later
@@ -2531,21 +2514,9 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   int blk = nt_ref(nt, id, "block");
-  int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
-                        !is_class_eval_family(name) && !is_define_method_name(name) &&
-                        !is_new_name(name) &&
-                        builtin_singleton("Object", name, BSG_ANY).any &&
-                        !cls_side_program_answers(c, id, name);
-  if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
+  if (recv < 0 || !cplan_class_builtin_arm(c, id, name)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
-  /* only a name the class side answers (Class's and Module's instance
-     methods, Object's): for any other the switch's default raises, as
-     CRuby does. The probe below asks the emitters under the Class face,
-     and the Hash emitter answered `empty?` and `none?` on the class value
-     (its conversion of a Class is NULL, "empty"): `String.send(:empty?)`
-     was true where CRuby raises NoMethodError. */
-  if (!builtin_singleton("Object", name, BSG_ANY).any && !cls_side_program_answers(c, id, name)) return 0;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) return 0;
     if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_as_ty(c, argv[a]) != atmp_ty[a]) return 0;

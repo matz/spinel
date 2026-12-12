@@ -2311,11 +2311,18 @@ int desugar_guarded_include_at(Compiler *c, LowerCtx *lc, int id) {
    one, at any depth, a block's included: a block shares its scope's locals);
    a call of binding, through which a local may be written, counts as two. A
    def, class or module body nested in n starts locals of its own: its
-   writes bind another local of the name. */
+   writes bind another local of the name. Its header runs in n's scope,
+   though: a class's path and superclass, a module's path, the object of a
+   `class << x`, a def's receiver. */
 static int const_local_writes(const NodeTable *nt, int n, const char *name, int root) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (n != root && (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode)) return 0;
+  if (n != root && (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode)) {
+    if (k == NK_DefNode) return const_local_writes(nt, nt_ref(nt, n, "receiver"), name, root);
+    if (k == NK_SingletonClassNode) return const_local_writes(nt, nt_ref(nt, n, "expression"), name, root);
+    return const_local_writes(nt, nt_ref(nt, n, "constant_path"), name, root) +
+           (k == NK_ClassNode ? const_local_writes(nt, nt_ref(nt, n, "superclass"), name, root) : 0);
+  }
   int w = 0;
   switch (k) {
     case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:

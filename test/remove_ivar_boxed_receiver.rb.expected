@@ -27,3 +27,13 @@ false
 [:@w]
 0
 [:@y]
+FrozenError
+[:@x, :@w]
+[NameError, "'@x\"' is not allowed as an instance variable name"]
+[NameError, "'x' is not allowed as an instance variable name"]
+[NameError, "'@a-b' is not allowed as an instance variable name"]
+[NameError, "instance variable @aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+[NameError, "'@x\"' is not allowed as an instance variable name"]
+[NameError, "'x' is not allowed as an instance variable name"]
+[NameError, "'@a-b' is not allowed as an instance variable name"]
+[FrozenError, "can't modify frozen Integer: 1"]

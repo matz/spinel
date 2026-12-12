@@ -8666,6 +8666,23 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
 
 static void fwd_move_call(Compiler *c, int id, int call, const char *kind);
 
+/* Call `id` becomes the node of a conditional on its receiver `recv`, which
+   is written once to a fresh local named `<stem>_<n>` (left in `temp`; the
+   write is answered, for the test to read); the call moves to *call and reads
+   the local back (fwd_move_call). The caller gives the conditional its
+   branches. */
+static int fwd_split_receiver(Compiler *c, int id, int recv, const char *stem, char temp[64], int *call) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *scope = comp_scope_of(c, id);
+  int suffix = id;
+  do { snprintf(temp, 64, "%s_%d", stem, suffix++); } while (scope_local(scope, temp));
+  scope_local_intern(scope, temp);
+  int saved = ast_lvar_write(nt, temp, recv);
+  *call = nt_new_node(nt, "CallNode");
+  fwd_move_call(c, id, *call, "IfNode");
+  nt_node_set_ref(nt, *call, "receiver", ast_lvar_read(nt, temp));
+  return saved;
+}
 /* Keep Ruby keywords on the program method and normalize them only on
    the builtin Integer/Float arm. Both arms read the same receiver. */
 static int step_split_boxed_keywords(Compiler *c, int id) {
@@ -8676,14 +8693,8 @@ static int step_split_boxed_keywords(Compiler *c, int id) {
       an_reopen_owner(c, id, CORE_NUMERIC) >= 0) return 0;
   int base = nt->count;
   char temp[64];
-  Scope *scope = comp_scope_of(c, id);
-  int suffix = id;
-  do { snprintf(temp, sizeof temp, "__sp_step_recv_%d", suffix++); } while (scope_local(scope, temp));
-  scope_local_intern(scope, temp);
-  int saved = ast_lvar_write(nt, temp, recv);
-  int call = nt_new_node(nt, "CallNode");
-  fwd_move_call(c, id, call, "IfNode");
-  nt_node_set_ref(nt, call, "receiver", ast_lvar_read(nt, temp));
+  int call;
+  int saved = fwd_split_receiver(c, id, recv, "__sp_step_recv", temp, &call);
   int numeric = nt_clone_subtree(nt, call);
   nt_node_set_int(nt, call, "step_kw_arm", 1);
   nt_node_set_int(nt, numeric, "step_num_arm", 1);
@@ -18119,7 +18130,8 @@ int desugar_raise_own_exception(Compiler *c) {
    the one lowering that builds a raised class: its own `self.exception`, its
    `initialize` (arguments filled, or an ArgumentError where it needs more)
    and its ivars, which a runtime that built the class by name would lack.
-   A receiver that is not typed a Thread or a Fiber (a boxed one may be
+   A Thread that has ended takes no exception and K.exception is not run
+   for it. A receiver that is not typed a Thread or a Fiber (a boxed one may be
    anything, and `K.exception` would run before its NoMethodError) and a
    program that defines a method named `raise` keep the call as written. */
 int desugar_concurrency_raise_class(Compiler *c) {
@@ -18148,6 +18160,21 @@ int desugar_concurrency_raise_class(Compiler *c) {
     nt_set_ignore_visibility(nt, ex, 1);
     int moved[1] = { ex };
     nt_node_set_arr(nt, args, "arguments", moved, 1);
+    if (rt == TY_THREAD) {
+      /* a thread that has ended takes no exception: `K.exception` is not run
+         for it, so the rewrite is `(t = th).alive? ? t.raise(K.exception) : nil` */
+      char temp[64];
+      int call;
+      int saved = fwd_split_receiver(c, id, recv, "__sp_thraise", temp, &call);
+      int live = fwd_new_call(nt, saved, "alive?", -1);
+      nt_mark_builtin_call(nt, live);
+      int none = nt_new_node(nt, "NilNode");
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &none, 1));
+      nt_node_set_ref(nt, id, "predicate", live);
+      nt_node_set_ref(nt, id, "statements", ast_stmts(nt, &call, 1));
+      nt_node_set_ref(nt, id, "subsequent", els);
+    }
     comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }

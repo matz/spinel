@@ -14197,6 +14197,17 @@ static void emit_ivar_renumber_dispatch(Compiler *c, Buf *b) {
     buf_printf(b, "    case %d: sp_%s_ivar_renumber((sp_%s *)o); break;\n", i, c->classes[i].c_name, c->classes[i].c_name);
   }
   buf_puts(b, "  }\n}\n");
+  /* An exception's cls_id field is the runtime's class table index, not its
+     class's: the rollover finds the class as a boxed dispatch does */
+  int exc = 0;
+  for (int i = 0; i < c->nclasses && !exc; i++)
+    exc = ivar_order(c, i) == IVAR_ORD_RANKS && class_is_exc_subclass(c, i);
+  if (exc)
+    buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n"
+                "static void sp_ivar_renumber_exc(int cls_id, void *o) {\n"
+                "  (void)cls_id;\n"
+                "  sp_ivar_renumber(sp_exc_user_cls_id(sp_box_obj(o, SP_BUILTIN_EXCEPTION)), o);\n"
+                "}\n");
 }
 
 /* A class needs a GC scan iff any ivar holds a heap reference. A String range

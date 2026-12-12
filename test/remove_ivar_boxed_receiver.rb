@@ -52,3 +52,20 @@ begin; raise E; rescue => e; p e.remove_instance_variable(:@a), e.instance_varia
 c = C.new
 c.put("w")
 [c, D.new].each { |o| p o.remove_instance_variable(:@x), o.instance_variables }
+
+# a frozen object keeps the names a computed set gave it
+fz = C.new
+fz.put("w")
+fz.freeze
+[fz].each do |o|
+  begin; o.remove_instance_variable(:@w); rescue => e; p e.class; end
+end
+p fz.instance_variables
+
+# a name that is no instance variable name, or a long one, on a boxed receiver
+[C.new, 1].each do |o|
+  begin; o.remove_instance_variable('@x"'); rescue => e; p [e.class, e.message[0, 60]]; end
+  begin; o.remove_instance_variable("x"); rescue => e; p [e.class, e.message[0, 60]]; end
+  begin; o.remove_instance_variable(:"@a-b"); rescue => e; p [e.class, e.message[0, 60]]; end
+  begin; o.remove_instance_variable(:@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa); rescue => e; p [e.class, e.message[0, 60]]; end
+end

@@ -77,8 +77,9 @@ K = Class.new(P) { def initialize(m = "k") = (super; @k = 1) }
 class T < P
   def initialize(m = "t") = (@t = 9; super)
 end
-th = Thread.new { begin; sleep 5; rescue P => e; p e.instance_variables; end }
-sleep 0.1
+ready = Queue.new
+th = Thread.new { begin; ready << 1; sleep; rescue P => e; p e.instance_variables; end }
+ready.pop
 th.raise(T)
 th.join
 
@@ -92,8 +93,28 @@ class W < StandardError
   def self.exception(*) = new("x")
 end
 [U, W].each do |k|
-  th = Thread.new { begin; sleep 5; rescue => e; p [e.class, e.message, e.instance_variables]; end }
-  sleep 0.1
+  ready = Queue.new
+  th = Thread.new { begin; ready << 1; sleep; rescue => e; p [e.class, e.message, e.instance_variables]; end }
+  ready.pop
   k == U ? th.raise(U) : th.raise(W)
   th.join
 end
+
+# a thread that has ended takes no exception: K.exception does not run
+class V < StandardError
+  def self.exception(*) = (puts "built"; new)
+end
+th = Thread.new {}
+th.join
+p th.raise(V)
+
+# the ranks survive the counter's rollover (65,535 assignments) in an exception
+class R < StandardError
+  def initialize(f) = (@p = 1; @q = 2 if f; @r = 3; @q = 4 unless f; super("r"))
+  attr_accessor :q
+end
+rx = R.new(false)
+70000.times { rx.remove_instance_variable(:@q); rx.q = 9 }
+rx.remove_instance_variable(:@p)
+rx.instance_variable_set(:@p, 5)
+p rx.instance_variables

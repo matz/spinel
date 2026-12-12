@@ -26993,7 +26993,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       for (int g = 0, ge; g < nmx; g = ge) {
         for (ge = g + 1; ge < nmx && mx[ge].node == mx[g].node; ge++) {}
         int prep = mx[g].kind == LR_PREPEND;
-        int cell = mx[g].cond || mx[g].may || !mx[g].applied ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
+        int cell = elab_mixin_anc_late(c, ci, &mx[g]) ? (int)nt_int(c->nt, mx[g].node, "mixin_anc_cell", 0) : 0;
         if ((mx[g].kind == LR_EXTEND || mx[g].kind == LR_SG_PREPEND) && cell) { any_ext_guard = 1; continue; }
         if ((!prep && mx[g].kind != LR_INCLUDE) || (mx[g].cond && !cell)) continue;
         char guard[64] = "";

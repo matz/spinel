@@ -1,0 +1,17 @@
+false
+false
+true
+true
+true
+true
+false
+[LoadError, true]
+[RuntimeError, false]
+[MyLoad, true]
+[SyntaxError, true]
+[KeyError, false]
+[MySyntax, true]
+nil
+nil
+nil
+undefined method 'path' for an instance of RuntimeError

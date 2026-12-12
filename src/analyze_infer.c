@@ -9376,7 +9376,7 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
           int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
           if (bn > 0) {
             TyKind bt = infer_type(c, bb[bn - 1]);
-            if (ty_is_numeric(bt)) acc = ty_promote_numeric(acc, bt);
+            if (ty_is_numeric(bt)) acc = ty_unify(acc, bt);
             /* a boxed body (a fold that may promote under
                --int-overflow=promote, a Rational) cannot fold back into a
                numeric seed slot: the accumulator is boxed, as the array

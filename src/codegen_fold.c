@@ -38,7 +38,7 @@ static int bam_wrapper_is_operator(Compiler *c, const Scope *m) {
 CgFaceOint g_face_oint = { -1, 0 };   /* got: the oint's kind */
 /* A block's value that cannot go back into a numeric seed's slot (#3220,
    #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
-   (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by
+   (A Bignum is numeric: the slot widens to it, ty_unify.) Asked by
    the Array inject and the each.with_index one. */
 static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
   return ty_is_numeric(acc_ty) && (br.kind == RK_BOXED || br.as_ty == TY_RATIONAL || br.as_ty == TY_COMPLEX || ty_is_object(br.as_ty));
@@ -4229,12 +4229,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
        (an ivar nothing sets, a method answering nil) too */
     if (nt_kind(nt, init) == NK_NilNode || repr_as_ty(c, init) == TY_NIL) acc_ty = TY_POLY;
   }
-  /* An int seed folded over floats accumulates float (matches the reduce
-     return-type promotion in infer_type); keep the C accumulator type in step.
-     Only a numeric body promotes -- a poly body keeps the seed type (codegen
-     re-types the params and re-infers the body under the shadow below), and an
-     array accumulator never numeric-promotes (the pre-shadow body may have
-     typed `a << x` as an int shift). */
+  /* The slot holds the seed and the block's answers, as in infer_array_reduce.
+     An array accumulator is separate (the pre-shadow body may have typed
+     `a << x` as an int shift). */
   if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, bb[bn - 1]);
     TyKind bt = br.as_ty;
@@ -4247,7 +4244,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
              bt != acc_ty)
       acc_ty = TY_POLY;
-    else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
+    else if (ty_is_numeric(bt)) acc_ty = ty_unify(acc_ty, bt);
     /* Folding a POLY element array: the block's value is boxed, and the
        seed's slot cannot take it back -- a numeric seed would truncate
        (#2982), an object or value-type seed cannot hold an sp_RbVal at all
@@ -4923,7 +4920,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   if (init >= 0) { TyKind it = repr_as_ty(c, init); if (it != TY_UNKNOWN) acc_ty = it; }
   { Repr br = repr_of(c, bb[bn - 1]);
     if (acc_ty != br.as_ty && inject_value_leaves_seed_slot(acc_ty, br)) acc_ty = TY_POLY;
-    else if (ty_is_numeric(br.as_ty)) acc_ty = ty_promote_numeric(acc_ty, br.as_ty); }
+    else if (ty_is_numeric(br.as_ty)) acc_ty = ty_unify(acc_ty, br.as_ty); }
   const char *p0 = rename_local(p0o);
   if (g_promote_mode && ty_is_numeric(acc_ty) && acc_ty != TY_BIGINT)
     acc_ty = fold_probe(c, block, acc_ty, elem_t, 1, bb, bn);

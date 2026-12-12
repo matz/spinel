@@ -26227,6 +26227,19 @@ static TyKind block_elem_ty(Compiler *c, int id, int block, const char *name, in
   return TY_POLY;
 }
 
+/* A fold passes its seed first and the previous block value thereafter.
+   Bind both before inferring locals and method arguments that read the
+   accumulator. Rebinding only the loop body cannot widen those uses. */
+static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
+  if (seed == TY_POLY) return seed;
+  int tail = ic_block_value(c->nt, block);
+  TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
+  if (value == TY_POLY || ty_is_object(value) || value == TY_RATIONAL ||
+      value == TY_COMPLEX || value == TY_BIGINT) return TY_POLY;
+  if (ty_is_numeric(seed) && ty_is_numeric(value)) return ty_unify(seed, value);
+  return seed;
+}
+
 /* infer_block_params's per-call arms for the Enumerable family's blocks:
    each_cons / each_slice and their map / with_index / inject chains,
    with_index, combination / permutation, sort and the comparator blocks,
@@ -26357,7 +26370,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       if (acc_t == TY_NIL) acc_t = TY_POLY;   /* a nil seed: boxed, as the plain reduce arm's */
       if (acc_t == TY_UNKNOWN) acc_t = elem;
       if (p0) {
-        if (bp_widen(bs, p0, acc_t)) changed = 1;
+        if (bp_widen(bs, p0, fold_param_type(c, block, acc_t))) changed = 1;
       }
       if (block_param_is_multi(c, block, 1)) {
         int lc = block_param_multi_count(c, block, 1);
@@ -26532,19 +26545,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
         acc_t = TY_POLY_POLY_HASH;
     }
     if (acc_t == TY_UNKNOWN) acc_t = et2;
-    /* the accumulator is reassigned to the block's value each step, so a
-       boxed block result widens it rather than truncating -- whatever the
-       element type (an int-array fold whose OPERAND is poly, e.g. a
-       parameter called with Integer and Rational, still folds boxed;
-       #2982, #3308) */
-    if (acc_t != TY_POLY) {
-      int rbody = nt_ref(nt, block, "body");
-      int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
-      TyKind bt3 = rbn > 0 ? infer_type(c, rbb[rbn - 1]) : TY_UNKNOWN;
-      if (bt3 == TY_POLY || ty_is_object(bt3) || bt3 == TY_RATIONAL ||
-          bt3 == TY_COMPLEX || bt3 == TY_BIGINT) acc_t = TY_POLY;
-    }
-    if (!acc_wait && bp_widen(rs, p0, acc_t)) changed = 1;
+    if (!acc_wait && bp_widen(rs, p0, fold_param_type(c, block, acc_t))) changed = 1;
     const char *rp1 = block_param_name(c, block, 1);
     if (rp1) {
       if (bp_widen(rs, rp1, et2)) changed = 1;

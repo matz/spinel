@@ -10633,6 +10633,17 @@ static int ct_cls_fact_excludes_subtree(Compiler *c, int r, int k, int mode) {
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the
    flags call_target is asked with (ct_version_classes, ct_implied_classes). */
+/* The class of the instance receiver r is, where it is a constant's `new` that builds one: the program class the
+   record settles the constant to, with no class method `new` of the program's on its chain; -1 for any other. Asked
+   only where inference gives r no object type (before the first round: compute_reachable's first pass) */
+static int ct_new_value_class(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  int k = r >= 0 && nt_kind(nt, r) == NK_CallNode && is_new_name(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0
+              ? nt_ref(nt, r, "receiver") : -1;
+  k = k >= 0 && nt_is_const_ref_kind(nt_kind(nt, k)) ? elab_class_ref_at(c, k, NULL) : -1;
+  return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].is_builtin_const &&
+         call_target(c, -1, k, "new", CT_CMETHOD, NULL) < 0 ? k : -1;
+}
 static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = at.kind == CTL_VALUE ? at.node : -1;
@@ -10650,7 +10661,7 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
     free(rcs);
     return;
   }
-  int oc = comp_core_class(c, CORE_OBJECT);
+  int oc = comp_core_class(c, CORE_OBJECT), nk;
   if (at.kind == CTL_SELF || rk == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
     int self_cls = sc && sc->class_id >= 0 ? sc->class_id : c->node_cbody[id];
@@ -10673,6 +10684,8 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
   }
   else if (ty_is_object(rt))
     ct_class_and_descendants(c, id, nm, ty_object_class(rt), 0, fn, arg);
+  else if ((nk = ct_new_value_class(c, r)) >= 0)
+    fn(c, id, nm, nk, 0, arg);   /* (the instance is of that class itself, never a descendant's) */
   else if (r >= 0 && (rt == TY_BOOL || (core_of_type(rt) >= 0 && rt != TY_CLASS && rt != TY_EXCEPTION))) {
     /* A concrete non-Class builtin value (e.g. Float from to_f in
        Numeric#truncate) can only reach top-level defs, its own core class
@@ -17207,6 +17220,13 @@ int cplan_dsm_memo(Compiler *c, int id) {
    (Scope.reachable) never runs its versions, so no reader can find one early. A file no live require reaches
    (prog_node_in_dropped_file) defines nothing, and a define_method or attr_* whose self is an object
    (an_object_definer_missing) raises CRuby's NoMethodError (cplan_missing). */
+/* Where a definer that is a version of body host runs, as a refusal names it: in a method body, a lambda, a block or
+   an END block */
+static const char *body_host_words(const NodeTable *nt, int host) {
+  NodeKind k = host >= 0 ? nt_kind(nt, host) : NK_NONE;
+  return k == NK_LambdaNode ? "in a lambda" : k == NK_BlockNode ? "in a block" : k == NK_PostExecutionNode ? "in an END block" :
+         "in a method body";
+}
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -17298,20 +17318,21 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   const char *vn, *why = NULL;
   for (int k = 0; run && host >= 0 && !why && (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++)
     why = cplan_call_version_unread(c, id, host, cls, sg, vn);
+  const char *where = body_host_words(nt, host);
   if (why) {
     if (kw_undef)
-      snprintf(buf, cap, "`undef` in a method body is not supported where %s (see docs/limitations.md)", why);
+      snprintf(buf, cap, "`undef` %s is not supported where %s (see docs/limitations.md)", where, why);
     else if (rm || um)
-      snprintf(buf, cap, "Module#%s in a method body is not supported where %s (see docs/limitations.md)", nm, why);
+      snprintf(buf, cap, "Module#%s %s is not supported where %s (see docs/limitations.md)", nm, where, why);
     else
-      snprintf(buf, cap, "%s%s in a method body is not supported where %s: the method it defines would be "
+      snprintf(buf, cap, "%s%s %s is not supported where %s: the method it defines would be "
                "found before that body runs (see docs/limitations.md)", kw_al ? "`" : "Module#",
-               kw_al ? "alias`" : nm, why);
+               kw_al ? "alias`" : nm, where, why);
     return buf;
   }
   if (run && host >= 0 && al && elab_body_alias_scope(c, id) <= 0) {
-    snprintf(buf, cap, "%s in a method body is supported only when its target resolves to a single fixed method of the "
-             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method");
+    snprintf(buf, cap, "%s %s is supported only when its target resolves to a single fixed method of the "
+             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method", where);
     return buf;
   }
   if (run && host < 0 && kw_al && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {

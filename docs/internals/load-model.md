@@ -513,8 +513,13 @@ ends at in a partial statement among them (the reach is asked again of the
 finished record, below); a class-method word (`private_class_method`, `public_class_method`) keeps
 barring every name it takes, as the class side's faces read it. So is a definer call on self that stands in a
 method's body, a def's or a `define_method`'s or
-`define_singleton_method`'s block's, with no class body between
-(`lr_body_call`, `lr_in_method_body`; one in a block a class body hands a
+`define_singleton_method`'s block's, with no class body between, or in a
+class or module body that itself stands in such a body or in a lambda, a
+block or an exit handler (`-> { class K; alias_method :b, :a; end }`),
+except there a form of a name Ruby calls by itself (`to_s`, `to_ary`,
+`each` and their kin), which stays unplaced: a builtin's callback of the
+name reads the table, not the version
+(`lr_body_call`, `lr_in_body_run`; one in a block a class body hands a
 method that yields keeps its form, since that block is spliced into the
 class body's statement): a `define_method` or `define_singleton_method` with a
 literal name and a literal block, a version of the history of the class
@@ -653,8 +658,9 @@ gathers (`lr_body_names_read`), so each ask is a lookup:
   form, itself or through a method of the program it calls (`lr_body_followed`,
   read from the tree alone: `lr_call_node_defines` / `lr_body_defines` with
   `LR_DEFINES_TREE`, unwrapping literal `send` and followable `super`, where
-  every def and word counts as followed, so the answer is the same while the
-  walk records and after it): the readers those calls reach answer from the
+  every def, word, bare section word and definer call on self (the body's own
+  entries) counts as followed, so the answer is the same while the walk
+  records and after it): the readers those calls reach answer from the
   start, where a version would be its own visibility before CRuby has the
   method;
 - a word or a non-public def in a class method a call may run on a

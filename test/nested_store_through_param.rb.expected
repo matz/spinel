@@ -1,0 +1,9 @@
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: [:sym]}]}
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: [:sym]}]}
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: [:sym]}]}
+{rows: [{n: 1, arr: [1.5]}, {n: 2, arr: [20]}]}
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: ["s"]}]}
+{rows: [{n: 1, arr: [10]}, {n: 2, arr: [20, :sym]}]}
+[{arr: ["s"]}, {arr: ["s"]}]
+{arr: [:sym]}
+[{arr: ["s"]}, {arr: ["s"]}]

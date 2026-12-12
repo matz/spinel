@@ -14575,6 +14575,8 @@ static int ct_template_self(Compiler *c, int id, int *out) {
   return n > 0 ? n : -2;
 }
 
+/* set when an answer was CPT_UNKNOWN for a receiver not yet typed: that answer is not held */
+static int g_ct_unsettled;
 static int ct_resolve(Compiler *c, int id, int *out) {
   int text = ct_exception_text(c, id, out);
   if (text != -2) return text;
@@ -14583,7 +14585,7 @@ static int ct_resolve(Compiler *c, int id, int *out) {
     int tmpl = plan.dispatch == CP_REFUSE ? -2 : ct_template_self(c, id, out);
     if (tmpl != -2) return tmpl;
     int recv = nt_ref(c->nt, id, "receiver");
-    if (recv >= 0 && comp_ntype(c, recv) == TY_UNKNOWN) return CPT_UNKNOWN;
+    if (recv >= 0 && comp_ntype(c, recv) == TY_UNKNOWN) { g_ct_unsettled = 1; return CPT_UNKNOWN; }
     return 0;
   }
   int n = 0;
@@ -14805,7 +14807,10 @@ int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat) {
   return cplan_target_binds(c, id, mi);
 }
 
+int cplan_targets_unsettled(void) { return g_ct_unsettled; }
+
 int cplan_targets(Compiler *c, int id, int *out, int cap) {
+  g_ct_unsettled = 0;
   if (id < 0 || id >= c->node_cap) return 0;
   if (g_ct_c != c || g_ct_cap < c->node_cap) {
     int ncap = c->node_cap;
@@ -14819,7 +14824,12 @@ int cplan_targets(Compiler *c, int id, int *out, int cap) {
   }
   if (g_ct_n[id] == CT_NONE) {
     int tmp[CPT_MAX];
+    int saved = g_ct_unsettled;
+    g_ct_unsettled = 0;
     int n = ct_resolve(c, id, tmp);
+    int mine = g_ct_unsettled;
+    g_ct_unsettled = saved | mine;
+    if (mine) return CPT_UNKNOWN;
     if (n > 0) {
       if (g_ct_npool + n > g_ct_poolcap) {
         g_ct_poolcap = (g_ct_npool + n) * 2;

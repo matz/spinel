@@ -5943,6 +5943,7 @@ typedef struct {
 } ContainerLiterals;
 static void container_literals(Compiler *c, int n, ContainerLiterals *out, int depth);
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth);
+static void container_block_param_rows(Compiler *c, int n, const char *nm, ContainerLiterals *out, int depth);
 static unsigned wbas_shared_gen(void);
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
@@ -10285,6 +10286,8 @@ static ClpEntry *clp_find(int si, int pi) {
   }
   return NULL;
 }
+/* the name of the calls that hand a method's parameters: `new` for an initialize */
+static const char *clp_call_name(const Scope *sc) { return sp_streq(sc->name, "initialize") ? "new" : sc->name; }
 static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
   const NodeTable *nt = c->nt;
   if (!clp_holds(c)) {
@@ -10314,7 +10317,7 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
   e->si = si; e->pi = pi; e->n = 0; e->cap = 4;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
   e->arg = sp_xmalloc(sizeof(int) * (size_t)e->cap);
-  e->next = an_calls_named_first(c, sc->name);
+  e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
   return e;
 }
@@ -10327,6 +10330,7 @@ static int clp_extend(Compiler *c, int si, Scope *sc, int pi, unsigned ep) {
   ClpEntry *e = clp_find(si, pi);
   int call = e->next;
   int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
+  if (nt_ < 0 && cplan_targets_unsettled()) return 0;
   for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
   int from = -1, an = 0;
   const int *av = NULL;
@@ -10456,7 +10460,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
       }
       if (resume == -2) return;
     }
-    for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, sc->name);
+    for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, clp_call_name(sc));
          call >= 0;
          call = an_calls_named_next(call)) {
       int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
@@ -11028,7 +11032,11 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
     return;
   }
   Scope *sc = comp_scope_of(c, n);
-  if (sc && k == NK_LocalVariableReadNode) container_local_literals(c, sc, nm, out, depth);
+  if (sc && k == NK_LocalVariableReadNode) {
+    container_local_literals(c, sc, nm, out, depth);
+    /* (a block's parameter: the rows of the Array its call iterates) */
+    container_block_param_rows(c, n, nm, out, depth);
+  }
 }
 
 static int widen_boxed_elem_sources(Compiler *c, int r, TyKind elem, int depth);

@@ -27339,7 +27339,19 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "    case SP_BUILTIN_THREAD: return ((sp_Class){-174});\n"
       "    case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});\n"
       "    case SP_BUILTIN_FIBER: return ((sp_Class){-179});\n"
-      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n"
+      "    case SP_BUILTIN_REGEX: return ((sp_Class){-143});\n");
+    {
+      int umk = comp_builtin_class_named(c, "UnboundMethod");
+      int mk = comp_builtin_class_named(c, "Method");
+      buf_puts(b, "    case SP_BUILTIN_METHOD: return (v.v.p && ((sp_BoundMethod *)v.v.p)->unbound) ? ");
+      if (umk >= 0 && class_is_builtin_class_reopen(c, umk)) buf_printf(b, "((sp_Class){%d})", umk);
+      else emit_builtin_class_value(c, "UnboundMethod", b);
+      buf_puts(b, " : ");
+      if (mk >= 0 && class_is_builtin_class_reopen(c, mk)) buf_printf(b, "((sp_Class){%d})", mk);
+      else emit_builtin_class_value(c, "Method", b);
+      buf_puts(b, ";\n");
+    }
+    buf_puts(b,
       "    case SP_BUILTIN_IO: case SP_BUILTIN_MUTEX: case SP_BUILTIN_QUEUE: {\n"
       "      const char *_n=sp_poly_class_name(v);\n"
       "      if(!strcmp(_n,\"IO\"))return ((sp_Class){-120});\n"

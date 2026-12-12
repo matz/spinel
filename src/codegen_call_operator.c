@@ -508,6 +508,20 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
       return 1;
     }
   }
+  if (eff_rt == TY_METHOD) {
+    char mbuf[192];
+    int mci = -1;
+    const char *mcn = isa_match_class(c, argv[0], mbuf, sizeof mbuf, &mci);
+    if (!mcn) mcn = key_name(c, argv[0]);
+    if (mcn && (mci < 0 || class_is_builtin_class_reopen(c, mci)) &&
+        (sp_streq(mcn, "Method") || sp_streq(mcn, "UnboundMethod"))) {
+      int tm = ++g_tmp;
+      buf_printf(b, "({ sp_BoundMethod *_t%d = ", tm); emit_expr(c, recv, b);
+      buf_printf(b, "; (sp_bool)(_t%d && %s_t%d->unbound); })",
+                 tm, sp_streq(mcn, "UnboundMethod") ? "" : "!", tm);
+      return 1;
+    }
+  }
   return 0;
 }
 

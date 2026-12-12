@@ -6035,20 +6035,20 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
        has `<=>` and (for sort) the result lands in a modeled consumer. */
     if (!nested && sp_streq(name, "sort") && argc == 0 && nt_ref(nt, id, "block") < 0) {
       buf_puts(b, "sp_PtrArray_sort_obj("); emit_expr(c, recv, b);
-      buf_printf(b, ", %d)", ecls);
+      buf_printf(b, ", %d, %d)", ecls, repr_dyn_cls(c, ty_object(ecls)));
       return 1;
     }
     if (!nested && sp_streq(name, "sort!") && argc == 0 && nt_ref(nt, id, "block") < 0) {
       int tr = ++g_tmp;
       buf_printf(b, "({ sp_PtrArray *_t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_PtrArray_sort_obj_bang(_t%d, %d); _t%d; })", tr, ecls, tr);
+      buf_printf(b, "; sp_PtrArray_sort_obj_bang(_t%d, %d, %d); _t%d; })", tr, ecls, repr_dyn_cls(c, ty_object(ecls)), tr);
       return 1;
     }
     if (!nested && (is_minmax_query(name)) && argc == 0 &&
         nt_ref(nt, id, "block") < 0) {
       buf_printf(b, "((%s *)sp_PtrArray_minmax_obj(", ecn);
       emit_expr(c, recv, b);
-      buf_printf(b, ", %d, %d))", ecls, sp_streq(name, "max") ? 1 : 0);
+      buf_printf(b, ", %d, %d, %d))", ecls, repr_dyn_cls(c, ty_object(ecls)), sp_streq(name, "max") ? 1 : 0);
       return 1;
     }
     /* min or max with a comparator the loop does not lower (emit_minmax_cmp_expr:

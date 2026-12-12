@@ -16021,10 +16021,10 @@ sp_RbVal sp_PolyArray_minmax_lit(sp_PolyArray *a, int want_max) {
   return best;
 }
 
-sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id) {
+sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id, int dyn) {
   SP_GC_ROOT(a);
   if (SP_UNLIKELY(!a)) sp_nil_recv("sort");
-  sp_PolyArray *p = sp_ptr_array_box(a, cls_id);
+  sp_PolyArray *p = sp_ptr_array_box(a, cls_id, dyn);
   SP_GC_ROOT(p);   /* box's own root is popped on its return; sort + new_scan below allocate */
   sp_PolyArray_sort_bang(p);
   sp_PtrArray *r = sp_PtrArray_new_scan(a->scan_elem);
@@ -16033,14 +16033,15 @@ sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id) {
   return r;
 }
 
-void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max) {
+void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max) {
   if (SP_UNLIKELY(!a)) sp_nil_recv(want_max ? "max" : "min"); if (a->len == 0) return NULL;
   SP_GC_ROOT(a);
   void *best = a->data[0];
   for (sp_int i = 1; i < a->len; i++) {
     sp_bool ok = FALSE;
-    sp_RbVal bi = sp_box_nullable_obj(a->data[i], cls_id);
-    sp_RbVal bb = sp_box_nullable_obj(best, cls_id);
+    /* (dyn: the class has subclasses, so each element boxes by the class it is) */
+    sp_RbVal bi = dyn ? sp_box_nullable_obj_dyn(a->data[i], cls_id) : sp_box_nullable_obj(a->data[i], cls_id);
+    sp_RbVal bb = dyn ? sp_box_nullable_obj_dyn(best, cls_id) : sp_box_nullable_obj(best, cls_id);
     sp_int r = sp_poly_order_cmp(bi, bb, &ok);
     if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(bb), sp_cmperr_desc(bi)));
     if (want_max ? (r > 0) : (r < 0)) best = a->data[i];
@@ -18025,22 +18026,22 @@ sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev) {
   r = r < 0 ? -1 : r > 0;
   return rev ? -r : r;
 }
-sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id) {
+sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id, int dyn) {
   if (!a || a->len <= 0) return sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray *p = sp_PolyArray_new_cap(a->len);
   sp_int n = a->len;
   while (SP_UNLIKELY(p->cap < n)) sp_PolyArray_grow_to(p, n);
   for (sp_int i = 0; i < n; i++)
-    p->data[i] = sp_box_nullable_obj(a->data[i], cls_id);
+    p->data[i] = dyn ? sp_box_nullable_obj_dyn(a->data[i], cls_id) : sp_box_nullable_obj(a->data[i], cls_id);
   p->len = n;
   return p;
 }
-void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id) {sp_gc_wb((void*)a); 
+void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn) {sp_gc_wb((void*)a); 
   if (SP_UNLIKELY(!a)) sp_nil_recv("sort!");
   if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
   SP_GC_ROOT(a);
-  sp_PolyArray *p = sp_ptr_array_box(a, cls_id);
+  sp_PolyArray *p = sp_ptr_array_box(a, cls_id, dyn);
   SP_GC_ROOT(p);   /* box's own root is popped on its return; sort_bang runs the user <=> (allocates) */
   sp_PolyArray_sort_bang(p);
   for (sp_int i = 0; i < a->len; i++) a->data[i] = p->data[i].v.p;

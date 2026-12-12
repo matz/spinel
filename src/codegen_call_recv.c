@@ -10626,32 +10626,27 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
      operands have run, before testing the pattern. */
   if (!recv_never_nil(c, recv)) { nil_recv_check(name, ts, &eb); buf_puts(&eb, " "); }
   buf_printf(&eb, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX) ? (", tp, tp);
-  int bind = view_bind(argv[0], "((mrb_regexp_pattern *)_t%d.v.p)", tp);
-  int v = view_push(c, argv[0], TY_REGEX);
+  int v = bind_boxed_index_arm(c, argv[0], tp, TY_REGEX);
   int ok = str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   /* a String takes the String arms: s[str] read it as an Integer index */
   buf_printf(&eb, ") : sp_rbval_is_string(_t%d) ? (", tp);
-  bind = view_bind(argv[0], "sp_rbval_string_bytes(_t%d)", tp);
-  v = view_push(c, argv[0], TY_STRING);
+  v = bind_boxed_index_arm(c, argv[0], tp, TY_STRING);
   ok = ok && str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   /* a Range (value_may_be_range, or a value whose class facts admit one:
      an element of a mixed Array) takes the substring arm: s[range] read it
      as an Integer index */
   if (is_slice_alias(name) && argc == 1 &&
       (value_may_be_range(c, argv[0]) || (cls_fact_node(c, argv[0]) && cls_fact_may_hold_builtin(c, argv[0], CORE_RANGE)))) {
     buf_printf(&eb, ") : ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? (", tp, tp, tp);
-    bind = view_bind(argv[0], "(*(sp_Range *)_t%d.v.p)", tp);
-    v = view_push(c, argv[0], TY_RANGE);
+    v = bind_boxed_index_arm(c, argv[0], tp, TY_RANGE);
     ok = ok && str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
-    view_pop(c, v);
-    view_unbind(bind);
+    view_unwind(v);
   }
   buf_puts(&eb, ") : (");
   /* anything else: split and partition say CRuby's "expected Regexp" */
+  int bind;
   if (sp_streq(name, "split") || is_partition_family(name))
     bind = view_bind(argv[0], sp_streq(name, "split") ? "sp_poly_pattern_chk(_t%d, 1)" : "sp_poly_pattern_chk(_t%d, 0)", tp);
   else bind = view_bind_temp(argv[0], tp);

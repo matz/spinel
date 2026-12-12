@@ -2712,6 +2712,29 @@ int aset_range_held(Compiler *c, TyKind rt, const int *argv) {
   TyKind vt = repr_as_ty(c, argv[1]);
   return vt == et || (vt == TY_NIL && et != TY_STRING);
 }
+/* The caller has evaluated and rooted the box and tested its tag.
+   Range and Regexp use the ordinary representation readers. Strings
+   read bytes, and the Array element arm still checks its Integer.
+   String#slice! defers its Integer conversion until after frozen? and
+   passes the original box instead. */
+int bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind) {
+  int mark = view_mark();
+  Buf read = {0};
+  if (kind == TY_INT) buf_printf(&read, "sp_poly_arg_int_chk(_t%d)", temp);
+  else if (kind == TY_STRING) buf_printf(&read, "sp_rbval_string_bytes(_t%d)", temp);
+  else {
+    char value[32];
+    snprintf(value, sizeof value, "_t%d", temp);
+    if (kind == TY_REGEX) buf_puts(&read, "(");
+    emit_unbox_text(c, kind, value, &read);
+    if (kind == TY_REGEX) buf_puts(&read, ")");
+  }
+  view_bind(node, "%s", read.p);
+  free(read.p);
+  view_push(c, node, kind);
+  return mark;
+}
+
 void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b) {
   buf_puts(b, "({ ");
   int tr = hold_operand(c, recv, rt, 0, ++g_tmp, 1, " ", b);
@@ -2726,21 +2749,15 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     int tv = ++g_tmp;
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ti, tv); emit_boxed(c, argv[1], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) { (void)", tv, ti, ti, ti);
-    int vbind = view_bind_temp(argv[1], tv);
-    int vv = view_push(c, argv[1], TY_POLY);
-    int bind = view_bind(argv[0], "(*(sp_Range *)_t%d.v.p)", ti);
-    int v = view_push(c, argv[0], TY_RANGE);
+    int vv = view_bind_typed_temp(c, argv[1], tv, TY_POLY);
+    int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
     emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
-    view_pop(c, v);
-    view_unbind(bind);
+    view_unwind(v);
     buf_puts(b, "; }\nelse { (void)");
-    bind = view_bind(argv[0], "sp_poly_arg_int_chk(_t%d)", ti);
-    v = view_push(c, argv[0], TY_INT);
+    v = bind_boxed_index_arm(c, argv[0], ti, TY_INT);
     emit_call_array_arms(c, id, b, c->nt, "[]=", recv, 2, argv, rt);
-    view_pop(c, v);
-    view_unbind(bind);
-    view_pop(c, vv);
-    view_unbind(vbind);
+    view_unwind(v);
+    view_unwind(vv);
     view_unbind(rbind);
     buf_puts(b, "; } ");
     Repr ir = repr_of(c, id);
@@ -2757,17 +2774,13 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
      store the String's bytes; both arms answer the bytes) */
   int one_s = ty_array_elem(rt) == TY_STRING;
   if (one_s) buf_puts(b, "SP_STR_B(");
-  int bind = view_bind(argv[0], "(*(sp_Range *)_t%d.v.p)", ti);
-  int v = view_push(c, argv[0], TY_RANGE);
+  int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
   emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   buf_puts(b, one_s ? ") : SP_STR_B(" : " : ");
-  bind = view_bind(argv[0], "sp_poly_arg_int_chk(_t%d)", ti);
-  v = view_push(c, argv[0], TY_INT);
+  v = bind_boxed_index_arm(c, argv[0], ti, TY_INT);
   emit_call_array_arms(c, id, b, c->nt, "[]=", recv, 2, argv, rt);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   view_unbind(rbind);
   buf_puts(b, one_s ? "); })" : "; })");
 }
@@ -2789,22 +2802,18 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
   buf_printf(b, "sp_RbVal _t%d = ", ti); emit_expr(c, argv[0], b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? ", ti, ti, ti, ti);
   Buf ab; memset(&ab, 0, sizeof ab);
-  int bind = view_bind(argv[0], "(*(sp_Range *)_t%d.v.p)", ti);
-  int v = view_push(c, argv[0], TY_RANGE);
+  int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
   emit_call_array_arms(c, id, &ab, c->nt, "slice!", recv, 1, argv, rt);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   emit_boxed_text(c, rt, ab.p ? ab.p : "NULL", b);
   free(ab.p); memset(&ab, 0, sizeof ab);
   buf_puts(b, " : ");
-  bind = view_bind(argv[0], "sp_poly_arg_int_chk(_t%d)", ti);
-  v = view_push(c, argv[0], TY_INT);
+  v = bind_boxed_index_arm(c, argv[0], ti, TY_INT);
   /* the row that guards no index kind: the Integer index's row states the
      element, and this branch takes the element's nil beside it (oint_box) */
   if (!emit_builtin_op_unguarded(c, id, recv, rt, "slice!", &ab))
     emit_call_array_arms(c, id, &ab, c->nt, "slice!", recv, 1, argv, rt);
-  view_pop(c, v);
-  view_unbind(bind);
+  view_unwind(v);
   view_unbind(rbind);
   TyKind et = ty_array_elem(rt);
   const char *e = ab.p ? ab.p : "";

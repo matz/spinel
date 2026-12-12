@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18 };
@@ -322,23 +322,23 @@ int view_push_face(int node, TyKind kind) {
   view_stack[tok].c = NULL;
   view_stack[tok].id = node;
   view_stack[tok].kind = VK_FACE;
-  view_stack[tok].saved = (int)kind;
-  view_stack[tok].val = 0;
+  view_stack[tok].val = (int)kind;
   view_stack[tok].arm_saved.pd_skip = view_face;   /* the face it hides */
   view_face = tok;
   return tok;
 }
-/* A face that only keeps its node's kind where the inference is asked again
-   (face_of), and closes none of the inference's own faces (face_active): a
-   Range subclass instance read as its Range, boxed, whose call opens the
-   faces any boxed receiver's does. */
-int view_push_retype_face(int node, TyKind kind) {
-  int tok = view_push_face(node, kind);
-  view_stack[tok].val = 1;
+/* A receiver seen through a concrete face needs both the type read by
+   Repr and the pin read by inference. Open and unwind them as one
+   entry. A face-only query above leaves the cached type untouched. */
+int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype) {
+  int tok = view_open(c, node, retype ? VK_RETYPE_FACE : VK_TYPE, (int)kind);
+  view_stack[tok].arm_saved.pd_skip = view_face;
+  view_face = tok;
   return tok;
 }
+
 int view_face_top_is_retype(void) {
-  return view_face >= 0 && view_stack[view_face].val == 1;
+  return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
 /* The innermost type view (view_push) on `node`, if one is open. A view
@@ -347,7 +347,7 @@ int view_face_top_is_retype(void) {
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TYPE && view_stack[i].id == node) {
+    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
@@ -357,7 +357,7 @@ int view_type_top(int node, TyKind *kind) {
 int view_face_top(int *node, TyKind *kind) {
   if (view_face < 0) return 0;
   *node = view_stack[view_face].id;
-  *kind = (TyKind)view_stack[view_face].saved;
+  *kind = (TyKind)view_stack[view_face].val;
   return 1;
 }
 
@@ -610,7 +610,12 @@ static void view_close(int tok) {
     return;
   }
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
-  if (view_stack[tok].kind == VK_FACE) { view_face = view_stack[tok].arm_saved.pd_skip; return; }
+  /* A typed face continues to VK_TYPE to put the cached type back. */
+  if (tok == view_face) {
+    view_face = view_stack[tok].arm_saved.pd_skip;
+    if (view_stack[tok].kind == VK_FACE) return;
+    view_stack[tok].kind = VK_TYPE;
+  }
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */

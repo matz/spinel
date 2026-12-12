@@ -921,7 +921,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
     argov_reserve();
     int slot = g_n_argov;
     view_bind(recv, S[i].fmt, tv);
-    int vw = view_push(c, recv, S[i].k), fv = view_push_face(recv, S[i].k);
+    int fv = view_push_typed_face(c, recv, S[i].k, 0);
     size_t pre = g_pre->len;
     Buf one; memset(&one, 0, sizeof one);
     /* an emitter that stages code ahead of the statement would run it for
@@ -935,7 +935,7 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
     }
     else if (g_pre->len != pre) buf_erase(g_pre, pre, g_pre->len - pre);
     free(one.p);
-    view_pop(c, fv); view_pop(c, vw);
+    view_pop(c, fv);
     view_unbind(slot);
   }
   if (pa->arms) { buf_puts(b, "("); buf_puts(b, ab.p); }

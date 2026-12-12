@@ -1858,6 +1858,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (want == TY_POLY) emit_boxed_text(c, rdt, sv, b);
     /* (one-String mode: the other face of the same String) */
     else if (rdt_h && want == TY_STRING) buf_printf(b, "SP_STR_B(%s)", sv);
+    /* (an object of a class below the node's, through its cast) */
+    else if (slot_takes_subclass(c, want, rdt)) { emit_obj_upcast_prefix(c, want, rdt, b); buf_puts(b, sv); }
     /* nil-preserving: the reader can answer nil, and this arm is exactly the
        one taken when it did (`&&=` on a nil attribute). Plain unboxing lands
        on the payload under the tag -- 0 for an int slot, where nil is
@@ -3449,7 +3451,12 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     buf_printf(b, " ? %s : (%s = ", ref.p, ref.p);
     if (ot == TY_POLY) emit_boxed(c, v, b);
     else if (oo) emit_oint_expr(c, v, ot, b);
-    else emit_expr(c, v, b);
+    else {
+      /* (an object of a class below the variable's, through its cast) */
+      int up = repr_of(c, v).kind != RK_BOXED && emit_obj_upcast_open(c, ot, repr_as_ty(c, v), b);
+      emit_expr(c, v, b);
+      if (up) buf_puts(b, "))");
+    }
     emit_cvar_set_flag_after(c, cid, nm, b);
     buf_puts(b, "))");
     free(ref.p);
@@ -3476,7 +3483,11 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
     buf_printf(b, " ? (%s = ", ref.p);
     if (at == TY_POLY) emit_boxed(c, v, b);
     else if (ao) emit_oint_expr(c, v, at, b);
-    else emit_expr(c, v, b);
+    else {
+      int up = repr_of(c, v).kind != RK_BOXED && emit_obj_upcast_open(c, at, repr_as_ty(c, v), b);
+      emit_expr(c, v, b);
+      if (up) buf_puts(b, "))");
+    }
     buf_printf(b, ") : %s)", ref.p);
     free(ref.p);
     return 1;

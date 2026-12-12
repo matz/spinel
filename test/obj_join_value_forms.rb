@@ -70,3 +70,30 @@ def tpick2(flag)
   end
 end
 p tpick2(false).class
+
+# a hand-written reader's own answer kept by `||=`, the writer's value the
+# other subclass
+class RBase; end
+class RA < RBase; end
+class RB < RBase; end
+class RHolder
+  def value = RA.new
+  def value=(v)
+    @v = v
+  end
+end
+rh = RHolder.new
+rx = (rh.value ||= RB.new)
+p rx.class
+
+# a class variable's `||=` and `&&=` as values, one subclass each
+class CBase; end
+class CA < CBase; end
+class CB < CBase; end
+class CHolder
+  @@c = nil
+  def self.get = (@@c ||= CA.new)
+  def self.set = (@@c &&= CB.new)
+end
+p CHolder.get.class
+p CHolder.set.class

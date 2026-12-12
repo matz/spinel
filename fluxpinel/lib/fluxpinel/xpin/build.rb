@@ -154,7 +154,7 @@ module Fluxpinel
           kernel_c = File.join(@work, "kernel.c")
           step("spinel compiles #{native}") { spinel(source, kernel_c, settings.main, flags) }
           kernel = File.read(kernel_c)
-          File.write(File.join(@work, "kernel_defines.h"), defines_of(kernel))
+          File.write(File.join(@work, "kernel_defines.h"), NativePart.defines(kernel))
           sources = sources_of(kernel)
         end
         File.write(File.join(@work, "sources.c"), sources_c(sources, flags))
@@ -163,7 +163,7 @@ module Fluxpinel
             tool("entry_gen.rb", settings.main.to_s, File.join(@work, "kernel.h"), to: "entries.c")
             tool("ivar_gen.rb", kernel_c, to: "ivars.c")
           end
-          link(kernel, settings.main, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "))
+          link(kernel, settings.main, [flags.links.shelljoin, kernel ? NativePart.links(kernel) : ""].reject(&:empty?).join(" "))
           # the binary tells the methods of its kernel that its
           # interpreter runs (fills.rb), and runs no program
           fills = File.join(@work, Fills::FILE)
@@ -221,8 +221,8 @@ module Fluxpinel
         program = Program.new(@kit, main, File.read(graph), inside(sources, flags), dirs)
         tool("embed_gen.rb", *program.table, to: File.join(to, "embed.inc"))
         native = inside(sources, flags).map { |f| program.path(f) }
-        File.write(File.join(work, "sources.c"), sources_text(native, dirs.filter_map { |d| program.path(d) }))
-        link(kernel, nil, [flags.links.shelljoin, kernel ? links_of(kernel) : ""].reject(&:empty?).join(" "),
+        File.write(File.join(work, "sources.c"), NativePart.sources_text(native, dirs.filter_map { |d| program.path(d) }))
+        link(kernel, nil, [flags.links.shelljoin, kernel ? NativePart.links(kernel) : ""].reject(&:empty?).join(" "),
              out: staged(name), dir: work, defines: program.defines(file))
       end
 
@@ -270,8 +270,7 @@ module Fluxpinel
       end
 
       def spinel(source, kernel_c, main, flags)
-        args = [@kit.spinel, source, "-c", "-o", kernel_c, "--force", "--int-overflow", @kit.overflow,
-                "-I", @kit.kernel, "--ext-init", "fx_kernel_init", "--ext-class", "all"]
+        args = [@kit.spinel, source, "-c", "-o", kernel_c, *NativePart.options(@kit)]
         args.push("--ext-entry", main) if main
         sh(args.shelljoin + " " + flags.text)
       end
@@ -291,32 +290,14 @@ module Fluxpinel
         work = @work.shellescape
         dir = dir.shellescape
         src = @kit.src.shellescape
-        with_kernel = [
-          "-DFX_KERNEL=fx_kernel_init", *(main ? ["'-DFX_KERNEL_MAIN=\"#{main}\"'"] : []),
-          "-include #{src}/kernel_prelude.h", "-include #{work}/kernel.c",
-          "-include #{work}/entries.c", "-include #{work}/ivars.c"
-        ]
         line = [
           *env.map { |name, value| "#{name}=#{value.shellescape}" },
           @kit.cc, @kit.cflags, *defines, *["-I#{dir}", "-I#{work}"].uniq, "-include #{dir}/sources.c",
-          *(kernel ? with_kernel : []),
+          *(kernel ? NativePart.cc(@kit, @work, main: main) : []),
           @kit.flags_of(@kit.off_flags), "-o #{out.shellescape}", "#{src}/main.c",
           @kit.flags_of(@kit.native_flags), @kit.libs, links
         ]
         sh(line.reject(&:empty?).join(" "))
-      end
-
-      # the defines of the kernel before its include of spinel_rt.h, for
-      # kernel_prelude.h of the kit
-      def defines_of(kernel)
-        head = kernel.lines.take_while { |l| !l.start_with?('#include "spinel_rt.h"') }
-        head.grep(/\A#define/).join
-      end
-
-      # the libraries that the kernel binds (ffi_lib): spinel names each one
-      # in a comment of the kernel C
-      def links_of(kernel)
-        kernel.scan(%r{^/\* SPINEL_LINK: (.*) \*/$}).flatten.uniq.sort.join(" ")
       end
 
       # The source files of the kernel, as real paths: the #line directives
@@ -326,7 +307,7 @@ module Fluxpinel
       end
 
       def self.sources_of(kernel, root)
-        files = kernel.scan(/^#line \d+ "([^"<]*)"/).flatten.uniq
+        files = NativePart.names(kernel)
         files.map { |f| File.expand_path(f, root) }.select { |f| File.file?(f) }.map { |f| File.realpath(f) }.uniq.sort
       end
 
@@ -336,7 +317,7 @@ module Fluxpinel
       # FX_XPIN_LOAD_PATH). A file outside them (a library of spinel) is
       # not in the list: the interpreter has its own copy of such a library.
       def sources_c(sources, flags)
-        sources_text(inside(sources, flags), flags.dirs)
+        NativePart.sources_text(inside(sources, flags), flags.dirs)
       end
 
       # the files of the kernel that are files of the project or of one of
@@ -344,14 +325,6 @@ module Fluxpinel
       def inside(sources, flags)
         dirs = [@root, *flags.dirs].select { |d| File.directory?(d) }.map { |d| File.realpath(d) + "/" }
         sources.select { |f| dirs.any? { |d| f.start_with?(d) } }
-      end
-
-      # sources.c: the list of the native files, and the directories of
-      # the packages
-      def sources_text(files, dirs)
-        rows = files.map { |f| "  #{f.inspect},\n" }
-        path = dirs.empty? ? "" : "#define FX_XPIN_LOAD_PATH #{dirs.join(':').inspect}\n"
-        "#define FX_KERNEL_SOURCES 1\n#{path}static const char *const fx_kernel_sources[] = {\n#{rows.join}  0\n};\n"
       end
     end
   end

@@ -433,6 +433,9 @@ def section_commands(checks, root, _prefix, _sources)
                                             "a package has C code: "), out + err]
 end
 
+# the usage of `xpin compile`, as a failure of the command shows it
+COMPILE_USAGE = "(xpin compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT])"
+
 # Builds bin/NAME.rb of the project in dir with `xpin compile`, then moves
 # the binary to a directory of its own. It answers the path of the binary,
 # stderr and the status of the compile.
@@ -455,13 +458,13 @@ def section_compile(checks, root, _prefix, _sources)
   want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
   out, err, st = run(XPIN, "compile", dir: dir)
   checks << ["failure: xpin compile with no file",
-             st.exitstatus == 1 && err == "xpin: compile takes one file (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+             st.exitstatus == 1 && err == "xpin: compile takes one file #{COMPILE_USAGE}\n", out + err]
   out, err, st = run(XPIN, "compile", "bin/calc.rb", "-o", dir: dir)
   checks << ["failure: -o with no name",
-             st.exitstatus == 1 && err == "xpin: -o needs the name of the binary (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+             st.exitstatus == 1 && err == "xpin: -o needs the name of the binary #{COMPILE_USAGE}\n", out + err]
   out, err, st = run(XPIN, "compile", "--nope", "bin/calc.rb", dir: dir)
   checks << ["failure: an option that compile does not have",
-             st.exitstatus == 1 && err == "xpin: compile has no option --nope (xpin compile [--with-irb] FILE [-o OUT])\n", out + err]
+             st.exitstatus == 1 && err == "xpin: compile has no option --nope #{COMPILE_USAGE}\n", out + err]
   out, err, st = run(XPIN, "compile", "bin/nope.rb", dir: dir)
   checks << ["failure: a compile of no file", st.exitstatus == 1 && err == "xpin: bin/nope.rb is not a file\n", out + err]
   File.write(File.join(dir, "bin/bad.rb"), "def broken(\nend\n")
@@ -623,12 +626,98 @@ def section_compile_irb(checks, root, _prefix, _sources)
              out + err]
 end
 
+# xpin compile --select: the interpreter runs the places that spinel
+# refuses, and spinel compiles the rest. The program is the same under
+# CRuby, as the binary, and as the files that spinel compiled under CRuby
+# with kernel/fluxpinel_cruby.rb. A program with a place that has no rule
+# is the binary of a compile with no --select.
+def section_select(checks, root, _prefix, _sources)
+  dir = project(root, "select")
+  args = %w[sum count]
+  want, = Open3.capture2("ruby", "bin/plug.rb", *args, chdir: dir)
+  want_wrap, = Open3.capture2("ruby", "bin/wrap.rb", "plugins/sum.rb", chdir: dir)
+  out, err, st = run(XPIN, "compile", "--rewritten", "kept", "bin/plug.rb", dir: dir)
+  checks << ["failure: --rewritten with no --select",
+             st.exitstatus == 1 && err == "xpin: --rewritten goes with --select #{COMPILE_USAGE}\n", out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--rewritten", dir: dir)
+  checks << ["failure: --rewritten with no name",
+             st.exitstatus == 1 && err == "xpin: --rewritten needs the name of a directory #{COMPILE_USAGE}\n", out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--rewritten", "lib", "bin/plug.rb", dir: dir)
+  checks << ["failure: --rewritten with a directory that is there",
+             st.exitstatus == 1 && err == "xpin: lib is there: --rewritten takes the name of a new directory\n", out + err]
+  out, err, st = run(XPIN, "compile", "--select", "--with-irb", "bin/plug.rb", dir: dir)
+  checks << ["failure: --select with --with-irb",
+             st.exitstatus == 1 && err == "xpin: compile takes --select or --with-irb, and not the two #{COMPILE_USAGE}\n", out + err]
+  files = %w[bin/plug.rb lib/counter.rb lib/deep.rb lib/host.rb lib/words.rb]
+  before = files.map { |f| File.read(File.join(dir, f)) }
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "kept", "bin/plug.rb", "-o", "plug", dir: dir)
+  places = [12, 13, 17].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +
+           "xpin: lib/deep.rb:7: the interpreter runs the load\n" \
+           "xpin: built plug with the interpreter for those 4 places in "
+  checks << ["select: the command tells each place that the interpreter runs",
+             st.success? && err.start_with?(places) && err.lines.size == 5, err]
+  checks << ["select: the files of the user are as they were", before == files.map { |f| File.read(File.join(dir, f)) }, ""]
+  out, err, st = run(File.join(dir, "plug"), *args, dir: dir)
+  checks << ["select: the binary gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "plug"), *args, chdir: dir)
+  checks << ["select: the binary gives that output with the stress of the collector",
+             st.success? && out == want && err.empty?, out + err]
+  # a file with a rewritten place and each file that requires it are
+  # copies; the other files are links to the files of the user
+  kept = File.join(dir, "kept")
+  kinds = files.map { |f| File.symlink?(File.join(kept, f)) ? :link : :copy }
+  # lib/deep.rb has `__FILE__` and `__dir__` before its load: the copy has
+  # their values as text, and the rewrite is at the bytes of the copy
+  deep = File.read(File.join(kept, "lib/deep.rb"))
+  line = "    [File.basename(#{File.join(dir, "lib/deep.rb").inspect}), File.basename(#{File.join(dir, "lib").inspect}), " \
+         "(::Fluxpinel.load(path); true), File.exist?(#{File.join(dir, "lib/deep.rb").inspect}), " \
+         "File.basename(#{File.join(dir, "lib").inspect})]\n"
+  checks << ["select: --rewritten keeps the files that spinel compiled",
+             kinds == %i[copy link copy copy link] && deep.lines[6] == line, kinds.inspect + deep]
+  # the copy of lib/host.rb keeps `__dir__` in its require, which spinel
+  # resolves to the copy of lib/deep.rb, and has the text elsewhere
+  host = File.read(File.join(kept, "lib/host.rb"))
+  elsewhere = %(#{File.join(dir, "lib/host.rb").inspect} == File.join(#{File.join(dir, "lib").inspect}, "host.rb"))
+  checks << ["select: a require with __dir__ in its path stays in a copy",
+             host.include?(%(require File.join(__dir__, "deep")\n)) && host.include?(elsewhere), host]
+  # a line with such a require and a require of a path of the run: the
+  # load graph does not tell which is which, so the line gets the text
+  mixed = %(require_relative "../lib/words"; p require(feature(#{File.join(dir, "bin").inspect}))\n)
+  plug = File.read(File.join(kept, "bin/plug.rb"))
+  checks << ["select: a line that also has a require of a path of the run gets the text", plug.lines.last == mixed, plug]
+  kernel = File.expand_path("../kernel", HERE)
+  out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
+  checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]
+  _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
+  head = "xpin: bin/wrap.rb:5: unsupported call\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: the interpreter runs all of the program: bin/wrap.rb:5: a load with 2 arguments\n" \
+         "xpin: built wrap with the interpreter in "
+  checks << ["select: a place with no rule, and the reason", st.success? && err.start_with?(head) && err.lines.size == 4, err]
+  out, err, st = run(File.join(dir, "wrap"), "plugins/sum.rb", dir: dir)
+  checks << ["select: the binary of that program gives the output of CRuby", st.success? && out == want_wrap && err.empty?, out + err]
+  # a line with the load that spinel refuses and a load of the program
+  # that spinel compiles: the refusal has no column, so no call changes
+  want_own, = Open3.capture2("ruby", "bin/own.rb", "plugins/sum.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/own.rb", "-o", "own", dir: dir)
+  head = "xpin: bin/own.rb:12: unsupported call\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: the interpreter runs all of the program: bin/own.rb:12 has 2 calls of load, " \
+         "and spinel does not tell which one it refuses\n" \
+         "xpin: built own with the interpreter in "
+  checks << ["select: a line with two calls of load, and the reason", st.success? && err.start_with?(head) && err.lines.size == 4, err]
+  out, err, st = run(File.join(dir, "own"), "plugins/sum.rb", dir: dir)
+  checks << ["select: the binary of the program with two calls gives the output of CRuby",
+             st.success? && out == want_own && err.empty?, out + err]
+end
+
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb].freeze
+              section_compile_irb section_select].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

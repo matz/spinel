@@ -47,6 +47,11 @@
    and the arguments after --irb are the options of IRB. Any other
    argument goes to ARGV as it is.
 
+   A binary of `xpin compile --select` has its program as the kernel
+   (FX_KERNEL_PROGRAM with FX_PROGRAM_NAME, and no FX_PROGRAM). It takes
+   no option and no FILE.rb, as the other binaries of `xpin compile`, and
+   FX_PROGRAM_NAME is the $0 of the code that the interpreter runs.
+
    spinel_rt.h declares hooks as static, so all Fluxpinel code that uses the
    runtime is one TU. This file includes the others in order. */
 
@@ -125,9 +130,9 @@ static void fx_load_path_add(const char *list, int at) {
 /* The directories of the build, after -I and RUBYLIB: those of the
    packages of the project (FX_XPIN_LOAD_PATH, which `xpin build` writes
    from the -I of `spin flags`), then the gem directories. A binary of
-   `xpin compile` (FX_PROGRAM) has no gem directory of the build: they
-   are directories of the machine of the build, and the binary reads no
-   file of it. With --with-irb, its gem directories are those of the
+   `xpin compile` (FX_PROGRAM_NAME) has no gem directory of the build:
+   they are directories of the machine of the build, and the binary reads
+   no file of it. With --with-irb, its gem directories are those of the
    table (FX_IRB_LIBS). */
 static void fx_gem_load_path(void) {
 #ifdef FX_XPIN_LOAD_PATH
@@ -135,7 +140,7 @@ static void fx_gem_load_path(void) {
 #endif
 #ifdef FX_IRB_LIBS
   fx_load_path_add(FX_IRB_LIBS, -1);
-#elif defined(FX_GEM_DIRS) && !defined(FX_PROGRAM)
+#elif defined(FX_GEM_DIRS) && !defined(FX_PROGRAM_NAME)
   fx_load_path_add(FX_GEM_DIRS, -1);
 #endif
 }
@@ -542,7 +547,10 @@ static void fx_body(void) {
   fx_lock();
 
 #ifdef FX_KERNEL_MAIN
+#ifndef FX_PROGRAM_NAME
+  /* (a binary of `xpin compile` is no ruby command: it reads no RUBYLIB) */
   fx_load_path_add(getenv("RUBYLIB"), 0);
+#endif
   fx_gem_load_path();
   if (fx_irb) {
     fx_load_main_src(L.path, L.path, strdup(fx_irb_src), sizeof fx_irb_src - 1);
@@ -600,7 +608,13 @@ static const char *fx_exe_path(const char *argv0) {
 int main(int argc, char **argv) {
   fx_proctitle_init(argc, argv);
   fx_exe_real = fx_exe_path(argv[0]);
-#ifdef FX_KERNEL_MAIN
+#if defined(FX_KERNEL_PROGRAM) && defined(FX_PROGRAM_NAME)
+  /* the program is the kernel of the binary: no option, as below for a
+     program that is in the table */
+  L.path = FX_PROGRAM_NAME;
+  L.args = argv + 1;
+  L.nargs = argc - 1;
+#elif defined(FX_KERNEL_MAIN)
   L.path = argv[0];
   int skip = 0;
   if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = fx_gap_raises = 1; skip = 1; }

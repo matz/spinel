@@ -1309,7 +1309,8 @@ such method from the source, and runs it on the native object.
 
 `xpin compile [--with-irb] FILE [-o OUT]` makes one binary from a Ruby
 file (`lib/fluxpinel/xpin/compile.rb`). It reads no `spin.toml`: the
-program names its files with `require_relative`.
+program names its files with `require_relative`. Section 3.3.22 has the
+option `--select`.
 
 - **spinel first.** The command runs `spinel FILE -o OUT`. When spinel
   makes the binary, the command ends there. The binary is the one of
@@ -1413,6 +1414,128 @@ program names its files with `require_relative`.
   another directory. The output of each binary is the output of CRuby.
   A binary with IRB runs a session of IRB that reads no file outside
   the binary.
+
+### 3.3.22 xpin compile --select
+
+`xpin compile --select FILE` gives the interpreter only the places that
+spinel refuses. spinel compiles the rest of the program. With no
+`--select`, the interpreter runs all of a program that has such a place
+(section 3.3.21).
+
+- **One entry.** `Select.run` is the entry of the choice
+  (`lib/fluxpinel/xpin/select.rb`). Its input is the program. Its answer
+  is one of two:
+  - the program that spinel compiled, with the list of the places that
+    the interpreter runs
+  - no choice, with the reason
+
+  The command knows nothing else of the choice. Another way to choose
+  thus takes the place of this one behind the same entry.
+- **The way is a rewrite of the source.** The choice changes the source
+  before spinel reads it, and spinel itself does not change.
+  1. spinel runs on the program and tells the places that it refuses.
+  2. Prism parses the file of each place and finds the node.
+  3. A rule replaces the text of the node with a call of the interpreter
+     (section 3.6.5).
+  4. spinel runs again. The rounds end when spinel refuses no place.
+     They also end after 8 runs.
+- **The parts.** Each part is a file of `lib/fluxpinel/xpin/select`, and
+  knows no other part:
+  - `refusals.rb` reads the places from the output of spinel.
+  - `locate.rb` finds the nodes of a place.
+  - `rules.rb` lists the rules. A rule is a file of `rules/`.
+  - `stage.rb` holds the files that spinel reads.
+  - `Select.run` runs the rounds.
+- **spinel is the judge.** The choice has no list of what spinel
+  compiles. It reads the kind and the name of the node from the line of
+  the refusal, such as ``CallNode `load` ``. The number of the node is
+  the one of spinel, so the line, the kind and the name find the node.
+- **One node for one refusal.** The line of a refusal has no column, and
+  one such line can stand for two refused nodes of a line of the
+  program. A line can also have a node of the same kind and name that
+  spinel compiles, such as a call of a method `load` of the program. A
+  rewrite of that node changes what the program does. The choice thus
+  rewrites a line that has one such node only (see "No choice").
+- **A rewrite keeps the lines.** The node and its new text are on one
+  line each. Each line of a file thus keeps its number in a message of
+  spinel and in a backtrace.
+- **The rule of `load`.** `load(path)` becomes
+  `(::Fluxpinel.load(path); true)`. `Fluxpinel.load` runs the file at
+  the top level and reads the path as `load` of the interpreter does. It
+  answers the value of the last statement, so the text answers `true`
+  itself. The rule leaves these forms:
+  - a `load` with a second argument
+  - a `load` with a splat or a block
+  - a `load` on more than one line
+- **No choice.** The binary is the one of a compile with no `--select`,
+  and the command tells the reason, in these cases:
+  - A place has no rule, or its rule leaves it.
+  - The choice does not find the node of a place.
+  - The line of a place has two nodes that the rule can take.
+  - spinel refuses a place in a file that is not a file of the program.
+  - spinel fails on the rewritten program.
+  - A file of the program is not under the directory of the command.
+  - The path of the main file is not a path from that directory, or it
+    has a `..` or a link.
+- **The stage.** The choice changes no file of the user. spinel reads the
+  program from a directory of the build that has each file at its path
+  from the directory of the command (`stage.rb`).
+  - A file with a rewritten place is a copy with the new text.
+  - A file that requires a copy is a copy too. spinel resolves a
+    `require_relative` from the real path of the file that has it, so
+    only a copy leads to a copy.
+  - Any other file is a link to the file of the user. spinel follows the
+    link, so the file keeps its path.
+  - The main file is a copy from the start. It gets
+    `require "fluxpinel"` before its first statement, on the line of
+    that statement.
+- **The paths of a copy.** spinel makes `__FILE__` and `__dir__` from
+  the real path of the file that it reads. A copy thus gets the two as
+  text: the path of the file of the user, and its directory
+  (`copy.rb`). `__FILE__` of the main file stays, as spinel gives it the
+  path of the command line. The text of a copy thus does not have the
+  bytes of the file of the user. A file becomes a copy before the choice
+  finds a node in it, so the bytes of an edit are those of the copy.
+- **A require with a path that spinel computes.** spinel resolves
+  `require File.join(__dir__, "b")` when it compiles. In the argument of
+  such a require, `__FILE__` and `__dir__` stay in a copy. spinel then
+  makes the path from the stage, and reads the file of the stage, which
+  can be a copy with a rewrite. The load graph tells which requires
+  spinel resolves: a site with a file as its target.
+  - A site has a line and no column. A line can also have a require of
+    a path that the program makes when it runs, whose argument runs. On
+    such a line, the two get their text in each require.
+- **The binary.** The program is the kernel of the binary
+  (`FX_KERNEL_PROGRAM`, section 3.6.5). The last run of spinel writes
+  the C file of the kernel, and the build then goes on as the build of
+  a native part does (`lib/fluxpinel/xpin/native_part.rb`).
+  - The table has the files of the program as the user wrote them. The
+    interpreter reads the source of a native file for the fill
+    (section 3.3.19), and it takes a `require` of such a file as done.
+  - `FX_PROGRAM_NAME` is the path of the main file as the user gave it.
+    It is the `$0` of the code that the interpreter runs. The binary
+    has no `FX_PROGRAM`: its interpreter has no main file to run.
+  - The binary reads no option, no `RUBYLIB` and no gem directory, as
+    the other binaries of `xpin compile`.
+- **The limits.** These points differ from CRuby:
+  - The two limits of a kernel that is the whole program apply
+    (section 3.6.5): a top-level `if __FILE__ == $0` does not run, and
+    `$0` is the empty String in native code.
+  - A backtrace names a copy that is not the main file by its path in
+    the directory of the build. spinel has no option that gives a file
+    another name.
+  - The interpreter does not see a method that the program defines at
+    its top level. The fill takes the methods of the classes of the
+    kernel only.
+  - The limits of the boundary apply to the code that the interpreter
+    runs (sections 3.6.3 and 3.6.6).
+- **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
+  command leaves it there. The command fails when `DIR` exists.
+- **The check.** `test/xpin.rb` compiles the programs of
+  `test/xpin/select`. Three runs give the same output: the program under
+  CRuby, the binary, and the files of `--rewritten` under CRuby with
+  `kernel/fluxpinel_cruby.rb`. The third run tells a fault of the rewrite
+  from a fault of the binary.
 
 ### 3.4 User classes
 

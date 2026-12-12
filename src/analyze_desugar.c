@@ -16637,12 +16637,13 @@ int desugar_to_proc_block_arg(Compiler *c) {
     /* Only a value with a #to_proc of the program's: a user object's own, a reopened builtin's for its typed
        value (`class Array; def to_proc`, `&[9]`), or a reopened Object's for either (not a Proc, a Method,
        a Symbol, nil or a Hash, which the builtins convert, nor a boxed value, which is decided at run time) */
+    /* (the block argument makes the call on its expression: the plan's site and operand) */
     int objk = comp_core_class(c, CORE_OBJECT);
-    int obj_tp = objk >= 0 && call_target(c, id, objk, "to_proc", CT_METHODS, NULL) >= 0;
+    int obj_tp = objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0;
     if (ty_is_object(ct)) {
       int cid = ty_object_class(ct);
       if (cid < 0) continue;
-      if (call_target(c, id, cid, "to_proc", CT_METHODS, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
+      if (cplan_implied_target(c, blk, ex, cid, "to_proc", 0, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
     }
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
@@ -16718,7 +16719,7 @@ int desugar_to_hash_splat(Compiler *c) {
     int cid = ty_object_class(t);
     int sub = cid >= 0 && comp_ary_is_hash(c, cid);
     MethodLookup hml = { .def_class = -1 };
-    int hmi = cid >= 0 ? call_target(c, id, cid, "to_hash", CT_METHODS, &hml) : -1, hdc = hml.def_class;
+    int hmi = cid >= 0 ? cplan_implied_target(c, id, val, cid, "to_hash", 0, &hml) : -1, hdc = hml.def_class;
     if (sub && hmi >= 0 && hdc == comp_arysub_reopen(c, cid)) sub = 0;
     if (cid < 0 || (!sub && hmi < 0)) continue;
     int base = nt->count;

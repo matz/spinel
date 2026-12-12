@@ -16757,9 +16757,10 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
    Only the forwarder is followed: a `def deconstruct` written after the
    alias replaces it, and is the method that runs. */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
-  /* (site, a pattern node, makes the call and is the plan's site; -1: a dispatcher's, with none) */
+  /* (site, a pattern node, makes the call on the value matched and is the plan's site; -1: a dispatcher's, with
+     none) */
   MethodLookup ml_mi = { .def_class = -1 };
-  int mi = cplan_implied_target(c, site, site, cid, "deconstruct", 0, &ml_mi), dc = ml_mi.def_class;
+  int mi = cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct", 0, &ml_mi), dc = ml_mi.def_class;
   if (mi < 0 || dc < 0) return -1;
   ClassInfo *dci = &c->classes[dc];
   int dn = c->scopes[mi].def_node;
@@ -16767,7 +16768,7 @@ int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
   for (int k = 0; fwd && k < dci->naliases; k++)
     if (dci->alias_new[k] && sp_streq(dci->alias_new[k], "deconstruct#inherited")) {
       MethodLookup ml_fwd = { .def_class = -1 };
-      mi = cplan_implied_target(c, site, site, dc, "deconstruct#inherited", 0, &ml_fwd);
+      mi = cplan_implied_target(c, site, NTI_MATCHED, dc, "deconstruct#inherited", 0, &ml_fwd);
       dc = ml_fwd.def_class;
       break;
     }
@@ -16777,7 +16778,7 @@ int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
 /* Class cid's #deconstruct_keys: the pattern pat's call (see comp_deconstruct_method). */
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls) {
   MethodLookup ml_mi = { .def_class = defcls ? *defcls : -1 };
-  int mi = cplan_implied_target(c, site, site, cid, "deconstruct_keys", 0, &ml_mi);
+  int mi = cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct_keys", 0, &ml_mi);
   if (defcls) *defcls = ml_mi.def_class;
   return mi;
 }

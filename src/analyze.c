@@ -19415,7 +19415,7 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
     if (nt_kind(nt, lefts[i]) != NK_LocalVariableTargetNode || !nt_str(nt, lefts[i], "name")) return 0;
   int stmts = nt_ref(nt, id, "statements");
   if (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) return 0;
-  if (call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) return 0;
+  if (cplan_implied_target(c, id, coll, cid, "each", 0, NULL) < 0) return 0;
   const int *par = nt_parents(nt);
   int parent = par[id];
   if (parent < 0) return 0;

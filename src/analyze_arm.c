@@ -40,6 +40,17 @@ FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int in
   return b;
 }
 
+/* A captured index lives in the cell the outer frame declared. Keep
+   its box even though the loop counter itself is an Integer. */
+FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem) {
+  FoldBinding b = fold_binding(c, block, elem, TY_INT, 0);
+  if (b.slot[1] && b.slot[1]->is_cell && b.saved[1] == TY_POLY) {
+    b.type[1] = TY_POLY;
+    b.changed = b.slot[0] && b.saved[0] != elem;
+  }
+  return b;
+}
+
 /* The tail under the loop's parameter types decides whether the seed's
    slot can take the next value. An Array of another element kind needs
    a general Array (#3854, #3966). Under --int-overflow=promote a numeric
@@ -354,6 +365,19 @@ void an_arm_facts(Compiler *c) {
                     ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
       FoldBinding b = fold_binding(c, block, elem, elem, 0);
       if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+    }
+    if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+        (is_map_alias(nm) || ty_iter_shape(nm) == TY_ITER_SELECT || ty_iter_shape(nm) == TY_ITER_REJECT ||
+         is_quantifier_or_count(nm) || is_each_name(nm))) {
+      int src = an_indexed_each_source(nt, r);
+      if (src >= 0) {
+        Repr rr = repr_of(c, src);
+        if (ty_is_array(rr.as_ty) || rr.kind == RK_BOXED) {
+          TyKind elem = rr.kind == RK_BOXED ? TY_POLY : rr.elem;
+          FoldBinding b = indexed_terminal_binding(c, block, elem);
+          if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+        }
+      }
     }
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;

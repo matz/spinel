@@ -23126,8 +23126,9 @@ static char *build_rbs_text(Compiler *c) {
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || strstr(cls->name, "__")) continue;
     const char *rn = class_ruby_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
-    buf_printf(&b, "class %s", rn);
-    if (cls->parent >= 0 && cls->parent < c->nclasses) {
+    int is_mod = comp_class_is_module(c, cls);
+    buf_printf(&b, "%s %s", is_mod ? "module" : "class", rn);
+    if (!is_mod && cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
       const char *prn = class_ruby_name(c, cls->parent);
       if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);

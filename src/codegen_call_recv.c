@@ -20182,10 +20182,10 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
      later `x.rebind` argument) is held before the others run. */
   int alloc = subtree_may_allocate(c, recv) || operand_may_allocate(c, recv);
   for (int i = 0; i < argc; i++) alloc += subtree_may_allocate(c, argv[i]) || operand_may_allocate(c, argv[i]);
-  /* a boxed String argument's check can raise TypeError: the receiver's
-     NoMethodError is asked first, as CRuby asks it before the call */
+  /* a boxed argument's String or Integer check can raise TypeError: the
+     receiver's NoMethodError is asked first, as CRuby asks it before the call */
   for (int i = 0; i < argc; i++)
-    if (!(int_args & (1u << i)) && yield_site_type(c, argv[i]) == TY_POLY) alloc = 2;
+    if (yield_site_type(c, argv[i]) == TY_POLY) alloc = 2;
   int tr = -1, ta[2] = { -1, -1 }, views[2] = { -1, -1 }, mark = g_n_argov;
   /* chomp's separator takes nil, which strips nothing */
   int nil_ok = sp_streq(fn, "chomp_sep");

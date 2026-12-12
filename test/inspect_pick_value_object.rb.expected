@@ -1,0 +1,10 @@
+#<G:X @n=1>
+#<Pub:X @n=1>
+#<Empty:X>
+#<Nil:X @secret="s", @n=1>
+#<Unset:X @n=1>
+#<Order:X @n=1, @m=2>
+#<G:X @n=1>!
+11
+Expected #instance_variables_to_inspect to return an Array or nil, but it returned Symbol
+true

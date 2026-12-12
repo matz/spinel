@@ -373,8 +373,17 @@ static int an_pure_reads = 0;
    (emit_poly_builtin_default_at): its recomputed answer is not recorded */
 static int an_pinned_node = -1;
 int an_pin_node(int id) { int sv = an_pinned_node; an_pinned_node = id; return sv; }
-void an_pure_read_begin(void) { an_pure_reads++; }
-void an_pure_read_end(void) { an_pure_reads--; }
+/* A builtin query owns a private memo generation even during a
+   pure read. Keep nested changes of read mode out of the caller's
+   generation. Neither mode publishes builtin answers to node facts. */
+void an_pure_read_begin(void) {
+  if (an_builtin_only && !an_pure_reads) bomemo_new_gen();
+  an_pure_reads++;
+}
+void an_pure_read_end(void) {
+  an_pure_reads--;
+  if (an_builtin_only && !an_pure_reads) bomemo_new_gen();
+}
 int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 /* What call `id` would be typed if no user class owned the name: the
    builtin answer alone. Nothing is cached and no node's type is written
@@ -12112,7 +12121,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* A boxed receiver ordered against a class: Module#< and friends answer
      nil for unrelated classes, so the result stays boxed as it does for a
      class-typed receiver. */
-  if (recv >= 0 && argc == 1 && rt == TY_POLY && infer_type(c, argv[0]) == TY_CLASS &&
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && a0 == TY_CLASS &&
       (is_cmp_op(name) || sp_streq(name, "<=>"))) return TY_POLY;
   /* A class method of the name reachable through a Class value the box
      holds meets the builtin's Array answer in the boxed Array, which the
@@ -15641,7 +15650,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && !an_pure_reads && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

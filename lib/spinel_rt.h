@@ -5596,9 +5596,22 @@ static SP_UNUSED sp_RbVal sp_poly_int_powmod_recv(sp_RbVal v, sp_RbVal e, sp_RbV
   }
   return sp_poly_int_powmod(v, e, m);
 }
+/* A ceildiv, gcd or lcm of two words that is past the word (-2**63 by -1,
+   a gcd of 2**63, which sp_gcd answers as -2**63, or an lcm whose product
+   overflows): the Bignum of the path below under promote, RangeError under
+   raise, the wrapped word under wrap. */
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+#  define SP_POLY_INT_OVF_WORD(name) 0
+#elif defined(SP_INT_OVERFLOW_MODE_WRAP)
+#  define SP_POLY_INT_OVF_WORD(name) 1
+#else
+#  define SP_POLY_INT_OVF_WORD(name) (sp_raise_cls("RangeError", "integer overflow in " name), 0)
+#endif
 static sp_RbVal sp_poly_int_ceildiv(sp_RbVal v, sp_RbVal d) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("ceildiv", v);
-  if (v.tag == SP_TAG_INT && d.tag == SP_TAG_INT) return sp_box_int(sp_ceildiv(v.v.i, d.v.i));
+  if (v.tag == SP_TAG_INT && d.tag == SP_TAG_INT &&
+      (v.v.i != INTPTR_MIN || d.v.i != -1 || SP_POLY_INT_OVF_WORD("ceildiv")))
+    return sp_box_int(sp_ceildiv(v.v.i, d.v.i));
   /* CRuby: -div(0 - other). Integer#div, not `/`: over a Float divisor `/`
      is the real quotient, so 7.ceildiv(2.5) answered 2.8 (CRuby: 3) and a
      NaN divisor NaN (CRuby FloatDomainError). `0 - other`, not `-other`:
@@ -5674,14 +5687,23 @@ static SP_UNUSED sp_int sp_poly_isqrt(sp_RbVal v) {
 }
 static sp_RbVal sp_poly_int_gcd(sp_RbVal v, sp_RbVal o) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("gcd", v);
-  if (v.tag == SP_TAG_INT && o.tag == SP_TAG_INT) return sp_box_int(sp_gcd(v.v.i, o.v.i));
+  if (v.tag == SP_TAG_INT && o.tag == SP_TAG_INT) {
+    sp_int g = sp_gcd(v.v.i, o.v.i);
+    if (g >= 0 || SP_POLY_INT_OVF_WORD("gcd")) return sp_box_int(g);
+  }
   sp_Bigint *a = sp_poly_int_operand(v, "gcd"); SP_GC_ROOT(a);
   sp_Bigint *b = sp_poly_int_operand(o, "gcd"); SP_GC_ROOT(b);
   return sp_box_bigint(sp_bigint_gcd(a, b));
 }
 static sp_RbVal sp_poly_int_lcm(sp_RbVal v, sp_RbVal o) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("lcm", v);
-  if (v.tag == SP_TAG_INT && o.tag == SP_TAG_INT) return sp_box_int(sp_lcm(v.v.i, o.v.i));
+  if (v.tag == SP_TAG_INT && o.tag == SP_TAG_INT) {
+    sp_int g = sp_gcd(v.v.i, o.v.i), r;
+    if (v.v.i == 0 || o.v.i == 0 ||
+        (g > 0 && !sp_int_mul_overflow_p(v.v.i / g, o.v.i, &r) && r != INTPTR_MIN) ||
+        SP_POLY_INT_OVF_WORD("lcm"))
+      return sp_box_int(sp_lcm(v.v.i, o.v.i));
+  }
   sp_Bigint *a = sp_poly_int_operand(v, "lcm"); SP_GC_ROOT(a);
   sp_Bigint *b = sp_poly_int_operand(o, "lcm"); SP_GC_ROOT(b);
   return sp_box_bigint(sp_bigint_lcm(a, b));

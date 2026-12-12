@@ -1,0 +1,15 @@
+lcm: RangeError: integer overflow in lcm
+lcm min: RangeError: integer overflow in lcm
+lcm min 2: RangeError: integer overflow in lcm
+lcm 1 min: 9223372036854775808
+gcd min 0: RangeError: integer overflow in gcd
+gcd min min: RangeError: integer overflow in gcd
+ceildiv: RangeError: integer overflow in ceildiv
+gcdlcm: RangeError: integer overflow in lcm
+lcm fits: 9223372036854775807
+lcm fits -1: 9223372036854775807
+lcm 0: 0
+gcd fits: 2
+ceildiv 1: -9223372036854775808
+ceildiv 2: -4611686018427387904
+ceildiv max: -9223372036854775807

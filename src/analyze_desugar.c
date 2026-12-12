@@ -17065,9 +17065,11 @@ static int fwd_part_hoists(Compiler *c, int x, int read) {
    splat's hash (`**tmp`), in order; the argument now. A part ahead of the
    first `early` elements (all of a plain or splat argument for early > 0)
    is read ahead of a later part that acts, the others as `late` says
-   (fwd_part_hoists). A splat another positional argument
-   follows (`expands`) is expanded where it is read, `tmp = [*e]`, as CRuby
-   expands it there (a last one passes its Array, which the call reads).
+   (fwd_part_hoists). A splat another positional argument follows, or one
+   that an earlier splat is joined to (`expands`), is expanded in its turn,
+   `tmp = [*e]`, as CRuby expands it there, whatever reads it: the
+   conversion may change its Array through another name. A last, lone one
+   passes its Array, which the call reads.
    stm has room for the writes (fwd_arg_slots). */
 static int fwd_arg_slots(const NodeTable *nt, int a) {
   int en = 0;
@@ -17079,7 +17081,7 @@ static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late,
   NodeKind ak = nt_kind(nt, a);
   if (ak == NK_SplatNode) {
     int ex = nt_ref(nt, a, "expression");
-    if (!fwd_part_hoists(c, ex, early > 0 ? 2 : late)) return a;
+    if (!expands && !fwd_part_hoists(c, ex, early > 0 ? 2 : late)) return a;
     if (expands) {
       int sp = nt_new_node(nt, "SplatNode");
       nt_node_set_ref(nt, sp, "expression", ex);
@@ -17165,8 +17167,11 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   int lk = -1, le = -1;
   for (int k = 0; k < ac; k++)
     if (fwd_arg_acts(c, av[k])) { lk = k; le = nt_kind(nt, av[k]) == NK_KeywordHashNode ? fwd_kw_last_acting(c, av[k]) : 0; }
-  for (int k = 0; k < ac; k++) {
-    int expands = k + 1 < ac && acall[k + 1] == acall[k] && nt_kind(nt, av[k + 1]) != NK_KeywordHashNode;
+  for (int k = 0, splats = 0; k < ac; k++) {
+    if (aidx[k] == 0) splats = 0;
+    int splat = nt_kind(nt, av[k]) == NK_SplatNode;
+    int expands = splat && (splats || (k + 1 < ac && acall[k + 1] == acall[k] && nt_kind(nt, av[k + 1]) != NK_KeywordHashNode));
+    splats += splat;
     nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, expands, stm, &ns);
   }
   for (int k = 0; k < ac; k++)

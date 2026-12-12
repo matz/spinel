@@ -424,19 +424,52 @@ static int fx_main_rc;   /* the exit status of a program that ends at its last l
    Two threads of the kernel can come here at the same time. The first
    runs the start. Another waits for its end and gives its turn away
    meanwhile, at a safepoint: a collection of the first thread can then stop
-   it. */
+   it.
+
+   An exception can leave the start: a SystemStackError, when the first
+   call comes near the limit of the stack. The start has failed then, for
+   good: a second run would repeat the steps that ran. The exception goes on
+   to the caller, and each later call raises a RuntimeError. */
+static void fx_start_steps(void);
+
 static void fx_start(void) {
-  enum { FX_START_NONE, FX_START_RUNS, FX_START_DONE };
+  enum { FX_START_NONE, FX_START_RUNS, FX_START_DONE, FX_START_FAILED };
   static int state;
   if (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) == FX_START_DONE) return;
   int none = FX_START_NONE;
-  if (!SP_ATOMIC_CAS(&state, &none, FX_START_RUNS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-    while (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) != FX_START_DONE) {
-      if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint();
-      sp_Thread_pass();
+  if (SP_ATOMIC_CAS(&state, &none, FX_START_RUNS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    /* the frame of an ensure, as the runtime writes it */
+    sp_exc_check_depth();
+    sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;
+    sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+    sp_exc_msg[sp_exc_top] = 0;
+    sp_exc_obj[sp_exc_top] = 0;
+    sp_exc_top++;
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_start_steps();
+      sp_exc_top--;
+      SP_ATOMIC_STORE(&state, FX_START_DONE, __ATOMIC_RELEASE);
+      return;
     }
-    return;
+    sp_exc_top--;
+    sp_gc_nroots = sp_exc_rootmark[sp_exc_top];
+    sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+    SP_ATOMIC_STORE(&state, FX_START_FAILED, __ATOMIC_RELEASE);
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    sp_pending_exc_obj = sp_exc_obj[sp_exc_top];
+    sp_reraise_continues = 1;
+    sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]);
   }
+  for (;;) {
+    int now = SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE);
+    if (now == FX_START_DONE) return;
+    if (now == FX_START_FAILED) sp_raise_cls("RuntimeError", "Fluxpinel did not start: an exception ended its start");
+    if (SP_UNLIKELY(SP_SAFEPOINT_POLL())) sp_safepoint();
+    sp_Thread_pass();
+  }
+}
+
+static void fx_start_steps(void) {
   fx_tu_hooks();
   fx_bop_init();
   fx_object_init();
@@ -470,7 +503,6 @@ static void fx_start(void) {
 #endif
   fx_fs_init();
   fx_lock_init();
-  SP_ATOMIC_STORE(&state, FX_START_DONE, __ATOMIC_RELEASE);
 }
 
 static void fx_body(void) {

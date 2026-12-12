@@ -16037,14 +16037,19 @@ void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max) 
   if (SP_UNLIKELY(!a)) sp_nil_recv(want_max ? "max" : "min"); if (a->len == 0) return NULL;
   SP_GC_ROOT(a);
   void *best = a->data[0];
+  SP_GC_ROOT(best);
   for (sp_int i = 1; i < a->len; i++) {
     sp_bool ok = FALSE;
+    /* (the candidate held across its comparison, as CRuby's: a `<=>` that
+       writes the Array leaves the element it compared the answer) */
+    void *cand = a->data[i];
+    SP_GC_ROOT(cand);
     /* (dyn: the class has subclasses, so each element boxes by the class it is) */
-    sp_RbVal bi = dyn ? sp_box_nullable_obj_dyn(a->data[i], cls_id) : sp_box_nullable_obj(a->data[i], cls_id);
+    sp_RbVal bi = dyn ? sp_box_nullable_obj_dyn(cand, cls_id) : sp_box_nullable_obj(cand, cls_id);
     sp_RbVal bb = dyn ? sp_box_nullable_obj_dyn(best, cls_id) : sp_box_nullable_obj(best, cls_id);
     sp_int r = sp_poly_order_cmp(bi, bb, &ok);
     if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(bb), sp_cmperr_desc(bi)));
-    if (want_max ? (r > 0) : (r < 0)) best = a->data[i];
+    if (want_max ? (r > 0) : (r < 0)) best = cand;
   }
   return best;
 }
@@ -18044,7 +18049,14 @@ void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn) {sp_gc_wb((v
   sp_PolyArray *p = sp_ptr_array_box(a, cls_id, dyn);
   SP_GC_ROOT(p);   /* box's own root is popped on its return; sort_bang runs the user <=> (allocates) */
   sp_PolyArray_sort_bang(p);
-  for (sp_int i = 0; i < a->len; i++) a->data[i] = p->data[i].v.p;
+  /* (the receiver becomes the sorted copy, as CRuby's: a `<=>` that grew,
+     shrank or froze it meanwhile changes neither the copy's length nor what
+     is read from it) */
+  if (a->frozen) { sp_raise_frozen_array_at(a, SP_BUILTIN_PTR_ARRAY); return; }
+  sp_int n = p->len;
+  while (SP_UNLIKELY(a->cap < n)) sp_PtrArray_push_grow(a);
+  for (sp_int i = 0; i < n; i++) a->data[i] = p->data[i].v.p;
+  a->len = n;
 }
 sp_int sp_PtrArray_index_obj(sp_PtrArray *a, sp_RbVal v, int cls_id, int dyn, const char *name) {
   if (SP_UNLIKELY(!a)) sp_nil_recv(name);

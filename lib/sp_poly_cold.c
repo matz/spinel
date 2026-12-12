@@ -5357,6 +5357,11 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
     if (a.v.p == b.v.p) return TRUE;
     return a.v.p && b.v.p && sp_range_eql(*(sp_Range *)a.v.p, *(sp_Range *)b.v.p);
   }
+  /* String#eql? of two String handles is their bytes; a subclass's own ==
+     is not asked */
+  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && b.cls_id == SP_BUILTIN_STRBUF &&
+      a.v.p && b.v.p)
+    return sp_str_eq(sp_String_cstr((sp_String *)a.v.p), sp_String_cstr((sp_String *)b.v.p));
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */
   if (sp_poly_is_user_obj(a)) return sp_poly_eql_strict_obj(a, b);

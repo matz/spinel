@@ -9895,11 +9895,37 @@ static int md_arg_may_match(const NodeTable *nt, int arg, const char *m, const c
   return 0;
 }
 
+/* Is argument node `a` one no Module can be: a String, Symbol, number, nil or Boolean literal, an interpolation, an
+   Array or Hash literal, or the String a `to_s`, `to_str` or `inspect` answers? A mixin call given only such is a
+   String's own prepend (`@buf.prepend(v.to_s)`), which mixes nothing into any class. */
+static int md_arg_no_module(const NodeTable *nt, int a) {
+  switch (nt_kind(nt, a)) {
+  case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode: case NK_InterpolatedXStringNode:
+  case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_IntegerNode: case NK_FloatNode:
+  case NK_RationalNode: case NK_ImaginaryNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+  case NK_ArrayNode: case NK_HashNode: case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode:
+    return 1;
+  case NK_CallNode: {
+    const char *n = nt_str(nt, a, "name");
+    int args = nt_ref(nt, a, "arguments");
+    return n && args < 0 && nt_ref(nt, a, "receiver") >= 0 &&
+           (sp_streq(n, "to_s") || sp_streq(n, "to_str") || sp_streq(n, "inspect"));
+  }
+  default:
+    return 0;
+  }
+}
 static int md_mutator_may_hit(const NodeTable *nt, const char *cn, const int *av, int ac,
                               const char *m, const char *base, const char *pred) {
   if (!cn) return 0;
-  /* (not a call given keywords only, `Broadcasts.prepend(stream: …)`: include, extend and prepend take modules) */
-  if (is_mixin_call(cn)) return !(ac == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode);
+  /* (not a call given keywords only, `Broadcasts.prepend(stream: …)`: include, extend and prepend take modules;
+     nor one given no argument a Module can be, a String's prepend, md_arg_no_module) */
+  if (is_mixin_call(cn)) {
+    if (ac == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) return 0;
+    int any = 0;
+    for (int i = 0; i < ac && !any; i++) any = !md_arg_no_module(nt, av[i]);
+    return any;
+  }
   if (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") || sp_streq(cn, "instance_eval") ||
       sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") || sp_streq(cn, "instance_exec"))
     return ac > 0;

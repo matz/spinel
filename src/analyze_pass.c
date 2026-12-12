@@ -6834,10 +6834,11 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       if (recv >= 0) {
         TyKind frt = infer_type(c, recv);
         unsigned fnum = 0;
-        /* a boxed local may hold Arrays of several kinds: the joined
-           value widens each one where it is built (below), where one
-           answered kind left the others typed */
-        int fboxed = frt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode;
+        /* a boxed local or ivar may hold Arrays of several kinds: the
+           joined value widens each one where it is built (below), where
+           one answered kind left the others typed */
+        int fboxed = frt == TY_POLY && (nt_kind(nt, recv) == NK_LocalVariableReadNode ||
+                                        nt_kind(nt, recv) == NK_InstanceVariableReadNode);
         if (frt != TY_POLY_ARRAY && !fboxed) {
           TyKind fbv = block_store_value_ty(c, fbody, fbn > 0 ? fbs[fbn - 1] : -1, (TyKind)vt,
                                             ty_is_array(frt) ? ty_array_elem(frt) : TY_UNKNOWN, &fnum);

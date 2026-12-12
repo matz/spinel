@@ -1690,9 +1690,11 @@ separately made objects and `true` for one, and a Hash or a Set under
 `index`, `rindex`, `count` and `delete`, a Hash key and a Hash's `value?`,
 `key` and `rassoc` find a NaN of the same bits, which finds the one NaN
 object CRuby finds and also a NaN computed apart (`0.0 / 0.0` twice),
-which CRuby misses. `Array#==`, `Array#eql?` and `Hash#==` keep any two
-NaNs apart instead: two made apart are unequal as in CRuby, and with one
-NaN `x` held twice, `[x] == [x]` is `false` where CRuby answers `true`.
+which CRuby misses. `Array#==`, `Array#eql?`, `Hash#==` and `Hash#eql?`
+compare their elements the same way: with one NaN `x` held twice,
+`[x] == [x]` is `true` as in CRuby, and two Arrays holding NaNs computed
+apart are `==` too, where CRuby answers `false`. `Float#==`, `Float#eql?`,
+`===` and `<=>` on a NaN itself answer as CRuby does.
 A larger Integer is a Bignum object here as there, and
 a boxed Rational, Complex, Range or Time keeps its own box, so an identity
 Hash or Set keeps those apart as CRuby does. Every other value's identity

@@ -117,10 +117,10 @@ p [:sparse_str_eq, sparse_a == sparse_b, sparse_a.size]
 sparse_b["k1"] = "diff"
 p [:sparse_str_neq, sparse_a == sparse_b]
 
-# NaN values (distinct NaN floats are never ==)
+# NaN values: the same NaN held in two hashes is == (two NaNs computed
+# apart compare by their bits here: docs/limitations.md)
 nan1 = 0.0 / 0.0
-nan2 = 0.0 / 0.0
-p [:nan_eq, { a: nan1 } == { a: nan2 }, { "a" => nan1 } == { "a" => nan2 }, { 1 => nan1, "b" => 2 } == { 1 => nan2, "b" => 2 }]
+p [:nan_eq, { a: nan1 } == { a: nan1 }, { "a" => nan1 } == { "a" => nan1 }, { 1 => nan1, "b" => 2 } == { 1 => nan1, "b" => 2 }]
 
 # Self-referential / cyclic hashes
 cyc1 = {}

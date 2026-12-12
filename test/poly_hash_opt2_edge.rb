@@ -70,11 +70,10 @@ p [:cbi_rehash_sum, h_cbi.compare_by_identity?, h_cbi.size, h_cbi[ck_a], h_cbi[c
 # NaN & self-comparison
 nan_c = Float::NAN
 n1 = 0.0 / 0.0
-n2 = 0.0 / 0.0
 h_nan_k = { nan_c => 1 }
 h_nan_v = { a: n1 }
 p [:nan_key, { nan_c => 1 } <= { nan_c => 1 }, h_nan_k <= h_nan_k, h_nan_k < h_nan_k]
-p [:nan_val, { a: n1 } <= { a: n2 }, h_nan_v <= h_nan_v, h_nan_v < h_nan_v]
+p [:nan_val, { a: n1 } <= { a: n1 }, h_nan_v <= h_nan_v, h_nan_v < h_nan_v]
 
 # Custom #hash/#eql?/#== mutating a or b mid-comparison
 class MutDelA

@@ -146,11 +146,11 @@ p [:symp, symp == symp_dup, symp == symp, symp.keys, symp.values, symp.value?("t
 symp_m = symp.merge({ c: 3, d: 4 })
 p [:symp_merge, symp_m.keys, symp_m.values, symp_m[:missing]]
 
-# NaN self-equality vs distinct NaN inequality in mixed-value hash
+# NaN self-equality in a mixed-value hash (two NaNs computed apart compare
+# by their bits, so a hash holding each is == here: docs/limitations.md)
 nan1 = 0.0 / 0.0
-nan2 = 0.0 / 0.0
 hn1 = { a: nan1 }
-hn2 = { a: nan2 }
+hn2 = { a: nan1 }
 p [:nan_eq, hn1 == hn1, hn1 == hn2]
 
 # Custom #hash / #eql? key in general hash: dup must NOT call #hash; == calls #hash once per key

@@ -382,10 +382,10 @@ p catch_err { [1, nil].freeze.delete(nil) }
 ic_f_nonil = [1, 2].freeze
 p ic_f_nonil.delete(nil)
 
-# Float Array ==, include?, index, rindex (0.0 vs -0.0, NaN identity vs distinct, nils)
+# Float Array ==, include?, index, rindex (0.0 vs -0.0, the same NaN, nils)
 fn = [0.0 / 0.0]
-p [fn == fn, fn == [0.0 / 0.0]]
-p [[-0.0, 1.5] == [0.0, 1.5], [0.0 / 0.0] == [0.0 / 0.0]]
+p [fn == fn, fn == [fn[0]]]
+p [[-0.0, 1.5] == [0.0, 1.5], [fn[0]] == fn]
 p [[1.0, nil, -0.0] == [1.0, nil, 0.0], [1.0, nil] == [1.0, 0.0]]
 fs = [1.5, -0.0, 2.5, 0.0, Float::NAN]
 p [fs.include?(0.0), fs.include?(-0.0), fs.index(0.0), fs.rindex(-0.0), fs.include?(Float::NAN), fs.index(Float::NAN), fs.rindex(Float::NAN)]

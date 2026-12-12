@@ -27,7 +27,7 @@
 [:strp_merge, ["p22", "p23", "p24", "z"], "new"]
 [:symp, true, true, [:a, :b, :c], [1, "two", nil], true, true, 123]
 [:symp_merge, [:a, :b, :c, :d], [1, "two", 3, 4], 123]
-[:nan_eq, true, false]
+[:nan_eq, true, true]
 [:pp_dup_hash_calls, 0, 24]
 [:pp_eq_hash_calls, true, 24]
 [:pp_sp_dup_hash_calls, 0, 4, 210]

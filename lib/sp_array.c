@@ -1819,10 +1819,10 @@ sp_bool sp_FloatArray_eq(sp_FloatArray*a,sp_FloatArray*b){
   if(n!=b->len)return FALSE;
   const sp_float *da=a->data,*db=b->data;
   if(SP_LIKELY(!a->nilbits&&!b->nilbits)){
-    for(sp_int i=0;i<n;i++)if(da[i]!=db[i])return FALSE;
+    for(sp_int i=0;i<n;i++)if(!fa_feq(da[i],db[i]))return FALSE;
     return TRUE;
   }
-  for(sp_int i=0;i<n;i++){int an=sp_FloatArray_elem_nil(a,i),bn=sp_FloatArray_elem_nil(b,i);if(an!=bn)return FALSE;if(!an&&da[i]!=db[i])return FALSE;}
+  for(sp_int i=0;i<n;i++){int an=sp_FloatArray_elem_nil(a,i),bn=sp_FloatArray_elem_nil(b,i);if(an!=bn)return FALSE;if(!an&&!fa_feq(da[i],db[i]))return FALSE;}
   return TRUE;
 }
 const char*sp_StrArray_inspect(sp_StrArray*a){SP_GC_ROOT(a);return a?sp_inspect_container(sp_box_obj(a,SP_BUILTIN_STR_ARRAY)):"nil";}

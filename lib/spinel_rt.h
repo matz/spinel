@@ -4732,9 +4732,17 @@ static SP_INLINE sp_bool sp_poly_rb_equal(sp_RbVal a, sp_RbVal b) {
   return sp_poly_eq(a, b);
 }
 /* Float#=== and Float#<=> answer by Float#== itself, so a NaN matches no
-   NaN there. Array#== and Hash#== keep any two NaNs apart too, as the typed
-   Float Array's == does: two NaNs made apart are unequal in CRuby, and
-   their bits cannot tell them from one NaN met twice. */
+   NaN there. Array#== and Hash#== compare their elements by
+   sp_poly_rb_equal, so the same NaN met twice keeps `[x] == [x]` true. */
+sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b);
+/* rb_eql as Array#eql? and Hash#eql? compare their elements: identity first,
+   so the same NaN (its bits) is eql? to itself there, though Float#eql? is
+   false for a NaN. */
+static SP_INLINE sp_bool sp_poly_rb_eql(sp_RbVal a, sp_RbVal b) {
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
+    return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
+  return sp_poly_eql(a, b);
+}
 static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
   return sp_poly_rb_equal(a, b);

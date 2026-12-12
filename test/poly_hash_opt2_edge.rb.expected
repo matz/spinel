@@ -18,7 +18,7 @@ true
 [:cross_ii, true, false, false]
 [:cbi_rehash_sum, true, 2, 1, 2, 4]
 [:nan_key, true, true, false]
-[:nan_val, false, true, false]
+[:nan_val, true, true, false]
 [:mut_del_a, true, true, false]
 [:mut_add_b, false, true, true]
 [:mut_val_eq, true]

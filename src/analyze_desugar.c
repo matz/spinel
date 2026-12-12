@@ -42847,7 +42847,8 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp);
     const char *g = cn ? mo_guard_class(cn) : NULL;
-    if (!g) continue;
+    /* only a top-level class reopens the builtin */
+    if (!g || !mo_def_is_toplevel(nt, m)) continue;
     /* a program's own class of the name (with a superclass) is its own */
     if (class_def_super(nt, m) >= 0 || mo_program_owns(c, nt, n0, cn)) continue;
     int b = class_def_body(nt, m);

@@ -1,0 +1,8 @@
+:foo
+:foo
+true
+[:wrapped, "Third"]
+:wrapped_hi
+Wrapped
+:only_defined
+false

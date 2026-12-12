@@ -22090,6 +22090,7 @@ int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, 
 /* ...and whether a hook's body hb holds a super, live or not */
 int lr_hook_has_super(const NodeTable *nt, int hb) { return lr_node_has_super(nt, hb); }
 
+enum { LR_HOOK_DEPTH_MAX = 64 };
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22110,6 +22111,14 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     return 0;
   }
   if (v->cls < LR_MAIN || v->cls >= c->nclasses || v->mod >= c->nclasses) return 0;
+  /* a hook that defines a class which mixes the module in again fires for a class nested one level deeper
+     each time (`base.class_eval("class Inner; include Feature; end")`): CRuby stops it with SystemStackError */
+  if (feat) {
+    int depth = 0;
+    for (int e = v->cls; e >= 0 && e < c->nclasses && depth <= LR_HOOK_DEPTH_MAX; e = c->classes[e].enclosing_class) depth++;
+    if (depth > LR_HOOK_DEPTH_MAX)
+      unsupported_feature(c, node, "a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)");
+  }
   int is_main = v->cls == LR_MAIN;
   int main_ext = is_main && v->mix - 1 == LR_EXTEND;
   int main_inc = is_main && v->mix - 1 == LR_INCLUDE;

@@ -369,7 +369,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
        message-taking #exception and the value #== read off it too; only the
        no-argument accessors had an arm and both were refused (#3870). */
     if (argc == 1 && (mk == EXCM_EXCEPTION || (is_eq_or_eql(name) && repr_of(c, argv[0]).exc)) &&
-        !cplan_has_method(c, id, xc, name, 0)) {
+        !cplan_has_method(c, id, xc, name, 0) &&
+        /* (a class that includes Comparable and defines <=> answers == by it: that module comes before Exception) */
+        !(mk != EXCM_EXCEPTION && sp_streq(name, "==") && class_is_comparable(c, xc) && cplan_has_method(c, id, xc, "<=>", CT_METHODS))) {
       if (mk == EXCM_EXCEPTION) { emit_exc_exception(c, recv, argv[0], b); return 1; }
       buf_puts(b, "sp_exc_eq((sp_Exception *)("); emit_expr(c, recv, b);
       buf_puts(b, "), (sp_Exception *)("); emit_expr(c, argv[0], b); buf_puts(b, "))");

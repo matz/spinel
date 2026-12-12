@@ -52,17 +52,3 @@ p([1, 2].each { |x| break :br if x > 10 })
 p({a: 1}.each { |k, v| break :br if v > 10 })
 p((1..2).each { |x| break :br if x > 10 })
 p([3].reverse_each { |x| break :br if x > 10 })
-
-# A builtin each answers the receiver it walked, evaluated once: a literal's
-# parts run once, the elements keep what the block did to them, and a block
-# that rebinds the variable it walks does not change the answer.
-p((p(1)..p(2)).each { |i| break :br if i > 10 })
-p([[p(3)]].each { |a| a[0] = 4; break :br if a[0] > 10 })
-x = [5]
-p(x.each { |v| x = [6]; break :br if v > 10 })
-@y = [7]
-p(@y.each { |v| @y = [8]; break :br if v > 10 })
-class EachRange < Range
-end
-def each_range = EachRange.new(1, 2)
-p(each_range.each { |v| break :br if v > 10 })

@@ -15,3 +15,10 @@ def t(k)
 end
 
 t(ARGV.size)
+
+# a Range subclass object has no C type name of its own kind, but it is a
+# value: the temp holds the object, and the no-break result is that object
+class EachRange < Range
+end
+def each_range = EachRange.new(1, 2)
+p(each_range.each { |v| break v if v > 10 })

@@ -970,8 +970,8 @@ static int brk_iter_returns_self(const char *name) {
 
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
    break wrapper's no-break result): one that answers the very same object
-   when evaluated again -- self, an immediate, a constant, or a Range of
-   those. An Array or Hash literal builds a new object each time, so the
+   with no effect when evaluated again -- self, an immediate, a constant
+   (whose parent is one too), or a Range of those. An Array or Hash literal builds a new object each time, so the
    no-break result would miss what the block did to its elements
    (`[[1]].each { |a| a[0] = 2; break if c }`), and a part with an effect
    would run twice (`(p(1)..p(2)).each { break if c }`); the spill below
@@ -982,7 +982,11 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
   switch (nt_kind(nt, recv)) {
     case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
     case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    case NK_ConstantReadNode: case NK_ConstantPathNode: return 1;
+    case NK_ConstantReadNode: return 1;
+    case NK_ConstantPathNode: {
+      int parent = nt_ref(nt, recv, "parent");
+      return parent < 0 || brk_recv_is_pure(c, parent);
+    }
     case NK_RangeNode: {
       int l = nt_ref(nt, recv, "left"), r = nt_ref(nt, recv, "right");
       return (l < 0 || brk_recv_is_pure(c, l)) && (r < 0 || brk_recv_is_pure(c, r));
@@ -22507,7 +22511,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
              tS, tS, tS, tS, tS, tS);
   /* An impure self-returning receiver is evaluated ONCE into a rooted temp,
      substituted for the receiver node below (g_argov), and reused as the
-     no-break result -- so `make_arr.each { break }` builds the array once. */
+     no-break result -- so `make_arr.each { break }` builds the array once.
+     A variable read is copied to the temp for the result only. */
   int spill = -1, spilled_argov = 0;
   if (self_ret && !brk_recv_is_pure(c, wrecv)) {
     /* The impure receiver feeds both the call and the no-break result, so it

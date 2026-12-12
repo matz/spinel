@@ -30738,18 +30738,14 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     view_bind_temp(recv, ts);
     int vw = view_push(c, recv, ty_object(k));
     int fv = view_push_face(recv, ty_object(k));
-    int sv_node = g_ie_poly_node; g_ie_poly_node = id;
-    int sv_disc = g_ie_discard_value; g_ie_discard_value = !keep;
-    int *snap = ie_body_retype(c, body, k);
+    int snap = view_push_ie_body(c, body, k, id, !keep);
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_call(c, id, &vb);
     int arm_o = repr_opt_producer(c, id);   /* the form this arm's splice answered */
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
-    ie_body_restore(c, snap);
-    g_ie_discard_value = sv_disc;
-    g_ie_poly_node = sv_node;
+    view_pop(c, snap);
     view_pop(c, fv);
     view_pop(c, vw);
     view_unbind(g_n_argov - 1);
@@ -30794,30 +30790,16 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   if (ie_body_ivar_write(nt, body) < 0 && (need == name || !ie_body_bare_call(c, body, cand, nc))) {
     Buf ab; memset(&ab, 0, sizeof ab);
     CgPre sv_pre = cg_pre_enter(&ab, g_indent + 1);
-    int sv_node = g_ie_poly_node; g_ie_poly_node = id;
-    int sv_disc = g_ie_discard_value; g_ie_discard_value = !keep;
-    int sv_nil = g_ie_nil_ivars; g_ie_nil_ivars = id + 1;
-    /* the receiver already evaluated into _t<tv> for the dispatch */
     view_bind_temp(recv, tv);
-    /* typed as the boxed self, past every candidate class handled above */
-    int sv_pe = c->ie_map.poly_else;
-    c->ie_map.poly_else = id + 1;
-    infer_memo_boundary();
-    int *fsnap = ie_body_retype(c, body, -2 - id);
-    if (fsnap) infer_subtree(c, body);
+    int fsnap = view_push_ie_body(c, body, -2 - id, id, !keep);
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_call(c, id, &vb);
     int fb_o = repr_opt_producer(c, id);
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
-    c->ie_map.poly_else = sv_pe;
-    infer_memo_boundary();
-    ie_body_restore(c, fsnap);
+    view_pop(c, fsnap);
     view_unbind(g_n_argov - 1);
-    g_ie_nil_ivars = sv_nil;
-    g_ie_discard_value = sv_disc;
-    g_ie_poly_node = sv_node;
     cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, arms ? "else {\n" : "{\n");

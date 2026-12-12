@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18 };
@@ -395,6 +395,33 @@ static int view_open_mark(int kind, int node, int v, const void *p) {
   view_stack[tok].pre = p;
   return tok;
 }
+/* A dispatch arm and its nested value splices must restore the same
+   self mapping on refusal as on normal return. Only the outer arm
+   installs the dispatch flags. */
+typedef struct {
+  IeBody body;
+  int node, discard, nil_ivars;
+} IeView;
+
+int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard) {
+  int tok = view_open_mark(VK_IE_BODY, body, 0, NULL);
+  IeView *v = sp_xmalloc(sizeof *v);
+  view_stack[tok].c = c;
+  view_stack[tok].pre = v;
+  view_nodes++;
+  v->node = g_ie_poly_node;
+  v->discard = g_ie_discard_value;
+  v->nil_ivars = g_ie_nil_ivars;
+  int fallback = call >= 0 && cls < 0;
+  if (call >= 0) {
+    g_ie_poly_node = call;
+    g_ie_discard_value = discard;
+    if (fallback) g_ie_nil_ivars = call + 1;
+  }
+  v->body = ie_body_retype(c, body, cls, fallback);
+  return tok;
+}
+
 /* The helper's own target record is scoped to its conversion emission. */
 int view_push_conversion(Compiler *c, int node, const void *plan) {
   int tok = view_open_mark(VK_CONVERSION, node, 0, plan);
@@ -572,6 +599,16 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
 
 /* the entry on top, put back */
 static void view_close(int tok) {
+  if (view_stack[tok].kind == VK_IE_BODY) {
+    IeView *v = (IeView *)view_stack[tok].pre;
+    ie_body_restore(view_stack[tok].c, v->body);
+    g_ie_poly_node = v->node;
+    g_ie_discard_value = v->discard;
+    g_ie_nil_ivars = v->nil_ivars;
+    free(v);
+    view_nodes--;
+    return;
+  }
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
   if (view_stack[tok].kind == VK_FACE) { view_face = view_stack[tok].arm_saved.pd_skip; return; }
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }

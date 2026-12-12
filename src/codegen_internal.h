@@ -3271,6 +3271,7 @@ static inline int call_lifted_reads_bytes(Compiler *c, int id) {
    receiver and that method returns a String handle. An emission-side answer (codegen_call.c) that repr_native_call_handle
    reads until the arm carries its face as a call-plan fact (String plan PR 1b). */
 int reopen_arm_returns_handle(Compiler *c, int id);
+int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);

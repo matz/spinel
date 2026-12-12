@@ -1878,8 +1878,9 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
-int *ie_body_retype(Compiler *c, int body, int cls);
-void ie_body_restore(Compiler *c, int *snap);
+typedef struct { int *snapshot; int poly_else; } IeBody;
+IeBody ie_body_retype(Compiler *c, int body, int cls, int fallback);
+void ie_body_restore(Compiler *c, IeBody state);
 
 /* instance_exec keyword-arg helpers: the call's trailing KeywordHashNode (or
    -1), and the value node bound to a keyword name within it (or -1). */

@@ -874,9 +874,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* (a default that reads self reads the receiver, as the body does) */
         char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
         CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
-        int *dsnap = ie_body_retype(c, nbody, -2 - id);
+        int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
         emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
-        ie_body_restore(c, dsnap);
+        view_pop(c, dsnap);
         cg_self_unbind(sv_dsb);
         buf_drain_to(&bb, g_pre);
       }
@@ -910,10 +910,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_block_param_name = g_block_owner_param_name;
         g_block_owner_param_name = g_yield_block_fallback_param_name;
       }
-      int *nsnap = ie_body_retype(c, nbody, -2 - id);
+      int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
       emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -936,7 +936,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(nbt), tr, vb.p ? vb.p : oint_nil(nbt)); free(vb.p);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -953,7 +953,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nres_h) buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
         else buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0");
         free(vb.p);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -963,7 +963,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else {
         Buf vb = expr_buf(c, nbb[nbn - 1]);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);

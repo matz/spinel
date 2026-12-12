@@ -6219,11 +6219,9 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_Enumerator_to_a(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "", ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return 1;
   }
   /* `poly.reduce/inject { }` (with or without a seed) where poly is an
@@ -6248,11 +6246,9 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return 1;
   }
   /* `poly.reject/select/filter { |x| ... }` where poly is an array read out of
@@ -6480,11 +6476,9 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(%s, \"zip\"); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     emit_expr(c, id, b);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return 1;
   }
   /* `poly.each_index { |i| ... }` on a poly array read out of a container:
@@ -16233,8 +16227,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     /* find_all on the pair array is Enumerable select (a hash receiver only
        lands here through the redispatch, so the hash-returning Hash#select
        emitter is out of the picture) */
@@ -16249,17 +16242,14 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       emit_call(c, id, &db);
       buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
       free(db.p);
-      view_pop(c, v);
-      view_unbind(g_n_argov - 1);   /* re-emit the REAL receiver, not the override */
-      emit_expr(c, recv, b);
-      view_bind_temp(recv, ta);
-      v = view_push(c, recv, TY_POLY_ARRAY);
+      view_unwind(v);
+      emit_expr(c, recv, b);   /* each_with_index returns the original Hash */
       buf_puts(b, "; })");
+    } else {
+      emit_call(c, id, b);
+      if (fa) nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
+      view_unwind(v);
     }
-    else emit_call(c, id, b);
-    if (fa) nt_node_restore_str((NodeTable *)c->nt, id, "name", sv_nm);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
     return 1;
   }
   if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id)) {
@@ -16315,11 +16305,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                  ta, tr, rb.p ? rb.p : "", tr, ta);
       free(rb.p);
-      view_bind_temp(recv, ta);
-      int v = view_push(c, recv, TY_INT_ARRAY);
+      int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
       emit_call(c, id, b);
-      view_pop(c, v);
-      view_unbind(g_n_argov - 1);
+      view_unwind(v);
       return 1;
     }
   }
@@ -17432,8 +17420,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   free(rbb.p);
   char tob_rd[160];
   snprintf(tob_rd, sizeof tob_rd, " const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", tob, tvb, bang, tob);
-  view_bind_temp(recv, tob);
-  int v = view_push(c, recv, TY_STRING);
+  int v = view_bind_typed_temp(c, recv, tob, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);
   Buf nbb; memset(&nbb, 0, sizeof nbb); emit_call(c, id, &nbb);
@@ -17444,8 +17431,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
      as the receiver's box. */
   nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
   if (vb >= 0) view_pop(c, vb);
-  view_pop(c, v);
-  view_unbind(g_n_argov - 1);
+  view_unwind(v);
   /* (one-String mode: the receiver's bytes are read when the bang runs,
      after the operands ahead of it, which can change the same String --
      `m(s.upcase!, s.downcase!)`; a prelude the transform put ahead that
@@ -21843,11 +21829,9 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
           buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_poly_as_pattern(%s);\n", trx, rbx.p ? rbx.p : "sp_box_nil()");
         free(rbx.p);
         Buf rx; memset(&rx, 0, sizeof rx);
-        view_bind_temp(recv, trx);
-        int v = view_push(c, recv, TY_REGEX);
+        int v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
         int ok = emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx);
-        view_pop(c, v);
-        view_unbind(g_n_argov - 1);
+        view_unwind(v);
         Buf gen; memset(&gen, 0, sizeof gen);
         int was = rx_split_skip;
         rx_split_skip = id;
@@ -21872,14 +21856,12 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
                  trx, tbx, tbx, tbx);
       free(rbx.p);
       Buf rx; memset(&rx, 0, sizeof rx);
-      view_bind_temp(recv, trx);
-      int v = view_push(c, recv, TY_REGEX);
+      int v = view_bind_typed_temp(c, recv, trx, TY_REGEX);
       /* (a boxed call, where a module of the program defines the name too:
          the Regexp's value boxed) */
       if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx))
         emit_call(c, id, &rx);
-      view_pop(c, v);
-      view_unbind(g_n_argov - 1);
+      view_unwind(v);
       /* (the raise's arm repeats the call's text for its C type; the raise
          does not return) */
       const char *rxt = rx.p ? rx.p : "sp_box_nil()";

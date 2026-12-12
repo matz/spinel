@@ -160,6 +160,13 @@ int view_bind_temp_read(int node, const char *reader, int t) {
   return view_ran(view_bind(node, "%s(_t%d)", reader, t));
 }
 
+int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
+  int mark = view_mark();
+  view_bind_temp(node, temp);
+  view_push(c, node, type);
+  return mark;
+}
+
 void view_unbind(int n) {
   ran_first_unbind(n);
   g_n_argov = n;

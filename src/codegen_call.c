@@ -31693,7 +31693,10 @@ int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
       for (int k = 0; k < c->nclasses && h < (int)(sizeof to / sizeof to[0]); k++) {
         if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
         int t = boxed_class_instance_method_target(c, cid, k, sym, NULL);
-        if (t >= 0 && !comp_scope_copied_away(c, t)) to[h++] = t;
+        if (t < 0 || comp_scope_copied_away(c, t)) continue;
+        /* (one that takes a block is captured by its proc form, as the capture's case binds it) */
+        int pf = scope_proc_form_of(c, t);
+        to[h++] = pf >= 0 ? pf : t;
       }
     }
     for (int i = 0; i < h; i++) {

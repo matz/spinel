@@ -1,0 +1,20 @@
+"ABC"
+"abc"
+"Abc"
+"AbC"
+:ABC
+:abc
+:Abc
+:AbC
+:abc
+"ABC"
+:AbC
+[ArgumentError, "option :fold only allowed for downcasing"]
+[ArgumentError, "invalid option"]
+[ArgumentError, "too many options"]
+[ArgumentError, "too many options"]
+[TypeError, "no implicit conversion of Integer into Proc"]
+["ABC", [1, 2]]
+[ArgumentError, "invalid option"]
+[1, 2, 3, 4]
+[NoMethodError, "undefined method 'downcase' for nil"]

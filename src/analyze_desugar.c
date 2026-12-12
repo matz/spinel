@@ -44593,6 +44593,19 @@ static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
                                                 "assign it on its own (`@a = x`)");
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, node, "value");
+    NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+    /* defined?(@x = v): "assignment", the write not run, where rewriting
+       the write into a call made it "method" */
+    if ((vk == NK_InstanceVariableWriteNode || vk == NK_InstanceVariableOperatorWriteNode ||
+         vk == NK_InstanceVariableOrWriteNode || vk == NK_InstanceVariableAndWriteNode) &&
+        nt_str(nt, v, "name") && biv_takes(nt_str(nt, v, "name"))) {
+      int st = fwd_new_node_like(nt, node, "StatementsNode");
+      int lit = nt_new_frozen_str_like(nt, node, "assignment");   /* (defined?'s answers are frozen) */
+      nt_node_set_arr(nt, st, "body", &lit, 1);
+      nt_node_reset(nt, node, "ParenthesesNode");
+      nt_node_set_ref(nt, node, "body", st);
+      return;
+    }
     if (v >= 0 && nt_kind(nt, v) == NK_InstanceVariableReadNode && nt_str(nt, v, "name") && biv_takes(nt_str(nt, v, "name"))) {
       if (mode != BIV_TABLE && mode != BIV_OBJECT) { nt_node_reset(nt, node, "NilNode"); return; }
       /* defined?(@x): "instance-variable" when the value holds it, else nil */

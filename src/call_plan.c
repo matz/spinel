@@ -25658,7 +25658,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     NodeKind a1_k = nt_kind(nt, argv[1]);
     if (force_ia >= 0) include_all = force_ia;
     else if (a1_k == NK_TrueNode) include_all = 1;
-    else if (a1_k == NK_FalseNode) include_all = 0;
+    else if (a1_k == NK_FalseNode || a1_k == NK_NilNode) include_all = 0;
     else foldable = 0;
   }
   const char *const *uni = respond_universal;

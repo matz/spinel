@@ -3907,6 +3907,14 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
   const char *alias = name;
   int dc = -1;
   int v = vis_declared_in_chain(c, class_id, alias, &dc);
+  /* a module's method the class (or one above it, below the class that declared the name) includes comes before the
+     declaring class in the ancestors: the visibility is the module's own (`private def m` in A; `include Pub` in B < A) */
+  if (v >= 0 && dc >= 0 && dc != class_id) {
+    int mi0 = comp_method_in_chain(c, class_id, alias, NULL);
+    if (mi0 >= 0 && mi0 < c->nscopes && c->scopes[mi0].origin_module_ci > 0 && c->scopes[mi0].class_id != dc &&
+        is_descendant(c, c->scopes[mi0].class_id, dc))
+      v = -1;
+  }
   if (v < 0) {
     name = comp_resolve_alias(c, class_id, name);
     if (name != alias) v = vis_declared_in_chain(c, class_id, name, &dc);

@@ -2476,6 +2476,28 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   emit_call(c, id, nb);
   view_pop(c, vw);
 }
+
+/* Probe the ordinary Class arm or one particular class under the same
+   receiver face and gap watch. A specialized arm must actually read
+   a settled fact about that class. The caller owns operand bindings. */
+static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
+                           ClsValueProbe *pr, Buf *out, char **pre) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
+  int mark = view_mark(), gap = 0;
+  view_push_builtin_probe(id, &gap);
+  view_push_typed_face(c, recv, TY_CLASS, 0);
+  int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
+  if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
+  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->got != TY_UNKNOWN && !gap;
+  if (block >= 0) nt_node_set_ref(nt, id, "block", block);
+  if (ok && vk >= 0) {
+    unsigned reads = view_class_is_read(vk);
+    ok = pr->got != TY_VOID && reads && !(reads & unsettled);
+  }
+  view_unwind(mark);
+  return ok;
+}
 /* Is a Class value's answer, as the emitter wrote it, one that raises or
    can raise NoMethodError: a raise, or the Class emitter's own
    class-method switch (the program's methods of the name, then the raise)? */
@@ -2549,23 +2571,11 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
       if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
       else view_bind_temp(argv[a], atmp[a]);
     }
-  int va = view_push_arm(id, g_prbd_skip, 1);
-  /* the call's own gap is a raise too (ArmCtx.gap_watch) */
-  int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int fv = view_push_typed_face(c, recv, TY_CLASS, 0);
-  /* under the silent probe: an emitter that refuses the call on a Class
-     drops the arm, not the build (as emit_poly_builtin_default) */
   ClsValueProbe pr = { ret, TY_UNKNOWN };
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
-  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, nb, &arm_pre) && pr.got != TY_UNKNOWN && !gap;
-  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", blk);
+  int ok = probe_class_arm(c, id, -1, 0, &pr, nb, &arm_pre);
   TyKind got = pr.got;
-  view_pop(c, fv);
-  view_pop(c, gw);
-  view_pop(c, va);
   view_unbind(slot);
   const char *t = ok && nb->p ? nb->p : NULL;
   /* A class reader (Module#name, to_s, inspect: emit_class_reader, the
@@ -2640,21 +2650,10 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   for (int a = 0; a < argc; a++) if (subtree_has_side_effect(c, argv[a])) return 0;
   int sv_tmp = g_tmp;
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
-  int va = view_push_arm(id, g_prbd_skip, 1);
-  /* the call's own gap is a raise too (ArmCtx.gap_watch) */
-  int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int fv = view_push_typed_face(c, recv, TY_CLASS, 0);
-  int vk = view_push_class_is(c, recv, k);
   ClsValueProbe pr = { ret, TY_UNKNOWN };
   Buf nb; memset(&nb, 0, sizeof nb);
   char *pre = NULL;
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, &nb, &pre) && pr.got != TY_UNKNOWN &&
-           pr.got != TY_VOID && view_class_is_read(vk) && !(view_class_is_read(vk) & unsettled) && !gap;
-  view_pop(c, vk);
-  view_pop(c, fv);
-  view_pop(c, gw);
-  view_pop(c, va);
+  int ok = probe_class_arm(c, id, k, unsettled, &pr, &nb, &pre);
   view_unbind(slot);
   const char *t = ok ? nb.p : NULL;
   if (t && cls_value_answer_raises(t)) t = NULL;

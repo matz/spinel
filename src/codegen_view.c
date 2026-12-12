@@ -277,6 +277,13 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
   return tok;
 }
 
+/* The builtin arm and its own gap watch have one lifetime. */
+void view_push_builtin_probe(int id, int *hit) {
+  view_push_arm(id, g_prbd_skip, 1);
+  g_arm.gap_watch = id;
+  g_arm.gap_hit = hit;
+}
+
 int view_push_gap_watch(int id, int *hit) {
   int tok = view_save_arm();
   g_arm.gap_watch = id;

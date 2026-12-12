@@ -10262,6 +10262,20 @@ static const char *md_def_leaf(const NodeTable *nt, int def) {
   return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
 }
 
+/* Is node n in a method body (or a block or lambda body) that cannot have
+   run before the guard at before_p? What it does then cannot change the
+   guard's answer: an include there, a send that may be one, a call of a
+   hook. Code a class body or the top level of the program's tree runs is
+   not taken for late; a node of a tree not under the program (the body a
+   splice was cloned from) is asked as md_has_pending_body_mutator asks it. */
+static int md_late(Compiler *c, const int *par, int n, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
+  if (md_deferred_owner(nt, par, n) >= 0) return !md_in_deferred_body_before(c, nt, par, n, before_p);
+  int root = n;
+  while (par[root] >= 0) root = par[root];
+  return nt_kind(nt, root) != NK_ProgramNode && !elab_node_in_unentered_deferred_file(c, n);
+}
+
 /* May module `mod` (leaf name) reach class `target`'s ancestors, so that
    its included or prepended hook fires on target or a superclass of it?
    Its includers are the classes and modules whose own bodies include or
@@ -10269,8 +10283,11 @@ static const char *md_def_leaf(const NodeTable *nt, int def) {
    where that cannot be told: an include given what may be a module no
    constant names, one outside a class or module body (in a method, a
    block, a `class << self`), a send of include, or too many modules to
-   follow. */
-static int md_includers_may_reach(const NodeTable *nt, const int *par, const char *mod, const char *target) {
+   follow. A call that cannot have run before the guard (md_late) is passed
+   over. */
+static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, const char *target,
+                                  LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
   const char *set[64];
   int ns = 0, done = 0;
   set[ns++] = mod;
@@ -10278,7 +10295,9 @@ static int md_includers_may_reach(const NodeTable *nt, const int *par, const cha
     done = 1;
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
       const char *kn = nt_str(nt, k, "name");
-      if (!kn) continue;
+      if (!kn || (!is_send_family(kn) && !sp_streq(kn, "include") && !sp_streq(kn, "prepend")) ||
+          md_late(c, par, k, before_p))
+        continue;
       if (is_send_family(kn)) {
         int ac = 0;
         const int *av = nt_call_args(nt, k, &ac);
@@ -10286,7 +10305,6 @@ static int md_includers_may_reach(const NodeTable *nt, const int *par, const cha
         if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend")) return 1;
         continue;
       }
-      if (!sp_streq(kn, "include") && !sp_streq(kn, "prepend")) continue;
       int ac = 0, hit = 0;
       const int *av = nt_call_args(nt, k, &ac);
       for (int i = 0; i < ac && !hit; i++) {
@@ -10378,22 +10396,25 @@ static int md_hook_name(const char *n) {
    take, says so. A hook's own `super`, Concern's `included do ... end`
    and the calls the load walk makes as Ruby fires a hook
    (`Super.__send__(:inherited, self)` first in a class's body,
-   NT_PF_EVENT_HOOK) do not. */
+   NT_PF_EVENT_HOOK) do not, nor one that cannot have run before the guard
+   (md_late). */
 static int md_event_hook_arg(const NodeTable *nt, const int *par, int y) {
   int a = par[y], k = a >= 0 ? par[a] : -1;
   return k >= 0 && nt_kind(nt, a) == NK_ArgumentsNode && nt_pass_flag(nt, k, NT_PF_EVENT_HOOK);
 }
-static int md_hook_called_explicitly(const NodeTable *nt, const int *par) {
+static int md_hook_called_explicitly(Compiler *c, const int *par, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    if (!md_hook_name(nt_str(nt, k, "name")) || nt_pass_flag(nt, k, NT_PF_EVENT_HOOK)) continue;
+    if (!md_hook_name(nt_str(nt, k, "name")) || nt_pass_flag(nt, k, NT_PF_EVENT_HOOK) || md_late(c, par, k, before_p))
+      continue;
     int ac = 0, b = nt_ref(nt, k, "block");
     nt_call_args(nt, k, &ac);
     if (ac > 0 || (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_SymbolNode, y)
-    if (md_hook_name(nt_str(nt, y, "value")) && !md_event_hook_arg(nt, par, y)) return 1;
+    if (md_hook_name(nt_str(nt, y, "value")) && !md_event_hook_arg(nt, par, y) && !md_late(c, par, y, before_p)) return 1;
   NT_FOREACH_KIND(nt, NK_StringNode, y)
-    if (md_hook_name(nt_str(nt, y, "content")) && !md_event_hook_arg(nt, par, y)) return 1;
+    if (md_hook_name(nt_str(nt, y, "content")) && !md_event_hook_arg(nt, par, y) && !md_late(c, par, y, before_p)) return 1;
   return 0;
 }
 
@@ -10408,16 +10429,17 @@ static int md_hook_called_explicitly(const NodeTable *nt, const int *par) {
    included hook includes LoggerThreadSafeLevel in a logger, never a
    Hash), or the inherited hook's class is not target or a superclass of
    it, unless a hook may be called explicitly (md_hook_called_explicitly). */
-static int md_call_may_reach(const NodeTable *nt, const int *par,
-                             int call, const char *target) {
+static int md_call_may_reach(Compiler *c, const int *par, int call,
+                             const char *target, LoadPoint before_p) {
+  const NodeTable *nt = c->nt;
   if (!target) return 1;
   const char *cn = md_singleton_def_class(nt, par, call);
   if (!cn) cn = md_class_body_self(nt, par, call);
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
-    if (!on || md_hook_called_explicitly(nt, par)) return 1;
-    if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(nt, par, on, target);
+    if (!on || md_hook_called_explicitly(c, par, before_p)) return 1;
+    if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(c, par, on, target, before_p);
     return md_core_name(on) || md_class_may_be_super(nt, target, on);
   }
   if (md_core_name(cn)) return 1;
@@ -10482,7 +10504,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
     }
     if (md_extend_of_hook_param(nt, par, call)) continue;
     if (md_mutator_may_hit(nt, cn, av, ac, m, base, pred) &&
-        md_call_may_reach(nt, par, call, target))
+        md_call_may_reach(c, par, call, target, before_p))
       return 1;
   }
   return 0;

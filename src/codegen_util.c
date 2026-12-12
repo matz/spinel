@@ -5382,6 +5382,21 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b) {
   buf_printf(b, "; if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); _t%d; })",
              t, t, t, cls, t);
 }
+int array_index_converts(Compiler *c, int arg) {
+  Repr r = repr_of(c, arg);
+  return nt_kind(c->nt, arg) != NK_SplatNode &&
+         !(r.kind == RK_SCALAR && r.as_ty == TY_INT && !r.big && !r.may_nil);
+}
+void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b) {
+  int plain = !array_index_converts(c, arg);
+  if ((plain && !always) || !array_frozen_cls(rt)) { emit_int_expr(c, arg, b); return; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ %s _t%d = ", plain ? "sp_int" : "sp_RbVal", tv);
+  if (plain) emit_int_expr(c, arg, b); else emit_boxed(c, arg, b);
+  buf_printf(b, "; if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ",
+             t, t, t, array_frozen_cls(rt));
+  buf_printf(b, plain ? "_t%d; })" : "sp_poly_arg_int_chk(_t%d); })", tv);
+}
 void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
     unsigned char ch = (unsigned char)s[i];

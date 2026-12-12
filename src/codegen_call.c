@@ -968,15 +968,32 @@ static int brk_iter_returns_self(const char *name) {
          sp_streq(name, "reverse_each");
 }
 
-static int lazy_src_constant(const NodeTable *nt, int n);
-
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
-   break wrapper's no-break result): one that answers the same when evaluated
-   again. A literal is one only when its parts are, so the spill below takes
-   `(p(1)..p(2)).each { break if c }`. */
+   break wrapper's no-break result): one that answers the very same object
+   when evaluated again -- self, an immediate, a constant, or a Range of
+   those. An Array or Hash literal builds a new object each time, so the
+   no-break result would miss what the block did to its elements
+   (`[[1]].each { |a| a[0] = 2; break if c }`), and a part with an effect
+   would run twice (`(p(1)..p(2)).each { break if c }`); the spill below
+   takes those. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
-  return nt_kind(c->nt, recv) == NK_SelfNode || lazy_src_constant(c->nt, recv);
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, recv)) {
+    case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_ConstantReadNode: case NK_ConstantPathNode: return 1;
+    case NK_RangeNode: {
+      int l = nt_ref(nt, recv, "left"), r = nt_ref(nt, recv, "right");
+      return (l < 0 || brk_recv_is_pure(c, l)) && (r < 0 || brk_recv_is_pure(c, r));
+    }
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, recv, "body"), m = 0;
+      const int *el = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &m) : NULL;
+      return m == 1 && brk_recv_is_pure(c, el[0]);
+    }
+    default: return 0;
+  }
 }
 
 /* A variable read: reading it again has no effect, but the block can rebind

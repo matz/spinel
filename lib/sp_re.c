@@ -139,6 +139,12 @@ static int sp_re_switch_held(void) { return sp_re_last_str != NULL; }
    such a method one of these frames (#3629). */
 void sp_re_frame_push(sp_re_frame *f) {
   if (!f) return;
+  f->nroots = sp_gc_nroots;
+  f->anchor = NULL;
+  _sp_gc_root_push(&f->anchor);
+  f->prev = (sp_re_frame *)sp_re_frame_top;
+  sp_re_frame_top = f;
+  sp_re_unwind_hook = sp_re_frames_unwind;
   if (!sp_re_last_str) {
     f->last_str = NULL;
     return;
@@ -157,7 +163,6 @@ void sp_re_frame_push(sp_re_frame *f) {
      on the GC root stack (tag 2): a rescue landing resets that stack to its
      try-entry depth, and a fiber switch swaps it, so the entries follow the
      frame. */
-  f->nroots = sp_gc_nroots;
   int ncap_s = sp_re_last_ncap;
   if (ncap_s < 1) ncap_s = 1;
   else if (ncap_s > 10) ncap_s = 10;
@@ -175,8 +180,10 @@ void sp_re_frame_push_fresh(sp_re_frame *f) {
 }
 void sp_re_frame_pop(sp_re_frame *f) {
   if (!f) return;
+  sp_re_frame_top = f->prev;
   if (!f->last_str) {
     if (sp_re_last_str) sp_re_clear_last_match();
+    if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
     return;
   }
   int n = f->last_ncap * 2;
@@ -195,6 +202,10 @@ void sp_re_frame_pop(sp_re_frame *f) {
   sp_re_pp_span[0] = f->pp_span[0]; sp_re_pp_span[1] = f->pp_span[1];
   /* drop the slots sp_re_frame_push rooted */
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
+}
+void sp_re_frames_unwind(int mark) {
+  while (sp_re_frame_top && ((sp_re_frame *)sp_re_frame_top)->nroots >= mark)
+    sp_re_frame_pop((sp_re_frame *)sp_re_frame_top);
 }
 void sp_re_switch_out(sp_re_switch *s) {
   s->sub_matched = sp_re_sub_matched;

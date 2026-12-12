@@ -202,7 +202,7 @@ sp_MatchData *sp_re_last_matchdata(void);   /* $~ from the TLS match registers *
    method that performs a match restores its caller's on the way out (#3629).
    The emitter declares one with a cleanup attribute, so every ordinary exit
    path -- including an early `return` -- puts the caller's registers back. */
-typedef struct {
+typedef struct sp_re_frame {
   const char *captures[10];
   int caps[64];
   const char *last_str, *match_str, *match_pre, *match_post;
@@ -212,12 +212,26 @@ typedef struct {
   uint64_t last_gen;
   int pp_span[2];
   int nroots;   /* sp_gc_nroots before sp_re_frame_push rooted the saved strings */
+  /* Always NULL, and always rooted: every frame takes one root entry, so a
+     frame pushed inside a handler's region has nroots at or past the
+     handler's sp_exc_rootmark and one pushed before it has less
+     (sp_re_frames_unwind). */
+  void *anchor;
+  struct sp_re_frame *prev;   /* the frame live before this one (sp_re_frame_top) */
 } sp_re_frame;
 void sp_re_frame_push(sp_re_frame *f);
 /* A method's own frame: saves the caller's registers as sp_re_frame_push
    does, then clears them, so the method starts with no match ($~ nil). */
 void sp_re_frame_push_fresh(sp_re_frame *f);
 void sp_re_frame_pop(sp_re_frame *f);
+/* A raise or a throw longjmps past the cleanups that pop the frames of the
+   methods it leaves, so it pops them first: every frame pushed inside the
+   handler it lands in, the one whose root mark is `mark` (lib/sp_exc.c calls
+   it through sp_re_unwind_hook). */
+void sp_re_frames_unwind(int mark);
+/* (both defined in lib/sp_exc.c, and declared with it in lib/sp_exc_ctx.h) */
+extern SP_TLS void *sp_re_frame_top;
+extern void (*sp_re_unwind_hook)(int mark);
 /* The match registers of one green thread across a switch: `$~` is
    thread-local in Ruby, and the registers are per worker, so the thread that
    leaves a worker saves its own and puts them back when it runs again

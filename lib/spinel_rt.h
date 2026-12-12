@@ -13484,6 +13484,7 @@ static void sp_throw(const char *tag, int kind, sp_RbVal val) {
       }
       sp_catch_top = i + 1;
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
+      if (sp_re_frame_top) sp_re_unwind_hook(sp_catch_rootmark[i]);
       longjmp(sp_catch_stack[i], 1);
     }
     i--;

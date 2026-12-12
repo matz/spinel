@@ -9988,18 +9988,45 @@ static int md_core_name(const char *n) {
   return core_class_ancestors(n) || is_builtin_reopen_name(n);
 }
 
-/* The superclass leaf the program's headers give class `cur`, in *next
-   (NULL: none written, Object's chain). 0 where it cannot be told: no
-   header, a constant write that makes the class, a superclass no
-   constant names, headers that disagree. */
+/* Does the program bind a constant leaf-named `n` other than by a class
+   header (`X = …`, `A::X ||= …`), or call const_set, so that the name
+   may stand for another class than the header that spells it? */
+static int md_const_rebound(const NodeTable *nt, const char *n) {
+  static const NodeKind named[] = {
+    NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+    NK_ConstantOperatorWriteNode
+  };
+  static const NodeKind pathed[] = {
+    NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode
+  };
+  for (size_t i = 0; i < sizeof named / sizeof *named; i++)
+    NT_FOREACH_KIND(nt, named[i], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || sp_streq(wn, n)) return 1;
+    }
+  for (size_t i = 0; i < sizeof pathed / sizeof *pathed; i++)
+    NT_FOREACH_KIND(nt, pathed[i], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *wn = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      if (!wn || sp_streq(wn, n)) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const char *cn = nt_str(nt, call, "name");
+    if (cn && sp_streq(cn, "const_set")) return 1;
+  }
+  return 0;
+}
+
+/* The superclass leaf the program's class headers give class `cur`, in
+   *next (NULL: none written, Object's chain). 1 where a header names
+   it, 0 where none does, -1 where it cannot be told: a constant bound
+   otherwise, a superclass no constant names, headers that disagree. */
 static int md_header_super(const NodeTable *nt, const char *cur,
                            const char **next) {
   int seen = 0;
   *next = NULL;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (wn && sp_streq(wn, cur)) return 0;
-  }
+  if (md_const_rebound(nt, cur)) return -1;
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = class_def_path(nt, k);
     const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
@@ -10009,23 +10036,26 @@ static int md_header_super(const NodeTable *nt, const char *cur,
     if (sup < 0) continue;
     const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup))
                      ? nt_str(nt, sup, "name") : NULL;
-    if (!sn || (*next && !sp_streq(*next, sn))) return 0;
+    if (!sn || (*next && !sp_streq(*next, sn))) return -1;
     *next = sn;
   }
   return seen;
 }
 
 /* May the program's class leaf-named `cname` be class `tname` or one of
-   its superclasses?  1 where the chain cannot be told. A core class's
-   superclasses are core classes. */
+   its superclasses?  1 where the chain cannot be told. The program's
+   headers are read first, so a class of its own that shares a core
+   class's name (`N::Time < Base`) is followed; a name no header gives is
+   a core class's, whose superclasses are core classes. */
 static int md_class_may_be_super(const NodeTable *nt, const char *tname,
                                  const char *cname) {
   const char *cur = md_leaf(tname);
   for (int depth = 0; cur && depth < 64; depth++) {
     if (sp_streq(cur, cname)) return 1;
-    if (md_core_name(cur)) return 0;
     const char *next;
-    if (!md_header_super(nt, cur, &next)) return 1;
+    int h = md_header_super(nt, cur, &next);
+    if (h < 0) return 1;
+    if (h == 0) return !md_core_name(cur);
     if (!next) return 0;
     cur = next;
   }
@@ -10035,7 +10065,8 @@ static int md_class_may_be_super(const NodeTable *nt, const char *tname,
 /* A receiverless (or self) call written straight in a `def self.x` or
    `def C.x` of the body of class C, no block between (a block's self can
    be rebound), runs with self C or a subclass of C: what it defines
-   lands there. C's leaf name; NULL where that is not so. */
+   lands there. C's leaf name; NULL where that is not so, or where the
+   name may stand for another class (md_const_rebound). */
 static const char *md_singleton_def_class(const NodeTable *nt,
                                           const int *par, int call) {
   int r = nt_ref(nt, call, "receiver");
@@ -10054,7 +10085,7 @@ static const char *md_singleton_def_class(const NodeTable *nt,
     return NULL;
   int cp = class_def_path(nt, cls);
   const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
-  if (!cn) return NULL;
+  if (!cn || md_const_rebound(nt, cn)) return NULL;
   NodeKind drk = nt_kind(nt, dr);
   if (drk == NK_SelfNode) return cn;
   if (drk == NK_ConstantReadNode && sp_streq(nt_str(nt, dr, "name"), cn))

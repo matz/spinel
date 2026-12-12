@@ -24898,6 +24898,9 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
     int hook = 0;
     for (int h = 0; dn && conv_hooks[h] && !hook; h++) hook = sp_streq(dn, conv_hooks[h]);
     NodeKind k = nt_kind(nt, v[i].cls);
+    /* (not a class of the same name in a namespace: `module Lib; class MatchData` opens Lib::MatchData) */
+    const char *path = v[i].path;
+    if (path && path[0] == '/' && strchr(path + 1, '/')) continue;
     if (!hook || !cn || strlen(cn) >= 32 || (k == NK_ClassNode && nt_ref(nt, v[i].cls, "superclass") >= 0) ||
         !nt_is_class_or_mod_kind(k) || (!cdef_builtin_class(c, v[i].cls) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
       continue;

@@ -6017,6 +6017,30 @@ static void emit_pm_bind_hash_poly(Compiler *c, int pat, const char *hexpr, int 
     if (sub >= 0) emit_pm_bind_container_poly(c, sub, ve, indent + 1, b, sc);
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
+  /* `**rest`: a copy of the hash without the listed keys */
+  int hp_rest = nt_ref(nt, pat, "rest");
+  int rin = (hp_rest >= 0 && nt_kind(nt, hp_rest) == NK_AssocSplatNode)
+            ? nt_ref(nt, hp_rest, "value") : -1;
+  if (rin >= 0 && nt_kind(nt, rin) == NK_LocalVariableTargetNode) {
+    const char *rnm = nt_str(nt, rin, "name");
+    if (!rnm) return;
+    int tr = ++g_tmp;
+    emit_indent(b, indent); buf_puts(b, "{\n");
+    emit_indent(b, indent + 1);
+    buf_printf(b, "sp_PolyPolyHash *_t%d = sp_poly_hash_merge(%s, sp_box_nil()); SP_GC_ROOT(_t%d);\n",
+               tr, hexpr, tr);
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
+      int key = nt_ref(nt, elms[i], "key");
+      if (key < 0) continue;
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_PolyPolyHash_delete(_t%d, ", tr);
+      emit_boxed(c, key, b); buf_puts(b, ");\n");
+    }
+    char rv[48]; snprintf(rv, sizeof rv, "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH)", tr);
+    emit_pm_typed_assign(c, sc, rnm, rv, b, indent + 1);
+    emit_indent(b, indent); buf_puts(b, "}\n");
+  }
 }
 
 /* Bind the names inside a find pattern whose scrutinee is a BOXED array:

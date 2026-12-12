@@ -1,0 +1,17 @@
+nil
+nil
+NotImplementedError
+"exa"
+true
+Errno::EINVAL
+Errno::EINVAL
+Errno::EINVAL
+"closed stream"
+"not opened for reading"
+"a b\n"
+"this "
+"is\nan "
+["a ", "b ", "c"]
+["a ", "b\nc"]
+"a\n"
+"5\n[...]\n"

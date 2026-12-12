@@ -37,3 +37,5 @@ test/byte_radix_accumulator_bignum.rb
 test/byte_radix_accumulator_own_index.rb
 test/byte_radix_accumulator_own_mod.rb
 test/byte_radix_accumulator_program_getbyte.rb
+# a value past the word is a Bignum in the default mode and a wrapped Integer here
+test/bignum_typed_fixnum_chr.rb

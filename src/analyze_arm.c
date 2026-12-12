@@ -16,36 +16,82 @@
    they were, so nothing the analysis recorded changes. --arm-check holds
    these facts against the typing codegen runs, reporting missing facts
    and differences.
-   A fold also depends on the local slots read by its body. */
+   A bound block also depends on the local slots read by its body. */
 
 #include "analyze_internal.h"
 #include "repr.h"
 #include "call_plan.h"
 
-FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
+static void arm_slot(ArmBinding *b, Scope *sc, int i, const char *name, TyKind type) {
+  b->type[i] = type;
+  LocalVar *lv = sc && name ? scope_local(sc, name) : NULL;
+  if (!lv) return;
+  b->slot[i] = lv;
+  b->saved[i] = lv->type;
+  if (lv->type != type) b->changed = 1;
+}
+
+static ArmBinding uniform_binding(Compiler *c, int block, int count, TyKind type) {
+  ArmBinding b = {0};
   Scope *sc = comp_scope_of(c, block);
-  FoldBinding b = { .type = { acc, elem, TY_INT } };
-  const char *names[] = { block_param_name(c, block, 0), block_param_name(c, block, 1), NULL };
-  if (indexed && block_param_is_multi(c, block, 1)) {
-    names[1] = block_param_multi_leaf(c, block, 1, 0);
-    names[2] = block_param_multi_leaf(c, block, 1, 1);
-  }
-  else if (indexed) b.type[1] = elem == TY_INT ? TY_INT_ARRAY : TY_POLY_ARRAY;
-  for (int i = 0; sc && i < 3; i++) {
-    if (!names[i]) continue;
-    LocalVar *lv = scope_local(sc, names[i]);
-    if (!lv) continue;
-    b.slot[i] = lv;
-    b.saved[i] = lv->type;
-    if (lv->type != b.type[i]) b.changed = 1;
+  for (int i = 0; i < count && i < 3; i++)
+    arm_slot(&b, sc, i, block_param_name(c, block, i), type);
+  return b;
+}
+
+ArmBinding element_binding(Compiler *c, int block, int recv) {
+  /* A Range projection walks the materialized Integer array. */
+  Repr r = repr_of(c, recv);
+  return uniform_binding(c, block, 1, r.as_ty == TY_RANGE ? TY_INT : r.elem);
+}
+
+ArmBinding filter_binding(Compiler *c, int block, TyKind receiver) {
+  if (ty_is_hash(receiver))
+    return fold_binding(c, block, ty_hash_key(receiver), ty_hash_val(receiver), 0);
+  TyKind elem = ty_array_elem(receiver);
+  ArmBinding b = uniform_binding(c, block, 1, elem);
+  if (b.slot[0] && b.saved[0] == TY_POLY && ty_is_int_or_float(elem)) {
+    b.nullable_element = 1;
+    b.saved_nullable = b.slot[0]->nullable_int;
   }
   return b;
 }
 
+ArmBinding comparator_binding(Compiler *c, int block, TyKind elem) {
+  return uniform_binding(c, block, 2, elem);
+}
+
+ArmBinding boxed_merge_binding(Compiler *c, int block) {
+  return uniform_binding(c, block, 3, TY_POLY);
+}
+
+ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
+  Scope *sc = comp_scope_of(c, block);
+  ArmBinding b = {0};
+  arm_slot(&b, sc, 0, block_param_name(c, block, 0), acc);
+  if (indexed && block_param_is_multi(c, block, 1)) {
+    arm_slot(&b, sc, 1, block_param_multi_leaf(c, block, 1, 0), elem);
+    arm_slot(&b, sc, 2, block_param_multi_leaf(c, block, 1, 1), TY_INT);
+  }
+  else {
+    if (indexed) elem = elem == TY_INT ? TY_INT_ARRAY : TY_POLY_ARRAY;
+    arm_slot(&b, sc, 1, block_param_name(c, block, 1), elem);
+  }
+  return b;
+}
+
+void arm_bind_slots(const ArmBinding *b, int restore) {
+  if (b->nullable_element) b->slot[0]->nullable_int = restore ? b->saved_nullable : 1;
+  for (int j = 0; j < 3; j++) {
+    int i = restore ? 2 - j : j;
+    if (b->slot[i]) lv_set_storage_type(b->slot[i], restore ? b->saved[i] : b->type[i]);
+  }
+}
+
 /* A captured index lives in the cell the outer frame declared. Keep
    its box even though the loop counter itself is an Integer. */
-FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem) {
-  FoldBinding b = fold_binding(c, block, elem, TY_INT, 0);
+ArmBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem) {
+  ArmBinding b = fold_binding(c, block, elem, TY_INT, 0);
   if (b.slot[1] && b.slot[1]->is_cell && b.saved[1] == TY_POLY) {
     b.type[1] = TY_POLY;
     b.changed = b.slot[0] && b.saved[0] != elem;
@@ -223,9 +269,69 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) arm_collect(nt, _ch, out, len, cap, depth + 1); }
 }
 
+/* The independent retyping in --arm-check and an unrecorded forward
+   need the same rollback as the arm pass. Take the snapshot before
+   pinning anything. A second inference with the pins removed cannot
+   reconstruct the types of an enclosing view. */
+typedef struct {
+  int node;
+  TyKind type;
+  UCallInf user;
+  const struct BuiltinOp *row;
+} ArmSavedNode;
+
+struct ArmSnapshot {
+  int n;
+  ArmSavedNode state[];
+};
+
+static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
+  ArmSnapshot *saved = sp_xmalloc(sizeof *saved + (size_t)n * sizeof *saved->state);
+  saved->n = 0;
+  for (int i = 0; i < n; i++) {
+    int id = nodes[i];
+    if (!comp_node_in(c, id)) continue;
+    ArmSavedNode *v = &saved->state[saved->n++];
+    v->node = id;
+    v->type = comp_ntype_settled(c, id);
+    if (c->ucall_inf) v->user = c->ucall_inf[id];
+    v->row = c->bop_inf[id];
+  }
+  return saved;
+}
+
+ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n) {
+  int *nodes = NULL, len = 0, cap = 0;
+  for (int j = 0; j < n; j++) arm_collect(c->nt, body[j], &nodes, &len, &cap, 0);
+  ArmSnapshot *saved = arm_snapshot_nodes(c, nodes, len);
+  free(nodes);
+  return saved;
+}
+
+void arm_restore(Compiler *c, ArmSnapshot *saved) {
+  for (int i = 0; i < saved->n; i++) {
+    const ArmSavedNode *v = &saved->state[i];
+    comp_set_ntype(c, v->node, v->type);
+    if (c->ucall_inf) c->ucall_inf[v->node] = v->user;
+    c->bop_inf[v->node] = v->row;
+  }
+  free(saved);
+}
+
+void arm_facts_free(Compiler *c) {
+  for (int i = 0; i < c->narm_facts; i++) {
+    free(c->arm_facts[i].inputs);
+    free(c->arm_facts[i].nodes);
+    free(c->arm_facts[i].types);
+  }
+  free(c->arm_facts);
+  c->arm_facts = NULL;
+  c->narm_facts = c->carm_facts = 0;
+}
+
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {
   for (int i = 0; i < c->narm_facts; i++)
-    if (!c->arm_facts[i].fold && c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
+    if (!c->arm_facts[i].bound && c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
   return NULL;
 }
 
@@ -244,10 +350,10 @@ static int arm_inputs_match(Compiler *c, const ArmFact *f) {
   return 1;
 }
 
-const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *b) {
+const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding *b) {
   for (int i = 0; i < c->narm_facts; i++) {
     const ArmFact *f = &c->arm_facts[i];
-    if (f->fold && f->block == block && f->kind == b->type[0] &&
+    if (f->bound && f->block == block && f->kind == b->type[0] &&
         f->second == b->type[1] && f->third == b->type[2] && arm_inputs_match(c, f)) return f;
   }
   return NULL;
@@ -270,58 +376,39 @@ static void record_nested(Compiler *c, int n, int depth) {
 
 /* the fact for (block, kind), or with `extra` >= 0 the one for that node
    typed after the body (a `map(&:sym)` pair's call), keyed by -2 - extra */
-static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int extra, const FoldBinding *fold) {
+static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int extra, const ArmBinding *binding) {
   const NodeTable *nt = c->nt;
   int key = extra >= 0 ? -2 - extra : block;
-  if (fold ? fold_fact_find(c, key, fold) : arm_fact_find(c, key, kind)) return;
+  if (binding ? arm_binding_fact(c, key, binding) : arm_fact_find(c, key, kind)) return;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int *nodes = NULL, len = 0, cap = 0;
   /* the extra node's fact holds its own subtree; the body is typed first,
      as the site types it, and put back with the rest */
-  int *bnodes = NULL, blen = 0, bcap = 0;
+  ArmSnapshot *body_saved = NULL;
   if (extra >= 0) {
     arm_collect(nt, extra, &nodes, &len, &cap, 0);
-    for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &bnodes, &blen, &bcap, 0);
+    body_saved = arm_snapshot_body(c, bb, bn);
   }
   else for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &nodes, &len, &cap, 0);
-  TyKind *bsaved = sp_xmalloc(sizeof *bsaved * (size_t)(blen ? blen : 1));
-  for (int i = 0; i < blen; i++) bsaved[i] = comp_ntype_settled(c, bnodes[i]);
-  TyKind *saved = sp_xmalloc(sizeof *saved * (size_t)(len ? len : 1));
+  ArmSnapshot *saved = arm_snapshot_nodes(c, nodes, len);
   TyKind *types = sp_xmalloc(sizeof *types * (size_t)(len ? len : 1));
-  for (int i = 0; i < len; i++) saved[i] = comp_ntype_settled(c, nodes[i]);
-  /* a block whose first parameter is no plain one (`|*r|`): the sites
-     retype the body with no slot set, and so does this */
   TyKind lsaved = lv ? lv->type : TY_UNKNOWN;
-  /* the calls the body makes keep what the analysis bound them to: typed
-     under one arm, a call on the parameter binds that arm's method alone
-     (--plan-check) */
-  UCallInf *usaved = c->ucall_inf ? sp_xmalloc(sizeof *usaved * (size_t)(len + blen + 1)) : NULL;
-  if (c->ucall_inf && !usaved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  for (int i = 0; usaved && i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) usaved[i] = c->ucall_inf[n];
-  }
-  /* ...and so do the rows they were answered from (--plan-check's bop_inf) */
-  const struct BuiltinOp **rsaved = sp_xmalloc(sizeof *rsaved * (size_t)(len + blen + 1));
-  for (int i = 0; i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    rsaved[i] = n < c->node_cap ? c->bop_inf[n] : NULL;
-  }
   ArmFact fact = { .block = key, .kind = kind, .n = len, .nodes = nodes, .types = types };
-  if (fold) {
+  if (binding) {
     int cap = 0;
     for (int i = 0; i < len; i++) {
       int n = nodes[i];
-      if (nt_kind(nt, n) != NK_LocalVariableReadNode) continue;
+      /* Writes consult the destination slot too, even where an
+         operator assignment contains no separate read of the local. */
+      if (!nt_is_lvar_kind(nt_kind(nt, n))) continue;
       SP_VEC_ENSURE(fact.inputs, cap, fact.ninputs + 1, 4);
       fact.inputs[fact.ninputs++] = (struct ArmInput){ n, arm_input(c, n) };
     }
   }
   if (lv) lv_set_storage_type(lv, kind);
-  if (fold) {
-    for (int i = 0; i < 3; i++)
-      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->type[i]);
+  if (binding) {
+    arm_bind_slots(binding, 0);
     for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   }
   else for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
@@ -329,28 +416,16 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   for (int i = 0; i < len; i++) types[i] = comp_ntype_settled(c, nodes[i]);
   if (extra < 0)
     for (int j = 0; j < bn; j++) record_nested(c, bb[j], 0);
-  if (fold) {
-    fact.fold = 1;
-    fact.second = fold->type[1];
-    fact.third = fold->type[2];
+  if (binding) {
+    fact.bound = 1;
+    fact.second = binding->type[1];
+    fact.third = binding->type[2];
     fact.accumulator = bn ? fold_accumulator_after_body(c, kind, bb[bn - 1]) : kind;
-    for (int i = 2; i >= 0; i--)
-      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->saved[i]);
+    arm_bind_slots(binding, 1);
   }
   if (lv) lv_set_storage_type(lv, lsaved);
-  for (int i = 0; i < len; i++) if (nodes[i] < c->node_cap) comp_set_ntype(c, nodes[i], saved[i]);
-  for (int i = 0; i < blen; i++) if (bnodes[i] < c->node_cap) comp_set_ntype(c, bnodes[i], bsaved[i]);
-  for (int i = 0; usaved && i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) c->ucall_inf[n] = usaved[i];
-  }
-  for (int i = 0; i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) c->bop_inf[n] = rsaved[i];
-  }
-  free(rsaved);
-  free(usaved);
-  free(saved); free(bsaved); free(bnodes);
+  arm_restore(c, saved);
+  if (body_saved) arm_restore(c, body_saved);
   SP_VEC_ENSURE(c->arm_facts, c->carm_facts, c->narm_facts + 1, 16);
   c->arm_facts[c->narm_facts++] = fact;
 }
@@ -378,17 +453,22 @@ static int record_fold(Compiler *c, int id, int block, int recv) {
   const int *args = nt_call_args(nt, id, &argc);
   int init = argc ? args[0] : -1;
   TyKind acc = fold_seed(c, id, block, init, bb[bn - 1], elem, indexed).acc;
-  FoldBinding b = fold_binding(c, block, acc, elem, indexed);
+  ArmBinding b = fold_binding(c, block, acc, elem, indexed);
   if (b.changed) arm_record_x(c, block, NULL, acc, -1, &b);
   if ((!indexed && init >= 0 && ty_is_array(acc) && acc != TY_POLY_ARRAY) ||
       (g_promote_mode && ty_is_numeric(acc) && acc != TY_BIGINT)) {
-    const ArmFact *f = b.changed ? fold_fact_find(c, block, &b) : NULL;
+    const ArmFact *f = b.changed ? arm_binding_fact(c, block, &b) : NULL;
     TyKind next = f ? f->accumulator : fold_accumulator_after_body(c, acc, bb[bn - 1]);
     if (next != acc) {
       b = fold_binding(c, block, next, elem, indexed);
       if (b.changed) arm_record_x(c, block, NULL, next, -1, &b);
     }
   }
+  return b.changed;
+}
+
+static int record_binding(Compiler *c, int block, ArmBinding b) {
+  if (b.changed) arm_record_x(c, block, NULL, b.type[0], -1, &b);
   return b.changed;
 }
 
@@ -400,6 +480,34 @@ static int record_iteration(Compiler *c, int id, int block) {
   int r = nt_ref(nt, id, "receiver");
   if (!nm || r < 0) return 0;
   if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
+  if (is_select_bang(nm)) {
+    TyKind rt = repr_as_ty(c, r);
+    if (rt == TY_POLY) {
+      /* A single boxed filter can have both arms. Record both even
+         when the first one needs a different parameter binding. */
+      int array = record_binding(c, block, filter_binding(c, block, TY_POLY_ARRAY));
+      int hash = record_binding(c, block, filter_binding(c, block, TY_POLY_POLY_HASH));
+      return array && hash;
+    }
+    return (ty_is_array(rt) || ty_is_hash(rt) || ty_is_obj_array(rt)) &&
+           record_binding(c, block, filter_binding(c, block, rt));
+  }
+  if (is_map_bang_alias(nm)) {
+    if (repr_as_ty(c, r) == TY_POLY_ARRAY) return 0;
+    ArmBinding b = element_binding(c, block, r);
+    return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
+  }
+  if (sp_streq(nm, "merge")) {
+    int argc;
+    nt_call_args(nt, id, &argc);
+    TyKind rt = repr_as_ty(c, r);
+    if (argc != 1 || (rt != TY_POLY && !ty_is_hash(rt))) return 0;
+    Repr result = repr_of(c, id);
+    if (result.kind != RK_BOXED && !repr_hash_is(result, TY_POLY, TY_POLY)) return 0;
+    /* A boxed receiver or a cross-layout merge passes all three
+       values boxed. A typed merge keeps its ordinary block types. */
+    return record_binding(c, block, boxed_merge_binding(c, block));
+  }
   if (is_sort_family(nm) || is_minmax_query(nm)) {
     Repr rr = repr_of(c, r);
     /* A Hash sorts its pairs. A boxed collection and a materialized
@@ -407,9 +515,7 @@ static int record_iteration(Compiler *c, int id, int block) {
     TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
                   ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
                   ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
-    FoldBinding b = fold_binding(c, block, elem, elem, 0);
-    if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
-    return b.changed;
+    return record_binding(c, block, comparator_binding(c, block, elem));
   }
   if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
       (is_map_alias(nm) || ty_iter_shape(nm) == TY_ITER_SELECT || ty_iter_shape(nm) == TY_ITER_REJECT ||
@@ -419,11 +525,15 @@ static int record_iteration(Compiler *c, int id, int block) {
       Repr rr = repr_of(c, src);
       if (ty_is_array(rr.as_ty) || rr.kind == RK_BOXED) {
         TyKind elem = rr.kind == RK_BOXED ? TY_POLY : rr.elem;
-        FoldBinding b = indexed_terminal_binding(c, block, elem);
-        if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
-        return b.changed;
+        return record_binding(c, block, indexed_terminal_binding(c, block, elem));
       }
     }
+  }
+  /* Indexed terminals above bind the source element and its index.
+     Ordinary projections and uniqueness keys see one element. */
+  if (ty_iter_shape(nm) != TY_ITER_NONE || is_uniq_family(nm)) {
+    ArmBinding b = element_binding(c, block, r);
+    return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
   return 0;
 }

@@ -259,6 +259,7 @@ int is_substitution(const char *n); /* gsub sub */
 int is_substitution_bang(const char *n); /* gsub! sub! */
 int is_str_reassign_mutator(const char *n); /* prepend << concat replace delete_prefix! delete_suffix! */
 int is_element_at_alias(const char *n); /* [] at */
+int is_uniq_family(const char *n); /* uniq uniq! */
 int is_map_bang_alias(const char *n); /* collect! map! */
 int is_each_or_pair(const char *n); /* each each_pair */
 int is_proc_constructor(const char *n); /* lambda proc */

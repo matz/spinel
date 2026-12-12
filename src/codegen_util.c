@@ -5907,6 +5907,7 @@ int hash_bigint_key(Compiler *c, int key, TyKind kt) {
    is false. */
 int hash_key_misses(Compiler *c, int key, TyKind kt) {
   TyKind actual = repr_as_ty(c, key);
+  if (actual == TY_UNKNOWN) actual = store_value_kind(c, key);
   if (kt == TY_POLY || actual == kt || ty_is_untyped(actual)) return 0;
   if (hash_bigint_key(c, key, kt)) return 0;
   return actual == TY_NIL || actual == TY_BOOL || actual == TY_INT ||

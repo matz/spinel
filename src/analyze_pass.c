@@ -9808,10 +9808,43 @@ static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
    (class_value_escapes). */
 static struct { char *set; int call, ok, n, count; } rcs_cache = { NULL, -1, 0, -1, -1 };
 
+/* The program's own defs of `class` (instance side) and `superclass` (class
+   side), listed once per scope count: x.class answers what such a def
+   returns, not x's class (`def class = B`) */
+static int *crd_scopes, crd_n, crd_at = -1;
+static void class_readers_list(Compiler *c) {
+  if (crd_at == c->nscopes) return;
+  crd_n = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *sc = &c->scopes[i];
+    if (sc->class_id < 0 || !sc->name) continue;
+    if (sp_streq(sc->name, sc->is_cmethod ? "superclass" : "class")) {
+      crd_scopes = sp_xrealloc(crd_scopes, sizeof *crd_scopes * (size_t)(crd_n + 1));
+      crd_scopes[crd_n++] = i;
+    }
+  }
+  crd_at = c->nscopes;
+}
+/* May `x.class` (side 0) or `K.superclass` (side 1), x an instance of k or of
+   a class below it, run such a def: one on k's chain, below k, or in a module */
+static int class_reader_may_run(Compiler *c, int k, int side) {
+  class_readers_list(c);
+  for (int i = 0; i < crd_n; i++) {
+    const Scope *sc = &c->scopes[crd_scopes[i]];
+    if (sc->is_cmethod != side) continue;
+    int d = sc->class_id;
+    if (d == k || is_descendant(c, k, d) || is_descendant(c, d, k) || comp_class_is_module(c, &c->classes[d])) return 1;
+  }
+  return 0;
+}
+
 int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, call_id, "receiver");
   Scope *s = comp_scope_of(c, call_id);
+  /* (not bounded in a C extension's dispatch stub: its receiver is a class the C side holds, an anonymous
+     `Class.new` among them, which no Ruby value of the program carries) */
+  if (s && s->def_node >= 0 && nt_int(nt, s->def_node, "cext_extension", 0) != 0) return 1;
   int self_cid = -1;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
     if (s && s->is_cmethod && s->class_id >= 0)
@@ -9831,12 +9864,14 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
     else if (sp_streq(nt_str(nt, recv, "name"), "superclass") && of >= 0 &&
              (nt_is_const_ref_kind(nt_kind(nt, of))) &&
              const_node_class_index(c, of) >= 0) {
+      if (class_reader_may_run(c, const_node_class_index(c, of), 1)) return 1;
       for (int a = c->classes[const_node_class_index(c, of)].parent; a >= 0; a = c->classes[a].parent)
         if (a == cid) return 1;
       return 0;
     }
     else return 1;
   }
+  if (self_cid >= 0 && class_reader_may_run(c, self_cid, 0)) return 1;
   if (self_cid >= 0) return cid == self_cid || is_descendant(c, cid, self_cid);
   /* a receiver that is one of a known set of constants reaches just those */
   if (rcs_cache.call != call_id || rcs_cache.n != c->nclasses || rcs_cache.count != nt->count) {

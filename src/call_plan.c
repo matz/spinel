@@ -832,6 +832,30 @@ static int cplan_top_def_live_cell(Compiler *c, int call, const char *name, int 
   if (cplan_top_def_surely_live(c, call, name)) return 0;
   return cplan_top_def_live_hist(c, name, cell);
 }
+/* The side of main's history of `name` a presence reader at call `call` on main answers from its version cell, *cell:
+   its singleton's (1, a `def self.m` at the top level) or Object's (0, a top-level def of any visibility), whichever
+   alone holds versions of the name, as defs a builtin of Object's does not answer ahead of, with no undef or removal
+   and a visibility the record knows, where only the run tells whether one has run at `call`
+   (cplan_top_def_surely_live, elab_method_at); -1 for none */
+static int main_unsure_hist(Compiler *c, int call, const char *name, int *cell) {
+  ElabVersion vs[VER_MAX_ARMS], v0[1];
+  if (call < 0 || !name || builtin_answers_ahead_of(core_class_name(CORE_OBJECT), name, NULL)) return -1;
+  int n1 = elab_history_versions(c, -1 /* main */, 1, name, vs, VER_MAX_ARMS), sg = n1 > 0;
+  int nv = sg ? n1 : elab_history_versions(c, -1, 0, name, vs, VER_MAX_ARMS);
+  if (nv < 1 || vs[0].cell < 0 || (sg && elab_history_versions(c, -1, 0, name, v0, 1) != 0)) return -1;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE || elab_version_vis(c, &vs[i]) < 0) return -1;
+  if (sg) {
+    const LrDef *d = NULL;
+    LoadPoint p = elab_point_of(c, call);
+    if (p.region < 0 || (elab_method_at(c, -1, name, 1, p, &d) == ELAB_YES && d && !d->may)) return -1;
+  }
+  else if (elab_main_object_one_entry(c, name) || call_target(c, -1, -1, name, CT_TOP, NULL) < 0 ||
+           elab_main_method_vis_at(c, call, name) == 0 || cplan_top_def_surely_live(c, call, name))
+    return -1;
+  if (cell) *cell = vs[0].cell;
+  return sg;
+}
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:
    public at the call, as the load record has it there (cplan_root_method).
@@ -8268,6 +8292,12 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
       cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
     presence_arm(c, ctx->out, k, &cs, -1);
 }
+/* ...main's: the cells of the history of qm whose versions call id may or may not find live, main_unsure_hist,
+   which ver_vis_guard_hists keeps written for the reader; each live version answers for the visibilities mask counts */
+static int pres_main_cells(Compiler *c, int id, const char *qm, int mask, CplanCells *out) {
+  int sg = main_unsure_hist(c, id, qm, NULL);
+  return sg >= 0 && presence_cells_of(c, -1 /* main */, sg, qm, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
+}
 /* See call_plan.h. */
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   const NodeTable *nt = c->nt;
@@ -8293,6 +8323,12 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     out->form = PRL_CLASS;
     PresListClassCtx ctx = { side, mask, out };
     md_query_classes(c, id, recv, rn, qm, pres_list_class_cb, &ctx);
+  }
+  else if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ct_runs_on_main(c, dm ? v : id) &&
+           pres_main_cells(c, dm ? v : id, qm, mask, &cs)) {
+    /* self is main: its top-level or singleton def's cells, where only the run tells whether it ran */
+    out->form = PRL_MAIN;
+    presence_arm(c, out, -1, &cs, -1);
   }
   else if (recv >= 0 && (ty_is_untyped(rt))) {
     /* a boxed receiver: the classes whose cells answer */
@@ -24734,6 +24770,14 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, 
   c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0, live };
   if (call < 0) c->ver_vis_read_new = 1;
 }
+/* ...a presence reader at call id (the bare call a defined? asks) of main's def qm whose liveness only the run tells
+   there (main_unsure_hist): its history's cell is written and read (pres_main_cells) */
+static void ver_main_presence_read(Compiler *c, int id, const char *qm) {
+  int cell = -1;
+  if (!qm || !ct_runs_on_main(c, id) || main_unsure_hist(c, id, qm, &cell) < 0) return;
+  ver_vis_read_add(c, -1, qm, cell, 1);
+  ver_vis_read_add(c, id, qm, cell, 1);
+}
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
    before the calls' plans are asked: each top-level def of one version, with no twin, whose
    visibility only the run tells, and which some call of the name with a receiver other
@@ -24787,6 +24831,14 @@ static void ver_vis_guard_hists(Compiler *c) {
         }
       }
     }
+  }
+  /* (and a reader of main's own presence of a private top-level def the run may or may not have made: a receiverless
+     respond_to? of a literal name and flag, a defined? of a bare call, cplan_presence_list's PRL_MAIN) */
+  for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id))
+    ver_main_presence_read(c, id, nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0) ver_main_presence_read(c, v, nt_str(nt, v, "name"));
   }
   /* (and a respond_to? of such a name, which reads the cell for its answer, cplan_top_def_cell) */
   for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id)) {
@@ -25842,7 +25894,7 @@ static int cplan_respond_to_has_cells(Compiler *c, int id, TyKind rt, const char
   int all = argc >= 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode;
   int ci = cplan_presence_class(c, id);
   CplanPresList l;
-  int is_obj = cplan_presence_list(c, id, rt, &l) && l.form == PRL_OBJECT;
+  int is_obj = cplan_presence_list(c, id, rt, &l) && (l.form == PRL_OBJECT || l.form == PRL_MAIN);
   cplan_presence_list_free(&l);
   if (is_obj) return 1;
   CplanCells cs;

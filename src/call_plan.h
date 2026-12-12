@@ -2795,12 +2795,13 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
    nil (nil -1: self, never nil); PRL_BOXED: a boxed receiver's classes
    whose cells answer, the others' answer the reader's own; PRL_CLASS: a
    class value's classes whose cells answer, any other class the
-   reflection table's; PRL_CLASS_VALUE (cplan_class_value_presence). 0,
+   reflection table's; PRL_CLASS_VALUE (cplan_class_value_presence); PRL_MAIN: self is main, one arm (cls -1)
+   whose cells are its top-level def's or its singleton def's, which the run may or may not have made. 0,
    with no arms, where no cell answers, and where a class the receiver may
    be answers by its own respond_to?. Freed with
    cplan_presence_list_free. */
 enum { PRA_NO, PRA_YES, PRA_CELLS };
-enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE };
+enum { PRL_OBJECT, PRL_BOXED, PRL_CLASS, PRL_CLASS_VALUE, PRL_MAIN };
 typedef struct { int cls, ans; CplanCells cells; } CplanPresArm;
 typedef struct { int form, nil, n; CplanPresArm *arm; int other; } CplanPresList;
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out);

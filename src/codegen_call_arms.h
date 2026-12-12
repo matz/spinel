@@ -188,7 +188,7 @@ void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b);
    (`_k3 == `), and the caller writes the answer for any other value after the last */
 void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Buf *b);
 /* The answer of PRL_OBJECT presence list l, to b: recv's value (-1: self) picks its class's arm, nil the list's own
-   answer, any other class 0 */
+   answer, any other class 0; of a PRL_MAIN list, its one arm's */
 void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b);
 /* The writes visibility word or include call `id` makes to its cells as its
    own call runs (cplan_vis_cell_after: the visibility cells, and the Kernel

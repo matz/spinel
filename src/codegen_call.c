@@ -17865,6 +17865,13 @@ void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Bu
 }
 /* See codegen_call_arms.h. */
 void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b) {
+  /* (main's one arm: no class to test) */
+  if (l->form == PRL_MAIN) {
+    buf_puts(b, "(");
+    emit_presence_answer(c, &l->arm[0], b);
+    buf_puts(b, ")");
+    return;
+  }
   int t = ++g_tmp;
   char key[24];
   snprintf(key, sizeof key, "_k%d == ", t);
@@ -17911,9 +17918,9 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int 
 int emit_respond_to_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc, const int *argv, Buf *b) {
   int all = argc >= 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode, ci = cplan_presence_class(c, id);
   CplanCells cs;
-  /* an instance's, or self's in an instance method: the plan's list (cplan_presence_list) */
+  /* an instance's, self's in an instance method, or main's: the plan's list (cplan_presence_list) */
   CplanPresList l;
-  if (cplan_presence_list(c, id, rt, &l) && l.form == PRL_OBJECT) {
+  if (cplan_presence_list(c, id, rt, &l) && (l.form == PRL_OBJECT || l.form == PRL_MAIN)) {
     int boxed = repr_of(c, id).kind == RK_BOXED;
     if (boxed) buf_puts(b, "sp_box_bool(");
     emit_presence_object(c, &l, recv, b);

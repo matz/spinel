@@ -21589,18 +21589,27 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
        Time#- is minus_with_coercion, on a Time by value. Only the kinds
        boxed as one object id are reached by this switch. */
     const char *bcase = NULL, *bself = NULL;
-    int str_reopen = 0;
+    int str_reopen = 0, prim = 0;
     if (is_builtin_reopen(c->classes[k].name)) {
       if (sp_streq(c->classes[k].name, "Time")) { bcase = "SP_BUILTIN_TIME"; bself = "(sp_Time *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "Range")) { bcase = "SP_BUILTIN_RANGE"; bself = g_range_self_boxed ? "a" : "*(sp_Range *)a.v.p"; }
       else if (sp_streq(c->classes[k].name, "MatchData")) { bcase = "SP_BUILTIN_MATCHDATA"; bself = "(sp_MatchData *)a.v.p"; }
       else if (is_string_class_name(c->classes[k].name)) { bcase = "SP_BUILTIN_STRBUF"; bself = "(sp_String *)a.v.p"; str_reopen = 1; }
+      /* a primitive's boxed value carries no class id: sp_poly_eq_value hands the hook one of these (SP_PRIM_CID)
+         for the == of the class, the value in its union as the reopening's self takes it */
+      else if (sp_streq(c->classes[k].name, "Integer")) { bcase = "SP_PRIM_CID_INT"; bself = "a.v.i"; prim = 1; }
+      else if (sp_streq(c->classes[k].name, "Float")) { bcase = "SP_PRIM_CID_FLT"; bself = "a.v.f"; prim = 1; }
+      else if (sp_streq(c->classes[k].name, "Symbol")) { bcase = "SP_PRIM_CID_SYM"; bself = "a.v.i"; prim = 1; }
+      else if (sp_streq(c->classes[k].name, "NilClass")) { bcase = "SP_PRIM_CID_NIL"; bself = "0"; prim = 1; }
+      else if (sp_streq(c->classes[k].name, "TrueClass")) { bcase = "SP_PRIM_CID_TRUE"; bself = "1"; prim = 1; }
+      else if (sp_streq(c->classes[k].name, "FalseClass")) { bcase = "SP_PRIM_CID_FALSE"; bself = "0"; prim = 1; }
       else continue;
     }
     else if (!c->classes[k].instantiated) continue;
     int any = 0;
     for (int u = 0; uops[u] && !any; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<")) continue;
+      if (prim && !sp_streq(uops[u], "==")) continue;
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
@@ -21610,6 +21619,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     else buf_printf(b, "    case %d: {\n", cid);
     for (int u = 0; uops[u]; u++) {
       if (str_reopen && !sp_streq(uops[u], "<<")) continue;
+      if (prim && !sp_streq(uops[u], "==")) continue;
       int defcls = -1;
       int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, &defcls);
       if (mi < 0) continue;
@@ -29440,12 +29450,33 @@ static void emit_toplevel_fns(Compiler *c, Buf *body) {
 }
 
 /* Does class k emit an arm in sp_user_binop_dispatch? */
+/* Does the program give the class of a primitive type (rt) an == arm of the boxed hook, and no != of its own? */
+int prim_reopened_eq(Compiler *c, TyKind rt, int id) {
+  mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
+  int found = 0;
+  const char *want = rt == TY_INT ? "Integer" : rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol" : rt == TY_NIL ? "NilClass" : NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (!kn || !is_builtin_reopen(kn)) continue;
+    int prim = sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
+               sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass");
+    int hit = rt == TY_POLY ? prim : want ? sp_streq(kn, want) : (rt == TY_BOOL && (sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")));
+    if (hit && user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0 && (id < 0 || call_target(c, id, k, "!=", 0, NULL) < 0)) { found = 1; break; }
+  }
+  mtab_leave(c);
+  return found;
+}
 static int class_has_user_binop(Compiler *c, int k) {
   /* a reopened Time, Range or String is instantiated by the runtime itself, and
      its operators reach boxed values through the table too */
   const char *kn = c->classes[k].name;
   if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
     return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0;
+  /* (a primitive's reopened == is reached by sp_poly_eq_value under its SP_PRIM_CID) */
+  if (kn && is_builtin_reopen(kn) &&
+      (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
+       sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
+    return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   const char *const *uops = user_binop_ops();

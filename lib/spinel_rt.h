@@ -4809,7 +4809,24 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object), `!=` its
    negation; anything else the runtime equality. */
+#define SP_PRIM_CID_INT (-2001)
+#define SP_PRIM_CID_FLT (-2002)
+#define SP_PRIM_CID_SYM (-2003)
+#define SP_PRIM_CID_NIL (-2004)
+#define SP_PRIM_CID_TRUE (-2005)
+#define SP_PRIM_CID_FALSE (-2006)
 static sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
+  /* (a primitive's reopened == asks the hook under the id of its class: SP_PRIM_CID_*) */
+  if (SP_UNLIKELY(sp_user_binop_hook) && a.tag != SP_TAG_OBJ) {
+    int pc = a.tag == SP_TAG_INT ? SP_PRIM_CID_INT : a.tag == SP_TAG_FLT ? SP_PRIM_CID_FLT : a.tag == SP_TAG_SYM ? SP_PRIM_CID_SYM :
+             a.tag == SP_TAG_NIL ? SP_PRIM_CID_NIL : a.tag == SP_TAG_BOOL ? (a.v.b ? SP_PRIM_CID_TRUE : SP_PRIM_CID_FALSE) : 0;
+    if (pc) {
+      sp_RbVal pa = a; pa.cls_id = pc;
+      sp_bool h = FALSE;
+      sp_RbVal r = sp_user_binop_hook("==", pa, b, &h);
+      if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
+    }
+  }
   /* (a Time or Array subclass's object asks its class: sp_poly_bsub_obj) */
   sp_RbVal ua = a.tag == SP_TAG_OBJ && a.cls_id < 0 ? sp_poly_bsub_obj(a) : a;
   if (ua.tag == SP_TAG_OBJ && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_MATCHDATA) && sp_user_binop_hook) {
@@ -4819,6 +4836,8 @@ static sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
   }
   return sp_box_bool(sp_poly_eq(a, b) != (ne != 0));
 }
+static SP_UNUSED sp_bool sp_poly_eq_op(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_eq_value(a, b, 0)); }
+static SP_UNUSED sp_bool sp_poly_ne_value(sp_RbVal a, sp_RbVal b) { return sp_poly_truthy(sp_poly_eq_value(a, b, 1)); }
 /* The key a `case` over a boxed subject switches on when every `when` is an
    Integer literal. An Integer is its own key; any other value -- nil, a
    Symbol, a String, 0.5 -- takes a label only where `===` does (1.0 is 1),

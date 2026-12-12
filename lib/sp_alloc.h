@@ -778,6 +778,7 @@ static inline void *sp_gc_alloc_sized(size_t sz, void (*scn)(void *)) {
 void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *));
 
 SP_NORETURN void sp_raise_cls(const char *cls, const char *msg);  /* lib/sp_core.c */
+void sp_enc_stage_info(const char *sn, const char *dn, const char *bytes, size_t n, int binary, const char *again, int incomplete);  /* lib/sp_cold.c */
 /* The frame a release build names for a raise: the file, the line and the
    label (`Object#foo`, `block in <main>`, `Integer#/`) of the raise point,
    as static data. The raise point stores it just before it raises, and the

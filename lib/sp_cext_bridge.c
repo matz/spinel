@@ -663,6 +663,11 @@ static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     if(from!=to) {
         for(long i=0;i<len;i++)if((unsigned char)bytes[i]>=0x80) {
             char what[32];snprintf(what,sizeof what,"\\x%02X",(unsigned char)bytes[i]);
+            unsigned char lead=(unsigned char)bytes[i];
+            long w=1;
+            if(from==&utf8)w=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
+            if(i+w>len)w=len-i;
+            sp_enc_stage_info(from->name,to->name,bytes+i,(size_t)w,from==&ascii8bit,NULL,0);
             sp_raise_cls("Encoding::UndefinedConversionError",sp_sprintf("\"%s\" from %s to %s",what,from->name,to->name));
         }
     }

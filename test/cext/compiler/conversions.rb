@@ -56,5 +56,6 @@ begin
   CextConv.encodings("\xff".b)
 rescue Encoding::UndefinedConversionError => e
   p e.class
+  p e.source_encoding_name, e.destination_encoding_name, e.error_char, e.error_char.encoding
 end
 p CextConv.allocs

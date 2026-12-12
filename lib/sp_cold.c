@@ -10291,8 +10291,35 @@ static const char *sp_enc_cp_desc(const unsigned char *p, size_t w) {
   return sp_sprintf("U+%04X", cp);
 }
 static int sp_enc_repl_kind(const char *r) { return sp_str_is_binary(r) ? 2 : 1; }
+/* n bytes at p as a String, binary where the source is ASCII-8BIT */
+static const char *sp_enc_bytes_str(const char *p, size_t n, int binary) {
+  char *out = sp_str_alloc_raw(n + 1);
+  memcpy(out, p, n);
+  out[n] = 0;
+  sp_str_set_len(out, n);
+  return binary ? sp_str_as_binary(out) : out;
+}
+/* Stages the Array the error's readers read from, on the xkey slot: [source
+   name, destination name, the n bytes of the character or bytes (binary when
+   asked), the byte that cut a sequence short or nil, whether the String
+   ended inside a sequence]. */
+void sp_enc_stage_info(const char *sn, const char *dn, const char *bytes, size_t n, int binary,
+                       const char *again, int incomplete) {
+  SP_GC_ROOT_STR(again);
+  sp_PolyArray *info = sp_PolyArray_new();
+  SP_GC_ROOT(info);
+  sp_PolyArray_push(info, sp_box_str_new(sp_str_dup(sn)));
+  sp_PolyArray_push(info, sp_box_str_new(sp_str_dup(dn)));
+  sp_PolyArray_push(info, sp_box_str_new(sp_enc_bytes_str(bytes, n, binary)));
+  sp_PolyArray_push(info, again ? sp_box_str_new(again) : sp_box_nil());
+  sp_PolyArray_push(info, sp_box_bool(incomplete));
+  sp_pending_exc_key = sp_box_poly_array(info);
+  sp_pending_exc_flags |= 2;
+}
 /* The conversion error at s[i] (w bytes, of bl): the bytes quoted, or the
-   character as U+XXXX, rooted while the message is built */
+   character as U+XXXX, rooted while the message is built. The error's
+   readers (source_encoding_name, error_char, error_bytes, ...) read from
+   the Array sp_enc_stage_info stages. */
 static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int bad, int from, int to,
                             const char *sn, const char *dn) {
   unsigned char b = (unsigned char)s[i];
@@ -10300,21 +10327,28 @@ static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int ba
                 : sp_enc_bytes_desc(s + i, bad && from == 1 ? w : 1);
   SP_GC_ROOT_STR(d);
   const char *msg;
+  const char *again = NULL;
+  int incomplete = 0;
   if (bad && from == 3) msg = sp_sprintf("%s on US-ASCII", d);
   else if (bad) {
     /* a lead byte cut short names what cut it, or that the String ended */
     int lead = b >= 0xC2 && b <= 0xF4;
     if (!lead) msg = sp_sprintf("%s on UTF-8", d);
-    else if (i + w >= bl) msg = sp_sprintf("incomplete %s on UTF-8", d);
+    else if (i + w >= bl) { msg = sp_sprintf("incomplete %s on UTF-8", d); incomplete = 1; }
     else {
       const char *nx = sp_enc_bytes_desc(s + i + w, 1);
       SP_GC_ROOT_STR(nx);
       msg = sp_sprintf("%s followed by %s on UTF-8", d, nx);
+      again = sp_enc_bytes_str(s + i + w, 1, 1);
     }
-  } else if (from == 2 && to == 3)
+  } else if (from == 2 && to == 3) {
+    sn = "ASCII-8BIT"; dn = "UTF-8";   /* the hop that failed */
     msg = sp_sprintf("%s to UTF-8 in conversion from ASCII-8BIT to UTF-8 to US-ASCII", d);
-  else
+  } else
     msg = sp_sprintf("%s from %s to %s", d, sn, dn);
+  SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT_STR(again);
+  sp_enc_stage_info(sn, dn, s + i, from == 1 ? w : 1, bad || from == 2, again, incomplete);
   sp_raise_cls(bad ? "Encoding::InvalidByteSequenceError" : "Encoding::UndefinedConversionError", msg);
 }
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,

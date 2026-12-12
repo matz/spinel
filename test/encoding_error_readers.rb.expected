@@ -1,0 +1,72 @@
+Encoding::UndefinedConversionError
+"é"
+"UTF-8"
+"US-ASCII"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+Encoding::UndefinedConversionError
+"😀"
+"UTF-8"
+"US-ASCII"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+Encoding::UndefinedConversionError
+"é"
+"UTF-8"
+"ASCII-8BIT"
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+Encoding::UndefinedConversionError
+"\xFF"
+"ASCII-8BIT"
+"UTF-8"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+Encoding::UndefinedConversionError
+"\xFF"
+"ASCII-8BIT"
+"UTF-8"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+Encoding::InvalidByteSequenceError
+"\xFF"
+nil
+false
+"UTF-8"
+"US-ASCII"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+Encoding::InvalidByteSequenceError
+"\xE3\x81"
+nil
+true
+"UTF-8"
+"US-ASCII"
+#<Encoding:UTF-8>
+#<Encoding:US-ASCII>
+Encoding::InvalidByteSequenceError
+"\xFF"
+nil
+false
+"US-ASCII"
+"UTF-8"
+#<Encoding:US-ASCII>
+#<Encoding:UTF-8>
+Encoding::UndefinedConversionError
+true
+false
+["\"\\xE3\\x81\" followed by \"c\" on UTF-8", "\xE3\x81", "c", false]
+["\"\\xC3\" followed by \"(\" on UTF-8", "\xC3", "(", false]
+["incomplete \"\\xF0\\x9F\" on UTF-8", "\xF0\x9F", nil, true]
+["\"\\x80\" on UTF-8", "\x80", nil, false]
+[nil, nil, nil, nil, nil]
+[nil, nil, nil, nil]
+true
+false
+true
+false
+false
+false
+undefined method 'error_bytes' for an instance of RuntimeError
+[Encoding::UndefinedConversionError, "UTF-8", true]
+[Encoding::InvalidByteSequenceError, "UTF-8", false]

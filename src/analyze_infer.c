@@ -520,7 +520,7 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
   }
   return 1;
 }
-TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
+static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
   an_builtin_only = 1;
@@ -648,24 +648,37 @@ void an_prepare_builtin_entries(Compiler *c) {
   }
 }
 
-/* The class-tag switch tries the call with a Class receiver and
-   without an ignored block. Class#freeze returns the Class itself even
-   if an override beside it widens the result of the entire dispatch. */
-static TyKind class_arm_answer(Compiler *c, int id, int recv, const char *name) {
-  const NodeTable *nt = c->nt;
+/* Both the call plan (the settled receiver) and inference (its
+   face) must see the owner, including for arity refusals. */
+static TyKind face_arm_answer(Compiler *c, int id, int recv, TyKind face) {
   TyKind saved = comp_ntype_settled(c, recv);
-  comp_set_ntype(c, recv, TY_CLASS);
-  an_face_push(recv, TY_CLASS);
-  TyKind answer = an_builtin_answer_form(c, id, nt_ref(nt, id, "block") >= 0);
+  comp_set_ntype(c, recv, face);
+  an_face_push(recv, face);
+  TyKind answer = an_builtin_answer_form(c, id, face == TY_CLASS && nt_ref(c->nt, id, "block") >= 0);
   an_face_pop();
   comp_set_ntype(c, recv, saved);
-  if (answer != TY_UNKNOWN && is_freeze_name(name) && nt_ref(nt, id, "arguments") < 0) return TY_CLASS;
   return answer;
+}
+
+/* Source arms and a late, rewritten call use the same builtin-only
+   inference. Never publish a result for a different list of operands.
+   An omitted block gets first refusal before the original form. */
+TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block) {
+  TyKind t = cplan_builtin_result(c, id, omit_block);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = an_builtin_answer_form(c, id, omit_block);
+  if (omit_block && t == TY_UNKNOWN) {
+    t = cplan_builtin_result(c, id, 0);
+    if (t == TY_UNKNOWN) t = an_builtin_answer(c, id);
+  }
+  an_pure_read_end();
+  return t;
 }
 
 /* Only the dispatch arms that can ask for a separate builtin answer.
    Preserve the original poly result (which can join several arities).
-   As for a per-yield result, ask with a face for a concrete Hash arm. */
+   Keep each concrete collection answer separate from that join. */
 void an_builtin_arm_facts(Compiler *c) {
   spread_arm_facts(c);
   const NodeTable *nt = c->nt;
@@ -694,20 +707,20 @@ void an_builtin_arm_facts(Compiler *c) {
     TyKind bare = answer, hash = TY_UNKNOWN;
     if (nt_ref(nt, id, "block") >= 0 && !an_block_unused_by_builtin(c, id))
       bare = an_builtin_answer_form(c, id, 1);
-    if (hash_face) {
-      /* Both the call plan (the settled receiver) and inference (its
-         face) must see the Hash, including for arity refusals. */
-      TyKind saved = comp_ntype_settled(c, recv);
-      comp_set_ntype(c, recv, TY_POLY_POLY_HASH);
-      an_face_push(recv, TY_POLY_POLY_HASH);
-      hash = an_builtin_answer(c, id);
-      an_face_pop();
-      comp_set_ntype(c, recv, saved);
+    unsigned owners = 0;
+    if (rt == TY_POLY && an_user_defines_or_reads(c, name)) {
+      int argc;
+      nt_call_args(nt, id, &argc);
+      owners = ty_poly_face_owners(name, argc, nt_ref(nt, id, "block") >= 0, nt_call_args_plain(nt, id), 1);
     }
-    TyKind cls = class_face ? class_arm_answer(c, id, recv, name) : TY_UNKNOWN;
+    if (hash_face || (owners & PF_HASH)) hash = face_arm_answer(c, id, recv, TY_POLY_POLY_HASH);
+    TyKind array = owners & (PF_ARRAY | PF_ENUM) ? face_arm_answer(c, id, recv, TY_POLY_ARRAY) : TY_UNKNOWN;
+    TyKind cls = class_face ? face_arm_answer(c, id, recv, TY_CLASS) : TY_UNKNOWN;
+    /* Class#freeze returns the Class itself even beside a wider override. */
+    if (cls != TY_UNKNOWN && is_freeze_name(name) && nt_ref(nt, id, "arguments") < 0) cls = TY_CLASS;
     an_pure_read_end();
     cplan_record_arm_results(c, id, rt, (CallArmResults){
-      .answer = answer, .bare = bare, .hash = hash, .class_value = cls
+      .answer = answer, .bare = bare, .hash = hash, .array = array, .class_value = cls
     });
   }
 }

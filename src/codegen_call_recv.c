@@ -16803,7 +16803,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
      value is the builtin's answer, as the call reads with no method of the
      program's. */
   if (nat == TY_POLY && an_user_defines_or_reads(c, name)) {
-    TyKind bt = builtin_arm_result(c, id, 0);
+    TyKind bt = an_read_builtin_arm(c, id, 0);
     if (bt != TY_POLY && (ty_is_array(bt) || bt == TY_POLY_ARRAY)) nat = bt;
   }
   Buf cb; memset(&cb, 0, sizeof cb);

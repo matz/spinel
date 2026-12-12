@@ -311,10 +311,15 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          62, or past the word) is no character, its RangeError (the receiver
          and the encoding evaluated first). */
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); "
-                    "int _t%d_f = sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d); "
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, r, t);
+      /* NULL is the slot's nil, whose #chr is CRuby's NoMethodError (after
+         the encoding is evaluated) */
+      buf_printf(b, "if (!_t%d) { ", t);
+      if (argc == 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
+      buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'chr' for nil\"); } ");
+      buf_printf(b, "int _t%d_f = sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d); "
                     "sp_int _t%d_n = _t%d_f ? (sp_int)sp_bigint_to_int(_t%d) : 0; _t%d_f ? ",
-                 t, r, t, t, t, t, t, t, t, t);
+                 t, t, t, t, t, t, t);
       char nv[32];
       snprintf(nv, sizeof nv, "_t%d_n", t);
       if (argc == 1) emit_int_chr_enc(c, id, b, argv[0], nv);

@@ -33,3 +33,14 @@ begin
 rescue RangeError => e
   p e.message
 end
+n = z if ARGV.size > 0
+begin
+  p n.chr
+rescue NoMethodError => e
+  p e.message
+end
+begin
+  p n.chr(Encoding::UTF_8)
+rescue NoMethodError => e
+  p e.message
+end

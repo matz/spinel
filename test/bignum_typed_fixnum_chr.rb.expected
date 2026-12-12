@@ -6,3 +6,5 @@
 "-1 out of char range"
 "bignum out of char range"
 "bignum out of char range"
+"undefined method 'chr' for nil"
+"undefined method 'chr' for nil"

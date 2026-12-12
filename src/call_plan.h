@@ -625,6 +625,29 @@ int cplan_builtin_hash_positionals(Compiler *c, int id, const char *cls, const c
    every element is `key:` or spreads nothing; -1 where a key or a `**`
    operand is the run time's (`k => v`, `**h`). */
 int cplan_hash_holds_key_past(Compiler *c, int h, const char *key);
+/* A generic builtin entry has a separate call for every argument
+   count the builtin rows cover. Its receiver and operands are boxed. */
+#define BI_GENERIC_MAX 4
+typedef struct {
+  int lo, hi, most, maxn;
+  int self, el[BI_GENERIC_MAX], call[BI_GENERIC_MAX + 1];
+} BuiltinEntry;
+int cplan_bind_builtin_entry(Compiler *c, int id, const char *name);
+void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEntry entry);
+int cplan_is_entry_call(const Compiler *c, int id);
+int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out);
+
+/* Results of the builtin side of a call that also reaches program
+   methods. Analysis records the unjoined answers before codegen. A view
+   with a different signature cannot use the original call's result. */
+typedef struct { TyKind answer, bare, hash, conversion, class_value; } CallArmResults;
+void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results);
+int cplan_class_builtin_arm(Compiler *c, int id, const char *name);
+TyKind cplan_class_arm_result(Compiler *c, int id);
+TyKind cplan_splat_conversion(Compiler *c, int id);
+TyKind cplan_builtin_result(Compiler *c, int id);
+TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm);
+
 /* Match the builtin row at the supplied receiver family's emission stage.
    A negative stage accepts any stage and only unguarded rows. When argcp
    is supplied, it receives the call's operand count when the family has rows. */

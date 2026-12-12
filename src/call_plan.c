@@ -27,7 +27,22 @@ static int cplan_in_closure(Compiler *c, int id, int placed);
    as themselves. A node codegen renames for a re-entry (Array#slice emitted
    as #[]) is resolved fresh, and not kept, while its name is not the memo's. */
 struct CplanTable { int *at; CallPlan *plan; unsigned long *edits; char **name; int cap, n, ecap; };
+typedef struct { int node; TyKind type; } BuiltinOperand;
+typedef struct {
+  int recv, args, block, argc;
+  BuiltinOperand *argv;
+  char *name;
+  TyKind rt;
+  CallArmResults results;
+} BuiltinResult;
+
 struct CplanMemo {
+  struct { const char *name; BuiltinEntry entry; } *entries;
+  int nentries, centries;
+  int *entry_at, entry_cap;  /* positive for sites, negative for prepared calls */
+  int *builtin_at, builtin_cap;
+  BuiltinResult *builtin;
+  int nbuiltin, cbuiltin;
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
@@ -184,6 +199,11 @@ void cplan_memo_free(Compiler *c) {
   if (!m) return;
   for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
   free(m->rtr);
+  for (int i = 0; i < m->nbuiltin; i++) {
+    free(m->builtin[i].name);
+    free(m->builtin[i].argv);
+  }
+  free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
   cplan_omit_free(m);
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
@@ -10175,7 +10195,9 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
      method where it has one and the row elsewhere. Not a receiver an
      enclosing dispatch bound: its arms took the classes that define one. */
   if (ci < 0 && recv >= 0) {
-    int bound = 0;
+    /* Analysis asks under the Class face of that same builtin arm,
+       before the dispatch has a temp to hold its receiver. */
+    int bound = an_builtin_reading(recv) && face_of(recv) == TY_CLASS;
     for (int i = 0; i < g_n_argov && !bound; i++) bound = g_argov_node[i] == recv;
     for (int k = 0; !bound && k < c->nclasses; k++)
       if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 0;
@@ -10829,6 +10851,162 @@ typedef struct { const Compiler *c; const int *argv; } CallPlanArgKinds;
 static TyKind cplan_bop_arg(const void *ptr, int i) {
   const CallPlanArgKinds *args = ptr;
   return comp_ntype(args->c, args->argv[i]);
+}
+
+/* Like the generic function itself, one entry per builtin name. */
+int cplan_bind_builtin_entry(Compiler *c, int id, const char *name) {
+  struct CplanMemo *m = cplan_memo(c);
+  for (int i = 0; i < m->nentries; i++) {
+    if (!sp_streq(name, m->entries[i].name)) continue;
+    m->entry_at[id] = i + 1;
+    return 1;
+  }
+  return 0;
+}
+
+void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEntry entry) {
+  struct CplanMemo *m = cplan_memo(c);
+  if (m->entry_cap < c->node_cap) {
+    m->entry_at = sp_xrealloc(m->entry_at, (size_t)c->node_cap * sizeof *m->entry_at);
+    memset(m->entry_at + m->entry_cap, 0, (size_t)(c->node_cap - m->entry_cap) * sizeof *m->entry_at);
+    m->entry_cap = c->node_cap;
+  }
+  SP_VEC_ENSURE(m->entries, m->centries, m->nentries + 1, 16);
+  m->entries[m->nentries].name = cplan_keep(c, sp_xstrdup(name));
+  m->entries[m->nentries].entry = entry;
+  m->entry_at[id] = ++m->nentries;
+  for (int n = entry.lo; n <= entry.maxn; n++) m->entry_at[entry.call[n]] = -1;
+}
+
+int cplan_is_entry_call(const Compiler *c, int id) {
+  const struct CplanMemo *m = c->cplan_memo;
+  return m && id >= 0 && id < m->entry_cap && m->entry_at[id] < 0;
+}
+
+int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out) {
+  const struct CplanMemo *m = c->cplan_memo;
+  int at = m && id >= 0 && id < m->entry_cap ? m->entry_at[id] : 0;
+  if (at <= 0 || !sp_streq(name, m->entries[at - 1].name)) return 0;
+  *out = m->entries[at - 1].entry;
+  return 1;
+}
+
+/* The regular call, the same call without a block the builtin ignores,
+   and the Hash face of a boxed call. Keep these apart from poly_builtin_ty,
+   which may already hold a join over argument counts. */
+void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results) {
+  struct CplanMemo *m = cplan_memo(c);
+  const NodeTable *nt = c->nt;
+  if (!m->builtin_at) {
+    m->builtin_cap = nt->count;
+    m->builtin_at = sp_xcalloc((size_t)m->builtin_cap, sizeof *m->builtin_at);
+  }
+  if (id < 0 || id >= m->builtin_cap) return;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  BuiltinOperand *argv = argc ? sp_xmalloc(sizeof *argv * (size_t)argc) : NULL;
+  for (int i = 0; i < argc; i++) argv[i] = (BuiltinOperand){ av[i], comp_ntype(c, av[i]) };
+  SP_VEC_ENSURE(m->builtin, m->cbuiltin, m->nbuiltin + 1, 16);
+  m->builtin[m->nbuiltin] = (BuiltinResult){
+    nt_ref(nt, id, "receiver"), nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"),
+    argc, argv, sp_xstrdup(nt_str(nt, id, "name")), rt, results
+  };
+  m->builtin_at[id] = ++m->nbuiltin;
+}
+
+/* A source call may be re-entered under another name or a rewritten
+   argument list. A result belongs only to its recorded operands. */
+static const BuiltinResult *arm_results_for(Compiler *c, int id, const char *name) {
+  const struct CplanMemo *m = c->cplan_memo;
+  int at = m && id >= 0 && id < m->builtin_cap ? m->builtin_at[id] : 0;
+  if (!at || !name) return NULL;
+  const BuiltinResult *r = &m->builtin[at - 1];
+  const NodeTable *nt = c->nt;
+  if (r->recv != nt_ref(nt, id, "receiver") || r->args != nt_ref(nt, id, "arguments") ||
+      !sp_streq(name, r->name)) return NULL;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != r->argc) return NULL;
+  for (int i = 0; i < argc; i++)
+    if (av[i] != r->argv[i].node || comp_ntype(c, av[i]) != r->argv[i].type) return NULL;
+  return r;
+}
+
+/* Does the program give a class value the name through a method of its own on what every class value is an
+   object of: Object, Module, Class, Kernel or BasicObject (`class Object; private def top`)? Such a method answers
+   for a class value whatever the builtin tables hold (`Integer.send(:top)`). As the plan answers class-value call id
+   for the name: the version live where it runs. */
+static int cls_side_program_answers(Compiler *c, int id, const char *name) {
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    if (k >= 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
+/* The class side must actually answer the name. A builtin that ignores
+   its block can be tried blockless unless the program owns the name. */
+int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
+  if (!name) return 0;
+  int builtin = builtin_singleton("Object", name, BSG_ANY).any;
+  if (nt_ref(c->nt, id, "block") < 0)
+    return builtin || cls_side_program_answers(c, id, name);
+  return builtin && !object_method_reads_block(name) && !is_class_eval_family(name) &&
+         !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name);
+}
+
+TyKind cplan_class_arm_result(Compiler *c, int id) {
+  const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
+  if (!r || comp_ntype(c, r->recv) != TY_CLASS || nt_ref(c->nt, id, "block") >= 0) return TY_UNKNOWN;
+  return r->results.class_value;
+}
+
+TyKind cplan_splat_conversion(Compiler *c, int id) {
+  const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
+  if (!r || r->block != nt_ref(c->nt, id, "block") || r->rt != comp_ntype(c, r->recv)) return TY_UNKNOWN;
+  return r->results.conversion;
+}
+
+static TyKind builtin_result_for(Compiler *c, int id, const char *name, int omit_block) {
+  const BuiltinResult *r = arm_results_for(c, id, name);
+  if (!r) return TY_UNKNOWN;
+  TyKind rt = comp_ntype(c, r->recv);
+  int block = omit_block ? -1 : nt_ref(c->nt, id, "block");
+  if (r->rt == rt && r->block == block) return r->results.answer;
+  if (r->rt == rt && block < 0) return r->results.bare;
+  if (r->rt == TY_POLY && rt == TY_POLY_POLY_HASH && r->block == block) return r->results.hash;
+  return TY_UNKNOWN;
+}
+
+TyKind cplan_builtin_result(Compiler *c, int id) {
+  return builtin_result_for(c, id, view_call_name(c, id), 0);
+}
+
+TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm) {
+  const NodeTable *nt = c->nt;
+  TyKind bt = (c->poly_builtin_ty && id < c->node_cap && !count_arm && !omit_block)
+                ? c->poly_builtin_ty[id] : TY_UNKNOWN;
+  /* `to_s` / `inspect` answer a String on every builtin receiver, with or
+     without an argument (Integer#to_s(base)); the analysis types them by the
+     object protocol and never records the builtin answer. */
+  if (bt == TY_UNKNOWN && argc <= 1 && (is_text_conversion(name)))
+    bt = TY_STRING;
+  /* respond_to? is every value's: a class overriding it gets an arm, and
+     any other value the answer the program would give without the override */
+  if (bt == TY_UNKNOWN && argc >= 1 && argc <= 2 && is_respond_to_name(name)) bt = TY_BOOL;
+  if (bt == TY_UNKNOWN) bt = builtin_result_for(c, id, name, omit_block);
+  /* a then's answer is its block's value, the Array its tail is typed as
+     now, which the answer recorded for the arm may not be: under
+     --int-overflow=promote a dispatched call's Integer comes back boxed, and
+     a map of it builds a boxed Array (emit_tap_then_expr's slot is this) */
+  if (is_then_alias(name) && argc == 0 && ty_is_array(bt)) {
+    int blk = nt_ref(nt, id, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, bn = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    TyKind tt = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_UNKNOWN;
+    if (ty_is_array(tt)) bt = tt;
+  }
+  return bt;
 }
 
 /* See call_plan.h. */

@@ -1769,6 +1769,19 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
 static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
+/* A spread at a source site may still change its argument list.
+   Never use the original answer for another signature.
+   Keep the old query only for a shape the analysis could not record. */
+TyKind builtin_arm_result(Compiler *c, int id, int omit_block) {
+  TyKind t = omit_block ? TY_UNKNOWN : cplan_builtin_result(c, id);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = an_builtin_answer_form(c, id, omit_block);
+  if (omit_block && t == TY_UNKNOWN) t = an_builtin_answer_form(c, id, 0);
+  an_pure_read_end();
+  return t;
+}
+
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
@@ -1777,7 +1790,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   /* this may run inside another call's re-emission (an argument's call) */
   int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
   g_io_skip_reopen = 1; g_io_skip_node = id;
-  TyKind bt = an_builtin_answer(c, id);
+  TyKind bt = builtin_arm_result(c, id, 0);
   Repr cr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   int ct_h = cr.kind != RK_BOXED && nh;
@@ -2457,12 +2470,7 @@ static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *n
 typedef struct { TyKind ret, got; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
-  TyKind got = infer_type(c, id);
-  /* Class#freeze answers the class itself, an sp_Class (emit_class_call),
-     whatever the call's own type, the join with the program's own freeze,
-     says */
-  const char *pn = nt_str(c->nt, id, "name");
-  if (got != TY_UNKNOWN && pn && sp_streq(pn, "freeze") && nt_ref(c->nt, id, "arguments") < 0) got = TY_CLASS;
+  TyKind got = cplan_class_arm_result(c, id);
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && repr_opt_producer(c, id))) return;
   pr->got = got;
@@ -2491,18 +2499,6 @@ static int cls_value_answer_raises(const char *t) {
    is a raise, whose message the switch's own default already gives, where
    it would read an argument with a side effect a second time, or where its
    answer does not fit the slot the dispatch assigns. */
-/* Does the program give a class value the name through a method of its own on what every class value is an
-   object of: Object, Module, Class, Kernel or BasicObject (`class Object; private def top`)? Such a method answers
-   for a class value whatever the builtin tables hold (`Integer.send(:top)`). As the plan answers class-value call id
-   for the name: the version live where it runs. */
-static int cls_side_program_answers(Compiler *c, int id, const char *name) {
-  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
-  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
-    int k = comp_core_class(c, owners[i]);
-    if (k >= 0 && call_target(c, id, k, name, CT_METHODS, NULL) >= 0) return 1;
-  }
-  return 0;
-}
 /* Does an arm of boxed call id's dispatch read argument v from the temp the
    dispatch took it into, in Ruby's order, rather than emit it again? One
    that runs code does (it runs once, there), and so does a read a later
@@ -2521,21 +2517,9 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   int blk = nt_ref(nt, id, "block");
-  int cls_ignores_blk = blk >= 0 && name && !object_method_reads_block(name) &&
-                        !is_class_eval_family(name) && !is_define_method_name(name) &&
-                        !is_new_name(name) &&
-                        builtin_singleton("Object", name, BSG_ANY).any &&
-                        !cls_side_program_answers(c, id, name);
-  if (recv < 0 || !name || (blk >= 0 && !cls_ignores_blk)) return 0;
+  if (recv < 0 || !cplan_class_builtin_arm(c, id, name)) return 0;
   if (g_pd_skip == id || g_n_argov + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
-  /* only a name the class side answers (Class's and Module's instance
-     methods, Object's): for any other the switch's default raises, as
-     CRuby does. The probe below asks the emitters under the Class face,
-     and the Hash emitter answered `empty?` and `none?` on the class value
-     (its conversion of a Class is NULL, "empty"): `String.send(:empty?)`
-     was true where CRuby raises NoMethodError. */
-  if (!builtin_singleton("Object", name, BSG_ANY).any && !cls_side_program_answers(c, id, name)) return 0;
   for (int a = 0; a < argc; a++) {
     if (nt_kind(nt, argv[a]) == NK_SplatNode) return 0;
     if (poly_arm_reads_arg_temp(c, id, argv[a]) && repr_as_ty(c, argv[a]) != atmp_ty[a]) return 0;
@@ -10640,7 +10624,7 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      builtin. What the emission hoists is captured, for the arm. */
   BuiltinDefaultProbe pr = { name, argc, ret, bt, slot_o, 0, root_mi, 0 };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
-     emitters take the call without one (an_builtin_answer asks the same) */
+     emitters take the call without one (the plan records the same form) */
   int dblk = nt_ref(nt, id, "block");
   int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
@@ -10778,33 +10762,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                      !poly_arg_held_oint(c, argv[a], atmp_ty[a]))))
       return 0;
   }
-  TyKind bt = (c->poly_builtin_ty && id < c->node_cap && !g_arm.count_arm && !omit_block)
-                ? c->poly_builtin_ty[id] : TY_UNKNOWN;
-  /* `to_s` / `inspect` answer a String on every builtin receiver, with or
-     without an argument (Integer#to_s(base)); the analysis types them by the
-     object protocol and never records the builtin answer. */
-  if (bt == TY_UNKNOWN && argc <= 1 && (is_text_conversion(name)))
-    bt = TY_STRING;
-  /* respond_to? is every value's: a class overriding it gets an arm, and
-     any other value the answer the program would give without the override */
-  if (bt == TY_UNKNOWN && argc >= 1 && argc <= 2 && sp_streq(name, "respond_to?")) bt = TY_BOOL;
-  if (bt == TY_UNKNOWN && omit_block) {
-    int fb1 = nt_ref(nt, id, "block");
-    nt_node_set_ref((NodeTable *)nt, id, "block", -1);
-    bt = an_builtin_answer(c, id);
-    nt_node_set_ref((NodeTable *)nt, id, "block", fb1);
-  }
-  if (bt == TY_UNKNOWN) bt = an_builtin_answer(c, id);
-  /* a then's answer is its block's value, the Array its tail is typed as
-     now, which the answer recorded for the arm may not be: under
-     --int-overflow=promote a dispatched call's Integer comes back boxed, and
-     a map of it builds a boxed Array (emit_tap_then_expr's slot is this) */
-  if (is_then_alias(name) && argc == 0 && ty_is_array(bt)) {
-    int blk = nt_ref(nt, id, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, bn = 0;
-    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    TyKind tt = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_UNKNOWN;
-    if (ty_is_array(tt)) bt = tt;
-  }
+  TyKind bt = cplan_builtin_default(c, id, name, argc, omit_block, g_arm.count_arm);
+  if (bt == TY_UNKNOWN) bt = builtin_arm_result(c, id, omit_block);
   /* a reflective read of a String ivar beside a user arm
      answers the slot's box, a shared String's handle's, boxed as it is
      (its bytes boxed anew are another String) */
@@ -11356,7 +11315,6 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
    shared by every site that needs it, and written out only when the
    finished program calls it (pd_emit_used). The analysis types such a call
    boxed (an_bi_generic_splat). */
-#define BI_GENERIC_MAX 4
 static struct { char *name; int fn; } *bi_tab;
 static int bi_n, bi_cap;
 static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
@@ -11384,42 +11342,11 @@ static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf
 
 /* The generic entry of `name`, built from the arms the builtin surface
    writes for a boxed receiver: sp_pd_<fn>, or -1 when no count has one. */
-static int bi_generic_fn(Compiler *c, int id, const char *name) {
+static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
   for (int i = 0; i < bi_n; i++) if (sp_streq(bi_tab[i].name, name)) return bi_tab[i].fn;
-  NodeTable *nt = (NodeTable *)c->nt;
-  int lo = 0, hi = -1, most = -1;
-  if (!builtin_recv_arity_span(name, &lo, &hi)) { lo = 0; hi = BI_GENERIC_MAX; }
-  bop_generic_entry(name, &most);
-  int maxn = (hi < 0 || hi > BI_GENERIC_MAX) ? BI_GENERIC_MAX : hi;
-  /* the counts the table checked */
-  if (most >= 0 && most < maxn) maxn = most;
-  if (lo > maxn) return -1;
-  /* a call of its own: a boxed receiver and boxed arguments, bound to the
-     function's parameters, in the site's scope */
-  int call = nt_new_node(nt, "CallNode");
-  int self = nt_new_node(nt, "LocalVariableReadNode");
-  int el[BI_GENERIC_MAX], an[BI_GENERIC_MAX + 1];
-  for (int k = 0; k < BI_GENERIC_MAX; k++) {
-    el[k] = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, el[k], "name", "__spinel_bi_arg");
-  }
-  for (int n = 0; n <= BI_GENERIC_MAX; n++) {
-    an[n] = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, an[n], "arguments", el, n);
-  }
-  nt_node_set_str(nt, self, "name", "__spinel_bi_self");
-  nt_node_set_str(nt, call, "name", name);
-  nt_node_set_ref(nt, call, "receiver", self);
-  nt_node_set_ref(nt, call, "block", -1);
-  comp_grow_node_arrays(c);
-  int sc = c->nscope[id];
-  /* the parameters are no locals of the site's scope: a read the inference
-     asks answers boxed through the read's own narrowing */
-  comp_set_ntype(c, self, TY_POLY); comp_set_nilnarrow(c, self, TY_POLY); c->nscope[self] = sc; c->nscope[call] = sc;
-  for (int k = 0; k < BI_GENERIC_MAX; k++) {
-    comp_set_ntype(c, el[k], TY_POLY); comp_set_nilnarrow(c, el[k], TY_POLY); c->nscope[el[k]] = sc;
-  }
-  for (int n = 0; n <= BI_GENERIC_MAX; n++) c->nscope[an[n]] = sc;
+  int lo = entry.lo, hi = entry.hi, most = entry.most, maxn = entry.maxn;
+  int self = entry.self;
+  const int *el = entry.el;
   int tv = ++g_tmp, tr = ++g_tmp;
   RenPark rp = ren_park(0);
   Buf arms; memset(&arms, 0, sizeof arms);
@@ -11427,7 +11354,7 @@ static int bi_generic_fn(Compiler *c, int id, const char *name) {
   for (int n = lo; n <= maxn; n++) {
     int slot = g_n_argov;
     for (int k = 0; k < n; k++) view_bind(el[k], "_sp_bi_a[%d]", k);
-    nt_node_set_ref(nt, call, "arguments", n ? an[n] : -1);
+    int call = entry.call[n];
     int eatmp[BI_GENERIC_MAX];
     TyKind ety[BI_GENERIC_MAX];
     for (int k = 0; k < BI_GENERIC_MAX; k++) { eatmp[k] = tv; ety[k] = TY_POLY; }
@@ -11556,10 +11483,12 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
                                              int argc, const int *argv, const int *atmp,
                                              const TyKind *atmp_ty, TyKind ret, int tv, int tr,
                                              int label, Buf *b) {
-  (void)recv; (void)argv;
-  if (argc != 1 || !atmp || !atmp_ty || tr < 0 || !an_bi_generic_splat(c, id)) return 0;
+  (void)recv;
+  if (argc != 1 || !atmp || !atmp_ty || tr < 0 || !argv || nt_kind(c->nt, argv[0]) != NK_SplatNode) return 0;
   if (ret != TY_POLY || atmp_ty[0] != TY_POLY_ARRAY) return 0;
-  int fn = bi_generic_fn(c, id, name);
+  BuiltinEntry entry;
+  if (!cplan_builtin_entry(c, id, name, &entry)) return 0;
+  int fn = bi_generic_fn(c, name, entry);
   if (fn < 0) return 0;
   buf_printf(b, "%s _t%d = sp_pd_%s(_t%d, _t%d->len, _t%d->data); break;",
              label ? " default:" : "", tr, pd_fn_name(fn), tv, atmp[0], atmp[0]);
@@ -20069,9 +19998,7 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   int r = nt_ref(c->nt, id, "receiver");
   TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt) || repr_as_ty(c, id) != TY_POLY_ARRAY) return 0;
-  an_pure_read_begin();
-  TyKind t = infer_call(c, id);
-  an_pure_read_end();
+  TyKind t = cplan_splat_conversion(c, id);
   if (t == TY_UNKNOWN || ty_is_array(t)) return 0;
   const char *cn = c->classes[ty_object_class(rt)].name;
   int tr = ++g_tmp, tb = ++g_tmp, ta = ++g_tmp;
@@ -23340,7 +23267,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       /* The Hash's answer, where the call is typed boxed (the default arm of
          a dispatch a program class's own method opened, `l&.slice` beside a
          user `slice`): the Hash emitters answer their own type, boxed here */
-      TyKind hft = repr_of(c, id).kind == RK_BOXED ? an_builtin_answer(c, id) : TY_POLY;
+      TyKind hft = repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_POLY;
       int hbox = hft != TY_POLY && hft != TY_UNKNOWN && hft != TY_VOID;
       int sv_ppb = g_pp_hash_boxes; g_pp_hash_boxes = hbox;
       Buf hcb; memset(&hcb, 0, sizeof hcb);
@@ -27822,7 +27749,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     }
   }
   else {
-    t = an_builtin_answer(c, id);
+    t = builtin_arm_result(c, id, 0);
     int slot = view_bind_temp(recv, tb);
     int va = view_push_arm(id, g_prbd_skip, 1);
     int vw = !ty_is_untyped(t) ? view_push(c, id, t) : -1;
@@ -28633,7 +28560,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed */
-      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_builtin_answer(c, id) : TY_UNKNOWN;
+      TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? builtin_arm_result(c, id, 0) : TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);
         Buf nb; memset(&nb, 0, sizeof nb);

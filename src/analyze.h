@@ -1610,6 +1610,8 @@ void an_pure_read_begin(void);
 /* pin one node against infer_type recording its answer; returns the previous pin */
 int an_pin_node(int id);
 void an_pure_read_end(void);
+/* For a synthetic call not known to the arm pass. */
+TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block);
 
 /* String#lines' argument shapes besides none: (sep), (chomp: ...) and
    (sep, chomp: ...), sep a String -- what a boxed receiver takes the

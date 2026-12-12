@@ -19460,6 +19460,8 @@ int desugar_value_callable_forwards(Compiler *c) {
       ex = cv;
       c->uses_blk_conv = 1;
     }
+    /* (asked of the callable as written, ahead of the hoist's temp) */
+    int may_hash = !anon && ct == TY_POLY && psb_may_be_hash(c, ex);
     if (hoist)
       fwd_hoist_callable(c, id, blk, &ex, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
                          nil_hoist || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
@@ -19479,6 +19481,15 @@ int desugar_value_callable_forwards(Compiler *c) {
     }
     int proc_clone = anon ? -1 : nt_clone_subtree(nt, ex);  /* re-read the proc per element */
     if (!anon && proc_clone < 0) continue;
+    /* a boxed value a Hash literal reaches is called as Hash#to_proc's
+       lambda (__blk_conv), not as the Hash, which has no call */
+    if (may_hash) {
+      proc_clone = ast_call_args(nt, -1, "__blk_conv", &proc_clone, 1);
+      if (proc_clone < 0) continue;
+      nt_node_set_ref(nt, proc_clone, "block", -1);
+      nt_mark_builtin_call(nt, proc_clone);
+      nt_pass_flag_set(nt, proc_clone, NT_PF_DESUGAR_BUILTIN);
+    }
 
     /* The method's own block forwarded to select, filter, reject or to_h
        of a receiver not known to be a Hash: an Array's yields one value, a

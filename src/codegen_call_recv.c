@@ -1876,8 +1876,25 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tn, ta);
     buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
     buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? sp_PolyArray_get(_t%d, _t%d) :", tnorm, tnorm, tn, ta, tnorm);
-    if (argc == 2) {
+    if (argc == 2 && blk < 0) {
       buf_puts(b, " "); emit_boxed(c, argv[1], b); buf_puts(b, "; })");
+    }
+    else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      /* a proc handed in (`&b` holding one, or nil): called with the missing index, where a nil one leaves
+         the IndexError */
+      Buf pp; memset(&pp, 0, sizeof pp);
+      int pb = resolve_forwarded_block(c, blk);
+      const char *fwd = forwarded_real_proc(blk, pb);
+      if (pb >= 0) { if (!emit_forwarded_proc_arg(c, pb, &pp)) emit_proc_literal(c, pb, &pp); }
+      else buf_puts(&pp, fwd ? fwd : "NULL");
+      int tpa = ++g_tmp;
+      buf_printf(b, " ({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
+                    " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                    " (long long)_t%d, (long long)-_t%d, (long long)_t%d));"
+                    " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); }); })",
+                 tpa, pp.p ? pp.p : "NULL", tpa, tpa, ti, tn, tn, ti, ti, tpa);
+      free(pp.p);
     }
     else if (blk >= 0) {
       buf_puts(b, " ({ ");

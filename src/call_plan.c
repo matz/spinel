@@ -19972,7 +19972,10 @@ int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls) {
   int objk = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
   if (objk >= 0 && cplan_implied_target(c, blk, fe, objk, "to_proc", 0, &oml) >= 0) return BTP_CONVERTS;
   int none = ml.kind == ML_NONE && ml.why == MLW_RECORD && oml.kind == ML_NONE && oml.why == MLW_RECORD;
-  return none && !comp_subclass_answers(c, cls, "to_proc") ? BTP_NONE : BTP_UNKNOWN;
+  /* (nor where an instance of a subclass may answer: its to_proc, or its method_missing, which rules out none as a
+     program method_missing of cls's own does, ct_implied_at) */
+  return none && !comp_subclass_answers(c, cls, "to_proc") && !comp_subclass_answers(c, cls, METHOD_MISSING_NAME) ? BTP_NONE
+                                                                                                             : BTP_UNKNOWN;
 }
 int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   const NodeTable *nt = c->nt;

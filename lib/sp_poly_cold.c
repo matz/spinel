@@ -12617,7 +12617,7 @@ void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc) {
   if (pop && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return;
   if (strcmp(m, "shift") == 0 && v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id))
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 0)", (long long)argc));
-  if (strcmp(m, "insert") == 0 && (sp_rbval_is_string(v) || sp_poly_is_strbuf(v))) {
+  if (strcmp(m, "insert") == 0 && sp_rbval_is_string(v)) {
     if (argc != 2)
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 2)", (long long)argc));
     return;

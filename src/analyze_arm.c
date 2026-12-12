@@ -53,6 +53,135 @@ TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail) {
   return acc;
 }
 
+/* A block's value that cannot go back into a numeric seed's slot (#3220,
+   #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
+   (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by
+   the Array inject and the each.with_index one. */
+static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
+  return ty_is_numeric(acc_ty) && (br.kind == RK_BOXED || br.as_ty == TY_RATIONAL || br.as_ty == TY_COMPLEX || ty_is_object(br.as_ty));
+}
+
+/* The seed, result and parameter cell constrain the loop's accumulator.
+   Both the arm pass and a call under a view ask the same question. */
+FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et, int indexed) {
+  const NodeTable *nt = c->nt;
+  if (indexed) {
+    TyKind acc = init >= 0 ? repr_as_ty(c, init) : TY_UNKNOWN;
+    if (acc == TY_UNKNOWN) acc = et;
+    Repr br = repr_of(c, tail);
+    if (acc != br.as_ty && inject_value_leaves_seed_slot(acc, br)) acc = TY_POLY;
+    else if (ty_is_numeric(br.as_ty)) acc = ty_promote_numeric(acc, br.as_ty);
+    return (FoldSeed){ .acc = acc };
+  }
+  const char *p0_orig = block_param_name(c, block, 0);
+  /* Accumulator type comes from the seed init when provided, else from the element type. */
+  TyKind acc_ty = et;
+  int init_empty_arr = 0, init_empty_hash = 0;
+  if (init >= 0) {
+    TyKind it = repr_as_ty(c, init);
+    /* an empty array-literal seed accumulates a poly array (mirrors the
+       inference rule; the block decides the element mix) */
+    if (it == TY_UNKNOWN && nt_kind(nt, init) == NK_ArrayNode) {
+      int sen = 0; nt_arr(nt, init, "elements", &sen);
+      /* (or the Integer or Float Array the block's pushes give it,
+         reduce_empty_seed_kind) */
+      if (sen == 0) {
+        TyKind sk = reduce_empty_seed_kind(c, id);
+        it = ty_is_num_array(sk) ? sk : TY_POLY_ARRAY;
+        init_empty_arr = 1;
+      }
+    }
+    /* an empty `{}` seed accumulates a general (boxed key/value) hash so any
+       key type the block writes fits -- matches each_with_object({}) (#2958) */
+    else if (it == TY_UNKNOWN && nt_kind(nt, init) == NK_HashNode) {
+      int sen = 0; nt_arr(nt, init, "elements", &sen);
+      if (sen == 0) { it = TY_POLY_POLY_HASH; init_empty_hash = 1; }
+    }
+    if (it != TY_UNKNOWN) acc_ty = it;
+    /* a nil seed carries no accumulator type -- TY_NIL emits as `void` -- and
+       the fold really is "nothing yet, then whatever the block returns", so
+       accumulate boxed (#3356); a seed held as nil that is no written one
+       (an ivar nothing sets, a method answering nil) too */
+    if (nt_kind(nt, init) == NK_NilNode || repr_as_ty(c, init) == TY_NIL) acc_ty = TY_POLY;
+  }
+  /* An int seed folded over floats accumulates float (matches the reduce
+     return-type promotion in infer_type); keep the C accumulator type in step.
+     Only a numeric body promotes -- a poly body keeps the seed type until the bound body is known, and an
+     array accumulator never numeric-promotes (the pre-shadow body may have
+     typed `a << x` as an int shift). */
+  if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
+    Repr br = repr_of(c, tail);
+    TyKind bt = br.as_ty;
+    /* With no seed over an Array of one class, the accumulator starts as an
+       element: a block answering anything else rides boxed, as the
+       inference has it (infer_array_reduce), the first element boxed too. */
+    if (ty_is_object(et) && init < 0 && (br.kind == RK_BOXED || bt != et)) acc_ty = TY_POLY;
+    /* ...and so over an Array of numbers or Strings: a block answering a value of another kind (`r << x`, an
+       Array; `x.to_s` over Integers) has no place in the element's slot */
+    else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
+             bt != acc_ty)
+      acc_ty = TY_POLY;
+    else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
+    /* Folding a POLY element array: the block's value is boxed, and the
+       seed's slot cannot take it back -- a numeric seed would truncate
+       (#2982), an object or value-type seed cannot hold an sp_RbVal at all
+       (#2886, served by sp_user_binop_hook). Keep the accumulator boxed. */
+    else if (acc_ty != TY_POLY && init >= 0 && et == TY_POLY &&
+             (br.kind == RK_BOXED || ty_is_object(bt) || bt == TY_RATIONAL ||
+              bt == TY_COMPLEX || bt == TY_BIGINT))
+      acc_ty = TY_POLY;
+    /* Even over a concretely-typed (int/float) element array, a block whose
+       value is boxed (a Rational/Complex, or poly because a fold OPERAND is
+       poly -- a parameter called with Integer and Rational call sites), or
+       an object, cannot fold back into a scalar numeric accumulator slot --
+       keep the accumulator boxed (#3220, #3308). */
+    else if (acc_ty != TY_POLY && init >= 0 && inject_value_leaves_seed_slot(acc_ty, br))
+      acc_ty = TY_POLY;
+    /* With no seed the accumulator starts at the first element and kept that
+       type however the block answered. A body that is an UNRESOLVED call --
+       `inject(:nope)`, whose value is the NoMethodError raise -- answers the
+       boxed token, and assigning it into the scalar slot did not build
+       (#3831). Codegen runs after inference settles, so an unknown body type
+       here means genuinely unresolved, not not-yet-inferred. */
+    else if (acc_ty != TY_POLY && init < 0 && ty_is_numeric(acc_ty) &&
+             (br.kind == RK_BOXED || bt == TY_UNKNOWN))
+      acc_ty = TY_POLY;
+  }
+  /* A block that may answer nil leaves nil in the accumulator, which the
+     slot of a number, a Symbol or a boolean seed cannot hold: accumulate
+     boxed, as the inference types the fold (fold_block_may_answer_nil) */
+  if (init >= 0 && acc_ty != TY_POLY && fold_seed_slot_has_no_nil(acc_ty) && fold_block_may_answer_nil(c, block))
+    acc_ty = TY_POLY;
+  /* A seed of any kind (a hash, an array, an object, a String, a Symbol, ...)
+     whose block body evaluates to a boxed poly value
+     (e.g. a method returning poly because it is also folded in a poly context)
+     cannot take that value back into the concrete accumulator slot -- keep the
+     accumulator boxed (mirrors the inference widening, #3240). A body that just
+     returns the accumulator param (`h[x]=...; h`) keeps the seed's type. */
+  if (acc_ty != TY_POLY && init >= 0 &&
+      !reduce_tail_from_acc(c, tail, p0_orig, acc_ty) &&
+      repr_of(c, tail).kind == RK_BOXED)
+    acc_ty = TY_POLY;
+  int bacc = 0;
+  if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
+    Scope *hsc = comp_scope_of(c, block);
+    int hacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).handle;
+    bacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).kind == RK_BOXED &&
+           repr_as_ty(c, id) == TY_STRING;
+    if (!hacc && bacc) acc_ty = TY_POLY;
+  }
+  /* Not the seed's own kind for an accumulator a nested block captures boxed:
+     its cell is declared at the frame's top with the parameter's own type
+     (emit_cell_decl), and the fresh cell each turn and every read through it
+     have to agree with that, so it accumulates boxed */
+  {
+    Scope *csc = comp_scope_of(c, block);
+    LocalVar *cl0 = (csc && p0_orig) ? scope_local(csc, p0_orig) : NULL;
+    if (cl0 && cl0->is_cell && cl0->type == TY_POLY) acc_ty = TY_POLY;
+  }
+  return (FoldSeed){ acc_ty, init_empty_arr, init_empty_hash, bacc };
+}
+
 /* the iterations whose block codegen retypes per arm (codegen_iter.c,
    codegen_fold.c, codegen_call_object.c), and the parameter type each
    asks with: the box, the receiver's own kind, or a String */
@@ -83,16 +212,25 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
 
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {
   for (int i = 0; i < c->narm_facts; i++)
-    if (c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
+    if (!c->arm_facts[i].fold && c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
+  return NULL;
+}
+
+const ArmFact *fold_fact_find(const Compiler *c, int block, const FoldBinding *b) {
+  for (int i = 0; i < c->narm_facts; i++) {
+    const ArmFact *f = &c->arm_facts[i];
+    if (f->fold && f->block == block && f->kind == b->type[0] &&
+        f->second == b->type[1] && f->third == b->type[2]) return f;
+  }
   return NULL;
 }
 
 /* the fact for (block, kind), or with `extra` >= 0 the one for that node
    typed after the body (a `map(&:sym)` pair's call), keyed by -2 - extra */
-static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int extra) {
+static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int extra, const FoldBinding *fold) {
   const NodeTable *nt = c->nt;
   int key = extra >= 0 ? -2 - extra : block;
-  if (arm_fact_find(c, key, kind)) return;
+  if (fold ? fold_fact_find(c, key, fold) : arm_fact_find(c, key, kind)) return;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   int *nodes = NULL, len = 0, cap = 0;
@@ -128,9 +266,23 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     rsaved[i] = n < c->node_cap ? c->bop_inf[n] : NULL;
   }
   if (lv) lv_set_storage_type(lv, kind);
-  for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
+  if (fold) {
+    for (int i = 0; i < 3; i++)
+      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->type[i]);
+    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  }
+  else for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
   if (extra >= 0) infer_type(c, extra);
   for (int i = 0; i < len; i++) types[i] = comp_ntype_settled(c, nodes[i]);
+  ArmFact fact = { .block = key, .kind = kind, .n = len, .nodes = nodes, .types = types };
+  if (fold) {
+    fact.fold = 1;
+    fact.second = fold->type[1];
+    fact.third = fold->type[2];
+    fact.accumulator = bn ? fold_accumulator_after_body(c, kind, bb[bn - 1]) : kind;
+    for (int i = 2; i >= 0; i--)
+      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->saved[i]);
+  }
   if (lv) lv_set_storage_type(lv, lsaved);
   for (int i = 0; i < len; i++) if (nodes[i] < c->node_cap) comp_set_ntype(c, nodes[i], saved[i]);
   for (int i = 0; i < blen; i++) if (bnodes[i] < c->node_cap) comp_set_ntype(c, bnodes[i], bsaved[i]);
@@ -146,10 +298,40 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   free(usaved);
   free(saved); free(bsaved); free(bnodes);
   SP_VEC_ENSURE(c->arm_facts, c->carm_facts, c->narm_facts + 1, 16);
-  c->arm_facts[c->narm_facts++] = (ArmFact){ key, kind, len, nodes, types };
+  c->arm_facts[c->narm_facts++] = fact;
 }
 static void arm_record(Compiler *c, int block, LocalVar *lv, TyKind kind) {
-  arm_record_x(c, block, lv, kind, -1);
+  arm_record_x(c, block, lv, kind, -1, NULL);
+}
+
+/* Only a different binding needs a second set of node types. A probe
+   that widens the accumulator needs the body under the wider type too. */
+static void record_fold(Compiler *c, int id, int block, int recv) {
+  const NodeTable *nt = c->nt;
+  int arr = nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0
+            ? an_indexed_each_source(nt, recv) : -1;
+  int indexed = arr >= 0;
+  Repr rr = repr_of(c, indexed ? arr : recv);
+  if (!ty_is_array(rr.as_ty) && (indexed || (rr.as_ty != TY_RANGE && !ty_is_ptr_array(rr.as_ty)))) return;
+  TyKind elem = rr.as_ty == TY_RANGE ? TY_INT : rr.elem;
+  if (!indexed && elem == TY_POLY && comp_is_nested_int_array_literal(c, recv)) elem = TY_INT_ARRAY;
+  int body = nt_ref(nt, block, "body"), bn = 0, argc = 0;
+  const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (!bn) return;
+  const int *args = nt_call_args(nt, id, &argc);
+  int init = argc ? args[0] : -1;
+  TyKind acc = fold_seed(c, id, block, init, bb[bn - 1], elem, indexed).acc;
+  FoldBinding b = fold_binding(c, block, acc, elem, indexed);
+  if (b.changed) arm_record_x(c, block, NULL, acc, -1, &b);
+  if ((!indexed && init >= 0 && ty_is_array(acc) && acc != TY_POLY_ARRAY) ||
+      (g_promote_mode && ty_is_numeric(acc) && acc != TY_BIGINT)) {
+    const ArmFact *f = b.changed ? fold_fact_find(c, block, &b) : NULL;
+    TyKind next = f ? f->accumulator : fold_accumulator_after_body(c, acc, bb[bn - 1]);
+    if (next != acc) {
+      b = fold_binding(c, block, next, elem, indexed);
+      if (b.changed) arm_record_x(c, block, NULL, next, -1, &b);
+    }
+  }
 }
 
 void an_arm_facts(Compiler *c) {
@@ -159,6 +341,7 @@ void an_arm_facts(Compiler *c) {
     int block = nt_ref(nt, id, "block");
     int r = nt_ref(nt, id, "receiver");
     if (!nm || block < 0 || r < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
+    if (is_reduce_alias(nm)) { record_fold(c, id, block, r); continue; }
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;
     /* then / yield_self (codegen_call_object.c): the parameter typed by the
@@ -181,7 +364,7 @@ void an_arm_facts(Compiler *c) {
     if (kinds & AK_POLY) {
       arm_record(c, block, lv, TY_POLY);
       int pair = nt_ref(nt, block, "sym_proc_pair");
-      if (pair >= 0) arm_record_x(c, block, lv, TY_POLY, pair);
+      if (pair >= 0) arm_record_x(c, block, lv, TY_POLY, pair, NULL);
     }
     /* the receiver's own kind; a boxed one's arm is the boxed Array's */
     if ((kinds & AK_RECV) && rt != TY_UNKNOWN) arm_record(c, block, lv, rt == TY_POLY ? TY_POLY_ARRAY : rt);

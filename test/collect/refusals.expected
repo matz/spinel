@@ -2256,6 +2256,12 @@ spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [promote] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/lazy_chain_forced_by_unfused_call.rb [default] rc=1
+spinel: test/reject/lazy_chain_forced_by_unfused_call.rb:5: unsupported a lazy chain forced by `each_slice` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/lazy_chain_forced_by_unfused_call.rb [promote] rc=1
+spinel: test/reject/lazy_chain_forced_by_unfused_call.rb:5: unsupported a lazy chain forced by `each_slice` (an Enumerator::Lazy is fused into the call that forces it: first, to_a, force, or each { } or each_with_index { } after a stage such as map or select): node N (CallNode `each_slice`) recv=CallNode/ty0 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
 == test/reject/lazy_chain_in_global.rb [default] rc=1
 spinel: test/reject/lazy_chain_in_global.rb:3: unsupported a lazy chain held in an instance, class or global variable or a constant (an Enumerator::Lazy is fused into the call that forces it; keep the chain in a local or force it where it is built): node N (CallNode `lazy`) recv=ArrayNode/ty18 argc=0
 spinel: 1 refusal, nothing written

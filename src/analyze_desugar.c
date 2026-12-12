@@ -15486,6 +15486,40 @@ static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr, const
   }
   return 0;
 }
+/* Does a class below the receiver's (an object typed as its class, which may
+   hold an instance of one) answer `name` otherwise than the receiver's own
+   class: another method, a generated accessor where it has a method or none,
+   or an accessor of another class? The op-assign is then the two calls, which
+   dispatch on the class the object is, where the store went to the receiver
+   class's member (or raised NoMethodError for a subclass's accessor). */
+static int cow_half_differs_below(Compiler *c, int id, int recv, const char *name) {
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return 0;
+  int cid = ty_object_class(rt);
+  MethodLookup bl = { .def_class = -1, .kind = ML_NONE };
+  int bm = call_target(c, id, cid, name, 0, &bl);
+  /* (the class answers it: a method, a generated accessor of its chain, or
+     a Struct member, whose reader stands for its writer too) */
+  char wb[256];
+  int setter = setter_base_name(name, wb, sizeof wb), rec = 0;
+  for (int a = cid; a >= 0 && !rec; a = c->classes[a].parent) rec = c->classes[a].is_struct;
+  int base_answers = bm >= 0 || bl.kind != ML_NONE || call_attr_target(c, id, cid, name, CT_ATTR, NULL) ||
+                     (setter && (call_attr_target(c, id, cid, wb, CT_ATTR | CT_WRITER, NULL) ||
+                                 (rec && call_attr_target(c, id, cid, wb, CT_ATTR, NULL))));
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == cid || !is_descendant(c, k, cid)) continue;
+    MethodLookup kl = { .def_class = -1, .kind = ML_NONE };
+    int km = call_target(c, id, k, name, 0, &kl);
+    /* (a method of its own, defined off the class's chain; or an accessor
+       or method where the class has none. An accessor re-declared below one
+       the class has, also one made a method over a Struct member, keeps the
+       class's store) */
+    int own = km >= 0 && km != bm && !scope_of_accessor(&c->scopes[km]) && kl.def_class >= 0 && kl.def_class != cid &&
+              !is_descendant(c, cid, kl.def_class);
+    if (own || (!base_answers && (km >= 0 || kl.kind == ML_ATTR))) return 1;
+  }
+  return 0;
+}
 /* A receiver node an op-assign's lowering made (a read of its temp, a copy):
    the class facts are the original receiver's (desugar_missing_method_calls) */
 static void cow_fact_like(NodeTable *nt, int node, int recv) {
@@ -15520,6 +15554,12 @@ int desugar_call_op_write(Compiler *c, int settled) {
     if (rk == NK_NONE) continue;
     int simple = rk == NK_LocalVariableReadNode || rk == NK_SelfNode ||
                  rk == NK_InstanceVariableReadNode || rk == NK_ConstantReadNode;
+    /* defined?(w.n += 1) is "assignment": as the writer call it read
+       "method", also where a class defines `def n=`. Nothing runs under it,
+       so the op-assign stays as written. desugar_defined_method_call has
+       looked through any parentheses around it, so the defined? names it
+       as its value. */
+    if (defined_operand(nt, id)) continue;
     free(wname);
     wname = setter_name_of(attr);
     int has_def_writer = 0;
@@ -15528,6 +15568,9 @@ int desugar_call_op_write(Compiler *c, int settled) {
     free(aname);
     aname = name_dup(attr);
     int via_mm = cow_reaches_mm(c, id, recv, attr, wname);
+    if (!has_def_writer &&
+        (cow_half_differs_below(c, id, recv, attr) || cow_half_differs_below(c, id, recv, wname)))
+      has_def_writer = 1;
     if (via_mm) {
       /* (under defined? the op-assign stays as written: "assignment") */
       int under_defined = 0;
@@ -15558,10 +15601,6 @@ int desugar_call_op_write(Compiler *c, int settled) {
         if (c->classes[k].is_native_class && comp_native_method_find(c, k, attr, 0, 0) >= 0 &&
             comp_native_method_find(c, k, wname, 1, 0) >= 0) boxed_native = 1;
     if (!has_def_writer) {
-      /* defined?(w.n += 1) is "assignment": as the writer call it read "method".
-         desugar_defined_method_call has looked through any parentheses
-         around it, so the defined? names it as its value. */
-      if (defined_operand(nt, id)) continue;
       if (!boxed_native && !no_store && !is_pow_op(op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
@@ -15712,8 +15751,11 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
       int rm = nk >= 0 ? comp_native_method_find(c, nk, attr, 0, 0) : -1;
       int wm = nk >= 0 ? comp_native_method_find(c, nk, wname, 1, 0) : -1;
       native_pair = rm >= 0 && wm >= 0 && (c->native_methods[wm].share & NSH_KEEPS);
-      /* (or a class with a method_missing that misses a half: the two calls reach it) */
-      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname)) continue;
+      /* (or a class with a method_missing that misses a half: the two calls
+         reach it; or a class below that answers a half otherwise: the two
+         calls dispatch on the class the object is) */
+      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname) &&
+          !cow_half_differs_below(c, id, recv, attr) && !cow_half_differs_below(c, id, recv, wname)) continue;
       if (!native_pair) {
         int under_defined = 0;
         NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) under_defined = 1;

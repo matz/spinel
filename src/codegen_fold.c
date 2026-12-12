@@ -14225,7 +14225,8 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
                            ret, ret, ret_h, rtmp, b);
   }
   buf_printf(b, " default: _t%d = ", rtmp);
-  if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text_h(c, reader_ty, reader_h, reader, b);
+  if (ret == TY_POLY && reader_oint) buf_printf(b, "%s(%s)", oint_box(reader_ty), reader);
+  else if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text_h(c, reader_ty, reader_h, reader, b);
   else if (ret == TY_STRING && !ret_h && reader_h) str_read_handle(b, reader);
   else if (g_disp_ro && !reader_oint) buf_printf(b, "%s(%s)", oint_of(ret), reader);
   else buf_puts(b, reader);

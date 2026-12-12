@@ -14287,11 +14287,13 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         else buf_printf(&ovs, "_t%d", ovt);
         Buf ovr; memset(&ovr, 0, sizeof ovr);
         /* a field with a nil bit is read with it where the call's
-           consumer wants the oint, as below */
+           consumer wants the oint, as below, or the call answers a box
+           (its default arm boxes the nil) */
         int ovk = rdc >= 0 ? rdc : cid;
         char ovivn[300]; snprintf(ovivn, sizeof ovivn, "@%s", rn2);
         int oviv = comp_ivar_index(&c->classes[ovk], ovivn);
-        int ov_oint = oviv >= 0 && repr_opt_producer(c, id) && ivar_has_nilbit(c, ovk, oviv);
+        int ov_oint = oviv >= 0 && oint_kind(ovty) && (repr_opt_producer(c, id) || repr_as_ty(c, id) == TY_POLY) &&
+                      ivar_has_nilbit(c, ovk, oviv);
         if (ov_oint) {
           char objp[320], bit[400];
           snprintf(objp, sizeof objp, "(%s)->", ovs.p);

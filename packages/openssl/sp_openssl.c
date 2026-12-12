@@ -337,11 +337,19 @@ sp_int sp_openssl_fixed_length_secure_compare(const char *a, const char *b) {
 #define SP_SSL_BUF 65536
 
 typedef struct {
-  SSL     *ssl;
-  SSL_CTX *ctx;
-  int      fd;
-  int      in_use;        /* 0 free, 2 claimed and being filled, 1 live */
-  int      nonblock;      /* O_NONBLOCK armed by the first non-blocking read */
+  SSL                 *ssl;
+  SSL_CTX             *ctx;
+  int                  fd;
+  int                  in_use;        /* 0 free, 2 claimed and being filled, 1 live */
+  int                  nonblock;      /* O_NONBLOCK armed by the first non-blocking read */
+  const unsigned char *alpn_in;       /* client ALPN wire list, live only inside callback */
+  unsigned int         alpn_in_len;
+  unsigned char        alpn_selected[256];
+  unsigned int         alpn_selected_len;
+  int                  alpn_status;   /* 0 selected, 1 fatal alert */
+  int                  in_handshake;  /* > 0 while SSL_do_handshake is active on this slot */
+  int                  close_deferred;/* 1 when close/discard was called during in_handshake */
+  sp_exc_guard_state   alpn_exit;     /* non-local exit captured across OpenSSL frames */
 } sp_ssl_conn;
 
 static sp_ssl_conn sp_ssl_tab[SP_SSL_MAX];
@@ -406,6 +414,13 @@ static void sp_ssl_vacate(sp_ssl_conn *c) {
   c->ctx = NULL;
   c->fd = -1;
   c->nonblock = 0;
+  c->alpn_in = NULL;
+  c->alpn_in_len = 0;
+  c->alpn_selected_len = 0;
+  c->alpn_status = 1;
+  c->in_handshake = 0;
+  c->close_deferred = 0;
+  memset(&c->alpn_exit, 0, sizeof c->alpn_exit);
   SP_ATOMIC_STORE(&c->in_use, 0, __ATOMIC_RELEASE);
 }
 
@@ -913,12 +928,21 @@ static X509_STORE *sp_ssl_default_store(void) { return NULL; }
 
 static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                         sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                        sp_int min, sp_int max) {
+                        sp_int min, sp_int max, const char *alpn_protos) {
   sp_ssl_errbuf[0] = 0;
 
   SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
   if (!ctx) { sp_ssl_note("SSL_CTX_new"); return -1; }
   if (!sp_ssl_bounds(ctx, min, max)) { SSL_CTX_free(ctx); return -1; }
+  size_t alpn_len = alpn_protos ? sp_str_byte_len(alpn_protos) : 0;
+  if (alpn_len > 0) {
+    if (alpn_len > UINT_MAX ||
+        SSL_CTX_set_alpn_protos(ctx, (const unsigned char *)alpn_protos, (unsigned int)alpn_len) != 0) {
+      sp_ssl_note("SSL_CTX_set_alpn_protos");
+      SSL_CTX_free(ctx);
+      return -1;
+    }
+  }
   /* A write that had to wait is retried from Ruby with the same bytes, and
      nothing promises they are at the same address; OpenSSL refuses a retry
      from a moved buffer unless this is set. */
@@ -1010,6 +1034,13 @@ static int sp_ssl_setup(sp_int fd, const char *sni, const char *verify_host, sp_
   sp_ssl_tab[i].ctx = ctx;
   sp_ssl_tab[i].fd  = (int)fd;
   sp_ssl_tab[i].nonblock = 0;
+  sp_ssl_tab[i].alpn_in = NULL;
+  sp_ssl_tab[i].alpn_in_len = 0;
+  sp_ssl_tab[i].alpn_selected_len = 0;
+  sp_ssl_tab[i].alpn_status = 1;
+  sp_ssl_tab[i].in_handshake = 0;
+  sp_ssl_tab[i].close_deferred = 0;
+  memset(&sp_ssl_tab[i].alpn_exit, 0, sizeof sp_ssl_tab[i].alpn_exit);
   SP_ATOMIC_STORE(&sp_ssl_tab[i].in_use, 1, __ATOMIC_RELEASE);
   return i;
 }
@@ -1031,17 +1062,55 @@ sp_int sp_ssl_want(void) { return sp_ssl_want_state; }
    and a caller waiting on the wrong one waits forever. The same step drives
    a client's handshake and a server's: the connection was set up as one or
    the other. */
-static void sp_ssl_handshake_step(sp_ssl_conn *c) {
+/* Finish a callback-capable OpenSSL call (SSL_do_handshake, SSL_read,
+   SSL_write): reset sp_ssl_want_state (a callback may have made non-blocking
+   calls on another SSLSocket), replay any non-local Ruby exit captured across
+   OpenSSL frames, and complete any deferred close/discard. Returns 1 when the
+   slot was released via deferred close (caller must not touch c again), 0
+   otherwise. */
+static int sp_ssl_cb_leave(sp_ssl_conn *c) {
+  c->in_handshake--;
+  sp_ssl_want_state = 0;
+  if (c->alpn_exit.has_exit) {
+    sp_exc_guard_state ex = c->alpn_exit;
+    sp_ssl_release((int)(c - sp_ssl_tab));
+    ERR_clear_error();
+    sp_ssl_want_state = 4;
+    sp_ssl_note("TLS handshake aborted");
+    sp_exc_replay(&ex);
+  }
+  if (c->close_deferred) {
+    sp_ssl_release((int)(c - sp_ssl_tab));
+    ERR_clear_error();
+    sp_ssl_want_state = 4;
+    sp_ssl_note("closed TLS connection");
+    return 1;
+  }
+  return 0;
+}
+
+/* Returns 1 if the slot was released via a deferred close during the handshake
+   (caller must not reuse slot index i), 0 otherwise. */
+static int sp_ssl_handshake_step(sp_ssl_conn *c) {
+  if (c->in_handshake) {
+    sp_ssl_want_state = 4;
+    sp_ssl_note("re-entrant TLS handshake");
+    return 0;
+  }
   sp_ssl_errbuf[0] = 0;
   sp_ssl_want_state = 0;
+  c->alpn_exit.has_exit = 0;
+  c->in_handshake++;
   int r = SSL_do_handshake(c->ssl);
-  if (r == 1) return;
+  if (sp_ssl_cb_leave(c)) return 1;
+  if (r == 1) return 0;
   switch (SSL_get_error(c->ssl, r)) {
     case SSL_ERROR_WANT_READ:  sp_ssl_want_state = 1; break;
     case SSL_ERROR_WANT_WRITE: sp_ssl_want_state = 2; break;
     default:                   sp_ssl_want_state = 4;
                                sp_ssl_note("TLS handshake failed"); break;
   }
+  return 0;
 }
 
 /* Begin a client connection without waiting for the handshake to finish.
@@ -1075,12 +1144,12 @@ static void sp_ssl_io_want(sp_ssl_conn *c, int ret, const char *what) {
 
 sp_int sp_ssl_connect_nb(sp_int fd, const char *sni, const char *verify_host, sp_int verify, sp_int verify_hostname,
                          sp_RbVal cert_store, const char *chain, const char *curve, const char *priv,
-                         sp_int min, sp_int max) {
-  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max);
+                         sp_int min, sp_int max, const char *alpn_protos) {
+  int i = sp_ssl_setup(fd, sni, verify_host, verify, verify_hostname, cert_store, chain, curve, priv, min, max, alpn_protos);
   if (i < 0) { sp_ssl_want_state = 4; return -1; }
   sp_ssl_conn *c = &sp_ssl_tab[i];
   sp_ssl_arm_nonblock(c);
-  sp_ssl_handshake_step(c);
+  if (sp_ssl_handshake_step(c)) return -1;
   return i;
 }
 
@@ -1100,7 +1169,11 @@ sp_int sp_ssl_handshake_cont(sp_int h) {
 const char *sp_ssl_read_nb(sp_int h, sp_int maxlen) {
   sp_ssl_conn *c = sp_ssl_at(h);
   sp_ssl_want_state = 0;
-  if (!c) { sp_ssl_want_state = 4; sp_ssl_note("closed TLS connection"); return sp_str_dup_external(""); }
+  if (!c || c->in_handshake || c->close_deferred) {
+    sp_ssl_want_state = 4;
+    sp_ssl_note(c && c->in_handshake ? "TLS handshake in progress" : "closed TLS connection");
+    return sp_str_dup_external("");
+  }
   if (!sp_ssl_rdbuf && !(sp_ssl_rdbuf = (char *)malloc(SP_SSL_BUF))) {
     sp_ssl_want_state = 4;
     return sp_str_dup_external("");
@@ -1115,7 +1188,10 @@ const char *sp_ssl_read_nb(sp_int h, sp_int maxlen) {
   /* Bytes already decrypted answer immediately: the descriptor can be quiet
      while a whole record sits in the record layer, so asking the fd first
      would park a caller that already has data. */
+  c->alpn_exit.has_exit = 0;
+  c->in_handshake++;
   int n = SSL_read(c->ssl, sp_ssl_rdbuf, (int)maxlen);
+  if (sp_ssl_cb_leave(c)) return sp_str_dup_external("");
   if (n > 0) {
     char *out = sp_str_alloc((size_t)n);
     memcpy(out, sp_ssl_rdbuf, (size_t)n);
@@ -1136,13 +1212,21 @@ const char *sp_ssl_read_nb(sp_int h, sp_int maxlen) {
    renegotiation -- and a caller waiting on the wrong direction waits forever.
    Answers the byte count, or 0 with the reason set. */
 sp_int sp_ssl_write_nb(sp_int h, const char *data, sp_int n) {
+  SP_GC_ROOT_STR(data);
   sp_ssl_conn *c = sp_ssl_at(h);
   sp_ssl_want_state = 0;
-  if (!c) { sp_ssl_want_state = 4; sp_ssl_note("closed TLS connection"); return 0; }
+  if (!c || c->in_handshake || c->close_deferred) {
+    sp_ssl_want_state = 4;
+    sp_ssl_note(c && c->in_handshake ? "TLS handshake in progress" : "closed TLS connection");
+    return 0;
+  }
   if (n <= 0) return 0;
   sp_ssl_arm_nonblock(c);
   sp_ssl_errbuf[0] = 0;
+  c->alpn_exit.has_exit = 0;
+  c->in_handshake++;
   int w = SSL_write(c->ssl, data, (int)n);
+  if (sp_ssl_cb_leave(c)) return 0;
   if (w > 0) return w;
   sp_ssl_io_want(c, w, "SSL_write");
   return 0;
@@ -1241,6 +1325,10 @@ const char *sp_ssl_cipher(sp_int h) {
 sp_int sp_ssl_close(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);
   if (!c) return -1;
+  if (c->in_handshake) {
+    c->close_deferred = 1;
+    return 0;
+  }
   SSL_shutdown(c->ssl);
   SSL_free(c->ssl);
   SSL_CTX_free(c->ctx);
@@ -1253,7 +1341,12 @@ sp_int sp_ssl_close(sp_int h) {
    to close. The error queue goes with it, so the next call's reason is its
    own. */
 sp_int sp_ssl_discard(sp_int h) {
-  if (!sp_ssl_at(h)) return -1;
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c) return -1;
+  if (c->in_handshake) {
+    c->close_deferred = 1;
+    return 0;
+  }
   sp_ssl_release((int)h);
   ERR_clear_error();
   return 0;
@@ -3374,8 +3467,93 @@ static SSL_CTX *sp_ssl_server_ctx(const char *chain, const char *curve, const ch
    for a client certificate and validates one against `cert_store`, which
    is empty when the context has none, as CRuby's is. `min` and `max` are
    the context's protocol bounds, as for a client (sp_ssl_bounds). */
+/* ---- ALPN ---- */
+
+/* Single Ruby entry point installed lazily when SSLContext#alpn_select_cb= is
+   set. Called during SSL_do_handshake with (token, slot); Ruby reads the
+   client's offered wire list via sp_ssl_alpn_offered(slot) and writes back
+   the chosen name via sp_ssl_alpn_select(slot, name). Exceptions are caught
+   in Ruby and re-raised after SSL_do_handshake returns so longjmp never
+   unwinds OpenSSL frames. */
+static void (*sp_ssl_alpn_dispatcher)(int64_t, int64_t);
+
+void sp_ssl_set_alpn_dispatcher(void (*f)(int64_t, int64_t)) {
+  SP_ATOMIC_STORE(&sp_ssl_alpn_dispatcher, f, __ATOMIC_RELEASE);
+}
+
+typedef struct {
+  void (*fn)(int64_t, int64_t);
+  int64_t token;
+  int64_t slot;
+} sp_ssl_alpn_call_arg;
+
+static void sp_ssl_alpn_call_trampoline(void *p) {
+  sp_ssl_alpn_call_arg *a = (sp_ssl_alpn_call_arg *)p;
+  a->fn(a->token, a->slot);
+}
+
+static int sp_ssl_alpn_select_cb(SSL *ssl,
+                                 const unsigned char **out, unsigned char *outlen,
+                                 const unsigned char *in, unsigned int inlen,
+                                 void *arg) {
+  sp_ssl_conn *c = (sp_ssl_conn *)SSL_get_app_data(ssl);
+  int64_t token = (int64_t)(intptr_t)arg;
+  void (*dispatcher)(int64_t, int64_t) = SP_ATOMIC_LOAD(&sp_ssl_alpn_dispatcher, __ATOMIC_ACQUIRE);
+  if (!c || !dispatcher) return SSL_TLSEXT_ERR_ALERT_FATAL;
+  c->alpn_in = in;
+  c->alpn_in_len = inlen;
+  c->alpn_selected_len = 0;
+  c->alpn_status = 1;
+  sp_ssl_alpn_call_arg call = { dispatcher, token, (int64_t)(c - sp_ssl_tab) };
+  int exited = sp_exc_call_guarded(sp_ssl_alpn_call_trampoline, &call, &c->alpn_exit);
+  c->alpn_in = NULL;
+  c->alpn_in_len = 0;
+  if (exited || c->close_deferred) return SSL_TLSEXT_ERR_ALERT_FATAL;
+  if (c->alpn_status == 0 && c->alpn_selected_len > 0 && c->alpn_selected_len <= 255) {
+    *out = c->alpn_selected;
+    *outlen = (unsigned char)c->alpn_selected_len;
+    return SSL_TLSEXT_ERR_OK;
+  }
+  return SSL_TLSEXT_ERR_ALERT_FATAL;
+}
+
+const char *sp_ssl_alpn_offered(sp_int h) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || !c->alpn_in || c->alpn_in_len == 0 || c->alpn_in_len > (unsigned int)INT_MAX) {
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  sp_ffi_bin_len = (int)c->alpn_in_len;
+  return (const char *)c->alpn_in;
+}
+
+sp_int sp_ssl_alpn_select(sp_int h, const char *proto) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  if (!c || c->close_deferred || !proto) return 0;
+  size_t n = sp_str_byte_len(proto);
+  if (n == 0 || n > 255) return 0;
+  memcpy(c->alpn_selected, proto, n);
+  c->alpn_selected_len = (unsigned int)n;
+  c->alpn_status = 0;
+  return 1;
+}
+
+const char *sp_ssl_alpn_protocol(sp_int h) {
+  sp_ssl_conn *c = sp_ssl_at(h);
+  const unsigned char *data = NULL;
+  unsigned int len = 0;
+  if (!c) { sp_ffi_bin_len = 0; return ""; }
+  SSL_get0_alpn_selected(c->ssl, &data, &len);
+  if (!data || len == 0 || len > (unsigned int)INT_MAX) {
+    sp_ffi_bin_len = 0;
+    return "";
+  }
+  sp_ffi_bin_len = (int)len;
+  return (const char *)data;
+}
+
 sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const char *priv,
-                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max) {
+                        sp_int verify, sp_RbVal cert_store, sp_int min, sp_int max, sp_int alpn_token) {
   SSL_CTX *ctx;
   SSL *ssl;
   int i;
@@ -3388,6 +3566,9 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   if (cert_store.tag != SP_TAG_NIL) {
     sp_X509_Store *store = (sp_X509_Store *)cert_store.v.p;
     if (store && store->store) SSL_CTX_set1_cert_store(ctx, store->store);
+  }
+  if (alpn_token > 0) {
+    SSL_CTX_set_alpn_select_cb(ctx, sp_ssl_alpn_select_cb, (void *)(intptr_t)alpn_token);
   }
   if (!(ssl = SSL_new(ctx))) { sp_ssl_note("SSL_new"); SSL_CTX_free(ctx); return -1; }
   SSL_set_accept_state(ssl);
@@ -3407,9 +3588,17 @@ sp_int sp_ssl_accept_nb(sp_int fd, const char *chain, const char *curve, const c
   c->ctx = ctx;
   c->fd  = (int)fd;
   c->nonblock = 0;
+  c->alpn_in = NULL;
+  c->alpn_in_len = 0;
+  c->alpn_selected_len = 0;
+  c->alpn_status = 1;
+  c->in_handshake = 0;
+  c->close_deferred = 0;
+  memset(&c->alpn_exit, 0, sizeof c->alpn_exit);
+  SSL_set_app_data(ssl, c);
   sp_ssl_arm_nonblock(c);
   SP_ATOMIC_STORE(&c->in_use, 1, __ATOMIC_RELEASE);
-  sp_ssl_handshake_step(c);
+  if (sp_ssl_handshake_step(c)) return -1;
   return i;
 }
 

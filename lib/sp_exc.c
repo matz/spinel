@@ -2315,6 +2315,65 @@ int sp_exc_protect(void (*fn)(void *), void *ctx) {
   sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
   return 1;
 }
+int sp_exc_call_guarded(void (*fn)(void *), void *ctx, sp_exc_guard_state *out) {
+  memset(out, 0, sizeof *out);
+  if (SP_UNLIKELY(sp_exc_top >= SP_EXC_STACK_MAX)) {
+    out->has_exit = 1;
+    out->stack_overflow = 1;
+    return 1;
+  }
+  int catch_top = sp_catch_top, brk_top = sp_brk_top;
+  sp_proc_home *ret_head = sp_proc_ret_head;
+  sp_exc_check_depth();
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) { fn(ctx); sp_exc_top--; return 0; }
+  sp_exc_top--;
+  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+  sp_catch_top = catch_top; sp_brk_top = brk_top; sp_proc_ret_head = ret_head;
+  sp_unwind_state uw = sp_unwind_pause();
+  out->has_exit = 1;
+  out->cls = sp_exc_cls[sp_exc_top];
+  out->msg = sp_exc_msg[sp_exc_top];
+  out->obj = sp_exc_obj[sp_exc_top];
+  out->cause = sp_pending_cause;
+  out->raise_site = sp_raise_last_site;
+  out->uw_kind = uw.kind;
+  out->uw_target = uw.target;
+  out->uw_exc_top = uw.exc_top;
+  out->uw_home = uw.home;
+  out->uw_value = uw.value;
+  sp_pending_cause = NULL;
+  sp_explicit_cause = NULL; sp_explicit_cause_set = 0;
+  return 1;
+}
+SP_NORETURN void sp_exc_replay(const sp_exc_guard_state *st) {
+  if (st->stack_overflow) sp_stack_too_deep();
+  sp_unwind_state uw;
+  uw.kind = st->uw_kind;
+  uw.target = st->uw_target;
+  uw.exc_top = st->uw_exc_top;
+  uw.home = (sp_proc_home *)st->uw_home;
+  uw.value = st->uw_value;
+  sp_unwind_restore(&uw);
+  if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+  const char *cls = st->cls, *msg = st->msg;
+  void *obj = st->obj;
+  void *cause = st->cause;
+  SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT(obj);
+  SP_GC_ROOT(cause);
+  sp_pending_exc_obj = obj;
+  sp_raise_last_site = (const sp_raise_site_t *)st->raise_site;
+  if (obj && ((sp_Exception *)obj)->cause == cause) {
+    sp_reraise_continues = 1;
+  } else {
+    sp_explicit_cause = cause;
+    sp_explicit_cause_set = 1;
+    sp_bt_keep = 1;
+  }
+  sp_raise_cls(cls, msg);
+}
 void sp_sched_trap_enter(void);   /* lib/sp_sched.c: Mutex#lock raises inside a trap proc */
 void sp_sched_trap_leave(void);
 void sp_sig_proc_left(int no);   /* lib/sp_cold.c: a delivery that waited for the proc runs next */

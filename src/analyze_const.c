@@ -810,7 +810,7 @@ ConstReadEffect an_const_read_effect(Compiler *c, int id) {
   int cp = const_class_presence(c, id, 0);
   if (cp && !an_class_presence_is_read(c, cp - 1)) cp = 0;
   return (ConstReadEffect){ const_has_flag(lv) && (k != NK_ConstantPathNode || const_path_reaches_leaf_const(c, id)) ? lv : NULL,
-                           elab_autoload_read(c, id), cp };
+                           cp };
 }
 
 /* See analyze.h. */
@@ -828,14 +828,14 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
     return -1;
   /* each leaf must be a member of what its parent names, not only resolve
      by its own name somewhere in the program */
-  if (vk == NK_ConstantPathNode && !elab_autoload_read(c, v) && const_path_misses_member(c, v)) return -1;
+  if (vk == NK_ConstantPathNode && const_path_misses_member(c, v)) return -1;
   for (int seg = v; ; ) {
     const char *nm = const_key_at(c, seg);
     ConstReadEffect ce = an_const_read_effect(c, seg);
     /* (a registered segment may name a constant though no write defines it) */
-    if (!const_seg_resolves(c, seg) && !ce.autoload) return -1;
+    if (!const_seg_resolves(c, seg)) return -1;
     LocalVar *lv = comp_const(c, nm);
-    int check = (lv && lv->const_early) || ce.autoload || ce.class_presence;
+    int check = (lv && lv->const_early) || ce.class_presence;
     if (check && ne < cap) {
       if (early) early[ne] = lv ? lv->name : nm;
       if (reads) reads[ne] = seg;
@@ -846,14 +846,14 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
     int par = nt_ref(nt, seg, "parent");
     /* `::Root` anchor: the root must be defined at the TOP level, not
        through a same-named nested module (#3320) */
-    if (par < 0) return const_name_resolves_top_level(c, nm) || const_seg_builtin(c, seg) || ce.autoload ? ne : -1;
+    if (par < 0) return const_name_resolves_top_level(c, nm) || const_seg_builtin(c, seg) ? ne : -1;
     if (nt_kind(nt, par) == NK_ConstantPathNode) { seg = par; continue; }
     if (nt_kind(nt, par) == NK_ConstantReadNode) {
       const char *pn = const_key_at(c, par);
       ConstReadEffect pe = an_const_read_effect(c, par);
-      if (!const_seg_resolves(c, par) && !pe.autoload) return -1;
+      if (!const_seg_resolves(c, par)) return -1;
       LocalVar *plv = comp_const(c, pn);
-      int check = (plv && plv->const_early) || pe.autoload || pe.class_presence;
+      int check = (plv && plv->const_early) || pe.class_presence;
       if (check && ne < cap) {
         if (early) early[ne] = plv ? plv->name : pn;
         if (reads) reads[ne] = par;

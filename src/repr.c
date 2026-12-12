@@ -1778,11 +1778,34 @@ void repr_check_ask(const Compiler *c, int node) {
   if (node >= 0 && node < c->nt->count) (void)repr_of(c, node);
 }
 
-ReprKind repr_slot_kind(const Compiler *c, const LocalVar *lv) {
+/* A local's slot holds its nil beside the value when the analysis says a
+   write can leave nil in it (nullable_int), when only its boxing has to
+   answer nil (box_nullable, a parameter bound from an unset ivar), when a
+   call passes a literal nil to the proc parameter (nil_passed), or when a
+   read can run before any write (or_written / maybe_unset: the slot starts
+   nil). A parameter is bound at entry, so the last two do not apply. */
+static int slot_is_oint_as(const LocalVar *lv, TyKind type) {
+  if (!lv || !oint_kind(type)) return 0;
+  /* the receiver parameter of a builtin written in Ruby (`__int_digits(self,
+     ...)`, enumerable.rb's inline frames): a nil receiver is a NoMethodError
+     naming the method, raised where the call unwraps it (sp_oint_val), so
+     the slot itself is plain */
+  if (lv->is_param && lv->name && sp_streq(lv->name, "__self")) return 0;
+  if (lv->nullable_int || lv->box_nullable || lv->nil_passed) return 1;
+  return (lv->or_written || lv->maybe_unset) && !lv->is_param && !lv->is_block_param;
+}
+
+int slot_is_oint(const LocalVar *lv) {
+  return lv && slot_is_oint_as(lv, lv->type);
+}
+
+ReprKind repr_slot_kind_as(const Compiler *c, const LocalVar *lv, TyKind type) {
   if (!lv) return RK_NONE;
-  /* an Integer or Float slot that holds its nil beside the value */
-  if (slot_is_oint(lv)) return RK_OPT;
-  return repr_kind_of_type(c, lv->type);
+  return slot_is_oint_as(lv, type) ? RK_OPT : repr_kind_of_type(c, type);
+}
+
+ReprKind repr_slot_kind(const Compiler *c, const LocalVar *lv) {
+  return lv ? repr_slot_kind_as(c, lv, lv->type) : RK_NONE;
 }
 /* Does node v's value come out as an Integer Range held by value (an
    sp_Range), not boxed? A call that takes the Range as one argument

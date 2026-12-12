@@ -1,0 +1,4 @@
+sysclose_in_cb_nb=false: server=err:OpenSSL::SSL::SSLError leaked=false
+sysclose_in_cb_nb=true: server=err:OpenSSL::SSL::SSLError leaked=false
+sysclose_in_cb_read_nb: server=err:OpenSSL::SSL::SSLError leaked=false
+sysclose_in_cb_write_nb: server=err:OpenSSL::SSL::SSLError leaked=false

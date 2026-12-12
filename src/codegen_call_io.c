@@ -1199,12 +1199,16 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* A call of boxed IO arm pa with a count CRuby refuses: the handle _t<tio> (an IO, or the receiver's NoMethodError
    raised), then the arguments evaluated, then CRuby's ArgumentError, and the call's dead value; closes the arm's
    statement expression */
-static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, int tio, int argc, const int *argv,
-                                     Buf *b) {
+static void emit_poly_io_wrong_count_of(Compiler *c, int id, const char *count, int tio, int argc, const int *argv,
+                                        Buf *b) {
   buf_printf(b, "(void)_t%d; ", tio);
   for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
   buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
-             argc, pa->count, raise_tail_value_node(c, id));
+             argc, count, raise_tail_value_node(c, id));
+}
+static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, int tio, int argc, const int *argv,
+                                     Buf *b) {
+  emit_poly_io_wrong_count_of(c, id, pa->count, tio, argc, argv, b);
 }
 
 /* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
@@ -1526,6 +1530,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (pa) {
       switch (pa->op) {
       case PIO_UNARY:
+        /* every one of these takes no argument: a count it refuses is
+           CRuby's ArgumentError (a splat's count is the run time's) */
+        if (argc != 0 && !nt_argv_has_splat(nt, argv, argc)) {
+          emit_poly_io_wrong_count_of(c, id, "0", tio2, argc, argv, b);
+          break;
+        }
         if ((pa->flags & PIO_F_ARGC0_INNER) && argc != 0) goto fallback_fileno;
         buf_printf(b, "%s(_t%d); })", pa->fn, tio2);
         break;
@@ -1645,6 +1655,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_puts(b, "; })");
         break;
       case PIO_BOOL_SETTER:
+        /* the setter takes exactly one (sync= sent with none, or with two) */
+        if (argc != 1 && !nt_argv_has_splat(nt, argv, argc)) {
+          emit_poly_io_wrong_count_of(c, id, "1", tio2, argc, argv, b);
+          break;
+        }
         if ((pa->flags & PIO_F_ARGC1_INNER) && argc < 1) goto fallback_fileno;
         emit_io_bool_setter(c, id, tio, pa->fn, (pa->flags & PIO_F_ROOT_SETTER) != 0, argv[0], b);
         break;

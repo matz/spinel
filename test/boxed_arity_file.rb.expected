@@ -1,0 +1,17 @@
+[:file_path1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:file_flock0, ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[:file_size1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:file_getc1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:file_eof1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:file_lineno1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:file_eq2, ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[:file_nil1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:io_flock0, NoMethodError]
+[:io_path1, ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:stat_size, :ran, true]
+[:stat_file, :ran, true]
+"boxed_arity_file.rb"
+"#"
+0
+false
+false

@@ -43,8 +43,8 @@ const FIRST: write#10
 main#__int_ring__0: def#24 private end=yes
 main#__int_ring__1: def#25 private end=yes
 main#__int_ring__2: def#26 private end=yes
-versions ZeroDivisionError#ring: def#4..#18 seen=unknown, def#18..end seen=def#18; 7 of the name
-versions Integer#ring: def#6..#20 seen=unknown, def#20..end seen=def#20; 7 of the name
+versions ZeroDivisionError#ring: def#4..#18 seen=def#4, def#18..end seen=def#18; 7 of the name
+versions Integer#ring: def#6..#20 seen=def#6, def#20..end seen=def#20; 7 of the name
 versions Fizz#ring: def#8..#22 seen=def#8 idle, def#22..end seen=def#22; 7 of the name
 post: after #26
 extent def ring line 8: from=#10 sure=never count=many kept=no

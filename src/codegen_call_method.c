@@ -1064,6 +1064,8 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* Is argument arg a boxed value of any kind? */
+static int rr0_boxed(Compiler *c, int arg) { Repr r = repr_of(c, arg); return r.kind == RK_BOXED && r.as_ty == TY_POLY; }
 /* UnboundMethod#bind(obj): the same target with obj as self. */
 static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap) {
   const NodeTable *nt = c->nt;
@@ -1088,6 +1090,16 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      module's own binds anything, and an ownerless wrapper's is no class's
      test (bind_runtime_check_owner). */
   const char *own = bind_runtime_check_owner(c, t2, argv[0], ot);
+  /* a boxed obj bound to a method of a class of the program (an UnboundMethod held in a variable, emit_bind_held):
+     the run tests it is an instance of the class or of one under it, and keeps its object pointer as the self */
+  int user_own = -1;
+  { int tc = c->scopes[t2].class_id;
+    if (!own && tc >= 0 && rr0_boxed(c, argv[0]) && !comp_class_is_module(c, &c->classes[tc]) &&
+        !c->classes[tc].is_builtin_const && !is_builtin_reopen(c->classes[tc].name) && !c->classes[tc].is_native_class &&
+        !comp_ty_value_obj(c, ty_object(tc)) && !method_call_param_shift(c, x->id, t2) && !bam_poly_wrapper(c, t2)) {
+      user_own = tc;
+      own = bind_owner_name(c, t2);
+    } }
   int unproven = own != NULL;
   /* The self a bound Method keeps, by the target's own ABI: a synthesized
      wrapper's leading parameter is its receiver slot, while a class-owned
@@ -1106,6 +1118,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
       ot_self_handle = sr.handle;
     }
     else if (repr_self_handle(c, t2)) { ot_self = TY_STRING; ot_self_handle = 1; }
+    else if (user_own >= 0) ot_self = ty_object(user_own);
     else if (c->scopes[t2].class_id >= 0)
       ot_self = infer_builtin_self(c, c->scopes[t2].class_id);
   }
@@ -1168,8 +1181,9 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     tchk = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", tchk); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(", tchk);
-    int ocid = comp_builtin_class_named(c, own);
-    { char _rn[24]; snprintf(_rn, sizeof _rn, "_t%d", tchk); emit_poly_isa_test(c, own, ocid, _rn, 0, b); }
+    int ocid = user_own >= 0 ? user_own : comp_builtin_class_named(c, own);
+    if (user_own >= 0) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == %d)", tchk, tchk, tchk, user_own);
+    else { char _rn[24]; snprintf(_rn, sizeof _rn, "_t%d", tchk); emit_poly_isa_test(c, own, ocid, _rn, 0, b); }
     /* the builtin-name arm above tests the builtin's own tag or cls_id: a
        user class under the owner (`S2 < String` on a reopened String, an
        `A2 < Array` boxed as its Array) is an instance too, by cls_id */
@@ -3151,7 +3165,7 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       ClassInfo *ki = &c->classes[k];
       if (is_builtin_reopen(ki->name) || ki->is_singleton_of) continue;
       MethodLookup ml = { .def_class = -1 };
-      int mi = poly_cls_value_reaches(c, id, k) ? call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, &ml) : -1;
+      int mi = boxed_class_instance_method_target(c, id, k, sym, &ml);
       if (mi < 0 || comp_scope_is_private_helper(c, mi)) {
         buf_printf(b, " case %d: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
                    k, comp_class_is_module(c, ki) ? "module" : "class");
@@ -3162,6 +3176,12 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
       /* (an entry that tells the versions apart at run time: no one method to bind) */
       if (ml.kind == ML_ENTRY) {
         buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a method whose version the run picks, on a class held in a variable, is not modeled\"); break;", k, name);
+        continue;
+      }
+      /* (a module's own method an include copied into each class that includes it: the body runs only as those
+         copies, and none is emitted for the module itself to bind) */
+      if (comp_scope_copied_away(c, mi)) {
+        buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a module's method its includers copied, on a module held in a variable, is not modeled\"); break;", k, name);
         continue;
       }
       int pf = scope_proc_form_of(c, mi);

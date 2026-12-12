@@ -68,6 +68,9 @@ static char *op_recv_text(Compiler *c, const BopCtx *x) {
           class than a Numeric is "X can't be coerced into Float"
           (emit_float_coerce_expr)
      $iN  argument N as an sp_int (emit_int_expr)
+     $kN  argument N as an Array mutator's index, an sp_int that converts
+          after the frozen check of the receiver in _t$t
+          (emit_index_after_frozen)
      $oN  argument N as an IO offset, an sp_int whose nil CRuby words by
           NUM2OFFT (emit_int_expr_offt)
      $sN  argument N as a String (emit_str_expr)
@@ -285,7 +288,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "%d", tn[tk - tnames]);
       p++;
     }
-    else if (p[0] == '$' && p[1] && strchr("ebfFicoqsj", p[1]) &&
+    else if (p[0] == '$' && p[1] && strchr("ebfFikcoqsj", p[1]) &&
              p[2] >= '0' && p[2] <= '9' && p[2] - '0' < argc) {
       int a = argv[p[2] - '0'];
       switch (p[1]) {
@@ -297,6 +300,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       case 'f': emit_float_expr(c, a, b); break;
       case 'F': emit_float_coerce_expr(c, a, b); break;
       case 'i': emit_int_expr(c, a, b); break;
+      case 'k': emit_index_after_frozen(c, a, tn[0], x->rt, 0, b); break;
       case 'o': emit_int_expr_offt(c, a, b); break;
       case 's': emit_str_expr(c, a, b); break;
       case 'c': emit_complex_coerce(c, a, b); break;

@@ -7140,6 +7140,11 @@ static unsigned native_share_kind(const char *kind) {
   return 0;
 }
 
+static int ffi_decl_in_package(Compiler *c, int node) {
+  int fid = (int)nt_int(c->nt, node, "node_file", -1);
+  return nt_file_tier(c->nt, fid) == SP_LIB_PACKAGE;
+}
+
 void register_ffi_decls(Compiler *c) {
   const NodeTable *nt = c->nt;
   int ndk = 0; const NodeKind *dk = class_def_module_kinds(&ndk);
@@ -7695,6 +7700,7 @@ void register_ffi_decls(Compiler *c) {
         c->ffi_callbacks[ci].arg_specs = arg_specs;
         c->ffi_callbacks[ci].nargs     = en;
         c->ffi_callbacks[ci].ret_spec  = sp_xstrdup(ret_spec);
+        c->ffi_callbacks[ci].in_package = ffi_decl_in_package(c, s);
         continue;
       }
 
@@ -7763,14 +7769,52 @@ void register_ffi_decls(Compiler *c) {
       }
     }
   }
-  /* an offloaded call runs on another OS thread, where a callback from C
-     cannot run Ruby */
-  for (int fi = 0; c->n_ffi_callbacks > 0 && fi < c->n_ffi_funcs; fi++)
+  ffi_resolve_struct_specs(c);
+  bare_native_func_calls(c);
+}
+
+/* Determine whether any ffi_callback is active in the program: every callback
+   declared outside bundled packages/ files is active, and a callback declared
+   inside a bundled package (such as OpenSSL::AlpnCallback) is active once a
+   reachable call invokes an ffi_func taking a callback parameter. When active,
+   reject `offload: true` declarations because an offloaded call runs on
+   another OS thread where a callback from C cannot run Ruby. */
+void ffi_check_active_callbacks(Compiler *c) {
+  c->has_active_ffi_callback = 0;
+  if (c->n_ffi_callbacks > 0) {
+    for (int ci = 0; ci < c->n_ffi_callbacks; ci++) {
+      if (!c->ffi_callbacks[ci].in_package) {
+        c->has_active_ffi_callback = 1;
+        break;
+      }
+    }
+    if (!c->has_active_ffi_callback) {
+      const NodeTable *nt = c->nt;
+      NT_FOREACH_KIND(nt, NK_CallNode, id) {
+        Scope *encl = comp_scope_of(c, id);
+        if (encl && !encl->reachable) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        if (recv < 0) continue;
+        if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+        const char *rcmod = key_name(c, recv);
+        const char *name = nt_str(nt, id, "name");
+        if (!rcmod || !name) continue;
+        int fi = ffi_find_func(c, rcmod, name);
+        if (fi < 0) continue;
+        for (int ai = 0; ai < c->ffi_funcs[fi].nargs; ai++) {
+          if (ffi_find_callback(c, rcmod, c->ffi_funcs[fi].args[ai]) >= 0) {
+            c->has_active_ffi_callback = 1;
+            break;
+          }
+        }
+        if (c->has_active_ffi_callback) break;
+      }
+    }
+  }
+  for (int fi = 0; c->has_active_ffi_callback && fi < c->n_ffi_funcs; fi++)
     if (c->ffi_funcs[fi].offload)
       ffi_decl_error(c, c->ffi_funcs[fi].offload - 1, "`offload: true` in a program with an ffi_callback is not supported: "
                      "the C function runs on another OS thread, where a callback cannot run Ruby");
-  ffi_resolve_struct_specs(c);
-  bare_native_func_calls(c);
 }
 
 /* Resolve Module.<method> against ffi_struct declarations. See compiler.h. */
@@ -11938,7 +11982,7 @@ static int body_extend_const_ref_ok(Compiler *c, int call_id, int ref, int depth
     if (par >= 0 && !body_extend_const_ref_ok(c, call_id, par, depth + 1)) return 0;
   }
   ConstReadEffect ce = an_const_read_effect(c, ref);
-  if (ce.class_presence || ce.autoload) return 1;
+  if (ce.class_presence) return 1;
   LocalVar *lv = comp_const_at(c, ref);
   LoadPoint mp = elab_point_from(c, ref);
   if (lv) {
@@ -17527,13 +17571,6 @@ static void bc_check(Bc *b, int id, int in_defined) {
   int r = bc_lookup(b, n, &hit);
   free(hit);
   if (r != 0) return;
-  /* a name an autoload registers, which the program defines only in scopes
-     the read does not look in: once the file runs, the read and defined?
-     would take the leaf's class from those scopes */
-  if (nt_autoload_named(nt, n)) {
-    unsupported_feature(b->c, id, "load model: an autoloaded constant the program defines only in another scope, for now");
-    return;
-  }
   if (in_defined) {
     /* defined?(X) answers nil, as for a name defined nowhere */
     nt_set_str((NodeTable *)nt, id, "name", "SpinelNoSuchConstant__");
@@ -17631,14 +17668,8 @@ static void bc_check_scoped(Bc *b, int v) {
   }
   char *p = bc_resolve(b, par);
   if (p && *p && p[0] != '?' && p[0] != '#' && bc_mod(b, p, 0) && bc_scoped_lookup(b, p, nm) == 0) {
-    if (!nt_autoload_named(nt, nm)) {
-      nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
-      comp_node_set_class(b->c, v, CLASS_REF_NONE);
-    }
-    /* a registration of the leaf: refused where the leaf names a constant
-       elsewhere, as bc_check refuses a bare read */
-    else if (bc_has(&b->nested, nm) || bc_has(&b->defs, nm))
-      unsupported_feature(b->c, v, "load model: an autoloaded constant the program defines only in another scope, for now");
+    nt_set_str((NodeTable *)nt, v, "name", "SpinelNoSuchConstant__");
+    comp_node_set_class(b->c, v, CLASS_REF_NONE);
   }
   free(p);
 }

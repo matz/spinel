@@ -510,9 +510,7 @@ int class_lacks_own_const(Compiler *c, int k, const char *nm) {
   const char *kl = class_leaf_name(c->classes[k].name);
   if (kl != c->classes[k].name && program_writes_const_in(c, kl, nm)) return 0;
   if (program_places_const_dynamically(c, nm)) return 0;
-  /* an autoload registers the name (the parser turns the call into a
-     require, so no call node is left), and an ffi_const defines it */
-  for (int i = 0; i < nt->nautoloads; i++) if (sp_streq(nt->autoloads[i].name, nm)) return 0;
+  /* an ffi_const defines it */
   for (int i = 0; i < c->n_ffi_consts; i++) if (sp_streq(c->ffi_consts[i].name, nm)) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
     const char *cn = nt_str(nt, call, "name");
@@ -2668,9 +2666,14 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_is_const_ref_kind(k) ? const_key_at(c, node) : NULL;
   if (!nm || class_recv_static_ci(c, node) >= 0 || is_builtin_class_name(nm) || resolve_class_alias_chain(c, nm)) return 0;
+  /* the record knows the constant by the leaf the program wrote: a slot key
+     the record gave a value constant whose leaf another constant also
+     names (`B::Context` beside a class A::Context, keyed B__Context) is no
+     name it holds */
+  const char *leaf = const_key_differs(c, node) && nt_str(nt, node, "name") ? nt_str(nt, node, "name") : nm;
   const LrDef *d = NULL;
   if (k == NK_ConstantReadNode)
-    return elab_const_at(c, node, nm, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+    return elab_const_at(c, node, leaf, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
            const_write_holds_value(nt, d->node);
   /* `M::X` (or `::X`): the write must be the constant of the class or
      module the parent names (Object's for `::X`) where the read stands, as
@@ -2678,7 +2681,7 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   int par = nt_ref(nt, node, "parent");
   int owner = par < 0 ? -1 : class_recv_static_ci(c, par);
   if (par >= 0 && owner < 0) return 0;
-  return elab_const_own_at(c, owner, nm, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+  return elab_const_own_at(c, owner, leaf, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
          const_write_holds_value(nt, d->node);
 }
 
@@ -6775,7 +6778,12 @@ int comp_scope_is_private_helper(Compiler *c, int si) {
   const Scope *s = si >= 0 && si < c->nscopes ? &c->scopes[si] : NULL;
   if (!s || !s->name || s->def_node < 0) return 0;
   if (nt_pass_flag(c->nt, s->def_node, NT_PF_PRIVATE_HELPER)) return 1;
-  return nt_int(c->nt, s->def_node, "node_bi", 0) != 0 && is_builtin_helper_name(s->name);
+  return comp_scope_is_prelude(c, si) && is_builtin_helper_name(s->name);
+}
+/* See compiler.h. */
+int comp_scope_is_prelude(Compiler *c, int si) {
+  const Scope *s = si >= 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+  return s && s->def_node >= 0 && nt_int(c->nt, s->def_node, "node_bi", 0) != 0;
 }
 int comp_name_is_private_helper(Compiler *c, const char *m) {
   if (!m || m[0] != '_' || m[1] != '_') return 0;
@@ -7063,8 +7071,7 @@ int method_user_override_recv(Compiler *c, int node) {
   }
   if (k < 0 || k >= c->nclasses) return 0;
   int mi = call_target(c, node, k, "method", 0, NULL);
-  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
-         !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0);
+  return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 && !comp_scope_is_prelude(c, mi);
 }
 
 /* True if `node` is a `method(:sym)` / `<recv>.method(:sym)` call. */
@@ -7132,6 +7139,10 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
         if (ss && ss->is_cmethod && ss->class_id >= 0) k = ss->class_id;
         else if (recv < 0) { int cb = self_class_body(c, node); k = cb >= 0 && cb < c->nclasses && c->classes[cb].name ? cb : -1; }
       }
+      /* `@k.instance_method(:m)` on an ivar holding one class: that class's instance method, as `@k.method`
+         takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
+      if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
+        k = class_ivar_static_ci(c, recv);
       goto found;
     }
   }
@@ -7259,6 +7270,19 @@ const char *class_value_instance_method_sym(Compiler *c, int node) {
   if (rt == TY_POLY || (rt == TY_CLASS && class_recv_is_dynamic(c, recv))) return sym;
   int ci = rt == TY_CLASS ? class_recv_static_ci(c, recv) : -1;
   return ci >= 0 && !is_builtin_reopen(c->classes[ci].name) ? sym : NULL;
+}
+
+/* The method `recv.instance_method(:sym)` (call id, its receiver boxed) captures when the receiver holds the Class
+   object of k itself, or -1 where k has no such method or the receiver cannot hold k (emit_boxed_class_instance_method's
+   case for k, and the targets a bind of the capture may meet, bind_call_held_targets). A class or module the value
+   only inherits from, which poly_cls_value_reaches also counts, takes no case: the switch keys on the class the value
+   is. Where the receiver's class facts are bounded they say which Class objects it holds. */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml) {
+  if (k < 0 || k >= c->nclasses || !sym || !poly_cls_value_reaches(c, id, k)) return -1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+  if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_has(cs, k + c->cls_fact_ncls)) return -1;
+  return call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, ml);
 }
 
 /* The instance method that class `ci` binds for such a bind_call, or -1 when
@@ -10333,13 +10357,50 @@ static int md_includers_may_reach(const NodeTable *nt, const int *par, const cha
   return 0;
 }
 
+/* A receiverless (or self) call in the body of class C itself, outside any
+   def, or in the block of a literal Array's iterator there
+   (`%w[id name].each { |c| define_method(c) { ... } }`, whose block keeps
+   the body's self), maybe the value of an assignment: self is C, and what
+   it defines lands there. C's leaf name; NULL where that is not so, or
+   where the name may stand for another class (md_const_rebound). */
+static const char *md_class_body_self(const NodeTable *nt, const int *par, int call) {
+  static const char *const iters[] = { "each", "each_with_index", "each_with_object", "map", "each_slice", NULL };
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return NULL;
+  for (int a = par[call]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_StatementsNode) {
+      int cls = par[a];
+      if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode) continue;
+      if (nt_ref(nt, cls, "body") != a) return NULL;
+      int cp = class_def_path(nt, cls);
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      return cn && !md_const_rebound(nt, cn) ? cn : NULL;
+    }
+    if (k == NK_BlockNode) {
+      int owner = par[a], ok = 0;
+      const char *on = owner >= 0 && nt_kind(nt, owner) == NK_CallNode && nt_ref(nt, owner, "block") == a
+                       ? nt_str(nt, owner, "name") : NULL;
+      int orv = on ? nt_ref(nt, owner, "receiver") : -1;
+      for (int i = 0; on && iters[i]; i++) ok |= sp_streq(on, iters[i]);
+      if (!ok || orv < 0 || nt_kind(nt, orv) != NK_ArrayNode) return NULL;
+      a = owner;
+      continue;
+    }
+    if (k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode) continue;
+    return NULL;
+  }
+  return NULL;
+}
+
 /* Can the mutator `call` change what class `target` (NULL: not known)
    answers?  Not where its self is a class of the program's own that is
    neither target nor a superclass of it (net/protocol's protocol_param,
-   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`),
-   nor where its self is the class a mixin hook fires on
-   (md_hook_self_owner) and the hook's module cannot reach target's
-   ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
+   whose module_eval cannot reach Time's `method_defined?(:xmlschema)`;
+   a model's reader loop in its class body, which cannot reach Time's
+   `method_defined?(:to_date)`), nor where its self is the class a mixin
+   hook fires on (md_hook_self_owner) and the hook's module cannot reach
+   target's ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
    included hook includes LoggerThreadSafeLevel in a logger, never a
    Hash), or the inherited hook's class is not target or a superclass of
    it. */
@@ -10347,6 +10408,7 @@ static int md_call_may_reach(const NodeTable *nt, const int *par,
                              int call, const char *target) {
   if (!target) return 1;
   const char *cn = md_singleton_def_class(nt, par, call);
+  if (!cn) cn = md_class_body_self(nt, par, call);
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
@@ -10409,6 +10471,9 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
         if (md_interp_send_may_hit(nt, av[0], av + 1, ac - 1, has_blk_arg, m, base, pred)) return 1;
         continue;
       }
+      /* (a name the run time gives with nothing else, `t.send(m)`: no mutator above changes a method given no
+         argument and no block, md_mutator_may_hit) */
+      if (ac == 1 && nt_ref(nt, call, "block") < 0) continue;
       return 1;
     }
     if (md_extend_of_hook_param(nt, par, call)) continue;

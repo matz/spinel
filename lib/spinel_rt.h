@@ -11888,6 +11888,10 @@ static sp_queue *sp_poly_as_queue(sp_RbVal v, const char *name) {
 static sp_RbVal sp_poly_queue_num_waiting(sp_RbVal v) { return sp_box_int(sp_Queue_num_waiting(sp_poly_as_queue(v, "num_waiting"))); }
 static sp_RbVal sp_poly_queue_deq(sp_RbVal v) { return sp_Queue_pop(sp_poly_as_queue(v, "deq")); }
 static sp_RbVal sp_poly_queue_enq(sp_RbVal v, sp_RbVal x) { sp_Queue_push(sp_poly_as_queue(v, "enq"), x); return v; }
+/* Is a boxed value a SizedQueue? (A plain Queue has no max.) */
+static inline int sp_poly_queue_sized(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p && sp_Queue_max((sp_queue *)v.v.p) > 0;
+}
 /* SizedQueue#max: a plain Queue raises NoMethodError with the receiver */
 static SP_UNUSED sp_int sp_queue_max_reader(sp_queue *q) {
   sp_int m = q ? sp_Queue_max(q) : 0;

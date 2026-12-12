@@ -21507,6 +21507,53 @@ static int lr_cmod_blk_moves(const NodeTable *nt, int node, int in_def) {
     if (lr_cmod_blk_moves(nt, ch, inner)) return 1;
   return 0;
 }
+/* Is s a break or a next with no value? */
+static int lr_cmod_exit_stmt(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  return (k == NK_BreakNode || k == NK_NextNode) && nt_ref(nt, s, "arguments") < 0;
+}
+/* Does node hold a def? */
+static int lr_cmod_has_def(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  if (nt_kind(nt, node) == NK_DefNode) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_cmod_has_def(nt, ch)) return 1;
+  return 0;
+}
+/* The statements of the block's body, where a break or a next with no value
+   at its own level ends the block: the statements from a bare one on are
+   dropped, and the ones after `break if c` run only unless c, as the block's
+   do, unless a def follows it (a def is defined whether or not the condition
+   holds, so the body is left as it was). One in any other place is left as it
+   was. */
+static void lr_cmod_end_at_exit(NodeTable *nt, int stmts) {
+  int n = 0;
+  if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
+  const int *st = nt_arr(nt, stmts, "body", &n);
+  for (int i = 0; i < n; i++) {
+    int s = st[i], one = -1, sub = -1;
+    NodeKind k = nt_kind(nt, s);
+    if (lr_cmod_exit_stmt(nt, s)) { nt_node_set_arr(nt, stmts, "body", st, i); return; }
+    if ((k == NK_IfNode || k == NK_UnlessNode) && nt_ref(nt, s, "subsequent") < 0 && nt_ref(nt, s, "else_clause") < 0) {
+      sub = nt_ref(nt, s, "statements");
+      int m = 0;
+      const int *sb = sub >= 0 && nt_kind(nt, sub) == NK_StatementsNode ? nt_arr(nt, sub, "body", &m) : NULL;
+      if (sb && m == 1 && lr_cmod_exit_stmt(nt, sb[0])) one = sb[0];
+    }
+    if (one < 0) continue;
+    for (int j = i + 1; j < n; j++)
+      if (lr_cmod_has_def(nt, st[j])) return;
+    int pred = nt_ref(nt, s, "predicate"), rest = lr_made(nt, s, "StatementsNode");
+    nt_node_set_arr(nt, rest, "body", st + i + 1, n - i - 1);
+    lr_cmod_end_at_exit(nt, rest);
+    nt_node_reset_keep_loc(nt, s, k == NK_IfNode ? "UnlessNode" : "IfNode");
+    nt_node_set_ref(nt, s, "predicate", pred);
+    nt_node_set_ref(nt, s, "statements", rest);
+    nt_node_set_arr(nt, stmts, "body", st, i + 1);
+    return;
+  }
+}
 /* Statement `node` (the record's k, just joined) of a class's or module's
    body, `name do ... end` with no receiver and no argument, where the
    record answers the name on the body's class with a method that makes a
@@ -21567,6 +21614,7 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   else if (o != ELAB_NO) return 0;
   int body = nt_ref(nt, blk, "body");
   if (lr_cmod_blk_moves(nt, body, 0) || lr_feat_outer_local(nt, body, 0) || lr_feat_body_ivar(nt, body)) return 0;
+  lr_cmod_end_at_exit(nt, body);
   int cp = lr_made(nt, node, "ConstantReadNode");
   nt_node_set_str(nt, cp, "name", name);
   const char *ls = nt_str(nt, blk, "locals");

@@ -6999,6 +6999,18 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
   return 1;
 }
 
+/* A boxed call receiver whose element or splice write puts an incompatible
+   value into a returned Array widens its source Arrays, as a push does. */
+static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int is_idx_write,
+                                int is_splice, int is_fill, int splice_arr, int concat_scalar,
+                                TyKind kt, TyKind vt) {
+  if (is_push || !is_idx_write || !(is_splice || kt == TY_INT || kt == TY_POLY) || concat_scalar ||
+      (is_splice && !is_fill && !splice_arr) || infer_type(c, recv) != TY_POLY)
+    return 0;
+  TyKind el = splice_store_elem(is_splice, vt);
+  return push_widens_arrays(c->nt, id, el) ? widen_boxed_array_sources(c, recv, el, 0) : 0;
+}
+
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
   if (++vk_round == 0) vk_round = 1;
@@ -7478,10 +7490,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            container, `[a, 1][0][0] = "s"`: the Arrays it can be widen where
            they are built, as a push through it widens them; widened at run
            time, the store went into a copy) */
-        else if (!is_push && is_idx_write && (is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
-                 (!is_splice || is_fill || splice_arr) && infer_type(c, recv) == TY_POLY &&
-                 push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
-          changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
+        else
+          changed |= boxed_call_idx_widen(c, id, recv, is_push, is_idx_write, is_splice, is_fill,
+                                          splice_arr, concat_scalar, (TyKind)kt, (TyKind)vt);
         continue;
       }
       const char *mname = nt_str(nt, recv, "name");
@@ -7511,10 +7522,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           continue;
         }
         gcid = ty_is_object(grt) ? ty_object_class(grt) : -1;
-        /* An index write through a receiver of a known non-object type is
-           no user getter's; a boxed or still-settling one may be any class
-           that owns the getter. */
-        if (gcid < 0 && !is_push && !ty_is_untyped(grt)) continue;
+        /* A call on a receiver of a known non-object type skips user getters
+           and widens a returned boxed Array. */
+        if (gcid < 0 && !ty_is_untyped(grt)) {
+          changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) |
+                     boxed_call_idx_widen(c, id, recv, is_push, is_idx_write, is_splice, is_fill,
+                                          splice_arr, concat_scalar, (TyKind)kt, (TyKind)vt);
+          continue;
+        }
         /* The receiver's own type may still be settling (a block parameter over
            an array whose element type is what this evidence decides). Fall back
            to the class that owns this getter when exactly one does -- with no
@@ -7530,7 +7545,11 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
              owners, so each owner's getter ivar takes the write, as a write
              through a typed receiver would (the targets below). */
           if (!is_push && nown != 1) {
-            if (nown == 0) continue;
+            if (nown == 0) {
+              changed |= boxed_call_idx_widen(c, id, recv, is_push, is_idx_write, is_splice, is_fill,
+                                              splice_arr, concat_scalar, (TyKind)kt, (TyKind)vt);
+              continue;
+            }
             all_owners = 1;
           }
           else if (nown != 1) {
@@ -7636,7 +7655,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       }
       if (ntg <= 0) {
         free(tcls); free(tiv);
-        changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt);
+        changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) |
+                   boxed_call_idx_widen(c, id, recv, is_push, is_idx_write, is_splice, is_fill,
+                                        splice_arr, concat_scalar, (TyKind)kt, (TyKind)vt);
         if (is_idx_write && !is_push && !is_splice) changed |= widen_call_recv_hash(c, recv, (TyKind)kt, (TyKind)vt);
         continue;
       }
@@ -7697,6 +7718,13 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
           changed |= widen_ivar_array_params(c, &ivw_ix, tcls[ti], tiv[ti]);
       }
       free(tcls); free(tiv);
+      continue;
+    }
+    else if ((is_push || is_idx_write) && rk == NK_CallNode &&
+             nt_ref(nt, recv, "block") >= 0) {
+      changed |= push_escape_widen_each(c, id, recv, is_push, (TyKind)vt) |
+                 boxed_call_idx_widen(c, id, recv, is_push, is_idx_write, is_splice, is_fill,
+                                      splice_arr, concat_scalar, (TyKind)kt, (TyKind)vt);
       continue;
     }
     else continue;
@@ -14048,17 +14076,26 @@ static int widen_boxed_named_sources(Compiler *c, int v, TyKind elem, int depth)
 }
 
 static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, int depth, int each_body);
-/* The receivers of the calls of a reopened Array's instance method `s`: the
-   Arrays its self holds. A receiverless call is made in another method of
-   the reopening, whose self is that method's callers' receivers. */
-static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int depth) {
+/* Returns 1 when an Array can run an instance method of class or module `cid`:
+   Array, a module Array includes or prepends, or Array's builtin ancestors and
+   their mixins. */
+static int class_may_have_array_self(Compiler *c, int cid) {
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  static const int cores[] = { CORE_ARRAY, CORE_ENUMERABLE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int i = 0; i < 5; i++) {
+    int k = comp_core_class(c, cores[i]);
+    if (k >= 0 && comp_mixes_in(c, k, cid, 1)) return 1;
+  }
+  for (int i = 0; i < c->ntoplevel_includes; i++)
+    if (comp_mixes_in(c, c->toplevel_includes[i], cid, 1)) return 1;
+  return 0;
+}
+static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int depth);
+static int widen_reopen_self_arrays_named(Compiler *c, Scope *s, const char *name, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
-  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0 || depth > 6 ||
-      !sp_streq(c->classes[s->class_id].name, "Array"))
-    return 0;
   int ch = 0;
-  for (int u = an_calls_named_first(c, s->name); u >= 0; u = an_calls_named_next(u)) {
-    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), s->name) || cplan_builtin_call(c, u)) continue;
+  for (int u = an_calls_named_first(c, name); u >= 0; u = an_calls_named_next(u)) {
+    if (nt_kind(nt, u) != NK_CallNode || !sp_streq(nt_str(nt, u, "name"), name) || cplan_builtin_call(c, u)) continue;
     int r = nt_ref(nt, u, "receiver");
     if (r >= 0) ch |= widen_boxed_array_sources(c, r, elem, depth + 1);
     else {
@@ -14067,6 +14104,40 @@ static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int dept
     }
   }
   return ch;
+}
+/* The receivers of the calls of an Array reopening or mixin instance method
+   `s`: the Arrays its self holds. A receiverless call is made in another
+   method of the reopening or mixin, whose self is that method's callers'
+   receivers. */
+static int widen_reopen_self_arrays(Compiler *c, Scope *s, TyKind elem, int depth) {
+  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || s->def_node < 0 || depth > 6 ||
+      !class_may_have_array_self(c, s->class_id))
+    return 0;
+  int ch = widen_reopen_self_arrays_named(c, s, s->name, elem, depth);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_may_have_array_self(c, k)) continue;
+    ClassInfo *cls = &c->classes[k];
+    for (int i = 0; i < cls->naliases; i++) {
+      if (!cls->alias_new[i] || !cls->alias_old[i] || (cls->alias_sg && cls->alias_sg[i])) continue;
+      if (!sp_streq(cls->alias_old[i], s->name) || sp_streq(cls->alias_new[i], s->name)) continue;
+      ch |= widen_reopen_self_arrays_named(c, s, cls->alias_new[i], elem, depth);
+    }
+  }
+  return ch;
+}
+/* Builtin Array calls with a block that return the receiver or nil. */
+static int array_block_preserves_recv(const char *nm) {
+  return is_each_walk_or_with_index(nm) || sp_streq(nm, "each_index") || is_tap_name(nm) ||
+         is_select_bang(nm) || sp_streq(nm, "sort!") || sp_streq(nm, "sort_by!") ||
+         sp_streq(nm, "uniq!") || sp_streq(nm, "fill");
+}
+/* Non-block builtin Array calls that return the receiver or a copy/slice with
+   the same typed-array storage kind. */
+static int array_preserves_recv_kind(Compiler *c, const char *nm, const int *av, int an) {
+  if ((sp_streq(nm, "dup") && an == 0) || (sp_streq(nm, "clone") && an <= 1)) return 1;
+  if (is_slice_alias(nm) && (an == 2 || (an == 1 && av && value_may_be_range(c, av[0])))) return 1;
+  return array_answers_receiver_name(nm) || sp_streq(nm, "clear") || sp_streq(nm, "uniq!") ||
+         sp_streq(nm, "compact!") || sp_streq(nm, "flatten!");
 }
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
@@ -14193,7 +14264,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0;
-  if (a >= 0) nt_arr(nt, a, "arguments", &an);
+  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
   if (!nm) return 0;
   if (nt_ref(nt, v, "block") >= 0) {
     /* a call with a block is what its block breaks with, or what the
@@ -14203,9 +14274,21 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     int nj = body >= 0 ? block_jump_values(nt, body, VJ_BREAK, jv, 0, 16) : 0;
     if (nj < 0) return 0;
     for (int i = 0; i < nj; i++) ch |= widen_boxed_array_sources(c, jv[i], elem, depth + 1);
-    int mi = backprop_call_target(c, v);
+    int bcall = cplan_builtin_call(c, v);
+    int mi = bcall ? -1 : backprop_call_target(c, v), direct_arr = 0;
+    if (!bcall && mi < 0 && r >= 0 && ty_is_array(infer_type(c, r))) {
+      CallPlan cp = cplan_user_fresh(c, v);
+      if (cp.mi >= 0) { mi = cp.mi; direct_arr = cp.dispatch == CP_DIRECT; }
+    }
     Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-    if (!m || m->ret_rbs_seeded || m->cs_synth || method_has_other_body(c, mi)) return ch;
+    if (!m || m->ret_rbs_seeded || m->cs_synth || (!direct_arr && method_has_other_body(c, mi))) {
+      if (mi < 0 && array_block_preserves_recv(nm))
+        ch |= r >= 0 ? (nt_kind(nt, r) == NK_SelfNode
+                          ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
+                          : widen_boxed_array_sources(c, r, elem, depth + 1))
+                     : widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
+      return ch;
+    }
     int n = method_value_leaves(c, mi, lv, 16);
     for (int i = 0; i < n; i++) {
       if (nt_kind(nt, nt_paren_single(nt, lv[i])) != NK_YieldNode) {
@@ -14219,8 +14302,17 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     }
     return ch;
   }
-  if (elem_read_call(nt, v))
-    return widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1);
+  if (elem_read_call(nt, v)) {
+    int ch = 0;
+    if (is_aref_name(nm) && an == 1 && av && value_may_be_range(c, av[0]) &&
+        (cplan_builtin_call(c, v) || cplan_core_method(c, v, CORE_ARRAY, "[]") < 0)) {
+      ch |= nt_kind(nt, r) == NK_SelfNode
+              ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
+              : widen_boxed_array_sources(c, r, elem, depth + 1);
+      if (infer_type(c, av[0]) == TY_RANGE) return ch;
+    }
+    return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1);
+  }
   /* a const_get of a name the run time gives (desugar_dynamic_const_get_arms):
      the arrays each of its literal-name arms answers, as `const_get(:M)` does */
   { int narm = 0; const int *arms = nt_arr(nt, v, "dyn_cget_arms", &narm);
@@ -14231,11 +14323,24 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       free(cp);
       return ch;
     } }
-  int mi = backprop_call_target(c, v);
-  /* (a builtin dup of a reopened Array's self is a copy of the same callers' Arrays) */
-  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && an == 0 && is_object_copy(nm) && (mi < 0 || cplan_builtin_call(c, v)))
-    return widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth);
-  if (mi >= 0) return widen_method_value_sources(c, v, mi, elem, depth, 0);
+  int bcall = cplan_builtin_call(c, v);
+  int mi = bcall ? -1 : backprop_call_target(c, v), direct_arr = 0;
+  TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+  if (!bcall && mi < 0 && r >= 0 && ty_is_array(crt)) {
+    CallPlan cp = cplan_user_fresh(c, v);
+    if (cp.mi >= 0) { mi = cp.mi; direct_arr = cp.dispatch == CP_DIRECT; }
+  }
+  /* A builtin copy, slice, or receiver-returning mutator preserves the
+     receiver's typed-array storage kind. */
+  int ch = 0;
+  if (mi < 0 && array_preserves_recv_kind(c, nm, av, an)) {
+    if (r < 0) return widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
+    ch |= nt_kind(nt, r) == NK_SelfNode
+            ? widen_reopen_self_arrays(c, comp_scope_of(c, r), elem, depth)
+            : widen_boxed_array_sources(c, r, elem, depth + 1);
+    if (bcall || ty_is_array(crt)) return ch;
+  }
+  if (mi >= 0) return ch | widen_method_value_sources(c, v, mi, elem, depth, direct_arr);
   /* a call no one method is resolved for, on a receiver whose class only the
      run time knows (a dispatch over the classes with a method of the name):
      the arrays each method of the name answers, or the method an alias of
@@ -14243,9 +14348,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
      boxed as the general Array by its arm, an_push_lifts_boxed). Every body
      is one the dispatch can run, a method a subclass overrides too: an
      instance of the class itself runs it. */
-  TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
-  if (r < 0 || !(crt == TY_POLY || crt == TY_CLASS || ty_is_object(crt))) return 0;
-  int ch = 0;
+  if (r < 0 || !(crt == TY_POLY || crt == TY_CLASS || ty_is_object(crt))) return ch;
   /* (the methods of the name off the scopes-by-name index, ascending as the
      scan of every scope was: a Rails application has 118,000 scopes, and
      the walk asked at every unresolved call it reached) */

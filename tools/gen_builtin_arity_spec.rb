@@ -106,6 +106,7 @@ INSTANCE_RECEIVERS = {
   "File" => -> { ($probe_io&.close rescue nil)
                  $probe_io = File.open("f", "w+"); $probe_io.write("ab"); $probe_io.rewind; $probe_io },
   "Dir" => -> { ($probe_dir&.close rescue nil); $probe_dir = Dir.new(".") },
+  "File::Stat" => -> { File.stat(".") },
   "Exception" => -> { RuntimeError.new("x") },
   "Enumerator" => -> { [1, 2].each }, "Random" => -> { Random.new(1) },
   "Struct" => -> { Struct.new(:a).new(1) },

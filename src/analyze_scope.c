@@ -10646,9 +10646,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
      the core's methods are not the program's copies a guard entry can
      hold, Enumerable's above all, which is materialized on its own; so
      does a reopening of Class, the module Class__reopen every class
-     extends) */
+     extends, and one of Module, whose copies every class and module
+     takes, register_extends: an include a later reopening runs left its
+     copies under guarded hidden names, which no call on a class reached) */
   const char *cn = c->classes[ci].name;
-  int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME);
+  int core = is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME) || ci == module_reopen_class(c);
   int unplaced = 0, late = core ? -1 : include_late_stmt(c, ci, body_node, only_stmt, &unplaced);
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
@@ -11838,9 +11840,11 @@ static int class_extends_module(Compiler *c, int ci, int mod_id) {
 
 /* The modules a module prepends in its bodies, front first, as the
    module's ancestors list them: `prepend A, B` puts A before B, and a later
-   `prepend C` goes in front of both. At most `max`; returns the count. */
+   `prepend C` goes in front of both; so does the `class Module` reopening,
+   a class whose prepends go in front of its copies on every class and
+   module (register_extends). At most `max`; returns the count. */
 static int module_prepend_list(Compiler *c, int mod_id, int *out, int max) {
-  if (mod_id < 0 || !comp_class_is_module(c, &c->classes[mod_id])) return 0;
+  if (mod_id < 0 || (!comp_class_is_module(c, &c->classes[mod_id]) && mod_id != module_reopen_class(c))) return 0;
   int n = 0, nmx = 0, nb = 0;
   const LrMixin *mx = elab_class_mixins(c, mod_id, &nmx);
   const LrOpen *ob = nmx ? elab_class_bodies(c, mod_id, &nb) : NULL;

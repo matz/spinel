@@ -58,8 +58,12 @@ static int an_some_cmp_answers_bigint(Compiler *c) {
 }
 static struct { int node; TyKind kind; int soft; } an_pin[16];
 static int an_npin;
+static void bomemo_new_gen(void);
 void an_face_push(int node, TyKind kind) {
   if (an_npin >= 16) { fprintf(stderr, "spinel: internal error: face pins nested too deep\n"); exit(1); }
+  /* A nested builtin query can try several faces at the same depth.
+     Reuse its argument answers only while the pins stay the same. */
+  if (an_builtin_only_p()) bomemo_new_gen();
   an_pin[an_npin].node = node; an_pin[an_npin].kind = kind; an_pin[an_npin].soft = 0; an_npin++;
 }
 /* A pin that retypes its node and is no face: a Range subclass instance read
@@ -69,7 +73,11 @@ void an_retype_push(int node, TyKind kind) {
   an_face_push(node, kind);
   an_pin[an_npin - 1].soft = 1;
 }
-void an_face_pop(void) { if (an_npin > 0) an_npin--; }
+void an_face_pop(void) {
+  if (an_npin == 0) return;
+  an_npin--;
+  if (an_builtin_only_p()) bomemo_new_gen();
+}
 /* node is pinned anywhere in the inference's own stack */
 int an_face_pinned(int node) {
   for (int i = 0; i < an_npin; i++) if (an_pin[i].node == node) return 1;
@@ -387,8 +395,8 @@ void an_pure_read_end(void) {
 }
 int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 /* What call `id` would be typed if no user class owned the name: the
-   builtin answer alone. Nothing is cached and no node's type is written
-   under the flag (see infer_type), so this is safe to ask after analysis --
+   builtin answer alone. Only the private memo is filled. No node's type
+   is written (see infer_type), so this is safe to ask after analysis --
    the why-chain asks it of a send on a poly receiver, to tell a result the
    builtin already makes untyped from one a user candidate's return made so. */
 /* The receiver of the call being asked. The question is about that call
@@ -15777,7 +15785,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && an_ie_class_id < 0 && g_infer_blv_pin == 0;
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

@@ -10268,8 +10268,8 @@ static const char *md_def_leaf(const NodeTable *nt, int def) {
    prepend it, and, through a module, that module's includers in turn. 1
    where that cannot be told: an include given what may be a module no
    constant names, one outside a class or module body (in a method, a
-   block, a `class << self`), a send of include, an explicit call of the
-   hook, or too many modules to follow. */
+   block, a `class << self`), a send of include, or too many modules to
+   follow. */
 static int md_includers_may_reach(const NodeTable *nt, const int *par, const char *mod, const char *target) {
   const char *set[64];
   int ns = 0, done = 0;
@@ -10283,15 +10283,7 @@ static int md_includers_may_reach(const NodeTable *nt, const int *par, const cha
         int ac = 0;
         const int *av = nt_call_args(nt, k, &ac);
         const char *sn = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
-        if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend") || sp_streq(sn, "included") ||
-            sp_streq(sn, "prepended") || sp_streq(sn, "append_features") || sp_streq(sn, "prepend_features"))
-          return 1;
-        continue;
-      }
-      if (sp_streq(kn, "included") || sp_streq(kn, "prepended") || sp_streq(kn, "append_features") ||
-          sp_streq(kn, "prepend_features")) {
-        int r = nt_ref(nt, k, "receiver");
-        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 1;
+        if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend")) return 1;
         continue;
       }
       if (!sp_streq(kn, "include") && !sp_streq(kn, "prepend")) continue;
@@ -10373,6 +10365,32 @@ static const char *md_class_body_self(const NodeTable *nt, const int *par, int c
   return NULL;
 }
 
+static int md_hook_name(const char *n) {
+  return n && (sp_streq(n, "included") || sp_streq(n, "prepended") || sp_streq(n, "inherited") ||
+               sp_streq(n, "append_features") || sp_streq(n, "prepend_features"));
+}
+
+/* May a mixin hook be called other than by Ruby at a mixin or a subclass,
+   with a class that does not mix the module in or subclass the class
+   (`Hook.included(String)`, `included(base)` in the module's own method,
+   `Other.inherited(String)`)? A call of a hook's name given arguments, or
+   the name as a Symbol or String, which a send, a method or an alias may
+   take, says so. A hook's own `super` and Concern's `included do ... end`
+   do not. */
+static int md_hook_called_explicitly(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    if (!md_hook_name(nt_str(nt, k, "name"))) continue;
+    int ac = 0, b = nt_ref(nt, k, "block");
+    nt_call_args(nt, k, &ac);
+    if (ac > 0 || (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y)
+    if (md_hook_name(nt_str(nt, y, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y)
+    if (md_hook_name(nt_str(nt, y, "content"))) return 1;
+  return 0;
+}
+
 /* Can the mutator `call` change what class `target` (NULL: not known)
    answers?  Not where its self is a class of the program's own that is
    neither target nor a superclass of it (net/protocol's protocol_param,
@@ -10383,7 +10401,7 @@ static const char *md_class_body_self(const NodeTable *nt, const int *par, int c
    target's ancestors (md_includers_may_reach: ActiveSupport::LoggerSilence's
    included hook includes LoggerThreadSafeLevel in a logger, never a
    Hash), or the inherited hook's class is not target or a superclass of
-   it. */
+   it, unless a hook may be called explicitly (md_hook_called_explicitly). */
 static int md_call_may_reach(const NodeTable *nt, const int *par,
                              int call, const char *target) {
   if (!target) return 1;
@@ -10392,7 +10410,7 @@ static int md_call_may_reach(const NodeTable *nt, const int *par,
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
-    if (!on) return 1;
+    if (!on || md_hook_called_explicitly(nt)) return 1;
     if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(nt, par, on, target);
     return md_core_name(on) || md_class_may_be_super(nt, target, on);
   }

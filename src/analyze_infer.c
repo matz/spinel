@@ -9278,30 +9278,18 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   }
 
   /* tap: run block, return self */
-  if (sp_streq(name, "tap") && recv >= 0) {
-    /* `[].tap { |a| a << x }`: the empty-array-literal receiver has no element
-       type of its own (rt stays unknown/poly), so the block param -- typed from
-       its pushes -- carries the real container type. Return it so the tap result
-       and any chained `.join` (or the `p` that inspects it) agree with the
-       container codegen materializes for the receiver (#3200, #3208). */
-    NodeKind rk = nt_kind(nt, recv);
-    int rel = 0;
-    if (rk == NK_ArrayNode) nt_arr(nt, recv, "elements", &rel);
+  if (is_tap_name(name) && recv >= 0) {
     int tblk = nt_ref(nt, id, "block");
-    if (rk == NK_ArrayNode && rel == 0 && tblk >= 0) {
-      const char *bp = block_param_name(c, tblk, 0);
-      Scope *bs = bp ? comp_scope_of(c, tblk) : NULL;
-      LocalVar *blv = (bs && bp) ? scope_local(bs, bp) : NULL;
-      if (blv) {
-        /* the tap node may be inferred before the block body typed the param;
-           infer the body now so blv->type is settled before we read it. */
-        int bdy = nt_ref(nt, tblk, "body");
-        int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
-        for (int j = 0; j < bbn; j++) infer_subtree(c, bbb[j]);
-        if (ty_is_array(blv->type)) { *out = blv->type; return 1; }
-      }
+    LocalVar *blv = tap_empty_array_slot(c, tblk, recv);
+    if (blv) {
+      /* The tap can be inferred before the pushes in its body (#3200). */
+      int bdy = nt_ref(nt, tblk, "body");
+      int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
+      for (int j = 0; j < bbn; j++) infer_subtree(c, bbb[j]);
+      if (ty_is_array(blv->type)) { *out = blv->type; return 1; }
     }
-    { *out = rt; return 1; }
+    *out = rt;
+    return 1;
   }
   /* then / yield_self: run block, return block result -- the builtin's, not
      a program class's own method of the name, which the user-call typing

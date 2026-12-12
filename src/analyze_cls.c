@@ -7842,6 +7842,47 @@ static int cfj_program_reflects(Compiler *c) {
   cfj_rf.c = c; cfj_rf.nt = nt; cfj_rf.ver = nt->version; cfj_rf.edits = nt->edits; cfj_rf.r = (signed char)r;
   return r;
 }
+/* the operators the program's variable and attribute op-writes send
+   (`x += v` on a local, an @ivar, a @@cvar, a $global, `o.attr += v`), each
+   once (kept as cfj_program_reflects keeps its answer). Such a write stores
+   the operator's answer straight into the slot, by the operator the slot's
+   own class finds: on a join it would miss a subclass's override and the
+   cast its answer needs. (An element's, `a[i] += v`, dispatches.) */
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; int n; const char *op[16]; int all; } cfj_ow = { .n = -1 };
+static void cfj_opw_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (cfj_ow.n >= 0 && cfj_ow.c == c && cfj_ow.nt == nt && cfj_ow.ver == nt->version && cfj_ow.edits == nt->edits) return;
+  static const NodeKind kinds[5] = { NK_LocalVariableOperatorWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                     NK_ClassVariableOperatorWriteNode, NK_GlobalVariableOperatorWriteNode,
+                                     NK_CallOperatorWriteNode };
+  cfj_ow.n = 0; cfj_ow.all = 0;
+  for (int pass = 0; pass < 5; pass++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[pass], &n);
+    for (int i = 0; i < n; i++) {
+      const char *op = nt_str(nt, v[i], "binary_operator");
+      int seen = !op;
+      for (int j = 0; j < cfj_ow.n && !seen; j++) seen = sp_streq(cfj_ow.op[j], op);
+      if (seen) continue;
+      /* (more operators than the list holds: every join is denied) */
+      if (cfj_ow.n == (int)(sizeof cfj_ow.op / sizeof cfj_ow.op[0])) { cfj_ow.all = 1; continue; }
+      cfj_ow.op[cfj_ow.n++] = op;
+    }
+  }
+  cfj_ow.c = c; cfj_ow.nt = nt; cfj_ow.ver = nt->version; cfj_ow.edits = nt->edits;
+}
+/* does an operator a variable op-write sends have an entry in the join's
+   chain or in a class below it? */
+static int cfj_opw_breaks(Compiler *c, int join) {
+  cfj_opw_scan(c);
+  if (cfj_ow.all) return 1;
+  for (int j = 0; j < cfj_ow.n; j++) {
+    if (cfj_chain_has(c, join, cfj_ow.op[j])) return 1;
+    for (int k = 0; k < c->nclasses; k++)
+      if (k != join && cfj_below(c, k, join) && cfj_has(c, k, cfj_ow.op[j])) return 1;
+  }
+  return 0;
+}
 /* (the answers so far, by pair and by class below a join: ty_unify asks
    at every join of two classes, each answer walks the classes and their
    methods. Kept while the classes, the methods, the load record's entries
@@ -7894,7 +7935,7 @@ static int cfj_join_raw(Compiler *c, int a, int b) {
   int join = -1;
   for (int k = a, h = 0; join < 0 && k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++)
     if (cfj_below(c, b, k)) join = k;
-  if (join < 0 || cfj_program_reflects(c)) return -1;
+  if (join < 0 || cfj_program_reflects(c) || cfj_opw_breaks(c, join)) return -1;
   /* every class below the join on the way to a or b, and every class below
      a or b */
   for (int k = 0; k < c->nclasses; k++) {

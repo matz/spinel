@@ -12,8 +12,10 @@
 #
 #   unsupported call: node 63 (CallNode `load`) recv=-/ty-1 argc=1 arg0ty6
 #
-# The kind of the node and its name are what a rule reads (rules.rb). The
-# number is the one of spinel, and no number of Prism.
+# The kind of the node, its name and its receiver are what a rule reads
+# (rules.rb). The number is the one of spinel, and no number of Prism. The
+# line has no column, and one such line can stand for two refused nodes
+# on one line of the program.
 
 module Fluxpinel
   module Xpin
@@ -21,14 +23,18 @@ module Fluxpinel
       class Refusals
         PLACE = /\Aspinel: (.+?):(\d+): (.*)\z/
         NODE = /: node \d+ \(.*\z/
-        KIND = /: node \d+ \((\w+)(?: `([^`]*)`)?\)/
+        KIND = /: node \d+ (\((\w+)(?: `([^`]*)`)?\).*)\z/
         WARNING = "warning: "
         SYNTAX_ERROR = "(SyntaxError)"
 
         # file: as spinel names it. why: the text with no node. kind and
-        # name: those of the node, or nil.
-        Refusal = Struct.new(:file, :line, :why, :kind, :name) do
+        # name: those of the node, or nil. node: the text of spinel about
+        # the node, from its kind on, or nil.
+        Refusal = Struct.new(:file, :line, :why, :kind, :name, :node) do
           def place = "#{file}:#{line}"
+
+          # the node is a call with no receiver (`recv=-/...`)
+          def bare_call? = !node.nil? && node.include?(" recv=-/")
         end
 
         # the lines of the output of spinel
@@ -44,7 +50,7 @@ module Fluxpinel
           @syntax = places.any? { |_, _, text| text.end_with?(SYNTAX_ERROR) }
           @list = places.map do |file, line, text|
             node = text.match(KIND)
-            Refusal.new(file, line.to_i, text.sub(NODE, ""), node && node[1], node && node[2])
+            Refusal.new(file, line.to_i, text.sub(NODE, ""), node && node[2], node && node[3], node && node[1])
           end
         end
 

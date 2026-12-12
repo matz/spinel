@@ -16,7 +16,6 @@ end
 p [__FILE__, File.basename(__dir__), File.exist?(File.join(__dir__, "plug.rb"))]
 ARGV.each { |name| p load(plugin(name)) }
 p twice("count")
-p [load(plugin("sum")), load(plugin("count"))]
 p Host.run(plugin("count"))
 p Host.where
 puts Words.join(%w[a b])

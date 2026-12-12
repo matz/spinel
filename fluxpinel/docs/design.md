@@ -1449,8 +1449,13 @@ spinel refuses. spinel compiles the rest of the program. With no
 - **spinel is the judge.** The choice has no list of what spinel
   compiles. It reads the kind and the name of the node from the line of
   the refusal, such as ``CallNode `load` ``. The number of the node is
-  the one of spinel, so the line, the kind and the name find the node. A
-  line with two such nodes gives the two, and the rule rewrites each.
+  the one of spinel, so the line, the kind and the name find the node.
+- **One node for one refusal.** The line of a refusal has no column, and
+  one such line can stand for two refused nodes of a line of the
+  program. A line can also have a node of the same kind and name that
+  spinel compiles, such as a call of a method `load` of the program. A
+  rewrite of that node changes what the program does. The choice thus
+  rewrites a line that has one such node only (see "No choice").
 - **A rewrite keeps the lines.** The node and its new text are on one
   line each. Each line of a file thus keeps its number in a message of
   spinel and in a backtrace.
@@ -1466,6 +1471,7 @@ spinel refuses. spinel compiles the rest of the program. With no
   and the command tells the reason, in these cases:
   - A place has no rule, or its rule leaves it.
   - The choice does not find the node of a place.
+  - The line of a place has two nodes that the rule can take.
   - spinel refuses a place in a file that is not a file of the program.
   - spinel fails on the rewritten program.
   - A file of the program is not under the directory of the command.
@@ -1487,7 +1493,9 @@ spinel refuses. spinel compiles the rest of the program. With no
   the real path of the file that it reads. A copy thus gets the two as
   text: the path of the file of the user, and its directory
   (`copy.rb`). `__FILE__` of the main file stays, as spinel gives it the
-  path of the command line.
+  path of the command line. The text of a copy thus does not have the
+  bytes of the file of the user. A file becomes a copy before the choice
+  finds a node in it, so the bytes of an edit are those of the copy.
 - **The binary.** The program is the kernel of the binary
   (`FX_KERNEL_PROGRAM`, section 3.6.5). The last run of spinel writes
   the C file of the kernel, and the build then goes on as the build of

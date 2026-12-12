@@ -90,10 +90,16 @@ module Fluxpinel
           source = stage.text(file)
           found = parsed[file].nodes(refusal).filter_map { |node| rule.rewrite(node, source) }
           return [nil, "the rewrite does not find the #{refusal.name} of #{refusal.place}"] if found.empty?
-          found.each do |edit|
-            return [nil, "#{refusal.place}: #{edit.reason}"] if edit.is_a?(Skip)
-            edits[file] << [edit, refusal.line]
+          # The refusal has no column. One of the nodes can be a call that
+          # spinel compiles (a method of the program with that name), and
+          # its rewrite changes what the program does.
+          if found.size > 1
+            return [nil, "#{refusal.place} has #{found.size} calls of #{refusal.name}, " \
+                         "and spinel does not tell which one it refuses"]
           end
+          edit = found.first
+          return [nil, "#{refusal.place}: #{edit.reason}"] if edit.is_a?(Skip)
+          edits[file] << [edit, refusal.line]
         end
         parts = edits.flat_map do |file, pairs|
           kept = stage.apply(file, pairs.map(&:first).uniq)

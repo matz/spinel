@@ -16,6 +16,10 @@
 #
 # The rule leaves a load with a second argument (the wrap), with a splat
 # or with a block, and one that is on more than one line.
+#
+# A load with no receiver can be a method of the program (`def load` in a
+# class), which spinel compiles. The line of the refusal tells such a call
+# from the refused one when it has one load only (select.rb).
 
 module Fluxpinel
   module Xpin
@@ -23,12 +27,12 @@ module Fluxpinel
       module Rules
         class Load
           def takes?(refusal)
-            refusal.kind == "CallNode" && refusal.name == "load"
+            refusal.kind == "CallNode" && refusal.name == "load" && refusal.bare_call?
           end
 
           def rewrite(node, source)
-            # a load of another receiver is not the load of Kernel: the call
-            # of the interpreter that an earlier round wrote is one
+            # a load with a receiver is not the node of the refusal: the
+            # call of the interpreter that an earlier round wrote is one
             return nil if node.receiver
             return Skip.new("a load with a block") if node.block
             args = node.arguments ? node.arguments.arguments : []

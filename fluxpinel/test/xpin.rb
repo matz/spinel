@@ -651,11 +651,11 @@ def section_select(checks, root, _prefix, _sources)
   files = %w[bin/plug.rb lib/counter.rb lib/deep.rb lib/host.rb lib/words.rb]
   before = files.map { |f| File.read(File.join(dir, f)) }
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "kept", "bin/plug.rb", "-o", "plug", dir: dir)
-  places = [12, 13, 17, 19].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +
-           "xpin: lib/deep.rb:4: the interpreter runs the load\n" \
-           "xpin: built plug with the interpreter for those 5 places in "
+  places = [12, 13, 17].map { |n| "xpin: bin/plug.rb:#{n}: the interpreter runs the load\n" }.join +
+           "xpin: lib/deep.rb:7: the interpreter runs the load\n" \
+           "xpin: built plug with the interpreter for those 4 places in "
   checks << ["select: the command tells each place that the interpreter runs",
-             st.success? && err.start_with?(places) && err.lines.size == 6, err]
+             st.success? && err.start_with?(places) && err.lines.size == 5, err]
   checks << ["select: the files of the user are as they were", before == files.map { |f| File.read(File.join(dir, f)) }, ""]
   out, err, st = run(File.join(dir, "plug"), *args, dir: dir)
   checks << ["select: the binary gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
@@ -667,9 +667,14 @@ def section_select(checks, root, _prefix, _sources)
   # copies; the other files are links to the files of the user
   kept = File.join(dir, "kept")
   kinds = files.map { |f| File.symlink?(File.join(kept, f)) ? :link : :copy }
+  # lib/deep.rb has `__FILE__` and `__dir__` before its load: the copy has
+  # their values as text, and the rewrite is at the bytes of the copy
+  deep = File.read(File.join(kept, "lib/deep.rb"))
+  line = "    [File.basename(#{File.join(dir, "lib/deep.rb").inspect}), File.basename(#{File.join(dir, "lib").inspect}), " \
+         "(::Fluxpinel.load(path); true), File.exist?(#{File.join(dir, "lib/deep.rb").inspect}), " \
+         "File.basename(#{File.join(dir, "lib").inspect})]\n"
   checks << ["select: --rewritten keeps the files that spinel compiled",
-             kinds == %i[copy link copy copy link] && File.read(File.join(kept, "lib/deep.rb")).include?("::Fluxpinel.load(path)"),
-             kinds.inspect]
+             kinds == %i[copy link copy copy link] && deep.lines[6] == line, kinds.inspect + deep]
   kernel = File.expand_path("../kernel", HERE)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
   checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]
@@ -681,6 +686,19 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: a place with no rule, and the reason", st.success? && err.start_with?(head) && err.lines.size == 4, err]
   out, err, st = run(File.join(dir, "wrap"), "plugins/sum.rb", dir: dir)
   checks << ["select: the binary of that program gives the output of CRuby", st.success? && out == want_wrap && err.empty?, out + err]
+  # a line with the load that spinel refuses and a load of the program
+  # that spinel compiles: the refusal has no column, so no call changes
+  want_own, = Open3.capture2("ruby", "bin/own.rb", "plugins/sum.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/own.rb", "-o", "own", dir: dir)
+  head = "xpin: bin/own.rb:12: unsupported call\n" \
+         "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \
+         "xpin: the interpreter runs all of the program: bin/own.rb:12 has 2 calls of load, " \
+         "and spinel does not tell which one it refuses\n" \
+         "xpin: built own with the interpreter in "
+  checks << ["select: a line with two calls of load, and the reason", st.success? && err.start_with?(head) && err.lines.size == 4, err]
+  out, err, st = run(File.join(dir, "own"), "plugins/sum.rb", dir: dir)
+  checks << ["select: the binary of the program with two calls gives the output of CRuby",
+             st.success? && out == want_own && err.empty?, out + err]
 end
 
 # The sections in threads, and their checks in the order of the list.

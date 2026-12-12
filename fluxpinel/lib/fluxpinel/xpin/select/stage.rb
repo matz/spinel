@@ -74,16 +74,19 @@ module Fluxpinel
           @files.include?(at) ? at : nil
         end
 
-        # The text of a file of the program as spinel reads it.
+        # The text of the copy of a file of the program. The file becomes
+        # a copy first, with each file that requires it. An edit of the
+        # file has the bytes of this text: a copy does not have the bytes
+        # of the file of the user (copy.rb).
         def text(file)
-          @text[file] || File.binread(file)
+          [file, *@requirers.fetch(file, [])].each { |f| copy(f) unless @text.key?(f) }
+          @text[file]
         end
 
-        # Applies the edits to a file, which becomes a copy with each file
-        # that requires it. It answers the edits that went in.
+        # Applies the edits to the copy of a file. The edits have the
+        # bytes of its text. It answers the edits that went in.
         def apply(file, edits)
-          [file, *@requirers.fetch(file, [])].each { |f| copy(f) unless @text.key?(f) }
-          out, kept = Edits.apply(@text[file], edits)
+          out, kept = Edits.apply(text(file), edits)
           write(file, out)
           kept
         end

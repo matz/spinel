@@ -3,9 +3,8 @@
 # A refusal has the line of the place, the kind of its node and the name
 # of the node (refusals.rb). The number of the node is the one of spinel,
 # so Prism finds the node again: each node of that kind and name that
-# starts on the line. A line with two such nodes gives the two. A rewrite
-# of a node that spinel compiles gives the same result, and only runs
-# slower.
+# starts on the line. A line with two such nodes gives the two, and the
+# caller decides what such a line means (select.rb).
 
 require "prism"
 

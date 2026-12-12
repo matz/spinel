@@ -2288,7 +2288,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);
-      ArmBinding binding = map_bang_binding(c, block, recv);
+      ArmBinding binding = element_binding(c, block, recv);
       TyKind et = binding.type[0];
       LocalVar *mlv = binding.slot[0];
       int bt_h = (et == TY_STRING);

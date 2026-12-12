@@ -39,8 +39,10 @@ static ArmBinding uniform_binding(Compiler *c, int block, int count, TyKind type
   return b;
 }
 
-ArmBinding map_bang_binding(Compiler *c, int block, int recv) {
-  return uniform_binding(c, block, 1, repr_of(c, recv).elem);
+ArmBinding element_binding(Compiler *c, int block, int recv) {
+  /* A Range projection walks the materialized Integer array. */
+  Repr r = repr_of(c, recv);
+  return uniform_binding(c, block, 1, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem) {
@@ -454,7 +456,7 @@ static int record_iteration(Compiler *c, int id, int block) {
   if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
   if (is_map_bang_alias(nm)) {
     if (repr_as_ty(c, r) == TY_POLY_ARRAY) return 0;
-    ArmBinding b = map_bang_binding(c, block, r);
+    ArmBinding b = element_binding(c, block, r);
     return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
   if (sp_streq(nm, "merge")) {
@@ -488,6 +490,12 @@ static int record_iteration(Compiler *c, int id, int block) {
         return record_binding(c, block, indexed_terminal_binding(c, block, elem));
       }
     }
+  }
+  /* Indexed terminals above bind the source element and its index.
+     Ordinary projections and uniqueness keys see one element. */
+  if (ty_iter_shape(nm) != TY_ITER_NONE || is_uniq_family(nm)) {
+    ArmBinding b = element_binding(c, block, r);
+    return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
   return 0;
 }

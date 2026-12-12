@@ -1701,7 +1701,7 @@ typedef struct {
   TyKind type[3], saved[3];
   int changed;
 } ArmBinding;
-ArmBinding map_bang_binding(Compiler *c, int block, int recv);
+ArmBinding element_binding(Compiler *c, int block, int recv);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
 /* Install or restore the same slots in analysis and its scoped view. */

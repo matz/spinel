@@ -1753,7 +1753,7 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "uniq") && !sp_streq(name, "uniq!"))) return 0;
+  if (!name || !is_uniq_family(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (recv < 0 || block < 0) return 0;
@@ -1782,18 +1782,17 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     /* If the block param was widened to a wider type than the receiver's
        element type (e.g. the same name is poly in another block in this scope),
        its lv_ is declared at the wider C type. Shadow it with an et-typed local
-       inside a fresh C block and re-infer the body, so the typed-array get
-       assigns into a matching lvalue. */
-    Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
+       inside a fresh C block. The binding uses the Ruby name even
+       when the inliner has renamed the C local. */
+    ArmBinding binding = element_binding(c, block, recv);
+    LocalVar *clv0 = binding.slot[0];
     int trecv = ++g_tmp, tseen = ++g_tmp, tres = ++g_tmp, ti = ++g_tmp;
     /* a multi-param block over a poly array (a Hash's pairs) splats each
        element across its params; the survivor pushed is the element */
     char es[64]; typed_elem_getf(es, sizeof es, rt, rk, "_t%d, _t%d", trecv, ti);
     int np = 0; while (block_param_name(c, block, np)) np++;
     int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
-    int use_shadow = !splat && clv0 && clv0->type != et && et != TY_UNKNOWN;
+    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -1809,10 +1808,9 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", rk, tres, rk, tres);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
     int din = g_indent + 1;
+    int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
     if (use_shadow) {
       int bt_h = (et == TY_STRING);
-      lv_set_storage_type(clv0, et);
-      for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
       emit_indent(g_pre, din); buf_puts(g_pre, "{\n"); din++;
       emit_indent(g_pre, din);
       if (bp_slot_oint(c, block, BP0(c, block), rk)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), p0, rk, trecv, ti);
@@ -1873,7 +1871,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     else buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_%sArray_push%s(_t%d, lv_%s);\n", tseen, tkey, rk,
                     keep_nil ? "_o" : "", tres, p0);
     if (use_shadow) { din--; emit_indent(g_pre, din); buf_puts(g_pre, "}\n"); }
-    if (clv0) lv_set_storage_type(clv0, csaved0);
+    if (view >= 0) view_pop(c, view);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     if (bang) {
       int tm = ++g_tmp, tn = ++g_tmp, to = ++g_tmp;
@@ -6732,12 +6730,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   /* If the block param's scope type was widened (e.g. TY_POLY), pin it to
      the element type and use a C shadow declaration so body emission sees the
      right type. */
-  Scope *csc = (p0 && !splat_bound) ? comp_scope_of(c, block) : NULL;
-  /* (the scope holds the parameter under its own name: inside an inlined
-     yielding method p0 is the renamed one, and the lookup by it found no
-     slot, so a nil-holding parameter was bound without its nil (#12779)) */
-  LocalVar *clv0 = (csc && p0) ? scope_local(csc, block_param_name(c, block, 0)) : NULL;
-  TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
+  ArmBinding binding = element_binding(c, block, recv);
+  LocalVar *clv0 = splat_bound ? NULL : binding.slot[0];
   /* a parameter the scope holds as the shared handle binds each String
      element through it (elem_param_is_handle) rather than shadowing it */
   int as_handle = elem_param_is_handle(c, clv0, et_elem);
@@ -6754,12 +6748,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
      (box_to_poly). select and reject then keep the element itself. */
   int boxed_cell = !as_handle && !args_view && clv0 && clv0->is_cell && clv0->type == TY_POLY &&
                    ty_is_object(et_elem);
-  int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && clv0->type != et_elem && et_elem != TY_UNKNOWN;
+  int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && binding.changed && et_elem != TY_UNKNOWN;
   int sh_h = (et_elem == TY_STRING);
-  if (use_shadow) {
-    lv_set_storage_type(clv0, et_elem);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-  }
+  int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
 
   int bodyIndent = g_indent + 1;
   int innerIndent = use_shadow ? bodyIndent + 1 : bodyIndent;
@@ -6903,7 +6894,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
   }
   if (use_shadow) { emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "}\n"); }
-  if (use_shadow && clv0) lv_set_storage_type(clv0, csaved0);
+  if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }

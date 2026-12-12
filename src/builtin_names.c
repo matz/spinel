@@ -1873,6 +1873,10 @@ int is_first_or_take(const char *n) {
   return sp_streq(n, "first") || sp_streq(n, "take");
 }
 
+int is_uniq_family(const char *n) {
+  return sp_streq(n, "uniq") || sp_streq(n, "uniq!");
+}
+
 int is_map_bang_alias(const char *n) {
   return sp_streq(n, "map!") || sp_streq(n, "collect!");
 }

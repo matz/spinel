@@ -812,6 +812,42 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_call_that_defs_a_name_it_reads.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_of_a_spelled_method_name.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_define_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_define_method.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_to_a_stored_proc.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_own_state.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_computed_send_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_computed_send_writes_its_state.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

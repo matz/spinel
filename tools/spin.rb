@@ -2145,6 +2145,22 @@ def cmd_test(prj, files, regen, extra)
   # speed, so compile at -O1 not the -O2 release default: -O1 still prunes the
   # unreferenced runtime-header statics (unlike -O0) while skipping the expensive
   # passes (~2x less cc per file). (#3202)
+  # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
+  nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
+  nproc = 1 if nproc < 1
+  stale = 0
+  cached.each { |c| stale += 1 unless c }
+  # The compiler splits a generated unit of 4 MB or more into one part per
+  # core and compiles the parts at once (src/main.c, SPLIT_AUTO_BYTES). Inside
+  # the slots xargs already fills, that nests: 4 large tests on 4 cores ran
+  # 16 cc1 at once, each part re-reading the shared header and holding its
+  # own few hundred MB, for no gain on cores that were already busy. When
+  # the stale tests fill the slots, each compiles its C whole (--jobs=1): a
+  # 24-test suite of a web framework (35 MB of preprocessed C per test) on 4
+  # cores built in 969 s instead of 1188 s. Fewer stale tests than cores
+  # leave the split to the compiler, as a single `spin test t.rb` does; a
+  # --jobs after `--` is the caller's and stays.
+  per_test = stale >= nproc && !extra.include?("--jobs") ? " --jobs=1" : ""
   cmds = []
   tests.each_index do |i|
     next if cached[i]
@@ -2155,12 +2171,9 @@ def cmd_test(prj, files, regen, extra)
     # answered ok with exit 0 (#4085). What exists after this phase is now
     # what this phase produced.
     File.delete(bins[i]) if File.exist?(bins[i])
-    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], extra == "" ? "-O 1" : "-O 1 " + extra))
+    cmds.push(compile_cmd(prj, File.join(prj.root, "test", tests[i]), bins[i], (extra == "" ? "-O 1" : "-O 1 " + extra) + per_test))
   end
   unless cmds.empty?
-    # `nproc` is GNU coreutils; BSD/macOS answers via sysctl.
-    nproc = `nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null`.to_i
-    nproc = 1 if nproc < 1
     # One script per compile command, and xargs hands each script's path
     # to sh: xargs -I caps the substituted command at 255 bytes, and only
     # FreeBSD's and macOS's take -S to raise it (OpenBSD's does not).

@@ -10310,6 +10310,42 @@ static int md_late(Compiler *c, const int *par, int n, LoadPoint before_p) {
   return nt_kind(nt, root) != NK_ProgramNode && !elab_node_in_unentered_deferred_file(c, n);
 }
 
+/* Is `call` a send (send, __send__, public_send) on self, or with no
+   receiver, written straight in an instance method of a class of the
+   program (no block between, which may rebind self), a class that is not
+   Object, BasicObject, Kernel, Module or Class, and whose headers put
+   neither Module nor Class above it? Its self is then an instance of a
+   plain class, which answers none of Module's methods that change a
+   class's methods (include, define_method, alias_method, attr_*, the
+   visibility calls...): what such a send reaches is an instance method of
+   the program, whose body this scan reads in its own right, or Object's
+   own (extend, define_singleton_method, instance_eval), which reach the
+   object's singleton class alone. actionpack's Journey::Visitors dispatch
+   `send(name, node)` so. */
+static int md_send_on_plain_instance(const NodeTable *nt, const int *par, int call) {
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
+  int d = par[call];
+  for (; d >= 0 && nt_kind(nt, d) != NK_DefNode; d = par[d]) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || nt_is_scope_owner_kind(k)) return 0;
+  }
+  if (d < 0 || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int up = par[d];
+  /* (`private def m ...`: the def is the visibility call's argument) */
+  if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode && par[up] >= 0 && nt_kind(nt, par[up]) == NK_CallNode &&
+      nt_ref(nt, par[up], "receiver") < 0 && visibility_of_name(nt_str(nt, par[up], "name")) > 0)
+    up = par[par[up]];
+  int cls = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? par[up] : -1;
+  if (cls < 0 || nt_kind(nt, cls) != NK_ClassNode || nt_ref(nt, cls, "body") != up) return 0;
+  int cp = class_def_path(nt, cls);
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!cn || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Kernel") ||
+      sp_streq(cn, "Module") || sp_streq(cn, "Class"))
+    return 0;
+  return !md_class_may_be_super(nt, cn, "Module") && !md_class_may_be_super(nt, cn, "Class");
+}
+
 /* May module `mod` (leaf name) reach class `target`'s ancestors, so that
    its included or prepended hook fires on target or a superclass of it?
    Its includers are the classes and modules whose own bodies include or
@@ -10333,8 +10369,12 @@ static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, 
           md_late(c, par, k, before_p))
         continue;
       if (is_send_family(kn)) {
+        if (md_send_on_plain_instance(nt, par, k)) continue;
         int ac = 0;
         const int *av = nt_call_args(nt, k, &ac);
+        /* (a name alone, `request.send(m)`: nothing handed to it is a module to mix in, as
+           md_has_pending_body_mutator has it for a mutator) */
+        if (ac == 1 && nt_ref(nt, k, "block") < 0) continue;
         const char *sn = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
         if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend")) return 1;
         continue;
@@ -10517,6 +10557,7 @@ int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
         nt_ref(nt, call, "block") >= 0 && nt_kind(nt, nt_ref(nt, call, "block")) == NK_BlockArgumentNode)
       return 1;
     if (is_send_family(cn)) {
+      if (md_send_on_plain_instance(nt, par, call)) continue;
       if (ac < 1) return 1;
       NodeKind ak = nt_kind(nt, av[0]);
       const char *sn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")

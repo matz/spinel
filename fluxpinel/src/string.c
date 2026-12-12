@@ -91,12 +91,6 @@ static sp_RbVal fx_str_to_i(const char *s, sp_int base) {
 #endif
 }
 
-static int fx_all_strings(int argc, sp_RbVal *argv) {
-  for (int i = 0; i < argc; i++)
-    if (!fx_is_string(argv[i])) return 0;
-  return 1;
-}
-
 /* String.new and String.new(s), as the AOT code makes them: a new handle,
    ASCII-8BIT when empty and a copy of s otherwise. encoding: sets the
    encoding of the copy. capacity: has no visible effect. */
@@ -507,18 +501,6 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("count")) { *out = sp_poly_str_setop_n(r, 0, argc, argv); return 1; }
     if (FX_IS("delete")) { *out = sp_poly_str_setop_n(r, 1, argc, argv); return 1; }
     if (FX_IS("squeeze")) { *out = sp_poly_str_setop_n(r, 2, argc, argv); return 1; }
-  }
-  if (argc >= 1 && fx_all_strings(argc, argv)) {
-    if (FX_IS("start_with?") || FX_IS("end_with?")) {
-      const char *s = sp_poly_recv_s(r, name);
-      int hit = 0;
-      for (int i = 0; i < argc && !hit; i++) {
-        const char *x = sp_poly_recv_s(argv[i], name);
-        hit = name[0] == 's' ? sp_str_start_with(s, x) : sp_str_end_with(s, x);
-      }
-      *out = sp_box_bool(hit);
-      return 1;
-    }
   }
   /* append_as_bytes(*parts): the runtime checks the parts (a String gives
      its bytes, an Integer its low byte, any other value is a TypeError) and

@@ -8366,31 +8366,15 @@ void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
   else emit_boxed(c, arg, b);
 }
 
-/* Evaluate the arguments before trying any candidate. Each conversion may
-   change the held receiver, so borrow its bytes after the conversion. */
+/* Hold the receiver and every argument before the runtime tries the first
+   candidate. The conversions themselves are conditional on earlier misses. */
 static void emit_poly_string_affix(Compiler *c, const char *name, int recv, const int *argv, int argc, Buf *b) {
-  int prefix = sp_streq(name, "start_with?");
-  const char *fn = prefix ? "sp_str_start_with" : "sp_str_end_with";
   buf_puts(b, "({ ");
   int tv = emit_rooted_arg_list(c, &recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
-  char subject[112];
-  snprintf(subject, sizeof subject, "_t%d.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)_t%d.v.i) : sp_rbval_string_bytes(_t%d)",
-           tv, tv, tv);
-  buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) ? (", tv, tv);
-  for (int j = 0; j < argc; j++) {
-    int a = first + j, t = ++g_tmp;
-    if (j) buf_puts(b, " || ");
-    if (prefix)
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX"
-                    " ? sp_re_start_with((mrb_regexp_pattern *)_t%d.v.p, %s) : ", a, a, a, subject);
-    buf_printf(b, "({ const char *_t%d = sp_strface_b_box(_t%d);"
-                  " if (!_t%d) _t%d = sp_poly_arg_str_chk(_t%d);"
-                  " SP_GC_ROOT_STR(_t%d); %s(%s, _t%d); })",
-               t, a, t, t, a, t, fn, subject, t);
-    if (prefix) buf_puts(b, ")");
-  }
-  buf_printf(b, ") : (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
+  buf_printf(b, "sp_poly_str_affix(_t%d, %d, %d, (sp_RbVal[]){", tv, sp_streq(name, "start_with?"), argc);
+  for (int j = 0; j < argc; j++) buf_printf(b, "%s_t%d", j ? ", " : "", first + j);
+  buf_puts(b, "}); })");
 }
 
 /* The index of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...)

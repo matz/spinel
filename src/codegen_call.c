@@ -6972,7 +6972,7 @@ static const char *rat_to_r_gives(Compiler *c, TyKind r) {
          r == TY_NIL || r == TY_VOID ? "NilClass" : r == TY_SYMBOL ? "Symbol" :
          ty_is_object(r) ? class_ruby_name(c, ty_object_class(r)) : NULL;
 }
-static int rat_obj_operand_conv(Compiler *c, int node, int *mi, int *def) {
+static int rat_obj_operand_conv(Compiler *c, int node, int *mi, int *def, int *imi) {
   TyKind t = repr_as_ty(c, node);
   /* (a value object, passed by value, keeps the path it had) */
   if (!ty_is_object(t) || repr_of(c, node).kind == RK_BOXED || comp_ty_value_obj(c, t)) return 0;
@@ -6988,9 +6988,9 @@ static int rat_obj_operand_conv(Compiler *c, int node, int *mi, int *def) {
     *mi = rmi; *def = ml.def_class;
     return 1;
   }
-  int imi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_int", 0, NULL);
-  if (imi < 0 || !conv_takes_no_args(c, imi)) return 0;
-  *mi = -1; *def = -1;
+  int ti = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_int", 0, &ml);
+  if (ti < 0 || !conv_takes_no_args(c, ti)) return 0;
+  *mi = -1; *def = ml.def_class; *imi = ti;
   return 1;
 }
 /* Rational(a) / Rational(a, b) where an operand is such an object, in
@@ -7005,10 +7005,10 @@ static int rat_obj_operand_conv(Compiler *c, int node, int *mi, int *def) {
    reader takes. */
 static int emit_rational_obj_operands(Compiler *c, int id, int argc, const int *argv, Buf *b) {
   if (argc < 1 || argc > 2) return 0;
-  int obj[2] = {0, 0}, mi[2] = {-1, -1}, def[2] = {-1, -1}, any = 0;
+  int obj[2] = {0, 0}, mi[2] = {-1, -1}, def[2] = {-1, -1}, imi[2] = {-1, -1}, any = 0;
   for (int k = 0; k < argc; k++) {
     if (nt_is_hash_kind(nt_kind(c->nt, argv[k]))) return 0;
-    obj[k] = rat_obj_operand_conv(c, argv[k], &mi[k], &def[k]);
+    obj[k] = rat_obj_operand_conv(c, argv[k], &mi[k], &def[k], &imi[k]);
     if (obj[k]) { any = 1; continue; }
     TyKind tk = repr_as_ty(c, argv[k]);
     if (repr_of(c, argv[k]).kind != RK_BOXED && tk != TY_INT && tk != TY_FLOAT && tk != TY_RATIONAL &&
@@ -7029,6 +7029,20 @@ static int emit_rational_obj_operands(Compiler *c, int id, int argc, const int *
                   "sp_raise_cls(\"TypeError\", \"can't convert nil into Rational\"); ", tv[k], tv[k], tv[k]);
   for (int k = 0; k < argc; k++) {
     if (!obj[k]) buf_printf(b, "_v%d = sp_kernel_rational_operand_read(_v%d); ", tv[k], tv[k]);
+    else if (mi[k] < 0 && c->scopes[imi[k]].nparams != 0) {
+      /* a #to_int whose parameters are all optional has no row in the
+         bridge (it calls no-parameter methods only): called here, with its
+         defaults, unprotected */
+      Scope *um = &c->scopes[imi[k]];
+      Buf call = {0};
+      buf_printf(&call, "%s((sp_%s *)_v%d.v.p", mc_method(c, um), c->classes[def[k]].c_name, tv[k]);
+      emit_conv_dflt_args(c, imi[k], &call);
+      buf_puts(&call, ")");
+      buf_puts(b, "{ sp_RbVal _a = ");
+      emit_boxed_ret_call(c, um, call.p, b);
+      buf_printf(b, "; if (sp_obj_conv_is_integer(_a)) _v%d = _a; } ", tv[k]);
+      free(call.p);
+    }
     else if (mi[k] < 0)
       buf_printf(b, "{ sp_RbVal _a = sp_box_nil(); if (sp_obj_conv(_v%d, SP_CONV_TO_INT, 1, &_a) == 1 && "
                     "sp_obj_conv_is_integer(_a)) _v%d = _a; } ", tv[k], tv[k]);

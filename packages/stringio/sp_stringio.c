@@ -5,6 +5,7 @@
    sp_stringio.h, the interface the compiler's StringIO dispatch emits calls to. */
 #include "sp_stringio.h"      /* the StringIO struct + this unit's prototypes */
 #include "sp_string.h"        /* sp_String, for a boxed shared-mutable String */
+#include "sp_inspect.h"       /* sp_poly_recur_*: puts of an Array that holds itself */
 #include "sp_sched.h"         /* sp_native_enter / sp_native_leave: no-ops without threads */
 #include <stdlib.h>
 #include <string.h>
@@ -338,7 +339,9 @@ const char *sp_StringIO_read_n(sp_StringIO *s, sp_int n) {
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
   return sio_read_chunk(s, n, 0, NULL);
 }
-const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); sio_sync(s); if (s->pos >= s->len) return NULL; const char *st = s->buf + s->pos; const char *nl = memchr(st, '\n', s->len - s->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - s->pos; char *r = sio_take(st, ll, sio_is_binary(s)); s->pos += ll; s->lineno++; return r; }
+static const char *sio_getline(sp_StringIO *s, const char *sep, sp_int limit, sp_bool chomp);
+/* gets with no separator: $/'s, once a program assigns it (sp_rs_default) */
+const char *sp_StringIO_gets(sp_StringIO *s) {SP_GC_ROOT(s); sio_check_read(s); if (sp_rs_set) return sio_getline(s, sp_rs, -1, 0); sio_sync(s); if (s->pos >= s->len) return NULL; const char *st = s->buf + s->pos; const char *nl = memchr(st, '\n', s->len - s->pos); int64_t ll = nl ? (nl - st) + 1 : s->len - s->pos; char *r = sio_take(st, ll, sio_is_binary(s)); s->pos += ll; s->lineno++; return r; }
 /* The byte length of the character at p, n bytes available: a whole UTF-8
    sequence, or one byte where the sequence is malformed or cut short (CRuby
    hands those out a byte at a time). A binary buffer is bytes only. */
@@ -641,6 +644,9 @@ sp_RbVal sp_StringIO_readlines_a3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbV
 
 /* seek(off, whence): 0=SET, 1=CUR, 2=END; a negative result is EINVAL. */
 sp_int sp_StringIO_seek2(sp_StringIO *s, sp_int off, sp_int whence) {SP_GC_ROOT(s);
+  /* closed both ways, and a whence other than SET/CUR/END, as CRuby's */
+  if ((s->closed & SIO_NO_READ) && (s->closed & SIO_NO_WRITE)) sp_raise_cls("IOError", "closed stream");
+  if (whence < 0 || whence > 2) sp_raise_cls("Errno::EINVAL", "Invalid argument - invalid whence");
   sio_sync(s);
   int64_t base = whence == 1 ? s->pos : whence == 2 ? s->len : 0;
   int64_t np = base + off;
@@ -657,6 +663,8 @@ const char *sp_StringIO_readline(sp_StringIO *s) {SP_GC_ROOT(s);
 }
 
 sp_RbVal sp_StringIO_readlines(sp_StringIO *s) {SP_GC_ROOT(s);
+  /* $/'s separator, once a program assigns it */
+  if (sp_rs_set) { sp_RbVal a = sp_box_nullable_str_new(sp_rs); SP_GC_ROOT_RBVAL(a); return sio_readlines_n(s, &a, 1); }
 #ifdef SP_THREADS
   /* Snapshot the remaining bytes and advance pos/lineno atomically under the
      stream lock so a concurrent write/string= cannot invalidate s->buf mid-scan,
@@ -760,9 +768,14 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
       /* puts asks an object of the program's for to_ary first, as CRuby's does */
       if (is_puts) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
       if (is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1) {
+        /* an Array that holds itself is one "[...]" line, as Kernel#puts
+           writes it (sp_poly_puts), not an endless flattening */
+        if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return sio_write_ln(s, "[...]", 5, 1);
+        int pm = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
         int64_t w = 0;
         sp_int len = sp_json_len_fn(v);
         for (sp_int i = 0; i < len; i++) w += sio_write_val(s, sp_json_aref_fn(v, i), 1);
+        sp_poly_recur_pop(pm);
         return w;  /* elements each terminated their own line */
       }
       /* Write the selected display result and its byte length. */

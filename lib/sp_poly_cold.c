@@ -16047,9 +16047,11 @@ void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max) 
     /* (dyn: the class has subclasses, so each element boxes by the class it is) */
     sp_RbVal bi = dyn ? sp_box_nullable_obj_dyn(cand, cls_id) : sp_box_nullable_obj(cand, cls_id);
     sp_RbVal bb = dyn ? sp_box_nullable_obj_dyn(best, cls_id) : sp_box_nullable_obj(best, cls_id);
-    sp_int r = sp_poly_order_cmp(bi, bb, &ok);
+    /* (the best so far is the receiver, the candidate the argument, as
+       CRuby's optimized max/min call `best <=> candidate`) */
+    sp_int r = sp_poly_order_cmp(bb, bi, &ok);
     if (!ok) sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with %s failed", sp_poly_class_name(bb), sp_cmperr_desc(bi)));
-    if (want_max ? (r > 0) : (r < 0)) best = cand;
+    if (want_max ? (r < 0) : (r > 0)) best = cand;
   }
   return best;
 }

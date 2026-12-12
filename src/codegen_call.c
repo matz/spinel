@@ -37796,6 +37796,18 @@ int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot) {
   return !class_isa_user(c, ty_object_class(ot), cid);
 }
 
+/* The class of the program whose instances target, one of its instance methods, binds: obj an object of it or of a
+   class below it, kept as an object pointer. -1 for a class method, a module's (which binds anything), a reopened
+   builtin's or a value class's. */
+int bind_user_owner(Compiler *c, int target) {
+  const Scope *tm = &c->scopes[target];
+  int cid = tm->class_id;
+  if (cid < 0 || tm->is_cmethod || comp_class_is_module(c, &c->classes[cid]) || c->classes[cid].is_builtin_const ||
+      is_builtin_reopen(c->classes[cid].name) || comp_ty_value_obj(c, ty_object(cid)))
+    return -1;
+  return cid;
+}
+
 /* The owner the bind site tests obj against at run time (emit_poly_isa_test
    on the boxed obj): the class or module the __bam_ wrapper stands for,
    where bind_arg_isa_builtin could prove neither answer. NULL where the
@@ -37806,9 +37818,10 @@ const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot
   int cid = c->scopes[target].class_id;
   /* a def the capture pinned on a reopened builtin's class entry takes the
      builtin's instance test too: a poly or untracked argument answers it
-     at run time */
+     at run time; so does an instance method of a class of the program,
+     whose boxed argument may be an instance of it or not (bind_user_owner) */
   if (cid >= 0)
-    return c->classes[cid].is_builtin_const && (ot == TY_POLY || ot == TY_UNKNOWN)
+    return (ot == TY_POLY || ot == TY_UNKNOWN) && (c->classes[cid].is_builtin_const || bind_user_owner(c, target) >= 0)
              ? c->classes[cid].name : NULL;
   const char *own = NULL;
   int oci = bam_owner(c, target, &own);
@@ -38039,20 +38052,35 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
 }
 
 /* The instance methods an UnboundMethod of the program may hold: each target of an `instance_method` capture (by
-   the functions its versions take, cplan_method_held), an instance method of a class of the program. Into out
-   (cap slots), with the capture that takes each into caps where given; the count. */
+   the functions its versions take, cplan_method_held), an instance method of a class of the program, and on a
+   boxed class value each class's own the capture binds (emit_boxed_class_instance_method). Into out (cap slots),
+   with the capture that takes each into caps where given; the count. */
 int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
   const NodeTable *nt = c->nt;
   int n = 0, to[2 * (VER_MAX_ARMS + 1)];
   NT_FOREACH_KIND(nt, NK_CallNode, cid) {
     const char *nm = nt_str(nt, cid, "name");
     if (!nm || (!sp_streq(nm, "instance_method") && !sp_streq(nm, "public_instance_method"))) continue;
-    int mi = method_obj_target_mi(c, cid);
-    if (mi < 0) continue;
-    int h = cplan_method_held(c, mi, cid, to);
+    int mi = method_obj_target_mi(c, cid), h = 0;
+    if (mi >= 0) h = cplan_method_held(c, mi, cid, to);
+    else {
+      int recv = nt_ref(nt, cid, "receiver");
+      const char *sym = sp_streq(nm, "instance_method") ? method_sym_arg(c, cid) : NULL;
+      if (!sym || recv < 0 || comp_ntype(c, recv) != TY_POLY || an_user_defines_method(c, nm) ||
+          poly_recv_class_values(c, cid)) continue;
+      for (int k = 0; k < c->nclasses && h < (int)(sizeof to / sizeof to[0]); k++) {
+        ClassInfo *ki = &c->classes[k];
+        if (is_builtin_reopen(ki->name) || ki->is_singleton_of || !poly_cls_value_reaches(c, cid, k)) continue;
+        int t = call_target(c, elab_in_kept_block(c, cid) ? -1 : cid, k, sym, CT_CAPTURE, NULL);
+        if (t < 0 || comp_scope_is_private_helper(c, t)) continue;
+        /* (one that takes a block is captured by its proc form) */
+        int pf = scope_proc_form_of(c, t);
+        to[h++] = pf >= 0 ? pf : t;
+      }
+    }
     for (int i = 0; i < h; i++) {
       int t = to[i];
-      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry) continue;
+      if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry || scope_unemitted(c, t)) continue;
       int dup = 0;
       for (int j = 0; j < n && !dup; j++) dup = out[j] == t;
       if (!dup && n < cap) { if (caps) caps[n] = cid; out[n++] = t; }

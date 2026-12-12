@@ -2545,6 +2545,7 @@ int read_unbound_in_stmt(Compiler *c, int node);
 int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
+int  scope_is_emitted(Compiler *c, int s);   /* does the method pass emit scope s (codegen.c) */
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
 /* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
    of String, Array or Hash of the program defines the operator, which the

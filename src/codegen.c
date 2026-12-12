@@ -11478,7 +11478,7 @@ static void emit_cap_fill(Buf *out, int indent, const char *pid, const NameSet *
    into a rooted local of its own as it starts, so a call already running keeps the environment it began with when
    its body runs the definer again, and reads and writes the cells through it as a proc body does (g_cap_struct). */
 /* Does the method pass emit scope s (the one that decides which scopes the loop below skips)? */
-static int scope_is_emitted(Compiler *c, int s) {
+int scope_is_emitted(Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
   return !(prog_is_top_scope(c, sc) || sc->yields || (!sc->reachable && (!sc->is_proc_form || !proc_form_live(c, s))) ||
            scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));

@@ -14,8 +14,8 @@
    can ask with, the body's node types under that parameter type, keyed by
    (block, kind). The node types and the parameter's slot are put back as
    they were, so nothing the analysis recorded changes. --arm-check holds
-   these facts against the typing codegen runs (arm_body_infer), reporting
-   any missing fact or type that differs. */
+   these facts against the typing codegen runs (arm_body_infer), with no
+   reader yet: a missing fact or a type that differs is reported. */
 
 #include "analyze_internal.h"
 #include "repr.h"

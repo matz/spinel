@@ -137,16 +137,16 @@ static int sp_re_switch_held(void) { return sp_re_last_str != NULL; }
    returns. The registers here are per-worker globals, so a method that matches
    saves them on entry and puts them back on the way out; the emitter gives
    such a method one of these frames (#3629). */
-void sp_re_frame_push(sp_re_frame *f) {
-  if (!f) return;
-  f->exc_depth = sp_exc_top;
-  f->catch_depth = sp_catch_top;
-  f->prev = (sp_re_frame *)sp_re_frame_top;
-  sp_re_frame_top = f;
-  sp_re_unwind_hook = sp_re_frames_unwind;
-  sp_re_unwind_to_hook = sp_re_frames_unwind_to;
+static SP_TLS uint64_t sp_re_frame_seq = 0;
+/* Copy the registers into a frame: every string slot is rooted by the
+   frame's push (tag 2, so the collector reads whatever the slot holds when
+   it runs), which lets a proc's frame write its changes back into the
+   frame it switched from (sp_re_frame_pop). */
+static void sp_re_save_into(sp_re_frame *f) {
   if (!sp_re_last_str) {
     f->last_str = NULL;
+    for (int i = 0; i < 10; i++) f->captures[i] = NULL;
+    f->match_str = f->match_pre = f->match_post = NULL;
     return;
   }
   int n = sp_re_last_ncap * 2;
@@ -157,31 +157,19 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->last_lit = sp_re_last_lit;
   f->last_gen = sp_re_last_gen;
   f->pp_span[0] = sp_re_pp_span[0]; f->pp_span[1] = sp_re_pp_span[1];
-  /* The saved strings are the only reference to the caller's matches once the
-     callee's own match overwrites the registers, and this struct is on the C
-     stack where the collector does not look. Root only non-NULL string slots
-     on the GC root stack (tag 2): a rescue landing resets that stack to its
-     try-entry depth, and a fiber switch swaps it, so the entries follow the
-     frame. */
-  f->nroots = sp_gc_nroots;
   int ncap_s = sp_re_last_ncap;
   if (ncap_s < 1) ncap_s = 1;
   else if (ncap_s > 10) ncap_s = 10;
   f->captures[0] = NULL;
-  for (int i = 1; i < ncap_s; i++) sp_re_switch_keep(&f->captures[i], sp_re_captures[i]);
+  for (int i = 1; i < ncap_s; i++) f->captures[i] = sp_re_captures[i];
   for (int i = ncap_s; i < 10; i++) f->captures[i] = NULL;
-  sp_re_switch_keep(&f->last_str, sp_re_last_str);
-  sp_re_switch_keep(&f->match_str, sp_re_match_str);
-  sp_re_switch_keep(&f->match_pre, sp_re_match_pre);
-  sp_re_switch_keep(&f->match_post, sp_re_match_post);
+  f->last_str = sp_re_last_str;
+  f->match_str = sp_re_match_str;
+  f->match_pre = sp_re_match_pre;
+  f->match_post = sp_re_match_post;
 }
-void sp_re_frame_push_fresh(sp_re_frame *f) {
-  sp_re_frame_push(f);
-  if (sp_re_last_str) sp_re_clear_last_match();
-}
-void sp_re_frame_pop(sp_re_frame *f) {
-  if (!f) return;
-  sp_re_frame_top = f->prev;
+/* ...and put a frame's back into the registers */
+static void sp_re_load_from(const sp_re_frame *f) {
   if (!f->last_str) {
     if (sp_re_last_str) sp_re_clear_last_match();
     return;
@@ -198,10 +186,70 @@ void sp_re_frame_pop(sp_re_frame *f) {
   sp_re_last_pat = f->last_pat;
   sp_re_last_lit = f->last_lit;
   sp_re_last_gen = f->last_gen;
-  /* the span $` and $' are built from lazily: the caller's, not the callee's */
+  /* the span $` and $' are built from lazily: the frame's, not the callee's */
   sp_re_pp_span[0] = f->pp_span[0]; sp_re_pp_span[1] = f->pp_span[1];
+}
+/* CRuby's $~ (and the $1..$9 / $` / $' derived from it) is a FRAME-local, so
+   a match inside a method leaves the caller's registers alone once the method
+   returns. The registers here are per-worker globals, so a method that matches
+   saves them on entry and puts them back on the way out; the emitter gives
+   such a method one of these frames (#3629). */
+void sp_re_frame_push(sp_re_frame *f) {
+  if (!f) return;
+  f->nroots = sp_gc_nroots;
+  f->exc_depth = sp_exc_top;
+  f->catch_depth = sp_catch_top;
+  f->prev = (sp_re_frame *)sp_re_frame_top;
+  f->serial = ++sp_re_frame_seq;
+  f->kind = 0;
+  f->lex = NULL;
+  sp_re_frame_top = f;
+  sp_re_unwind_hook = sp_re_frames_unwind;
+  sp_re_unwind_to_hook = sp_re_frames_unwind_to;
+  /* The saved strings are the only reference to the caller's matches once the
+     callee's own match overwrites the registers, and this struct is on the C
+     stack where the collector does not look. Root every string slot on the
+     GC root stack (tag 2): a rescue landing resets that stack to its
+     try-entry depth, and a fiber switch swaps it, so the entries follow the
+     frame. */
+  sp_re_save_into(f);
+  for (int i = 0; i < 10; i++) _sp_gc_root_push((void **)((uintptr_t)&f->captures[i] | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->last_str | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_pre | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_post | (uintptr_t)2));
+}
+void sp_re_frame_push_fresh(sp_re_frame *f) {
+  sp_re_frame_push(f);
+  if (sp_re_last_str) sp_re_clear_last_match();
+}
+void sp_re_frame_pop(sp_re_frame *f) {
+  if (!f || f->kind == 2) return;
+  /* a proc's frame: what the proc left is its home frame's */
+  if (f->kind == 1 && f->lex) sp_re_save_into(f->lex);
+  sp_re_frame_top = f->prev;
+  sp_re_load_from(f);
   /* drop the slots sp_re_frame_push rooted */
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
+}
+/* The frame whose registers are live: a proc's frame stands for its home */
+static uint64_t sp_re_eff(const sp_re_frame *f) {
+  return !f ? 0 : f->kind == 1 ? f->home : f->serial;
+}
+uint64_t sp_re_home(void) { return sp_re_eff((const sp_re_frame *)sp_re_frame_top); }
+void sp_re_lex_enter(sp_re_frame *f, uint64_t home) {
+  f->kind = 2;
+  sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
+  if (sp_re_eff(x) == home) return;   /* called where it was made */
+  /* the frame pushed on top of home holds home's registers; none when home
+     has returned (or is another fiber's), and the proc runs in the caller's */
+  while (x && sp_re_eff(x->prev) != home) x = x->prev;
+  if (!x) return;
+  sp_re_frame_push(f);
+  f->kind = 1;
+  f->home = home;
+  f->lex = x;
+  sp_re_load_from(x);
 }
 void sp_re_frames_unwind(int to_catch, int idx) {
   sp_re_frame *f;

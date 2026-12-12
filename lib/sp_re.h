@@ -219,12 +219,28 @@ typedef struct sp_re_frame {
      nest, so the depths order them whatever the GC roots do. */
   int exc_depth, catch_depth;
   struct sp_re_frame *prev;   /* the frame live before this one (sp_re_frame_top) */
+  uint64_t serial;   /* this frame's identity, never reused (sp_re_home) */
+  /* A proc's frame (sp_re_lex_enter): kind 1 runs the proc in the
+     registers of the frame it was made in, `home`, which `lex` -- the frame
+     pushed on top of home -- holds saved; kind 2 needed no switch and is
+     not on the chain. A method's frame is kind 0. */
+  int kind;
+  uint64_t home;
+  struct sp_re_frame *lex;
 } sp_re_frame;
 void sp_re_frame_push(sp_re_frame *f);
 /* A method's own frame: saves the caller's registers as sp_re_frame_push
    does, then clears them, so the method starts with no match ($~ nil). */
 void sp_re_frame_push_fresh(sp_re_frame *f);
 void sp_re_frame_pop(sp_re_frame *f);
+/* `$~` in a block is its defining frame's: a proc called from a method
+   that has a frame of its own reads and writes the registers of the frame
+   it was made in, not the caller's. A proc whose body touches them records
+   sp_re_home() when it is made and enters with sp_re_lex_enter, which
+   switches to that frame's registers (popping with sp_re_frame_pop writes
+   the proc's changes back to it). */
+uint64_t sp_re_home(void);
+void sp_re_lex_enter(sp_re_frame *f, uint64_t home);
 /* A raise or a throw longjmps past the cleanups that pop the frames of the
    methods it leaves, so it pops them first: every frame pushed inside the
    handler it lands in, the rescue handler at index `idx`, or the catch at

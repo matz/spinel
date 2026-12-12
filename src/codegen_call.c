@@ -23262,9 +23262,12 @@ static void refl_note_core_public(void *ud, const char *m, int vis) {
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
+   Below an explicit `< BasicObject` the root is BasicObject's rows instead,
+   and Kernel's where the chain surely includes it (an_blank_slate_kernel).
    `singleton_only` stops at the singleton links (Object#singleton_methods). */
 static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int priv, int singleton_only,
                                     ReflNames *r) {
+  int bk = singleton_only ? -1 : an_blank_slate_kernel(c, cid);
   mtab_build_enter(c);
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (singleton_only && !c->classes[k].is_singleton_of) break;
@@ -23274,9 +23277,11 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
   /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
      defs among them, which the chain does not reach) */
   if (priv || !pub) {
-    refl_note_top_defs(c, pub, prot, priv, r);
+    if (bk < 0) refl_note_top_defs(c, pub, prot, priv, r);
     static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
     for (int u = 0; roots[u] >= 0; u++) {
+      /* (a blank slate's chain reaches no Object, and Kernel only where it includes it) */
+      if (bk >= 0 && (roots[u] == CORE_OBJECT || (roots[u] == CORE_KERNEL && !bk))) continue;
       int k = comp_core_class(c, roots[u]);
       if (k >= 0) refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
     }
@@ -23289,6 +23294,12 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     core_own_methods_each("Enumerable", 10, refl_note_core_public, &x);
   if (class_is_comparable(c, cid))
     core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
+  if (bk >= 0) {
+    core_own_methods_each("BasicObject", 11, refl_note_core_public, &x);
+    if (bk) core_own_methods_each("Kernel", 6, refl_note_core_public, &x);
+    mtab_build_leave(c);
+    return;
+  }
   for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
   if (priv) {
     const char *const *pv = object_private_method_names();

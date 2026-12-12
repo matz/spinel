@@ -2868,7 +2868,9 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed) {
    the name itself, or the call is the builtin's own (builtin_only: a super's),
    and every ancestor is a user class whose whole method surface spinel knows
    -- not an exception, a native class, or a class whose superclass is a
-   builtin. */
+   builtin. A class's instance-method list (`instance_methods` and its
+   forms) also takes a class below an explicit `< BasicObject` whose chain
+   surely includes Kernel or surely lacks it (an_blank_slate_kernel). */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses || class_is_exc_subclass(c, cid)) return 0;
@@ -2880,10 +2882,20 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (c->classes[k].is_native_class) return 0;
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
-      if (class_def_super(nt, c->classes[k].def_node) >= 0) return 0;
+      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
+          !(is_instance_method_list(name) && an_blank_slate_kernel(c, cid) >= 0)) return 0;
     }
   }
   return 1;
+}
+/* For class cid below an explicit `< BasicObject` (class_is_blank_slate): 1
+   where its chain surely includes Kernel, 0 where it surely lacks it (no
+   include that may run brings it in: cplan_class_kernel), -1 for one that
+   only the run time decides, and for any other class */
+int an_blank_slate_kernel(Compiler *c, int cid) {
+  if (!class_is_blank_slate(c, cid)) return -1;
+  if (elab_class_includes_kernel(c, cid)) return 1;
+  return cplan_class_kernel(c, cid) == KERN_LACKS ? 0 : -1;
 }
 
 /* The argument of obj.methods / public_methods / singleton_methods: 1 for

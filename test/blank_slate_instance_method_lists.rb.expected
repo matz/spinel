@@ -1,0 +1,11 @@
+[:!, :!=, :==, :__id__, :__send__, :a, :b, :equal?, :instance_eval, :instance_exec]
+[:!, :!=, :==, :__id__, :__send__, :a, :equal?, :instance_eval, :instance_exec]
+[:b]
+[:c, :initialize, :method_missing, :singleton_method_added, :singleton_method_removed, :singleton_method_undefined]
+[:a]
+true
+true
+true
+[:a]
+[]
+[]

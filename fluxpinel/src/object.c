@@ -571,6 +571,7 @@ static sp_int fx_builtin_id(const char *name) {
 
 static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v);   /* the constants section */
 static int fx_const_scoped(const FxClass *scope, sp_sym name, sp_RbVal *out);
+static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects section */
 static const char *fx_name_arg(sp_RbVal v);
 
@@ -1657,11 +1658,13 @@ static sp_RbVal fx_cvar_names(const FxClass *c, int inherit) {
    the lookup goes on to Object and its ancestors. With load, an autoload
    constant loads its file; without, it counts as defined (defined?). */
 static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top, int load) {
+  int has_object = 0;
   for (const FxEntry *e = fx_anc_first(scope); e && (top || e->mod != L.object); e = fx_anc_next(e)) {
     FxConst *k = fx_const_find(e->mod, name, load);
     if (k) { *out = k->value; return 1; }
+    has_object |= e->mod == L.object;
   }
-  if (top && (scope == L.object || scope->is_module)) {
+  if (top && (scope == L.object || scope->is_module || has_object)) {
     FxConst *k = fx_const_find(L.object, name, load);
     if (k) { *out = k->value; return 1; }
     FxClass *b = fx_builtin(sp_sym_to_s(name));
@@ -1677,6 +1680,15 @@ static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top
      first read */
   if (scope->cls_id < 0 && !strcmp(scope->name, "Encoding") && fx_encoding_const((FxClass *)scope, name, out))
     return 1;
+  /* a builtin class nested in a builtin ancestor (SubThread < Thread, Queue) */
+  for (const FxEntry *e = fx_anc_first(scope); e; e = fx_anc_next(e))
+    if (e->mod != scope && e->mod != L.object && (e->mod->cls_id < 0 || fx_kernel_cls(e->mod->cls_id))) {
+      /* a buffer of the stack: a lookup that finds nothing allocates nothing */
+      char path[256];
+      snprintf(path, sizeof path, "%s::%s", e->mod->name, sp_sym_to_s(name));
+      FxClass *b = fx_builtin(path);
+      if (b) { *out = fx_class_box(b); return 1; }
+    }
   return 0;
 }
 
@@ -1696,6 +1708,69 @@ static int fx_const_scoped_peek(const FxClass *scope, sp_sym name, sp_RbVal *out
    has. */
 static int fx_const_path(const FxClass *scope, sp_sym name, sp_RbVal *out) {
   return fx_const_in(scope, name, out, scope == L.object, 1);
+}
+
+/* The own constant of scope for const_get(name, false): a constant of the
+   program, or a builtin class of Object or of a builtin class. */
+static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out) {
+  FxConst *k = fx_const_find(scope, name, 1);
+  if (k) { *out = k->value; return 1; }
+  if (scope->cls_id < 0 && !strcmp(scope->name, "Encoding") && fx_encoding_const((FxClass *)scope, name, out)) return 1;
+  FxClass *b = NULL;
+  if (scope == L.object) b = fx_builtin(sp_sym_to_s(name));
+  else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id))
+    b = fx_builtin(sp_sprintf("%s::%s", scope->name, sp_sym_to_s(name)));
+  if (!b) return 0;
+  *out = fx_class_box(b);
+  return 1;
+}
+
+/* A constant name starts with an uppercase letter: a byte of ASCII, or the
+   character of a UTF-8 sequence whose lowercase differs from it. */
+static int fx_const_name_upper(const char *s) {
+  unsigned char c = (unsigned char)s[0];
+  if (c < 0x80) return isupper(c) != 0;
+  size_t n = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 0;
+  if (!n) return 0;
+  char ch[5] = {0};
+  for (size_t i = 0; i < n && s[i]; i++) ch[i] = s[i];
+  const char *own = sp_str_dup_external(ch);
+  SP_GC_ROOT_STR(own);
+  return strcmp(sp_str_downcase(own), own) != 0;
+}
+
+static __attribute__((noreturn)) void fx_const_wrong_name(const char *s) {
+  sp_raise_cls("NameError", sp_sprintf("wrong constant name %s", s));
+}
+
+/* Module#const_get: each segment of a path is read in the module the
+   segment before it names. The first segment reads the ancestors of the
+   receiver and Object (inherit), the later ones the ancestors of their
+   module but not Object, as for A::B. */
+static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is_sym, int inherit) {
+  SP_GC_ROOT_STR(path);
+  const char *p = path;
+  if (!is_sym && p[0] == ':' && p[1] == ':') { scope = L.object; p += 2; }
+  int first = 1;
+  for (;;) {
+    const char *e = p;
+    while (*e && !(e[0] == ':' && e[1] == ':')) e++;
+    size_t len = (size_t)(e - p);
+    if (!len || (is_sym && *e)) fx_const_wrong_name(path);
+    const char *seg = sp_sprintf("%.*s", (int)len, p);
+    SP_GC_ROOT_STR(seg);
+    if (!fx_const_name_upper(seg)) fx_const_wrong_name(seg);
+    sp_sym s = sp_sym_intern(seg);
+    sp_RbVal v;
+    int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+    if (!ok) fx_const_missing(scope, s);
+    if (!*e) return v;
+    const FxClass *next = fx_class_value(v);
+    if (!next) sp_raise_cls("TypeError", sp_sprintf("%s does not refer to class/module", path));
+    scope = next;
+    p = e + 2;
+    first = 0;
+  }
 }
 
 /* A constant as a bare name reads it: the lexical scopes nest from the
@@ -3701,11 +3776,11 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = fx_names_done(a);
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "const_get")) {
-    sp_RbVal v;
+  /* const_get(name, inherit = true): a String name may be a path (A::B,
+     or ::A::B from Object); a Symbol is one constant name */
+  if ((argc == 1 || argc == 2) && !strcmp(name, "const_get")) {
     const char *cn = fx_name_arg(argv[0]);
-    if (!fx_const_scoped(kc, sp_sym_intern(cn), &v)) fx_const_missing(kc, sp_sym_intern(cn));
-    *out = v;
+    *out = fx_const_get_path(kc, cn, argv[0].tag == SP_TAG_SYM, argc == 1 || sp_poly_truthy(argv[1]));
     return 1;
   }
   /* const_set(name, value): a constant name starts with a capital */

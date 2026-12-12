@@ -378,6 +378,31 @@ static sp_StrArray *fx_bt_build(const FxFrameStack *s, int top, int skip) {
   return a;
 }
 
+/* The path and line of the innermost frame of s below top after the skip
+   innermost ones, as fx_bt_build lists it: NULL when there is none. The
+   line is -1 for a frame with no source node. */
+static const char *fx_bt_site(const FxFrameStack *s, int top, int skip, int *line) {
+  for (int d = top - 1 - skip; d >= 0; d--) {
+    const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    const pm_node_t *n = t->at ? t->at : t->body;
+    *line = n ? fx_line(n) : -1;
+    return n ? fx_source_of(n)->path : L.path;
+  }
+  return NULL;
+}
+
+/* Whether the innermost frame of s below top is the builtin method name,
+   in either form (Kernel#warn, Kernel.warn) */
+static int fx_bt_top_builtin(const FxFrameStack *s, int top, const char *name) {
+  for (int d = top - 1; d >= 0; d--) {
+    const FxTrace *t = &s->tr[d];
+    if (fx_bt_unstarted(t)) continue;
+    return t->kind == FX_TR_BUILTIN && t->bname && !strcmp(t->bname, name);
+  }
+  return 0;
+}
+
 /* At a landing (FX_TRY_LANDED): the backtrace of the frames that the
    raise unwound, read before the landing cuts them. It goes on the
    exception, when it has none yet (a raise of a caught exception keeps

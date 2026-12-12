@@ -37,10 +37,14 @@
  *                         Float#to_s's, for a package with a layout of its
  *                         own; JSON's are Grisu2's, not these)
  *
- *   Errors:
+ *   Errors (sp_alloc.h):
  *     sp_raise_cls   (raise a named exception class)
  *     sp_raise_parse_error  (raise one with the line and column that its
  *                            #line and #column answer: JSON::ParserError)
+ *     sp_exc_guard_state, sp_exc_call_guarded, sp_exc_replay
+ *       (non-local exit barrier for foreign C callbacks: captures raise,
+ *        throw, break, proc-return, and exit so C frames unwind before
+ *        sp_exc_replay resumes the saved Ruby exit)
  *
  *   GC roots (sp_gc.h):
  *     SP_GC_ROOT, SP_GC_ROOT_STR, SP_GC_ROOT_RBVAL

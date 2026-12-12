@@ -67,10 +67,11 @@ module Fluxpinel
       # kit: the paths of the libraries are those of the table, so the
       # binary reads no file of the kit and has no build kit of its own.
       # name is the path of the main file as the user gave it: $0 and the
-      # __FILE__ of that file.
-      def defines(name)
+      # __FILE__ of that file. native: the program is the native part of
+      # the binary, so the interpreter has no main file to run.
+      def defines(name, native: false)
         [*DIRS.flat_map { |macro, dir| ["-U#{macro}", define(macro, "#{ROOT}/#{dir}")] },
-         "-UFX_KIT_CONF", "-DFX_EMBED", define("FX_PROGRAM", main), define("FX_PROGRAM_NAME", name)]
+         "-UFX_KIT_CONF", "-DFX_EMBED", *(native ? [] : [define("FX_PROGRAM", main)]), define("FX_PROGRAM_NAME", name)]
       end
 
       private

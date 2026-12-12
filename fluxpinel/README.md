@@ -197,7 +197,7 @@ The version has four commands. They are one binary:
 | `xpin status` | Show the progress of a build in the background. |
 | `xpin console [-- ARGS]` | Open IRB with the native part loaded. `ARGS` are options of IRB. |
 | `xpin doctor` | Check the C compiler and the files that a build needs. |
-| `xpin compile [--with-irb] FILE [-o OUT]` | Make one binary from a Ruby file. It needs no `spin.toml`. |
+| `xpin compile [--select] [--with-irb] FILE [-o OUT]` | Make one binary from a Ruby file. It needs no `spin.toml`. |
 
 `xpin compile` gives the file to spinel first. A program that spinel
 compiles is a binary of spinel, with no interpreter. When spinel refuses a
@@ -216,6 +216,26 @@ The binary takes no option of `ruby`: each argument goes to `ARGV`. It
 reads no file of the program and no file of Fluxpinel when it runs, so a
 copy of the binary runs in each directory. The interpreter runs all of
 the program in such a binary.
+
+With `--select`, the interpreter runs only the places that spinel
+refuses, and spinel compiles the rest of the program. The command tells
+each such place:
+
+```console
+$ xpin compile --select bin/plug.rb -o plug
+xpin: bin/plug.rb:12: the interpreter runs the load
+xpin: lib/deep.rb:4: the interpreter runs the load
+xpin: built plug with the interpreter for those 2 places in 29.3 s
+```
+
+- The option has a rule for one kind of place: a `load` of a path that
+  the program makes when it runs.
+- For a program with any other refused place, the command tells the
+  reason. The binary is then the one of a compile with no `--select`.
+- `--rewritten DIR` keeps the files that spinel compiled in the new
+  directory `DIR`.
+- `docs/design.md`, section 3.3.22, has the way of the choice and its
+  limits.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the

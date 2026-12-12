@@ -1,0 +1,141 @@
+# stage.rb -- the directory where spinel reads the rewritten program.
+#
+# The rewrite changes no file of the user. spinel reads the program from
+# a directory of the build that has each file of the program at its path
+# from the directory of the user:
+#
+# - a file that the rewrite changes is a copy with the changes (copy.rb)
+# - a file that requires a copy is a copy too: spinel resolves a
+#   require_relative from the real path of the file that has it, so only a
+#   copy leads to a copy
+# - any other file is a link to the file of the user: spinel follows the
+#   link, and the file keeps its path in `__FILE__`, in `__dir__` and in
+#   a backtrace
+#
+# The main file is a copy from the start. A copy has the lines of its
+# file, and `__FILE__` and `__dir__` of its file (copy.rb). A backtrace
+# names a copy that is not the main file by its path in this directory:
+# spinel has no option that gives a file another name.
+#
+# Each file of the program is under the directory of the user: a file
+# outside has no path here (outside).
+
+require "fileutils"
+require_relative "copy"
+require_relative "edit"
+
+module Fluxpinel
+  module Xpin
+    module Select
+      class Stage
+        # where spinel runs: the directory of the user, in the stage
+        attr_reader :dir
+
+        # dir: an empty directory. root: the directory of the user. main:
+        # the main file. files: the files of the program (Program#files).
+        # root, main and files are real paths. graph: the text of the load
+        # graph of the main file (`spinel FILE --dump-load-graph`).
+        def initialize(dir, root, main, files, graph)
+          @dir = File.realpath(dir)
+          @root = root
+          @main = main
+          @files = files
+          @requirers = requirers_of(graph)
+          @text = {}
+        end
+
+        # the first file of the program that is not under the directory
+        # of the user, or nil
+        def outside
+          @files.find { |f| !f.start_with?(@root + "/") }
+        end
+
+        # Makes the directory: the main file as a copy, and a link for
+        # each other file.
+        def build
+          @files.each do |f|
+            FileUtils.mkdir_p(File.dirname(path(f)))
+            File.symlink(f, path(f))
+          end
+          copy(@main)
+        end
+
+        # the path of a file of the program in the stage
+        def path(file)
+          File.join(@dir, file.delete_prefix(@root + "/"))
+        end
+
+        # The file of the program that spinel names in a run here: a path
+        # from the stage for a copy, and the real path for a link. nil for
+        # a file that is not one of the program.
+        def original(name)
+          at = File.expand_path(name, @dir)
+          at = File.join(@root, at.delete_prefix(@dir + "/")) if at.start_with?(@dir + "/")
+          @files.include?(at) ? at : nil
+        end
+
+        # The text of a file of the program as spinel reads it.
+        def text(file)
+          @text[file] || File.binread(file)
+        end
+
+        # Applies the edits to a file, which becomes a copy with each file
+        # that requires it. It answers the edits that went in.
+        def apply(file, edits)
+          [file, *@requirers.fetch(file, [])].each { |f| copy(f) unless @text.key?(f) }
+          out, kept = Edits.apply(@text[file], edits)
+          write(file, out)
+          kept
+        end
+
+        # the files that are copies, in order
+        def copies
+          @text.keys.sort
+        end
+
+        private
+
+        def copy(file)
+          write(file, Copy.text(File.binread(file), file, file == @main))
+        end
+
+        # A new file takes the place of the link, so the file of the user
+        # stays as it is.
+        def write(file, text)
+          @text[file] = text
+          File.delete(path(file)) if File.symlink?(path(file))
+          File.binwrite(path(file), text)
+        end
+
+        # For each file, each file that requires it, directly or through
+        # other files. The graph has a line `file N PATH` for each file,
+        # and a line `site F:L TEXT -> T` for a require of file T in file
+        # F.
+        def requirers_of(graph)
+          paths = {}
+          direct = Hash.new { |h, k| h[k] = [] }
+          graph.each_line(chomp: true) do |line|
+            if (m = line.match(/\Afile (\d+) (.+)\z/))
+              paths[m[1]] = File.file?(m[2]) ? File.realpath(m[2]) : m[2]
+            elsif (m = line.match(/\Asite (\d+):\d+ .* -> (\d+)\z/))
+              direct[m[2]] << m[1]
+            end
+          end
+          all = {}
+          paths.each_key do |n|
+            seen = []
+            todo = direct[n].dup
+            until todo.empty?
+              f = todo.shift
+              next if seen.include?(f)
+              seen << f
+              todo.concat(direct[f])
+            end
+            all[paths[n]] = seen.map { |f| paths[f] }.select { |f| @files.include?(f) }
+          end
+          all
+        end
+      end
+    end
+  end
+end

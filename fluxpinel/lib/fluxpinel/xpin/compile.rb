@@ -1,12 +1,21 @@
 # compile.rb -- xpin compile: one binary from a Ruby file.
 #
-#   xpin compile [--with-irb] FILE [-o OUT]
+#   xpin compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT]
 #
 # spinel compiles FILE first. A program that spinel compiles is a binary
 # of spinel alone, and the command adds nothing to it. When spinel refuses
 # a place of the program (an `eval` of a String is one), the binary is the
 # interpreter with the files of the program inside, and the interpreter
 # runs all of the program. The command needs no spin.toml.
+#
+# With --select, the interpreter runs only the places that spinel refuses,
+# and spinel compiles the rest of the program (select.rb). The command
+# tells each such place. The binary is the interpreter with the program as
+# its native part (native_part.rb): the top level of the program runs as
+# native code, and calls the interpreter at each place. When a place has
+# no rule of the choice, the binary is the one with no --select, and the
+# command tells the reason. --rewritten DIR keeps the files that spinel
+# compiled in the new directory DIR.
 #
 # --with-irb puts IRB in the binary with the interpreter (irb_libs.rb).
 # The binary runs the program as it does with no IRB. With --irb as its
@@ -38,18 +47,10 @@ require "tmpdir"
 module Fluxpinel
   module Xpin
     class Compile
-      USAGE = "compile [--with-irb] FILE [-o OUT]"
+      USAGE = "compile [--select [--rewritten DIR]] [--with-irb] FILE [-o OUT]"
       WITH_IRB = "--with-irb"
-      # A line of spinel about a place of the program: `spinel: FILE:LINE:
-      # TEXT` on its stderr (docs/limitations.md of spinel). FILE can have
-      # a colon. Such a line is a place that spinel refuses, with two
-      # exceptions: a warning, and a syntax error that spinel finds after
-      # the parse. The count that spinel writes after the places is not
-      # the sign of a refusal: spinel stops with no count at some places,
-      # such as `binding` as an object.
-      PLACE = /\Aspinel: (.+?:\d+): (.*)\z/
-      WARNING = "warning: "
-      SYNTAX_ERROR = "(SyntaxError)"
+      SELECT = "--select"
+      REWRITTEN = "--rewritten"
 
       def initialize(prog, kit, root)
         @prog = prog
@@ -58,12 +59,15 @@ module Fluxpinel
       end
 
       def run(args)
-        file, out, irb = arguments(args)
+        file, out, irb, select, rewritten = arguments(args)
         raise Failure, "#{file} is not a file" unless File.file?(at(file))
         out ||= File.basename(file, ".rb")
         # spinel and the link write the binary over a file of that name
         if File.identical?(at(out), at(file))
           raise Failure, "#{out} is the Ruby file itself: give the binary another name with -o"
+        end
+        if rewritten && File.exist?(at(rewritten))
+          raise Failure, "#{rewritten} is there: #{REWRITTEN} takes the name of a new directory"
         end
         # the libraries of IRB, before the work of spinel: a kit with no
         # library fails at once
@@ -71,19 +75,26 @@ module Fluxpinel
         Dir.mktmpdir("xpin-compile") do |work|
           @work = work
           @log = File.join(work, "build.log")
-          if libs
-            # the binary of spinel alone is not the result: it stays in
-            # the directory of the work
-            if native(file, File.join(work, "native"), show: false)
-              raise Failure, "spinel compiles #{file} with no interpreter, and IRB needs the interpreter: " \
-                             "#{WITH_IRB} takes a program that spinel refuses"
-            end
-          elsif native(file, out)
-            return 0
+          # with IRB, the binary of spinel alone is not the result: it
+          # stays in the directory of the work
+          said = libs ? native(file, File.join(work, "native"), show: false) : native(file, out)
+          if said.nil?
+            return 0 unless libs
+            raise Failure, "spinel compiles #{file} with no interpreter, and IRB needs the interpreter: " \
+                           "#{WITH_IRB} takes a program that spinel refuses"
           end
           start = now
-          with_interpreter(file, out, libs)
-          say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
+          selection = select ? selected(file, out, rewritten) : nil
+          if selection&.native?
+            count = selection.parts.size
+            say "built #{out} with the interpreter for #{count == 1 ? 'that place' : "those #{count} places"} " \
+                "in #{format('%.1f s', now - start)}"
+          else
+            notice(said)
+            say "the interpreter runs all of the program: #{selection.reason}" if selection
+            with_interpreter(file, out, libs)
+            say "built #{out} with the interpreter#{' and IRB' if libs} in #{format('%.1f s', now - start)}"
+          end
         end
         0
       end
@@ -107,50 +118,119 @@ module Fluxpinel
           raise Failure, "-o needs the name of the binary (#{@prog} #{USAGE})" if out.nil?
           rest.slice!(i, 2)
         end
+        rewritten = nil
+        if (i = rest.index(REWRITTEN))
+          rewritten = rest[i + 1]
+          raise Failure, "#{REWRITTEN} needs the name of a directory (#{@prog} #{USAGE})" if rewritten.nil?
+          rest.slice!(i, 2)
+        end
         irb = !rest.delete(WITH_IRB).nil?
+        select = !rest.delete(SELECT).nil?
         option = rest.find { |a| a.start_with?("-") }
         raise Failure, "compile has no option #{option} (#{@prog} #{USAGE})" if option
         raise Failure, "compile takes one file (#{@prog} #{USAGE})" unless rest.size == 1
-        [rest.first, out, irb]
+        raise Failure, "#{REWRITTEN} goes with #{SELECT} (#{@prog} #{USAGE})" if rewritten && !select
+        # a binary with IRB has the program as files for the interpreter
+        raise Failure, "compile takes #{SELECT} or #{WITH_IRB}, and not the two (#{@prog} #{USAGE})" if select && irb
+        [rest.first, out, irb, select, rewritten]
       end
 
-      # spinel alone. true when it made the binary. When it refuses a
-      # place, the lines of the places go to the user, as the reason for
-      # the interpreter. Any other failure (a syntax error, a failure of
-      # the C compiler) is the failure of the command, with the output of
-      # spinel. A syntax error is a failure with the interpreter too, so
-      # one such place is enough for the failure. With show false, the
-      # lines of a compile that works stay out: they name a binary that
-      # is not the result.
+      # spinel alone. nil when it made the binary, else the places that
+      # it refuses (Select::Refusals). Any other failure (a syntax error,
+      # a failure of the C compiler) is the failure of the command, with
+      # the output of spinel. With show false, the lines of a compile
+      # that works stay out: they name a binary that is not the result.
       def native(file, out, show: true)
         text = File.join(@work, "spinel.out")
         ok = system("cd #{@root.shellescape} && #{[@kit.spinel, file, '-o', out].shelljoin} > #{text.shellescape} 2>&1")
-        lines = File.readlines(text, chomp: true)
-        if ok
-          lines.each { |l| $stderr.puts l } if show
-          return true
+        said = Select::Refusals.new(ok, File.readlines(text, chomp: true))
+        if said.ok?
+          said.lines.each { |l| $stderr.puts l } if show
+          return nil
         end
-        places = lines.filter_map { |l| l.match(PLACE)&.captures }.reject { |_, why| why.start_with?(WARNING) }
-        if places.empty? || places.any? { |_, why| why.end_with?(SYNTAX_ERROR) }
-          lines.each { |l| $stderr.puts l }
+        if said.failure?
+          said.lines.each { |l| $stderr.puts l }
           raise Failure, "spinel failed on #{file}"
         end
-        refused = places.map { |place, why| "#{place}: #{why.sub(/: node \d+ \(.*\z/, '')}" }
-        refused.each { |l| $stderr.puts "#{@prog}: #{l}" }
-        say "spinel does not compile #{refused.size == 1 ? 'that place' : 'those places'}, " \
+        said
+      end
+
+      # The places that spinel refuses go to the user, as the reason for
+      # the interpreter.
+      def notice(said)
+        said.list.each { |refusal| say "#{refusal.place}: #{refusal.why}" }
+        say "spinel does not compile #{said.list.size == 1 ? 'that place' : 'those places'}, " \
             "so the interpreter goes in the binary"
-        false
       end
 
       # libs: the libraries of IRB for the binary (IrbLibs), or nil. Their
       # files follow the files of the program, after --file of the tool.
       def with_interpreter(file, out, libs)
         File.write(@log, "")
-        graph = File.join(@work, "load.graph")
-        sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " > #{graph.shellescape}")
-        program = Program.new(@kit, File.realpath(at(file)), File.read(graph))
+        program = program_of(file)
         tool("embed_gen.rb", *program.table, *libs&.pairs, to: "embed.inc")
         fresh(out) { |path| link(program, file, path, libs) }
+      end
+
+      # the files of the program, from its load graph
+      def program_of(file)
+        graph = File.join(@work, "load.graph")
+        sh([@kit.spinel, file, "--dump-load-graph"].shelljoin + " > #{graph.shellescape}")
+        Program.new(@kit, File.realpath(at(file)), File.read(graph))
+      end
+
+      # --select: the choice of the places that the interpreter runs
+      # (select.rb), and the binary of a program that has one. It answers
+      # the choice. rewritten: the directory of --rewritten, or nil.
+      #
+      # The binary is the interpreter with the program as its native part.
+      # Its table has the files of the program as the user wrote them: the
+      # interpreter reads the source of a native file for the methods that
+      # it runs itself (src/walk.c, the fill of the kernel), and it takes
+      # a require of such a file as done.
+      def selected(file, out, rewritten)
+        File.write(@log, "")
+        main = File.realpath(at(file))
+        # spinel reads the program at the same path in another directory
+        unless !file.start_with?("/") && !file.split("/").include?("..") && File.expand_path(file, @root) == main
+          return Select.none("#{file} is not a path from this directory with no link")
+        end
+        program = program_of(file)
+        dir = rewritten ? at(rewritten) : File.join(@work, "stage")
+        begin
+          Dir.mkdir(dir)
+        rescue SystemCallError => e
+          raise Failure, "cannot make the directory #{rewritten}: #{e.message.sub(/ @ .*\z/m, '')}"
+        end
+        stage = Select::Stage.new(dir, @root, main, program.files, File.read(File.join(@work, "load.graph")))
+        return Select.none("#{stage.outside} is not under this directory") if stage.outside
+        stage.build
+        kernel_c = File.join(@work, "kernel.c")
+        selection = Select.run(stage) { |at| trial(at, file, kernel_c) }
+        return selection unless selection.native?
+        # the places go to the user before the link, which takes the time
+        selection.parts.each do |part|
+          say "#{part.file.delete_prefix(@root + '/')}:#{part.line}: the interpreter runs the #{part.what}"
+        end
+        kernel = File.read(kernel_c)
+        File.write(File.join(@work, "kernel_defines.h"), NativePart.defines(kernel))
+        tool("entry_gen.rb", "", File.join(@work, "kernel.h"), to: "entries.c")
+        tool("ivar_gen.rb", kernel_c, to: "ivars.c")
+        native = NativePart.names(kernel).filter_map { |name| stage.original(name) }.uniq.sort
+        File.write(File.join(@work, "sources.c"), NativePart.sources_text(native.map { |f| program.path(f) }, []))
+        tool("embed_gen.rb", *program.table, to: "embed.inc")
+        fresh(out) { |path| link(program, file, path, nil, kernel) }
+        selection
+      end
+
+      # One run of spinel on the program in a directory of the choice: the
+      # C file of a library. Its output goes in the log.
+      def trial(dir, file, kernel_c)
+        text = File.join(@work, "spinel.out")
+        line = [@kit.spinel, file, "-c", "-o", kernel_c, *NativePart.options(@kit)].shelljoin
+        ok = system("cd #{dir.shellescape} && #{line} > #{text.shellescape} 2>&1")
+        File.write(@log, "$ #{line}\n#{File.read(text)}", mode: "a")
+        Select::Refusals.new(ok, File.readlines(text, chomp: true))
       end
 
       # Gives a path for the link, and then gives the binary its name in
@@ -171,14 +251,18 @@ module Fluxpinel
 
       # The binary: Fluxpinel with the table of the files of the program
       # (program.rb). name is the path of the main file as the user gave
-      # it. libs: the libraries of IRB in the table, or nil.
-      def link(program, name, binary, libs)
+      # it. libs: the libraries of IRB in the table, or nil. kernel: the
+      # text of the C file of a program that is the native part of the
+      # binary (native_part.rb), or nil.
+      def link(program, name, binary, libs, kernel = nil)
         env = { "CPATH" => @kit.cpath, "LIBRARY_PATH" => @kit.library_path }.reject { |_, v| v.empty? }
+        work = @work.shellescape
+        native = kernel ? ["-include #{work}/sources.c", *NativePart.cc(@kit, @work, program: true)] : []
         line = [
           *env.map { |key, value| "#{key}=#{value.shellescape}" },
-          @kit.cc, "-I#{@work.shellescape}", @kit.cflags, *program.defines(name), *libs&.define,
+          @kit.cc, "-I#{work}", @kit.cflags, *program.defines(name, native: !kernel.nil?), *libs&.define, *native,
           @kit.flags_of(@kit.off_flags), "-o #{binary.shellescape}", "#{@kit.src.shellescape}/main.c",
-          @kit.flags_of(@kit.native_flags), @kit.libs
+          @kit.flags_of(@kit.native_flags), @kit.libs, kernel ? NativePart.links(kernel) : ""
         ]
         sh(line.reject(&:empty?).join(" "))
       end

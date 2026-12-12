@@ -16197,6 +16197,66 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
 }
 
 static void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
+static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
+                               int ahead_all, int **ahead, int *nahead);
+static int fwd_arg_acts(Compiler *c, int a);
+/* Whether call r, a block argument's call's receiver, may make the Enumerator the call iterates, whose yield shape
+   it gives (`a.each_with_index.map(&f)`): a `to_a` the call is routed through (enum_hop, enum_recv), a blockless
+   call typed an Enumerator, or one the builtin answers with an Enumerator (a pair source, map or a selecting call:
+   enum_pair_source_call, poly_blockless_enum_name). 2 where it does for sure: the plan binds it no method of the
+   program's (cplan_targets, cplan_boxed_own_call), whose call runs as written; 1 where only its type or its name
+   says so. */
+static int fwd_enum_maker(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_CallNode) return 0;
+  if (nt_str(nt, r, "enum_hop") || nt_str(nt, r, "enum_recv")) return 2;
+  if (nt_ref(nt, r, "block") >= 0) return 0;
+  if (infer_type(c, r) != TY_ENUMERATOR && !enum_pair_source_call(nt, r) && !poly_blockless_enum_name(nt_str(nt, r, "name")))
+    return 0;
+  return cplan_targets(c, r, NULL, 0) == 0 && !cplan_boxed_own_call(c, r) ? 2 : 1;
+}
+/* Whether a block argument's call iterates through call r, its receiver: one that makes the Enumerator for sure
+   (fwd_enum_maker), which makes no other effect and stays the receiver. Not a `&.` call whose arguments act: they
+   run only past its own nil test, so the walk stops there; nor one with no receiver, whose place the hoist's
+   parentheses could not take. */
+static int fwd_iter_hop(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (fwd_enum_maker(c, r) != 2 || nt_ref(nt, r, "receiver") < 0) return 0;
+  int ac = 0;
+  const int *av = nt_safe_nav(nt, r) ? call_args(nt, r, &ac) : NULL;
+  for (int k = 0; k < ac; k++)
+    if (fwd_arg_acts(c, av[k])) return 0;
+  return 1;
+}
+/* The calls a block argument's call `id` runs as one, outermost first: id, then each call it iterates through
+   (fwd_iter_hop); *n of them, and the innermost one's receiver in *recv. */
+static int *fwd_iter_chain(Compiler *c, int id, int *n, int *recv) {
+  const NodeTable *nt = c->nt;
+  int cnt = 1;
+  for (int r = nt_ref(nt, id, "receiver"); fwd_iter_hop(c, r); r = nt_ref(nt, r, "receiver")) cnt++;
+  int *calls = sp_xmalloc(sizeof(int) * (size_t)cnt);
+  calls[0] = id;
+  for (int q = 1; q < cnt; q++) calls[q] = nt_ref(nt, calls[q - 1], "receiver");
+  *n = cnt;
+  *recv = nt_ref(nt, calls[cnt - 1], "receiver");
+  return calls;
+}
+/* Whether the receiver or an argument of call `id`, or of a call it iterates through (fwd_iter_chain), acts: a
+   conversion of its block argument follows them, as CRuby's does. Not where the walk stops at a call that may make
+   the Enumerator (fwd_enum_maker): held in a temp, the Enumerator would lose its yield shape, so the conversion
+   keeps its place ahead of the call. */
+static int fwd_operands_act(Compiler *c, int id) {
+  int n, recv;
+  int *calls = fwd_iter_chain(c, id, &n, &recv);
+  int acts = !fwd_enum_maker(c, recv) && bo_may_act(c, recv);
+  for (int q = 0; q < n && !acts; q++) {
+    int ac = 0;
+    const int *av = call_args(c->nt, calls[q], &ac);
+    for (int k = 0; k < ac && !acts; k++) acts = fwd_arg_acts(c, av[k]);
+  }
+  free(calls);
+  return acts;
+}
 /* `recv.iter(&obj)` where obj is a user object defining `to_proc`: Ruby calls
    obj.to_proc exactly ONCE to obtain the block. `__tproc_N = obj.to_proc` runs
    ahead of the call, in parentheses that take the call's place
@@ -16204,18 +16264,30 @@ static void fwd_wrap_call(Compiler *c, int id, int *stm, int n);
    value-callable desugar below forwards the once-computed proc (mirroring
    Ruby's `&obj` => `obj.to_proc` model, evaluated once). Where the call does
    not run, as the right side of a `&&` whose left side is false, neither does
-   the conversion. */
+   the conversion. A conversion that runs code (`order`) follows the receiver
+   and the arguments, as CRuby's does: where one of them acts, they are held
+   in temps first, in order (fwd_hoist_callable). */
 static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
-static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base, TyKind lty) {
+static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base, TyKind lty,
+                                int order) {
   NodeTable *nt = (NodeTable *)c->nt;
   int encl = c->nscope[id];
   if (encl < 0 || encl >= c->nscopes) return 0;
   /* A `&.` call converts nothing for a nil receiver, whose call does not
      run: the conversion is `recv.nil? ? nil : conv`, the receiver read
      once (a temp ahead of it where reading it runs code), so a non-nil
-     receiver converts once */
+     receiver converts once. Where an argument acts, the whole call is
+     `recv.nil? ? nil : (args; conv; recv.m(..))`, the arguments and the
+     conversion in their order as above, and neither runs for nil. */
   int stm[3] = { -1, -1, -1 }, ns = 0;
   int recv = nt_ref(nt, id, "receiver");
+  if (order && !nt_safe_nav(nt, id) && fwd_operands_act(c, id)) {
+    int *ahead = NULL, nahead = 0;
+    fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
+    comp_stamp_new_scope(c, base, encl);
+    if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
+    return 1;
+  }
   if (nt_safe_nav(nt, id) && recv >= 0) {
     int rr;
     if (subtree_has_side_effect(c, recv)) {
@@ -16238,6 +16310,21 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
     int pred = fwd_new_call(nt, rr, "nil?", -1), nilv = nt_new_node(nt, "NilNode");
     if (pred < 0 || nilv < 0) return 0;
     nt_mark_builtin_call(nt, pred);
+    if (order && fwd_operands_act(c, id)) {
+      int *ahead = NULL, nahead = 0;
+      nt_set_safe_nav(nt, id, 0);
+      fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
+      comp_stamp_new_scope(c, base, encl);
+      fwd_wrap_call(c, id, ahead, nahead);
+      free(ahead);
+      /* (id is the parentheses now: they go into the non-nil arm, behind the receiver's temp) */
+      fwd_wrap_call(c, id, stm, ns);
+      int body = nt_ref(nt, id, "body"), arm = stm[ns], ifs = mm_if_call(nt, id, pred, nilv, arm, NULL);
+      stm[ns] = ifs;
+      nt_node_set_arr(nt, body, "body", stm, ns + 1);
+      comp_stamp_new_scope(c, base, encl);
+      return 1;
+    }
     val_node = mm_if_call(nt, id, pred, nilv, val_node, NULL);
   }
   int wnode = nt_new_node(nt, "LocalVariableWriteNode");
@@ -16288,7 +16375,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
       nt_node_set_ref(nt, conv, "block", -1);
       nt_mark_builtin_call(nt, conv);
       nt_pass_flag_set(nt, conv, NT_PF_DESUGAR_BUILTIN);
-      if (hoist_block_arg_temp(c, id, blk, "__tpconv", conv, base, TY_POLY)) {
+      if (hoist_block_arg_temp(c, id, blk, "__tpconv", conv, base, TY_POLY, 1)) {
         c->uses_blk_conv = 1;
         changed = 1;
       }
@@ -16319,7 +16406,7 @@ int desugar_to_proc_block_arg(Compiler *c) {
     nt_node_set_str(nt, tpcall, "name", "to_proc");
     nt_node_set_ref(nt, tpcall, "arguments", -1);
     nt_node_set_ref(nt, tpcall, "block", -1);
-    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC)) changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__tproc", tpcall, base, TY_PROC, 1)) changed = 1;
   }
   free(calls);
   return changed;
@@ -16349,7 +16436,7 @@ int desugar_proc_expr_block_arg(Compiler *c) {
     const char *exn = nt_str(nt, ex, "name");
     if (!exn || (!sp_streq(exn, ">>") && !sp_streq(exn, "<<"))) continue;
     if (infer_type(c, ex) != TY_PROC) continue;
-    if (hoist_block_arg_temp(c, id, blk, "__blkexpr", ex, nt->count, TY_PROC)) changed = 1;
+    if (hoist_block_arg_temp(c, id, blk, "__blkexpr", ex, nt->count, TY_PROC, 0)) changed = 1;
   }
   free(calls);
   return changed;
@@ -16961,30 +17048,44 @@ static int fwd_arg_acts(Compiler *c, int a) {
   if (k == NK_SplatNode) return bo_may_act(c, nt_ref(nt, a, "expression"));
   return k == NK_KeywordHashNode ? fwd_kw_last_acting(c, a) >= 0 : bo_may_act(c, a);
 }
-/* Does part x of an argument go into a temp: when it acts, or, read ahead of
-   a later part that acts (early), when that part may change what it reads:
-   anything but a literal, self or a constant (a local too: a later part may
-   write it)? */
-static int fwd_part_hoists(Compiler *c, int x, int early) {
-  return bo_may_act(c, x) || (early && (nt_kind(c->nt, x) == NK_LocalVariableReadNode || !fwd_stable_operand(c, x)));
+/* Does part x of an argument go into a temp: when it acts, or when what it
+   reads may change before the call reads it (`read`)? Read ahead of a later
+   part that acts (2), anything but a literal, self or a constant: that part
+   may change it, a local too, which it may write. After it (1), what is
+   not a local either (fwd_stable_operand): the conversion that follows the
+   operands may run the program's code, a to_proc, which may change it
+   (`a.fill((x = 1; 0), @count, &obj)` reads @count ahead of to_proc). Where
+   no operand acts (0), only a part that acts: the conversion keeps its
+   place ahead of the call. */
+static int fwd_part_hoists(Compiler *c, int x, int read) {
+  return bo_may_act(c, x) || (read > 0 && !fwd_stable_operand(c, x)) || (read > 1 && nt_kind(c->nt, x) == NK_LocalVariableReadNode);
 }
 /* ...its temps: the argument itself, a splat's expression (the argument
    becomes `*tmp`), a keyword argument's keys and values and a double
    splat's hash (`**tmp`), in order; the argument now. A part ahead of the
    first `early` elements (all of a plain or splat argument for early > 0)
-   is read early (fwd_part_hoists). stm has room for the writes
-   (fwd_arg_slots). */
+   is read ahead of a later part that acts, the others as `late` says
+   (fwd_part_hoists). A splat another positional argument
+   follows (`expands`) is expanded where it is read, `tmp = [*e]`, as CRuby
+   expands it there (a last one passes its Array, which the call reads).
+   stm has room for the writes (fwd_arg_slots). */
 static int fwd_arg_slots(const NodeTable *nt, int a) {
   int en = 0;
   if (nt_kind(nt, a) == NK_KeywordHashNode) nt_arr(nt, a, "elements", &en);
   return 1 + 2 * en;
 }
-static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int *stm, int *ns) {
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind ak = nt_kind(nt, a);
   if (ak == NK_SplatNode) {
     int ex = nt_ref(nt, a, "expression");
-    if (fwd_part_hoists(c, ex, early > 0)) nt_node_set_ref(nt, a, "expression", fwd_hoist_temp(c, id, k, ex, stm, ns));
+    if (!fwd_part_hoists(c, ex, early > 0 ? 2 : late)) return a;
+    if (expands) {
+      int sp = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, sp, "expression", ex);
+      ex = ast_array(nt, &sp, 1);
+    }
+    nt_node_set_ref(nt, a, "expression", fwd_hoist_temp(c, id, k, ex, stm, ns));
     return a;
   }
   if (ak == NK_KeywordHashNode) {
@@ -16992,43 +17093,57 @@ static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int *stm,
     for (int e = 0; e < en; e++) {
       if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {   /* `**opts`: its hash */
         int v = nt_ref(nt, el[e], "value");
-        if (fwd_part_hoists(c, v, e < early)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
+        if (fwd_part_hoists(c, v, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
         continue;
       }
       if (nt_kind(nt, el[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
-      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val))))
+      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val)) ? 2 : late))
         nt_node_set_ref(nt, el[e], "key", fwd_hoist_temp(c, id, k * 64 + 2 * e, key, stm, ns));
-      if (fwd_part_hoists(c, val, e < early)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
+      if (fwd_part_hoists(c, val, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
     }
     return a;
   }
-  return fwd_part_hoists(c, a, early > 0) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
+  return fwd_part_hoists(c, a, early > 0 ? 2 : late) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
 }
-static void fwd_hoist_callable(Compiler *c, int id, int blk, int *ex, int order, int ahead_all, int **ahead, int *nahead) {
+/* The callable `*ex` into the temp <prefix>_<tag> the block argument reads now, typed ty where the caller knows
+   it (TY_UNKNOWN: inference types it); with `order`, the
+   receiver and the arguments that act go into temps ahead of it, in CRuby's order: the innermost receiver, then
+   each call's arguments from the innermost call the block argument's call iterates through (fwd_iter_chain) out.
+   With `ahead_all` the statements come back in *ahead for fwd_wrap_call; otherwise they take the receiver's place,
+   in parentheses. */
+static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
+                               int ahead_all, int **ahead, int *nahead) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char tn[48];
-  snprintf(tn, sizeof tn, "__fwdc_%s", comp_node_tag(c, id));
+  char tn[128];
+  snprintf(tn, sizeof tn, "%s_%s", prefix, comp_node_tag(c, id));
   int w = ast_lvar_write(nt, tn, *ex);
   scope_local_intern(comp_scope_of(c, id), tn);
   int r = ast_lvar_read(nt, tn);
   nt_node_set_ref(nt, blk, "expression", r);
   *ex = r;
-  /* a `to_a` the call is routed through (enum_hop, enum_recv) stays the
-     call's receiver, and a call answering its receiving Enumerator answers
-     the parentheses now (enum_self_result) */
-  int owner = id, recv = nt_ref(nt, id, "receiver");
-  while (nt_kind(nt, recv) == NK_CallNode &&
-         (nt_str(nt, recv, "enum_hop") || nt_str(nt, recv, "enum_recv"))) {
-    owner = recv;
-    recv = nt_ref(nt, recv, "receiver");
+  /* (the iterated calls stay the receiver: fwd_iter_chain; a call answering its receiving Enumerator answers the
+     parentheses now: enum_self_result) */
+  int nchain, recv;
+  int *chain = fwd_iter_chain(c, id, &nchain, &recv);
+  int owner = chain[nchain - 1];
+  /* the arguments in evaluation order, each with its call and its place there */
+  int ac = 0;
+  for (int q = 0; order && q < nchain; q++) {
+    int qn = 0, qa = nt_ref(nt, chain[q], "arguments");
+    if (qa >= 0) nt_arr(nt, qa, "arguments", &qn);
+    ac += qn;
   }
-  int ac = 0, args = nt_ref(nt, id, "arguments");
-  const int *av = order && args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+  int *av = ac ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL, *acall = ac ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
+  int *aidx = ac ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL, *nav = ac ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
+  for (int q = nchain - 1, j = 0; order && q >= 0; q--) {
+    int qn = 0, qa = nt_ref(nt, chain[q], "arguments");
+    const int *qv = qa >= 0 ? nt_arr(nt, qa, "arguments", &qn) : NULL;
+    for (int k = 0; k < qn; k++, j++) { av[j] = qv[k]; acall[j] = chain[q]; aidx[j] = k; }
+  }
   int slots = 3;
   for (int k = 0; k < ac; k++) slots += fwd_arg_slots(nt, av[k]);
-  int *stm = malloc(sizeof(int) * (size_t)slots), ns = 0, *nav = ac ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
-  if (!stm || (ac && !nav)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  int *stm = sp_xmalloc(sizeof(int) * (size_t)slots), ns = 0;
   /* an argument that acts may rebind the receiver's read: the receiver goes
      first, unless nothing can rewrite it (a closure, or an argument that
      writes the local itself: `a.each_with_object(a = [2], ...)`) */
@@ -17038,19 +17153,32 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, int *ex, int order,
     arg_acts |= fwd_arg_acts(c, av[k]);
     recv_written |= rn && fwd_subtree_writes(nt, av[k], rn, 0, 0);
   }
-  int last = recv;
+  int last = recv, late = arg_acts || bo_may_act(c, recv);
   if (order && (bo_may_act(c, recv) || (arg_acts && (recv_written || !fwd_stable_operand(c, recv))))) last = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
   int kw_acts = 0;
   for (int k = 0; k < ac; k++) kw_acts |= nt_kind(nt, av[k]) == NK_KeywordHashNode && fwd_arg_acts(c, av[k]);
   /* with the temps ahead of the call, what an argument reads ahead of the
      last part that acts is read there too, in source order, as CRuby reads
-     it before that part runs; the parts after it are read by the call */
+     it before that part runs (`a.fill(x, (x = 2; 1), &obj)` fills from the
+     first x); after it, what the conversion may change, where an operand
+     acts (late, fwd_part_hoists) */
   int lk = -1, le = -1;
-  for (int k = 0; kw_acts && k < ac; k++)
-    if (fwd_arg_acts(c, av[k])) { lk = k; le = fwd_kw_last_acting(c, av[k]); }
-  for (int k = 0; k < ac; k++) nav[k] = fwd_arg_hoist(c, id, k + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, stm, &ns);
-  if (ac) nt_node_set_arr(nt, args, "arguments", nav, ac);
+  for (int k = 0; k < ac; k++)
+    if (fwd_arg_acts(c, av[k])) { lk = k; le = nt_kind(nt, av[k]) == NK_KeywordHashNode ? fwd_kw_last_acting(c, av[k]) : 0; }
+  for (int k = 0; k < ac; k++) {
+    int expands = k + 1 < ac && acall[k + 1] == acall[k] && nt_kind(nt, av[k + 1]) != NK_KeywordHashNode;
+    nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, expands, stm, &ns);
+  }
+  for (int k = 0; k < ac; k++)
+    if (aidx[k] == 0) {   /* (a call's arguments sit together) */
+      int qn = 0, qa = nt_ref(nt, acall[k], "arguments");
+      nt_arr(nt, qa, "arguments", &qn);
+      nt_node_set_arr(nt, qa, "arguments", nav + k, qn);
+    }
+  free(chain); free(av); free(acall); free(aidx); free(nav);
   stm[ns++] = w;
+  /* (its slot looked up again: the operands' temps may have moved the scope's locals) */
+  if (ty != TY_UNKNOWN) lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty);
   if (kw_acts || ahead_all) {
     /* the iterator's lowering builds a keyword hash as statements ahead of
        the call's expression, which would read the temps of a receiver's
@@ -17059,12 +17187,11 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, int *ex, int order,
     nt_node_set_ref(nt, owner, "receiver", last);
     if (nt_int(nt, id, "enum_self_result", -1) == recv) nt_node_set_int(nt, id, "enum_self_result", last);
     *ahead = stm; *nahead = ns;
-    free(nav);
     return;
   }
   stm[ns++] = last;
   int body = ast_stmts(nt, stm, ns);
-  free(stm); free(nav);
+  free(stm);
   int paren = ast_paren(nt, body);
   nt_node_set_ref(nt, owner, "receiver", paren);
   if (nt_int(nt, id, "enum_self_result", -1) == recv) nt_node_set_int(nt, id, "enum_self_result", paren);
@@ -17132,7 +17259,7 @@ static int fwd_order_ignored_block_arg(Compiler *c, int id, int blk, int ex) {
   if (!acts || (fwd_stable_operand(c, ex) && cplan_block_arg_builtin_binds(c, id))) return 0;
   nt_node_set_int(nt, blk, "fwd_ign_ordered", 1);
   int *ahead = NULL, nahead = 0, base = nt->count, encl = c->nscope[id];
-  fwd_hoist_callable(c, id, blk, &ex, 1, 1, &ahead, &nahead);
+  fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, 1, 1, &ahead, &nahead);
   comp_stamp_new_scope(c, base, encl);
   if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
   return 1;
@@ -19416,8 +19543,12 @@ int desugar_value_callable_forwards(Compiler *c) {
       convert = ct != TY_PROC && ct != TY_METHOD &&
                 !(lread && strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) == 0) &&
                 (lread ? fwd_local_may_nil_d(c, ex, 0, 1) : fwd_value_may_nil(c, ex, 0, 1));
+      /* (a conversion runs after the receiver and the arguments, as CRuby's: where one of them acts, the converted
+         value is read in its turn, by the hoist, too -- `Dir.glob((puts :a; p), &flag_or_false)` prints before
+         its TypeError. Not for a `&.` call: its hoisted arguments would run for a nil receiver, whose call runs
+         neither them nor the conversion.) */
       nil_hoist = nt_is_lvar_or_ivar_read_kind(nt_kind(nt, ex))
-                    ? fwd_subtree_may_rebind(c, recv, ex) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)
+                    ? (convert && !nt_safe_nav(nt, id) && fwd_operands_act(c, id)) || fwd_subtree_may_rebind(c, recv, ex) || fwd_subtree_may_rebind(c, nt_ref(nt, id, "arguments"), ex)
                     : hoist;
       hoist = nil_hoist;
     }
@@ -19462,7 +19593,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     /* (asked of the callable as written, ahead of the hoist's temp) */
     int may_hash = !anon && ct == TY_POLY && psb_may_be_hash(c, ex);
     if (hoist)
-      fwd_hoist_callable(c, id, blk, &ex, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
+      fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, nil_hoist || capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
                          nil_hoist || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))), &ahead, &nahead);
     int fill_test = -1;
     if (nil_hoist) fill_test = nt_clone_subtree(nt, ex);   /* (the hoist's temp, read) */

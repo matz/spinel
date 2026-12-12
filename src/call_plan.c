@@ -15045,12 +15045,31 @@ static int ver_list_vis_named(const char *list, int vis) {
   if (sp_streq(list, "public_instance_methods") || sp_streq(list, "public_methods")) return vis == SP_VIS_PUBLIC;
   return vis != SP_VIS_PRIVATE;   /* instance_methods: the public and the protected */
 }
+/* May a visibility call change method name's visibility after its def (`private :foo`, a
+   visibility call given what may name it): a list asked before such a call sees the def's own. */
+static int ver_vis_may_change(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn || !(visibility_of_name(cn) > 0 || sp_streq(cn, "private_class_method") || sp_streq(cn, "public_class_method")))
+      continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, k, &ac);
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *an = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (ak == NK_DefNode) continue;   /* (`private def m`: the def's own visibility) */
+      if (!an || sp_streq(an, name)) return 1;
+    }
+  }
+  return 0;
+}
 static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     /* (a module's method an include copies into k, origin_module_ci, is the module's, not k's own) */
     if (!s->is_cmethod != !sg || !ver_cond_scope(c, s) || (own && (s->class_id != k || s->origin_module_ci))) continue;
-    if (own && !sg && k >= 0 && !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
+    if (own && !sg && k >= 0 && !ver_vis_may_change(c->nt, s->name) &&
+        !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
     int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
     if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) &&
         (!own || (c->scopes[m].class_id == k && !c->scopes[m].origin_module_ci))) return 1;

@@ -373,12 +373,12 @@ static void bn_trait_init(void) {
   BN_ADD(BN_KERNEL_MODULE_FUNCTION,
     "puts", "print", "p", "pp", "printf", "sprintf", "format", "putc",
     "raise", "fail", "exit", "exit!", "abort", "at_exit",
-    "rand", "srand", "sleep", "gets", "readline", "loop", "lambda", "proc",
+    "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
     "select",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
-  BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline");
+  BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline", "readlines");
   BN_ADD(BN_NUMERIC_OWNS,
     "%", "+@", "-@", "<=>", "abs", "abs2", "angle", "arg", "ceil", "clone", "coerce", "conj",
     "conjugate", "denominator", "div", "divmod", "dup", "eql?", "fdiv", "finite?", "floor", "i",

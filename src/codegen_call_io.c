@@ -2527,6 +2527,23 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
 }
 
 
+/* ARGF's gets, readline, readlines and to_a given a separator, a limit or
+   chomp: (emit_io_line_args_spread), as IO's read them; Kernel#readlines
+   is ARGF's */
+int emit_argf_line_args(Compiler *c, const char *name, int argc, const int *argv, Buf *b) {
+  int many = sp_streq(name, "readlines") || sp_streq(name, "to_a");
+  if (argc == 0 || (!many && !is_line_read(name))) return 0;
+  int ls = ++g_tmp, ll = ++g_tmp, lc = ++g_tmp, tl = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_io_line_args_spread(c, argv, argc, ls, ll, lc, many ? name : NULL, b);
+  if (many) buf_printf(b, "sp_argf_readlines_sep(_t%d, _t%d, _t%d); })", ls, ll, lc);
+  else if (sp_streq(name, "gets")) buf_printf(b, "sp_argf_gets_limit(_t%d, _t%d, _t%d); })", ls, ll, lc);
+  else buf_printf(b, "const char *_t%d = sp_argf_gets_limit(_t%d, _t%d, _t%d);"
+                     " if (!_t%d) sp_raise_cls(\"EOFError\", \"end of file reached\"); _t%d; })",
+                  tl, ls, ll, lc, tl, tl);
+  return 1;
+}
+
 typedef enum { ARGF_SIMPLE, ARGF_LINE_READ, ARGF_EACH } ArgfOp;
 typedef struct { const char *name; ArgfOp op; const char *expr; } ArgfArm;
 
@@ -2571,6 +2588,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (aa) {
       switch (aa->op) {
       case ARGF_SIMPLE:
+        if (emit_argf_line_args(c, name, argc, argv, b)) return 1;
         buf_puts(b, aa->expr);
         return 1;
       case ARGF_LINE_READ: {
@@ -2589,6 +2607,7 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                           " ? sp_str_chomp(_t%d) : _t%d; })", tl, tl, tl, tf, tl, tl, tl, tl, tl);
           return 1;
         }
+        if (emit_argf_line_args(c, name, argc, argv, b)) return 1;
         buf_puts(b, aa->expr);
         return 1;
       }

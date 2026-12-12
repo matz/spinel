@@ -19108,8 +19108,12 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   else {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-               tn, tn, tn);
+    /* (a program with a #to_str converts an object name through it) */
+    if (prog_has_conv_method(c, arg, "to_str", TY_STRING))
+      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
+    else
+      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
+                 tn, tn, tn);
   }
 }
 

@@ -592,10 +592,7 @@ static void binding_view_restore(Compiler *c, BindingView *v) {
   comp_view_ty_edits += comp_ty_edits - e0;
 }
 
-int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
-  if (!b->changed && !g_arm_check) return -1;
-  unsigned long e0 = comp_ty_edits;
-  ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
+static int binding_open(Compiler *c, int block, const ArmBinding *b, ArmRead read) {
   int tok = view_open_mark(VK_BINDING, block, 0, NULL);
   view_stack[tok].c = c;
   view_nodes++;
@@ -603,9 +600,31 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb
   BindingView *v = sp_xmalloc(sizeof *v + (size_t)f->n * sizeof *v->saved);
   *v = (BindingView){ *b, read };
   view_stack[tok].pre = v;
-  arm_bind_slots(b, 0);
   for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
   arm_types(c, f, f->types);
+  return tok;
+}
+
+int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
+  if (!b->changed && !g_arm_check) return -1;
+  if (view_sp >= VIEW_MAX) view_too_deep();
+  unsigned long e0 = comp_ty_edits;
+  ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
+  arm_bind_slots(b, 0);
+  int tok = binding_open(c, block, b, read);
+  comp_view_ty_edits += comp_ty_edits - e0;
+  return tok;
+}
+
+/* A single-parameter dispatch arm uses its statement fact. The
+   symbol-proc pair has its own fact and inherits the active binding. */
+int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
+  if (view_sp >= VIEW_MAX) view_too_deep();
+  unsigned long e0 = comp_ty_edits;
+  ArmBinding b = pair < 0 ? iteration_binding(c, block, kind) : (ArmBinding){0};
+  arm_bind_slots(&b, 0);
+  ArmRead read = iteration_read(c, block, kind, pair);
+  int tok = binding_open(c, block, &b, read);
   comp_view_ty_edits += comp_ty_edits - e0;
   return tok;
 }
@@ -664,14 +683,6 @@ void view_unwind(int mark) {
     view_close(view_sp);
   }
   if (g_n_argov > (mark & 0xffff)) view_unbind(mark & 0xffff);
-}
-
-/* ---- per-arm facts (#7483) ---- */
-
-void arm_body_apply(Compiler *c, int block, TyKind kind, const int *body, int n) {
-  ArmRead read = arm_read(c, block, kind, NULL, body, n);
-  arm_types(c, &read.fact, read.fact.types);
-  arm_read_release(&read);
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

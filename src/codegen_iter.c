@@ -4122,6 +4122,14 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   g_cg.loop = sv_loop;
 }
 
+/* Only the block reads the narrowed local. The receiver, parameter
+   declaration and loop bookkeeping keep their ordinary types. */
+static void emit_iteration_arm_body(Compiler *c, int block, TyKind kind, Buf *b, int indent) {
+  int tok = view_push_iteration(c, block, kind, -1);
+  emit_loop_body(c, nt_ref(c->nt, block, "body"), b, indent);
+  view_pop(c, tok);
+}
+
 /* `recv.tap { |x| body }` / `recv.then { |x| body }` (alias yield_self) in
    expression position. tap runs the block for its side effect and yields the
    (unchanged) receiver; then yields the block's value. The loop body emits into
@@ -5611,16 +5619,12 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     const char *sv_tap_nx = g_ie_next_var;
     if (tap_next) g_ie_next_var = NULL;
     if (use_shadow_t && !tap_escapes) {
-      int tbody_bn = 0; const int *tbody_bb = body >= 0 ? nt_arr(nt, body, "body", &tbody_bn) : NULL;
-      lv_set_storage_type(tlv0, et);
-      arm_body_apply(c, block, et, tbody_bb, tbody_bn);
       emit_indent(b, indent); buf_puts(b, tap_next ? "do {\n" : "{\n");
       emit_indent(b, indent + 1); emit_ctype_h(c, et, et_h, b);
       if (ro) buf_printf(b, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
       else buf_printf(b, " lv_%s = _t%d;\n", p0, tr);
-      emit_loop_body(c, body, b, indent + 1);
+      emit_iteration_arm_body(c, block, et, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, tap_next ? "} while (0);\n" : "}\n");
-      lv_set_storage_type(tlv0, tsaved0);
     }
     else {
       if (p0) {
@@ -5669,7 +5673,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        the slice was stored raw into a boxed slot) */
     const char *es_p0_orig = p0 ? block_param_name(c, block, 0) : NULL;
     LocalVar *clv0 = (csc && es_p0_orig) ? scope_local(csc, es_p0_orig) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     int use_shadow_es = np_es == 1 && clv0 && clv0->type != rt && rt != TY_UNKNOWN;
     int ta = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
@@ -5694,9 +5697,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, bodyIndent);
     }
     else if (use_shadow_es) {
-      int esb_bn = 0; const int *esb_bb = body >= 0 ? nt_arr(nt, body, "body", &esb_bn) : NULL;
-      lv_set_storage_type(clv0, rt);
-      arm_body_apply(c, block, rt, esb_bb, esb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); emit_ctype(c, rt, b);
       buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts);
@@ -5705,10 +5705,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
          reads it */
       { char vn[300]; snprintf(vn, sizeof vn, "lv_%s", p0);
         emit_indent(b, bodyIndent); emit_gc_root_var(c, rt, vn, b); buf_puts(b, "\n"); }
-      emit_loop_body(c, body, b, bodyIndent);
+      emit_iteration_arm_body(c, block, rt, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) { emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts); }
@@ -5728,7 +5727,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     TyKind et = TY_STRING;
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     int use_shadow_sp = clv0 && clv0->type != et && et != TY_UNKNOWN;
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
@@ -5774,18 +5772,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {\n", ti, ti, tm, ti);
     int spIndent = indent + 1;
     if (use_shadow_sp) {
-      int sb_bn = 0; const int *sb_bb = body >= 0 ? nt_arr(nt, body, "body", &sb_bn) : NULL;
       /* (the element is the handle the Array keeps, so a change through the
          parameter shows in the Array, and so is the parameter that holds
          it, its body inferred over that slot) */
-      lv_set_storage_type(clv0, TY_STRING);
-      arm_body_apply(c, block, TY_STRING, sb_bb, sb_bn);
       emit_indent(b, spIndent); buf_puts(b, "{\n"); spIndent++;
       emit_indent(b, spIndent); buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, tm, ti);
-      emit_loop_body(c, body, b, spIndent);
+      emit_iteration_arm_body(c, block, TY_STRING, b, spIndent);
       spIndent--;
       emit_indent(b, spIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) {
@@ -5819,7 +5813,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     TyKind et = TY_STRING;
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     /* a parameter that is the shared handle takes each
        match, a fresh String, as a handle of its own (a plain String under
        a String-typed shadow would hand the body a copy) */
@@ -5870,15 +5863,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     free(rb.p);
     int bodyIndent = indent + 1;
     if (use_shadow_sc) {
-      int scb_bn = 0; const int *scb_bb = body >= 0 ? nt_arr(nt, body, "body", &scb_bn) : NULL;
-      lv_set_storage_type(clv0, TY_STRING);
-      arm_body_apply(c, block, TY_STRING, scb_bb, scb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); buf_printf(b, "sp_String *lv_%s = %s;\n", p0, sc_get_e);
-      emit_loop_body(c, body, b, bodyIndent);
+      emit_iteration_arm_body(c, block, TY_STRING, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) {
@@ -5981,18 +5970,13 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
         emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", ta);
         Scope *ssc = comp_scope_of(c, block);
         LocalVar *slv = (ssc && p0_orig) ? scope_local(ssc, p0_orig) : NULL;
-        TyKind saved = slv ? slv->type : TY_UNKNOWN;
         int use_shadow = slv && slv->type != TY_STRING;
         emit_indent(b, indent);
         buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, ta, ti);
         if (use_shadow) {
-          int sbn = 0; const int *sbb = body >= 0 ? nt_arr(nt, body, "body", &sbn) : NULL;
-          lv_set_storage_type(slv, TY_STRING);
-          arm_body_apply(c, block, TY_STRING, sbb, sbn);
           emit_indent(b, indent + 1);
           buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, ta, ti);
-          emit_loop_body(c, body, b, indent + 1);
-          lv_set_storage_type(slv, saved);
+          emit_iteration_arm_body(c, block, TY_STRING, b, indent + 1);
         }
         else {
           emit_indent(b, indent + 1);
@@ -6523,21 +6507,16 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       const char *rpn = rename_local(pn);
       Scope *csc_ec = comp_scope_of(c, block);
       LocalVar *clv_ec = csc_ec ? scope_local(csc_ec, pn) : NULL;
-      TyKind csaved_ec = clv_ec ? clv_ec->type : TY_UNKNOWN;
       int use_shadow_ec = clv_ec && clv_ec->type != rt && rt != TY_UNKNOWN;
       if (use_shadow_ec) {
-        int bodyBn = 0; const int *bodyBb = body >= 0 ? nt_arr(nt, body, "body", &bodyBn) : NULL;
-        lv_set_storage_type(clv_ec, rt);
-        arm_body_apply(c, block, rt, bodyBb, bodyBn);
         emit_indent(b, indent + 1); buf_puts(b, "{\n");
         emit_indent(b, indent + 2); emit_ctype(c, rt, b);
         buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", rpn, k, ta, ti, tnn);
         /* (held, as each_slice's window is) */
         { char vn[300]; snprintf(vn, sizeof vn, "lv_%s", rpn);
           emit_indent(b, indent + 2); emit_gc_root_var(c, rt, vn, b); buf_puts(b, "\n"); }
-        emit_loop_body(c, body, b, indent + 2);
+        emit_iteration_arm_body(c, block, rt, b, indent + 2);
         emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        lv_set_storage_type(clv_ec, csaved_ec);
       }
       else {
         emit_indent(b, indent + 1);

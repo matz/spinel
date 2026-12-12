@@ -1701,6 +1701,7 @@ typedef struct {
 LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv);
 ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
+ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
@@ -1715,6 +1716,7 @@ TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, 
 typedef struct { ArmFact fact; int owned; } ArmRead;
 ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
                  const int *body, int n);
+ArmRead iteration_read(Compiler *c, int block, TyKind kind, int pair);
 void arm_read_release(ArmRead *read);
 typedef struct {
   TyKind acc;

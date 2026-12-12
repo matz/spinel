@@ -1943,15 +1943,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (then_bn >= 1) {
         Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
         LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
-        TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
         Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
         int recv_h = (rtype == TY_STRING);
         int use_shadow_th = tlv0 && (tlvr.as_ty != rtype || tlvr.handle != recv_h) && rtype != TY_UNKNOWN;
-        /* Pin block param type early so body_ty is computed with correct cache */
-        if (use_shadow_th && tlv0) {
-          lv_set_storage_type(tlv0, rtype);
-          arm_body_apply(c, blk, rtype, then_bb, then_bn);
-        }
+        int then_view = use_shadow_th ? view_push_iteration(c, blk, rtype, -1) : -1;
         /* the tail's type as the arm typed it (the fact just applied), or
            as the analysis settled it */
         TyKind body_ty = repr_as_ty(c, then_bb[then_bn - 1]);
@@ -1982,7 +1977,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         g_indent = save_ind;
         emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
         if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-        if (use_shadow_th && tlv0) lv_set_storage_type(tlv0, tsaved0);
+        if (then_view >= 0) view_pop(c, then_view);
         buf_printf(b, "_t%d", tres);
         return 1;
       }

@@ -31802,7 +31802,7 @@ static int narrow_params_from_arrays(Compiler *c) {
    quiet method then reads freed memory. The program-wide answer is
    deliberately coarse: such programs keep the copy. */
 static int an_ruby_runs_unseen(Compiler *c) {
-  if (c->n_ffi_callbacks > 0) return 1;
+  if (c->has_active_ffi_callback) return 1;
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int recv = nt_ref(nt, n, "receiver");
@@ -53009,6 +53009,7 @@ static void an_phase_procs(Compiler *c) {
      are dead code; skipping them avoids type-checking uninvoked methods
      (e.g. a never-called method with an uninferrable param). */
   AN_STEP_V("compute_reachable", compute_reachable(c, 1));
+  ffi_check_active_callbacks(c);
   /* a module method named by Mod.instance_method(:m) is referenced directly */
   unmark_referenced_module_sources(c);
   /* Which exact cls_ids can appear at runtime -- lets the poly-dispatch switch
@@ -57100,6 +57101,7 @@ void analyze_program(Compiler *c) {
   /* once more on the settled types, which tell a builtin receiver's call
      from a program method's (cr_recv_builtin_value) */
   AN_STEP_V("compute_reachable", compute_reachable(c, 2));
+  ffi_check_active_callbacks(c);
   mark_warn_uplevel(c);
   /* the cells the reached code reads, now that no entry is made or reached anew */
   AN_STEP_V("ver_cells_settle", ver_cells_settle(c));

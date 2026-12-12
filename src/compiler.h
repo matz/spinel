@@ -1333,7 +1333,7 @@ typedef struct { char *mod; char *name; int offset; char *kind; } FfiReader; /* 
    method(:sym) / non-capturing lambda passed to an arg of this type becomes a
    compile-time trampoline that boxes the C args, calls the compiled method, and
    converts the result back. */
-typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; } FfiCallback;
+typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; int in_package; } FfiCallback;
 typedef struct { char *name; char *spec; } FfiField;                 /* one ffi_struct member */
 typedef struct { char *mod; char *name; FfiField *fields; int nfields; } FfiStruct; /* ffi_struct */
 /* ffi_struct method dispatch (see ffi_struct_method, declared below Compiler). */
@@ -1827,6 +1827,7 @@ typedef struct {
   /* FFI registry: ffi_callback declarations (C function-pointer types) */
   FfiCallback *ffi_callbacks;
   int n_ffi_callbacks, c_ffi_callbacks;
+  int has_active_ffi_callback;  /* 1 if any user ffi_callback exists or a package callback is reachable */
 
   /* FFI registry: ffi_struct declarations (named C structs + field accessors) */
   FfiStruct *ffi_structs;

@@ -777,7 +777,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       int tf = ++g_tmp, tn = ++g_tmp;
       buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : \"Infinity\");", tf, tf);
+                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\");", tf, tf, tf);
       buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
                     " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
                     " : sp_box_float(sp_krand_float()); })",

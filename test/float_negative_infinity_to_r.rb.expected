@@ -1,0 +1,10 @@
+FloatDomainError: -Infinity
+FloatDomainError: -Infinity
+FloatDomainError: -Infinity
+FloatDomainError: -Infinity
+FloatDomainError: -Infinity
+FloatDomainError: Infinity
+FloatDomainError: Infinity
+FloatDomainError: Infinity | FloatDomainError: Infinity | FloatDomainError: Infinity | FloatDomainError: Infinity
+FloatDomainError: -Infinity | FloatDomainError: -Infinity | FloatDomainError: Infinity | FloatDomainError: -Infinity
+FloatDomainError: NaN | FloatDomainError: NaN | FloatDomainError: NaN | FloatDomainError: NaN

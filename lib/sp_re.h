@@ -214,6 +214,9 @@ typedef struct {
   int nroots;   /* sp_gc_nroots before sp_re_frame_push rooted the saved strings */
 } sp_re_frame;
 void sp_re_frame_push(sp_re_frame *f);
+/* A method's own frame: saves the caller's registers as sp_re_frame_push
+   does, then clears them, so the method starts with no match ($~ nil). */
+void sp_re_frame_push_fresh(sp_re_frame *f);
 void sp_re_frame_pop(sp_re_frame *f);
 /* The match registers of one green thread across a switch: `$~` is
    thread-local in Ruby, and the registers are per worker, so the thread that

@@ -169,6 +169,10 @@ void sp_re_frame_push(sp_re_frame *f) {
   sp_re_switch_keep(&f->match_pre, sp_re_match_pre);
   sp_re_switch_keep(&f->match_post, sp_re_match_post);
 }
+void sp_re_frame_push_fresh(sp_re_frame *f) {
+  sp_re_frame_push(f);
+  if (sp_re_last_str) sp_re_clear_last_match();
+}
 void sp_re_frame_pop(sp_re_frame *f) {
   if (!f) return;
   if (!f->last_str) {

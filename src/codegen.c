@@ -3638,6 +3638,30 @@ static int subtree_performs_match(Compiler *c, int id) {
   return 0;
 }
 
+/* Whether code under `id` reads the registers -- $~, $1.., $&, $`, $', $+
+   or Regexp.last_match -- a nested block's included (a method it defines
+   reads its own) */
+static int subtree_reads_match_regs(Compiler *c, int id) {
+  if (id < 0) return 0;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode) return 1;
+  if (k == NK_GlobalVariableReadNode) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (sp_streq(nm, "$~") || sp_streq(nm, "$&") || sp_streq(nm, "$`") ||
+               sp_streq(nm, "$'") || sp_streq(nm, "$+"))) return 1;
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "last_match")) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (subtree_reads_match_regs(c, ch)) return 1;
+  return 0;
+}
+
 /* One captured local's heap cell: the allocation, the root and the initial
    value. Split out of emit_scope_decls because a fiber body needs the same
    emission for a cell it owns rather than inherits -- a local DECLARED inside
@@ -4601,10 +4625,19 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
   int has_begin = scope_has_begin(c, si);
   /* $~ and the $1.. globals derived from it are frame-local in Ruby: a match
      inside this method must not outlive it. The cleanup attribute puts the
-     caller's registers back on every ordinary exit, early returns included. */
-  if (s->name && s->def_node >= 0 && scope_performs_match(c, si))
-    buf_puts(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop);"
-                " sp_re_frame_push(&_sp_rf);\n");
+     caller's registers back on every ordinary exit, early returns included.
+     A method that reads them starts with none of its own, whatever its
+     caller matched (sp_re_frame_push_fresh) -- unless it takes a block: the
+     block runs in its caller's frame and reads the caller's registers,
+     which the method's frame would have cleared under it. */
+  if (s->name && s->def_node >= 0) {
+    int reads = g_reads_match_regs && subtree_reads_match_regs(c, nt_ref(c->nt, s->def_node, "body"));
+    if (reads || scope_performs_match(c, si)) {
+      int fresh = reads && !s->blk_param && !s->yields;
+      buf_printf(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf);\n",
+                 fresh ? "sp_re_frame_push_fresh" : "sp_re_frame_push");
+    }
+  }
   /* Take the name this call spelled, and clear the channel so a call that did
      not write it (or a later nested one) cannot be mistaken for ours (#3729). */
   if (s->name && s->def_node >= 0 && scope_reads_callee(c, si))

@@ -6634,6 +6634,11 @@ static void emit_cls_visible_fn(Compiler *c, Buf *b) {
   }
   buf_puts(b, "  default: return k;\n  }\n}\n");
 }
+/* Does an object of the program have singleton methods (a synthesized singleton class)? */
+static int program_has_singleton_class(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++) if (singleton_visible_ci(c, k) != k) return 1;
+  return 0;
+}
 /* A generated class table's arm for a class made at run time
    (sp_rtclass.h), in a program that has one: `stmt` for a record's id */
 static void emit_rtclass_arm(Compiler *c, const char *stmt, Buf *b) {
@@ -20169,6 +20174,21 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
       else if (boxed_self) buf_printf(&vb, "((sp_bool)sp_poly_frozen(%s)); })", sb.p);
       else buf_printf(&vb, "((sp_bool)sp_gc_is_frozen(%s)); })", g_cg.self.self);
     }
+    else if (barm == BSUP_HASH || barm == BSUP_DUP) {
+      Buf sv; memset(&sv, 0, sizeof sv);
+      if (boxed_self) buf_puts(&sv, sb.p);
+      else buf_printf(&sv, "sp_box_nullable_obj_dyn((void *)%s, 0)", g_cg.self.self);
+      /* (an object of the program is its address: the key of a program object runs the program's #hash, the
+         method holding this super) */
+      if (barm == BSUP_HASH) {
+        int tk = ++g_tmp;
+        vt = TY_INT;
+        buf_printf(&vb, "sp_RbVal _h%d = %s; (sp_int)(_h%d.tag == SP_TAG_OBJ && _h%d.cls_id >= 0 && _h%d.v.p ? (sp_int)(uintptr_t)_h%d.v.p : sp_rbval_hash_key(_h%d)); })",
+                   tk, sv.p, tk, tk, tk, tk, tk);
+      }
+      else { vt = TY_POLY; buf_printf(&vb, "sp_poly_dup(%s, 0); })", sv.p); }
+      free(sv.p);
+    }
     else if (boxed_self) {
       vt = TY_POLY;
       buf_printf(&vb, "%s; })", sb.p);
@@ -20575,11 +20595,25 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
 }
 
 static void emit_super_freeze(Compiler *c, int id, Scope *s, Buf *b) {
-  Buf fb = {0};
-  buf_printf(&fb, "sp_gc_freeze(%s)", g_cg.self.self);
-  if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, ty_object(s->class_id), fb.p, b);
-  else buf_printf(b, "((sp_%s *)%s)", c->classes[s->class_id].c_name, fb.p);
+  Buf fb = {0}, eb = {0};
+  emit_super_blockarg_effect(c, id, &eb);   /* (`super(&side)`: the block argument is evaluated, then ignored) */
+  if (eb.p) buf_puts(b, "({ ");
+  buf_puts(b, eb.p ? eb.p : "");
+  if (repr_self_boxed(c, (int)(s - c->scopes))) {
+    Buf sb = {0};
+    emit_reopen_self_boxed(c, s, &sb);
+    buf_printf(&fb, "sp_poly_freeze(%s)", sb.p);
+    free(sb.p);
+    buf_puts(b, fb.p);
+  }
+  else {
+    buf_printf(&fb, "sp_gc_freeze(%s)", g_cg.self.self);
+    if (repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, ty_object(s->class_id), fb.p, b);
+    else buf_printf(b, "((sp_%s *)%s)", c->classes[s->class_id].c_name, fb.p);
+  }
+  if (eb.p) buf_puts(b, "; })");
   free(fb.p);
+  free(eb.p);
 }
 
 /* The class predicates validate the argument after evaluating the block
@@ -21845,6 +21879,69 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   for (int i = 0; i < m->nparams; i++)
     if (i != pi && i != m->kwrest_idx && i != m->rest_idx && (!m->pdefault || m->pdefault[i] < 0)) return -1;
   return mi;
+}
+
+/* Does the program dup or clone a value that may be an instance of class k: a call of either name on a receiver typed
+   as k, a class above or below it, or a boxed one? */
+static int copy_may_reach_class(Compiler *c, int k) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "dup") || sp_streq(nm, "clone"))) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+      const Scope *cs = comp_scope_of(c, id);
+      int q = cs ? cs->class_id : -1;
+      if (q < 0 || q == k || is_descendant(c, k, q)) return 1;
+      continue;
+    }
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_POLY || rt == TY_UNKNOWN) return 1;
+    if (!ty_is_object(rt)) continue;
+    int q = ty_object_class(rt);
+    if (q == k || is_descendant(c, k, q) || is_descendant(c, q, k)) return 1;
+  }
+  return 0;
+}
+/* Can the program call dup or clone by a name the call does not show: a Symbol or String literal of either name
+   (an alias, a send, a method lookup, `&:dup`), or a send with a computed name? */
+static int copy_called_by_name(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
+      const char *t = nt_str(nt, id, pass ? "content" : "value");
+      if (t && (sp_streq(t, "dup") || sp_streq(t, "clone"))) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (n < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)) return 1;
+  }
+  return 0;
+}
+/* Does an instance of class k have a copy hook the copy of a boxed value does not run (user_init_copy_scope takes
+   no hook with a required parameter after the original)? */
+static int init_copy_hook_unrun(Compiler *c, int k) {
+  if (!c->classes[k].instantiated) return 0;
+  for (int clone = 0; clone < 2; clone++) {
+    int dc = -1, dc2 = -1;
+    int mi = cplan_copy_hook_fn(c, -1, k, clone ? "initialize_clone" : "initialize_dup", &dc);
+    if (mi >= 0 && c->scopes[mi].reachable && user_init_copy_scope(c, k, clone, &dc2) < 0) return 1;
+  }
+  return 0;
+}
+/* Does an instance of class k have a copy hook (initialize_dup, initialize_clone or initialize_copy) that yields? */
+static int init_copy_hook_yields(Compiler *c, int k) {
+  if (!c->classes[k].instantiated) return 0;
+  static const char *const names[] = { "initialize_dup", "initialize_clone", "initialize_copy" };
+  for (int i = 0; i < 3; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = cplan_hook_target(c, -1, k, names[i], &ml);
+    if (mi >= 0 && c->scopes[mi].reachable && c->scopes[mi].yields) return 1;
+  }
+  return 0;
 }
 
 /* The call of copy hook mi (defined at defcls, user_init_copy_scope) on the
@@ -31347,6 +31444,35 @@ char *codegen_program(const NodeTable *nt) {
       for (int k = 0; k < c->nclasses && !g_cgp.has_user_init_copy; k++)
         if (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0) g_cgp.has_user_init_copy = 1;
   }
+  /* (a super in the reopened Object's dup copies by sp_poly_dup, which runs the class's initialize_copy through the hook) */
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(c->nt, pass ? NK_ForwardingSuperNode : NK_SuperNode, id) {
+      const Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->name || !sp_streq(ss->name, "dup")) continue;
+      /* (the reopened Object's alone: a class's own dup with a super to a method of the program copies nothing here) */
+      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_DUP) continue;
+      int dc, named = copy_called_by_name(c);
+      /* (the copy sp_poly_dup makes has the class of the original, a singleton class's included: a dup would
+         answer the singleton methods) */
+      if (program_has_singleton_class(c))
+        unsupported_feature(c, id, "super in a reopened dup is not supported when an object of the program has singleton methods: the copy would keep them");
+      /* (a copy hook of the reopened Object takes a boxed self, which the hook's dispatch does not hand on) */
+      for (int m = 0; m < c->nscopes; m++) {
+        const Scope *hs = &c->scopes[m];
+        if (hs->def_node >= 0 && !hs->is_cmethod && hs->name && hs->class_id >= 0 && c->classes[hs->class_id].name &&
+            sp_streq(c->classes[hs->class_id].name, "Object") &&
+            (sp_streq(hs->name, "initialize_copy") || sp_streq(hs->name, "initialize_dup") || sp_streq(hs->name, "initialize_clone")))
+          unsupported_feature(c, id, "super in a reopened dup is not supported when Object defines a copy hook: the copy hook would not run");
+      }
+      for (int k = 0; k < c->nclasses; k++) {
+        /* (a hook that yields is not one sp_poly_dup runs: refused, not skipped) */
+        if (init_copy_hook_yields(c, k) && (named || copy_may_reach_class(c, k)))
+          unsupported_feature(c, id, "super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run");
+        else if (init_copy_hook_unrun(c, k) && (named || copy_may_reach_class(c, k)))
+          unsupported_feature(c, id, "super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run");
+        if (!g_cgp.has_user_init_copy && (user_init_copy_scope(c, k, 0, &dc) >= 0 || user_init_copy_scope(c, k, 1, &dc) >= 0)) g_cgp.has_user_init_copy = 1;
+      }
+    }
   for (int k = 0; k < c->nclasses; k++)
     if (class_coerce_arm_scope(c, k, NULL) >= 0) { g_cgp.has_user_coerce = 1; break; }
   for (int k = 0; k < c->nclasses && !g_cgp.has_user_to_io; k++) g_cgp.has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;

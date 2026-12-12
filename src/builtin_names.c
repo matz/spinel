@@ -710,6 +710,8 @@ ObjectSuperArm object_super_arm(const char *n) {
   if (sp_streq(n, "nil?")) return OSA_KERNEL_FALSE;
   if (sp_streq(n, "frozen?")) return OSA_FROZEN;
   if (is_itself_name(n)) return OSA_SELF;
+  if (sp_streq(n, "hash")) return OSA_HASH;
+  if (sp_streq(n, "dup")) return OSA_DUP;
   return OSA_NONE;
 }
 

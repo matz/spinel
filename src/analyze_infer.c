@@ -14957,7 +14957,9 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     /* an instance of the receiving class, which is this one or, through an inherited `self.new`, any descendant
        (comp_super_class_new_boxed) */
     return comp_super_class_new_boxed(c, id) ? TY_POLY : ty_object(s->class_id);
-  case BSUP_ALLOCATE: case BSUP_FREEZE: case BSUP_DATA_WITH: return ty_object(s->class_id);
+  case BSUP_ALLOCATE: case BSUP_DATA_WITH: return ty_object(s->class_id);
+  case BSUP_FREEZE: case BSUP_DUP: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
+  case BSUP_HASH: return TY_INT;
   case BSUP_COMP_BETWEEN: return TY_BOOL;
   case BSUP_COMP_CLAMP: return TY_POLY;
   case BSUP_SUBCLASSES: case BSUP_ANCESTORS: return TY_POLY_ARRAY;

@@ -2764,6 +2764,8 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   case SUPER_OBJ_FALSE: return BSUP_FALSE;
   case SUPER_OBJ_FROZEN: return BSUP_FROZEN;
   case SUPER_OBJ_SELF: return BSUP_SELF;
+  case SUPER_OBJ_HASH: return BSUP_HASH;
+  case SUPER_OBJ_DUP: return BSUP_DUP;
   case SUPER_OBJ_ROW: return BSUP_KERNEL_ROW;
   default: return BSUP_NONE;
   }
@@ -2962,7 +2964,7 @@ int cplan_super_native(Compiler *c, int id) {
 /* See call_plan.h. */
 int cplan_super_reads_self(Compiler *c, int id) {
   switch ((BsuperArm)cplan_user(c, id).bsuper) {
-  case BSUP_SAME: case BSUP_FROZEN: case BSUP_SELF: case BSUP_KERNEL_ROW: return 1;
+  case BSUP_SAME: case BSUP_FROZEN: case BSUP_SELF: case BSUP_KERNEL_ROW: case BSUP_HASH: case BSUP_DUP: return 1;
   default: return 0;
   }
 }

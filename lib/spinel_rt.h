@@ -9738,6 +9738,12 @@ sp_queue *sp_Queue_copy_error(sp_queue *q); /* Queue copy hooks are undefined */
    copies, keeping the frozen flag only when freeze isn't explicitly false.
    fz: 0 = false, 1 = true, -1 = nil/default (#3033). */
 static inline sp_RbVal sp_poly_freeze(sp_RbVal v);  /* fwd */
+/* Is v of a class with a freeze of its own (String, Array, Hash, Module, Thread::Queue), ahead of a reopened
+   Object#freeze? */
+static inline int sp_poly_freeze_own_p(sp_RbVal v) {
+  return sp_rbval_is_string(v) || v.tag == SP_TAG_CLASS ||
+         (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
+}
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
   int immutable = v.tag != SP_TAG_OBJ;
   if (immutable) {
@@ -9949,6 +9955,7 @@ static void sp_bivar_copy(sp_RbVal from, sp_RbVal to) {
   /* objects only: a class's dup is no value Spinel makes */
   sp_SymPolyHash *t = from.tag == SP_TAG_OBJ && sp_bivar_keyed(from) ? (sp_SymPolyHash *)sp_ivtbl_get(from.v.p) : NULL;
   if (!t || to.tag != SP_TAG_OBJ || !sp_bivar_keyed(to) || from.v.p == to.v.p) return;
+  if (sp_ivtbl_get(to.v.p)) return;   /* (a program object's copy took its table ahead of its copy hook, sp_poly_copy) */
   SP_GC_ROOT_RBVAL(to); SP_GC_ROOT(t);
   sp_SymPolyHash *d = sp_SymPolyHash_new(); SP_GC_ROOT(d);
   sp_ivtbl_tables_lock();

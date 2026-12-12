@@ -2427,10 +2427,14 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
       sp_gc_wb(n);   /* the copy can collect and promote the rooted object */
       ((sp_Object *)n)->ivars = t;
     }
-    if (sp_user_init_copy_hook) { SP_GC_ROOT(n); sp_RbVal r = v; r.v.p = n; sp_user_init_copy_hook(r, v, clone); }
+    SP_GC_ROOT(n);
+    sp_RbVal r = v; r.v.p = n;
+    /* the ivars a computed name put in the original's table, ahead of the hook, which reads them */
+    if (v.cls_id >= 0) sp_bivar_copy_obj(src, n);
+    if (sp_user_init_copy_hook) sp_user_init_copy_hook(r, v, clone);
     if (keep_frozen && h->frozen)
       ((sp_gc_hdr *)((char *)n - sizeof(sp_gc_hdr)))->frozen = 1;
-    v.v.p = n;
+    v = r;
   }
   return v;
 }

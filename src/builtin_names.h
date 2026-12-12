@@ -753,7 +753,7 @@ int object_self_call_unanswered(const char *n);
    (frozen?), the object (itself). OSA_NONE for any other name. */
 typedef enum {
   OSA_NONE, OSA_TEXT, OSA_RESPOND_TO, OSA_FREEZE, OSA_IS_A, OSA_INSTANCE_OF, OSA_SAME, OSA_KERNEL_SAME, OSA_FALSE,
-  OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF
+  OSA_KERNEL_FALSE, OSA_FROZEN, OSA_SELF, OSA_HASH, OSA_DUP
 } ObjectSuperArm;
 ObjectSuperArm object_super_arm(const char *n);
 /* The same of a `super` in a class method: Class#subclasses, Class#superclass, Module#ancestors, Module#include?,

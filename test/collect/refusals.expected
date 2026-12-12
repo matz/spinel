@@ -2864,6 +2864,32 @@ spinel: 1 refusal, nothing written
 == test/reject/object_receiver_include_alias.rb [promote] rc=1
 spinel: test/reject/object_receiver_include_alias.rb:8: Object.include(...) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time, so a class cannot be restructured through an explicit receiver. Move the `include` inside `class Object ... end` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/object_reopen_freeze_param_boxed.rb [default] rc=1
+spinel: test/reject/object_reopen_freeze_param_boxed.rb:9: a reopened Object#freeze with a parameter is not supported on a boxed receiver
+spinel: 1 refusal, nothing written
+== test/reject/object_reopen_freeze_param_boxed.rb [promote] rc=1
+spinel: test/reject/object_reopen_freeze_param_boxed.rb:9: a reopened Object#freeze with a parameter is not supported on a boxed receiver
+spinel: 1 refusal, nothing written
+== test/reject/object_reopen_super_dup_hook_alias.rb [default] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_alias.rb:3: super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_alias.rb [promote] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_alias.rb:3: super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_object.rb [default] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_object.rb:3: super in a reopened dup is not supported when Object defines a copy hook: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_object.rb [promote] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_object.rb:3: super in a reopened dup is not supported when Object defines a copy hook: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_required.rb [default] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_required.rb:3: super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_required.rb [promote] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_required.rb:3: super in a reopened dup is not supported when a class's copy hook takes a required argument: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_yields.rb [default] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_yields.rb:11: super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run
+== test/reject/object_reopen_super_dup_hook_yields.rb [promote] rc=1
+spinel: test/reject/object_reopen_super_dup_hook_yields.rb:11: super in a reopened dup is not supported when a class's initialize_copy yields: the copy hook would not run
+== test/reject/object_reopen_super_dup_singleton.rb [default] rc=1
+spinel: test/reject/object_reopen_super_dup_singleton.rb:3: super in a reopened dup is not supported when an object of the program has singleton methods: the copy would keep them
+== test/reject/object_reopen_super_dup_singleton.rb [promote] rc=1
+spinel: test/reject/object_reopen_super_dup_singleton.rb:3: super in a reopened dup is not supported when an object of the program has singleton methods: the copy would keep them
 == test/reject/own_include_class_method_super.rb [default] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
 spinel: 1 refusal, nothing written

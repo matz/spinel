@@ -1,0 +1,41 @@
+[true, true, true, true, String, String, true, false, K, false]
+[true, true, true, true, String, String, true, false, Integer, true]
+[true, true, true, true, String, String, true, false, String, false]
+[true, true, true, true, String, String, true, false, NilClass, true]
+[true, true, true, true, String, String, true, false, Symbol, true]
+[true, true, true, true, String, String, true, false, Float, true]
+[true, true, true, true, String, String, true, false, Array, false]
+[true, true, true, true, String, String, true, false, Hash, false]
+1
+1
+true
+false
+false
+false
+true
+true
+false
+true
+true
+true
+1
+nil
+:a
+true
+true
+false
+5
+true
+true
+true
+true
+copy
+copy
+dup
+11
+12
+23
+copy
+false
+14
+true

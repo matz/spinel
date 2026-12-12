@@ -590,11 +590,13 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
   /* a backtrace names the top level of a file that a require or a load
      runs "<top (required)>" (levels of a FX_TR_TOP entry, fx_bt_label) */
   if (!main) fx_frame_tag(&top, FX_TR_TOP, NULL, NULL, NULL, 0, 1);
-  if (main && !toplevel) {
+  /* the main program only: a source of the API can run before it (a call
+     from the top level of the kernel), and takes neither */
+  if (main == FX_RUN_MAIN && !toplevel) {
     toplevel = 1;
     fx_const_set(L.object, sp_sym_intern("TOPLEVEL_BINDING"), fx_binding_new(&top, "<main>", 0));
   }
-  if (main && fx_before_main) {
+  if (main == FX_RUN_MAIN && fx_before_main) {
     void (*before)(void) = fx_before_main;
     fx_before_main = NULL;
     before();

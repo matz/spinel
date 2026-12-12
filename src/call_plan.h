@@ -1278,6 +1278,10 @@ enum { CPT_WHY_NONE = 0, CPT_WHY_CAP, CPT_WHY_RECV_UNTYPED };
    its cplan_targets. Same answers as cplan_targets otherwise (n >= 0,
    CPT_UNKNOWN). Never what the call answers: that is cplan_targets'. */
 int cplan_entries(Compiler *c, int id, int *out, int cap);
+/* 1 when call id's cplan_entries may be more than its targets (held
+   until cplan_targets_drop): a `new` call's, whose initializers follow the
+   types inference gives its receiver now, or a super's */
+int cplan_entries_typed(Compiler *c, int id);
 /* Can call `call` reach its target `mi`? Not a class method a boxed
    receiver's call lists for the class objects a box may hold, where no
    class reaching it by that name can be a value (comp_class_may_be_value):

@@ -5171,7 +5171,13 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         return 1;
       }
       if (is_cvar_set_name(name) && argc == 2) {
-        buf_printf(b, "(%s = ", ref);
+        buf_puts(b, "(");
+        if (program_freezes_class(c)) {
+          const char *fn = class_ruby_name(c, rcid) ? class_ruby_name(c, rcid) : c->classes[rcid].name;
+          buf_printf(b, "(void)(sp_class_frozen_id(%d) ? (sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"), 0) : 0), ",
+                     rcid, comp_class_is_module(c, &c->classes[rcid]) ? "Module" : "Class", fn ? fn : "?");
+        }
+        buf_printf(b, "%s = ", ref);
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
         /* (a slot that holds a String's handle takes the String's) */
         else if (ct_h) emit_strbuf_handle_of(c, argv[1], b);

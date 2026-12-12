@@ -25702,6 +25702,14 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   int kind = recv < 0 && !recv_c;
   int has_splat = nt_argv_has_splat(nt, argv, argc);
   if (!has_splat) return 0;
+  /* a name the class binds none of is its Ruby method's (StringIO#printf,
+     a def on the native class), which takes the splat as any method does */
+  { int bound = 0;
+    for (int i = 0; i < c->n_native_methods && !bound; i++) {
+      const NativeMethod *m = &c->native_methods[i];
+      bound = m->class_id == cid && m->kind == kind && sp_streq(m->name, name);
+    }
+    if (!bound) return 0; }
   char why[160];
   snprintf(why, sizeof why, "%s%s%s with a splat argument (no binding takes the gathered arguments)",
            c->classes[cid].name, kind ? "." : "#", name);

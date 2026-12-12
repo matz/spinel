@@ -2169,7 +2169,15 @@ void compute_reachable(Compiler *c, int typed) {
     }
     /* Hash.try_convert and Regexp.try_convert convert a program object
        through its #to_hash and #to_regexp the same way (rows 5 and 7) */
-    c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv) && has_to_hash;
+    /* Hash#== and Hash#eql? with a program object that has a public to_hash
+       call the object's == / eql? (row 10) */
+    int has_eqcall = 0;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, eid) {
+      const char *en = nt_str(c->nt, eid, "name");
+      if (en && (sp_streq(en, "==") || sp_streq(en, "!=") || sp_streq(en, "eql?"))) { has_eqcall = 1; break; }
+    }
+    c->uses_kw_to_hash = (has_kwsplat || has_hmerge || has_tryconv || has_eqcall) && has_to_hash;
+    c->uses_to_hash_eq = has_eqcall && has_to_hash;
     c->uses_re_conv = has_tryconv && has_to_regexp;
     /* Kernel#Rational converts a program object through its #to_r, else
        its #to_int (rows 8 and 0): defined, or named by a Symbol (a reader,

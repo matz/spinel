@@ -3967,6 +3967,11 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b) && sp_obj_to_ary_fn &&
                      sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = b.cls_id }).tag == SP_TAG_BOOL &&
                      sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+  /* Hash#== with an operand that is no Hash checks for a public #to_hash
+     on the operand (row 10), and then returns `operand == hash` (rb_hash_equal) */
+  { sp_RbVal _u; if (sp_poly_is_hash_kind(a.cls_id) && a.tag == SP_TAG_OBJ && sp_poly_is_user_obj(b) && b.v.p && sp_obj_conv_fn &&
+                     sp_obj_conv_fn((int)b.cls_id, b.v.p, 10, NULL) && sp_poly_user_cmp("==", b, a, &_u))
+      return sp_poly_truthy(_u); }
   /* String#== with an operand that is no String asks whether the operand
      has #to_str, and then answers `operand == string`; to_str is not called
      (ActiveModel::Name#==) */
@@ -5425,6 +5430,18 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
     sp_bool r;
     if (sp_str_sub_eql(a, b, &r)) return r;
     return sp_str_eq(sp_String_cstr((sp_String *)a.v.p), sp_String_cstr((sp_String *)b.v.p));
+  }
+  /* Hash#eql? with an operand that is no Hash: `operand.eql?(hash)` when the operand has a public #to_hash */
+  if (a.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(a.cls_id) && sp_poly_is_user_obj(b) && b.v.p && sp_obj_conv_fn &&
+      sp_obj_conv_fn((int)b.cls_id, b.v.p, 10, NULL)) {
+    /* only the operand's own eql? decides; Object#eql? is identity, which a Hash is not */
+    sp_bool h = FALSE;
+    sp_RbVal u = sp_box_nil();
+    if (sp_user_eql_hook) {
+      SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+      u = sp_user_eql_hook("eql?", b, a, &h);
+    }
+    return h && sp_poly_truthy(u);
   }
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */

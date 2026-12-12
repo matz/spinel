@@ -14528,7 +14528,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       }
       if ((ty_is_hash(rt) || ty_is_hash(a0)) && rt != TY_POLY && a0 != TY_POLY &&
           !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt)))) {
-        /* hash vs a concrete non-hash: never equal. A poly operand instead
+        if (ty_is_hash(rt) && ty_is_object(a0) && call_answers(c, -1, ty_object_class(a0), "to_hash", 0, &ml) &&
+            cplan_method_vis(c, -1, ty_object_class(a0), "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
+          emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+          return 1;
+        }
+        /* hash vs a concrete non-hash: never equal, except an object whose
+           class defines a public to_hash: Hash#== returns `object == hash` for it
+           (sp_poly_eq). A poly operand instead
            falls through to the dynamic sp_poly_eq arm below (it may hold a
            hash at runtime -- the JSON.parse result compared against a hash
            literal used to constant-fold here to false). A user object with a

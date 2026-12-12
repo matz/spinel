@@ -17250,7 +17250,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    through its #to_regexp (row 7, Compiler.uses_re_conv), or a Kernel#Rational
    argument through its #to_r (row 8), else its #to_int (row 0)
    (Compiler.uses_rat_conv; sp_poly_kernel_rational judges the answer), or a
-   lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv). */
+   lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv).
+   Row 10 probes for a public #to_hash. */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -17337,6 +17338,15 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     }
     for (int w = 5; w < 10; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
+    /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
+    if (c->uses_to_hash_eq) {
+      int tmi10 = -1;
+      int callee10 = conv_bridge_callee(c, i, "to_hash", TY_UNKNOWN, 1, &tmi10);
+      if (callee10 >= 0 && cplan_method_vis(c, -1, callee10, "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
+        if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+        buf_puts(b, "      case 10: return 1;\n");
+      }
+    }
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }
   buf_puts(b, "    default: return 0;\n  }\n}\n");
@@ -21233,6 +21243,17 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
   else if (pt == TY_BOOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_BOOL", v); snprintf(arg, asz, "%s.v.b", v); }
   else if (pt == TY_CLASS) { snprintf(guard, gsz, "%s.tag == SP_TAG_CLASS", v); snprintf(arg, asz, "sp_unbox_class(%s)", v); }
+  /* a typed Hash parameter, where Hash#== hands its operand to the operand's own == (Compiler.uses_to_hash_eq) */
+  else if (ty_is_hash(pt) && c->uses_to_hash_eq && ty_hash_cname(pt)) {
+    char id[48]; size_t n = 0;
+    for (const char *p = ty_hash_cname(pt); *p && n + 2 < sizeof id; p++) {
+      if (n && *p >= 'A' && *p <= 'Z') id[n++] = '_';
+      id[n++] = (char)((*p >= 'a' && *p <= 'z') ? *p - 32 : *p);
+    }
+    id[n] = 0;
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_%s_HASH", v, v, id);
+    snprintf(arg, asz, "(sp_%sHash *)%s.v.p", ty_hash_cname(pt), v);
+  }
   else if (pt == TY_MATCHDATA) {
     snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);
     snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_MatchData *)%s.v.p)", v, v);

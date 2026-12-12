@@ -6937,6 +6937,130 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
   if (realize) buf_printf(b, " %s_t%d); })", rfn, t);
   else buf_printf(b, " _t%d; })", t);
 }
+/* Kernel#Rational's operand of one of the program's classes converts as
+   CRuby's nurat_convert asks it: one with no #to_r through its #to_int (any
+   answer but an Integer, or a raise, leaving the object as it was), then one
+   with a #to_r through that. Answers whether the operand is such an object,
+   with its #to_r in *mi and its class in *def (*mi -1: it has none, so its
+   #to_int). Not one: a boxed value, a value object, a Numeric subclass (whose
+   Numeric#coerce protocol is its own), a class with neither method, or a #to_r
+   whose answer this cannot name. */
+static const char *rat_to_r_gives(Compiler *c, TyKind r) {
+  return r == TY_INT ? "Integer" : r == TY_FLOAT ? "Float" : r == TY_STRING ? "String" :
+         /* (TY_VOID: a method that answers nothing, raising) */
+         r == TY_NIL || r == TY_VOID ? "NilClass" : r == TY_SYMBOL ? "Symbol" :
+         ty_is_object(r) ? class_ruby_name(c, ty_object_class(r)) : NULL;
+}
+static int rat_obj_operand_conv(Compiler *c, int node, int *mi, int *def, int *imi) {
+  TyKind t = repr_as_ty(c, node);
+  /* (a value object, passed by value, keeps the path it had) */
+  if (!ty_is_object(t) || repr_of(c, node).kind == RK_BOXED || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  int num = comp_builtin_class_named(c, "Numeric");
+  if (num >= 0 && is_descendant(c, cid, num)) return 0;
+  MethodLookup ml;
+  int rmi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_r", 0, &ml);
+  if (rmi >= 0) {
+    TyKind r = c->scopes[rmi].ret;
+    if (!conv_takes_no_args(c, rmi) || (r != TY_RATIONAL && r != TY_POLY && !rat_to_r_gives(c, r))) return 0;
+    *mi = rmi; *def = ml.def_class;
+    return 1;
+  }
+  int ti = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_int", 0, &ml);
+  if (ti < 0 || !conv_takes_no_args(c, ti)) return 0;
+  *mi = -1; *def = ml.def_class; *imi = ti;
+  return 1;
+}
+/* Rational(a) / Rational(a, b) where an operand is such an object, in
+   nurat_convert's order: both operands evaluated, boxed, into rooted temps;
+   a nil one raises; then each in turn a String parsed, a non-finite Float
+   raised, an object with no #to_r converted through its #to_int (the
+   program's conversion bridge, which swallows a raise as rb_protect does);
+   then each object with a #to_r converted through it. An object left over
+   has no conversion: TypeError for the lone operand, "not an integer" for
+   two once both are done. The boxed reader divides them. Answers 0 when no
+   operand is such an object, or one is neither that nor a value the boxed
+   reader takes. */
+static int emit_rational_obj_operands(Compiler *c, int id, int argc, const int *argv, Buf *b) {
+  if (argc < 1 || argc > 2) return 0;
+  int obj[2] = {0, 0}, mi[2] = {-1, -1}, def[2] = {-1, -1}, imi[2] = {-1, -1}, any = 0;
+  for (int k = 0; k < argc; k++) {
+    if (nt_is_hash_kind(nt_kind(c->nt, argv[k]))) return 0;
+    obj[k] = rat_obj_operand_conv(c, argv[k], &mi[k], &def[k], &imi[k]);
+    if (obj[k]) { any = 1; continue; }
+    TyKind tk = repr_as_ty(c, argv[k]);
+    if (repr_of(c, argv[k]).kind != RK_BOXED && tk != TY_INT && tk != TY_FLOAT && tk != TY_RATIONAL &&
+        tk != TY_STRING && tk != TY_BIGINT) return 0;
+  }
+  if (!any) return 0;
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  int tv[2], fail = ++g_tmp;
+  buf_puts(b, boxed ? "({ " : "sp_poly_kernel_rational(({ ");
+  for (int k = 0; k < argc; k++) {
+    tv[k] = ++g_tmp;
+    buf_printf(b, "sp_RbVal _v%d = ", tv[k]);
+    emit_boxed(c, argv[k], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); ", tv[k]);
+  }
+  for (int k = 0; k < argc; k++)
+    buf_printf(b, "if (_v%d.tag == SP_TAG_NIL || (_v%d.tag == SP_TAG_OBJ && !_v%d.v.p)) "
+                  "sp_raise_cls(\"TypeError\", \"can't convert nil into Rational\"); ", tv[k], tv[k], tv[k]);
+  for (int k = 0; k < argc; k++) {
+    if (!obj[k]) buf_printf(b, "_v%d = sp_kernel_rational_operand_read(_v%d); ", tv[k], tv[k]);
+    else if (mi[k] < 0 && c->scopes[imi[k]].nparams != 0) {
+      /* a #to_int whose parameters are all optional has no row in the
+         bridge (it calls no-parameter methods only): called here, with its
+         defaults, unprotected */
+      Scope *um = &c->scopes[imi[k]];
+      Buf call = {0};
+      buf_printf(&call, "%s((sp_%s *)_v%d.v.p", mc_method(c, um), c->classes[def[k]].c_name, tv[k]);
+      emit_conv_dflt_args(c, imi[k], &call);
+      buf_puts(&call, ")");
+      buf_puts(b, "{ sp_RbVal _a = ");
+      emit_boxed_ret_call(c, um, call.p, b);
+      buf_printf(b, "; if (sp_obj_conv_is_integer(_a)) _v%d = _a; } ", tv[k]);
+      free(call.p);
+    }
+    else if (mi[k] < 0)
+      buf_printf(b, "{ sp_RbVal _a = sp_box_nil(); if (sp_obj_conv(_v%d, SP_CONV_TO_INT, 1, &_a) == 1 && "
+                    "sp_obj_conv_is_integer(_a)) _v%d = _a; } ", tv[k], tv[k]);
+  }
+  buf_printf(b, "int _f%d = 0; (void)_f%d; ", fail, fail);
+  for (int k = 0; k < argc; k++) {
+    if (!obj[k]) continue;
+    if (mi[k] < 0) {
+      /* #to_int did not answer an Integer: no conversion is left */
+      if (argc == 1)
+        buf_printf(b, "if (sp_poly_is_user_obj(_v%d)) sp_raise_cls(\"TypeError\", "
+                      "sp_sprintf(\"can't convert %%s into Rational\", sp_poly_class_name(_v%d))); ", tv[k], tv[k]);
+      else buf_printf(b, "if (sp_poly_is_user_obj(_v%d)) _f%d = 1; ", tv[k], fail);
+      continue;
+    }
+    Scope *um = &c->scopes[mi[k]];
+    TyKind r = um->ret;
+    const char *cn = c->classes[def[k]].c_name;
+    const char *rn = class_ruby_name(c, ty_object_class(repr_as_ty(c, argv[k])));
+    buf_printf(b, "_v%d = ", tv[k]);
+    if (r == TY_RATIONAL) buf_puts(b, "sp_box_rational(");
+    else if (r == TY_POLY) buf_puts(b, "sp_kernel_rational_to_r_answer(");
+    else buf_puts(b, "({ (void)(");
+    buf_printf(b, "%s((sp_%s *)_v%d.v.p", mc_method(c, um), cn, tv[k]);
+    emit_conv_dflt_args(c, mi[k], b);
+    buf_puts(b, ")");
+    if (r == TY_RATIONAL) buf_puts(b, ")");
+    else if (r == TY_POLY) buf_printf(b, ", \"%s\")", rn);
+    else
+      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s to Rational (%s#to_r gives %s)\"); sp_box_nil(); })",
+                 rn, rn, rat_to_r_gives(c, r));
+    buf_puts(b, "; ");
+  }
+  buf_printf(b, "if (_f%d) sp_raise_cls(\"TypeError\", \"not an integer\"); ", fail);
+  if (argc == 2) buf_printf(b, "sp_poly_kernel_rational_v(_v%d, _v%d, 2, 0); })", tv[0], tv[1]);
+  else buf_printf(b, "sp_poly_kernel_rational_v(_v%d, sp_box_nil(), 1, 0); })", tv[0]);
+  if (!boxed) buf_puts(b, ")");
+  return 1;
+}
 /* A Kernel#Rational operand of known type that is no number Rational takes
    and that no conversion of the program's could answer: a Symbol, an Array,
    a Range, true, one of the program's objects (an_rational_operand_no_number) */
@@ -7116,6 +7240,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (recv < 0 && sp_streq(name, "Rational")) {
+    if (emit_rational_obj_operands(c, id, argc, argv, b)) return 1;
     int soft_convert_r = 0, exception_node = -1;
     /* The exception keyword is not a denominator (#3869).
        String parsing and nullable conversion handle it below. */

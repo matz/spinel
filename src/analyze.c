@@ -2123,7 +2123,8 @@ void compute_reachable(Compiler *c, int typed) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
       has_kcap |= new_call_passes_capacity(c->nt, id);
-      if (sp_streq(nm, "Integer")) has_kint = 1;
+      /* (Kernel#Rational converts an object with no #to_r through its #to_int) */
+      if (sp_streq(nm, "Integer") || sp_streq(nm, "Rational")) has_kint = 1;
       else if (sp_streq(nm, "Float") ||
                ((is_format_alias(nm) || is_printf_name(nm) ||
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&

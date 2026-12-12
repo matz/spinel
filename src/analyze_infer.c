@@ -551,12 +551,12 @@ static TyKind io_builtin_answer(Compiler *c, int id) {
 /* Materialize only the bounded counts a generic splat entry can
    render. The arguments are the entry's own parameters, independent
    of the original splat and of the source method's local variables. */
-static void prepare_builtin_entries(Compiler *c) {
+void an_prepare_builtin_entries(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (!an_bi_generic_splat(c, id)) continue;
     const char *name = nt_str(nt, id, "name");
-    if (cplan_builtin_entry(c, name, NULL)) continue;
+    if (cplan_bind_builtin_entry(c, id, name)) continue;
     BuiltinEntry entry = { .most = -1 };
     if (!builtin_recv_arity_span(name, &entry.lo, &entry.hi)) continue;
     bop_generic_entry(name, &entry.most);
@@ -582,7 +582,7 @@ static void prepare_builtin_entries(Compiler *c) {
       int args = nt_ref(nt, entry.call[n], "arguments");
       if (args >= 0) c->nscope[args] = sc;
     }
-    cplan_record_builtin_entry(c, name, entry);
+    cplan_record_builtin_entry(c, id, name, entry);
   }
 }
 
@@ -591,8 +591,6 @@ static void prepare_builtin_entries(Compiler *c) {
    As for a per-yield result, ask with a face for a concrete Hash arm. */
 void an_builtin_arm_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int source_end = nt->count;
-  prepare_builtin_entries(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     const char *name = nt_str(nt, id, "name");
@@ -601,7 +599,7 @@ void an_builtin_arm_facts(Compiler *c) {
     int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
     if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
         !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
-    if (id < source_end && !hash_face && rt != TY_IO && !an_user_defines_or_reads(c, name) &&
+    if (!hash_face && rt != TY_IO && !cplan_is_entry_call(c, id) && !an_user_defines_or_reads(c, name) &&
         !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
     an_pure_read_begin();
     TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);

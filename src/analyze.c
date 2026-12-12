@@ -57216,6 +57216,9 @@ void analyze_program(Compiler *c) {
   if (getenv("SP_FIXPOINT_LOG"))
     fprintf(stderr, "[fp] rounds=%d%s\n", g_fixpoint_rounds,
             g_fixpoint_capped ? " (CAP -- did not converge)" : "");
+  /* Build the bounded argument lists of generic builtin entries before
+     computing the operand and representation facts for their calls. */
+  AN_PHASE("builtin_entries", an_prepare_builtin_entries(c));
   /* the operand-order record: where each operand of a list is evaluated,
      from the settled types, before the String marks read it */
   AN_PHASE("operand_order", order_facts_build(c));

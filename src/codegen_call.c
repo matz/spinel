@@ -1770,8 +1770,8 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
 static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
-/* A count arm of a generic splat entry can be a new call made during
-   emission. Never use the original site's answer for another signature.
+/* A spread at a source site may still change its argument list.
+   Never use the original answer for another signature.
    Keep the old query only for a shape the analysis could not record. */
 TyKind builtin_arm_result(Compiler *c, int id, int omit_block) {
   TyKind t = omit_block ? TY_UNKNOWN : cplan_builtin_result(c, id);
@@ -11366,10 +11366,8 @@ static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf
 
 /* The generic entry of `name`, built from the arms the builtin surface
    writes for a boxed receiver: sp_pd_<fn>, or -1 when no count has one. */
-static int bi_generic_fn(Compiler *c, const char *name) {
+static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
   for (int i = 0; i < bi_n; i++) if (sp_streq(bi_tab[i].name, name)) return bi_tab[i].fn;
-  BuiltinEntry entry;
-  if (!cplan_builtin_entry(c, name, &entry)) return -1;
   int lo = entry.lo, hi = entry.hi, most = entry.most, maxn = entry.maxn;
   int self = entry.self;
   const int *el = entry.el;
@@ -11509,10 +11507,12 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
                                              int argc, const int *argv, const int *atmp,
                                              const TyKind *atmp_ty, TyKind ret, int tv, int tr,
                                              int label, Buf *b) {
-  (void)recv; (void)argv;
-  if (argc != 1 || !atmp || !atmp_ty || tr < 0 || !an_bi_generic_splat(c, id)) return 0;
+  (void)recv;
+  if (argc != 1 || !atmp || !atmp_ty || tr < 0 || !argv || nt_kind(c->nt, argv[0]) != NK_SplatNode) return 0;
   if (ret != TY_POLY || atmp_ty[0] != TY_POLY_ARRAY) return 0;
-  int fn = bi_generic_fn(c, name);
+  BuiltinEntry entry;
+  if (!cplan_builtin_entry(c, id, name, &entry)) return 0;
+  int fn = bi_generic_fn(c, name, entry);
   if (fn < 0) return 0;
   buf_printf(b, "%s _t%d = sp_pd_%s(_t%d, _t%d->len, _t%d->data); break;",
              label ? " default:" : "", tr, pd_fn_name(fn), tv, atmp[0], atmp[0]);

@@ -626,8 +626,10 @@ typedef struct {
   int lo, hi, most, maxn;
   int self, el[BI_GENERIC_MAX], call[BI_GENERIC_MAX + 1];
 } BuiltinEntry;
-int cplan_builtin_entry(const Compiler *c, const char *name, BuiltinEntry *out);
-void cplan_record_builtin_entry(Compiler *c, const char *name, BuiltinEntry entry);
+int cplan_bind_builtin_entry(Compiler *c, int id, const char *name);
+void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEntry entry);
+int cplan_is_entry_call(const Compiler *c, int id);
+int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out);
 
 /* Results of the builtin side of a call that also reaches program
    methods. Analysis records the unjoined answers before codegen. A view

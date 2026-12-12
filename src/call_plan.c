@@ -38,6 +38,7 @@ typedef struct {
 struct CplanMemo {
   struct { const char *name; BuiltinEntry entry; } *entries;
   int nentries, centries;
+  int *entry_at, entry_cap;  /* positive for sites, negative for prepared calls */
   int *builtin_at, builtin_cap;
   BuiltinResult *builtin;
   int nbuiltin, cbuiltin;
@@ -201,7 +202,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].name);
     free(m->builtin[i].argv);
   }
-  free(m->builtin); free(m->builtin_at); free(m->entries);
+  free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
   cplan_omit_free(m);
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
@@ -10830,21 +10831,41 @@ static TyKind cplan_bop_arg(const void *ptr, int i) {
 }
 
 /* Like the generic function itself, one entry per builtin name. */
-int cplan_builtin_entry(const Compiler *c, const char *name, BuiltinEntry *out) {
-  const struct CplanMemo *m = c->cplan_memo;
-  for (int i = 0; m && i < m->nentries; i++) {
+int cplan_bind_builtin_entry(Compiler *c, int id, const char *name) {
+  struct CplanMemo *m = cplan_memo(c);
+  for (int i = 0; i < m->nentries; i++) {
     if (!sp_streq(name, m->entries[i].name)) continue;
-    if (out) *out = m->entries[i].entry;
+    m->entry_at[id] = i + 1;
     return 1;
   }
   return 0;
 }
 
-void cplan_record_builtin_entry(Compiler *c, const char *name, BuiltinEntry entry) {
+void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEntry entry) {
   struct CplanMemo *m = cplan_memo(c);
+  if (m->entry_cap < c->node_cap) {
+    m->entry_at = sp_xrealloc(m->entry_at, (size_t)c->node_cap * sizeof *m->entry_at);
+    memset(m->entry_at + m->entry_cap, 0, (size_t)(c->node_cap - m->entry_cap) * sizeof *m->entry_at);
+    m->entry_cap = c->node_cap;
+  }
   SP_VEC_ENSURE(m->entries, m->centries, m->nentries + 1, 16);
   m->entries[m->nentries].name = cplan_keep(c, sp_xstrdup(name));
-  m->entries[m->nentries++].entry = entry;
+  m->entries[m->nentries].entry = entry;
+  m->entry_at[id] = ++m->nentries;
+  for (int n = entry.lo; n <= entry.maxn; n++) m->entry_at[entry.call[n]] = -1;
+}
+
+int cplan_is_entry_call(const Compiler *c, int id) {
+  const struct CplanMemo *m = c->cplan_memo;
+  return m && id >= 0 && id < m->entry_cap && m->entry_at[id] < 0;
+}
+
+int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out) {
+  const struct CplanMemo *m = c->cplan_memo;
+  int at = m && id >= 0 && id < m->entry_cap ? m->entry_at[id] : 0;
+  if (at <= 0 || !sp_streq(name, m->entries[at - 1].name)) return 0;
+  *out = m->entries[at - 1].entry;
+  return 1;
 }
 
 /* The regular call, the same call without a block the builtin ignores,

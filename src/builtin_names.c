@@ -1755,6 +1755,10 @@ int is_open_constructor(const char *n) {
   return sp_streq(n, "open") || sp_streq(n, "new");
 }
 
+int cmethod_block_closes_handle(const char *cls, const char *n) {
+  return cls && n && sp_streq(n, "open") && (sp_streq(cls, "File") || sp_streq(cls, "Dir"));
+}
+
 int is_socket_pair_alias(const char *n) {
   return sp_streq(n, "pair") || sp_streq(n, "socketpair");
 }
@@ -3827,14 +3831,14 @@ static const struct { const char *cls; const char *m; int a; } sp_builtin_arity_
 #undef BAM
 #undef BAS
 #undef BAC
-#define BAI(c,m,a,...) {c,m,__VA_ARGS__,NULL},
+#define BAI(c,m,a,...) {c,m,__VA_ARGS__,BU_UNPROVED,0,NULL,NULL},
 #define BAM(...)
-#define BAS(...) {__VA_ARGS__,NULL},
+#define BAS(...) {__VA_ARGS__,BU_UNPROVED,0,NULL,NULL},
 #define BAC(...)
 static const SpAritySpec
 sp_builtin_arity_spec_tbl[] = {
 #include "builtin_arity.inc"
-  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, BU_UNPROVED, 0, NULL, NULL}
 };
 #undef BAI
 #undef BAM
@@ -3847,13 +3851,13 @@ sp_builtin_arity_spec_tbl[] = {
 #define BAM(...)
 #define BAS(...)
 #define BAC(...)
-#define BAL(f, ...) {__VA_ARGS__, f},
+#define BAL(f, ...) {__VA_ARGS__, BU_UNPROVED, 0, NULL, f},
 #define BALC(...)
 #define BALK(...)
 static const SpAritySpec
 sp_builtin_lib_arity_spec_tbl[] = {
 #include "builtin_arity.inc"
-  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, BU_UNPROVED, 0, NULL, NULL}
 };
 #undef BAL
 #undef BALC
@@ -3864,7 +3868,7 @@ sp_builtin_lib_arity_spec_tbl[] = {
 static const SpAritySpec
 sp_builtin_lib_cmeth_arity_spec_tbl[] = {
 #include "builtin_arity.inc"
-  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, BU_UNPROVED, 0, NULL, NULL}
 };
 #undef BAL
 #undef BALC
@@ -3875,7 +3879,7 @@ sp_builtin_lib_cmeth_arity_spec_tbl[] = {
 static const SpAritySpec
 sp_builtin_cmeth_arity_spec_tbl[] = {
 #include "builtin_arity.inc"
-  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL}
+  {NULL, NULL, 0, 0, NULL, NULL, 0, 0, NULL, NULL, BU_UNPROVED, 0, NULL, NULL}
 };
 #undef BAI
 #undef BAM
@@ -4057,11 +4061,13 @@ static void bi_spec_init(void) {
         h = (h + 1) & bi_cspec_mask;
       }
       if (bi_cspec_ht[h] < 0) bi_cspec_ht[h] = (int)i;
+      if (sp_builtin_cmeth_arity_spec_tbl[i].min == SP_ARITY_BLOCK_ONLY) continue;
       sp_strset_add_ref(&bi_cspec_mset, m, (int)cap);
       sp_strset_add_ref(&bi_cspec_all_mset, m, (int)cap);
     }
     for (int i = (int)nc - 1; i >= 0; i--) {
       const char *k = sp_builtin_cmeth_arity_spec_tbl[i].cls, *m = sp_builtin_cmeth_arity_spec_tbl[i].m;
+      if (sp_builtin_cmeth_arity_spec_tbl[i].min == SP_ARITY_BLOCK_ONLY) { bi_cspec_cls_next[i] = bi_cspec_m_next[i] = -1; continue; }
       bi_cspec_cls_next[i] = sp_strint_get(&bi_cspec_by_cls, k, -1);
       sp_strint_put_ref(&bi_cspec_by_cls, k, i, 256);
       if (m) {
@@ -4102,7 +4108,8 @@ static const SpAritySpec *bi_ispec_core(const char *cls, const char *m) {
   return NULL;
 }
 
-static const SpAritySpec *bi_cspec_core(const char *cls, const char *m) {
+/* The class-side row of cls.m, one of the block use only (SP_ARITY_BLOCK_ONLY) too */
+static const SpAritySpec *bi_cspec_row(const char *cls, const char *m) {
   if (!cls || !m) return NULL;
   if (!bi_spec_ready) bi_spec_init();
   if (!bi_cspec_ht) return NULL;
@@ -4111,6 +4118,10 @@ static const SpAritySpec *bi_cspec_core(const char *cls, const char *m) {
     if (sp_streq(sp_builtin_cmeth_arity_spec_tbl[i].cls, cls) && sp_streq(sp_builtin_cmeth_arity_spec_tbl[i].m, m))
       return &sp_builtin_cmeth_arity_spec_tbl[i];
   return NULL;
+}
+static const SpAritySpec *bi_cspec_core(const char *cls, const char *m) {
+  const SpAritySpec *r = bi_cspec_row(cls, m);
+  return r && r->min != SP_ARITY_BLOCK_ONLY ? r : NULL;
 }
 
 /* The row of one spec table (cside: 0 instance, 1 class/module) for (cls, name);
@@ -4303,6 +4314,23 @@ int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
   if (!r) return 0;
   *lo = r->min; *hi = r->max;
   return r->min >= 0 && r->max >= 0;
+}
+/* See builtin_names.h. (cls's own row where the probe called cls.name itself, else the row of the class on
+   its singleton chain that has the method) */
+const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name) {
+  const SpAritySpec *r = cls && name ? builtin_arity_spec_find(cls, name, 1, 0) : NULL;
+  if (r || !cls || !name) return r;
+  const char *owner = builtin_singleton(cls, name, BSG_CHAIN).owner;
+  return owner ? builtin_arity_spec_find(owner, name, 1, 0) : NULL;
+}
+/* See builtin_names.h. */
+BlockUse builtin_cmethod_block_use(const char *cls, const char *name, int *nyield, const char **ycls) {
+  const SpAritySpec *r = builtin_cmethod_row(cls, name);
+  if (!r) r = bi_cspec_row(cls, name);   /* (a row of the block use only) */
+  BlockUse u = r ? r->blk_use : BU_UNPROVED;
+  if (nyield) *nyield = u == BU_RUNS ? r->blk_nyield : 0;
+  if (ycls) *ycls = u == BU_RUNS ? r->blk_ycls : NULL;
+  return u;
 }
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core("Kernel", name);
@@ -4653,6 +4681,9 @@ static const LowerRow lower_rows[] = {
   /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
   { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
+  /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+    "__sp_pipe", "builtins/io_pipe" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },

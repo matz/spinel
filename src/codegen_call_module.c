@@ -1352,6 +1352,23 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 
 int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   int rcore = const_recv_core_class(c, recv);
+  /* (a File or Dir class method that runs its block splices a literal one: a `&` argument the forward left
+     (desugar_value_callable_forwards: one not a Proc, a Method or nil, whose conversion CRuby makes at run time)
+     would go unrun. One the method the program called ignores (Dir[]) is converted ahead of the call, as CRuby
+     converts it after the arguments, where they run nothing) */
+  int blk = nt_ref(nt, id, "block");
+  if ((rcore == CORE_FILE || rcore == CORE_DIR) && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    Buf pb = {0}, ab = {0};
+    int ign = builtin_cmethod_block_use(core_class_name(rcore), cplan_call_name(nt, id), NULL, NULL) == BU_IGNORES;
+    if (!ign ? builtin_cmethod_block_use(core_class_name(rcore), name, NULL, NULL) == BU_RUNS : !emit_ignored_block_arg(c, id, &pb))
+      unsupported_feature(c, id, "a File or Dir class method given a `&` argument that is not a Proc, a Method or "
+                                 "nil, or one Dir[] ignores after arguments that act");
+    int r = ign && (rcore == CORE_FILE ? emit_file_class_arms(c, id, &ab, nt, name, rcore, argc, argv)
+                                       : emit_dir_class_arms(c, id, &ab, nt, name, argc, argv));
+    if (r) buf_printf(b, pb.p ? "({ %s%s; })" : "%s%s", pb.p ? pb.p : "", ab.p ? ab.p : "");
+    free(pb.p); free(ab.p);
+    if (r || ign) return r;
+  }
   if (rcore == CORE_FILE || rcore == CORE_FILETEST)
     return emit_file_class_arms(c, id, b, nt, name, rcore, argc, argv);
   if (rcore == CORE_DIR)

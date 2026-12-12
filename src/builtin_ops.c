@@ -1860,6 +1860,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "read",           0,   0, BF_ANY, TY_STRING,   BOPE_TEMPLATE, "sp_File_read($r)", TY_UNKNOWN },
   { TY_IO, "read",           1, 127, BF_ANY, TY_STRING,   BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_DIR, "read",          0,   0, BF_ANY, TY_STRING,   BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
+  { TY_DIR, "entries",       0,   0, BF_ANY, TY_STR_ARRAY, BOPE_TEMPLATE, "sp_Dir_entries_h($r, 0)" },
+  { TY_DIR, "children",      0,   0, BF_ANY, TY_STR_ARRAY, BOPE_TEMPLATE, "sp_Dir_entries_h($r, 1)" },
   { TY_IO, "gets",           0, 127, BF_ANY, TY_STRING,   BOPE_NONE, NULL, 0, 0, BOPF_KEYWORDS | BOPF_MAY_NIL },
   { TY_IO, "path",           0, 127, BF_ANY, TY_STRING,   BOPE_TEMPLATE, "sp_File_path($r)", TY_UNKNOWN },
   { TY_IO, "to_path",        0, 127, BF_ANY, TY_STRING,   BOPE_TEMPLATE, "sp_File_path($r)", TY_UNKNOWN },
@@ -3454,7 +3456,8 @@ int bop_io_library_row(const BuiltinOp *op) {
 }
 
 /* A builtin class's own methods (bop_class_find), one table: IO's (#2815).
-   pipe, for_fd and new build instances of IO itself (BOPF_OWN_CLASS);
+   pipe, for_fd and new build instances of IO itself (BOPF_OWN_CLASS); pipe's
+   block form is a library method's (LR_PIPE_BLOCK's row), so its row takes none;
    select, copy_stream and sysopen answer the same for any IO class. As the
    instance rows do, an emitting row comes first and a typing row after it
    types every count, the counts CRuby rejects too (the arity check raises
@@ -3462,7 +3465,7 @@ int bop_io_library_row(const BuiltinOp *op) {
    (infer_new_call), as every builtin class's new is: its row emits the
    call (BOPF_INFERRED). */
 static const BuiltinClassOp bop_class_rows[] = {
-  { "IO", { TY_CLASS, "pipe",        0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_io_pipe()", 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS } },
+  { "IO", { TY_CLASS, "pipe",        0,   0, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_io_pipe()", 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS } },
   { "IO", { TY_CLASS, "pipe",        0, 127, BF_ANY, TY_POLY_ARRAY, BOPE_NONE, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS } },
   { "IO", { TY_CLASS, "for_fd",      1,   3, BF_ANY, TY_IO,         BOPE_IO_FOR_FD, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS } },
   { "IO", { TY_CLASS, "new",         1,   3, BF_ANY, TY_UNKNOWN,    BOPE_IO_FOR_FD, NULL, 0, 0, BOPF_OWN_CLASS | BOPF_KEYWORDS | BOPF_INFERRED } },
@@ -3533,6 +3536,17 @@ const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc
     if ((sp_streq(own, cls) || !(r->op.flags & BOPF_OWN_CLASS)) && bop_row_fits(&r->op, argc, has_block)) return r;
   }
   return NULL;
+}
+
+/* Does a class-side row of cls's class method name decline a call of argc arguments with a block: the name has
+   rows (IO's pipe, for_fd, new) and none fits that call with an emitter (IO.pipe's block form is a library
+   method's, LR_PIPE_BLOCK's, renamed where the call binds the builtin, which a version entry's else arm does
+   not). A name with no row (IO.open, File's and Dir's class methods) is lowered by its class's own emitters,
+   which this does not ask: they take the block as the call written without a later def does. */
+int bop_class_row_declines_block(const char *cls, const char *name, int argc) {
+  if (!bop_class_owner(cls, name)) return 0;
+  const BuiltinClassOp *r = bop_class_find(cls, name, argc, 1);
+  return !r || r->op.emit == BOPE_NONE;
 }
 
 int bop_class_row_count(void) { return BOP_NCLASS; }
@@ -3756,21 +3770,24 @@ BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, i
       r.answer = BSA_YES, r.facts |= BSF_KERNEL_FN | (fits1 && (blk || brow->block == BF_REQUIRED) ? BSF_BLOCK : 0) | (arg_value ? BSF_ARG_VALUE : 0);
     return r;
   }
-  if (!is_kernel_module_name(cls) && builtin_cmethod_known(cls, name)) {
-    int lo, hi;
-    const char *le, *he;
+  /* (a class method, its row the one of the class on its singleton chain that has it: File.foreach is IO's) */
+  const SpAritySpec *row = is_kernel_module_name(cls) ? NULL : builtin_cmethod_row(cls, name);
+  if (row) {
     if (t.certain) {
       char cnt[64] = "";
-      if (!builtin_cmethod_takes_argc(cls, name, argc)) {
+      if (!builtin_cmethod_takes_argc(row->cls, name, argc)) {
         /* (a count it does not take is told only where the arity table words CRuby's ArgumentError) */
-        if (!builtin_arity_spec_row(cls, name, 1, 0, argc, cnt, sizeof cnt) || !cnt[0]) return r;
+        if (!builtin_arity_spec_row(row->cls, name, 1, 0, argc, cnt, sizeof cnt) || !cnt[0]) return r;
         r.facts |= BSF_BAD_COUNT;
       }
-      /* (a block the row does not record the builtin takes is not told: the else arm would drop it) */
-      int takes_blk = builtin_class_arity_spec_blk(cls, name, &lo, &hi, &le, &he);
-      if (blk && !takes_blk) return r;
+      /* (a block some call passes is told only where the row says what the builtin does with it: one it ignores
+         without a word, which the else arm calls blockless, or one it runs, which the else arm hands on to the
+         builtin's call, lowered as the call written without the def is, unless a class-side row declines it,
+         bop_class_row_declines_block) */
+      BlockUse use = blk ? builtin_cmethod_block_use(cls, name, NULL, NULL) : BU_IGNORES;
+      if (use != BU_IGNORES && (use != BU_RUNS || bop_class_row_declines_block(cls, name, argc))) return r;
       r.answer = BSA_YES;
-      if (takes_blk) r.facts |= BSF_BLOCK;
+      if (use == BU_RUNS) r.facts |= BSF_BLOCK;
     }
     return r;
   }

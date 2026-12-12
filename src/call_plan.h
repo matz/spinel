@@ -2253,8 +2253,9 @@ int cplan_dispatch_row(Compiler *c, int id);
 typedef enum { BA_CLASS, BA_TOP, BA_ROW, BA_BUILTIN, BA_MM, BA_RAISE, BA_HELD } BareKind;
 typedef struct { BareKind kind; int mi; unsigned char vcall, priv, held, own; } BareArm;
 enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
-/* the self that is program class k itself, and its class */
+/* the self that is program class k itself, and its class; k for such a self, -1 for any other */
 int bare_self_of_class(int k);
+int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
 /* Does the bare form of call id render self right: by a method of the program's the call's name finds
    (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain

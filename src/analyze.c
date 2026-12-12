@@ -19199,12 +19199,7 @@ int desugar_user_backtick_at(Compiler *c, LowerCtx *lc, int id) {
    Only when that method is there and the call has a block (LR_POPEN_BLOCK's
    row); the blockless form keeps its refusal. */
 int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
-  const NodeTable *nt = c->nt;
-  const LowerRow *row = lower_row_of(LR_POPEN_BLOCK);
-  for (int id = 0; id < lc->n0; id++)
-    if (nt_kind(nt, id) == NK_DefNode && nt_ref(nt, id, "receiver") >= 0 &&
-        nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), row->target)) return 1;
-  return 0;
+  return lower_row_spliced(c->nt, LR_POPEN_BLOCK);
 }
 /* the row of the IO.popen call at id the block form serves, or NULL */
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
@@ -51443,7 +51438,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
     ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
     ch |= AN_PASS("desugar_io_console_modes", desugar_io_console_modes(c));         /* io.raw { } / io.noecho { } -> mode, begin, ensure restore */
-    ch |= AN_PASS("desugar_file_open_ensure", desugar_file_open_ensure(c));   /* File.open { } closes on every exit */
+    ch |= AN_PASS("desugar_open_block_ensure", desugar_open_block_ensure(c));   /* File.open { } / Dir.open { } close on every exit */
     ch |= AN_PASS("desugar_dir_surface", desugar_dir_surface(c));              /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
     ch |= AN_PASS("desugar_enumerable_chain", desugar_enumerable_chain(c));               /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
     ch |= AN_PASS("desugar_implicit_send", desugar_implicit_send(c));            /* send(:m, a) -> m(a) on self */

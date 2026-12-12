@@ -1,0 +1,67 @@
+"a\n"
+2
+["a", "b", "a", "b"]
+["f.txt", "g.txt"]
+["f.txt", "g.txt"]
+Enumerator
+Enumerator
+[0, 1, 4]
+true
+true
+["f.txt", "g.txt"]
+nil
+Enumerator
+Enumerator
+File
+File
+["f.txt", "g.txt"]
+nil
+Enumerator
+nil
+["f.txt", "g.txt"]
+[1, 2]
+0
+[".", "..", "a\n", "b\n", "f.txt", "f.txt", "g.txt", "g.txt"]
+["f.txt", "g.txt"]
+["f.txt", "g.txt"]
+["f.txt", "g.txt"]
+8
+["f.txt", "g.txt"]
+["f.txt", "g.txt"]
+nil
+2
+2
+2
+[:held, :held]
+nil
+4
+["f.txt", "g.txt"]
+[:made]
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+[:made, :five]
+2
+[2, 2]
+[[:first, "a"], [:first, "b"], [:ifirst, "a"], [:ifirst, "b"]]
+Enumerator
+2
+"no implicit conversion of FalseClass into Proc"
+"no implicit conversion of FalseClass into Proc"
+"boom"
+"closed directory"
+"lit"
+"closed directory"
+Integer
+"closed directory"
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+"no implicit conversion of Integer into Proc"
+"1!"
+true
+"1?"
+false
+nil
+"nil"
+"nil"
+2
+2

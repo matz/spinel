@@ -1,0 +1,6 @@
+["a.txt", "b.txt"]
+2
+[".", "..", "a.txt", "b.txt"]
+2
+nil
+nil

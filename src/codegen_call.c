@@ -28590,6 +28590,20 @@ static void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   buf_drain_to(&ap, b);
   buf_drain_to(&ae, b);
 }
+/* See codegen_internal.h. */
+int emit_ignored_block_arg(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), an = 0;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || np_block_node == id) return 1;
+  int fe = nt_ref(nt, blk, "expression");
+  const int *av = call_args(nt, id, &an);
+  /* (an operand that only reads goes ahead of arguments that act: where its read or its conversion may see them,
+     the forward held them and it in temps, in CRuby's order, already: fwd_order_ignored_block_arg) */
+  for (int i = 0; fe >= 0 && !order_operand_inert(c, id, fe, 0) && i < an; i++)
+    if (!order_operand_inert(c, id, av[i], 0)) return 0;
+  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, b);
+  return 1;
+}
 /* The operands of call m that run ahead of its raise, after its receiver,
    in CRuby's order: its arguments (emit_missing_operand), into temps t0..
    when staged on the exception (#args), else for their effect, then its
@@ -30170,14 +30184,14 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
             /* a boxed Integer or Float answers from its kind's row first,
                into a slot that holds a boxed value: the raise token below
                is what a typed slot's coercion recognizes at the front */
-            PolyScalarArms psa;
+            PolyKindArms psa;
             if (gstage && grt == TY_POLY && rr.kind == RK_BOXED)
-              poly_scalar_arms_open(c, id, &psa, b);
+              poly_kind_arms_open(c, id, &psa, b);
             else memset(&psa, 0, sizeof psa);
             buf_puts(b, "sp_raise_nomethod(");
             emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
             buf_puts(b, ")");
-            poly_scalar_arms_close(c, &psa, b);
+            poly_kind_arms_close(c, &psa, b);
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");

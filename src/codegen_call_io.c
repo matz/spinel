@@ -2563,7 +2563,7 @@ static const ArgfArm *argf_arm_find(const char *name) {
   return NULL;
 }
 
-typedef enum { DIR_UNARY, DIR_INSPECT, DIR_SEEK, DIR_POS_SET, DIR_ENTRIES, DIR_EACH } DirOp;
+typedef enum { DIR_UNARY, DIR_INSPECT, DIR_SEEK, DIR_POS_SET, DIR_EACH } DirOp;
 typedef struct { const char *name; DirOp op; const char *fn; int flag; } DirArm;
 
 static const DirArm *dir_arm_find(const char *name) {
@@ -2573,8 +2573,7 @@ static const DirArm *dir_arm_find(const char *name) {
     { "close", DIR_UNARY, "sp_Dir_close", 0 }, { "rewind", DIR_UNARY, "sp_Dir_rewind", 0 },
     { "tell", DIR_UNARY, "sp_Dir_tell", 0 }, { "pos", DIR_UNARY, "sp_Dir_tell", 0 },
     { "fileno", DIR_UNARY, "sp_Dir_fileno", 0 }, { "seek", DIR_SEEK, NULL, 0 },
-    { "pos=", DIR_POS_SET, NULL, 0 }, { "entries", DIR_ENTRIES, NULL, 0 },
-    { "children", DIR_ENTRIES, NULL, 1 }, { "each", DIR_EACH, NULL, 0 },
+    { "pos=", DIR_POS_SET, NULL, 0 }, { "each", DIR_EACH, NULL, 0 },
     { "each_entry", DIR_EACH, NULL, 0 }, { "each_child", DIR_EACH, NULL, 1 },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -2634,8 +2633,9 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     }
   }
 
-  /* Socket::Option and Addrinfo readers: builtin-op rows (builtin_ops.c) */
-  if (recv >= 0 && (repr_as_ty(c, recv) == TY_SOCKOPT || repr_as_ty(c, recv) == TY_ADDRINFO) &&
+  /* Socket::Option and Addrinfo readers, and a Dir handle's: builtin-op rows (builtin_ops.c) */
+  if (recv >= 0 && (repr_as_ty(c, recv) == TY_SOCKOPT || repr_as_ty(c, recv) == TY_ADDRINFO ||
+                    repr_as_ty(c, recv) == TY_DIR) &&
       emit_builtin_op(c, id, recv, repr_as_ty(c, recv), name, b)) return 1;
   /* Dir handle instance methods (#2821) */
   if (recv >= 0 && repr_as_ty(c, recv) == TY_DIR) {
@@ -2666,12 +2666,6 @@ int emit_call_handle_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
           int tp = ++g_tmp;
           buf_printf(b, "({ sp_int _t%d = ", tp); emit_int_expr(c, argv[0], b);
           buf_printf(b, "; sp_Dir_seek(%s, _t%d); _t%d; })", dr, tp, tp);
-          free(drb.p); return 1;
-        }
-        break;
-      case DIR_ENTRIES:
-        if (argc == 0) {
-          buf_printf(b, "sp_Dir_entries_h(%s, %d)", dr, da->flag);
           free(drb.p); return 1;
         }
         break;

@@ -26456,7 +26456,9 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
      type nor nil is (`first = range.begin; first.is_a?(Integer)` for a
      Float Range; `v.is_a?(Float)` in the copy for a true argument, whose
      arm would type `v - v` on two booleans) */
+  /* (not a boolean's own two classes: ty_matches_class names its class Boolean and answers no for TrueClass and FalseClass) */
   if (s && s->ts_source && (t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE) &&
+      !(t == TY_BOOL && (sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass"))) &&
       ty_matches_class(c, t, kn, mod, exact) == 0 && ty_matches_class(c, TY_NIL, kn, mod, exact) == 0)
     return 0;
   /* a Class or Module value is no instance of a builtin value class (an

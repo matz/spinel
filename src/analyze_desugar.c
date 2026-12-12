@@ -23569,15 +23569,19 @@ static int cdef_builtin_class(const Compiler *c, int id) {
 }
 /* ...and is def d's class that builtin class itself: a header at the top
    level (d's path is the class's own, `/Range`, or a block's in its body,
-   `/Range/#12`), or one written from the root, `class ::Range`. A class of
-   the same name nested in another (`module Herb; class Range`) is a class
-   of the program's own, whose to_a converts nothing of Range's. */
+   `/Range/#12`; under Object too, `/Object/Range`), or one written from
+   the root, `class ::Range`. A class of the same name nested in another
+   (`module Herb; class Range`) is a class of the program's own, whose
+   to_a converts nothing of Range's. */
 static int cdef_def_in_builtin_class(const Compiler *c, const CondDef *d) {
   if (!cdef_builtin_class(c, d->cls)) return 0;
   int cp = nt_ref(c->nt, d->cls, "constant_path");
   if (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) return 1;
   const char *cn = class_def_key(c, d->cls), *p = d->path;
   size_t l = cn ? strlen(cn) : 0;
+  /* (Object's constants are the top level's: `class Object::Range` and
+     `class Object; class Range` reopen Range too) */
+  while (p && strncmp(p, "/Object/", 8) == 0) p += 7;
   return p && l && p[0] == '/' && strncmp(p + 1, cn, l) == 0 && (p[l + 1] == '\0' || (p[l + 1] == '/' && p[l + 2] == '#'));
 }
 /* The paths of the classes a top-level body opened under no condition so

@@ -31,3 +31,32 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# a receiver read from an ivar that is still nil raises NoMethodError
+class Purse
+  attr_accessor :karat
+end
+
+class Brass < Purse; end
+
+class Gilt < Purse
+  attr_accessor :gram
+end
+
+#: (Integer) -> Purse
+def pu(i) = i.even? ? Gilt.new : Brass.new
+
+class Holder
+  def fill(i) = @purse = pu(i)
+  def store
+    @purse.gram, z = 1, 2
+    p z
+  rescue NoMethodError => e
+    puts e.message
+  end
+end
+
+h = Holder.new
+h.store
+h.fill(0)
+h.store

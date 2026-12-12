@@ -5,3 +5,5 @@
 3
 4
 undefined method 'karat=' for an instance of Silver
+undefined method 'gram=' for nil
+2

@@ -3123,6 +3123,12 @@ static int opa_arm(Compiler *c, int id, const char *op, int cid2, int k, int mi2
   Scope *s = &c->scopes[km];
   LocalVar *kp = s->nparams >= 1 ? scope_local(s, s->pnames[0]) : NULL;
   if (!kp || !(kp->type == p2t || (kp->type == TY_POLY && p2t != TY_POLY)) || !opa_fits(c, s, cid2)) return 0;
+  /* (an Integer or Float the class's operator takes with its nil beside it
+     goes only to one that takes it so too, or boxed; a plain one is lifted
+     in the arm) */
+  Scope *bs = &c->scopes[mi2];
+  LocalVar *bp = bs->nparams >= 1 ? scope_local(bs, bs->pnames[0]) : NULL;
+  if (bp && slot_is_oint(bp) && kp->type != TY_POLY && !(kp->type == p2t && slot_is_oint(kp))) return 0;
   if (ks) *ks = s;
   if (kdef) *kdef = kl.def_class;
   return 1;
@@ -3393,11 +3399,15 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
         for (int k = 0; k < c->nclasses; k++) narms += opa_arm(c, id, op, cid2, k, mi2, p2t, NULL, NULL);
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
       int atmp2 = ++g_tmp;
+      /* (an Integer or Float the operator takes with its nil beside it, `def
+         +(n = nil)`, is passed so: sp_oint / sp_ofloat) */
+      int p2o = p2 && slot_is_oint(p2);
       emit_indent(g_pre, g_indent);
-      emit_ctype(c, p2t, g_pre);
+      if (p2o) buf_puts(g_pre, oint_ctype(p2t)); else emit_ctype(c, p2t, g_pre);
       buf_printf(g_pre, " _t%d = ", atmp2);
       /* box the rhs when the operator's param widened to poly (promote mode) */
-      if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
+      if (p2o) emit_oint_expr(c, v, p2t, g_pre);
+      else if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
       else emit_expr(c, v, g_pre);
       buf_puts(g_pre, ";\n");
       /* (the answer cast to the local's class where it is an object of a
@@ -3407,6 +3417,9 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
       char cast[300] = "";
       if (below || narms) snprintf(cast, sizeof cast, "(sp_%s *)", c->classes[cid2].c_name);
       if (narms) {
+        /* (the switch reads the object's class: a nil local raises the
+           NoMethodError `x + 1` raises, after the argument has run) */
+        buf_printf(b, "if (SP_UNLIKELY(!(%s))) sp_nil_recv_raise(\"%s\"); ", rd, op);
         buf_puts(b, "switch ("); emit_obj_dispatch_key(c, cid2, rd, b); buf_puts(b, ") {");
         for (int k = 0; k < c->nclasses; k++) {
           Scope *ks = NULL; int kdef = -1;
@@ -3414,7 +3427,9 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
           LocalVar *kp = scope_local(ks, ks->pnames[0]);
           char at[32]; snprintf(at, sizeof at, "_t%d", atmp2);
           Buf ab; memset(&ab, 0, sizeof ab);
-          if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_text(c, p2t, at, &ab);
+          if (kp->type == TY_POLY && p2o) buf_printf(&ab, "%s(%s)", oint_box(p2t), at);
+          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_text(c, p2t, at, &ab);
+          else if (slot_is_oint(kp) && !p2o) buf_printf(&ab, "%s(%s)", oint_of(p2t), at);
           buf_printf(b, " case %d: %s = %s%s((sp_%s *)%s, %s); break;", k, lval, cast,
                      mc_method(c, ks), c->classes[kdef].c_name, rd, ab.p ? ab.p : at);
           free(ab.p);
@@ -17099,9 +17114,11 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       emit_indent(b, indent);
       buf_printf(b, "{ sp_RbVal _t%d = ", tv);
       if (vdisp) {
+        /* (a receiver the guard does not test, an ivar, boxes as nil, whose
+           store the switch's default arm raises NoMethodError for) */
         buf_printf(b, "({ sp_%s *_t%d = ", c->classes[ty_object_class(crt)].c_name, tp);
         emit_node_or_tmp(c, crecv, recv_tmp, b);
-        buf_printf(b, "; sp_box_obj((void *)_t%d, _t%d->cls_id); })", tp, tp);
+        buf_printf(b, "; _t%d ? sp_box_obj((void *)_t%d, _t%d->cls_id) : sp_box_nil(); })", tp, tp, tp);
       }
       else if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, crecv, b);
       buf_puts(b, "; ");

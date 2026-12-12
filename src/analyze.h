@@ -113,6 +113,11 @@ typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *type
   struct ArmInput { int read; TyKind type; } *inputs;
   int ninputs;
 } ArmFact;
+/* A temporary typing of the body must also restore the methods and
+   builtin rows inference chose at its calls. */
+typedef struct ArmSnapshot ArmSnapshot;
+ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n);
+void arm_restore(Compiler *c, ArmSnapshot *saved);
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
 
@@ -1696,6 +1701,8 @@ typedef struct {
   TyKind type[3], saved[3];
   int changed;
 } FoldBinding;
+/* Install or restore the same slots in analysis and its scoped view. */
+void fold_bind_slots(const FoldBinding *binding, int restore);
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
 FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);

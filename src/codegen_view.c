@@ -576,8 +576,7 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
 typedef struct {
   FoldBinding binding;
   const ArmFact *fact;
-  const int *body;
-  int n;
+  ArmSnapshot *retyped;
   TyKind saved[];
 } FoldView;
 
@@ -586,18 +585,11 @@ static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
     if (f->nodes[i] < c->node_cap) comp_set_ntype(c, f->nodes[i], types[i]);
 }
 
-static void fold_view_apply(Compiler *c, FoldView *v, int restore) {
+static void fold_view_restore(Compiler *c, FoldView *v) {
   unsigned long e0 = comp_ty_edits;
-  const FoldBinding *b = &v->binding;
-  for (int i = 0; i < 3; i++)
-    if (b->slot[i]) lv_set_storage_type(b->slot[i], restore ? b->saved[i] : b->type[i]);
-  if (v->fact && (restore || !g_arm_check))
-    arm_types(c, v->fact, restore ? v->saved : v->fact->types);
-  else {
-    /* The verifier and a forwarded block whose binding was unknown to
-       the arm pass use the original children-first typing. */
-    for (int j = 0; j < v->n; j++) infer_subtree(c, v->body[j]);
-  }
+  fold_bind_slots(&v->binding, 1);
+  if (v->retyped) arm_restore(c, v->retyped);
+  else arm_types(c, v->fact, v->saved);
   comp_view_ty_edits += comp_ty_edits - e0;
 }
 
@@ -605,14 +597,20 @@ int view_push_fold(Compiler *c, int block, const FoldBinding *b, const int *bb, 
   if (!b->changed && !g_arm_check) return -1;
   const ArmFact *f = b->changed ? fold_fact_find(c, block, b) : NULL;
   int tok = view_open_mark(VK_FOLD, block, 0, NULL);
-  FoldView *v = sp_xmalloc(sizeof *v + (f ? (size_t)f->n : 0) * sizeof *v->saved);
-  *v = (FoldView){ *b, f, bb, bn };
+  int replay = f && !g_arm_check;
+  FoldView *v = sp_xmalloc(sizeof *v + (replay ? (size_t)f->n : 0) * sizeof *v->saved);
+  *v = (FoldView){ *b, f, replay ? NULL : arm_snapshot_body(c, bb, bn) };
   view_stack[tok].c = c;
   view_stack[tok].pre = v;
   view_nodes++;
-  for (int i = 0; f && i < f->n; i++)
-    if (f->nodes[i] < c->node_cap) v->saved[i] = c->ntype[f->nodes[i]];
-  fold_view_apply(c, v, 0);
+  unsigned long e0 = comp_ty_edits;
+  fold_bind_slots(b, 0);
+  if (replay) {
+    for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
+    arm_types(c, f, f->types);
+  }
+  else for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  comp_view_ty_edits += comp_ty_edits - e0;
   if (g_arm_check && b->changed) {
     if (!f) fprintf(stderr, "arm-check: MISSING fold block %d line %lld (%s, %s)\n", block, (long long)nt_int(c->nt, block, "node_line", 0), ty_name(b->type[0]), ty_name(b->type[1]));
     for (int i = 0; f && i < f->n; i++)
@@ -636,7 +634,7 @@ static void view_close(int tok) {
   }
   if (view_stack[tok].kind == VK_FOLD) {
     FoldView *v = (FoldView *)view_stack[tok].pre;
-    fold_view_apply(view_stack[tok].c, v, 1);
+    fold_view_restore(view_stack[tok].c, v);
     free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;

@@ -42,6 +42,13 @@ FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int in
   return b;
 }
 
+void fold_bind_slots(const FoldBinding *b, int restore) {
+  for (int j = 0; j < 3; j++) {
+    int i = restore ? 2 - j : j;
+    if (b->slot[i]) lv_set_storage_type(b->slot[i], restore ? b->saved[i] : b->type[i]);
+  }
+}
+
 /* A captured index lives in the cell the outer frame declared. Keep
    its box even though the loop counter itself is an Integer. */
 FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem) {
@@ -223,6 +230,55 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) arm_collect(nt, _ch, out, len, cap, depth + 1); }
 }
 
+/* The independent retyping in --arm-check and an unrecorded forward
+   need the same rollback as the arm pass. Take the snapshot before
+   pinning anything. A second inference with the pins removed cannot
+   reconstruct the types of an enclosing view. */
+typedef struct {
+  int node;
+  TyKind type;
+  UCallInf user;
+  const struct BuiltinOp *row;
+} ArmSavedNode;
+
+struct ArmSnapshot {
+  int n;
+  ArmSavedNode state[];
+};
+
+static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
+  ArmSnapshot *saved = sp_xmalloc(sizeof *saved + (size_t)n * sizeof *saved->state);
+  saved->n = 0;
+  for (int i = 0; i < n; i++) {
+    int id = nodes[i];
+    if (!comp_node_in(c, id)) continue;
+    ArmSavedNode *v = &saved->state[saved->n++];
+    v->node = id;
+    v->type = comp_ntype_settled(c, id);
+    if (c->ucall_inf) v->user = c->ucall_inf[id];
+    v->row = c->bop_inf[id];
+  }
+  return saved;
+}
+
+ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n) {
+  int *nodes = NULL, len = 0, cap = 0;
+  for (int j = 0; j < n; j++) arm_collect(c->nt, body[j], &nodes, &len, &cap, 0);
+  ArmSnapshot *saved = arm_snapshot_nodes(c, nodes, len);
+  free(nodes);
+  return saved;
+}
+
+void arm_restore(Compiler *c, ArmSnapshot *saved) {
+  for (int i = 0; i < saved->n; i++) {
+    const ArmSavedNode *v = &saved->state[i];
+    comp_set_ntype(c, v->node, v->type);
+    if (c->ucall_inf) c->ucall_inf[v->node] = v->user;
+    c->bop_inf[v->node] = v->row;
+  }
+  free(saved);
+}
+
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {
   for (int i = 0; i < c->narm_facts; i++)
     if (!c->arm_facts[i].fold && c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
@@ -279,35 +335,15 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   int *nodes = NULL, len = 0, cap = 0;
   /* the extra node's fact holds its own subtree; the body is typed first,
      as the site types it, and put back with the rest */
-  int *bnodes = NULL, blen = 0, bcap = 0;
+  ArmSnapshot *body_saved = NULL;
   if (extra >= 0) {
     arm_collect(nt, extra, &nodes, &len, &cap, 0);
-    for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &bnodes, &blen, &bcap, 0);
+    body_saved = arm_snapshot_body(c, bb, bn);
   }
   else for (int j = 0; j < bn; j++) arm_collect(nt, bb[j], &nodes, &len, &cap, 0);
-  TyKind *bsaved = sp_xmalloc(sizeof *bsaved * (size_t)(blen ? blen : 1));
-  for (int i = 0; i < blen; i++) bsaved[i] = comp_ntype_settled(c, bnodes[i]);
-  TyKind *saved = sp_xmalloc(sizeof *saved * (size_t)(len ? len : 1));
+  ArmSnapshot *saved = arm_snapshot_nodes(c, nodes, len);
   TyKind *types = sp_xmalloc(sizeof *types * (size_t)(len ? len : 1));
-  for (int i = 0; i < len; i++) saved[i] = comp_ntype_settled(c, nodes[i]);
-  /* a block whose first parameter is no plain one (`|*r|`): the sites
-     retype the body with no slot set, and so does this */
   TyKind lsaved = lv ? lv->type : TY_UNKNOWN;
-  /* the calls the body makes keep what the analysis bound them to: typed
-     under one arm, a call on the parameter binds that arm's method alone
-     (--plan-check) */
-  UCallInf *usaved = c->ucall_inf ? sp_xmalloc(sizeof *usaved * (size_t)(len + blen + 1)) : NULL;
-  if (c->ucall_inf && !usaved) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  for (int i = 0; usaved && i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) usaved[i] = c->ucall_inf[n];
-  }
-  /* ...and so do the rows they were answered from (--plan-check's bop_inf) */
-  const struct BuiltinOp **rsaved = sp_xmalloc(sizeof *rsaved * (size_t)(len + blen + 1));
-  for (int i = 0; i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    rsaved[i] = n < c->node_cap ? c->bop_inf[n] : NULL;
-  }
   ArmFact fact = { .block = key, .kind = kind, .n = len, .nodes = nodes, .types = types };
   if (fold) {
     int cap = 0;
@@ -320,8 +356,7 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
   }
   if (lv) lv_set_storage_type(lv, kind);
   if (fold) {
-    for (int i = 0; i < 3; i++)
-      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->type[i]);
+    fold_bind_slots(fold, 0);
     for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   }
   else for (int j = 0; j < bn; j++) infer_type(c, bb[j]);
@@ -334,23 +369,11 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     fact.second = fold->type[1];
     fact.third = fold->type[2];
     fact.accumulator = bn ? fold_accumulator_after_body(c, kind, bb[bn - 1]) : kind;
-    for (int i = 2; i >= 0; i--)
-      if (fold->slot[i]) lv_set_storage_type(fold->slot[i], fold->saved[i]);
+    fold_bind_slots(fold, 1);
   }
   if (lv) lv_set_storage_type(lv, lsaved);
-  for (int i = 0; i < len; i++) if (nodes[i] < c->node_cap) comp_set_ntype(c, nodes[i], saved[i]);
-  for (int i = 0; i < blen; i++) if (bnodes[i] < c->node_cap) comp_set_ntype(c, bnodes[i], bsaved[i]);
-  for (int i = 0; usaved && i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) c->ucall_inf[n] = usaved[i];
-  }
-  for (int i = 0; i < len + blen; i++) {
-    int n = i < len ? nodes[i] : bnodes[i - len];
-    if (n < c->node_cap) c->bop_inf[n] = rsaved[i];
-  }
-  free(rsaved);
-  free(usaved);
-  free(saved); free(bsaved); free(bnodes);
+  arm_restore(c, saved);
+  if (body_saved) arm_restore(c, body_saved);
   SP_VEC_ENSURE(c->arm_facts, c->carm_facts, c->narm_facts + 1, 16);
   c->arm_facts[c->narm_facts++] = fact;
 }

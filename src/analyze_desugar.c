@@ -45099,7 +45099,9 @@ static int smiv_struct_of(Compiler *c, NodeTable *nt, int m, SmivStruct **v, int
   int rec = class_def_record(nt, m);
   if (rec >= 0) {
     if (class_def_record_is_data(nt, rec)) return -1;
-    SmivStruct e = { nt_kind(nt, m) == NK_ConstantWriteNode ? class_def_bare_key(c, m) : NULL, { NULL, 0 } };
+    /* (named by the constant written, so a class under it finds it:
+       class_def_bare_key has no path for a write of a Struct.new) */
+    SmivStruct e = { nt_kind(nt, m) == NK_ConstantWriteNode ? nt_key_name(nt, m) : NULL, { NULL, 0 } };
     smiv_members(c, rec, &e.mem);
     *v = sp_xrealloc(*v, sizeof **v * (size_t)(*n + 1));
     (*v)[(*n)++] = e;

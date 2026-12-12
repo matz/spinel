@@ -2487,7 +2487,11 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       char cv[64];
       snprintf(cv, sizeof cv, "%s(_t%d)", da->fn, tv);
       buf_printf(b, " default: _t%d = ", tr);
-      if (ret == TY_POLY) emit_boxed_text(c, da->flag ? TY_INT : TY_FLOAT, cv, b);
+      /* a boxed answer keeps a Bignum receiver (an Integer past 2**63
+         under --int-overflow=promote) as itself: the sp_int form raised
+         RangeError for it */
+      if (ret == TY_POLY && da->flag) buf_printf(b, "sp_poly_to_i_meth_v(_t%d)", tv);
+      else if (ret == TY_POLY) emit_boxed_text(c, TY_FLOAT, cv, b);
       else plan_put_plain(plan_slot_oint(c, id, ret), ret, cv, b);
       buf_puts(b, "; break;");
       obj_default_done = 1;

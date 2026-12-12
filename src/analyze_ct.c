@@ -1421,7 +1421,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
 static int ct_macro_core(void *host, const char *meth) {
   CtMacroHost *m = host;
-  return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO;
+  return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_held(m->c, meth, m->cls);
 }
 
 /* the macro a call of meth on self runs at p: the def of the program's
@@ -1429,8 +1429,11 @@ static int ct_macro_core(void *host, const char *meth) {
 static int ct_macro_def(void *host, const char *meth) {
   CtMacroHost *m = host;
   const LrDef *d = NULL;
+  /* (a version a method body makes is in no history while the walk
+     records: a body that ran before p may have replaced the def the
+     record answers, elab_name_body_held) */
   if (elab_method_at(m->c, m->cls, meth, 1, m->p, &d) != ELAB_YES || d->kind != LR_DEF || d->may ||
-      nt_kind(m->c->nt, d->node) != NK_DefNode || !elab_def_applied(m->c, d->node))
+      nt_kind(m->c->nt, d->node) != NK_DefNode || !elab_def_applied(m->c, d->node) || elab_name_body_held(m->c, meth, m->cls))
     return -1;
   return d->node;
 }

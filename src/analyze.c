@@ -8949,6 +8949,10 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     { "itself", 0 }, { "dup", 0 }, { "clone", 0 }, { "tap", 0 },
     { "display", 0 }, { "instance_variables", 0 },
     { "instance_variable_get", 1 }, { "instance_variable_set", 2 },
+    /* BasicObject's __id__ (object_id comes from the table), yield_self
+       (a bare `then` is the keyword), and the method lists */
+    { "__id__", 0 }, { "yield_self", 0 },
+    { "methods", 0 }, { "public_methods", 0 }, { "singleton_methods", 0 },
   };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;

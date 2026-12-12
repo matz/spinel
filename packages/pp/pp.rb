@@ -155,7 +155,9 @@ class PP < PrettyPrint
 
   def pp_object(obj)
     object_address_group(obj) {
-      names = obj.instance_variables.sort
+      # a public instance_variables_to_inspect names the ivars, as CRuby's
+      # pretty_print_instance_variables
+      names = (obj.respond_to?(:instance_variables_to_inspect) ? obj.instance_variables_to_inspect : obj.instance_variables).sort
       pp_named names.map(&:to_s), names.map { |v| obj.instance_variable_get(v) }
     }
   end

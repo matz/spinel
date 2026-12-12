@@ -1,0 +1,7 @@
+#<Listed:0xADDR @a=2, @c=3>
+#<Hidden:0xADDR @a=2, @b=1>
+#<Unset:0xADDR @b=1, @zz=nil>
+#<Nothing:0xADDR>
+#<Wide:0xADDR
+ @name="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ @other="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb">

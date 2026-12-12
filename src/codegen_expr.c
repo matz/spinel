@@ -6444,7 +6444,12 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          leaves before the temp is written, and the placeholder its
          expression form ends in is no value of the temp's type */
       int r_jumps = value_jump_away(c, r) >= 0;
-      if (r_jumps) emit_expr(c, r, &rv);
+      /* a return has no expression form: the fallback `x = e rescue return`
+         runs it as a statement, as `v = lookup || return` does */
+      int rs = nt_paren_single(nt, r);
+      int r_ret = rs >= 0 && nt_kind(nt, rs) == NK_ReturnNode;
+      if (r_ret) emit_stmt(c, rs, &rv, g_indent + 1);
+      else if (r_jumps) emit_expr(c, r, &rv);
       else if (rt == TY_POLY && repr_of(c, r).kind != RK_BOXED) emit_boxed(c, r, &rv);
       else if (res_o) emit_oint_expr(c, r, rt, &rv);
       else if (hdem) emit_strbuf_handle_of(c, r, &rv);
@@ -6457,7 +6462,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       g_rescue_save_depth--;
       cg_pre_leave(sv_pre);
       buf_drain_to(&rpre, b);
-      if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
+      if (r_ret) buf_puts(b, rv.p ? rv.p : "");
+      else if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
       else buf_printf(b, "_t%d = %s;", t, rv.p ? rv.p : "");
       free(rv.p);
     }

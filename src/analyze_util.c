@@ -10170,7 +10170,8 @@ static int md_extend_of_hook_param(const NodeTable *nt, const int *par, int call
   int ps = nt_ref(nt, d, "parameters"), rn = 0;
   const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
   if (rn != 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, rq[0], "name"), vn)) return 0;
-  return !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
+  /* (nor in another parameter's default, `def self.included(base, o = (base = nil))`) */
+  return !lr_local_written(nt, ps, vn) && !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
 }
 
 int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,

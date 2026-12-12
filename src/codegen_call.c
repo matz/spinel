@@ -3965,6 +3965,23 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
   }
   emit_rat_coerce(c, node, b);
 }
+/* Rational(a, b) as the quotient of its two operands read as Rationals,
+   each into a temporary in turn: a reading that raises (a String that does
+   not parse, a non-finite Float) raises for the first operand before the
+   second, as CRuby reads them. As two arguments of one C call, the order
+   was the C compiler's: gcc on x86-64 read the second first. */
+static void emit_rat_kernel_div(Compiler *c, const int *argv, Buf *b) {
+  int t = ++g_tmp;
+  for (int k = 0; k < 2; k++) {
+    buf_printf(b, k ? "sp_Rational _rb%d = " : "({ sp_Rational _ra%d = ", t);
+    if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
+      buf_puts(b, "sp_complex_to_r("); emit_expr(c, argv[k], b); buf_puts(b, ")");
+    }
+    else emit_rat_kernel_arg(c, argv[k], b);
+    buf_puts(b, "; ");
+  }
+  buf_printf(b, "sp_rational_div(_ra%d, _rb%d); })", t, t);
+}
 /* The Integer operand of a Rational's arithmetic (`+ - * / quo div`, and
    their op-writes): as emit_rat_coerce, but an Integer that can be nil (an
    ivar an allocate may leave unset) is the TypeError CRuby's coerce raises
@@ -7202,9 +7219,10 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     int str_arg = argc == 2 &&
       (repr_as_ty(c, argv[0]) == TY_STRING || repr_as_ty(c, argv[1]) == TY_STRING);
     if (str_arg && (repr_of(c, argv[0]).big || repr_of(c, argv[1]).big)) {
-      buf_puts(b, "sp_poly_quo(");
+      /* (each read into a temporary in turn, as emit_rat_kernel_div) */
+      int t = ++g_tmp;
       for (int k = 0; k < 2; k++) {
-        if (k) buf_puts(b, ", ");
+        buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
         TyKind tk = repr_as_ty(c, argv[k]);
         if (tk == TY_STRING) {
           /* (a big Rational's reader is promote's) */
@@ -7213,17 +7231,14 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
           buf_puts(b, g_promote_mode ? ")" : "))");
         }
         else emit_boxed(c, argv[k], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_q%c%d); ", k ? 'b' : 'a', t);
       }
-      buf_puts(b, ")");
+      buf_printf(b, "sp_poly_quo(_qa%d, _qb%d); })", t, t);
       return 1;
     }
     if (str_arg && repr_as_ty(c, argv[0]) != TY_NIL && repr_as_ty(c, argv[1]) != TY_NIL &&
         repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
-      buf_puts(b, "sp_rational_div(");
-      emit_rat_kernel_arg(c, argv[0], b);
-      buf_puts(b, ", ");
-      emit_rat_kernel_arg(c, argv[1], b);
-      buf_puts(b, ")");
+      emit_rat_kernel_div(c, argv, b);
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil
@@ -7259,15 +7274,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         if (!exact)
           unsupported_feature(c, id, "Rational(a, b) with a Complex argument that may have an imaginary part (the answer is a Complex)");
       }
-      buf_puts(b, "sp_rational_div(");
-      for (int k = 0; k < 2; k++) {
-        if (k) buf_puts(b, ", ");
-        if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
-          buf_puts(b, "sp_complex_to_r("); emit_expr(c, argv[k], b); buf_puts(b, ")");
-        }
-        else emit_rat_kernel_arg(c, argv[k], b);
-      }
-      buf_puts(b, ")");
+      emit_rat_kernel_div(c, argv, b);
       return 1;
     }
     /* Rational(Float) is the exact value of the double (5/2 for 2.5), not the
@@ -7306,11 +7313,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     if (argc == 2 && (repr_as_ty(c, argv[0]) == TY_FLOAT || repr_as_ty(c, argv[1]) == TY_FLOAT ||
                       repr_as_ty(c, argv[0]) == TY_RATIONAL || repr_as_ty(c, argv[1]) == TY_RATIONAL ||
                       repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY)) {
-      buf_puts(b, "sp_rational_div(");
-      emit_rat_kernel_arg(c, argv[0], b);
-      buf_puts(b, ", ");
-      emit_rat_kernel_arg(c, argv[1], b);
-      buf_puts(b, ")");
+      emit_rat_kernel_div(c, argv, b);
       return 1;
     }
     /* A bignum operand cannot ride the sp_int pair: the (sp_int) cast below

@@ -14546,11 +14546,30 @@ char *ctor_self_text(Compiler *c, int cid, int initm, int t) {
   return s.p;
 }
 
+/* Is initialize `initm` a version entry no call reached (Scope.reachable)? It has no function of its own, and its C
+   name is a reachable entry's of another count (mc_number_entry numbers the reachable ones): the arm of a Class-value
+   `new` over every class of the program named it with its own arguments, and the C did not compile (`k.new(a, b)`
+   beside a 4-argument construction of a class whose initialize has versions). */
+static int ctor_entry_unreached(Compiler *c, int initm) {
+  return initm >= 0 && c->scopes[initm].entry != ENTRY_NONE && !c->scopes[initm].reachable;
+}
 /* The initialize half: runs initialize initm on the object in `_tN`
    (ctor_self_text), `args` each led by ", "; none for initm -1, a site
    the plan answers no initialize of the program's at (BasicObject's runs). */
 static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *args, Buf *b) {
   int is_val = comp_ty_value_obj(c, ty_object(cid));
+  /* (an entry no call reached: the arm raises NotImplementedError saying so, where CRuby's versions might take the
+     count, ctor_entry_unreached) */
+  if (ctor_entry_unreached(c, initm)) {
+    const char *cn = class_ruby_name(c, cid);
+    char msg[400];
+    snprintf(msg, sizeof msg, "new of %s, whose initialize has versions the run chooses among, with arguments no "
+             "construction of it was seen with", cn ? cn : c->classes[cid].name);
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"");
+    emit_c_escaped(b, msg);
+    buf_puts(b, "\"); ");
+    return;
+  }
   char *self = ctor_self_text(c, cid, initm, t);
   if (initm >= 0) buf_printf(b, "%s(%s%s%s); ", mc_method(c, &c->scopes[initm]), is_val ? "&" : "", self, args);
   free(self);

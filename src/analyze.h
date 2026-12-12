@@ -120,6 +120,7 @@ ArmSnapshot *arm_snapshot_body(Compiler *c, const int *body, int n);
 void arm_restore(Compiler *c, ArmSnapshot *saved);
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
+void arm_facts_free(Compiler *c);
 
 /* The nil fact (analyze_nil.c, #7444): whether an object-typed value, or a
    builtin one held as a pointer (nil_fact_tracked), may be nil, decided once

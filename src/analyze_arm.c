@@ -235,7 +235,7 @@ static void arm_collect(const NodeTable *nt, int n, int **out, int *len, int *ca
    pinning anything. A second inference with the pins removed cannot
    reconstruct the types of an enclosing view. */
 typedef struct {
-  int node;
+  int node, origin;
   TyKind type;
   UCallInf user;
   const struct BuiltinOp *row;
@@ -255,6 +255,7 @@ static ArmSnapshot *arm_snapshot_nodes(Compiler *c, const int *nodes, int n) {
     ArmSavedNode *v = &saved->state[saved->n++];
     v->node = id;
     v->type = comp_ntype_settled(c, id);
+    v->origin = c->norigin[id];
     if (c->ucall_inf) v->user = c->ucall_inf[id];
     v->row = c->bop_inf[id];
   }
@@ -273,10 +274,22 @@ void arm_restore(Compiler *c, ArmSnapshot *saved) {
   for (int i = 0; i < saved->n; i++) {
     const ArmSavedNode *v = &saved->state[i];
     comp_set_ntype(c, v->node, v->type);
+    c->norigin[v->node] = v->origin;
     if (c->ucall_inf) c->ucall_inf[v->node] = v->user;
     c->bop_inf[v->node] = v->row;
   }
   free(saved);
+}
+
+void arm_facts_free(Compiler *c) {
+  for (int i = 0; i < c->narm_facts; i++) {
+    free(c->arm_facts[i].inputs);
+    free(c->arm_facts[i].nodes);
+    free(c->arm_facts[i].types);
+  }
+  free(c->arm_facts);
+  c->arm_facts = NULL;
+  c->narm_facts = c->carm_facts = 0;
 }
 
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {

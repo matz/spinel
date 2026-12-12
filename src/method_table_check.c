@@ -18,6 +18,7 @@ int g_method_table_check = 0;
    class, name, why). */
 typedef struct {
   int node, side, cls, prim, why;   /* why: 0 for a read, else MLW_* */
+  int op, origin;                   /* an unasked answer's operand and MtOrigin; -1 and MTO_AT for any other */
   int build;                        /* a read made inside the list builders' window */
   char *name, *phase;               /* phase: the pass when no node was open */
   char *fname, *ftgt;               /* a call frame's own name and the one it sends or captures, as they were
@@ -97,7 +98,8 @@ MtabMark mtab_frame_set(Compiler *c, int id) {
 }
 
 static unsigned site_hash(const MtSite *s) {
-  unsigned h = (unsigned)s->node * 2654435761u ^ (unsigned)s->side * 40503u ^ (unsigned)s->why * 97u ^ (unsigned)s->build * 31337u;
+  unsigned h = (unsigned)s->node * 2654435761u ^ (unsigned)s->side * 40503u ^ (unsigned)s->why * 97u ^ (unsigned)s->build * 31337u ^
+               (unsigned)s->op * 3266489917u ^ (unsigned)s->origin * 668265263u;
   if (s->why) h ^= (unsigned)s->cls * 2246822519u;
   for (const char *q = s->name; *q; q++) h = h * 31u + (unsigned char)*q;
   for (const char *q = s->node < 0 ? s->phase : ""; *q; q++) h = h * 31u + (unsigned char)*q;
@@ -112,6 +114,7 @@ static int str_same(const char *a, const char *b) {
 
 static int site_same(const MtSite *a, const MtSite *b) {
   return a->node == b->node && a->side == b->side && a->why == b->why && a->build == b->build && (!a->why || a->cls == b->cls) &&
+         a->op == b->op && a->origin == b->origin &&
          sp_streq(a->name, b->name) && (a->node >= 0 || sp_streq(a->phase, b->phase)) && str_same(a->fname, b->fname) &&
          str_same(a->ftgt, b->ftgt);
 }
@@ -166,15 +169,38 @@ void mtab_read(Compiler *c, MtPrim prim, int cls, int side, const char *name) {
   if (!m || m->depth > 0 || !name) return;
   const char *own = NULL, *tgt = NULL;
   if (m->frame >= 0 && nt_kind(c->nt, m->frame) == NK_CallNode) frame_call_names(c, m->frame, &own, &tgt);
-  mtab_note(c, (MtSite){ .node = m->frame, .side = side, .cls = cls, .prim = (int)prim, .build = m->build > 0,
+  mtab_note(c, (MtSite){ .node = m->frame, .side = side, .cls = cls, .prim = (int)prim, .build = m->build > 0, .op = NTI_NONE,
                          .name = (char *)name, .phase = (char *)c->nt->pass, .fname = (char *)own, .ftgt = (char *)tgt });
 }
 
-void mtab_table(Compiler *c, int id, int cls, unsigned flags, const char *name, int why) {
+/* Where an unasked answer asked at site id of the call it makes on operand
+   op comes from (MTO_AT): told from the node's rows as they are now, as a
+   later pass may rewrite the node */
+static const char *origin_name(int origin);
+static MtOrigin unasked_at(Compiler *c, int id, int op, const char *name, int class_side) {
+  NtImplied buf[16], *rows = buf;
+  int n = nt_implied_calls(c->nt, id, buf, 16), named = 0, row = 0;
+  if (n > 16) {   /* (a `when` of many conditions) */
+    rows = sp_xmalloc(sizeof *rows * (size_t)n);
+    nt_implied_calls(c->nt, id, rows, n);
+  }
+  for (int i = 0; i < n; i++)
+    if (rows[i].name && sp_streq(rows[i].name, name)) {
+      named = 1;
+      row |= rows[i].operand == op;
+    }
+  if (rows != buf) free(rows);
+  if (row) return MTO_ROW;
+  return !named && ic_node_calls_name(c, id, name, class_side) ? MTO_CALLBACK : MTO_NOMATCH;
+}
+
+void mtab_table(Compiler *c, int id, int op, int cls, unsigned flags, const char *name, int why, MtOrigin origin) {
   struct MethodTableCheck *m = c->mtab;
   if (!m || !name) return;
+  int unasked = why == MLW_UNASKED;
+  if (unasked && origin == MTO_AT) origin = id < 0 ? MTO_SITELESS : unasked_at(c, id, op, name, (flags & CT_CMETHOD) != 0);
   mtab_note(c, (MtSite){ .node = id, .side = (flags & CT_CMETHOD) ? MTS_CMETH : MTS_INST, .cls = (flags & CT_TOP) ? -1 : cls,
-                         .why = why, .name = (char *)name });
+                         .why = why, .op = unasked ? op : -1, .origin = unasked ? (int)origin : MTO_AT, .name = (char *)name });
 }
 
 static const char *prim_name(int prim) {
@@ -191,6 +217,21 @@ static const char *prim_name(int prim) {
   case MT_WRITER_IN_CHAIN: return "comp_writer_in_chain";
   case MT_IS_UNDEFFED_IN_CHAIN: return "comp_is_undeffed_in_chain";
   case MT_METHOD_VIS_IN_CHAIN: return "comp_method_vis_in_chain";
+  }
+  return "?";
+}
+
+static const char *origin_name(int origin) {
+  switch ((MtOrigin)origin) {
+  case MTO_ROW: return "row";
+  case MTO_CALLBACK: return "callback";
+  case MTO_NOMATCH: return "nomatch";
+  case MTO_TABLE: return "table";
+  case MTO_SITELESS: return "siteless";
+  case MTO_INCLUDED: return "included";
+  case MTO_OTHERNAME: return "othername";
+  case MTO_GUARD: return "guard";
+  case MTO_AT: break;
   }
   return "?";
 }
@@ -335,7 +376,8 @@ void mtab_report(Compiler *c) {
   c->mtab = NULL;   /* (the report's own questions are no reads, and note none) */
   for (int i = 0; i < m->n; i++) {
     const MtSite *s = &m->site[i];
-    if (s->why) fprintf(stderr, "method-table-check: table %s ", why_name(s->why));
+    if (s->why == MLW_UNASKED) fprintf(stderr, "method-table-check: table %s:%s ", why_name(s->why), origin_name(s->origin));
+    else if (s->why) fprintf(stderr, "method-table-check: table %s ", why_name(s->why));
     else if (s->node >= 0) fprintf(stderr, "method-table-check: read %s - ", reader_family(c, s));
     else fprintf(stderr, "method-table-check: read pass %s ", s->phase);
     print_where(c, s->node, stderr);

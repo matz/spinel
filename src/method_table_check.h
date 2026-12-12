@@ -39,9 +39,23 @@ struct MethodTableCheck *mtab_new(void);
 void mtab_free(struct MethodTableCheck *m);
 /* a read of cls's tables for name (cls < 0: the top-level functions) */
 void mtab_read(Compiler *c, MtPrim prim, int cls, int side, const char *name);
+/* Where an unasked answer (MLW_UNASKED) comes from, as its asker knows it:
+   MTO_AT an ask at site id of the call node id makes on operand op, which
+   mtab_table tells apart from the node, the operand and the name as they
+   are when it is noted (MTO_ROW a syntax row of the name on that operand,
+   which the plan does not answer yet; MTO_CALLBACK one of the node's
+   builtin's callbacks, the node having no row of the name; MTO_NOMATCH
+   neither: an ask at another node or operand than a row's, or of a name no
+   row or callback has); MTO_TABLE a reader that asks for the table's answer
+   (CIT_TABLE); MTO_SITELESS an ask with no site (id -1); MTO_INCLUDED a
+   CT_INCLUDED ask; MTO_OTHERNAME call_target asked of a name the node does
+   not call; MTO_GUARD a mixin's guarded method neither the record nor the
+   guard was asked for */
+typedef enum { MTO_AT, MTO_ROW, MTO_CALLBACK, MTO_NOMATCH, MTO_TABLE, MTO_SITELESS, MTO_INCLUDED, MTO_OTHERNAME, MTO_GUARD } MtOrigin;
 /* the answer of call_target, noted where it is the table's last definition
-   (ML_TABLE) for the MLW_* reason why */
-void mtab_table(Compiler *c, int id, int cls, unsigned flags, const char *name, int why);
+   (ML_TABLE) for the MLW_* reason why; op and origin are read for an
+   unasked answer only (MtOrigin) */
+void mtab_table(Compiler *c, int id, int op, int cls, unsigned flags, const char *name, int why, MtOrigin origin);
 void mtab_depth(Compiler *c, int by);
 void mtab_build_depth(Compiler *c, int by);
 MtabMark mtab_mark(Compiler *c);

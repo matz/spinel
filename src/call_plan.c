@@ -4701,7 +4701,7 @@ CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, in
       mi = call_target(c, mn, k, sym, CT_CAPTURE, NULL);
       if (mi >= 0) kind = c->scopes[mi].entry != ENTRY_NONE ? CP_CARM_ENTRY : CP_CARM_METHOD;
       else if (!reader && !writer) continue;
-      else if (g_method_table_check) mtab_table(c, mn, k, 0, sym, MLW_ACCESSOR);
+      else if (g_method_table_check) mtab_table(c, mn, NTI_NONE, k, 0, sym, MLW_ACCESSOR, MTO_AT);
     }
     if (*n == cap) {
       cap *= 2;
@@ -4997,7 +4997,7 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   m->def_class = dc;
   if (tm < 0) m->kind = ML_NONE;
   else if (!planned && !undef && !ct_versioned(c, tm, name)) m->kind = ML_METHOD;   /* (a window the plan declined, or an undef it cannot place, stays declined) */
-  else if (g_method_table_check) mtab_table(c, site, cls, side, name, m->why);
+  else if (g_method_table_check) mtab_table(c, site, op, cls, side, name, m->why, table_only ? MTO_TABLE : MTO_AT);
   return tm;
 }
 /* See call_plan.h. */
@@ -5330,7 +5330,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   *m = (MethodLookup){ .kind = tm >= 0 ? ML_TABLE : ML_NONE, .why = MLW_UNASKED, .def_class = dc };
   /* (a siteless ask, which every reader of a class's constructions makes with id -1, answers the table's method:
      for a name with versions that is an unasked table line, as call_target's no-site ask reports one) */
-  if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) mtab_table(c, id, ci, 0, name, MLW_UNASKED);
+  if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) mtab_table(c, id, NTI_NONE, ci, 0, name, MLW_UNASKED, MTO_SITELESS);
   if (tm < 0) hook_none_held(c, ci, name, m);
   if (tm < 0 || id < 0 || undef) return tm;
   /* (one version on the chain: the table's, the only one a site meets
@@ -5355,7 +5355,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   if (!absent && (vi < 0 || m->kind != ML_METHOD)) {
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
     vi = tm;
-    if (g_method_table_check && (nv != 1 || body || meets_none)) mtab_table(c, id, ci, 0, name, m->why);
+    if (g_method_table_check && (nv != 1 || body || meets_none)) mtab_table(c, id, NTI_NONE, ci, 0, name, m->why, MTO_AT);
     /* (a construction the entries' build did not ask, one a pass spells
        after it, as `E.exception` and `E.send(:new)` become `new`, whose
        window spans versions, or meets a body/conditional initialize that may
@@ -9259,7 +9259,7 @@ static void ct_attr_point(Compiler *c, int id, int cls, unsigned flags, const ch
     }
     if (d && ct_attr_version(d)) return;
   }
-  if (g_method_table_check) mtab_table(c, id, cls, flags, name, MLW_ACCESSOR);
+  if (g_method_table_check) mtab_table(c, id, NTI_NONE, cls, flags, name, MLW_ACCESSOR, MTO_AT);
 }
 /* Is call id inside a native twin's def (desugar_native_func_defs), the call
    into C it makes? Its builtin_only record means "never back into this def",
@@ -9318,6 +9318,7 @@ int cplan_removed_at(Compiler *c, int id, int cls, unsigned side, const char *na
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
+  MtOrigin unasked_from = MTO_AT;   /* (where an unasked answer comes from, --method-table-check) */
   char setter[300];
   /* (a writer's name is its attribute's base: the call is the setter) */
   if (flags & CT_WRITER) {
@@ -9362,6 +9363,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     else if (ct_versioned(c, mi, name) || c->scopes[mi].mixin_guarded) {   /* (the record was not asked) */
       ml->kind = ML_TABLE;
       ml->why = MLW_UNASKED;
+      unasked_from = id < 0 ? MTO_SITELESS : (flags & CT_INCLUDED) ? MTO_INCLUDED : MTO_OTHERNAME;
     }
     r = mi;
   }
@@ -9412,6 +9414,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
       if (mi >= 0 && c->scopes[mi].mixin_guarded && !asked) {   /* (neither the record nor the guard was asked) */
         ml->kind = ML_TABLE;
         ml->why = MLW_UNASKED;
+        unasked_from = MTO_GUARD;
       }
       r = mi;
     }
@@ -9441,7 +9444,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     r = c->ts_site[id] - 1;
   if (r >= 0) IMEMO_DEP_SCOPE(r);
   if (open) mtab_leave(c);
-  if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, cls, flags, name, ml->why);
+  if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, NTI_NONE, cls, flags, name, ml->why, unasked_from);
   return r;
 }
 /* See call_plan.h. */
@@ -11493,8 +11496,8 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
   /* (the tables' answer is noted, as call_target's are: unasked with no
      site, where the record cannot tell, or a copy against the record's none) */
   if (g_method_table_check && (own == ELAB_UNKNOWN || ans))
-    mtab_table(c, id, k, 0, name, id < 0 ? MLW_UNASKED : own == ELAB_NO ? MLW_DISAGREE :
-                                  elab_in_unplaced_block(c, id) ? MLW_UNPLACED : MLW_MANY);
+    mtab_table(c, id, NTI_NONE, k, 0, name, id < 0 ? MLW_UNASKED : own == ELAB_NO ? MLW_DISAGREE :
+                                  elab_in_unplaced_block(c, id) ? MLW_UNPLACED : MLW_MANY, MTO_SITELESS);
   return ans;
 }
 /* The builtin class a program class's class side inherits from (Object
@@ -18565,7 +18568,7 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   mtab_leave(c);
   if (here >= 0) return here;
   /* (a name whose visibility the record may tell apart, which it did not: the declared one is the table's last word) */
-  if (asked && g_method_table_check) mtab_table(c, id, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS);
+  if (asked && g_method_table_check) mtab_table(c, id, NTI_NONE, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS, MTO_AT);
   return vis;
 }
 

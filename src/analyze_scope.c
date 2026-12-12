@@ -12790,6 +12790,15 @@ static int cmethod_copy_behind_extend(Compiler *c, int mi, int def_cls, int ci, 
 /* ...the copy itself, as `as`, whatever ci holds of that name: a later
    version of a module's method an extend copies is a version of the
    earlier one's copy (mixin_prev_version) */
+/* Does a call of `new` on class ci reach a version of a program's class method `new` the run chooses: two or more
+   versions in the nearest history of ci's class-side chain that holds one (elab_chain_versions lists it first), or one
+   a call may run ahead of (a lambda's class body defines it)? */
+static int cmethod_new_versioned(Compiler *c, int ci) {
+  ElabVersion vs[16];
+  int n = elab_chain_versions(c, ci, 1, "new", vs, 16), near = 0;
+  while (near < n && vs[near].hist == vs[0].hist) near++;
+  return near >= 2 || (near == 1 && elab_versions_late(c, "new", vs, near) == 2);
+}
 static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, int ci, int cell, int behind) {
   NodeTable *nt = (NodeTable *)c->nt;
   int has_new = 0;
@@ -12815,7 +12824,10 @@ static void cmethod_copy_into(Compiler *c, int mi, const char *as, int def_cls, 
      if n == 0` ahead of the `new` -- so ordinary inference joins the two;
      pinned, the copy answered its subclass's pointer type for the base
      instance, which the C compiler rejected: ruby/matrix's Matrix.diagonal) */
-  if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode)) {
+  /* (not where ci's class-side chain holds versions of `new`, cmethod_new_versioned: the call answers what the live
+     version does, as inference finds it) */
+  if (has_new && body_tail_is_bare_new(nt, new_body) && !nt_subtree_has_kind(nt, new_body, NK_ReturnNode) &&
+      !cmethod_new_versioned(c, ci)) {
     scope_set_ret(dst, ty_object(ci));
     dst->ret_specialized = 1;
   }

@@ -55604,6 +55604,29 @@ static void an_phase_value_types(Compiler *c) {
           (cplan_builtin_call(c, id) || (is_identity_value_name(inm) && !call_answers(c, id, q, inm, 0, NULL))))
         c->classes[q].is_value_type = 0;
     }
+    /* Object's to_s and inspect (and display, which writes to_s) print the
+       object's address, the same one on every call: a by-value copy has no
+       stable address to print, so a class whose instances print it keeps the
+       pointer layout */
+    if (ty_k == NK_CallNode) {
+      const char *dnm = nt_str(c->nt, id, "name");
+      if (dnm && (is_to_s_name(dnm) || sp_streq(dnm, "inspect") || sp_streq(dnm, "display"))) {
+        int drecv = nt_ref(c->nt, id, "receiver");
+        int q = -1;
+        if (drecv >= 0 && nt_kind(c->nt, drecv) != NK_SelfNode) {
+          TyKind drt = comp_ntype(c, drecv);
+          if (ty_is_object(drt)) q = ty_object_class(drt);
+        }
+        else {
+          Scope *s = comp_scope_of(c, id);
+          if (s && !s->is_cmethod) q = s->class_id;
+        }
+        const char *answers = sp_streq(dnm, "display") ? "to_s" : dnm;
+        if (q >= 0 && q < c->nclasses && c->classes[q].is_value_type &&
+            !call_answers(c, id, q, answers, 0, NULL))
+          c->classes[q].is_value_type = 0;
+      }
+    }
     /* a raise that names self hands the exception the object itself as its
        receiver (NameError#receiver): self escapes, as in `$s = self`, and a
        by-value copy would be a stale one once initialize writes on */

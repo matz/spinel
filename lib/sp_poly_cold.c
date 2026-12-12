@@ -4555,6 +4555,22 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
 }
 
 static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key);
+/* An object of the program's subclass of String whose class defines eql?:
+   that method decides, as String#eql? does not for a plain String. Returns 1
+   with the answer in *r, 0 where the bytes decide. */
+static int sp_str_sub_eql(sp_RbVal a, sp_RbVal b, sp_bool *r) {
+  if (SP_LIKELY(sp_bsub_cls_fn == NULL) || !sp_user_eql_hook || a.tag != SP_TAG_OBJ || a.cls_id != SP_BUILTIN_STRBUF || !a.v.p)
+    return 0;
+  if (b.tag == SP_TAG_OBJ && b.v.p == a.v.p) return 0;   /* the same object: equal, as rb_eql answers first */
+  sp_RbVal ua = sp_poly_bsub_obj(a);
+  if (ua.cls_id < 0) return 0;
+  sp_bool h = FALSE;
+  SP_GC_ROOT_RBVAL(ua); SP_GC_ROOT_RBVAL(b);
+  sp_RbVal u = sp_user_eql_hook("eql?", ua, b, &h);
+  if (!h) return 0;
+  *r = sp_poly_truthy(u);
+  return 1;
+}
 
 sp_bool sp_rbval_eql_key(sp_RbVal a, sp_RbVal b) {
   /* CRuby's st_table invokes lookup_key.eql?(stored_key); callers pass (stored, lookup). */
@@ -5361,8 +5377,11 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
   /* String#eql? of two String handles is their bytes; a subclass's own ==
      is not asked */
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && b.cls_id == SP_BUILTIN_STRBUF &&
-      a.v.p && b.v.p)
+      a.v.p && b.v.p) {
+    sp_bool r;
+    if (sp_str_sub_eql(a, b, &r)) return r;
     return sp_str_eq(sp_String_cstr((sp_String *)a.v.p), sp_String_cstr((sp_String *)b.v.p));
+  }
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */
   if (sp_poly_is_user_obj(a)) return sp_poly_eql_strict_obj(a, b);
@@ -7421,6 +7440,8 @@ static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
   /* Only a String comparison reads the argument's bytes. A program's eql?
      receives the original box and may retain it. */
   if (sp_rbval_is_string(a)) {
+    sp_bool ur;
+    if (sp_str_sub_eql(a, b, &ur)) return ur;
     const char *x = sp_rbval_string_bytes(a), *y = sp_rbval_string_bytes(b);
     return x == y || (x && y && sp_str_cmp_bytes(x, y) == 0);
   }

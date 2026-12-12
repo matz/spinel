@@ -41434,6 +41434,29 @@ static int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
     if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
   return 0;
 }
+/* Is the splat call `id` of `name` one a method of the program's own of
+   the name may take with counts other than the builtin's l..h? Its splat
+   call reaches such a method as before, rather than the builtin's arms. A
+   method of exactly the builtin's counts (Pathname#directory? beside
+   File::Stat's) takes the same arms, each count reaching whichever method
+   the receiver has, and a delegator's forward of the name to the same name
+   (`def_delegators :@stat, :directory?`) hands its list on to what it
+   reaches, whose counts decide. */
+static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, int h) {
+  const NodeTable *nt = c->nt;
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
+    if (s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
+    int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+    if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
+    int req = 0;
+    for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0) req++;
+    if (req != l || s->nparams != h) return 1;
+  }
+  return 0;
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -41448,9 +41471,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      (desugar_dynamic_send's dsend_kernel_else), reaches no method of the program's whatever it defines) */
   int kfn = nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "kernel_recv", 0);
   int sub = kfn || splat_recv_is_builtin_subclass(c, id, name);
-  for (int si = 0; !sub && si < c->nscopes; si++)
-    if (c->scopes[si].name && sp_streq(c->scopes[si].name, name) &&
-        !splat_builtin_ctor_other_cnew(c, &c->scopes[si], id)) return 0;
   /* ...nor a reader it declares of the name */
   if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
@@ -41465,6 +41485,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      the C call took the Array for the tag */
   if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Kernel"))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
+    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -41472,6 +41493,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
     if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
@@ -41480,6 +41502,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      integers, which the C build rejects: it keeps its splat call) */
   if (sp_streq(name, "between?")) return 0;
   if (!builtin_name_arity_span(name, 0, &l, &h) || h < 0 || h > l + 3) return 0;
+  if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
   return 1;
@@ -42707,6 +42730,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
          `def self.new` is not the one `Hash.new` reaches. */
       if (ctor >= 0 && splat_ctor_other_cnew(c, s, recv)) continue;
       if (splat_builtin_ctor_other_cnew(c, s, id)) continue;
+      /* (a delegator's forward to the same name of a name only the tables
+         give counts for: what it reaches decides, splat_builtin_spec_range) */
+      if (spec && s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
       if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of

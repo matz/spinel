@@ -51792,6 +51792,9 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
     int rp = fw_new_at(nt, "RestParameterNode", at);
     nt_node_set_str(nt, rp, "name", "_fw_a");
     nt_node_set_ref(nt, ps, "rest", rp);
+    /* (one that hands its arguments on to the same name takes the counts
+       of whatever it reaches: splat_builtin_spec_range) */
+    if (ml == al && memcmp(meth, als, al) == 0) nt_node_set_int(nt, d, "fw_same", 1);
     int blk = (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
     if (blk) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);

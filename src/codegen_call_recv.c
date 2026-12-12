@@ -19071,8 +19071,8 @@ static void emit_ivar_name_error_call(Compiler *c, int id, int recv, const int *
    objects keep a table of computed names removes a name it does not declare
    from that (sp_bivar_remove_obj); any other has no such ivar: CRuby's
    NameError. A builtin value answers from the runtime's map, or FrozenError
-   (sp_bivar_remove). A class value and a bare Object keep their ivars
-   elsewhere: NoMethodError, as before the arm. */
+   (sp_bivar_remove). A bare Object removes from its own table (sp_Object_ivar_remove); a class
+   value keeps its ivars elsewhere: NoMethodError, as before the arm. */
 static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const char *sym, Buf *b) {
   int tv = ++g_tmp;
   /* (a name is a valid ivar name here: no character a C string needs escaped, any length) */
@@ -19114,7 +19114,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     }
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " case SP_BUILTIN_OBJECT: %s; break;", nomethod);
+  buf_printf(b, " case SP_BUILTIN_OBJECT: _ivf%d = 1; _ivr%d = sp_Object_ivar_remove((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, tv, tv, sym);
   if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s break;", tv, bst);
   buf_puts(b, " }");
   /* a class value: its class-level slots are elsewhere; an immediate, a String,

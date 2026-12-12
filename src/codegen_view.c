@@ -647,7 +647,9 @@ static int binding_open(Compiler *c, int block, const ArmBinding *b, ArmRead rea
 }
 
 int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
-  if (!b->changed && !g_arm_check) return -1;
+  /* Only a changed binding has an arm fact to check. Opening a view
+     for the settled body would hide its calls from --plan-check. */
+  if (!b->changed) return -1;
   if (view_sp >= VIEW_MAX) view_too_deep();
   unsigned long e0 = comp_ty_edits;
   ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);

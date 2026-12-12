@@ -106,7 +106,13 @@ int an_range_step_rat(Compiler *c, int id, int infer);
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
 /* the per-arm facts (analyze_arm.c, #7483) */
-typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
+typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types;
+  /* A fold has up to three parameters. Its first type is kind. */
+  int fold;
+  TyKind second, third, accumulator;
+  struct ArmInput { int read; TyKind type; } *inputs;
+  int ninputs;
+} ArmFact;
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
 
@@ -144,14 +150,14 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
-typedef struct { const LocalVar *presence; int autoload, class_presence; } ConstReadEffect;
+typedef struct { const LocalVar *presence; int class_presence; } ConstReadEffect;
 /* Does a constant read with this effect run nothing of its own: no autoload,
    no presence check that can raise NameError, no class-presence check? The
    one answer the value-position predicates ask (poly_inert, the order
    record's walk_value_only, the String operand binder, the read's prefix).
    A path's parent is asked separately. */
 static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
-  return !e.presence && !e.autoload && !e.class_presence;
+  return !e.presence && !e.class_presence;
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
@@ -1003,9 +1009,10 @@ void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int 
    to elab_call_meet), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
-   itself in three places: cplan_window_version, which has no answer at the
-   point, and user_new_at and capture_live_at, whose answer there is
-   elab_call_method's, not elab_method_at's. */
+   itself where it needs no answer at the point (cplan_window_version and
+   the absence tests beside it: a hook, an initialize, a class method a
+   call makes) or where its answer there is elab_call_method's, not
+   elab_method_at's (capture_live_at). */
 enum { ELAB_SPAN_NO_WINDOW = -3 };
 int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int open, ElabWindow *w, const LrDef **out, int cap);
 /* does the program reach the version made at def node `def` on cls's
@@ -1127,9 +1134,6 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
-int elab_autoload_read(Compiler *c, int id);
-int elab_autoload_scope_open(Compiler *c, int id);
-int elab_autoload_file_defines(Compiler *c, int slot, int file);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
@@ -1685,6 +1689,22 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
+/* A reduce block binds the accumulator and the element, or the accumulator
+   and an indexed element (one pair or its two leaves). */
+typedef struct {
+  LocalVar *slot[3];
+  TyKind type[3], saved[3];
+  int changed;
+} FoldBinding;
+FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
+TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
+const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *binding);
+typedef struct {
+  TyKind acc;
+  int empty_array, empty_hash, boxed_string;
+} FoldSeed;
+FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind elem, int indexed);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);

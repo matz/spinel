@@ -1391,10 +1391,12 @@ void apply_inline_rbs(Compiler *c) {
           free(pcopy);
           seed_module_function_copies(c, ms, ret, params, where, head, 0);
           seed_mixin_copies(c, ms, ret, params, where, head, 0);
-          /* and the module's own class-side copy, from `extend self` */
+          /* and the module's own class-side copy, from `extend self` (a
+             scope of another name made from the def, the `__to_enum_m`
+             generator of a `to_enum(:m)`, answers what its own body does) */
           for (int si = 1; si < c->nscopes; si++) {
             Scope *s = &c->scopes[si];
-            if (s == ms || s->def_node != id || s->class_id != ms->class_id) continue;
+            if (s == ms || s->def_node != id || s->class_id != ms->class_id || !sp_streq(s->name, ms->name)) continue;
             pcopy = params ? sp_xstrdup(params) : NULL;
             seed_method(c, s, method_in_override_family(c, ms->class_id, ms->name, ms->is_cmethod) ? NULL : ret,
                         pcopy, where, head, 0, 0);

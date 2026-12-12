@@ -657,6 +657,15 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, ", \"%s\")", en ? en : cn);
         return 1;
       }
+      if (at2 == TY_METHOD && at2r.kind != RK_BOXED &&
+          (rci < 0 || class_is_builtin_class_reopen(c, rci)) &&
+          (sp_streq(cn, "Method") || sp_streq(cn, "UnboundMethod"))) {
+        int tm = ++g_tmp;
+        buf_printf(b, "({ sp_BoundMethod *_t%d = ", tm); emit_expr(c, argv[0], b);
+        buf_printf(b, "; (sp_bool)(_t%d && %s_t%d->unbound); })",
+                   tm, sp_streq(cn, "UnboundMethod") ? "" : "!", tm);
+        return 1;
+      }
       int yes = ty_matches_class(c, at2, cn, rci, 0);
       if (yes >= 0) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);

@@ -1,0 +1,13 @@
+true
+[:!, :!=, :==, :__id__, :__send__, :a, :equal?, :instance_eval, :instance_exec, :pr]
+[:!, :!=, :==, :__id__, :__send__, :a, :equal?, :instance_eval, :instance_exec]
+[:pr]
+[:initialize, :method_missing, :pv, :singleton_method_added, :singleton_method_removed, :singleton_method_undefined]
+[:!, :!=, :==, :__id__, :__send__, :a, :c, :equal?, :instance_eval, :instance_exec, :pr]
+[:initialize, :method_missing, :pv, :singleton_method_added, :singleton_method_removed, :singleton_method_undefined]
+[:!, :!=, :<, :<=, :<=>, :==, :>, :>=, :__id__, :__send__, :between?, :clamp, :equal?, :extra, :extra_protected, :instance_eval, :instance_exec, :method_missing]
+[:!, :!=, :<, :<=, :<=>, :==, :>, :>=, :__id__, :__send__, :between?, :clamp, :equal?, :extra, :instance_eval, :instance_exec, :method_missing]
+[:extra_protected]
+[:extra_private, :initialize, :respond_to_missing?, :singleton_method_added, :singleton_method_removed, :singleton_method_undefined]
+[:<=>, :method_missing]
+18

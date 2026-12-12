@@ -141,7 +141,8 @@ static void emit_combinator_enum_label(const char *name, int argc, int tn, Buf *
 }
 
 /* shift(n) / pop(n): the removed subarray, via the slice! splice (pop takes
-   the tail, shift the head; n clamps to the length) */
+   the tail, shift the head; n clamps to the length). A frozen receiver
+   raises before the count converts or is found negative, as in CRuby. */
 int emit_op_array_shift_n(Compiler *c, const BopCtx *x, Buf *b) {
   static const ArrArm k_shift_arms[] = {
     { "pop",   1, 1, 1, NULL, 0 },
@@ -155,7 +156,8 @@ int emit_op_array_shift_n(Compiler *c, const BopCtx *x, Buf *b) {
   if (x->rt == TY_POLY_ARRAY) {
     int t = ++g_tmp, tn2 = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, tn2); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, tn2);
+    emit_index_after_frozen(c, argv[0], t, x->rt, 1, b);
     buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tn2);
     buf_printf(b, " if (_t%d > _t%d->len) _t%d = _t%d->len;", tn2, t, tn2, t);
     if (is_pop)
@@ -168,7 +170,7 @@ int emit_op_array_shift_n(Compiler *c, const BopCtx *x, Buf *b) {
   int t = ++g_tmp, tn2 = ++g_tmp;
   /* rooted across the count, as the poly arm roots its receiver */
   buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_recv_rooted(c, recv, t, "SP_GC_ROOT", b);
-  buf_printf(b, "sp_int _t%d = ", tn2); emit_int_expr(c, argv[0], b);
+  buf_printf(b, "sp_int _t%d = ", tn2); emit_index_after_frozen(c, argv[0], t, x->rt, 1, b);
   buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tn2);
   buf_printf(b, " if (_t%d > _t%d->len) _t%d = _t%d->len;", tn2, t, tn2, t);
   if (is_pop)
@@ -1288,22 +1290,26 @@ int emit_op_array_insert_n(Compiler *c, const BopCtx *x, Buf *b) {
     int t = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
     /* rooted across the index and the value, as the typed arm is */
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray_insert(_t%d, ", t, t); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray_insert(_t%d, ", t, t);
+    emit_index_after_frozen(c, argv[0], t, TY_POLY_ARRAY, 0, b);
     buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_printf(b, "); _t%d; })", t);
     return 1;
   }
   {
     int t = ++g_tmp, ti2 = ++g_tmp, to2 = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti2); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti2);
+    emit_index_after_frozen(c, argv[0], t, TY_POLY_ARRAY, 0, b);
     buf_puts(b, ";");
     /* normalize ONCE (per-element normalization would drift as the array
-       grows), keeping the too-negative IndexError the helper would raise */
+       grows), keeping the too-negative IndexError the helper would raise,
+       after a frozen receiver's FrozenError as in CRuby */
     buf_printf(b, " sp_int _t%d = _t%d; if (_t%d < 0) { _t%d += (_t%d ? _t%d->len : 0) + 1;"
-                  " if (_t%d < 0) sp_raise_cls(\"IndexError\","
+                  " if (_t%d < 0) { if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY);"
+                  " sp_raise_cls(\"IndexError\","
                   " sp_sprintf(\"index %%lld too small for array; minimum: %%lld\","
-                  " (long long)_t%d, (long long)(-((_t%d ? _t%d->len : 0) + 1)))); }",
-               to2, ti2, ti2, ti2, t, t, ti2, to2, t, t);
+                  " (long long)_t%d, (long long)(-((_t%d ? _t%d->len : 0) + 1)))); } }",
+               to2, ti2, ti2, ti2, t, t, ti2, t, t, t, to2, t, t);
     for (int a2 = 1; a2 < argc; a2++) {
       buf_printf(b, " sp_PolyArray_insert(_t%d, _t%d + %d, ", t, ti2, a2 - 1);
       emit_boxed(c, argv[a2], b); buf_puts(b, ");");
@@ -2960,7 +2966,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
             int t = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp;
             buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_expr(c, recv, b); buf_puts(b, "; ");
             emit_index_recv_root(c, rt, id, recv, argv, 2, t, 1, b);
-            buf_printf(b, "sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, "; ");
+            buf_printf(b, "sp_int _t%d = ", ti); emit_index_after_frozen(c, argv[0], t, rt, 0, b); buf_puts(b, "; ");
             if (rt == TY_POLY_ARRAY) {
               buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[1], b);
             }

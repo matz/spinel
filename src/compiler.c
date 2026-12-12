@@ -121,17 +121,6 @@ static void comp_ver_grow(unsigned long **ver, int *cap, int need) {
 static void comp_node_ords(Compiler *c);
 static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, int **stackp, int froot);
 
-AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count) {
-  *count = 0;
-  if (!c->nautoloads) return NULL;
-  char how; int a, k; unsigned pass;
-  while (node >= c->auto_nodes) node = nt_origin(c->nt, node, &how, &a, &pass, &k);
-  int first = node >= 0 ? c->auto_at[node] - 1 : -1;
-  if (first < 0) return NULL;
-  while (first + *count < c->nautoloads && c->autoloads[first + *count].node == node) ++*count;
-  return c->autoloads + first;
-}
-
 /* Single source of truth for Compiler's per-node zero-initialized parallel
    arrays (TY_UNKNOWN == 0). Shared by comp_resize_node_arrays() and
    comp_free_node_arrays() so allocation, growth, and teardown cannot drift. */
@@ -214,12 +203,6 @@ Compiler *comp_new(const NodeTable *nt) {
   c->an.yvt_mi_init = -1;
   c->an.yvt_mi_init_mi = -1;
   int n = nt->count > 0 ? nt->count : 1;
-  if ((c->nautoloads = nt->nautoloads)) {
-    c->autoloads = sp_xmalloc((size_t)c->nautoloads * sizeof *c->autoloads);
-    c->auto_at = sp_xcalloc((size_t)(c->auto_nodes = n), sizeof(int));
-    memcpy(c->autoloads, nt->autoloads, (size_t)c->nautoloads * sizeof *c->autoloads);
-    for (int i = c->nautoloads - 1; i >= 0; i--) c->auto_at[c->autoloads[i].node] = i + 1;
-  }
   comp_resize_node_arrays(c, n);
   for (int k = 0; k < CORE_N; k++) c->core_cls[k] = -1;
   comp_node_pbases(c);
@@ -927,7 +910,6 @@ void comp_free(Compiler *c) {
     for (int i = 0; i < c->stmt_wr.cap; i++) free(c->stmt_wr.names[i]);
   free(c->stmt_wr.names); free(c->stmt_wr.state); free(c->stmt_wr.mark);
   comp_free_node_arrays(c);
-  free(c->autoloads); free(c->auto_at);
   free(c->ctr_site_node); free(c->ctr_site_kind); free(c->ctr_site_kind_of);
   free(c->ctr_site_why_scope); free(c->ctr_site_why_node);
   free(c->oa_walked_node);
@@ -1420,13 +1402,24 @@ int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node) {
   return slot_set(c, lv, ty_unify(lv->type, t), t, node);
 }
 
+/* Check whether local or parameter `nm` in scope `s` may be a Range.
+   A proc-form clone is called through dispatch arms while bind_call_params
+   records range_held on its source scope, so check `pf_source` as well. */
+static int local_slot_range_held(Compiler *c, Scope *s, const char *nm) {
+  LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
+  if (!lv) return 0;
+  if (lv->range_held) return 1;
+  if (lv->is_param && s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) {
+    LocalVar *olv = scope_local(&c->scopes[s->pf_source - 1], nm);
+    if (olv && olv->range_held) return 1;
+  }
+  return 0;
+}
+
 /* Is node a read of a local or parameter that a Range was written into? */
 static int local_range_held(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_LocalVariableReadNode) return 0;
-  Scope *s = comp_scope_of(c, node);
-  const char *nm = nt_str(c->nt, node, "name");
-  LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
-  return lv && lv->range_held;
+  return local_slot_range_held(c, comp_scope_of(c, node), nt_str(c->nt, node, "name"));
 }
 
 /* Can the Array `recv` names hold a Range, by its own sources: a literal
@@ -1454,8 +1447,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
     if (!vn || !sc) return 0;
     if (comp_scope_rest_param_is(sc, vn)) {
-      LocalVar *lv = scope_local(sc, vn);
-      if (bam_is_wrapper(c, sc->idx) || (lv && lv->range_held)) return 1;
+      if (bam_is_wrapper(c, sc->idx) || local_slot_range_held(c, sc, vn)) return 1;
     }
     int si = (int)(sc - c->scopes);
     VoFrame fr;
@@ -1466,7 +1458,8 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
       if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
       const char *wn = nt_str(nt, wi, "name");
       int v = nt_ref(nt, wi, "value");
-      if (wn && sp_streq(wn, vn) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode &&
+      if (wn && sp_streq(wn, vn) && v >= 0 &&
+          (nt_kind(nt, v) == NK_ArrayNode || nt_kind(nt, v) == NK_LocalVariableReadNode) &&
           array_src_holds_range(w, c, v, depth + 1))
         r = 1;
     }
@@ -1545,6 +1538,84 @@ int value_may_be_range(Compiler *c, int node) {
 
 int index_may_be_range(Compiler *c, int node) {
   return value_may_be_range(c, node);
+}
+
+/* ---- may a boxed value be other than an Integer? -----------------------
+   The question narrow_poly_int_locals asks of a boxed local's writes before
+   it reads the local as an Integer: an Array index converts an object
+   through its #to_int, truncates a Float or a Rational and raises for a
+   String, and arithmetic beside it sees the value itself, so a value of any
+   of those kinds keeps the local boxed. Answered like value_may_be_range,
+   from positive evidence: a value whose static type is a kind other than
+   Integer (or nil, which an index refuses either way) reaching the node by
+   form -- an arm of a conditional, a local's write, an element read out of
+   an Array literal holding one. */
+static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || recv >= nt->count) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_ArrayNode) {
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_elem(recv, 0), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0, ne = 0;
+    const int *el = nt_arr(nt, recv, "elements", &ne);
+    for (int k = 0; k < ne && !r; k++)
+      r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  if (rk == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, recv, "name");
+    Scope *sc = vn ? comp_scope_of(c, recv) : NULL;
+    if (!vn || !sc) return 0;
+    int si = (int)(sc - c->scopes);
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr;
+    int r = 0;
+    for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0 && !r; wi = comp_lvw_next_sc(c, wi)) {
+      if (nt_kind(nt, wi) != NK_LocalVariableWriteNode || comp_scope_of(c, wi) != sc) continue;
+      const char *wn = nt_str(nt, wi, "name");
+      int v = nt_ref(nt, wi, "value");
+      if (wn && sp_streq(wn, vn) && v >= 0 && nt_kind(nt, v) == NK_ArrayNode &&
+          array_src_holds_non_int(w, c, v, depth + 1))
+        r = 1;
+    }
+    return vo_pred_leave(vo_walk_memo(w), &fr, r);
+  }
+  return 0;
+}
+
+static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  TyKind t = comp_ntype(c, node);
+  if (t == TY_INT || t == TY_NIL) return VO_STOP_0;
+  if (t != TY_POLY && t != TY_UNKNOWN) return VO_STOP_1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int recv = nt_ref(nt, node, "receiver");
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
+    return recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_non_int(w, c, recv, depth + 1)
+         ? VO_STOP_1 : VO_STOP_0;
+  }
+  return VO_CONT;
+}
+
+int value_may_be_non_int(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT | VO_FOLLOW_LOCALS,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = non_int_value_node,
+    .on_vp_special = range_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
 }
 
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose
@@ -4103,16 +4174,6 @@ int const_seg_resolves(Compiler *c, int seg) {
          const_path_class(c, seg) >= 0;
 }
 
-/* Does a segment of constant (path) node v have an autoload registration
-   that may still be pending there? defined? then answers at run time: a
-   registered leaf is "constant" until its file runs, whatever the file
-   defines, and a registered parent runs its file (emit_defined_expr). */
-static int defined_path_registered(Compiler *c, int v) {
-  for (int seg = v; seg >= 0 && nt_kind_is_constant(nt_kind(c->nt, seg)); seg = nt_ref(c->nt, seg, "parent"))
-    if (elab_autoload_read(c, seg)) return 1;
-  return 0;
-}
-
 /* Statically-false `defined?(Const)` guard: the predicate is a DefinedNode
    (or a `defined?(Const) && ...` AndNode, whose left arm short-circuits the
    whole conjunction to nil) over a constant / constant path that resolves to
@@ -4135,7 +4196,7 @@ int comp_defined_guard_false(Compiler *c, int pred) {
     return comp_defined_guard_false(c, nt_ref(nt, pred, "left"));
   if (pk != NK_DefinedNode) return 0;
   int v = nt_ref(nt, pred, "value");
-  return comp_const_undefined(c, v) && !defined_path_registered(c, v);
+  return comp_const_undefined(c, v);
 }
 
 /* See compiler.h. */

@@ -3312,14 +3312,17 @@ else {
     int t = ++g_tmp, ti2 = ++g_tmp, to2 = ++g_tmp;
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_expr(c, recv, b);
     /* rooted across the index, as the poly arm and take/drop are */
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti2); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti2);
+    emit_index_after_frozen(c, argv[0], t, rt, 0, b);
     /* normalize ONCE, keeping the too-negative IndexError the runtime
-       helper would have raised (it must not see a pre-added index) */
+       helper would have raised (it must not see a pre-added index), after
+       a frozen receiver's FrozenError as in CRuby */
     buf_printf(b, "; sp_int _t%d = _t%d; if (_t%d < 0) { _t%d += (_t%d ? _t%d->len : 0) + 1;"
-                  " if (_t%d < 0) sp_raise_cls(\"IndexError\","
+                  " if (_t%d < 0) { if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);"
+                  " sp_raise_cls(\"IndexError\","
                   " sp_sprintf(\"index %%lld too small for array; minimum: %%lld\","
-                  " (long long)_t%d, (long long)(-((_t%d ? _t%d->len : 0) + 1)))); }",
-               to2, ti2, ti2, ti2, t, t, ti2, to2, t, t);
+                  " (long long)_t%d, (long long)(-((_t%d ? _t%d->len : 0) + 1)))); } }",
+               to2, ti2, ti2, ti2, t, t, ti2, t, t, t, array_frozen_cls(rt), to2, t, t);
     for (int a2 = 1; a2 < argc; a2++) {
       const char *isfx = nil_store_sfx(c, k, argv[a2]);
       buf_printf(b, " sp_%sArray_insert%s(_t%d, _t%d + %d, ", k, isfx[0] ? isfx : typed_elem_store_sfx(rt), t, ti2, a2 - 1);

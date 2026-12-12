@@ -2874,7 +2874,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
            for the call; a literal, static data, needs no root and on its own
            asks for none. */
         int root_strs = 0;
-        if (takes_cb || blocking || c->n_ffi_callbacks > 0)
+        if (takes_cb || blocking || c->has_active_ffi_callback)
           for (int ai = 0; ai < argc && !root_strs; ai++)
             root_strs = (ai < fixed_argc ? ffi_spec_is_str(c->ffi_funcs[fi].args[ai])
                                          : is_vararg && repr_as_ty(c, argv[ai]) == TY_STRING) &&

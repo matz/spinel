@@ -1,0 +1,12 @@
+"1"
+4.0
+NoMethodError
+NoMethodError
+[true, true]
+[false, false]
+[:ks, ["%d", 2]]
+[:ms, [25]]
+[:ks, [2]]
+[:mm, [2]]
+[true, true]
+[false, false]

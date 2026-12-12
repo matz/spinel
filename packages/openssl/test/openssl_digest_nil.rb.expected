@@ -1,0 +1,23 @@
+hex 0: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+digest 0: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+base64 0: LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE=
+object hex 0: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+object digest 0: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+object base64 0: LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE=
+subclass object hex 0: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+hex 1: TypeError: no implicit conversion of nil into String
+digest 1: TypeError: no implicit conversion of nil into String
+base64 1: TypeError: no implicit conversion of nil into String
+object hex 1: TypeError: no implicit conversion of nil into String
+object digest 1: TypeError: no implicit conversion of nil into String
+object base64 1: 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+subclass object hex 1: TypeError: no implicit conversion of nil into String
+literal nil: TypeError: no implicit conversion of nil into String
+unknown name, nil data: TypeError: no implicit conversion of nil into String
+no argument: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+no argument digest: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+nil argument: TypeError: no implicit conversion of nil into String
+after the refusal: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+override, hexdigest: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+override, hexdigest data: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
+override, digest: TypeError: no implicit conversion of nil into String

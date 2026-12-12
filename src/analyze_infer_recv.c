@@ -752,6 +752,13 @@ static int res_tail_add(ResTail *t, int id) {
   t->ids[t->n++] = id;
   return 1;
 }
+/* Both fold queries run during inference and again when choosing the
+   accumulator slot. After the seal read the current body (including an
+   enclosing arm's binding), as nullable_int_value does. */
+static TyKind fold_node_type(Compiler *c, int node) {
+  return c->repr_sealed ? comp_ntype(c, node) : infer_type(c, node);
+}
+
 /* reduce_empty_seed_kind's walk: does n (the block's value, or a
    statement's last expression) answer the accumulator p0 -- p0 itself, a
    push into it, or a branch whose arms all do? The reads of p0 and the
@@ -862,7 +869,7 @@ static int res_body_ok(Compiler *c, int n, int parent, int top, const char *p0, 
       int a = nt_ref(nt, n, "arguments"), ac = 0;
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
       if (ac == 1) {
-        TyKind t = infer_type(c, av[0]);
+        TyKind t = fold_node_type(c, av[0]);
         if (*elem == TY_VOID) *elem = t;
         else if (*elem != t) *elem = *elem == TY_UNKNOWN || t == TY_UNKNOWN ? TY_UNKNOWN : TY_POLY;
       }
@@ -917,7 +924,7 @@ int fold_block_may_answer_nil(Compiler *c, int blk) {
   int body = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn > 0) {
-    TyKind bt = infer_type(c, bb[bn - 1]);
+    TyKind bt = fold_node_type(c, bb[bn - 1]);
     if (bt == TY_NIL || (ty_is_int_or_float(bt) && nullable_int_value(c, bb[bn - 1]))) return 1;
   }
   return block_next_value_nullable(c, blk);

@@ -508,6 +508,8 @@ typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* the method `recv.instance_method(:sym)` on a boxed receiver captures for the Class object of k (analyze_util.c) */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml);
 /* Does an attribute (attr_reader, attr_writer, a Struct member) answer this
    ask: call_target's answer has no scope and its kind is ML_ATTR? *out
    (optional) is call_target's, so def_class names the class declaring it. */
@@ -582,6 +584,10 @@ int cplan_kernel_def(Compiler *c, const char *name);   /* a version of the name'
 int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc);
 /* ...of those, a raise or fail */
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc);
+/* Does the one value of id never come: a Kernel function that never returns (cplan_kernel_diverges) or a bare call
+   the owner raises for where it runs (cplan_bare_raises_at)? The owner of "this arm gives no value" for the joins of
+   inference (a branch, a rescue modifier, a method's tail) and the emitters that place a value. */
+int cplan_diverges(Compiler *c, int id, int iec, int emc);
 /* Keep (on) the whole program's facts cplan_scope_runs_only_inherited reads
    as first gathered, or gather them again at the next edit (off), for a pass
    whose edits only take away code that never runs (desugar_diverging_args):

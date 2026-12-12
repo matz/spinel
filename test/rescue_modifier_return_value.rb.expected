@@ -1,0 +1,14 @@
+nil
+5
+:bad
+"none"
+8
+ensure
+"ensure ran: ArgumentError"
+ensure
+8
+[1, 2]
+"q"
+nil
+"later"
+nil

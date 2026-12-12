@@ -1326,7 +1326,7 @@ typedef struct { char *mod; char *name; int offset; char *kind; } FfiReader; /* 
    method(:sym) / non-capturing lambda passed to an arg of this type becomes a
    compile-time trampoline that boxes the C args, calls the compiled method, and
    converts the result back. */
-typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; } FfiCallback;
+typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_spec; int in_package; } FfiCallback;
 typedef struct { char *name; char *spec; } FfiField;                 /* one ffi_struct member */
 typedef struct { char *mod; char *name; FfiField *fields; int nfields; } FfiStruct; /* ffi_struct */
 /* ffi_struct method dispatch (see ffi_struct_method, declared below Compiler). */
@@ -1412,9 +1412,7 @@ typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 
 typedef struct {
   const NodeTable *nt;
-  AutoloadRegistration *autoloads; int nautoloads, auto_nodes;
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
-  int *auto_at; /* parsed node -> first registration + 1; names/paths borrowed from nt */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
   int *norigin;     /* [node_cap] node id -> where its degraded type came from: the
                        child (or the slot's why.node, for a read) that carried the
@@ -1820,6 +1818,7 @@ typedef struct {
   /* FFI registry: ffi_callback declarations (C function-pointer types) */
   FfiCallback *ffi_callbacks;
   int n_ffi_callbacks, c_ffi_callbacks;
+  int has_active_ffi_callback;  /* 1 if any user ffi_callback exists or a package callback is reachable */
 
   /* FFI registry: ffi_struct declarations (named C structs + field accessors) */
   FfiStruct *ffi_structs;
@@ -2379,7 +2378,6 @@ static inline void comp_touch_scope_shape(Compiler *c, int idx) {
 enum { PRES_UNMARKED = 1, PRES_REMOVED = 2 };
 enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
-AutoloadRegistration *comp_autoloads(const Compiler *c, int node, int *count);
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
 /* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
@@ -2554,6 +2552,9 @@ int    comp_class_self_inst_mi(Compiler *c, int call, int class_id, const char *
    comp_name_is_private_helper: every scope of the name is one, for a list
    that knows no receiver. */
 int    comp_scope_is_private_helper(Compiler *c, int si);
+/* Is scope si a method the builtins/ prelude defines (its def stamped node_bi): the builtin's own
+   implementation, which a call that reaches it answers as that builtin does. See analyze_util.c. */
+int    comp_scope_is_prelude(Compiler *c, int si);
 int    comp_method_is_private_helper(Compiler *c, int cid, const char *m);
 int    comp_name_is_private_helper(Compiler *c, const char *m);
 /* Does no Ruby method answer to `m`, though a scope has the name: a
@@ -2602,6 +2603,9 @@ int value_may_be_range(Compiler *c, int node);
    or a rest whose calls pass one, which a splat spreads into the call).
    An index that may be a Range takes the slice. */
 int index_may_be_range(Compiler *c, int node);
+/* Whether a value of a kind other than Integer (or nil) can reach node by
+   form: narrow_poly_int_locals keeps such a local boxed. */
+int value_may_be_non_int(Compiler *c, int node);
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node);
 /* A rule sets the slot to `t` and says why in its own words, with `node`
    its subject (a default's expression, an argument) or -1. The why is

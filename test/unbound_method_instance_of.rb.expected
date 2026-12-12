@@ -1,0 +1,51 @@
+true
+false
+false
+true
+false
+true
+true
+false
+true
+false
+false
+true
+true
+true
+true
+true
+false
+false
+true
+false
+false
+true
+:yes
+:no
+:yes
+:no
+:unbound
+:unbound
+[UnboundMethod, false, true, false, true]
+[true, false, true, false]
+[false, true, false, true]
+[Method, true, false, true, false, true, false, :method]
+[UnboundMethod, false, true, false, true, false, true, :unbound]
+[UnboundMethod, false, true, false, true, false, true, :unbound]
+[Method, true, false, true, false, true, false, :method]
+[Method, true, false]
+[UnboundMethod, false, true]
+[NilClass, false, false, true]
+[NilClass, false, false, true]
+[false, true, false, true]
+:no
+:tag
+:um
+:m
+:um
+:m
+[Method, true, false, true, false, true, false, :method]
+[UnboundMethod, false, true, false, true, false, true, :unbound]
+[UnboundMethod, false, true, false, true, false, true, :unbound]
+[Method, true, false, true, false, true, false, :method]
+[NilClass, false, false, false, false, false, false, :other]

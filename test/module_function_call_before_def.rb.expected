@@ -1,0 +1,25 @@
+NoMethodError: undefined method 'foo2' for module A
+NoMethodError: undefined method 'foo3' for module B
+NoMethodError: private method 'puts' called for module P
+NoMethodError: private method 'sleep' called for module P
+NoMethodError: private method 'format' called for class C
+NoMethodError: private method 'format' called for class D
+8
+false
+[:mm, :puts, [1]]
+[[:mm, :puts, [2]]]
+[:mm, :puts, [3]]
+NoMethodError: private method 'puts' called for module LM
+NoMethodError: private method 'puts' called for module B
+[:mf, [5]]
+[:lf, [6]]
+[:a, [4]]
+[:b, [5]]
+[:p, [4]]
+[:s, []]
+[:cf, ["%d", 3]]
+[:cf, ["%d", 3]]
+[[:bp, [1]], [:b, [2]]]
+[:a, [6]]
+[:a, [7]]
+[:s, [8]]

@@ -1579,9 +1579,7 @@ void emit_trace_node(Compiler *c, int id, int kind);
 #endif
 /* A require, as its value (codegen_stmt.c) */
 void emit_load_call(Compiler *c, int id, Buf *b);
-int emit_autoload_register(Compiler *c, int id, Buf *b);
 int ivar_slot_below(Compiler *c, int k, const char *nm);
-int emit_const_autoload_run(Compiler *c, int id, Buf *b);   /* codegen_util.c */
 void emit_file_feature(const NodeTable *nt, int f, Buf *b);
 void emit_load_path_seed(Compiler *c, Buf *b);
 void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n);
@@ -2441,6 +2439,17 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
 /* The class id sp_raise_frozen_array_at names for an Array of kind rt;
    NULL for a type that is not an Array. */
 const char *array_frozen_cls(TyKind rt);
+/* An Array mutator's index or count as an sp_int, for a mutator CRuby
+   converts it in only after its modify check (pop(n), shift(n), insert,
+   slice!, []=). Anything but a plain Integer (nil, a String, a Float, an
+   object's #to_int) is evaluated boxed, the receiver held in _t<t> raises
+   FrozenError, and then it converts. A plain Integer, which cannot raise,
+   converts as before; `always` checks the receiver after it too, for a
+   count whose own checks (a negative count's) come after CRuby's. */
+void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
+/* Is arg an index that converts, and so may raise or run a #to_int: anything
+   but a plain Integer (codegen_call.c) */
+int poly_index_converts(Compiler *c, int node);
 const char *array_to_poly_fn(TyKind t);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
@@ -3166,6 +3175,8 @@ void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
    saves view_mark() and view_unwind()s back to it after a refusal.
    view_depth() counts the views of nodes open. */
 int view_push(Compiler *c, int id, TyKind t);
+/* A fold arm, or -1 if the settled binding already applies. */
+int view_push_fold(Compiler *c, int block, const FoldBinding *binding, const int *bb, int bn);
 /* A borrowed CallPlan, erased here to avoid a circular header dependency.
    *node is in/out; -1 matches any open conversion and receives its node. */
 int view_push_conversion(Compiler *c, int node, const void *plan);
@@ -4212,4 +4223,19 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
 int proc_literal_is_symbol(const NodeTable *nt, int lit);   /* a Symbol's to_proc literal (codegen_call_method.c) */
 int proc_literal_line(const NodeTable *nt, int lit);   /* a Proc literal's #source_location line (codegen_call_method.c) */
 void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc literal's #source_location path, as __FILE__ is (codegen_call_method.c) */
+/* shared by codegen_call.c and codegen_call_ctor.c (the emission of `.new`) */
+void emit_native_ctor_head(Compiler *c, const char *csym, int ci, Buf *b);
+int ctor_default_reads_self(Compiler *c, Scope *m, int node, int depth);
+void emit_ctor_block_value(Compiler *c, int id, Buf *b);
+int block_arg_typed_nil(Compiler *c, int id);
+int ctor_block_fresh(Compiler *c, int id);
+int np_check_ahead_ok(Compiler *c, int id, int fe);
+int kwh_elem_named(Compiler *c, int kwn, const int *kwels, const char *pn);
+void emit_fiber_pass_value(Compiler *c, int argc, const int *argv, Buf *b);
+void emit_fiber_pass_spread(Compiler *c, int argc, const int *argv, int ta, Buf *b);
+void emit_sysexit_alloc(Compiler *c, int ci, const char **dim, Buf *b);
+int exc_attrs_family_name(const char *cn);
+void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
+int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
+void emit_raise_placeholder(Compiler *c, int id, Buf *b);
 #endif

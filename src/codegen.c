@@ -16734,6 +16734,8 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
   if (pre.len) { Buf w = {0}; buf_printf(&w, "({ %s %s; })", pre.p, cx.p); free(cx.p); cx = w; }
   free(pre.p);
   if (mret == TY_POLY) buf_puts(b, cx.p);
+  /* (an answer that holds its nil beside the value, sp_oint: an entry whose else arm keeps the object) */
+  else if (method_ret_is_oint(ts)) buf_printf(b, "%s(%s)", oint_box(mret), cx.p);
   else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text_h(c, mret, repr_method_ret_is_handle(ts), cx.p, &bx);
          buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
   free(cx.p);

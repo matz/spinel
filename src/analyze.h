@@ -1070,9 +1070,10 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
 /* ...and whether it holds a def or define_method in a body the walk does
    not place (LrDef.unplaced: a class body in a lambda or a proc), of which
    no version is made, or one the compiler made no method scope of
-   (LrDef.scope 0: `K.define_method(:m) { }` in a block): 1, else 0 (also
-   with no record) */
-int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name);
+   (LrDef.scope 0: `K.define_method(:m) { }` in a block), or with removals
+   an undef or a remove_method in such a body, which no window sees: 1,
+   else 0 (also with no record) */
+int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int removals);
 /* ...and whether main's history of `name` and Object's are one entry of
    Object's method table, each holding a version (a top-level def and a
    reopening of Object's): their versions write one cell, and a call on main

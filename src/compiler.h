@@ -2170,6 +2170,9 @@ typedef struct {
      2 once made (ver_entries_demand) */
   struct VerDefer { const char *name; int cls, sg, taken; } *ver_defer;
   int nver_defer;
+  /* the nodes of [0, upto) that make a planned implied conversion whose boxed operand converts through the plan's
+     arms, which each round of ver_entries_demand asks (call_plan.c, ver_conversions_ask) */
+  struct ConvSites { int *id; int n, upto; } conv_sites;
   struct MainChainMemo *main_chain;   /* the main-chain fact by (name, point or window start, side): call_plan.c, ct_main_chain */
   struct VerChain *ver_chain;   /* how many versions a class's chain holds of a name, by (class, side, name) (call_plan.c, ver_chain_count) */
   struct ScopesByName *scopes_by_name;   /* the scopes of each name while the scope index is frozen (analyze.c, an_sbn) */

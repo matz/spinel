@@ -406,8 +406,13 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    or parentheses: nt_vcall) on a chain that holds an undef, whose undef
    arm raises CRuby's NameError for it, where the others raise
    NoMethodError (ct_call_face); VF_SUPER the entry of a super that may
-   meet no version of the chain, whose raise is super's NoMethodError */
-enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER };
+   meet no version of the chain, whose raise is super's NoMethodError;
+   VF_IMPLIED the entry of an implied conversion (a row of
+   tools/implied_calls.yml's `conversions`) that may meet no version of the
+   chain, whose else arm answers what the conversion does where the object
+   has no method of the name (NtConversion.missing: NTM_KEEP, nil, the value
+   kept), not a call's NoMethodError */
+enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method
@@ -2125,8 +2130,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry
    whose cells tell at run time whether the undef has run (its undef arm
-   raises: ver_entry_make)? The call then raises NoMethodError where it
-   is. */
+   raises: ver_entry_make), nor a version the record proves in force at
+   every state the call may run in (ct_every_span)? The call then raises
+   NoMethodError where it is. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);

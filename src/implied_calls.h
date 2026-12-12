@@ -21,6 +21,19 @@ enum {
   NTI_MATCHED = -4   /* the value a pattern is matched against */
 };
 
+/* What an implied conversion (the yml's `conversions`) answers where the
+   object has no method of its name: NTM_CALL it is no such conversion, the
+   lookup's answer, as any call's; NTM_KEEP the conversion is not made, and
+   the value stays as it is */
+enum { NTM_CALL, NTM_KEEP };
+
+/* An implied conversion, a row of the yml's `conversions` */
+typedef struct {
+  const char *name;           /* the method */
+  const char *target;         /* the builtin class it converts to, whose values it leaves as they are */
+  unsigned char missing;      /* NTM_KEEP: its answer where the object has no method of the name */
+} NtConversion;
+
 typedef struct {
   const char *name;        /* the method called */
   int operand;             /* the node whose value receives the call (a wrapper
@@ -44,6 +57,8 @@ typedef struct {
 int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max);
 int nt_implied_possible(const NodeTable *nt, int id);   /* the kind has rows, or is a super */
 unsigned nt_implied_name_sides(const char *name);   /* the NTS_ sides some row names `name` for, 0 when none: is it a method CRuby's syntax calls */
+const NtConversion *nt_implied_conversion(const char *name);   /* the implied conversion `name`, NULL for a name that is none (NTM_CALL) */
+const NtConversion *nt_implied_conversion_at(int i);   /* the i-th conversion, NULL past the last */
 int nt_implied_super(const NodeTable *nt, int id);   /* a super: it calls the builtin of its def's name when no ancestor of the program has it */
 
 /* --dump-implied-calls: for each node of the program's own file that makes

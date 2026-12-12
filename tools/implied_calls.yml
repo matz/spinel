@@ -210,13 +210,19 @@ nodes:
 
 # Conversions that leave a value of their own class as it is: CRuby's
 # rb_check_array_type answers an Array, or an instance of a subclass of it,
-# without calling to_ary. Each name gives the builtin class it converts to;
-# every row of the name then receives no call on an operand of that class,
-# a condition on the operand's type, which the call plan's landing resolver
-# (ct_landing_classes) tests where the types tell. A name joins when the
-# readers of its rows ask the plan.
+# without calling to_ary. Each name gives the builtin class it converts to
+# (`class`); every row of the name then receives no call on an operand of
+# that class, a condition on the operand's type, which the call plan's
+# landing resolver (ct_landing_classes) tests where the types tell. CRuby
+# makes such a call only where the object has a method of the name, and
+# `missing` says what the conversion answers where it has none (no program
+# version has run yet): keep, it is not made and the value stays as it is
+# (rb_check_array_type answers nil, as a to_ary that answers nil does). The
+# call plan's entry for an implied call that may run before any version
+# answers that in its else arm (NtConversion, VF_IMPLIED). A name
+# joins when the readers of its rows ask the plan.
 conversions:
-  to_ary: Array
+  to_ary: {class: Array, missing: keep}
 
 # Node kinds that hold a scalar literal: a value no method of the program's can
 # be called on, which `nonliteral` tests.

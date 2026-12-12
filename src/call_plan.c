@@ -4156,7 +4156,7 @@ static int guard_needs_face(Compiler *c, const int *to, int n) {
 /* A guarded chain can hold protected bodies of different owners. Share an
    entry among calls with the same caller class and side. Ordinary faces
    still serve a caller with no protected access and explicit public_send. */
-enum { VF_GUARD_CALLER = VF_SUPER + 1 };
+enum { VF_GUARD_CALLER = VF_IMPLIED + 1 };
 static int guard_call_face(Compiler *c, int id, const int *to, int n) {
   const char *name = nt_str(c->nt, id, "name");
   if (id < 0 || nt_str(c->nt, id, "vis_enforce") || (name && is_public_send(name))) return VF_PUBLIC;
@@ -4448,11 +4448,18 @@ static int ct_after_point(Compiler *c, int id) {
    holds a version at every state of the call and fits cap; else 0 for a
    window with a state that holds none yet (a def or the include that
    brings it comes later) or more than cap, or elab_call_span's negative
-   answer for a window it cannot tell */
-static int ct_every_span(Compiler *c, int id, int cls, const char *name, int sg, const LrDef **out, int cap) {
-  int n = elab_call_span(c, id, cls, name, sg, ct_after_point(c, id), NULL, out, cap);
-  for (int k = 0; k < n && k < cap; k++) if (!out[k]) return 0;
-  return n > cap ? 0 : n;
+   answer for a window it cannot tell. With some, how the window, of no
+   more than cap states, holds none: 1 at one state and a version at
+   another (the call may run before the name's first version, or after an
+   undef, and where one stands), 2 at every state, else 0. */
+static int ct_every_span(Compiler *c, int id, int cls, const char *name, int sg, const LrDef **out, int cap, int *some) {
+  int n = elab_call_span(c, id, cls, name, sg, ct_after_point(c, id), NULL, out, cap), none = 0, met = 0;
+  for (int k = 0; k < n && k < cap; k++) {
+    none |= !out[k];
+    met |= out[k] != NULL;
+  }
+  if (some) *some = n > cap || !none ? 0 : met ? 1 : 2;
+  return none || n > cap ? 0 : n;
 }
 /* The version of the one definition d of `name` a call meets (the window's
    one): d must be a def, or with aliased an alias or a reader (not a
@@ -4479,7 +4486,7 @@ static int ct_window_def(Compiler *c, int cls, const char *name, int sg, int ali
 int cplan_window_version(Compiler *c, int id, int cls, const char *name, int sg, int aliased) {
   const LrDef *ds[2];
   int framed = elab_plan_enter(c, id);
-  int v = ct_every_span(c, id, cls, name, sg, ds, 2) == 1 ? ct_window_def(c, cls, name, sg, aliased, ds[0]) : -1;
+  int v = ct_every_span(c, id, cls, name, sg, ds, 2, NULL) == 1 ? ct_window_def(c, cls, name, sg, aliased, ds[0]) : -1;
   if (framed) elab_plan_leave(c);
   return v;
 }
@@ -4937,6 +4944,14 @@ static int cplan_enclosing_def(Compiler *c, int site) {
   }
   return -1;
 }
+/* Does an undef or a remove_method of `name` on class cls's chain stand in a body the record does not place (a
+   class body in a lambda or a proc): no window sees it, so none proves where it is in force
+   (elab_history_unplaced) */
+static int ct_chain_unplaced_removal(Compiler *c, int cls, const char *name) {
+  for (int a = cls; a >= 0 && a < c->nclasses; a = c->classes[a].parent)
+    if (elab_history_unplaced(c, a, 0, name, 1)) return 1;
+  return 0;
+}
 int cplan_undef_before(Compiler *c, int site, int cls, const char *name) {
   /* (no undef on the chain: none is in force at any point, and the answer
      below is 1 only for an undef) */
@@ -4976,13 +4991,16 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
      yet, is not asked of the record: the table's method, as call_target
      answers a call whose node does not make it) */
   int vi = -1, planned = !table_only && !side && site >= 0 && ct_implied_row(c, site, name, op);
-  /* (a planned row's undef stays the table's, program-wide, as to_ary's readers
-     always had it: its lowering, an explicit call of the name, would raise at
-     the sites before the undef, as cplan_undef_stops takes the undef
-     program-wide) */
-  if (undef && planned) return -1;
+  /* (an undef or a removal on the chain, for a planned row: a conversion with an answer for no method makes none
+     where it is in force, which its window's entry answers, VF_IMPLIED; another call raises where it is in force
+     before the site, and runs the version the window holds elsewhere; one the record does not place leaves no
+     window to tell, and no target) */
   if (undef && cplan_undef_before(c, site, cls, name)) {
     m->why = MLW_RECORD;   /* (the record proves the call raises, as call_target's none) */
+    return -1;
+  }
+  if (undef && planned && ct_chain_unplaced_removal(c, cls, name)) {
+    *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = -1 };
     return -1;
   }
   if (!planned) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNASKED, .def_class = -1 };
@@ -5267,7 +5285,7 @@ static void new_init_none_note(Compiler *c, int id, int ci, int mi) {
    Data or Struct class) holds that value's class at run time, whose method
    the tables of K need not hold (MLW_HELD); a def in a class body inside a
    lambda or a proc, or a define_method the compiler made no method of
-   (elab_history_unplaced_def), makes no version, and may have run
+   (elab_history_unplaced), makes no version, and may have run
    (MLW_UNPLACED). Either way the answer is the tables', unproved:
    BasicObject's is not shown to run. */
 static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *m) {
@@ -5277,7 +5295,7 @@ static void hook_none_held(Compiler *c, int ci, const char *name, MethodLookup *
     return;
   }
   for (int a = ci; a >= 0; a = c->classes[a].parent)
-    if (elab_history_unplaced_def(c, a, 0, name)) {
+    if (elab_history_unplaced(c, a, 0, name, 0)) {
       *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = -1 };
       return;
     }
@@ -5566,7 +5584,7 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
 }
 static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodLookup *m) {
   const LrDef *ds[VER_MAX_ARMS];
-  int framed = elab_plan_enter(c, id), vi = -1, n = ct_every_span(c, id, cls, name, 0, ds, VER_MAX_ARMS);
+  int some = 0, framed = elab_plan_enter(c, id), vi = -1, n = ct_every_span(c, id, cls, name, 0, ds, VER_MAX_ARMS, &some);
   if (n == 1) {
     /* (the lowering makes an explicit call of the name, which binds as
        call_target answers it: the two must meet the same version) */
@@ -5583,12 +5601,23 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodL
     if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
     else if (body || (m->kind != ML_TABLE && m->kind != ML_NONE)) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = -1 };
   }
+  /* (a conversion that may run before the name's first version and after it: the entry whose else arm answers
+     what the conversion does with no method, VF_IMPLIED, which the explicit call the lowering makes binds too
+     (implied_conv); none made, the table's) */
+  else if (some == 1 && nt_implied_conversion(name)) {
+    int mi = call_target(c, id, cls, name, CT_IMPLIED, m);
+    if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
+    else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
+  }
   /* (what the analysis makes after the record, which holds no history of
      it and cannot place a window: an object's singleton class (`def
      obj.to_ary`), or a Struct's method made for a member (its to_ary). The
      explicit call the lowering makes binds as call_target answers it, so a
      method it proves there is the version) */
   else if (ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
+  /* (a conversion whose window holds none at every state, before the first version or after an undef or a
+     removal: the record proves it finds no method, and makes none) */
+  else if (some == 2 && nt_implied_conversion(name)) *m = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
   else {
     vi = -1;
     *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };
@@ -5885,14 +5914,16 @@ int cplan_any_to_ary(Compiler *c) {
    window proves, or the entry (the plan's MethodLookup), or the String's
    by its kind (CTA_KIND); the count. A class the plan answers
    none for (a call that may run before any version exists) keeps the
-   object, as CRuby's does before a to_ary is defined. */
-int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry *ans, int cap) {
+   object, as CRuby's does before a to_ary is defined. With early, for the
+   demand's asks ahead of the readers (ver_conversions_ask): the classes
+   that may have instances by the early census (cplan_to_ary_candidate). */
+static int ct_boxed_to_ary_classes(Compiler *c, int id, int op, int early, int *out, CplanToAry *ans, int cap) {
   int n = 0, np = 0;
   TyKind ot = op >= 0 ? comp_ntype(c, op) : TY_POLY;
   if (ot != TY_POLY && cplan_to_ary_class_of(c, ot) < 0) return 0;
   const PolyCand *pc = comp_poly_candidates(c, "to_ary", &np);
   for (int i = 0; i < np && n < cap; i++) {
-    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, id, op, &pc[i], 0);
+    int k = pc[i].cls, mi = cplan_to_ary_candidate(c, id, op, &pc[i], early);
     if (mi < 0 || !cplan_to_ary_takes(c, k, ot)) continue;
     MethodLookup ml;
     int vi = cplan_implied_target(c, id, op, k, "to_ary", 0, &ml);
@@ -5914,6 +5945,10 @@ int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry
     out[n++] = k;
   }
   return n;
+}
+/* (the readers' answer, by the settled census) */
+int cplan_boxed_to_ary_classes(Compiler *c, int id, int op, int *out, CplanToAry *ans, int cap) {
+  return ct_boxed_to_ary_classes(c, id, op, 0, out, ans, cap);
 }
 
 /* See call_plan.h. An Array subclass instance is an Array already
@@ -6347,7 +6382,9 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
    variable-like call's (nt_vcall) where the chain holds an undef, whose arm
    raises NameError for it (VF_VCALL), or where it may meet no version
    (none), whose else arm does; a super's where it may meet none
-   (VF_SUPER), whose else arm raises super's NoMethodError; else ct_face_for's, which for a program
+   (VF_SUPER), whose else arm raises super's NoMethodError; an implied
+   conversion's where it may meet none (VF_IMPLIED), whose else arm answers
+   what the conversion does with no method; else ct_face_for's, which for a program
    class's chain tests the protected visibility too where a protected
    version is closed to the call (ver_protected_closed: CT_PROTECTED tells
    only Object's owner apart, object_protected_open). (Elsewhere its entry
@@ -6368,6 +6405,11 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   NodeKind k = id >= 0 ? nt_kind(c->nt, id) : NK_NilNode;
   if (k == NK_CallNode && nt_vcall(c->nt, id) && (none || ver_chain_undef(c, rcls, sg, name) == 1)) return VF_VCALL;   /* (unknown: no vcall face) */
   if (none && nt_is_super_kind(k)) return VF_SUPER;
+  /* (an implied conversion's ask, or the explicit call its lowering makes, where the object may have no method of
+     the name yet: the conversion's answer for none, not NoMethodError) */
+  if (none && ((flags & CT_IMPLIED) || (k == NK_CallNode && nt_int(c->nt, id, "implied_conv", 0))) &&
+      nt_implied_conversion(name))
+    return VF_IMPLIED;
   /* (a call that enforces visibility, which may meet none of a class's definition hook, another class-side name
      the core answers privately (ct_cside_core_private) other than to `method`, which finds a private method too
      (is_method_obj_call), or a class's versioned method_missing: the core's private method raises for it, where a
@@ -6449,6 +6491,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   const char *sent = (flags & CT_REACH) && id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? call_sent_name(c->nt, id, NULL) : NULL;
   unsigned ff = sent && presence_reader_name(sent) ? flags | CT_PUBLIC : flags;
   int sg = (flags & CT_CMETHOD) != 0, rcls = flags & CT_TOP ? ct_top_chain(c, name, sg) : cls, vi = -1, dc = -1, n = 0, first_def = 0, none = 0, body = 0, cl = 0;
+  int met = 0;   /* (the call's window holds a version at some state, beside none at another) */
   /* (the table's answer a late layer in front of the chain: its entry, whose arms tell the live version) */
   if (mi >= 0 && !(flags & CT_TOP) && pos_front(c, mi)) return ct_front_layer(c, id, rcls, mi, flags, ml);
   /* (a program class under a reopened builtin that holds every version: the builtin's chain) */
@@ -6529,7 +6572,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   else if (at == ELAB_NO) none = late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE))) && elab_class_live_at(c, rcls, on_class, p);
   else if (m.win == ELAB_YES) {
     n = m.n;
-    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) none |= late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE);
+    for (int k = 0; k < n && k < VER_MAX_ARMS; k++) {
+      none |= late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE);
+      met |= ds[k] && ds[k]->kind != LR_UNDEF && ds[k]->kind != LR_REMOVE;
+    }
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
     if (n == ELAB_SPAN_ANY) none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
@@ -6586,7 +6632,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ver_face_raise(face) && own < 0 && ix >= 0 && c->ver_entries[ix].anyform) nface = VF_NONE, nix = ix;
     if (none && settled && in && comp_scope_may_run(c, (int)(in - c->scopes)) && c->ver_built && !ml->survey &&
         (nix < 0 || !c->ver_entries[nix].absent) &&
-        (!(flags & CT_IMPLIED) || kernel_callback))
+        (!(flags & CT_IMPLIED) || kernel_callback || (nface == VF_IMPLIED && met)))
       ver_absent_note(c, rcls, sg, name, mi, ar, ver_mm_at(c, rcls, sg, p, at, &w), 0, nface);
     /* a call the build did not ask (one in a method made after it, a
        dynamic send's arm) whose window spans versions asks the entry the
@@ -11459,6 +11505,13 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name) {
   int undef = comp_is_undeffed_in_chain(c, cls, name);
   mtab_leave(c);
   if (!undef) return 0;
+  /* (the record proves a version in force at every state the call may run in: the undef has not run there; not
+     where an undef stands in a body the record does not place) */
+  const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id);
+  int held = !ct_chain_unplaced_removal(c, cls, name) && ct_every_span(c, id, cls, name, 0, ds, VER_MAX_ARMS, NULL) > 0;
+  if (framed) elab_plan_leave(c);
+  if (held) return 0;
   int e = call_target(c, id, cls, name, 0, &ml);
   return e < 0 || ml.kind != ML_ENTRY || c->scopes[e].entry != ENTRY_DISPATCH;
 }
@@ -18979,7 +19032,7 @@ static int object_protected_open(Compiler *c, int id) {
 static int cplan_root_def_ran(Compiler *c, int call, int k, const char *name) {
   const LrDef *ds[8];
   int framed = elab_plan_enter(c, call);
-  int n = ct_every_span(c, call, k >= 0 ? k : -1 /* main */, name, 0, ds, 8);
+  int n = ct_every_span(c, call, k >= 0 ? k : -1 /* main */, name, 0, ds, 8, NULL);
   if (framed) elab_plan_leave(c);
   return n > 0;
 }
@@ -19973,8 +20026,12 @@ static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, i
    for any argument); VK_NOMETHOD NoMethodError; VK_KEEP
    no entry, where none of these is CRuby's answer: the history keeps the
    handling it had (its last version taken as run); a version entry's
-   else arm the same, VK_KEEP its last version (ver_entry_make) */
-enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT };
+   else arm the same, VK_KEEP its last version (ver_entry_make);
+   VK_UNMADE an implied conversion's entry (VF_IMPLIED) where the lookup
+   finds no method: no conversion made, what the conversion answers then
+   (NtConversion.missing); VK_MM_UNMADE its method_missing of the
+   program's, whose NoMethodError is that answer (check_funcall_failed) */
+enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
@@ -20206,6 +20263,9 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      Model the absence even if the call sites only name Kernel.String. */
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))
     kind = VK_NOMETHOD;
+  /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
+     rb_check_funcall, and calls only a method_missing of the program's) */
+  if (face == VF_IMPLIED && (kind == VK_NOMETHOD || kind == VK_BASIC_MM || kind == VK_MM)) kind = kind == VK_MM ? VK_MM_UNMADE : VK_UNMADE;
   int priv_else = 0;
   if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
   /* (so is a class side's Kernel function or Module's private method, ct_cside_core_private, past the arms where no
@@ -20241,7 +20301,10 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   for (int k = 0; k < na; k++)
     if (to[k] < 0 && arm[k].stmt <= 0) {
       if (nd > 0 && cplan_mm_method(c, -1, mc, sg) >= 0 && mm == 1)
-        arm[k].stmt = 1 + ver_absent_else(c, VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
+        arm[k].stmt = 1 + ver_absent_else(c, face == VF_IMPLIED ? VK_MM_UNMADE : VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
+      /* (an implied conversion's undef: no method found, the conversion's answer) */
+      else if (face == VF_IMPLIED && nd > 0)
+        arm[k].stmt = 1 + ver_absent_else(c, VK_UNMADE, mc, sg, name, dto, nd, ar, 0, &blk, &spliced);
       else
         arm[k].stmt = 1 + ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face));
       nt_node_set_int((NodeTable *)c->nt, arm[k].stmt - 1, "undef_arm", 1);   /* (cplan_method_arms) */
@@ -21454,6 +21517,13 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
   switch (w->els) {
   case VK_SUPER: return disp_super_call(nt, w->ar, w->blk);
   case VK_NOOP: return nt_new_node(nt, "NilNode");
+  case VK_UNMADE: return nt_new_node(nt, "NilNode");   /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it) */
+  case VK_MM_UNMADE: {
+    VerNamed mm = *w, none = *w;
+    mm.els = VK_MM;
+    none.els = VK_UNMADE;
+    return disp_rescue_no_method(c, ver_named_else(c, &mm), ver_named_else(c, &none));
+  }
   case VK_BASIC_MM: return disp_basic_mm_raise(c, cls, sg, w->ar);
   /* (of no parameter: `*r, **k` passed on are counted at run time, disp_when_fixed_arity) */
   case VK_INIT:
@@ -21949,7 +22019,7 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
   if (els == VK_BUILTIN && sg && (ver_builtin_cside(c, cls, name, ar).facts & BSF_BLOCK)) return 1;
   if (els == VK_BUILTIN && !sg && cls >= 0 && name && is_tap_alias(name)) return 1;
   if (els == VK_SUPER) t = ver_behind_target(c, cls, sg, name, last);
-  else if (els == VK_MM) t = cplan_mm_method(c, -1, cls, sg);
+  else if (els == VK_MM || els == VK_MM_UNMADE) t = cplan_mm_method(c, -1, cls, sg);
   /* (the builtin constructor hands its block to the class's initialize) */
   else if (els == VK_BUILTIN && sg && cls >= 0 && name && is_new_name(name) && !elab_record_cmethod(c, cls, name))
     t = call_target(c, -1, cls, "initialize", CT_METHODS, NULL);
@@ -21994,7 +22064,7 @@ static int ver_cside_finds(Compiler *c, int cls, const char *name) {
    NoMethodError and method_missing */
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last) {
   switch (els) {
-  case VK_NOMETHOD: case VK_MM: return VER_FINDS_NONE;
+  case VK_NOMETHOD: case VK_MM: case VK_UNMADE: case VK_MM_UNMADE: return VER_FINDS_NONE;
   case VK_TEXT: return VER_FINDS_PUBLIC;
   case VK_BUILTIN:
     if (cls >= 0 && sg) {
@@ -24818,14 +24888,47 @@ static unsigned long ver_entries_sum(const Compiler *c) {
   }
   return h;
 }
+/* An implied conversion of a planned row asked where the program runs it, ahead of its readers, which ask at
+   emission: the classes of its arms (cplan_boxed_to_ary_classes, the one decider of them), so that a call that may
+   run before the name's first version notes the entry it takes, whose else arm makes none (VF_IMPLIED,
+   ver_late_make). Only for a name whose history the late bit marks (elab_method_late). The nodes that make such a
+   call are collected once, those a round adds as it comes (Compiler.conv_sites). */
+static int ver_conversion_row(const NtImplied *r) {
+  return r->planned && nt_implied_conversion(r->name);
+}
+static void ver_conversions_ask(Compiler *c) {
+  int any = 0;
+  for (int i = 0; !any && nt_implied_conversion_at(i); i++) any = elab_method_late(c, nt_implied_conversion_at(i)->name);
+  if (!any) return;
+  struct ConvSites *s = &c->conv_sites;
+  for (; s->upto < c->nt->count; s->upto++) {
+    if (!nt_implied_possible(c->nt, s->upto)) continue;
+    NtImplied rows[8];
+    int n = nt_implied_calls(c->nt, s->upto, rows, 8), site = 0;
+    for (int i = 0; i < n && i < 8; i++) site |= ver_conversion_row(&rows[i]);
+    if (!site) continue;
+    if (!(s->n & (s->n - 1))) s->id = sp_xrealloc(s->id, sizeof *s->id * (size_t)(s->n ? 2 * s->n : 1));
+    s->id[s->n++] = s->upto;
+  }
+  int *ks = s->n ? sp_xmalloc(sizeof *ks * (size_t)(c->nclasses + 1)) : NULL;
+  for (int j = 0; j < s->n; j++) {
+    int id = s->id[j];
+    NtImplied rows[8];
+    int n = nt_implied_calls(c->nt, id, rows, 8);
+    for (int i = 0; i < n && i < 8; i++)
+      if (ver_conversion_row(&rows[i]) && elab_method_late(c, rows[i].name))
+        (void)ct_boxed_to_ary_classes(c, id, rows[i].operand, 1, ks, NULL, c->nclasses + 1);
+  }
+  free(ks);
+}
 /* The deferred histories a call names now (desugar_dynamic_send makes an
    arm per name a send of a run-time name may take, and a pass may retarget
    a call in place): asked through the index of the calls by name, which
    follows both (an_calls_named_first), their entries made and their cells
    written now, as the build made the others' (ver_named_asks,
-   ver_cells_write); and the entries the typed calls that may meet no
-   version ask, and the respond_to?s whose cells stand for such a call
-   (ver_late_make). Changed when it made one.
+   ver_cells_write); and the entries the typed calls and the implied
+   conversions (ver_conversions_ask) that may meet no version ask, and the
+   respond_to?s whose cells stand for such a call (ver_late_make). Changed when it made one.
    The versions kept (Compiler.ver_memo) are asked again only where the
    demand moved something they were answered from: a deferred history taken,
    an entry made or changed, a cell written, a scope or a node made or
@@ -24863,6 +24966,7 @@ int ver_entries_demand(Compiler *c) {
         if (callbacks[i].roles & BCR_ARG) call_target(c, id, symbol, callbacks[i].name, CT_IMPLIED, NULL);
     }
   presence_readers(c, 0, pres_target, NULL);   /* (an instance's presence reader, of the classes it may ask of) */
+  ver_conversions_ask(c);
   /* A Method or UnboundMethod maker whose value is dropped (e.g. inside
      `begin; k.method(:m); rescue NameError; end`) is not visited by
      infer_type; ask its target here so absent/late entries are built. */

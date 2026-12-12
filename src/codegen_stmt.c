@@ -17795,8 +17795,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
        (cplan_typed_to_ary_held), which is read again below */
     int cv = -1;
     if (nt_kind(nt, value) == NK_ParenthesesNode) vp_one(nt, value, VPS_NONE, &cv);   /* (t = v; t&.to_ary): the conversion is the last statement */
-    int conv = st == TY_POLY_ARRAY && cv >= 0 && nt_kind(nt, cv) == NK_CallNode && nt_int(nt, cv, "masgn_conv", 0) &&
-               !recv_never_nil(c, value) ? nt_ref(nt, cv, "receiver") : -1;
+    const NtConversion *ic = cv >= 0 && nt_kind(nt, cv) == NK_CallNode && nt_int(nt, cv, "implied_conv", 0)
+                           ? nt_implied_conversion(nt_str(nt, cv, "name")) : NULL;
+    int conv = st == TY_POLY_ARRAY && ic && ic->missing == NTM_KEEP && !recv_never_nil(c, value) ? nt_ref(nt, cv, "receiver") : -1;
     /* a held conversion's receiver is the hold's local (masgn_to_ary_held) */
     if (conv >= 0 && nt_kind(nt, conv) != NK_LocalVariableReadNode) {
       fprintf(stderr, "spinel: internal error: a to_ary conversion that keeps its value reads a receiver that is not the hold's local\n");

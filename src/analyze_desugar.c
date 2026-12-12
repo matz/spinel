@@ -5185,7 +5185,9 @@ static int masgn_to_ary_call(NodeTable *nt, int v) {
   if (tp < 0) return -1;
   nt_node_set_ref(nt, tp, "receiver", v);
   nt_node_set_str(nt, tp, "name", "to_ary");
-  nt_node_set_int(nt, tp, "masgn_conv", 1);   /* (a nil answer keeps the value: the destructure reads it) */
+  /* (the row's implied call: with no to_ary yet, none made, ct_call_face; a nil answer keeps the value, which the
+     destructure reads, NTM_KEEP) */
+  nt_node_set_int(nt, tp, "implied_conv", 1);
   nt_set_ignore_visibility(nt, tp, 1);
   nt_set_safe_nav(nt, tp, 1);
   nt_node_set_ref(nt, tp, "arguments", -1);
@@ -24242,6 +24244,20 @@ int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, i
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
   return disp_raise_with(c, name, em, ar, vcall);
+}
+/* `begin; <body>; rescue NoMethodError; <answer>; end`: a method_missing an implied conversion calls, whose
+   NoMethodError CRuby takes as no method found (check_funcall_failed), the conversion's answer for none */
+int disp_rescue_no_method(Compiler *c, int body, int answer) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, "NoMethodError");
+  int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode"), rs = nt_new_node(nt, "RescueNode"), bg = nt_new_node(nt, "BeginNode");
+  nt_node_set_str(nt, ec, "name", "NoMethodError");
+  if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);   /* (::NoMethodError, as disp_raise_parts_named spells it) */
+  nt_node_set_arr(nt, rs, "exceptions", &ec, 1);
+  nt_node_set_ref(nt, rs, "statements", cdef_stmts(nt, answer));
+  nt_node_set_ref(nt, bg, "statements", cdef_stmts(nt, body));
+  nt_node_set_ref(nt, bg, "rescue_clause", rs);
+  return bg;
 }
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;

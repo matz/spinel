@@ -9,3 +9,8 @@
 Plain(1,2)
 #<data Pair a=1, b=8>
 #<data Pair a=1, b=0>
+#<struct Pt x=101, y=nil>
+#<struct Pt x=102, y=nil>
+#<struct N name="A", tags="b,c">
+#<struct N name="Q", tags="r">
+#<struct N name="Z", tags="b,c!">

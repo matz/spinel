@@ -35,3 +35,28 @@ puts build(Plain, 1, 2).to_s
 dbl = proc { |v| v * 2 }
 p Pair.new(a: 1, b: 4, &dbl)
 p Pair.new(a: 1)
+# The proc is taken after the arguments, as CRuby takes a block argument:
+# an argument that assigns the variable the block reads hands the new proc.
+# A splat into a String rest parameter.
+N = Struct.new(:name, :tags) do
+  def initialize(name, *tags)
+    super(name.upcase, tags.join(","))
+    yield self if block_given?
+  end
+end
+class Holder
+  def run
+    @pr = proc { |o| o.x += 10 }
+    other = proc { |o| o.x += 100 }
+    p Pt.new((@pr = other; 1), &@pr)
+    pr = proc { |o| o.x += 1 }
+    p Pt.new((pr = other; 2), &pr)
+  end
+end
+Holder.new.run
+def mk2(k, *a) = k.new(*a)
+words = ["b", "c"]
+p N.new("a", *words)
+p mk2(N, "q", "r")
+up = proc { |o| o.tags += "!" }
+p N.new("z", *words, &up)

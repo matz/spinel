@@ -213,10 +213,29 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
 }
 
 /* Does call id hand class ci's yielding initialize a proc the splice drives its yields through? A Struct's (or
-   Data's), whose constructor takes no proc (ctor_init_proc_form has no clone for it), given `&expr`: one the splice
-   can run ahead of the arguments, and not the `&b` of a body spliced around the call, which is
+   Data's), whose constructor takes no proc (ctor_init_proc_form has no clone for it), given `&expr`, which the splice
+   takes after the arguments are bound, as CRuby takes a block argument after the others; not the `&b` of a body spliced around the call, which is
    that body's block (resolve_forwarded_block), unless what that body was handed is a real proc (forwarded_real_proc:
    `def build(k, *a, &b) = k.new(*a, &b)` spliced at `build(Pt, 1, &pr)`). */
+/* Does a default of initialize mi's parameters yield or ask for its block? It runs as the parameters are bound,
+   ahead of the proc the splice takes after them (ctor_struct_proc_block). */
+static NtWalkAction ctor_default_yield_walk(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (nt_kind(nt, id) == NK_YieldNode || (nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?")))) {
+    *(int *)ud = 1;
+    return NT_WALK_STOP;
+  }
+  return NT_WALK_CONTINUE;
+}
+static int ctor_defaults_yield(Compiler *c, int mi) {
+  if (mi < 0) return 0;
+  const Scope *m = &c->scopes[mi];
+  int hit = 0;
+  for (int i = 0; i < m->nparams && !hit; i++)
+    if (m->pdefault && m->pdefault[i] >= 0) nt_walk_preorder(c->nt, m->pdefault[i], ctor_default_yield_walk, &hit);
+  return hit;
+}
 int ctor_struct_proc_block(Compiler *c, int id, int ci) {
   if (!c->classes[ci].is_struct) return 0;
   int blk = nt_ref(c->nt, id, "block");
@@ -224,13 +243,7 @@ int ctor_struct_proc_block(Compiler *c, int id, int ci) {
   int rb = resolve_forwarded_block(c, blk);
   if (rb != blk) return forwarded_real_proc(blk, rb) != NULL;
   int e = nt_ref(c->nt, blk, "expression");
-  if (e < 0 || nt_kind(c->nt, e) == NK_NilNode) return 0;
-  if (!subtree_has_side_effect(c, e)) return 1;
-  /* (or one with an effect, `&method(:m)`, beside arguments with none: which runs first does not show) */
-  int argc = 0; const int *argv = call_args(c->nt, id, &argc);
-  for (int a = 0; a < argc; a++)
-    if (nt_kind(c->nt, argv[a]) != NK_BlockArgumentNode && subtree_has_side_effect(c, argv[a])) return 0;
-  return 1;
+  return e >= 0 && nt_kind(c->nt, e) != NK_NilNode && !ctor_defaults_yield(c, cplan_hook_target(c, id, ci, "initialize", NULL));
 }
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -284,19 +297,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (!is_scalar_ret(lv->type)) return 0;
   }
 
-  /* the proc a Struct's body yields to, held in a rooted temp (proc_blk) */
+  /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound */
   char proc_ref[32] = "";
-  if (proc_blk >= 0) {
-    Buf pb; memset(&pb, 0, sizeof pb);
-    const char *fwd = forwarded_real_proc(proc_blk, resolve_forwarded_block(c, proc_blk));
-    if (fwd) buf_puts(&pb, fwd);
-    else emit_forwarded_proc_arg(c, proc_blk, &pb);
-    int tp = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p ? pb.p : "NULL", tp);
-    free(pb.p);
-    snprintf(proc_ref, sizeof proc_ref, "_t%d", tp);
-  }
+  if (proc_blk >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", ++g_tmp);
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -353,6 +356,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
 
   int st = ++g_tmp;
   buf_puts(b, "({\n");
+  if (proc_blk >= 0) { emit_indent(b, g_indent + 1); buf_printf(b, "sp_Proc *%s = NULL; SP_GC_ROOT(%s);\n", proc_ref, proc_ref); }
   /* The binding below runs in parameter order, but CRuby evaluates the
      arguments in source order, and each value of a key written twice though
      only the last binds: a call whose binding would run one out of that
@@ -453,14 +457,18 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   if (L.gather) {
     RenPark park = ren_park(saved_nren);
     CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
-    /* (inside the splice, as the keyword hash above is: the arguments that ran first are temps of the splice, which
-       the gather reads; written ahead of it, it read them before their declaration, `k.new(*f, y: g)`) */
-    Buf gb; memset(&gb, 0, sizeof gb);
-    CgPre sv_gpre = cg_pre_enter(&gb, din);
-    gather_tmp = emit_splat_gather(c, m, argv2, &L);
-    cg_pre_leave(sv_gpre);
-    buf_puts(b, gb.p ? gb.p : "");
-    free(gb.p);
+    /* (where the arguments ran first, inside the splice, as the keyword hash above is: they are temps of the splice,
+       which the gather reads; written ahead of it, it read them before their declaration, `k.new(*f, y: g)`. Else
+       ahead of it with the rest of the binding's preludes, a gathered parameter's own read of it among them) */
+    if (ran_first) {
+      Buf gb; memset(&gb, 0, sizeof gb);
+      CgPre sv_gpre = cg_pre_enter(&gb, din);
+      gather_tmp = emit_splat_gather(c, m, argv2, &L);
+      cg_pre_leave(sv_gpre);
+      buf_puts(b, gb.p ? gb.p : "");
+      free(gb.p);
+    }
+    else gather_tmp = emit_splat_gather(c, m, argv2, &L);
     cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
   }
@@ -564,6 +572,23 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   inl_dflt_leave(sv_dflt);
   view_unbind(argov_saved);
   arg_layout_free(&L);
+  /* the proc (proc_blk), the call-site code that runs after the arguments, as CRuby takes a block argument after them */
+  if (proc_blk >= 0) {
+    RenPark park = ren_park(saved_nren);
+    CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
+    Buf pv = {0}, pp = {0};
+    CgPre sv_ppre = cg_pre_enter(&pp, din);
+    const char *fwd = forwarded_real_proc(proc_blk, resolve_forwarded_block(c, proc_blk));
+    if (fwd) buf_puts(&pv, fwd);
+    else emit_forwarded_proc_arg(c, proc_blk, &pv);
+    cg_pre_leave(sv_ppre);
+    buf_puts(b, pp.p ? pp.p : "");
+    emit_indent(b, din);
+    buf_printf(b, "%s = %s;\n", proc_ref, pv.p ? pv.p : "NULL");
+    free(pv.p); free(pp.p);
+    cg_self_unbind(sv_arg_self);
+    ren_unpark(&park);
+  }
   /* the call-site code is bound: the body runs under the callee's block context */
   inline_block_ctx_restore(&callee_bc);
 

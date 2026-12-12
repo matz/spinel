@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
@@ -277,6 +277,13 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
   return tok;
 }
 
+/* The builtin arm and its own gap watch have one lifetime. */
+void view_push_builtin_probe(int id, int *hit) {
+  view_push_arm(id, g_prbd_skip, 1);
+  g_arm.gap_watch = id;
+  g_arm.gap_hit = hit;
+}
+
 int view_push_gap_watch(int id, int *hit) {
   int tok = view_save_arm();
   g_arm.gap_watch = id;
@@ -322,23 +329,23 @@ int view_push_face(int node, TyKind kind) {
   view_stack[tok].c = NULL;
   view_stack[tok].id = node;
   view_stack[tok].kind = VK_FACE;
-  view_stack[tok].saved = (int)kind;
-  view_stack[tok].val = 0;
+  view_stack[tok].val = (int)kind;
   view_stack[tok].arm_saved.pd_skip = view_face;   /* the face it hides */
   view_face = tok;
   return tok;
 }
-/* A face that only keeps its node's kind where the inference is asked again
-   (face_of), and closes none of the inference's own faces (face_active): a
-   Range subclass instance read as its Range, boxed, whose call opens the
-   faces any boxed receiver's does. */
-int view_push_retype_face(int node, TyKind kind) {
-  int tok = view_push_face(node, kind);
-  view_stack[tok].val = 1;
+/* A receiver seen through a concrete face needs both the type read by
+   Repr and the pin read by inference. Open and unwind them as one
+   entry. A face-only query above leaves the cached type untouched. */
+int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype) {
+  int tok = view_open(c, node, retype ? VK_RETYPE_FACE : VK_TYPE, (int)kind);
+  view_stack[tok].arm_saved.pd_skip = view_face;
+  view_face = tok;
   return tok;
 }
+
 int view_face_top_is_retype(void) {
-  return view_face >= 0 && view_stack[view_face].val == 1;
+  return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
 /* The innermost type view (view_push) on `node`, if one is open. A view
@@ -347,7 +354,7 @@ int view_face_top_is_retype(void) {
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TYPE && view_stack[i].id == node) {
+    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
@@ -357,7 +364,7 @@ int view_type_top(int node, TyKind *kind) {
 int view_face_top(int *node, TyKind *kind) {
   if (view_face < 0) return 0;
   *node = view_stack[view_face].id;
-  *kind = (TyKind)view_stack[view_face].saved;
+  *kind = (TyKind)view_stack[view_face].val;
   return 1;
 }
 
@@ -395,6 +402,33 @@ static int view_open_mark(int kind, int node, int v, const void *p) {
   view_stack[tok].pre = p;
   return tok;
 }
+/* A dispatch arm and its nested value splices must restore the same
+   self mapping on refusal as on normal return. Only the outer arm
+   installs the dispatch flags. */
+typedef struct {
+  IeBody body;
+  int node, discard, nil_ivars;
+} IeView;
+
+int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard) {
+  int tok = view_open_mark(VK_IE_BODY, body, 0, NULL);
+  IeView *v = sp_xmalloc(sizeof *v);
+  view_stack[tok].c = c;
+  view_stack[tok].pre = v;
+  view_nodes++;
+  v->node = g_ie_poly_node;
+  v->discard = g_ie_discard_value;
+  v->nil_ivars = g_ie_nil_ivars;
+  int fallback = call >= 0 && cls < 0;
+  if (call >= 0) {
+    g_ie_poly_node = call;
+    g_ie_discard_value = discard;
+    if (fallback) g_ie_nil_ivars = call + 1;
+  }
+  v->body = ie_body_retype(c, body, cls, fallback);
+  return tok;
+}
+
 /* The helper's own target record is scoped to its conversion emission. */
 int view_push_conversion(Compiler *c, int node, const void *plan) {
   int tok = view_open_mark(VK_CONVERSION, node, 0, plan);
@@ -631,8 +665,23 @@ int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
 
 /* the entry on top, put back */
 static void view_close(int tok) {
+  if (view_stack[tok].kind == VK_IE_BODY) {
+    IeView *v = (IeView *)view_stack[tok].pre;
+    ie_body_restore(view_stack[tok].c, v->body);
+    g_ie_poly_node = v->node;
+    g_ie_discard_value = v->discard;
+    g_ie_nil_ivars = v->nil_ivars;
+    free(v);
+    view_nodes--;
+    return;
+  }
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
-  if (view_stack[tok].kind == VK_FACE) { view_face = view_stack[tok].arm_saved.pd_skip; return; }
+  /* A typed face continues to VK_TYPE to put the cached type back. */
+  if (tok == view_face) {
+    view_face = view_stack[tok].arm_saved.pd_skip;
+    if (view_stack[tok].kind == VK_FACE) return;
+    view_stack[tok].kind = VK_TYPE;
+  }
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */

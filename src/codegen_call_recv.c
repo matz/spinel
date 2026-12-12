@@ -6565,12 +6565,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
     free(rb.p);
     view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
-    /* and pin it for the inference too, the way the hash face does: the cached
-       type alone does not survive a safe-navigation guard, whose re-emission
-       asks again and re-establishes the receiver as poly -- the array emitters
-       then decline the very call this arm re-entered to have them serve. */
-    int fv = view_push_face(recv, TY_POLY_ARRAY);
+    int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
     /* The re-entry below is the SAME node, and neither the type nor the pin
        stops it reaching this arm again. Latch the node. */
     int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
@@ -6583,7 +6578,6 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
     else emit_call(c, id, b);
     g_poly_redispatch_id = sv_rd;
     view_pop(c, fv);
-    view_pop(c, v);
     view_unbind(g_n_argov - 1);
     return 1;
   }
@@ -16783,8 +16777,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   Repr outer = repr_of(c, id);
   int sv_shadow = shadow ? view_push_str_shadow(c, recv, 1) : -1;
   TyKind as = ty_poly_face_kind(kind);
-  int v = view_push(c, recv, as);
-  int fv = view_push_face(recv, as);
+  int fv = view_push_typed_face(c, recv, as, 0);
   /* a container face's receiver reader raised for any other value, nil
      too, so the value its row reads is never nil (VR_NIL_TESTED): the row
      does not test it again. So did a String face's (sp_poly_recv_s): its
@@ -16882,7 +16875,6 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   while (an > 0) view_pop(c, av[--an]);
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
-  view_pop(c, v);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
   view_unbind(g_n_argov - 1);
   const char *call = cb.p ? cb.p : "0";

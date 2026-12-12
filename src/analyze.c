@@ -5700,7 +5700,7 @@ int ie_class_eval_target(Compiler *c, int body) {
   return c->ie_map.ccls[body] - 2;
 }
 
-int *ie_body_retype(Compiler *c, int body, int cls) {
+static int *ie_body_snapshot(Compiler *c, int body, int cls) {
   int n = c->nt->count;
   /* a node made since the build (the emitter's) has no entry yet: fit the map
      rather than decline, or the body keeps the analysis's self class */
@@ -5712,11 +5712,31 @@ int *ie_body_retype(Compiler *c, int body, int cls) {
   for (int i = 0; i < n; i++) { snap[1 + i] = (int)comp_ntype_settled(c, i); snap[1 + n + i] = c->ie_map.cls[i]; }
   mark_ie_subtree(c, body, cls);
   mark_ie_subtree(c, ie_body_params(c, body), cls);
-  if (cls >= 0) { infer_subtree(c, body); infer_subtree(c, ie_body_params(c, body)); }
   return snap;
 }
 
-void ie_body_restore(Compiler *c, int *snap) {
+/* The boxed fallback sees nil for this receiver's missing ivars. An
+   ordinary value splice only changes self, including in its defaults. */
+IeBody ie_body_retype(Compiler *c, int body, int cls, int fallback) {
+  IeBody state = { NULL, c->ie_map.poly_else };
+  if (fallback) {
+    c->ie_map.poly_else = -1 - cls;
+    infer_memo_boundary();
+  }
+  state.snapshot = ie_body_snapshot(c, body, cls);
+  if (state.snapshot && (cls >= 0 || fallback)) {
+    infer_subtree(c, body);
+    if (cls >= 0) infer_subtree(c, ie_body_params(c, body));
+  }
+  return state;
+}
+
+void ie_body_restore(Compiler *c, IeBody state) {
+  if (state.poly_else != c->ie_map.poly_else) {
+    c->ie_map.poly_else = state.poly_else;
+    infer_memo_boundary();
+  }
+  int *snap = state.snapshot;
   if (!snap) return;
   int n = snap[0];
   for (int i = 0; i < n; i++) {

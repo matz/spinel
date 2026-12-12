@@ -2484,6 +2484,28 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   emit_call(c, id, nb);
   view_pop(c, vw);
 }
+
+/* Probe the ordinary Class arm or one particular class under the same
+   receiver face and gap watch. A specialized arm must actually read
+   a settled fact about that class. The caller owns operand bindings. */
+static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
+                           ClsValueProbe *pr, Buf *out, char **pre) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
+  int mark = view_mark(), gap = 0;
+  view_push_builtin_probe(id, &gap);
+  view_push_typed_face(c, recv, TY_CLASS, 0);
+  int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
+  if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
+  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->got != TY_UNKNOWN && !gap;
+  if (block >= 0) nt_node_set_ref(nt, id, "block", block);
+  if (ok && vk >= 0) {
+    unsigned reads = view_class_is_read(vk);
+    ok = pr->got != TY_VOID && reads && !(reads & unsettled);
+  }
+  view_unwind(mark);
+  return ok;
+}
 /* Is a Class value's answer, as the emitter wrote it, one that raises or
    can raise NoMethodError: a raise, or the Class emitter's own
    class-method switch (the program's methods of the name, then the raise)? */
@@ -2533,25 +2555,11 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
       if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
       else view_bind_temp(argv[a], atmp[a]);
     }
-  int va = view_push_arm(id, g_prbd_skip, 1);
-  /* the call's own gap is a raise too (ArmCtx.gap_watch) */
-  int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int vw = view_push(c, recv, TY_CLASS);
-  int fv = view_push_face(recv, TY_CLASS);
-  /* under the silent probe: an emitter that refuses the call on a Class
-     drops the arm, not the build (as emit_poly_builtin_default) */
   ClsValueProbe pr = { ret, TY_UNKNOWN };
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
-  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, nb, &arm_pre) && pr.got != TY_UNKNOWN && !gap;
-  if (blk >= 0) nt_node_set_ref((NodeTable *)nt, id, "block", blk);
+  int ok = probe_class_arm(c, id, -1, 0, &pr, nb, &arm_pre);
   TyKind got = pr.got;
-  view_pop(c, fv);
-  view_pop(c, vw);
-  view_pop(c, gw);
-  view_pop(c, va);
   view_unbind(slot);
   const char *t = ok && nb->p ? nb->p : NULL;
   /* A class reader (Module#name, to_s, inspect: emit_class_reader, the
@@ -2626,23 +2634,10 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   for (int a = 0; a < argc; a++) if (subtree_has_side_effect(c, argv[a])) return 0;
   int sv_tmp = g_tmp;
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
-  int va = view_push_arm(id, g_prbd_skip, 1);
-  /* the call's own gap is a raise too (ArmCtx.gap_watch) */
-  int gap = 0;
-  int gw = view_push_gap_watch(id, &gap);
-  int vw = view_push(c, recv, TY_CLASS);
-  int fv = view_push_face(recv, TY_CLASS);
-  int vk = view_push_class_is(c, recv, k);
   ClsValueProbe pr = { ret, TY_UNKNOWN };
   Buf nb; memset(&nb, 0, sizeof nb);
   char *pre = NULL;
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, &pr, &nb, &pre) && pr.got != TY_UNKNOWN &&
-           pr.got != TY_VOID && view_class_is_read(vk) && !(view_class_is_read(vk) & unsettled) && !gap;
-  view_pop(c, vk);
-  view_pop(c, fv);
-  view_pop(c, vw);
-  view_pop(c, gw);
-  view_pop(c, va);
+  int ok = probe_class_arm(c, id, k, unsettled, &pr, &nb, &pre);
   view_unbind(slot);
   const char *t = ok ? nb.p : NULL;
   if (t && cls_value_answer_raises(t)) t = NULL;
@@ -23165,8 +23160,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                  krb.p ? krb.p : "sp_box_nil()", ty_nullable_builtin_id(kt), knm);
       free(krb.p);
       view_bind_temp(recv, tkv);
-      int vw = view_push(c, recv, kt);
-      int fv = view_push_face(recv, kt);
+      int fv = view_push_typed_face(c, recv, kt, 0);
       int svkn = g_handle_face_node; g_handle_face_node = id;
       /* the handle's own emitter answers its own type (MatchData#string a
          `const char *`); a poly slot gets it boxed, or the arm assigned the
@@ -23194,7 +23188,6 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       else emit_call(c, id, b);
       g_handle_face_node = svkn;
       view_pop(c, fv);
-      view_pop(c, vw);
       view_unbind(g_n_argov - 1);
       return 1;
     }
@@ -23257,12 +23250,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       }
       free(hrb.p);
       view_bind_temp(recv, thv);
-      int vw = view_push(c, recv, TY_POLY_POLY_HASH);
-      /* and pin it for the inference too: the cached type alone does not hold,
-         because anything under the re-emission that asks re-establishes it and
-         the re-dispatch then finds no arm for a poly receiver (#4070 follow-up
-         -- `v&.entries` raised NoMethodError with the conversion already made) */
-      int fv = view_push_face(recv, TY_POLY_POLY_HASH);
+      int fv = view_push_typed_face(c, recv, TY_POLY_POLY_HASH, 0);
       int sv_pp = g_pp_hash_node; g_pp_hash_node = id;
       /* The Hash's answer, where the call is typed boxed (the default arm of
          a dispatch a program class's own method opened, `l&.slice` beside a
@@ -23294,7 +23282,6 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       free(hpre.p);
       g_pp_hash_node = sv_pp;
       view_pop(c, fv);
-      view_pop(c, vw);
       view_unbind(g_n_argov - 1);
       return 1;
     }
@@ -30678,22 +30665,16 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_%s %s_t%d = %s(sp_%s *)_t%d.v.p;\n", cn, val ? "" : "*", ts, val ? "*" : "", cn, tv);
     view_bind_temp(recv, ts);
-    int vw = view_push(c, recv, ty_object(k));
-    int fv = view_push_face(recv, ty_object(k));
-    int sv_node = g_ie_poly_node; g_ie_poly_node = id;
-    int sv_disc = g_ie_discard_value; g_ie_discard_value = !keep;
-    int *snap = ie_body_retype(c, body, k);
+    int fv = view_push_typed_face(c, recv, ty_object(k), 0);
+    int snap = view_push_ie_body(c, body, k, id, !keep);
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_call(c, id, &vb);
     int arm_o = repr_opt_producer(c, id);   /* the form this arm's splice answered */
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
-    ie_body_restore(c, snap);
-    g_ie_discard_value = sv_disc;
-    g_ie_poly_node = sv_node;
+    view_pop(c, snap);
     view_pop(c, fv);
-    view_pop(c, vw);
     view_unbind(g_n_argov - 1);
     cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
@@ -30736,30 +30717,16 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   if (ie_body_ivar_write(nt, body) < 0 && (need == name || !ie_body_bare_call(c, body, cand, nc))) {
     Buf ab; memset(&ab, 0, sizeof ab);
     CgPre sv_pre = cg_pre_enter(&ab, g_indent + 1);
-    int sv_node = g_ie_poly_node; g_ie_poly_node = id;
-    int sv_disc = g_ie_discard_value; g_ie_discard_value = !keep;
-    int sv_nil = g_ie_nil_ivars; g_ie_nil_ivars = id + 1;
-    /* the receiver already evaluated into _t<tv> for the dispatch */
     view_bind_temp(recv, tv);
-    /* typed as the boxed self, past every candidate class handled above */
-    int sv_pe = c->ie_map.poly_else;
-    c->ie_map.poly_else = id + 1;
-    infer_memo_boundary();
-    int *fsnap = ie_body_retype(c, body, -2 - id);
-    if (fsnap) infer_subtree(c, body);
+    int fsnap = view_push_ie_body(c, body, -2 - id, id, !keep);
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_call(c, id, &vb);
     int fb_o = repr_opt_producer(c, id);
     TyKind vty = bn > 0 ? repr_as_ty(c, bb[bn - 1]) : TY_NIL;
     TyKind bnt = ie_splice_value_ty(c, body);
     if (bnt != TY_UNKNOWN) vty = (vty == TY_NIL || vty == TY_UNKNOWN) ? bnt : ty_unify(vty, bnt);
-    c->ie_map.poly_else = sv_pe;
-    infer_memo_boundary();
-    ie_body_restore(c, fsnap);
+    view_pop(c, fsnap);
     view_unbind(g_n_argov - 1);
-    g_ie_nil_ivars = sv_nil;
-    g_ie_discard_value = sv_disc;
-    g_ie_poly_node = sv_node;
     cg_pre_leave(sv_pre);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, arms ? "else {\n" : "{\n");

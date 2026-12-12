@@ -3172,7 +3172,7 @@ int emit_scalar_array_transpose(Compiler *c, int id, int recv, TyKind rt,
    under the kind the inference pinned it to (infer_arysub_call), as a boxed
    receiver's face does (emit_face_arm). A call whose answer is its receiver
    answers the instance. */
-typedef struct { int bound, vr, vf, vi, nv, views[16]; TyKind nat; int copy, copy_class, trecv, tcls, string_receiver, range_receiver; } ArysubView;
+typedef struct { int bound, vr, vi, nv, views[16]; TyKind nat; int copy, copy_class, trecv, tcls, string_receiver, range_receiver; } ArysubView;
 /* The receiver a view reads as its Time, and its Time subclass (-1: none):
    the Time emitters see the face, so they ask here what it stands for */
 CgTimesubView g_timesub_view = { -1, -1 };
@@ -3282,7 +3282,7 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
   int recv = nt_ref(nt, id, "receiver");
   TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN, k = TY_UNKNOWN;
   TyKind rt0 = rt;
-  v->bound = -1; v->vr = v->vf = v->vi = -1; v->nv = 0; v->nat = TY_UNKNOWN; v->copy = 0; v->copy_class = 0;
+  v->bound = -1; v->vr = v->vi = -1; v->nv = 0; v->nat = TY_UNKNOWN; v->copy = 0; v->copy_class = 0;
   v->string_receiver = -1; v->range_receiver = 0;
   v->trecv = g_timesub_view_recv; v->tcls = g_timesub_view_cls;
   int str = recv >= 0 && ty_is_object(rt) && comp_ary_is_str(c, ty_object_class(rt));
@@ -3299,10 +3299,9 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
     int plain = rng && vn && is_text_conversion(vn) && cplan_builtin_call(c, id);
     v->bound = arysub_bind(c, recv, k, plain || (str && up.mi >= 0 && sci >= 0 && c->scopes[up.mi].class_id == sci), &v->string_receiver);
     v->range_receiver = rng;
-    v->vr = view_push(c, recv, k);
     /* (a Range subclass instance is its Range boxed, whose call opens its
        own faces: the face here only keeps the receiver's kind) */
-    v->vf = rng ? view_push_retype_face(recv, k) : view_push_face(recv, k);
+    v->vr = view_push_typed_face(c, recv, k, rng);
     /* a call that answers its receiver: the Array emitter's answer -- the
        Array itself, or boxed where a `!` method answers nil when it
        changed nothing (BOPF_SELF_OR_NIL) -- is turned back into the
@@ -3360,7 +3359,6 @@ static void arysub_view_close(Compiler *c, ArysubView *v) {
   g_timesub_view_recv = v->trecv; g_timesub_view_cls = v->tcls;
   for (int i = v->nv - 1; i >= 0; i--) view_pop(c, v->views[i]);
   if (v->vi >= 0) view_pop(c, v->vi);
-  if (v->vf >= 0) view_pop(c, v->vf);
   if (v->vr >= 0) view_pop(c, v->vr);
   view_unbind(v->bound);
 }

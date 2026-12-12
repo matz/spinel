@@ -1686,7 +1686,14 @@ flonum (`-0.0`, a NaN, an infinity, a magnitude past 2**256 or below
 2**-254). Two equal ones are `equal?`, where CRuby answers `false` for two
 separately made objects and `true` for one, and a Hash or a Set under
 `compare_by_identity` keeps two equal such keys made apart as one entry
-(CRuby keeps two). A larger Integer is a Bignum object here as there, and
+(CRuby keeps two). A NaN is so a value too: an Array's `include?`,
+`index`, `rindex`, `count` and `delete`, a Hash key and a Hash's `value?`,
+`key` and `rassoc` find a NaN of the same bits, which finds the one NaN
+object CRuby finds and also a NaN computed apart (`0.0 / 0.0` twice),
+which CRuby misses. `Array#==`, `Array#eql?` and `Hash#==` keep any two
+NaNs apart instead: two made apart are unequal as in CRuby, and with one
+NaN `x` held twice, `[x] == [x]` is `false` where CRuby answers `true`.
+A larger Integer is a Bignum object here as there, and
 a boxed Rational, Complex, Range or Time keeps its own box, so an identity
 Hash or Set keeps those apart as CRuby does. Every other value's identity
 is CRuby's: an object of the program's, an Array, a Hash, a String (a

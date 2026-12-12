@@ -6785,7 +6785,7 @@ sp_bool sp_poly_eq_deep(sp_RbVal a, sp_RbVal b) {
     sp_int n = sp_poly_length(a);
     r = (n == sp_poly_length(b));
     for (sp_int i = 0; r && i < n; i++)
-      r = sp_poly_rb_equal(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
+      r = sp_poly_rb_equal_nan_apart(sp_poly_arr_get(a, i), sp_poly_arr_get(b, i));
   }
   else if (sp_poly_is_hash_kind(a.cls_id)) {
     /* The same dispatch the caller had, only guarded. Two hashes of DIFFERENT
@@ -15506,7 +15506,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
             break;
           }
         }
-        if (!sp_poly_rb_equal(va, vb)) return FALSE;
+        if (!sp_poly_rb_equal_nan_apart(va, vb)) return FALSE;
       }
       if (!fallback) return TRUE;
     } else {
@@ -15538,7 +15538,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
           if (bi < 0) return FALSE;
           vb = SP_SEBOX(bh->vals[bi]);
         }
-        if (!sp_poly_rb_equal(va, vb)) return FALSE;
+        if (!sp_poly_rb_equal_nan_apart(va, vb)) return FALSE;
       }
       return TRUE;
     }
@@ -15554,7 +15554,7 @@ sp_bool sp_poly_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
     if (!sp_poly_hash_find_live_by_raw_key_cur(a, &live_cur, &raw_idx, k, &va)) continue;
     sp_bool found = FALSE;
     vb = sp_poly_hash_probe(b, k, &found);
-    if (!found || !sp_poly_rb_equal(va, vb)) return FALSE;
+    if (!found || !sp_poly_rb_equal_nan_apart(va, vb)) return FALSE;
   }
   return TRUE;
 }
@@ -16125,7 +16125,7 @@ sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b) {
   SP_GC_ROOT(a); SP_GC_ROOT(b);
   int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a, b);
   sp_bool r = TRUE;
-  for (sp_int i = 0; r && i < a->len; i++) r = sp_poly_rb_equal(a->data[i], b->data[i]);
+  for (sp_int i = 0; r && i < a->len; i++) r = sp_poly_rb_equal_nan_apart(a->data[i], b->data[i]);
   sp_poly_recur_pop(mark);
   return r;
 }
@@ -16755,7 +16755,7 @@ sp_bool sp_poly_hash_eq_cross(sp_RbVal a, sp_RbVal b, sp_bool eql) {
         sp_bool found = FALSE;
         sp_RbVal rvb = sp_poly_hash_probe(b, rk, &found);
         if (!found) return FALSE;
-        if (!(eql ? sp_poly_eql(rva, rvb) : sp_poly_rb_equal(rva, rvb))) return FALSE;
+        if (!(eql ? sp_poly_eql(rva, rvb) : sp_poly_rb_equal_nan_apart(rva, rvb))) return FALSE;
       }
       return TRUE;
     }
@@ -16785,7 +16785,7 @@ sp_bool sp_poly_hash_eq_cross(sp_RbVal a, sp_RbVal b, sp_bool eql) {
       sp_bool found = FALSE;
       sp_RbVal vb = sp_poly_hash_probe(b, k, &found);
       if (!found) return FALSE;
-      if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal(va, vb))) return FALSE;
+      if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal_nan_apart(va, vb))) return FALSE;
     }
     return TRUE;
   }
@@ -18952,14 +18952,14 @@ static sp_bool sp_str_poly_hash_eq_impl(sp_StrPolyHash *a, sp_StrPolyHash *b, sp
     SP_GC_ROOT(ks);
     for (sp_int j = i; j < a->len; j++)
       sp_StrArray_push_e(ks, sp_String_key_handle(a->order[j]));
-    if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal(va, vb))) return FALSE;
+    if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal_nan_apart(va, vb))) return FALSE;
     for (sp_int j = 1; j < ks->len; j++) {
       const char *kj = SP_SEB(ks->data[j]);
       sp_int aj = sp_StrPolyHash_find_slot(a, kj);
       if (aj < 0) continue;
       sp_int bj = sp_StrPolyHash_find_slot(b, kj);
       if (bj < 0) return FALSE;
-      if (!(eql ? sp_poly_eql(a->vals[aj], b->vals[bj]) : sp_poly_rb_equal(a->vals[aj], b->vals[bj]))) return FALSE;
+      if (!(eql ? sp_poly_eql(a->vals[aj], b->vals[bj]) : sp_poly_rb_equal_nan_apart(a->vals[aj], b->vals[bj]))) return FALSE;
     }
     return TRUE;
   }
@@ -19116,7 +19116,7 @@ sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b){
     if(bi<0) return 0;
     sp_int ai=sp_SymPolyHash_find_slot(at,k);
     if(ai<0) return 0;
-    if(!sp_poly_rb_equal(at->vals[ai],bt->vals[bi])) return 0;
+    if(!sp_poly_rb_equal_nan_apart(at->vals[ai],bt->vals[bi])) return 0;
   }
   return 1;
 }
@@ -19252,14 +19252,14 @@ static sp_bool sp_sym_poly_hash_eq_impl(sp_SymPolyHash *a, sp_SymPolyHash *b, sp
     while (SP_UNLIKELY(ks->cap < rem)) sp_IntArray_set_cap(ks, rem);
     memcpy(ks->data, a->order + i, (size_t)rem * sizeof(sp_int));
     ks->len = rem;
-    if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal(va, vb))) return FALSE;
+    if (!(eql ? sp_poly_eql(va, vb) : sp_poly_rb_equal_nan_apart(va, vb))) return FALSE;
     for (sp_int j = 1; j < ks->len; j++) {
       sp_sym kj = (sp_sym)ks->data[j];
       sp_int aj = sp_SymPolyHash_find_slot(a, kj);
       if (aj < 0) continue;
       sp_int bj = sp_SymPolyHash_find_slot(b, kj);
       if (bj < 0) return FALSE;
-      if (!(eql ? sp_poly_eql(a->vals[aj], b->vals[bj]) : sp_poly_rb_equal(a->vals[aj], b->vals[bj]))) return FALSE;
+      if (!(eql ? sp_poly_eql(a->vals[aj], b->vals[bj]) : sp_poly_rb_equal_nan_apart(a->vals[aj], b->vals[bj]))) return FALSE;
     }
     return TRUE;
   }

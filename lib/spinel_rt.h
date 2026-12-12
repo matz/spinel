@@ -10606,6 +10606,16 @@ static inline sp_oint sp_poly_index_oint(sp_RbVal a, sp_int i) {
   return sp_unbox_oint(sp_poly_arr_get_hash(a, i));
 }
 sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val);   /* fwd: hash []= from widen_and_set */
+/* The end of a boxed `[]=` that no container arm stored: a builtin with no
+   []= of its own (a Range, a Time, a Proc) is CRuby's NoMethodError, where
+   the store was dropped. A program object answers through sp_user_aset_hook
+   at the call. */
+static SP_INLINE void sp_poly_aset_none_chk(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_rbval_is_string(v) &&
+      !sp_poly_is_array_kind(v.cls_id) && !sp_poly_is_hash_kind(v.cls_id) &&
+      v.cls_id != SP_BUILTIN_OPENSTRUCT && v.cls_id != SP_BUILTIN_ENV && v.cls_id != SP_BUILTIN_RANGE_SUB)
+    sp_raise_poly_nomethod("[]=", v);
+}
 sp_RbVal sp_poly_arr_set_hash(sp_RbVal v, sp_int idx, sp_RbVal val);
 /* poly_val[str_key] = val: runtime dispatch for poly recv `[]=` with string key. */
 static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
@@ -10643,6 +10653,7 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(val);
     sp_user_aset_hook(v, sp_box_str_new(key), val, &h);
   }
+  sp_poly_aset_none_chk(v);
   return val;
 }
 /* Merge every pair of one boxed hash into another, whatever variants the two
@@ -10659,7 +10670,7 @@ static sp_RbVal sp_poly_set_sym(sp_RbVal v, sp_sym key, sp_RbVal val) {
   if (v.tag == SP_TAG_SYM) sp_raise_poly_nomethod("[]=", v);   /* as sp_poly_arr_set */
   if (v.tag != SP_TAG_OBJ) return val;
   sp_poly_hash_check_mutable(v);
-  if (sp_poly_is_array_kind(v.cls_id))
+  if (sp_poly_is_array_kind(v.cls_id) || sp_rbval_is_string(v))
     sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
   switch (v.cls_id) {
     case SP_BUILTIN_SYM_POLY_HASH:  sp_SymPolyHash_set((sp_SymPolyHash*)v.v.p, key, val); break;
@@ -10675,6 +10686,7 @@ static sp_RbVal sp_poly_set_sym(sp_RbVal v, sp_sym key, sp_RbVal val) {
     /* a user object's own []=, or the NoMethodError of one with none */
     default:
       if (sp_poly_is_user_obj(v) && sp_user_aset_hook) { sp_bool h = FALSE; sp_user_aset_hook(v, sp_box_sym(key), val, &h); }
+      sp_poly_aset_none_chk(v);
       break;
   }
   return val;

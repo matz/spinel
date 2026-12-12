@@ -5371,10 +5371,10 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
   }
   sp_poly_coll_chk(v, "[]=");
   if (v.tag == SP_TAG_SYM) sp_raise_poly_nomethod("[]=", v);   /* as sp_poly_arr_set */
-  /* String#[]= takes no nil index, frozen or not; the store below has no
-     String arm, and a nil key passed through as a write that never happened */
-  if (key.tag == SP_TAG_NIL && (sp_rbval_is_string(v)))
-    sp_raise_cls("TypeError", SPL("no implicit conversion from nil to integer"));
+  /* String#[]= picks its form by the key (sp_poly_str_aset_key): the store
+     below has no String arm, and a nil or Symbol key passed through as a
+     write that never happened */
+  if (sp_rbval_is_string(v)) { (void)sp_poly_str_aset_key(v, key, val); return val; }
   if (v.tag != SP_TAG_OBJ) return val;
   /* a user object's own []= */
   if (SP_UNLIKELY(sp_poly_is_user_obj(v) && sp_user_aset_hook)) {
@@ -5473,7 +5473,7 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
       else sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'to_sym' for an instance of %s",
                                                     sp_poly_class_name(key)));
       break;
-    default: break;
+    default: sp_poly_aset_none_chk(v); break;
   }
   return val;
 }
@@ -16394,6 +16394,7 @@ sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
     default:
       if (sp_poly_is_hash_kind(v.cls_id)) sp_poly_set_poly(v, sp_box_int(idx), val);
       else if (sp_poly_is_user_obj(v) && sp_user_aset_hook) { sp_bool h = FALSE; sp_user_aset_hook(v, sp_box_int(idx), val, &h); }
+      else sp_poly_aset_none_chk(v);
       break;
   }
   return val;
@@ -17374,7 +17375,8 @@ sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m) {
     if (sp_poly_array_frozen(v)) sp_raise_frozen_array_at(v.v.p, v.cls_id);
     return v;
   }
-  return sp_box_poly_array(sp_poly_arr_recv(v, m));
+  sp_raise_nomethod(sp_nomethod_msg(m, v));
+  return v;
 }
 sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m) {
   if (!sp_poly_face_enum_ok(v)) sp_raise_nomethod(sp_nomethod_msg(m, v));

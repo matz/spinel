@@ -673,12 +673,11 @@ void an_arm_facts(Compiler *c) {
     /* the sites run in the arms of a dispatch over a boxed value, or over
        a boxed Array's elements */
     TyKind rt = comp_ntype(c, r);
-    /* A subclass call can run through its builtin representation,
-       including a Range presented as a boxed receiver. */
-    if (ty_is_object(rt)) {
-      TyKind face;
-      if (comp_arysub_call(c, id, rt, &face)) rt = face;
-    }
+    /* The receiver of an inherited builtin is seen through its base
+       representation (arysub_view_open). In particular a Range subclass
+       maps over the boxed Range, even with a concrete receiver slot. */
+    TyKind base;
+    if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &base)) rt = base;
     if (rt != TY_POLY && rt != TY_POLY_ARRAY) continue;
     const char *p0 = block_param_name(c, block, 0);
     Scope *bs = p0 ? comp_scope_of(c, block) : NULL;

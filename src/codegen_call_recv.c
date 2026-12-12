@@ -15079,6 +15079,20 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
       buf_printf(b, "; sp_MatchData_aref_range(%s, _t%d.first, _t%d.last, (int)_t%d.excl); })", r, t, t, t);
     }
+    else if (sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && nt_ref(nt, argv[0], "expression") >= 0 &&
+             repr_of(c, id).kind == RK_BOXED) {
+      /* a splat of a run-time length (a super(*args) from a module prepended to MatchData): one key reads
+         a group, two a slice of them */
+      int tm = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(",
+                 tm, r, tm, tk);
+      emit_boxed(c, nt_ref(nt, argv[0], "expression"), b);
+      buf_printf(b, ")); SP_GC_ROOT(_t%d); _t%d->len == 1 ? sp_MatchData_aref_poly_v(_t%d, _t%d->data[0])"
+                    " : _t%d->len == 2 ? sp_box_nullable_obj((void *)sp_MatchData_aref_len(_t%d, sp_poly_arg_int_chk(_t%d->data[0]),"
+                    " sp_poly_arg_int_chk(_t%d->data[1])), SP_BUILTIN_POLY_ARRAY)"
+                    " : (sp_raise_arity(_t%d->len, 1, 2, NULL), sp_box_nil()); })",
+                 tk, tk, tm, tk, tk, tm, tk, tk, tk);
+    }
     else if (sp_streq(name, "[]") && argc == 1) {
       /* A Symbol/String key selects a named capture group; an Integer key is a
          positional group (the existing path). */
@@ -18687,6 +18701,23 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     }
     buf_puts(b, "sp_poly_slice("); emit_expr(c, recv, b); buf_puts(b, ", ");
     emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    { *out = 1; return 1; }
+  }
+  /* a splat of a run-time length into `[]` of a boxed receiver (a super(*args) from a module prepended to a builtin
+     keeps it): the list is read once, and its length picks the element read or the slice */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
+      nt_ref(nt, id, "block") < 0) {
+    int ts = ++g_tmp, tk = ++g_tmp, sx = nt_ref(nt, argv[0], "expression");
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = ", ts, tk);
+    if (sx < 0) {
+      if (!emit_anon_rest_ref(c, argv[0], b)) buf_puts(b, "sp_PolyArray_new()");
+    }
+    else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, sx, b); buf_puts(b, "))"); }
+    buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d->len == 1 ? sp_poly_index_poly(_t%d, _t%d->data[0])"
+                  " : _t%d->len == 2 ? sp_poly_slice(_t%d, sp_poly_arg_int_chk(_t%d->data[0]), sp_poly_arg_int_chk(_t%d->data[1]))"
+                  " : (sp_raise_arity(_t%d->len, 1, 2, NULL), sp_box_nil()); })",
+               tk, tk, ts, tk, tk, ts, tk, tk, tk);
     { *out = 1; return 1; }
   }
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "[]") && argc == 1) {

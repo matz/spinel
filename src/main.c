@@ -1956,7 +1956,7 @@ static int cc_step_report(int cc_rc, const char *source, const char *c_path, int
 }
 
 /* Set where an atexit hook that reports something is registered (the
-   refusal report, the shadow-memo report, the emit trace): a build that has
+   refusal report, the shadow-memo report): a build that has
    one keeps its native step in this process, so the hook still runs. */
 int g_exit_hooks = 0;
 
@@ -1971,13 +1971,16 @@ int g_exit_hooks = 0;
    paths, and the new image runs the same cc_native_build and reports the
    same way: what the frontend built is gone, the pid and the parent's wait
    are the same. Not on Windows (there exec is a new process and the parent
-   would see this one end early), nor where the executable's own path is
-   unknown; SPINEL_CC_IN_PROCESS=1 keeps the step here. Returns only if the
-   exec did not happen; the build then goes on here as before. */
+   would see this one end early), nor in the emission trace build (every
+   function of the new image is instrumented, and its first one would open
+   the trace again and truncate what the frontend wrote), nor where the
+   executable's own path is unknown; SPINEL_CC_IN_PROCESS=1 keeps the step
+   here. Returns only if the exec did not happen; the build then goes on
+   here as before. */
 static void cleanup_eval_temp(void);
 static void cc_step_handoff(const CliOpts *o, const char *cmd, size_t src_at, size_t src_end,
                             const char *c_path, int c_is_temp, const char *bin_path) {
-#if defined(_WIN32) || defined(SP_WORK_COUNT)
+#if defined(_WIN32) || defined(SP_WORK_COUNT) || defined(SP_EMIT_TRACE)
   (void)o; (void)cmd; (void)src_at; (void)src_end; (void)c_path; (void)c_is_temp; (void)bin_path;
   return;
 #else

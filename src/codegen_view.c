@@ -76,7 +76,7 @@
 enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_FOLD = -19 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
 static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -572,39 +572,39 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
 
 /* One view for a whole body. A node per entry would make VIEW_MAX a
    limit on block size. The saved types belong to this particular use of
-   the fact, so an inner fold restores the outer view even on refusal. */
+   the fact, so an inner block restores the outer view even on refusal. */
 typedef struct {
-  FoldBinding binding;
+  ArmBinding binding;
   const ArmFact *fact;
   ArmSnapshot *retyped;
   TyKind saved[];
-} FoldView;
+} BindingView;
 
 static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
   for (int i = 0; i < f->n; i++)
     if (f->nodes[i] < c->node_cap) comp_set_ntype(c, f->nodes[i], types[i]);
 }
 
-static void fold_view_restore(Compiler *c, FoldView *v) {
+static void binding_view_restore(Compiler *c, BindingView *v) {
   unsigned long e0 = comp_ty_edits;
-  fold_bind_slots(&v->binding, 1);
+  arm_bind_slots(&v->binding, 1);
   if (v->retyped) arm_restore(c, v->retyped);
   else arm_types(c, v->fact, v->saved);
   comp_view_ty_edits += comp_ty_edits - e0;
 }
 
-int view_push_fold(Compiler *c, int block, const FoldBinding *b, const int *bb, int bn) {
+int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
   if (!b->changed && !g_arm_check) return -1;
-  const ArmFact *f = b->changed ? fold_fact_find(c, block, b) : NULL;
-  int tok = view_open_mark(VK_FOLD, block, 0, NULL);
+  const ArmFact *f = b->changed ? arm_binding_fact(c, block, b) : NULL;
+  int tok = view_open_mark(VK_BINDING, block, 0, NULL);
   int replay = f && !g_arm_check;
-  FoldView *v = sp_xmalloc(sizeof *v + (replay ? (size_t)f->n : 0) * sizeof *v->saved);
-  *v = (FoldView){ *b, f, replay ? NULL : arm_snapshot_body(c, bb, bn) };
+  BindingView *v = sp_xmalloc(sizeof *v + (replay ? (size_t)f->n : 0) * sizeof *v->saved);
+  *v = (BindingView){ *b, f, replay ? NULL : arm_snapshot_body(c, bb, bn) };
   view_stack[tok].c = c;
   view_stack[tok].pre = v;
   view_nodes++;
   unsigned long e0 = comp_ty_edits;
-  fold_bind_slots(b, 0);
+  arm_bind_slots(b, 0);
   if (replay) {
     for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
     arm_types(c, f, f->types);
@@ -612,10 +612,10 @@ int view_push_fold(Compiler *c, int block, const FoldBinding *b, const int *bb, 
   else for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
   comp_view_ty_edits += comp_ty_edits - e0;
   if (g_arm_check && b->changed) {
-    if (!f) fprintf(stderr, "arm-check: MISSING fold block %d line %lld (%s, %s)\n", block, (long long)nt_int(c->nt, block, "node_line", 0), ty_name(b->type[0]), ty_name(b->type[1]));
+    if (!f) fprintf(stderr, "arm-check: MISSING bound block %d line %lld (%s, %s)\n", block, (long long)nt_int(c->nt, block, "node_line", 0), ty_name(b->type[0]), ty_name(b->type[1]));
     for (int i = 0; f && i < f->n; i++)
       if (f->nodes[i] < c->node_cap && c->ntype[f->nodes[i]] != f->types[i]) {
-        fprintf(stderr, "arm-check: MISMATCH fold block %d node %d\n", block, f->nodes[i]);
+        fprintf(stderr, "arm-check: MISMATCH bound block %d node %d\n", block, f->nodes[i]);
         break;
       }
   }
@@ -632,9 +632,9 @@ static void view_close(int tok) {
     if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
-  if (view_stack[tok].kind == VK_FOLD) {
-    FoldView *v = (FoldView *)view_stack[tok].pre;
-    fold_view_restore(view_stack[tok].c, v);
+  if (view_stack[tok].kind == VK_BINDING) {
+    BindingView *v = (BindingView *)view_stack[tok].pre;
+    binding_view_restore(view_stack[tok].c, v);
     free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;

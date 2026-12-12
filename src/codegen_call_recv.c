@@ -2271,13 +2271,6 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     int body = nt_ref(nt, block, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn >= 1) {
-      TyKind et = ty_array_elem(rt);
-      Scope *ms = comp_scope_of(c, block);
-      LocalVar *mlv = (ms && bp0) ? scope_local(ms, bp0) : NULL;
-      TyKind msaved = mlv ? mlv->type : TY_UNKNOWN;
-      /* (one representation: a String element is the handle, and so is the parameter's slot) */
-      int bt_h = (et == TY_STRING);
-      if (mlv) { lv_set_storage_type(mlv, et); for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
       int trecv = ++g_tmp, ti = ++g_tmp;
       Buf rb = expr_buf(c, recv);
       emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
@@ -2295,6 +2288,11 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n",
                  ti, ti, k, trecv, ti);
+      ArmBinding binding = map_bang_binding(c, block, recv);
+      TyKind et = binding.type[0];
+      LocalVar *mlv = binding.slot[0];
+      int bt_h = (et == TY_STRING);
+      int view = view_push_binding(c, block, &binding, bb, bn);
       /* a parameter slot that holds its nil reads the element with it */
       if (bp && mlv && slot_is_oint(mlv)) {
         emit_indent(g_pre, g_indent + 1);
@@ -2348,7 +2346,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            read of the parameter elsewhere in the block is its own) */
  }
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-      if (mlv) lv_set_storage_type(mlv, msaved);
+      if (view >= 0) view_pop(c, view);
       buf_printf(b, "_t%d", trecv); { *out = 1; return 1; }
     }
   }
@@ -6838,16 +6836,6 @@ static int emit_merge_block_boxed(Compiler *c, int id, int recv, int arg, int mb
       const char *pn = block_param_name(c, mblk, i);
       mp[i] = pn ? rename_local(pn) : NULL;
     }
-    /* the block sees three boxed values */
-    Scope *ms = comp_scope_of(c, mblk);
-    LocalVar *mlv[3]; TyKind msave[3];
-    for (int i = 0; i < 3; i++) {
-      const char *pn = block_param_name(c, mblk, i);
-      mlv[i] = (ms && pn) ? scope_local(ms, pn) : NULL;
-      msave[i] = mlv[i] ? mlv[i]->type : TY_UNKNOWN;
-      if (mlv[i]) lv_set_storage_type(mlv[i], TY_POLY);
-    }
-    for (int j = 0; j < mbn; j++) infer_subtree(c, mbb[j]);
     int ta = ++g_tmp, tb = ++g_tmp, tr = ++g_tmp, tp = ++g_tmp, ti = ++g_tmp, tk = ++g_tmp;
     buf_puts(b, "({ "); ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", b);
     buf_printf(b, "sp_RbVal _t%d = ", tb); emit_merge_arg_boxed(c, arg, b);
@@ -6862,6 +6850,8 @@ static int emit_merge_block_boxed(Compiler *c, int id, int recv, int arg, int mb
     buf_printf(b, " sp_RbVal _tk%d = sp_poly_arr_get(_t%d, 0), _tv%d = sp_poly_arr_get(_t%d, 1);",
                tk, tk, tk, tk);
     buf_printf(b, " if (sp_PolyPolyHash_has_key(_t%d, _tk%d)) {", tr, tk);
+    ArmBinding binding = boxed_merge_binding(c, mblk);
+    int view = view_push_binding(c, mblk, &binding, mbb, mbn);
     if (mp[0]) buf_printf(b, " sp_RbVal lv_%s = _tk%d;", mp[0], tk);
     if (mp[1]) buf_printf(b, " sp_RbVal lv_%s = sp_PolyPolyHash_get(_t%d, _tk%d);", mp[1], tr, tk);
     if (mp[2]) buf_printf(b, " sp_RbVal lv_%s = _tv%d;", mp[2], tk);
@@ -6891,7 +6881,7 @@ static int emit_merge_block_boxed(Compiler *c, int id, int recv, int arg, int mb
        otherwise concatenate into the `} else` form the C style forbids */
     buf_printf(b, "\nelse sp_PolyPolyHash_set(_t%d, _tk%d, _tv%d); }", tr, tk, tk);
     buf_printf(b, " _t%d; })", tr);
-    for (int i = 0; i < 3; i++) if (mlv[i]) lv_set_storage_type(mlv[i], msave[i]);
+    if (view >= 0) view_pop(c, view);
     return 1;
   }
   return 0;

@@ -107,8 +107,8 @@ int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
 /* the per-arm facts (analyze_arm.c, #7483) */
 typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types;
-  /* A fold has up to three parameters. Its first type is kind. */
-  int fold;
+  /* A binding has up to three slots. Its first type is kind. */
+  int bound;
   TyKind second, third, accumulator;
   struct ArmInput { int read; TyKind type; } *inputs;
   int ninputs;
@@ -1694,19 +1694,22 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
-/* A reduce block binds the accumulator and the element, or the accumulator
-   and an indexed element (one pair or its two leaves). */
+/* The slots a block reads under an iteration arm, resolved through the
+   original Ruby names. An indexed reduction can bind two leaves. */
 typedef struct {
   LocalVar *slot[3];
   TyKind type[3], saved[3];
   int changed;
-} FoldBinding;
+} ArmBinding;
+ArmBinding map_bang_binding(Compiler *c, int block, int recv);
+ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
+ArmBinding boxed_merge_binding(Compiler *c, int block);
 /* Install or restore the same slots in analysis and its scoped view. */
-void fold_bind_slots(const FoldBinding *binding, int restore);
-FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
-FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
+void arm_bind_slots(const ArmBinding *binding, int restore);
+ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+ArmBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
-const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *binding);
+const ArmFact *arm_binding_fact(Compiler *c, int block, const ArmBinding *binding);
 typedef struct {
   TyKind acc;
   int empty_array, empty_hash, boxed_string;

@@ -11090,9 +11090,13 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
   int n = ks ? nk : c->nclasses, any = 0;
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;
+    /* (a class of its own reader or method of the name rules the list out
+       whether or not the census has seen it built yet: compute_instantiated
+       re-derives types while every class reads as not built, and a list
+       typed then stayed where the dispatch's arm answers the reader) */
     if (call_answers(c, id, k, name, 0, NULL)) return 0;
-    if (an_object_methods_listable(c, id, k, name)) any = 1;
+    if (c->classes[k].instantiated && an_object_methods_listable(c, id, k, name)) any = 1;
   }
   return any;
 }
@@ -11108,7 +11112,8 @@ const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, 
   const int *ks = poly_recv_classes(c, id, &nk);
   for (int i = 0, n = ks ? nk : c->nclasses; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k >= 0 && k < c->nclasses && c->classes[k].instantiated && call_answers(c, id, k, name, 0, NULL))
+    /* (built or not yet seen built: see an_poly_object_methods_listable) */
+    if (k >= 0 && k < c->nclasses && call_answers(c, id, k, name, 0, NULL))
       return NULL;
   }
   return cn;

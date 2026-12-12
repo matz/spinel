@@ -2666,9 +2666,14 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_is_const_ref_kind(k) ? const_key_at(c, node) : NULL;
   if (!nm || class_recv_static_ci(c, node) >= 0 || is_builtin_class_name(nm) || resolve_class_alias_chain(c, nm)) return 0;
+  /* the record knows the constant by the leaf the program wrote: a slot key
+     the record gave a value constant whose leaf another constant also
+     names (`B::Context` beside a class A::Context, keyed B__Context) is no
+     name it holds */
+  const char *leaf = const_key_differs(c, node) && nt_str(nt, node, "name") ? nt_str(nt, node, "name") : nm;
   const LrDef *d = NULL;
   if (k == NK_ConstantReadNode)
-    return elab_const_at(c, node, nm, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+    return elab_const_at(c, node, leaf, (LoadPoint){ -1, -1, -1 }, &d) != ELAB_NO && d && d->kind == LR_WRITE &&
            const_write_holds_value(nt, d->node);
   /* `M::X` (or `::X`): the write must be the constant of the class or
      module the parent names (Object's for `::X`) where the read stands, as
@@ -2676,7 +2681,7 @@ int const_writes_may_hold_class(Compiler *c, int node) {
   int par = nt_ref(nt, node, "parent");
   int owner = par < 0 ? -1 : class_recv_static_ci(c, par);
   if (par >= 0 && owner < 0) return 0;
-  return elab_const_own_at(c, owner, nm, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
+  return elab_const_own_at(c, owner, leaf, elab_point_of(c, node), &d) != ELAB_NO && d && d->kind == LR_WRITE &&
          const_write_holds_value(nt, d->node);
 }
 

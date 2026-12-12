@@ -39870,16 +39870,21 @@ static const char *mms_mid(Compiler *c, int cls, int sg, int called) {
 }
 /* `raise TypeError, "no implicit conversion of #{self.class} into <class>"`, CRuby's error for the implied
    conversion cv that finds no method of its name on the object it runs on, class cls's instance (an entry's else
-   arm, VK_UNMADE with NTM_RAISE): nil, true and false named themselves where cv's message does (immediates) */
+   arm, VK_UNMADE with NTM_RAISE): nil, true and false named themselves where cv's message does (immediates), and
+   another object's class by its own name (real_name, Module's own to_s: mms_class_text) or as its to_s answers */
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *const names[4] = { NULL, "nil", "true", "false" };
   const char *itself = cv->immediates ? names[mms_itself(c, cls)] : NULL;
   char text[160];
   snprintf(text, sizeof text, " into %s", cv->target);
-  int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode");
-  int who = itself ? nt_new_frozen_str_like(nt, -1, itself) : fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
-  if (!itself) nt_mark_builtin_call(nt, who);   /* (the class the object is, as disp_raise_no_method_self names it) */
+  int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode"), who;
+  if (itself) who = nt_new_frozen_str_like(nt, -1, itself);
+  else if (cv->real_name) who = mms_class_text(nt, nt_new_node(nt, "SelfNode"), 1);
+  else {
+    who = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
+    nt_mark_builtin_call(nt, who);   /* (the class the object is, as disp_raise_no_method_self names it) */
+  }
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[3] = { nt_new_frozen_str_like(nt, -1, "no implicit conversion of "), es, nt_new_frozen_str_like(nt, -1, text) };
   nt_node_set_arr(nt, em, "parts", parts, 3);

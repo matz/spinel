@@ -1492,8 +1492,9 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     int mname = argc == 0 && sp_streq(name, "owned?");
     int rx_timeout = argc == 0 && pa && (pa->flags & PIO_ALT_RX_TO);
     int boxed_path = argc == 0 && pa && pa->op == PIO_PATH && repr_of(c, id).kind == RK_BOXED;
+    int exc_path = boxed_path && sp_streq(name, "path") && exc_subclass_defines(c, "path");
     int tdr = 0;
-    if (dirfn || qname || mname || rx_timeout) {
+    if (dirfn || qname || mname || rx_timeout || exc_path) {
       tdr = ++g_tmp;
       buf_puts(b, "({ "); tdr = hold_operand(c, recv, TY_POLY, 1, tdr, 1, " ", b);
       if (rx_timeout)
@@ -1506,6 +1507,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (mname)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX ? "
                       "sp_Mutex_owned((sp_mutex *)_t%d.v.p) : ", tdr, tdr, tdr);
+      /* LoadError#path and SyntaxError#path, where the receiver may be an
+         exception beside the program's own with a #path */
+      if (exc_path)
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
+                      "? sp_poly_exc_acc(_t%d, \"path\") : ", tdr, tdr, tdr, tdr, tdr);
       if (dirfn) {
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR ? ", tdr, tdr);
         if (q_close) buf_printf(b, "((void)sp_Dir_close((sp_Dir *)_t%d.v.p), sp_box_nil()) : ", tdr);

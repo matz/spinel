@@ -58,10 +58,6 @@ typedef struct {
   unsigned char frozen;        /* Object#freeze; kept here, not in the GC header,
                                   because the standard streams are static storage
                                   with no header to flip (sp_io_stdout) */
-  unsigned char wnonblock;     /* the descriptor is O_NONBLOCK: a pipe's write
-                                  end, as the runtime set it; with own_buf, as
-                                  last found (sp_io_own_nb). 0 not asked,
-                                  1 yes, 2 no or could not (#4307) */
   unsigned char wown;          /* the program made this write end (IO.pipe), so
                                   its open file is the program's own: only then
                                   does sp_sock_write set O_NONBLOCK on it, as an
@@ -109,10 +105,13 @@ typedef struct {
                                   of fd so close/fin never touch the caller's
                                   descriptor; this carries the ORIGINAL fd (+1,
                                   0 = unset) so #fileno answers it (#4208) */
-  unsigned int wgen;           /* sp_io_child_fds_gen when wnonblock was last
-                                  asked: a spawn since then may have handed
-                                  the descriptor to a child and cleared the
-                                  flag (give_blocking, sp_process.c) */
+  unsigned int wown_gen;       /* sp_io_child_fds_gen when this wown pipe write
+                                  end was created (0 when !wown) */
+  unsigned int wnb_gen;        /* packed (sp_io_nb_clear_gen << 2) | state,
+                                  accessed atomically: low 2 bits are 0 not
+                                  asked, 1 O_NONBLOCK, 2 blocking (#4307);
+                                  upper 30 bits are sp_io_nb_clear_gen when
+                                  the flag was last checked or made */
   unsigned int uses;           /* the threads inside a descriptor read or write
                                   of this handle right now, with the top bit set
                                   once #close has begun. The FILE and its

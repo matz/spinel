@@ -943,10 +943,17 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
        program goes on with the flags it had: a read of a blocking pipe
        would stop every thread of the scheduler. */
     int fl[3];
+    int cleared = 0;
+    extern void sp_io_nb_lock(void), sp_io_nb_unlock(void), sp_io_nb_flags_cleared(void);
+    sp_io_nb_lock();
     for (int fd = 0; fd <= 2; fd++) {
       fl[fd] = fcntl(fd, F_GETFL);
-      if (fl[fd] >= 0 && (fl[fd] & O_NONBLOCK)) fcntl(fd, F_SETFL, fl[fd] & ~O_NONBLOCK);
+      if (fl[fd] >= 0 && (fl[fd] & O_NONBLOCK)) {
+        if (fcntl(fd, F_SETFL, fl[fd] & ~O_NONBLOCK) == 0) cleared = 1;
+      }
     }
+    if (cleared) sp_io_nb_flags_cleared();
+    sp_io_nb_unlock();
     FX_TRY_PUSH();
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
       sp_process_exec(argv[0], sp_box_poly_array(args), sp_box_poly_array(o));

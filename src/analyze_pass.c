@@ -20857,6 +20857,14 @@ int block_sites(Compiler *c, int si, const int **sites) {
   return bsi_len[si];
 }
 
+/* The calls handing on this method's block, from block_reach's index. */
+int block_forward_sites(int si, const int **sites) {
+  *sites = NULL;
+  if (!bsi_fstart || si < 0 || si >= bsi_ns || !bsi_flen[si]) return 0;
+  *sites = bsi_fnode + bsi_fstart[si];
+  return bsi_flen[si];
+}
+
 /* The arguments site `site` of scope `si` binds the block of `call` (the
    call that passes it) with. A site that is the method's whole body and
    hands on exactly the method's own parameters -- `def run(*a, &b) =

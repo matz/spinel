@@ -20,6 +20,7 @@
 
 #include "analyze_internal.h"
 #include "repr.h"
+#include "call_plan.h"
 
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
   Scope *sc = comp_scope_of(c, block);
@@ -37,6 +38,17 @@ FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int in
     b.slot[i] = lv;
     b.saved[i] = lv->type;
     if (lv->type != b.type[i]) b.changed = 1;
+  }
+  return b;
+}
+
+/* A captured index lives in the cell the outer frame declared. Keep
+   its box even though the loop counter itself is an Integer. */
+FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem) {
+  FoldBinding b = fold_binding(c, block, elem, TY_INT, 0);
+  if (b.slot[1] && b.slot[1]->is_cell && b.saved[1] == TY_POLY) {
+    b.type[1] = TY_POLY;
+    b.changed = b.slot[0] && b.saved[0] != elem;
   }
   return b;
 }
@@ -380,12 +392,12 @@ static int record_fold(Compiler *c, int id, int block, int recv) {
   return b.changed;
 }
 
-static int record_iteration_site(Compiler *c, int id) {
+/* A method may pass its caller's literal block on to an iterator. The
+   slots belong to the caller, the receiver and arguments to the forward. */
+static int record_iteration(Compiler *c, int id, int block) {
   const NodeTable *nt = c->nt;
-  int block = nt_ref(nt, id, "block");
-  if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
-  int r = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
   if (!nm || r < 0) return 0;
   if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
   if (is_sort_family(nm) || is_minmax_query(nm)) {
@@ -399,17 +411,46 @@ static int record_iteration_site(Compiler *c, int id) {
     if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
     return b.changed;
   }
+  if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0 &&
+      (is_map_alias(nm) || ty_iter_shape(nm) == TY_ITER_SELECT || ty_iter_shape(nm) == TY_ITER_REJECT ||
+       is_quantifier_or_count(nm) || is_each_name(nm))) {
+    int src = an_indexed_each_source(nt, r);
+    if (src >= 0) {
+      Repr rr = repr_of(c, src);
+      if (ty_is_array(rr.as_ty) || rr.kind == RK_BOXED) {
+        TyKind elem = rr.kind == RK_BOXED ? TY_POLY : rr.elem;
+        FoldBinding b = indexed_terminal_binding(c, block, elem);
+        if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+        return b.changed;
+      }
+    }
+  }
   return 0;
+}
+
+static int record_iteration_site(Compiler *c, int id) {
+  int block = nt_ref(c->nt, id, "block");
+  if (block < 0 || nt_kind(c->nt, block) != NK_BlockNode) return 0;
+  int own = record_iteration(c, id, block);
+  int mi = cplan_user(c, id).mi;
+  const int *sites;
+  int n = block_forward_sites(mi, &sites);
+  int all = n > 0;
+  for (int j = 0; j < n; j++)
+    if (!record_iteration(c, sites[j], block)) all = 0;
+  return own || all;
 }
 
 void an_arm_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
+  block_sites_index(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int block = nt_ref(nt, id, "block");
     int r = nt_ref(nt, id, "receiver");
-    if (!nm || block < 0 || r < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
+    if (!nm || block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
     record_iteration_site(c, id);
+    if (r < 0) continue;
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;
     /* then / yield_self (codegen_call_object.c): the parameter typed by the

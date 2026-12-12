@@ -5030,29 +5030,25 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     tflag = ++g_tmp; emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = %d;\n", tflag, (is_all || is_none) ? 1 : 0);
   }
 
-  /* override block-param types so the body expression types correctly */
-  Scope *bsc = block >= 0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *lv = NULL, *li = NULL; TyKind sv = TY_UNKNOWN, si = TY_UNKNOWN;
+  int block_body = block >= 0 ? nt_ref(nt, block, "body") : -1;
+  int block_n = 0;
+  const int *block_stmts = block_body >= 0 ? nt_arr(nt, block_body, "body", &block_n) : NULL;
+  FoldBinding binding = {0};
+  int fold_view = -1;
   if (block >= 0) {
-    lv = scope_local(bsc, vo); sv = lv ? lv->type : TY_UNKNOWN;
-    if (lv) lv_set_storage_type(lv, elem_t);
-    li = scope_local(bsc, io); si = li ? li->type : TY_UNKNOWN;
-    if (li && !(li->is_cell && si == TY_POLY)) lv_set_storage_type(li, TY_INT);
-    int body = nt_ref(nt, block, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+    binding = indexed_terminal_binding(c, block, elem_t);
+    fold_view = view_push_fold(c, block, &binding, block_stmts, block_n);
   }
+  LocalVar *li = binding.slot[1];
   /* a map's result, made at the receiver's length and filled slot by slot
      where each value goes in through the plain store of its kind
      (map_fills_fresh), as map.with_index's is */
   int fresh = 0, tfill = -1;
   if (is_map) {
-    int mbody = block >= 0 ? nt_ref(nt, block, "body") : -1;
-    int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
     int mboxed = 0;
-    ewi_block_value_ty(c, block, mbb, mbn, repr_of(c, id).elem, &mboxed);
-    fresh = !mboxed && mbn > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
-            map_fills_fresh(c, block, rk, repr_of(c, id).elem, mbb[mbn - 1]);
+    ewi_block_value_ty(c, block, block_stmts, block_n, repr_of(c, id).elem, &mboxed);
+    fresh = !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
+            map_fills_fresh(c, block, rk, repr_of(c, id).elem, block_stmts[block_n - 1]);
     emit_indent(g_pre, g_indent);
     if (fresh) {
       tfill = ++g_tmp;
@@ -5184,7 +5180,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
 
-  if (lv) lv_set_storage_type(lv, sv); if (li) lv_set_storage_type(li, si);
+  if (fold_view >= 0) view_pop(c, fold_view);
 
   char res[32]; TyKind res_t;
   if (is_map || collect_pair || is_toh) {

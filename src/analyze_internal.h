@@ -894,6 +894,7 @@ void infer_bigint_loop_locals(Compiler *c);
    none of whose operands is); see analyze.h g_no_bigint. */
 void refuse_bigint_values(Compiler *c);
 void block_sites_index(Compiler *c);
+int block_forward_sites(int si, const int **sites);
 int block_sites(Compiler *c, int si, const int **sites);
 int block_site_args(Compiler *c, int si, int site, int call);
 int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,

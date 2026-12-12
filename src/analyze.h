@@ -1695,6 +1695,7 @@ typedef struct {
   int changed;
 } FoldBinding;
 FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+FoldBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
 const ArmFact *fold_fact_find(Compiler *c, int block, const FoldBinding *binding);
 typedef struct {

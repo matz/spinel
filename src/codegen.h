@@ -25,6 +25,8 @@ int builtin_ops_arity_check(void);
 extern int g_no_root_elision;
 extern int g_no_root_frame;
 extern int g_opt_level;
+/* main.c: atexit hooks that report something; see cc_step_handoff */
+extern int g_exit_hooks;
 /* RUBY_DESCRIPTION for the compiled program, in the `ruby -v` shape:
    "spinel <RUBY_VERSION> (<release> revision <rev>)" (codegen appends the
    platform). */

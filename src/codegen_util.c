@@ -392,7 +392,7 @@ static void refuse_report_at_exit(void) {
 /* unsupported / unsupported_feature: the node a codegen refusal names */
 static void refuse_at(Compiler *c, int id) {
   if (!g_plan_check || !g_scopes_settled) return;
-  if (!g_rfc) { g_rfc = c; atexit(refuse_report_at_exit); }
+  if (!g_rfc) { g_rfc = c; atexit(refuse_report_at_exit); g_exit_hooks++; }
   g_rf_node = id;
 }
 static void refuse_observe(const char *msg) {

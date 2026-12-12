@@ -1935,6 +1935,114 @@ static int paths_refer_same_file(const char *a, const char *b) {
   return same;
 }
 
+/* What follows the native step when the program is not run (-E): the
+   failure kept and said, or the temporary C removed and the binary named.
+   Shared by build_and_link and the --cc-step image below, so the two say
+   the same. */
+static int cc_step_report(int cc_rc, const char *source, const char *c_path, int c_is_temp,
+                          const char *bin_path) {
+  if (cc_rc != 0) {
+    /* Keep the generated C and say where: cc's diagnostic points into that
+       file, and the one build where it is the only thing that can explain the
+       failure was the one build that threw it away (#4096). */
+    fprintf(stderr, "spinel: C compilation failed\n");
+    if (c_is_temp)
+      fprintf(stderr, "spinel: the generated C is kept at %s\n", c_path);
+    return 1;
+  }
+  if (c_is_temp) remove(c_path);
+  fprintf(stderr, "%s -> %s\n", source, bin_path);
+  return 0;
+}
+
+/* Set where an atexit hook that reports something is registered (the
+   refusal report, the shadow-memo report): a build that has
+   one keeps its native step in this process, so the hook still runs. */
+int g_exit_hooks = 0;
+
+/* The native step in a fresh image. By the time the C is written, this
+   process holds everything the frontend built: 450-600 MB for a program
+   the size of a web framework's test, kept for the whole of cc, which takes
+   minutes where the frontend took seconds. `spin test` runs one compiler per
+   core, so on a 4-core CI runner four of these sat idle beside the cc1s,
+   about 2 GB of a 7 GB peak. So, where nothing after cc needs this
+   process's state (no -E run, no --incremental unit cache, no exit hook),
+   it re-executes itself as `spinel --cc-step ...` with the command and
+   paths, and the new image runs the same cc_native_build and reports the
+   same way: what the frontend built is gone, the pid and the parent's wait
+   are the same. Not on Windows (there exec is a new process and the parent
+   would see this one end early), nor in the emission trace build (every
+   function of the new image is instrumented, and its first one would open
+   the trace again and truncate what the frontend wrote), nor where the
+   executable's own path is unknown; SPINEL_CC_IN_PROCESS=1 keeps the step
+   here. Returns only if the exec did not happen; the build then goes on
+   here as before. */
+static void cleanup_eval_temp(void);
+static void cc_step_handoff(const CliOpts *o, const char *cmd, size_t src_at, size_t src_end,
+                            const char *c_path, int c_is_temp, const char *bin_path) {
+#if defined(_WIN32) || defined(SP_WORK_COUNT) || defined(SP_EMIT_TRACE)
+  (void)o; (void)cmd; (void)src_at; (void)src_end; (void)c_path; (void)c_is_temp; (void)bin_path;
+  return;
+#else
+  if (o->run_mode || inc_flags.on || g_exit_hooks) return;
+  const char *keep = getenv("SPINEL_CC_IN_PROCESS");
+  if (keep && *keep && !sp_streq(keep, "0")) return;
+  char self[4096];
+  self[0] = '\0';
+#if defined(__APPLE__)
+  uint32_t bsz = (uint32_t)sizeof self;
+  if (_NSGetExecutablePath(self, &bsz) != 0) self[0] = '\0';
+#elif defined(__linux__)
+  ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+  if (n > 0) self[n] = '\0'; else self[0] = '\0';
+#endif
+  if (!self[0] || !file_exists(self)) return;
+  /* (one argument each: the kernel's cap on one argument is 128 KB, far
+     past a cc command, which names flags and objects, not sources) */
+  if (strlen(cmd) > 100000) return;
+  char jobs[32], parts[32], wasi[8], g[8], tmp[8], at[32], end[32];
+  snprintf(jobs, sizeof jobs, "%d", o->cc_jobs);
+  snprintf(parts, sizeof parts, "%d", g_split_parts);
+  snprintf(wasi, sizeof wasi, "%d", o->target_wasi ? 1 : 0);
+  snprintf(g, sizeof g, "%d", o->want_g ? 1 : 0);
+  snprintf(tmp, sizeof tmp, "%d", c_is_temp ? 1 : 0);
+  snprintf(at, sizeof at, "%zu", src_at);
+  snprintf(end, sizeof end, "%zu", src_end);
+  char *args[] = { self, "--cc-step", jobs, parts, wasi, g, tmp, at, end,
+                   (char *)c_path, (char *)bin_path, (char *)o->source, (char *)o->cc_cmd,
+                   (char *)cmd, NULL };
+  /* what this image would have done at exit: its buffered output written
+     and its temporary files removed, the extracted signature seed and the
+     -e program (atexit hooks do not survive exec; the reporting ones were
+     ruled out above) */
+  fflush(NULL);
+  rbs_seed_remove();
+  cleanup_eval_temp();
+  if (g_opt_rbs_seed) { free((void *)g_opt_rbs_seed); g_opt_rbs_seed = NULL; }
+  execv(self, args);
+  /* not executed: the step runs here */
+#endif
+}
+
+/* `spinel --cc-step JOBS PARTS WASI G C_IS_TEMP SRC_AT SRC_END C_PATH BIN_PATH
+   SOURCE CC CMD`: the native step cc_step_handoff hands to a fresh image.
+   Internal: only spinel itself writes this command line. */
+static int cc_step_main(int argc, char **argv) {
+  if (argc != 14) {
+    fprintf(stderr, "spinel: --cc-step is internal (spinel runs it for its own native step)\n");
+    return 2;
+  }
+  int jobs = atoi(argv[2]);
+  g_split_parts = atoi(argv[3]);
+  int wasi = atoi(argv[4]), want_g = atoi(argv[5]), c_is_temp = atoi(argv[6]);
+  size_t src_at = (size_t)strtoull(argv[7], NULL, 10), src_end = (size_t)strtoull(argv[8], NULL, 10);
+  const char *c_path = argv[9], *bin_path = argv[10], *source = argv[11], *cc_cmd = argv[12], *cmd = argv[13];
+  double tm_ccall = sp_timing_now();
+  int cc_rc = cc_native_build(cmd, src_at, src_end, c_path, jobs, wasi, want_g, cc_cmd);
+  sp_timing_end(tm_ccall, "cc_total", "");
+  return cc_step_report(cc_rc, source, c_path, c_is_temp, bin_path);
+}
+
 static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_define,
                           const char *cc_width_flag, int target_i386, int target_apple,
                           const char *basename, const char *c_path, int c_is_temp, char *csrc) {
@@ -2069,26 +2177,18 @@ ready_to_link:;
     free(cmd.p);
     return cc_rc;
   }
+  cc_step_handoff(o, cmd.p, cc_src_at, cc_src_end, c_path, c_is_temp, bin_path);
   double tm_ccall = sp_timing_now();
   cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");
   free(cmd.p);
+  if (!o->run_mode) return cc_step_report(cc_rc, o->source, c_path, c_is_temp, bin_path);
   if (cc_rc != 0) {
-    /* Keep the generated C and say where: cc's diagnostic points into that
-       file, and the one build where it is the only thing that can explain the
-       failure was the one build that threw it away (#4096). */
-    fprintf(stderr, "spinel: C compilation failed\n");
-    if (c_is_temp)
-      fprintf(stderr, "spinel: the generated C is kept at %s\n", c_path);
+    cc_step_report(cc_rc, o->source, c_path, c_is_temp, bin_path);
     if (bin_is_temp) remove(bin_path);
     return 1;
   }
   if (c_is_temp) remove(c_path);
-
-  if (!o->run_mode) {
-    fprintf(stderr, "%s -> %s\n", o->source, bin_path);
-    return 0;
-  }
 
   /* ---------- run: hand off to the freshly compiled binary ---------- */
   Str run = {0};
@@ -2120,6 +2220,8 @@ int main(int argc, char **argv) {
     return exec_companion_tool(argv);
   if (argc >= 2 && (sp_streq(argv[1], "run") || sp_streq(argv[1], "irb")))
     return exec_interpreter(argv);
+  if (argc >= 2 && sp_streq(argv[1], "--cc-step"))
+    return cc_step_main(argc, argv);
 
   g_ruby_description = "spinel " SP_RUBY_VERSION " (" SPINEL_RELEASE " revision " SPINEL_BUILD_REV ")";
 

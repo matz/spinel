@@ -7273,9 +7273,7 @@ int class_value_bind_call_target(Compiler *c, int cap, int ci, const char *sym, 
   if (ci < 0 || ci >= c->nclasses || is_builtin_reopen(c->classes[ci].name)) return -1;
   /* (the method `ci.instance_method(sym)` captures where cap, the call that makes the Method, runs) */
   MethodLookup mml = { .def_class = -1 }, hml = { .def_class = -1 };
-  /* (a capture in a block the program keeps and runs later answers an entry or the table's method, and asking its node
-     would only make the entry: the table's method is the answer there) */
-  int mi = call_target(c, cap >= 0 && elab_in_kept_block(c, cap) ? -1 : cap, ci, sym, CT_CAPTURE, &mml);
+  int mi = cplan_instance_target(c, cap, ci, sym, &mml);
   /* (an entry that tells the versions apart at run time is a method these arms have no call of, and no survey asks the
      capture's entry for them: the table's method stands for that class, as the arm has always bound it) */
   if (mml.kind == ML_ENTRY) {

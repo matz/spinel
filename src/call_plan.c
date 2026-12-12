@@ -11797,6 +11797,68 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
+/* Is method mi a method of its class's singleton, as a Method of it names
+   its owner: a class method of the class's own, not a copy (a module's, an
+   inherited one specialized for the class, an extend's), unless taken as an
+   instance method (unbound; a module function is both) */
+static int method_owner_singleton(Compiler *c, int mi, int unbound) {
+  const Scope *m = &c->scopes[mi];
+  return m->is_cmethod && !m->origin_module_ci && !m->is_cmethod_copy && m->class_id >= 0 && !unbound;
+}
+
+/* Method#owner of method mi as node mn makes the Method (-1: none): the
+   class an alias was made in (method_obj_alias_owner), else for a
+   builtin's wrapper that reaches the program's def of the name instead (a
+   reopen's or a prepended module's, cplan_bam_reopen_target) that def's,
+   else what a builtin's or an accessor's wrapper stands for (bam_owner:
+   the builtin's class or module by name in *bname), else the module a
+   copy came from or mi's class; *sg 1 for that class's singleton */
+int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname) {
+  int h = mn >= 0 ? method_obj_alias_owner(c, mn, sg) : -1;
+  *bname = NULL;
+  if (h >= 0) { *sg = *sg && !unbound; return h; }
+  int rd = cplan_bam_reopen_target(c, mi);
+  if (rd >= 0) return cplan_method_owner(c, -1, rd, unbound, sg, bname);
+  const Scope *m = &c->scopes[mi];
+  *sg = 0;
+  if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
+  /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
+  if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
+  *sg = method_owner_singleton(c, mi, unbound);
+  return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
+}
+
+const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc) {
+  if (rt != TY_POLY || argc != 1 || !is_instance_method_name(name)) return NULL;
+  const char *sym = method_sym_arg(c, id);
+  return sym && !an_user_defines_method(c, name) && !poly_recv_class_values(c, id) ? sym : NULL;
+}
+
+int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
+  /* A kept block can run after a redefinition. Asking at its source
+     point would manufacture an entry for the wrong time. */
+  int site = id >= 0 && elab_in_kept_block(c, id) ? -1 : id;
+  return call_target(c, site, cls, sym, CT_CAPTURE, ml);
+}
+
+CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym) {
+  const ClassInfo *ki = &c->classes[cls];
+  if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return (CplanInstanceArm){ .kind = CP_IM_SKIP };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = poly_cls_value_reaches(c, id, cls) ? cplan_instance_target(c, id, cls, sym, &ml) : -1;
+  if (mi < 0 || comp_scope_is_private_helper(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_ABSENT };
+  if (ml.kind == ML_ENTRY) return (CplanInstanceArm){ .kind = CP_IM_ENTRY };
+  int pf = scope_proc_form_of(c, mi);
+  if (pf >= 0) mi = pf;
+  /* A copy from a mixin lives in the class's method table but its
+     UnboundMethod still belongs to the module. Only substitute the
+     run-time Class.new identity for a method owned by this class. */
+  int sg;
+  const char *builtin;
+  int own = ml.def_class == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
+  return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
+}
+
 /* The program class an instance_method capture id (or public_instance_method) asks of: its receiver's, a
    constant's or self's (bare, as a class body's or a class method's); -1 for any other */
 static int cplan_instance_capture_class(Compiler *c, int id) {

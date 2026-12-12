@@ -589,44 +589,13 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
   free(fallback);
 }
 
-/* Is method mi a method of its class's singleton, as a Method of it names
-   its owner: a class method of the class's own, not a copy (a module's, an
-   inherited one specialized for the class, an extend's), unless taken as an
-   instance method (unbound; a module function is both) */
-static int method_owner_singleton(Compiler *c, int mi, int unbound) {
-  const Scope *m = &c->scopes[mi];
-  return m->is_cmethod && !m->origin_module_ci && !m->is_cmethod_copy && m->class_id >= 0 && !unbound;
-}
-
-/* Method#owner of method mi as node mn makes the Method (-1: none): the
-   class an alias was made in (method_obj_alias_owner), else for a
-   builtin's wrapper that reaches the program's def of the name instead (a
-   reopen's or a prepended module's, cplan_bam_reopen_target) that def's,
-   else what a builtin's or an accessor's wrapper stands for (bam_owner:
-   the builtin's class or module by name in *bname), else the module a
-   copy came from or mi's class; *sg 1 for that class's singleton */
-static int method_owner_ci(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname) {
-  int h = mn >= 0 ? method_obj_alias_owner(c, mn, sg) : -1;
-  *bname = NULL;
-  if (h >= 0) { *sg = *sg && !unbound; return h; }
-  int rd = cplan_bam_reopen_target(c, mi);
-  if (rd >= 0) return method_owner_ci(c, -1, rd, unbound, sg, bname);
-  const Scope *m = &c->scopes[mi];
-  *sg = 0;
-  if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
-  /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
-  if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
-  *sg = method_owner_singleton(c, mi, unbound);
-  return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
-}
-
 /* Method#owner of method mi as node mn makes the Method, the class value
-   (method_owner_ci); Object at the top level. A builtin's wrapper whose
+   (cplan_method_owner); Object at the top level. A builtin's wrapper whose
    defining class or module no fact names stamps none, which a read of a
    local refuses (method_recv_owner_unknown). */
 static void emit_method_owner_class(Compiler *c, int mn, int mi, int unbound, Buf *b) {
   const char *bn;
-  int sg, ci = method_owner_ci(c, mn, mi, unbound, &sg, &bn);
+  int sg, ci = cplan_method_owner(c, mn, mi, unbound, &sg, &bn);
   if (ci < 0 && !bn && bam_builtin_sym(c, mi, NULL)) buf_puts(b, "SP_CLASS_NIL");
   else if (bn || ci < 0) emit_builtin_class_value(c, bn ? bn : "Object", b);
   else if (sg) buf_printf(b, "((sp_Class){sp_sclass_id(%d), NULL})", ci);
@@ -646,7 +615,7 @@ static int bm_reopen_skip(void *ud, const char *cls) {
    wrapper's address cannot say that two Methods are one method: this does. */
 static const char *method_builtin_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
   const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
-  if (!sym || method_owner_ci(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
+  if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
   snprintf(buf, n, "%s#%s", bn, builtin_method_canonical(bn, sym));
   return buf;
 }
@@ -1752,7 +1721,7 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
        classes include it (#3662); a class method by its class's singleton;
        an alias by the class it was made in; an accessor's or a builtin's
        wrapper by what it stands for */
-    int osg, ocid = method_owner_ci(c, mn, target, unbound, &osg, &bown);
+    int osg, ocid = cplan_method_owner(c, mn, target, unbound, &osg, &bown);
     const char *ocn = bown ? bown : ocid >= 0 ? (class_ruby_name(c, ocid) ? class_ruby_name(c, ocid)
                                                                      : c->classes[ocid].name) : "Object";
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -3128,12 +3097,11 @@ static MethodObjOp lookup_method_obj_op(const char *s) {
    a builtin class (and for public_instance_method, which no class value takes), and NoMethodError for a value
    that is no class. 0 for a receiver that is not boxed, one the walk bounds (the class-value paths answer it), or
    a name that is not a literal. */
-static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, Buf *b) {
+static int emit_boxed_class_instance_method(Compiler *c, int id, const char *name, int recv, int argc, Buf *b) {
+  if (recv < 0) return 0;
+  const char *sym = cplan_boxed_instance_name(c, id, name, repr_as_ty(c, recv), argc);
+  if (!sym) return 0;
   int pub = sp_streq(name, "public_instance_method");
-  const char *sym = method_sym_arg(c, id);
-  if ((!pub && !sp_streq(name, "instance_method")) || recv < 0 || !sym || comp_ntype(c, recv) != TY_POLY ||
-      an_user_defines_method(c, name) || poly_recv_class_values(c, id))
-    return 0;
   int tv = ++g_tmp, tc = ++g_tmp, tr = ++g_tmp;
   char clv[24]; snprintf(clv, sizeof clv, "_cl%d", tc);
   buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
@@ -3148,28 +3116,25 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
     emit_class_value_key(c, recv, clv, b);
     buf_puts(b, ") {");
     for (int k = 0; k < c->nclasses; k++) {
-      ClassInfo *ki = &c->classes[k];
-      if (is_builtin_reopen(ki->name) || ki->is_singleton_of) continue;
-      MethodLookup ml = { .def_class = -1 };
-      int mi = poly_cls_value_reaches(c, id, k) ? call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, &ml) : -1;
-      if (mi < 0 || comp_scope_is_private_helper(c, mi)) {
+      CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
+      if (arm.kind == CP_IM_SKIP) continue;
+      if (arm.kind == CP_IM_ABSENT) {
         buf_printf(b, " case %d: sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%%s'\", \"",
-                   k, comp_class_is_module(c, ki) ? "module" : "class");
+                   k, comp_class_is_module(c, &c->classes[k]) ? "module" : "class");
         emit_c_escaped(b, sym);
         buf_printf(b, "\", sp_class_val_display(sp_box_class(_cl%d)))); break;", tc);
         continue;
       }
       /* (an entry that tells the versions apart at run time: no one method to bind) */
-      if (ml.kind == ML_ENTRY) {
+      if (arm.kind == CP_IM_ENTRY) {
         buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a method whose version the run picks, on a class held in a variable, is not modeled\"); break;", k, name);
         continue;
       }
-      int pf = scope_proc_form_of(c, mi);
       buf_printf(b, " case %d: _t%d = ", k, tr);
-      emit_unbound_capture(c, id, pf >= 0 ? pf : mi, b);
+      emit_unbound_capture(c, id, arm.mi, b);
       buf_puts(b, ";");
       /* (a class's own method: its owner is the class the value holds, one a Class.new made at run time included) */
-      if (ml.def_class == k) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
+      if (arm.own) buf_printf(b, " _t%d->owner = _cl%d;", tr, tc);
       buf_puts(b, " break;");
     }
     buf_printf(b, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s of the builtin class %%s held in a variable is not modeled\", "
@@ -3220,7 +3185,7 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
 }
 
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
-  if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, b)) return 1;
+  if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, argc, b)) return 1;
   if (capture < 0 && sp_streq(name, "bind") && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */

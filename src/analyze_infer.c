@@ -9155,8 +9155,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       !poly_recv_class_values(c, id))
     { *out = TY_POLY; return 1; }
   /* ...and its UnboundMethod (emit_boxed_class_instance_method), where the walk does not bound the receiver */
-  if (recv >= 0 && rt == TY_POLY && argc == 1 && is_instance_method_name(name) && method_sym_arg(c, id) &&
-      method_obj_target_mi(c, id) < 0 && !an_user_defines_method(c, name) && !poly_recv_class_values(c, id))
+  if (recv >= 0 && cplan_boxed_instance_name(c, id, name, rt, argc) && method_obj_target_mi(c, id) < 0)
     { *out = TY_POLY; return 1; }
   /* const_get(:K) with a literal name resolves to the constant's type (codegen
      emits cst_<K>); a literal name that does not resolve raises NameError at

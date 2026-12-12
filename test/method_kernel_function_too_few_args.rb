@@ -7,10 +7,12 @@ end
 class Inv
   def initialize(r, s) = (@r = r; @s = s)
   def params = @r.method(@s).parameters
+  def run = (@r.method(@s).call rescue "#{$!.class}: #{$!.message}")
 end
 recs = [Rec.new, Kernel]
 names = %w[go select putc]
 p Inv.new(recs[ARGV.size], names[ARGV.size]).params
+%w[select putc].each { |s| p Inv.new(recs[ARGV.size], s).run }
 
 r = [Object.new, 1][ARGV.size]
 q = r.method(:putc)

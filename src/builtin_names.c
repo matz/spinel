@@ -5106,17 +5106,21 @@ const char *allocator_undefined_class_at(int i) {
 /* The count Kernel's private function m expects, as CRuby's ArgumentError words it, where argc is fewer than it
    takes (a send of it on an object whose class has no method of the name); NULL where argc is enough, or for a
    function that raises otherwise (format's "too few arguments") or one this table does not hold. */
+static const struct { const char *name; int min; const char *expected; } kernel_fn_counts[] = {
+  {"spawn", 1, "1+"}, {"exec", 1, "1+"}, {"system", 1, "1+"}, {"load", 1, "1..2"}, {"require", 1, "1"},
+  {"require_relative", 1, "1"}, {"autoload", 2, "2"}, {"select", 1, "1..4"}, {"putc", 1, "1"},
+  {"Integer", 1, "1..2"}, {"Float", 1, "1"}, {"String", 1, "1"}, {"Array", 1, "1"}, {"Hash", 1, "1"},
+  {"Rational", 1, "1..2"}, {"Complex", 1, "1..2"}, {"throw", 1, "1..2"}, {"open", 1, "1..3"},
+  {"trap", 1, "1..2"}, {"test", 2, "2..3"}, {"eval", 1, "1..4"},
+};
 const char *kernel_fn_too_few(const char *m, int argc) {
-  static const struct { const char *name; int min; const char *expected; } rows[] = {
-    {"spawn", 1, "1+"}, {"exec", 1, "1+"}, {"system", 1, "1+"}, {"load", 1, "1..2"}, {"require", 1, "1"},
-    {"require_relative", 1, "1"}, {"autoload", 2, "2"}, {"select", 1, "1..4"}, {"putc", 1, "1"},
-    {"Integer", 1, "1..2"}, {"Float", 1, "1"}, {"String", 1, "1"}, {"Array", 1, "1"}, {"Hash", 1, "1"},
-    {"Rational", 1, "1..2"}, {"Complex", 1, "1..2"}, {"throw", 1, "1..2"}, {"open", 1, "1..3"},
-    {"trap", 1, "1..2"}, {"test", 2, "2..3"}, {"eval", 1, "1..4"},
-  };
-  for (size_t i = 0; m && i < sizeof rows / sizeof rows[0]; i++)
-    if (sp_streq(m, rows[i].name)) return argc < rows[i].min ? rows[i].expected : NULL;
+  for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++)
+    if (sp_streq(m, kernel_fn_counts[i].name)) return argc < kernel_fn_counts[i].min ? kernel_fn_counts[i].expected : NULL;
   return NULL;
+}
+/* The i-th name kernel_fn_too_few holds, NULL past the last */
+const char *kernel_fn_counted_at(int i) {
+  return i >= 0 && (size_t)i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0] ? kernel_fn_counts[i].name : NULL;
 }
 int kernel_private_method(const char *name) {
   return bn_has(name, BN_KERNEL_PRIVATE);

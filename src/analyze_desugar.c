@@ -7886,6 +7886,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  /* (a send's arm that picks the object's own method or Kernel's function already, dsend_kernel_short_guard: Kernel's
+     module object is one of the others) */
+  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
   if (!cvb_recv_kind(nt_kind(nt, recv))) return 0;
   TyKind rty = infer_type(c, recv);
   /* a Class-typed one only for a constant's name written out, a reflection
@@ -11966,6 +11969,45 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
   }
   return guard;
 }
+/* An arm of a send on another receiver than self for Kernel function name, given fewer arguments than the function
+   takes (kernel_fn_too_few): the object's own method where its class has one, `recv.respond_to?(:name) ||
+   recv.is_a?(K) || ...` over the classes of the program that define it (a private def too), Kernel's private
+   function, CRuby's ArgumentError, on every other object. -1 where a top-level def answers the name on every
+   object, or a lookup is unsure. */
+static int dsend_kernel_short_guard(Compiler *c, int id, int recv, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (dsend_self_answers(c, id, -1, name, CT_TOP)) return -1;
+  int guard = -1;
+  for (int d = 0; d < c->nclasses; d++) {
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    int own = call_target(c, id, d, name, CT_OWN, &ml) >= 0;
+    if (ml.unsure) return -1;
+    if (!own || is_builtin_reopen(c->classes[d].name) || c->classes[d].is_singleton_of) continue;
+    const char *dn = c->classes[d].name;
+    int kp = dn ? mm_path_node(nt, id, dn) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, recv, "is_a?", kp) : -1;
+    if (test < 0) return -1;
+    nt_mark_builtin_call(nt, test);
+    if (guard < 0) { guard = test; continue; }
+    int or = nt_new_node(nt, "OrNode");
+    if (or < 0) return -1;
+    nt_node_set_ref(nt, or, "left", guard);
+    nt_node_set_ref(nt, or, "right", test);
+    guard = or;
+  }
+  /* (and an object whose class answers the name publicly, a builtin's own select or putc among them) */
+  int sy = ast_sym(nt, name);
+  nt_node_set_str(nt, sy, "unescaped", name);
+  int rt = fwd_new_call(nt, recv, "respond_to?", sy);
+  if (rt < 0) return -1;
+  nt_mark_builtin_call(nt, rt);
+  if (guard < 0) return rt;
+  int or = nt_new_node(nt, "OrNode");
+  if (or < 0) return -1;
+  nt_node_set_ref(nt, or, "left", rt);
+  nt_node_set_ref(nt, or, "right", guard);
+  return or;
+}
 int object_private_method_name(const char *qm);
 int elab_class_includes_kernel(Compiler *c, int cls);
 static int desugar_dynamic_send_inner(Compiler *c);
@@ -12930,6 +12972,17 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           nt_node_set_int(nt, kc, "kernel_recv", 1);
           nt_mark_builtin_call(nt, kc);
           nt_node_set_str(nt, kc, "send_blind", "1");
+          nt_node_set_ref(nt, call, "dsend_kernel_guard", kg);
+          nt_node_set_ref(nt, call, "dsend_kernel_else", kc);
+        }
+      }
+      /* (on another receiver, a Kernel function given too few arguments: the def where the object's class has one,
+         CRuby's ArgumentError for Kernel's on the others, dsend_kernel_short_guard) */
+      else if (recv >= 0 && !sock_name && !builtin_recv && splat_src < 0 && !rest_variadic && !kpriv &&
+               (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && kernel_fn_too_few(use[k], nrest)) {
+        int kg = dsend_kernel_short_guard(c, id, recv, use[k]);
+        if (kg >= 0) {
+          int kc = cvb_argument_error(c, nrest, kernel_fn_too_few(use[k], nrest));
           nt_node_set_ref(nt, call, "dsend_kernel_guard", kg);
           nt_node_set_ref(nt, call, "dsend_kernel_else", kc);
         }

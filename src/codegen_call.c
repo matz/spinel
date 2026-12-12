@@ -5810,6 +5810,24 @@ static int dsend_arity_missed(const NodeTable *nt, int id, const char *name) {
   return 0;
 }
 
+/* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
+   of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
+   raises CRuby's ArgumentError rather than a NoMethodError for a private method (`obj.__send__(:load)`). Only the
+   functions kernel_fn_too_few holds that the program spells, at the send's count (none with a splat). */
+static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b) {
+  for (int a = 0; a < nargs; a++) {
+    NodeKind ak = nt_kind(c->nt, args[a]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) return;
+  }
+  const char *nm;
+  for (int i = 0; (nm = kernel_fn_counted_at(i)); i++) {
+    const char *exp = kernel_fn_too_few(nm, nargs);
+    if (!exp || !elab_name_spelled(c, nm, -1, 0)) continue;
+    buf_printf(b, "if (_t%d == %d) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); ",
+               t, comp_sym_intern(c, nm), nargs, exp);
+  }
+}
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -6206,6 +6224,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   else if (recv >= 0) {
     buf_puts(b, "{ ");
     if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
+    emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), ", t);
     emit_boxed(c, recv, b);
     buf_printf(b, ")); _r%d = sp_box_nil(); } } _r%d; })", t, t);

@@ -11710,6 +11710,38 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
   return sp_complex_new(rr.v, ri.v, (rr.f ? SP_CPLX_RE_F : 0) | (ri.f ? SP_CPLX_IM_F : 0));
 }
 
+/* See spinel_rt.h. (The bridge roots the object across its method; the
+   answer is read before anything else allocates.) */
+sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
+  sp_RbVal a = sp_box_nil();
+  int soft = mode == 2, r;
+  *had = 0;
+  if (!v.v.p) return sp_rational_new(0, 1);
+  if ((r = sp_obj_conv(v, 8, soft, &a)) != 0) {
+    *had = 1;
+    if (r == 1 && sp_poly_is_rational(a) && a.v.p) return *(sp_Rational *)a.v.p;
+    if (soft) { *had = 2; return sp_rational_new(0, 1); }
+    if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_BIG_RATIONAL)
+      sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    /* (the two-argument form's #to_r answering nil is no conversion, and
+       CRuby then calls no #to_int either) */
+    if (mode == 1 && a.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "not an integer");
+    const char *cn = sp_poly_class_name(v);
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(a)));
+  }
+  /* (a #to_int that raises is no conversion: CRuby calls it protected and
+     raises its own TypeError) */
+  if ((r = sp_obj_conv(v, 0, 1, &a)) != 0) {
+    *had = 1;
+    if (r == 1 && a.tag == SP_TAG_INT) return sp_rational_new(a.v.i, 1);
+    if (soft) { *had = 2; return sp_rational_new(0, 1); }
+    if (r == 1 && a.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    if (mode == 1) sp_raise_cls("TypeError", "not an integer");
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
+  }
+  return sp_rational_new(0, 1);
+}
+
 sp_Rational sp_poly_kernel_rational(sp_RbVal v) {
   if (sp_poly_is_rational(v) && v.v.p) return *(sp_Rational *)v.v.p;
   if (v.tag == SP_TAG_FLT) return sp_float_to_rational(v.v.f);

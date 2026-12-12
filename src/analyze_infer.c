@@ -11134,6 +11134,16 @@ int an_rational_conv_maybe(Compiler *c) {
   return 0;
 }
 
+/* A Kernel#Rational operand of one of the program's classes that is boxed
+   as itself, with its own class id: it converts through its own #to_r or
+   #to_int (sp_kernel_rational_obj, the conversion bridge's rows), and raises
+   CRuby's TypeError where it has neither. An Array, Hash, String, Time or
+   Range subclass instance is boxed as its builtin (arysub_box_id) and is
+   not one. */
+int an_rational_operand_own_conv(Compiler *c, TyKind t) {
+  return ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0;
+}
+
 /* A Kernel#Rational operand of a type that is no number Rational takes: not
    a number, a String, nil or a Time (Time#to_r), such as a Symbol, an Array,
    a Range, true or one of the program's objects, while the program cannot
@@ -11149,12 +11159,15 @@ int an_rational_operand_no_number(Compiler *c, TyKind t) {
 /* Complex(x, exception: false) or Rational(x, exception: false) can answer
    nil: a String x, or a nil, boxed or nullable numeric x beside a keyword
    argument (#3893); a Boolean x, or one that is no number, answers nil under
-   Complex too, and an x that is no number under Rational. */
+   Complex too, and an x that is no number under Rational, as does an
+   object of the program's classes, whose #to_r or #to_int may fail or be
+   missing (an_rational_operand_own_conv). */
 static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char *name, const int *argv) {
   TyKind a0 = infer_type(c, argv[0]);
   if (a0 == TY_STRING) return 1;
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
+  if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);

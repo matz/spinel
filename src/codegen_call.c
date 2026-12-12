@@ -3951,12 +3951,24 @@ void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b) {
   }
   emit_int_recv_named(c, recv, "upto", b);
 }
+/* A Kernel#Rational operand of known type that converts through its own
+   #to_r or #to_int (an_rational_operand_own_conv) */
+static int rat_program_obj(Compiler *c, int node) {
+  return repr_of(c, node).kind != RK_BOXED && an_rational_operand_own_conv(c, repr_as_ty(c, node));
+}
 /* Kernel#Rational's argument: as emit_rat_coerce, but a boxed nil is the
    TypeError Rational(nil) raises rather than the integer 0. */
 static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
   /* a String parses as Rational(String) does, not as its address */
   if (repr_as_ty(c, node) == TY_STRING) {
     buf_puts(b, "sp_str_to_r_strict("); emit_str_expr(c, node, b); buf_puts(b, ")");
+    return;
+  }
+  /* an object of the program's classes converts through its own #to_r or
+     #to_int, as a boxed one does (sp_kernel_rational_obj), where its
+     pointer was read as the integer */
+  if (rat_program_obj(c, node)) {
+    buf_puts(b, "sp_poly_kernel_rational_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
     return;
   }
   if (repr_of(c, node).kind == RK_BOXED) {
@@ -7151,6 +7163,23 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
                       " sp_convert_failed ? sp_box_nil() : sp_box_rational(_t%d); })", tr9, tr9, tr9, tr9);
       return 1;
     }
+    /* Two operands, one of them an object of the program's classes, whose
+       conversion runs its own code: both are taken first, boxed and held,
+       in source order (a conversion may change what the later argument
+       reads), and the runtime's reader (sp_poly_kernel_rational_v) then
+       converts them as CRuby does, a String's text read before an object's
+       #to_r runs, and an operand that is no number raising "not an integer"
+       unless the program may convert it itself (strict, as the branch below). Not beside a Complex of known type, which has its own
+       arm, nor with an exception: keyword. */
+    if (!soft_convert_r && argc == 2 && (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) &&
+        repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
+      int ta = ++g_tmp, tb = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_kernel_rational_v(_t%d, _t%d, 2, %d)%s; })",
+                 tb, boxed ? "" : "sp_poly_kernel_rational(", ta, tb, !an_rational_conv_maybe(c), boxed ? "" : ")");
+      return 1;
+    }
     /* A boxed argument, which may hold a Bignum or a big Rational, answers
        the boxed Rational (infer types the call poly), big when it has to be:
        an sp_Rational cannot hold a Bignum's value. */
@@ -7286,8 +7315,10 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        typed or boxed: the TypeError CRuby raises, where a typed one was cast
        to an integer. Not in a program that may answer to_r or to_int itself
        (an_rational_conv_maybe), which CRuby would call, nor with an exception:
-       keyword. */
-    if (argc == 1 && !soft_convert_r && !an_rational_conv_maybe(c)) {
+       keyword -- but an object of the program's classes takes this path
+       there too, converting through its own #to_r or #to_int first
+       (sp_kernel_rational_obj). */
+    if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||
           (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&
@@ -7297,15 +7328,38 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
     }
+    /* (in such a program: a program's object through its own conversions,
+       any other value as before) */
     if (argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
-      emit_rat_kernel_arg(c, argv[0], b);
+      buf_puts(b, "sp_poly_kernel_rational1_conv("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
+    /* An object of the program's classes with `exception: false`: nil where
+       its conversion fails, raises or is missing, as CRuby answers (the call
+       is typed boxed, conv_arg_can_answer_nil) */
+    if (argc == 1 && soft_convert_r && rat_program_obj(c, argv[0]) && repr_of(c, id).kind == RK_BOXED) {
+      int th = ++g_tmp, tr = ++g_tmp;
+      buf_printf(b, "({ int _t%d = 0; sp_Rational _t%d = sp_kernel_rational_obj(", th, tr);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, ", 2, &_t%d); _t%d == 1 ? sp_box_rational(_t%d) : sp_box_nil(); })", th, th, tr);
       return 1;
     }
     /* Rational(a, b) with a Float or Rational operand: the exact quotient of
        the two values (sp_rational_div raises ZeroDivisionError at b == 0). */
     if (argc == 2 && (repr_as_ty(c, argv[0]) == TY_FLOAT || repr_as_ty(c, argv[1]) == TY_FLOAT ||
                       repr_as_ty(c, argv[0]) == TY_RATIONAL || repr_as_ty(c, argv[1]) == TY_RATIONAL ||
-                      repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY)) {
+                      repr_as_ty(c, argv[0]) == TY_POLY || repr_as_ty(c, argv[1]) == TY_POLY ||
+                      /* (a program's object, through its #to_r or #to_int: emit_rat_kernel_arg) */
+                      rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1]))) {
+      /* (an object's conversion runs its own code: the two in order, the
+         first before the second, which a call's arguments do not promise) */
+      if (rat_program_obj(c, argv[0]) || rat_program_obj(c, argv[1])) {
+        int ta = ++g_tmp, tb = ++g_tmp;
+        buf_printf(b, "({ sp_Rational _t%d = ", ta); emit_rat_kernel_arg(c, argv[0], b);
+        buf_printf(b, "; sp_Rational _t%d = ", tb); emit_rat_kernel_arg(c, argv[1], b);
+        buf_printf(b, "; sp_rational_div(_t%d, _t%d); })", ta, tb);
+        return 1;
+      }
       buf_puts(b, "sp_rational_div(");
       emit_rat_kernel_arg(c, argv[0], b);
       buf_puts(b, ", ");

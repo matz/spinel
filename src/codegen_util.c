@@ -3560,6 +3560,20 @@ void unsupported_feature_collect(Compiler *c, int id, const char *msg) {
   else fprintf(stderr, "spinel: %s\n", msg);
 }
 
+/* A refusal under --defer-refusals whose emitter raises it in place itself (emit_super_unsupported, which runs
+   the call's operands first): reported and counted as unsupported_feature's, without leaving the statement */
+void unsupported_feature_in_place(Compiler *c, int id, const char *msg) {
+  refuse_at(c, id);
+  int ln; const char *file = unsup_pos(c, id, &ln);
+  diag_record(file, ln, msg);
+  /* (a deferral, as defer_rollback counts one: the unit is kept, its statement raising in place) */
+  g_stmt_deferrals++;
+  g_deferred_diags++;
+  refuse_observe(msg);
+  if (ln > 0) fprintf(stderr, "spinel: %s:%d: %s\n", file, ln, msg);
+  else fprintf(stderr, "spinel: %s\n", msg);
+}
+
 /* A NoMethodError text that names a Class.new class `ci`: "<head><class>" as a C
    expression, appended to b. The class prints at run time (its constant may be
    assigned only after the program starts), so the text is built where it is

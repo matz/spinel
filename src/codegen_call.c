@@ -8224,7 +8224,7 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   const NodeTable *nt = c->nt;
   /* (a typed Array or Hash holds nil as NULL where the nil fact says it can
      be nil: a seeded nilable return, an ivar set later) */
-  int ptr = (ty_is_array(t) || ty_is_hash(t)) && repr_of(c, node).may_nil;
+  int ptr = ((ty_is_array(t) || ty_is_hash(t)) && repr_of(c, node).may_nil) || t == TY_METHOD;
   if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING && !ptr) || !cn) return 0;
   NodeKind nk = nt_kind(nt, node);
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;

@@ -4228,7 +4228,9 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
   else if (sp_streq(cn, "Proc"))
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_PROC)", tmp, tmp);
   else if (sp_streq(cn, "Method"))
-    buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_METHOD)", tmp, tmp);
+    buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_METHOD && %s.v.p && !((sp_BoundMethod *)%s.v.p)->unbound)", tmp, tmp, tmp, tmp);
+  else if (sp_streq(cn, "UnboundMethod"))
+    buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_METHOD && %s.v.p && ((sp_BoundMethod *)%s.v.p)->unbound)", tmp, tmp, tmp, tmp);
   else if (sp_streq(cn, "Time"))
     buf_printf(b, "(%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_TIME)", tmp, tmp);
   /* the runtime's OpenStruct (require "ostruct"); without the require the
@@ -5339,6 +5341,11 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       return 1;
     }
     if (emit_io_kind_when(pt, cn2, t, b)) return 1;
+    if (pt == TY_METHOD && (pcls < 0 || class_is_builtin_class_reopen(c, pcls)) &&
+        (sp_streq(cn2, "Method") || sp_streq(cn2, "UnboundMethod"))) {
+      buf_printf(b, "(_t%d && %s_t%d->unbound)", t, sp_streq(cn2, "UnboundMethod") ? "" : "!", t);
+      return 1;
+    }
     int yes = ty_matches_class(c, pt, cn2, pcls, 0);
     int nilcls = sp_streq(cn2, "NilClass") && ty_matches_class(c, TY_NIL, cn2, pcls, 0) == 1;
     /* a scalar subject holding nil (its nil flag) is a NilClass, and is not
@@ -8272,6 +8279,11 @@ static int emit_when_scalar_class(Compiler *c, TyKind pt, const char *cn, int mo
      runtime object told apart by its flag, as is_a? asks it */
   if (pt == TY_ENUMERATOR && builtin_enumerator_flag_field(cn)) {
     buf_printf(b, "(_t%d && _t%d->%s)", t, t, builtin_enumerator_flag_field(cn));
+    return 1;
+  }
+  if (pt == TY_METHOD && (mod < 0 || class_is_builtin_class_reopen(c, mod)) &&
+      (sp_streq(cn, "Method") || sp_streq(cn, "UnboundMethod"))) {
+    buf_printf(b, "(_t%d && %s_t%d->unbound)", t, sp_streq(cn, "UnboundMethod") ? "" : "!", t);
     return 1;
   }
   if (pt != TY_INT && pt != TY_FLOAT && pt != TY_STRING) return 0;

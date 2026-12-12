@@ -7145,7 +7145,7 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
-    if (!n || builtin_class_id(n) == 0) continue;
+    if (!n || (builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
     if (tmc_includes(c, k, mod) != 0) return 1;
   }
   return 0;
@@ -7226,6 +7226,21 @@ int class_is_builtin_class_reopen(Compiler *c, int cid) {
   return qn && is_builtin_class_name(qn);
 }
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
+  if (t == TY_METHOD) {
+    if (mod >= 0 && mod < c->nclasses &&
+        !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod)) {
+      if (exact) return 0;
+      int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
+      int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
+      return m1 == m2 ? m1 : -1;
+    }
+    if (cn && (sp_streq(cn, "Method") || sp_streq(cn, "UnboundMethod"))) return -1;
+    if (exact) return 0;
+    if (is_object_root(cn)) return 1;
+    int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
+    int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
+    return m1 == m2 ? m1 : -1;
+  }
   const char *self_cls = NULL;
   switch (t) {
   case TY_STRING: self_cls = "String"; break;
@@ -7247,7 +7262,6 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   case TY_REGEX: self_cls = "Regexp"; break;
   case TY_MATCHDATA: self_cls = "MatchData"; break;
   case TY_PROC: self_cls = "Proc"; break;
-  case TY_METHOD: self_cls = "Method"; break;
   case TY_RANDOM: self_cls = "Random"; break;
   case TY_IO: self_cls = "IO"; break;
   case TY_OPENSTRUCT: self_cls = "OpenStruct"; break;

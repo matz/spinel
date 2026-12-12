@@ -7389,6 +7389,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       vt = ivt;
       if (*slot == TY_POLY && is_push && push_widens_arrays(nt, id, (TyKind)vt) && !concat_scalar)
         changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)vt);
+      /* ...and so does a splice, a fill or a map! (`@a.map! { |e|
+         F.new(e) }`): the run-time write-back re-lays a typed Array for a
+         single element store, but not for these */
+      if (*slot == TY_POLY && !is_push && is_idx_write && is_splice && !concat_scalar &&
+          push_widens_arrays(nt, id, splice_store_elem(1, (TyKind)vt)))
+        changed |= widen_boxed_ivar_array_sources(c, &ivw_ix, ivar_cls_id, inm, splice_store_elem(1, (TyKind)vt));
       if (*slot == TY_POLY && is_idx_write && !is_push && !is_splice && kt != TY_UNKNOWN && vt != TY_UNKNOWN)
         changed |= widen_boxed_ivar_hash_sources(c, &ivw_ix, ivar_cls_id, inm, (TyKind)kt, (TyKind)vt);
       watch_nm = inm;

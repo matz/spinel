@@ -1031,18 +1031,45 @@ static int brk_iter_returns_self(const char *name) {
 }
 
 /* A receiver safe to evaluate twice (once by the iterator's loop, once as the
-   break wrapper's no-break result): a read with no side effects. A CallNode or
-   anything else falls through, so a side-effecting receiver is not duplicated. */
+   break wrapper's no-break result): one that answers the very same object
+   with no effect when evaluated again -- self, an immediate, a constant
+   (whose parent is one too), or a Range of those. An Array or Hash literal builds a new object each time, so the
+   no-break result would miss what the block did to its elements
+   (`[[1]].each { |a| a[0] = 2; break if c }`), and a part with an effect
+   would run twice (`(p(1)..p(2)).each { break if c }`); the spill below
+   takes those. */
 static int brk_recv_is_pure(Compiler *c, int recv) {
   if (recv < 0) return 0;
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, recv)) {
+    case NK_SelfNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_ConstantReadNode: return 1;
+    case NK_ConstantPathNode: {
+      int parent = nt_ref(nt, recv, "parent");
+      return parent < 0 || brk_recv_is_pure(c, parent);
+    }
+    case NK_RangeNode: {
+      int l = nt_ref(nt, recv, "left"), r = nt_ref(nt, recv, "right");
+      return (l < 0 || brk_recv_is_pure(c, l)) && (r < 0 || brk_recv_is_pure(c, r));
+    }
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, recv, "body"), m = 0;
+      const int *el = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &m) : NULL;
+      return m == 1 && brk_recv_is_pure(c, el[0]);
+    }
+    default: return 0;
+  }
+}
+
+/* A variable read: reading it again has no effect, but the block can rebind
+   the variable (`x.each { x = y; break if c }`), so the no-break result is
+   the value read before the loop. The loop keeps reading the variable
+   itself, which the iteration emitters specialize on. */
+static int brk_recv_is_read(Compiler *c, int recv) {
   NodeKind k = nt_kind(c->nt, recv);
-  if (k == NK_NONE) return 0;
   return nt_is_lvar_or_ivar_read_kind(k) ||
-  k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode ||
-  nt_is_const_ref_kind(k) ||
-  k == NK_SelfNode || k == NK_ArrayNode || k == NK_HashNode ||
-  k == NK_RangeNode || k == NK_IntegerNode || k == NK_FloatNode ||
-  nt_is_str_or_sym_kind(k);
+         k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
 }
 
 /* Unify the value type of every break/next that leaves the spliced body
@@ -22864,14 +22891,17 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
              tS, tS, tS, tS, tS, tS);
   /* An impure self-returning receiver is evaluated ONCE into a rooted temp,
      substituted for the receiver node below (g_argov), and reused as the
-     no-break result -- so `make_arr.each { break }` builds the array once. */
+     no-break result -- so `make_arr.each { break }` builds the array once.
+     A variable read is copied to the temp for the result only. */
   int spill = -1, spilled_argov = 0;
   if (self_ret && !brk_recv_is_pure(c, wrecv)) {
     /* The impure receiver feeds both the call and the no-break result, so it
        MUST be spilled to a temp -- evaluating it twice would double its side
        effects. If the override table is full we cannot substitute it; reject
-       loudly rather than emit a double-evaluating call. */
-    if (g_n_argov >= MAX_ARG_OVERRIDE)
+       loudly rather than emit a double-evaluating call. A variable read is
+       only copied for the result: the call reads the variable as before. */
+    int read_only = brk_recv_is_read(c, wrecv);
+    if (!read_only && g_n_argov >= MAX_ARG_OVERRIDE)
       unsupported(c, id, "break-wrapped iterator with impure receiver (override table full)");
     Buf rb; memset(&rb, 0, sizeof rb);
     emit_expr(c, wrecv, &rb);
@@ -22879,8 +22909,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     /* a receiver with no value of its own (a call that raises: a wrong
        count) runs for its effect into a nil temp; declared as its own
-       type, the temp was void and did not build */
-    if (!c_type_name(normal_ty))
+       type, the temp was void and did not build. An object (a Range
+       subclass) has no c_type_name but a type of its own. */
+    if (!c_type_name(normal_ty) && !ty_is_object(normal_ty))
       buf_printf(g_pre, "sp_RbVal _t%d = ((void)(%s), sp_box_nil());", spill, rb.p ? rb.p : "0");
     else {
       emit_ctype(c, normal_ty, g_pre);
@@ -22889,8 +22920,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     free(rb.p);
     if (needs_root(normal_ty)) { buf_puts(g_pre, " "); emit_gc_root_tmp(c, normal_ty, spill, g_pre); }
     buf_puts(g_pre, "\n");
-    view_bind_temp(wrecv, spill);
-    spilled_argov = 1;
+    if (!read_only) {
+      view_bind_temp(wrecv, spill);
+      spilled_argov = 1;
+    }
   }
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tG, tG);

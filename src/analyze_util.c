@@ -7139,6 +7139,10 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
         if (ss && ss->is_cmethod && ss->class_id >= 0) k = ss->class_id;
         else if (recv < 0) { int cb = self_class_body(c, node); k = cb >= 0 && cb < c->nclasses && c->classes[cb].name ? cb : -1; }
       }
+      /* `@k.instance_method(:m)` on an ivar holding one class: that class's instance method, as `@k.method`
+         takes its class-side one below; the maker tests the slot's class at run time (emit_method_obj_target) */
+      if (k < 0 && recv >= 0 && nt_kind(nt, recv) == NK_InstanceVariableReadNode && infer_type(c, recv) == TY_CLASS)
+        k = class_ivar_static_ci(c, recv);
       goto found;
     }
   }
@@ -7266,6 +7270,19 @@ const char *class_value_instance_method_sym(Compiler *c, int node) {
   if (rt == TY_POLY || (rt == TY_CLASS && class_recv_is_dynamic(c, recv))) return sym;
   int ci = rt == TY_CLASS ? class_recv_static_ci(c, recv) : -1;
   return ci >= 0 && !is_builtin_reopen(c->classes[ci].name) ? sym : NULL;
+}
+
+/* The method `recv.instance_method(:sym)` (call id, its receiver boxed) captures when the receiver holds the Class
+   object of k itself, or -1 where k has no such method or the receiver cannot hold k (emit_boxed_class_instance_method's
+   case for k, and the targets a bind of the capture may meet, bind_call_held_targets). A class or module the value
+   only inherits from, which poly_cls_value_reaches also counts, takes no case: the switch keys on the class the value
+   is. Where the receiver's class facts are bounded they say which Class objects it holds. */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml) {
+  if (k < 0 || k >= c->nclasses || !sym || !poly_cls_value_reaches(c, id, k)) return -1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+  if (cs && !cs->all && k < c->cls_fact_ncls && !cls_set_has(cs, k + c->cls_fact_ncls)) return -1;
+  return call_target(c, elab_in_kept_block(c, id) ? -1 : id, k, sym, CT_CAPTURE, ml);
 }
 
 /* The instance method that class `ci` binds for such a bind_call, or -1 when

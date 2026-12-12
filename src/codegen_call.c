@@ -31806,8 +31806,19 @@ int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
     const char *nm = nt_str(nt, cid, "name");
     if (!nm || (!sp_streq(nm, "instance_method") && !sp_streq(nm, "public_instance_method"))) continue;
     int mi = method_obj_target_mi(c, cid);
-    if (mi < 0) continue;
-    int h = cplan_method_held(c, mi, cid, to);
+    int h = 0;
+    if (mi >= 0) h = cplan_method_held(c, mi, cid, to);
+    else {
+      /* (a boxed receiver's capture, emit_boxed_class_instance_method: the method of each class it may hold) */
+      int recv = nt_ref(nt, cid, "receiver");
+      const char *sym = method_sym_arg(c, cid);
+      if (recv < 0 || !sym || comp_ntype(c, recv) != TY_POLY || !sp_streq(nm, "instance_method")) continue;
+      for (int k = 0; k < c->nclasses && h < (int)(sizeof to / sizeof to[0]); k++) {
+        if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
+        int t = boxed_class_instance_method_target(c, cid, k, sym, NULL);
+        if (t >= 0 && !comp_scope_copied_away(c, t)) to[h++] = t;
+      }
+    }
     for (int i = 0; i < h; i++) {
       int t = to[i];
       if (t < 0 || c->scopes[t].class_id < 0 || c->scopes[t].is_cmethod || c->scopes[t].entry) continue;

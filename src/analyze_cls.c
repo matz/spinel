@@ -4859,13 +4859,22 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   /* a method of the program by the name may be the one this call runs
      (a user `superclass`, an object's own `bind`): its value too */
   { CFByName *b = cf_byname(f, nm);
+    /* (read before cf_bind_block, which can grow the by-name table and move b) */
+    int *rd = b->rd, nrd = argc == 0 ? b->nrd : 0;
     for (int side = 0; side < 2; side++)
       for (int i = 0; i < (side ? b->ncm : b->n); i++) {
         int mi = side ? b->cmi[i] : b->mi[i];
         if (cf_prelude_scope(f, mi)) continue;
         cf_flow(f, f->ret_el[mi], v);
         cf_bind_block(f, mi, blk);
-      } }
+      }
+    /* an attr_reader can answer the call too, with its ivar */
+    for (int i = 0; i < nrd; i++) {
+      int k = rd[i];
+      if (f->c->classes[k].is_native_class) continue;
+      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, nm));
+      cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
+    } }
   int every = cf_every_class(f);
   if (cf_name_in(nm, classes)) { cf_class_reflection_answer(f, v, every); return; }
   if (cf_name_in(nm, reports)) {

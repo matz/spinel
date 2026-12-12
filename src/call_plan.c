@@ -414,6 +414,9 @@ int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
 /* See call_plan.h. */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name) {
   if (cplan_builtin_call(c, id)) return 0;
+  /* an attr_reader is the class's own method too */
+  MethodLookup ml = { .def_class = -1 };
+  if (class_id >= 0 && call_attr_target(c, id, class_id, name, 0, &ml)) return 1;
   return call_target(c, id, class_id, name, 0, NULL) >= 0 || cplan_core_method(c, id, CORE_OBJECT, name) >= 0;
 }
 

@@ -9091,6 +9091,17 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose) {SP_GC_ROO
   return f;
 }
 
+/* File.new(fd [, mode] [, path:, autoclose:]): IO.for_fd's handle, whose
+   #path is the path: given (nil without one), as CRuby's File.new of a
+   descriptor answers -- Tempfile.create(anonymous: true) names its unlinked
+   file "#{tmpdir}/" this way. */
+sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, const char *path) {
+  SP_GC_ROOT_STR(path);
+  sp_File *f = sp_io_for_fd(fd, mode, autoclose);
+  if (f) f->path = path;
+  return f;
+}
+
 /* The readiness family and IO.select both run on select(2), which is what
    CRuby's IO.select is: its exceptfds set is the only portable spelling of
    "priority". poll(2)'s POLLPRI is not -- macOS raises it for ordinary readable

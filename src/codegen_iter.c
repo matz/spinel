@@ -488,7 +488,7 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
       TyKind et = ep ? ep->type : TY_POLY;
       TyKind mt = mp ? mp->type : TY_POLY;
       Buf txt; memset(&txt, 0, sizeof txt); buf_printf(&txt, "lv_%s", rename_local(fwd_encl->pnames[i]));
-      if (mt == TY_POLY && et != TY_POLY) emit_boxed_text(c, et, txt.p, b);
+      if (mt == TY_POLY && et != TY_POLY) emit_boxed_text_h(c, et, ep && repr_of_slot(c, ep).handle, txt.p, b);
       else buf_puts(b, txt.p);
       free(txt.p);
     }
@@ -1121,6 +1121,8 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     emit_indent(b, din);
     if (ro && !co) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), rtag);
     else if (!ro && co) buf_printf(b, "%s(_t%d);\n", oint_of(rt), rtag);
+    else if (rt_h && call_handle_read_as_bytes(c, id))
+      buf_printf(b, "SP_STR_B(_t%d);\n", rtag);
     else buf_printf(b, "_t%d;\n", rtag);
   }
   else {
@@ -1946,7 +1948,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
       buf_printf(b, "(%d < (_t%d ? _t%d->len : 0) ? ", k, t, t);
     }
     if (bt == TY_POLY && !ty_is_untyped(et))
-      emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
+      emit_boxed_text_h(c, et, typed_elem_is_handle(at), eb.p ? eb.p : "0", b);
     /* a nil element (`yield(*[1, nil])`) into a nullable Integer or
        Float is its nil flag, where `.v.i` / `.v.f` read the 0 under the
        nil tag. Such a parameter holds no other kind: an Integer and a
@@ -1996,7 +1998,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     Buf eb; memset(&eb, 0, sizeof eb);
     emit_array_elem_at(at, t, P + oi, &eb);
     buf_printf(b, "(%d < _t%d ? ", oi, t_ot);
-    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_text(c, et, eb.p ? eb.p : "0", b);
+    if (ot == TY_POLY && !ty_is_untyped(et)) emit_boxed_text_h(c, et, typed_elem_is_handle(at), eb.p ? eb.p : "0", b);
     else if (et == TY_POLY && !ty_is_untyped(ot) && slot_is_oint(ol))
       emit_unbox_nilable_text_h(c, ot, oh, eb.p ? eb.p : "", b);
     else if (et == TY_POLY && !ty_is_untyped(ot)) emit_unbox_text_h(c, ot, oh, eb.p ? eb.p : "", b);
@@ -3632,7 +3634,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
       emit_indent(&sw, indent); buf_puts(&sw, "default: {\n");
       if (str_arm) {
         emit_indent(&sw, indent + 1);
-        buf_printf(&sw, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {\n", trecv, trecv);
+        buf_printf(&sw, "if (sp_rbval_is_string(_t%d)) {\n", trecv);
         emit_indent(&sw, indent + 2);
         buf_printf(&sw, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT_STR(_t%d);\n",
                    ts, trecv, name, ts);
@@ -8115,7 +8117,7 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   emit_indent(b, indent + 1);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
   emit_indent(b, indent + 1);
-  buf_printf(b, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {\n", tr, tr);
+  buf_printf(b, "if (sp_rbval_is_string(_t%d)) {\n", tr);
   emit_indent(b, indent + 2);
   buf_printf(b, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT_STR(_t%d);\n", ts, tr, name, ts);
   buf_puts(b, ab.p);

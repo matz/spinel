@@ -1,0 +1,15 @@
+"plain text"
+"あ&lt;hello &amp; &#39;world&#39; &quot;!&quot;&gt;い"
+"plain text"
+"あ<hello & 'world' \"!\"'>い"
+"A"
+"A"
+"a"
+"あ"
+"あ😀"
+"ああい"
+"&#000&"
+"&#999999999; &unknown; & &#; &#x; a & b"
+[0]
+false
+false

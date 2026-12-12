@@ -543,6 +543,9 @@ HOST = $(BUILD)/host
 # App.main), it takes no script and calls that entry with ARGV.
 HOST_NAME = fluxpinel
 KERNEL_MAIN =
+# With KERNEL_PROGRAM=1, the kernel is the whole program: the binary takes no
+# script and calls no entry, and the top level of the kernel runs with ARGV.
+KERNEL_PROGRAM =
 KERNEL_OVERFLOW = $(shell echo $(HOST_INT_OVERFLOW) | tr A-Z a-z)
 # KERNEL_FLAGS: more flags of spinel for the kernel, such as the ones that
 # `spin flags` prints for a spin project (-I DIR --rbs DIR). HOST_LIBS: more
@@ -559,7 +562,7 @@ KERNEL_EXT_CLASS = all
 # changes, so a new value makes the step again: kernel.args for the
 # kernel C, link.args for the link.
 KERNEL_ARGS = $(KERNEL) $(KERNEL_ENTRIES) $(KERNEL_FLAGS) $(KERNEL_OVERFLOW) $(KERNEL_EXT_CLASS)
-LINK_ARGS = $(KERNEL_MAIN) $(HOST_LIBS)
+LINK_ARGS = $(KERNEL_MAIN) $(KERNEL_PROGRAM) $(HOST_LIBS)
 
 $(HOST)/kernel.args: FORCE
 	@mkdir -p $(HOST)
@@ -608,6 +611,7 @@ $(HOST)/$(HOST_NAME): src/*.c src/*.h $(HOST)/kernel.c $(HOST)/entries.c $(HOST)
               $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) \
               $(HOST)/link.args $(HOST)/kernel.libs $(HOST)/embed_mode $(EMBED_INC) $(PRISM_LIB)
 	$(CC) $(HOST_CFLAGS) -I$(HOST) -DFX_KERNEL=fx_kernel_init $(if $(KERNEL_MAIN),'-DFX_KERNEL_MAIN="$(KERNEL_MAIN)"') \
+	  $(if $(KERNEL_PROGRAM),'-DFX_KERNEL_MAIN=""' -DFX_KERNEL_PROGRAM) \
 	  -include src/kernel_prelude.h -include $(HOST)/kernel.c \
 	  -include $(HOST)/entries.c -include $(HOST)/ivars.c $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
 	  $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) $(LIBS) $(HOST_LIBS) $$(cat $(HOST)/kernel.libs)
@@ -623,6 +627,9 @@ test-host: $(HOST)/fluxpinel
 	$(MAKE) host HOST=$(BUILD)/host_bare KERNEL=test/kernel/bare.rb
 	ruby test/run.rb --require kernel/fluxpinel_cruby.rb --require test/kernel/bare.rb \
 	  $(BUILD)/host_bare/fluxpinel test/host_bare
+	# a kernel that is the whole program
+	$(MAKE) host HOST=$(BUILD)/host_program KERNEL=test/kernel/program.rb KERNEL_PROGRAM=1
+	ruby test/program.rb $(BUILD)/host_program/fluxpinel test/kernel/program.rb
 
 # The tests on a build with the libraries in the binary (EMBED=1), in a
 # build directory of its own. The paths of the libraries in that binary

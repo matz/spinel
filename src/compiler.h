@@ -726,13 +726,6 @@ typedef struct {
   int bvi_epoch, bvi_depth;
   unsigned char bvi_state;
 
-  /* Compile-time `define_method` unrolling: a method synthesized from
-     `[lits].each { |v| define_method("m_#{v}") { body } }`. Within this
-     method's body a read of `dm_subst_name` is the literal at node
-     `dm_subst_node` (the loop value for this unrolled instance). */
-  char *dm_subst_name;
-  int dm_subst_node;
-
   /* A define_method or define_singleton_method block in a def's body that reads or writes that def's locals
      (scope_env_link): the def's scope index + 1 (0 for none), and the names of those locals (the strings are the
      nodes'). A lookup of one of them in this scope answers the def's own LocalVar (scope_local), which is a heap
@@ -1481,6 +1474,7 @@ typedef struct {
   struct AttrCallIndex *attr_call_ix;   /* per writer name, its calls by the classes the class facts say their receiver may hold (analyze_pass.c, attr_writer_calls), made on first ask */
   struct IvarWalkMemo *ivar_walk_memo;   /* per class ivar, the source walk's answers from a read, kept while no fact moves (analyze_pass.c, ivar_src_walk), made on first ask */
   struct SlotWriteIndex *slot_write_index;   /* each named slot's writes, by family and name (analyze_pass.c, slot_writes_each), made on first ask */
+  struct ContainerMemo *container_memo;   /* container_literals' answers, kept while what they rest on stands (analyze_pass.c, container_kept), made on first ask */
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
@@ -1885,6 +1879,9 @@ typedef struct {
   int uses_blk_conv;
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
+  /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
+     #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
+  int uses_rat_conv;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;
@@ -3229,6 +3226,7 @@ void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the buil
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
+void container_memo_free(Compiler *c);   /* analyze_pass.c: container_literals' kept answers */
 void slot_write_index_free(Compiler *c);   /* analyze_pass.c: each named slot's writes */
 void cplan_memo_free(Compiler *c);   /* call_plan.c: the plans kept per node and the storage the plans handed out point into */
 /* Is class k one the fact bounds: a class the program defines, whose

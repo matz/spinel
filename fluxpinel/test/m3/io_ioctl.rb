@@ -3,6 +3,7 @@
 # descriptor does not take.
 require "pty"
 require "io/console"
+require "socket"
 darwin = RUBY_PLATFORM.include?("darwin")
 tiocgwinsz = darwin ? 0x40087468 : 0x5413
 tiocsctty = darwin ? 0x20007461 : 0x540E
@@ -49,4 +50,20 @@ begin
   STDIN.ioctl("x")
 rescue TypeError => e
   puts e.message
+end
+
+# FIONBIO clearing O_NONBLOCK on a full socket (directly and via a dup):
+# write_nonblock still returns :wait_writable without blocking.
+fionbio = RUBY_PLATFORM.include?("linux") ? 0x5421 : 0x8004667e
+[false, true].each do |via_dup|
+  a, b = UNIXSocket.pair
+  d = via_dup ? b.dup : b
+  loop { break if b.write_nonblock("x" * 8192, exception: false) == :wait_writable }
+  rc = d.ioctl(fionbio, [0].pack("i"))
+  t = Thread.new { b.write_nonblock("x", exception: false) }
+  res = t.join(5) ? t.value : :timed_out
+  p [via_dup, rc, res]
+  d.close if via_dup
+  a.close
+  b.close
 end

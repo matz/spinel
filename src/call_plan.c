@@ -414,6 +414,9 @@ int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
 /* See call_plan.h. */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name) {
   if (cplan_builtin_call(c, id)) return 0;
+  /* an attr_reader is the class's own method too */
+  MethodLookup ml = { .def_class = -1 };
+  if (class_id >= 0 && call_attr_target(c, id, class_id, name, 0, &ml)) return 1;
   return call_target(c, id, class_id, name, 0, NULL) >= 0 || cplan_core_method(c, id, CORE_OBJECT, name) >= 0;
 }
 
@@ -445,6 +448,7 @@ static int cplan_reopen_class(TyKind rt) {
   case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
+  case TY_MATCHDATA:
     return core_of_type(rt);
   /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
   case TY_STR_RANGE: case TY_FLOAT_RANGE:
@@ -2737,7 +2741,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     }
   }
   int rc = cplan_reopen_class(rt);
-  if (rc >= 0) {
+  if (rc >= 0 && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt)) {
     int ci = comp_core_class(c, rc);
     int mi = ci >= 0 ? call_target(c, id, ci, rname, 0, NULL) : -1;
     /* (a String reopening's yielding method of a name,
@@ -2769,7 +2773,8 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   /* (not a String, Integer or Float that may be nil, where NilClass has the
      name too: the boxed dispatch, cplan_poly_sub, picks by the value) */
   /* (a singleton accessor of a class answers its name ahead of the top level's def: it is no scope) */
-  if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) && !cplan_nil_scalar_reach(c, id))
+  if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) &&
+      !cplan_nil_scalar_reach(c, id) && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt))
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
 }
 
@@ -10282,8 +10287,11 @@ CvCtor cplan_cv_ctor(Compiler *c, int id) {
   if (!c->has_arysub && !c->has_record && !is_aref_name(nt_str(c->nt, id, "name"))) return CVC_NONE;
   int recv = nt_ref(c->nt, id, "receiver");
   /* a `[]` on any other type than a Class is an index: the cheap answer for
-     most `[]`, ahead of the shape's receiver walks */
-  if (recv < 0 || (is_aref_name(nt_str(c->nt, id, "name")) && infer_type(c, recv) != TY_CLASS)) return CVC_NONE;
+     most `[]`, ahead of the shape's receiver walks. Once types are sealed
+     read the current view (comp_ntype) rather than re-inferring, which would
+     overwrite an active view_push on recv (e.g. emit_call_reboxed). */
+  if (recv < 0 || (is_aref_name(nt_str(c->nt, id, "name")) &&
+                   (c->repr_sealed ? comp_ntype(c, recv) : infer_type(c, recv)) != TY_CLASS)) return CVC_NONE;
   CvCtor f = cplan_cv_ctor_shape(c, id);
   if (f == CVC_NONE) return f;
   /* a constant holds a class value where its slot is typed one
@@ -12050,7 +12058,7 @@ static int ancestry_mixins_tell(Compiler *c, int k) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, k, &nmx);
   for (int i = 0; i < nmx; i++)
-    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied) &&
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && elab_mixin_anc_late(c, k, &mx[i]) &&
         (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))) return 0;
   return 1;
 }
@@ -12371,7 +12379,7 @@ int cplan_bare_default_nameerror(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int bare_self_of_class(int k) { return BARE_SELF_CLASS0 - k; }
-static int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
+int bare_self_class_side(int self) { return self <= BARE_SELF_CLASS0 ? BARE_SELF_CLASS0 - self : -1; }
 int cplan_bare_site(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   /* (a call the compiler made for a builtin, builtin_only, reaches no method of self's: Kernel's row takes it) */
@@ -13830,7 +13838,7 @@ int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) 
     if (call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     return rt == TY_NIL || !an_user_defines_method(c, name) || (recv >= 0 && an_builtin_reading(recv)) ||
-           (g_poly_builtin_arm && g_pd_skip == id);
+           (view_builtin_arm_call(id));
   }
   return !an_user_defines_method(c, name);
 }
@@ -13971,7 +13979,7 @@ static const BuiltinOp *cplan_builtin_handle_row_ex(Compiler *c, int id, int fre
   const BuiltinOp *op = rt == TY_POLY ? cplan_boxed_fallback_row(c, id, name, TY_STRING, NULL)
                                       : cplan_builtin_op_row(c, id, rt, name, 0, NULL);
   if (!cplan_handle_emitter(op)) return NULL;
-  if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (g_poly_builtin_arm && g_pd_skip == id)) return op;
+  if (cplan_pinned_builtin(c, id) || cplan_builtin_call(c, id) || (view_builtin_arm_call(id))) return op;
   if (rt == TY_POLY && (an_user_defines_or_reads(c, name) || ostruct_member_read(c, id, rt))) return NULL;
   return (fresh ? cplan_user_fresh(c, id) : cplan_user(c, id)).dispatch == CP_NONE ? op : NULL;
 }
@@ -14690,11 +14698,15 @@ static int ct_mixed_new_entries(Compiler *c, int id, int *out) {
    or a super's that reaches the builtin one (ct_super_new_initializers);
    -2 for any other call, whose entries are its targets. */
 static int ct_new_entries(Compiler *c, int id, int *out) {
-  if (id < 0 || id >= c->node_cap) return -2;
-  NodeKind k = nt_kind(c->nt, id);
-  if (nt_is_super_kind(k)) return ct_super_new_initializers(c, id, out);
-  if (k != NK_CallNode || !is_new_name(nt_str(c->nt, id, "name"))) return -2;
+  if (!cplan_entries_typed(c, id)) return -2;
+  if (nt_is_super_kind(nt_kind(c->nt, id))) return ct_super_new_initializers(c, id, out);
   return cplan_user_fresh(c, id).dispatch != CP_NONE ? ct_mixed_new_entries(c, id, out) : ct_new_initializers(c, id, out);
+}
+/* See call_plan.h. */
+int cplan_entries_typed(Compiler *c, int id) {
+  if (id < 0 || id >= c->node_cap) return 0;
+  NodeKind k = nt_kind(c->nt, id);
+  return nt_is_super_kind(k) || (k == NK_CallNode && is_new_name(nt_str(c->nt, id, "name")));
 }
 
 int cplan_entries(Compiler *c, int id, int *out, int cap) {
@@ -18767,6 +18779,24 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   return k < 0 || call_target(c, id, k, name, 0, NULL) < 0;
 }
 
+int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || cplan_builtin_call(c, id)) return 0;
+  if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || rt != TY_MATCHDATA) return 0;
+  int mci = comp_core_class(c, CORE_MATCHDATA);
+  if (mci < 0) return 0;
+  int mi = call_target(c, id, mci, name, 0, NULL);
+  if (mi < 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) mi = call_target(c, id, mci, "==", 0, NULL);
+  return mi >= 0 && !cplan_reopen_runs_builtin(c, id, mi);
+}
+int cplan_matchdata_reopen_boxed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
+  return cplan_matchdata_reopen_boxed_rt(c, id, cplan_call_name(nt, id), recv, comp_ntype(c, recv));
+}
+
 /* See call_plan.h. */
 int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
@@ -18830,7 +18860,7 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
   if (!name || recv < 0) return cpoly_keep(c, sp);
-  if (cplan_nil_scalar_reach(c, id) || cplan_subclass_vis_differs(c, id)) {
+  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id)) {
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
     return cpoly_keep(c, sp);
   }
@@ -19269,6 +19299,7 @@ static int send_kernel_builtin_cls(Compiler *c, int id, const char *cls, const c
 
 /* See call_plan.h. */
 int g_kernel_send_arm = -1;
+int g_kernel_send_default = -1;
 
 /* cplan_send_kernel_fn's, and with nilq set, cplan_send_kernel_nil's: a call that re-enters the dispatch over the
    receiver's subclasses answers too, whose default arm takes nil (a box of nil is no arm's class) */
@@ -19290,7 +19321,7 @@ static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   /* (the default arm of the dispatch on the receiver's class, the builtin reading of the call, which views the
      receiver boxed where it emits: the receivers no class's method of the name takes, of that class or a class below
      it; not an arm that pins it to a builtin's face) */
-  int dflt = an_builtin_reading(recv) || (g_poly_builtin_arm && g_pd_skip == id);
+  int dflt = an_builtin_reading(recv) || (view_builtin_arm_call(id));
   TyKind rt = comp_ntype(c, recv);
   if (dflt && rt == TY_POLY) rt = cg_natural_type(c, recv);
   if (!bop_kernel_fn(name, argc, 0, -1)) return 0;
@@ -19354,6 +19385,27 @@ static int recv_may_lack_kernel(Compiler *c, int recv, const char *nm) {
   return 0;
 }
 /* See call_plan.h. */
+int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((class_is_blank_slate(c, k) || cplan_undefined(c, k, 0, name)) && !cls_fact_excludes(c, recv, k)) {
+      if (n == cap) return -1;
+      out[n++] = k;
+    }
+  /* (a BasicObject made directly is no class of the program's: unknown) */
+  if (recv_may_lack_kernel(c, recv, name) && n == 0) return -1;
+  int nb = 0;
+  const int *ids = nt_nodes_of_kind(c->nt, NK_ConstantReadNode, &nb);
+  for (int i = 0; i < nb; i++) {
+    if (!is_basic_object_name(nt_str(c->nt, ids[i], "name"))) continue;
+    int is_super = 0, nc = 0;
+    const int *cls = nt_nodes_of_kind(c->nt, NK_ClassNode, &nc);
+    for (int q = 0; q < nc && !is_super; q++) is_super = nt_ref(c->nt, cls[q], "superclass") == ids[i];
+    if (!is_super) return -1;
+  }
+  return n;
+}
+/* See call_plan.h. */
 int cplan_send_kernel_io_split(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
@@ -19369,7 +19421,14 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
   int io = comp_builtin_class_named(c, "IO");
   for (int k = 0; io >= 0 && k < c->nclasses; k++)
     if (k != io && is_descendant(c, k, io)) return 0;
-  return !an_user_defines_method(c, name) && !recv_may_lack_kernel(c, recv, name) &&
+  /* (a class of the program's own method of the name takes the receivers it answers, except in a dispatch's
+     default arm, which they have arms of their own ahead of: `t.__send__(:puts, *a)` beside a class's own puts
+     raised NoMethodError for every other receiver, where CRuby's send runs Kernel's) */
+  /* (a receiver that may lack Kernel's, a blank slate, takes the split too where those classes are known: the arm
+     raises for their instances, cplan_kernel_lacking_classes) */
+  int lack[16];
+  return (g_kernel_send_default == id || !an_user_defines_method(c, name)) &&
+         cplan_kernel_lacking_classes(c, recv, name, lack, 16) >= 0 &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
 
@@ -23377,7 +23436,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       if (comp_class_is_module(c, &c->classes[k])) continue;
       const char *kn = c->classes[k].name;
       int breopen = kn && is_builtin_reopen(kn);
-      if (breopen && !is_range_or_time_class(kn) && !(is_string_class_name(kn) && sp_streq(op, "<<"))) continue;
+      if (breopen && !is_range_or_time_class(kn) && !sp_streq(kn, "MatchData") && !(is_string_class_name(kn) && sp_streq(op, "<<"))) continue;
       int nv = hook_versions(c, k, op, vs, VER_MAX_ARMS);
       if (nv < 1) continue;
       int ns = elab_instance_span(c, k, op, ds, VER_MAX_ARMS);

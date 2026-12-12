@@ -1,0 +1,18 @@
+args made
+#<struct Point x=8>
+args made
+kw made
+#<struct Point x=8>
+args made
+kw made
+#<struct Point x=7>
+args made
+7
+4
+["Point", "Plain"]
+get_block a 1
+#<struct Point x=[1, :a]>
+get_block inner 2
+get_block outer 3
+#<struct Point x=[#<struct Point x=[2, :inner]>, :outer]>
+3

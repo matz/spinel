@@ -18,7 +18,8 @@
 #   piece stays for the next pieces, and `_` holds the last value. An exit
 #   in a piece closes the session, and feed answers nil from then on.
 #
-# Call them from an entry: Fluxpinel starts after the top level of the kernel.
+# Fluxpinel starts after the top level of the kernel, or at the first of
+# these calls when the top level or a class body of the kernel makes it.
 # Under CRuby, fluxpinel_cruby.rb gives the same functions.
 
 module Fluxpinel

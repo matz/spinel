@@ -1,0 +1,15 @@
+"rect {w: 2, h: 3}"
+"rect {}"
+"none"
+"any {type: :none, x: 1}"
+"pt 1 {y: 2, z: 3}"
+"any {\"s\" => 1}"
+"arr [2, 3]"
+"find [4, 5]"
+"int"
+[{w: 1}, 5]
+{type: :rect, w: 1}
+nil
+"rect {w: 4}"
+[:a, {b: 1}]
+[:c, {}]

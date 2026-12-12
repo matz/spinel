@@ -826,6 +826,10 @@ int elab_mixin_certain_kernel(Compiler *c, int ref);
 /* Does mixin m run only under a condition: its statement's (elab_point_may), or its own inside the statement (LrMixin.may)? */
 int elab_mixin_may(Compiler *c, const LrMixin *m);
 int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one that decides, or in a reopening that may run after an object of the class exists */
+/* Can the ancestors of class cls be asked before mixin m has run: one under a condition, or an include or prepend in a
+   body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
+   run ahead of with no object of cls */
+int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
 /* Does the lookup of instance method nm on cls, from node, meet an include or prepend that may not run where its
    statement does (LrMixin.may: behind a part of its statement that may raise first) in a module that cls or a
    superclass mixes in, whose module brings nm, ahead of a def of the class that surely ran (lr_class_def_sure)? (One

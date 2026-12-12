@@ -1,0 +1,20 @@
+:hit
+:miss
+:nil_hit
+[true, false, true, false]
+[false, true, false, true, false, true]
+[false, true]
+[:hit, :miss, :hit, :miss, :hit, :miss, :hit, :miss, :miss, :miss, :hit]
+:stmt_str_hit
+:stmt_arr_hit
+:stmt_hsh_hit
+:stmt_nil_str_miss
+:stmt_nil_arr_miss
+:stmt_nil_hsh_miss
+:stmt_nil_nil_hit
+NIL_INSP
+NIL_INSP
+[:after_nil, 0]
+["a", "a"]
+["a", "a"]
+[:after_md, 2]

@@ -4,7 +4,7 @@
 [:cross_eq, true, true, true]
 [:sparse_str_eq, true, 2]
 [:sparse_str_neq, false]
-[:nan_eq, false, false, false]
+[:nan_eq, true, true, true]
 [:cyclic_sym, true, true, false]
 [:cyclic_mix, true, true]
 [:mut_clear_a, true, 0, [:a]]

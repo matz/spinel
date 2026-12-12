@@ -683,6 +683,9 @@ static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out);
 static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
+/* main.c */
+static void fx_start(void);
+
 /* host.c */
 static void fx_host_init(void);
 static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv);
@@ -863,6 +866,10 @@ static const FxMethod *fx_frame_method(const FxFrame *f);
 static void fx_marshal_init(void);
 static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_marshal_responds(const char *name);
+/* The role of a source at its run (load.c). A source of the API
+   (Fluxpinel.eval, host.c) has the frame of a main program, but it is not
+   the main program: it can run before that one. */
+enum { FX_RUN_REQUIRED, FX_RUN_MAIN, FX_RUN_API };
 static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
 /* hash.c */

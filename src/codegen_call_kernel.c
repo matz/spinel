@@ -777,7 +777,7 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
       int tf = ++g_tmp, tn = ++g_tmp;
       buf_printf(b, "({ double _t%d = ", tf); emit_float_expr(c, av[0], b);
       buf_printf(b, "; if (!isfinite(_t%d)) sp_raise_cls(\"FloatDomainError\","
-                    " isnan(_t%d) ? \"NaN\" : \"Infinity\");", tf, tf);
+                    " isnan(_t%d) ? \"NaN\" : _t%d < 0 ? \"-Infinity\" : \"Infinity\");", tf, tf, tf);
       buf_printf(b, " sp_int _t%d = (sp_int)_t%d; if (_t%d < 0) _t%d = -_t%d;"
                     " _t%d > 0 ? sp_box_int(sp_krand_below(_t%d))"
                     " : sp_box_float(sp_krand_float()); })",
@@ -987,13 +987,14 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
   }
 }
 
-/* Kernel#select, #gets and #readline (BOPE_KERNEL_INPUT) */
+/* Kernel#select, #gets, #readline and #readlines (BOPE_KERNEL_INPUT) */
 int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
-  enum { KIN_NONE = 0, KIN_SELECT, KIN_GETS, KIN_READLINE };
+  enum { KIN_NONE = 0, KIN_SELECT, KIN_GETS, KIN_READLINE, KIN_READLINES };
   static const KernelOpRow k_input_ops[] = {
-    {"select",   KIN_SELECT},
-    {"gets",     KIN_GETS},
-    {"readline", KIN_READLINE},
+    {"select",    KIN_SELECT},
+    {"gets",      KIN_GETS},
+    {"readline",  KIN_READLINE},
+    {"readlines", KIN_READLINES},
   };
   int id = x->id, recv = x->recv, argc = x->argc;
   const char *name = x->name;
@@ -1006,6 +1007,12 @@ int emit_op_kernel_input(Compiler *c, const BopCtx *x, Buf *b) {
     return recv < 0 ? emit_io_select(c, argc, argv, b) : 0;
 
   if (!kernel_fn_reaches(c, id, recv, name)) return 0;
+  /* Kernel#readlines is ARGF.readlines: every line left, under the
+     separator, limit and chomp: it is given */
+  if (op == KIN_READLINES) {
+    if (!emit_argf_line_args(c, name, argc, argv, b)) buf_puts(b, "sp_argf_readlines()");
+    return 1;
+  }
   /* Kernel#gets reads the next line of ARGF, as `ARGF.gets` does; nil at
      end of input. Only the bare form (a separator, limit or `chomp:`
      would be dropped here), and only in the programs comp_bare_gets_is_argf
@@ -1732,11 +1739,11 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     if (nt_kind(nt, argv[0]) != NK_SplatNode &&
         repr_of(c, argv[0]).as_ty == TY_STRING &&
         (recv < 0 ? !cplan_has_method(c, id, -1, name, CT_INCLUDED)
-                  : an_kernel_backtick_recv(c, id, recv, 0, g_poly_builtin_arm && g_pd_skip == id))) {
+                  : an_kernel_backtick_recv(c, id, recv, 0, view_builtin_arm_call(id)))) {
       /* self in the default can be a BasicObject subclass's instance, which
          has no Kernel#`: it raises, as CRuby does */
       Buf gb; memset(&gb, 0, sizeof gb);
-      if (recv >= 0 && g_poly_builtin_arm && g_pd_skip == id) {
+      if (recv >= 0 && view_builtin_arm_call(id)) {
         Buf rb; memset(&rb, 0, sizeof rb);
         emit_expr(c, recv, &rb);
         const char *rv = rb.p ? rb.p : "sp_box_nil()";
@@ -2339,7 +2346,7 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else
           /* no default: CRuby raises KeyError naming the key. Route it through
              sp_raise_key_not_found so the key is staged for #key (#3027). */
-          buf_printf(b, "(sp_raise_key_not_found(SP_STR_BOX(_t%d)), %s)", tky,
+          buf_printf(b, "(sp_raise_key_not_found(sp_box_str_new(_t%d)), %s)", tky,
                      fhandle ? "(sp_String *)0" : fpoly ? "sp_box_nil()" : "(const char *)0");
         buf_printf(b, "; _t%d; })", tv);
         return 1;

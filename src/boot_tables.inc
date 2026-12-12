@@ -32,6 +32,9 @@ static const char *const sp_gen_boot_builtins_gem[] = {
 static const char *const sp_gen_boot_builtins_integer[] = {
   "m:bit_length", "m:ceildiv", "m:digits", "m:fdiv", "m:gcd", "m:gcdlcm", "m:lcm", "m:remainder"
 };
+static const char *const sp_gen_boot_builtins_io_pipe[] = {
+  "l:__sp_pipe"
+};
 static const char *const sp_gen_boot_builtins_io_popen[] = {
   "l:__sp_popen"
 };
@@ -89,6 +92,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },
+  { "builtins/io_pipe", sp_gen_boot_builtins_io_pipe, 1 },
   { "builtins/io_popen", sp_gen_boot_builtins_io_popen, 1 },
   { "builtins/monitor", sp_gen_boot_builtins_monitor, 1 },
   { "builtins/monitor_mixin", sp_gen_boot_builtins_monitor_mixin, 1 },

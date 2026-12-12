@@ -1543,7 +1543,6 @@ CgEmitState g_cg = {
     .emitting_class_id = -1,
     .class_body_id = -1,
     .ie_class_id = -1,
-    .dm_subst_node = -1,
     .inline_recv_class = -1,
   },
   .loop = {
@@ -1601,13 +1600,6 @@ CgEmitState g_cg = {
 /* When set, emit_inline_call_x binds self from this pre-hoisted expression
    instead of re-emitting the receiver node -- used by the poly-receiver block
    dispatch to bind self to a per-arm cast of the boxed receiver (#2448). */
-
-int substituted_local_node(const NodeTable *nt, int node) {
-  if (!g_dm_subst_name || g_dm_subst_node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode)
-    return -1;
-  const char *name = nt_str(nt, node, "name");
-  return name && sp_streq(name, g_dm_subst_name) ? g_dm_subst_node : -1;
-}
 
 int emit_self_class_body(Compiler *c, int id) {
   if (g_class_body_id < 0 || g_ie_class_id >= 0 || g_ie_nil_ivars || g_ie_rself_on) return -1;
@@ -3166,10 +3158,9 @@ int emit_strbuf_read_ref(Compiler *c, int recv, Buf *b) {
   free(sref.p);
   return 1;
 }
-/* A String is a const char * value, so a String mutator (`<<`, the bang
-   methods, replace/insert/...) is lowered to a reassignment of its receiver:
-   `s = sp_str_append_grow(s, x)`. That needs a receiver whose C form is an
-   lvalue holding the string: a local or ivar, and equally a global, a class
+/* A non-handle String receiver (e.g. a poly-face shadow copy) for a String
+   mutator (bang methods, replace/insert/...) needs an lvalue holding the
+   string: a local or ivar, and equally a global, a class
    variable or a constant (gv_X, cvar_C_X, cst_X). A constant qualifies when
    its read is the plain slot -- the Class.new-guarded read is a conditional
    expression, not an lvalue, and a `klass::NAME` path whose owner is a run-time
@@ -4453,7 +4444,7 @@ void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind s
     RCCT(CF_FIT);
     return;
   case CF_BOX:
-    emit_boxed_text(c, from, text, b);
+    emit_boxed_text_h(c, from, from_h, text, b);
     RCCT(CF_BOX); return;
   case CF_NIL_SENT:
     /* A value with no C type of its own -- a call that answers nothing, a
@@ -4535,8 +4526,9 @@ void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
    the handle), so the text goes through the face macro of the declared
    type; anything else is the node as it is. */
 void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b) {
-  if (t == TY_STRING && !handle && !arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
-    emit_str_expr(c, node, b);
+  if (t == TY_STRING && !arg_ran_first(node, 0) && repr_native_call_handle(c, node)) {
+    if (handle) emit_native_string_handle(c, node, b);
+    else emit_str_expr(c, node, b);
     return;
   }
   if (t == TY_STRING) {
@@ -5087,7 +5079,7 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return;
   int has_blk = nt_ref(nt, site, "block") >= 0;
   const struct { const char *cls, *test; } kinds[] = {
-    { "String", "sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)" },
+    { "String", "sp_rbval_is_string(_t%d)" },
     { "Symbol", "_t%d.tag == SP_TAG_SYM" },
     { "Integer", "_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_BIGINT" },
     { "Float", "_t%d.tag == SP_TAG_FLT" },
@@ -5106,7 +5098,7 @@ void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int 
      only that test */
   if (g.p) {
     emit_indent(b, indent);
-    buf_printf(b, "if (SP_UNLIKELY(_t%d.tag != SP_TAG_OBJ || sp_poly_is_strbuf(_t%d))) {%s }\n", t, t, g.p);
+    buf_printf(b, "if (SP_UNLIKELY(_t%d.tag != SP_TAG_OBJ || sp_rbval_is_string(_t%d))) {%s }\n", t, t, g.p);
   }
   free(g.p);
 }
@@ -5906,6 +5898,7 @@ int hash_bigint_key(Compiler *c, int key, TyKind kt) {
    is false. */
 int hash_key_misses(Compiler *c, int key, TyKind kt) {
   TyKind actual = repr_as_ty(c, key);
+  if (actual == TY_UNKNOWN) actual = store_value_kind(c, key);
   if (kt == TY_POLY || actual == kt || ty_is_untyped(actual)) return 0;
   if (hash_bigint_key(c, key, kt)) return 0;
   return actual == TY_NIL || actual == TY_BOOL || actual == TY_INT ||
@@ -6207,13 +6200,13 @@ const char *mc_reopen_cls(Compiler *c, int class_id, const char *mname) {
   static char buf[128];
   const char *stem = c->classes[class_id].c_name;
   /* The runtime owns dozens of sp_Range_* / sp_Time_* / sp_File_* /
-     sp_Class_* / sp_Enumerator_* functions and grows more; rather than track the names, a
+     sp_Class_* / sp_Enumerator_* / sp_MatchData_* functions and grows more; rather than track the names, a
      reopen of these takes the `_oc` stem for every method. */
   {
     const char *rn = c->classes[class_id].name;
     if (rn && (is_range_or_time_class(rn) ||
                io_family_class(c, class_id) || sp_streq(rn, "Class") ||
-               sp_streq(rn, "Enumerator"))) {
+               sp_streq(rn, "Enumerator") || sp_streq(rn, "MatchData"))) {
       snprintf(buf, sizeof buf, "%s_oc", stem);
       return buf;
     }

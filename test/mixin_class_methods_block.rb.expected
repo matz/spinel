@@ -1,0 +1,18 @@
+"users"
+3
+:hi
+[:make, :table]
+:none
+:written
+:concern
+:hidden
+10
+:private
+[:tag, "outer::items"]
+[:tag, "outer::specials"]
+"outer::specials"
+true
+false
+[:tags]
+"A"
+[:shout]

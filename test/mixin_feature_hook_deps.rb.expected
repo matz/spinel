@@ -1,0 +1,29 @@
+[A, Plain]
+:plain
+[B, Mid, Base]
+:mid
+:base
+:from_mid
+:from_base
+[:mid_cm, "B"]
+[:base_cm, "B"]
+[C, Top, Plain, Mid, Base]
+:top
+:plain
+:from_top
+:from_mid
+:from_base
+[:base_cm, "C"]
+[:mid_cm, "C"]
+[D, Mid, Base]
+[:base_cm, "D"]
+[:mid_cm, "D"]
+:from_mid
+[E, B, Mid, Base]
+1
+[:mid_cm, "E"]
+[Base]
+[Mid, Plain]
+[]
+false
+:none

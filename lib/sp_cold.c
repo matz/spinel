@@ -5239,7 +5239,7 @@ sp_StrArray *sp_Dir_entries_h(sp_Dir *d, sp_int children) {SP_GC_ROOT(d);
     if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)name);
     sp_StrArray_push_e(a, sp_String_new_shared(name));
   }
-  rewinddir(d->dp);
+  /* (the cursor stays at the end, as CRuby's Dir#entries and #children leave it: a read after answers nil) */
   return a;
 }
 sp_int sp_Dir_fchdir(sp_int fd) {
@@ -7817,6 +7817,26 @@ sp_StrArray *sp_argf_readlines(void) {
   sp_StrArray *a = sp_StrArray_new(); SP_GC_ROOT(a);
   const char *line;
   while ((line = sp_argf_gets())) sp_StrArray_push_e(a, sp_String_new_shared(line));
+  return a;
+}
+/* ARGF's line under a separator, a limit or chomp:, as IO#gets reads them
+   (sp_File_gets_limit), from the file ARGF is on; at the end of one it goes
+   on to the next. */
+const char *sp_argf_gets_limit(const char *sep, sp_oint limit, sp_bool chomp) {SP_GC_ROOT_STR(sep);
+  for (;;) {
+    if (!sp_argf_ensure()) return NULL;
+    const char *r = sp_File_gets_limit(sp_io_argf(sp_argf_obj.cur), sep, limit, chomp);
+    if (r) return r;
+    if (sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
+    sp_argf_obj.cur = NULL;
+    sp_io_argf(NULL);
+  }
+}
+sp_StrArray *sp_argf_readlines_sep(const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT_STR(sep);
+  sp_StrArray *a = sp_StrArray_new(); SP_GC_ROOT(a);
+  const char *line;
+  while ((line = sp_argf_gets_limit(sep, limit ? sp_oint_of(limit) : sp_oint_nil(), chomp)))
+    sp_StrArray_push_e(a, sp_String_new_shared(line));
   return a;
 }
 /* CRuby opens the next file to name it, so ARGV loses it here too */

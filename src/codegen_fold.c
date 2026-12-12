@@ -2003,7 +2003,7 @@ static int emit_gsub_block_split(Compiler *c, int id, int recv, Buf *b) {
   view_unbind(slot);
   if (ok) {
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) {\n", tr, tr);
+    buf_printf(g_pre, "if (sp_rbval_is_string(_t%d)) {\n", tr);
     if (spre.p) buf_puts(g_pre, spre.p);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "_t%d = sp_box_str_new(%s);\n", tres, sval.p ? sval.p : "sp_str_empty");
@@ -2105,8 +2105,8 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)_t%d.v.p : NULL;\n",
                tre, tp, tp, tp);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "const char *_t%d = _t%d || !(sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d)) ? NULL : SP_STR_BC(sp_poly_recv_s(_t%d, \"%s\"));\n",
-               tnd, tre, tp, tp, tp, name);
+    buf_printf(g_pre, "const char *_t%d = _t%d || !sp_rbval_is_string(_t%d) ? NULL : SP_STR_BC(sp_poly_recv_s(_t%d, \"%s\"));\n",
+               tnd, tre, tp, tp, name);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_t%d && !_t%d) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected Regexp)\", sp_poly_class_name(_t%d)));\n",
                tre, tnd, tp);
@@ -2365,12 +2365,12 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   else snprintf(bits, sizeof bits, "16");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_poly_no_enum(_t%d))"
                 " sp_raise_nomethod(sp_nomethod_msg_args(\"sum\", _t%d, %d, &_t%d));"
-                " int _s%d = sp_rbval_is_string(_t%d) || sp_poly_is_strbuf(_t%d);"
+                " int _s%d = sp_rbval_is_string(_t%d);"
                 " if (_s%d) _t%d = sp_box_int(sp_str_sum_bits(sp_rbval_string_bytes(_t%d), %s));"
                 " sp_RbVal _t%d = _s%d ? sp_box_poly_array(sp_PolyArray_new())"
                 " : _t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id) ? _t%d"
                 " : sp_box_poly_array(sp_poly_to_a_arr(_t%d)); SP_GC_ROOT_RBVAL(_t%d)",
-             tacc, tr, tr, argc, tacc, tr, tr, tr, tr, tacc, tr,
+             tacc, tr, tr, argc, tacc, tr, tr, tr, tacc, tr,
              bits, ta, tr, tr, tr, tr, tr, ta);
   /* folded a value at a time (sp_sum_step) over the receiver itself when it
      is an Array of any kind (to_a would copy a typed one), its length and
@@ -3017,7 +3017,7 @@ static int emit_hash_chunk_first_class(Compiler *c, int pr, Repr hr, int block, 
   buf_puts(g_pre, ");\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_PolyArray_push(_t%d, ", tkv);
-  if (vt == TY_POLY) buf_puts(g_pre, vsrc); else emit_boxed_text(c, vt, vsrc, g_pre);
+  if (vt == TY_POLY) buf_puts(g_pre, vsrc); else emit_held_boxed_text(c, typed_elem_held(hr.as_ty), vsrc, g_pre);
   buf_puts(g_pre, ");\n");
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_PolyArray_push(_t%d, sp_box_poly_array(_t%d));\n", tcur, tkv);
@@ -4344,7 +4344,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       /* The box keeps the memo's handle, so appends reuse its capacity. */
       Buf seed = {0};
       emit_strbuf_handle_of(c, init, &seed);
-      emit_boxed_text(c, TY_STRING, seed.p, b);
+      emit_boxed_text_h(c, TY_STRING, 1, seed.p, b);
       free(seed.p);
     }
     else if (acc_ty == TY_POLY && repr_of(c, init).kind != RK_BOXED) emit_boxed(c, init, b);
@@ -5046,7 +5046,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
     buf_puts(b, tb.p ? tb.p : "0");
     buf_puts(b, "; } } ");
     free(tb.p); }
-  if (acc_h && repr_of(c, id).kind == RK_BOXED) buf_printf(b, "SP_STR_BOX(_t%d); })", tacc);
+  if (acc_h && repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_strface_box_h(_t%d); })", tacc);
   else if (acc_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) buf_printf(b, "SP_STR_B(_t%d); })", tacc);
   else buf_printf(b, "_t%d; })", tacc);
 
@@ -6248,6 +6248,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             emit_indent(g_pre, g_indent);
             { Buf ib_; memset(&ib_, 0, sizeof ib_); emit_int_expr(c, es_argv[0], &ib_); buf_printf(g_pre, "sp_int _t%d = %s;\n", ts_es, ib_.p ? ib_.p : "0"); free(ib_.p); }
             emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid slice size\");\n", ts_es);
+            emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", rk_es, tres_es, rk_es);
             emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tres_es);
             emit_indent(g_pre, g_indent);
@@ -6342,6 +6344,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_int _t%d = %s;\n", tn_ec, nb_ec.p ? nb_ec.p : "0"); free(nb_ec.p);
             emit_indent(g_pre, g_indent);
+            buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tn_ec);
+            emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", rk_ec, tres_ec, rk_ec);
             emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tres_ec);
             emit_indent(g_pre, g_indent);
@@ -6375,7 +6379,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
                 emit_indent(g_pre, g_indent + 1);
                 buf_printf(g_pre, "lv_%s = ", rename_local(pn));
                 char acc[80]; typed_elem_getf(acc, sizeof acc, arr_ec, kec, "_t%d, _t%d + %d", ta_ec, ti_ec, pj);
-                if (ppt == TY_POLY && et_ec == TY_STRING) buf_printf(g_pre, "SP_STR_BOX(%s)", acc);
+                if (ppt == TY_POLY && et_ec == TY_STRING)
+                  buf_printf(g_pre, "sp_strface_box_h(sp_%sArray_get%s(_t%d, _t%d + %d))", kec, typed_elem_store_sfx(arr_ec), ta_ec, ti_ec, pj);
                 /* a boxed window into a typed parameter (promote's boxed
                    Integers): unboxed, with its nil where the slot holds one */
                 else if (et_ec == TY_POLY && !ty_is_untyped(ppt)) {
@@ -6458,6 +6463,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
               Buf nb_wi; memset(&nb_wi, 0, sizeof nb_wi); emit_int_expr(c, ec_argv2[0], &nb_wi);
               emit_indent(g_pre, g_indent);
               buf_printf(g_pre, "sp_int _t%d = %s;\n", tn_wi, nb_wi.p ? nb_wi.p : "0"); free(nb_wi.p);
+              emit_indent(g_pre, g_indent);
+              buf_printf(g_pre, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tn_wi);
               Buf ob_wi; memset(&ob_wi, 0, sizeof ob_wi);
               if (wi_argc > 0 && wi_argv) emit_int_expr(c, wi_argv[0], &ob_wi);
               emit_indent(g_pre, g_indent);
@@ -12891,7 +12898,7 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
     /* a scalar splat element into a poly-widened param: box it */
     Buf raw; memset(&raw, 0, sizeof raw);
     emit_array_elem_at(at, tmp, off, &raw);
-    emit_boxed_text(c, set, raw.p ? raw.p : "0", &eb); free(raw.p);
+    emit_boxed_text_h(c, set, typed_elem_is_handle(at), raw.p ? raw.p : "0", &eb); free(raw.p);
   }
   else if (handle) {
     Buf raw; memset(&raw, 0, sizeof raw);
@@ -13181,7 +13188,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
         TyKind et = ep ? ep->type : TY_POLY;
         TyKind mt = mp ? mp->type : TY_POLY;
         char txt[80]; snprintf(txt, sizeof txt, "lv_%s", encl->pnames[ei]);
-        if (mt == TY_POLY && et != TY_POLY) emit_boxed_text(c, et, txt, out);
+        if (mt == TY_POLY && et != TY_POLY) emit_boxed_text_h(c, et, ep && repr_of_slot(c, ep).handle, txt, out);
         else buf_puts(out, txt);
       }
       else emit_arg_rooted(c, m, i, -1, 0, out);
@@ -13818,7 +13825,7 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call, 
   if (one_s) buf_puts(b, str_slot_face_open(disp_h));
   if (arm_ret != ret && ret == TY_POLY) {
     if (arm_o) buf_printf(b, "%s(%s)", oint_box(arm_ret), call);
-    else emit_boxed_text(c, arm_ret, call, b);
+    else emit_boxed_text_h(c, arm_ret, repr_method_ret_is_handle(s), call, b);
   }
   /* a proc-form clone answers boxed, whatever slot the switch fills */
   else if (arm_ret == TY_POLY && disp_ret != TY_POLY) {
@@ -14254,7 +14261,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
                            ret, ret, ret_h, rtmp, b);
   }
   buf_printf(b, " default: _t%d = ", rtmp);
-  if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text(c, reader_ty, reader, b);
+  if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text_h(c, reader_ty, reader_h, reader, b);
   else if (ret == TY_STRING && !ret_h && reader_h) str_read_handle(b, reader);
   else if (g_disp_ro && !reader_oint) buf_printf(b, "%s(%s)", oint_of(ret), reader);
   else buf_puts(b, reader);

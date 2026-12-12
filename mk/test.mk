@@ -34,7 +34,9 @@ endif
 # default in a poly-widened callee), unrelated to the dispatch these pin.
 # int_min_overflow_raises pins the RangeError an operation on -2**63 raises
 # when its result leaves int64; promote answers a Bignum there, pinned by
-# promote_int_min_overflow.rb.
+# promote_int_min_overflow.rb. poly_int_gcd_lcm_overflow_raises pins the
+# RangeError a boxed gcd, lcm or ceildiv past int64 raises, a Bignum under
+# promote (promote_poly_int_gcd_lcm_overflow).
 # masgn_boxed_ivar_slot_mismatch pins the TypeError a typed Integer slot
 # raises where CRuby stores the value; promote boxes the slot and answers
 # CRuby's line.
@@ -51,7 +53,7 @@ endif
 # pow_typed_negative_base_raises pins the Math::DomainError a typed negative
 # Rational or Integer base raises for a fractional power; promote boxes those
 # values, and a boxed base returns CRuby's Complex.
-RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb
+RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/poly_int_gcd_lcm_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb
 # Tests a promote gap fails, out of the promote lane until it is fixed.
 # comparable_reopen_rational: under promote a Rational is a boxed value, and
 # a boxed receiver's call to a method the program adds to Comparable takes
@@ -1306,6 +1308,11 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a singleton def no call could reach compiled)"; ok=0; \
 	else n=$$(grep -c "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out"); [ "$$n" -eq 16 ] || \
 	  { echo "reject-test: FAIL (refused $$n of 16 untraced singleton defs)"; sed -n 1,9p "$$tmp/r.out"; ok=0; }; fi; \
+	t=test/reject/lastline_singleton_uncalled_method_write.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (a def \$$_.m beside an uncalled method's \$$_ write compiled)"; ok=0; \
+	else grep -q "singleton method on a receiver spinel cannot trace to one" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (rejected without saying why)"; sed -n 1,5p "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/new_receiver_class_method_still_reached.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/nrc.c" >"$$tmp/nrc.out" 2>&1; then \
 	  echo "reject-test: FAIL (a called class method's provable NoMethodError compiled)"; ok=0; \

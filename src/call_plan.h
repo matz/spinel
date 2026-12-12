@@ -1278,6 +1278,10 @@ enum { CPT_WHY_NONE = 0, CPT_WHY_CAP, CPT_WHY_RECV_UNTYPED };
    its cplan_targets. Same answers as cplan_targets otherwise (n >= 0,
    CPT_UNKNOWN). Never what the call answers: that is cplan_targets'. */
 int cplan_entries(Compiler *c, int id, int *out, int cap);
+/* 1 when call id's cplan_entries may be more than its targets (held
+   until cplan_targets_drop): a `new` call's, whose initializers follow the
+   types inference gives its receiver now, or a super's */
+int cplan_entries_typed(Compiler *c, int id);
 /* Can call `call` reach its target `mi`? Not a class method a boxed
    receiver's call lists for the class objects a box may hold, where no
    class reaching it by that name can be a value (comp_class_may_be_value):
@@ -1843,6 +1847,12 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* a call on a nullable MatchData receiver (not `self` inside MatchData,
+   not safe-navigation) whose name a reopening of MatchData defines:
+   dispatched boxed (PB_SUBDISPATCH) so a NULL receiver runs NilClass's
+   method (or raises NoMethodError) instead of the MatchData reopening */
+int cplan_matchdata_reopen_boxed(Compiler *c, int id);
+int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int recv, TyKind rt);
 /* a call on an object typed by a class some instantiated descendant of
    which gives the name another visibility for this caller (a private
    override, a public one of a private method, a protected one the caller
@@ -1980,7 +1990,14 @@ int cplan_send_kernel_fn(Compiler *c, int id);
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
+/* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
+   (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
+   all classes of the program's (a BasicObject made directly). */
+int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *out, int cap);
 extern int g_kernel_send_arm;
+/* The send call whose dispatch's default arm is being written (emit_poly_builtin_default), or -1: the classes of
+   the program that define the name have arms of their own there, so cplan_send_kernel_io_split asks for none. */
+extern int g_kernel_send_default;
 /* Does a nil receiver of send call id reach Kernel's function: the call's target is Kernel's, or the call re-enters
    the dispatch over its receiver's subclasses, whose default arm, which a box of nil takes, is; and NilClass, by
    CRuby's tables and the program, has no method of the name? Then the call needs no nil test (cplan_nil). */
@@ -2236,8 +2253,9 @@ int cplan_dispatch_row(Compiler *c, int id);
 typedef enum { BA_CLASS, BA_TOP, BA_ROW, BA_BUILTIN, BA_MM, BA_RAISE, BA_HELD } BareKind;
 typedef struct { BareKind kind; int mi; unsigned char vcall, priv, held, own; } BareArm;
 enum { BARE_SELF_ANY = -1, BARE_SELF_MAIN = -2, BARE_SELF_CLASS0 = -16 };
-/* the self that is program class k itself, and its class */
+/* the self that is program class k itself, and its class; k for such a self, -1 for any other */
 int bare_self_of_class(int k);
+int bare_self_class_side(int self);
 BareArm cplan_bare_arm(Compiler *c, int id, int self);
 /* Does the bare form of call id render self right: by a method of the program's the call's name finds
    (BA_TOP, or BA_CLASS with a method scope), no accessor (the dispatch arms none), no builtin above self's chain

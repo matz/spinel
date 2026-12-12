@@ -10,11 +10,14 @@
 # open, the instance reader (#each / #shift / #read / #<<), headers (true,
 # :first_row, a header string, or an explicit array) with write_headers,
 # Hash rows, CSV::Row and CSV::Table, :numeric / :integer / :float converters,
-# skip_blanks, force_quotes and quote_empty.
+# skip_blanks, force_quotes, quote_empty and liberal_parsing. A quote inside
+# an unquoted field, or text after a quoted one, is MalformedCSVError as in
+# CRuby; under liberal_parsing it is read as literal text instead.
 #
 # Not covered (they raise or are ignored rather than silently misbehave):
-# converters by name beyond the numeric family, header converters, :liberal_
-# parsing, per-instance encodings, and the by_col/by_row Table access modes.
+# converters by name beyond the numeric family, header converters, the
+# liberal_parsing Hash options, per-instance encodings, and the by_col/by_row
+# Table access modes.
 
 class CSV
   include Enumerable
@@ -216,9 +219,9 @@ class CSV
   # Split `str` into rows of raw fields. An unquoted empty field is nil; a
   # quoted one is "". The row terminator is LF, CRLF or CR, and a newline inside
   # a quoted field belongs to the field.
-  def self.split_rows(str, col_sep, quote_char, skip_blanks)
+  def self.split_rows(str, col_sep, quote_char, skip_blanks, liberal = false)
     rows = []
-    each_raw_row(str, col_sep, quote_char, skip_blanks) { |r| rows << r }
+    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal) { |r| rows << r }
     rows
   end
 
@@ -230,7 +233,11 @@ class CSV
   # of its text, or of the inside of its quotes, with any doubled quote then
   # undoubled -- and is never appended to in place, so it stays a String the
   # compiler need not copy into a growable buffer.
-  def self.each_raw_row(str, col_sep, quote_char, skip_blanks)
+  #
+  # A quote opens a quoted field only at the field's start, and only a
+  # col_sep or a line end may follow the quote that closes it; anything else
+  # is MalformedCSVError, or under `liberal` literal text of the field.
+  def self.each_raw_row(str, col_sep, quote_char, skip_blanks, liberal = false)
     n = str.bytesize
     sl = col_sep.bytesize
     sb = sl > 0 ? col_sep.getbyte(0) : -1
@@ -241,6 +248,7 @@ class CSV
     field = nil
     quoted = false
     started = false
+    line = 1
     i = 0
 
     while i < n
@@ -262,7 +270,13 @@ class CSV
       break if i >= n
       b = str.getbyte(i)
 
-      if b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
+      if b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
+        # a quote inside an unquoted field, or after a quoted one's close
+        raise MalformedCSVError.new("Illegal quoting in line #{line}.") unless liberal
+        field = field.nil? ? quote_char : field + quote_char
+        i += ql
+      elsif b == qb && (ql == 1 || bytes_at?(str, i, quote_char, ql))
+        q0 = i
         quoted = true
         started = true
         i += ql
@@ -288,6 +302,15 @@ class CSV
         piece = piece.gsub(quote_char + quote_char, quote_char) if doubled
         field = field.nil? ? piece : field + piece
         i += ql
+        if i < n
+          b = str.getbyte(i)
+          unless b == 10 || b == 13 || (b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl)))
+            raise MalformedCSVError.new("Any value after quoted field isn't allowed in line #{line}.") unless liberal
+            # the field is its text as written, quotes and all
+            field = str.byteslice(q0, i - q0)
+            quoted = false
+          end
+        end
       elsif b == sb && (sl == 1 || bytes_at?(str, i, col_sep, sl))
         row << (field.nil? ? (quoted ? "" : nil) : field)
         field = nil
@@ -302,6 +325,7 @@ class CSV
         field = nil
         quoted = false
         started = false
+        line += 1
         i += (b == 13 && i + 1 < n && str.getbyte(i + 1) == 10) ? 2 : 1
       end
     end
@@ -351,8 +375,8 @@ class CSV
   # CSV.parse(str) -> rows; with headers: a CSV::Table. A block is handed each
   # row (or CSV::Row) and the call answers nil, as CRuby does.
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
-                 skip_blanks: false, converters: nil)
-    raw = split_rows(str, col_sep, quote_char, skip_blanks)
+                 skip_blanks: false, converters: nil, liberal_parsing: false)
+    raw = split_rows(str, col_sep, quote_char, skip_blanks, liberal_parsing)
 
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
@@ -387,13 +411,13 @@ class CSV
   # The first row of `str`, or nil when it holds none. The rest of `str` is
   # not parsed, as in CRuby.
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
-                      skip_blanks: false, converters: nil)
+                      skip_blanks: false, converters: nil, liberal_parsing: false)
     explicit = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
     if infer
       hdrs = nil
       data = nil
-      each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
+      each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
         if hdrs.nil?
           hdrs = r
         else
@@ -405,7 +429,7 @@ class CSV
       return Row.new(hdrs, convert_row(data, converters))
     end
     row = nil
-    each_raw_row(str, col_sep, quote_char, skip_blanks) do |r|
+    each_raw_row(str, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
       row = r
       break
     end
@@ -415,15 +439,17 @@ class CSV
   end
 
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
-                skip_blanks: false, converters: nil)
+                skip_blanks: false, converters: nil, liberal_parsing: false)
     parse(File.read(path), col_sep: col_sep, quote_char: quote_char,
-          headers: headers, skip_blanks: skip_blanks, converters: converters)
+          headers: headers, skip_blanks: skip_blanks, converters: converters,
+          liberal_parsing: liberal_parsing)
   end
 
   def self.readlines(path, col_sep: ",", quote_char: "\"", headers: false,
-                     skip_blanks: false, converters: nil)
+                     skip_blanks: false, converters: nil, liberal_parsing: false)
     read(path, col_sep: col_sep, quote_char: quote_char, headers: headers,
-         skip_blanks: skip_blanks, converters: converters)
+         skip_blanks: skip_blanks, converters: converters,
+         liberal_parsing: liberal_parsing)
   end
 
   # CSV.foreach(path) { |row| ... } -- the rows of a file, one at a time. The
@@ -432,11 +458,11 @@ class CSV
   # it: every quote_char opens or closes a quoted field (a doubled one inside
   # does both), so an odd count means a quoted field runs on into the next line.
   def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
-                   skip_blanks: false, converters: nil)
+                   skip_blanks: false, converters: nil, liberal_parsing: false)
     hdrs = parse_header_list(headers, col_sep, quote_char)
     want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-    each_file_record(path, col_sep, quote_char) do |rec|
-      each_raw_row(rec, col_sep, quote_char, skip_blanks) do |r|
+    each_file_record(path, col_sep, quote_char, liberal_parsing) do |rec|
+      each_raw_row(rec, col_sep, quote_char, skip_blanks, liberal_parsing) do |r|
         if want_hdrs
           hdrs = r
           want_hdrs = false
@@ -451,9 +477,10 @@ class CSV
   end
 
   # Yields the file at `path` in pieces that each end where a row does. A
-  # col_sep holding a LF makes a line end no row end, so that file is one piece.
-  def self.each_file_record(path, col_sep, quote_char)
-    if col_sep.include?("\n")
+  # col_sep holding a LF makes a line end no row end, so that file is one piece,
+  # as is one read with liberal parsing, where a quote may stand for itself.
+  def self.each_file_record(path, col_sep, quote_char, liberal = false)
+    if liberal || col_sep.include?("\n")
       yield File.read(path)
       return nil
     end
@@ -515,19 +542,23 @@ class CSV
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
               headers: headers, write_headers: write_headers)
     yield csv
-    csv.string
+    # the rows go onto the String handed in, which the call answers
+    return csv.string if str.frozen?
+    str.replace(csv.string)
   end
 
   # CSV.open(path, "w") { |csv| csv << row } / CSV.open(path) { |csv| csv.each }
   def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: "\n",
                 force_quotes: false, quote_empty: true, headers: false,
-                write_headers: nil, skip_blanks: false, converters: nil)
+                write_headers: nil, skip_blanks: false, converters: nil,
+                liberal_parsing: false)
     reading = mode.start_with?("r")
     data = reading ? File.read(path) : String.new
     csv = new(data, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
               headers: headers, write_headers: reading ? nil : write_headers,
-              skip_blanks: skip_blanks, converters: converters)
+              skip_blanks: skip_blanks, converters: converters,
+              liberal_parsing: liberal_parsing)
     result = yield csv
     File.write(path, csv.string) unless reading
     result
@@ -538,8 +569,10 @@ class CSV
   # A reader over `data` (a String), and a writer accumulating into it.
   def initialize(data = "", col_sep: ",", quote_char: "\"", row_sep: "\n",
                  force_quotes: false, quote_empty: true, headers: false,
-                 write_headers: nil, skip_blanks: false, converters: nil)
+                 write_headers: nil, skip_blanks: false, converters: nil,
+                 liberal_parsing: false)
     @string = String.new(data)
+    @liberal_parsing = liberal_parsing
     @col_sep = col_sep
     @quote_char = quote_char
     @row_sep = row_sep
@@ -601,9 +634,13 @@ class CSV
     @write_headers
   end
 
+  def liberal_parsing?
+    @liberal_parsing ? true : false
+  end
+
   def rows
     if @rows.nil?
-      raw = CSV.split_rows(@string, @col_sep, @quote_char, @skip_blanks)
+      raw = CSV.split_rows(@string, @col_sep, @quote_char, @skip_blanks, @liberal_parsing)
       if @infer_headers
         if raw.empty?
           @rows = []
@@ -663,6 +700,10 @@ class CSV
       @pos += 1
     end
     out
+  end
+
+  def readlines
+    read
   end
 
   def to_a

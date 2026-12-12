@@ -5,6 +5,11 @@
 
 require_relative "../../kernel/fluxpinel"
 
+# The top level of the kernel calls Fluxpinel before the script runs. The
+# script is the main program all the same (test/host_bare/toplevel.rb).
+Fluxpinel.eval("$bare_early = [1, 2].sum")
+Fluxpinel.session
+
 module Bare
   class Tally
     attr_reader :n

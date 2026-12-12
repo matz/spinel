@@ -285,10 +285,12 @@ static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv) {
 
    AOT code calls these by name (native_func), from any of its threads:
    each runs under the walker lock (FX_LOCKED). The kernel runs its top
-   level before Fluxpinel starts, so a call from there is an error. */
+   level before Fluxpinel starts, so a call from there starts Fluxpinel.
+   The start allocates, and a thread can wait in it: each call roots its
+   arguments first. */
 
 static void fx_api_check(void) {
-  if (!L.object) sp_raise_cls("RuntimeError", "Fluxpinel has not started: call Fluxpinel from an entry");
+  fx_start();
 }
 
 /* Runs a new source at the top level and answers the value of its last
@@ -299,11 +301,12 @@ static sp_RbVal fx_api_run(const char *path, char *buf, size_t len) {
   char *real = fx_real_path(path);
   const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
   if (err) sp_raise_cls("SyntaxError", err);
-  return fx_run_source_as(s, 1);
+  return fx_run_source_as(s, FX_RUN_API);
 }
 
 /* Fluxpinel.load(path): Kernel#load, but it answers the value of the file. */
 sp_RbVal fx_api_load(const char *path) {
+  SP_GC_ROOT_STR(path);
   fx_api_check();
   size_t len;
   char *buf = fx_read_file(path, &len);
@@ -316,6 +319,7 @@ sp_RbVal fx_api_load(const char *path) {
 /* Fluxpinel.eval(src): with no binding, so the locals of the caller are not
    seen. */
 sp_RbVal fx_api_eval(const char *src) {
+  SP_GC_ROOT_STR(src);
   fx_api_check();
   size_t len = sp_str_byte_len(src);
   char *buf = malloc(len + 1);
@@ -328,10 +332,10 @@ sp_RbVal fx_api_eval(const char *src) {
 
 /* Fluxpinel.call(obj, name, args): args is an Array, or nil for none. */
 sp_RbVal fx_api_call(sp_RbVal obj, const char *name, sp_RbVal args) {
-  fx_api_check();
   SP_GC_ROOT_RBVAL(obj);
   SP_GC_ROOT_RBVAL(args);
   SP_GC_ROOT_STR(name);
+  fx_api_check();
   int argc = args.tag == SP_TAG_NIL ? 0 : (int)sp_poly_length(args);
   if (args.tag != SP_TAG_NIL && !fx_is_array(args))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_poly_class_name(args)));

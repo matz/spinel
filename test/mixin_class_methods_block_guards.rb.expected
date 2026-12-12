@@ -1,0 +1,26 @@
+42
+"A"
+[:shout]
+99
+"a"
+[:whisper]
+[:from_base]
+[:from_widget]
+:widget
+[:first_m, :second_m]
+:first
+:second
+direct:cd:ClassMethods:false
+direct:cg:ClassMethods
+direct:eval:direct_val
+ext:cd:ClassMethods:false
+ext:cg:ClassMethods
+ext:eval:ext_val
+super:cd:ClassMethods:false
+super:cg:ClassMethods
+super:eval:super_val
+nil
+nil
+nil
+:pong
+[:ping]

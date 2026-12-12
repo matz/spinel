@@ -1,0 +1,28 @@
+[true, true, true, false, false]
+["abc!", "abc!", "abc!"]
+abc!|"a"|true
+[true, true, true, false, false]
+["a!", "a!", "a!"]
+a!|"a"|true
+[true, true, true, false, false]
+["!", "!", "!"]
+!|"!"|true
+[true, true, true, true, false]
+lit|"l"|true
+[true, true, true, true, false]
+|nil|true
+[true, true, true, true, false]
+z|"z"|true
+["q1", "r"]
+["q1", 2]
+true
+["arr", 3]
+{k: "hv2"}
+true
+"obj"
+["obj", 1.5]
+"42"
+["42", :s]
+"42x"
+"abc"
+1

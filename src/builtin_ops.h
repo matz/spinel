@@ -596,12 +596,12 @@ int bop_class_answers(const char *name, int argc, int has_block);
 /* The builtin's own singleton `name` at argc arguments, for a program's def of it that runs after the call: what the
    call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
    BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc
-   (BSF_KERNEL_FN: called bare, as `Kernel.puts x` is), or a class method the arity tables hold, public in CRuby's
-   tables (BSF_BAD_COUNT: not at this count, the ArgumentError of the arity table). BSA_NO: CRuby's tables hold the builtin and not the name,
+   (BSF_KERNEL_FN: called bare, as `Kernel.puts x` is), or a class method the arity tables hold (builtin_cmethod_row: on its singleton
+   chain), public in CRuby's tables (BSF_BAD_COUNT: not at this count, the ArgumentError of the arity table). BSA_NO: CRuby's tables hold the builtin and not the name,
    NoMethodError. BSA_UNKNOWN: anything else, which keeps the table's answer: no count (a splat), Module's own rows
    (bop_class_answers), `new`, Object, a Kernel method that is no module function (`open`), a function private on
    Kernel's singleton (`pp`), one that reads the caller's frame (BSF_FRAME: `block_given?`), a count the row does not
-   take, a builtin or name the tables leave out. blk: some call of the name passes a block, and the answer is yes only where a row records that the builtin takes one (a Kernel function's block form, a class method's arity table with a block count): otherwise unknown. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
+   take, a builtin or name the tables leave out. blk: some call of the name passes a block, and the answer is yes only where a row records what the builtin does with it (a Kernel function's block form; a class method whose class-side row says it ignores the block or runs it, builtin_cmethod_block_use): otherwise unknown. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
    caller of a bare call makes. */
 enum { BSA_UNKNOWN = -1, BSA_NO = 0, BSA_YES = 1 };
 enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4, BSF_ARG_VALUE = 8, BSF_BAD_COUNT = 16 };
@@ -648,6 +648,8 @@ typedef struct {
    BOPF_OWN_CLASS answers on its own class only, and a row of a library
    (op.feature) only where the program has the library. NULL for none. */
 const BuiltinClassOp *bop_class_find(const char *cls, const char *name, int argc, int has_block);
+/* Does a class-side row of the name decline a call of argc arguments with a block (builtin_ops.c) */
+int bop_class_row_declines_block(const char *cls, const char *name, int argc);
 /* The class of cls's singleton chain whose rows have class method name:
    the first with a row of the name, as CRuby finds a singleton method
    (File.sysopen is IO's), whatever the count. NULL for none. */

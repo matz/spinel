@@ -1761,7 +1761,7 @@ static sp_RbVal fx_kernel_String(sp_RbVal v) {
 static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc == 0 || v.tag == SP_TAG_NIL) return v;
   int plain = v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_SYM ||
-              v.tag == SP_TAG_BOOL || v.tag == SP_TAG_BIGINT || sp_poly_is_strbuf(v);
+              v.tag == SP_TAG_BOOL || v.tag == SP_TAG_BIGINT || sp_rbval_is_string(v);
   if (!plain && fx_is_fx_object(v) && !fx_record_of(fx_class_of(v)) &&
       !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")))
     plain = 1;

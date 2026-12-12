@@ -56,6 +56,8 @@
 end
 
 require "timeout"
+require "objspace"
+require "tmpdir"
 require "fileutils"
 require "set"
 require "socket"
@@ -177,7 +179,7 @@ CLASS_TARGETS = {
   "IO"      => %w[for_fd sysopen new open read write binread binwrite readlines pipe
                   select copy_stream foreach try_convert],
   "Dir"     => %w[new open mkdir rmdir delete unlink entries children glob foreach
-                  exist? empty? home pwd getwd],
+                  exist? empty? home pwd getwd each_child chdir],
   "Time"    => %w[at local mktime utc gm now],
   "Hash"    => %w[new try_convert []],
   "Array"   => %w[new try_convert []],
@@ -251,6 +253,13 @@ CLASS_UNCOUNTED = { "Hash" => %w[[]], "Array" => %w[[]], "Regexp" => %w[union] }
 # is for them.
 #   Thread.start, Thread.fork
 CLASS_UNCOUNTED_UNCALLED = { "Thread" => %w[start fork] }
+# CLASS_BLOCK_ONLY methods take any count, so there is none to guard: their
+# row records only what each does with a block, probed as any row's is, from
+# no argument up, and its minimum is SP_ARITY_BLOCK_ONLY, which the count
+# readers and the boxed class-value dispatch skip (a class that answers the
+# name there lowers Dir[] as Dir.glob).
+#   Dir.[]   patterns (and keywords): ignores a block, where Dir.glob runs it
+CLASS_BLOCK_ONLY = { "Dir" => %w[[]] }
 # CLASS_INTROSPECTED rows are read off Method#parameters, which must be
 # required positionals only (the accepted count is then exactly their number
 # and CRuby words both sides as that number).
@@ -265,6 +274,13 @@ CLASS_INTROSPECTED = { "Thread" => %w[stop report_on_exception=] }
 #   Process.exec                     replaces the probing process once it
 #                                    accepts its arguments
 CLASS_BELOW_MIN = { "Process" => %w[exec] }
+# CLASS_SANDBOXED entries are probed as usual, with nil arguments, but in a
+# forked child in a sandbox with ENV cleared (block_probe_child, below): their
+# zero-argument call acts on the probing process.
+#   Dir.chdir                        changes to the home directory (the
+#                                    child has none: "HOME/LOGDIR not set",
+#                                    an accepted count)
+CLASS_SANDBOXED = { "Dir" => %w[chdir] }
 
 # A top-level def is a private method of every object, the probe receivers
 # included, and a builtin's internals may dispatch to it -- an Enumerator's
@@ -380,6 +396,212 @@ def full_spec_of(recv, m, private_ok: false)
   [*(bare || NO_SPEC), *(blk || NO_SPEC)]
 end
 
+# What each class-side row's method does with a block, as CRuby was seen to
+# (the BAC and BALC rows' last three fields): BU_IGNORES (the call answers as
+# without it, and it never runs), BU_IGNORES_WARNS (the same, with a warning),
+# BU_RUNS (it runs during the call), BU_RUNS_SELF (it runs with self rebound,
+# class_eval-style), BU_KEEPS (the answer reaches it), or BU_UNPROVED (not
+# probed, or no call settled it). Then, for BU_RUNS, the values a step yields
+# and the class of the first one (NULL where the yields differ). Each count
+# the block side accepts, from its minimum up to two more, is called with
+# argument tuples from a fixture pool and a Proc that logs its runs.
+#
+# Unlike the count probes above, these calls pass real values, so they act.
+# They never run a command or touch a process:
+# - BLOCK_UNPROBED below is never called, whatever the arguments;
+# - every call runs in a forked child (block_probe_child), whose cwd is a
+#   fresh sandbox directory, with ENV cleared (no HOME to change to, no PATH
+#   to find a command on), stdin from the null device and stdout and stderr
+#   into the sandbox;
+# - the pool's strings are plain relative names, so a method that takes a
+#   path acts inside the sandbox, and no string reads as a command, an
+#   option, a home directory or a path out of it (checked below).
+BLOCK_UNPROBED = {
+  # (whole classes: every class method of theirs, under any name)
+  "Process" => [:all, "spawns, waits on, signals and ends processes"],
+  "Kernel" => [:all, "system, exec, spawn, backticks, fork, exit, abort, syscall and open(\"|cmd\") run " \
+                     "commands or end the process; its functions' blocks are the bop_kernel_fn rows'"],
+  "Signal" => [:all, "traps and sends signals"],
+  "Socket" => [:all, "network"], "BasicSocket" => [:all, "network"], "TCPSocket" => [:all, "network"],
+  "TCPServer" => [:all, "network"], "UNIXSocket" => [:all, "network"], "UNIXServer" => [:all, "network"],
+  "UDPSocket" => [:all, "network"],
+  # (single methods)
+  "IO" => [%w[popen select console], "popen runs its argument as a command; select waits; console opens " \
+                                     "the terminal and sends it its first argument as a method name"],
+  "Thread" => [%w[stop start fork], "stop halts the probing thread; start and fork spawn threads"],
+}
+# names never called on any class, whatever BLOCK_UNPROBED lists: a class
+# that gains one is left unprobed rather than handed a pool string
+BLOCK_UNPROBED_NAMES = %w[popen system exec spawn ` fork exit exit! abort syscall kill trap console]
+# Dir.chdir's zero-argument form changes to the home directory, outside the
+# sandbox: only its counts that take a pool path are called
+BLOCK_PATH_COUNTS_ONLY = { "Dir" => %w[chdir] }
+BLOCK_POOL_NAMES = %w[f d * r a,b]
+BLOCK_POOL_NAMES.each do |s|
+  abort "block probe pool: #{s.inspect} is not a plain relative name" if s.empty? || s.match?(%r{[/|~`$;&<>\s\\]}) ||
+                                                                       s.start_with?("-", ".")
+end
+def block_pool = [*BLOCK_POOL_NAMES.first(3), 1, *BLOCK_POOL_NAMES.drop(3), IO.sysopen("f")]
+BLOCK_POOL_SIZE = 7
+
+def block_unprobed?(cls, m)
+  how, = BLOCK_UNPROBED[cls]
+  how == :all || (how || []).include?(m) || BLOCK_UNPROBED_NAMES.include?(m)
+end
+
+# Run the block in a forked child, in a fresh sandbox under base with ENV
+# cleared, and answer its value (Marshal), or nil where the child died or
+# outlived the deadline (it is killed). The block rescues what the calls it
+# probes raise; anything else it raises is the probe's own bug, and aborts
+# the run. The sandbox holds a two-line file f and a directory d with one
+# entry.
+def block_probe_child(base)
+  rd, wr = IO.pipe
+  $stdout.flush
+  $stderr.flush
+  pid = fork do
+    rd.close
+    dir = File.join(base, "t#{Process.pid}")
+    Dir.mkdir(dir)
+    File.write(File.join(dir, "f"), "a\nb\n")
+    Dir.mkdir(File.join(dir, "d"))
+    File.write(File.join(dir, "d", "g"), "x\n")
+    Dir.chdir(dir)
+    ENV.clear
+    $stdin.reopen(File::NULL)
+    $stdout.reopen(File.join(dir, "out"), "w")
+    $stderr.reopen(File.join(dir, "err"), "w")
+    $VERBOSE = false   # (CRuby's default: a block a method ignores with a warning writes it)
+    out = begin
+      [:ok, yield(dir)]
+    rescue Exception => e
+      [:harness, e.full_message(highlight: false)]
+    end
+    wr.write(Marshal.dump(out))
+    wr.close
+    exit!(0)
+  end
+  wr.close
+  # (one deadline for the answer and the child's exit: a child that stalls
+  # after its first write, or at exit, is killed and reaped too)
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+  data = +""
+  loop do
+    left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    break data = nil if left <= 0 || !rd.wait_readable(left)
+    chunk = rd.read_nonblock(65536, exception: false)
+    break if chunk.nil?
+    data << chunk if chunk.is_a?(String)
+  end
+  rd.close
+  until Process.wait(pid, Process::WNOHANG)
+    next sleep(0.01) if data && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+    data = nil
+    Process.kill(:KILL, pid)
+    Process.wait(pid)
+    break
+  end
+  return nil unless data && !data.empty?
+  kind, value = Marshal.load(data)
+  abort "block probe: the probe itself failed in the child:\n#{value}" if kind == :harness
+  value
+end
+
+# Remove the sandboxes, a probed chmod's unreadable directories included
+# (symlinks are left as they are: their targets may lie outside).
+def block_sandbox_remove(base)
+  require "find"
+  Find.find(base) { |p| File.chmod(0o700, p) if File.directory?(p) && !File.symlink?(p) }
+  FileUtils.rm_rf(base)
+end
+
+# Does the answer reach the Proc (depth 3)? Not through a Thread or a Fiber:
+# a live one's frames reach every Proc in scope (Thread.current would read as
+# keeping the block).
+def block_reaches?(root, target, depth = 3)
+  seen = {}.compare_by_identity
+  frontier = [root]
+  depth.times do
+    nxt = []
+    frontier.each do |o|
+      next if seen[o] || o.is_a?(Thread) || o.is_a?(Fiber)
+      seen[o] = true
+      return true if o.equal?(target)
+      (ObjectSpace.reachable_objects_from(o) || []).each { |x| nxt << x unless x.is_a?(ObjectSpace::InternalObjectWrapper) }
+    end
+    frontier = nxt
+  end
+  frontier.any? { |o| o.equal?(target) && !o.is_a?(Thread) && !o.is_a?(Fiber) }
+end
+
+# One call of const.m with pool tuple ix at count n, with the logging Proc
+# (blk) or without: [outcome, runs, kept, answer's class, warned], where a
+# run is [values, first value's class, self rebound]. A call whose child died
+# or that outlived its deadline is made again, up to three times: on a loaded
+# machine that is the machine's slowness, not the method's answer, and a
+# verdict read from it would make the table differ from run to run.
+def block_probe_call(base, const, m, n, ix, blk)
+  out = nil
+  3.times do
+    out = block_probe_once(base, const, m, n, ix, blk)
+    break unless out[0] == :died || out[0] == "Timeout::Error"
+  end
+  out
+end
+def block_probe_once(base, const, m, n, ix, blk)
+  block_probe_child(base) do |dir|
+    args = block_pool.repeated_permutation(n).first(ix + 1)[ix]
+    log = []
+    me = self
+    pr = proc { |*a| log << [a.size, a.first.class.name, !equal?(me)]; nil }
+    begin
+      r = Timeout.timeout(2) { blk ? const.public_send(m, *args, &pr) : const.public_send(m, *args) }
+    rescue Exception => e
+      next [e.class.name, log, false, nil, false]
+    end
+    $stderr.flush
+    [:ok, log, blk && block_reaches?(r, pr), r.class.name, !File.empty?(File.join(dir, "err"))]
+  end || [:died, [], false, nil, false]
+end
+
+def block_use_of(base, cls, const, m, bmin, bmax)
+  return [:BU_UNPROVED, 0, nil] if bmin < 0 || block_unprobed?(cls, m)
+  hi = bmax < 0 || bmax > bmin + 2 ? bmin + 2 : bmax
+  lo = BLOCK_PATH_COUNTS_ONLY.fetch(cls, []).include?(m) ? [bmin, 1].max : bmin
+  verdicts = []
+  ys = []
+  (lo..hi).each do |n|
+    v = nil
+    [BLOCK_POOL_SIZE**n, 80].min.times do |ix|
+      r, log, kept, rcls, warned = block_probe_call(base, const, m, n, ix, true)
+      next unless r == :ok || !log.empty?
+      v = if log.any? { |l| l[2] } then :BU_RUNS_SELF
+          elsif !log.empty? then ys.concat(log); :BU_RUNS
+          elsif kept then :BU_KEEPS
+          else
+            # the block did not run: an ignore only where the blockless call
+            # answers a value of the same class (Dir.glob("none") with a block
+            # answers nil, an iterator that ran zero times, and [] without);
+            # the class, not the value, which may differ from call to call
+            # (Time.now, GC.stat) and would leave the table unreproducible
+            r0, _, _, rcls0, = block_probe_call(base, const, m, n, ix, false)
+            r0 == :ok && rcls0 == rcls ? (warned ? :BU_IGNORES_WARNS : :BU_IGNORES) : :unsettled
+          end
+      break unless v == :BU_IGNORES || v == :BU_IGNORES_WARNS
+    end
+    verdicts << v if v
+  end
+  # the strongest use any count showed; an ignore only where every count that
+  # answered ignored it
+  use = %i[BU_RUNS_SELF BU_KEEPS BU_RUNS unsettled].find { |x| verdicts.include?(x) } ||
+        (verdicts.include?(:BU_IGNORES_WARNS) ? :BU_IGNORES_WARNS : verdicts.include?(:BU_IGNORES) ? :BU_IGNORES : :BU_UNPROVED)
+  return [:BU_UNPROVED, 0, nil] if use == :unsettled
+  return [use, 0, nil] unless use == :BU_RUNS
+  counts = ys.map(&:first).uniq
+  firsts = ys.map { |y| y[1] }.uniq
+  [use, counts.size == 1 ? counts[0] : -1, firsts.size == 1 ? firsts[0] : nil]
+end
+
 if $PROGRAM_NAME == __FILE__
 # ver names this run's CRuby in the messages only. The header says CRuby 4.0:
 # the tables do not depend on the patch release, so a check run on another
@@ -389,9 +611,10 @@ ver = RUBY_DESCRIPTION.split(" (").first
 # Probe inside a throwaway directory: the Pathname receiver is the relative
 # path "a", and its rmtree / delete / mkdir / write probes act on the real
 # filesystem -- run anywhere else they would destroy an unrelated "./a".
-require "tmpdir"
 PROBE_DIR = Dir.mktmpdir("arity_probe")
 Dir.chdir(PROBE_DIR)
+probe_pid = Process.pid
+at_exit { FileUtils.rm_rf(PROBE_DIR) if Process.pid == probe_pid }
 
 inst = []
 INSTANCE_RECEIVERS.each do |cls, thunk|
@@ -456,6 +679,15 @@ CLASS_TARGETS.each do |cls, meths|
     declared = [[CLASS_UNCOUNTED, :uncounted], [CLASS_UNCOUNTED_UNCALLED, :uncounted_uncalled],
                 [CLASS_INTROSPECTED, :introspected]].find { |t, _| t.fetch(cls, []).include?(m) }
     s = if CLASS_BELOW_MIN.fetch(cls, []).include?(m) then below_min_spec_of(const, m)
+        elsif CLASS_SANDBOXED.fetch(cls, []).include?(m)
+          sandbox = Dir.mktmpdir("arity_sandbox")
+          begin
+            got = block_probe_child(sandbox) { [full_spec_of(thunk, m)] }
+          ensure
+            block_sandbox_remove(sandbox)
+          end
+          abort "#{cls}.#{m}: the sandboxed count probe died" unless got
+          got[0]
         elsif declared then declared_spec_of(const, m, declared[1])
         else full_spec_of(thunk, m, private_ok: cls == "Kernel")
         end
@@ -533,6 +765,25 @@ LIBRARIES.each do |feature|
       libc << [feature, cls, m, *s] if s
     end
   end
+end
+
+# The block-use facts of the class-side rows (BLOCK_UNPROBED above)
+block_base = Dir.mktmpdir("block_use")
+begin
+  cm.map! do |r|
+    r + block_use_of(block_base, r[0], CLASS_CONSTANTS.fetch(r[0]) { Object.const_get(r[0]) }, r[1], r[6], r[7])
+  end
+  libc.map! { |r| r + block_use_of(block_base, r[1], Object.const_get(r[1]), r[2], r[7], r[8]) }
+  CLASS_BLOCK_ONLY.each do |cls, ms|
+    at = cm.rindex { |r| r[0] == cls } + 1
+    ms.each_with_index do |m, i|
+      use = block_use_of(block_base, cls, Object.const_get(cls), m, 0, -1)
+      cm.insert(at + i, [cls, m, :SP_ARITY_BLOCK_ONLY, -1, nil, nil, -1, -1, nil, nil, *use])
+    end
+  end
+ensure
+  # (an abort, a probe's own failure among them, removes the sandboxes too)
+  block_sandbox_remove(block_base)
 end
 # The Kernel functions that take any number of arguments and no keywords
 # (BACK too): CRuby passes the keyword hash as one more argument, which
@@ -639,6 +890,10 @@ out = <<~C
      takes one keyword and counts a hash with any other key as a
      positional, 1 for a class method, then its most positionals. -1 maxima are unbounded; NULL messages
      and unproved -1 minima never reject a call. Block counts are separate.
+     BAC and BALC end with what the method does with a block (BlockUse),
+     then, where it runs it, the values a step yields (-1: they differ)
+     and the first one's class (NULL: it differs); a minimum of
+     SP_ARITY_BLOCK_ONLY marks a row that records only that.
      Kernel Method#arity describes receiverless method(:name) wrappers.
      BAP is Method#parameters by the class or module that defines the
      method, as "kind[:name]" entries separated by spaces, and 1 where its

@@ -1,7 +1,7 @@
 /* codegen_call_numeric.c -- the builtin-op emitters of Complex and
    Rational that are more than one C expression around the receiver and
-   its operands; the rest are templates in builtin_ops.c. A boxed Integer
-   or Float reaches the rows of its own kind here too (poly_scalar_arms_open). Each answers 1
+   its operands; the rest are templates in builtin_ops.c. A boxed Integer,
+   Float or Dir reaches the rows of its own kind here too (poly_kind_arms_open). Each answers 1
    when it emitted the call, 0 (having emitted nothing) to leave it to the
    chain after the lookup. */
 
@@ -304,13 +304,31 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "({ sp_Bigint *_t%d = %s; sp_bigint_sign(_t%d) != 0 ? sp_box_bigint(_t%d) : sp_box_nil(); })", t, r, t, t);
       break;
     }
-    case BG_CHR:
-      /* chr, with or without an encoding: no Bignum is a character, CRuby's
-         RangeError (the receiver and the encoding evaluated first) */
-      buf_printf(b, "((void)(%s), ", r);
+    case BG_CHR: {
+      /* chr, with or without an encoding. A value typed Bignum may still be
+         a Fixnum to CRuby (`(x % 95 + 32).chr` once x may grow past the
+         word): that one is Integer#chr. A Bignum to CRuby (bit_length over
+         62, or past the word) is no character, its RangeError (the receiver
+         and the encoding evaluated first). */
+      int t = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, r, t);
+      /* NULL is the slot's nil, whose #chr is CRuby's NoMethodError (after
+         the encoding is evaluated) */
+      buf_printf(b, "if (!_t%d) { ", t);
+      if (argc == 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
+      buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'chr' for nil\"); } ");
+      buf_printf(b, "int _t%d_f = sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d); "
+                    "sp_int _t%d_n = _t%d_f ? (sp_int)sp_bigint_to_int(_t%d) : 0; _t%d_f ? ",
+                 t, t, t, t, t, t, t);
+      char nv[32];
+      snprintf(nv, sizeof nv, "_t%d_n", t);
+      if (argc == 1) emit_int_chr_enc(c, id, b, argv[0], nv);
+      else buf_printf(b, "sp_int_chr(%s)", nv);
+      buf_puts(b, " : (");
       if (argc == 1) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), "); }
-      buf_puts(b, "sp_raise_cls(\"RangeError\", \"bignum out of char range\"), (const char *)NULL)");
+      buf_puts(b, "sp_raise_cls(\"RangeError\", \"bignum out of char range\"), (const char *)NULL); })");
       break;
+    }
     case BG_DIGITS: {
       /* digits: kept only for the poly "face table" re-entry, not reached by
          any static concrete call site any more -- see the matching comment
@@ -864,21 +882,23 @@ int emit_op_range_freeze(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* A boxed Integer or Float reaches a call no target of the program and no
-   family of the boxed dispatch answers. CRuby calls the value's own method,
-   and the typed receiver of that kind answers it from its row, so each
-   scalar kind with a row for the call gets an arm, tag-guarded, ahead of
+/* A boxed Integer, Float or Dir reaches a call no target of the program and
+   no family of the boxed dispatch answers. CRuby calls the value's own
+   method, and the typed receiver of that kind answers it from its row, so
+   each kind with a row for the call (poly_kind_row) gets an arm, tag-guarded, ahead of
    the NoMethodError: the value read as that kind (a view of the receiver),
    the row's own emitter, its answer boxed. The receiver and the arguments
    are held in boxed temps first, in source order, so the arms and the
-   default read each once; they stay held until poly_scalar_arms_close.
+   default read each once; they stay held until poly_kind_arms_close.
    Answers 1 when it held them (the caller writes the default and closes),
-   0 and nothing held when no scalar kind has a row for the call. When arms
+   0 and nothing held when no kind has a row for the call. When arms
    were made b gets `(tag test ? arm : tag test ? arm : `, the close its `)`. */
-int poly_scalar_arms_open(Compiler *c, int id, PolyScalarArms *pa, Buf *b) {
+int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   const NodeTable *nt = c->nt;
-  static const struct { TyKind k; const char *tag, *fmt; } S[] = {
-    { TY_INT, "SP_TAG_INT", "_t%d.v.i" }, { TY_FLOAT, "SP_TAG_FLT", "_t%d.v.f" },
+  /* (a handle's tag is SP_TAG_OBJ; its class id tells it) */
+  static const struct { TyKind k; const char *tag, *cls, *fmt; } S[] = {
+    { TY_INT, "SP_TAG_INT", NULL, "_t%d.v.i" }, { TY_FLOAT, "SP_TAG_FLT", NULL, "_t%d.v.f" },
+    { TY_DIR, "SP_TAG_OBJ", "SP_BUILTIN_DIR", "((sp_Dir *)_t%d.v.p)" },
   };
   const int ns = (int)(sizeof S / sizeof *S);
   memset(pa, 0, sizeof *pa);
@@ -888,7 +908,7 @@ int poly_scalar_arms_open(Compiler *c, int id, PolyScalarArms *pa, Buf *b) {
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0, any = 0;
-  for (int i = 0; i < ns; i++) any |= poly_scalar_row(S[i].k, name, argc, blk) != NULL;
+  for (int i = 0; i < ns; i++) any |= poly_kind_row(c, S[i].k, name, argc, blk) != NULL;
   if (!any) return 0;
   int tv = hoist_boxed_rooted(c, recv);
   pa->hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &pa->hsv, &pa->hvw);
@@ -906,9 +926,11 @@ int poly_scalar_arms_open(Compiler *c, int id, PolyScalarArms *pa, Buf *b) {
     Buf one; memset(&one, 0, sizeof one);
     /* an emitter that stages code ahead of the statement would run it for
        every tag: such a row gets no arm */
-    if (poly_scalar_row(S[i].k, name, argc, blk) &&
+    if (poly_kind_row(c, S[i].k, name, argc, blk) &&
         emit_builtin_op_arm_boxed(c, id, recv, S[i].k, name, &one) && g_pre->len == pre) {
-      buf_printf(&ab, "(_t%d.tag == %s) ? %s : ", tv, S[i].tag, one.p ? one.p : "sp_box_nil()");
+      buf_printf(&ab, "(_t%d.tag == %s", tv, S[i].tag);
+      if (S[i].cls) buf_printf(&ab, " && _t%d.cls_id == %s", tv, S[i].cls);
+      buf_printf(&ab, ") ? %s : ", one.p ? one.p : "sp_box_nil()");
       pa->arms++;
     }
     else if (g_pre->len != pre) buf_erase(g_pre, pre, g_pre->len - pre);
@@ -921,7 +943,7 @@ int poly_scalar_arms_open(Compiler *c, int id, PolyScalarArms *pa, Buf *b) {
   return 1;
 }
 
-void poly_scalar_arms_close(Compiler *c, PolyScalarArms *pa, Buf *b) {
+void poly_kind_arms_close(Compiler *c, PolyKindArms *pa, Buf *b) {
   if (!pa->open) return;
   if (pa->arms) buf_puts(b, ")");
   view_unbind(pa->bslot);

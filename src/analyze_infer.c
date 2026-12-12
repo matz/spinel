@@ -3446,17 +3446,33 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
   for (int pi = 0; pi < npc; pi++) {
     int k = pcs[pi].cls;
     if (!an_poly_class_live(c, k)) continue;
-    if (c->classes[k].is_native_class || pcs[pi].rdcls >= 0) return TY_POLY;
-    int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);   /* (the method its arm calls) */
-    if (mi < 0 || mi >= c->nscopes) return TY_POLY;
-    const Scope *s = &c->scopes[mi];
-    TyKind kr = (TyKind)s->ret;
+    if (c->classes[k].is_native_class) return TY_POLY;
+    TyKind kr;
+    if (pcs[pi].rdcls >= 0) {
+      /* a reader's arm answers its ivar, as the boxed dispatch's union
+         takes it (an_reader_ret); a call passing an argument gets no
+         reader arm, only the raise */
+      if (nt_ref(nt, id, "arguments") >= 0) return TY_POLY;
+      kr = an_reader_ret(c, k, pcs[pi].rdcls, name);
+      /* (an Integer or a Float only: their slots carry a nil the ivar may
+         hold (poly_dispatch_nullable). Any other answer is read unchecked
+         where the nil facts miss a nil -- one a writer through the base,
+         instance_variable_set or a subclass's own initialize leaves --
+         where the boxed dispatch raised NoMethodError on it) */
+      if (kr != TY_INT && kr != TY_FLOAT && kr != TY_UNKNOWN) return TY_POLY;
+    } else {
+      int mi = cplan_cand_target(c, id, name, &pcs[pi], 0);   /* (the method its arm calls) */
+      if (mi < 0 || mi >= c->nscopes) return TY_POLY;
+      if (c->scopes[mi].yields) return TY_POLY;
+      kr = (TyKind)c->scopes[mi].ret;
+    }
     /* (an answer not typed yet waits while inference is optimistic. An
        Integer that may be nil is the boxed dispatch's too: the call's slot
        carries its nil, as nullable_int_value marks the call for it
-       (poly_dispatch_nullable), which is settled after these rounds) */
+       (poly_dispatch_nullable, which counts a reader over a scalar ivar),
+       settled after these rounds) */
     if (kr == TY_UNKNOWN) return g_infer_optimistic ? TY_UNKNOWN : TY_POLY;
-    if (s->yields || kr == TY_VOID || kr == TY_NIL) return TY_POLY;
+    if (kr == TY_VOID || kr == TY_NIL) return TY_POLY;
     /* (--int-overflow=promote widens an Integer return after these rounds,
        so the answer is boxed there: an Integer typed here would go stale,
        a block parameter fed by it kept Integer) */
@@ -3684,7 +3700,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   return any;
 }
 
-static int poly_scalar_row_call(Compiler *c, int id);
+static int poly_kind_row_call(Compiler *c, int id);
 /* A boxed receiver's Class value answers what the builtin Module and Class
    methods answer for its class (the class-value arms of the plan's
    class-tag switch, cplan_poly_cls_values): asked with the receiver faced a
@@ -3805,7 +3821,7 @@ TyKind infer_call(Compiler *c, int id) {
      call (the full branch of a `**` split among them): what that answers,
      boxed */
   if (t == TY_UNKNOWN && builtin_count_refused_boxed(c, id)) return TY_POLY;
-  if (t == TY_UNKNOWN && poly_scalar_row_call(c, id)) return TY_POLY;
+  if (t == TY_UNKNOWN && poly_kind_row_call(c, id)) return TY_POLY;
   if (t == TY_UNKNOWN && poly_cls_value_answers(c, id)) return TY_POLY;
   /* an Enumerable walk with a literal block on a boxed receiver that nothing
      above typed (`h = Hash.new(0)` that no store typed, filled through a
@@ -3956,12 +3972,15 @@ static TyKind an_root_reopen_call(Compiler *c, int id, const CallPlan *p) {
 /* (every plan an_reopen_head_call answers binds a method of a root class, of
    Enumerator or a top-level def: a name none of them answers asks no plan) */
 static int reopen_head_name_answered(Compiler *c, const char *name, TyKind hrt) {
-  static const int slots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_NILCLASS, CORE_NUMERIC, CORE_ENUMERATOR };
+  static const int slots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_NILCLASS, CORE_NUMERIC, CORE_ENUMERATOR, CORE_MATCHDATA };
   if (!name) return 1;
   for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
     if (slots[i] == CORE_ENUMERATOR && hrt != TY_ENUMERATOR) continue;
+    if (slots[i] == CORE_MATCHDATA && hrt != TY_MATCHDATA) continue;
     int ci = comp_core_class(c, slots[i]);
-    if (ci >= 0 && (call_target(c, -1, ci, name, 0, NULL) >= 0 || call_target(c, -1, ci, "method_missing", 0, NULL) >= 0)) return 1;
+    if (ci >= 0 && (call_target(c, -1, ci, name, 0, NULL) >= 0 || call_target(c, -1, ci, "method_missing", 0, NULL) >= 0 ||
+                    (slots[i] == CORE_MATCHDATA && (sp_streq(name, "!=") || sp_streq(name, "===")) &&
+                     call_target(c, -1, ci, "==", 0, NULL) >= 0))) return 1;
   }
   if (an_scopes_named_top_def(c, name) >= 0) return 1;
   int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
@@ -3970,7 +3989,12 @@ static int reopen_head_name_answered(Compiler *c, const char *name, TyKind hrt) 
 static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   TyKind hrt = infer_type(c, recv);
   if (an_builtin_only || ty_is_untyped(hrt) || cplan_builtin_call(c, id)) return 0;
-  if (!reopen_head_name_answered(c, nt_str(c->nt, id, "name"), hrt)) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  if (!reopen_head_name_answered(c, name, hrt)) return 0;
+  if (cplan_matchdata_reopen_boxed_rt(c, id, name, recv, hrt)) {
+    *out = TY_POLY;
+    return 1;
+  }
   const CallPlan p = cplan_user_fresh(c, id);
   /* (every answer below is a method the plan binds: with none, the closed
      ask is not made, the walk of the receiver's roots it takes for each
@@ -3978,7 +4002,10 @@ static int an_reopen_head_call(Compiler *c, int id, int recv, TyKind *out) {
   if (p.mi < 0) return 0;
   /* (a method closed to the call binds none: the call raises) */
   if (cplan_root_closed(c, id, NULL) >= 0) return 0;
-  if (p.mi >= 0 && p.via == UC_REOPEN && hrt == TY_ENUMERATOR) *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+  if (p.mi >= 0 && p.via == UC_REOPEN && (hrt == TY_ENUMERATOR || hrt == TY_MATCHDATA)) {
+    *out = an_user_call(c, id, p.mi, p.via, p.owner_ci);
+    if (!c->an.infer_ignore_brk && call_breaks(c, id)) *out = TY_POLY;
+  }
   else if (p.mi >= 0 && p.owner_ci == comp_core_class(c, CORE_OBJECT) && cplan_nil_scalar_boxed(c, id, nt_str(c->nt, id, "name"), recv, hrt)) {
     an_user_call_record(c, id, p.mi, UC_REOPEN, p.owner_ci);   /* (typed boxed below, but bound) */
     return 0;
@@ -4031,21 +4058,23 @@ static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
-const BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block) {
+/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call): an Integer's, a
+   Float's, or a Dir handle's where the program makes one, at a count CRuby takes */
+const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
-  if (!builtin_class_arity_spec(k == TY_INT ? "Integer" : "Float", name, &mn, &mx, &lo, &hi) ||
-      argc < mn || argc > mx) return NULL;
+  const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
+  if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
   return bop_find(k, name, argc, has_block);
 }
 
-/* A boxed Integer or Float answers a name its kind's row states, when no rule
+/* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule
    typed the call and no class of the program answers it: the value is
    whichever kind the box holds, so the call is boxed (codegen's tag-guarded
-   arms through the rows, poly_scalar_arms_open). Typed here, so the
+   arms through the rows, poly_kind_arms_open). Typed here, so the
    consumers of the call take a boxed value instead of the raise token an
    untyped call leaves. */
-static int poly_scalar_row_call(Compiler *c, int id) {
+static int poly_kind_row_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
@@ -4054,7 +4083,8 @@ static int poly_scalar_row_call(Compiler *c, int id) {
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0;
   return !an_user_defines_or_reads(c, name) && !cplan_boxed_own_arm(c, name, argc) &&
-         (poly_scalar_row(TY_INT, name, argc, blk) || poly_scalar_row(TY_FLOAT, name, argc, blk));
+         (poly_kind_row(c, TY_INT, name, argc, blk) || poly_kind_row(c, TY_FLOAT, name, argc, blk) ||
+          poly_kind_row(c, TY_DIR, name, argc, blk));
 }
 
 void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {
@@ -6548,20 +6578,18 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
   /* Dir.new / Dir.open and the Dir handle instance surface (#2821) */
   if (recv >= 0 && const_recv_core_class(c, recv) == CORE_DIR &&
       (is_open_constructor(name)) && argc >= 1) {
-    int dblk = nt_ref(nt, id, "block");
-    if (dblk < 0) { *out = TY_DIR; return 1; }
-    const char *dp0 = block_param_name(c, dblk, 0);
-    Scope *dbs = dp0 ? comp_scope_of(c, dblk) : NULL;
-    LocalVar *dlv = (dbs && dp0) ? scope_local(dbs, dp0) : NULL;
-    if (dlv && !an_pure_reads) lv_set_type(dlv, TY_DIR);
+    /* (the block's parameter is the handle: infer_block_params_call_arms) */
+    if (nt_ref(nt, id, "block") < 0) { *out = TY_DIR; return 1; }
     { *out = TY_POLY; return 1; }   /* block form: the block's boxed value (File.open's rule) */
   }
   if (recv >= 0 && rt == TY_DIR) {
+    /* (its builtin-op rows first) */
+    const BuiltinOp *dop = an_bop_find(c, id, TY_DIR, name, argc, nt_ref(nt, id, "block") >= 0);
+    if (dop && dop->result != TY_UNKNOWN) { *out = an_bop_result(c, dop, TY_DIR, id, argc, argv); return 1; }
     static const AnPolyRule AN_DIR_RULES[] = {
       { "class",    0, APR_AC_ANY, 0, TY_CLASS     },
-      { "read",     0, APR_AC_ANY, 0, TY_STRING    }, { "path",    0, APR_AC_ANY, 0, TY_STRING    },
+      { "path",     0, APR_AC_ANY, 0, TY_STRING    },
       { "to_path",  0, APR_AC_ANY, 0, TY_STRING    },
-      { "children", 0, APR_AC_ANY, 0, TY_STR_ARRAY }, { "entries", 0, APR_AC_ANY, 0, TY_STR_ARRAY },
       { "pos",      0, APR_AC_ANY, 0, TY_INT       }, { "tell",    0, APR_AC_ANY, 0, TY_INT       },
       { "fileno",   0, APR_AC_ANY, 0, TY_INT       }, { "pos=",    0, APR_AC_ANY, 0, TY_INT       },
       { "close",    0, APR_AC_ANY, 0, TY_POLY      },
@@ -8118,7 +8146,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   /* ...and so does Module#class_variables (emit_class_value_cvars) */
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "class_variables") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      !an_user_defines_method(c, name))
+      !an_user_defines_or_reads(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
 
   /* Module.singleton_writer= / Module.singleton_reader */
@@ -8803,7 +8831,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_STRING: case TY_INT: case TY_FLOAT:
     case TY_SYMBOL: case TY_RANGE: case TY_TIME:
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
-    case TY_RANDOM: case TY_IO: case TY_CLASS:
+    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
       oc_cn = core_of_type(rt); break;
     case TY_STR_RANGE: case TY_FLOAT_RANGE:
       if (g_range_self_boxed) oc_cn = CORE_RANGE;
@@ -11134,6 +11162,16 @@ int an_rational_conv_maybe(Compiler *c) {
   return 0;
 }
 
+/* A Kernel#Rational operand of one of the program's classes that is boxed
+   as itself, with its own class id: it converts through its own #to_r or
+   #to_int (sp_kernel_rational_obj, the conversion bridge's rows), and raises
+   CRuby's TypeError where it has neither. An Array, Hash, String, Time or
+   Range subclass instance is boxed as its builtin (arysub_box_id) and is
+   not one. */
+int an_rational_operand_own_conv(Compiler *c, TyKind t) {
+  return ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0;
+}
+
 /* A Kernel#Rational operand of a type that is no number Rational takes: not
    a number, a String, nil or a Time (Time#to_r), such as a Symbol, an Array,
    a Range, true or one of the program's objects, while the program cannot
@@ -11149,12 +11187,15 @@ int an_rational_operand_no_number(Compiler *c, TyKind t) {
 /* Complex(x, exception: false) or Rational(x, exception: false) can answer
    nil: a String x, or a nil, boxed or nullable numeric x beside a keyword
    argument (#3893); a Boolean x, or one that is no number, answers nil under
-   Complex too, and an x that is no number under Rational. */
+   Complex too, and an x that is no number under Rational, as does an
+   object of the program's classes, whose #to_r or #to_int may fail or be
+   missing (an_rational_operand_own_conv). */
 static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char *name, const int *argv) {
   TyKind a0 = infer_type(c, argv[0]);
   if (a0 == TY_STRING) return 1;
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
+  if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
@@ -11727,12 +11768,16 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
 
   /* $~'s MatchData face over the match registers (codegen reads the same
-     backing the back-references use): nullable strings. */
-  if (recv >= 0 && nt_type(nt, recv) &&
+     backing the back-references use): nullable strings, unless MatchData
+     reopens the method (or safe navigation checks nil first). */
+  if (recv >= 0 && !nt_safe_nav(nt, id) && nt_type(nt, recv) &&
       (nt_kind(nt, recv) == NK_GlobalVariableReadNode ||
        nt_kind(nt, recv) == NK_BackReferenceReadNode) &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "$~") &&
-      (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")))
+      (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")) &&
+      (bonly || cplan_builtin_call(c, id) ||
+       comp_core_class(c, CORE_MATCHDATA) < 0 ||
+       call_target(c, id, comp_core_class(c, CORE_MATCHDATA), name, 0, NULL) < 0))
     return TY_STRING;
 
   /* A block with a top-level `break <v>` makes this call return <v>, so its
@@ -12183,9 +12228,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
 
   { TyKind r; if (infer_runtime_value_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
-  /* Object#instance_variables: a static symbol list for a typed object */
+  /* Object#instance_variables: a static symbol list for a typed object,
+     unless the class has its own method of the name (an attr_reader too) */
   if (recv >= 0 && ty_is_object(rt) && argc == 0 &&
-      sp_streq(name, "instance_variables"))
+      sp_streq(name, "instance_variables") &&
+      !comp_call_reaches_own(c, id, ty_object_class(rt), name))
     return TY_POLY_ARRAY;
   if (infer_methods_listed(c, id, recv, rt, name, argc, argv)) return TY_POLY_ARRAY;
 
@@ -13337,6 +13384,7 @@ TyKind infer_builtin_self(Compiler *c, int self_cls) {
   /* an Enumerator reopen's method is called on the runtime's Enumerator,
      and the C function takes it so (mc_reopen_cls) */
   if (sp_streq(cn, "Enumerator")) return TY_ENUMERATOR;
+  if (sp_streq(cn, "MatchData"))  return TY_MATCHDATA;
   TyKind bk = builtin_value_kind(cn);
   /* (File, IO and the sockets only at the top level: `M::File` is the
      program's own class) */

@@ -85,7 +85,7 @@ out = +<<~C
      other value raises TypeError. */
   static sp_String *fx_entry_string(sp_RbVal v) {
     if (v.tag == SP_TAG_NIL) return NULL;
-    if (sp_poly_is_strbuf(v)) return (sp_String *)v.v.p;
+    if (sp_rbval_is_string(v)) return (sp_String *)v.v.p;
     return sp_String_new_shared(sp_poly_arg_str_chk(v));
   }
 

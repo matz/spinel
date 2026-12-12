@@ -958,7 +958,8 @@ static sp_rat_wide sp_rat_pow2(int e) {
    answered a nearby fraction (1.0e-23 read 0). A magnitude past sp_int raises
    RangeError too, as the Integer it would be does. */
 sp_Rational sp_float_to_rational(sp_float f) {
-  if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : "Infinity");
+  /* (CRuby names the sign: -Infinity; Float#rationalize does not) */
+  if (isnan(f) || isinf(f)) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f < 0 ? "-Infinity" : "Infinity");
   if (f == 0.0) { sp_Rational z; z.num = 0; z.den = 1; return z; }
   int e;
   double m = frexp((double)f, &e);          /* f = m * 2^e, 0.5 <= |m| < 1 */

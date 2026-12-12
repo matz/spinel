@@ -378,6 +378,11 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
+int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
+/* Can the value of `node` be a Hash literal (a local's, a parameter's, a
+   program method's, followed as a block argument's Symbols are)? */
+int psb_may_be_hash(Compiler *c, int node);
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
@@ -949,7 +954,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
    one), for a boxed value that may be either, or NULL: only where CRuby's
    argument counts prove argc right for the class, as a row's own range can
    be the legacy any-count one (analyze_infer.c) */
-const struct BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block);
+const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
@@ -971,7 +976,13 @@ typedef struct {
   int else_clause;    /* ElseNode or elsif IfNode (-1 if none) */
 } MdGuardInfo;
 int parse_md_guard(const NodeTable *nt, int st, MdGuardInfo *out);
-int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred, LoadPoint before_p);
+/* target: the class the guard asks (NULL: not known), so a mutator whose
+   self cannot be it or a superclass of it is passed over */
+/* Does subtree n write local `name` (an assignment or a target of it, at
+   any depth), or call binding, through which a local may be written? */
+int lr_local_written(const NodeTable *nt, int n, const char *name);
+int md_has_pending_body_mutator(Compiler *c, const char *m, const char *pred,
+                                LoadPoint before_p, const char *target);
 int elab_point_repeats(Compiler *c, int node);
 int elab_walk_strictly_after(Compiler *c, int node, LoadPoint before_p);
 int elab_node_in_unentered_deferred_file(Compiler *c, int node);
@@ -1046,6 +1057,7 @@ int desugar_self_class_eval_blocks(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
+int lower_row_spliced(const NodeTable *nt, int family);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
 int desugar_top_public_object(Compiler *c);
@@ -1334,7 +1346,7 @@ void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
                       int *lit_shared, int **lit_calls, int *nlit_calls);
 int desugar_obj_range_via_a(Compiler *c);
 int desugar_dir_surface(Compiler *c);
-int desugar_file_open_ensure(Compiler *c);
+int desugar_open_block_ensure(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
@@ -1530,6 +1542,8 @@ typedef struct {
 } InclSubst;
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 int incl_self_ivar_call(const NodeTable *nt, int node);   /* `instance_variable_get(:@x)`, `_set` or `_defined?` on self, the name a literal: its accessor kind + 1 */
+int incl_const_path_ok(const char *name);   /* is name a valid Ruby constant path for incl_const_path_node? */
+int incl_const_path_node(NodeTable *nt, int like, const char *name);   /* `::A::B` for the Ruby path name, a new node like `like`; -1 for no path */
 const char *incl_self_ivar_call_name(const NodeTable *nt, int node);   /* ...and the ivar it names */
 void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst *is);   /* each such call of a hook's body, where self is the module: the module's accessor's */
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);

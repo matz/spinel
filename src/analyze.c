@@ -8960,7 +8960,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
        not compile. So does a Range of Integers, which is a value too (an
        sp_Range): `(1..3).method(:size)` cast the struct to the pointer and
        the C did not compile, for any name. */
-    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT));
+    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
+                    (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
     /* A boxed local that may hold an instance of a class whose sym has
        versions (bam_versions_of), its Method only called or asked about
        itself (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
@@ -9096,6 +9097,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
       else if (cmp_only) { sym_arity = builtin_comparable_arity(sym); have_arity = 1; }
       else if (num_only && builtin_numeric_arity(sym, &sym_arity)) have_arity = 1;
       else if (bcls && builtin_enumerable_owns(bcls, sym) && builtin_enumerable_arity(sym, &sym_arity)) have_arity = 1;
+      /* a class-gated exception accessor (KeyError#key, LoadError#path) takes no argument, where the name-level
+         span below reads Hash#key's */
+      if (!have_arity && is_gated_exception_accessor(sym) && (rt == TY_EXCEPTION || rt == TY_POLY || rt == TY_UNKNOWN)) {
+        sym_arity = 0;
+        have_arity = 1;
+      }
       if (!have_arity) {
         /* the receiver class's own spec row answers first -- TrueClass's
            to_s is zero-arg where the name-level span below reads
@@ -9315,9 +9322,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* a super_method's: CRuby renders it with its owner alone (bam_super) */
     if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
-    if (poly_self && rt == TY_POLY && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
+    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
     /* ...and an object of a class of the program's may (bam_obj_may_lack) */
-    else if (poly_self && rt == TY_POLY && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
+    else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
        lacks it too: the bind's test takes it in (sp_poly_lacks_never_made) */
     if (poly_self && rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);

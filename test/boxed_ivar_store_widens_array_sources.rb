@@ -13,6 +13,7 @@ class Holder
   def fill = (@a.fill(1.5, 1); @a)
   def wrap = (@a.map! { |e| [e] }; @a)
   def items = (@a.map! { |e| Item.new(e) }; @a.map(&:to_s))
+  def mixed = (@a.map! { |e| e == "x" ? "w" : 1 }; @a)
   def held = @a
 end
 
@@ -21,4 +22,5 @@ p Holder.new(true).splice
 p Holder.new(true).fill
 p Holder.new(true).wrap
 p Holder.new(true).items
+p Holder.new(true).mixed
 p Holder.new(false).held

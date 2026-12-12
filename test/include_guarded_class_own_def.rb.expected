@@ -1,0 +1,9 @@
+:c1_own
+:c2_own
+:dep
+:other_dep
+1
+:c5_own
+:dep
+:dep
+:undef

@@ -22574,6 +22574,13 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* A no-value normal type (a yield method ending in puts/nil) runs as a
      statement with nil as the no-break result. */
   int stmt_form = self_ret || !is_scalar_ret(normal_ty);
+  /* The call's no-break String is read as its handle where its target
+     answers one (repr_native_call_handle, as emit_boxed asks; asked under
+     the view above, it sees the type without the breaks' values): an
+     inlined yielding method's or super's answer is its handle temp, and a
+     bytes read of it was boxed again from its bytes. */
+  int inner_h = !enum_walk && !stmt_form && ty_is_string(normal_ty) && repr_native_call_handle(c, id);
+  int vnh = inner_h ? view_push_native_handle(id) : -1;
   if (enum_walk) {
     set_enum_walk_result(tR);
     emit_stmt(c, id, g_pre, g_indent);
@@ -22591,6 +22598,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
+  if (vnh >= 0) view_pop(c, vnh);
   Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break
      value, and nil when the iteration runs out. */
@@ -22602,7 +22610,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* a call answering its oint (node_is_oint) boxes with its nil */
   else if (inner.p && inner.p[0] && !stmt_form && !enum_walk && oint_kind(normal_ty) && repr_opt_producer(c, id))
     buf_printf(&boxed, "%s(%s)", oint_box(normal_ty), inner.p);
-  else if (inner.p && inner.p[0]) emit_boxed_text(c, normal_ty, inner.p, &boxed);
+  else if (inner.p && inner.p[0]) emit_boxed_text_h(c, normal_ty, inner_h, inner.p, &boxed);
   if (!enum_walk) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "_t%d = %s;\n", tR, boxed.p && boxed.p[0] ? boxed.p : "sp_box_nil()");

@@ -548,11 +548,51 @@ static TyKind io_builtin_answer(Compiler *c, int id) {
   return result;
 }
 
+/* Materialize only the bounded counts a generic splat entry can
+   render. The arguments are the entry's own parameters, independent
+   of the original splat and of the source method's local variables. */
+static void prepare_builtin_entries(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!an_bi_generic_splat(c, id)) continue;
+    const char *name = nt_str(nt, id, "name");
+    if (cplan_builtin_entry(c, name, NULL)) continue;
+    BuiltinEntry entry = { .most = -1 };
+    if (!builtin_recv_arity_span(name, &entry.lo, &entry.hi)) continue;
+    bop_generic_entry(name, &entry.most);
+    entry.maxn = entry.hi < 0 || entry.hi > BI_GENERIC_MAX ? BI_GENERIC_MAX : entry.hi;
+    if (entry.most >= 0 && entry.most < entry.maxn) entry.maxn = entry.most;
+    if (entry.lo > entry.maxn) continue;
+
+    int sc = c->nscope[id];
+    entry.self = ast_lvar_read(nt, "__spinel_bi_self");
+    for (int k = 0; k < entry.maxn; k++)
+      entry.el[k] = ast_lvar_read(nt, "__spinel_bi_arg");
+    for (int n = entry.lo; n <= entry.maxn; n++)
+      entry.call[n] = ast_call_args(nt, entry.self, name, entry.el, n);
+    comp_grow_node_arrays(c);
+    for (int k = -1; k < entry.maxn; k++) {
+      int v = k < 0 ? entry.self : entry.el[k];
+      c->nscope[v] = sc;
+      comp_set_ntype(c, v, TY_POLY);
+      comp_set_nilnarrow(c, v, TY_POLY);
+    }
+    for (int n = entry.lo; n <= entry.maxn; n++) {
+      c->nscope[entry.call[n]] = sc;
+      int args = nt_ref(nt, entry.call[n], "arguments");
+      if (args >= 0) c->nscope[args] = sc;
+    }
+    cplan_record_builtin_entry(c, name, entry);
+  }
+}
+
 /* Only the dispatch arms that can ask for a separate builtin answer.
    Preserve the original poly result (which can join several arities).
    As for a per-yield result, ask with a face for a concrete Hash arm. */
 void an_builtin_arm_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int source_end = nt->count;
+  prepare_builtin_entries(c);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     const char *name = nt_str(nt, id, "name");
@@ -561,7 +601,7 @@ void an_builtin_arm_facts(Compiler *c) {
     int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
     if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
         !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
-    if (!hash_face && rt != TY_IO && !an_user_defines_or_reads(c, name) &&
+    if (id < source_end && !hash_face && rt != TY_IO && !an_user_defines_or_reads(c, name) &&
         !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
     an_pure_read_begin();
     TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);

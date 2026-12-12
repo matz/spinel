@@ -11339,7 +11339,6 @@ int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, u
    shared by every site that needs it, and written out only when the
    finished program calls it (pd_emit_used). The analysis types such a call
    boxed (an_bi_generic_splat). */
-#define BI_GENERIC_MAX 4
 static struct { char *name; int fn; } *bi_tab;
 static int bi_n, bi_cap;
 static void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
@@ -11367,42 +11366,13 @@ static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf
 
 /* The generic entry of `name`, built from the arms the builtin surface
    writes for a boxed receiver: sp_pd_<fn>, or -1 when no count has one. */
-static int bi_generic_fn(Compiler *c, int id, const char *name) {
+static int bi_generic_fn(Compiler *c, const char *name) {
   for (int i = 0; i < bi_n; i++) if (sp_streq(bi_tab[i].name, name)) return bi_tab[i].fn;
-  NodeTable *nt = (NodeTable *)c->nt;
-  int lo = 0, hi = -1, most = -1;
-  if (!builtin_recv_arity_span(name, &lo, &hi)) { lo = 0; hi = BI_GENERIC_MAX; }
-  bop_generic_entry(name, &most);
-  int maxn = (hi < 0 || hi > BI_GENERIC_MAX) ? BI_GENERIC_MAX : hi;
-  /* the counts the table checked */
-  if (most >= 0 && most < maxn) maxn = most;
-  if (lo > maxn) return -1;
-  /* a call of its own: a boxed receiver and boxed arguments, bound to the
-     function's parameters, in the site's scope */
-  int call = nt_new_node(nt, "CallNode");
-  int self = nt_new_node(nt, "LocalVariableReadNode");
-  int el[BI_GENERIC_MAX], an[BI_GENERIC_MAX + 1];
-  for (int k = 0; k < BI_GENERIC_MAX; k++) {
-    el[k] = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, el[k], "name", "__spinel_bi_arg");
-  }
-  for (int n = 0; n <= BI_GENERIC_MAX; n++) {
-    an[n] = nt_new_node(nt, "ArgumentsNode");
-    nt_node_set_arr(nt, an[n], "arguments", el, n);
-  }
-  nt_node_set_str(nt, self, "name", "__spinel_bi_self");
-  nt_node_set_str(nt, call, "name", name);
-  nt_node_set_ref(nt, call, "receiver", self);
-  nt_node_set_ref(nt, call, "block", -1);
-  comp_grow_node_arrays(c);
-  int sc = c->nscope[id];
-  /* the parameters are no locals of the site's scope: a read the inference
-     asks answers boxed through the read's own narrowing */
-  comp_set_ntype(c, self, TY_POLY); comp_set_nilnarrow(c, self, TY_POLY); c->nscope[self] = sc; c->nscope[call] = sc;
-  for (int k = 0; k < BI_GENERIC_MAX; k++) {
-    comp_set_ntype(c, el[k], TY_POLY); comp_set_nilnarrow(c, el[k], TY_POLY); c->nscope[el[k]] = sc;
-  }
-  for (int n = 0; n <= BI_GENERIC_MAX; n++) c->nscope[an[n]] = sc;
+  BuiltinEntry entry;
+  if (!cplan_builtin_entry(c, name, &entry)) return -1;
+  int lo = entry.lo, hi = entry.hi, most = entry.most, maxn = entry.maxn;
+  int self = entry.self;
+  const int *el = entry.el;
   int tv = ++g_tmp, tr = ++g_tmp;
   RenPark rp = ren_park(0);
   Buf arms; memset(&arms, 0, sizeof arms);
@@ -11410,7 +11380,7 @@ static int bi_generic_fn(Compiler *c, int id, const char *name) {
   for (int n = lo; n <= maxn; n++) {
     int slot = g_n_argov;
     for (int k = 0; k < n; k++) view_bind(el[k], "_sp_bi_a[%d]", k);
-    nt_node_set_ref(nt, call, "arguments", n ? an[n] : -1);
+    int call = entry.call[n];
     int eatmp[BI_GENERIC_MAX];
     TyKind ety[BI_GENERIC_MAX];
     for (int k = 0; k < BI_GENERIC_MAX; k++) { eatmp[k] = tv; ety[k] = TY_POLY; }
@@ -11542,7 +11512,7 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
   (void)recv; (void)argv;
   if (argc != 1 || !atmp || !atmp_ty || tr < 0 || !an_bi_generic_splat(c, id)) return 0;
   if (ret != TY_POLY || atmp_ty[0] != TY_POLY_ARRAY) return 0;
-  int fn = bi_generic_fn(c, id, name);
+  int fn = bi_generic_fn(c, name);
   if (fn < 0) return 0;
   buf_printf(b, "%s _t%d = sp_pd_%s(_t%d, _t%d->len, _t%d->data); break;",
              label ? " default:" : "", tr, pd_fn_name(fn), tv, atmp[0], atmp[0]);

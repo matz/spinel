@@ -619,6 +619,16 @@ int cplan_builtin_hash_positionals(Compiler *c, int id, const char *cls, const c
    every element is `key:` or spreads nothing; -1 where a key or a `**`
    operand is the run time's (`k => v`, `**h`). */
 int cplan_hash_holds_key_past(Compiler *c, int h, const char *key);
+/* A generic builtin entry has a separate call for every argument
+   count the builtin rows cover. Its receiver and operands are boxed. */
+#define BI_GENERIC_MAX 4
+typedef struct {
+  int lo, hi, most, maxn;
+  int self, el[BI_GENERIC_MAX], call[BI_GENERIC_MAX + 1];
+} BuiltinEntry;
+int cplan_builtin_entry(const Compiler *c, const char *name, BuiltinEntry *out);
+void cplan_record_builtin_entry(Compiler *c, const char *name, BuiltinEntry entry);
+
 /* Results of the builtin side of a call that also reaches program
    methods. Analysis records the unjoined answers before codegen. A view
    with a different signature cannot use the original call's result. */

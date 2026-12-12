@@ -36,6 +36,8 @@ typedef struct {
 } BuiltinResult;
 
 struct CplanMemo {
+  struct { const char *name; BuiltinEntry entry; } *entries;
+  int nentries, centries;
   int *builtin_at, builtin_cap;
   BuiltinResult *builtin;
   int nbuiltin, cbuiltin;
@@ -199,7 +201,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].name);
     free(m->builtin[i].argv);
   }
-  free(m->builtin); free(m->builtin_at);
+  free(m->builtin); free(m->builtin_at); free(m->entries);
   cplan_omit_free(m);
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
@@ -10825,6 +10827,24 @@ typedef struct { const Compiler *c; const int *argv; } CallPlanArgKinds;
 static TyKind cplan_bop_arg(const void *ptr, int i) {
   const CallPlanArgKinds *args = ptr;
   return comp_ntype(args->c, args->argv[i]);
+}
+
+/* Like the generic function itself, one entry per builtin name. */
+int cplan_builtin_entry(const Compiler *c, const char *name, BuiltinEntry *out) {
+  const struct CplanMemo *m = c->cplan_memo;
+  for (int i = 0; m && i < m->nentries; i++) {
+    if (!sp_streq(name, m->entries[i].name)) continue;
+    if (out) *out = m->entries[i].entry;
+    return 1;
+  }
+  return 0;
+}
+
+void cplan_record_builtin_entry(Compiler *c, const char *name, BuiltinEntry entry) {
+  struct CplanMemo *m = cplan_memo(c);
+  SP_VEC_ENSURE(m->entries, m->centries, m->nentries + 1, 16);
+  m->entries[m->nentries].name = cplan_keep(c, sp_xstrdup(name));
+  m->entries[m->nentries++].entry = entry;
 }
 
 /* The regular call, the same call without a block the builtin ignores,

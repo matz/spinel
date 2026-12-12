@@ -6952,8 +6952,14 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
 
 int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
-  if (ty_is_object(srt))
-    return call_answers(c, call, ty_object_class(srt), name, 0, &ml);
+  if (ty_is_object(srt)) {
+    int k = ty_object_class(srt);
+    if (call_answers(c, call, k, name, 0, &ml)) return 1;
+    /* a package's native class answers by its bindings (StringIO#gets),
+       ahead of Kernel's private function of the name */
+    int nb = comp_native_binding_class(c, k, name);
+    return nb >= 0 && comp_native_method_find(c, nb, name, 0, 0) >= 0;
+  }
   /* a class named by a constant (or `self.class`): its own class methods
      come before Object's private top-level def */
   NodeKind rk = nt_kind(c->nt, recv);

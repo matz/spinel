@@ -37,7 +37,14 @@ end
 
 class Logger
   include Silence
+
+  # (Ruby fires the inherited hook as a class is made: not an explicit call)
+  def self.inherited(sub)
+    super
+  end
 end
+
+LogError = Class.new(Logger)
 
 class BroadcastLogger < Logger
   prepend Tagged

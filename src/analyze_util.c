@@ -10375,19 +10375,25 @@ static int md_hook_name(const char *n) {
    (`Hook.included(String)`, `included(base)` in the module's own method,
    `Other.inherited(String)`)? A call of a hook's name given arguments, or
    the name as a Symbol or String, which a send, a method or an alias may
-   take, says so. A hook's own `super` and Concern's `included do ... end`
-   do not. */
-static int md_hook_called_explicitly(const NodeTable *nt) {
+   take, says so. A hook's own `super`, Concern's `included do ... end`
+   and the calls the load walk makes as Ruby fires a hook
+   (`Super.__send__(:inherited, self)` first in a class's body,
+   NT_PF_EVENT_HOOK) do not. */
+static int md_event_hook_arg(const NodeTable *nt, const int *par, int y) {
+  int a = par[y], k = a >= 0 ? par[a] : -1;
+  return k >= 0 && nt_kind(nt, a) == NK_ArgumentsNode && nt_pass_flag(nt, k, NT_PF_EVENT_HOOK);
+}
+static int md_hook_called_explicitly(const NodeTable *nt, const int *par) {
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    if (!md_hook_name(nt_str(nt, k, "name"))) continue;
+    if (!md_hook_name(nt_str(nt, k, "name")) || nt_pass_flag(nt, k, NT_PF_EVENT_HOOK)) continue;
     int ac = 0, b = nt_ref(nt, k, "block");
     nt_call_args(nt, k, &ac);
     if (ac > 0 || (b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_SymbolNode, y)
-    if (md_hook_name(nt_str(nt, y, "value"))) return 1;
+    if (md_hook_name(nt_str(nt, y, "value")) && !md_event_hook_arg(nt, par, y)) return 1;
   NT_FOREACH_KIND(nt, NK_StringNode, y)
-    if (md_hook_name(nt_str(nt, y, "content"))) return 1;
+    if (md_hook_name(nt_str(nt, y, "content")) && !md_event_hook_arg(nt, par, y)) return 1;
   return 0;
 }
 
@@ -10410,7 +10416,7 @@ static int md_call_may_reach(const NodeTable *nt, const int *par,
   if (!cn) {
     int own = md_hook_self_owner(nt, par, call);
     const char *on = own >= 0 ? md_def_leaf(nt, own) : NULL;
-    if (!on || md_hook_called_explicitly(nt)) return 1;
+    if (!on || md_hook_called_explicitly(nt, par)) return 1;
     if (nt_kind(nt, own) == NK_ModuleNode) return md_includers_may_reach(nt, par, on, target);
     return md_core_name(on) || md_class_may_be_super(nt, target, on);
   }

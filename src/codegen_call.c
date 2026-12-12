@@ -33631,9 +33631,12 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     /* $~'s MatchData face over the match registers: pre/post_match and to_s
        read the same backing the $` / $' / $& back-references use. */
     if (recv_is_tilde && argc == 0) {
-      if (sp_streq(name, "pre_match"))  { buf_puts(b, "sp_re_pre_match()");  return; }
-      if (sp_streq(name, "post_match")) { buf_puts(b, "sp_re_post_match()"); return; }
-      if (sp_streq(name, "to_s"))       { buf_puts(b, "sp_re_match_str");  return; }
+      /* (no match: $~ is nil, whose to_s is "" and which has no pre_match or post_match) */
+      if (sp_streq(name, "pre_match"))
+        { buf_puts(b, "({ const char *_pm = sp_re_pre_match(); if (!_pm) sp_raise_cls(\"NoMethodError\", \"undefined method 'pre_match' for nil\"); _pm; })"); return; }
+      if (sp_streq(name, "post_match"))
+        { buf_puts(b, "({ const char *_pm = sp_re_post_match(); if (!_pm) sp_raise_cls(\"NoMethodError\", \"undefined method 'post_match' for nil\"); _pm; })"); return; }
+      if (sp_streq(name, "to_s"))       { buf_puts(b, "(sp_re_match_str ? sp_re_match_str : sp_str_frozen_empty)");  return; }
     }
   }
 

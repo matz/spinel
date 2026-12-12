@@ -285,6 +285,28 @@ void sp_re_set_captures(const char *str, int *caps, int ncaps) {SP_GC_ROOT_STR(s
   }
 }
 
+const char *sp_poly_class_name(sp_RbVal v);
+void sp_raise_cls(const char *cls, const char *msg);
+/* `$~ = v`: nil clears the match registers, a MatchData loads them (the
+   groups, $&, $` and $' read it as after its own match), another class is
+   a TypeError. */
+void sp_re_assign_last_match(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && !v.v.p)) {
+    sp_re_clear_last_match();
+    return;
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) {
+    sp_MatchData *md = (sp_MatchData *)v.v.p;
+    int caps[64];
+    int n = md->ncap * 2 < 64 ? md->ncap * 2 : 64;
+    for (int i = 0; i < n; i++) caps[i] = md->caps[i];
+    sp_re_set_captures(md->source, caps, md->ncap);
+    sp_re_last_pat = md->pat;
+    return;
+  }
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected MatchData)", sp_poly_class_name(v)));
+}
+
 /* No match: `$~`, `$1`.. and the rest read nil (#848). */
 void sp_re_clear_last_match(void) {
   for (int i = 0; i < 10; i++) sp_re_captures[i] = NULL;

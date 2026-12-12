@@ -10701,12 +10701,14 @@ static void unbound_module_methods_away(Compiler *c) {
 /* An include or prepend of a class's or a module's body that may not run
    where its statement does (under a run-time condition of the body,
    LrMixin.cond; in a rescued `begin` or an iterator's block, may or not
-   applied) is among the ancestors only once it ran, as in CRuby:
+   applied), or one a query can run ahead of (in a reopening,
+   elab_mixin_anc_late), is among the ancestors only once it ran, as in CRuby:
    `include?`, `ancestors`, `is_a?` and `===` read a cell of its own, set
    where it runs (the call's node carries it, "mixin_anc_cell", for the
    ancestors walk). Only for a module of the program in a class or module
    of the program (not a builtin's reopening), the mixin in the list it runs
-   in (elab_conditional_mixin_list); any other stays as it was, one under a
+   in (elab_conditional_mixin_list, or its own statement list for one that
+   surely runs); any other stays as it was, one under a
    condition left out. */
 static void mixin_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10717,11 +10719,13 @@ static void mixin_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
-      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !(m->cond || m->may || !m->applied) || (m->unplaced && !m->body) || m->node < 0 ||
+      if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || !elab_mixin_anc_late(c, ci, m) || (m->unplaced && !m->body) || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
-      int list = elab_conditional_mixin_list(c, m);
+      int list = elab_conditional_mixin_list(c, m), frame = -1;
+      if (list < 0 && !m->cond && !m->may && m->applied && (list = elab_stmt_list(c, m->node, &frame)) >= 0 && frame != m->open &&
+          (frame >= 0 || nt_is_class_or_mod_kind(nt_kind(nt, m->open)))) list = -1;
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int cell = 0;
       prepend_cell(c, &cell);

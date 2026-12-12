@@ -12050,7 +12050,7 @@ static int ancestry_mixins_tell(Compiler *c, int k) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, k, &nmx);
   for (int i = 0; i < nmx; i++)
-    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].cond || mx[i].may || !mx[i].applied) &&
+    if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && elab_mixin_anc_late(c, k, &mx[i]) &&
         (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))) return 0;
   return 1;
 }

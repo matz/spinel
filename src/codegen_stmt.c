@@ -3676,7 +3676,7 @@ int static_isa_cond(Compiler *c, int pred) {
   { ConstReadEffect ce = an_const_read_effect(c, av[0]);
     int par = nt_kind(nt, av[0]) == NK_ConstantPathNode ? nt_ref(nt, av[0], "parent") : -1;
     int par_eff = par >= 0 && (const_read_has_effect(c, par) || an_const_read_is_value(c, par));
-    if (ce.autoload || ce.presence ||
+    if (ce.presence ||
         (ce.class_presence && an_class_needs_presence(c, ce.class_presence - 1)) || par_eff ||
         (!ty_is_object(rt) && const_read_has_effect(c, av[0]))) return -1; }
   char tnbuf[192];
@@ -9820,9 +9820,7 @@ static int hc_quiet_node(Compiler *c, int n) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_FloatNode: case NK_NilNode:
     case NK_TrueNode: case NK_FalseNode: case NK_SelfNode: case NK_SymbolNode:
       return 1;
-    /* a read that autoloads runs the loaded file's code, which can change
-       an array the caller's loop holds (spinel calls no const_missing) */
-    case NK_ConstantReadNode: return !an_const_read_effect(c, n).autoload;
+    case NK_ConstantReadNode: return 1;   /* (spinel calls no const_missing) */
     case NK_IntegerNode: return !nt_str(nt, n, "bigval");
     case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
     case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode: case NK_LocalVariableWriteNode:
@@ -10121,9 +10119,7 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
     case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SelfNode:
     case NK_SymbolNode:
       return 1;
-    /* a read that autoloads runs the loaded file's code, which can change
-       an array a cached header holds */
-    case NK_ConstantReadNode: return !an_const_read_effect(c, id).autoload;
+    case NK_ConstantReadNode: return 1;
     case NK_StatementsNode: kids_stmt = 1; break;
     case NK_ParenthesesNode: kids_stmt = stmt; break;
     /* a Range literal (an Integer Range's `each` walks one) is a value its
@@ -10442,10 +10438,6 @@ static int hc_arg_inert(Compiler *c, int n) {
       return 0;
     case NK_CallNode:
       if (!hc_builtin_call_ok(c, n, 0, NULL)) return 0;
-      break;
-    /* (an autoload runs the loaded file's code) */
-    case NK_ConstantReadNode: case NK_ConstantPathNode:
-      if (an_const_read_effect(c, n).autoload) return 0;
       break;
     default:
       break;
@@ -13056,47 +13048,44 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
    `sp_box_nil()` carries no side-effect prelude, so discarding it is safe, and
    any other emission (e.g. a poly-dispatch `({...})`) is passed through
    unchanged. */
-/* Does call `node` name a program method, every definition of which is a
-   C void function (a value the program never gets back)? A call whose
-   type is merely unknown -- a builtin's, a reopened class's -- answers a
-   value and is not this. */
-/* An implicit-self call in an instance method runs a method of the class the
-   body is emitted for, or of a subclass: only those definitions decide.
-   Answers -1 when that set cannot be told (no class, or a module whose
-   includers hold their own copies of its methods). */
-static int self_call_only_void(Compiler *c, int node, const char *nm) {
-  int recv = nt_ref(c->nt, node, "receiver");
-  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
-  Scope *self = comp_scope_of(c, node);
-  if (!self || self->is_cmethod || self->class_id < 0) return -1;
-  int cid = self->class_id;
-  for (int k = 0; k < c->nclasses; k++)
-    for (int i = 0; i < c->classes[k].nincluded_mods; i++)
-      if (c->classes[k].included_mods[i] == cid) return -1;
-  int any = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    int a = k;
-    while (a >= 0 && a != cid) a = c->classes[a].parent;
-    if (a != cid) continue;
-    int mi = call_target(c, node, k, nm, 0, NULL);
-    if (mi < 0 || c->scopes[mi].def_node < 0 || !method_is_void(&c->scopes[mi])) return 0;
-    any = 1;
-  }
-  return any;
-}
+/* Returns 1 when call `node` resolves through the call plan to non-yielding
+   void user methods alone. Builtin calls, native calls, and calls with a
+   value-returning target return 0 when an unrelated class defines a void
+   method of the same name. */
 int call_names_only_void_methods(Compiler *c, int node) {
   const char *nm = nt_str(c->nt, node, "name");
   if (!nm || sp_streq(nm, "initialize")) return 0;
-  int own = self_call_only_void(c, node, nm);
-  if (own >= 0) return own;
-  int any = 0;
-  for (int s = 1; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, nm) || sc->def_node < 0) continue;
-    if (!method_is_void(sc)) return 0;
-    any = 1;
+  /* An attribute or index assignment evaluates to its right-hand value when
+     the writer method is void. */
+  if (call_is_setter_assign(c->nt, node) || sp_streq(nm, "[]=")) return 0;
+  const CallPlan pl = cplan_user(c, node);
+  if (pl.dispatch == CP_NONE || pl.dispatch == CP_REFUSE || pl.mi < 0) return 0;
+  if (pl.dispatch == CP_DIRECT) {
+    if (pl.vis_cell) return 0;
+    const Scope *sc = &c->scopes[pl.mi];
+    return sc->def_node >= 0 && !sc->yields && method_is_void(sc);
   }
-  return any;
+  /* A boxed or dynamic-class dispatch returns an sp_RbVal; treat it as void
+     when repr_as_ty is TY_UNKNOWN and each target in cplan_targets is void. */
+  if (pl.via == UC_POLY || pl.by_name) {
+    if (repr_as_ty(c, node) != TY_UNKNOWN) return 0;
+    if (pl.via == UC_POLY) {
+      int recv = nt_ref(c->nt, node, "receiver");
+      const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
+      if (cs && !cs->all) {
+        for (int k = cls_set_next(cs, -1); k >= 0; k = cls_set_next(cs, k))
+          if (k < c->nclasses && c->classes[k].is_native_class) return 0;
+      }
+    }
+  }
+  if (view_depth() > 0 || g_ie_class_id >= 0) return 0;
+  int tg[CPT_MAX], n = cplan_targets(c, node, tg, CPT_MAX);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++) {
+    const Scope *sc = &c->scopes[tg[i]];
+    if (sc->def_node < 0 || sc->yields || !method_is_void(sc)) return 0;
+  }
+  return 1;
 }
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;
@@ -15205,35 +15194,6 @@ void emit_load_path_seed(Compiler *c, Buf *b) {
    but answers true the first time, as CRuby's does, from a flag of its
    feature's (native_load_flag, declared with the files'); false for one
    CRuby has loaded at boot. */
-int emit_autoload_register(Compiler *c, int id, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int n, argc; const int *av = call_args(nt, id, &argc);
-  int name = argc ? av[0] : -1;
-  const AutoloadRegistration *a = comp_autoloads(c, id, &n);
-  if (!n) return 0;
-  buf_puts(b, "({ ");
-  emit_const_read_stmt(c, nt_ref(nt, id, "receiver"), b, 0);
-  buf_puts(b, "const char *_an = ");
-  if (nt_kind(nt, name) == NK_SymbolNode) emit_str_literal(b, nt_str(nt, name, "value"));
-  else emit_str_expr(c, name, b);
-  buf_puts(b, nt_kind(nt, name) == NK_SymbolNode ? "; (void)(" : "; SP_GC_ROOT(_an); (void)(");
-  int ve = effect_view_open(c, av[1]);
-  emit_str_expr(c, av[1], b);
-  effect_view_close(c, ve);
-  buf_puts(b, "); ");
-  for (int k = 0; k < n; k++) {
-    int slot = a[k].slot, f = a[k].file;
-    buf_puts(b, "if (strcmp(_an, "); emit_str_literal(b, a[k].name); buf_puts(b, ") == 0) { ");
-    buf_printf(b, "if (!sp_auto_%d_loaded || !*sp_auto_%d_loaded) { sp_auto_%d_registered = 1; ", slot, slot, slot);
-    if (f >= 0) buf_printf(b, "sp_auto_%d_loaded = &sp_loaded_%d; sp_auto_%d_top = sp_file_%d_top; ", slot, f, slot, f);
-    else buf_printf(b, "sp_auto_%d_loaded = NULL; sp_auto_%d_top = NULL; ", slot, slot);
-    buf_printf(b, "sp_auto_%d_feature = ", slot);
-    emit_str_literal(b, a[k].path);
-    buf_puts(b, "; } } ");
-  }
-  buf_puts(b, "0; })");
-  return 1;
-}
 void emit_load_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *how = nt_str(nt, id, "how");
@@ -15283,37 +15243,6 @@ static void emit_load_stmt(Compiler *c, int id, Buf *b, int indent) {
 static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
   int flag = an_class_presence_write(c, id);
   if (flag) { emit_indent(b, indent); buf_printf(b, "sp_class_present_%d = 1;\n", flag - 1); }
-}
-
-/* include, extend and prepend are declarations the emitters drop, but their
-   receiver (for explicit-receiver mixins recorded by the load record) and
-   arguments are constant reads that run where the call stands: an autoload's
-   file loads there. */
-static void emit_mixin_arg_reads(Compiler *c, int id, Buf *b, int indent) {
-  if (elab_body_extend_guarded(c, id) || !c->nautoloads) return;
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int argc = 0, sent_args = 0;
-  const int *av = NULL;
-  const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
-  if (nm && is_mixin_call(nm)) av = call_args(nt, id, &argc);
-  else if (sent && is_mixin_call(sent) && nt_int(nt, id, "mixin_by_record", 0)) {
-    av = call_args(nt, id, &argc);
-    if (av && argc > sent_args) { av += sent_args; argc -= sent_args; }
-    else { av = NULL; argc = 0; }
-  }
-  if (!av) return;
-  if (nt_int(nt, id, "mixin_by_record", 0)) {
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode &&
-        is_singleton_class_name(nt_str(nt, recv, "name")))
-      recv = nt_ref(nt, recv, "receiver");
-    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
-        emit_const_read_stmt(c, recv, b, indent))
-      buf_puts(b, "\n");
-  }
-  for (int i = 0; i < argc; i++)
-    if (emit_const_read_stmt(c, av[i], b, indent)) buf_puts(b, "\n");
 }
 
 /* `private_constant :NAME` (or public_constant, deprecate_constant) in the
@@ -15453,7 +15382,6 @@ void emit_stmt(Compiler *c, int id, Buf *b, int indent) {
   if (nt_kind(c->nt, id) == NK_CallNode && nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   if (nt_kind(c->nt, id) == NK_LoadNode) { emit_with_prelude(c, id, b, indent, emit_load_stmt); return; }   /* (a computed path's temps) */
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 0)) return;
-  if (nt_kind(c->nt, id) == NK_CallNode) emit_mixin_arg_reads(c, id, b, indent);
   /* A constant's visibility is not enforced (constants are resolved at
      compile time), so the class body skips these declarations -- also where
      one stands inside a conditional or a block of the body, which reaches
@@ -15517,7 +15445,6 @@ void emit_stmt_tail(Compiler *c, int id, Buf *b, int indent) {
 #endif
   emit_line_directive(c, id, b);
   if (emit_const_recv_stmt_wrap(c, id, b, indent, 1)) return;
-  if (nt_kind(c->nt, id) == NK_CallNode) emit_mixin_arg_reads(c, id, b, indent);
   emit_with_prelude(c, id, b, indent, emit_tail_with_receiver);
 }
 
@@ -17533,7 +17460,6 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         continue;
       }
       if (!executable) {
-        emit_mixin_arg_reads(c, stmts[k], b, indent);
         emit_const_visibility_missing(c, stmts[k], ci, b, indent);
         /* (a word that takes a name the run's cells decide tests it where it runs, as one in a begin does) */
         Buf wb; memset(&wb, 0, sizeof wb);
@@ -20636,7 +20562,7 @@ static void emit_builder_write(Compiler *c, int id, Buf *b, int indent) {
 static void emit_class_definition(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int cp = nt_ref(nt, id, "constant_path");
-  int reads[] = { an_const_read_effect(c, cp).autoload ? cp : nt_ref(nt, cp, "parent"), nt_ref(nt, id, "superclass") };
+  int reads[] = { nt_ref(nt, cp, "parent"), nt_ref(nt, id, "superclass") };
   for (int i = 0; i < 2; i++)
     if (emit_const_read_stmt(c, reads[i], b, indent)) buf_puts(b, "\n");
   const char *name = cp >= 0 ? key_name(c, cp) : NULL;

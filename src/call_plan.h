@@ -508,6 +508,8 @@ typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* the method `recv.instance_method(:sym)` on a boxed receiver captures for the Class object of k (analyze_util.c) */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml);
 /* Does an attribute (attr_reader, attr_writer, a Struct member) answer this
    ask: call_target's answer has no scope and its kind is ML_ATTR? *out
    (optional) is call_target's, so def_class names the class declaring it. */
@@ -2578,7 +2580,7 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
-typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_METHOD } CplanInstanceKind;
+typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
 CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an

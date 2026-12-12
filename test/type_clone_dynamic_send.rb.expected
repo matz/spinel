@@ -1,0 +1,8 @@
+["true:str:ok", "true:int:7:7"]
+false:nil
+false:int:9:9
+cm:str:hi
+cm:int:3
+cm:nil
+["top:str:x", "top:int:5"]
+"top:nil"

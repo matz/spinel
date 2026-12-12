@@ -1,0 +1,39 @@
+SHA256 hex: c38edc8815c8489f64738978f44008f8596345545f0baa68ef6fcf5c53e57189
+SHA256 hex nil key: TypeError: no implicit conversion of nil into String
+SHA256 hex nil data: TypeError: no implicit conversion of nil into String
+SHA256 digest: c38edc8815c8489f64738978f44008f8596345545f0baa68ef6fcf5c53e57189
+SHA256 digest nil key: TypeError: no implicit conversion of nil into String
+SHA256 digest nil data: TypeError: no implicit conversion of nil into String
+SHA256 base64: w47ciBXISJ9kc4l49EAI+FljRVRfC6po72/PXFPlcYk=
+SHA256 base64 nil key: TypeError: no implicit conversion of nil into String
+SHA256 base64 nil data: TypeError: no implicit conversion of nil into String
+SHA1 hex: cb00131fcec602a8fc84413a2a70154d8c06a0d2
+SHA1 hex nil key: TypeError: no implicit conversion of nil into String
+SHA1 hex nil data: TypeError: no implicit conversion of nil into String
+SHA1 digest: cb00131fcec602a8fc84413a2a70154d8c06a0d2
+SHA1 digest nil key: TypeError: no implicit conversion of nil into String
+SHA1 digest nil data: TypeError: no implicit conversion of nil into String
+SHA1 base64: ywATH87GAqj8hEE6KnAVTYwGoNI=
+SHA1 base64 nil key: TypeError: no implicit conversion of nil into String
+SHA1 base64 nil data: TypeError: no implicit conversion of nil into String
+SHA384 hex: c5bf5de94715724b071b88b18bdbc8118fca6d26a2d0ae803ae5f71fe036ca9ae060695378c49edc5f82c0530a468e97
+SHA384 hex nil key: TypeError: no implicit conversion of nil into String
+SHA384 hex nil data: TypeError: no implicit conversion of nil into String
+SHA384 digest: c5bf5de94715724b071b88b18bdbc8118fca6d26a2d0ae803ae5f71fe036ca9ae060695378c49edc5f82c0530a468e97
+SHA384 digest nil key: TypeError: no implicit conversion of nil into String
+SHA384 digest nil data: TypeError: no implicit conversion of nil into String
+SHA384 base64: xb9d6UcVcksHG4ixi9vIEY/KbSai0K6AOuX3H+A2yprgYGlTeMSe3F+CwFMKRo6X
+SHA384 base64 nil key: TypeError: no implicit conversion of nil into String
+SHA384 base64 nil data: TypeError: no implicit conversion of nil into String
+SHA512 hex: 38fbcb094b99f9a73d862d0cb2b01f9882259c562fbae7f3e39fe05ebf1dcb7a67580d8ca23dd2a0de710c3563d988018ae1424e5b2d2de34dd4f4ede3c7fc4c
+SHA512 hex nil key: TypeError: no implicit conversion of nil into String
+SHA512 hex nil data: TypeError: no implicit conversion of nil into String
+SHA512 digest: 38fbcb094b99f9a73d862d0cb2b01f9882259c562fbae7f3e39fe05ebf1dcb7a67580d8ca23dd2a0de710c3563d988018ae1424e5b2d2de34dd4f4ede3c7fc4c
+SHA512 digest nil key: TypeError: no implicit conversion of nil into String
+SHA512 digest nil data: TypeError: no implicit conversion of nil into String
+SHA512 base64: OPvLCUuZ+ac9hi0MsrAfmIIlnFYvuufz45/gXr8dy3pnWA2Moj3SoN5xDDVj2YgBiuFCTlstLeNN1PTt48f8TA==
+SHA512 base64 nil key: TypeError: no implicit conversion of nil into String
+SHA512 base64 nil data: TypeError: no implicit conversion of nil into String
+literal nil key: TypeError: no implicit conversion of nil into String
+literal nil data: TypeError: no implicit conversion of nil into String
+to_str key: c38edc8815c8489f64738978f44008f8596345545f0baa68ef6fcf5c53e57189

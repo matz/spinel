@@ -10069,9 +10069,23 @@ static int md_core_name(const char *n) {
   return core_class_ancestors(n) || is_builtin_reopen_name(n);
 }
 
+/* Is write w `X = A::X` (`X = X` under a module too): the name bound to a
+   constant read of the same leaf name, whose class the headers of that
+   leaf, which md_header_super reads all of, spell? Active Support's
+   `HashWithIndifferentAccess = ActiveSupport::HashWithIndifferentAccess`
+   binds the class its header makes under a second name, no other class. */
+static int md_const_same_name_alias(const NodeTable *nt, int w, const char *n) {
+  if (nt_kind(nt, w) != NK_ConstantWriteNode) return 0;
+  int v = nt_ref(nt, w, "value");
+  if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v))) return 0;
+  const char *vn = nt_str(nt, v, "name");
+  return vn && sp_streq(vn, n);
+}
+
 /* Does the program bind a constant leaf-named `n` other than by a class
-   header (`X = …`, `A::X ||= …`), or call const_set, so that the name
-   may stand for another class than the header that spells it? */
+   header (`X = …`, `A::X ||= …`; not `X = A::X`, md_const_same_name_alias),
+   or call const_set, so that the name may stand for another class than the
+   header that spells it? */
 static int md_const_rebound(const NodeTable *nt, const char *n) {
   static const NodeKind named[] = {
     NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
@@ -10084,7 +10098,7 @@ static int md_const_rebound(const NodeTable *nt, const char *n) {
   for (size_t i = 0; i < sizeof named / sizeof *named; i++)
     NT_FOREACH_KIND(nt, named[i], w) {
       const char *wn = nt_str(nt, w, "name");
-      if (!wn || sp_streq(wn, n)) return 1;
+      if (!wn || (sp_streq(wn, n) && !md_const_same_name_alias(nt, w, n))) return 1;
     }
   for (size_t i = 0; i < sizeof pathed / sizeof *pathed; i++)
     NT_FOREACH_KIND(nt, pathed[i], w) {

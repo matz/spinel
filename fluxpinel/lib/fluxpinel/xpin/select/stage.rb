@@ -108,18 +108,25 @@ module Fluxpinel
         # For each file, the lines with a require that spinel resolves to
         # a file when it compiles: the sites of the graph whose target is
         # a number. A require of a path that the program makes when it
-        # runs has no such target.
+        # runs is a site with the name "(computed)". A site has a line
+        # and no column, and the sites are not in the order of the
+        # source. A line with a site of each kind is thus no such line:
+        # the argument of its computed require runs with the paths of
+        # the file of the user.
         def resolved_of(graph)
           paths = {}
           lines = Hash.new { |h, k| h[k] = [] }
+          computed = Hash.new { |h, k| h[k] = [] }
           graph.each_line(chomp: true) do |line|
             if (m = line.match(/\Afile (\d+) (.+)\z/))
               paths[m[1]] = File.file?(m[2]) ? File.realpath(m[2]) : m[2]
+            elsif (m = line.match(/\Asite (\d+):(\d+) \S+ "\(computed\)" -> /))
+              computed[m[1]] << m[2].to_i
             elsif (m = line.match(/\Asite (\d+):(\d+) .* -> \d+\z/))
               lines[m[1]] << m[2].to_i
             end
           end
-          lines.transform_keys { |n| paths[n] }
+          lines.to_h { |n, at| [paths[n], at - computed[n]] }
         end
 
         # A new file takes the place of the link, so the file of the user

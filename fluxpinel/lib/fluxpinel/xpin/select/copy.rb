@@ -16,7 +16,10 @@
 # name the file of the stage: that file can be a copy with a rewrite,
 # and the file of the user does not have the rewrite. The program does
 # not compute the argument when it runs. The load graph tells the lines
-# of those requires (stage.rb).
+# of those requires (stage.rb). A line that also has a require of a path
+# that the program makes when it runs is no such line: the graph does
+# not tell the two requires apart, and the argument of the second one
+# runs.
 #
 # The copy of the main file starts with `require "fluxpinel"`, which
 # gives the program the calls of the interpreter (kernel/fluxpinel.rb of

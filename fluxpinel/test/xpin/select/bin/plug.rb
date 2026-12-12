@@ -20,3 +20,9 @@ p Host.run(plugin("count"))
 p Host.where
 puts Words.join(%w[a b])
 p Counter.made
+
+# One line with a require that spinel resolves when it compiles and a
+# require of a path that the program makes when it runs. `__dir__` of
+# the second one is the directory of this file when the program runs.
+def feature(dir) = File.join(dir, "../lib/counter")
+require_relative "../lib/words"; p require(feature(__dir__))

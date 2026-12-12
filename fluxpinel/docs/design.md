@@ -1502,6 +1502,9 @@ spinel refuses. spinel compiles the rest of the program. With no
   makes the path from the stage, and reads the file of the stage, which
   can be a copy with a rewrite. The load graph tells which requires
   spinel resolves: a site with a file as its target.
+  - A site has a line and no column. A line can also have a require of
+    a path that the program makes when it runs, whose argument runs. On
+    such a line, the two get their text in each require.
 - **The binary.** The program is the kernel of the binary
   (`FX_KERNEL_PROGRAM`, section 3.6.5). The last run of spinel writes
   the C file of the kernel, and the build then goes on as the build of

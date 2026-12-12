@@ -681,6 +681,11 @@ def section_select(checks, root, _prefix, _sources)
   elsewhere = %(#{File.join(dir, "lib/host.rb").inspect} == File.join(#{File.join(dir, "lib").inspect}, "host.rb"))
   checks << ["select: a require with __dir__ in its path stays in a copy",
              host.include?(%(require File.join(__dir__, "deep")\n)) && host.include?(elsewhere), host]
+  # a line with such a require and a require of a path of the run: the
+  # load graph does not tell which is which, so the line gets the text
+  mixed = %(require_relative "../lib/words"; p require(feature(#{File.join(dir, "bin").inspect}))\n)
+  plug = File.read(File.join(kept, "bin/plug.rb"))
+  checks << ["select: a line that also has a require of a path of the run gets the text", plug.lines.last == mixed, plug]
   kernel = File.expand_path("../kernel", HERE)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
   checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]

@@ -223,15 +223,22 @@ static const char *fx_session_feed(FxSession *s, const char *line, size_t n) {
 sp_RbVal fx_api_session(void) {
   fx_api_check();
   sp_RbVal r;
-  FX_LOCKED(r = fx_session_new());
+  /* A session keeps the name of a local in the constant pool of the
+     sources, which the first source starts. The top level of the kernel can
+     call this before any source: an empty source goes first then. */
+  FX_LOCKED({
+    if (!L.nsources) fx_api_run("(session)", strdup(""), 0);
+    r = fx_session_new();
+  });
   return r;
 }
 
 /* Fluxpinel.feed(session, line) */
 const char *fx_api_feed(sp_RbVal session, const char *line) {
-  fx_api_check();
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(session);
+  SP_GC_ROOT_STR(line);   /* it stays through the wait for the lock */
+  fx_api_check();
   const char *r;
   FX_LOCKED(r = fx_session_feed(fx_session_of(session), line, sp_str_byte_len(line)));
   return r;

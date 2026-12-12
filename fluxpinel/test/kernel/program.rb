@@ -29,6 +29,19 @@ end
 # With "thread", a thread makes the first call and the top level waits for it.
 p Thread.new { Fluxpinel.eval("$t = [5]; $t * 2") }.value if ARGV.first == "thread"
 
+# With "session", Fluxpinel.session is the first call, before any source.
+# Then two threads hold the walker lock in turn, and the top level feeds
+# lines that it makes at run time: a line stays while Fluxpinel.feed waits
+# for the lock.
+if ARGV.first == "session"
+  ses = Fluxpinel.session
+  hogs = [1, 2].map { |h| Thread.new { Fluxpinel.eval("b = []; 40000.times { |j| b << j.to_s }; b.size + #{h}") } }
+  rs = []
+  60.times { |m| rs << Fluxpinel.feed(ses, "#{m} + #{m * 2}\n") }
+  p rs.size, rs.first, rs.last, rs.all? { |r| r.start_with?("=> ") }
+  p hogs.map { |t| t.value }
+end
+
 class Item
   def initialize = @h = { "name" => "pen", "price" => 3 }
 

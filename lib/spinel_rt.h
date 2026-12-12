@@ -2583,13 +2583,14 @@ static SP_UNUSED sp_RbVal sp_kernel_rational_to_r_answer(sp_RbVal v, const char 
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(v)));
   return v;
 }
-/* An object operand's #to_int answer, read where it is boxed: an Integer
-   (a Bignum too) is the operand; anything else is CRuby's TypeError, which
-   names the object's class (cn) as the lone operand */
-static SP_UNUSED sp_RbVal sp_kernel_rational_to_int_answer(sp_RbVal v, const char *cn, int argc) {
-  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v;
-  if (argc == 1) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", cn));
-  sp_raise_cls("TypeError", "not an integer");
+/* An operand of Kernel#Rational beside an object, read in its turn as
+   CRuby's nurat_convert reads it before any #to_r is asked: a String parsed
+   (its ArgumentError then), a non-finite Float its FloatDomainError; any
+   other value is read by sp_poly_kernel_rational_v */
+static SP_UNUSED sp_RbVal sp_kernel_rational_operand_read(sp_RbVal v) {
+  if (sp_rbval_is_string(v)) { const char *s = sp_rbval_string_bytes(v); return SP_STR_TO_R_STRICT_BOXED(s ? s : ""); }
+  if (v.tag == SP_TAG_FLT && !isfinite(v.v.f))
+    sp_raise_cls("FloatDomainError", isnan(v.v.f) ? "NaN" : v.v.f > 0 ? "Infinity" : "-Infinity");
   return v;
 }
 /* Kernel#Rational on boxed arguments, answered boxed: a Bignum or a big

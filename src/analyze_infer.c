@@ -11344,6 +11344,22 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
 /* The type call node id answers, from its receiver, name and arguments:
    the rules below, in their order, the first that knows the call deciding
    it. */
+/* A Kernel#Rational operand of the program's classes whose conversion
+   answers a boxed value or a Bignum, which may hold more than an sp_Rational
+   (a big Rational): the call is boxed (emit_rational_obj_operands converts
+   it; a Numeric subclass and a value object take another path) */
+static int rat_obj_conv_wide(Compiler *c, int arg) {
+  TyKind t = infer_type(c, arg);
+  if (!ty_is_object(t) || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  int num = comp_builtin_class_named(c, "Numeric");
+  if (num >= 0 && is_descendant(c, cid, num)) return 0;
+  int mi = cplan_implied_target(c, -1, arg, cid, "to_r", 0, NULL);
+  if (mi >= 0) return c->scopes[mi].ret == TY_POLY;
+  mi = cplan_implied_target(c, -1, arg, cid, "to_int", 0, NULL);
+  return mi >= 0 && (c->scopes[mi].ret == TY_POLY || c->scopes[mi].ret == TY_BIGINT);
+}
 /* Kernel#Complex and #Rational, typed (infer_call_inner's) */
 static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Exception-suppressed String or nullable conversion can answer nil, so it
@@ -11371,6 +11387,7 @@ static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *na
        Rational (sp_poly_kernel_rational_v) */
     if (infer_type(c, argv[0]) == TY_POLY ||
         (argc == 2 && infer_type(c, argv[1]) == TY_POLY)) { *out = TY_POLY; return 1; }
+    if (rat_obj_conv_wide(c, argv[0]) || (argc == 2 && rat_obj_conv_wide(c, argv[1]))) { *out = TY_POLY; return 1; }
     *out = bop_kernel_fn_named(name)->result;
     return 1;
   }

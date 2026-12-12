@@ -1811,4 +1811,10 @@ int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
 void mp_add(MpIx *ix, const char *k, int sc, int id);
 const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
 void mp_free(MpIx *ix);
+/* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
+int ie_nonobj_node(Compiler *c, int node);
+int ie_recv_mark(Compiler *c, int id, TyKind rt);
+void proc_binding_selves(Compiler *c);
+void mark_ie_rebindable_literals(Compiler *c);
+int register_ie_block_ivars(Compiler *c);
 #endif

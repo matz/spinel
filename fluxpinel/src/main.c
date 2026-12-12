@@ -435,7 +435,14 @@ static void fx_start_steps(void);
 static void fx_start(void) {
   enum { FX_START_NONE, FX_START_RUNS, FX_START_DONE, FX_START_FAILED };
   static int state;
+  /* set on the OS thread that runs the steps, which stays on that thread
+     until their end */
+  static SP_TLS int here;
   if (SP_ATOMIC_LOAD(&state, __ATOMIC_ACQUIRE) == FX_START_DONE) return;
+  /* A call of the API from the steps themselves: an allocation with no room
+     in the heap collects and runs the finalizers that wait, and a finalizer
+     of the kernel can call the API. A wait here would wait for itself. */
+  if (here) sp_raise_cls("RuntimeError", "Fluxpinel has not started: a call of Fluxpinel from its start");
   int none = FX_START_NONE;
   if (SP_ATOMIC_CAS(&state, &none, FX_START_RUNS, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
     /* the frame of an ensure, as the runtime writes it */
@@ -445,12 +452,15 @@ static void fx_start(void) {
     sp_exc_msg[sp_exc_top] = 0;
     sp_exc_obj[sp_exc_top] = 0;
     sp_exc_top++;
+    here = 1;
     if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
       fx_start_steps();
+      here = 0;
       sp_exc_top--;
       SP_ATOMIC_STORE(&state, FX_START_DONE, __ATOMIC_RELEASE);
       return;
     }
+    here = 0;
     sp_exc_top--;
     sp_gc_nroots = sp_exc_rootmark[sp_exc_top];
     sp_rescue_sp = sp_rescue_mark[sp_exc_top];

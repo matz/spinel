@@ -11812,7 +11812,11 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
     }
   }
   else if ((is_with_object_alias(nm)) &&
-           sp_streq(rn, "each")) {
+           sp_streq(rn, "each") &&
+           /* (a program's own each may answer an Enumerator over itself, whose
+              with_object walks that each: the receiver need not have an
+              each_with_object of its own) */
+           !ecw_helper_spliced(nt, "each")) {
     int inner = nt_ref(nt, recv, "receiver");
     if (inner < 0) return;
     nt_node_set_str(nt, id, "name", "each_with_object");

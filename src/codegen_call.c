@@ -8198,6 +8198,16 @@ static void emit_poly_string_affix(Compiler *c, const char *name, int recv, cons
   buf_printf(b, ") : (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
 }
 
+/* The index of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...)
+   converts only once the receiver is known to take it: anything but a plain
+   Integer (nil, a Float, an object's #to_int) goes to the runtime boxed and
+   converts after the receiver's check (sp_poly_ary_index_recv_chk). */
+static int poly_index_converts(Compiler *c, int node) {
+  Repr r = repr_of(c, node);
+  if (nt_kind(c->nt, node) == NK_SplatNode) return 0;
+  return !(r.kind == RK_SCALAR && r.as_ty == TY_INT && !r.big && !r.may_nil);
+}
+
 static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -8796,9 +8806,10 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if ((is_pop_shift(name)) && argc == 1) {
-    buf_printf(b, "sp_poly_pop_n(");
+    int conv = poly_index_converts(c, argv[0]);
+    buf_puts(b, conv ? "sp_poly_pop_n_any(" : "sp_poly_pop_n(");
     emit_expr(c, recv, b); buf_puts(b, ", ");
-    emit_int_expr(c, argv[0], b);
+    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
     buf_printf(b, ", %d)", sp_streq(name, "shift") ? 1 : 0);
     return 1;
   }
@@ -8833,11 +8844,12 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
       emit_recv_slot(c, recv, b);
       buf_puts(b, " = ");
     }
+    int conv = poly_index_converts(c, argv[0]);
     if (argc == 2) {
-      buf_puts(b, "sp_poly_insert(");
+      buf_puts(b, conv ? "sp_poly_insert_any(" : "sp_poly_insert(");
       emit_expr(c, recv, b);
       buf_puts(b, ", ");
-      emit_int_expr(c, argv[0], b);
+      if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
       buf_puts(b, ", ");
       emit_boxed(c, argv[1], b);
       buf_puts(b, ")");
@@ -8847,15 +8859,15 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          a rooted list, in source order after the receiver and the index */
       int tr = ++g_tmp, ti = ++g_tmp, ta = ++g_tmp;
       buf_puts(b, "({ "); tr = hold_operand(c, recv, TY_POLY, 0, tr, 1, " ", b);
-      buf_printf(b, "sp_int _t%d = ", ti);
-      emit_int_expr(c, argv[0], b);
-      buf_printf(b, "; sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
+      if (conv) ti = hold_operand(c, argv[0], TY_POLY, 1, ti, 1, "", b);
+      else { buf_printf(b, "sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";"); }
+      buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
       for (int k = 1; k < argc; k++) {
         buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
         emit_boxed(c, argv[k], b);
         buf_puts(b, ");");
       }
-      buf_printf(b, " sp_poly_insert_n(_t%d, _t%d, _t%d); })", tr, ti, ta);
+      buf_printf(b, " sp_poly_insert_n%s(_t%d, _t%d, _t%d); })", conv ? "_any" : "", tr, ti, ta);
     }
     if ((rvti_k == NK_LocalVariableReadNode ||
                  rvti_k == NK_InstanceVariableReadNode))
@@ -8871,10 +8883,11 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
       tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _sv%d = ", tv);
     }
-    buf_puts(b, "sp_poly_delete_at(");
+    int conv = poly_index_converts(c, argv[0]);
+    buf_puts(b, conv ? "sp_poly_delete_at_any(" : "sp_poly_delete_at(");
     emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    emit_int_expr(c, argv[0], b);
+    if (conv) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
     buf_puts(b, ")");
     if (want == TY_STRING)
       buf_printf(b, "; _sv%d.tag == SP_TAG_NIL ? NULL : sp_poly_to_s(_sv%d); })", tv, tv);

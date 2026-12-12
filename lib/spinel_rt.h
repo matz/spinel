@@ -9310,6 +9310,16 @@ sp_RbVal sp_poly_pop(sp_RbVal v);
 sp_RbVal sp_poly_shift(sp_RbVal v);
 sp_RbVal sp_poly_hash_shift(sp_RbVal v);   /* defined with the hash helpers below */
 sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front);
+/* The receiver of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...),
+   checked before the index converts: nil, a number, a Symbol or a Hash has
+   no such method in CRuby (Hash#shift takes no argument, and String#insert
+   exactly two), so its NoMethodError or ArgumentError comes before the
+   index's TypeError, and a count of 0 does not answer []. argc is the
+   call's. */
+void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc);
+/* pop(n) / shift(n) with a count that converts (nil, a Float, an object's
+   #to_int): the receiver is checked first */
+sp_PolyArray *sp_poly_pop_n_any(sp_RbVal v, sp_RbVal n, int from_front);
 sp_RbVal sp_poly_pop(sp_RbVal v);
 /* Array#insert on a poly value: in-place insertion of one value at an index
    through the runtime kind dispatch; returns the receiver. */
@@ -9380,6 +9390,10 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v);
    against the length once, before the first of them. With none the array
    answers itself. String#insert, of either face, takes exactly one. */
 sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs);
+/* insert and delete_at with an index that converts (nil, a Float, an
+   object's #to_int): the receiver is checked first */
+sp_RbVal sp_poly_insert_any(sp_RbVal v, sp_RbVal i, sp_RbVal x);
+sp_RbVal sp_poly_insert_n_any(sp_RbVal v, sp_RbVal i, sp_PolyArray *xs);
 /* Array#push with any number of values, a splat's or a list gathered with
    one, on an Array of any kind: a frozen one raises FrozenError first,
    whatever the count, as for insert; then each value goes on in order
@@ -9394,6 +9408,7 @@ static sp_RbVal sp_poly_push_n(sp_RbVal v, sp_PolyArray *xs) {
 /* Array#delete_at on a poly value: in-place removal at an index through the
    runtime kind dispatch; the removed element boxed, nil when out of range. */
 sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i);
+sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i);
 sp_RbVal sp_poly_shift(sp_RbVal v);
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key);
 /* Extend sp_poly_arr_len for hash types defined after the initial declaration. */
@@ -11871,7 +11886,7 @@ static sp_RbVal sp_poly_queue_pop_flag(sp_RbVal v, const char *name, sp_bool nb)
 static sp_RbVal sp_poly_pop_any(sp_RbVal v, sp_RbVal arg, int from_front) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p)
     return sp_poly_queue_pop_flag(v, from_front ? "shift" : "pop", sp_poly_truthy(arg));
-  return sp_box_poly_array(sp_poly_pop_n(v, sp_poly_arg_int_chk(arg), from_front));
+  return sp_box_poly_array(sp_poly_pop_n_any(v, arg, from_front));
 }
 /* push/enq(obj, non_block): SizedQueue's form; a Queue takes one argument */
 static sp_RbVal sp_poly_queue_push_flag(sp_RbVal v, const char *name, sp_RbVal x, sp_bool nb) {

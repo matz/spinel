@@ -12393,8 +12393,9 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
+    /* a write payload takes any operand, as its #to_s */
+    if (sp_streq(spec, "text")) continue;
     TyKind aw = ffi_spec_to_ty(spec);
-    if (sp_streq(spec, "text")) aw = TY_STRING;
     if (aw == TY_UNKNOWN) return -1;
     if (!(atmp_ty[ai] == TY_POLY || atmp_ty[ai] == aw ||
           (aw == TY_FLOAT && atmp_ty[ai] == TY_INT)))
@@ -12455,6 +12456,12 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
          operand's #to_s, as the typed call's (emit_to_s_expr): unboxed as
          a String, an Integer's was read as a pointer */
       if (atmp_ty[ai] == TY_POLY && aw != ffi) buf_printf(cb, "sp_poly_to_s(%s)", tn);
+      /* (a typed operand other than a String: its #to_s, through its box) */
+      else if (aw != ffi && atmp_ty[ai] != TY_STRING) {
+        buf_puts(cb, "sp_poly_to_s(");
+        emit_boxed_text_h(c, atmp_ty[ai], atmp_h && atmp_h[ai], tn, cb);
+        buf_puts(cb, ")");
+      }
       /* a boxed operand in a String slot: its String, or CRuby's TypeError
          naming its class (unboxed as a String, an Integer was a pointer) */
       else if (atmp_ty[ai] == TY_POLY && aw == TY_STRING) buf_printf(cb, "sp_poly_arg_str_chk(%s)", tn);

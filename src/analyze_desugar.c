@@ -28481,6 +28481,8 @@ int desugar_index_value_block_pass(Compiler *c) {
    raised NoMethodError on every receiver. It becomes
    `(t = recv; port.write(t); nil)`, the receiver evaluated ahead of the
    port as CRuby has it (self, a constant or a literal is read as it is).
+   With no port, display writes to $stdout: in a program that assigns
+   $stdout, `recv.display` becomes `(t = recv; $stdout.write(t); nil)`.
    A receiver that may answer a display of the program's own keeps the
    call as written (display_port_owners). */
 /* 0: the program defines no display; 1: only on classes, its own or a
@@ -28520,8 +28522,9 @@ static int display_port_builtin_owned(Compiler *c, int id, TyKind rt) {
   return 0;
 }
 /* `(t.is_a?(K1) || ...) ? t.display(port) : <write>`, for the classes K
-   with a display of their own; the port is evaluated in either arm, after
-   the receiver t. The kept call is marked, so this pass leaves it. -1 when
+   with a display of their own (`t.display` where port is -1, the call
+   written with none); the port is evaluated in either arm, after the
+   receiver t. The kept call is marked, so this pass leaves it. -1 when
    no owner is found or one has no name to test by. */
 static int display_port_split(Compiler *c, int id, int t, int port, int write) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -28538,9 +28541,12 @@ static int display_port_split(Compiler *c, int id, int t, int port, int write) {
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
   }
   if (cond < 0) return -1;
-  int kargs = nt_new_node(nt, "ArgumentsNode");
-  int kport = nt_clone_subtree(nt, port);
-  nt_node_set_arr(nt, kargs, "arguments", &kport, 1);
+  int kargs = -1;
+  if (port >= 0) {
+    kargs = nt_new_node(nt, "ArgumentsNode");
+    int kport = nt_clone_subtree(nt, port);
+    nt_node_set_arr(nt, kargs, "arguments", &kport, 1);
+  }
   int keep = ast_call(nt, nt_clone_subtree(nt, t), "display", kargs);
   nt_node_set_int(nt, keep, "display_kept", 1);
   int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
@@ -28556,15 +28562,18 @@ static int display_port_split(Compiler *c, int id, int t, int port, int write) {
 int desugar_display_port(Compiler *c) {
   static const char *const names[] = { "display", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, free_name = -1;
+  int n0 = nt->count, changed = 0, free_name = -1, stdout_assigned = -1;
   int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_int(nt, id, "node_bi", 0)) continue;
     int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
-    if (recv < 0 || args < 0 || nt_ref(nt, id, "block") >= 0) continue;
-    int argc = 0; const int *av = nt_arr(nt, args, "arguments", &argc);
-    if (argc != 1 || nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) continue;
+    if (recv < 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int argc = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    /* display with no port writes to $stdout: through it, once the program
+       can store another object there */
+    if (argc == 0 && stdout_assigned < 0) stdout_assigned = std_stream_assigned(c, "$stdout");
+    if (argc == 0 ? !stdout_assigned : argc != 1 || nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) continue;
     if (free_name < 0) free_name = display_port_owners(c, id);
     /* with a display of the program's own on classes only, a receiver
        whose class (or a builtin's reopening above it) does not answer it
@@ -28600,11 +28609,12 @@ int desugar_display_port(Compiler *c) {
       stmts[ns++] = hwi_lwrite(nt, tn, recv, -1);
       recv = hwi_lread(nt, tn);
     }
+    int port = argc ? av[0] : ast_gvar_read(nt, "$stdout");
     int wargs = nt_new_node(nt, "ArgumentsNode");
     nt_node_set_arr(nt, wargs, "arguments", &recv, 1);
-    int write = ast_call(nt, av[0], "write", wargs);
+    int write = ast_call(nt, port, "write", wargs);
     if (guard) {
-      write = display_port_split(c, id, recv, av[0], write);
+      write = display_port_split(c, id, recv, argc ? port : -1, write);
       if (write < 0) continue;
     }
     stmts[ns++] = write;

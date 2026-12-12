@@ -11786,13 +11786,15 @@ static int desugar_kernel_recv(Compiler *c) {
                            $stdout.flush if $stdout.is_a?(IO); t)
      p x, y           ->  (t = x; u = y; ...write t, then u...; [t, u])
      printf(f, a)     ->  ($stdout.write(format(f, a)); nil)
+     putc c           ->  $stdout.putc(c)
    (a plain read or literal is used twice, without the temporary). A name
    the program defines for itself (its own puts, on Kernel or Object, or on
    an instance_eval block's receiver) is left alone, as is
    a print with no argument (it prints $_) and a puts / print with a splat.
    An object with a write but no puts stored into $stdout takes the lines
-   through that write (sp_poly_puts_to). The shapes left over (pp, putc,
-   a splatted p) are refused by the emitter (refuse_unredirected_output). */
+   through that write (sp_poly_puts_to). The shapes left over (pp, a
+   splatted p) are refused by the emitter (refuse_unredirected_output).
+   display goes through $stdout too (desugar_display_port). */
 static int sbo_gvar_read(Compiler *c, int at, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int gv = nt_new_node(nt, "GlobalVariableReadNode");
@@ -11844,12 +11846,21 @@ int std_stream_io_frozen(Compiler *c) {
   }
   return 0;
 }
+/* putc's argument once more: a copy of a plain read or literal, else a
+   read of the temporary tn that holds it */
+static int sbo_putc_arg(NodeTable *nt, int simple, int arg, const char *tn) {
+  if (simple) return nt_clone_subtree(nt, arg);
+  int r = nt_new_node(nt, "LocalVariableReadNode");
+  nt_node_set_str(nt, r, "name", tn);
+  nt_node_set_int(nt, r, "depth", 0);
+  return r;
+}
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  static const char *const calls_of[] = { "puts", "print", "p", "printf", NULL };
+  static const char *const calls_of[] = { "puts", "print", "p", "printf", "putc", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -11859,9 +11870,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int is_puts = sp_streq(nm, "puts"), is_print = sp_streq(nm, "print");
-    int is_p = sp_streq(nm, "p"), is_printf = is_printf_name(nm);
-    if (!is_puts && !is_print && !is_p && !is_printf) continue;
+    int is_p = sp_streq(nm, "p"), is_printf = is_printf_name(nm), is_putc = sp_streq(nm, "putc");
+    if (!is_puts && !is_print && !is_p && !is_printf && !is_putc) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
+    /* putc takes one character, which $stdout.putc writes */
+    if (is_putc && (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK))) continue;
     if ((is_print || is_printf) && argc == 0) continue;
     /* a splat or block argument to puts / print is left to the emitter */
     if ((is_puts || is_print) && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) continue;
@@ -11888,7 +11901,10 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     int first = nt->count;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0),
               col = nt_int(nt, id, "node_col", 0);
-    if (is_puts || is_print) {
+    /* a putc the program names for itself (an object stored into $stdout may
+       answer it) is $stdout's putc */
+    int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
+    if (is_puts || is_print || putc_own) {
       /* `puts k: 1` prints the Hash */
       for (int k = 0; k < argc; k++)
         if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -11966,6 +11982,52 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           nt_node_set_arr(nt, arr, "elements", reads, argc);
           stm[ns++] = arr;
         }
+      }
+      else if (is_putc) {
+        /* `putc c` -> `(t = c; $stdout.write(<its character>); t)`, as
+           Kernel#putc writes one character through $stdout's write: a
+           String's first, an Integer's low byte */
+        NodeKind ak = nt_kind(nt, argv[0]);
+        int simple = nt_is_lvar_or_ivar_read_kind(ak) || ak == NK_IntegerNode || ak == NK_StringNode;
+        char tn[64];
+        snprintf(tn, sizeof tn, "__sbo_%s_c", comp_node_tag(c, id));
+        int w = -1;
+        if (!simple) {
+          w = nt_new_node(nt, "LocalVariableWriteNode");
+          if (w < 0) continue;
+          nt_node_set_str(nt, w, "name", tn);
+          nt_node_set_ref(nt, w, "value", argv[0]);
+          nt_node_set_int(nt, w, "depth", 0);
+          scope_local_intern(sc, tn);
+          stm[ns++] = w;
+        }
+        TyKind at = infer_type(c, argv[0]);
+        int zero = nt_new_int(nt, 0), mask = nt_new_int(nt, 255);
+        int sch = sbo_call(nt, sbo_putc_arg(nt, simple, argv[0], tn), "[]", &zero, 1, id);
+        int low = sbo_call(nt, at == TY_INT ? sbo_putc_arg(nt, simple, argv[0], tn) : sbo_call(nt, sbo_putc_arg(nt, simple, argv[0], tn), "to_int", NULL, 0, id), "&", &mask, 1, id);
+        int ich = sbo_call(nt, low, "chr", NULL, 0, id);
+        int text;
+        if (at == TY_STRING) text = sch;
+        else if (at == TY_INT) text = ich;
+        else {
+          int strc = nt_new_node(nt, "ConstantReadNode");
+          nt_node_set_str(nt, strc, "name", "String");
+          int pred = sbo_call(nt, sbo_putc_arg(nt, simple, argv[0], tn), "is_a?", &strc, 1, id);
+          nt_mark_builtin_call(nt, pred);
+          int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
+          int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+          nt_node_set_arr(nt, ys, "body", &sch, 1);
+          nt_node_set_arr(nt, es, "body", &ich, 1);
+          nt_node_set_ref(nt, el, "statements", es);
+          nt_node_set_ref(nt, ifn, "predicate", pred);
+          nt_node_set_ref(nt, ifn, "statements", ys);
+          nt_node_set_ref(nt, ifn, "subsequent", el);
+          text = ifn;
+        }
+        int wr = sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id);
+        if (wr < 0) continue;
+        stm[ns++] = wr;
+        stm[ns++] = simple ? argv[0] : sbo_putc_arg(nt, simple, argv[0], tn);
       }
       else {
         int fmt = sbo_call(nt, -1, "format", argv, argc, id);

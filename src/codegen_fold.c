@@ -1749,17 +1749,6 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
   else buf_printf(b, "sp_%sArray_%s(_t%d, _t%d)", k, bp_slot_oint(c, block, orig, k) ? "oget" : "get", ta, ti);
 }
 #define BP0(c, block) block_param_name((c), (block), 0)
-/* A block parameter's slot, once pinned to the element kind `et` (a
-   comparator's shadow), holds its nil: a parameter widened to poly by
-   another block is pinned, and keeps a nil element nil. */
-static int bp_pinned_oint(LocalVar *lv, TyKind et) {
-  if (!lv || !oint_kind(et)) return 0;
-  TyKind saved = lv->type;
-  lv_set_storage_type(lv, et);
-  int r = slot_is_oint(lv);
-  lv_set_storage_type(lv, saved);
-  return r;
-}
 
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -5520,11 +5509,11 @@ int emit_sort_cmp_expr(Compiler *c, int id, Buf *b) {
   if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   /* an element parameter holding its nil (an Integer array with nils):
      the elements move as oints, and their nil bits with them */
-  int ono = 0;
-  if (oint_kind(et) && !hash_sort) {
-    Scope *nbs = comp_scope_of(c, block);
-    ono = nbs && ((p0 && bp_pinned_oint(scope_local(nbs, p0), et)) || (p1 && bp_pinned_oint(scope_local(nbs, p1), et)));
-  }
+  /* The loop declares renamed C locals, but the parameter slots belong
+     to the original names even in a spliced yielding method. */
+  FoldBinding binding = fold_binding(c, block, et, et, 0);
+  LocalVar *slv0 = binding.slot[0], *slv1 = binding.slot[1];
+  int ono = !hash_sort && (repr_slot_kind_as(c, slv0, et) == RK_OPT || repr_slot_kind_as(c, slv1, et) == RK_OPT);
   const char *sf = ono ? "oset" : "set";
   int trv = ++g_tmp, tr = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -5578,20 +5567,10 @@ else {
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, ta, rd);
     fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "_t%d", tj);
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, tb, rd); }
-  Scope *sbsc = comp_scope_of(c, block);
-  /* (by the parameters' own names: inside an inlined yielding method p0 and
-     p1 are the renamed ones, and the lookup by them found no slot, so a
-     nil-holding parameter was declared plain and the C did not build) */
-  LocalVar *slv0 = (sbsc && p0) ? scope_local(sbsc, block_param_name(c, block, 0)) : NULL;
-  LocalVar *slv1 = (sbsc && p1) ? scope_local(sbsc, block_param_name(c, block, 1)) : NULL;
-  TyKind spt0 = slv0 ? slv0->type : TY_UNKNOWN;
-  TyKind spt1 = slv1 ? slv1->type : TY_UNKNOWN;
   /* (one representation: a String element's parameter is its handle, so
      a change through it, `a << "!"`, reaches the element) */
   int pet_h = (et == TY_STRING);
-  if (slv0) lv_set_storage_type(slv0, et);
-  if (slv1) lv_set_storage_type(slv1, et);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh ntype cache */
+  int fold_view = view_push_fold(c, block, &binding, bb, bn);
   int save = g_indent; g_indent += 3;
   /* Shadow the outer (possibly poly) block params with et-typed locals */
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n"); g_indent++;
@@ -5645,12 +5624,8 @@ else {
              tc, tbuf, to, tb, tj, tbuf, to, ta, ti);
   g_indent--; g_indent = save;
   emit_indent(g_pre, g_indent + 3); buf_puts(g_pre, "}\n");
-  if (slv0) lv_set_storage_type(slv0, spt0);
-  if (slv1) lv_set_storage_type(slv1, spt1);
-  /* (and the body's types back under them: a block the program also hands
-     to another iteration -- a `__send__(m, &b)` forwarding it to each arm --
-     read its parameter as the element there, #12853) */
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  /* A forwarded block can also be emitted for another iteration (#12853). */
+  if (fold_view >= 0) view_pop(c, fold_view);
   emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");   /* while merge */
   emit_indent(g_pre, g_indent + 2);
   { char rd[96];
@@ -5751,12 +5726,11 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   int cmp_boxed = 0, nil_cmp = 0;
   if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   int trv = ++g_tmp, tn = ++g_tmp, tmin = ++g_tmp, tmax = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
-  Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lv_p0 = (bsc && p0) ? scope_local(bsc, p0) : NULL;
-  LocalVar *lv_p1 = (bsc && p1) ? scope_local(bsc, p1) : NULL;
+  FoldBinding binding = fold_binding(c, block, et, et, 0);
+  LocalVar *lv_p0 = binding.slot[0], *lv_p1 = binding.slot[1];
   /* an element parameter holding its nil (an Integer array with nils):
      the elements move as oints, and their nil bits with them */
-  int ono = bp_pinned_oint(lv_p0, et) || bp_pinned_oint(lv_p1, et);
+  int ono = repr_slot_kind_as(c, lv_p0, et) == RK_OPT || repr_slot_kind_as(c, lv_p1, et) == RK_OPT;
   int hold = !ono && typed_elem_is_handle(rt);
   Buf ect; memset(&ect, 0, sizeof ect);
   if (ono) buf_puts(&ect, oint_ctype(et)); else emit_ctype_h(c, et, hold, &ect);
@@ -5792,16 +5766,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     if (objs || hold) buf_printf(g_pre, "_t%d = %s;\n", te, rd);
     else buf_printf(g_pre, "%s _t%d = %s;\n", ecs, te, rd); }
-  /* Block params may be widened to TY_POLY across multiple block sites.
-     Pin them to the element type for body emission:
-     - temporarily set scope types to `et`
-     - refresh ntype cache for body nodes (infer_type writes to cache)
-     - emit C shadow declarations inside { } to give lv_p0/lv_p1 the right C type */
-  TyKind saved_p0 = lv_p0 ? lv_p0->type : TY_UNKNOWN;
-  TyKind saved_p1 = lv_p1 ? lv_p1->type : TY_UNKNOWN;
-  if (lv_p0) lv_set_storage_type(lv_p0, et);
-  if (lv_p1) lv_set_storage_type(lv_p1, et);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh cache */
+  int fold_view = view_push_fold(c, block, &binding, bb, bn);
   int save = g_indent; g_indent++;
   int tacc = is_min ? tmin : tmax;
   /* Open C shadow scope with et-typed block param vars */
@@ -5851,9 +5816,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   free(sg.p);
   free(cm.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  if (lv_p0) lv_set_storage_type(lv_p0, saved_p0);
-  if (lv_p1) lv_set_storage_type(lv_p1, saved_p1);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* (as sort's, above) */
+  if (fold_view >= 0) view_pop(c, fold_view);
   g_indent = save;
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   free(ect.p);

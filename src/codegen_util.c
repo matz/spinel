@@ -7802,23 +7802,6 @@ const char *oint_arg(TyKind t)   { return t == TY_FLOAT ? "sp_ofloat_arg" : "sp_
 const char *oint_box(TyKind t)   { return t == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint"; }
 const char *oint_unbox(TyKind t) { return t == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint"; }
 
-/* A local's slot holds its nil beside the value when the analysis says a
-   write can leave nil in it (nullable_int), when only its boxing has to
-   answer nil (box_nullable, a parameter bound from an unset ivar), when a
-   call passes a literal nil to the proc parameter (nil_passed), or when a
-   read can run before any write (or_written / maybe_unset: the slot starts
-   nil). A parameter is bound at entry, so the last two do not apply. */
-int slot_is_oint(const LocalVar *lv) {
-  if (!lv || !oint_kind(lv->type)) return 0;
-  /* the receiver parameter of a builtin written in Ruby (`__int_digits(self,
-     ...)`, enumerable.rb's inline frames): a nil receiver is a NoMethodError
-     naming the method, raised where the call unwraps it (sp_oint_val), so
-     the slot itself is plain */
-  if (lv->is_param && lv->name && sp_streq(lv->name, "__self")) return 0;
-  if (lv->nullable_int || lv->box_nullable || lv->nil_passed) return 1;
-  return (lv->or_written || lv->maybe_unset) && !lv->is_param && !lv->is_block_param;
-}
-
 void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b) {
   if (slot_is_oint(lv)) buf_puts(b, oint_ctype(lv->type));
   else emit_ctype_h(c, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), b);

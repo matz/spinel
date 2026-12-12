@@ -345,6 +345,16 @@ void an_arm_facts(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     if (!nm || block < 0 || r < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
     if (is_reduce_alias(nm)) { record_fold(c, id, block, r); continue; }
+    if (is_sort_family(nm) || is_minmax_query(nm)) {
+      Repr rr = repr_of(c, r);
+      /* A Hash sorts its pairs. A boxed collection and a materialized
+         Range compare the elements of the Array they are walked as. */
+      TyKind elem = rr.as_ty == TY_RANGE ? TY_INT :
+                    ty_is_obj_array(rr.as_ty) ? ty_object(ty_obj_array_class(rr.as_ty)) :
+                    ty_is_array(rr.as_ty) ? rr.elem : TY_POLY;
+      FoldBinding b = fold_binding(c, block, elem, elem, 0);
+      if (b.changed) arm_record_x(c, block, NULL, elem, -1, &b);
+    }
     int kinds = arm_kinds_of(nm);
     if (!kinds) continue;
     /* then / yield_self (codegen_call_object.c): the parameter typed by the

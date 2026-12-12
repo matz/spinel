@@ -7187,6 +7187,12 @@ sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
   return sp_box_nil();
 }
 
+sp_RbVal sp_poly_insert_any(sp_RbVal v, sp_RbVal i, sp_RbVal x) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+  sp_poly_ary_index_recv_chk(v, "insert", 2);
+  return sp_poly_insert(v, sp_poly_arg_int_chk(i), x);
+}
+
 sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i) {
   if (v.tag == SP_TAG_OBJ && v.v.p) {
     switch (v.cls_id) {
@@ -7225,6 +7231,12 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i) {
   }
   sp_raise_nomethod(sp_nomethod_msg("delete_at", v));
   return sp_box_nil();
+}
+
+sp_RbVal sp_poly_delete_at_any(sp_RbVal v, sp_RbVal i) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_poly_ary_index_recv_chk(v, "delete_at", 1);
+  return sp_poly_delete_at(v, sp_poly_arg_int_chk(i));
 }
 
 sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) {
@@ -9784,6 +9796,12 @@ sp_RbVal sp_poly_hash_foreign_miss(sp_RbVal recv, sp_RbVal key) {
 }
 
 static sp_StrArray *sp_poly_str_arr_new_cap(sp_int n);
+
+sp_RbVal sp_poly_insert_n_any(sp_RbVal v, sp_RbVal i, sp_PolyArray *xs) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(xs);
+  sp_poly_ary_index_recv_chk(v, "insert", xs->len + 1);
+  return sp_poly_insert_n(v, sp_poly_arg_int_chk(i), xs);
+}
 
 sp_RbVal sp_poly_insert_n(sp_RbVal v, sp_int i, sp_PolyArray *xs) {
   sp_int n = xs->len;
@@ -12592,11 +12610,30 @@ sp_RbVal sp_marv_hash_default(sp_RbVal h, int *has_proc) {
   }
 }
 
+void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc) {
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) return;
+  int pop = strcmp(m, "pop") == 0 || strcmp(m, "shift") == 0;
+  /* a Queue reads pop's argument as non_block (sp_poly_pop_any) */
+  if (pop && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return;
+  if (strcmp(m, "shift") == 0 && v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 0)", (long long)argc));
+  if (strcmp(m, "insert") == 0 && sp_rbval_is_string(v)) {
+    if (argc != 2)
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 2)", (long long)argc));
+    return;
+  }
+  sp_raise_nomethod(sp_nomethod_msg(m, v));
+}
+
+sp_PolyArray *sp_poly_pop_n_any(sp_RbVal v, sp_RbVal n, int from_front) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_poly_ary_index_recv_chk(v, from_front ? "shift" : "pop", 1);
+  return sp_poly_pop_n(v, sp_poly_arg_int_chk(n), from_front);
+}
+
 sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front) {
   SP_GC_ROOT_RBVAL(v);
-  /* Hash#shift takes no argument; sp_poly_shift answers a hash now */
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id))
-    sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
+  sp_poly_ary_index_recv_chk(v, from_front ? "shift" : "pop", 1);
   if (n < 0) sp_raise_cls("ArgumentError", "negative array size");
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   for (sp_int i = 0; i < n; i++) {

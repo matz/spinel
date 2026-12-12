@@ -23567,6 +23567,19 @@ static int cdef_builtin_class(const Compiler *c, int id) {
   const char *cn = class_def_key(c, id);
   return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) && !is_object_base_name(cn);
 }
+/* ...and is def d's class that builtin class itself: a header at the top
+   level (d's path is the class's own, `/Range`, or a block's in its body,
+   `/Range/#12`), or one written from the root, `class ::Range`. A class of
+   the same name nested in another (`module Herb; class Range`) is a class
+   of the program's own, whose to_a converts nothing of Range's. */
+static int cdef_def_in_builtin_class(const Compiler *c, const CondDef *d) {
+  if (!cdef_builtin_class(c, d->cls)) return 0;
+  int cp = nt_ref(c->nt, d->cls, "constant_path");
+  if (cp >= 0 && nt_kind(c->nt, cp) == NK_ConstantPathNode && nt_ref(c->nt, cp, "parent") < 0) return 1;
+  const char *cn = class_def_key(c, d->cls), *p = d->path;
+  size_t l = cn ? strlen(cn) : 0;
+  return p && l && p[0] == '/' && strncmp(p + 1, cn, l) == 0 && (p[l + 1] == '\0' || (p[l + 1] == '/' && p[l + 2] == '#'));
+}
 /* The paths of the classes a top-level body opened under no condition so
    far in cdef_walk's order (a reopening under one after it finds the class
    there either way). */
@@ -24549,7 +24562,7 @@ static void cdef_refuse_no_use(Compiler *c, NodeTable *nt, const CondDef *v, int
   for (int i = 0; i < n; i++) {
     if (!v[i].here || v[i].cls < 0) continue;
     const char *dn = v[i].def >= 0 ? nt_str(nt, v[i].def, "name") : NULL;
-    if (dn && sp_streq(dn, "to_ary") && !v[i].cm && cdef_builtin_class(c, v[i].cls)) {
+    if (dn && sp_streq(dn, "to_ary") && !v[i].cm && cdef_def_in_builtin_class(c, &v[i])) {
       snprintf(msg, sizeof msg, "a def of to_ary in a reopened builtin class (%s) under a condition only the run "
                "time decides is not supported: the implicit conversions would not call it; define it unconditionally "
                "(see docs/limitations.md)", class_def_key(c, v[i].cls));
@@ -24621,7 +24634,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
     for (int h = 0; dn && conv_hooks[h] && !hook; h++) hook = sp_streq(dn, conv_hooks[h]);
     NodeKind k = nt_kind(nt, v[i].cls);
     if (!hook || !cn || strlen(cn) >= 32 || (k == NK_ClassNode && nt_ref(nt, v[i].cls, "superclass") >= 0) ||
-        !nt_is_class_or_mod_kind(k) || (!cdef_builtin_class(c, v[i].cls) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
+        !nt_is_class_or_mod_kind(k) || (!cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
       continue;
     SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
     snprintf(chk_pairs[chk_n][0], 32, "%s", cn);

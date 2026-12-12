@@ -1,0 +1,132 @@
+arg
+"no implicit conversion of FalseClass into Proc"
+kw_pat
+kw
+"no implicit conversion of FalseClass into Proc"
+splat
+"no implicit conversion of FalseClass into Proc"
+file
+"no implicit conversion of FalseClass into Proc"
+io
+"no implicit conversion of FalseClass into Proc"
+arg
+to_proc glob
+nil
+recv
+"no implicit conversion of FalseClass into Proc"
+arg
+"no implicit conversion of FalseClass into Proc"
+recv
+arg
+"no implicit conversion of FalseClass into Proc"
+recv
+to_proc map
+[1, 2]
+recv
+arg
+to_proc slice
+[1, 2]
+arg
+to_proc safe_nav
+[1, 2]
+to_proc fill
+[0, 1, 0]
+"no implicit conversion of FalseClass into Proc"
+2
+arg
+to_proc m
+1
+recv
+"no implicit conversion of FalseClass into Proc"
+recv
+arg
+to_proc in_method
+[1, 2]
+one
+to_proc one
+two
+to_proc two
+[[1, 2], [1, 2]]
+recv
+[4]
+recv
+arg
+to_proc cycle
+[1, 2]
+recv
+arg
+"no implicit conversion of FalseClass into Proc"
+recv
+arg
+to_proc cons
+[[1, 2]]
+arg
+"no implicit conversion of FalseClass into Proc"
+recv
+arg
+arg2
+to_proc two_down
+[[1], [2]]
+recv
+arg
+arg2
+"no implicit conversion of FalseClass into Proc"
+recv
+kw
+to_proc slices
+[[1], [2]]
+recv
+kw
+"no implicit conversion of FalseClass into Proc"
+arg
+to_proc safe_nav_m
+1
+recv
+arg
+to_proc safe_nav_recv
+2
+nil
+to_proc cycle_safe_nav
+nil
+to_proc cycle_safe_nav
+nil
+arg
+to_proc cycle_safe_nav
+#<Enumerator: [1, 2]:cycle(1)>
+arg2
+to_proc cycle_safe_nav
+#<Enumerator: [1, 2]:cycle(1)>
+to_proc cycle_safe_nav
+[1, 2]
+recv
+arg
+IndexError
+recv
+arg
+IndexError
+recv
+missing zork
+to_proc cycle_safe_nav
+[7]
+arg
+missing zork
+to_proc cycle_safe_nav
+[7]
+[10, 20]
+[10, 21]
+[10, 21]
+[10, 20]
+[10, 20]
+[10, 21]
+[10, 21]
+start
+start
+[8, 0, 0]
+[8, 0, 0]
+nil
+arg
+arg
+arg
+[0, 1]
+[1, 0]
+[0, 1, 2]

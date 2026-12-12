@@ -44699,12 +44699,18 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
     /* a program method's answers: `def ident(v) = v` answers what its
-       calls pass (`ident(:upcase)`) */
+       calls pass (`ident(:upcase)`); a call on a receiver that may be no
+       program object's is followed on a guess (`opts[:as_json]` of a Hash
+       reaches a program `[]` too), where no dyn is set */
     int tg[CPT_MAX], ntg = cplan_targets(c, node, tg, CPT_MAX);
+    int rv = nt_ref(nt, node, "receiver");
+    int on_guess = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
+    s->spec += on_guess;
     for (int t = 0; t < ntg; t++) {
       int lv[64], nl = method_value_leaves_or_nil(c, tg[t], lv, 64);
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
     }
+    s->spec -= on_guess;
     return;
   }
   case NK_LocalVariableReadNode: {

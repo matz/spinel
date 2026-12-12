@@ -10372,6 +10372,9 @@ static int md_includers_may_reach(Compiler *c, const int *par, const char *mod, 
         if (md_send_on_plain_instance(nt, par, k)) continue;
         int ac = 0;
         const int *av = nt_call_args(nt, k, &ac);
+        /* (a name alone, `request.send(m)`: nothing handed to it is a module to mix in, as
+           md_has_pending_body_mutator has it for a mutator) */
+        if (ac == 1 && nt_ref(nt, k, "block") < 0) continue;
         const char *sn = ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
         if (ac < 1 || !sn || sp_streq(sn, "include") || sp_streq(sn, "prepend")) return 1;
         continue;

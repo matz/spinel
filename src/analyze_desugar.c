@@ -35623,7 +35623,9 @@ int desugar_struct_block_anonymous(Compiler *c) {
     int val = nt_ref(nt, id, "value");
     if (!class_def_is_record_call(nt, val)) continue;
     int blk = nt_ref(nt, val, "block");
-    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    /* a local's record class without a block is anonymous too: a constant
+       the local is written to later (`C = _ = Struct.new(:v)`) names it */
+    if ((blk < 0 || nt_kind(nt, blk) != NK_BlockNode) && k == NK_ConstantWriteNode) continue;
     if (k == NK_ConstantWriteNode && block_only_declares(nt, blk, hooks, &defnames)) continue;
     nt_node_set_int(nt, id, "class_new_anonymous", k == NK_ConstantWriteNode ? 1 : 2);
     changed = 1;

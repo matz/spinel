@@ -1496,6 +1496,12 @@ spinel refuses. spinel compiles the rest of the program. With no
   path of the command line. The text of a copy thus does not have the
   bytes of the file of the user. A file becomes a copy before the choice
   finds a node in it, so the bytes of an edit are those of the copy.
+- **A require with a path that spinel computes.** spinel resolves
+  `require File.join(__dir__, "b")` when it compiles. In the argument of
+  such a require, `__FILE__` and `__dir__` stay in a copy. spinel then
+  makes the path from the stage, and reads the file of the stage, which
+  can be a copy with a rewrite. The load graph tells which requires
+  spinel resolves: a site with a file as its target.
 - **The binary.** The program is the kernel of the binary
   (`FX_KERNEL_PROGRAM`, section 3.6.5). The last run of spinel writes
   the C file of the kernel, and the build then goes on as the build of

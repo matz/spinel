@@ -675,6 +675,12 @@ def section_select(checks, root, _prefix, _sources)
          "File.basename(#{File.join(dir, "lib").inspect})]\n"
   checks << ["select: --rewritten keeps the files that spinel compiled",
              kinds == %i[copy link copy copy link] && deep.lines[6] == line, kinds.inspect + deep]
+  # the copy of lib/host.rb keeps `__dir__` in its require, which spinel
+  # resolves to the copy of lib/deep.rb, and has the text elsewhere
+  host = File.read(File.join(kept, "lib/host.rb"))
+  elsewhere = %(#{File.join(dir, "lib/host.rb").inspect} == File.join(#{File.join(dir, "lib").inspect}, "host.rb"))
+  checks << ["select: a require with __dir__ in its path stays in a copy",
+             host.include?(%(require File.join(__dir__, "deep")\n)) && host.include?(elsewhere), host]
   kernel = File.expand_path("../kernel", HERE)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/plug.rb", *args, chdir: kept)
   checks << ["select: the files that spinel compiled give the output of CRuby under CRuby", st.success? && out == want, out + err]

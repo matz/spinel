@@ -1,6 +1,7 @@
 # This file has no place that spinel refuses, and requires a file that
-# has one.
-require_relative "deep"
+# has one. The require has `__dir__` in its path: spinel resolves it when
+# it compiles, and it must find the copy of that file.
+require File.join(__dir__, "deep")
 
 module Host
   def self.run(path) = Deep.run(path)

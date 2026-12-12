@@ -13,7 +13,9 @@
 #   a backtrace
 #
 # The main file is a copy from the start. A copy has the lines of its
-# file, and `__FILE__` and `__dir__` of its file (copy.rb). A backtrace
+# file, and `__FILE__` and `__dir__` of its file (copy.rb). The two stay
+# in a require that spinel resolves when it compiles, so that the path of
+# the require names the file of this directory (resolved_of). A backtrace
 # names a copy that is not the main file by its path in this directory:
 # spinel has no option that gives a file another name.
 #
@@ -41,6 +43,7 @@ module Fluxpinel
           @main = main
           @files = files
           @requirers = requirers_of(graph)
+          @resolved = resolved_of(graph)
           @text = {}
         end
 
@@ -99,7 +102,24 @@ module Fluxpinel
         private
 
         def copy(file)
-          write(file, Copy.text(File.binread(file), file, file == @main))
+          write(file, Copy.text(File.binread(file), file, file == @main, @resolved.fetch(file, [])))
+        end
+
+        # For each file, the lines with a require that spinel resolves to
+        # a file when it compiles: the sites of the graph whose target is
+        # a number. A require of a path that the program makes when it
+        # runs has no such target.
+        def resolved_of(graph)
+          paths = {}
+          lines = Hash.new { |h, k| h[k] = [] }
+          graph.each_line(chomp: true) do |line|
+            if (m = line.match(/\Afile (\d+) (.+)\z/))
+              paths[m[1]] = File.file?(m[2]) ? File.realpath(m[2]) : m[2]
+            elsif (m = line.match(/\Asite (\d+):(\d+) .* -> \d+\z/))
+              lines[m[1]] << m[2].to_i
+            end
+          end
+          lines.transform_keys { |n| paths[n] }
         end
 
         # A new file takes the place of the link, so the file of the user

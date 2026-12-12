@@ -1,0 +1,12 @@
+["numbered", :closed]
+["it", :closed]
+[7, :closed]
+[Dir, :closed]
+["numbered", true]
+["it", true]
+"line"
+true
+["line", nil]
+true
+5
+[false, false]

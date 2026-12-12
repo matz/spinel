@@ -4853,15 +4853,10 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (!hn || bn < 1) return 0;
   (void)recv;
-  Scope *hs = comp_scope_of(c, block);
-  TyKind hkt = ty_hash_key(rt), hvt = ty_hash_val(rt);
-  LocalVar *klv = (kp && hs) ? scope_local(hs, p0_raw) : NULL;
-  LocalVar *vlv = (vp && hs) ? scope_local(hs, p1_raw) : NULL;
-  TyKind ksaved = klv ? klv->type : TY_UNKNOWN;
-  TyKind vsaved = vlv ? vlv->type : TY_UNKNOWN;
-  if (klv) lv_set_storage_type(klv, hkt);
-  if (vlv) lv_set_storage_type(vlv, hvt);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  ArmBinding binding = filter_binding(c, block, rt);
+  TyKind hkt = binding.type[0], hvt = binding.type[1];
+  LocalVar *klv = binding.slot[0], *vlv = binding.slot[1];
+  int view = view_push_binding(c, block, &binding, bb, bn);
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp;
   int tn = ++g_tmp, tk = ++g_tmp, tkey = ++g_tmp, tnv = ++g_tmp;
   /* rooted: a receiver that is a temporary has no other holder once its own
@@ -4975,8 +4970,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   emit_hash_iter_pop(tm, b, indent);
   emit_indent(b, indent);
   buf_printf(b, "sp_int _t%d = _t%d ? _t%d->len : 0;\n", tw, t, t);
-  if (klv) lv_set_storage_type(klv, ksaved);
-  if (vlv) lv_set_storage_type(vlv, vsaved);
+  if (view >= 0) view_pop(c, view);
   *tr = t; *torig = to; *twp = tw;
   return 1;
 }
@@ -5024,11 +5018,9 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (!kk || bn < 1) return 0;
   int region = g_ensure_depth < MAX_ENSURE_DEPTH;
-  TyKind et = ty_array_elem(rt);
-  Scope *fs = comp_scope_of(c, block);
-  LocalVar *flv = (fs && bp0) ? scope_local(fs, bp0) : NULL;
-  TyKind fsaved = flv ? flv->type : TY_UNKNOWN;
-  int fnsaved = flv ? flv->nullable_int : 0;
+  ArmBinding binding = filter_binding(c, block, rt);
+  TyKind et = binding.type[0], fsaved = binding.saved[0];
+  LocalVar *flv = binding.slot[0];
   /* (one-String mode: a String Array's element is its handle, which a
      parameter the scope holds as the handle takes as it is, so a bang in
      the block changes the element; the loop reads and writes the handles) */
@@ -5043,13 +5035,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
      the handle too, as one the scope holds so is (one_h), not the bytes */
   int held_h = flv && !one_h && !boxed_cell && et == TY_STRING && typed_elem_is_handle(rt) &&
                !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
-  if (flv && !one_h && !boxed_cell) {
-    /* a widened parameter shadowed at a numeric element type still holds
-       the element's nil */
-    if (fsaved == TY_POLY && (ty_is_int_or_float(et))) flv->nullable_int = 1;
-    lv_set_storage_type(flv, et);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-  }
+  int view = flv && !one_h && !boxed_cell ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp, tk = ++g_tmp, tnv = ++g_tmp, te = ++g_tmp;
   int eid = ++g_tmp, tj = ++g_tmp;
   int has_retval = ensure_region_has_retval();
@@ -5221,7 +5207,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     /* (a block that cut the array leaves it cut, as CRuby does: the kept
        elements past its new end are gone) */
     else buf_printf(b, "if (_t%d && _t%d->len > _t%d) _t%d->len = _t%d;\n", t, t, tw, t, tw);
-    if (flv) { lv_set_storage_type(flv, fsaved); flv->nullable_int = fnsaved; }
+    if (view >= 0) view_pop(c, view);
     *tr = t; *torig = to; *twp = tw;
     return 1;
   }
@@ -5286,7 +5272,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     emit_indent(b, indent);
     buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n", eid, eid, eid, eid);
   }
-  if (flv) { lv_set_storage_type(flv, fsaved); flv->nullable_int = fnsaved; }
+  if (view >= 0) view_pop(c, view);
   *tr = t; *torig = to; *twp = tw;
   return 1;
 }

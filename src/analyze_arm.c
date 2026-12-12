@@ -45,6 +45,18 @@ ArmBinding element_binding(Compiler *c, int block, int recv) {
   return uniform_binding(c, block, 1, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
+ArmBinding filter_binding(Compiler *c, int block, TyKind receiver) {
+  if (ty_is_hash(receiver))
+    return fold_binding(c, block, ty_hash_key(receiver), ty_hash_val(receiver), 0);
+  TyKind elem = ty_array_elem(receiver);
+  ArmBinding b = uniform_binding(c, block, 1, elem);
+  if (b.slot[0] && b.saved[0] == TY_POLY && ty_is_int_or_float(elem)) {
+    b.nullable_element = 1;
+    b.saved_nullable = b.slot[0]->nullable_int;
+  }
+  return b;
+}
+
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem) {
   return uniform_binding(c, block, 2, elem);
 }
@@ -69,6 +81,7 @@ ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int ind
 }
 
 void arm_bind_slots(const ArmBinding *b, int restore) {
+  if (b->nullable_element) b->slot[0]->nullable_int = restore ? b->saved_nullable : 1;
   for (int j = 0; j < 3; j++) {
     int i = restore ? 2 - j : j;
     if (b->slot[i]) lv_set_storage_type(b->slot[i], restore ? b->saved[i] : b->type[i]);
@@ -454,6 +467,18 @@ static int record_iteration(Compiler *c, int id, int block) {
   int r = nt_ref(nt, id, "receiver");
   if (!nm || r < 0) return 0;
   if (is_reduce_alias(nm)) return record_fold(c, id, block, r);
+  if (is_select_bang(nm)) {
+    TyKind rt = repr_as_ty(c, r);
+    if (rt == TY_POLY) {
+      /* A single boxed filter can have both arms. Record both even
+         when the first one needs a different parameter binding. */
+      int array = record_binding(c, block, filter_binding(c, block, TY_POLY_ARRAY));
+      int hash = record_binding(c, block, filter_binding(c, block, TY_POLY_POLY_HASH));
+      return array && hash;
+    }
+    return (ty_is_array(rt) || ty_is_hash(rt) || ty_is_obj_array(rt)) &&
+           record_binding(c, block, filter_binding(c, block, rt));
+  }
   if (is_map_bang_alias(nm)) {
     if (repr_as_ty(c, r) == TY_POLY_ARRAY) return 0;
     ArmBinding b = element_binding(c, block, r);

@@ -1700,7 +1700,10 @@ typedef struct {
   LocalVar *slot[3];
   TyKind type[3], saved[3];
   int changed;
+  /* A numeric element narrowed from a box retains its nil bit. */
+  int nullable_element, saved_nullable;
 } ArmBinding;
+ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
 ArmBinding element_binding(Compiler *c, int block, int recv);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);

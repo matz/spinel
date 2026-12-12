@@ -297,9 +297,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (!is_scalar_ret(lv->type)) return 0;
   }
 
-  /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound */
+  /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound;
+     or the one the call's own dispatch already took it into (hoist_ctor_block), which the arms share: taken again,
+     the block expression ran twice */
   char proc_ref[32] = "";
-  if (proc_blk >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", ++g_tmp);
+  int proc_hoisted = proc_blk >= 0 ? ctor_blk_tmp_of(id) : -1;
+  if (proc_blk >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", proc_hoisted >= 0 ? proc_hoisted : ++g_tmp);
   int tag = ++g_tmp;
   /* this copy's own nodes start unbound (view_bind_park) */
   int parked = view_bind_park(c, m, id);
@@ -356,7 +359,10 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
 
   int st = ++g_tmp;
   buf_puts(b, "({\n");
-  if (proc_blk >= 0) { emit_indent(b, g_indent + 1); buf_printf(b, "sp_Proc *%s = NULL; SP_GC_ROOT(%s);\n", proc_ref, proc_ref); }
+  if (proc_blk >= 0 && proc_hoisted < 0) {
+    emit_indent(b, g_indent + 1);
+    buf_printf(b, "sp_Proc *%s = NULL; SP_GC_ROOT(%s);\n", proc_ref, proc_ref);
+  }
   /* The binding below runs in parameter order, but CRuby evaluates the
      arguments in source order, and each value of a key written twice though
      only the last binds: a call whose binding would run one out of that
@@ -573,7 +579,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   view_unbind(argov_saved);
   arg_layout_free(&L);
   /* the proc (proc_blk), the call-site code that runs after the arguments, as CRuby takes a block argument after them */
-  if (proc_blk >= 0) {
+  if (proc_blk >= 0 && proc_hoisted < 0) {
     RenPark park = ren_park(saved_nren);
     CgSelfBind sv_arg_self = cg_self_bind(sv_ctor_self.self, sv_ctor_self.deref, g_emitting_class_id);
     Buf pv = {0}, pp = {0};
@@ -15153,6 +15159,24 @@ static int ctor_recv_may_be_builtin(Compiler *c, int id) {
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   return !cs || cs->all || cs->bc;
 }
+/* The call each hoisted block temp was made for (hoist_ctor_block): g_ctor_blk_tmp is restored by number alone, and
+   while a dispatch's arguments are written it is the enclosing dispatch's. The latest record of a temp's number is
+   the current one (a function's temps start over). */
+static int (*g_ctor_blk_owner)[2];
+static int g_n_ctor_blk_owner, g_cap_ctor_blk_owner;
+static void ctor_blk_owner_note(int t, int id) {
+  SP_VEC_ENSURE(g_ctor_blk_owner, g_cap_ctor_blk_owner, g_n_ctor_blk_owner + 1, 64);
+  g_ctor_blk_owner[g_n_ctor_blk_owner][0] = t;
+  g_ctor_blk_owner[g_n_ctor_blk_owner++][1] = id;
+}
+/* The temp call id's own dispatch hoisted its block into, or -1 */
+int ctor_blk_tmp_of(int id) {
+  int t = g_ctor_blk_tmp;
+  if (t < 0) return -1;
+  for (int i = g_n_ctor_blk_owner - 1; i >= 0; i--)
+    if (g_ctor_blk_owner[i][0] == t) return g_ctor_blk_owner[i][1] == id ? t : -1;
+  return -1;
+}
 int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   int sv = g_ctor_blk_tmp;
   g_ctor_blk_tmp = -1;
@@ -15169,6 +15193,7 @@ int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
   free(pb.p);
   g_ctor_blk_tmp = t;
+  ctor_blk_owner_note(t, id);
   return sv;
 }
 

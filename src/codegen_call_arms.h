@@ -389,6 +389,8 @@ const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
 int hoist_ctor_block(Compiler *c, int id, Buf *b);
+/* The temp call id's own dispatch hoisted its block into (hoist_ctor_block), or -1 */
+int ctor_blk_tmp_of(int id);
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);

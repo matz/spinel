@@ -26,3 +26,10 @@ p pick.(:point).new(*make_args, y: make_kw)
 p pick.(:plain).new(*make_args).x
 p $made
 p [Point, Plain].map(&:name)
+# The block expression of a class-value new runs once, beside a Struct
+# new with a proc of its own in the arguments.
+$runs = 0
+def get_block(tag) = ($runs += 1; puts "get_block #{tag} #{$runs}"; proc { |o| o.x = [o.x, tag] })
+p pick.(:point).new(1, &get_block(:a))
+p pick.(:point).new(Point.new(2, &get_block(:inner)), &get_block(:outer))
+p $runs

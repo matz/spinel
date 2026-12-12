@@ -1842,13 +1842,11 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       TyKind cs_vt = repr_as_ty(c, argv[1]);
       Repr cv_r = cv ? repr_of_slot(c, cv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
       TyKind cv_st = cv ? cv_r.as_ty : TY_UNKNOWN;
-      /* (one-String mode: a String of the other face, through SP_STR_HDL) */
-      const char *cs_face = !cv ? NULL
-                          : cv_r.handle && cs_vt == TY_STRING ? "SP_STR_HDL(" : NULL;
-      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_face)) {
-        buf_printf(b, "(cst_%s = %s", cs_key, cs_face ? cs_face : "");
-        emit_expr(c, argv[1], b);
-        if (cs_face) buf_puts(b, ")");
+      int cs_hdl = cv && cv_r.handle && cs_vt == TY_STRING;
+      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
+        buf_printf(b, "(cst_%s = ", cs_key);
+        if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
+        else emit_expr(c, argv[1], b);
         if (const_has_flag(cv)) buf_printf(b, ", cst_%s__set = 1", cs_key);
         buf_printf(b, ", cst_%s)", cs_key);
         return 1;
@@ -4878,7 +4876,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
         if (at == TY_POLY) buf_puts(b, src);
         else emit_boxed_text_h(c, at, ah, src, b);
       } else if (ty_is_string(ivt) && ty_is_string(at)) {
-        if (ivt_h && !ah) buf_printf(b, "SP_STR_HDL(%s)", src);
+        if (ivt_h && !ah) buf_printf(b, "sp_strface_h_bytes(%s)", src);
         else if (!ivt_h && ah) buf_printf(b, "SP_STR_B(%s)", src);
         else buf_puts(b, src);
       } else if (at == ivt && !ivt_h && !ah) {
@@ -5172,7 +5170,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "(%s = ", ref);
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
         /* (a slot that holds a String's handle takes the String's) */
-        else if (ct_h) { buf_puts(b, "SP_STR_HDL("); emit_expr(c, argv[1], b); buf_puts(b, ")"); }
+        else if (ct_h) emit_strbuf_handle_of(c, argv[1], b);
         /* (an Integer or Float slot that holds its nil takes the value's oint) */
         else if (cvar_is_oint(c, ccid, cvi)) emit_oint_expr(c, argv[1], ct, b);
         else emit_expr(c, argv[1], b);
@@ -5843,7 +5841,7 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
    a handle (a `.to_s` on it), the handle of that name */
 static int cls_reader_handle_open(Compiler *c, int id, const char *name, Buf *b) {
   if (!native_handle_wanted(c, id)) return 0;
-  buf_puts(b, is_class_name_name(name) ? "SP_STR_HDL(sp_str_frozen_name(" : "SP_STR_HDL((");
+  buf_puts(b, is_class_name_name(name) ? "sp_strface_h_bytes(sp_str_frozen_name(" : "sp_strface_h_bytes((");
   return 1;
 }
 
@@ -6942,7 +6940,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                          tk9, is_inspect_name(name), tr9, tr9, comp_class_reader_fn(c, name, 1), tk9);
             }
             else if (slot9 == TY_POLY) buf_printf(b, "_t%d = sp_box_str_new(%s); break;", tr9, nb);
-            else if (slot9_h) buf_printf(b, "_t%d = SP_STR_HDL(%s); break;", tr9, nb);
+            else if (slot9_h) buf_printf(b, "_t%d = sp_strface_h_bytes(%s); break;", tr9, nb);
             else buf_printf(b, "_t%d = %s; break;", tr9, nb);
           }
           else if (!rdef9 && is_name_reader(name) &&
@@ -7785,6 +7783,14 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
+/* Does call id read the String handle that the program's method mi, a builtin class's reopening, answers as its bytes
+   (sp_strbuf_read)? Only a call whose value is a String read as bytes: no native handle was asked for, emit_call_lifted
+   does not read it already, and the call is not boxed (its consumer boxes the method's answer by the method's face,
+   emit_boxed_ret_call). */
+static int reopen_ret_reads_bytes(Compiler *c, int id, int mi) {
+  return repr_method_ret_is_handle(&c->scopes[mi]) && repr_of(c, id).kind != RK_BOXED &&
+         !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
+}
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 /* A call a visibility cell guards (CallPlan.vis_cell): main's def, which the lookup binds where
    its visibility only the run tells, runs unless the cell holds private, where the call
@@ -7835,18 +7841,24 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   int top = c->scopes[mi].class_id < 0;
   if (!top && ci == comp_core_class(c, CORE_NILCLASS)) {
     /* (self is the `int self` the bool reopens take) */
+    int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+    if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "), %s(0", mc_method(c, &c->scopes[mi]));
     emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
     emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
     buf_puts(b, "))");
+    if (wrap_b) buf_puts(b, ")");
     return 1;
   }
   if (!top && ci == comp_core_class(c, CORE_NUMERIC)) {
+    int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+    if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     size_t at = b->len;
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
     int open = emit_reopen_recv_in_order(c, id, mi, recv, 1, NULL, at, b);
     buf_puts(b, open ? "); })" : ")");
+    if (wrap_b) buf_puts(b, ")");
     return 1;
   }
   /* a method with no value (it raises, or ends in a void call) where the
@@ -7897,12 +7909,15 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int mi = pl.mi, ci = pl.owner_ci;
         if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
         if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
+        int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+        if (wrap_b) buf_puts(b, "sp_strbuf_read(");
         size_t at = b->len;
         buf_puts(b, mc_method(c, &c->scopes[mi]));
         buf_puts(b, "(");
         int open = emit_reopen_recv_args(c, id, mi, recv, 0, NULL, at, b);
         emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
         buf_puts(b, open ? "); })" : ")");
+        if (wrap_b) buf_puts(b, ")");
         return 1;
       }
     }

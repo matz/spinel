@@ -1554,7 +1554,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);
@@ -1582,7 +1582,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
     int hnd = !box && plv && repr_of_slot(c, plv).handle;
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "lv_%s = %ssp_str_substr(_t%d, _t%d, _t%d)%s;\n",
-               rename_local(p0), box ? "sp_box_str_new(" : hnd ? "SP_STR_HDL(" : "", ts, tb, tn,
+               rename_local(p0), box ? "sp_box_str_new(" : hnd ? "sp_strface_h_bytes(" : "", ts, tb, tn,
                (box || hnd) ? ")" : "");
   }
   int save = g_indent; g_indent++;
@@ -1633,7 +1633,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
     Buf ref; memset(&ref, 0, sizeof ref);
     if (strbuf_recv_handle(c, id, nt_paren_single(c->nt, recv), &ref)) {
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(%s); if (sp_String_is_frozen(_t%d)) "
+      buf_printf(b, "({ sp_String *_t%d = %s; if (sp_String_is_frozen(_t%d)) "
                     "sp_raise_frozen_str(sp_String_cstr(_t%d)); ", t, ref.p, t, t);
       free(ref.p);
       if (native_handle_wanted(c, id)) buf_printf(b, "_t%d; })", t);
@@ -1958,7 +1958,7 @@ int emit_op_string_dedup(Compiler *c, const BopCtx *x, Buf *b) {
 /* Opens `({ sp_String *_t<t> = <the receiver's handle>;` and answers t. A
    slot hands over its own handle (strbuf_recv_handle: a variable's, a
    captured cell's, a route's over one); any other receiver is the handle
-   of its value (SP_STR_HDL finds the String a payload view belongs to),
+   of its value (sp_strface_h_bytes finds the String a payload view belongs to),
    rooted while the arguments allocate -- a slot's too when an argument can
    run code. *nilchk says whether the handle can be nil, for
    str_mut_nil_check once the arguments ran. */
@@ -1966,11 +1966,11 @@ static int str_mut_open(Compiler *c, const BopCtx *x, int *nilchk, Buf *b) {
   int t = ++g_tmp;
   Buf hb = {0};
   int hr = x->rtext ? 0 : strbuf_recv_handle(c, x->id, x->recv, &hb);
-  buf_printf(b, "({ sp_String *_t%d = SP_STR_HDL(", t);
-  if (x->rtext) buf_puts(b, x->rtext);
+  buf_printf(b, "({ sp_String *_t%d = ", t);
+  if (x->rtext) buf_printf(b, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
   else if (hr) buf_puts(b, hb.p ? hb.p : "NULL");
-  else emit_expr(c, x->recv, b);
-  buf_puts(b, ");");
+  else emit_strbuf_handle_of(c, x->recv, b);
+  buf_puts(b, ";");
   free(hb.p);
   /* (an argument that runs code can rebind the slot, `@s.insert(m, v)`
      with m setting @s, and the row changes the String it took) */
@@ -2115,6 +2115,7 @@ static void str_mut_value_answer(Compiler *c, const BopCtx *x, const StrMutOp *o
     else emit_unbox_text(c, w.as_ty, tn, b);
   }
   else if (wbox) emit_boxed(c, o->node, b);
+  else if (w.handle) emit_strbuf_handle_of(c, o->node, b);
   else emit_expr(c, o->node, b);
   buf_puts(b, "; })");
 }

@@ -383,9 +383,8 @@ int local_is_handle(Compiler *c, int a) {
    slot, its bytes into any other. */
 void emit_strbuf_param_bind_h(Compiler *c, const LocalVar *pv, TyKind want, int want_h, const char *src, Buf *b) {
   int h = repr_of_slot(c, pv).handle;
-  if (want_h) buf_printf(b, h ? "%s" : "SP_STR_B(%s)", src);
-  /* (one representation: the source may be the element itself, SP_STR_HDL) */
-  else if (h && want == TY_STRING) buf_printf(b, "SP_STR_HDL(%s)", src);
+  if (want_h) buf_printf(b, h ? "%s" : "sp_strbuf_read(%s)", src);
+  else if (h && want == TY_STRING) buf_printf(b, "sp_strface_h_bytes(%s)", src);
   else if (h && want == TY_POLY) buf_printf(b, "sp_poly_as_strbuf(%s)", src);
   else buf_puts(b, src);
 }
@@ -2981,7 +2980,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     /* a yield read as the shared handle
        answers its block's String as one */
     /* (a block that ends in a raise has no String to answer: asked for its
-       handle, `raise "b"` was wrapped as one, a void in SP_STR_HDL, and the
+       handle, `raise "b"` was wrapped as one, a void in sp_strface_h_bytes, and the
        C did not build. Its statements run in the arms below, and the slot
        takes the nil the end of the splice gives a body that diverges.) */
     if (block_of_body(c, bbody) >= 0) emit_block_locals_reset(c, block_of_body(c, bbody), b, 0);
@@ -4472,12 +4471,16 @@ int emit_takewhile_with_index(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   if (is_take) {
     buf_printf(g_pre, "if (!(%s)) break;\n", cb.p ? cb.p : "0");
-    emit_indent(g_pre, g_indent + 1); emit_kind_push(c, g_pre, k, tr, es); buf_puts(g_pre, ";\n");
+    emit_indent(g_pre, g_indent + 1);
+    if (et == TY_STRING) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d));\n", tr, ta, ti);
+    else { emit_array_entry(g_pre, k, "push"); buf_printf(g_pre, "(_t%d, %s);\n", tr, es); }
   }
   else {
     buf_printf(g_pre, "if (_t%d && (%s)) continue;\n", tdrop, cb.p ? cb.p : "0");
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = 0;\n", tdrop);
-    emit_indent(g_pre, g_indent + 1); emit_kind_push(c, g_pre, k, tr, es); buf_puts(g_pre, ";\n");
+    emit_indent(g_pre, g_indent + 1);
+    if (et == TY_STRING) buf_printf(g_pre, "sp_StrArray_push_e(_t%d, sp_StrArray_get_e(_t%d, _t%d));\n", tr, ta, ti);
+    else { emit_array_entry(g_pre, k, "push"); buf_printf(g_pre, "(_t%d, %s);\n", tr, es); }
   }
   free(cb.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
@@ -5518,8 +5521,10 @@ static void emit_row_param_bind(Compiler *c, int block, int pj, const char *k, T
   TyKind pt = lv ? lv->type : TY_UNKNOWN;
   Buf val; memset(&val, 0, sizeof val);
   /* (one representation: a String element into the parameter's face) */
-  if (k && sp_streq(k, "Str") && (ty_is_string(pt)))
-    buf_printf(&val, "%ssp_StrArray_get_e(_t%d, _t%d + %d))", str_slot_face_open(repr_of_slot(c, lv).handle), ta, ti, pj);
+  if (k && sp_streq(k, "Str") && (ty_is_string(pt))) {
+    int dh = repr_of_slot(c, lv).handle;
+    buf_printf(&val, "%ssp_StrArray_get_e(_t%d, _t%d + %d)%s", str_handle_face_open(dh), ta, ti, pj, str_handle_face_close(dh));
+  }
   else
   row_param_value(c, lv, pt, k, rt, ta, ti, pj, &val);
   const char *value = val.p ? val.p : "0";
@@ -5838,8 +5843,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         if (!splv) splv = clv0;
         emit_indent(b, spIndent);
         /* (one representation: the element into the variable's face) */
-        buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", p0,
-                   str_slot_face_open(repr_of_slot(c, splv).handle), tm, ti);
+        int sph = repr_of_slot(c, splv).handle;
+        buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", p0,
+                   str_handle_face_open(sph), tm, ti, str_handle_face_close(sph));
       }
       emit_loop_body(c, body, b, spIndent);
     }
@@ -5876,12 +5882,16 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        length or moved its bytes raises, as rb_str_scan does) */
     int live = sc_re >= 0;
     char sc_get[96], sc_get_e[96];
-    Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
-    if (!live) iter_hold_built_str_recv(c, recv, sc_argv, 1, &rb, b, indent);
+    Buf rb; memset(&rb, 0, sizeof rb);
+    if (live) emit_strbuf_handle_of(c, recv, &rb);
+    else {
+      emit_expr(c, recv, &rb);
+      iter_hold_built_str_recv(c, recv, sc_argv, 1, &rb, b, indent);
+    }
     emit_indent(b, indent);
     if (live) {
       int th = ++g_tmp;
-      buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d);\n", th, rb.p ? rb.p : "NULL", th);
+      buf_printf(b, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, rb.p ? rb.p : "NULL", th);
       emit_indent(b, indent);
       buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tm, tm, th);
       emit_indent(b, indent);
@@ -5889,7 +5899,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, indent);
       buf_printf(b, "while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {\n", ti, re_pat_name(sc_re), tm);
       snprintf(sc_get, sizeof sc_get, "_t%d", ti);
-      snprintf(sc_get_e, sizeof sc_get_e, "SP_STR_HDL(_t%d)", ti);
+      snprintf(sc_get_e, sizeof sc_get_e, "sp_strface_h_bytes(_t%d)", ti);
     }
     else {
     if (sc_re >= 0)
@@ -5925,7 +5935,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = ", p0);
         /* (a match of the live scan is bytes, an element of the built Array its handle) */
         if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
-        else buf_printf(b, "%s%s)", str_slot_face_open(sc_handle), sc_get_e);
+        else buf_printf(b, "%s%s%s", str_handle_face_open(sc_handle), sc_get_e, str_handle_face_close(sc_handle));
         buf_puts(b, ";\n");
       }
       emit_loop_body(c, body, b, bodyIndent);
@@ -6036,8 +6046,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
         }
         else {
           emit_indent(b, indent + 1);
-          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d));\n", p0,
-                     str_slot_face_open(repr_of_slot(c, slv).handle), ta, ti);
+          int slh = repr_of_slot(c, slv).handle;
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", p0,
+                     str_handle_face_open(slh), ta, ti, str_handle_face_close(slh));
           emit_loop_body(c, body, b, indent + 1);
         }
         emit_indent(b, indent); buf_puts(b, "}\n");
@@ -6373,7 +6384,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
     { Scope *usc = comp_scope_of(c, block);
       LocalVar *ulv = usc ? scope_local(usc, p0_orig ? p0_orig : p0) : NULL;
       emit_indent(b, indent + 1);
-      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]);\n", p0, str_slot_face_open(repr_of_slot(c, ulv).handle), ta, ti); }
+      int ulh = repr_of_slot(c, ulv).handle;
+      buf_printf(b, "lv_%s = %s_t%d->data[_t%d]%s;\n", p0, str_handle_face_open(ulh), ta, ti, str_handle_face_close(ulh)); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return 1;
@@ -6745,8 +6757,9 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
             if (sp_streq(inner_kk, "Str")) {
               Scope *bsc = comp_scope_of(c, block);
               LocalVar *plvj = bsc ? scope_local(bsc, pnj) : NULL;
-              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d));\n", rename_local(pnj),
-                         str_slot_face_open(repr_of_slot(c, plvj).handle), tsub, pj);
+              int pjh = repr_of_slot(c, plvj).handle;
+              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d)%s;\n", rename_local(pnj),
+                         str_handle_face_open(pjh), tsub, pj, str_handle_face_close(pjh));
             }
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
@@ -6895,8 +6908,9 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
             int oj = (sp_streq(inner_k, "Int") || sp_streq(inner_k, "Float")) && block_param_slot_is_oint(c, block, pj);
             if (sp_streq(inner_k, "Str")) {
               LocalVar *plvj = blk_s ? scope_local(blk_s, pname2) : NULL;
-              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d));\n", rename_local(pname2),
-                         str_slot_face_open(repr_of_slot(c, plvj).handle), tsub, pj);
+              int pjh = repr_of_slot(c, plvj).handle;
+              buf_printf(b, "lv_%s = %ssp_StrArray_get_e(_t%d, %d)%s;\n", rename_local(pname2),
+                         str_handle_face_open(pjh), tsub, pj, str_handle_face_close(pjh));
             }
             else
             buf_printf(b, "lv_%s = sp_%sArray_%s(_t%d, %d);\n",
@@ -6945,12 +6959,13 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         /* an oint slot reads the element with its nil (oget) */
         /* (one representation: the element into a slot of either face) */
         if (sp_streq(k, "Str") && hp)
-          buf_printf(b, "lv_%s = %s(sp_strelem)%s[_t%d]);\n", p0,
-                     str_slot_face_open(repr_of_slot(c, outer ? outer : bp0).handle), hd, t);
+          { int dh = repr_of_slot(c, outer ? outer : bp0).handle;
+          buf_printf(b, "lv_%s = %s(sp_strelem)%s[_t%d]%s;\n", p0,
+                     str_handle_face_open(dh), hd, t, str_handle_face_close(dh)); }
         else if (sp_streq(k, "Str")) {
-          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0,
-                     str_slot_face_open(repr_of_slot(c, outer ? outer : bp0).handle));
-          buf_puts(b, rb.p); buf_printf(b, ", _t%d));\n", t);
+          int dh = repr_of_slot(c, outer ? outer : bp0).handle;
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0, str_handle_face_open(dh));
+          buf_puts(b, rb.p); buf_printf(b, ", _t%d)%s;\n", t, str_handle_face_close(dh));
         }
         else if (hp) buf_printf(b, "lv_%s = %s[_t%d];\n", p0, hd, t);
         else if (hd[0] && !o0) {
@@ -7142,9 +7157,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
           Scope *ewsc2 = comp_scope_of(c, block);
           const char *p0o2 = block_param_name(c, block, 0);
           LocalVar *ewlv = (ewsc2 && p0o2) ? scope_local(ewsc2, p0o2) : NULL;
-          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0,
-                     str_slot_face_open(repr_of_slot(c, clv_ewi_p0 ? clv_ewi_p0 : ewlv).handle));
-          buf_puts(b, rb.p); buf_printf(b, ", _t%d));\n", t);
+          int dh = repr_of_slot(c, clv_ewi_p0 ? clv_ewi_p0 : ewlv).handle;
+          buf_printf(b, "lv_%s = %ssp_StrArray_get_e(", p0, str_handle_face_open(dh));
+          buf_puts(b, rb.p); buf_printf(b, ", _t%d)%s;\n", t, str_handle_face_close(dh));
         }
         else {
         buf_printf(b, "lv_%s = ", p0);
@@ -8008,7 +8023,7 @@ void emit_srange_member_param(Compiler *c, int block, const char *p0_orig, const
   int faced = view_face_top(&fnode, &fkind) && fnode == g_srange_walk_recv && fkind == TY_STR_RANGE;
   if (lv && elem_param_is_handle(c, lv, TY_STRING)) {
     emit_indent(b, indent);
-    buf_printf(b, "lv_%s = SP_STR_HDL(%s);\n", p0, elem);   /* (one representation: the element of either face) */
+    buf_printf(b, "lv_%s = sp_strface_h_bytes(%s);\n", p0, elem);
   }
   else if (faced && lv && lv->type == TY_POLY && g_srange_walk_tr >= 0) {
     char belem[160]; snprintf(belem, sizeof belem, "sp_srange_box_end(_t%d, %s)", g_srange_walk_tr, elem);

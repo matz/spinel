@@ -2008,11 +2008,95 @@ int emitted_no_method(const char *txt) {
   return emitted_nomethod_token(txt) || (txt && strncmp(txt, "sp_raise_unrouted(", 18) == 0);
 }
 
-/* Does the first or the last statement of a statement expression, from p past its `{`, diverge? The
-   last is its value, as for the raise behind a method_missing call's held operands and reason row
-   (`({ <held> = x; <reason>; sp_raise_..; })`, desugar_method_missing_why). */
+/* Is C label `lbl[0..len-1]:` defined inside `[start, end)` at statement
+   position (skipping strings, chars, comments, and `#line` directives)? */
+static int stmt_expr_has_label(const char *start, const char *end, const char *lbl, size_t len) {
+  char prev = '{';
+  for (const char *q = start; q < end; ) {
+    if (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') { q++; continue; }
+    if (*q == '#' && strncmp(q, "#line", 5) == 0) { while (q < end && *q != '\n') q++; continue; }
+    if (q[0] == '/' && q + 1 < end && q[1] == '*') {
+      q += 2;
+      while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
+      q = (q + 1 < end) ? q + 2 : end;
+      continue;
+    }
+    if (q[0] == '/' && q + 1 < end && q[1] == '/') {
+      while (q < end && *q != '\n') q++;
+      continue;
+    }
+    if (*q == '"' || *q == '\'') {
+      char qt = *q++;
+      while (q < end && *q != qt) q += (*q == '\\' && q + 1 < end) ? 2 : 1;
+      if (q < end) q++;
+      prev = '"';
+      continue;
+    }
+    if (isalpha((unsigned char)*q) || *q == '_') {
+      const char *id = q;
+      while (q < end && (isalnum((unsigned char)*q) || *q == '_')) q++;
+      size_t idlen = (size_t)(q - id);
+      const char *r = q;
+      while (r < end && (*r == ' ' || *r == '\t')) r++;
+      if ((prev == '{' || prev == ';' || prev == '}' || prev == ':') &&
+          r < end && *r == ':' && !(r + 1 < end && r[1] == ':') &&
+          idlen == len && memcmp(id, lbl, len) == 0)
+        return 1;
+      prev = 'a';
+      continue;
+    }
+    prev = *q++;
+  }
+  return 0;
+}
+
+/* Does every `goto <label>` in `[start, end)` target a label already defined
+   inside `[start, end)`? Since C labels are function-unique, jumps to labels
+   defined before a diverging statement cannot bypass it (e.g. internal loop
+   `break`, `rescue`/`retry`, or pattern-match jumps); any other `goto` may
+   jump past it or out of the statement expression (e.g. emit_super_inline's
+   early-return label, even from inside a nested `({ ... })`). */
+static int stmt_expr_gotos_local(const char *start, const char *end) {
+  for (const char *q = start; q < end; ) {
+    if (q[0] == '/' && q + 1 < end && q[1] == '*') {
+      q += 2;
+      while (q + 1 < end && !(q[0] == '*' && q[1] == '/')) q++;
+      q = (q + 1 < end) ? q + 2 : end;
+      continue;
+    }
+    if (q[0] == '/' && q + 1 < end && q[1] == '/') {
+      while (q < end && *q != '\n') q++;
+      continue;
+    }
+    if (*q == '"' || *q == '\'') {
+      char qt = *q++;
+      while (q < end && *q != qt) q += (*q == '\\' && q + 1 < end) ? 2 : 1;
+      if (q < end) q++;
+      continue;
+    }
+    if (q[0] == 'g' && (size_t)(end - q) >= 5 && strncmp(q, "goto", 4) == 0 &&
+        (q == start || (!isalnum((unsigned char)q[-1]) && q[-1] != '_')) &&
+        (q[4] == ' ' || q[4] == '\t' || q[4] == '\n')) {
+      q += 4;
+      while (q < end && (*q == ' ' || *q == '\t' || *q == '\n')) q++;
+      const char *lbl = q;
+      while (q < end && (isalnum((unsigned char)*q) || *q == '_')) q++;
+      if (q == lbl || !stmt_expr_has_label(start, end, lbl, (size_t)(q - lbl))) return 0;
+      continue;
+    }
+    q++;
+  }
+  return 1;
+}
+
+/* Does a statement expression or block (from p past its `{`) unconditionally
+   diverge? Any top-level diverging statement diverges unless an earlier
+   statement contains a `goto` (at any nesting depth) whose target label is
+   not already defined before it (so the jump could bypass the diverging
+   statement, as emit_super_inline's early-return exit label does). */
 static int stmt_expr_diverges(const char *p) {
-  const char *first = NULL, *last = NULL;
+  const char *start = p;
+  int has_goto = 0;
   for (;;) {
     /* past the spaces, newlines and `#line` directives the line map puts
        before a statement: the answer is the same with and without it
@@ -2023,8 +2107,7 @@ static int stmt_expr_diverges(const char *p) {
       break;
     }
     if (*p == '}' || !*p) break;
-    if (!first) first = p;
-    last = p;
+    if (text_diverges(p) && (!has_goto || stmt_expr_gotos_local(start, p))) return 1;
     /* to the `;` that ends the statement at its own depth, the `}` that ends
        the expression, or the `}` that closes a compound statement at that
        depth: no `;` follows `if (..) { .. }`, and the statement after it is
@@ -2037,6 +2120,10 @@ static int stmt_expr_diverges(const char *p) {
         while (*p && *p != q) p += p[0] == '\\' && p[1] ? 2 : 1;
         if (!*p) return 0;
       }
+      else if (!has_goto && p[0] == 'g' && strncmp(p, "goto", 4) == 0 &&
+               (p == start || (!isalnum((unsigned char)p[-1]) && p[-1] != '_')) &&
+               (p[4] == ' ' || p[4] == '\t' || p[4] == '\n'))
+        has_goto = 1;
       else if (*p == '(' || *p == '{' || *p == '[') d++;
       else if (*p == ')' || *p == '}' || *p == ']') {
         if (d == 0) break;
@@ -2048,12 +2135,13 @@ static int stmt_expr_diverges(const char *p) {
     if (*p != ';') break;
     p++;
   }
-  return first && (text_diverges(first) || (last != first && text_diverges(last)));
+  return 0;
 }
 
 /* Does an emitted expression diverge: lead with one of the SP_NORETURN
-   sp_raise_ helpers, or Kernel#abort / #exit's (sp_abort_raise,
-   sp_exit_raise), bare or as the voided first operand of a comma (the
+   sp_raise_ helpers, Kernel#abort / #exit's (sp_abort_raise,
+   sp_exit_raise), or Kernel#throw's (sp_throw, sp_throw_boxed: each jumps
+   to its catch or raises UncaughtThrowError), bare or as the voided first operand of a comma (the
    shape a call on a raising receiver takes, `((void)(<raise>), nil)`)? The
    voided form nests when such a chain is itself the receiver or left operand
    of another (`a.b && a.b.c`). */
@@ -2067,7 +2155,8 @@ int text_diverges(const char *txt) {
     break;
   }
   return strncmp(p, "sp_raise_", 9) == 0 || strncmp(p, "sp_raise(", 9) == 0 ||   /* Kernel#raise with a message */
-         strncmp(p, "sp_abort_raise(", 15) == 0 || strncmp(p, "sp_exit_raise(", 14) == 0;
+         strncmp(p, "sp_abort_raise(", 15) == 0 || strncmp(p, "sp_exit_raise(", 14) == 0 ||
+         strncmp(p, "sp_throw(", 9) == 0 || strncmp(p, "sp_throw_boxed(", 15) == 0;
 }
 
 static void emit_str_expr_ex(Compiler *c, int node, int strict, Buf *b) {
@@ -2444,7 +2533,7 @@ void emit_expr_as_value_of(Compiler *c, int node, int owner, Buf *b) {
 
 /* Call or super `id` as `emit` renders it. One-String mode: a call to a
    method that answers no value is a `void` C call, which the String faces
-   (SP_STR_B, SP_STR_HDL) cannot take; it raises before anything reads it,
+   (SP_STR_B, sp_strface_h_bytes) cannot take; it raises before anything reads it,
    so it reads as nil's String. (A call typed some other kind -- an
    Integer's oint, a box, an Array -- answers its own nil of that kind
    already.) */
@@ -2532,13 +2621,13 @@ int emit_unresolved_coerced_text_h(Compiler *c, int node, TyKind target, int han
   /* An untyped if or ternary is emitted boxed (its arms, a dispatch through
      method_missing and the NoMethodError of the call it stands for, settle
      no type): its sp_RbVal, unboxed into the typed slot */
-  else if (target != TY_UNKNOWN && target != TY_POLY && !(target == TY_STRING && handle) &&
-           untyped_cond_node(c, node)) {
-    emit_unbox_text(c, target, txt, b);
+  else if (target != TY_UNKNOWN && target != TY_POLY && untyped_cond_node(c, node)) {
+    if (target == TY_STRING && handle) buf_printf(b, "sp_strface_h_box(%s)", txt);
+    else emit_unbox_text(c, target, txt, b);
   }
   else {
     store_check(c, node, target, "a store of an untyped value", b);
-    if (target == TY_STRING && handle) buf_printf(b, "SP_STR_HDL(%s)", txt);
+    if (target == TY_STRING && handle) buf_printf(b, "sp_strface_h_bytes(%s)", txt);
     else buf_puts(b, txt);
   }
   return is_tok;
@@ -14592,7 +14681,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   if (ci->nmembers > 0 && anon_now) {
     char fb[96]; snprintf(fb, sizeof fb, "sp_class_display((sp_Class){%d, NULL})", cid);
     buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL))\n"
-                  "    return SP_STR_HDL(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
+                  "    return sp_strface_h_bytes(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
                   "  int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, self, NULL);\n",
                ci->is_data ? "data" : "struct", rt_name ? "_anm" : "_anm ? _anm : ", rt_name ? "" : fb);
   }
@@ -19131,7 +19220,9 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     }
     g_result_var = sv_rv; g_result_poly = sp; g_result_ty = srt; g_result_handle = srh;
     g_result_oint = sv_ro; g_ret_oint = sv_rro;
-    emit_indent(b, din); buf_printf(b, "_t%d;\n", rtag);
+    emit_indent(b, din);
+    if (rt_h && !native_handle_wanted(c, id)) buf_printf(b, "sp_strbuf_read(_t%d);\n", rtag);
+    else buf_printf(b, "_t%d;\n", rtag);
   }
   else {
     if (m_has_ret) {
@@ -20344,9 +20435,6 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
         if (is_fwd && pk < 0) continue;
         buf_printf(b, "%s->iv_%s = ", g_self, iv_c(cls->ivars[a] + 1));
-        /* (one representation: a String member is the handle; the value of either face into it) */
-        int one_to = ty_is_string(ivt);
-        if (one_to) buf_puts(b, str_slot_face_open(ivt_h));
         if (is_fwd && roff >= 0) {
           LocalVar *rv = scope_local(s, s->pnames[pk]);
           Buf src; memset(&src, 0, sizeof src); emit_scope_local_ref(c, s, s->pnames[pk], &src);
@@ -20379,6 +20467,10 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           /* (one representation: the member is the handle itself, as CRuby's member is the String) */
           else if (ivt == TY_POLY && at != TY_POLY) { Buf ex; memset(&ex, 0, sizeof ex); emit_boxed_text_h(c, at, pv && repr_of_slot(c, pv).handle, src.p, &ex); buf_puts(b, ex.p ? ex.p : ""); free(ex.p); }
           else if (ivt != TY_POLY && at == TY_POLY) emit_unbox_nilable_text_h(c, ivt, ivt_h, src.p, b);
+          else if (ty_is_string(ivt) && ty_is_string(at)) {
+            int src_h = pv && repr_of_slot(c, pv).handle;
+            buf_printf(b, "%s%s%s", str_face_conv_open(src_h, ivt_h), src.p, str_face_conv_close(src_h, ivt_h));
+          }
           else buf_puts(b, src.p);
           free(src.p);
         }
@@ -20399,7 +20491,6 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
           else emit_super_member_arg(c, cls, a, vnode, b);
         }
         else emit_super_member_arg(c, cls, a, sargv[a], b);
-        if (one_to) buf_puts(b, ")");
         buf_puts(b, ", ");
       }
       buf_printf(b, "%s)", default_value_from_compiler(c, repr_as_ty(c, id)));
@@ -25398,7 +25489,7 @@ static void ext_generate_cruby_shim(Compiler *c) {
     "    if (ei != rb_utf8_encindex() && ei != rb_usascii_encindex() && ei != rb_ascii8bit_encindex())\n"
     "      rb_raise(rb_eArgError, \"string encoding %%s cannot cross into the compiled kernel (UTF-8 or binary only)\", rb_enc_name(rb_enc_get(v))); }\n"
     "  return sp_str_from_bytes(RSTRING_PTR(v), (size_t)RSTRING_LEN(v));\n}\n"
-    "static sp_String *spx_in_strh(VALUE v) { return SP_STR_HDL(spx_in_str(v)); }\n"
+    "static sp_String *spx_in_strh(VALUE v) { return sp_strface_h_bytes(spx_in_str(v)); }\n"
     "static sp_IntArray *spx_in_int_array(VALUE v) {\n"
     "  if (!RB_TYPE_P(v, T_ARRAY)) rb_raise(rb_eTypeError, \"no implicit conversion of %%s into Array\", rb_obj_classname(v));\n"
     "  { long n = RARRAY_LEN(v); sp_IntArray *a = sp_IntArray_new(); SP_GC_ROOT(a);\n"

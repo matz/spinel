@@ -206,7 +206,7 @@ static void emit_io_line_args_spread(Compiler *c, const int *argv, int argc, int
   if (kwh >= 0) emit_poly_kw_all(c, kwh, th, any, 1, b);
   buf_printf(b, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d); ", ls, ls);
   if (who)
-    buf_printf(b, "sp_int _t%d = 0; sp_bool _t%dz = sp_io_line_args(_t%d, &_t%d, &_t%d, \"%s\"); _t%d = SP_STR_BC(_t%d); ",
+    buf_printf(b, "sp_int _t%d = 0; sp_bool _t%dz = sp_io_line_args(_t%d, &_t%d, &_t%d, \"%s\"); _t%d = sp_strface_bc_bytes(_t%d); ",
                ll, ll, tpa, ls, ll, who, ls, ls);
   else
     buf_printf(b, "sp_oint _t%d = sp_io_gets_args(_t%d, &_t%d); ", ll, tpa, ls);
@@ -1044,6 +1044,7 @@ enum {
 typedef struct {
   const char *name; PolyIoOp op; PolyIoGuard guard;
   const char *fn; const char *dir_fn; TyKind ret_ty; unsigned flags;
+  const char *count;   /* CRuby's count, which a call the arm cannot serve is told (ArgumentError) */
 } PolyIoArm;
 
 static const PolyIoArm *poly_io_arm_find(const char *name) {
@@ -1058,7 +1059,7 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "fileno",            PIO_UNARY,         PIOG_ANY,            "sp_File_fileno",            "sp_Dir_fileno",    TY_UNKNOWN, 0 },
     { "puts",              PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_PUTS },
     { "print",             PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "putc",              PIO_PUTC,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "putc",              PIO_PUTC,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1" },
     { "eof?",              PIO_UNARY,         PIOG_ANY,            "sp_File_eof_p",             NULL,               TY_UNKNOWN, 0 },
     { "closed?",           PIO_UNARY,         PIOG_ANY,            "sp_File_closed_p",          NULL,               TY_UNKNOWN, PIO_ALT_Q_CLOSED },
     { "path",              PIO_PATH,          PIOG_ANY,            NULL,                        "sp_Dir_path_copy", TY_UNKNOWN, 0 },
@@ -1091,11 +1092,11 @@ static const PolyIoArm *poly_io_arm_find(const char *name) {
     { "autoclose=",        PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_autoclose",     NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
     { "close_on_exec=",    PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_close_on_exec", NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
     { "stat",              PIO_UNARY,         PIOG_ANY,            "sp_io_stat_handle",         NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
-    { "seek",              PIO_SEEK,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "seek",              PIO_SEEK,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1..2" },
     { "tell",              PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
     { "pos",               PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
-    { "pread",             PIO_PREAD,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "pwrite",            PIO_PWRITE,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "pread",             PIO_PREAD,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2..3" },
+    { "pwrite",            PIO_PWRITE,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2" },
     { "fsync",             PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
     { "fdatasync",         PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
     { "sync",              PIO_UNARY,         PIOG_ANY,            "sp_File_sync_p",            NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
@@ -1193,6 +1194,17 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
   }
   free(hb.p); free(iob.p); free(kb.p);
   return ok;
+}
+
+/* A call of boxed IO arm pa with a count CRuby refuses: the handle _t<tio> (an IO, or the receiver's NoMethodError
+   raised), then the arguments evaluated, then CRuby's ArgumentError, and the call's dead value; closes the arm's
+   statement expression */
+static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, int tio, int argc, const int *argv,
+                                     Buf *b) {
+  buf_printf(b, "(void)_t%d; ", tio);
+  for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
+             argc, pa->count, raise_tail_value_node(c, id));
 }
 
 /* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
@@ -1552,12 +1564,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         if (argc == 1) {
           buf_printf(b, "sp_File_putc(_t%d, ", tio2); emit_boxed(c, argv[0], b); buf_puts(b, "); })");
         }
-        else if (!nt_argv_has_splat(nt, argv, argc)) {
-          buf_printf(b, "(void)_t%d; ", tio2);
-          for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
-          buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 1)\"); %s; })",
-                     argc, raise_tail_value_node(c, id));
-        }
+        else if (!nt_argv_has_splat(nt, argv, argc)) emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b);
         else goto fallback_fileno;
         break;
       case PIO_BM_GETC: {
@@ -1731,21 +1738,21 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         else buf_printf(b, "sp_File_read(_t%d); })", tio2);
         break;
       case PIO_SEEK:
-        if (argc < 1) goto fallback_fileno;
+        if (argc < 1) { emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b); break; }
         buf_printf(b, "sp_File_seek(_t%d, ", tio2);
         emit_int_expr_offt(c, argv[0], b); buf_puts(b, ", ");
         if (argc >= 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0");
         buf_puts(b, "); })");
         break;
       case PIO_PREAD:
-        if (argc < 1) goto fallback_fileno;
+        if (argc < 1) { emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b); break; }
         buf_printf(b, "%s(_t%d, ", io_pread_entry(argc), tio2);
         emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
         if (argc >= 2) emit_int_expr_offt(c, argv[1], b); else buf_puts(b, "0");
         buf_puts(b, "); })");
         break;
       case PIO_PWRITE:
-        if (argc < 1) goto fallback_fileno;
+        if (argc < 1) { emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b); break; }
         buf_printf(b, "%s(_t%d, ", repr_as_ty(c, argv[0]) == TY_STRING
                                    ? "sp_File_pwrite_bin" : "sp_File_pwrite", tio2);
         emit_to_s_expr(c, argv[0], b); buf_puts(b, ", ");
@@ -2432,7 +2439,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           else {
             Buf esep, elim, echomp; memset(&esep, 0, sizeof esep); memset(&elim, 0, sizeof elim); memset(&echomp, 0, sizeof echomp);
             gets_sep_arg_texts(c, argv, argc, 1, &esep, &elim, &echomp);
-            buf_printf(b, "const char *_t%d = SP_STR_BC(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
+            buf_printf(b, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
                        ls, esep.p, ls, ll, elim.p, lc, echomp.p);
             free(esep.p); free(elim.p); free(echomp.p);
             for (int k = 0; k < argc; k++)

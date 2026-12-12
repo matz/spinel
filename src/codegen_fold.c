@@ -2342,14 +2342,6 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   const char *p0r = p0 ? rename_local(p0) : NULL;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
-  /* pin the block param to poly before typing the body, so `x.<user method>`
-     resolves to the runtime dynamic-dispatch path rather than a static one. */
-  Scope *bsc = p0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *blv = (bsc && p0) ? scope_local(bsc, p0) : NULL;
-  TyKind saved = blv ? blv->type : TY_UNKNOWN;
-  if (blv) lv_set_storage_type(blv, TY_POLY);
-  arm_body_apply(c, block, TY_POLY, bb, bn);
-
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tr = ++g_tmp;
   /* the receiver, then the initial value, then the receiver's check: nil, a
      number, a boolean or a Symbol has no sum (it answered the initial
@@ -2379,6 +2371,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); "
                 "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) { ",
              tacc, tacc, tacc, tacc, ti, ti, ta, ti);
+  int sum_view = view_push_iteration(c, block, TY_POLY, -1);
   /* a block of any other shape than plain requireds binds the element by
      the proc distribution */
   if (block_binds_gathered(c, block)) {
@@ -2410,7 +2403,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
     free(valb.p);
   }
   buf_printf(b, " sp_sum_result(&_t%dS); })", tacc);
-  if (blv) lv_set_storage_type(blv, saved);
+  view_pop(c, sum_view);
   return 1;
 }
 static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b);
@@ -6429,14 +6422,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
                ti2, ti2, trecv2, trecv2, tarr2, ti2);
     /* pin block param to TY_POLY via shadow declaration */
-    Scope *csc2 = p0p ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv2 = (csc2 && p0p) ? scope_local(csc2, p0p) : NULL;
-    TyKind csaved2 = clv2 ? clv2->type : TY_UNKNOWN;
-    if (clv2) lv_set_storage_type(clv2, TY_POLY);
-    arm_body_apply(c, block, TY_POLY, bb2, bn2);
+    int map_view = view_push_iteration(c, block, TY_POLY, -1);
     int spair = tpair2 && np2 == 1 && nt_str(nt, block, "sym_proc_arg") ? nt_ref(nt, block, "sym_proc_pair") : -1;
     int tpacked2 = 0;
-    if (spair >= 0) arm_body_apply(c, -2 - spair, TY_POLY, &spair, 1);
+    int pair_view = spair >= 0 ? view_push_iteration(c, block, TY_POLY, spair) : -1;
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "{\n");
     int celled2 = 0;
@@ -6586,7 +6575,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
-    if (clv2) lv_set_storage_type(clv2, csaved2);
+    if (pair_view >= 0) view_pop(c, pair_view);
+    view_pop(c, map_view);
     buf_printf(b, "_t%d", tres2);
     return 1;
   }

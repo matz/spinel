@@ -3163,7 +3163,7 @@ int emit_builtin_op_stage(Compiler *c, int id, int recv, TyKind rt, const char *
    row of the class's singleton chain emits it */
 int emit_builtin_class_op(Compiler *c, int id, const char *cls, const char *name, Buf *b);
 
-void arm_body_apply(Compiler *c, int block, TyKind kind, const int *body, int n);
+int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
 /* codegen_view.c: a node's cached type overridden for one nested emission.
    view_push answers a token for the matching view_pop; a recovery point
    saves view_mark() and view_unwind()s back to it after a refusal.

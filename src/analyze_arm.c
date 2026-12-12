@@ -32,10 +32,14 @@ static ArmBinding uniform_binding(Compiler *c, int block, int count, TyKind type
   return b;
 }
 
+ArmBinding iteration_binding(Compiler *c, int block, TyKind kind) {
+  return uniform_binding(c, block, 1, kind);
+}
+
 ArmBinding element_binding(Compiler *c, int block, int recv) {
   /* A Range projection walks the materialized Integer array. */
   Repr r = repr_of(c, recv);
-  return uniform_binding(c, block, 1, r.as_ty == TY_RANGE ? TY_INT : r.elem);
+  return iteration_binding(c, block, r.as_ty == TY_RANGE ? TY_INT : r.elem);
 }
 
 /* Pushes through the parameter can give [].tap its array kind. Both
@@ -52,7 +56,7 @@ LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv) {
 
 ArmBinding tap_binding(Compiler *c, int block, TyKind receiver) {
   if (receiver == TY_NIL || receiver == TY_VOID) receiver = TY_POLY;
-  ArmBinding b = uniform_binding(c, block, 1, receiver);
+  ArmBinding b = iteration_binding(c, block, receiver);
   /* A boxed receiver delivered to a scalar parameter is unboxed into
      the original slot, including its nil flag. Its body stays typed. */
   if (receiver == TY_POLY && b.slot[0] && ty_is_int_or_float(b.saved[0])) {
@@ -68,7 +72,7 @@ ArmBinding filter_binding(Compiler *c, int block, TyKind receiver) {
   if (ty_is_hash(receiver))
     return fold_binding(c, block, ty_hash_key(receiver), ty_hash_val(receiver), 0);
   TyKind elem = ty_array_elem(receiver);
-  ArmBinding b = uniform_binding(c, block, 1, elem);
+  ArmBinding b = iteration_binding(c, block, elem);
   if (b.slot[0] && b.saved[0] == TY_POLY && ty_is_int_or_float(elem)) {
     b.nullable_element = 1;
     b.saved_nullable = b.slot[0]->nullable_int;
@@ -429,6 +433,15 @@ ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
   return read;
 }
 
+static int arm_key(int block, int pair) { return pair < 0 ? block : -2 - pair; }
+
+ArmRead iteration_read(Compiler *c, int block, TyKind kind, int pair) {
+  if (pair >= 0) return arm_read(c, arm_key(block, pair), kind, NULL, &pair, 1);
+  int body = nt_ref(c->nt, block, "body"), n = 0;
+  const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &n) : NULL;
+  return arm_read(c, block, kind, NULL, bb, n);
+}
+
 void arm_read_release(ArmRead *read) {
   if (read->owned) {
     free(read->fact.nodes);
@@ -466,7 +479,7 @@ static void record_nested(Compiler *c, int n, int depth) {
    typed after the body (a `map(&:sym)` pair's call), keyed by -2 - extra */
 static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int extra, const ArmBinding *binding) {
   const NodeTable *nt = c->nt;
-  int key = extra >= 0 ? -2 - extra : block;
+  int key = arm_key(block, extra);
   if (binding ? arm_binding_fact(c, key, binding) : arm_fact_find(c, key, kind)) return;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -629,7 +642,7 @@ static int record_iteration(Compiler *c, int id, int block) {
        of boxed slices. The ordinary Enumerator has no element kind. */
     if (b.type[0] == TY_UNKNOWN && nt_kind(nt, r) == NK_CallNode &&
         is_each_window(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0)
-      b = uniform_binding(c, block, 1, TY_POLY);
+      b = iteration_binding(c, block, TY_POLY);
     return b.type[0] != TY_UNKNOWN && record_binding(c, block, b);
   }
   return 0;

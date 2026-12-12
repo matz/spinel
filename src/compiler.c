@@ -774,6 +774,7 @@ void comp_free(Compiler *c) {
   free(c->cext_classes);
   dsn_free(c);
   order_facts_free(c);
+  arm_facts_free(c);
   free(c->ie_map.cls); free(c->ie_map.nonobj); free(c->ie_map.own); free(c->ie_map.pending);
   free(c->ie_map.rb); free(c->ie_map.prm); free(c->ie_map.ccls);
   builtin_given_free(c);

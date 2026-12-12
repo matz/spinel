@@ -318,6 +318,17 @@ void arm_restore(Compiler *c, ArmSnapshot *saved) {
   free(saved);
 }
 
+void arm_facts_free(Compiler *c) {
+  for (int i = 0; i < c->narm_facts; i++) {
+    free(c->arm_facts[i].inputs);
+    free(c->arm_facts[i].nodes);
+    free(c->arm_facts[i].types);
+  }
+  free(c->arm_facts);
+  c->arm_facts = NULL;
+  c->narm_facts = c->carm_facts = 0;
+}
+
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind) {
   for (int i = 0; i < c->narm_facts; i++)
     if (!c->arm_facts[i].bound && c->arm_facts[i].block == block && c->arm_facts[i].kind == kind) return &c->arm_facts[i];
@@ -388,7 +399,9 @@ static void arm_record_x(Compiler *c, int block, LocalVar *lv, TyKind kind, int 
     int cap = 0;
     for (int i = 0; i < len; i++) {
       int n = nodes[i];
-      if (nt_kind(nt, n) != NK_LocalVariableReadNode) continue;
+      /* Writes consult the destination slot too, even where an
+         operator assignment contains no separate read of the local. */
+      if (!nt_is_lvar_kind(nt_kind(nt, n))) continue;
       SP_VEC_ENSURE(fact.inputs, cap, fact.ninputs + 1, 4);
       fact.inputs[fact.ninputs++] = (struct ArmInput){ n, arm_input(c, n) };
     }

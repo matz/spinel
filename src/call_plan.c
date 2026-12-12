@@ -15034,15 +15034,33 @@ static int ver_cond_scope(Compiler *c, const Scope *s) {
 }
 /* Does a class's chain (its class side when sg) find, for a method of a
    conditional scope, such a scope, so that a list of its methods names a
-   method that may not exist yet? */
-static int ver_list_chain(Compiler *c, int k, int sg) {
+   method that may not exist yet? For a list of the class's own methods
+   (own: `instance_methods(false)` and its kin), only a scope of the class
+   itself counts: Object's, a module's or a superclass's is none of its own,
+   and of those only one the list names by visibility (list, NULL: any). */
+static int ver_list_vis_named(const char *list, int vis) {
+  if (!list || sp_streq(list, "methods")) return 1;
+  if (sp_streq(list, "private_instance_methods") || sp_streq(list, "private_methods")) return vis == SP_VIS_PRIVATE;
+  if (sp_streq(list, "protected_instance_methods") || sp_streq(list, "protected_methods")) return vis == SP_VIS_PROTECTED;
+  if (sp_streq(list, "public_instance_methods") || sp_streq(list, "public_methods")) return vis == SP_VIS_PUBLIC;
+  return vis != SP_VIS_PRIVATE;   /* instance_methods: the public and the protected */
+}
+static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
-    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s)) continue;
+    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s) || (own && s->class_id != k)) continue;
+    if (own && !sg && k >= 0 && !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
     int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
-    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m])) return 1;
+    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) && (!own || c->scopes[m].class_id == k)) return 1;
   }
   return 0;
+}
+/* Is list call id given `false` alone, a list of the receiver's own
+   methods (`private_instance_methods(false)`)? */
+static int ver_list_own(const NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  return ac == 1 && nt_kind(nt, av[0]) == NK_FalseNode;
 }
 /* Does list-of-methods call id (is_method_presence_query, kind 3) list a
    method that may not exist yet: its receiver's chain finds a method of a
@@ -15056,6 +15074,7 @@ static int ver_list_held(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), sg = !is_instance_method_list(name);
+  const char *own = ver_list_own(nt, id) ? name : NULL;
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   if (nt_is_const_ref_kind(rk)) {
@@ -15063,13 +15082,14 @@ static int ver_list_held(Compiler *c, int id) {
     /* a read a pass rewrote from a local has no place in the record: its
        name, as the list builtin resolves it */
     if (k < -1 && rk == NK_ConstantReadNode) k = const_node_class_index(c, r);
-    return k < 0 || ver_list_chain(c, k, sg);
+    return k < 0 || ver_list_chain(c, k, sg, own);
   }
   /* self in a class or module body is that class, as a constant naming
      it is (a list a body makes of the methods it has defined) */
-  const Scope *cs = r < 0 ? comp_scope_of(c, id) : NULL;
-  int body = r < 0 ? self_class_body(c, id) : -1;
-  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg);
+  int bare = r < 0 || rk == NK_SelfNode;   /* (`self.instance_methods(false)` there too) */
+  const Scope *cs = bare ? comp_scope_of(c, id) : NULL;
+  int body = bare ? self_class_body(c, id) : -1;
+  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg, own);
   TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
   if (rt == TY_CLASS) {
     for (int si = 1; si < c->nscopes; si++) {
@@ -15083,7 +15103,7 @@ static int ver_list_held(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++) {
     int a = k;
     while (a >= 0 && a != ty_object_class(rt)) a = c->classes[a].parent;
-    if (a >= 0 && ver_list_chain(c, k, 0)) return 1;
+    if (a >= 0 && ver_list_chain(c, k, 0, NULL)) return 1;
   }
   return 0;
 }
@@ -15203,7 +15223,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   int pq = is_method_presence_query(name);
   /* (not mms_rewrite's visibility check, which only words the error) */
   if (!nt_int(nt, id, "mm_vis_query", 0) && (nt_int(nt, id, "cond_def_reflect", 0) || (pq == 1 && ver_refl_named(c, id)) ||
-       ((pq == 2 ? c->nver_refl || c->ncond_lone_disp || (c->ncond_disp && ver_list_held(c, id)) : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name))) &&
+       ((pq == 2 ? (ver_list_own(nt, id) ? ver_list_held(c, id) : c->nver_refl || c->ncond_lone_disp || (c->ncond_disp && ver_list_held(c, id)))
+                 : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name))) &&
       cplan_reachable(c, id))
     return "a method defined under a condition only the run time decides is not answered for by "
            "respond_to?, method_defined?, instance_methods and their kin (it would answer as if "

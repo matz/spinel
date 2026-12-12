@@ -355,7 +355,7 @@ struct LoadRecord {
      negated while the walk records, 0 for none yet). An entry whose bar read a class the walk has not opened
      as not recorded is pending on that header (hdr): it bars while the header is unopened, and is asked again,
      once, at the first read after it opens (lr_bform_live), against the names the walk's index read (bnames) */
-  struct LrBodyForm { const char *name, *via; int node, hdr; unsigned char attr, gone; } *bform; int nbform, bform_n;
+  struct LrBodyForm { const char *name, *via; int node, hdr, reach; unsigned char attr, gone, rsg; } *bform; int nbform, bform_n;
   struct LrBodyNames *bnames; int bform_pend;
   /* the definer call lr_body_call_barred last read the names of (node + 1; 0: none), and whether one of them is
      implicitly private: a call's entries are asked one name at a time (lr_bform_live), and each ask read every
@@ -1953,7 +1953,7 @@ enum { LR_FS_NONE, LR_FS_SCLASS, LR_FS_IEVAL, LR_FS_IEVAL_SCLASS, LR_FS_OBJECT }
 /* elab_program's state: each statement's frame class (fc) and singleton
    flag (fs), each frame's visibility state (vs) and each file's top
    level's (vmain) */
-typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey; unsigned char vans; unsigned char cut; unsigned char multi; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vans: the last answer of lr_body_def_version (node * 2 + sg + 1), which a definer call asks once for each name it defines */
+typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey, vcls; unsigned char vans; unsigned char cut; unsigned char multi; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vcls, vans: the last answer of lr_body_def_version (node * 2 + sg + 1, on class vcls), which a definer call asks once for each name it defines */
 
 /* The constant name a class or module header (or a read) names, as the
    program wrote it: a header keeps the name written beside the C name the
@@ -3480,7 +3480,7 @@ static int lr_kin_name(const char *name, int sg) { return !sg && name && is_impl
 static int lr_kin_barred(const char *name, int sg) {
   return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME) && !is_initialize_name(name);
 }
-static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg);
+static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int cls, int sg);
 enum { LR_RUN_METHOD = 1, LR_RUN_CLASS = 2 };
 static int lr_in_body_run(Compiler *c, int node);
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
@@ -3508,7 +3508,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   const int *par = x->body ? lr_par(x->c, 0) : NULL;
   int vkey = node * 2 + sg + 1, body = 0;
   if ((kind <= LR_ALIAS || kind == LR_UNDEF || kind == LR_REMOVE || kind == LR_VIS) && x->body) {
-    if (x->vkey != vkey) x->vkey = vkey, x->vans = (unsigned char)lr_body_def_version(x->c, par, x->r->n, node, sg);
+    if (x->vkey != vkey || x->vcls != cls) x->vkey = vkey, x->vcls = cls, x->vans = (unsigned char)lr_body_def_version(x->c, par, x->r->n, node, cls, sg);
     body = x->vans ? x->body : 0;
     /* (a class or module body's form in a lambda, a block or an exit handler, of a name Ruby calls by itself, stays
        unplaced: a builtin's callback of the name reads the table, not the version, and the table answers the form
@@ -5261,10 +5261,10 @@ static int lr_body_def_public(Compiler *c, const int *par, int n, int d, int sg)
 static int lr_bform_cmp(const void *a, const void *b) {
   return strcmp(((const struct LrBodyForm *)a)->name, ((const struct LrBodyForm *)b)->name);
 }
-static void lr_bform_add(LoadRecord *r, int *cap, const char *name, int node, int attr, int hdr, const char *via) {
+static void lr_bform_add(LoadRecord *r, int *cap, const char *name, int node, int attr, int hdr, const char *via, int reach, int rsg) {
   if (!name) return;
   if (r->nbform == *cap) r->bform = sp_xrealloc(r->bform, sizeof *r->bform * (size_t)(*cap = *cap ? 2 * *cap : 64));
-  r->bform[r->nbform++] = (struct LrBodyForm){ name, via, node, hdr, (unsigned char)attr, 0 };
+  r->bform[r->nbform++] = (struct LrBodyForm){ name, via, node, hdr, reach, (unsigned char)attr, 0, (unsigned char)rsg };
 }
 /* ...the first entry of the name spelled by name's first len bytes, NULL for none */
 static const struct LrBodyForm *lr_bform_first(const LoadRecord *r, const char *name, size_t len) {
@@ -6073,6 +6073,36 @@ static int lr_bform_bars(Compiler *c, const int *par, int n, int id, LrBodyNames
          (dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && !nt_int(nt, id, "kernel_def", 0) && lr_frame_main(nt, par, n, id)) ||
          (lr_body_around(nt, par, n, id) >= 0 && !lr_body_def_public(c, par, n, id, dr >= 0) && lr_body_def_barred(c, par, n, id, x));
 }
+/* The class side a literal send's definer on self (`send(:define_singleton_method, :m) { }`) defines on, where the tree
+   spells self (lr_body_frame: a class or module body's class; main at the top level, in no body a run may hand
+   another self, an instance_exec's or a define_method's, where only a define_singleton_method defines, on main's
+   singleton: LR_MAIN, side 1, as main has no other definer); LR_UNKNOWN_CLASS elsewhere */
+static void lr_send_reach(Compiler *c, const int *par, int n, int id, const char *sent, int *cls, int *sg) {
+  int fs, xfs, pend = lr_bform_pending(c->lrec), k = lr_body_frame(c, par, n, id, -1, 1, &fs, NULL);
+  int dsm = is_define_singleton_method_name(sent);
+  if (fs != LR_FS_NONE) lr_bform_miss(c->lrec, pend);
+  *cls = LR_UNKNOWN_CLASS, *sg = 0;
+  if (fs != LR_FS_NONE) return;
+  if (k == LR_UNKNOWN_CLASS && dsm && lr_body_around(c->nt, par, n, id) < 0 && lr_frame_main(c->nt, par, n, id) &&
+      lr_body_frame(c, par, n, id, -1, 0, &xfs, NULL) == LR_MAIN && xfs == LR_FS_NONE)
+    *cls = LR_MAIN, *sg = 1;
+  else if (k >= 0)
+    *cls = k, *sg = dsm;
+}
+/* A program class that is no module nor a builtin: no singleton but its own and its subclasses' holds its class side's
+   methods, and no singleton's chain holds its instance side */
+static int lr_plain_class(Compiler *c, int k) {
+  return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].is_builtin_const;
+}
+/* ...may body form f's entry lie on the lookup of a version on class cls's side sg? Yes for any but a literal send's
+   (lr_send_reach), or where either class is unknown; main's singleton is on main's own chain only, and of plain
+   classes (lr_plain_class) only one side of a class and of its ancestors and descendants holds it */
+static int lr_bform_reaches(Compiler *c, const struct LrBodyForm *f, int cls, int sg) {
+  if (f->reach == LR_UNKNOWN_CLASS || cls < LR_MAIN) return 1;
+  if (f->reach == LR_MAIN) return cls == LR_MAIN || !lr_plain_class(c, cls);
+  if (!lr_plain_class(c, cls) || !lr_plain_class(c, f->reach)) return 1;
+  return f->rsg == sg && (cls == f->reach || is_descendant(c, cls, f->reach) || is_descendant(c, f->reach, cls));
+}
 static void lr_body_forms(Compiler *c, const int *par, int n) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -6109,7 +6139,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     int bars = lr_bform_bars(c, par, n, id, &x), hdr = r->bform_pend;
     if (!bars || (k != NK_DefNode && k != NK_AliasMethodNode && k != NK_UndefNode && k != NK_CallNode)) continue;
     if (k == NK_DefNode) {
-      lr_bform_add(r, &cap, nt_str(nt, id, "name"), id, 0, hdr, NULL);
+      lr_bform_add(r, &cap, nt_str(nt, id, "name"), id, 0, hdr, NULL, LR_UNKNOWN_CLASS, 0);
       continue;
     }
     int main = (k == NK_AliasMethodNode || k == NK_UndefNode) && lr_frame_main(nt, par, n, id);
@@ -6123,7 +6153,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
     }
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
-      lr_bform_add(r, &cap, nn >= 0 ? vis_arg_name(nt, nn) : NULL, id, 0, hdr, NULL);
+      lr_bform_add(r, &cap, nn >= 0 ? vis_arg_name(nt, nn) : NULL, id, 0, hdr, NULL, LR_UNKNOWN_CLASS, 0);
       continue;
     }
     int m = 0, an = k == NK_CallNode ? nt_ref(nt, id, "arguments") : -1;
@@ -6138,8 +6168,12 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
        orders before a body's version of the name: it bars none; a class-method word keeps barring, as the class side's
        faces read it) */
     int placedw = k == NK_CallNode && lr_body_word(nt, id) && lr_body_around(nt, par, n, id) < 0 && !lr_body_word_cside(nt, id);
-    for (int a = 0; vis && !placedw && lr_word_name(nt, id, a, wd); a++) lr_bform_add(r, &cap, lr_word_name(nt, id, a, wd), id, 0, hdr, NULL);
-    for (int a = 0; !vis && v && a < m; a++) lr_bform_add(r, &cap, vis_arg_name(nt, v[a]), id, nm && is_attr_name(nm), hdr, NULL);
+    for (int a = 0; vis && !placedw && lr_word_name(nt, id, a, wd); a++)
+      lr_bform_add(r, &cap, lr_word_name(nt, id, a, wd), id, 0, hdr, NULL, LR_UNKNOWN_CLASS, 0);
+    /* (a literal send's entry bars its name only on the classes it may reach, lr_send_reach) */
+    int reach = LR_UNKNOWN_CLASS, rsg = 0;
+    if (used && !vis) lr_send_reach(c, par, n, id, nm, &reach, &rsg);
+    for (int a = 0; !vis && v && a < m; a++) lr_bform_add(r, &cap, vis_arg_name(nt, v[a]), id, nm && is_attr_name(nm), hdr, NULL, reach, rsg);
   }
   if (r->nbform) qsort(r->bform, (size_t)r->nbform, sizeof *r->bform, lr_bform_cmp);
   /* (an alias at the top level of a name the index holds, until none is new) */
@@ -6156,7 +6190,7 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
       }
       const char *nw = nn >= 0 ? vis_arg_name(nt, nn) : NULL, *og = on >= 0 ? vis_arg_name(nt, on) : NULL;
       if (!nw || !lr_bform_has(r, og) || lr_bform_has(r, nw)) continue;
-      lr_bform_add(r, &cap, nw, id, 0, -1, og);   /* (one while og has one, lr_bform_live) */
+      lr_bform_add(r, &cap, nw, id, 0, -1, og, LR_UNKNOWN_CLASS, 0);   /* (one while og has one, lr_bform_live) */
       qsort(r->bform, (size_t)r->nbform, sizeof *r->bform, lr_bform_cmp);
       al[i] = -1;
       more = 1;
@@ -6185,8 +6219,8 @@ static void lr_body_forms(Compiler *c, const int *par, int n) {
    level. Otherwise every entry bodies make of the name keeps the form it
    has where the record holds no body versions: unplaced in a class body,
    a definition the record cannot follow in a method body. */
-static int lr_body_name_free(Compiler *c, const int *par, int n, const char *name, int own);
-static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg) {
+static int lr_body_name_free(Compiler *c, const int *par, int n, const char *name, int own, int cls, int sg);
+static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int cls, int sg) {
   const NodeTable *nt = c->nt;
   /* (a visibility word, lr_body_word: a version where no name it takes is barred, and where each def it takes,
      whose own version holds the visibility, is one: a barred def keeps the word in the form it has where the
@@ -6197,28 +6231,29 @@ static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int sg
   const char *cn;
   int definer = lr_body_call(c, d) >= 0;   /* (once: it reads every name the call takes) */
   for (int k = 0; definer && (cn = elab_call_form_name(nt, d, k, b, sizeof b, NULL)); k++)
-    if (!lr_body_name_free(c, par, n, cn, -1)) return 0;
+    if (!lr_body_name_free(c, par, n, cn, -1, cls, sg)) return 0;
   if (definer) return 1;
   if (nt_kind(nt, d) == NK_CallNode) {
     if (!lr_body_word(nt, d)) return 0;
     /* (a module_function's names as far as it reaches, lr_word_reach: the ones past it it never changes) */
-    int cls, wsg, copies;
-    lr_word_side(c, par, n, d, -1, &cls, &wsg);
-    int reach = lr_word_reach(c, d, cls, wsg, &copies, NULL);
-    for (int k = 0; k < reach && lr_word_name(nt, d, k, 1); k++) if (!lr_body_name_free(c, par, n, lr_word_name(nt, d, k, 1), -1)) return 0;
+    int wcls, wsg, copies;
+    lr_word_side(c, par, n, d, -1, &wcls, &wsg);
+    int reach = lr_word_reach(c, d, wcls, wsg, &copies, NULL);
+    for (int k = 0; k < reach && lr_word_name(nt, d, k, 1); k++)
+      if (!lr_body_name_free(c, par, n, lr_word_name(nt, d, k, 1), -1, wcls, wsg)) return 0;
     int ac; const int *av = nt_call_args(nt, d, &ac);
-    for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_DefNode && !lr_body_def_version(c, par, n, av[i], sg)) return 0;
+    for (int i = 0; i < ac; i++) if (nt_kind(nt, av[i]) == NK_DefNode && !lr_body_def_version(c, par, n, av[i], cls, sg)) return 0;
     return 1;
   }
   const char *name = nt_str(nt, d, "name");
   int a = d < n ? par[d] : -1, w = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
-  return name && !lr_kin_barred(name, sg) && lr_body_name_free(c, par, n, name, w);
+  return name && !lr_kin_barred(name, sg) && lr_body_name_free(c, par, n, name, w, cls, sg);
 }
 /* ...is name one the program makes no entry of that bars a body's version
    of it (lr_body_forms), but node own's (a def's word: a barred
    class-method word bars the defs it takes as its own names, not their
    versions)? */
-static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *name, int own, int depth);
+static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *name, int own, int cls, int sg, int depth);
 /* ...does entry f still bar: asked again, and kept, once the header whose class its bar read as not recorded
    (f->hdr) has opened, as that class's own entries are asked only then (lr_body_target); a top-level alias's (via)
    while its old name has one */
@@ -6236,7 +6271,7 @@ static int lr_word_reach_short(Compiler *c, const int *par, int n, int node) {
 static int lr_bform_live(Compiler *c, const int *par, int n, struct LrBodyForm *f, int depth) {
   LoadRecord *r = c->lrec;
   if (f->gone) return 0;
-  if (f->via) return depth > 16 || !lr_body_name_free_at(c, par, n, f->via, -1, depth + 1);
+  if (f->via) return depth > 16 || !lr_body_name_free_at(c, par, n, f->via, -1, LR_UNKNOWN_CLASS, 0, depth + 1);
   if (f->hdr < 0 || !r->bnames || elab_header_class(c, f->hdr, NULL, NULL) == LR_UNKNOWN_CLASS) return 1;
   r->bnames->par = par;   /* (the map the names were read with may have been replaced since: nt_parents frees it) */
   r->bform_pend = -1;
@@ -6251,19 +6286,19 @@ static int lr_bform_live(Compiler *c, const int *par, int n, struct LrBodyForm *
   f->hdr = f->gone ? -1 : r->bform_pend;
   return !f->gone;
 }
-static int lr_body_name_free(Compiler *c, const int *par, int n, const char *name, int own) {
-  return lr_body_name_free_at(c, par, n, name, own, 0);
+static int lr_body_name_free(Compiler *c, const int *par, int n, const char *name, int own, int cls, int sg) {
+  return lr_body_name_free_at(c, par, n, name, own, cls, sg, 0);
 }
-static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *name, int own, int depth) {
+static int lr_body_name_free_at(Compiler *c, const int *par, int n, const char *name, int own, int cls, int sg, int depth) {
   LoadRecord *r = c->lrec;
   lr_body_forms(c, par, n);
   size_t ln = strlen(name);
   for (struct LrBodyForm *f = (struct LrBodyForm *)lr_bform_first(r, name, ln); f && f < r->bform + r->nbform && sp_streq(f->name, name); f++)
-    if ((f->node != own || own < 0) && lr_bform_live(c, par, n, f, depth)) return 0;
+    if ((f->node != own || own < 0) && lr_bform_reaches(c, f, cls, sg) && lr_bform_live(c, par, n, f, depth)) return 0;
   /* (an accessor's writer: its reader's name with =) */
   for (struct LrBodyForm *f = ln > 1 && name[ln - 1] == '=' ? (struct LrBodyForm *)lr_bform_first(r, name, ln - 1) : NULL;
        f && f < r->bform + r->nbform && !strncmp(f->name, name, ln - 1) && !f->name[ln - 1]; f++)
-    if (f->attr && lr_bform_live(c, par, n, f, depth)) return 0;
+    if (f->attr && lr_bform_reaches(c, f, cls, sg) && lr_bform_live(c, par, n, f, depth)) return 0;
   return 1;
 }
 
@@ -6287,7 +6322,7 @@ static int lr_body_holds(Compiler *c, int def) {
   const int *par = lr_par(c, 1);   /* (the walk's: the tree's) */
   int cls, sg;
   return def < r->n && r->at[def] >= 0 && (r->bits[def] & LR_LATE) && lr_body_around(c->nt, par, r->n, def) >= 0 &&
-         lr_body_target(c, par, r->n, def, 1, &cls, &sg) && lr_body_def_version(c, par, r->n, def, sg);
+         lr_body_target(c, par, r->n, def, 1, &cls, &sg) && lr_body_def_version(c, par, r->n, def, cls, sg);
 }
 /* ...kept once true or once recorded */
 static int lr_body_held(Compiler *c, int def) {
@@ -8837,7 +8872,7 @@ static void lr_body_hook(Compiler *c, const int *par, int def, int cls, int sg, 
 static int lr_body_version_of(Compiler *c, const int *par, int id, int *body, int *cls, int *sg) {
   LoadRecord *r = c->lrec;
   *body = r->at[id] >= 0 && (r->bits[id] & LR_LATE) ? lr_body_around(c->nt, par, r->n, id) : -1;
-  return *body >= 0 && lr_body_target(c, par, r->n, id, 0, cls, sg) && lr_body_def_version(c, par, r->n, id, *sg);
+  return *body >= 0 && lr_body_target(c, par, r->n, id, 0, cls, sg) && lr_body_def_version(c, par, r->n, id, *cls, *sg);
 }
 /* Per class, whether a class of the program has it as the class searched after it (lr_super): one with no such
    class has no descendant. Read once by a pass that asks lr_body_self_targets of every definer and changes no

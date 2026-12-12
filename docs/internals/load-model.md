@@ -616,7 +616,11 @@ word naming the name that is no body's version (one at the top level or
 in a class body the load places, one with a name only the run spells,
 one whose frame the tree does not spell), an entry a literal send makes
 (`send(:define_method, :m)`: Spinel makes no method of it, so a version
-would hide the method CRuby has; a send of a visibility word is none);
+would hide the method CRuby has; a send of a visibility word is none),
+on the classes the send may reach only (`lr_send_reach`,
+`lr_bform_reaches`): one on main defines on main's singleton, which no
+class's chain holds, and the two sides of a plain program class share no
+chain, so a version on another class there is free of it;
 in a body, also every other
 entry it makes that is no version (an alias, an undef, a barred definer
 call, a `module_function` copy); at the top level, an

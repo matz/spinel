@@ -1,0 +1,20 @@
+#<struct D a=1>
+[:c, 1]
+NameError
+:mk
+:mk
+:sent
+NoMethodError
+:sent
+:lam
+true
+:sent
+NoMethodError
+false
+:sent
+:lam
+true
+:none
+:none
+:v
+:vs

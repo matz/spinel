@@ -19657,9 +19657,8 @@ void emit_boxed_fwd_param(Compiler *c, Scope *s, int pi, Buf *b) {
 void emit_super_blockarg_effect(Compiler *c, int id, Buf *b) {
   int e = comp_super_blockarg_effect(c->nt, id);
   if (e < 0) return;
-  buf_puts(b, "(void)(");
-  emit_expr_for_effect(c, e, b);
-  buf_puts(b, "); ");
+  /* (the `&` conversion too: a value that is no block raises its TypeError, as it does at a call) */
+  emit_block_arg_operand(c, id, e, b);
 }
 /* Return -1 if all receivers lack <=>, 0 if all have it, or the
    temporary holding the runtime test for a mixed family. */
@@ -19750,6 +19749,50 @@ static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, 
   free(rb.p);
 }
 
+/* A name Object, Kernel or BasicObject answers for any object that no program ancestor above a reopened builtin's
+   method defines (the arms of emit_super_object_builtin and the Kernel rows answer the rest before this) */
+static int super_name_in_object(const char *n) {
+  static const char *const names[] = {
+    "hash", "dup", "clone", "class", "===", "!=", "=~", "!~", "<=>", "inspect", "to_s", "display", "then", "yield_self",
+    "tap", "object_id", "extend", "singleton_class", "enum_for", "to_enum", "instance_variables", "instance_variable_get",
+    "instance_variable_set", "instance_variable_defined?", "method", "methods", "send", "public_send", "__send__", "is_a?",
+    "kind_of?", "instance_of?", "freeze", "!", "==", "equal?", "eql?", "nil?", "frozen?", "itself", "respond_to?",
+    "instance_eval", "instance_exec", "__id__", "singleton_methods", "public_method", "define_singleton_method",
+  };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
+/* Is the self of method scope s a value of a class held by value (an Integer, Float, Symbol, nil, a boolean or a Range)? */
+static int super_self_by_value(Compiler *c, Scope *s) {
+  if (s->is_cmethod) return 0;
+  int sk = (int)repr_self_kind_for(c, s->class_id, (int)(s - c->scopes));
+  return sk == SA_SELF_INT || sk == SA_SELF_FLOAT || sk == SA_SELF_SYM || sk == SA_SELF_NIL || sk == SA_SELF_BOOL ||
+         sk == SA_SELF_RANGE;
+}
+/* A super the compiler cannot answer: refused at compile time, or under --defer-refusals the warning of the call and the
+   NotImplementedError it raises when it is reached, after its explicit arguments and its block argument have run in
+   order, as CRuby evaluates them before the lookup (emit_unrouted_gap) */
+static void emit_super_unsupported(Compiler *c, int id, const char *what, const char *why, Buf *b) {
+  char msg[400];
+  if (why) snprintf(msg, sizeof msg, "%s is not supported: %s", what, why);
+  else snprintf(msg, sizeof msg, "%s is not supported", what);
+  if (!defer_refusals_at(c, id)) unsupported_feature(c, id, msg);
+  /* (a probe's text is dropped, and the emission that is kept reports it) */
+  if (!g_unsup_probe) unsupported_feature_in_place(c, id, msg);
+  const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = nt_kind(nt, id) == NK_SuperNode ? call_args(nt, id, &an) : NULL;
+  int blk = nt_ref(nt, id, "block");
+  int fe = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  buf_puts(b, "(sp_raise_unrouted(\"NotImplementedError\", ({ ");
+  for (int k = 0; k < an; k++)
+    if (!order_operand_inert(c, id, av[k], 0)) emit_missing_operand(c, av[k], 0, b);
+  /* (a `&b` that hands on the method's own block runs nothing, and an inlined copy binds no C variable for it) */
+  if (fe >= 0 && resolve_forwarded_block(c, blk) == blk) emit_block_arg_operand(c, id, fe, b);
+  buf_puts(b, "\"");
+  { int ln; const char *file = unsup_pos(c, id, &ln); char at[600]; snprintf(at, sizeof at, "%s:%d: %s", file, ln, msg); emit_c_escaped(b, at); }
+  buf_printf(b, "\"; })), %s)", raise_tail_value_node(c, id));
+}
 /* emit_super's arms BSUP_SAME, BSUP_FALSE, BSUP_FROZEN, BSUP_SELF and BSUP_KERNEL_ROW (comp_super_object_builtin). */
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
@@ -19761,6 +19804,29 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
   Buf sb; memset(&sb, 0, sizeof sb);
   int boxed_self = repr_self_boxed(c, (int)(s - c->scopes));
   if (boxed_self) emit_reopen_self_boxed(c, s, &sb);
+  /* (a by-value self answers the identity test by its boxed value; a Range has no identity and is refused, and a reopened
+     method that answers other than a boolean is read as one by its call site) */
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s) &&
+      repr_self_kind_for(c, s->class_id, (int)(s - c->scopes)) == SA_SELF_RANGE) {
+    emit_super_unsupported(c, id, "super in a reopened Range method that answers by identity (==, eql?, equal?)", "a Range value has no identity here", b);
+    free(sb.p);
+    return 1;
+  }
+  /* (a Float or an Integer has Numeric and Comparable above it: its super of == reaches Comparable#==, which
+     compares by <=> (0.0 == -0.0, 1.0 == 1), its eql? Numeric#eql?, and a Float's equal? tells a heap Float apart) */
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s)) {
+    int vk = (int)repr_self_kind_for(c, s->class_id, (int)(s - c->scopes));
+    if (vk == SA_SELF_FLOAT || vk == SA_SELF_INT) {
+      emit_super_unsupported(c, id, "super in a reopened Float or Integer ==, eql? or equal?", "it reaches Comparable#== or Numeric#eql?, which compare by value", b);
+      free(sb.p);
+      return 1;
+    }
+  }
+  if (barm == BSUP_SAME && !boxed_self && super_self_by_value(c, s) && s->ret != TY_BOOL) {
+    emit_super_unsupported(c, id, "super in a reopened ==, eql? or equal? of a class held by value whose method answers other than a boolean,", NULL, b);
+    free(sb.p);
+    return 1;
+  }
   if (barm == BSUP_SAME) {
     Buf kb; memset(&kb, 0, sizeof kb);
     if (nt_kind(c->nt, id) == NK_ForwardingSuperNode) emit_boxed_fwd_param(c, s, 0, &kb);
@@ -19771,9 +19837,14 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     int tk = ++g_tmp;
     buf_printf(&vb, "({ sp_RbVal _a%d = %s; SP_GC_ROOT_RBVAL(_a%d); ", tk, kb.p ? kb.p : "sp_box_nil()", tk);
     emit_super_blockarg_effect(c, id, &vb);
-    if (boxed_self) buf_printf(&vb, "sp_RbVal _s%d = %s; ", tk, sb.p);
+    int vself = !boxed_self && super_self_by_value(c, s);
+    if (vself) emit_reopen_self_boxed(c, s, &sb);
+    if (boxed_self || vself) buf_printf(&vb, "sp_RbVal _s%d = %s; ", tk, sb.p);
     else buf_printf(&vb, "sp_RbVal _s%d = sp_box_nullable_obj_dyn((void *)%s, 0); ", tk, g_self);
-    buf_printf(&vb, "(sp_bool)(_a%d.tag == _s%d.tag && _a%d.v.p == _s%d.v.p); })", tk, tk, tk, tk);
+    /* (a by-value self is compared by its kind's value: a Float's whole
+       double, which v.p covers only half of where a pointer is 32 bits) */
+    if (vself) buf_printf(&vb, "sp_poly_equal(_a%d, _s%d); })", tk, tk);
+    else buf_printf(&vb, "(sp_bool)(_a%d.tag == _s%d.tag && _a%d.v.p == _s%d.v.p); })", tk, tk, tk, tk);
     free(kb.p);
   }
   else if (barm == BSUP_KERNEL_ROW) {
@@ -19813,7 +19884,14 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     emit_super_blockarg_effect(c, id, &vb);
     if (barm == BSUP_FALSE) buf_puts(&vb, "((sp_bool)0); })");
     else if (barm == BSUP_FROZEN) {
-      if (boxed_self) buf_printf(&vb, "((sp_bool)sp_poly_frozen(%s)); })", sb.p);
+      if (!boxed_self && super_self_by_value(c, s))
+      {
+        /* (a scalar is frozen; a Range is unless it is a dup, `(1..2).dup`) */
+        if (repr_self_kind_for(c, s->class_id, (int)(s - c->scopes)) == SA_SELF_RANGE)
+          buf_printf(&vb, "((sp_bool)!(%s).unfrozen); })", g_self);
+        else buf_puts(&vb, "((sp_bool)1); })");
+      }
+      else if (boxed_self) buf_printf(&vb, "((sp_bool)sp_poly_frozen(%s)); })", sb.p);
       else buf_printf(&vb, "((sp_bool)sp_gc_is_frozen(%s)); })", g_self);
     }
     else if (boxed_self) {
@@ -20878,6 +20956,10 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (barm == BSUP_RESPOND_TO) { emit_super_respond_to(c, id, s, b); return; }
     if (barm == BSUP_FREEZE) { emit_super_freeze(c, id, s, b); return; }
     if (barm == BSUP_IS_A || barm == BSUP_INSTANCE_OF) {
+      if (!repr_self_boxed(c, (int)(s - c->scopes)) && super_self_by_value(c, s)) {
+        emit_super_unsupported(c, id, "super in a reopened is_a? or instance_of? of a class held by value, whose class is not read here,", NULL, b);
+        return;
+      }
       emit_super_class_predicate(c, id, s, barm, b);
       return;
     }
@@ -20900,6 +20982,16 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        time -- the call may sit in a branch that never runs. */
     const char *scn = class_ruby_name(c, s->class_id);
     if (!scn) scn = c->classes[s->class_id].name;
+    /* (a reopened builtin's method has nothing above it but Object's and Kernel's: where one of those answers the
+       name, CRuby's super reaches it and this raise would not; Numeric has no instance of its own, and its method
+       runs only for a Numeric whose class lacks the name, so it keeps the raise) */
+    if (class_is_builtin_reopen(c, s->class_id) && !comp_class_is_module(c, &c->classes[s->class_id]) && super_name_in_object(uname) &&
+        strcmp(scn, "Numeric") != 0) {
+      char what[300];
+      snprintf(what, sizeof what, "super in a reopened %s method %s, which reaches Object's or Kernel's method of the name,", scn, uname);
+      emit_super_unsupported(c, id, what, NULL, b);
+      return;
+    }
     /* The raise never returns, so the trailing value only has to type-check
        in the slot. An UNRESOLVED super -- a module never included, so nothing
        says what it answers -- has no concrete type, and default_value's "0"

@@ -151,6 +151,10 @@ class Counts
   def keyword = kw((puts :arg; 0), b: @count, &self)
   def splat_then_arg = take(*@xs, (puts :arg; 0), &self)
   def arg_then_splat = take((puts :arg; 0), *@xs, &self)
+  # (a local naming the Array to_proc appends to)
+  def alias_splat = (xs = @xs; take((puts :arg; 0), *xs, 5, &self))
+  def joined_splats = (xs = @xs; take((puts :arg; 0), *xs, *xs, &self))
 end
 p Counts.new.fill, Counts.new.safe_fill([0, 0, 0]), Counts.new.safe_fill(nil)
 p Counts.new.keyword, Counts.new.splat_then_arg, Counts.new.arg_then_splat
+p Counts.new.alias_splat, Counts.new.joined_splats

@@ -234,7 +234,7 @@ int ty_never_compares_int(TyKind t);   /* kind never compares with an Integer */
    inference, which keeps such a slot typed where a boxed value is
    destructured into it. */
 const char *ty_slot_check_fn(TyKind t);
-TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promotion */
+TyKind ty_promote_numeric(TyKind a, TyKind b); /* arithmetic promotion */
 /* Can a seeded fold (sum(seed), inject(seed, :op)) keep the element's C type?
    Ruby's accumulator is the SEED's object and every step is the seed's own
    operator, so only a seed of the element's own class stays in that slot --
@@ -243,6 +243,8 @@ TyKind ty_promote_numeric(TyKind a, TyKind b); /* fold-accumulator numeric promo
    emitters, so the two can never disagree about which fold is emitted. */
 int fold_seed_typed(TyKind seed, TyKind elem);
 TyKind fold_sum_type(TyKind seed, TyKind elem, int promote);
+/* Shared type for a block fold's accumulator binding and result slot. */
+TyKind fold_accumulator_type(TyKind seed, TyKind value);
 /* The seed kind a fold decides by, from the kind already resolved for the node
    and the node's own type name. An empty `[]` or `{}` literal resolves to
    TY_UNKNOWN so that a later push can narrow it, and TY_UNKNOWN is the one

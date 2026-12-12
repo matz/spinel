@@ -135,14 +135,6 @@ TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail) {
   return acc;
 }
 
-/* A block's value that cannot go back into a numeric seed's slot (#3220,
-   #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
-   (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by
-   the Array inject and the each.with_index one. */
-static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
-  return ty_is_numeric(acc_ty) && (br.kind == RK_BOXED || br.as_ty == TY_RATIONAL || br.as_ty == TY_COMPLEX || ty_is_object(br.as_ty));
-}
-
 /* The seed, result and parameter cell constrain the loop's accumulator.
    Both the arm pass and a call under a view ask the same question. */
 FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et, int indexed) {
@@ -150,9 +142,7 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   if (indexed) {
     TyKind acc = init >= 0 ? repr_as_ty(c, init) : TY_UNKNOWN;
     if (acc == TY_UNKNOWN) acc = et;
-    Repr br = repr_of(c, tail);
-    if (acc != br.as_ty && inject_value_leaves_seed_slot(acc, br)) acc = TY_POLY;
-    else if (ty_is_numeric(br.as_ty)) acc = ty_promote_numeric(acc, br.as_ty);
+    acc = fold_accumulator_type(acc, repr_as_ty(c, tail));
     return (FoldSeed){ .acc = acc };
   }
   const char *p0_orig = block_param_name(c, block, 0);
@@ -186,11 +176,8 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
        (an ivar nothing sets, a method answering nil) too */
     if (nt_kind(nt, init) == NK_NilNode || repr_as_ty(c, init) == TY_NIL) acc_ty = TY_POLY;
   }
-  /* An int seed folded over floats accumulates float (matches the reduce
-     return-type promotion in infer_type); keep the C accumulator type in step.
-     Only a numeric body promotes -- a poly body keeps the seed type until the bound body is known, and an
-     array accumulator never numeric-promotes (the pre-shadow body may have
-     typed `a << x` as an int shift). */
+  /* The slot holds successive Ruby values. An array builder is
+     separate: before binding, its append may look like an int shift. */
   if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
@@ -203,22 +190,11 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
     else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
              bt != acc_ty)
       acc_ty = TY_POLY;
-    else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
-    /* Folding a POLY element array: the block's value is boxed, and the
-       seed's slot cannot take it back -- a numeric seed would truncate
-       (#2982), an object or value-type seed cannot hold an sp_RbVal at all
-       (#2886, served by sp_user_binop_hook). Keep the accumulator boxed. */
-    else if (acc_ty != TY_POLY && init >= 0 && et == TY_POLY &&
-             (br.kind == RK_BOXED || ty_is_object(bt) || bt == TY_RATIONAL ||
-              bt == TY_COMPLEX || bt == TY_BIGINT))
-      acc_ty = TY_POLY;
-    /* Even over a concretely-typed (int/float) element array, a block whose
-       value is boxed (a Rational/Complex, or poly because a fold OPERAND is
-       poly -- a parameter called with Integer and Rational call sites), or
-       an object, cannot fold back into a scalar numeric accumulator slot --
-       keep the accumulator boxed (#3220, #3308). */
-    else if (acc_ty != TY_POLY && init >= 0 && inject_value_leaves_seed_slot(acc_ty, br))
-      acc_ty = TY_POLY;
+    else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
+    /* The binding, result and slot see the same successive values.
+       A boxed tail cannot be assigned to a concrete object pointer. */
+    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY))
+      acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --
        `inject(:nope)`, whose value is the NoMethodError raise -- answers the

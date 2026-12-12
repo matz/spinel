@@ -14996,8 +14996,10 @@ int desugar_lastline_frame_local(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, nr = 0, rcap = 0, *reads = NULL;
   static const NodeKind kinds[] = { NK_GlobalVariableReadNode, NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,
-                                     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode };
-  for (int ki = 0; ki < 5; ki++) {
+                                     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                     /* a multiple assignment's, a rescue's or a for's target */
+                                     NK_GlobalVariableTargetNode };
+  for (size_t ki = 0; ki < sizeof kinds / sizeof kinds[0]; ki++) {
     int ng = 0; const int *gs = nt_nodes_of_kind(nt, kinds[ki], &ng);
     for (int i = 0; i < ng; i++)
       if (gs[i] < n0 && ll_names_lastline(nt, gs[i])) {
@@ -15069,6 +15071,7 @@ int desugar_lastline_frame_local(Compiler *c) {
         { NK_GlobalVariableReadNode, "LocalVariableReadNode" }, { NK_GlobalVariableWriteNode, "LocalVariableWriteNode" },
         { NK_GlobalVariableOperatorWriteNode, "LocalVariableOperatorWriteNode" },
         { NK_GlobalVariableOrWriteNode, "LocalVariableOrWriteNode" }, { NK_GlobalVariableAndWriteNode, "LocalVariableAndWriteNode" },
+        { NK_GlobalVariableTargetNode, "LocalVariableTargetNode" },
       };
       const char *to = NULL;
       for (size_t f = 0; f < sizeof forms / sizeof forms[0] && !to; f++) if (nt_kind(nt, g) == forms[f].from) to = forms[f].to;
@@ -15076,7 +15079,8 @@ int desugar_lastline_frame_local(Compiler *c) {
       with = fwd_new_node_like(nt, g, to);
       nt_node_set_str(nt, with, "name", loc);
       nt_node_set_int(nt, with, "depth", depth);
-      if (nt_kind(nt, g) != NK_GlobalVariableReadNode) nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
+      if (nt_kind(nt, g) != NK_GlobalVariableReadNode && nt_kind(nt, g) != NK_GlobalVariableTargetNode)
+        nt_node_set_ref(nt, with, "value", nt_ref(nt, g, "value"));
       if (nt_str(nt, g, "binary_operator")) nt_node_set_str(nt, with, "binary_operator", nt_str(nt, g, "binary_operator"));
       if (nt_str(nt, g, "operator")) nt_node_set_str(nt, with, "operator", nt_str(nt, g, "operator"));
       nt_node_set_int(nt, with, "ll_local", 1);

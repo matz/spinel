@@ -3462,6 +3462,40 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   return strcmp(k, "TCPServer") == 0 && sp_io_in_lists(m, serverm, serverm_t, serverm_b, typed);
 }
 #include "spinel_rt_responds_generated.h"
+/* The readers of Encoding::UndefinedConversionError and
+   Encoding::InvalidByteSequenceError read from the Array that
+   sp_enc_stage_info (lib/sp_cold.c) stages in the xkey slot: [source name,
+   destination name, error character or bytes, the byte that cut a sequence
+   short or nil, whether the String ended inside a sequence]. nil on an
+   error the program made itself, as in CRuby. which: 0 source_encoding_name,
+   1 destination_encoding_name, 2 source_encoding, 3 destination_encoding,
+   4 error_char (UndefinedConversionError only), 5 error_bytes,
+   6 readagain_bytes and 7 incomplete_input? (InvalidByteSequenceError only). */
+sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which) {SP_GC_ROOT(e);
+  static const char *const names[] = { "source_encoding_name", "destination_encoding_name", "source_encoding",
+                                       "destination_encoding", "error_char", "error_bytes", "readagain_bytes",
+                                       "incomplete_input?" };
+  if (which == 4) sp_exc_acc_gate(e, SP_BCLS_ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", names[which]);
+  else if (which >= 5) sp_exc_acc_gate(e, SP_BCLS_ENCODING_INVALIDBYTESEQUENCEERROR, "Encoding::InvalidByteSequenceError", names[which]);
+  else if (!(e && sp_exc_is_cls(e, SP_BCLS_ENCODING_INVALIDBYTESEQUENCEERROR, "Encoding::InvalidByteSequenceError")))
+    sp_exc_acc_gate(e, SP_BCLS_ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", names[which]);
+  if (!e->has_key || e->xkey.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(e->xkey.cls_id)) return sp_box_nil();
+  sp_PolyArray *a = sp_poly_to_poly_array(e->xkey);
+  if (which >= 4) return a->data[which == 4 || which == 5 ? 2 : which - 3];
+  sp_RbVal name = a->data[which & 1];
+  if (which < 2) return name;
+  const char *n = sp_rbval_string_bytes(name);
+  return sp_box_encoding(!strcmp(n, "ASCII-8BIT") ? sp_encoding_binary()
+                         : !strcmp(n, "US-ASCII") ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
+sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 0); }
+sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 1); }
+sp_RbVal sp_exc_enc_src_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 2); }
+sp_RbVal sp_exc_enc_dst_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 3); }
+sp_RbVal sp_exc_enc_char_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 4); }
+sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 5); }
+sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 6); }
+sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 7); }
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) {
   const char *cn;
   if (!m) return 0;
@@ -3598,6 +3632,12 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     if (strcmp(m, "errno") == 0) return sp_exc_is_a(ve, "SystemCallError");
     if (strcmp(m, "error_code") == 0) return sp_exc_is_a(ve, "Socket::ResolutionError");
     if (strcmp(m, "line") == 0 || strcmp(m, "column") == 0) return sp_exc_is_a(ve, "JSON::ParserError");
+    if (strcmp(m, "error_char") == 0) return sp_exc_is_a(ve, "Encoding::UndefinedConversionError");
+    if (strcmp(m, "error_bytes") == 0 || strcmp(m, "readagain_bytes") == 0 || strcmp(m, "incomplete_input?") == 0)
+      return sp_exc_is_a(ve, "Encoding::InvalidByteSequenceError");
+    if (strcmp(m, "source_encoding_name") == 0 || strcmp(m, "destination_encoding_name") == 0 ||
+        strcmp(m, "source_encoding") == 0 || strcmp(m, "destination_encoding") == 0)
+      return sp_exc_is_a(ve, "Encoding::UndefinedConversionError") || sp_exc_is_a(ve, "Encoding::InvalidByteSequenceError");
     if (strcmp(m, "status") == 0 || strcmp(m, "success?") == 0) return sp_exc_is_a(ve, "SystemExit");
     if (strcmp(m, "signo") == 0 || strcmp(m, "signm") == 0) return sp_exc_is_a(ve, "SignalException");
     if (strcmp(m, "tag") == 0 || strcmp(m, "value") == 0) return sp_exc_is_a(ve, "UncaughtThrowError");
@@ -8028,6 +8068,14 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "error_code")) return sp_exc_error_code_acc(e);
   if (!strcmp(which, "line"))    return sp_exc_parse_line_acc(e);
   if (!strcmp(which, "column"))  return sp_exc_parse_column_acc(e);
+  if (!strcmp(which, "source_encoding_name")) return sp_exc_enc_src_name_acc(e);
+  if (!strcmp(which, "destination_encoding_name")) return sp_exc_enc_dst_name_acc(e);
+  if (!strcmp(which, "source_encoding")) return sp_exc_enc_src_acc(e);
+  if (!strcmp(which, "destination_encoding")) return sp_exc_enc_dst_acc(e);
+  if (!strcmp(which, "error_char")) return sp_exc_enc_char_acc(e);
+  if (!strcmp(which, "error_bytes")) return sp_exc_enc_bytes_acc(e);
+  if (!strcmp(which, "readagain_bytes")) return sp_exc_enc_readagain_acc(e);
+  if (!strcmp(which, "incomplete_input?")) return sp_exc_enc_incomplete_acc(e);
   if (!strcmp(which, "key"))     return sp_exc_key_acc(e);
   if (!strcmp(which, "receiver")) return sp_exc_receiver_acc(e);
   if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);

@@ -501,6 +501,15 @@ static const BuiltinOp bop_rows[] = {
   { TY_EXCEPTION, "line", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_line_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "column", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_column_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "result", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_result($r)", 0, 0, 0 },
+  /* Encoding::UndefinedConversionError and Encoding::InvalidByteSequenceError readers */
+  { TY_EXCEPTION, "source_encoding_name", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_src_name_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "destination_encoding_name", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_dst_name_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "source_encoding", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_src_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "destination_encoding", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_dst_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "error_char", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_char_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "error_bytes", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_bytes_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "readagain_bytes", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_readagain_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "incomplete_input?", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_incomplete_acc($r)", 0, 0, 0 },
 
   /* Process::Tms: four cumulative CPU times, all Float (#3044), fields of
      the by-value struct */

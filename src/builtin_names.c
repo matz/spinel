@@ -2425,6 +2425,14 @@ static const struct { const char *name; const char *owners[4]; } gated_exc_acc[]
   {"name", {"NameError"}}, {"errno", {"SystemCallError"}},
   {"error_code", {"Socket::ResolutionError"}}, {"result", {"StopIteration"}},
   {"line", {"JSON::ParserError"}}, {"column", {"JSON::ParserError"}},
+  {"error_char", {"Encoding::UndefinedConversionError"}},
+  {"error_bytes", {"Encoding::InvalidByteSequenceError"}},
+  {"readagain_bytes", {"Encoding::InvalidByteSequenceError"}},
+  {"incomplete_input?", {"Encoding::InvalidByteSequenceError"}},
+  {"source_encoding_name", {"Encoding::UndefinedConversionError", "Encoding::InvalidByteSequenceError"}},
+  {"destination_encoding_name", {"Encoding::UndefinedConversionError", "Encoding::InvalidByteSequenceError"}},
+  {"source_encoding", {"Encoding::UndefinedConversionError", "Encoding::InvalidByteSequenceError"}},
+  {"destination_encoding", {"Encoding::UndefinedConversionError", "Encoding::InvalidByteSequenceError"}},
 };
 const char *const *gated_exception_accessor_owners(const char *n) {
   if (!n) return NULL;
@@ -2433,6 +2441,13 @@ const char *const *gated_exception_accessor_owners(const char *n) {
   return NULL;
 }
 int is_gated_exception_accessor(const char *n) { return gated_exception_accessor_owners(n) != NULL; }
+int is_enc_error_reader(const char *n) {
+  static const char *const T[] = { "source_encoding_name", "destination_encoding_name", "source_encoding",
+                                   "destination_encoding", "error_char", "error_bytes", "readagain_bytes",
+                                   "incomplete_input?", NULL };
+  for (int i = 0; n && T[i]; i++) if (sp_streq(n, T[i])) return 1;
+  return 0;
+}
 
 int is_symbol_exception_accessor(const char *n) {
   return bn_has(n, BN_SYMBOL_EXCEPTION_ACCESSOR);

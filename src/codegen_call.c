@@ -6862,6 +6862,14 @@ const char *exc_gated_acc_fn(const char *name) {
     {"errno", "sp_exc_errno_acc"}, {"name", "sp_exc_name_acc"},
     {"error_code", "sp_exc_error_code_acc"}, {"result", "sp_exc_result_acc"},
     {"line", "sp_exc_parse_line_acc"}, {"column", "sp_exc_parse_column_acc"},
+    {"source_encoding_name", "sp_exc_enc_src_name_acc"},
+    {"destination_encoding_name", "sp_exc_enc_dst_name_acc"},
+    {"source_encoding", "sp_exc_enc_src_acc"},
+    {"destination_encoding", "sp_exc_enc_dst_acc"},
+    {"error_char", "sp_exc_enc_char_acc"},
+    {"error_bytes", "sp_exc_enc_bytes_acc"},
+    {"readagain_bytes", "sp_exc_enc_readagain_acc"},
+    {"incomplete_input?", "sp_exc_enc_incomplete_acc"},
     /* LoadError#path: the feature of a require that loaded nothing, and
        nil for a LoadError raised by hand, as in CRuby */
     {"path", "sp_exc_path_acc"},

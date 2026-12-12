@@ -1102,6 +1102,18 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
     {"name", "NameError"}, {"errno", "SystemCallError"}, {"result", "StopIteration"},
     {"error_code", "Socket::ResolutionError"},
     {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
+    {"error_char", "Encoding::UndefinedConversionError"},
+    {"error_bytes", "Encoding::InvalidByteSequenceError"},
+    {"readagain_bytes", "Encoding::InvalidByteSequenceError"},
+    {"incomplete_input?", "Encoding::InvalidByteSequenceError"},
+    {"source_encoding_name", "Encoding::UndefinedConversionError"},
+    {"source_encoding_name", "Encoding::InvalidByteSequenceError"},
+    {"destination_encoding_name", "Encoding::UndefinedConversionError"},
+    {"destination_encoding_name", "Encoding::InvalidByteSequenceError"},
+    {"source_encoding", "Encoding::UndefinedConversionError"},
+    {"source_encoding", "Encoding::InvalidByteSequenceError"},
+    {"destination_encoding", "Encoding::UndefinedConversionError"},
+    {"destination_encoding", "Encoding::InvalidByteSequenceError"},
   };
   for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++)
     if (!strcmp(acc, OWN[i][0]) && sp_exc_cls_matches(c, OWN[i][1])) return 1;

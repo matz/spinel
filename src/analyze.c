@@ -47894,6 +47894,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_reopen_named_superclass(c); /* class Rational < Numeric -> class Rational */
   desugar_builtin_reopen_self_class(c);  /* self.class in a reopened Hash -> Hash */
   AN_STEP_V("desugar_time_singleton_bare_ctor", desugar_time_singleton_bare_ctor(c));   /* bare `at` in a Time class method -> Time.at */
+  AN_STEP_V("desugar_self_extend_stmts", desugar_self_extend_stmts(c));   /* `self.extend M` in a class or module body -> extend M */
   AN_STEP_V("desugar_instance_method_mixins", desugar_instance_method_mixins(c));   /* `include M` in a class's instance method -> self.include M */
   desugar_builtin_method_defined_conds(c);  /* unless String.method_defined?(:m) -> unless true */
   AN_STEP_V("desugar_builtin_reopen_self_cmethods", desugar_builtin_reopen_self_cmethods(c)); /* self.sqrt in an Integer class method -> Integer.sqrt */

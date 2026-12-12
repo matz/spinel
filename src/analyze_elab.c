@@ -11265,6 +11265,7 @@ static int lr_hist_unsure_version(const LrHist *h) {
   return 0;
 }
 static int lr_singleton_mixed(const LoadRecord *r);
+static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name);
 /* Is the late bit asked of history h of x's name, one of nh histories
    that hold a version (lr_late_make)? */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) {
@@ -11284,9 +11285,14 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh) 
   /* (on the instance side, a presence reader of the name, a respond_to?, defined? or method_defined? the plan's
      presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
      (refl_fixed) or make a Method keep it off) */
-  int table_read = cside ? lr_refl_has(r->refl, r->nrefl, x->name)
+  /* (a class side's: a reader that reports the class side, not a method_defined? of the instance side's) */
+  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name)
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name);
-  if (!extent && !beside &&
+  /* (none on a reopened builtin's class side whose own singleton method answers the name ahead of the def,
+     lr_builtin_singleton_ends: a reader finds the name there before the def as after it, so its answer and the
+     calls' agree whichever method the calls run, and a call before the def takes the builtin's) */
+  int held_builtin = cside && lr_builtin_singleton_ends(c, h->a, 1, x->name);
+  if (!extent && !beside && !held_builtin &&
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || (r->refl_sg_any && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside) ||
        (!cside && lr_refl_has(r->refl_capt, r->nrefl_capt, x->name)))) return 0;
   /* (whatever a builtin's method of the name: the else arm's kind asks the
@@ -13211,6 +13217,17 @@ static int lr_sg_tail_m(Compiler *c, int cls, const char *name, int mod, LoadPoi
   return ELAB_NO;
 }
 
+/* is cls the program's reopening of the core class or module of that name? */
+static int lr_core_reopening(Compiler *c, int cls) {
+  int slot = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
+  return slot >= 0 && comp_core_class(c, slot) == cls;
+}
+/* Does the builtin's own singleton method `name` end a singleton chain at cls, the program's reopening of the builtin
+   (side sg)? CRuby's lookup finds it ahead of the singleton's tail, Module's, Object's and main's methods: `Kernel.format`
+   reaches no top-level def format, whatever the program defines there. */
+static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *name) {
+  return sg && name && lr_core_reopening(c, cls) && builtin_singleton(c->classes[cls].name, name, BSG_CHAIN).owner;
+}
 /* The search of `name` (or, with name NULL, of module `mod`) along cls's
    ancestors at p (lr_search_one for each), then its superclass; for a
    singleton, the superclass's singleton, and where that chain ends the
@@ -13232,6 +13249,7 @@ static int lr_search_found_m(Compiler *c, int cls, int sg, const char *name, int
     if (cls == LR_MAIN && oc >= 0 && !obj_seen &&
         (o = lr_search_one_m(c, oc, sg, name, mod, p, late, vis, out, depth, &unsure, LR_SHADOW, memo)) != ELAB_NO) break;
     if ((o = lr_search_one_m(c, cls, sg, name, mod, p, late, vis, out, depth, &unsure, 0, memo)) != ELAB_NO) break;
+    if (lr_builtin_singleton_ends(c, cls, sg, name)) break;
     /* main's top level ends the chain of a class that reaches Object by no superclass: the modules Object includes
        follow it (a search that starts at main asks main's own) */
     if (cls == LR_MAIN && oc >= 0 && !obj_seen) {
@@ -13361,6 +13379,8 @@ typedef struct LrWalker {
   int (*skip)(void *ud, int cls, const LrMixin *m);   /* a mixin to leave out of the walk (NULL: none) */
   int (*phase)(void *ud);   /* optional walk phase (0 or 1) keyed beside mod in seen (NULL: single phase) */
   int object_step;   /* with no core: a superclass step into main's table is Object's step (lr_walk_object), not main's own alone */
+  int builtin_sg;    /* builtin ends only a singleton's chain: a mixin's module, walked as an instance chain, never asks
+                        it, so a chain's cached entries serve where a reopened builtin module is among them */
   const char *name;  /* own does nothing for an owner with no history of name: the walk passes over such owners
                         (lr_chain_holders, lr_mixin_quiet); NULL: every owner is asked */
 } LrWalker;
@@ -13405,7 +13425,7 @@ static int lr_walk_one_m(Compiler *c, const LrWalker *w, void *ud, int cls, int 
   if (depth > lr_chain_bound(c) || !lr_class(c->lrec, cls)) return -1;
   if (!w->skip) {
     const LrChain *ch = lr_chain_get(c, cls, sg);
-    if (ch && !(w->builtin && ch->has_core_mod)) {
+    if (ch && !(w->builtin && !w->builtin_sg && ch->has_core_mod)) {
       int seen0 = seen ? seen->n : 0;
       /* (with a name, the owners that hold it and every builtin module, whose step reads more: lr_chain_holders) */
       int hold[64], nh = w->name ? lr_chain_holders(c, ch, w->name, hold, 64, 1) : -1;
@@ -13554,10 +13574,15 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   v->n = -1;
   return LR_W_STOP;
 }
+/* (the versions end at a reopened builtin's own singleton method of the name: lr_builtin_singleton_ends) */
+static int lr_vv_builtin(void *ud, int cls, int sg) {
+  LrVers_ *v = ud;
+  return lr_builtin_singleton_ends(v->c, cls, sg, v->name) ? LR_W_STOP : 0;
+}
 static int lr_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LrVers_ v = { c, name, out, 0, cap, 0 };
   /* (a blank slate's chain reaches no Object: main's own alone, as it was) */
-  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .tail_end = lr_sg_tail_end(name),
+  LrWalker w = { .own = lr_vv_own, .mixin = lr_vv_mixin, .builtin = lr_vv_builtin, .builtin_sg = 1, .tail_end = lr_sg_tail_end(name),
                  .object_step = sg || cls < 0 || !class_is_blank_slate(c, cls), .name = name };
   /* (main's top level and Object's reopening are one table, with the
      includes of both behind it: Object's step, asked of either) */
@@ -14742,7 +14767,10 @@ static int lr_chain_on(Compiler *c, int cls, int sg, const struct LrAncK *e, int
    history nothing removes or undefines one from (a module function's
    copy is such a def of the singleton's)? A mixin behind cls's own
    methods (any but a prepend on that side of cls itself) then changes
-   nothing a call on cls finds by the name. */
+   nothing a call on cls finds by the name, nor one whose statement runs
+   once the own history holds one (lr_mix_behind_own): `M.f` ahead of
+   `module M; module_function def f` keeps the copy's late answer with an
+   `include M` after it. */
 static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
   ElabVersion vs[16];
   int n = cls >= 0 ? elab_history_versions(c, cls, sg, name, vs, 16) : -1, held = 0;
@@ -14754,8 +14782,9 @@ static int lr_own_holds_from(Compiler *c, int cls, int sg, const char *name, Loa
   }
   return held;
 }
-static int lr_mix_behind_own(int held, int k, int cls, int sg, const LrMixin *m) {
-  return held && !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND));
+static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
+  return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
+         (held || lr_own_holds_from(c, cls, sg, name, elab_point_of(c, m->node)));
 }
 /* Does cls's chain (its singleton's when sg) change for `name` strictly
    between p0 and p1: a module that has or may have the name mixed into a
@@ -14775,7 +14804,7 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, p1)) continue;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
-      if (lr_mix_behind_own(held, k, cls, sg, m)) continue;
+      if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_inside(c, m->node, p0, p1) &&
           (lr_mixin_class(c, m) < 0 || lr_search(c, m->mod, 0, name, -1, p1, 1, 0, NULL, 0) != ELAB_NO)) return 1;
     }
@@ -14803,7 +14832,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     if (lr_opaque_defines_name(c, k, name)) return 0;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
-      if (lr_mix_behind_own(held, k, cls, sg, m)) continue;
+      if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
@@ -26305,11 +26334,6 @@ static int lr_sup_object(LrSup *s) {
   }
   if (vo) at = o;
   return (vm || vo) && lr_sup_take(s, at, 0, vm ? vm : vo);
-}
-/* is cls the program's reopening of the core class or module of that name? */
-static int lr_core_reopening(Compiler *c, int cls) {
-  int slot = cls >= 0 && cls < c->nclasses ? c->classes[cls].core_slot : -1;
-  return slot >= 0 && comp_core_class(c, slot) == cls;
 }
 /* The `super` query is a visitor of the record's chain walk (lr_walk): it reads nothing before the def asking
    (s->seen) and answers at the first owner after it. */

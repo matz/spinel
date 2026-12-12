@@ -13317,7 +13317,7 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
                text_diverges(txt) ||
                /* or a value that never comes (`(c and return 9; throw :t)`):
                   a throw's C value is a boxed nil the slot may not take */
-               cplan_kernel_diverges(c, node, g_ie_class_id, g_emitting_class_id);
+               cplan_diverges(c, node, g_ie_class_id, g_emitting_class_id);
   if (boxed && !raises) emit_unbox_text(c, g_ret_type, tmp.p ? full : "sp_box_nil()", b);
   else if (sp_streq(txt, "sp_box_nil()")) emit_ret_nil(c, g_ret_type, b);
   /* The unresolved-call gate's sp_raise_nomethod(...) is a side-effecting poly
@@ -22755,7 +22755,7 @@ int stmts_diverge(Compiler *c, int stmts) {
   if (lk == NK_NONE) return 0;
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
-  return cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
+  return cplan_diverges(c, last, g_ie_class_id, g_emitting_class_id);
 }
 
 /* Every arm of a `case` leaves the function, so the case yields no value.
@@ -22864,7 +22864,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      too) has no value to return; emit as a plain statement (throw unwinds to
      its catch, so it never falls through with a value; #3087). A resolved user
      method with that name can return normally (cplan_kernel_diverges). */
-  if (cplan_kernel_diverges(c, id, g_ie_class_id, g_emitting_class_id)) {
+  if (cplan_diverges(c, id, g_ie_class_id, g_emitting_class_id)) {
     emit_stmt_inner(c, id, b, indent);
     return;
   }

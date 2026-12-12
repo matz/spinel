@@ -1003,9 +1003,10 @@ void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int 
    to elab_call_meet), into out[0..cap): elab_method_span's answer, or
    ELAB_SPAN_NO_WINDOW for a call with no window. elab_call_meet asks it
    after its answer at the point (elab_method_at). The call plan asks it
-   itself in three places: cplan_window_version, which has no answer at the
-   point, and user_new_at and capture_live_at, whose answer there is
-   elab_call_method's, not elab_method_at's. */
+   itself where it needs no answer at the point (cplan_window_version and
+   the absence tests beside it: a hook, an initialize, a class method a
+   call makes) or where its answer there is elab_call_method's, not
+   elab_method_at's (capture_live_at). */
 enum { ELAB_SPAN_NO_WINDOW = -3 };
 int elab_call_span(Compiler *c, int id, int cls, const char *name, int sg, int open, ElabWindow *w, const LrDef **out, int cap);
 /* does the program reach the version made at def node `def` on cls's

@@ -6096,7 +6096,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        is a boxed nil, which a typed `dest` does not take. */
     int is_cf = (tk == NK_NextNode || tk == NK_BreakNode ||
                  tk == NK_ReturnNode || tk == NK_RedoNode) ||
-                cplan_kernel_diverges(c, tail, g_ie_class_id, g_emitting_class_id);
+                cplan_diverges(c, tail, g_ie_class_id, g_emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
       /* Emit the value into its own buffer so the tail's own preludes (e.g. a

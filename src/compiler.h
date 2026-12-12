@@ -2554,6 +2554,9 @@ int    comp_class_self_inst_mi(Compiler *c, int call, int class_id, const char *
    comp_name_is_private_helper: every scope of the name is one, for a list
    that knows no receiver. */
 int    comp_scope_is_private_helper(Compiler *c, int si);
+/* Is scope si a method the builtins/ prelude defines (its def stamped node_bi): the builtin's own
+   implementation, which a call that reaches it answers as that builtin does. See analyze_util.c. */
+int    comp_scope_is_prelude(Compiler *c, int si);
 int    comp_method_is_private_helper(Compiler *c, int cid, const char *m);
 int    comp_name_is_private_helper(Compiler *c, const char *m);
 /* Does no Ruby method answer to `m`, though a scope has the name: a

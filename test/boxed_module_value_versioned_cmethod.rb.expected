@@ -1,0 +1,9 @@
+NoMethodError
+NoMethodError
+[:mf, [4]]
+[[:mf, [5]], 7]
+8
+[[:mf, [1]], [:mf, [2]]]
+[:mf, [8]]
+NoMethodError
+[:mf, [1]]

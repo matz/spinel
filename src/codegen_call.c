@@ -2467,11 +2467,15 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && repr_opt_producer(c, id))) return;
   pr->got = got;
+  /* the call answers in that type, which its arm boxes into the slot: an
+     emitter that fits its answer to the call's own form (a program's Object
+     method, emit_root_reopen_call; Module#name/to_s/inspect, which
+     cls_reader_box_open boxes where cls_reader_is_boxed reads the call
+     poly) read the slot's boxed form and boxed it a second time (as
+     bi_default_probe's answer type) */
+  int vw = view_push(c, id, got);
   emit_call(c, id, nb);
-  /* cls_reader_box_open boxes Module#name/to_s/inspect into sp_RbVal when
-     cls_reader_is_boxed(c, id) (and not a handle), even when the inferred type
-     under the TY_CLASS face narrowed `got` to TY_STRING. */
-  if (pr->ret == TY_POLY && cls_reader_is_boxed(c, id)) pr->got = TY_POLY;
+  view_pop(c, vw);
 }
 /* Is a Class value's answer, as the emitter wrote it, one that raises or
    can raise NoMethodError: a raise, or the Class emitter's own

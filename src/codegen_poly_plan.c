@@ -33,6 +33,15 @@ static int poly_name_in(const char *const *tbl, size_t n, const char *s) {
 #define POLY_NAME_FIND(tbl, s) poly_name_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
 #define POLY_NAME_IN(tbl, s)   poly_name_in((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
 
+/* The class an arm's receiver is cast to where it calls proc form `pf`:
+   the clone's own where it is an ancestor's (a subclass's version entry,
+   which has no clone, runs its ancestor's: comp_scope_pf_clone), else
+   defcls */
+static int poly_arm_clone_class(Compiler *c, int defcls, int pf) {
+  int pc = pf >= 0 ? c->scopes[pf].class_id : -1;
+  return pc >= 0 && defcls >= 0 && pc != defcls && is_descendant(c, defcls, pc) ? pc : defcls;
+}
+
 /* Format the receiver expression for a poly user-class arm calling method `mi`
    defined on `defcls` with boxed receiver temp `_t<tv>`:
    - `call_self` is passed as the first C argument to the callee.
@@ -545,9 +554,10 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     Buf dpre; memset(&dpre, 0, sizeof dpre);   /* defaults held ahead of the call */
     char _dself[320], selfpbuf[320];
     const char *_dderef = NULL;
-    poly_arm_format_self(c, id, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
     /* a yielding candidate is called through its proc-form clone (#3399) */
     int pfi9 = scope_proc_form_of(c, mi);
+    defcls = poly_arm_clone_class(c, defcls, pfi9);
+    poly_arm_format_self(c, id, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
     buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[pfi9 >= 0 ? pfi9 : mi]), _dself);
     /* a default reading an earlier parameter (Thor's `say(message = "", color =
        nil, force_new_line = (message.to_s !~ ...))`) reads it through a local
@@ -879,6 +889,7 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
      was silently truncated to `..._t2.v` and the build stopped. */
   char self_arg[320], default_self[340];  /* stack-local: nested inlines each need their own receiver buffer */
   const char *deref = NULL;
+  defcls = poly_arm_clone_class(c, defcls, proc);
   poly_arm_format_self(c, id, defcls, mi, tv, self_arg, sizeof self_arg, default_self, sizeof default_self, &deref);
   buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[target]), self_arg);
   /* the defaults below read ivars off this receiver, whatever the

@@ -1,0 +1,9 @@
+nil | TypeError: can't convert Symbol into Complex
+nil | TypeError: can't convert Array into Complex
+nil | TypeError: can't convert Object into Complex
+nil | ArgumentError: invalid value for convert(): "zz"
+ZeroDivisionError: divided by 0 | ZeroDivisionError: divided by 0
+(1+2i) | (1+2i)
+(3+0i) | (3+0i)
+(2.5+0i) | (2.5+0i)
+nil | TypeError: can't convert nil into Complex

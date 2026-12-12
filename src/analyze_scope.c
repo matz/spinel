@@ -4144,8 +4144,14 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
                                Scope *owner_scope, int use, int *out_ci) {
   const NodeTable *nt = c->nt;
   int write = -1, ci = -1, count = 0;
+  /* $_ is a method frame's own (desugar_lastline_frame_local): a write in
+     another frame is another variable's, and a `def $_.m` at the top level
+     and one in a method each trace their own frame's one `new` */
+  int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
+  int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
   for (int w = 0; w < nt->count; w++) {
     NodeKind k = nt_kind(nt, w);
+    if (ll_par && sg_var_write_kind(bk, k) && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
     if (bk == SG_CONST) { if (k != NK_ConstantWriteNode) continue; }
     else if (bk == SG_IVAR && k == NK_CallNode) {
       if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
@@ -4165,6 +4171,7 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
     count++;
     write = w;
   }
+  free(ll_par);
   if (count != 1) return -1;
   if (bk == SG_LOCAL && nt_kind(nt, write) != NK_LocalVariableWriteNode) return -1;
   if (bk == SG_IVAR && nt_kind(nt, write) != NK_InstanceVariableWriteNode) return -1;
@@ -16940,9 +16947,10 @@ int infer_ivar_types(Compiler *c) {
           only = family;
         }
         /* ...but a value no family's slot can hold as it is typed (a String
-           into a member set to Integers elsewhere) widens each, which ty_unify
-           only boxes: its dispatch arm was dropped, and the write raised
-           NoMethodError */
+           into a member set to Integers elsewhere, a Hash into one set to an
+           Array) widens each, which ty_unify only boxes: the receiver may be
+           any of them, and the write was dropped from its dispatch arm or
+           stored uncast */
         if (only == -2) {
           for (int ci2 = 0; ci2 < c->nclasses; ci2++) {
             ClassInfo *candidate = &c->classes[ci2];
@@ -16953,15 +16961,11 @@ int infer_ivar_types(Compiler *c) {
             if (iv < 0 || class_ivar_pinned(candidate, ivname) || candidate->ivar_types[iv] == TY_UNKNOWN) continue;
             TyKind cur = candidate->ivar_types[iv];
             TyKind merged = ty_unify(cur, empty_container_write(c, argv[0], vt, cur));
-            int str_v = ty_is_string(vt), str_c = ty_is_string(cur);
-            int scal_v = ty_is_numeric(vt) || vt == TY_BOOL || vt == TY_SYMBOL;
-            int scal_c = ty_is_numeric(cur) || cur == TY_BOOL || cur == TY_SYMBOL;
-            /* (only a String against a scalar, or one scalar kind against
-               another -- a Float into a member set to Integers elsewhere --:
-               other kinds keep their slots, as the distinct families do) */
-            if (merged == TY_POLY && ((str_v && scal_c) || (scal_v && str_c) || (scal_v && scal_c && vt != cur))) {
-              ivar_set_type(candidate, iv, merged); changed = 1;
-            }
+            /* (an Array into an Array member, a Hash into a Hash one, keeps
+               its slot: an element of another kind widens the container
+               where it is stored, not the member to a box) */
+            int same_box = (ty_is_array(vt) && ty_is_array(cur)) || (ty_is_hash(vt) && ty_is_hash(cur));
+            if (merged == TY_POLY && cur != TY_POLY && !same_box) { ivar_set_type(candidate, iv, merged); changed = 1; }
           }
           continue;
         }

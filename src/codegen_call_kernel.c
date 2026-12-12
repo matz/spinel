@@ -237,6 +237,9 @@ static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
   }
   /* (a public_send is held to the function's visibility: Kernel's are private) */
   if (nt_str(nt, id, "vis_enforce")) return 0;
+  /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
+     other branch, dsend_kernel_else, desugar_dynamic_send) */
+  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
   NodeKind rk = nt_kind(nt, recv);
   /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
      defines the name: the plan's answer) */
@@ -279,6 +282,30 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       }
       ac--;   /* the rest of this arm counts positionals only */
     }
+  }
+  /* A splat that reaches the function whole: the arm of a send whose receiver may also be a class with a method of
+     the name taking a rest, which keeps the splat for that method (expand_static_splat_args leaves it), so Kernel's
+     arm had the Array as its one argument. The count is the run time's, each element an argument. */
+  if (!kconv_noraise && ac == 1 && av && nt_kind(nt, av[0]) == NK_SplatNode && (op == KCONV_INTEGER || op == KCONV_FLOAT)) {
+    int ta = ++g_tmp;
+    Repr kr = repr_of(c, id);
+    buf_printf(b, "({ sp_PolyArray *_ka%d = ", ta); emit_expr(c, av[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_ka%d); sp_arity_check(_ka%d->len, 1, %d, NULL); ", ta, ta, op == KCONV_INTEGER ? 2 : 1);
+    if (op == KCONV_INTEGER) {
+      const char *fn = kr.big ? "sp_poly_Integer_big" : kr.kind == RK_BOXED ? "sp_kernel_Integer_val" : "sp_poly_Integer_ex";
+      int ko = !kr.big && kr.kind != RK_BOXED && kr.as_ty == TY_INT;
+      /* (the value read first and held: the base's #to_int runs after it, as CRuby reads its arguments in order,
+         and may change the Array) */
+      buf_printf(b, "sp_RbVal _kv%d = sp_PolyArray_get(_ka%d, 0); SP_GC_ROOT_RBVAL(_kv%d); "
+                    "sp_int _kb%d = _ka%d->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(_ka%d, 1)) : 0; ",
+                 ta, ta, ta, ta, ta, ta);
+      buf_printf(b, "%s%s(_kv%d, _kb%d, 1)%s; })", ko ? "sp_oint_arg(" : "", fn, ta, ta, ko ? ")" : "");
+    }
+    else {
+      int fb = kr.kind == RK_BOXED;
+      buf_printf(b, "%ssp_poly_Float(sp_PolyArray_get(_ka%d, 0))%s; })", fb ? "sp_box_float(" : "", ta, fb ? ")" : "");
+    }
+    return 1;
   }
   switch (op) {
   case KCONV_INTEGER:
@@ -1613,9 +1640,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     emit_block_lead(c, body, bn - 1, g_pre, g_indent + 1);
     if (bn > 0) {
       int last = bb[bn - 1];
-      const char *lnm = nt_kind(nt, last) == NK_CallNode ? nt_str(nt, last, "name") : NULL;
-      int last_throw = (lnm && is_throw_name(lnm) && nt_ref(nt, last, "receiver") < 0 &&
-                        cplan_user_fresh(c, last).mi < 0);
+      int last_throw = cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
       Repr lr = repr_of(c, last);
       TyKind lt = lr.as_ty;
       /* TY_NIL includes a tail `loop { throw ... }` (a break-less loop
@@ -1667,7 +1692,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
     }
     else {
       buf_printf(g_pre, "_t%d = ", t);
-      emit_unbox_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
+      emit_unbox_nilable_text(c, bt, "sp_catch_val[sp_catch_top]", g_pre);
       buf_puts(g_pre, ";\n");
     }
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

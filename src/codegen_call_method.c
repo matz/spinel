@@ -1065,12 +1065,13 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* UnboundMethod#bind(obj): the same target with obj as self. */
-static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2) {
+static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2, int cap) {
   const NodeTable *nt = c->nt;
   int recv = x->recv;
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
-  int mn2 = method_recv_node(c, recv);
+  /* (cap: the capture that made the UnboundMethod, where recv names none, emit_bind_held) */
+  int mn2 = cap >= 0 ? cap : method_recv_node(c, recv);
   if (t2 < 0) return 0;
   TyKind ot = repr_as_ty(c, argv[0]);
   if (bind_owner_mismatch(c, t2, argv[0], ot)) {
@@ -1316,7 +1317,7 @@ static void emit_held_method_open(Compiler *c, int recv, int tr, const char *rea
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   CallPlan plan = cplan_method_call(c, x->id);
   int mi = plan.mi;
-  if (plan.dispatch != CP_SWITCH) return emit_method_bind_target(c, x, b, mi);
+  if (plan.dispatch != CP_SWITCH) return emit_method_bind_target(c, x, b, mi, -1);
   size_t start = b->len;
   int argc, to[2 * (VER_MAX_ARMS + 1)], n = cplan_method_held(c, mi, plan.method_node, to);
   const int *argv = call_args(c->nt, x->id, &argc);
@@ -1328,7 +1329,7 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
   vr = view_bind_temp(argv[0], rr);
   for (int i = 0; i < n; i++) {
     if (i < n - 1) buf_printf(b, "_t%d->fn == (sp_int)(uintptr_t)&%s ? ", tr, mc_method(c, &c->scopes[to[i]]));
-    if (!emit_method_bind_target(c, x, b, to[i])) {
+    if (!emit_method_bind_target(c, x, b, to[i], -1)) {
       if (vr >= 0) view_unbind(vr);
       buf_erase(b, start, b->len - start);
       return 0;
@@ -3185,8 +3186,42 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
   return 1;
 }
 
+/* `u.bind(obj)` on a boxed receiver (an UnboundMethod read out of a container): a value that is no UnboundMethod
+   has no bind (CRuby's NoMethodError); else the method it holds, told by its function among those the program's
+   captures take (bind_call_held_targets), binds obj as a typed `bind` of that capture does (emit_method_bind_target:
+   obj checked against its owner, the Method's call ABI stamped), one that takes a block by its proc form. A
+   Method whose function is none of them raises NotImplementedError. 0, emitting nothing, for a receiver that is
+   not boxed. */
+static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
+  if (recv < 0 || argc != 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
+      an_user_defines_method(c, "bind")) return 0;
+  int ts[64], caps[64], n = bind_call_held_targets(c, ts, caps, 64);
+  if (!n) return 0;
+  int tu = ++g_tmp, tr = ++g_tmp;
+  size_t start = b->len;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tu);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
+                "((sp_BoundMethod *)_t%d.v.p)->unbound)) sp_raise_nomethod(sp_nomethod_msg(\"bind\", _t%d)); "
+                "sp_BoundMethod *_t%d = NULL; ", tu, tu, tu, tu, tu, tu, tr);
+  BopCtx x = {0}; x.id = id; x.recv = recv;
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) _t%d = ", tu, mc_method(c, &c->scopes[ts[i]]), tr);
+    if (!emit_method_bind_target(c, &x, b, ts[i], caps[i])) { buf_erase(b, start, b->len - start); return 0; }
+    buf_puts(b, ";\nelse ");
+  }
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
+  if (repr_of(c, id).kind == RK_BOXED) {
+    char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
+    emit_boxed_text(c, TY_METHOD, tt, b);
+  } else buf_printf(b, "_t%d", tr);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, int capture, const char *captured_name) {
   if (capture < 0 && emit_boxed_class_instance_method(c, id, name, recv, b)) return 1;
+  if (capture < 0 && sp_streq(name, "bind") && emit_bind_held(c, id, recv, argv, argc, b)) return 1;
   MethodObjOp mop = lookup_method_obj_op(name);
   /* Klass.instance_method(:sym) -> the unbound object (emit_unbound_capture) */
   if (mop == MOBJ_OP_INSTANCE_METHOD && method_sym_arg(c, id) != NULL) {

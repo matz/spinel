@@ -18,6 +18,11 @@ SP_NORETURN SP_COLD void sp_raise_hash_nil_value(void) {
   for (;;) {}
 }
 
+SP_NORETURN SP_COLD void sp_raise_hash_iter_add(void) {
+  sp_raise_cls("RuntimeError", "can't add a new key into hash during iteration");
+  for (;;) {}
+}
+
 /* Open-addressing backward-shift condition on delete: entry at `j` whose
    natural bucket is `nj` must shift back into the vacated slot `idx` when
    `idx` lies cyclically in `[nj, j)`. */
@@ -345,6 +350,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       idx = (idx + 1) & h->mask; \
     } \
+    sp_hash_iter_check_add(h); \
     SP_HK_##KK##_OWN_KEY(h, k); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
@@ -368,6 +374,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       idx = (idx + 1) & h->mask; \
     } \
+    sp_hash_iter_check_add(h); \
     SP_HK_##KK##_OWN_KEY(h, k); \
     if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
@@ -547,6 +554,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         di = (di + 1) & dst->mask; \
       } \
       if (!found) { \
+        sp_hash_iter_check_add(dst); \
         if (SP_UNLIKELY(isnil) && !dst->vnil) dst->vnil = sp_nilbits_new(dst, dst->cap); \
         SP_HK_##KK##_MARK_OCC(dst, di); \
         dst->keys[di] = k; \
@@ -593,6 +601,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         di = (di + 1) & dst->mask; \
       } \
       if (!found) { \
+        sp_hash_iter_check_add(dst); \
         if (SP_UNLIKELY(dst->len >= (dst->cap >> 1))) { \
           T##_grow(dst); \
           di = (sp_int)(hv & (uint64_t)dst->mask); \
@@ -939,6 +948,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
       } \
       idx = (idx + 1) & h->mask; \
     } \
+    sp_hash_iter_check_add(h); \
     SP_HK_##KK##_OWN_KEY(h, k); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
@@ -1049,6 +1059,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         di = (di + 1) & dst->mask; \
       } \
       if (!found) { \
+        sp_hash_iter_check_add(dst); \
         SP_HK_##KK##_MARK_OCC(dst, di); \
         dst->keys[di] = k; \
         dst->vals[di] = v; \
@@ -1077,6 +1088,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
         di = (di + 1) & dst->mask; \
       } \
       if (!found) { \
+        sp_hash_iter_check_add(dst); \
         if (SP_UNLIKELY(dst->len >= (dst->cap >> 1))) { \
           T##_grow(dst); \
           di = (sp_int)(hv & (uint64_t)dst->mask); \

@@ -13,8 +13,9 @@ defs="-DSP_NO_SLAB -DSP_NO_GC_PHASES"
 dir=build/mcu
 rm -rf $dir && mkdir -p $dir || exit 2
 # shellcheck disable=SC2086
-if ! printf '%s\n' $members | xargs -P"$jobs" -I{} \
-     sh -c "$cc -c $copt $defs -Wno-all -Werror=implicit-function-declaration -Werror=return-type -Werror=incompatible-pointer-types -Werror=int-conversion -Ilib lib/{}.c -o $dir/{}.o || exit 255"; then
+# (each member is passed as $1, not spliced in by -I: BSD xargs refuses an -I command over 255 bytes)
+if ! printf '%s\n' $members | xargs -P"$jobs" -n1 \
+     sh -c "$cc -c $copt $defs -Wno-all -Werror=implicit-function-declaration -Werror=return-type -Werror=incompatible-pointer-types -Werror=int-conversion -Ilib lib/\$1.c -o $dir/\$1.o || exit 255" sh; then
   echo "mcu-defines-check: the runtime does not compile under $defs"; exit 1
 fi
 prog=test/mcu/alloc_churn.rb

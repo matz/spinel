@@ -161,10 +161,7 @@ int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
 void emit_native_assign_read(Compiler *c, int id, const char *href, Buf *b);
 int writers_change_param(Compiler *c, int id);
-/* Is an object's ivar set: 0 always, 1 when not nil, 2 cannot tell, 3 explicit flag (codegen_util.c) */
-int ivar_set_kind(Compiler *c, int cid, const char *ivn);
-/* ... and whether the family keeps the rank of each ivar's first assignment in place of the flag (codegen_util.c) */
-int ivar_ranked(Compiler *c, int cid);
+/* ivar_set_kind and ivar_order, the analysis's answers read here, are declared in compiler.h */
 int *ivar_listing_order_new(Compiler *c, int cid, int *n); /* malloc'd; the caller frees */
 void emit_ivar_order_open(Compiler *c, int cid, const char *obj, Buf *b);
 void emit_ivar_order_close(Buf *b);
@@ -382,7 +379,7 @@ typedef struct {
   int         oint;
 } CgResultState;
 
-typedef struct {
+typedef struct CgLoopState {
   int         exc_base;
   int         rescue_base;
   int         ensure_base;
@@ -399,6 +396,10 @@ typedef struct {
   int         brk_exc_base;
   int         brk_rescue_base;
   int         brk_skip_id;
+  /* while a break wrapper emits its call: the call, and the loop state
+     around it, which a break in the call's receiver or arguments takes */
+  int         brk_call;
+  const struct CgLoopState *brk_outer;
   int         enum_item_empty_tmp;
 } CgLoopState;
 
@@ -1047,7 +1048,6 @@ extern CgRedoState g_redo;
 #define g_redo_pending (g_redo.pending)
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
-int subtree_owns_redo(const NodeTable *nt, int body, int redo);
 int block_of_body(Compiler *c, int body);
 int block_param_rebind_len(const NodeTable *nt, int body);
 
@@ -1147,6 +1147,8 @@ const char *proc_ret_slot(void);
    at statement boundaries so a C compile error is reported against the
    original Ruby source line. Set once by codegen_program. */
 extern int g_line_map;
+/* the directives the line map wrote or would have written (codegen_stmt.c) */
+extern unsigned long g_lm_moves;
 void emit_current_line_directive(Compiler *c, Buf *b);
 extern int g_debug;
 extern int g_check_stores;
@@ -1424,7 +1426,6 @@ const char *rename_local(const char *nm);
 
 void emit_expr(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
-int subtree_has_loop_break(Compiler *c, int root);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
@@ -1596,9 +1597,6 @@ void emit_range_step_stride(Compiler *c, int argc, const int *argv, int as_float
 int  emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int  emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch);
-int  subtree_has_own_redo(const NodeTable *nt, int id);
-int  subtree_has_own_next(const NodeTable *nt, int id);
-int  subtree_owns_next(const NodeTable *nt, int body, int next);
 int  next_is_block_value(Compiler *c, int next);
 int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
@@ -1650,6 +1648,9 @@ void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
 /* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
+/* `s[k] op= v`, `s[k] ||= v` or `s[k] &&= v` on a String receiver as an
+   expression (its value the stored or kept slot), 0 for any other */
+int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
@@ -2545,6 +2546,7 @@ int  expr_is_held_ref(Compiler *c, int node);   /* a read of a held object: no r
 /* Reads kept by their existing frame slot across later argument evaluation. */
 int read_of_fixed_param(Compiler *c, int node);
 int read_unbound_in_stmt(Compiler *c, int node);
+int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
@@ -2625,7 +2627,6 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
 void emit_block_value_into(Compiler *c, int block, const char *dest,
                            int want_poly, int indent);
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out);
-int fold_body_has_next(Compiler *c, int node);  /* a `next` of the body's own, not a nested block's */
 int iter_step_needs_frame(Compiler *c, int block);
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep);
 /* Drop a dispatch's builtin-arm reading (g_poly_builtin_arm) for a block
@@ -2903,6 +2904,9 @@ const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
 const struct BuiltinOp *poly_scalar_row(TyKind k, const char *name, int argc, int has_block);   /* analyze_infer.c */
 TyKind reduce_empty_seed_kind(Compiler *c, int id);   /* analyze_infer_recv.c: an empty `[]` reduce seed's Array kind */
 int an_user_defines_method(Compiler *c, const char *name);
+int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
+int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
+int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
 int an_aliases_name(Compiler *c, const char *a, const char *b);
 int an_enum_own_find_index(Compiler *c, int id);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
@@ -2932,6 +2936,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
 int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent);   /* codegen_call.c */
 void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call.c */
 int an_empty_container_kind(Compiler *c, int b);
+int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 TyKind ffi_spec_to_ty(const char *spec);
 TyKind ffi_ret_to_ty(const char *spec);
@@ -3566,7 +3571,8 @@ int cls_value_owns_name(Compiler *c, int id, const char *name);
 int diag_user_defines(Compiler *c, int id, const char *name);
 int recv_user_defines(Compiler *c, const char *name);
 int emit_object_ivar_list(Compiler *c, int recv, int cid, Buf *b);
-void emit_object_ivar_remove(Compiler *c, int id, int recv, TyKind rt, int cid, const char *sym, Buf *b);
+void emit_exc_user_cls_id(const char *p, Buf *b);
+void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, TyKind rt, int cid, const char *sym, Buf *b);
 /* instance_variable_get with a computed name (#8219, codegen_call_recv.c):
    the name as an sp_sym, its NameError check, the read by name over a
    class's ivars, and the whole call on a receiver of a known class */
@@ -3692,7 +3698,6 @@ void emit_yield_proc_call(Compiler *c, int site, TyKind result_ty, Buf *b, int i
 void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_h, Buf *b, int indent, int as_expr);
 int emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
-int subtree_has_own_redo(const NodeTable *nt, int id);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const char *name,
@@ -3930,7 +3935,6 @@ int proc_slot_is_direct(TyKind t);
 int proc_slot_is_ptr(TyKind t);
 int proc_body_has_yield(Compiler *c, int id);
 int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the method's own &blk */
-int proc_body_has_return(Compiler *c, int id);
 int scope_creates_returning_proc(Compiler *c, int si);
 int fiber_body_uses_self(Compiler *c, int id);
 /* Does the visibility check a call of a guarded name writes read self as the caller's class (dedit_caller)? */
@@ -3986,8 +3990,6 @@ void emit_slot_ctype(Compiler *c, const LocalVar *lv, Buf *b);
    the number of bytes the class's iv__nilb has (0: none), one length for
    its whole class family */
 int ivar_has_nilbit(Compiler *c, int cid, int iv);
-int ivs_in_flight(void);
-unsigned ivs_flush_gen(void);
 int ivar_nilbit_index(Compiler *c, int cid, int iv);
 int class_nilbyte_count(Compiler *c, int cid);
 /* the C text of the nil: the `((o)->iv__nilb[k])` test, and the set
@@ -4007,10 +4009,10 @@ void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 #define g_value_discarded (g_cg.fn.value_discarded)
 /* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
-/* can a `next` of this block body (not a nested block's) hand the slot a
-   nil: a bare `next`, `next nil`, a value that can be nil (codegen_call.c) */
-int block_next_may_be_nil(Compiler *c, int id);
-int block_break_may_be_nil(Compiler *c, int id);
+/* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
+   block body hand the slot a nil: a bare one, one of nil, a value that can be
+   nil (codegen_call.c) */
+int block_jump_may_be_nil(Compiler *c, int body, unsigned kind);
 /* Struct.new / Data.new of class ci with call id's arguments: the members,
    and the nil bits of members left nil (codegen_call.c) */
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
@@ -4156,6 +4158,11 @@ extern CgTimesubView g_timesub_view;
 /* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
+/* codegen_call.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
+   site whose region reads the same, its result temp tr declared ret_ctype and its parameters the temps pid,
+   declared the C types pct; 1 when moved (the region is now `T _t<tr> = sp_pd_<name>(...);`), 0 when it stays */
+int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
+                   const char *ret_ctype, const int *pid, const char *const *pct, int np);
 int proc_literal_is_symbol(const NodeTable *nt, int lit);   /* a Symbol's to_proc literal (codegen_call_method.c) */
 int proc_literal_line(const NodeTable *nt, int lit);   /* a Proc literal's #source_location line (codegen_call_method.c) */
 void emit_node_file_as_source(Compiler *c, int node, Buf *b);   /* a Proc literal's #source_location path, as __FILE__ is (codegen_call_method.c) */

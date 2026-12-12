@@ -4835,11 +4835,18 @@ static int sp_names_path(const pm_parser_t *p, const pm_node_t *n, char *buf, si
 }
 
 /* Does `n` hold a `break` that leaves the block it sits in, rather than a
-   loop or a block nested inside it? (block_body_breaks, of a parsed body) */
+   loop or a block nested inside it? (vp_first_jump's VJ_BREAK, of a parsed
+   body: a for's index and collection are outside its body) */
 static bool sp_pm_breaks_visit(const pm_node_t *n, void *data) {
   switch (PM_NODE_TYPE(n)) {
     case PM_BREAK_NODE: *(int *)data = 1; return false;
-    case PM_WHILE_NODE: case PM_UNTIL_NODE: case PM_FOR_NODE: case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+    case PM_FOR_NODE: {
+      const pm_for_node_t *f = (const pm_for_node_t *)n;
+      pm_visit_node(f->index, sp_pm_breaks_visit, data);
+      if (!*(int *)data) pm_visit_node(f->collection, sp_pm_breaks_visit, data);
+      return false;
+    }
+    case PM_WHILE_NODE: case PM_UNTIL_NODE: case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
     case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: return false;
     default: return !*(int *)data;
   }

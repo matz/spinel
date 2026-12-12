@@ -1,4 +1,5 @@
 #include "codegen_internal.h"
+#include <ctype.h>
 
 /* Does class k, or a class below it, hold a slot for ivar nm? A method of
    k runs on a subclass's instance too, whose slot it then reads. */
@@ -877,6 +878,15 @@ int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n
 
 static int fold_int_const_name(Compiler *c, const char *name, long long *out, int depth);
 
+/* a << s for s >= 0, or 0 when the result does not fit in int64. */
+static int fold_int_shl(long long a, long long s, long long *out) {
+  if (a == 0) { *out = 0; return 1; }
+  if (s >= 63) return 0;
+  long long r = (long long)((unsigned long long)a << s);
+  if ((r >> s) != a) return 0;
+  *out = r; return 1;
+}
+
 /* Fold a compile-time integer-constant expression to its value: integer
    literals, references to other int-literal constants, and binary integer
    arithmetic over folded operands (no `/`/`%` -- Ruby floor semantics differ
@@ -911,20 +921,20 @@ static int fold_int_node(Compiler *c, int id, long long *out, int depth) {
     uint8_t ok = 0;
     for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
       if (sp_streq(ops[i].op, nm)) { ok = ops[i].kind; break; }
+    /* A result past int64 is not a folded int: Ruby makes it a Bignum, and
+       the default --int-overflow raises at run time. Bail and let the
+       normal emit do what the mode says instead of folding a wrapped value. */
     switch (ok) {
-    case FI_ADD: *out = a + bb2; return 1;
-    case FI_SUB: *out = a - bb2; return 1;
-    case FI_MUL: *out = a * bb2; return 1;
+    case FI_ADD: return !__builtin_add_overflow(a, bb2, out);
+    case FI_SUB: return !__builtin_sub_overflow(a, bb2, out);
+    case FI_MUL: return !__builtin_mul_overflow(a, bb2, out);
     /* Ruby shifts by a negative count shift the other way; a C shift by a
-       negative (or >= width) count is UB. Fold the direction-flipped and
-       saturated cases explicitly; bail on a large `<<` (Ruby promotes to
-       Bignum -- not representable as a folded int). */
+       negative (or >= width) count is UB. */
     case FI_SHL:
       if (bb2 < 0) { long long s = -bb2; *out = s >= 64 ? (a < 0 ? -1 : 0) : (a >> s); return 1; }
-      if (bb2 >= 64) return 0;
-      *out = a << bb2; return 1;
+      return fold_int_shl(a, bb2, out);
     case FI_SHR:
-      if (bb2 < 0) { long long s = -bb2; if (s >= 64) return 0; *out = a << s; return 1; }
+      if (bb2 < 0) return bb2 > -64 && fold_int_shl(a, -bb2, out);
       *out = bb2 >= 64 ? (a < 0 ? -1 : 0) : (a >> bb2); return 1;
     case FI_AND: *out = a & bb2; return 1;
     case FI_OR:  *out = a | bb2; return 1;
@@ -993,10 +1003,40 @@ void emit_int_divisor(Compiler *c, int node, Buf *b) {
 }
 
 
-/* Kernel's raise never reaches the branch result. Its C form may be void
-   or boxed; the result slot has its own representation. */
-static int node_is_raise(Compiler *c, int nd) {
-  return nd >= 0 && cplan_kernel_raise(c, nd);
+/* Does the value of r end in a jump that leaves (vp_value_jump: `next`,
+   `(n += 1; next)`, `(break 7)`): a rescue modifier's fallback that leaves
+   before x is written in `x = expr rescue fallback`, a conditional's arm
+   that leaves before the conditional answers. The placeholder its
+   expression form ends in is no value of the slot's type. A `next` that is
+   the block's value (`map { |s| Integer(s) rescue next 0 }`,
+   next_is_block_value) is not a jump here: the expression emitter answers
+   it as its value, which is the modifier's or the arm's, and so the
+   block's. Answers the jump, or -1. */
+static int value_jump_away(Compiler *c, int r) {
+  int j = vp_value_jump(c->nt, r);
+  return j >= 0 && !(nt_kind(c->nt, j) == NK_NextNode && next_is_block_value(c, j)) ? j : -1;
+}
+/* The value a jump's expression form ends in (emit_next_expr; the break arm
+   of emit_expr_node): never reached, at the jump's own type, a placeholder
+   for the C type of the expression. */
+static const char *jump_placeholder(Compiler *c, int j) {
+  const NodeTable *nt = c->nt;
+  const char *dv = NULL;
+  if (nt_kind(nt, j) == NK_BreakNode) {
+    TyKind bt = repr_as_ty(c, j);
+    dv = repr_of(c, j).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
+  }
+  else if (nt_kind(nt, j) == NK_NextNode) {
+    int nvc; nt_call_args(nt, j, &nvc);
+    dv = nvc == 0 ? "sp_box_nil()" : default_value_from_compiler(c, repr_as_ty(c, j));
+  }
+  return dv ? dv : "0";
+}
+/* Kernel's raise, throw, exit or abort never reaches the branch result. Its
+   C form may be void or boxed (a throw's is a boxed nil); the result slot has
+   its own representation. */
+static int node_diverges(Compiler *c, int nd) {
+  return nd >= 0 && cplan_kernel_diverges(c, nd, g_ie_class_id, g_emitting_class_id);
 }
 
 /* One arm of a value-position if/unless: box a concrete arm into a poly
@@ -1020,8 +1060,9 @@ static void emit_ternary_arm(Compiler *c, int nd, TyKind res, Buf *b) {
    arm is its oint form, a nil arm its nil */
 static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* The call can start with cause or message setup before the actual raise. */
-  if (node_is_raise(c, nt_paren_single(nt, nd))) {
+  /* The call can start with cause or message setup before the actual raise;
+     a throw or exit is read from the call, not from its text. */
+  if (node_diverges(c, nt_paren_single(nt, nd))) {
     buf_puts(b, "((void)(");
     emit_expr_for_effect(c, nd, b);
     buf_printf(b, "), %s)", res_o && oint_kind(res) ? oint_nil(res) : raise_tail_value_c(c, res));
@@ -1115,14 +1156,19 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        the concrete result type, so coerce the raise to it -- `(raise, default)`
        -- to keep the C ternary's two arms the same type (#2949). The raise may
        come parenthesized (`(u.details)`) or as a call on a raising receiver,
-       `((void)(<raise>), nil)` (`u.a && u.a.b`): both diverge the same way. */
-    if (ab.p && text_diverges(ab.p) &&
-        res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID) {
-      /* (a pointer's NULL takes the slot's type: a bare one is a void *,
-         which makes the ternary's type void * where the other arm's is a
-         struct pointer, and a member read on the value does not compile) */
-      const char *dv = default_value_from_compiler(c, res), *cn = c_type_name(res);
-      if (sp_streq(dv, "NULL") && cn && strchr(cn, '*')) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
+       `((void)(<raise>), nil)` (`u.a && u.a.b`): both diverge the same way.
+       So does an arm that jumps away (value_jump_away: `c ? (break 7) : pr`)
+       where its statement expression ends in a placeholder of another C type
+       than the result's (jump_placeholder: an int beside a pointer). */
+    /* (a pointer's NULL takes the slot's type: a bare one is a void *,
+       which makes the ternary's type void * where the other arm's is a
+       struct pointer, and a member read on the value does not compile) */
+    const char *dv = default_value_from_compiler(c, res), *cn = c_type_name(res);
+    int null_cast = dv && sp_streq(dv, "NULL") && cn && strchr(cn, '*');
+    int jump = value_jump_away(c, nd);
+    if (ab.p && res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID &&
+        (text_diverges(ab.p) || (jump >= 0 && dv && !sp_streq(dv, jump_placeholder(c, jump))))) {
+      if (null_cast) buf_printf(b, "(%s, (%s)NULL)", ab.p, cn);
       else buf_printf(b, "(%s, %s)", ab.p, dv);
     }
     else if (ab.p && repr_as_ty(c, un) == TY_UNKNOWN && !ty_is_untyped(res) &&
@@ -1225,25 +1271,6 @@ void emit_slot_nil_test(Compiler *c, TyKind t, int tmp, int want_nil, Buf *b) {
 static const char *slot_zero(Compiler *c, TyKind t) {
   if (comp_ty_value_obj(c, t)) return raise_tail_value_c(c, t);
   return default_value_from_compiler(c, t);
-}
-
-/* The fallback of `x = expr rescue fallback` ends in a jump (`next`, or
-   `(n += 1; next)`): it leaves before x is written. A `next` that is the
-   block's value (`map { |s| Integer(s) rescue next 0 }`, next_is_block_value)
-   is not a jump here: the expression emitter answers it as its value, which
-   is the modifier's value and so the block's. */
-static int rescue_fallback_jumps(Compiler *c, int r) {
-  const NodeTable *nt = c->nt;
-  while (r >= 0 && (nt_kind(nt, r) == NK_ParenthesesNode || nt_kind(nt, r) == NK_StatementsNode)) {
-    if (nt_kind(nt, r) == NK_ParenthesesNode) { r = nt_ref(nt, r, "body"); continue; }
-    int n = 0; const int *b = nt_arr(nt, r, "body", &n);
-    r = n > 0 ? b[n - 1] : -1;
-  }
-  if (r < 0) return 0;
-  NodeKind k = nt_kind(nt, r);
-  if (k == NK_NextNode) return !next_is_block_value(c, r);
-  return k == NK_BreakNode || k == NK_RedoNode ||
-         k == NK_RetryNode || k == NK_ReturnNode;
 }
 
 /* Is `id` somewhere inside the subtree at `root`? */
@@ -2008,7 +2035,7 @@ static int emit_next_expr(Compiler *c, int id, Buf *b) {
     buf_puts(b, "({\n");
     emit_stmt(c, id, b, g_indent + 1);
     emit_indent(b, g_indent + 1);
-    buf_printf(b, "%s; })", nvc == 0 ? "sp_box_nil()" : default_value_from_compiler(c, repr_as_ty(c, id)));
+    buf_printf(b, "%s; })", jump_placeholder(c, id));
     return 1;
   }
   if (nvc == 1) { emit_expr(c, nv[0], b); return 1; }
@@ -2507,6 +2534,13 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       /* an oint slot boxes with its nil */
       if (slot_is_oint(slv)) buf_printf(b, "%s(%s)", oint_box(slv->type), rb3.p ? rb3.p : "");
       else emit_boxed_text(c, slv->type, rb3.p ? rb3.p : "", b);
+      free(rb3.p);
+      return 1;
+    }
+    if (slv && repr_of_slot(c, slv).handle && rp.kind == RK_BOXED) {
+      Buf rb3; memset(&rb3, 0, sizeof rb3);
+      emit_local_ref(c, id, lrn, &rb3);
+      str_box_handle(b, rb3.p);
       free(rb3.p);
       return 1;
     }
@@ -4697,9 +4731,10 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
     else if (vk == NK_ConstantPathNode && const_path_is_private(c, v)) {
       /* a private constant is not defined to a read through its scope: nil */
     }
-    else if (vk == NK_ConstantPathNode && nt_kind(nt, nt_ref(nt, v, "parent")) == NK_ConstantReadNode &&
-             sp_streq(nt_str(nt, nt_ref(nt, v, "parent"), "name"), "Socket") && sp_feature_required("socket")) {
-      /* Socket's constants are the system's: the run time asks its table */
+    else if (socket_table_path(c, v) && an_const_read_may_raise(c, v)) {
+      /* Socket's constants are the system's: the run time asks its table
+         (for one not every platform defines: an_const_read_may_raise; one
+         every platform defines is "constant" below) */
       buf_printf(b, "(sp_sock_const(\"%s\") >= 0 ? ", nt_str(nt, v, "name"));
       emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
       return 1;
@@ -5049,6 +5084,113 @@ static int lit_table(Compiler *c, int id, int is_hash) {
   return lt;
 }
 
+enum { LC_NONE, LC_INT, LC_FLT, LC_SYM, LC_ADDR, LC_STR_B, LC_BOXED };
+/* (a typed literal's rows are cheap calls: the loop pays only past a few hundred) */
+enum { LIT_LOOP_MIN_ROWS = 256 };
+
+/* (a frozen literal's address: a static constant, the same object at every row) */
+static int lit_fzl_addr(const char *t) {
+  static const char *const forms[][2] = { { "((char *)_fzl_", ".d)" }, { "(&_fzl_", "_o.s)" } };
+  size_t tl = strlen(t);
+  for (size_t f = 0; f < sizeof forms / sizeof forms[0]; f++) {
+    size_t pl = strlen(forms[f][0]), sl = strlen(forms[f][1]);
+    if (tl <= pl + sl || strncmp(t, forms[f][0], pl) != 0 || strcmp(t + tl - sl, forms[f][1]) != 0) continue;
+    size_t i = pl;
+    while (i < tl - sl && (isalnum((unsigned char)t[i]) || t[i] == '_')) i++;
+    if (i == tl - sl) return 1;
+  }
+  return 0;
+}
+
+/* One argument of a row as a static table's row, by its emitted text (lit_leaf_row's reading) */
+static int lit_col_kind(const char *t, Buf *row) {
+  static const char sb[] = "SP_STR_B(";
+  size_t tl = strlen(t);
+  if (lit_leaf_row(t, row)) return LC_BOXED;
+  if (lit_fzl_addr(t)) { buf_printf(row, "%s,", t); return LC_ADDR; }
+  if (tl > sizeof sb && strncmp(t, sb, sizeof sb - 1) == 0 && t[tl - 1] == ')') {
+    char *in = strndup(t + sizeof sb - 1, tl - sizeof sb);
+    int ok = lit_fzl_addr(in);
+    if (ok) buf_printf(row, "%s,", in);
+    free(in);
+    return ok ? LC_STR_B : LC_NONE;
+  }
+  const char *p = t;
+  int sym = strncmp(p, "((sp_sym)", 9) == 0;
+  if (sym) p += 9;
+  if (!*p) return LC_NONE;
+  for (const char *q = p; *q; q++)
+    if (!strchr("0123456789abcdefABCDEFxXL.+-() ", *q)) return LC_NONE;
+  int kind = sym ? LC_SYM : tl > 2 && strcmp(t + tl - 2, "LL") == 0 ? LC_INT :
+             strchr(t, '.') && !strpbrk(t, "xXfFL") ? LC_FLT : LC_NONE;
+  if (kind) buf_printf(row, "%s,", t);
+  return kind;
+}
+
+/* A typed literal's rows from `from` on, each `f(_t<t>, a[, b]);` of constant arguments, become one loop over
+   static tables (lit_table's reason); any other row leaves them as they are */
+static void lit_rows_as_loop(int t, size_t from) {
+  enum { MAX_COLS = 2 };
+  Buf rows[MAX_COLS]; memset(rows, 0, sizeof rows);
+  int kind[MAX_COLS] = { 0 }, ncol = -1, nrows = 0, ok = 1;
+  char *fn = NULL;
+  char head[32]; snprintf(head, sizeof head, "(_t%d, ", t);
+  const char *p = g_pre->p + from, *end = g_pre->p + g_pre->len;
+  while (ok && p < end) {
+    while (p < end && *p == ' ') p++;
+    const char *nm = p;
+    while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+    size_t hl = strlen(head);
+    if (p == nm || (size_t)(end - p) < hl || strncmp(p, head, hl) != 0) { ok = 0; break; }
+    if (!fn) fn = strndup(nm, (size_t)(p - nm));
+    else if (strlen(fn) != (size_t)(p - nm) || strncmp(fn, nm, (size_t)(p - nm)) != 0) { ok = 0; break; }
+    p += hl;
+    int col = 0, depth = 0;
+    const char *a = p;
+    for (; ok && p < end; p++) {
+      if (*p == '(') depth++;
+      else if (*p == ')' && depth > 0) depth--;
+      else if ((*p == ',' && depth == 0) || *p == ')') {
+        char *arg = strndup(a, (size_t)(p - a));
+        int k = col < MAX_COLS ? lit_col_kind(arg, &rows[col]) : LC_NONE;
+        if (k == LC_NONE || (kind[col] && kind[col] != k)) ok = 0;
+        else kind[col] = k;
+        free(arg);
+        col++;
+        if (*p == ')') break;
+        a = p + 2;
+        if (a > end || p[1] != ' ') ok = 0;
+        else p++;
+      }
+    }
+    if (!ok || p >= end || strncmp(p, ");\n", 3) != 0 || (ncol >= 0 && col != ncol)) { ok = 0; break; }
+    ncol = col; nrows++;
+    p += 3;
+  }
+  if (ok && nrows > 0) {
+    Buf out; memset(&out, 0, sizeof out);
+    int lc = ++g_tmp;
+    for (int i = 0; i < ncol; i++) {
+      emit_indent(&out, g_indent);
+      if (kind[i] == LC_ADDR || kind[i] == LC_STR_B)
+        buf_printf(&out, "static __typeof__(%.*s) const", (int)strcspn(rows[i].p, ","), rows[i].p);
+      else buf_printf(&out, "static const %s", kind[i] == LC_INT ? "long long" : kind[i] == LC_FLT ? "double" :
+                                               kind[i] == LC_SYM ? "sp_sym" : "sp_RbVal");
+      buf_printf(&out, " _lc%d_%d[] = { %s };\n", lc, i, rows[i].p);
+    }
+    emit_indent(&out, g_indent);
+    buf_printf(&out, "for (sp_int _li%d = 0; _li%d < %d; _li%d++) %s(_t%d", lc, lc, nrows, lc, fn, t);
+    for (int i = 0; i < ncol; i++)
+      buf_printf(&out, kind[i] == LC_STR_B ? ", SP_STR_B(_lc%d_%d[_li%d])" : ", _lc%d_%d[_li%d]", lc, i, lc);
+    buf_puts(&out, ");\n");
+    g_pre->len = from; g_pre->p[from] = 0;
+    buf_puts(g_pre, out.p);
+    free(out.p);
+  }
+  for (int i = 0; i < MAX_COLS; i++) free(rows[i].p);
+  free(fn);
+}
+
 /* An Array or Hash literal ([...], {...}, a keyword hash) (emit_expr_node's arms, in their order) */
 static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_ArrayNode) {
@@ -5192,6 +5334,7 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
     else buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new();\n", k, t, k);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    size_t rows_from = g_pre->len;
     if (sp_streq(k, "Str") && str_lit_reads_late(c, els, n)) {
       emit_str_lit_late(c, els, n, t);
       buf_printf(b, "_t%d", t);
@@ -5274,6 +5417,7 @@ else {
         free(el.p);
       }
     }
+    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }
@@ -5308,6 +5452,7 @@ else {
     else buf_printf(g_pre, "sp_%sHash *_t%d = sp_%sHash_new();\n", hn, t, hn);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
+    size_t rows_from = g_pre->len;
     int sym_poly = (repr_hash_is(hr, TY_SYMBOL, TY_POLY) || repr_hash_is(hr, TY_STRING, TY_POLY));
     int poly_poly = (repr_hash_is(hr, TY_POLY, TY_POLY));
     for (int j = 0; j < n; j++) {
@@ -5445,6 +5590,7 @@ else {
       buf_puts(g_pre, (tk >= 0 || tv >= 0) ? "); }\n" : ");\n");
       free(kb.p); free(vb.p);
     }
+    if (lit_rows_at_least(nt, id, LIT_LOOP_MIN_ROWS) >= LIT_LOOP_MIN_ROWS) lit_rows_as_loop(t, rows_from);
     buf_printf(b, "_t%d", t);
     return 1;
   }
@@ -5619,12 +5765,12 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
     else arm = nt_ladder_next(nt, arm);
   }
   g_pre = sv_pre;
-  /* a `raise`/`fail` arm diverges: it produces no value to assign, so it
+  /* a raise, throw, exit or abort arm diverges: it produces no value to assign, so it
      cannot ride the flat C ternary (which needs both arms to be values of
      the result type) -- force the branch form and emit it as a statement. */
-  hoists = buf_nonempty(&last_pre) || node_is_raise(c, last_node);
+  hoists = buf_nonempty(&last_pre) || node_diverges(c, last_node);
   for (int k = 0; k < n; k++)
-    hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_is_raise(c, a[k].then_node);
+    hoists = hoists || buf_nonempty(&a[k].val_pre) || buf_nonempty(&a[k].cond_pre) || node_diverges(c, a[k].then_node);
   if (!hoists) {
     const char *fo = res == TY_STRING && !res_o ? "SP_STR_B(" : "";
     const char *fc = fo[0] ? ")" : "";
@@ -5658,14 +5804,14 @@ static void emit_ternary_ladder(Compiler *c, int id, TyKind res, int res_o, Buf 
         buf_printf(b, "}\nelse if (({ %s%s; })) {\n", a[k].cond_pre.p, a[k].cond.p ? a[k].cond.p : "0");
       else buf_printf(b, "}\nelse if (%s) {\n", a[k].cond.p ? a[k].cond.p : "0");
       buf_puts(b, a[k].val_pre.p ? a[k].val_pre.p : "");
-      /* a diverging (raise/fail) arm is emitted as a statement; the result
+      /* a diverging arm (raise, throw, exit, abort) is emitted as a statement; the result
          temp keeps its default (never read, since the arm never returns) */
-      if (node_is_raise(c, a[k].then_node)) buf_printf(b, " %s;\n", a[k].val.p ? a[k].val.p : "0");
+      if (node_diverges(c, a[k].then_node)) buf_printf(b, " %s;\n", a[k].val.p ? a[k].val.p : "0");
       else buf_printf(b, " _t%d = %s%s%s;\n", tr, fo, a[k].val.p ? a[k].val.p : "0", fc);
     }
     buf_puts(b, "}\nelse {\n");
     buf_puts(b, last_pre.p ? last_pre.p : "");
-    if (node_is_raise(c, last_node)) buf_printf(b, " %s;\n", last_val.p ? last_val.p : "0");
+    if (node_diverges(c, last_node)) buf_printf(b, " %s;\n", last_val.p ? last_val.p : "0");
     else buf_printf(b, " _t%d = %s%s%s;\n", tr, fo, last_val.p ? last_val.p : "0", fc);
     buf_printf(b, "} _t%d; })", tr);
   }
@@ -5765,7 +5911,7 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
          line (#4139). The prelude keeps them in source order. */
       for (int j = 0; j < ln - 1; j++) emit_stmt(c, lb[j], g_pre, g_indent);
       int tail = lb[ln - 1];
-      if (fo || fbox || fempty || node_is_raise(c, nt_paren_single(nt, tail)))
+      if (fo || fbox || fempty || node_diverges(c, nt_paren_single(nt, tail)))
         emit_ternary_arm_o(c, tail, fres, fo, b);
       else emit_expr(c, tail, b);
       return 1;
@@ -6027,6 +6173,15 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     Buf lunk; memset(&lunk, 0, sizeof lunk);
     /* the untyped left is a call over a boxed receiver: its text is boxed */
     int lboxed = 0;
+    /* an empty `[]` / `{}` left (or a freeze / dup / clone / itself of one)
+       is built at the result's kind, or at its bare kind for a boxed result,
+       which the kept-left arm boxes */
+    int lempty = 0;
+    if (lt == TY_UNKNOWN) {
+      int ek = an_empty_operand_kind(c, left);
+      if (ek && res == TY_POLY) { lt = ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH; lempty = 1; }
+      else if (ek == 1 ? ty_is_array(res) : ek == 2 && ty_is_hash(res)) { lt = res; lempty = 1; }
+    }
     if (lt == TY_UNKNOWN) {
       emit_expr(c, left, &lunk);
       if (text_diverges(lunk.p ? lunk.p : "")) {
@@ -6077,6 +6232,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        normal left emits unchanged. */
     else if (lt == TY_UNKNOWN) emit_unresolved_coerced_text(c, left, res, ltxt, b);
     else if (lboxed) buf_puts(b, ltxt);   /* the boxed dispatch, emitted above */
+    else if (lempty && emit_empty_literal_as(c, left, lt, b)) { }
     else if (lo) emit_oint_expr(c, left, lt, b);
     else if (lt_hbox) emit_boxed(c, left, b);
     else if (lhandle) emit_strbuf_handle_of(c, left, b);
@@ -6283,6 +6439,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        emit_rescue (#3745); an explicit `cause:` was set by the raise */
     buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n  ", tce, tce, tce);
     buf_printf(b, "sp_rescue_push((void *)_t%d);\n  ", tce);
+    buf_printf(b, "sp_exc_take_backtrace(_t%d);\n  ", tce);
     /* rescue arm: its preludes (e.g. a hoisted `$!` read) must land INSIDE
        this else block, after the push -- swap g_pre to a local buffer. */
     if (r >= 0) {
@@ -6295,7 +6452,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       /* a jump out of the fallback (`stat = File.stat(f) rescue next`)
          leaves before the temp is written, and the placeholder its
          expression form ends in is no value of the temp's type */
-      int r_jumps = rescue_fallback_jumps(c, r);
+      int r_jumps = value_jump_away(c, r) >= 0;
       if (r_jumps) emit_expr(c, r, &rv);
       else if (rt == TY_POLY && repr_of(c, r).kind != RK_BOXED) emit_boxed(c, r, &rv);
       else if (res_o) emit_oint_expr(c, r, rt, &rv);
@@ -7218,6 +7375,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     free(lb.p);
     return;
   }
+  if ((ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode ||
+       ty_k == NK_IndexOperatorWriteNode) && emit_index_string_write_expr(c, id, b))
+    return;
   if (ty_k == NK_IndexOrWriteNode || ty_k == NK_IndexAndWriteNode) {
     int is_or2 = ty_k == NK_IndexOrWriteNode;
     int ir = nt_ref(nt, id, "receiver");
@@ -7664,7 +7824,8 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     return;
   }
   if (nt_is_super_kind(ty_k)) {
-    if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
+    if (id != g_brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, b);
+    else if (!emit_super_inline(c, id, b, 0, 1)) emit_reading_no_value(c, id, emit_super, b);
     return;
   }
   if (emit_and_or_begin_expr(c, id, b, nt, ty_k)) return;
@@ -7931,12 +8092,10 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
      expression (as emit_next_expr does for `next`). The value after it is
      never reached and gives the expression the C type it had. */
   if (ty_k == NK_BreakNode) {
-    TyKind bt = repr_as_ty(c, id);
-    const char *dv = repr_of(c, id).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
     buf_puts(b, "({\n");
     emit_stmt(c, id, b, g_indent + 1);
     emit_indent(b, g_indent + 1);
-    buf_printf(b, "%s; })", dv ? dv : "0");
+    buf_printf(b, "%s; })", jump_placeholder(c, id));
     return;
   }
   if (ty_k == NK_UndefNode) {

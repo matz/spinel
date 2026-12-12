@@ -930,6 +930,9 @@ static int cf_container_class(Compiler *c, int k);
 static int cf_builtin_operator(const char *nm);
 static int cf_scalar_answer(const char *nm);
 static int cf_element_answer(const char *nm);
+#define CF_PR_TO_ARY 0    /* (indexes into cf_proto_ret_names) */
+#define CF_PR_TO_HASH 3
+static void cf_proto_parts(CF *f, int pi, int el, int u);
 
 static int cf_find(CF *f, int x) {
   while (f->uf[x] != x) { f->uf[x] = f->uf[f->uf[x]]; x = f->uf[x]; }
@@ -2387,10 +2390,17 @@ static void cf_bind_args(CF *f, int mi, const int *argv, int argc) {
         /* a computed key, a double splat: any keyword parameter */
         for (int i = 0; i < m->nparams; i++)
           if (i == m->kwrest_idx || cf_param_is_kw(f, m, i)) {
+            int dsplat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
             cf_flow(f, val, cf_param_el(f, mi, i));
-            if (i == m->kwrest_idx) cf_store(f, cf_param_el(f, mi, i), val);
-            /* (a `**` hands a keyword one of its values) */
-            else if (nt_kind(nt, els[e]) == NK_AssocSplatNode) cf_load(f, val, cf_param_el(f, mi, i));
+            if (i == m->kwrest_idx) {
+              cf_store(f, cf_param_el(f, mi, i), val);
+              /* (and the values of a Hash the program's to_hash makes of an
+                 object, `**obj`: the rest holds them) */
+              if (dsplat) { int u = cf_entry(f, -(els[e] + 2), "#th"); cf_proto_parts(f, CF_PR_TO_HASH, val, u); cf_store(f, cf_param_el(f, mi, i), u); }
+            }
+            /* (a `**` hands a keyword one of its values, or of what the
+               program's to_hash answers for the object it splats) */
+            else if (dsplat) { cf_load(f, val, cf_param_el(f, mi, i)); cf_proto_parts(f, CF_PR_TO_HASH, val, cf_param_el(f, mi, i)); }
           }
       }
     }
@@ -2762,14 +2772,25 @@ static void cf_store_own(CF *f, int v, int e) {
   if (f->directed) { int o = cf_own_obj(f, v); cf_edge(f, e, f->obj_cont[o]); }
   else cf_store(f, v, e);
 }
-/* what the program's to_ary answers, for the classes el may hold: the
-   pair to_h takes apart (cf_proto_ret_names[0]) */
-static void cf_to_ary_parts(CF *f, int el, int u) {
+/* An element a Hash's iteration answers (find, max_by, first, shift) is a
+   pair: a container of its own holding a key and a value, so a read of it
+   by any builtin (`fetch`, `reverse`, `values_at`, `to_a`) is one of them */
+static void cf_hash_pair(CF *f, int v, int recv_el) {
+  if (recv_el < 0 || !cf_may_be_core(f, recv_el, CORE_HASH)) return;
+  int t = cf_entry(f, -(v + 2), "#hp");
+  cf_load(f, recv_el, t);
+  cf_store_own(f, v, t);
+}
+/* the elements of what the program's conversion cf_proto_ret_names[pi]
+   answers, for the classes el may hold: the pair to_h takes apart and a
+   block's parameters spread (to_ary, CF_PR_TO_ARY), the keywords a `**`
+   hands on (to_hash, CF_PR_TO_HASH) */
+static void cf_proto_parts(CF *f, int pi, int el, int u) {
   int pidx = cf_set_of(f, el);
   if (pidx == CF_EMPTY) return;
   if (!f->pr_built) cf_proto_ret_build(f);
-  for (int i = 0; i < f->pr_n[0]; i++)   /* (by index: a load adds sets, and the pool moves) */
-    if (pidx == CF_ALL || cf_sets_meet(&f->pool[pidx], &f->pool[f->pr_disp[0][i]])) cf_load(f, f->ret_el[f->pr_mi[0][i]], u);
+  for (int i = 0; i < f->pr_n[pi]; i++)   /* (by index: a load adds sets, and the pool moves) */
+    if (pidx == CF_ALL || cf_sets_meet(&f->pool[pidx], &f->pool[f->pr_disp[pi][i]])) cf_load(f, f->ret_el[f->pr_mi[pi][i]], u);
 }
 /* An iterator called with no block answers what its block would have been
    handed: an Enumerator over the receiver (map, min_by, each_with_object),
@@ -2788,7 +2809,7 @@ static void cf_blockless_iter(CF *f, int v, int recv_el, const int *pos, int npo
   if (pairs) {
     int u = cf_entry(f, -(v + 2), "#bp");
     cf_load(f, t, u);
-    cf_to_ary_parts(f, t, u);
+    cf_proto_parts(f, CF_PR_TO_ARY, t, u);
     cf_store_own(f, v, u);
   }
   if (memo) {
@@ -3033,6 +3054,8 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0)
       cf_edge(f, nt_ref(nt, blk, "expression"), f->rvis);
   }
+  /* a Hash's first, shift, find, max_by, ... answer one of its pairs (BOPF_PAIR) */
+  if (v >= 0 && nm && bop_answers_pair(BOP_ANY_HASH, nm, argc, blk >= 0)) cf_hash_pair(f, v, recv_el);
   /* Exception#cause is the exception being handled when this one was
      raised: one of any class, not its receiver's */
   if (nm && sp_streq(nm, "cause") && argc == 0) cf_add_set(f, v, f->exc_set);
@@ -3067,6 +3090,14 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
     }
     if (cf_element_answer(nm)) {
       cf_load(f, recv_el, v);
+      /* A pair a Hash's iteration or zip answers is folded into its key and
+         its value (it holds no elements of its own), so a read of it, by any
+         name, answers one of them: the receiver, where it may hold the
+         program's objects. A run of it, `pair.last(1)`, holds them in a
+         container of the answer's own. */
+      int frs = recv_el >= 0 ? cf_set_of(f, recv_el) : CF_ALL;
+      int folded = frs == CF_ALL || (frs != CF_EMPTY && f->pool[frs].n > 0);
+      int index_read = sp_streq(nm, "[]");
       /* (a Proc's [] is its call: its set is its value's, and a pair a
          Hash's iteration answers is its key and its value, whose `[1]` is
          one of them. A receiver that is only a builtin and no Proc is a
@@ -3075,7 +3106,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
          into a row reached every read of the table, #10520. Its answer may
          still be a run of them, `a[0, 2]` or `a[1..]`, a container of its
          own holding the receiver's, as `last(2)` below) */
-      if (sp_streq(nm, "[]")) {
+      if (index_read) {
         int rs = recv_el >= 0 ? cf_set_of(f, recv_el) : CF_ALL;
         if (rs == CF_ALL || (rs != CF_EMPTY && (f->pool[rs].pr || f->pool[rs].n > 0))) {
           cf_flow(f, recv_el, v);
@@ -3090,6 +3121,10 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
          max and shift answer. */
       else if (argc > 0 || sp_streq(nm, "first") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "shift"))
         if (!sp_streq(nm, "dig") && !sp_streq(nm, "at")) cf_share(f, v, recv_el);
+      if (folded && !index_read) {
+        if (argc > 0 && bop_share_named(BOP_ANY_ARRAY, nm) == BSH_ELEM_N) cf_store_own(f, v, recv_el);
+        else cf_flow(f, recv_el, v);
+      }
       /* dig reads through the containers it finds, to any depth */
       if (f->directed && sp_streq(nm, "dig")) cf_load(f, v, v);
       cf_add_set(f, v, cf_elem_nil_set(f, recv_el));
@@ -3258,12 +3293,21 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       cf_flow(f, recv_el, asp);
       cf_each_yields(f, recv_el, asp);
     }
+    /* (an element that is an object of a class with a to_ary of the
+       program's is spread as what that answers: `[pt].each { |x, y| }`) */
+    int asp_parts = -1;
+    if (asp >= 0) {
+      int e1 = cf_entry(f, -(blk + 2), "#ae");
+      cf_load(f, recv_el, e1);
+      asp_parts = cf_entry(f, -(blk + 2), "#ap");
+      cf_proto_parts(f, CF_PR_TO_ARY, e1, asp_parts);
+    }
     /* (the one parameter of an element iterator on what can only be an
        Array takes an element, not the Array: cf_array_elem_param) */
     int elem_only = n == 1 && asp < 0 && !blk_memo && cf_block_one_plain_param(f, blk) && cf_array_elem_param(f, v, recv_el, nm);
     for (int i = 0; i < n; i++) {
       int pe = cf_lv(f, body >= 0 ? body : blk, names[i]);
-      if (asp >= 0 && pe >= 0) cf_load(f, asp, pe);
+      if (asp >= 0 && pe >= 0) { cf_load(f, asp, pe); cf_flow(f, asp_parts, pe); }
       /* an element, the receiver, an argument (a memo, an initial value),
          the block's own value (an accumulator); bound from those, not from
          the call's value, which a row may keep apart from the receiver

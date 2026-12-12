@@ -1251,7 +1251,7 @@ static const char *used_block_param(Compiler *c, int block) {
 /* Forwarded literals and unsupported nested inline captures keep the base path. */
 static int call_literal_block(Compiler *c, int site) {
   int block = nt_kind(c->nt, site) == NK_CallNode ? nt_ref(c->nt, site, "block") : -1;
-  if (nt_kind(c->nt, block) != NK_BlockNode || block_has_top_break(c, proc_body_node(c, block))) return -1;
+  if (nt_kind(c->nt, block) != NK_BlockNode || vp_first_jump(c->nt, proc_body_node(c, block), VJ_BREAK) >= 0) return -1;
   int n = 0, *ids = nt_subtree_ids((NodeTable *)c->nt, &block, 1, &n), nested = 0;
   for (int i = 0; i < n; i++)
     if (nt_kind(c->nt, ids[i]) == NK_CallNode && call_targets_yielding_method(c, ids[i]) &&
@@ -1490,6 +1490,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      the parent's body as a compound statement, whose value is void
      (`tx { super }`, the parent using its &block) */
   if (nt_is_super_kind(nt_kind(nt, id))) return 1;
+  /* a `for` as the tail: the statement form is a compound statement, whose
+     value is void, while the expression answers its collection (`{ |y| for
+     x in [y]; end }`) */
+  if (nt_kind(nt, id) == NK_ForNode) return 1;
   /* a definition as the tail (`{ def m = 1 }`, `{ attr_reader :a }`,
      `{ private def m = 1 }`): the definition emits with its class and its
      statement form is nothing, while the expression is the name as a
@@ -1819,7 +1823,6 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
     }
   }}
 
-static int subtree_has_own_redo_ex(const NodeTable *nt, int id, int redo);
 /* Is `arg` yielded by one of the builtins/ methods whose block CRuby hands
    every value a step of the receiver yields (enum_pair_spread_iter), or an
    item-yielding Enumerable method (0 args for an empty step, 1 projected
@@ -2637,7 +2640,7 @@ static int block_tail_lacks_value(Compiler *c, int id, int poly) {
   if (repr_as_ty(c, id) != TY_VOID && repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   const char *nm = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
-  if (recv < 0 && nm && is_raise_alias(nm)) return 0;
+  if (cplan_kernel_raise(c, id, g_ie_class_id, g_emitting_class_id)) return 0;
   if (call_never_returns(c, id)) return 1;
   if (!poly || !nm) return 0;
   /* a call bound to a void method through a constant or an object receiver
@@ -2800,7 +2803,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
     if (fe >= 0) yield_target_enter(fe);
   }
   /* A `next` in a yielded block leaves the BLOCK with its value */
-  int nx_own = subtree_has_own_next(nt, bbody);
+  int nx_own = vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
   char nxbuf[32]; int nx_tmp = 0;
   int nx_carried = 0;   /* the splice ends in the `next` carrier, its value */
   int bn3 = 0; const int *bd3 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn3) : NULL;
@@ -2896,7 +2899,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
      parameters are bound. The loop's own label re-ran the callee's loop body
      (a builtin's `buf << x` pushed the element again), and a yield outside
      any loop had none at all (`continue` outside a loop). */
-  int rd_lbl = (bbody >= 0 && subtree_has_own_redo_ex(nt, bbody, -1)) ? redo_label_push(bbody) : 0;
+  int rd_lbl = (bbody >= 0 && vp_first_jump(nt, bbody, VJ_REDO) >= 0) ? redo_label_push(bbody) : 0;
   /* ...and after the body's setup, its locals' reset and the parameter
      rebindings (block_param_rebind_len), which a redo does not re-run. The
      arms below that emit the statements one by one place it after the
@@ -3541,6 +3544,11 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     if (dbn >= 1 && dp0r) {
       int tw = ++g_tmp, ti2 = ++g_tmp;
       emit_indent(&sw, indent); buf_puts(&sw, "default: {\n");
+      /* (written `x.map!.each { }`: its Enumerator's receiver check) */
+      if (nt_int(nt, id, "bang_each_recv", 0)) {
+        emit_indent(&sw, indent + 1);
+        buf_printf(&sw, "sp_poly_bang_recv_check(_t%d, SPL(\"%s\"));\n", trecv, name);
+      }
       emit_indent(&sw, indent + 1);
       buf_printf(&sw, "sp_RbVal _t%d = sp_poly_arr_live_recv(_t%d, \"map!\"); SP_GC_ROOT_RBVAL(_t%d);\n",
                  tw, trecv, tw);
@@ -3926,65 +3934,6 @@ int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t,
   return 1;
 }
 
-/* Does the subtree contain a `redo` that belongs to THIS loop, i.e. one not
-   nested inside a deeper loop/block/def (which would own it instead)? With
-   `redo` >= 0, that particular RedoNode. */
-static int subtree_has_own_redo_ex(const NodeTable *nt, int id, int redo) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_RedoNode) return redo < 0 || id == redo;
-  /* a `redo` in a block a yield here splices belongs to that splice, which
-     carries its own label (emit_block_invoke), not to this loop */
-  /* nested scope/loop boundaries: a redo inside binds to that inner loop */
-  if (nt_is_class_mod_def_kind(ty_k) ||
-      nt_is_loop_kind(ty_k) ||
-      ty_k == NK_LambdaNode)
-    return 0;
-  if (ty_k == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 0;  /* nested iteration */
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has_own_redo_ex(nt, _ch, redo)) return 1; }
-  return 0;
-}
-int subtree_has_own_redo(const NodeTable *nt, int id) { return subtree_has_own_redo_ex(nt, id, -1); }
-int subtree_owns_redo(const NodeTable *nt, int body, int redo) {
-  return redo >= 0 && subtree_has_own_redo_ex(nt, body, redo);
-}
-
-/* Does the subtree contain a `next` that belongs to THIS block, i.e. one not
-   nested inside a deeper loop/block/def (which would own it instead)? Same
-   ownership rule as subtree_has_own_redo. With `next` >= 0 the answer is for
-   that one node, and it is also looked for where a nested iteration is
-   evaluated in this block: the receiver, the arguments and a `&blk` of a
-   call with a block, and the collection of a `for`. The any-`next` form
-   does not look there: its callers pick by the answer how a block spliced
-   in place is written, and emit_fallback_block_value leaves the leading
-   statements out of a block that has one. */
-static int subtree_has_own_next_ex(const NodeTable *nt, int id, int next) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_NextNode) return next < 0 || id == next;
-  if (nt_is_class_mod_def_kind(ty_k) ||
-      ty_k == NK_WhileNode || ty_k == NK_UntilNode || ty_k == NK_LambdaNode)
-    return 0;
-  if (ty_k == NK_ForNode)
-    return next >= 0 && subtree_has_own_next_ex(nt, nt_ref(nt, id, "collection"), next);
-  int blk = ty_k == NK_CallNode ? nt_ref(nt, id, "block") : -1;
-  if (blk >= 0) {
-    if (next < 0) return 0;
-    NodeKind bk = nt_kind(nt, blk);
-    return subtree_has_own_next_ex(nt, nt_ref(nt, id, "receiver"), next) ||
-           subtree_has_own_next_ex(nt, nt_ref(nt, id, "arguments"), next) ||
-           (bk == NK_BlockArgumentNode && subtree_has_own_next_ex(nt, blk, next));
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has_own_next_ex(nt, _ch, next)) return 1; }
-  return 0;
-}
-int subtree_has_own_next(const NodeTable *nt, int id) { return subtree_has_own_next_ex(nt, id, -1); }
-int subtree_owns_next(const NodeTable *nt, int body, int next) {
-  return next >= 0 && subtree_has_own_next_ex(nt, body, next);
-}
-
 /* Mark every `next` written where the value of `id` is: `id` itself, the
    last statement of a sequence, an arm of an `if`, `unless`, `case` or
    `begin`, the right of an `and` or `or`. An `ensure` clause, a condition
@@ -4150,7 +4099,7 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
      an enclosing collecting block opened (g_ie_next_var) is not its target.
      g_ie_res_poly stays: the while-as-value emitter sets it for its `break`. */
   g_ie_next_var = NULL; g_ie_next_ty = TY_UNKNOWN; g_ie_next_handle = 0;
-  int lbl = subtree_has_own_redo(c->nt, body) ? redo_label_push(body) : 0;
+  int lbl = vp_first_jump(c->nt, body, VJ_REDO) >= 0 ? redo_label_push(body) : 0;
   int has_redo = lbl != 0;
   /* a block body's label goes after its setup, where emit_stmts puts it */
   if (has_redo && block_of_body(c, body) >= 0) g_redo_pending = lbl;
@@ -4853,6 +4802,20 @@ static void emit_filter_body(Compiler *c, int body, int tnv, int tk, int is_rej,
   g_cg.loop = sv_loop;
 }
 
+/* The frame that marks the hash in `h` as walked while the loop runs, so a
+   new key the block stores raises before it is stored
+   (sp_hash_iter_check_add); the cleanup pops it on a return, and the pop
+   after the loop on the way out of it. Answers the mark's temp. */
+static int emit_hash_iter_push(const char *h, Buf *b, int indent) {
+  int tm = ++g_tmp;
+  emit_indent(b, indent);
+  buf_printf(b, "int SP_CLEANUP(sp_hash_iter_leave) _t%d = %s;\n", tm, h);
+  return tm;
+}
+static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
+  emit_indent(b, indent); buf_printf(b, "sp_poly_recur_pop(_t%d);\n", tm);
+}
+
 /* The in-place filter loop of select! / filter! / reject! / keep_if /
    delete_if on a hash of any variant, into `b` at `indent`, over the receiver
    text `rs`: the hash in `_t<tr>`, its pair count before the loop in
@@ -4911,6 +4874,9 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   if (hkt == TY_POLY) buf_printf(b, " _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tkey, tkey);
   else if (hkt == TY_STRING) buf_printf(b, " _t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tkey, tkey);
   else buf_printf(b, " _t%d = 0;\n", tkey);
+  Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d, NULL)", t);
+  int tm = emit_hash_iter_push(hp.p, b, indent);
+  free(hp.p);
   emit_indent(b, indent);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d && _t%d < _t%d->len; ({", ti, t, ti, t);
   buf_printf(b, " if (_t%d->len > _t%d) sp_raise_cls(\"RuntimeError\","
@@ -5001,6 +4967,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   }
   emit_filter_body(c, body, tnv, tk, is_rej, b, indent);
   emit_indent(b, indent); buf_puts(b, "}\n");
+  emit_hash_iter_pop(tm, b, indent);
   emit_indent(b, indent);
   buf_printf(b, "sp_int _t%d = _t%d ? _t%d->len : 0;\n", tw, t, t);
   if (klv) lv_set_storage_type(klv, ksaved);
@@ -5683,7 +5650,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     if (tap_unbox) use_shadow_t = 0;
     /* tap runs the block once, not in a loop, so a `next` in it has no C loop
        to continue out of: give it one (#3978). */
-    int tap_next = subtree_has_own_next(nt, body);
+    int tap_next = vp_first_jump(nt, body, VJ_NEXT) >= 0;
     const char *sv_tap_nx = g_ie_next_var;
     if (tap_next) g_ie_next_var = NULL;
     if (use_shadow_t && !tap_escapes) {
@@ -6662,6 +6629,11 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       int gx = nt_ref(nt, recv, "receiver");
       if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && gx >= 0 && repr_as_ty(c, gx) == TY_STRING) return 0;
     }
+    /* (nor `a.map!.with_index { }`: the block's values change the receiver,
+       which the expression path's sp_enum_with_index_kept applies) */
+    if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+        an_blockless_bang_enum_name(nt_str(nt, recv, "name")) && nt_ref(nt, recv, "receiver") >= 0 &&
+        repr_of(c, nt_ref(nt, recv, "receiver")).kind == RK_BOXED) return 0;
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);
@@ -7501,7 +7473,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       buf_printf(b, "_t%d = sp_poly_iter_walk(_t%d);\n", ta, ta);
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
-    int thash = 0;
+    int thash = 0, titer = 0;
     if (!is_ewi && npp_poly >= 2 && !gather && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) {
       thash = ++g_tmp;
       emit_indent(b, indent);
@@ -7525,6 +7497,12 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          walked on through each new key without end */
       int th = ++g_tmp;
       buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", th, ta, ta);
+      /* (in a buffer that grows: a fixed one cut the text short once the two temp numbers passed some 10
+         digits, `_t1102682 = ... : sp_poly_recur_sav;` in a large method) */
+      Buf hp = {0};
+      buf_printf(&hp, "_t%d ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, _t%d.v.p, NULL) : sp_poly_recur_save()", th, ta);
+      titer = emit_hash_iter_push(hp.p, b, indent);
+      free(hp.p);
       emit_indent(b, indent);
       buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); ({ if (_t%d && sp_poly_arr_len_ex(_t%d) > _t%d)"
                     " sp_raise_cls(\"RuntimeError\", \"can't add a new key into hash during iteration\"); _t%d++; })) {\n",
@@ -7681,7 +7659,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     int last_bn = 0;
     const int *last_b = body >= 0 ? nt_arr(c->nt, body, "body", &last_bn) : NULL;
     int feed_walk = twres && !(last_bn > 0 && nt_kind(c->nt, last_b[last_bn - 1]) == NK_CallOperatorWriteNode) && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
-                    !iter_step_needs_frame(c, block) && !subtree_has_loop_break(c, body);
+                    !iter_step_needs_frame(c, block) && vp_first_jump(c->nt, body, VJ_BREAK) < 0;
     if (feed_walk) {
       Buf *sv_pre = g_pre; Buf sp = {0}, vb = {0};
       g_pre = &sp;
@@ -7700,6 +7678,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       emit_loop_body(c, body, b, indent + 1);
       g_cg.loop.enum_item_empty_tmp = sv_es; }
     emit_indent(b, indent); buf_puts(b, "}\n");
+    if (titer) emit_hash_iter_pop(titer, b, indent);
     if (twres) {
       Buf ob; memset(&ob, 0, sizeof ob); emit_expr(c, recv, &ob);
       emit_indent(b, indent);
@@ -7776,6 +7755,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn0, rb.p);
     hash_walk_key_decl(rt, tk0, b, indent);
+    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
+    int tm = emit_hash_iter_push(hp.p, b, indent);
+    free(hp.p);
     emit_indent(b, indent);
     /* The advance is the loop's own third clause, not a statement at the end of
        the body: `next` in the block is a C `continue`, which runs the third
@@ -7871,6 +7853,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
+    emit_hash_iter_pop(tm, b, indent);
     free(rb.p);
     return 1;
   }
@@ -7900,6 +7883,9 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     emit_indent(b, indent);
     buf_printf(b, "sp_int _t%d = %s->len;\n", tn, rb.p);
     hash_walk_key_decl(rt, tkk, b, indent);
+    Buf hp = {0}; buf_printf(&hp, "sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, %s, NULL)", rb.p);
+    int tm = emit_hash_iter_push(hp.p, b, indent);
+    free(hp.p);
     emit_indent(b, indent);
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < ", t, t);
     buf_puts(b, rb.p);
@@ -7944,6 +7930,7 @@ static int iter_hash_arms(Compiler *c, Buf *b, int indent, int block, const char
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
+    emit_hash_iter_pop(tm, b, indent);
     free(rb.p);
     return 1;
   }

@@ -257,7 +257,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int bb = nt_ref(nt, blk, "body");
       int bn = 0; const int *bs = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
       if (bn > 0 && (node_has_oint_form_ctx(c, bs[bn - 1], ctx) || nt_kind(nt, bs[bn - 1]) == NK_NilNode)) return 1;
-      return bb >= 0 && block_next_may_be_nil(c, bb);
+      return bb >= 0 && block_jump_may_be_nil(c, bb, VJ_NEXT);
     }
     /* Mutex#synchronize { ... } answers its block's value as well: its oint
        where the block's tail can be nil (`3 if c`, `c ? 3 : nil`) */
@@ -320,7 +320,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       ReprQueryCtx sub = ctx;
       if (r >= 0 && is_instance_eval_family(nm) && sub.ie_nil_ivars != node + 1) sub.ie_nil_ivars = 0;
       return (bn > 0 && node_is_oint_ctx(c, bs[bn - 1], sub)) ||
-             (bb >= 0 && (block_next_may_be_nil(c, bb) || block_break_may_be_nil(c, bb)));
+             (bb >= 0 && (block_jump_may_be_nil(c, bb, VJ_NEXT) || block_jump_may_be_nil(c, bb, VJ_BREAK)));
     }
     /* Array's, Hash's or String's own method on an instance of a subclass
        of one (comp_arysub_call, a `super` into it too): the rows below for
@@ -943,8 +943,7 @@ static int repr_leaf_not_raise(const VpLeaf *lf, void *ud) {
   Compiler *c = ud;
   if (lf->kind != VPK_EXPR) return 1;
   int n = lf->node;
-  const char *nm = nt_kind(c->nt, n) == NK_CallNode && nt_ref(c->nt, n, "receiver") < 0 ? nt_str(c->nt, n, "name") : NULL;
-  return !(nm && is_raise_alias(nm) && !cplan_kernel_owned_in_tree(c, n));
+  return !cplan_kernel_raise(c, n, ie_class_of(c, n), -1);
 }
 int scope_always_raises(Compiler *c, int mi) {
   const Scope *s = mi > 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
@@ -1370,12 +1369,12 @@ static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
          g_block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
          c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
-         !imemo_dep_on && !ivs_in_flight() && comp_ty_edits != 0;
+         !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }
 
 static inline unsigned repr_cache_epoch(Compiler *c) {
   unsigned long ty_edits = comp_ty_edits - comp_view_ty_edits;
-  unsigned ivs_gen = ivs_flush_gen();
+  unsigned ivs_gen = ivs_flush_gen(c);
   unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
   if (c->node_repr_epoch == 0 ||
       c->node_repr_ty_edits != ty_edits ||

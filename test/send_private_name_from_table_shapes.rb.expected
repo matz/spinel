@@ -1,0 +1,41 @@
+send pub: [:pub, [5]]
+mm pub: [:pub, [1]]
+send priv: [:priv, [5]]
+mm priv: [:priv, [1]]
+send prot: [:prot, [5]]
+mm prot: [:prot, [1]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape1::M
+mm miss: NoMethodError undefined method 'zork_t' for an instance of Shape1::M
+lit pub: [:pub, [1]]
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape2::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape3::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape4::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape5::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape6::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape7::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape8::M
+send pub: [:pub, [5]]
+send priv: [:priv, [5]]
+send prot: [:prot, [5]]
+send miss: NoMethodError undefined method 'zork_t' for an instance of Shape9::M

@@ -102,6 +102,7 @@ typedef enum {
   BOPE_NONE,
   BOPE_RANGE_CLONE,      /* Range#clone(freeze: ...) */
   BOPE_RANGE_FREEZE,     /* Range#freeze */
+  BOPE_COPY_CLONE,       /* Array#clone / Hash#clone(freeze: ...) */
   BOPE_TEMPLATE,          /* arg, its placeholders filled (codegen_ops.c) */
   BOPE_PSTATUS_SUCCESS,   /* Process::Status#success?: true, false or nil */
   BOPE_CLASS_VALUE,       /* #class of a builtin receiver: the class value of the builtin `arg` names (NilClass's for a nil slot) */
@@ -451,6 +452,10 @@ typedef struct BuiltinOp {
 #define BOPF_NO_RAISE 67108864u
 /* The call raises nothing whatever its operands, a nil one included (== and !=, nil?, !). */
 #define BOPF_NO_RAISE_NILOK 134217728u
+/* The call answers one of the receiver's [key, value] pairs (a Hash's first,
+   shift, min, max, find, min_by, max_by): the class facts give the answer a
+   container of its own holding the receiver's keys and values. */
+#define BOPF_PAIR 268435456u
 
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
@@ -539,6 +544,8 @@ static inline int bop_returns_handle(const BuiltinOp *op) {
 int bop_row_count(void);
 const BuiltinOp *bop_row(int i);
 const BuiltinOp *bop_find(TyKind rt, const char *name, int argc, int has_block);
+/* Does the row of `name` for rt answer one of the receiver's pairs (BOPF_PAIR)? */
+int bop_answers_pair(TyKind rt, const char *name, int argc, int has_block);
 /* Whether `name` is Array#pack (whose 2-arg form writes into its buffer keyword). */
 static inline int bop_is_array_pack_buffer(const char *name) {
   const BuiltinOp *op = bop_find(BOP_ANY_ARRAY, name, 2, 0);
@@ -586,6 +593,20 @@ int bop_any_answers(const char *name);
    `included`, ...) whose version entry falls back to super, the core's
    no-op (ver_named_kind). */
 int bop_class_answers(const char *name, int argc, int has_block);
+/* The builtin's own singleton `name` at argc arguments, for a program's def of it that runs after the call: what the
+   call finds with no version of the program's run (BSA_*), and the facts a call to the builtin needs (BSF_*).
+   BSA_YES: the builtin answers, and a call of it, as lowered, is right: a Kernel module function a row takes at argc
+   (BSF_KERNEL_FN: called bare, as `Kernel.puts x` is), or a class method the arity tables hold, public in CRuby's
+   tables (BSF_BAD_COUNT: not at this count, the ArgumentError of the arity table). BSA_NO: CRuby's tables hold the builtin and not the name,
+   NoMethodError. BSA_UNKNOWN: anything else, which keeps the table's answer: no count (a splat), Module's own rows
+   (bop_class_answers), `new`, Object, a Kernel method that is no module function (`open`), a function private on
+   Kernel's singleton (`pp`), one that reads the caller's frame (BSF_FRAME: `block_given?`), a count the row does not
+   take, a builtin or name the tables leave out. blk: some call of the name passes a block, and the answer is yes only where a row records that the builtin takes one (a Kernel function's block form, a class method's arity table with a block count): otherwise unknown. BSF_BLOCK: the lowering takes the caller's block. BSF_ARG_VALUE: the call's value is its one argument (p, putc), which the
+   caller of a bare call makes. */
+enum { BSA_UNKNOWN = -1, BSA_NO = 0, BSA_YES = 1 };
+enum { BSF_KERNEL_FN = 1, BSF_BLOCK = 2, BSF_FRAME = 4, BSF_ARG_VALUE = 8, BSF_BAD_COUNT = 16 };
+typedef struct { int answer; unsigned facts; } BuiltinSingletonAt;
+BuiltinSingletonAt bop_builtin_singleton_at(const char *cls, const char *name, int argc, int blk);
 /* Is a receiverless builtin row of `name` the compiler's own (BOPF_INTERNAL),
    at any arity: a call the compiler writes, which the program neither writes
    nor shadows? */

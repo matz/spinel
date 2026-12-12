@@ -100,6 +100,47 @@ static const BuiltinClass *builtin_class_by_id(int id);
   bn_trait_add_list((bit), bn_l_, sizeof(bn_l_) / sizeof(bn_l_[0])); \
 } while (0)
 
+/* The method lists and the *method_defined? queries, one row each: the name, how a presence reader asks it
+   (ML_CHAIN: BN_METHOD_PRESENCE_LISTS, else BN_METHOD_PRESENCE_CHAIN_LISTS), whether a class's instances' methods
+   are what it lists (ML_INSTANCE: BN_INSTANCE_METHOD_LIST), whether it is the object form the plan also walks for
+   singleton-bearing receivers (ML_OBJECT) or the singleton list itself (ML_SINGLETON), and the visibilities it
+   shows (method_list_vis_mask, method_defined_vis_mask). The traits, the masks and the name lists the call plan
+   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.
+   protected_methods has no mask yet */
+enum { ML_CHAIN = 1, ML_INSTANCE = 2, ML_OBJECT = 4, ML_SINGLETON = 8 };
+static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
+  { "instance_methods",           ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+  { "public_instance_methods",    ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC },
+  { "private_instance_methods",   ML_INSTANCE,            1 << SP_VIS_PRIVATE },
+  { "protected_instance_methods", ML_INSTANCE,            1 << SP_VIS_PROTECTED },
+  { "methods",                    ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+  { "public_methods",             ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC },
+  { "private_methods",            ML_OBJECT,              1 << SP_VIS_PRIVATE },
+  { "protected_methods",          ML_OBJECT,              0 },
+  { "singleton_methods",          ML_SINGLETON,           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
+};
+#define MLIST_N ((int)(sizeof mlist_tbl / sizeof mlist_tbl[0]))
+static const struct { const char *name; int mask; } mdef_tbl[] = {
+  { "method_defined?",           1 | 2 },
+  { "public_method_defined?",    1 },
+  { "private_method_defined?",   4 },
+  { "protected_method_defined?", 2 },
+};
+#define MDEF_N ((int)(sizeof mdef_tbl / sizeof mdef_tbl[0]))
+/* The i-th row whose flags include want (and none of the bits in skip), or NULL */
+static const char *mlist_name_with(int i, int want, int skip) {
+  for (int r = 0; i >= 0 && r < MLIST_N; r++)
+    if ((mlist_tbl[r].flags & want) == want && !(mlist_tbl[r].flags & skip) && i-- == 0) return mlist_tbl[r].name;
+  return NULL;
+}
+/* Every list but singleton_methods */
+const char *method_list_name_at(int i) { return mlist_name_with(i, 0, ML_SINGLETON); }
+/* singleton_methods first, then the object forms */
+const char *singleton_list_name_at(int i) {
+  return i == 0 ? mlist_name_with(0, ML_SINGLETON, 0) : mlist_name_with(i - 1, ML_OBJECT, 0);
+}
+const char *method_defined_name_at(int i) { return i >= 0 && i < MDEF_N ? mdef_tbl[i].name : NULL; }
+
 static void bn_trait_init(void) {
   BN_ADD(BN_ROUND_FAMILY, "round", "ceil", "floor", "truncate");
   BN_ADD(BN_BASIC_ARITH, "+", "-", "*", "/");
@@ -151,8 +192,7 @@ static void bn_trait_init(void) {
     "private_class_method", "public_class_method", "private_constant", "public_constant", "remove_method",
     "undef_method", "include", "extend", "prepend");
   BN_ADD(BN_CLASS_RELATIVES_QUERY, "ancestors", "superclass", "subclasses", "descendants", "included_modules");
-  BN_ADD(BN_METHOD_OBJECT_MAKER,
-    "method", "public_method", "singleton_method", "instance_method", "public_instance_method");
+  bn_trait_add_zlist(BN_METHOD_OBJECT_MAKER, method_object_maker_names);
   BN_ADD(BN_CONSTANT_OR_OBJECT_REFLECTION,
     "const_get", "const_source_location", "nesting", "attached_object", "each_object", "eval", "binding");
   BN_ADD(BN_MODULE_HOOK_NAME,
@@ -371,18 +411,12 @@ static void bn_trait_init(void) {
   BN_ADD(BN_COMPARABLE_MODULE_METHOD, "<", "<=", "==", ">", ">=", "between?", "clamp");
   BN_ADD(BN_ENUMERABLE_BUILTIN_CLASS,
     "Array", "Hash", "Range", "Enumerator", "Struct", "IO", "File", "Dir");
-  BN_ADD(BN_METHOD_PRESENCE_BY_NAME,
-    "respond_to?", "method_defined?", "public_method_defined?", "private_method_defined?",
-    "protected_method_defined?", "instance_method", "public_instance_method", "method",
-    "public_method");
-  BN_ADD(BN_METHOD_PRESENCE_LISTS,
-    "instance_methods", "public_instance_methods", "methods", "public_methods");
-  BN_ADD(BN_METHOD_PRESENCE_CHAIN_LISTS,
-    "private_instance_methods", "protected_instance_methods", "private_methods",
-    "protected_methods", "singleton_methods");
-  BN_ADD(BN_INSTANCE_METHOD_LIST,
-    "instance_methods", "public_instance_methods", "private_instance_methods",
-    "protected_instance_methods");
+  BN_ADD(BN_METHOD_PRESENCE_BY_NAME, "respond_to?", "instance_method", "public_instance_method", "method", "public_method");
+  bn_trait_add_iter(BN_METHOD_PRESENCE_BY_NAME, method_defined_name_at);
+  for (int i = 0; i < MLIST_N; i++) {
+    bn_trait_add_list(mlist_tbl[i].flags & ML_CHAIN ? BN_METHOD_PRESENCE_LISTS : BN_METHOD_PRESENCE_CHAIN_LISTS, &mlist_tbl[i].name, 1);
+    if (mlist_tbl[i].flags & ML_INSTANCE) bn_trait_add_list(BN_INSTANCE_METHOD_LIST, &mlist_tbl[i].name, 1);
+  }
   BN_ADD(BN_CLASS_VALUE_REFLECTION,
     "const_defined?", "class_variable_get", "class_variable_set", "class_variable_defined?");
   bn_trait_add_zlist(BN_STRUCT_NAMES, struct_names);
@@ -538,6 +572,7 @@ int is_send_family(const char *n) {
   return sp_streq(n, "send") || sp_streq(n, "__send__") || is_public_send(n);
 }
 const char *const send_family_names[] = { "send", "__send__", "public_send", NULL };
+const char *const method_object_maker_names[] = { "method", "public_method", "singleton_method", "instance_method", "public_instance_method", NULL };
 int is_public_send(const char *n) {
   return sp_streq(n, "public_send");
 }
@@ -1484,6 +1519,10 @@ int is_marshal_dump(const char *recv, const char *meth) {
   return recv && meth && sp_streq(meth, "dump") && sp_streq(recv, "Marshal");
 }
 
+/* A Marshal load hook: `marshal_load`, or the class method `_load` (cmethod) */
+int is_marshal_load_hook(const char *n, int cmethod) {
+  return cmethod ? sp_streq(n, "_load") : sp_streq(n, "marshal_load");
+}
 /* `Marshal.load`, which builds the objects it reads without their initialize */
 int is_marshal_load(const char *recv, const char *meth) {
   return recv && meth && sp_streq(meth, "load") && sp_streq(recv, "Marshal");
@@ -1538,11 +1577,18 @@ int is_ivar_remove_name(const char *n) {
   return sp_streq(n, "remove_instance_variable");
 }
 
+int is_ivar_list_name(const char *n) {
+  return sp_streq(n, "instance_variables");
+}
+int is_format_call_name(const char *n) {
+  return is_format_alias(n) || is_printf_name(n);
+}
+
 /* A call that tells an ivar assigned from one never assigned: the
    reflective readers and removal, and the default inspect (inspect, and p
    and pp, which print it) */
 int is_ivar_presence_read(const char *n) {
-  return sp_streq(n, "instance_variables") || sp_streq(n, "instance_variable_defined?") ||
+  return is_ivar_list_name(n) || sp_streq(n, "instance_variable_defined?") ||
          is_ivar_remove_name(n) || is_inspect_name(n) || is_inspect_print(n);
 }
 
@@ -2366,7 +2412,7 @@ int builtin_numeric_owns(const char *cls, const char *m) {
    test/exception_respond_to_gated_accessor*.rb compare every name against
    CRuby for every class, which is what keeps the two in step. */
 static const struct { const char *name; const char *owners[4]; } gated_exc_acc[] = {
-  {"key", {"KeyError"}}, {"receiver", {"NameError", "KeyError", "FrozenError"}},
+  {"key", {"KeyError", "NoMatchingPatternKeyError"}}, {"matchee", {"NoMatchingPatternKeyError"}}, {"receiver", {"NameError", "KeyError", "FrozenError"}},
   {"args", {"NoMethodError"}}, {"private_call?", {"NoMethodError"}},
   {"reason", {"LocalJumpError"}}, {"exit_value", {"LocalJumpError"}},
   {"tag", {"UncaughtThrowError"}}, {"value", {"UncaughtThrowError"}},
@@ -2737,20 +2783,14 @@ int is_instance_method_list(const char *n) {
    protected methods, public_methods and a public_, protected_ or private_
    instance_methods form its one kind; 0 for any other name */
 int method_list_vis_mask(const char *n) {
-  static const struct { const char *name; int mask; } tbl[] = {
-    { "instance_methods",           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "methods",                    1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "singleton_methods",          1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
-    { "public_instance_methods",    1 << SP_VIS_PUBLIC },
-    { "public_methods",             1 << SP_VIS_PUBLIC },
-    { "protected_instance_methods", 1 << SP_VIS_PROTECTED },
-    { "private_instance_methods",   1 << SP_VIS_PRIVATE },
-    { "private_methods",            1 << SP_VIS_PRIVATE },
-  };
-  BnTraits t = bn_traits(n);
-  if (!BN_TEST(t, BN_METHOD_PRESENCE_LISTS) && !BN_TEST(t, BN_METHOD_PRESENCE_CHAIN_LISTS)) return 0;
-  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
-    if (sp_streq(n, tbl[i].name)) return tbl[i].mask;
+  for (int i = 0; n && i < MLIST_N; i++)
+    if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
+  return 0;
+}
+/* Any method list of the rows, whatever visibilities it shows (protected_methods, which has no mask yet, too) */
+int is_method_list(const char *n) {
+  for (int i = 0; n && i < MLIST_N; i++)
+    if (sp_streq(n, mlist_tbl[i].name)) return 1;
   return 0;
 }
 /* A list of the methods a chain answers (methods, public_methods and the instance-method lists, which a class
@@ -3095,20 +3135,24 @@ static int bmt_ancestors_have(const BuiltinMethodTable *t, const char *m, int si
   }
   return 0;
 }
-/* The class side of t ahead of Class's or Module's instance methods: a class's own and its superclasses'
-   singleton methods, a module's own; public m there is 1 (*who names the class or module that has it), an
-   undefine on the way -1, neither 0 */
-static int bmt_singleton_chain(const BuiltinMethodTable *t, const char *m, unsigned must, const char **who) {
-  if (!t->module) return bmt_ancestors_have(t, m, 1, must, 1, NULL, who);
+/* t's own singleton methods alone (a class's or a module's, not a superclass's): public m there 1, an undefine -1,
+   neither 0 */
+static int bmt_own_singleton(const BuiltinMethodTable *t, const char *m, unsigned must) {
   const BmtMemSlot *s = bmt_mem_find(t, 1, m, sp_strhash(m));
   if (!s) return 0;
-  if (s->has && (!must || ((s->flags & must) && (s->flags & BMT_PUBLIC)))) {
-    if (who) *who = t->name;
-    return 1;
-  }
+  if (s->has && (!must || ((s->flags & must) && (s->flags & BMT_PUBLIC)))) return 1;
   return s->undef ? -1 : 0;
 }
-int builtin_method_answers(const char *cls, const char *name, int sg, int certain) {
+/* The class side of t ahead of Class's or Module's instance methods: a class's own and its superclasses'
+   singleton methods (own: its own alone), a module's own; public m there is 1 (*who names the class or module that
+   has it), an undefine on the way -1, neither 0 */
+static int bmt_singleton_chain(const BuiltinMethodTable *t, const char *m, unsigned must, int own, const char **who) {
+  if (!own && !t->module) return bmt_ancestors_have(t, m, 1, must, 1, NULL, who);
+  int r = bmt_own_singleton(t, m, must);
+  if (r > 0 && who) *who = t->name;
+  return r;
+}
+int builtin_method_answers(const char *cls, const char *name, int certain) {
   const BuiltinMethodTable *t = bmt_find(cls);
   unsigned must = certain ? bmt_loaded() : 0;
   if (!name) return 0;
@@ -3117,28 +3161,42 @@ int builtin_method_answers(const char *cls, const char *name, int sg, int certai
      it is no sure answer */
   if (!t) return !certain && cls && (builtin_core_class_slot(cls) >= 0 || is_builtin_reopen_name(cls));
   if (must && !(t->flags & must)) return 0;
-  if (!sg) return bmt_ancestors_have(t, name, 0, must, 1, NULL, NULL) > 0;
-  /* a class's singleton chain: its own and its superclasses' singleton methods,
-     then Class's instance methods and its ancestors'; a module's own singleton
-     methods, then Module's. An undefine on the way ends it */
-  int own = bmt_singleton_chain(t, name, must, NULL);
-  if (own) return own > 0;
-  const BuiltinMethodTable *k = bmt_find(t->module ? "Module" : "Class");
-  return k && bmt_ancestors_have(k, name, 0, must, 1, NULL, NULL) > 0;
+  return bmt_ancestors_have(t, name, 0, must, 1, NULL, NULL) > 0;
 }
-const char *builtin_singleton_owner(const char *cls, const char *name) {
-  const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
-  unsigned must = bmt_loaded();
-  const char *who = NULL;
-  if (!t || !(t->flags & must)) return NULL;
-  return bmt_singleton_chain(t, name, must, &who) > 0 ? who : NULL;
+/* The class side of t for m: its singleton chain (bmt_singleton_chain), then Class's or Module's instance methods
+   (their ancestors'), as one lookup. must 0 counts every library and visibility. Sets *chain to the chain's own answer
+   (1 public there, -1 an undefine, 0 neither) and returns whether the lookup finds m. */
+static int bmt_class_side(const BuiltinMethodTable *t, const char *m, unsigned must, int use_class_chain, int own, const char **who,
+                          int *chain) {
+  *chain = bmt_singleton_chain(t, m, must, own, who);
+  if (*chain || !use_class_chain) return *chain > 0;
+  const BuiltinMethodTable *k = bmt_find(t->module ? "Module" : "Class");
+  return k && bmt_ancestors_have(k, m, 0, must, 1, NULL, NULL) > 0;
 }
 /* See builtin_names.h. */
-int builtin_singleton_undefines(const char *cls, const char *name) {
+int builtin_method_table_has(const char *cls) {
+  return cls && bmt_find(cls) != NULL;
+}
+/* See builtin_names.h. */
+BuiltinSingleton builtin_singleton(const char *cls, const char *name, unsigned want) {
+  BuiltinSingleton r = { 0, 0, NULL, 0 };
   const BuiltinMethodTable *t = cls && name ? bmt_find(cls) : NULL;
+  if (!name) return r;
+  if (!t) {   /* (a name CRuby defines on a builtin it has no table of may have the method: unknown, the any answer) */
+    r.any = (want & BSG_ANY) && cls && (builtin_core_class_slot(cls) >= 0 || is_builtin_reopen_name(cls));
+    return r;
+  }
   unsigned must = bmt_loaded();
-  if (!t || t->module || !(t->flags & must)) return 0;
-  return bmt_singleton_chain(t, name, must, NULL) < 0;
+  int chain;
+  if ((want & (BSG_CHAIN | BSG_CERTAIN)) && (t->flags & must)) {
+    const char *who = NULL;
+    int found = bmt_class_side(t, name, must, (want & BSG_CERTAIN) != 0, (want & BSG_OWN) != 0, &who, &chain);
+    if (want & BSG_CERTAIN) r.certain = found;
+    r.owner = chain > 0 ? who : NULL;
+    r.undefines = !t->module && chain < 0;
+  }
+  if (want & BSG_ANY) r.any = bmt_class_side(t, name, 0, 1, 0, NULL, &chain);
+  return r;
 }
 
 /* Does an ancestor of builtin class cls ahead of root (NULL: any ancestor) own instance method m, of any
@@ -4408,6 +4466,12 @@ int is_define_method_name(const char *n) {
   return n && sp_streq(n, DEFINE_METHOD_NAME);
 }
 int is_define_singleton_method_name(const char *n) { return n && sp_streq(n, "define_singleton_method"); }
+/* lambda define_method define_singleton_method: the builtins whose literal
+   block's `return` leaves only the block (a lambda's, a method body's) */
+const char *const block_return_binder_names[] = { "lambda", DEFINE_METHOD_NAME, "define_singleton_method", NULL };
+int is_block_return_binder_name(const char *n) {
+  return n && (is_lambda_constructor(n) || is_define_method_name(n) || is_define_singleton_method_name(n));
+}
 /* Kernel#singleton_class */
 int is_singleton_class_name(const char *n) { return n && sp_streq(n, "singleton_class"); }
 /* The receiver parameter of a method a builtin's reopening defines (String,
@@ -4438,20 +4502,16 @@ int is_method_defined_query(const char *n) {
 /* The visibilities a *method_defined? query counts (bit 1 public, 2 protected, 4 private), 0 for any other name:
    method_defined? is public and protected, each prefixed form its own */
 int method_defined_vis_mask(const char *n) {
-  static const struct { const char *name; int mask; } tbl[] = {
-    { "method_defined?",           1 | 2 },
-    { "public_method_defined?",    1 },
-    { "protected_method_defined?", 2 },
-    { "private_method_defined?",   4 },
-  };
-  if (!n) return 0;
-  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
-    if (sp_streq(n, tbl[i].name)) return tbl[i].mask;
+  for (size_t i = 0; n && i < sizeof mdef_tbl / sizeof mdef_tbl[0]; i++)
+    if (sp_streq(n, mdef_tbl[i].name)) return mdef_tbl[i].mask;
   return 0;
 }
 /* respond_to? or a *method_defined? query: whether one method by name is there */
 int is_method_presence_name_query(const char *n) {
   return is_respond_to_name(n) || is_method_defined_query(n);
+}
+int is_method_presence_reader(const char *n) {
+  return is_method_presence_name_query(n) || is_method_list(n);
 }
 int is_undef_method_name(const char *n) { return n && sp_streq(n, "undef_method"); }
 int is_remove_method_name(const char *n) { return n && sp_streq(n, "remove_method"); }

@@ -506,10 +506,33 @@ static int emit_op_string_unpack(Compiler *c, const BopCtx *x, Buf *b) {
   return emit_op_template(c, &y, b);
 }
 
+/* Array#clone / Hash#clone(freeze: v): the copy of dup, frozen for true; nil
+   carries the receiver's flag over as plain clone does (the clone row with no
+   operand). A value that is no literal was split into literal arms
+   (kwb_clone_split). */
+static int emit_op_copy_clone(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = nt_call_args(nt, x->id, &argc);
+  if (!argv || argc != 1 || nt_kind(nt, argv[0]) != NK_KeywordHashNode) return 0;
+  int fv = kwh_lookup(nt, argv[0], "freeze");
+  NodeKind fk = fv >= 0 ? nt_kind(nt, fv) : NK_NilNode;
+  if (fk != NK_TrueNode && fk != NK_FalseNode && fk != NK_NilNode) return 0;
+  int hash = x->op->recv == BOP_ANY_HASH;
+  BuiltinOp op = *x->op;
+  BopCtx y = *x;
+  if (fk == NK_NilNode) op = *bop_find(x->op->recv, "clone", 0, 0);
+  else if (fk == NK_FalseNode) op.arg = hash ? "sp_$HHash_dup($r)" : "sp_$AArray_dup($r)";
+  else op.arg = hash ? "({ sp_$HHash *_t$t = sp_$HHash_dup($r); if (_t$t) sp_gc_freeze(_t$t); _t$t; })"
+                     : "({ sp_$AArray *_t$t = sp_$AArray_dup($r); if (_t$t) _t$t->frozen = 1; _t$t; })";
+  y.op = &op;
+  return emit_op_template(c, &y, b);
+}
+
 static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *) = {
   [BOPE_NONE] = NULL,
   [BOPE_RANGE_CLONE] = emit_op_range_clone,
   [BOPE_RANGE_FREEZE] = emit_op_range_freeze,
+  [BOPE_COPY_CLONE] = emit_op_copy_clone,
   [BOPE_TEMPLATE] = emit_op_template,
   [BOPE_PSTATUS_SUCCESS] = emit_op_pstatus_success,
   [BOPE_CLASS_VALUE] = emit_op_class_value,

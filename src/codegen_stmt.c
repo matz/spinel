@@ -6267,11 +6267,14 @@ static void emit_pm_diag_bail_obj(PmDiag *d, const char *v, int ind, Buf *b) {
   buf_printf(b, "if ((%s).tag == SP_TAG_OBJ && (%s).cls_id >= 0) goto _pmb_%d;\n", v, v, d->bail);
 }
 
-/* `if (!(cond)) { _tM = msg; goto _pmd_L; }`, a missing key also setting the
-   NoMatchingPatternKeyError flag */
-static void emit_pm_diag_fail(PmDiag *d, const char *cond, const char *msg, int key, int ind, Buf *b) {
+/* `if (!(cond)) { _tM = msg; goto _pmd_L; }`, a missing key also staging
+   its #key and #matchee (`key`) and setting the NoMatchingPatternKeyError
+   flag */
+static void emit_pm_diag_fail(PmDiag *d, const char *cond, const char *msg, const char *key, int ind, Buf *b) {
   emit_indent(b, ind);
-  buf_printf(b, "if (!(%s)) { _t%d = %s; ", cond, d->msg, msg);
+  buf_printf(b, "if (!(%s)) { ", cond);
+  if (key) buf_printf(b, "%s ", key);
+  buf_printf(b, "_t%d = %s; ", d->msg, msg);
   if (key) buf_printf(b, "_t%d = 1; ", d->key);
   buf_printf(b, "goto _pmd_%d; }\n", d->lbl);
 }
@@ -6304,7 +6307,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       buf_puts(&mb, "sp_pm_eqq_msg(");
       emit_pm_diag_pat_s(c, pat, &mb);
       buf_printf(&mb, ", %s)", v);
-      emit_pm_diag_fail(d, cb.p, mb.p, 0, ind, b);
+      emit_pm_diag_fail(d, cb.p, mb.p, NULL, ind, b);
       free(mb.p);
     }
     free(cb.p);
@@ -6323,7 +6326,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     buf_printf(b, "sp_RbVal _t%d = sp_poly_pat_keyed(%s); SP_GC_ROOT_RBVAL(_t%d);\n", th, v, th);
     snprintf(cond, sizeof cond, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)", th, th);
     snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not respond to #deconstruct_keys\", %s)", v);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     int en = 0, listed = 0;
     const int *elms = nt_arr(nt, pat, "elements", &en);
     for (int i = 0; i < en; i++) {
@@ -6338,8 +6341,10 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       snprintf(cond, sizeof cond, "_t%d", tf);
       Buf mb; memset(&mb, 0, sizeof mb);
       buf_printf(&mb, "sp_pm_inspect_msg(\"key not found: %%s\", %s)", kb.p);
-      emit_pm_diag_fail(d, cond, mb.p, 1, ind, b);
-      free(mb.p); free(kb.p);
+      Buf sk; memset(&sk, 0, sizeof sk);
+      buf_printf(&sk, "sp_exc_stage_key(%s); sp_exc_stage_recv(_t%d);", kb.p, th);
+      emit_pm_diag_fail(d, cond, mb.p, sk.p, ind, b);
+      free(sk.p); free(mb.p); free(kb.p);
       char ve[24]; snprintf(ve, sizeof ve, "_t%d", tv);
       emit_pm_diag(c, nt_ref(nt, elms[i], "value"), ve, d, ind, b);
     }
@@ -6347,7 +6352,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
       snprintf(cond, sizeof cond, "sp_poly_length(_t%d) == %dLL", th, listed);
       if (en == 0 && nt_ref(nt, pat, "rest") < 0) {
         snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s is not empty\", _t%d)", th);
-        emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+        emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
       }
       else {
         /* `**nil`: what is left once the listed keys are taken out */
@@ -6376,20 +6381,20 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     free(db.p);
     snprintf(cond, sizeof cond, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)", ta, ta);
     snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not respond to #deconstruct\", %s)", v);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     int rn = 0, pn = 0;
     const int *reqs = nt_arr(nt, pat, "requireds", &rn);
     const int *posts = is_arr ? nt_arr(nt, pat, "posts", &pn) : NULL;
     int rest = is_find ? 1 : nt_ref(nt, pat, "rest") >= 0;
     snprintf(cond, sizeof cond, "sp_poly_length(_t%d) %s %dLL", ta, rest ? ">=" : "==", rn + pn);
     snprintf(msg, sizeof msg, "sp_pm_len_msg(_t%d, %dLL, %d)", ta, rn + pn, rest);
-    emit_pm_diag_fail(d, cond, msg, 0, ind, b);
+    emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
     if (is_find) {
       char an[24]; snprintf(an, sizeof an, "_t%d", ta);
       Buf fb; memset(&fb, 0, sizeof fb);
       emit_pm_find_cond_poly(c, pat, an, &fb);
       snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not match to find pattern\", _t%d)", ta);
-      emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, 0, ind, b);
+      emit_pm_diag_fail(d, fb.p ? fb.p : "1", msg, NULL, ind, b);
       free(fb.p);
     }
     else {
@@ -7501,28 +7506,6 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
 }
 
 /* case/when -> an if / else-if chain. Statement form. */
-/* True if the subtree contains a `break` that targets the ENCLOSING loop
-   (i.e. not captured by a nested loop or block-bearing iterator). Used to
-   decide whether a `case` may lower to a C `switch`: a Ruby `break` inside a
-   `when` must break the loop, but a C `break` inside a `switch` only exits the
-   switch -- so a case whose when-bodies break the loop must use the if-else
-   form instead, where C `break` correctly targets the loop. */
-int subtree_has_loop_break(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BreakNode) return 1;
-    /* nested loops / block-bearing iterators capture their own break/next */
-    if (nt_is_loop_kind(k))
-      return 0;
-    if (k == NK_CallNode && nt_ref(nt, root, "block") >= 0)
-      return 0;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_has_loop_break(c, _ch)) return 1; }
-  return 0;
-}
 
 /* `when <string-range>` with a String scrutinee: Range#=== is cover?, i.e.
    lexicographic <=> against both endpoints (byte order, like String#<=>).
@@ -8222,10 +8205,24 @@ static int emit_when_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   int reidx = re_lit_index(c, cond);
   /* `when nil` on an Integer or Float scrutinee matches its nil flag:
      compared as a number, nil read as 0 and matched a 0. A String
-     scrutinee holds nil as NULL. */
-  if (nt_kind(c->nt, cond) == NK_NilNode && (pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING)) {
+     scrutinee holds nil as NULL, a Symbol as (sp_sym)-1. */
+  if (nt_kind(c->nt, cond) == NK_NilNode && (pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING || pt == TY_SYMBOL)) {
     if (oint_kind(pt)) case_nil_test(t, 1, b);
+    else if (pt == TY_SYMBOL) buf_printf(b, "(_t%d == (sp_sym)-1)", t);
     else buf_printf(b, "(_t%d == NULL)", t);
+  }
+  /* A Boolean, Symbol or Range scrutinee is never nil (one that may be is
+     boxed): compared as a value, nil read as 0 and matched false, or a
+     Range struct met an int the C compiler refuses */
+  else if (nt_kind(c->nt, cond) == NK_NilNode &&
+           (pt == TY_BOOL || pt == TY_SYMBOL || pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE)) {
+    buf_printf(b, "((void)_t%d, 0)", t);
+  }
+  /* a Range, Rational or Complex held by value is never nil, true or false:
+     compared as C, the struct did not build against the literal */
+  else if ((pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_STR_RANGE || pt == TY_RATIONAL || pt == TY_COMPLEX) &&
+           (nt_kind(c->nt, cond) == NK_NilNode || nt_kind(c->nt, cond) == NK_TrueNode || nt_kind(c->nt, cond) == NK_FalseNode)) {
+    buf_printf(b, "((void)_t%d, 0)", t);
   }
   else if (reidx >= 0 && pt == TY_STRING) {
     buf_printf(b, "(sp_re_match(%s, _t%d) >= 0)", re_pat_name(reidx), t);
@@ -8538,9 +8535,9 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
     /* A C switch can't host a Ruby `break` that targets the enclosing loop
        (C break exits the switch, not the loop). If any arm breaks the loop,
        fall through to the if-else form below where break works correctly. */
-    int has_lbreak = (else_clause >= 0) && subtree_has_loop_break(c, nt_ref(nt, else_clause, "statements"));
+    int has_lbreak = (else_clause >= 0) && vp_first_jump(c->nt, nt_ref(nt, else_clause, "statements"), VJ_BREAK) >= 0;
     for (int w = 0; w < nw && !has_lbreak; w++)
-      if (subtree_has_loop_break(c, nt_ref(nt, whens[w], "statements"))) has_lbreak = 1;
+      if (vp_first_jump(c->nt, nt_ref(nt, whens[w], "statements"), VJ_BREAK) >= 0) has_lbreak = 1;
     if (all_int && !has_lbreak) {
       emit_indent(b, indent);
       if (pt == TY_POLY) {
@@ -11379,7 +11376,7 @@ static int chunk_writes_ivar(Compiler *c, int n, const char *nm) {
 static long long chunk_counted_step(Compiler *c, int pred, int body) {
   const NodeTable *nt = c->nt;
   int w;
-  if (subtree_has_own_next(nt, body) || !poll_while_counted_step(c, pred, body, &w, 1)) return 0;
+  if (vp_first_jump(nt, body, VJ_NEXT) >= 0 || !poll_while_counted_step(c, pred, body, &w, 1)) return 0;
   int ac; const int *av = nt_call_args(nt, pred, &ac);
   int bd = ac == 1 ? av[0] : -1;
   if (bd < 0 || comp_ntype_settled(c, bd) != TY_INT) return 0;
@@ -11426,7 +11423,7 @@ static void emit_chunk_run_test(Buf *b, int k, const char *op, const char *cv) {
 static int emit_while_chunked(Compiler *c, int id, Buf *b, int indent, int is_until) {
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate"), body = nt_ref(nt, id, "statements");
-  if (subtree_has_loop_break(c, body)) return 0;   /* it would leave the inner loop only */
+  if (vp_first_jump(c->nt, body, VJ_BREAK) >= 0) return 0;   /* it would leave the inner loop only */
   long long step = is_until ? 0 : chunk_counted_step(c, pred, body);
   if (step > (1 << 20)) step = 0;   /* the run's span stays an Integer of any width */
   if (!step && !poll_pred_quiet(c, pred)) return 0;
@@ -11681,8 +11678,8 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        whose pass costs what a String or a number holds (hc_subtree_slow):
        1024 of them would hold a collection or a signal for that long. */
     int chunkable = pr && !is_until && (g_uses_threads || g_uses_finalizers || sig_polls()) &&
-                    !subtree_has_own_next(nt, body) && !subtree_has_own_redo(nt, body) &&
-                    !subtree_has_loop_break(c, body) && !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
+                    vp_first_jump(nt, body, VJ_LOOP) < 0 &&
+                    !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
                     !hc_subtree_slow(c, body);
     long long cstep = 0;
     Buf cv = {0}, cb = {0};
@@ -12001,7 +11998,7 @@ static void cp_chunk_loops(const char *t, int plain, Buf *out) {
    own, and no pass whose cost grows with what it holds (hc_subtree_slow);
    an empty body can */
 static int cp_body_runs(Compiler *c, int body) {
-  return body < 0 || (!subtree_has_loop_break(c, body) && !subtree_has_own_redo(c->nt, body) &&
+  return body < 0 || (vp_first_jump(c->nt, body, VJ_BREAK | VJ_REDO) < 0 &&
                       !hc_subtree_loops(c->nt, body) && !hc_subtree_slow(c, body));
 }
 /* `keep`: the loop was emitted (else what it wrote is dropped, as the
@@ -13199,7 +13196,10 @@ void emit_tail_value(Compiler *c, int node, Buf *b) {
                /* a call on such a raising receiver, `((void)(<raise>), nil)` (#7164),
                   or a statement expression that raises first (an Array
                   operator's TypeError arm) */
-               text_diverges(txt);
+               text_diverges(txt) ||
+               /* or a value that never comes (`(c and return 9; throw :t)`):
+                  a throw's C value is a boxed nil the slot may not take */
+               cplan_kernel_diverges(c, node, g_ie_class_id, g_emitting_class_id);
   if (boxed && !raises) emit_unbox_text(c, g_ret_type, tmp.p ? full : "sp_box_nil()", b);
   else if (sp_streq(txt, "sp_box_nil()")) emit_ret_nil(c, g_ret_type, b);
   /* The unresolved-call gate's sp_raise_nomethod(...) is a side-effecting poly
@@ -13748,23 +13748,6 @@ void emit_retry_unwind(Buf *b) {
   if (g_rescue_save_depth > g_retry_rescue_base) emit_rescue_pops_to(b, g_retry_rescue_base);
   else if (g_rescue_save_depth > 0) buf_puts(b, "sp_rescue_sp--; ");
   if (pops > 0) buf_printf(b, "sp_exc_top -= %d; ", pops);
-}
-
-/* Return 1 if the subtree at id contains a RetryNode (not crossing DefNode). */
-static int subtree_has_retry(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  NodeKind ty_k = nt_kind(nt, id);
-  if (ty_k == NK_NONE) return 0;
-  if (ty_k == NK_DefNode) return 0;
-  if (ty_k == NK_RetryNode) return 1;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++) { int ch = nt_ref_at(nt, id, i); if (subtree_has_retry(nt, ch)) return 1; }
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int k = 0; k < n; k++) if (subtree_has_retry(nt, ids[k])) return 1;
-  }
-  return 0;
 }
 
 /* Emit one rescue clause (and its `subsequent` chain) inside the handler
@@ -14537,7 +14520,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     /* retry in the rescue restarts the body; the ensure runs only when the
        begin finally exits (matching CRuby, where an aborted attempt does not
        run it). Same label mechanism as the no-ensure path below. */
-    int ens_has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+    int ens_has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
     char ens_retry_label[32]; ens_retry_label[0] = 0;
     const char *ens_saved_retry = g_retry_label;
     if (ens_has_retry) {
@@ -14788,7 +14771,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
   /* No ensure (or ensure depth limit reached): original structure.
      When the rescue handler contains `retry`, wrap with a goto label so retry
      can restart the body. */
-  int has_retry = (rescue >= 0) && subtree_has_retry(c->nt, rescue);
+  int has_retry = (rescue >= 0) && vp_first_jump(c->nt, rescue, VJ_RETRY) >= 0;
   int rl = has_retry ? ++g_tmp : -1;
   char retry_label[32]; retry_label[0] = 0;
   if (has_retry) snprintf(retry_label, sizeof retry_label, "_retry_%d", rl);
@@ -14905,6 +14888,11 @@ int g_debug = 0;  /* --debug build: emit user methods with external linkage so
 static int g_lm_last_line = 0;
 static int g_lm_last_fid = -1;
 static int g_lm_last_depth = 0;
+/* Every directive the line map writes, or would write without it: the state
+   above is kept with the map off too, so a reader of a region of emitted C
+   (an out-of-line dispatch) decides the same way whether or not the map put
+   its `#line` text in the region. */
+unsigned long g_lm_moves = 0;
 
 /* --debug: how many blocks (and lambdas) the node sits in, inside its def,
    class or module body. The directive carries it as a comment, and
@@ -14923,7 +14911,6 @@ static int line_block_depth(Compiler *c, int id) {
 }
 
 void emit_line_directive(Compiler *c, int id, Buf *b) {
-  if (!g_line_map) return;
   int ln = (int)nt_int(c->nt, id, "node_line", 0);
   if (ln <= 0) return;
   int fid = (int)nt_int(c->nt, id, "node_file", 0);
@@ -14932,6 +14919,8 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
   g_lm_last_line = ln;
   g_lm_last_fid = fid;
   g_lm_last_depth = depth;
+  g_lm_moves++;
+  if (!g_line_map) return;
   const char *path = nt_file_path(c->nt, fid);
   if (!path) path = c->nt->source_file;
   if (!path || !*path) path = "source.rb";
@@ -14951,6 +14940,7 @@ void emit_line_directive(Compiler *c, int id, Buf *b) {
    function names the call site it was hoisted from, where it would otherwise
    inherit whatever directive preceded it (#4928). Leaves the state alone. */
 void emit_current_line_directive(Compiler *c, Buf *b) {
+  g_lm_moves++;
   if (!g_line_map) return;
   const char *path = g_lm_last_line > 0 ? nt_file_path(c->nt, g_lm_last_fid) : NULL;
   if (g_lm_last_line > 0 && !path) path = c->nt->source_file;
@@ -14970,12 +14960,13 @@ void emit_current_line_directive(Compiler *c, Buf *b) {
    a reader and for spinel-doctor's advice leg; the duplicate-suppression
    state is reset so the next real statement re-asserts its own position. */
 void emit_synth_line_marker(Buf *b) {
-  if (!g_line_map) return;
-  if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
-  buf_puts(b, "#line 1 \"<spinel-synthesized>\"\n");
+  g_lm_moves++;
   g_lm_last_line = 0;
   g_lm_last_fid = -1;
   g_lm_last_depth = 0;
+  if (!g_line_map) return;
+  if (b->len > 0 && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
+  buf_puts(b, "#line 1 \"<spinel-synthesized>\"\n");
 }
 
 /* The candidate a program file is at run time (sp_LoadCand): its path
@@ -17149,7 +17140,7 @@ static void emit_break_value(Compiler *c, int id, Buf *b) {
    A Fiber.new, Thread.new or Enumerator.new block is `static void
    _fiber_body_N(sp_Fiber *)` and its value is what the body leaves in
    _fb->yielded_value, so a `next` the block owns stores its value there and
-   returns. Ownership is by the source (subtree_owns_next), not by the C loop
+   returns. Ownership is by the source (vp_jump_leaves), not by the C loop
    depth: a `next` in a `while` or in an iterator's block inside the body is
    that loop's. An `ensure` between the `next` and the body runs first,
    through the deferred-return chain, whose tail in a void function is a bare
@@ -17164,7 +17155,7 @@ static void emit_break_value(Compiler *c, int id, Buf *b) {
    value computed while the frame is still live. */
 static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  if (g_fiber_body >= 0 && subtree_owns_next(nt, g_fiber_body, id)) {
+  if (g_fiber_body >= 0 && vp_jump_leaves(nt, g_fiber_body, id)) {
     emit_indent(b, indent); buf_puts(b, "{ _fb->yielded_value = ");
     int fn; const int *fv = nt_call_args(nt, id, &fn);
     if (fn == 1) emit_boxed(c, fv[0], b);
@@ -22118,7 +22109,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (nt_is_super_kind(ty_k)) {
-    if (!emit_super_inline(c, id, b, indent, 0)) {
+    if (id != g_brk_skip_id && call_breaks(c, id)) emit_brk_wrapped_call(c, id, NULL);
+    else if (!emit_super_inline(c, id, b, indent, 0)) {
       emit_indent(b, indent); emit_super(c, id, b); buf_puts(b, ";\n");
     }
     return;
@@ -22133,6 +22125,17 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ty_k == NK_BreakNode) {
+    /* A break in the receiver or the arguments of a call a break wrapper
+       is emitting leaves the call (vp_jump_leaves): it is the loop or
+       block's around the call, so it is emitted under the state there. */
+    const CgLoopState *around = g_cg.loop.brk_outer;
+    if (g_brk_ser_var && around && vp_jump_leaves(nt, g_cg.loop.brk_call, id)) {
+      CgLoopState in = g_cg.loop;
+      g_cg.loop = *around;
+      emit_stmt_node(c, id, b, indent);
+      g_cg.loop = in;
+      return;
+    }
     /* A break in a fiber/thread body with no block wrapper and no C loop in
        scope has no target: CRuby's LocalJumpError. sp_brk_throw's not-found
        tail is that raise, and it stages the value as #exit_value. */
@@ -22348,7 +22351,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
        an iterator whose emitter places none has no way to re-run its body
        (a `continue` there left the block as `next` does, or re-ran an
        enclosing loop instead) */
-    if (g_redo_depth > 0 && subtree_owns_redo(nt, g_redo_owner[g_redo_depth - 1], id)) {
+    if (g_redo_depth > 0 && vp_jump_leaves(nt, g_redo_owner[g_redo_depth - 1], id)) {
       emit_redo_transfer(b);
       buf_puts(b, "\n");
     }
@@ -22414,6 +22417,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       buf_printf(b, "if (!_t%d->cause) { sp_gc_wb((void *)_t%d); _t%d->cause = (sp_Exception *)sp_pending_cause; } sp_pending_cause = NULL;\n", tce, tce, tce);
       emit_indent(b, indent + 1);
       buf_printf(b, "sp_rescue_push((void *)_t%d);\n", tce);
+      emit_indent(b, indent + 1);
+      buf_printf(b, "sp_exc_take_backtrace(_t%d);\n", tce);
     }
     /* the fallback runs with the exception pushed: a return, break or
        retry out of it pops it as one out of a rescue clause does (#8273) */
@@ -22613,7 +22618,7 @@ int num_iter_answers_recv(Compiler *c, int id) {
    `return`, or a bare `raise`/`throw`? Used to decide whether a construct in
    tail position produces a value at all. Parentheses preserve divergence. */
 /* (`exit`, `exit!` and `abort` too, the names the analysis goes by
-   (an_call_diverges): it types a call by its method's own rescue where the
+   (cplan_kernel_diverges): it types a call by its method's own rescue where the
    block ends in one, and a splice that took the body to return had no value
    for that slot, `x = g { exit 2 }` under a rescuing g) */
 int stmts_diverge(Compiler *c, int stmts) {
@@ -22626,12 +22631,7 @@ int stmts_diverge(Compiler *c, int stmts) {
   if (lk == NK_NONE) return 0;
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
-  if (lk == NK_CallNode && nt_ref(nt, last, "receiver") < 0 &&
-      !cplan_kernel_owned(c, last, g_ie_class_id, g_emitting_class_id)) {
-    const char *nm = nt_str(nt, last, "name");
-    if (nm && is_diverging_call(nm) && cplan_user_fresh(c, last).mi < 0) return 1;
-  }
-  return 0;
+  return cplan_kernel_diverges(c, last, g_ie_class_id, g_emitting_class_id);
 }
 
 /* Every arm of a `case` leaves the function, so the case yields no value.
@@ -22736,14 +22736,12 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     emit_stmt_inner(c, id, b, indent);
     return;
   }
-  /* `raise` / `fail` / `throw` diverge -- no value to return; emit as a plain statement
-     (throw unwinds to its catch, so it never falls through with a value; #3087).
-     A resolved user method with that name can return normally. */
-  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-      nt_str(nt, id, "name") && !cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) &&
-      (sp_streq(nt_str(nt, id, "name"), "raise") || sp_streq(nt_str(nt, id, "name"), "fail") ||
-       sp_streq(nt_str(nt, id, "name"), "throw")) && cplan_user_fresh(c, id).mi < 0) {
-    emit_indent(b, indent); emit_expr(c, id, b); buf_puts(b, ";\n");
+  /* a call that never returns (raise, fail, throw, exit, abort, in parentheses
+     too) has no value to return; emit as a plain statement (throw unwinds to
+     its catch, so it never falls through with a value; #3087). A resolved user
+     method with that name can return normally (cplan_kernel_diverges). */
+  if (cplan_kernel_diverges(c, id, g_ie_class_id, g_emitting_class_id)) {
+    emit_stmt_inner(c, id, b, indent);
     return;
   }
   /* A tail `case` whose every arm (and its else) DIVERGES has no value: the
@@ -25973,6 +25971,89 @@ int iow_opnd_held(Compiler *c, int id) {
   return recv >= 0 && v >= 0 && op && iow_opnd_oint(repr_as_ty(c, recv), op, repr_of(c, v));
 }
 
+/* The tag-dispatching operator a poly slot folds through, NULL for none */
+static const char *iow_poly_op_fn(const char *op) {
+  return sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
+         sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
+         sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
+         sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
+         sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
+         sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+}
+
+/* s[k] op= v, s[k, n] op= v, s[k] ||= v, s[k] &&= v on a String: the
+   handle and the keys are held once, the slot is read as `s[k]` reads it
+   and the result stored back as `s[k] = x` splices it in place, each form
+   picked by the key's class at run time (sp_str_aset_box_key). `pf` is the
+   operator's poly fold, NULL for ||= / &&= (`is_or`). With `val` set, the
+   expression's value goes into that sp_RbVal. */
+static int iow_typed_string_recv(Compiler *c, int recv) {
+  Repr r = repr_of(c, recv);
+  return r.as_ty == TY_STRING && r.kind != RK_BOXED;
+}
+static void iow_string_recv(Compiler *c, int id, int recv, const int *argv, int argc, int v,
+                            const char *pf, int is_or, const char *val, Buf *b, int indent) {
+  int ta = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tc = ++g_tmp;
+  emit_indent(b, indent);
+  buf_puts(b, "{ ");
+  Buf pre = {0}, rv = {0}, *sv = cg_pre_capture(&pre);
+  emit_expr(c, recv, &rv);
+  cg_pre_restore(sv);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_String *_t%d = SP_STR_HDL(%s); SP_GC_ROOT(_t%d); ", ta, rv.p ? rv.p : "NULL", ta);
+  free(rv.p);
+  emit_captured_init(c, CE_BOXED, argv[0], "sp_RbVal", tb, b);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tb);
+  if (argc == 2) {
+    emit_captured_init(c, CE_BOXED, argv[1], "sp_RbVal", tn, b);
+    buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_poly_slice_or_call(SP_STR_BOX(_t%d), _t%d, _t%d); ",
+               tn, tc, ta, tb, tn);
+  }
+  else buf_printf(b, "sp_RbVal _t%d = sp_poly_index_poly(SP_STR_BOX(_t%d), _t%d); ", tc, ta, tb);
+  buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tc);
+  char store[64];
+  if (argc == 2) snprintf(store, sizeof store, "sp_str_aset_box_key3(_t%d, _t%d, _t%d, ", ta, tb, tn);
+  else snprintf(store, sizeof store, "sp_str_aset_box_key(_t%d, _t%d, ", ta, tb);
+  if (pf) {
+    char *rhs = iow_rhs(c, v, IOW_RHS_BOXED, b);
+    if (val) buf_printf(b, "(void)%s%s = %s(_t%d, %s)); }\n", store, val, pf, tc, rhs);
+    else buf_printf(b, "(void)%s%s(_t%d, %s)); }\n", store, pf, tc, rhs);
+    free(rhs);
+    return;
+  }
+  if (val) buf_printf(b, "%s = _t%d; ", val, tc);
+  buf_printf(b, "if (%ssp_poly_truthy(_t%d)) ", is_or ? "!" : "", tc);
+  int open = 0;
+  char *rhs = iow_guarded_rhs(c, v, IOW_RHS_BOXED, b, &open);
+  if (val) buf_printf(b, "(void)%s%s = %s)", store, val, rhs);
+  else buf_printf(b, "(void)%s%s)", store, rhs);
+  iow_guard_close(rhs, open, b);
+  buf_puts(b, "; }\n");
+}
+
+/* See codegen_internal.h. */
+int emit_index_string_write_expr(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int recv = nt_ref(nt, id, "receiver"), v = nt_ref(nt, id, "value"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  const char *op = k == NK_IndexOperatorWriteNode ? nt_str(nt, id, "binary_operator") : NULL;
+  const char *pf = op ? iow_poly_op_fn(op) : NULL;
+  if (recv < 0 || v < 0 || (argc != 1 && argc != 2) || !iow_typed_string_recv(c, recv) ||
+      (k == NK_IndexOperatorWriteNode && !pf))
+    return 0;
+  int tv = ++g_tmp;
+  char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
+  buf_printf(b, "({ sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", tvn, tvn);
+  iow_string_recv(c, id, recv, argv, argc, v, pf ? bsub_op_fn(c, op, pf) : NULL,
+                  k == NK_IndexOrWriteNode, tvn, b, 0);
+  Repr r = repr_of(c, id);
+  if (r.kind == RK_BOXED || r.as_ty == TY_POLY || ty_is_unknown_or_void(r.as_ty)) buf_puts(b, tvn);
+  else emit_unbox_text(c, r.as_ty, tvn, b);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
   const char *val_ref = g_iow_val_next;
   g_iow_val_next = NULL;
@@ -25984,6 +26065,12 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
   int argc = 0;
   const int *argv = NULL;
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
+  if (op && (argc == 1 || argc == 2) && iow_typed_string_recv(c, recv)) {
+    const char *pf = iow_poly_op_fn(op);
+    if (!pf) unsupported(c, id, "index operator assignment (string, operator)");
+    iow_string_recv(c, id, recv, argv, argc, v, bsub_op_fn(c, op, pf), 0, NULL, b, indent);
+    return;
+  }
   if (argc != 1 || !op) unsupported(c, id, "index operator assignment");
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
@@ -26107,13 +26194,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
     Repr vr = repr_of(c, v);
     TyKind vt = vr.as_ty;
     /* same operator table as the TY_POLY receiver path below */
-    const char *pf =
-        sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
-        sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
-        sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
-        sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
-        sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
-        sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+    const char *pf = iow_poly_op_fn(op);
     emit_indent(b, indent);
     /* the fused fold below is decided here, ahead of the root and the capture
        it makes unnecessary: a pure RHS allocates nothing and has nothing to
@@ -26302,13 +26383,7 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent) {
        path: `ctx[:n] += v` on a boxed receiver added a boxed `v` to the
        slot's raw integer bits, and the Symbol-keyed hash read never reached
        a user-defined []. */
-    const char *pf =
-        sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub" :
-        sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div" :
-        sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "**") ? "sp_poly_pow_recv" :
-        sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr" :
-        sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "|") ? "sp_poly_bor" :
-        sp_streq(op, "^") ? "sp_poly_bxor" : NULL;
+    const char *pf = iow_poly_op_fn(op);
     if (!pf) unsupported(c, id, "index operator assignment (poly-recv, operator)");
     pf = bsub_op_fn(c, op, pf);
     int tc = ++g_tmp;
@@ -26381,6 +26456,10 @@ void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or)
   int argc = 0;
   const int *argv = NULL;
   if (args >= 0) argv = nt_arr(nt, args, "arguments", &argc);
+  if ((argc == 1 || argc == 2) && iow_typed_string_recv(c, recv)) {
+    iow_string_recv(c, id, recv, argv, argc, v, NULL, is_or, NULL, b, indent);
+    return;
+  }
   if (argc != 1) { unsupported(c, id, is_or ? "index-or-write" : "index-and-write"); return; }
   TyKind rt = repr_of(c, recv).as_ty;
   int ta = ++g_tmp, tb = ++g_tmp;

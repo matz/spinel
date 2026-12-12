@@ -78,6 +78,7 @@ typedef struct { int stmts; const char *name; unsigned char *guarded; int n, cap
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
+  unsigned rj;            /* the kinds a walk for `return` asks (elab_return_jumps) */
   int *par;               /* du_parent_map */
   int *stmt_pos;          /* child node id -> index in parent StatementsNode, or -1 */
   DUPos dp;
@@ -228,19 +229,6 @@ static int nf_plan(NF *f, int id, int *owner, int *dispatch) {
 
 /* ---- an ivar initialize sets on every path ---- */
 
-/* Does subtree n hold a `return` of the method it runs in (not of a def or
-   a lambda inside it)? */
-static int nf_has_return(const NodeTable *nt, int n, int depth) {
-  if (n < 0 || depth > 512) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (nf_has_return(nt, ch, depth + 1)) return 1;
-  return 0;
-}
-
 static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth);
 
 /* the method body or list st writes ivar ivn on every path that ends it
@@ -252,7 +240,7 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
   int n = 0; const int *b = nt_arr(nt, st, "body", &n);
   for (int i = 0; i < n; i++) {
     if (nf_ivar_def(f, b[i], ivn, mi, depth)) return 1;
-    if (nf_has_return(nt, b[i], 0)) return 0;
+    if (vp_first_exit(nt, b[i], f->rj) >= 0) return 0;
   }
   return 0;
 }
@@ -659,7 +647,7 @@ static int nf_is_jump(Compiler *c, int s) {
   }
   NodeKind k = nt_kind(nt, s);
   if (k == NK_ReturnNode || k == NK_NextNode || k == NK_BreakNode) return 1;
-  return an_call_diverges(c, s);
+  return cplan_kernel_diverges(c, s, -1, -1);
 }
 /* `return unless nm` / `raise ... if nm.nil?`: after it, nm is not nil */
 static int nf_exit_guard(Compiler *c, int s, const char *nm) {
@@ -2175,7 +2163,7 @@ void an_nil_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
   NF f;
   memset(&f, 0, sizeof f);
-  f.c = c; f.nt = nt;
+  f.c = c; f.nt = nt; f.rj = elab_return_jumps(c);
   f.par = du_parent_map(nt);
   if (!f.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   f.stmt_pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));

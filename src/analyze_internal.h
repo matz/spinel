@@ -75,6 +75,7 @@ int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
+int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def whose $_ node reaches, -1 for the top level (analyze_desugar.c) */
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
@@ -229,6 +230,7 @@ void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
+int an_empty_operand_kind(Compiler *c, int b);
 int an_bare_empty_container(Compiler *c, int b);
 int an_literal_int_rows(Compiler *c, int arr);
 int an_empty_container_disagrees(int kind, TyKind other);
@@ -288,7 +290,6 @@ int class_has_coerce_shape(Compiler *c, int site, int op, int k);
 int class_has_to_str_shape(Compiler *c, int site, int op, int k);
 int is_eq_op(const char *op);
 int an_call_raises(Compiler *c, int id);     /* ...of those, a raise or fail (analyze_infer.c) */
-int an_call_diverges(Compiler *c, int id);   /* a bare raise / throw / exit that reaches Kernel's (analyze_infer.c) */
 /* Resolve a struct member from a literal key node: a SymbolNode names a
    member; an IntegerNode is a positional index. Returns the member index
    (0-based, matching ivar order) or -1. */
@@ -354,10 +355,10 @@ TyKind scan_throw_type(Compiler *c, const char *tag);
 TyKind yield_value_type(Compiler *c, int mi);
 /* Tail expressions of the blocks reaching `mi`'s yield (see analyze_util.c). */
 int yield_block_tails(Compiler *c, int mi, int *out, int max);
-/* The NextNode ids of a block body that leave that block (a nested block's,
-   lambda's, def's or loop's own `next` excluded), at most max; answers how
-   many, or -1 when the walk stopped at its depth cap and may have missed one.
-   A `next v` hands v out as the block's value. */
+/* The NextNode ids of a block body that leave that block (vp_each_jump: a
+   nested block's, lambda's, def's or loop's own `next` excluded), and its
+   BreakNodes too while yield_block_tails_next is 2, at most max; answers how
+   many. A `next v` hands v out as the block's value. */
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max);
 /* The calls whose literal block reaches `mi`'s yield, or -1 when not all
    are known (see analyze_util.c). */
@@ -380,6 +381,9 @@ int an_user_defines_method(Compiler *c, const char *name);
 /* Can the value of `node` be a Hash literal (a local's, a parameter's, a
    program method's, followed as a block argument's Symbols are)? */
 int psb_may_be_hash(Compiler *c, int node);
+int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
+int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
+int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational operand that is no number (analyze_infer.c) */
 /* Does the program define a method of this name that a Class value may
    run: any def but an instance method of a program class whose instances
    are no classes (a class method, a module's, a singleton's, Object's,
@@ -466,6 +470,18 @@ int pivs_arr_stores_pending(Compiler *c);
    does: the iterator's name in buf, 1 for such a call name. */
 int pivs_enum_iter(const char *name, char *buf, size_t n);
 int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
+/* Can evaluating subtree id raise, or run the program's code, where
+   subtree_has_side_effect sees no effect: a constant read that does not find
+   its constant at compile time (an_const_read_may_raise: CRuby's NameError,
+   or a const_missing), a class variable read (NameError while unset), a call
+   CRuby makes that the program does not name (nt_implied_calls: an
+   interpolation's to_s, a Hash key's hash, a splat's to_a), a range literal
+   whose ends do not compare (nt_range_lit_builds)? Asked before inference,
+   where it reads the tree and the constant facts: the settled answers
+   (an_expr_may_raise, the operand-order record) exist only after it, and a
+   desugar that drops a value nobody reads asks this. A call is an effect
+   there already. (codegen_util.c) */
+int subtree_may_raise(Compiler *c, int id);
 int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
@@ -1032,7 +1048,6 @@ int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
 int desugar_self_eval_block_args(Compiler *c);
 int enumerator_own_with_object(Compiler *c, int id);
-int block_body_breaks(const NodeTable *nt, int node);   /* a break that leaves this block */
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family);   /* the family's row call id's shape matches */
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
@@ -1307,6 +1322,7 @@ int desugar_exception_class_ctor(Compiler *c);
 int exc_super_in_exception_cmethod(Compiler *c, int id);
 int desugar_exception_super_new(Compiler *c);
 int desugar_raise_own_exception(Compiler *c);
+int desugar_concurrency_raise_class(Compiler *c);
 /* Does `exception` at call id on class ci build as `new` does: a class of
    Exception, with neither a class method `exception` nor a `new` of its own? */
 int exc_ctor_class(Compiler *c, int id, int ci);
@@ -1342,7 +1358,7 @@ int desugar_dynamic_method(Compiler *c);
 int desugar_method_call_runtime_name(Compiler *c);
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
-void analyze_cond_reopens_and_hooks(Compiler *c);
+void analyze_cond_def_groups(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);
 int desugar_method_override_super(Compiler *c);
@@ -1392,6 +1408,7 @@ int disp_builtin_params(NodeTable *nt, const char *owner, const char *name);
 int disp_send_behind_body(NodeTable *nt, int sup);
 int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords);
 int disp_raise_arity(Compiler *c, int given, int arity);
+int disp_raise_arity_text(Compiler *c, int given, const char *count);
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);
 const char *an_builtin_one_keyword(const char *name, const char **default_kind);
 int disp_cell_test(NodeTable *nt, const char *sel, int val, int then, int els);
@@ -1516,6 +1533,7 @@ typedef struct {
 } InclSubst;
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod);
 int incl_self_ivar_call(const NodeTable *nt, int node);   /* `instance_variable_get(:@x)`, `_set` or `_defined?` on self, the name a literal: its accessor kind + 1 */
+const char *incl_self_ivar_call_name(const NodeTable *nt, int node);   /* ...and the ivar it names */
 void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst *is);   /* each such call of a hook's body, where self is the module: the module's accessor's */
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame);
 void incl_detach_shell(NodeTable *nt, int node, const int *out, int no);   /* an unwrapped container lets its statements go */

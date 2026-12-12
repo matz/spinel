@@ -763,6 +763,7 @@ void comp_free(Compiler *c) {
   analyze_util_caches_free(c);
   codegen_stmt_caches_free();
   ysa_free();
+  free(c->ts_site);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
   for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
@@ -815,11 +816,10 @@ void comp_free(Compiler *c) {
   c->hash_default_arg_memo = NULL;
   free(c->blk_body_map);
   free_str_vec(c->pres.names, c->pres.n);
-  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs); free(c->pres.memo); free(c->pres.rank);
-  c->pres.obs = NULL; c->pres.obs_n = 0; c->pres.memo = NULL; c->pres.memo_n = 0;
-  c->pres.rank = NULL; c->pres.rank_n = 0;
-  for (int i = 0; i < c->pres.ord_n; i++) free(c->pres.ord[i]);
-  free(c->pres.ord); c->pres.ord = NULL; c->pres.ord_n = 0;
+  free(c->pres.flags); free(c->pres.dyn); free(c->pres.obs);
+  c->pres.obs = NULL; c->pres.obs_n = 0;
+  ivar_order_forget(c);
+  ivs_index_free(c);
   free(c->splat_views); c->splat_views = NULL; c->nsplat_views = 0;
   for (int i = 0; i < c->nver_entries; i++) free(c->ver_entries[i].name);
   free(c->ver_entries); c->ver_entries = NULL; c->nver_entries = 0;
@@ -4185,61 +4185,21 @@ int comp_const_undefined(Compiler *c, int v) {
   return 0;
 }
 
-/* Do the segments of the constant / constant path under defined? node `pred`
-   all resolve at compile time? Those with a presence flag (a segment whose
-   assignment a read can precede, LocalVar.const_early, is defined only once
-   it has run) have their keys put in early (at most cap), in the order the
-   path is walked, and are counted in the answer; -1 when a segment does not
-   resolve, more have a flag than fit, or the path is no plain one. */
-static int defined_path_keys(Compiler *c, int pred, const char **early, int cap, int *reads) {
+/* The operand of defined? node pred, -1 for no defined? */
+static int defined_operand(const NodeTable *nt, int pred) {
+  return pred >= 0 && nt_kind(nt, pred) == NK_DefinedNode ? nt_ref(nt, pred, "value") : -1;
+}
+
+/* See compiler.h. */
+int socket_table_path(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  int ne = 0;
-  if (pred < 0 || nt_kind(nt, pred) != NK_DefinedNode) return -1;
-  int v = nt_ref(nt, pred, "value");
-  if (v < 0) return -1;
-  NodeKind vk = nt_kind(nt, v);
-  if (!nt_is_const_ref_kind(vk)) return -1;
-  /* (the platform's <time.h> or sys/resource.h decides, at run time:
-     emit_defined_value) */
-  if (vk == NK_ConstantPathNode && process_platform_path(c, v)) return -1;
-  /* each leaf must be a member of what its parent names, not only resolve
-     by its own name somewhere in the program */
-  if (vk == NK_ConstantPathNode && !elab_autoload_read(c, v) && const_path_misses_member(c, v)) return -1;
-  for (int seg = v; ; ) {
-    const char *nm = const_key_at(c, seg);
-    ConstReadEffect ce = an_const_read_effect(c, seg);
-    /* (a registered segment may name a constant though no write defines it) */
-    if (!const_seg_resolves(c, seg) && !ce.autoload) return -1;
-    LocalVar *lv = comp_const(c, nm);
-    int check = (lv && lv->const_early) || ce.autoload || ce.class_presence;
-    if (check && ne < cap) {
-      if (early) early[ne] = lv ? lv->name : nm;
-      if (reads) reads[ne] = seg;
-      ne++;
-    }
-    else if (check) return -1;
-    if (vk != NK_ConstantPathNode) return ne;
-    int par = nt_ref(nt, seg, "parent");
-    /* `::Root` anchor: the root must be defined at the TOP level, not
-       through a same-named nested module (#3320) */
-    if (par < 0) return const_name_resolves_top_level(c, nm) || const_seg_builtin(c, seg) || ce.autoload ? ne : -1;
-    if (nt_kind(nt, par) == NK_ConstantPathNode) { seg = par; continue; }
-    if (nt_kind(nt, par) == NK_ConstantReadNode) {
-      const char *pn = const_key_at(c, par);
-      ConstReadEffect pe = an_const_read_effect(c, par);
-      if (!const_seg_resolves(c, par) && !pe.autoload) return -1;
-      LocalVar *plv = comp_const(c, pn);
-      int check = (plv && plv->const_early) || pe.autoload || pe.class_presence;
-      if (check && ne < cap) {
-        if (early) early[ne] = plv ? plv->name : pn;
-        if (reads) reads[ne] = par;
-        ne++;
-      }
-      else if (check) return -1;
-      return ne;
-    }
-    return -1;                                  /* dynamic parent: no fold */
-  }
+  int par = nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
+  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode || !sp_streq(nt_str(nt, par, "name"), "Socket") ||
+      !sp_feature_required("socket"))
+    return 0;
+  /* (a constant the program defines in Socket is its own, as
+     process_platform_path reads one) */
+  return !(comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v));
 }
 
 /* See compiler.h. */
@@ -4258,8 +4218,10 @@ int process_platform_path(Compiler *c, int v) {
   return k;
 }
 
-/* The dual: a defined? guard that is statically TRUE -- every segment of the
-   constant / constant path resolves at compile time. Lets value-position
+/* The dual: a defined? guard that is statically TRUE -- a read of the
+   constant / constant path raises nothing (an_const_read_may_raise): every
+   segment resolves at compile time, and the path names no private constant
+   and no top-level one through a class. Lets value-position
    `defined?(K) ? K : fallback` drop its dead fallback arm (which may not
    type-unify with the live one). Deliberately narrow like
    comp_defined_guard_false: plain constants / constant paths only, no `&&`
@@ -4267,18 +4229,18 @@ int process_platform_path(Compiler *c, int v) {
    read can precede the assignment of is not defined yet, so no guard on one
    is static. */
 int comp_defined_guard_true(Compiler *c, int pred) {
-  const char *early[1];
-  return defined_path_keys(c, pred, early, 0, NULL) == 0;
+  int v = defined_operand(c->nt, pred);
+  return v >= 0 && !an_const_read_may_raise(c, v);
 }
 
 /* The constants a statically resolved defined? path holds a presence flag
    for, whose flags say whether it is defined now (the count, their keys in
    early); -1 when the path is not one that resolves at compile time. */
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap) {
-  return defined_path_keys(c, pred, early, cap, NULL);
+  return an_const_path_keys(c, defined_operand(c->nt, pred), early, cap, NULL);
 }
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap) {
-  return defined_path_keys(c, pred, NULL, cap, reads);
+  return an_const_path_keys(c, defined_operand(c->nt, pred), NULL, cap, reads);
 }
 
 /* A literal ArrayNode that is built as an sp_IntArray: one element at least,
@@ -7348,12 +7310,25 @@ const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname) {
    of the def that won: the method table's "a name runs its last def", asked
    here, at the reader's site, as the table's answer for s's own name. That is
    master's answer; where a call reaches the earlier def it runs the last
-   def's body, owed to the per-site question (one clone per reached version). */
+   def's body, owed to the per-site question (one clone per reached version).
+   A version entry of a class that inherits the name defines none of its own
+   (its versions are an ancestor's): it runs the clone of the nearest
+   ancestor's def, as that ancestor's own entry does. */
 int comp_scope_pf_clone(Compiler *c, const Scope *s) {
   if (s->pf_clone) return s->pf_clone - 1;
   if (!s->pf_by_name || !s->name) return -1;
-  int last = call_target(c, -1, s->class_id, s->name, s->class_id < 0 ? CT_TOP : CT_OWN | (s->is_cmethod ? CT_CMETHOD : 0), NULL);
-  return last >= 0 && last != s->idx && c->scopes[last].pf_clone ? c->scopes[last].pf_clone - 1 : -1;
+  int fl = s->class_id < 0 ? CT_TOP : CT_OWN | (s->is_cmethod ? CT_CMETHOD : 0);
+  int last = call_target(c, -1, s->class_id, s->name, fl, NULL);
+  if (last >= 0 && last != s->idx && c->scopes[last].pf_clone) return c->scopes[last].pf_clone - 1;
+  if (!s->entry || s->class_id < 0) return -1;
+  for (int k = c->classes[s->class_id].parent, steps = 0; k >= 0 && steps < c->nclasses; k = c->classes[k].parent, steps++) {
+    int a = call_target(c, -1, k, s->name, fl, NULL);
+    if (a < 0 || a == s->idx) continue;
+    if (c->scopes[a].pf_clone) return c->scopes[a].pf_clone - 1;
+    if (c->scopes[a].pf_by_name) return comp_scope_pf_clone(c, &c->scopes[a]);
+    return -1;
+  }
+  return -1;
 }
 
 const Scope *comp_super_site(Compiler *c, const Scope *s) {

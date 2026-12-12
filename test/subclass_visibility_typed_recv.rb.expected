@@ -1,0 +1,29 @@
+private method 'n' called for an instance of S1
+2
+private method 'n' called for an instance of T1
+2
+1
+private method 'n' called for an instance of U2
+true
+true
+true
+protected method 'v' called for an instance of V1
+protected method 'v' called for an instance of V2
+2
+2
+private method 'n' called for an instance of S1
+private method 'n' called for an instance of S1
+2
+1
+2
+8
+private method 'm' called for an instance of YS
+private method 'sec' called for an instance of AS
+AS
+private method '%' called for an instance of PS
+private method '%' called for an instance of PB
+nil
+eff ran
+8
+eff ran
+private method '%' called for an instance of OS

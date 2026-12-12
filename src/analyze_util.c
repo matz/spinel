@@ -2379,7 +2379,7 @@ int node_is_empty_container(Compiler *c, int node) {
 }
 
 /* If `node` (through parentheses) is a plain zero-argument, blockless
-   `.freeze` / `.dup` / `.clone` on an empty container (`[]`, `{}`, bare
+   `.freeze` / `.dup` / `.clone` / `.itself` on an empty container (`[]`, `{}`, bare
    `Array.new` / `Hash.new`) with no user override replacing the builtin,
    return the unwrapped receiver node and set *frozen_out (when non-NULL) to 1
    for `freeze` and 0 otherwise; else return -1. */
@@ -2392,7 +2392,7 @@ int empty_container_copy_recv(Compiler *c, int node, int *frozen_out) {
   const char *nm = nt_str(nt, u, "name");
   int args = nt_ref(nt, u, "arguments"), an = 0;
   if (args >= 0) nt_arr(nt, args, "arguments", &an);
-  if (an != 0 || !nm || (!sp_streq(nm, "freeze") && !is_object_copy(nm))) return -1;
+  if (an != 0 || !nm || !is_self_copy(nm)) return -1;
   CallPlan cp = cplan_user(c, u);
   if (cp.mi >= 0 || cp.dispatch != CP_NONE) return -1;
   int r = nt_paren_single(nt, recv);
@@ -5189,22 +5189,6 @@ static int yvt_proc_arg_body(Compiler *c, int blk) {
   return -1;
 }
 
-/* Does the body hold a `return` or `break` of its own? A `return` in a
-   nested def, lambda, class or module belongs to that body. A `break` also
-   belongs to a nested block or loop. In a lambda, `return v` and `break v`
-   make v the lambda's value. In a proc, `return` leaves the enclosing
-   method. */
-static int yvt_body_has_exit(const NodeTable *nt, int id, int in_loop, int depth) {
-  if (id < 0 || depth > 200) return depth > 200;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_ReturnNode) return 1;
-  if (k == NK_BreakNode && !in_loop) return 1;
-  if (k == NK_DefNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode) return 0;
-  if (k == NK_BlockNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) in_loop = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (yvt_body_has_exit(nt, _ch, in_loop, depth + 1)) return 1; }
-  return 0;
-}
-
 /* What a callee yields to when the call passes a proc value of its own
    (call_forwards_own_block is 0): a literal written there types like an
    ordinary literal block, its tail being the value; any other callable is
@@ -5217,7 +5201,7 @@ static TyKind yvt_proc_arg_value(Compiler *c, int blk) {
   if (pn == 0) return TY_NIL;
   /* (a `return v` or `break v` can give a value of any kind: only known
      at run time) */
-  if (yvt_body_has_exit(c->nt, pbody, 0, 0)) return TY_POLY;
+  if (vp_first_jump(c->nt, pbody, elab_return_jumps(c) | VJ_BREAK) >= 0) return TY_POLY;
   TyKind pt = infer_type(c, pd[pn - 1]);
   if (pt == TY_VOID) pt = TY_NIL;
   /* (a `next v` in the body gives v too. The proc's value arrives boxed,
@@ -5376,33 +5360,19 @@ TyKind yield_value_type(Compiler *c, int mi) {
    nil question asks for them (nullable_int_value). Set to 2, its `break`s
    too, for a block spliced where the break leaves with the value (instance_exec). */
 int yield_block_tails_next = 0;
-typedef struct { int *out; int n, max, cut; } YbtNextCtx;
-static NtWalkAction ybt_collect_next_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  YbtNextCtx *u = (YbtNextCtx *)ud;
-  if (depth > 200) { u->cut = 1; return NT_WALK_SKIP; }
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NextNode || (k == NK_BreakNode && yield_block_tails_next > 1)) {
-    u->out[u->n++] = id;
-    return u->n >= u->max ? NT_WALK_STOP : NT_WALK_SKIP;
-  }
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_WhileNode ||
-      k == NK_UntilNode || k == NK_LambdaNode || k == NK_ForNode || k == NK_BlockNode)
-    return NT_WALK_SKIP;
-  return NT_WALK_CONTINUE;
-}
-
-static int ybt_collect_next(const NodeTable *nt, int body, int *out, int max, int *cut) {
-  if (max <= 0) return 0;
-  YbtNextCtx u = { out, 0, max, 0 };
-  nt_walk_preorder(nt, body, ybt_collect_next_cb, &u);
-  if (cut) *cut = u.cut;
-  return u.n;
+typedef struct { int *out; int n, max; } BlockNexts;
+static int block_nexts_add(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  BlockNexts *u = ud;
+  u->out[u->n++] = jump;
+  return u->n >= u->max;
 }
 
 int an_block_nexts(const NodeTable *nt, int body, int *out, int max) {
-  int cut = 0;
-  int n = ybt_collect_next(nt, body, out, max, &cut);
-  return cut ? -1 : n;
+  if (max <= 0) return 0;
+  BlockNexts u = { out, 0, max };
+  vp_each_jump(nt, body, VJ_NEXT | (yield_block_tails_next > 1 ? VJ_BREAK : 0), block_nexts_add, &u);
+  return u.n;
 }
 
 int yield_block_tails(Compiler *c, int mi, int *out, int max) {
@@ -5430,7 +5400,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
         int pbody = yvt_proc_arg_body(c, blk);
         int pn = 0; const int *pd = pbody >= 0 ? nt_arr(nt, pbody, "body", &pn) : NULL;
         if (pd && pn > 0) out[n++] = pd[pn - 1];
-        if (yield_block_tails_next && pd && n < max) n += ybt_collect_next(nt, pbody, out + n, max - n, NULL);
+        if (yield_block_tails_next && pd && n < max) n += an_block_nexts(nt, pbody, out + n, max - n);
         continue;
       }
       Scope *encl = comp_scope_of(c, cid);
@@ -5441,7 +5411,7 @@ int yield_block_tails(Compiler *c, int mi, int *out, int max) {
     int bb = nt_ref(nt, blk, "body");
     int bn = 0; const int *bd = bb >= 0 ? nt_arr(nt, bb, "body", &bn) : NULL;
     if (bd && bn > 0) out[n++] = bd[bn - 1];
-    if (yield_block_tails_next && bb >= 0 && n < max) n += ybt_collect_next(nt, bb, out + n, max - n, NULL);
+    if (yield_block_tails_next && bb >= 0 && n < max) n += an_block_nexts(nt, bb, out + n, max - n);
   }
   c->an.yvt_depth--;
   return n;
@@ -7944,36 +7914,124 @@ static int container_same(Compiler *c, int r, int x) {
    container: a local of the read's scope, an ivar of its class. Then the
    element is a computed name, whose arms are every method rather than the
    literals. */
-static int container_read_holds_computed(Compiler *c, int arg) {
+/* Does the program have a def named `name`? (the defs' names, kept for the table's node count) */
+static int program_has_def_named(const NodeTable *nt, const char *name) {
+  static const NodeTable *cnt; static int ccount; static ANameHash cset;
+  if (cnt != nt || ccount != nt->count) {
+    for (int i = 0; i < cset.n; i++) free((char *)cset.key[i]);
+    anh_free(&cset); memset(&cset, 0, sizeof cset);
+    cnt = nt; ccount = nt->count;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && !anh_has(&cset, dn)) anh_add(&cset, sp_xstrdup(dn));
+    }
+  }
+  return anh_has(&cset, name);
+}
+/* Does subtree n call a method the program defines (`tbl(key)`, `self.class.tbl(key)`, `M.tbl(key)`, inside a
+   literal Array or Hash that is then read)? Such a call answers tables built where this walk does not look. */
+static int subtree_calls_program_def(const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 32) return 0;
+  if (nt_kind(nt, n) == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (cn && program_has_def_named(nt, cn)) return 1;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (subtree_calls_program_def(nt, _ch, depth + 1)) return 1; }
+  return 0;
+}
+/* The containers whose writes the search is scanning (a read of one of them, `a = a[0]`, adds no write the scan
+   of the outer one does not reach: without this each of n such writes searched all n again, depth levels deep) */
+static struct { NodeKind kind; const char *name; } g_crh_path[8];
+/* The containers one query has searched, by kind, name and the depth the search began at: a container asked again
+   in the same query (by the next write of the local that reads it) from that depth or a shallower one holds
+   nothing the first search did not find, so it answers 0 -- a chain of k copies of `b = a[0]; c = b[0]; ...`
+   searched each container once, not once per path to it. */
+static ANameHash g_crh_seen;
+/* (the container's own scope: one local of that name in another method is not it, as container_same has it) */
+static int g_crh_owner(Compiler *c, int r) {
+  switch (nt_kind(c->nt, r)) {
+    case NK_LocalVariableReadNode: return (int)(comp_scope_of(c, r) - c->scopes);
+    case NK_InstanceVariableReadNode: return comp_ivar_owner(c, r);
+    default: return -1;
+  }
+}
+static char *g_crh_key(NodeKind kind, const char *name, int owner, int depth) {
+  size_t n = strlen(name) + 40;
+  char *k = sp_xmalloc(n);
+  snprintf(k, n, "%d:%d:%s@%d", (int)kind, owner, name, depth);
+  return k;
+}
+static void g_crh_seen_reset(void) {
+  for (int i = 0; i < g_crh_seen.n; i++) free((char *)g_crh_seen.key[i]);
+  anh_free(&g_crh_seen);
+  memset(&g_crh_seen, 0, sizeof g_crh_seen);
+}
+static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, arg, "receiver");
-  if (r < 0 || !nt_str(nt, r, "name")) return 0;
+  if (r < 0 || !nt_str(nt, r, "name") || depth > 4) return 0;
+  for (int k = 0; k < depth && k < 8; k++)
+    if (g_crh_path[k].kind == nt_kind(nt, r) && sp_streq(g_crh_path[k].name, nt_str(nt, r, "name"))) return 0;
+  if (depth < 8) { g_crh_path[depth].kind = nt_kind(nt, r); g_crh_path[depth].name = nt_str(nt, r, "name"); }
+  /* (searched before from this depth or a shallower one, whose reach was as long: nothing more here; searched only
+     from deeper, where the depth cap cut the search short: again, from here) */
+  { const char *rn = nt_str(nt, r, "name");
+    for (int d = 0; d <= depth; d++) {
+      char *k = g_crh_key(nt_kind(nt, r), rn, g_crh_owner(c, r), d);
+      int hit = anh_has(&g_crh_seen, k);
+      free(k);
+      if (hit) return 0;
+    }
+    anh_add(&g_crh_seen, g_crh_key(nt_kind(nt, r), rn, g_crh_owner(c, r), depth)); }
   /* the container's own writes (`M = {...}`, `plan = [:"on_#{x}"]`,
      `@tab = [...]`) */
-  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode };
-  for (int k = 0; k < 3; k++)
-    NT_FOREACH_KIND(nt, wk[k], w)
-      if (container_same(c, r, w)) {
-        int wv = nt_ref(nt, w, "value");
-        if (subtree_builds_name(nt, wv, 0)) return 1;
-        /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = proxy(key)[0]`): the
-           names are whatever that method's tables hold, built where this walk does not look */
-        if (wk[k] == NK_LocalVariableWriteNode && wv >= 0 && nt_kind(nt, wv) == NK_CallNode) {
-          int wr = nt_ref(nt, wv, "receiver");
-          if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
-        }
+  /* (the writes of a local come off the index of local writes by name, not a walk over every write) */
+  NodeKind rk = nt_kind(nt, r);
+  int w = rk == NK_LocalVariableReadNode ? an_local_writes_named_first(c, nt_str(nt, r, "name")) : -1;
+  int wk = rk == NK_LocalVariableReadNode ? NK_LocalVariableWriteNode
+         : rk == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode;
+  int wi = 0, nw = 0; const int *ws = NULL;
+  if (rk != NK_LocalVariableReadNode) ws = nt_nodes_of_kind(nt, (NodeKind)wk, &nw);
+  for (;;) {
+    int wn;
+    if (rk == NK_LocalVariableReadNode) { if (w < 0) break; wn = w; w = an_local_writes_named_next(w); }
+    else { if (wi >= nw) break; wn = ws[wi++]; }
+    if (container_same(c, r, wn)) {
+      int wv = nt_ref(nt, wn, "value");
+      if (subtree_builds_name(nt, wv, 0)) return 1;
+      /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
+         `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
+         not look */
+      if (wk == NK_LocalVariableWriteNode && subtree_calls_program_def(nt, wv, 0)) return 1;
+      /* ... or a call on a call's result (`pr = @tb[:x][key]`, `pr = obj.tb[key]` for an attr_reader) */
+      if (wk == NK_LocalVariableWriteNode && wv >= 0 && nt_kind(nt, wv) == NK_CallNode) {
+        int wr = nt_ref(nt, wv, "receiver");
+        if (wr >= 0 && nt_kind(nt, wr) == NK_CallNode && nt_ref(nt, wr, "receiver") >= 0) return 1;
       }
-  /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !(sp_streq(wn, "[]=") || sp_streq(wn, "<<") || sp_streq(wn, "push") || sp_streq(wn, "unshift")))
-      continue;
-    int wr = nt_ref(nt, w, "receiver");
-    if (wr < 0 || !container_same(c, r, wr)) continue;
-    int an; const int *av = nt_call_args(nt, w, &an);
-    if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
+      /* ... or out of another container (`pr = @tb[key]`, `pr = TB[key]`): the names that one holds */
+      if (wk == NK_LocalVariableWriteNode && wv >= 0 && node_is_container_read(nt, wv) &&
+          container_read_holds_computed_at(c, wv, depth + 1)) return 1;
+    }
   }
+  /* ... and the elements stored into it (`X[k] = v`, `X << v`, `X.push(v)`) */
+  static const char *const stores[] = { "[]=", "<<", "push", "unshift" };
+  for (int si = 0; si < 4; si++)
+    for (int sc = an_calls_named_first(c, stores[si]); sc >= 0; sc = an_calls_named_next(sc)) {
+      if (nt_kind(nt, sc) != NK_CallNode) continue;
+      const char *cn = nt_str(nt, sc, "name");
+      if (!cn || !sp_streq(cn, stores[si])) continue;
+      int wr = nt_ref(nt, sc, "receiver");
+      if (wr < 0 || !container_same(c, r, wr)) continue;
+      int an; const int *av = nt_call_args(nt, sc, &an);
+      if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
+    }
   return 0;
+}
+static int container_read_holds_computed(Compiler *c, int arg) {
+  g_crh_seen_reset();
+  int res = container_read_holds_computed_at(c, arg, 0);
+  g_crh_seen_reset();
+  return res;
 }
 /* Is value n a name no literal spells: computed itself, an element of a
    container holding such names, or a variable holding one. A conditional,
@@ -8682,7 +8740,7 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
-  if ((flags & LR_BREAKS) && !block_body_breaks(nt, nt_ref(nt, blk, "body"))) return 0;
+  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0) return 0;
   return 1;
 }
 /* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */

@@ -506,7 +506,7 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | SIGINT / SIGTERM with no `trap` | a program that starts no thread raises `Interrupt` (`#signo` 2) / `SignalException` (`#signo` 15) in the main thread, as CRuby does, so `rescue` and `ensure` run; unrescued, it flushes its output and ends by the signal (a parent reads 130). The raise lands between statements, never inside the allocator, the collector or stdio: in a blocking read, wait or sleep at once, elsewhere at the next method on a call cycle or loop back-edge. A loop that counts to a known bound inside another loop, or a builtin iterator such as `map` or `select`, runs to its end first, unless its pass reads what a String holds (a `length`, a `count`, a `split`, ...), which takes it at that pass, and one that counts over a body that runs no code takes it ahead of its next run of up to 1024 passes. A program that starts a thread keeps the system default: the process ends at once, with no `rescue` or `ensure` | deliver the raise to the main Ruby thread through the scheduler, whichever OS thread the signal reaches |
 | `class Thread` / `class Fiber` reopenings, `Thread.attr_accessor :x` / `Fiber.attr_accessor :x` (activesupport's IsolatedExecutionState) | supported | a reopening's instance methods take the runtime handle as self (a yielding one, or one a module it mixes in defines, is called through its proc form with the call's block, as a String reopening's is), and `Thread.current` / `Fiber.current` reach them (also through a class value or a class held in a poly slot). A thread's attribute lives in its thread-local table under a private key; a fiber's in a table of the fiber's own that a new fiber does not inherit (an attribute on a fresh fiber is nil). An instance variable of a reopening's instance method, or of a module only Fiber (or only Thread) includes or prepends, lives in that same store under the attribute's key, so `@x` and an `attr_accessor :x` there agree (fiber-annotation's `Fiber::Annotation`); an `initialize` a module prepended onto Fiber defines runs on each new fiber before its body can start, and its one `super(**opts, &block)` applies the keywords Fiber.new takes (`blocking:`, `storage:`; another raises ArgumentError as in CRuby), where the super names its keywords as a keyword hash and hands on the method's own block; one in a block that runs with another self, or in a module also mixed in elsewhere, is not rewritten. `thread_variable_get` / `_set` / `?` share the store `Thread#[]` / `[]=` / `key?` keep: one table per thread for both, where CRuby's `[]` is fiber-local |
 | `Thread` real parallelism | implemented as a true M:N runtime (no GVL): N OS workers (`min(online cores, SPINEL_WORKERS)`) run green threads in parallel over a stop-the-world GC, with real `Mutex`/`Queue`/`SizedQueue`/`ConditionVariable`. A monitor thread timeslices CPU-bound threads (~10ms quantum) so a thread looping without yielding cannot starve its siblings (it signals the worker with `SIGURG`, overridable via `SPINEL_PREEMPT_SIGNAL`). The single-threaded archive is unchanged (a non-`Thread` program is byte-identical) | the N workers run per-worker run queues with work stealing, and `Kernel#sleep` and blocking I/O are scheduler-aware (a sleeping / I/O-blocked thread frees its OS worker). preemption is taken at safepoint polls (loop back-edges), so a thread spending a long time inside a single runtime call with no poll yields only when that call returns, and a nested `while i < a.length` loop that stores no element yields at its enclosing loop's back-edge, up to one pass over the array late, as a builtin iterator such as `map` yields when it returns (a pass that reads what a String holds polls at that pass), and a loop that counts over a body that runs no code yields ahead of its next run of up to 1024 passes; concurrent allocation is thread-safe (heap-lock-protected allocators, atomic heap byte counters, per-worker object pools) but every allocation still crosses one global heap lock; remaining work: fully async (signal-interrupted) preemption of such regions, and per-worker allocation buffers (TLAB) to make allocation-heavy parallel code scale. See [docs/thread.md](thread.md) |
-| `Marshal` of user objects with container-typed ivars | primitives + Array + Hash + Bignum + Complex + Rational + plain user objects work, including cyclic and shared references (`Marshal.dump`/`load`, CRuby 4.8 wire format, byte-compatible for the supported subset); an object whose ivar is a *statically typed* Array/Hash (not a poly ivar) is not yet dumpable | a user object dumps/loads through a compile-time-generated per-class dispatcher. Supported ivar types: scalars (Integer/Float/String/true/false/Symbol/Bignum), `poly` (mixed) ivars, and nested user objects. A typed-container ivar would mismatch the loader's always-poly containers, so such a class raises `TypeError` on dump; value-type and Exception-subclass objects are also out of scope. Complex's components are float-only, so they round-trip as Floats |
+| `Marshal` of user objects | primitives + Array + Hash + Bignum + Complex + Rational + plain user objects work, including cyclic and shared references (`Marshal.dump`/`load`, CRuby 4.8 wire format, byte-compatible for the supported subset) | a user object dumps/loads through a compile-time-generated per-class dispatcher. Supported ivar types: scalars (Integer/Float/String/true/false/Symbol/Bignum), `poly` (mixed) ivars, nested user objects, and Arrays and Hashes of any element kind. An ivar typed as an Array or Hash of one element kind loads as a copy of the loaded container (one copy, shared by every such ivar that held it); a container one of those ivars and also an untyped ivar or an element held is a `TypeError` on load, as the two would come back as two objects; value-type objects are out of scope. Complex's components are float-only, so they round-trip as Floats |
 | Mixin lifecycle hooks (`def self.included(base)` / `def self.extended(base)` with one required parameter) | fired for `include M` in a class body and `extend M` in a class or module body, with a literal module name | the compiler splices the hook body after the declaration and substitutes the receiving class/module for `base`; this is static expansion, not general runtime hook dispatch. A hook body with a `return` of its own (not one in a `def`, a lambda or a `define_method` block) is not spliced: the declaration calls `M.__send__(:included, self)` (or `:extended`), so `base` is a value there and a call that shapes it (`base.attr_accessor`, `base.extend`, `base.class_eval`) is refused |
 | Inheritance lifecycle hook (`def self.inherited(sub)`, `def inherited` in `class << self`, or `def inherited` in a module the class extends) | fired once per subclass, before its body runs, for `class A < Base` with a constant superclass (one built by `Struct.new(...) do ... end` too), through the nearest ancestor that defines it (a private hook too), with the hook the superclass has where the class is made: a class made before the hook is defined (or before the module that brings it is extended), or after the hook was removed, fires nothing, as in CRuby, and a later reopening of a class fires nothing. A hook under a run-time condition, or one a class method defines, fires once its branch or that method has run | the compiler places `Base.__send__(:inherited, self)` first in the subclass's body; this is static expansion, not runtime hook dispatch. `X = Class.new(Base) do ... end` fires it before the block runs, with the class not yet named, as CRuby does; a superclass held in a variable, and a module extended through anything but a constant, do not fire it. When a hook comes from modules extended at different points, a class made between them calls the hook of the module extended last as well (calls are bound to the chain the program ends with) |
 | Method lifecycle hooks (`def self.method_added(name)`, `singleton_method_added`, `method_undefined` and `singleton_method_removed`, in the class, its singleton class or a module it extends) | fired where CRuby fires them, for the class or module whose body adds, undefines or removes the method: a `def`, `attr_*`, `define_method`, `alias` and `alias_method`, `module_function`, a `def` given to `private` and `undef` / `undef_method`, in a class or module body or in a `class << X` body (the hook is called on the class), and `remove_method` in a `class << X` body (`singleton_method_removed`), and a visibility word that gives the class an entry of its own for an inherited method and changes its visibility, with the hook the class has at that point (a def before the hook is defined, or after it was removed, fires nothing) | the compiler places the call after the statement that adds the method in the class's body; this is static expansion, not runtime hook dispatch. A `def self.m` in a class method's body, or a `def K.m` in a method body, a lambda or a proc, fires `singleton_method_added` each time it runs, with the hook the class has then. That holds for a def the record can follow as a version of its class (docs/internals/load-model.md, "Versions bodies make"): a def of a name the program also makes a non-public entry of, in any class, or names in a visibility word, fires none. A method added from a method body in another way (a `def m`, a def in a `class << self` there, a def in a block an iterator runs, or one whose value the body keeps: `x = def self.m`), from a `define_method` of a computed name, or by `class_eval` in a frame of its own (a top-level `K.class_eval do ... end`) does not fire it; `remove_method` of an instance method is refused, except where a method of the program's of that name (an unrelated class's `def remove_method`) makes the call compile: `method_removed` then fires and the removal has no effect |
@@ -2201,8 +2201,9 @@ p Bar.new(nil).has?               # nil
 
 The flag cannot follow an ivar that a writer reached by name
 (`send(:x=, v)`) or a bitwise op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
-the compiler writes itself holds; nor any ivar once the program calls
-`instance_variable_set` with a computed name. Such an ivar, and one whose reads reach it only
+the compiler writes itself holds; nor any ivar once the program defines a
+method of its own named `instance_variable_set` (which may write anything). A
+computed `instance_variable_set` marks the ivar it names. Such an ivar, and one whose reads reach it only
 through a boxed value the analysis cannot bound, is reported as assigned
 from the start, as before.
 
@@ -2212,31 +2213,54 @@ target's writer raises (`@x, o.v = 1, 2` with a raising `v=`), `@x`
 holds its value but `defined?(@x)` still answers nil.
 
 CRuby lists an object's ivars in the order they were first assigned, which
-differs between the objects of a class that assigns some of them on some
-paths only. In a class such a read reaches, whose ivars `initialize` does
-not all assign unconditionally, every ivar keeps beside it the rank of its
-first assignment (a store to an assigned ivar keeps its rank, a removal
-clears it and a later assignment ranks it last), and `instance_variables`,
-the default `inspect` and `Marshal.dump` list by it; `dup` and `clone` copy
-the ranks and `Marshal.load` assigns in the order the stream gives.
-
-A class whose `initialize` assigns every ivar unconditionally lists them in
-the order it does (a `super` standing for the parent's own, or for an included
-module's `initialize` where the class has one), provided nothing before the
-last of those assignments could assign an ivar first: the statements up to it
-must be plain ivar assignments, multiple assignments or a `super` without a
-block, whose values and arguments (and the defaults of the optional parameters
-and keywords) call nothing of the object's own (no call on self or without a
-receiver, no block, `yield`, `super` or ivar write), and not inside a `begin`
-with a `rescue` or `ensure`. This order also applies to exception classes and
-value types, which the ranking leaves out. Otherwise, for a class with an ivar
-the flag cannot follow, for a Struct, and in a program that calls `allocate` or
-`Marshal.load` (their objects run no `initialize`), the ivars list in the order
-the class lays them out, which differs from CRuby's when a method names one
-before `initialize` assigns it, `initialize` calls a method that assigns one,
-or it assigns one conditionally first. A listing through a receiver typed as a
-class whose subclasses list other ivars, or the same in another order, lists
-as the object's own class does.
+differs between the objects of a class when its `initialize` has more than one
+version (a reopening, a `class_eval`, a module's) or assigns some ivars on some
+paths only. A listing of a class (`instance_variables`, the default `inspect`,
+`Marshal.dump`, `dup`, `clone`) has one of two answers. The order is proven
+where one `initialize` assigns every ivar unconditionally, or every version a
+`new` may run assigns them in the same order (a `super` standing for the
+parent's own, or for an included module's `initialize` where the class has
+one), provided nothing before the last of those assignments could assign an
+ivar first and no object of the class is made without `initialize`. A
+statement before it passes when it calls nothing of the object's own and
+writes no ivar: a local assignment, a `puts` or `p` (where the program defines
+no method of that name), an `if` or `case` whose branches write no ivar, a
+`yield` or a block (the caller's code, which cannot reach an object nothing has
+yet handed out); a call without a receiver (other than that print), a call on
+`self`, a `super` and an ivar write anywhere inside it do not. The values and
+arguments (and the defaults of optional parameters and keywords) of the ivar
+writes, multiple assignments and `super`s must call nothing of the object's own
+either. An object made without `initialize` is one of a class named by
+`K.allocate` (and the classes below it), by an `allocate` in a class method
+(the class it runs in), or by a `Marshal.load` of a literal stream (the
+classes it names) or of any stream that is not the program's own
+`Marshal.dump(...)` written in place as the argument (read from a file or held
+in a variable, say: any class), a class with a `marshal_load` or a class
+method `_load` has no proven order when the program loads, and keeps ranks
+only where its own writes need them, as before (the runtime's loader never
+runs the hook, so no order restored from a stream is the hook's); a stream of
+the program's own dump, written in place, lists as the dumped objects did; an
+`allocate` on a class value the program does not name makes every class's.
+Where the order is not proven and a listing (`instance_variables`, `inspect`,
+`p`, a format's `%p`, `Marshal.dump`) reaches the class (where the classes a
+listing reaches cannot be told, a boxed value the analysis cannot trace or a
+method called by a computed name, every class a read of presence reaches
+counts), every ivar of its family keeps beside it the rank of its first
+assignment (a store to an assigned ivar keeps its rank, a removal clears it
+and a later assignment ranks it last), and the listings sort by it; `dup` and
+`clone` copy the ranks and `Marshal.load` assigns in the order the stream
+gives. A class that would be a value type takes the pointer layout then.
+Where no listing reads the order, a class keeps neither. The ivars list in the
+order the class lays them out (which differs from CRuby's when a method names
+one before `initialize` assigns it, `initialize` calls a method that assigns
+one, or it assigns one conditionally first) where the order is not proven, for
+a class with an ivar the flag cannot follow (a program that defines its own
+`instance_variable_set`), and for a Struct. A name a computed
+`instance_variable_set` adds lists after the declared ivars. An exception class keeps ranks
+where its ivars are listed, dumped or reflected; its `inspect` shows none (as
+CRuby's), so an exception that is only inspected keeps none. A listing through a
+receiver typed as a class whose subclasses list other ivars, or the same in
+another order, lists as the object's own class does.
 
 #### `Hash#compare_by_identity`
 

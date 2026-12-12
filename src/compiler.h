@@ -55,6 +55,11 @@ enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };
 #else
 #define SP_TY_FIELD
 #endif
+/* ClassInfo.presence_observed: a read of presence reaches the class
+   (an_presence_observe), one that shows the ivars' values (inspect) or
+   dumps them (Marshal.dump), one that lists their names (instance_variables):
+   those three observe the order the ivars were assigned in (OBS_ORDER) */
+enum { OBS_SEEN = 1, OBS_INSPECT = 2, OBS_DUMP = 4, OBS_LIST = 8, OBS_ORDER = OBS_INSPECT | OBS_DUMP | OBS_LIST };
 /* Slot-owner version and table-generation state for infer_type's memo and
    poly-candidate caches (defined in compiler.c). */
 #define COMP_TOUCH_LOG_CAP (1 << 22)
@@ -1176,7 +1181,8 @@ typedef struct {
   int presence_observed; /* a read that tells an assigned ivar from one never
                           assigned reaches instances of this class
                           (an_presence_observe): ivar_set_kind may give
-                          its ivars an assigned flag */
+                          its ivars an assigned flag; OBS_SEEN, and the
+                          kind of read in the other bits */
   int presence_family; /* 1 + the class that stands for the classes sharing
                           this one's layout or methods (those above and below
                           it, the modules they include or that include them),
@@ -1969,6 +1975,8 @@ typedef struct {
   struct SelKey { unsigned index, edit, shape, mixin, table; int nclasses, nscopes; } sel_key;
   /* the whole program's super/alias names self_scope_runs_only_inherited reads, gathered once */
   struct SelfOnlyFacts *self_only;
+  /* cplan_hold_self_only_facts: 0 off, 1 on and not gathered yet, 2 held */
+  int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
@@ -2047,16 +2055,30 @@ typedef struct {
        base kinds (ivs_base_kind); memo_n counts both, -1 before the first */
     int *memo;
     int memo_n;
-    /* per presence family (1 + its index): whether its ivars keep the rank of
-       their first assignment (ivar_ranked); 0 not yet asked, 1 no, 2 yes */
+    /* the owner of the listing-order fact (ivar_order): per presence family
+       (1 + its index) its answer, 0 not yet asked, 1 in flight, else 2 + the
+       IVAR_ORD_ kind; per class (ord_n of them) whether the order initialize
+       assigns the ivars in is proven (ordp: 0 not yet asked, 1 no, 2 yes) and
+       that order (ord); and the classes whose objects the program makes
+       without initialize (noinit, noinit_n of them, 1 for such a class, 2 for
+       one only a Marshal load reaches that has a load hook; ivs_noinit) */
     unsigned char *rank;
     int rank_n;
-    /* the program makes objects without initialize (allocate, Marshal.load),
-       so the order initialize assigns the ivars in says nothing of theirs; and
-       the listing order of each class (ivar_listing_order_new) */
-    int noinit;
+    unsigned char *noinit;
+    int noinit_n;
     int **ord;
+    unsigned char *ordp;
     int ord_n;
+    /* ivs_kind's cycle state: the depth of asks in flight, whether one met a
+       cycle, and the generation bumped when the memo is dropped; the indexes
+       of the program's ivar writes and attribute op-writes by name */
+    int ivs_depth, ivs_cycled;
+    /* a listing (inspect, dump, instance_variables) whose classes the
+       analysis cannot bound (a boxed value it cannot trace, a computed
+       send): every class a read of presence reached counts as listed */
+    int list_any;
+    unsigned ivs_gen;
+    struct KnIdx *kn_writes, *kn_callwrites;
   } pres;
   /* the cells of the later prepends whose copies a guard entry chooses
      (Scope.mixin_guarded, ver_prepend_cell_name): 1 .. n_prepend_cells */
@@ -2143,6 +2165,7 @@ typedef struct {
      trampoline declines */
   struct BmtCls { int mi, cls, ok, tmin, tmax; char *name; } *bmt_cls;
   int nbmt_cls;
+  struct CondGroups *cond_groups;   /* the conditional-def groups formed ahead of the lowering, until it has run (analyze_desugar.c) */
   int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to (call_plan.c, feature_limit) */
   /* the open histories no reader names yet, sorted by name (call_plan.c,
      ver_named_one): made once a call names one, taken 1 when asked for and
@@ -2189,8 +2212,10 @@ typedef struct {
      instance history. Their version cells are written once, as an entry's;
      vis: a module's own presence reader reads its versions' visibility cells
      too (pres_module_cells), written as a face entry's are; chain: a runtime
-     hook guard reads the class's chain version cells (cplan_hook_live_cells) */
-  struct VerGuard { char *name; int cls, cells, vis, chain; } *ver_guards;
+     hook guard reads the class's chain version cells (cplan_hook_live_cells);
+     sg: a builtin's class side, whose presence readers read its chain's cells
+     with vis (ver_cside_reads) */
+  struct VerGuard { char *name; int cls, cells, vis, chain, sg; } *ver_guards;
   int nver_guards;
   /* the entries are made (ver_entries_build): the versions the calls get
      are kept, and a call that reaches a later prepend's copy binds its
@@ -2459,6 +2484,30 @@ int comp_ivar_owner(Compiler *c, int node);
 /* The PRES_* facts of an ivar name (Compiler.pres_names), and adding one */
 int comp_pres_flags(const Compiler *c, const char *ivn);
 void comp_pres_note(Compiler *c, const char *ivn, int flag);
+/* Is an object's ivar set: 0 always, 1 when not nil, 2 cannot tell, 3 explicit flag (analyze_presence.c) */
+int ivar_set_kind(Compiler *c, int cid, const char *ivn);
+/* ...before a rank replaces the flag (ivar_set_kind answers 3 then) */
+int ivs_kind(Compiler *c, int cid, const char *ivn);
+/* The listing order of class cid's ivars (analyze_presence.c): the one answer every listing reads,
+   decided once by the analysis. IVAR_ORD_NONE: nothing observes it, or the class has no two ivars;
+   IVAR_ORD_PROVEN: initialize assigns them in one order on every path (ivar_order_proven gives it);
+   IVAR_ORD_RANKS: the family keeps the rank of each ivar's first assignment in place of the flag and
+   lists by it at run time; IVAR_ORD_REFUSED: observed, not proven, and a layout that cannot keep
+   ranks (an exception subclass, a write no emitter marks), listed in layout order as before. */
+enum { IVAR_ORD_NONE, IVAR_ORD_PROVEN, IVAR_ORD_RANKS, IVAR_ORD_REFUSED };
+int ivar_order(Compiler *c, int cid);
+/* The proven order of class cid (ord[0..its instance ivars), indexes into its ivars), 0 when none */
+int ivar_order_proven(Compiler *c, int cid, int *ord);
+/* Does a listing observe an order of class cid's family that is not proven? The analysis that
+   picks value types asks it: a by-value class cannot keep ranks and takes the pointer layout.
+   ivar_order_forget drops what such an ask derived before the layouts settled. */
+int ivar_order_wants_ranks(Compiler *c, int cid);
+void ivar_order_forget(Compiler *c);
+/* Is an ivar_set_kind ask in flight (an answer derived then is provisional), and the generation
+   that changes when the memo is dropped (repr.c keys its cache on both) */
+int ivs_in_flight(const Compiler *c);
+unsigned ivs_flush_gen(const Compiler *c);
+void ivs_index_free(Compiler *c);
 typedef enum { VS_READ, VS_WRITE, VS_MUT, VS_RECV, VS_STORE, VS_NKINDS } VsKind;
 /* Variable-site chains (compiler.c, see vsite_build): the entries of one
    site kind of the variable named by read kind `kind`
@@ -2642,7 +2691,8 @@ int comp_defined_guard_false(Compiler *c, int pred);
    `defined?(v)` is nil and a read of it raises NameError (a segment no
    program constant, class or builtin resolves)? */
 int comp_const_undefined(Compiler *c, int v);
-/* the dual: statically-true defined?(Const / Const::Path) guard */
+/* the dual: statically-true defined?(Const / Const::Path) guard, a read
+   that raises nothing (an_const_read_may_raise) */
 int comp_defined_guard_true(Compiler *c, int pred);
 int comp_defined_early(Compiler *c, int pred, const char **early, int cap);
 int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
@@ -2653,6 +2703,10 @@ int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
    time. Returns the kind, SP_PPATH_NONE for another path. */
 enum { SP_PPATH_NONE, SP_PPATH_CLOCK, SP_PPATH_RLIMIT, SP_PPATH_RLIM_SAVED_MAX, SP_PPATH_RLIM_SAVED_CUR };
 int process_platform_path(Compiler *c, int v);
+/* Is constant path v `Socket::NAME` with socket required, NAME no constant
+   the program defines there? Its constants are the system's: a read and
+   defined? ask the run time's table (sp_sock_const). */
+int socket_table_path(Compiler *c, int v);
 /* a constant path whose leaf is no member of the class or module its parent
    names (analyze_util.c) */
 int const_path_misses_member(Compiler *c, int id);

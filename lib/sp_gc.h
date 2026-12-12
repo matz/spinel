@@ -171,6 +171,13 @@ static inline void sp_gc_cleanup(int *p) { sp_gc_nroots = *p; }
    `{ sp_gc_frame_hdr h; sp_RbVal v[nv]; void **p[np]; }`, either array
    omitted when its count is 0. */
 typedef struct { int nv; int np; } sp_gc_frame_hdr;
+/* A frame slot holding a copy of a pointer temporary whose root it
+   replaces (gc_frame_build): the temporary is set once, where it is
+   declared, so the copy names its object for as long as the temporary's
+   scope lasts, and the slot marks it as the pointer root did (sp_gc_mark,
+   which a null pointer passes). SP_GC_SLOT_PTR(NULL) clears it where the
+   scope opens and closes. */
+#define SP_GC_SLOT_PTR(ptr) ((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = SP_BUILTIN_OBJECT, .v = { .p = (void *)(ptr) } })
 #define SP_GC_ROOT_FRAME(f) ((void)_sp_gc_root_push((void**)((uintptr_t)&(f) | (uintptr_t)3)))
 #define SP_GC_ENTRY_PTR(v)   ((void**)((uintptr_t)&(v) | _SP_GC_SLOT_TAG(v)))
 #define SP_GC_ENTRY_RBVAL(v) ((void**)((uintptr_t)&(v) | (uintptr_t)1))
@@ -583,7 +590,22 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 #define sp_slab_release_from     sp_slab_int_off
 #define sp_slab_each_object      sp_slab_each_off
 #define sp_slab_each_string      sp_slab_each_off
+/* the entry points a collector or a container still names with the slab off:
+   a payload is a malloc, an object a zeroed one with its header written, and
+   the epoch flip has no runs to give back (sp_slab_pin and
+   sp_slab_mark_pinned stay real: a frozen String outside the slab, which
+   every String then is, is kept through their list) */
+static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void (*scn)(void *)) {
+  sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_off(need);
+  h->finalize = fin; h->scan = scn; h->size = need;
+  return h;
+}
+static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
 #define sp_slab_sweep_worker     sp_slab_sweep_worker_off
+#define sp_slab_alloc_obj        sp_slab_alloc_obj_off
+#define sp_slab_zalloc_raw       sp_slab_alloc_off
+#define sp_slab_free_raw         sp_slab_free_off
+#define sp_slab_epoch_flip       sp_slab_epoch_flip_off
 #endif
 extern int sp_slab_on;
 #if defined(SP_NO_SLAB) && !defined(SP_SLAB_IMPL)

@@ -52592,13 +52592,10 @@ static void an_phase_post_fixpoint(Compiler *c) {
         local_all_writes_empty_hash_or_new(c, s, nm)) {
       /* a use context on this write's literal (an indexing key, a compared
          peer) picks the variant; otherwise the local's own `[]=` keys do.
-         The StrPolyHash default is only safe for a String (or absent) key:
-         codegen reads a StrPolyHash key out of the boxed value as `.v.s`, so
-         defaulting an Integer- or poly-keyed hash to it hands a boxed int to
-         a `const char *` slot and segfaults. The key context pass could not
-         see this key -- it runs during the fixpoint, and a key that is a
-         block's return value has no type yet -- but here, post-fixpoint, it
-         does (#3397). */
+         A String key selects StrPolyHash, a Symbol key selects SymPolyHash,
+         and an unresolved key (such as an empty local hash whose key stores
+         happen later through a container or block tail) selects
+         PolyPolyHash, matching a bare `{}` (#3397). */
       TyKind want = (c->hash_want && v < c->node_cap) ? c->hash_want[v] : TY_UNKNOWN;
       /* The key context marks only a `{}` literal, so a bare `Hash.new` has
          no variant here. It takes the boxed slot such a local always ended
@@ -52607,10 +52604,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
          and a local read out of one, follow as they do for `{}`. */
       if (vk == NK_CallNode && !ty_is_hash(want)) want = TY_POLY;
       else if (!ty_is_hash(want)) {
-        int nkw = 0;
-        TyKind kt = local_aset_key_type(c, s, nm, &nkw);
+        TyKind kt = local_aset_key_type(c, s, nm, NULL);
         want = (kt == TY_SYMBOL) ? TY_SYM_POLY_HASH
-             : (kt == TY_STRING || nkw == 0) ? TY_STR_POLY_HASH
+             : (kt == TY_STRING) ? TY_STR_POLY_HASH
              : TY_POLY_POLY_HASH;
       }
       lv_set_type(lv, want);

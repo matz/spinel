@@ -713,6 +713,13 @@ sp_RbVal sp_poly_puts_operand(sp_RbVal v) { return sp_poly_ary_operand(v); }
 
 void sp_poly_puts(sp_RbVal v)
 {
+  /* the program's reopened #to_s of a builtin; puts of an Array prints its elements */
+  if (sp_builtin_display_fn && !(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
+    if (found && us) { sp_puts_line(us); return; }
+  }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
     case SP_TAG_FLT: sp_puts_line(sp_float_to_s(v.v.f)); break;
@@ -832,6 +839,12 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
 
 static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
 {
+  if (sp_builtin_display_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
+    if (found && us) return sp_display_counted_bytes(us, length);
+  }
   switch (v.tag) {
     case SP_TAG_INT: return sp_int_to_s(v.v.i);
     case SP_TAG_FLT: return sp_float_to_s(v.v.f);
@@ -1227,6 +1240,12 @@ const char *sp_pp_inspect(sp_RbVal v) {
 }
 const char *sp_poly_inspect(sp_RbVal v)
 {
+  if (sp_builtin_display_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 1, &found));
+    if (found && us) return us;
+  }
   /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
   if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {
     const char *r = sp_str_user_inspect_fn(v);

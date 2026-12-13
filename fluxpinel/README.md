@@ -237,6 +237,10 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   the program makes when it runs.
 - For a program with any other refused place, the command tells the
   reason. The binary is then the one of a compile with no `--select`.
+- A file that the interpreter runs reads the constants of the program
+  and calls the methods of its top level. For the constants, the
+  command adds a call of `Fluxpinel.constant` after each assignment of a
+  constant.
 - The native part of the binary has the Integer of the interpreter
   (`--int-overflow promote` of spinel). When spinel compiles all of the
   program with that option, the binary is one of spinel, with no
@@ -411,9 +415,11 @@ Fluxpinel cannot yet:
 
 - see the locals of a compiled method (`eval` with a binding)
 - take a call that the compiled code cannot resolve (dynamic dispatch)
-- see a global variable that compiled code assigns, or a constant of
-  compiled code that is not a class or a module (a special global of
+- see a global variable that compiled code assigns (a special global of
   the runtime, such as `$LOAD_PATH`, is the same on the two sides)
+- see a constant of compiled code that is not a class or a module,
+  unless the compiled code gives it with `Fluxpinel.constant`
+  (`xpin compile --select` adds that call)
 - replace a method that compiled code calls directly
 - run as fast as CRuby: the interpreter is for the flexible parts of a
   program, and the native part is for its hot paths

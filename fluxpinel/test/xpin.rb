@@ -764,6 +764,42 @@ def section_select(checks, root, _prefix, _sources)
              st.success? && err.lines.last == alone && File.size(File.join(dir, "big")) * 4 < File.size(File.join(dir, "plug")), err]
   out, err, st = run(File.join(dir, "big"), dir: dir)
   checks << ["select: the binary of that program gives the output of CRuby", st.success? && out == want_big && err.empty?, out + err]
+  # bin/names.rb: the file that the interpreter runs reads constants of
+  # the program and calls methods of its top level
+  want_names, = Open3.capture2("ruby", "bin/names.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "named", "bin/names.rb", "-o", "names", dir: dir)
+  head = "xpin: bin/names.rb:24: the interpreter runs the load\nxpin: built names with the interpreter for that place in "
+  checks << ["select: a program with constants and methods of the top level", st.success? && err.start_with?(head), err]
+  out, err, st = run(File.join(dir, "names"), dir: dir)
+  checks << ["select: the interpreter reads the constants and calls the methods of the top level",
+             st.success? && out == want_names && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "names"), chdir: dir)
+  checks << ["select: the binary gives that output with the stress of the collector",
+             st.success? && out == want_names && err.empty?, out + err]
+  # each assignment of a constant has the call that gives the constant
+  # to the interpreter, on its line; one under an `if` stays as it is
+  named = File.join(dir, "named")
+  given = { "bin/names.rb" => ['TOTALS = [:start, 0]; ::Fluxpinel.constant(Object, "TOTALS", TOTALS)',
+                               'RATE = 1.5; ::Fluxpinel.constant(Object, "RATE", RATE)',
+                               "UNSEEN = 1 if ARGV"],
+            "lib/limits.rb" => ['  MAX = 3; ::Fluxpinel.constant(self, "MAX", MAX)',
+                                '  NAMES = %w[a b]; ::Fluxpinel.constant(self, "NAMES", NAMES)',
+                                '  NONE = nil; ::Fluxpinel.constant(self, "NONE", NONE)',
+                                '    SIZE ||= 2; ::Fluxpinel.constant(self, "SIZE", SIZE)',
+                                '  FIRST = Box.new(7); ::Fluxpinel.constant(self, "FIRST", FIRST)',
+                                'Limits::LATE = "late"; ::Fluxpinel.constant(Limits, "LATE", Limits::LATE)'] }
+  texts = given.keys.map { |f| File.read(File.join(named, f)) }
+  checks << ["select: each assignment of a constant gives the constant to the interpreter",
+             given.values.zip(texts).all? { |lines, text| (lines - text.lines(chomp: true)).empty? } &&
+             texts.map { |t| t.lines.size } == given.keys.map { |f| File.read(File.join(dir, f)).lines.size }, texts.join]
+  out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/names.rb", chdir: named)
+  checks << ["select: the files with those calls give the output of CRuby under CRuby", st.success? && out == want_names, out + err]
+  # a method of the top level that names a global variable is not one of
+  # the interpreter: the list of the binary tells it
+  out, = Open3.capture2(ENV_OF_RUN.merge("FLUXPINEL_FILLS" => "1"), File.join(dir, "names"), chdir: dir)
+  checks << ["select: the interpreter does not define a method of the top level that names a global variable",
+             out.lines.map { |l| l.split("\t").values_at(0, 2, 3) } == [%w[i Object note], %w[i Object scaled], %w[g Object calls]], out]
 end
 
 # The sections in threads, and their checks in the order of the list.

@@ -32,6 +32,8 @@ module Fluxpinel
       class Stage
         # where spinel runs: the directory of the user, in the stage
         attr_reader :dir
+        # the files of the program
+        attr_reader :files
 
         # dir: an empty directory. root: the directory of the user. main:
         # the main file. files: the files of the program (Program#files).

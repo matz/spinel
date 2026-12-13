@@ -11,6 +11,10 @@
 # - Fluxpinel.call(obj, name, args) calls the method name of a value of Fluxpinel
 #   with the Array args. The poly dispatch of AOT code does not know the
 #   classes of Fluxpinel, so AOT code calls their methods through this.
+# - Fluxpinel.constant(mod, name, value) gives the constant name of the
+#   module mod to Fluxpinel, with its value. A constant of the kernel is a
+#   C variable, and Fluxpinel reads none of them. `xpin compile --select`
+#   adds the call after each assignment of a constant.
 # - Fluxpinel.session answers a new console session (src/console.c).
 # - Fluxpinel.feed(session, line) adds a line to the session, and evaluates
 #   the piece when it is complete. It answers the reply and the next prompt:
@@ -26,6 +30,7 @@ module Fluxpinel
   native_func :load, [:string], :any, "fx_api_load"
   native_func :eval, [:string], :any, "fx_api_eval"
   native_func :call, [:any, :string, :any], :any, "fx_api_call"
+  native_func :constant, [:any, :string, :any], :any, "fx_api_constant"
   native_func :session, [], :any, "fx_api_session"
   native_func :feed, [:any, :string], :string, "fx_api_feed"
 end

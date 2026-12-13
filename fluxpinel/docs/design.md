@@ -1457,6 +1457,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - `refusals.rb` reads the places from the output of spinel.
   - `locate.rb` finds the nodes of a place.
   - `rules.rb` lists the rules. A rule is a file of `rules/`.
+  - `consts.rb` adds the statements that give the constants of the
+    program to the interpreter.
   - `stage.rb` holds the files that spinel reads.
   - `Select.run` runs the rounds.
 - **The Integer of the interpreter.** The native part of a binary with
@@ -1486,6 +1488,24 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a `load` with a second argument
   - a `load` with a splat or a block
   - a `load` on more than one line
+- **The constants.** spinel keeps a constant of the program in a C
+  variable, and no table of the kernel names it. The first round with a
+  rewrite thus adds a statement after each assignment of a constant
+  (`consts.rb`). `LIMIT = 10` becomes
+  `LIMIT = 10; ::Fluxpinel.constant(Object, "LIMIT", LIMIT)`.
+  - The call gives the constant to the interpreter (section 3.6.5).
+    spinel boxes the value as it knows the constant, so nil stays nil.
+    The constant keeps its type in native code.
+  - An object is the same object on the two sides.
+  - The statement follows `NAME = value`, `NAME ||= value` and
+    `Mod::NAME = value`, at the top level or in the body of a class or
+    of a module. In a body, the module of the call is `self`.
+  - Any other assignment stays as it is, such as one under an `if`. The
+    interpreter does not see such a constant, and a read of it there
+    raises `NameError`.
+  - The build does not read the C variable. The name of the variable
+    depends on the other constants of the program. Its type does not
+    tell nil: the variable of `NONE = nil` is an `sp_int` of 0.
 - **No choice.** The binary is the one of a compile with no `--select`,
   and the command tells the reason, in these cases:
   - A place has no rule, or its rule leaves it.
@@ -1499,7 +1519,8 @@ spinel refuses. spinel compiles the rest of the program. With no
 - **The stage.** The choice changes no file of the user. spinel reads the
   program from a directory of the build that has each file at its path
   from the directory of the command (`stage.rb`).
-  - A file with a rewritten place is a copy with the new text.
+  - A file with a rewritten place is a copy with the new text. A file
+    with a statement for a constant is a copy too.
   - A file that requires a copy is a copy too. spinel resolves a
     `require_relative` from the real path of the file that has it, so
     only a copy leads to a copy.
@@ -1546,6 +1567,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The interpreter runs its own copy of a method of the top level. It
     has no copy of a method that names a global variable or an instance
     variable of the top level (section 3.3.19).
+  - A constant that is a typed container keeps its kind in the
+    interpreter (section 3.5).
   - The limits of the boundary apply to the code that the interpreter
     runs (sections 3.6.3 and 3.6.6).
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
@@ -1937,6 +1960,9 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.eval(src)` does the same for a String.
 - `Fluxpinel.call(obj, name, args)` calls a method of a value of Fluxpinel. The poly
   dispatch of AOT code does not know the classes of Fluxpinel.
+- `Fluxpinel.constant(mod, name, value)` gives a constant of the module
+  `mod` to Fluxpinel. A constant of the kernel is a C variable, and
+  Fluxpinel reads none of them (section 3.3.22).
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
@@ -2244,7 +2270,8 @@ kernel. It does not see these things of the kernel, which are C variables:
 
 - the locals of the AOT method
 - a global variable that AOT code assigns
-- a constant that is not a class or a module
+- a constant that is not a class or a module, unless AOT code gives it
+  with `Fluxpinel.constant` (section 3.6.5)
 
 A global variable of the string is in the table of Fluxpinel (section
 3.3.4). AOT code does not see it. `eval` with a binding needs the locals,

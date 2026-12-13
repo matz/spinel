@@ -803,8 +803,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
 static int raise_const_read_early(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
   if (!nt_is_const_ref_kind(k)) return 0;
-  LocalVar *lv = comp_const_at(c, node);
-  return lv && lv->const_early;
+  HolderRef ch;
+  return holder_const_slot(c, node, const_key_at(c, node), &ch) && ch.lv->const_early;
 }
 static const char *exc_const_class_name(Compiler *c, int node) {
   const char *n = const_node_match_class_name(c, node);

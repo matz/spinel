@@ -6259,7 +6259,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            (Holder::Target, though a top-level Target exists, #10577; and
            Other::Top2, though M holds a Top2) */
         char wn[512] = "";
-        if ((comp_class_c_name_exists(c, cn) || comp_const(c, cn)) && const_node_class_index(c, recv) < 0)
+        if ((comp_class_c_name_exists(c, cn) || holder_const(c, -1, cn, NULL)) && const_node_class_index(c, recv) < 0)
           const_path_written(nt, recv, wn, sizeof wn);
         /* a scoped path is read first: the read raises with the parent's
            name (AS::Missing, and AS::Nope for AS::Nope::Deep), as the path

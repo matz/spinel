@@ -3392,7 +3392,8 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     /* (an object's own: a class-level ivar is the class object's) */
-    int div = comp_inst_ivar_index(&c->classes[dcid], ivn);
+    HolderRef dh;
+    int div = holder_ivar_slot(c, dcid, ivn, IVS_INST, &dh) ? dh.idx : -1;
     /* (a Struct member is no ivar, #2849) */
     int have = div >= 0 && !(c->classes[dcid].is_struct && div < c->classes[dcid].nmembers);
     /* one nothing has set yet is not defined (ivar_set_kind) */
@@ -3593,9 +3594,10 @@ static void ivar_remove_recv(Compiler *c, int recv, const char *held, Buf *b) {
 void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, TyKind rt, int cid, const char *sym, Buf *b) {
   int val = comp_ty_value_obj(c, rt);
   int kind = val ? 2 : ivar_set_kind(c, cid, sym);
-  int iv = comp_ivar_index(&c->classes[cid], sym);
-  TyKind t = c->classes[cid].ivar_types[iv];
-  int t_h = repr_ivar_is_handle(t);
+  HolderRef h;
+  int iv = holder_ivar_named(c, cid, sym, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+  TyKind t = h.r.as_ty;
+  int t_h = h.r.handle;
   int nb = !val && oint_kind(t) && ivar_has_nilbit(c, cid, iv);
   if (kind != 1 && kind != 3) {
     if (nb) {
@@ -3684,7 +3686,8 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   buf_puts(b, "; ");
   if (!is_val) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
   /* a number field with a nil bit takes the value with its nil */
-  int iv = comp_ivar_index(&c->classes[cid], sym);
+  HolderRef h;
+  int iv = holder_ivar_named(c, cid, sym, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   int nb = oint_kind(mt) && iv >= 0 && ivar_has_nilbit(c, cid, iv);
   int mt_h = repr_ivar_is_handle(mt);
   if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_ctype_h(c, mt, mt_h, b); buf_printf(b, " _t%d = ", tv); }
@@ -3915,10 +3918,10 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       }
       /* a number field with a nil bit reads with it: the oint where the
          call's consumer takes one, boxed nil, or unwrapped */
-      else if (oint_kind(mt) && ivar_has_nilbit(c, cid, comp_ivar_index(&c->classes[cid], sym))) {
-        int iv9 = comp_ivar_index(&c->classes[cid], sym), tg = ++g_tmp;
+      else if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
+        int tg = ++g_tmp;
         char objp[48]; snprintf(objp, sizeof objp, "_t%d%s", tg, acc);
-        char bit[400]; ivar_nilbit_test(c, cid, iv9, objp, bit, sizeof bit);
+        char bit[400]; ivar_nilbit_test(c, cid, mi, objp, bit, sizeof bit);
         Repr rg = repr_of(c, id);
         buf_printf(b, "({ sp_%s %s_t%d = (", c->classes[cid].c_name, is_val ? "" : "*", tg);
         emit_expr(c, recv, b);

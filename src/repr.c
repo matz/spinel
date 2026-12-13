@@ -851,16 +851,16 @@ int repr_write_share(const Compiler *c, int node) {
      attr writer stored in its field, an explicit writer was handed or a
      native binding keeps */
   if (k == NK_CallNode) {
-    int cid, iv;
-    return attr_assign_slot(mc, node, &cid, &iv) ? repr_of_ivar(c, cid, iv).handle
-                                                 : user_assign_handle(mc, node) || native_assign_keeps(mc, node) != NULL;
+    HolderRef h;
+    return attr_assign_slot(mc, node, &h) ? h.r.handle
+                                          : user_assign_handle(mc, node) || native_assign_keeps(mc, node) != NULL;
   }
   /* an attribute's `obj.x ||= v` or `obj.x &&= v` through its field: the
      value is what the field holds after it, as an ivar's `||=` is its
      slot's */
   if (k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
-    int cid, iv;
-    return attr_orw_slot(mc, node, &cid, &iv) && repr_of_ivar(c, cid, iv).handle;
+    HolderRef h;
+    return attr_orw_slot(mc, node, &h) && h.r.handle;
   }
   return 0;
 }

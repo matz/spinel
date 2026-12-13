@@ -19156,7 +19156,7 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
    a second Queue row (SizedQueue's) and the native classes after them. The
    first POLY_ARITY_EVERY (String to TrueClass) and Object alone decide
    whether every class refuses the count (poly_arity_rows). */
-#define POLY_ARITY_BUILTINS 21
+#define POLY_ARITY_BUILTINS 22
 #define POLY_ARITY_EVERY 9
 #define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
@@ -19560,7 +19560,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
   static const char *const CLS[POLY_ARITY_BUILTINS] = {
     "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range",
     "NilClass", "TrueClass", "Time", "Rational", "Complex", "Regexp", "MatchData",
-    "Enumerator", "Method", "Proc", "Queue", "Mutex", "File", "Object" };
+    "Enumerator", "Method", "Proc", "Queue", "Mutex", "File", "Module", "Object" };
   /* (a test reads the receiver's temp up to three times: the callers pass it thrice) */
   static const char *const TST[POLY_ARITY_BUILTINS] = {
     "sp_rbval_is_string(_t%d)",
@@ -19585,6 +19585,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX",
     "_t%d.tag == SP_TAG_OBJ && sp_poly_io_owns(_t%d) && !sp_poly_io_is_stat(_t%d)",
+    "_t%d.tag == SP_TAG_CLASS",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0" };
   if (reopened_owns(c, id, "Object", name) || reopened_owns(c, id, "Kernel", name) ||
       reopened_owns(c, id, "Comparable", name) || reopened_owns(c, id, "Enumerable", name) ||
@@ -19605,6 +19606,10 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        type `x.send(:sync=)` boxed where the IO arm's answer is not. Beside
        a class that takes the count, they raise for their own range. */
     if (!partial && !is_obj && q >= POLY_ARITY_EVERY) continue;
+    /* Both class and module values take Module's instance_method
+       captures. Other singleton-side calls can have class-specific
+       counts and cannot use this shared tag test. */
+    if (sp_streq(CLS[q], "Module") && !is_instance_method_name(name)) continue;
     if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);

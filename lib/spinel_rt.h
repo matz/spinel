@@ -2882,6 +2882,14 @@ static inline const char *sp_strbuf_read_own(sp_String *h) {
   if (h && SP_UNLIKELY(sp_String_is_frozen(h))) return sp_String_cstr(h);
   return h ? sp_str_concat(sp_String_cstr(h), (&("\xff")[1])) : NULL;
 }
+/* each_codepoint / codepoints with a block: NULL when the String is
+   single-byte at the call (binary, or every byte 7-bit), which CRuby walks
+   byte by byte over its current contents as each_byte does; otherwise the
+   codepoints as they are now, which CRuby walks from a frozen copy */
+static inline sp_IntArray *sp_str_codepoints_walk(sp_String *h) {
+  const char *s = sp_String_cstr(h);
+  return sp_str_is_binary(s) || sp_str_ascii_only(s) ? NULL : sp_str_codepoints_all(s);
+}
 static inline sp_StrRange sp_srange_need_end(sp_StrRange r, int last) {
   if (last ? !r.last : !r.first)
     sp_raise_cls("RangeError", last ? "cannot get the last element of endless range"

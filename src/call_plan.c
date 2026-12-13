@@ -4466,6 +4466,20 @@ static int ver_chain_count(Compiler *c, int rcls, int sg, const char *name, int 
 static int ct_after_point(Compiler *c, int id) {
   return elab_runs_later(c, id) || elab_in_kept_block(c, id);
 }
+/* Does call id run at its point alone: a statement of a class or module
+   body or of the top level, in no def, block or lambda, that runs no time
+   after its point (ct_after_point)? */
+static int ct_runs_at_point_only(Compiler *c, int id) {
+  if (id < 0 || ct_after_point(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int a = par[id]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || nt_is_block_kind(k)) return 0;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
+  }
+  return 0;
+}
 /* The versions call id may meet as cls's `name` over the statements it may
    run in (elab_call_span), into out[0..cap): how many, where the window
    holds a version at every state of the call and fits cap; else 0 for a
@@ -6581,6 +6595,16 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
   int at = m.at;
   ElabWindow w = m.w;
   d = m.d;
+  /* (a call that runs at its point alone, a statement of a class body or
+     the top level, where the record proves none live: none, though the
+     chain holds code the record cannot follow later (a mixin of an
+     unresolved module), which makes no entry, nc < 0; what runs after the
+     call cannot have defined the name by then) */
+  if (at == ELAB_NO && nc < 0 && ct_runs_at_point_only(c, id)) {
+    ml->kind = ML_NONE;
+    ml->why = MLW_RECORD;
+    return -1;
+  }
   if (kernel_callback) {
     const LrDef *only = at == ELAB_NO ? d : at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 ? ds[0] : NULL;
     if (at == ELAB_NO || (only && only->kind == LR_UNDEF)) {
@@ -8274,9 +8298,13 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
   CplanPresence pr;
   CplanCells cs;
   (void)flags;
-  if (presence_at(c, id, k, ctx->side, qm, &pr) == PR_CELLS &&
-      cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
+  PresenceKind pk = presence_at(c, id, k, ctx->side, qm, &pr);
+  if (pk == PR_CELLS && cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
     presence_arm(c, ctx->out, k, &cs, -1);
+  /* (where the record proves none live at the call, a method_defined? there answers no, as the literal branch folds
+     it: the table holds the class's last definition, which the run has not made yet) */
+  else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")))
+    presence_arm(c, ctx->out, k, NULL, PRA_NO);
 }
 /* See call_plan.h. */
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {

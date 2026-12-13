@@ -1,0 +1,4 @@
+[:before, false, false, false]
+[:after, true]
+[:private_after, true]
+:splatted

@@ -1,0 +1,17 @@
+:base
+"HELLO BOB"
+3
+5 10 15 
+42
+true
+false
+true
+false
+NoMethodError
+3
+Target
+7
+[:a, :b, :c]
+3
+1
+{a: 2, b: 4, c: 8}

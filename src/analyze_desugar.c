@@ -21955,6 +21955,316 @@ int desugar_include_math_methods(Compiler *c, HostStep *h) {
   return changed;
 }
 
+/* ---- `class X < DelegateClass(Const)` ----
+   delegate.rb's DelegateClass(Const) makes a Delegator subclass at run time:
+   __getobj__ / __setobj__ over @delegate_dc_obj, and a delegating method for
+   each of Const.public_instance_methods and protected_instance_methods, less
+   Delegator's public methods and to_s, inspect, =~, !~ and ===. The program
+   names every method Const has, so the class is written out here, ahead of
+   the class that inherits it, as delegate.rb would have made it:
+
+     class DelegateClass_Const < ::Delegator
+       def __getobj__ ... end
+       def __setobj__(obj) ... end
+       def m(...)
+         __getobj__.__send__(:"m", ...)
+       end
+       protected :"p"   # (each protected one)
+     end
+     class X < DelegateClass_Const
+
+   The names are Const's chain as the program writes it -- each reopening's
+   defs, attrs and aliases with the visibility its words give them, then its
+   includes, then its superclass's -- and where the chain reaches a builtin
+   class, that class's own public methods the program names anywhere (a name
+   it never writes no call can reach but a computed one, which
+   Delegator#method_missing still forwards). A delegating method passes its
+   arguments on with `...`, as delegate.rb's passes *args, **kw and the
+   block. Only where the program defines
+   Delegator (requires delegate); a DelegateClass in any other place is left
+   to the refusal of superclass expressions. */
+typedef struct { char **nm; int *vis; int n, cap; } DcNames;
+static int dcn_find(const DcNames *d, const char *nm) {
+  for (int i = 0; i < d->n; i++) if (sp_streq(d->nm[i], nm)) return i;
+  return -1;
+}
+/* set (over) a name's visibility (1 public, 2 protected, 4 private), adding it */
+static void dcn_set(DcNames *d, const char *nm, int vis) {
+  int i = dcn_find(d, nm);
+  if (i >= 0) { d->vis[i] = vis; return; }
+  if (d->n == d->cap) {
+    d->cap = d->cap ? d->cap * 2 : 16;
+    d->nm = sp_xrealloc(d->nm, sizeof *d->nm * (size_t)d->cap);
+    d->vis = sp_xrealloc(d->vis, sizeof *d->vis * (size_t)d->cap);
+  }
+  d->nm[d->n] = sp_xstrdup(nm); d->vis[d->n++] = vis;
+}
+static void dcn_free(DcNames *d) {
+  for (int i = 0; i < d->n; i++) free(d->nm[i]);
+  free(d->nm); free(d->vis);
+  memset(d, 0, sizeof *d);
+}
+static const char *dc_sym_or_str(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
+}
+/* the visibility a def of name nm gets by default where `cur` is in force */
+static int dc_def_vis(const char *nm, int cur) {
+  return sp_streq(nm, "initialize") || sp_streq(nm, "initialize_copy") || sp_streq(nm, "initialize_clone") ||
+         sp_streq(nm, "initialize_dup") || sp_streq(nm, "respond_to_missing?") ? 4 : cur;
+}
+static int dc_vis_word(const char *nm) {
+  return !nm ? 0 : sp_streq(nm, "public") ? 1 : sp_streq(nm, "protected") ? 2 : sp_streq(nm, "private") ? 4 : 0;
+}
+/* The instance methods the bodies of class or module `key` define (every reopening, in order), into own; the
+   modules they include, last first, into incs (keys), and the superclass a header writes into *sup */
+static void dc_own_names(Compiler *c, const char *key, int n0, DcNames *own, const char **incs, int *ninc, int cap,
+                         const char **sup) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d < n0; d++) {
+    if (!(class_def_is_class(nt, d) || class_def_is_module(nt, d)) || nt_kind(nt, d) == NK_ConstantWriteNode) continue;
+    const char *k = class_def_key(c, d);
+    if (!k || !sp_streq(k, key)) continue;
+    int sc = class_def_super(nt, d);
+    if (sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc)) && !*sup) *sup = key_name(c, sc);
+    int body = class_def_body(nt, d);
+    if (body >= 0 && nt_kind(nt, body) == NK_BeginNode) body = nt_ref(nt, body, "statements");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    int cur = 1;
+    for (int q = 0; q < bn; q++) {
+      int st = bb[q];
+      NodeKind sk = nt_kind(nt, st);
+      if (sk == NK_DefNode && nt_ref(nt, st, "receiver") < 0) {
+        const char *dn = nt_str(nt, st, "name");
+        if (dn) dcn_set(own, dn, dc_def_vis(dn, cur));
+        continue;
+      }
+      if (sk == NK_AliasMethodNode) {
+        int nn = nt_ref(nt, st, "new_name"), on = nt_ref(nt, st, "old_name");
+        const char *a = nn >= 0 ? dc_sym_or_str(nt, nn) : NULL, *o = on >= 0 ? dc_sym_or_str(nt, on) : NULL;
+        int oi = o ? dcn_find(own, o) : -1;
+        if (a) dcn_set(own, a, oi >= 0 ? own->vis[oi] : cur);
+        continue;
+      }
+      if (sk != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) continue;
+      const char *cn = nt_str(nt, st, "name");
+      int an = 0; const int *av = nt_call_args(nt, st, &an);
+      int vw = dc_vis_word(cn);
+      if (vw) {
+        if (!an) { cur = vw; continue; }
+        for (int j = 0; j < an; j++) {
+          const char *a = dc_sym_or_str(nt, av[j]);
+          if (!a && nt_kind(nt, av[j]) == NK_DefNode) a = nt_str(nt, av[j], "name");
+          if (a) dcn_set(own, a, vw);
+        }
+        continue;
+      }
+      if (cn && (sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") || sp_streq(cn, "attr_accessor"))) {
+        for (int j = 0; j < an; j++) {
+          const char *a = dc_sym_or_str(nt, av[j]);
+          if (!a) continue;
+          if (!sp_streq(cn, "attr_writer")) dcn_set(own, a, cur);
+          if (!sp_streq(cn, "attr_reader")) { char w[256]; snprintf(w, sizeof w, "%s=", a); dcn_set(own, w, cur); }
+        }
+        continue;
+      }
+      if (cn && sp_streq(cn, "alias_method") && an == 2) {
+        const char *a = dc_sym_or_str(nt, av[0]), *o = dc_sym_or_str(nt, av[1]);
+        int oi = o ? dcn_find(own, o) : -1;
+        if (a) dcn_set(own, a, oi >= 0 ? own->vis[oi] : cur);
+        continue;
+      }
+      if (cn && sp_streq(cn, "include"))
+        for (int j = an - 1; j >= 0; j--)
+          if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && *ninc < cap) incs[(*ninc)++] = key_name(c, av[j]);
+    }
+  }
+}
+typedef struct { DcNames *all; const DcNames *named; } DcCoreCtx;
+static void dc_core_note(void *ud, const char *m, int vis) {
+  DcCoreCtx *x = ud;
+  if (vis == 1 && dcn_find(x->all, m) < 0 && dcn_find(x->named, m) >= 0) dcn_set(x->all, m, 1);
+}
+/* the method names the program writes: each call's, each Symbol's, and `[]` / `[]=` of an index op-assign */
+static void dc_named_methods(const NodeTable *nt, int n0, DcNames *named) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (nm) { if (dcn_find(named, nm) < 0) dcn_set(named, nm, 1); continue; }
+    if (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode) {
+      if (dcn_find(named, "[]") < 0) dcn_set(named, "[]", 1);
+      if (dcn_find(named, "[]=") < 0) dcn_set(named, "[]=", 1);
+    }
+  }
+}
+static int dc_is_program_module(Compiler *c, const char *key, int n0) {
+  for (int d = 0; d < n0; d++)
+    if ((class_def_is_class(c->nt, d) || class_def_is_module(c->nt, d)) && class_def_key(c, d) &&
+        sp_streq(class_def_key(c, d), key)) return 1;
+  return 0;
+}
+/* Const's chain into all, the nearest owner's visibility for each name: key's own, its includes', its
+   superclass's; a builtin's own rows (dc_core_note) where the chain leaves the program */
+static void dc_chain_names(Compiler *c, const char *key, int n0, DcNames *all, const DcNames *named, int depth) {
+  if (!key || depth > 32) return;
+  if (!dc_is_program_module(c, key, n0)) {
+    if (!core_class_ancestors(key)) return;
+    DcCoreCtx x = { all, named };
+    for (const char *p = core_class_ancestors(key); p && *p;) {
+      size_t l; const char *next = core_ancestor_step(p, &l);
+      char an[64]; snprintf(an, sizeof an, "%.*s", (int)l, p);
+      if (sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject")) break;
+      core_own_methods_each(an, strlen(an), dc_core_note, &x);
+      p = next;
+    }
+    return;
+  }
+  DcNames own = {0};
+  const char *incs[64], *sup = NULL;
+  int ninc = 0;
+  dc_own_names(c, key, n0, &own, incs, &ninc, 64, &sup);
+  for (int i = 0; i < own.n; i++) if (dcn_find(all, own.nm[i]) < 0) dcn_set(all, own.nm[i], own.vis[i]);
+  dcn_free(&own);
+  for (int i = 0; i < ninc; i++) dc_chain_names(c, incs[i], n0, all, named, depth + 1);
+  if (sup && !sp_streq(sup, "Object") && !sp_streq(sup, "BasicObject")) dc_chain_names(c, sup, n0, all, named, depth + 1);
+}
+/* a method name delegate.rb defines a delegating method for, written as def's name */
+static int dc_plain_method_name(const char *nm) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "==", "!=", "<", "<=", ">", ">=", "<=>", "<<",
+    ">>", "&", "|", "^", "~", "!", "+@", "-@", "[]", "[]=", "=~", "!~", "===", NULL };
+  for (int i = 0; ops[i]; i++) if (sp_streq(nm, ops[i])) return 1;
+  if (!nm[0] || !(nm[0] == '_' || (nm[0] >= 'a' && nm[0] <= 'z') || (nm[0] >= 'A' && nm[0] <= 'Z'))) return 0;
+  size_t l = strlen(nm);
+  for (size_t i = 0; i < l; i++) {
+    char ch = nm[i];
+    int word = ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+    if (!word && !(i == l - 1 && (ch == '?' || ch == '!' || ch == '='))) return 0;
+  }
+  return 1;
+}
+typedef struct { DcNames *skip; } DcSkipCtx;
+static void dc_skip_note(void *ud, const char *m, int vis) {
+  if (vis == 1) dcn_set(((DcSkipCtx *)ud)->skip, m, 1);
+}
+/* Is call sc `DelegateClass(Const)`: receiverless, one constant argument, no block? Its argument, or -1 */
+static int dc_superclass_arg(const NodeTable *nt, int sc) {
+  if (sc < 0 || nt_kind(nt, sc) != NK_CallNode || nt_ref(nt, sc, "receiver") >= 0 || nt_ref(nt, sc, "block") >= 0) return -1;
+  const char *nm = nt_str(nt, sc, "name");
+  int an = 0; const int *av = nt_call_args(nt, sc, &an);
+  return nm && sp_streq(nm, "DelegateClass") && an == 1 && nt_is_const_ref_kind(nt_kind(nt, av[0])) ? av[0] : -1;
+}
+int desugar_delegate_class_superclass(Compiler *c, HostStep *h) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  int any = 0, has_delegator = 0;
+  for (int id = 0; id < n0 && !any; id++)
+    if (nt_kind(nt, id) == NK_ClassNode && dc_superclass_arg(nt, class_def_super(nt, id)) >= 0) any = 1;
+  if (!any) return 0;
+  for (int id = 0; id < n0 && !has_delegator; id++)
+    has_delegator = nt_kind(nt, id) == NK_ClassNode && class_def_key(c, id) && sp_streq(class_def_key(c, id), "Delegator");
+  if (!has_delegator) return 0;
+  /* what delegate.rb leaves out: Delegator's public methods (its own, and Kernel's and BasicObject's it keeps),
+     and to_s, inspect, =~, !~, ===; method_missing and respond_to_missing? stay Delegator's */
+  DcNames skip = {0};
+  { const char *incs[64], *sup = NULL; int ninc = 0;
+    dc_own_names(c, "Delegator", n0, &skip, incs, &ninc, 64, &sup);
+    DcSkipCtx x = { &skip };
+    core_own_methods_each("Kernel", 6, dc_skip_note, &x);
+    core_own_methods_each("BasicObject", 11, dc_skip_note, &x);
+    static const char *const more[] = { "to_s", "inspect", "=~", "!~", "===", "method_missing", "respond_to_missing?", NULL };
+    for (int i = 0; more[i]; i++) dcn_set(&skip, more[i], 1); }
+  const int *par = comp_parent_map(c);
+  int changed = 0;
+  DcNames named = {0};
+  for (int cls = 0; cls < n0; cls++) {
+    if (nt_kind(nt, cls) != NK_ClassNode) continue;
+    int sc = class_def_super(nt, cls), arg = dc_superclass_arg(nt, sc);
+    if (arg < 0) continue;
+    const char *key = key_name(c, arg);
+    int list = par ? par[cls] : -1;
+    if (!key || list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
+    int owner = par[list];
+    if (owner >= 0 && !class_def_opens_frame(nt, owner)) owner = -1;
+    /* (the hidden class's name: Const's, which no constant of the program has) */
+    char hn[256];
+    { char base[200]; size_t bi = 0;
+      for (const char *p = key; *p && bi < sizeof base - 1; p++) base[bi++] = *p == ':' ? '_' : *p;
+      base[bi] = 0;
+      for (int serial = 0;; serial++) {
+        if (serial) snprintf(hn, sizeof hn, "DelegateClass_%s_%d", base, serial);
+        else snprintf(hn, sizeof hn, "DelegateClass_%s", base);
+        int taken = 0;
+        for (int d = 0; d < nt->count && !taken; d++) {
+          NodeKind k = nt_kind(nt, d);
+          const char *cn = k == NK_ConstantReadNode || k == NK_ConstantWriteNode ? nt_str(nt, d, "name")
+                         : class_def_is_class(nt, d) || class_def_is_module(nt, d) ? class_def_bare_name(nt, d) : NULL;
+          taken = cn && sp_streq(cn, hn);
+        }
+        if (!taken) break;
+      } }
+    DcNames all = {0};
+    if (!named.n) dc_named_methods(nt, n0, &named);
+    dc_chain_names(c, key, n0, &all, &named, 0);
+    Buf text; memset(&text, 0, sizeof text);
+    buf_printf(&text, "class %s < ::Delegator\n"
+                      "  def __getobj__\n"
+                      "    unless defined?(@delegate_dc_obj)\n"
+                      "      return yield if block_given?\n"
+                      "      __raise__ ::ArgumentError, \"not delegated\"\n"
+                      "    end\n"
+                      "    @delegate_dc_obj\n"
+                      "  end\n"
+                      "  def __setobj__(obj)\n"
+                      "    __raise__ ::ArgumentError, \"cannot delegate to self\" if self.equal?(obj)\n"
+                      "    @delegate_dc_obj = obj\n"
+                      "  end\n", hn);
+    for (int i = 0; i < all.n; i++) {
+      const char *m = all.nm[i];
+      if (all.vis[i] == 4 || dcn_find(&skip, m) >= 0 || !dc_plain_method_name(m)) continue;
+      buf_printf(&text, "  def %s(...)\n    __getobj__.__send__(:\"%s\", ...)\n  end\n", m, m);
+      if (all.vis[i] == 2) buf_printf(&text, "  protected :\"%s\"\n", m);
+    }
+    buf_puts(&text, "end\n");
+    dcn_free(&all);
+    NodeTable *tmp = sp_parse_snippet(text.p);
+    free(text.p);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int hid = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (hid < 0) continue;
+    comp_grow_node_arrays(c);
+    nt_node_set_int(nt, hid, "node_line", nt_int(nt, cls, "node_line", 0));
+    nt_node_set_int(nt, hid, "node_file", nt_int(nt, cls, "node_file", 0));
+    /* (the class inherits the hidden one, by the name the header now writes) */
+    int cr = nt_new_node(nt, "ConstantReadNode");
+    if (cr < 0) continue;
+    nt_node_set_str(nt, cr, "name", hn);
+    comp_grow_node_arrays(c);
+    c->nscope[cr] = c->nscope[sc];
+    nt_node_set_ref(nt, cls, "superclass", cr);
+    int bn = 0; const int *bb = nt_arr(nt, list, "body", &bn);
+    int at = 0;
+    while (at < bn && bb[at] != cls) at++;
+    if (at == bn) continue;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    memcpy(nb, bb, sizeof(int) * (size_t)at);
+    nb[at] = hid;
+    memcpy(nb + at + 1, bb + at, sizeof(int) * (size_t)(bn - at));
+    nt_node_set_arr(nt, list, "body", nb, bn + 1);
+    free(nb);
+    host_splice(c, h, owner, list, at, 1, NULL, NULL);
+    comp_grow_node_arrays(c);
+    par = comp_parent_map(c);
+    changed = 1;
+  }
+  dcn_free(&skip);
+  dcn_free(&named);
+  return changed;
+}
+
 /* The shape of instance method `name` that class cls (the record's) reaches: its own def when own, else the first
    owner after cls's own def (the `super` of cls's def). The record's chain is read: cls's prepends, own, includes,
    then its superclass's, with the modules mixed in; a builtin's method or an owner the record cannot follow is

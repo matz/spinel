@@ -9,8 +9,9 @@
 # constructor and all methods supported by the object will be delegated.  This
 # object can be changed later.
 #
-# (spinel: this package leaves DelegateClass out; the DelegateClass examples in
-# this documentation are upstream's -- use SimpleDelegator or a Delegator subclass.)
+# (spinel: `class X < DelegateClass(Y)` is written out by the compiler, as a
+# Delegator subclass of Y's delegating methods: desugar_delegate_class_superclass.
+# `X = DelegateClass(Y)` and DelegateClass in any other place are not taken.)
 #
 # Going a step further, the top level DelegateClass method allows you to easily
 # setup delegation through class inheritance.  This is considerably more
@@ -256,7 +257,7 @@ class Delegator < BasicObject
     super()
   end
 
-  # spinel: no Delegator.public_api (0.6.1 records public_instance_methods for DelegateClass, which this package leaves out)
+  # spinel: no Delegator.public_api (0.6.1 records public_instance_methods for DelegateClass, whose class the compiler writes out)
 end
 
 ##

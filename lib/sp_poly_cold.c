@@ -5091,8 +5091,74 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
 
 static sp_RbVal sp_pph_remove_slot(sp_PolyPolyHash *h, sp_int idx, sp_int order_pos);
 
-static sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
-  if (SP_UNLIKELY(!h)) return sp_box_nil();
+SP_NOINLINE sp_bool sp_PolyPolyHash_try_get_mutated(
+    sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal found_k, sp_RbVal found_v,
+    sp_int hs, sp_int idx, sp_bool ident_before, sp_bool eq, sp_RbVal *out) {
+  SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
+  SP_GC_ROOT_RBVAL(found_k); SP_GC_ROOT_RBVAL(found_v);
+  if (eq) {
+    if (h->ident == ident_before && idx < h->cap && h->occ[idx] &&
+        h->hs[idx] == hs && sp_rbval_raw_eq(h->keys[idx], found_k)) {
+      *out = h->vals[idx];
+      return TRUE;
+    }
+    for (sp_int m = 0; m < h->len; m++) {
+      sp_int oi = h->order[m];
+      if (sp_rbval_raw_eq(h->keys[oi], found_k)) {
+        *out = h->vals[oi];
+        return TRUE;
+      }
+    }
+    *out = found_v;
+    return TRUE;
+  }
+  if (h->len == 0) return FALSE;
+  for (int attempt = 0; attempt < 64; attempt++) {
+    if (SP_UNLIKELY(h->ident != ident_before)) {
+      ident_before = h->ident;
+      hs = sp_hash_slot(sp_pph_hash_key(h, k));
+    }
+    uint32_t gen = h->mod_gen;
+    sp_int cur = (sp_int)(hs & h->mask);
+    int restart = 0;
+    while (h->occ[cur]) {
+      if (h->hs[cur] == hs) {
+        found_k = h->keys[cur];
+        found_v = h->vals[cur];
+        sp_bool meq = sp_pph_eql_key(h, found_k, k);
+        if (SP_LIKELY(h->mod_gen == gen && h->ident == ident_before)) {
+          if (meq) { *out = h->vals[cur]; return TRUE; }
+        } else {
+          if (meq) {
+            if (h->ident == ident_before && cur < h->cap && h->occ[cur] &&
+                h->hs[cur] == hs && sp_rbval_raw_eq(h->keys[cur], found_k)) {
+              *out = h->vals[cur];
+              return TRUE;
+            }
+            for (sp_int m = 0; m < h->len; m++) {
+              sp_int oi = h->order[m];
+              if (sp_rbval_raw_eq(h->keys[oi], found_k)) {
+                *out = h->vals[oi];
+                return TRUE;
+              }
+            }
+            *out = found_v;
+            return TRUE;
+          }
+          if (h->len == 0) return FALSE;
+          restart = 1;
+          break;
+        }
+      }
+      cur = (cur + 1) & h->mask;
+    }
+    if (!restart) return FALSE;
+  }
+  return FALSE;
+}
+
+sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k);
   sp_bool ident_before = h->ident;
   sp_int hs = sp_hash_slot(sp_pph_hash_key(h, k));
@@ -5139,8 +5205,8 @@ static sp_RbVal sp_PolyPolyHash_delete_value(sp_PolyPolyHash *h, sp_RbVal k) {
   return sp_box_nil();
 }
 
-static sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
-  if (SP_UNLIKELY(!h)) return sp_box_nil();
+sp_RbVal sp_SymPolyHash_delete_value(sp_SymPolyHash *h, sp_sym k) {
+  if (SP_UNLIKELY(!h)) sp_nil_recv("delete");
   sp_int idx = (sp_int)(((sp_int)k) & h->mask);
   while (h->keys[idx] >= 0) {
     if (h->keys[idx] == k) {

@@ -7618,69 +7618,38 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, " _t%d; switch (", rtmp);
           emit_obj_dispatch_key(c, cid, objptr.p ? objptr.p : "", b);
           buf_puts(b, ") {");
-          for (int i = 0; i < plan.n; i++) {
-            int k = plan.arms[i].cls, kmi = plan.arms[i].mi;
-            TyKind kr = (TyKind)c->scopes[kmi].ret;
-            buf_printf(b, " case %d: ", k);
-            if (unified == TY_POLY && method_is_void(&c->scopes[kmi])) {
-              /* void-return (raises): call then fall through with nil */
-              buf_puts(b, mc_method(c, &c->scopes[kmi]));
-              buf_puts(b, "(");
-              { const char *ld = emit_cmethod_self_cls_arg(c, kmi, k, ocv.p, b);
-                emit_args_filled(c, kmi, nt_ref(nt, id, "arguments"), ld, b); }
-              emit_cmethod_block_arg(c, id, &c->scopes[kmi], blk_tmp, b);
-              buf_printf(b, "); _t%d = sp_box_nil(); break;", rtmp);
-            }
+          /* Argument binding can run defaults, gather splats or raise.
+             Keep its statements and roots in the chosen arm, including
+             the fallback, just as for class-value dispatch. */
+          for (int i = 0; i <= plan.n; i++) {
+            int fallback = i == plan.n;
+            int k = fallback ? cid : plan.arms[i].cls;
+            int kmi = fallback ? defmi : plan.arms[i].mi;
+            Scope *ms = &c->scopes[kmi];
+            Buf pre = {0}, call = {0};
+            CgPre saved = cg_pre_enter(&pre, 0);
+            buf_printf(&call, "%s(", mc_method(c, ms));
+            const char *lead = emit_cmethod_self_cls_arg(c, kmi, k, ocv.p, &call);
+            emit_args_filled(c, kmi, nt_ref(nt, id, "arguments"), lead, &call);
+            emit_cmethod_block_arg(c, id, ms, blk_tmp, &call);
+            buf_puts(&call, ")");
+            cg_pre_leave(saved);
+
+            if (fallback) buf_puts(b, " default: { ");
+            else buf_printf(b, " case %d: { ", k);
+            if (pre.p) buf_puts(b, pre.p);
+            if (unified == TY_POLY && method_is_void(ms))
+              buf_printf(b, "%s; _t%d = sp_box_nil()", call.p, rtmp);
             else {
-              /* emit_boxed_text, not a hand-listed set of box functions: an arm
-                 whose return type was not in that list (a Symbol, a range, an
-                 object) assigned its raw value to the sp_RbVal result, which
-                 does not compile (#4053). */
-              Buf ab; memset(&ab, 0, sizeof ab);
-              buf_puts(&ab, mc_method(c, &c->scopes[kmi]));
-              buf_puts(&ab, "(");
-              { const char *ld = emit_cmethod_self_cls_arg(c, kmi, k, ocv.p, &ab);
-                emit_args_filled(c, kmi, nt_ref(nt, id, "arguments"), ld, &ab); }
-              emit_cmethod_block_arg(c, id, &c->scopes[kmi], blk_tmp, &ab);
-              buf_puts(&ab, ")");
               buf_printf(b, "_t%d = ", rtmp);
-              if (unified == TY_POLY && kr != TY_POLY)
-                emit_boxed_ret_call(c, &c->scopes[kmi], ab.p ? ab.p : "0", b);
-              else if (oarms && !method_ret_is_oint(&c->scopes[kmi]))
-                buf_printf(b, "%s(%s)", oint_of(unified), ab.p ? ab.p : "0");
-              else buf_puts(b, ab.p ? ab.p : "0");
-              free(ab.p);
-              buf_puts(b, "; break;");
+              if (unified == TY_POLY && ms->ret != TY_POLY)
+                emit_boxed_ret_call(c, ms, call.p, b);
+              else if (oarms && !method_ret_is_oint(ms))
+                buf_printf(b, "%s(%s)", oint_of(unified), call.p);
+              else buf_puts(b, call.p);
             }
-          }
-          buf_printf(b, " default: ");
-          {
-            TyKind dr = (TyKind)c->scopes[defmi].ret;
-            if (unified == TY_POLY && method_is_void(&c->scopes[defmi])) {
-              buf_puts(b, mc_method(c, &c->scopes[defmi]));
-              buf_puts(b, "(");
-              { const char *ld = emit_cmethod_self_cls_arg(c, defmi, cid, ocv.p, b);
-                emit_args_filled(c, defmi, nt_ref(nt, id, "arguments"), ld, b); }
-              emit_cmethod_block_arg(c, id, &c->scopes[defmi], blk_tmp, b);
-              buf_printf(b, "); _t%d = sp_box_nil(); break;", rtmp);
-            }
-            else {
-              Buf db; memset(&db, 0, sizeof db);
-              buf_puts(&db, mc_method(c, &c->scopes[defmi]));
-              buf_puts(&db, "(");
-              { const char *ld = emit_cmethod_self_cls_arg(c, defmi, cid, ocv.p, &db);
-                emit_args_filled(c, defmi, nt_ref(nt, id, "arguments"), ld, &db); }
-              emit_cmethod_block_arg(c, id, &c->scopes[defmi], blk_tmp, &db);
-              buf_puts(&db, ")");
-              buf_printf(b, "_t%d = ", rtmp);
-              if (unified == TY_POLY && dr != TY_POLY)
-                emit_boxed_ret_call(c, &c->scopes[defmi], db.p ? db.p : "0", b);
-              else if (oarms && !method_ret_is_oint(&c->scopes[defmi]))
-                buf_printf(b, "%s(%s)", oint_of(unified), db.p ? db.p : "0");
-              else buf_puts(b, db.p ? db.p : "0");
-              free(db.p);
-              buf_printf(b, "; break;");
-            }
+            buf_puts(b, "; break; }");
+            free(call.p); free(pre.p);
           }
           /* the value in the slot the inference gave the call: boxed where
              that slot is a box and the arms agreed on a plain type (#8645) */

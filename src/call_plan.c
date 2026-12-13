@@ -1419,11 +1419,11 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
     int mi = call_target(c, id, k, name, flags, &ml);
     if (mi < 0 || ml.def_class != k) continue;
     if (!a.arm) a.arm = sp_xmalloc((size_t)count * sizeof *a.arm);
-    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use) };
-    if (use == IO_TYPED_CALL) {
-      const Scope *m = &c->scopes[mi];
-      if (m->blk_param && *m->blk_param && !m->yields) a.block = 1;
-    }
+    const Scope *m = &c->scopes[mi];
+    int fn = scope_unspliced_fn(c, mi);
+    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn };
+    if (m->yields) a.yields = 1;
+    if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
   }
   if (use == IO_TYPED_CALL) {
     a.direct = a.n == 1 && a.arm[0].vis == SP_VIS_PUBLIC && sp_streq(c->classes[a.arm[0].cls].name, "IO");
@@ -1433,13 +1433,33 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   return a;
 }
 
+/* A block call can reach a yielding File or socket method even when
+   the representative method does not yield. An IO method of the name
+   also takes precedence over a builtin that would run the block. */
+CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name) {
+  CplanIOBlock r = {0};
+  if (c->io_builtin_node == id) return r;
+  CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
+  r.present = io.n > 0;
+  r.takes = io.block;
+  r.yields = r.overrides = io.yields;
+  for (int i = 0; i < io.n; i++) {
+    if (io.arm[i].cls != comp_core_class(c, CORE_IO)) continue;
+    int mi = io.arm[i].mi;
+    if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, name)) r.overrides = 1;
+  }
+  free(io.arm);
+  return r;
+}
+
 /* Return types can still change in inference. Read both answers from
    one survey, without retaining the arms across inference rounds. */
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
   CplanIOArms a = cplan_io_arms(c, id, name, IO_TARGETS);
   CplanIOResult r = { .leaves_builtin = a.n > 0 };
   for (int i = 0; i < a.n; i++) {
-    if (c->scopes[a.arm[i].mi].ret != c->scopes[a.arm[0].mi].ret) r.mixed = 1;
+    int fn = a.arm[i].fn, first = a.arm[0].fn;
+    if (fn >= 0 && first >= 0 && c->scopes[fn].ret != c->scopes[first].ret) r.mixed = 1;
     if (sp_streq(c->classes[a.arm[i].cls].name, "IO")) r.leaves_builtin = 0;
   }
   free(a.arm);
@@ -16660,25 +16680,19 @@ static const char *cplan_eval_what(Compiler *c, int id) {
   return "eval of a runtime string is not supported by AOT compilation (define the code statically)";
 }
 
-/* Two gaps a call's tables decide, refused as `unsupported(c, id, "call")`:
-   a call on an IO where an IO reopen method of the called name has
-   Scope.yields set, and a bind_call on a Class value known only at run time
-   where some class has no arm to build (class_value_bind_call_gap).
-   Scope.yields is set for a method that contains `yield` or calls a `&b` the
-   analysis inlines, and codegen splices such a method into each call site. */
-static int cplan_io_reopen_yields(Compiler *c, int id) {
+/* A runtime IO arm needs an emitted function. Only a yielding method
+   without a live proc form lacks one. */
+static int cplan_io_reopen_gap(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || comp_ntype(c, recv) != TY_IO) return 0;
-  int ci = io_reopen_class(c, id, name);
-  if (ci < 0 || call_target(c, id, ci, name, 0, NULL) < 0) return 0;
+  if (!name || recv < 0 || comp_ntype(c, recv) != TY_IO || c->io_builtin_node == id) return 0;
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
-  int yields = 0;
-  for (int i = 0; i < io.n; i++) if (c->scopes[io.arm[i].mi].yields) { yields = 1; break; }
+  int gap = 0;
+  for (int i = 0; i < io.n; i++) if (io.arm[i].fn < 0) { gap = 1; break; }
   free(io.arm);
-  return yields;
+  return gap;
 }
 
 static int cplan_bind_call_gap(Compiler *c, int id) {
@@ -18229,7 +18243,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     if (why) { cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, why, buf, cap); return; }
   }
   if (!what && (what = cplan_eval_what(c, id))) from = CRF_EVAL;
-  if (!what && cplan_io_reopen_yields(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
+  if (!what && cplan_io_reopen_gap(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
   if (!what && cplan_bind_call_gap(c, id)) { what = "call"; from = CRF_BIND_CALL; }
   if (!what && cplan_poly_splat_gap(c, id)) {
     what = "a splat into this parameter list, on a value of more than one type";

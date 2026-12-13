@@ -26934,6 +26934,11 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     }
     else {
       TyKind rt0 = infer_type(c, recv);
+      /* An IO arm calls the proc form. Its yielded arguments arrive in
+         the boxed slots, even for one method (an optional parameter can
+         take self at one call and an Integer at another). */
+      if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
+        return changed | block_params_box(c, block) | 2;
       if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
         mi = cplan_user_fresh(c, id).mi;
         /* a Random, Float or Symbol method that hands its block a container is
@@ -27291,13 +27296,12 @@ static TyKind scan_block_param_type(Compiler *c, int id) {
    reopening of tap, then or yield_self (`class Symbol; def then =
    yield(5)`)? The method's yield, if any, types the block parameter;
    typing it as the receiver as well never settled. (Object's and the
-   other roots' are cplan_root_reopen_call's.) An IO receiver runs only an
-   IO reopen's method that does not yield (reopen_override_block_ok). */
+   other roots' are cplan_root_reopen_call's.) */
 static int reopen_tap_plan(Compiler *c, int id, const CallPlan *p) {
   if (p->mi < 0 || p->via != UC_REOPEN || cplan_root_reopen_owner(c, p)) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && comp_ntype(c, recv) == TY_IO)
-    return !c->scopes[p->mi].yields && c->scopes[p->mi].class_id == comp_core_class(c, CORE_IO);
+    return cplan_io_block(c, id, nt_str(c->nt, id, "name")).overrides;
   return 1;
 }
 static int seed_proc_params(Compiler *c, int create, int check_forwarded) {

@@ -65,7 +65,7 @@ typedef enum {
   CRF_BINDING,     /* a bare binding (reject_binding) */
   CRF_LIMIT,       /* a documented limit (diagnose_unsupported_call) */
   CRF_EVAL,        /* Kernel#eval of a runtime string (diagnose_eval_call) */
-  CRF_IO_REOPEN,   /* an IO reopening that yields (emit_io_reopen_call) */
+  CRF_IO_REOPEN,   /* an IO arm with no callable proc form */
   CRF_BIND_CALL,   /* a bind_call on a Class value with an armless class */
   CRF_TOP_SELF,    /* a receiverless call in a top-level def to a name main has a singleton method for (diagnose_unsupported_call) */
   CRF_CAPTURE,     /* a record class's class method captured where its def may not have run, or a module's absent one where its NameError's class is not told, or a public_method's whose visibility is not told, or an instance_method's of a name a module the class mixes in brings by a mixin that may not have run (emit_call_method_obj_arms) */
@@ -1499,13 +1499,20 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name);
 /* The runtime picks the nearest defining IO, File or socket class. Keep
    non-public arms in the pick even for respond_to?. Caller frees arm. */
 typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUse;
-typedef struct { int cls, mi, vis; } CplanIOArm;
+/* mi is the Ruby method. fn is its callable scope, or -1 until a
+   yielding method has a live proc form. */
+typedef struct { int cls, mi, vis, fn; } CplanIOArm;
 typedef struct {
   CplanIOArm *arm;
   int n;
-  int direct, builtin, block;  /* typed call only */
+  int direct, builtin;  /* typed call only */
+  int block, yields;
 } CplanIOArms;
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
+/* For a call with a block, distinguish accepting the block (yield or
+   &blk) from overriding a builtin, which may simply ignore it. */
+typedef struct { int present, takes, overrides, yields; } CplanIOBlock;
+CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name);
 typedef struct { int mixed, leaves_builtin; } CplanIOResult;
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
 

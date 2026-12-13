@@ -2264,12 +2264,6 @@ spinel: 1 refusal, nothing written
 == test/reject/io_popen.rb [promote] rc=1
 spinel: test/reject/io_popen.rb:4: IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)
 spinel: 1 refusal, nothing written
-== test/reject/io_reopen_yielding_call.rb [default] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/io_reopen_yielding_call.rb [promote] rc=1
-spinel: test/reject/io_reopen_yielding_call.rb:10: unsupported call: node N (CallNode `twice`) recv=GlobalVariableReadNode/ty45 argc=0
-spinel: 1 refusal, nothing written
 == test/reject/kernel_class_eval_def_class_value_receiver.rb [default] rc=1
 spinel: test/reject/kernel_class_eval_def_class_value_receiver.rb:16: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

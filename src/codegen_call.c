@@ -1787,18 +1787,37 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   free(nb->p); free(nb); free(pb->p); free(pb);
   return out.p;
 }
+/* The block's answer can be boxed in the proc form and narrower at
+   the call site. Apply the same conversion to each runtime arm. */
+static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
+  Repr wr = repr_of(c, id);
+  int nh = native_handle_wanted(c, id);
+  TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
+  if (method_is_void(&c->scopes[pf]))
+    buf_printf(b, "(%s, %s)", call, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "NULL" : default_value_from_compiler(c, want));
+  /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
+  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], call, b);
+  /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
+  else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), call);
+  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, call, b);
+  else buf_puts(b, call);
+}
+
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b) {
   refuse_from_plan(c, id, CRF_IO_REOPEN, "refuse-io-reopen");
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TYPED_CALL);
   int args = nt_ref(c->nt, id, "arguments");
   if (io.direct) {
-    int mi = io.arm[0].mi;
+    int mi = io.arm[0].fn;
     if (g_plan_check) ucall_observe(c, id, mi, io.arm[0].cls, 0);
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_expr(c, recv, b);
-    emit_args_filled(c, mi, args, ", ", b);
-    emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
-    buf_puts(b, ")");
+    Buf cb = {0};
+    buf_printf(&cb, "%s(", mc_method(c, &c->scopes[mi]));
+    int open = emit_reopen_recv_args(c, id, mi, recv, 0, NULL, 0, &cb);
+    emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, &cb);
+    buf_puts(&cb, open ? "); })" : ")");
+    if (io.yields) emit_reopen_pf_result(c, id, mi, cb.p, b);
+    else buf_puts(b, cb.p);
+    free(cb.p);
     free(io.arm);
     return;
   }
@@ -1828,11 +1847,13 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   emit_io_pick_of(c, h, &io, b);
   buf_puts(b, "; ");
   for (int i = 0; i < io.n; i++) {
-    int kmi = io.arm[i].mi;
+    int kmi = io.arm[i].fn;
     if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
+    ArmDflt saved = arm_dflt_enter(h, &c->scopes[kmi]);
     emit_args_filled(c, kmi, args, ", ", &cb);
+    arm_dflt_leave(saved);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
     Buf vb; memset(&vb, 0, sizeof vb);
@@ -1843,7 +1864,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
       emit_io_vis_msg(vis, name, h, &vb);
       buf_puts(&vb, "), ");
     }
-    if (boxed) emit_boxed_ret_call(c, &c->scopes[kmi], cb.p, &vb);
+    if (io.arm[i].fn != io.arm[i].mi) emit_reopen_pf_result(c, id, kmi, cb.p, &vb);
+    else if (boxed) emit_boxed_ret_call(c, &c->scopes[kmi], cb.p, &vb);
     else if (want_o && !method_ret_is_oint(&c->scopes[kmi])) buf_printf(&vb, "%s(%s)", oint_of(ot), cb.p);
     else if (!want_o && oint_kind(ot) && method_ret_is_oint(&c->scopes[kmi])) buf_printf(&vb, "%s(%s)", oint_arg(ot), cb.p);
     else buf_puts(&vb, cb.p);
@@ -25870,11 +25892,9 @@ int reopen_override_block_ok(Compiler *c, int id) {
       if (ami >= 0 && ml.def_class == aci && c->scopes[ami].name && sp_streq(c->scopes[ami].name, nm))
         return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
     }
-    /* so does a String's, a Symbol's or an IO's (`class IO; def tap = 42`);
-       a method defined only in a File reopen runs the builtin arms, which
-       also serve STDOUT, a pipe and a socket */
-    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_IO)) {
-      int sci = comp_core_class(c, rt == TY_IO ? CORE_IO : rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
+    if (nm && rt == TY_IO) return cplan_io_block(c, id, nm).overrides;
+    if (nm && (rt == TY_STRING || rt == TY_SYMBOL)) {
+      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
       MethodLookup ml = { .def_class = -1 };
       int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
       if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
@@ -31163,17 +31183,7 @@ void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv
     else buf_puts(&oc, ", NULL)");
   }
   if (open) buf_puts(&oc, "; })");
-  Repr wr = repr_of(c, id);
-  int nh = native_handle_wanted(c, id);
-  TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
-  if (method_is_void(&c->scopes[pf]))
-    buf_printf(b, "(%s, %s)", oc.p, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "NULL" : default_value_from_compiler(c, want));
-  /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
-  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
-  /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
-  else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
-  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, oc.p, b);
-  else buf_puts(b, oc.p);
+  emit_reopen_pf_result(c, id, pf, oc.p, b);
   free(oc.p);
 }
 /* The Hash, Array and Numeric reopenings' share of the above, which only
@@ -31417,6 +31427,10 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
    1 when it emitted the call. */
 static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, const char *name, int mi, Buf *b) {
   if (rt == TY_IO) {
+    if (id != g_brk_skip_id && call_breaks(c, id)) {
+      emit_brk_wrapped_call(c, id, b);
+      return 1;
+    }
     if (emit_or_take_back(c, id, b, emit_operands_in_order)) return 1;
     emit_io_reopen_call(c, id, recv, name, b);
     return 1;

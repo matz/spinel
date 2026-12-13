@@ -29,3 +29,22 @@ p a[r] * r
 
 i = [3, "s"][0]
 p a[i] - i
+
+# the non-Integer value reaches the local through a splat, a local the
+# Array literal itself reads, or Array#fetch's default and block
+g = [*[2.7, "s"]][0]
+p a[g] + g
+
+x = 1.5
+x = [x]
+h = x[0]
+p a[h] + h
+
+d = [1].fetch(5, 2.7)
+p a[d] + d
+
+e = [1].fetch(5) { 3.5 }
+p a[e] + e
+
+n = [*[1, 2]][0]
+p a[n] + n

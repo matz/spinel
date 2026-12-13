@@ -1561,8 +1561,15 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
     if (pr != VOR_EXPLORE) return (int)pr;
     int r = 0, ne = 0;
     const int *el = nt_arr(nt, recv, "elements", &ne);
-    for (int k = 0; k < ne && !r; k++)
-      r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    for (int k = 0; k < ne && !r; k++) {
+      if (nt_kind(nt, el[k]) != NK_SplatNode) { r = vo_walk_node(w, el[k], depth + 1); continue; }
+      /* `[*src]` holds src's elements */
+      int src = nt_ref(nt, el[k], "expression");
+      if (src < 0) continue;
+      TyKind et = ty_array_elem(comp_ntype(c, src));
+      r = (et != TY_INT && et != TY_NIL && et != TY_POLY && et != TY_UNKNOWN) ||
+          array_src_holds_non_int(w, c, src, depth + 1);
+    }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   if (rk == NK_LocalVariableReadNode) {
@@ -1571,7 +1578,10 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
     if (!vn || !sc) return 0;
     int si = (int)(sc - c->scopes);
     VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    /* keyed apart from the value walk's own entry for this local (sub 0):
+       `x = [x]` reads x as an element, and that read must still reach x's
+       other writes rather than meet this walk as a cycle */
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), (VoKey){ VOK_LOCAL, si, 1, vn }, depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
     int r = 0;
     for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0 && !r; wi = comp_lvw_next_sc(c, wi)) {
@@ -1597,8 +1607,18 @@ static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
     static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    return recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_non_int(w, c, recv, depth + 1)
-         ? VO_STOP_1 : VO_STOP_0;
+    if (recv < 0 || !nm || !str_in(nm, elem_rd)) return VO_STOP_0;
+    if (array_src_holds_non_int(w, c, recv, depth + 1)) return VO_STOP_1;
+    if (sp_streq(nm, "fetch")) {
+      /* a miss answers the default or the block's value */
+      int na = 0;
+      const int *args = nt_call_args(nt, node, &na);
+      if (na >= 2 && vo_walk_node(w, args[1], depth + 1)) return VO_STOP_1;
+      int blk = nt_ref(nt, node, "block");
+      int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+      if (body >= 0 && vo_walk_node(w, body, depth + 1)) return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   return VO_CONT;
 }

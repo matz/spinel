@@ -171,6 +171,13 @@ static const char *expand(Str *s, const BuiltinOp *op, const Variant *v, int *oi
        raises the TypeError of CRuby, where the unbox of the compiler reads
        a String or a Symbol as a number */
     case 'i': case 'o': str_printf(s, "sp_poly_arg_int_chk(%s)", arg); break;
+    /* an Array mutator's index: the receiver in _t$t raises FrozenError
+       before the index converts */
+    case 'k':
+      if (!tn[0]) return "$k without _t$t";
+      str_printf(s, "({ if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, (int)recv.cls_id); "
+                 "sp_poly_arg_int_chk(%s); })", tn[0], tn[0], tn[0], arg);
+      break;
     case 'f': unbox(s, TY_FLOAT, arg); break;
     case 's': str_printf(s, "fx_bop_str(%s)", arg); break;
     case 'c': str_printf(s, "sp_poly_as_complex(%s)", arg); break;

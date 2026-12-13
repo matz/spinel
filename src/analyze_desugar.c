@@ -49290,6 +49290,27 @@ static int imm_def_body(const NodeTable *nt, int st) {
   if (st < 0 || nt_kind(nt, st) != NK_DefNode || nt_ref(nt, st, "receiver") >= 0) return -1;
   return nt_ref(nt, st, "body");
 }
+/* `self.extend M` as a statement of a class or module body is `extend M`: self there is the class or module */
+int desugar_self_extend_stmts(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver");
+    if (!nm || !sp_streq(nm, "extend") || rv < 0 || nt_kind(nt, rv) != NK_SelfNode || nt_ref(nt, id, "block") >= 0 ||
+        nt_ref(nt, id, "arguments") < 0)
+      continue;
+    int *par = (int *)comp_parent_map(c);
+    int st = par ? par[id] : -1, own = st >= 0 ? par[st] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode || own < 0 ||
+        (nt_kind(nt, own) != NK_ClassNode && nt_kind(nt, own) != NK_ModuleNode))
+      continue;
+    nt_node_set_ref(nt, id, "receiver", -1);
+    changed = 1;
+  }
+  return changed;
+}
+
 int desugar_instance_method_mixins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

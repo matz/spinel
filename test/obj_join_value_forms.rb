@@ -97,3 +97,19 @@ class CHolder
 end
 p CHolder.get.class
 p CHolder.set.class
+
+# a scalar multiple assignment (`x, = a`) into a local typed as the base
+class XBase
+  def tag = "xbase"
+end
+class XA < XBase
+  def tag = "xa"
+end
+class XB < XBase; end
+def scalar_masgn
+  x = XB.new
+  a = XA.new
+  x, = a
+  x.tag
+end
+p scalar_masgn

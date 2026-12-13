@@ -17708,6 +17708,10 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
            (`|(q)|` over a String, desugared to `q, = __destr`) */
         else if (llv && repr_of_slot(c, llv).handle && (ty_is_string(st)))
           emit_strbuf_handle_of(c, value, b);
+        /* an object of a class below the local's (`x, = a`), cast as the
+           tuple form's store casts it */
+        else if (llv && repr_of(c, value).kind != RK_BOXED && slot_takes_subclass(c, llv->type, repr_as_ty(c, value)))
+          emit_expr_slot(c, value, llv->type, b);
         else emit_expr(c, value, b);
       }
       else if (lpoly) {

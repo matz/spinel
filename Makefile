@@ -1984,6 +1984,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	grep -q '"kind":"DefNode","name":"mk",.*"signature":"(Integer) -> untyped"' "$$tmp/ojom.json" || { echo "infer-test: FAIL (a subclass's own nil? was joined away at its class)"; ok=0; }; \
 	$(SPINEL) test/obj_join_element_local.rb --emit-types -o "$$tmp/ojel.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_element_local)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"mk",.*"signature":"(Integer) -> Coin"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an element read written into a local denied the join of its Array's classes)"; ok=0; }; \
+	grep -q '"line":16,"col":0,.*"kind":"LocalVariableWriteNode","name":"arr","type":"obj_array"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an Array of two subclasses' objects read back into a local is no object Array)"; ok=0; }; \
+	grep -q '"line":17,"col":0,.*"kind":"LocalVariableWriteNode","name":"x","type":"obj_Coin"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an element read back into a local is not typed as the shared class)"; ok=0; }; \
 	grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; }; \
 	grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; }; \

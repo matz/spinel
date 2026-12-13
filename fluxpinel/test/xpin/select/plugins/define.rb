@@ -6,3 +6,4 @@ p item.double_it, item.triple_it
 fields = Fields.new
 p Fields.list.map { |kind| fields.send("#{kind}_field") }
 p NAMES.map { |name| item.respond_to?("#{name}_at") }
+p Tag.new.made_unit, Tag.instance_methods(false)

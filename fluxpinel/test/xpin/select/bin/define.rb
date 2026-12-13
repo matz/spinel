@@ -41,9 +41,26 @@ module Shop
   end
 end
 
+class Priced
+  UNIT = "base"
+end
+
+# a class body in a body of Object: Object is a scope of the place, so
+# its constant comes before the one of the superclass
+class Object
+  UNIT = "yen"
+
+  class Tag < Priced
+    def self.unit(name)
+      define_method("#{name}_unit") { UNIT }
+    end
+  end
+end
+
 item = Shop::Item.new(10)
 item.grow("double")
 item.grow("triple")
+Tag.unit("made")
 NAMES = %w[made sold]
 load File.join(__dir__, "../plugins/define.rb")
 p Fields.list

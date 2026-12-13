@@ -2091,6 +2091,11 @@ same program runs there for the answer of a test.
   the classes in that case (`KERNEL_EXT_CLASS`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
+- For a builtin class that the kernel reopens (`class Object`),
+  Fluxpinel uses its own class of that name. Fluxpinel reads a constant
+  that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
+  read the rows of a method that the kernel adds to the builtin class. A
+  call of such a method from Fluxpinel raises NoMethodError.
 - A script does not replace a method that AOT code calls directly
   (section 5.1).
 

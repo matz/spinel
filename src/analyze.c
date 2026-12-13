@@ -4835,6 +4835,17 @@ static int reset_locked_iter_block_params(Compiler *c) {
   return n;
 }
 
+/* `__method__` naming the method it is written in, bare or as
+   `__method__ || raise` (RBS and Steep write it so: their checker reads
+   __method__ as possibly nil). Inside a method the left side is never nil,
+   so the right side never runs. */
+static int te_method_name_read(const NodeTable *nt, int a) {
+  if (a >= 0 && nt_kind(nt, a) == NK_OrNode) a = nt_ref(nt, a, "left");
+  if (a < 0 || nt_kind(nt, a) != NK_CallNode || nt_ref(nt, a, "receiver") >= 0 ||
+      nt_ref(nt, a, "arguments") >= 0 || nt_ref(nt, a, "block") >= 0) return 0;
+  const char *an = nt_str(nt, a, "name");
+  return an && sp_streq(an, "__method__");
+}
 /* If `id` is a `to_enum`/`enum_for` call, resolve the target method name into
    `buf` (the literal first symbol, `:each` by default, or the enclosing method
    name for `__method__`) and report the count of forwarded args after the
@@ -4854,12 +4865,9 @@ static int to_enum_target(Compiler *c, int id, char *buf, int buflen,
   else {
     NodeKind ak = nt_kind(nt, av[0]);
     if (ak == NK_SymbolNode) mname = nt_str(nt, av[0], "value");
-    else if (ak == NK_CallNode && nt_ref(nt, av[0], "receiver") < 0) {
-      const char *an = nt_str(nt, av[0], "name");
-      if (an && sp_streq(an, "__method__")) {  /* enum_for(__method__) -> this method */
-        Scope *es = comp_scope_of(c, id);
-        mname = es ? es->name : NULL;
-      }
+    else if (te_method_name_read(nt, av[0])) {  /* enum_for(__method__) -> this method */
+      Scope *es = comp_scope_of(c, id);
+      mname = es ? es->name : NULL;
     }
     if (!mname) return 0;                       /* a dynamic method symbol: not handled */
     extra = ac - 1 - (nt_int(nt, id, "te_size", 0) != 0);   /* (the size lambda last: no argument of m's) */
@@ -5140,9 +5148,7 @@ static int ef_names_own_method(const NodeTable *nt, int node, const char *dname)
     const char *t = nt_str(nt, av[0], "value");
     return t && sp_streq(t, dname);
   }
-  return ak == NK_CallNode && nt_ref(nt, av[0], "receiver") < 0 &&
-    nt_ref(nt, av[0], "arguments") < 0 && nt_str(nt, av[0], "name") &&
-       sp_streq(nt_str(nt, av[0], "name"), "__method__");
+  return te_method_name_read(nt, av[0]);
 }
 
 /* Collect the statements `return enum_for(...)` (ef_names_own_method) of

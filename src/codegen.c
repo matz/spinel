@@ -12634,7 +12634,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
   if (re_lex)
-    buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, ((_proc_cap_%s *)_cap)->_rehome);\n", pid);
+    /* no capture when it was made with no prelude to build one in (a
+       conversion bridge's default): it runs in its caller's registers */
+    buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, _cap ? ((_proc_cap_%s *)_cap)->_rehome : sp_re_home());\n", pid);
   size_t proc_frame_ins = pb->len;
   if (ncap == 0 && !cap_self && !self_boxed && !ie_fb && !cap_cls && !ret_proc) buf_puts(pb, "    (void)_cap;\n");
   buf_puts(pb, "    (void)args;\n");
@@ -13200,7 +13202,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
   int tbs = bself >= 0 ? ++g_tmp : 0;
   if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
-  if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk && !re_lex) {
+  if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk &&
+      (!re_lex || !g_pre)) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
   }

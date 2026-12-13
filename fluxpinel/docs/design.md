@@ -2053,7 +2053,8 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
   - `scope` has the paths from the top level of the classes and modules
     around the place, the outermost first, such as `"A A::B"`. The last
     one is the lexical class. The code reads its constants in each of
-    them.
+    them. A `def` of the code makes a public method of the lexical
+    class, as a `def` in a method body does.
   - `names` and `values` are two Arrays: the names of the locals of the
     place, and their values at the call. The code reads those locals. A
     write of one of them stays in the code.

@@ -30,6 +30,14 @@ p FxKernel.scoped("Around Around::Inner", read, 5)
 p FxKernel.scoped("Around Around::Inner", "String", 6)
 # the top level
 p FxKernel.scoped("Object", "[TOKEN, n, String]", 7)
+# a def of the code is a public method of the last class, as a def in a
+# method body is
+FxKernel.scoped("Around Around::Inner", "def from_inner = TOKEN", 8)
+FxKernel.scoped("Around Object", "def from_object = TOKEN", 8)
+FxKernel.scoped("Object", "def from_top = TOKEN", 8)
+p Around::Inner.instance_methods(false), Around.instance_methods(false), FxKernel.singleton_methods.grep(/from_/)
+p %i[from_object from_top].map { |name| Object.public_method_defined?(name) }
+p Object.new.extend(Around::Inner).from_inner, from_object, from_top
 
 begin
   FxKernel.scoped("Around Missing", read, 9)

@@ -3219,6 +3219,12 @@ static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
    Metadata readers also need the captured target and dispatch kind. */
+/* See call_plan.h. */
+int cplan_method_family(Compiler *c, int mn) {
+  int *fc = NULL, *fm = NULL, n = mn >= 0 ? method_obj_self_family(c, mn, &fc, &fm) : 0;
+  free(fc); free(fm);
+  return n > 0;
+}
 CallPlan cplan_method_call(Compiler *c, int id) {
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
@@ -3246,6 +3252,12 @@ CallPlan cplan_method_call(Compiler *c, int id) {
   int ck_recv = ck >= 0 ? nt_ref(c->nt, ck, "receiver") : -1;
   p.closed = ck >= 0 && (mi >= 0 || (nt_int(c->nt, ck, "public_capture", 0) && ck_recv >= 0 && comp_ntype(c, ck_recv) == TY_POLY))
            ? (unsigned char)cplan_capture_closed(c, ck, mi, &p.closed_cls) : 0;
+  /* A Method a capture made that may bind a subclass's method
+     (method_obj_self_family) is called through the Method it is, as each
+     target takes its own parameters; its readers go by that Method too
+     (cplan_method_family). The capture itself keeps its static target,
+     the arm every other class takes, and is no version entry. */
+  if (!capture && mi >= 0 && mn >= 0 && p.dispatch == CP_DIRECT && cplan_method_family(c, mn)) p.dispatch = CP_SWITCH;
   p.method_node = mn;
   p.method_call = 1;
   return p;

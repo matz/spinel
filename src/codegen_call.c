@@ -24039,14 +24039,21 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
           int recv_run = recv >= 0 && !recv_stageable && !recv_evaluated;
           int rrt = recv_run ? ++g_tmp : -1;
           if (recv_run) recv_stageable = 1;
+          /* A receiver typed as a class with subclasses may hold an instance
+             of one, which CRuby's text names: the run time writes it from
+             the receiver as it is, as for a boxed receiver above (where the
+             arguments are staged, which stages the receiver with them) */
+          int dyn_text = ty_is_object(grt) && repr_dyn_cls(c, grt) && anon_ci < 0 && !recv_evaluated && gstage;
           if (sp_streq(dflt, "sp_box_nil()")) {
             buf_puts(b, "sp_raise_nomethod(");
-            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            if (dyn_text) emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
+            else emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_puts(b, ")");
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");
-            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            if (dyn_text) emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
+            else emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_printf(b, "), %s)", dflt);
           }
           free(gm.p);

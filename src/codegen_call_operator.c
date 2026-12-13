@@ -2270,8 +2270,12 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       case OPK_CMP:
         /* default Object#<=>: 0 when the operands are the same object or ==, nil
            otherwise. Only for a reference user object with no user `<=>` (#2686). */
+        /* (nor one a class below defines: the general call dispatches on the
+           class the object is, where a Gold held as a Coin compared as
+           Object's) */
         if (argc == 1 && ty_is_object(rt) &&
             !comp_ty_value_obj(c, rt) && !cplan_has_method(c, id, ty_object_class(rt), "<=>", 0) &&
+            !cplan_overridden(c, ty_object_class(rt), "<=>", 0) &&
             comp_native_method_find(c, ty_object_class(rt), "<=>", 1, 0) < 0) {
           const ClassInfo *rci = &c->classes[ty_object_class(rt)];
           const char *cn = rci->c_name;
@@ -2279,7 +2283,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              field-wise one): CRuby's rb_equal, the same object first, then ==;
              and a boxed operand, which may be the object itself */
           if (rci->is_struct || rci->is_data || cplan_has_method(c, id, ty_object_class(rt), "==", 0) ||
-              repr_of(c, argv[0]).kind == RK_BOXED) {
+              cplan_overridden(c, ty_object_class(rt), "==", 0) || repr_of(c, argv[0]).kind == RK_BOXED) {
             int ta = ++g_tmp, tb = ++g_tmp;
             buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
             buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[0], b);

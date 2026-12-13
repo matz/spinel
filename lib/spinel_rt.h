@@ -8844,11 +8844,11 @@ sp_PolyArray *sp_PolyArray_nmin(sp_PolyArray *a, sp_int n, int rev);
    `<=>` via the cmp hook, incomparable pairs raising the Comparable
    ArgumentError. Only the fresh result containers allocate; everything live
    across an allocation is rooted. */
-sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id);
-sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id);
-void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id);
+sp_PolyArray *sp_ptr_array_box(sp_PtrArray *a, int cls_id, int dyn);
+sp_PtrArray *sp_PtrArray_sort_obj(sp_PtrArray *a, int cls_id, int dyn);
+void sp_PtrArray_sort_obj_bang(sp_PtrArray *a, int cls_id, int dyn);
 /* min/max over an object array; empty -> NULL (the object-typed nil). */
-void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int want_max);
+void *sp_PtrArray_minmax_obj(sp_PtrArray *a, int cls_id, int dyn, int want_max);
 /* delete, include?, index and count over an object array: each element,
    boxed as its class (dyn: the id the object carries), is compared with v
    by ==, as the boxed array compares. A user == can allocate and can change

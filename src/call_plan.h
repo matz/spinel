@@ -1926,6 +1926,11 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* Structural lookup for argument binding and dispatch shape. The live
+   operator also accounts for a reopening that still runs the builtin. */
+typedef struct { int mi, via_eq; } CplanMatchOp;
+int cplan_matchdata_target(Compiler *c, int id, const char *name);
+CplanMatchOp cplan_matchdata_live_op(Compiler *c, int id, const char *name);
 /* a call on a nullable MatchData receiver (not `self` inside MatchData,
    not safe-navigation) whose name a reopening of MatchData defines:
    dispatched boxed (PB_SUBDISPATCH) so a NULL receiver runs NilClass's

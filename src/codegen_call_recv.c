@@ -22143,15 +22143,6 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
   free(ct.p);
 }
 
-int matchdata_reopen_defines_op(Compiler *c, int id, const char *name) {
-  int mci = comp_core_class(c, CORE_MATCHDATA);
-  if (mci < 0 || !name) return 0;
-  if (call_target(c, id, mci, name, 0, NULL) >= 0) return 1;
-  if ((sp_streq(name, "!=") || sp_streq(name, "===")) &&
-      call_target(c, id, mci, "==", 0, NULL) >= 0) return 1;
-  return 0;
-}
-
 int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -22165,7 +22156,7 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
   /* a rescued value is typed TY_EXCEPTION, not as its user class: a user
      exception subclass defining the method keeps it */
   if (rt == TY_EXCEPTION && exc_subclass_defines(c, name)) return 0;
-  if (rt == TY_MATCHDATA && !cplan_builtin_call(c, id) && matchdata_reopen_defines_op(c, id, name)) return 0;
+  if (rt == TY_MATCHDATA && !cplan_builtin_call(c, id) && cplan_matchdata_target(c, id, name) >= 0) return 0;
   Buf rs = expr_buf(c, recv);
   Buf as; memset(&as, 0, sizeof as);
   if (argc == 1) as = expr_buf(c, argv[0]);
@@ -22179,7 +22170,7 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
    same way there as an explicit `===` does (subj_ref is the subject's temp). */
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b) {
   TyKind ct = repr_as_ty(c, cond);
-  if (ct == TY_MATCHDATA && matchdata_reopen_defines_op(c, cond, "===")) {
+  if (ct == TY_MATCHDATA && cplan_matchdata_target(c, cond, "===") >= 0) {
     int tc = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tc);
     emit_boxed(c, cond, b);

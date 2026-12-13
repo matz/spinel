@@ -7412,14 +7412,19 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       int tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
-      if (soft_convert_r)
-        buf_printf(b, "sp_poly_no_rational(_t%d) ? sp_box_nil() : ({ sp_convert_soft = 1; sp_convert_failed = 0; ", tv);
-      buf_printf(b, "sp_Rational _r%d = sp_rbval_is_string(_t%d) ? sp_str_to_r_strict(sp_rbval_string_bytes(_t%d) ? "
-                    "sp_rbval_string_bytes(_t%d) : \"\") : sp_poly_kernel_rational1(_t%d); ", tv, tv, tv, tv, tv);
-      if (soft_convert_r)
-        buf_printf(b, "sp_convert_soft = 0; sp_convert_failed ? sp_box_nil() : sp_box_rational(_r%d); }); })", tv);
-      else
-        buf_printf(b, "_r%d; })", tv);
+      /* (with exception: false, a nil the operand may hold is nil, and a
+         String's text is read as Rational(String, exception: false) reads
+         it, a big Rational under promote) */
+      if (soft_convert_r) {
+        buf_printf(b, "(_t%d.tag == SP_TAG_NIL || sp_poly_no_rational(_t%d)) ? sp_box_nil() :"
+                      " ({ sp_convert_soft = 1; sp_convert_failed = 0; sp_RbVal _r%d = sp_rbval_is_string(_t%d) ?"
+                      " SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(_t%d) ? sp_rbval_string_bytes(_t%d) : sp_str_empty) :"
+                      " sp_box_rational(sp_poly_kernel_rational1(_t%d)); sp_convert_soft = 0;"
+                      " sp_convert_failed ? sp_box_nil() : _r%d; }); })", tv, tv, tv, tv, tv, tv, tv, tv);
+        return 1;
+      }
+      buf_printf(b, "sp_rbval_is_string(_t%d) ? sp_str_to_r_strict(sp_rbval_string_bytes(_t%d) ? "
+                    "sp_rbval_string_bytes(_t%d) : \"\") : sp_poly_kernel_rational1(_t%d); })", tv, tv, tv, tv);
       return 1;
     }
     /* One that is no number, which a #to_r or #to_int (or method_missing)

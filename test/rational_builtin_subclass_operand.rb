@@ -31,3 +31,9 @@ p((Rational([1]) rescue $!))
 p((Rational(:s) rescue $!))
 p((Rational(true) rescue $!))
 p Rational({a: 1}, exception: false)
+
+# a nil the operand may hold is nil under exception: false, the TypeError
+# without it
+maybe = ARGV.empty? ? nil : Seq.new
+p Rational(maybe, exception: false)
+p((Rational(maybe) rescue $!))

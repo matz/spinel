@@ -865,6 +865,8 @@ extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
    String subclass and distinguishing a missing conversion from nil. */
 extern sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok);
 extern sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found);
+/* Fluxpinel: renders a Method whose desc is unset, each time it is asked */
+extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's
    rb_get_path); NULL when the class defines none. */
 extern const char *(*sp_obj_to_path_fn)(int cls_id, void *p);

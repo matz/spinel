@@ -2854,6 +2854,24 @@ spinel: 1 refusal, nothing written
 == test/reject/ruby_engine_guard_singleton_hook.rb [promote] rc=1
 spinel: test/reject/ruby_engine_guard_singleton_hook.rb:3: unsupported call: node N (CallNode `define_method`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_builtin.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_builtin.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_builtin.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_builtin.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_class_value.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_class_value.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_class_value.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_class_value.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_receiver.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_receiver.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_list_boxed_receiver.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_list_boxed_receiver.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_list_inherited.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_list_inherited.rb:11: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written

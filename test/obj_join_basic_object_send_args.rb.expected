@@ -7,3 +7,7 @@ arg
 [:walk, nil]
 :inspect
 []
+:public_send
+["peak", 9]
+:send
+["walk", 1]

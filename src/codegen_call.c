@@ -26754,7 +26754,7 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    (emit_raise_operands), and are staged on the exception (#args), behind the
    method's own name where the call was rewritten from a literal send
    (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
-   raises with args [:peak, 9]. */
+   raises with args [:peak, 9], `public_send("peak", 9)` with ["peak", 9]. */
 void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
@@ -26768,7 +26768,11 @@ void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_s
   if (staged) {
     int n = argc + (send_sym ? 1 : 0);
     buf_printf(b, ", %d, (sp_RbVal[]){", n);
-    if (send_sym) buf_printf(b, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, nt_str(nt, id, "name")));
+    if (send_sym && nt_int(nt, id, "sent_name_str", 0)) {
+      buf_puts(b, "sp_box_str_new(");
+      emit_str_literal(b, nt_str(nt, id, "name"));
+      buf_puts(b, ")");
+    } else if (send_sym) buf_printf(b, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, nt_str(nt, id, "name")));
     for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k || send_sym ? ", " : "", t0 + k);
     if (n == 0) buf_puts(b, "sp_box_nil()");
     buf_puts(b, "}");

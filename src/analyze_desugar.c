@@ -8370,6 +8370,9 @@ int desugar_public_send_recv(Compiler *c) {
     /* (the literal that named the method is the call's name now, no longer a symbol the program holds:
        bare_gets_scan) */
     nt_node_set_int(nt, argv[0], "send_named", 1);
+    /* (and whether that literal was a String: a blank slate's NoMethodError
+       passes the name on in #args as it was written, "peak" or :peak) */
+    nt_node_set_int(nt, id, "sent_name_str", a0k == NK_StringNode);
     /* `a.send(:detect)` took find's copy (desugar_builtins): the call is
        find's, called by the name it was written with, as a written detect */
     { const LowerRow *al = nt_int(nt, id, "enum_copy", -1) >= 0 ? lower_row_named(LR_ENUM_NAME, namebuf) : NULL;

@@ -22634,6 +22634,10 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
     if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, s->name)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
+    /* RBS spells private but not protected; initialize is private
+       already, and its line stays `def initialize` */
+    int vis = cmeth ? comp_cmethod_vis_declared(c, ci, s->name, NULL) : comp_method_vis(&c->classes[ci], s->name);
+    if (vis == SP_VIS_PRIVATE && !scope_is_initialize(s)) buf_puts(&pre, "private ");
     rbs_def_prefix(&pre, cmeth, s->name);
     rbs_method_line(c, b, pre.p ? pre.p : "def ?", s, done);
     free(pre.p);
@@ -22701,8 +22705,32 @@ static char *build_rbs_text(Compiler *c) {
         buf_puts(&b, "\n");
       }
     }
+    /* its class variables */
+    for (int k = 0; k < cls->ncvars; k++) {
+      const char *cv = cls->cvars[k];
+      if (!cv || !*cv || rbs_name_non_ascii(cv)) continue;
+      buf_printf(&b, "  %s: ", cv);
+      ty_to_rbs_into(c, cls->cvar_types[k], &b);
+      buf_puts(&b, "\n");
+    }
     rbs_class_methods(c, &b, ci, 0, done);
     rbs_class_methods(c, &b, ci, 1, done);
+    /* its aliases (`alias label name`, `alias_method`): the last of a name
+       stands, and a name the class also defs is that def's line */
+    for (int k = 0; k < cls->naliases; k++) {
+      const char *an = cls->alias_new[k], *ao = cls->alias_old[k];
+      int sg = cls->alias_sg[k], later = 0;
+      if (!an || !*an || !ao || !*ao || rbs_left_out(c, an) || rbs_left_out(c, ao)) continue;
+      for (int j = k + 1; j < cls->naliases && !later; j++)
+        later = !!cls->alias_sg[j] == !!sg && sp_streq(cls->alias_new[j], an);
+      for (int si = 1; si < c->nscopes && !later; si++) {
+        const Scope *s = &c->scopes[si];
+        later = s->class_id == ci && !!s->is_cmethod == !!sg && s->name && sp_streq(s->name, an);
+      }
+      if (later) continue;
+      const char *qn = rbs_name_non_ascii(an) ? "`" : "", *qo = rbs_name_non_ascii(ao) ? "`" : "";
+      buf_printf(&b, "  alias %s%s%s%s %s%s%s%s\n", sg ? "self." : "", qn, an, qn, sg ? "self." : "", qo, ao, qo);
+    }
     buf_puts(&b, "end\n\n");
   }
   free(done);

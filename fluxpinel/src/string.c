@@ -518,19 +518,25 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
      character past ASCII make a UTF-8 String. The runtime takes each
      part in its turn, so an Integer of concat that is a Bignum of CRuby
      goes to it as a Bignum: its RangeError comes after the error of a
-     part before it. */
+     part before it. The runtime stops at that part, so it gets the parts
+     up to there, in an Array: a call can have more parts than the C
+     stack holds. */
   if (FX_IS("concat") || FX_IS("prepend")) {
     fx_str_mut(r, name);
-    sp_RbVal parts[argc ? argc : 1];
-    sp_RbVal big = sp_box_nil();
-    SP_GC_ROOT_RBVAL(big);
-    for (int i = 0; i < argc; i++) {
-      parts[i] = argv[i];
-      if (name[0] != 'c' || !fx_str_bignum(argv[i])) continue;
-      if (big.tag == SP_TAG_NIL) big = sp_box_u64(UINT64_MAX);
-      parts[i] = big;
+    const sp_RbVal *parts = argv;
+    sp_int nparts = argc;
+    sp_PolyArray *upto = NULL;
+    SP_GC_ROOT(upto);
+    for (int i = 0; name[0] == 'c' && i < argc; i++) {
+      if (!fx_str_bignum(argv[i])) continue;
+      upto = sp_PolyArray_new();
+      for (int j = 0; j < i; j++) sp_PolyArray_push(upto, argv[j]);
+      sp_PolyArray_push(upto, sp_box_u64(UINT64_MAX));
+      parts = upto->data;
+      nparts = i + 1;
+      break;
     }
-    sp_strbuf_concat_list((sp_String *)r.v.p, argc, parts, name[0] == 'p');
+    sp_strbuf_concat_list((sp_String *)r.v.p, nparts, parts, name[0] == 'p');
     *out = r;
     return 1;
   }

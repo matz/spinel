@@ -51,5 +51,13 @@ show { c = +"x"; c.concat(2**62, nil); c }
 kept = +"x"
 show { kept.concat(Loud.new, 2**62); kept }
 p kept
+
+# more parts than a C stack holds
+many = Array.new(5_000_000, "")
+show { c = +"x"; c.concat(*many); c }
+show { c = +"x"; c.prepend(*many); c }
+many[-1] = 2**62
+show { c = +"x"; c.concat(*many); c }
+p Array.new(200_000, "ab").then { |parts| (+"x").concat(*parts).size }
 show { c = "x".freeze; c.concat("y"); c }
 show { c = "x".freeze; c << 2**62; c }

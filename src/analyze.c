@@ -49211,6 +49211,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
   AN_STEP_V("infer_write_types", infer_write_types(c));
   /* recompute returns: a method returning such a param is now poly */
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
+  /* ...and a global or constant written from such a return or local: `C = m`
+     where m returns `["a", h]` with h an empty `{}` the backstop above typed
+     joined the String Array of the fixpoint, which the returned general
+     Array cannot be stored in. */
+  infer_global_const_types(c);
 
   /* Post-fixpoint body-usage inference: type any param still TY_UNKNOWN
      from how it is used inside the method body (hash subscript patterns,

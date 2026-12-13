@@ -1660,7 +1660,7 @@ static int emit_find_elem_decl(Compiler *c, int block, const char *bp0, const ch
     return te;
   }
   if (sp_streq(k, "Str") && mlv && repr_of_slot(c, mlv).handle) {
-    emit_ctype_h(c, TY_STRING, 1, g_pre);
+    emit_storage_ctype(c, TY_STRING, g_pre);
     buf_printf(g_pre, " lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", bp, trecv, ti);
     return 0;
   }

@@ -3144,11 +3144,13 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
       /* (a class below BasicObject lists its chain, BasicObject's own
          methods and Kernel's where it surely includes Kernel,
-         refl_object_methods_vis; an instance of one has no #methods to
-         answer, and one whose Kernel only the run time decides stays
-         refused) */
-      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
-          !(is_instance_method_list(name) && an_blank_slate_kernel(c, cid) >= 0)) return 0;
+         refl_object_methods_vis; an instance of one answers #methods and
+         its kin only where it surely includes Kernel, and one whose Kernel
+         only the run time decides stays refused) */
+      if (class_def_super(nt, c->classes[k].def_node) >= 0) {
+        int kern = an_blank_slate_kernel(c, cid);
+        if (!(is_instance_method_list(name) ? kern >= 0 : kern == 1)) return 0;
+      }
     }
   }
   return 1;
@@ -3190,7 +3192,8 @@ int an_object_methods_all_arg(Compiler *c, int cid, int argc, const int *argv) {
    value. */
 const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char *name, int argc,
                                    const int *argv) {
-  if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") && !sp_streq(name, "private_methods")))
+  if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") && !sp_streq(name, "private_methods") &&
+                !sp_streq(name, "protected_methods")))
     return NULL;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return NULL;
   if (an_object_methods_all_arg(c, -1, argc, argv) != 1) return NULL;
@@ -11372,7 +11375,8 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
    instance. */
 int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int argc, const int *argv) {
   if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") &&
-                !sp_streq(name, "private_methods") && !sp_streq(name, "singleton_methods"))) return 0;
+                !sp_streq(name, "private_methods") && !sp_streq(name, "protected_methods") &&
+                !sp_streq(name, "singleton_methods"))) return 0;
   if (nt_ref(c->nt, id, "block") >= 0 || an_object_methods_all_arg(c, -1, argc, argv) < 0 ||
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
@@ -11413,7 +11417,7 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
                                 const int *argv) {
   if (recv >= 0 && ty_is_object(rt) &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "singleton_methods")) &&
+       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")) &&
       an_object_methods_all_arg(c, ty_object_class(rt), argc, argv) >= 0 &&
       an_object_methods_listable(c, id, ty_object_class(rt), name))
     return 1;
@@ -11425,7 +11429,7 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
   if (an_builtin_only && recv >= 0 && rt == TY_POLY && nt_kind(c->nt, recv) != NK_SelfNode &&
       nt_ref(c->nt, id, "block") < 0 && an_object_methods_all_arg(c, -1, argc, argv) >= 0 &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "singleton_methods")))
+       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")))
     return 1;
   return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
 }

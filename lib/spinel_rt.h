@@ -2498,6 +2498,9 @@ static inline int sp_poly_real_is_f(sp_RbVal v) {
 sp_Complex sp_str_to_c_strict(const char *s);
 const char *sp_convert_src_name(sp_RbVal v);
 sp_Complex sp_poly_complex_arg(sp_RbVal v, int *cplx, int lone);
+/* Complex(obj, exception: false) for a program object: its #to_c's Complex,
+   or nil for a raise, an answer that is no Complex or no #to_c */
+sp_RbVal sp_poly_complex_soft_obj(sp_RbVal v);
 /* Whether sp_poly_complex_arg takes v as a component: a Complex, a String,
    or a real number (Kernel#Complex(v, exception: false) answers nil for any
    other) */

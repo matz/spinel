@@ -15467,6 +15467,11 @@ sp_Tms sp_process_times(void) {
   return t;
 }
 
+sp_RbVal sp_poly_complex_soft_obj(sp_RbVal v) {
+  sp_RbVal a;
+  if (sp_obj_conv(v, 9, 1, &a) == 1 && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p) return a;
+  return sp_box_nil();
+}
 sp_Complex sp_poly_complex_arg(sp_RbVal v, int *cplx, int lone) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) { *cplx = 1; return *(sp_Complex *)v.v.p; }
   if (sp_rbval_is_string(v)) { *cplx = 1; return sp_str_to_c_strict(sp_rbval_string_bytes(v) ? sp_rbval_string_bytes(v) : sp_str_empty); }
@@ -15474,6 +15479,16 @@ sp_Complex sp_poly_complex_arg(sp_RbVal v, int *cplx, int lone) {
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_complex_new(sp_poly_to_f(v), 0.0, 0);
   if (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)))
     return sp_complex_new(sp_poly_to_f(v), 0.0, SP_CPLX_RE_F);
+  /* a lone object converts through its #to_c (row 9 of the generated
+     bridge), which must answer a Complex (rb_convert_type_with_id) */
+  if (lone && sp_poly_is_user_obj(v) && v.v.p) {
+    sp_RbVal a;
+    if (sp_obj_conv(v, 9, 0, &a) == 1) {
+      if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p) { *cplx = 1; return *(sp_Complex *)a.v.p; }
+      const char *cn = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Complex (%s#to_c gives %s)", cn, cn, sp_poly_class_name(a)));
+    }
+  }
   if (lone) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Complex", sp_convert_src_name(v)));
   sp_raise_cls("TypeError", "not a real");
   return sp_complex_new(0, 0, 0);

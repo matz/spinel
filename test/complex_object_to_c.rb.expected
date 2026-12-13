@@ -1,0 +1,21 @@
+(1+2i)
+TypeError: can't convert GivesInt to Complex (GivesInt#to_c gives Integer)
+TypeError: can't convert GivesNil to Complex (GivesNil#to_c gives NilClass)
+TypeError: can't convert NoToC into Complex
+TypeError: not a real
+TypeError: not a real
+nil
+nil
+(1+2i)
+TypeError: can't convert GivesInt to Complex (GivesInt#to_c gives Integer)
+TypeError: can't convert NoToC into Complex
+TypeError: not a real
+(2+4i)
+(1+2i)
+nil
+ArgumentError: no
+(1+2i)
+(0+3i)
+nil
+(3/4)
+(1+2i)

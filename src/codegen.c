@@ -22534,7 +22534,11 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
      return holds beside the value with a block */
   TyKind nb = s->ret_noblock;
   int two = nb != TY_UNKNOWN && nb != s->ret;
-  if (two && ty_is_unknown_or_void(s->ret)) {
+  /* `new` answers the object, whatever initialize's last expression is */
+  if (scope_is_initialize(s)) {
+    buf_puts(b, "void");
+  }
+  else if (two && ty_is_unknown_or_void(s->ret)) {
     buf_puts(b, "untyped");
   }
   else if (ty_is_unknown_or_void(s->ret)) {

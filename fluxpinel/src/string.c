@@ -63,13 +63,12 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   return 1;
 }
 
-/* The arguments joined as << joins them, into a new String: concat and
-   prepend read all of them before the change (s.concat(s)). */
-static sp_RbVal fx_str_joined(int argc, sp_RbVal *argv) {
-  sp_RbVal t = fx_new_string(NULL, 0);
-  SP_GC_ROOT_RBVAL(t);
-  for (int i = 0; i < argc; i++) sp_poly_str_shl_builtin(t, argv[i]);
-  return t;
+/* An operand of << or of concat that is an Integer past 62 bits. An
+   Integer of the interpreter is a word, and CRuby keeps such a value as a
+   Bignum, which is no character: the RangeError is that of a Bignum. */
+static int fx_str_bignum(sp_RbVal a) {
+  const sp_int max = ((sp_int)1 << 62) - 1;
+  return a.tag == SP_TAG_INT && (a.v.i > max || a.v.i < -max - 1);
 }
 
 /* The name of an Encoding or of an encoding as a String, for
@@ -401,6 +400,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("<<")) {
       if (!sp_rbval_is_string(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
+      if (fx_str_bignum(a)) sp_raise_cls("RangeError", "bignum out of char range");
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
@@ -511,13 +511,32 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = r;
     return 1;
   }
+  /* concat(*parts) and prepend(*parts): the runtime reads all the parts
+     before the change (s.concat(s)), takes an Integer of concat as a
+     codepoint, and gives the receiver the encoding that the parts make,
+     as CRuby does: an empty binary String and a UTF-8 part with a
+     character past ASCII make a UTF-8 String. The runtime takes each
+     part in its turn, so an Integer of concat that is a Bignum of CRuby
+     goes to it as a Bignum: its RangeError comes after the error of a
+     part before it. The runtime stops at that part, so it gets the parts
+     up to there, in an Array: a call can have more parts than the C
+     stack holds. */
   if (FX_IS("concat") || FX_IS("prepend")) {
-    const char *s = fx_str_mut(r, name);
-    SP_GC_ROOT(s);
-    sp_RbVal t = fx_str_joined(argc, argv);
-    SP_GC_ROOT_RBVAL(t);
-    const char *ts = sp_poly_recv_s(t, name);
-    sp_poly_str_become(r, name[0] == 'c' ? sp_str_concat(s, ts) : sp_str_concat(ts, s));
+    fx_str_mut(r, name);
+    const sp_RbVal *parts = argv;
+    sp_int nparts = argc;
+    sp_PolyArray *upto = NULL;
+    SP_GC_ROOT(upto);
+    for (int i = 0; name[0] == 'c' && i < argc; i++) {
+      if (!fx_str_bignum(argv[i])) continue;
+      upto = sp_PolyArray_new();
+      for (int j = 0; j < i; j++) sp_PolyArray_push(upto, argv[j]);
+      sp_PolyArray_push(upto, sp_box_u64(UINT64_MAX));
+      parts = upto->data;
+      nparts = i + 1;
+      break;
+    }
+    sp_strbuf_concat_list((sp_String *)r.v.p, nparts, parts, name[0] == 'p');
     *out = r;
     return 1;
   }

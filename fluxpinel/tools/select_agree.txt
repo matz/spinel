@@ -1,4 +1,21 @@
 # The programs of test/reject of spinel that xpin compile --select builds with the
 # interpreter for some places, and that answer as CRuby does. Each line has
 # the name and the count of the places. make select-agree writes this file.
-# spinel: 377c2aebd2fa
+# spinel: 49fca2405a4c
+class_macro_after_a_require_of_a_symbol_on_kernel	1
+class_macro_after_an_own_load_a_subclass_aliases	1
+class_macro_after_an_own_load_a_subclass_undefines	1
+class_macro_after_an_own_load_beside_a_comparable_that_is_kernel	1
+class_macro_after_an_own_load_beside_a_const_set_comparable	1
+class_macro_after_load_on_a_constant_a_const_set_shadows	1
+class_macro_after_load_on_a_constant_a_method_of_const_set_shadows	1
+class_macro_residual_array_holding_string_decides_a_branch	1
+class_macro_residual_constant_an_ancestor_shadows	1
+class_macro_residual_constant_an_enclosing_module_shadows	1
+class_macro_residual_splat_of_string_decides_a_branch	1
+class_macro_residual_string_in_array_decides_a_branch	1
+class_macro_residual_string_local_decides_a_branch	1
+class_macro_residual_string_parameter_decides_a_branch	1
+class_macro_residual_string_parameter_true_to_s	1
+define_method_each_integer_name	1
+define_method_late_own_define_method	1

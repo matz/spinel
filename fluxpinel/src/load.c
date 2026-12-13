@@ -436,9 +436,11 @@ static const char *fx_parse(const char *path, const char *real, char *buf, size_
   return fx_parse_in(path, real, buf, len, 1, NULL, 0, out);
 }
 
-/* Gives the new frame top the context of the frame ctx: the def target,
-   the default visibility, the method (for super) and its block. */
+/* Gives the new frame top the context of the frame ctx: the lexical
+   scopes, the def target, the default visibility, the method (for super)
+   and its block. */
 static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
+  top->nest = ctx->nest;
   top->definee = ctx->definee;
   top->singleton_defs = ctx->singleton_defs;
   top->vis = ctx->vis;

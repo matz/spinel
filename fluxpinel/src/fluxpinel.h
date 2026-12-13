@@ -35,6 +35,16 @@ typedef struct {
   int slot;
 } FxIvarCache;
 
+/* The classes and modules around a place of the code, the innermost
+   first: the lexical scopes of the place. A constant as a bare name comes
+   from each of them. A node never changes, and it stays for the run:
+   fx_nest answers one node for one pair of a class and the nodes around
+   it. */
+typedef struct FxNest {
+  struct FxClass *klass;
+  const struct FxNest *outer;   /* NULL: the top level is around */
+} FxNest;
+
 typedef struct {
   sp_sym name;
   FxMethodKind kind;
@@ -45,6 +55,8 @@ typedef struct {
   struct FxClass *owner;    /* the class or module that defines it */
   struct FxClass *lexical;  /* FX_M_DEF: the cref where the def is written, for
                                  the constants of the body; NULL for owner */
+  const FxNest *nest;       /* FX_M_DEF: the lexical scopes where the def is
+                                 written; NULL for those of lexical (fx_frame_nest) */
   int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
   int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
@@ -80,7 +92,11 @@ typedef struct FxClass {
   const char *name;                 /* "A::B" */
   int is_module;
   struct FxClass *super;          /* NULL for BasicObject and for a module */
-  struct FxClass *lexical;        /* the enclosing class or module, for constants */
+  struct FxClass *lexical;        /* the class or module around the first body: the
+                                       lexical scope of a frame that has no nest of
+                                       its own (fx_frame_nest) */
+  const FxNest **nests;           /* the nodes of fx_nest with this class */
+  int nnests, nests_cap;
   FxMethodTable methods;          /* instance methods */
   FxMethodTable smethods;         /* singleton methods (class methods) */
   struct FxClass **includes;      /* in include order */
@@ -215,6 +231,11 @@ typedef struct FxFrame {
   const pm_constant_id_list_t *names;
   sp_RbVal self;              /* rooted by the caller */
   FxClass *cref;            /* the lexical class: def target and constant scope */
+  const FxNest *nest;       /* the lexical scopes, cref first: the scopes of a
+                                 bare constant, of a class variable and of
+                                 Module.nesting. NULL: the top level for a cref
+                                 of Object, else the scopes that the classes
+                                 keep (fx_frame_nest) */
   FxClass *definee;         /* the def target when it is not cref: the class of
                                  class_eval or instance_eval; NULL for cref */
   const FxMethod *method;   /* the running method, for super; NULL outside one */

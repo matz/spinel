@@ -15,6 +15,17 @@
 #   module mod to Fluxpinel, with its value. A constant of the kernel is a
 #   C variable, and Fluxpinel reads none of them. `xpin compile --select`
 #   adds the call after each assignment of a constant.
+# - Fluxpinel.eval_with(recv, scope, src, names, values, path, line) runs
+#   the String src as code at a place of the kernel. self is recv. The
+#   String scope has the paths from the top level of the classes and
+#   modules around the place, the outermost first ("A A::B", or "Object"):
+#   the last one is the lexical class, and a constant of the code comes
+#   from each of them. The code reads the locals of the place:
+#   names is the Array of their names, and values the Array of their
+#   values at the call (nil and nil for none). A write of such a local in
+#   the code stays in the code. path and line name the place in a
+#   backtrace. `xpin compile --select` writes the call for a place that
+#   spinel does not compile.
 # - Fluxpinel.session answers a new console session (src/console.c).
 # - Fluxpinel.feed(session, line) adds a line to the session, and evaluates
 #   the piece when it is complete. It answers the reply and the next prompt:
@@ -31,6 +42,7 @@ module Fluxpinel
   native_func :eval, [:string], :any, "fx_api_eval"
   native_func :call, [:any, :string, :any], :any, "fx_api_call"
   native_func :constant, [:any, :string, :any], :any, "fx_api_constant"
+  native_func :eval_with, [:any, :string, :string, :any, :any, :string, :any], :any, "fx_api_eval_with"
   native_func :session, [], :any, "fx_api_session"
   native_func :feed, [:any, :string], :string, "fx_api_feed"
 end

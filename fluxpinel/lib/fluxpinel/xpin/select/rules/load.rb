@@ -30,7 +30,9 @@ module Fluxpinel
             refusal.kind == "CallNode" && refusal.name == "load" && refusal.bare_call?
           end
 
-          def rewrite(node, source)
+          def target(refusal) = [refusal.kind, refusal.name]
+
+          def rewrite(node, place)
             # a load with a receiver is not the node of the refusal: the
             # call of the interpreter that an earlier round wrote is one
             return nil if node.receiver
@@ -43,8 +45,7 @@ module Fluxpinel
             end
             at = node.location
             return Skip.new("a load on more than one line") unless at.start_line == at.end_line
-            path = source.byteslice(arg.location.start_offset...arg.location.end_offset)
-            Edit.new(at.start_offset, at.end_offset, "(::Fluxpinel.load(#{path}); true)", "load")
+            Edit.new(at.start_offset, at.end_offset, "(::Fluxpinel.load(#{place.text(arg)}); true)", "load")
           end
         end
       end

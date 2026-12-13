@@ -1120,15 +1120,46 @@ static FX_ANC_FN FxConst *fx_cvar_find(const FxClass *c, sp_sym name, FxClass **
   return NULL;
 }
 
-/* The class of a class variable access: the lexical class. At the top
-   level there is none, as in CRuby. */
-/* The class of the class variables of a scope. A singleton class has
-   none of its own: in the body of `class << self`, @@x is the variable
-   of the scope around it, as in CRuby. */
-static FxClass *fx_cvar_base(FxClass *cref) {
-  while (cref && cref->singleton) cref = cref->lexical;
-  if (!cref || cref == L.object) sp_raise_cls("RuntimeError", "class variable access from toplevel");
-  return cref;
+/* The lexical scopes of a place in the body of k, with the scopes outer
+   around that body (NULL for the top level). One pair has one node. */
+static const FxNest *fx_nest(FxClass *k, const FxNest *outer) {
+  for (int i = 0; i < k->nnests; i++)
+    if (k->nests[i]->outer == outer) return k->nests[i];
+  FxNest *n = malloc(sizeof *n);
+  n->klass = k;
+  n->outer = outer;
+  if (k->nnests == k->nests_cap) {
+    k->nests_cap = k->nests_cap ? k->nests_cap * 2 : 2;
+    k->nests = realloc(k->nests, sizeof *k->nests * (size_t)k->nests_cap);
+  }
+  k->nests[k->nnests++] = n;
+  return n;
+}
+
+/* The lexical scopes that the classes keep: k, then the class around its
+   first body, and so on out to the top level. They are the scopes of a
+   frame that has none of its own. */
+static const FxNest *fx_nest_kept(FxClass *k) {
+  if (!k || k == L.object) return NULL;
+  return fx_nest(k, k->lexical == k ? NULL : fx_nest_kept(k->lexical));
+}
+
+/* The lexical scopes of a frame, the innermost first. A class body, a
+   def and a String of an eval give a frame the scopes of the place where
+   the code is written. */
+static const FxNest *fx_frame_nest(const FxFrame *f) {
+  return f->nest ? f->nest : fx_nest_kept(f->cref);
+}
+
+/* The class of the class variables of a scope: the lexical class. At the
+   top level there is none, as in CRuby. A singleton class has none of its
+   own: in the body of `class << self`, @@x is the variable of the scope
+   around it, as in CRuby. */
+static FxClass *fx_cvar_base(const FxFrame *f) {
+  const FxNest *n = fx_frame_nest(f);
+  while (n && n->klass->singleton) n = n->outer;
+  if (!n || n->klass == L.object) sp_raise_cls("RuntimeError", "class variable access from toplevel");
+  return n->klass;
 }
 
 static void fx_cvar_check_name(const char *n) {
@@ -1219,23 +1250,38 @@ static int fx_const_path(const FxClass *scope, sp_sym name, sp_RbVal *out) {
   return fx_const_in(scope, name, out, scope == L.object, 1);
 }
 
-/* A constant as a bare name reads it: the lexical scopes from cref out
-   (but the top level), then the ancestors of cref, then Object. */
-static int fx_const_lookup_load(const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
-  for (const FxClass *k = cref; k && k != L.object; k = k->lexical) {
-    FxConst *c = fx_const_find(k, name, load);
+/* A constant as a bare name reads it: the lexical scopes nest from the
+   innermost out, then the ancestors of cref, the innermost one, then
+   Object. The top level is no scope of nest. Object is one when a place
+   is in a body of Object (`class ::Object` in a module) or in a String
+   of an eval on it, and its constants then come before those of the
+   scopes around, as in CRuby. A builtin class is a constant of Object
+   that no table keeps (fx_const_in). */
+static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
+  for (const FxNest *n = nest; n; n = n->outer) {
+    FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
+    FxClass *b = n->klass == L.object ? fx_builtin(sp_sym_to_s(name)) : NULL;
+    if (b) { *out = fx_class_box(b); return 1; }
   }
   if (fx_const_in(cref, name, out, 1, load)) return 1;
   return fx_const_in(L.object, name, out, 1, load);
 }
 
-static int fx_const_lookup(const FxClass *cref, sp_sym name, sp_RbVal *out) {
-  return fx_const_lookup_load(cref, name, out, 1);
+/* a constant that the code of a frame reads as a bare name */
+static int fx_const_lookup_frame(const FxFrame *f, sp_sym name, sp_RbVal *out) {
+  return fx_const_lookup_load(fx_frame_nest(f), f->cref, name, out, 1);
 }
 
-static int fx_const_lookup_peek(const FxClass *cref, sp_sym name, sp_RbVal *out) {
-  return fx_const_lookup_load(cref, name, out, 0);
+/* the same for defined?, which loads no file of an autoload */
+static int fx_const_lookup_peek(const FxFrame *f, sp_sym name, sp_RbVal *out) {
+  return fx_const_lookup_load(fx_frame_nest(f), f->cref, name, out, 0);
+}
+
+/* a constant as a bare name with no frame: cref and the scopes that its
+   class keeps */
+static int fx_const_lookup(const FxClass *cref, sp_sym name, sp_RbVal *out) {
+  return fx_const_lookup_load(fx_nest_kept((FxClass *)cref), cref, name, out, 1);
 }
 
 /* The class of k that is no singleton class: k itself, else the class of

@@ -233,8 +233,14 @@ xpin: lib/deep.rb:4: the interpreter runs the load
 xpin: built plug with the interpreter for those 2 places in 29.3 s
 ```
 
-- The option has a rule for one kind of place: a `load` of a path that
-  the program makes when it runs.
+- The option has a rule for two kinds of place:
+  - a `load` of a path that the program makes when it runs
+  - a `define_method` that spinel refuses, such as one with a name that
+    the program makes when it runs
+- The interpreter alone has a method that such a `define_method`
+  defines. Code that the interpreter runs calls the method. The compiled
+  part does not see it, and the command tells that limit on the line of
+  the place.
 - For a program with any other refused place, the command tells the
   reason. The binary is then the one of a compile with no `--select`.
 - A file that the interpreter runs reads the constants of the program

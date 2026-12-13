@@ -2171,6 +2171,18 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pd.out" || \
 	    { echo "backtrace-test: FAIL (found by name past a directory of the same name: no line)"; cat "$$tmp/pd.out"; ok=0; };; \
 	esac; \
+	case "$$(uname -s)" in Linux|Darwin) \
+	  $(SPINEL) -g test/backtrace/unread_rescue.rb -o "$$tmp/ur" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile unread_rescue)"; ok=0; }; \
+	  mkdir -p "$$tmp/ask"; \
+	  for t in atos addr2line; do printf '#!/bin/sh\ntouch "%s/asked"\n' "$$tmp" > "$$tmp/ask/$$t"; chmod +x "$$tmp/ask/$$t"; done; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" > "$$tmp/ur.out" 2>&1; \
+	  [ "$$(cat "$$tmp/ur.out")" = "rescued" ] && [ ! -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a rescue that reads no backtrace named its frames)"; cat "$$tmp/ur.out"; ok=0; }; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" read > "$$tmp/ur.out" 2>&1; \
+	  [ -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a read backtrace named no frame)"; cat "$$tmp/ur.out"; ok=0; };; \
+	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
 

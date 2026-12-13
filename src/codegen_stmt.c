@@ -14921,10 +14921,10 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
        restored below. Give the handled object its own trace first. */
     if (g_debug) {
       emit_indent(b, indent);
-      buf_printf(b, "if (_excf%d && !((sp_Exception *)_excobj%d)->backtrace) {"
+      buf_printf(b, "if (_excf%d && !((sp_Exception *)_excobj%d)->backtrace && !((sp_Exception *)_excobj%d)->bt_frames) {"
                     " sp_StrArray *_bt = sp_backtrace_captured(); sp_gc_wb(_excobj%d);"
                     " ((sp_Exception *)_excobj%d)->backtrace = _bt; }\n",
-                 eid, eid, eid, eid);
+                 eid, eid, eid, eid, eid);
     }
     /* The body gives the outer exception in flight back however it is left
        in this function: by its end, a return, a break or a next. A raise

@@ -1757,6 +1757,10 @@ int replaced_ret_seed_gives_way(Compiler *c, int si) {
   return 1;
 }
 static int seed_contradicts(Compiler *c, TyKind slot, TyKind val, int ret) {
+  /* an IO slot is an sp_File *, which no conversion makes of an object
+     (Spinel refuses a subclass of IO, and a bundled class's value is not a
+     stream) */
+  if (!ret && slot == TY_IO && ty_is_object(val)) return 1;
   int fs = ret ? seed_ret_family(c, slot) : seed_repr_family(c, slot);
   int fv = ret ? seed_ret_family(c, val)  : seed_repr_family(c, val);
   if (!fs || !fv) return 0;
@@ -2196,6 +2200,24 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
   if (seed_contradicts(c, slot, val, is_ret)) return 0;
   if (repr_coerce_text_form(c, node, val, slot, CO_HOLD) == CF_REFUSE) return 0;
   return 1;
+}
+
+/* The initialize a `new` call reaches: Cls.new, self.new, or a bare new in a
+   class method, when the class defines no `new` of its own. */
+static int seed_new_initialize(Compiler *c, int id, const char *name) {
+  if (!sp_streq(name, "new")) return -1;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  int rc = -1;
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    rc = const_node_class_index(c, recv);
+    if (rc >= 0 && call_target(c, id, rc, name, CT_CMETHOD, NULL) >= 0) return -1;
+  }
+  else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    Scope *in = comp_scope_of(c, id);
+    if (in && in->is_cmethod && in->class_id >= 0) rc = in->class_id;
+  }
+  return rc >= 0 ? call_target(c, id, rc, "initialize", 0, NULL) : -1;
 }
 
 /* Resolve direct call targets for --strict-rbs: covers ConstantPathNode,
@@ -2934,9 +2956,14 @@ void check_seed_contradictions(Compiler *c) {
        arm is ever taken rather than refusing the build at synthetic line 0. */
     if (in && in->entry != ENTRY_NONE && in->cand_bound) continue;
     int mi = seed_call_target(c, id, name);
+    /* (a `Cls.new` reaches its initialize, judged for an IO slot only) */
+    int io_only = 0;
+    if (mi < 0) { mi = seed_new_initialize(c, id, name); io_only = 1; }
     if (mi < 0 || mi >= c->nscopes) continue;
     Scope *m = &c->scopes[mi];
     if (m->rest_idx >= 0 || m->kwrest_idx >= 0) continue;
+    int io_class_call = !io_only && !m->is_cmethod && nt_ref(nt, id, "receiver") >= 0 &&
+                        nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver")));
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (!argv || argc > m->nparams) continue;
     /* each parameter against the argument the call's layout hands it */
@@ -2958,6 +2985,10 @@ void check_seed_contradictions(Compiler *c) {
       TyKind slot = (lv->rbs_type != TY_UNKNOWN) ? lv->rbs_type : lv->type;
       TyKind val = infer_type(c, a);
       if (slot == TY_POLY) continue;   /* `untyped` accepts anything */
+      if (io_only && !(slot == TY_IO && ty_is_object(val))) continue;
+      /* (`K.put` falls back to the instance method K#put, which the call
+         never reaches: an object in its IO slot is not this call's) */
+      if (io_class_call && slot == TY_IO && ty_is_object(val)) continue;
       /* a boxed argument read from a parameter the seed leaves untyped: the
          values its call sites hand it, followed back while they are
          parameters too. When every one is of a type the seed contradicts,
@@ -3012,7 +3043,7 @@ void check_seed_contradictions(Compiler *c) {
                 "  An annotation is trusted, so the emitted code would reinterpret the value "
                 "rather than convert it.\n"
                 "  Fix the annotation or the call.\n",
-                file, ln, m->pnames[i], name,
+                file, ln, m->pnames[i], io_only && m->name ? m->name : name,
                 seed_ty_name_into(c, slot, _sn1, sizeof _sn1), by,
                 seed_ty_name_into(c, val, _sn2, sizeof _sn2));
       else

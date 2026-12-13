@@ -12766,6 +12766,7 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   return 0;
 }
 
+static int demr_user_method_ignores_block(Compiler *c, int er);
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -13298,6 +13299,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             /* ...and a program receiver's `to_enum(:m)` helper is m itself, whose
                block form returns what Enumerator#each returns */
             else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;
+            /* ...but a program's own method that takes no block (`def en =
+               [1, 2].each`) answers an Enumerator of something else: given
+               the block it would ignore it, so the Enumerator's each runs */
+            else if (demr_user_method_ignores_block(c, er)) return 0;
             int source = nt_ref(nt, er, "receiver");
             /* Keep an Enumerator's each_slice/each_cons chained onto `.each` so
                sp_Enumerator_regroup streams groups lazily instead of draining
@@ -13910,6 +13915,51 @@ static int enum_gen_reads_only(const NodeTable *nt, int id, const char *nm) {
   if (nt_ref(nt, id, "block") >= 0) return ac == 0 && sp_streq(nm, "find_index");
   if (ac != 1) return 0;
   return is_each_window(nm) || sp_streq(nm, "find_index");
+}
+
+/* Does def `def` take a block: a block parameter, `...`, a yield or a bare
+   `super` (which hands the block on) outside a nested definition? */
+static int demr_def_body_takes_block(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_class_mod_def_kind(k) || k == NK_SingletonClassNode) return 0;
+  if (k == NK_YieldNode || k == NK_ForwardingSuperNode || k == NK_ForwardingParameterNode ||
+      k == NK_BlockParameterNode) return 1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); )
+      if (demr_def_body_takes_block(nt, _ch)) return 1; }
+  return 0;
+}
+static int demr_def_takes_block(const NodeTable *nt, int def) {
+  if (def < 0 || nt_kind(nt, def) != NK_DefNode) return 0;
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn >= 0 && (nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, nt_ref(nt, pn, "keyword_rest")) == NK_ForwardingParameterNode))
+    return 1;
+  return demr_def_body_takes_block(nt, nt_ref(nt, def, "body"));
+}
+/* Is call `er` (`recv.m`, no block) one of the program's methods that takes
+   no block: on an object of a program class, that class's m; on a value
+   known only at run time, an m some class of the program defines so. */
+static int demr_user_method_ignores_block(Compiler *c, int er) {
+  const NodeTable *nt = c->nt;
+  const char *m = nt_str(nt, er, "name");
+  int src = nt_ref(nt, er, "receiver");
+  if (!m || src < 0) return 0;
+  TyKind st = infer_type(c, src);
+  if (ty_is_object(st)) {
+    int cls = ty_object_class(st);
+    int mi = call_target(c, er, cls, m, CT_METHODS, NULL);
+    if (mi >= 0) return !demr_def_takes_block(nt, c->scopes[mi].def_node);
+    /* (an attr_reader answers the Enumerator it holds) */
+    for (int k = cls; k >= 0 && k < c->nclasses; k = c->classes[k].parent)
+      if (name_list_has(c->classes[k].readers, c->classes[k].nreaders, m)) return 1;
+    return 0;
+  }
+  if (st != TY_POLY) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = call_target(c, er, k, m, CT_OWN, NULL);
+    if (mi >= 0 && !demr_def_takes_block(nt, c->scopes[mi].def_node)) return 1;
+  }
+  return 0;
 }
 
 /* `e.each { }` put behind its `to_a` hop (enum_each_wrap, in

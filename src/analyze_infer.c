@@ -5559,6 +5559,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   /* Dir#seek answers itself; IO#seek answers 0. Keep either in a box. */
   if (sp_streq(name, "seek") && argc == 1 && an_program_makes_dir(c))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* an exception of the program defines #path: LoadError#path,
+     SyntaxError#path and the program's #path can be read from the same
+     receiver, so the result is boxed */
+  if (sp_streq(name, "path") && argc == 0 && exc_subclass_defines(c, "path"))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   static const AnPolyRule AN_POLY_IO_RULES[] = {
     { "read_nonblock",     0, APR_AC_ANY, 0,                          TY_STRING    },
     { "write_nonblock",    0, APR_AC_ANY, 0,                          TY_INT       },

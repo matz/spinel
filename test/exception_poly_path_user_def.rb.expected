@@ -1,0 +1,7 @@
+[nil, "dp"]
+[nil, "dp"]
+[nil, "dp"]
+[nil, "dp"]
+["/dev/null", "dp", nil]
+[NilClass, String]
+NoMethodError

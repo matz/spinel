@@ -7670,6 +7670,7 @@ static int spl_recv_clone(Compiler *c, NodeTable *nt, int recv, int as) {
   if (r >= 0) cls_fact_same(c, r, as);
   return r;
 }
+static int splat_own_forward(Compiler *c, int id, int ex);
 static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
                                     int sp_at, int ex, const int *range);
 static void split_kwsplat_calls(Compiler *c, int from);
@@ -38477,7 +38478,17 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
         bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
   }
-  if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) return 0;
+  int dyn_blk = 0;
+  if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) {
+    /* A dynamic send's arm for a splat_builtin_range name carries the send's
+       block as odyn's arms do; mutators rejected by builtin_ignores_block_at
+       and bare own-rest forwards stay on their existing paths. */
+    int nfix = argc - 1;
+    for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nfix--;
+    if (nt_int(nt, id, "dyn_arm", 0) && !builtin_read_ignores_block(cnm) &&
+        !(nfix == 0 && splat_own_forward(c, id, ex))) dyn_blk = 1;
+    else return 0;
+  }
   /* (the method's own `&block` handed to each arm: nil where the method's
      caller gave none, and the arm is then the blockless call, as CRuby
      makes it, `h.first(&nil)` being `h.first`; not a runtime-name send's
@@ -38487,7 +38498,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      reaching chars with no block is the blockless chars, the Array, where
      the block's form found no route on a boxed receiver) */
   int own_blk = !vob && an_call_blk_is_own_param(c, id) &&
-                (odyn ? !fwd_blk : fwd_blk && !nt_int(nt, id, "dyn_arm", 0));
+                (odyn || dyn_blk ? !fwd_blk : fwd_blk && !nt_int(nt, id, "dyn_arm", 0));
   if (blk >= 0 && subst) lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;
@@ -38899,8 +38910,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_ref(nt, cl, "receiver", spl_recv_clone(c, nt, recv, frecv));
     nt_node_set_ref(nt, cl, "block", fwd_blk && !(del_blk && m != 1) ? nt_clone_subtree(nt, blk) :
                                      vob ? (m == 0 ? blk : vob_test && bxl ? nt_clone_subtree(nt, blk) : -1) :
-                                     blk >= 0 && (m == 1 || odyn || ctor >= 0) ?
-                                     (bxh >= 0 ? nt_clone_subtree(nt, blk) : blk) : -1);
+                                     blk >= 0 && (m == 1 || odyn || dyn_blk || ctor >= 0) ?
+                                     (bxh >= 0 || dyn_blk ? nt_clone_subtree(nt, blk) : blk) : -1);
     int an = -1;
     if (m > 0) {
       an = nt_new_node(nt, "ArgumentsNode");

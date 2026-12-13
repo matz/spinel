@@ -7792,10 +7792,12 @@ static int lr_wrapped_vis(ElabRec *x, int call, int cls, int sg, int node, int b
   if (is_attr_decl_reader(nm) || is_attr_decl_writer(nm)) {
     for (int i = 0; i < ac; i++) {
       const char *a = vis_arg_name(nt, av[i]);
-      char w[256];
       if (is_attr_decl_reader(nm)) lr_method(x, cls, sg, a, node, LR_VIS, bvis, may, NULL);
-      if (a && is_attr_decl_writer(nm) && snprintf(w, sizeof w, "%s=", a) < (int)sizeof w)
+      if (a && is_attr_decl_writer(nm)) {
+        char *w = setter_name_of(a);
         lr_method(x, cls, sg, w, node, LR_VIS, bvis, may, NULL);
+        free(w);
+      }
     }
     return 1;
   }
@@ -8201,9 +8203,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       }
     else if (attr_r || attr_w) {
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
-      char w[256];
-      if (an_ && attr_w && snprintf(w, sizeof w, "%s=", an_) < (int)sizeof w)
+      if (an_ && attr_w) {
+        char *w = setter_name_of(an_);
         lr_method(x, cls, sg, w, node, LR_WRITER, st, may, NULL);
+        free(w);
+      }
     }
     else if (mix) {
       LrClass *k = lr_class(x->r, cls);

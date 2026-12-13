@@ -5447,6 +5447,17 @@ void register_attr_versions(Compiler *c) {
   free(a);
 }
 
+/* The load record holds x or x=. Keep the complete @x spelling and
+   use the same allocation for the base name at offset one. */
+static char *attr_ivar_name(const ElabEntry *entry) {
+  size_t len = strlen(entry->name) - (entry->kind == LR_WRITER);
+  char *ivar = sp_xmalloc(len + 2);
+  ivar[0] = '@';
+  memcpy(ivar + 1, entry->name, len);
+  ivar[len + 1] = '\0';
+  return ivar;
+}
+
 /* Each class side's attr readers and writers, from the load record
    (elab_entries), in the order the load phase defines them: an instance
    side's with their backing ivars, a singleton side's with the call that
@@ -5461,8 +5472,8 @@ void register_attrs(Compiler *c) {
     if (a[i].cls < 0) continue;   /* main's: methods of Object, no class table's */
     ClassInfo *k = &c->classes[a[i].cls];
     int w = a[i].kind == LR_WRITER;
-    char base[256];
-    snprintf(base, sizeof base, "%.*s", (int)strlen(a[i].name) - w, a[i].name);
+    char *ivname = attr_ivar_name(&a[i]);
+    const char *base = ivname + 1;
     if (a[i].sg) {
       if (w) comp_add_sg_writer(k, base);
       else comp_add_sg_reader(k, base);
@@ -5470,22 +5481,21 @@ void register_attrs(Compiler *c) {
       /* the declaring call is a definition the class body emits nothing
          for, also when its receiver is `singleton_class` (lr_call) */
       nt_node_set_int((NodeTable *)c->nt, a[i].node, "sg_attr_decl", 1);
-      continue;
+    } else {
+      comp_ivar_intern(k, ivname, IVS_INST);
+      if (w) comp_add_writer(k, base);
+      else comp_add_own_reader(k, base);
     }
-    char ivname[260];
-    snprintf(ivname, sizeof ivname, "@%s", base);
-    comp_ivar_intern(k, ivname, IVS_INST);
-    if (w) comp_add_writer(k, base);
-    else comp_add_own_reader(k, base);
+    free(ivname);
   }
   for (int i = 0; i < n; i++) {
     if (a[i].cls < 0 || !a[i].sg) continue;
     ClassInfo *k = &c->classes[a[i].cls];
-    char base[256], ivname[260];
-    snprintf(base, sizeof base, "%.*s", (int)strlen(a[i].name) - (a[i].kind == LR_WRITER), a[i].name);
-    snprintf(ivname, sizeof ivname, "@%s", base);
+    char *ivname = attr_ivar_name(&a[i]);
+    const char *base = ivname + 1;
     if (!comp_is_sg_civ(k, base) && (body_assigns_civ(c, a[i].cls, ivname) || cmethod_names_ivar(c, a[i].cls, ivname)))
       comp_add_sg_civ(k, base);
+    free(ivname);
   }
   free(a);
 }

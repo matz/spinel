@@ -3478,10 +3478,14 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
   int block = nt_ref(nt, id, "block");
   if (g_prbd_skip == id) return 0;
   int cand[CPB_MAX_CANDS];
+  unsigned char no_send[CPB_MAX_CANDS];
   const PolyPlan plan = cplan_poly_block(c, id);
   int nc = 0;
   for (int i = 0; i < plan.n; i++)
-    if (plan.arm[i].kind == PA_USER && nc < CPB_MAX_CANDS) cand[nc++] = plan.arm[i].key;
+    if ((plan.arm[i].kind == PA_USER || plan.arm[i].kind == PA_NO_SEND) && nc < CPB_MAX_CANDS) {
+      no_send[nc] = plan.arm[i].kind == PA_NO_SEND;
+      cand[nc++] = plan.arm[i].key;
+    }
   if (nc == 0) return 0;
   int trecv = ++g_tmp;
   /* Build the whole switch into a scratch buffer first. `emit_inline_call`
@@ -3511,6 +3515,25 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     int k = cand[i];
     emit_indent(&sw, indent);
     buf_printf(&sw, "case %d: {\n", k);
+    /* (the plan's PA_NO_SEND: the blank slate raises for the send the call
+       was rewritten from, after its arguments, as the call's guard does in
+       value position; the method and the block do not run) */
+    if (no_send[i]) {
+      emit_indent(&sw, indent + 1);
+      Buf rs = {0};
+      CgPre sv_pre = cg_pre_enter(&rs, 0);
+      emit_blank_slate_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
+      cg_pre_leave(sv_pre);
+      buf_printf(&sw, "{ %s }\n", rs.p ? rs.p : "");
+      free(rs.p);
+      emit_indent(&sw, indent + 1); buf_puts(&sw, "break;\n");
+      emit_indent(&sw, indent); buf_puts(&sw, "}\n");
+      if (g_plan_check) {
+        pa_resume(pa_frame);
+        pa_observe(PA_NO_SEND, k, call_target(c, id, k, name, 0, NULL), TY_UNKNOWN, PC_VOID);
+      }
+      continue;
+    }
     char castbuf[96];
     /* a by-value (value-type) class is stored inline: the inline entry binds
        self as `sp_X _tN = <expr>`, so hand it the struct, not the pointer */

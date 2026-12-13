@@ -19765,8 +19765,13 @@ PolyPlan cplan_poly_block(Compiler *c, int id) {
   int cand[CPB_MAX_CANDS];
   int nc = poly_block_dispatch_cands(c, id, cand, CPB_MAX_CANDS);
   const char *name = nt_str(c->nt, id, "name");
+  /* (a call a literal send or public_send was rewritten to: a blank slate
+     without the send raises for it rather than run the method) */
+  const char *sent = nt_str(c->nt, id, "sent_by");
   for (int i = 0; i < nc; i++) {
-    cpoly_add(&bp, &cap, PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL), TY_UNKNOWN, PC_VOID);
+    int no_send = sent && *sent && cplan_blank_slate_lacks(c, id, cand[i], sent, NULL);
+    cpoly_add(&bp, &cap, no_send ? PA_NO_SEND : PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL),
+              TY_UNKNOWN, PC_VOID);
     if (c->classes[cand[i]].is_native_class) bp.native_block = 1;
   }
   if (nc == 0) return cpoly_keep(c, bp);
@@ -19835,6 +19840,16 @@ int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod) {
     if (ci < 0 && !self_is_main(c, id)) return 0;
   }
   return cplan_mm_method(c, id, ci, cmethod) >= 0;
+}
+
+/* See call_plan.h. */
+int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *mm) {
+  if (mm) *mm = 0;
+  if (k < 0 || k >= c->nclasses || !class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
+      cplan_class_kernel(c, k) != KERN_LACKS) return 0;
+  if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
+  if (cplan_has_method_missing(c, id, k, 0)) { if (mm) *mm = 1; return 0; }
+  return 1;
 }
 
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {

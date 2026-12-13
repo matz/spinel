@@ -16927,6 +16927,23 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
   return 1;
 }
 
+/* A splat of an inlined yield cannot select one class's to_a for
+   every site. Keep a single receiver's ordinary conversion, including
+   its method_missing path. If the site list fills, it may be incomplete. */
+static int splat_yield_varies(Compiler *c, int val, TyKind type) {
+  Scope *ys = comp_scope_of(c, val);
+  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
+  int tails[32], cap = (int)(sizeof tails / sizeof tails[0]);
+  int n = yield_block_tails(c, (int)(ys - c->scopes), tails, cap);
+  if (n < 2) return 0;
+  if (n == cap) return 1;
+  for (int i = 0; i < n; i++) {
+    TyKind other = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    if (other != type && (ty_is_object(type) || ty_is_object(other))) return 1;
+  }
+  return 0;
+}
+
 /* `[*h]`, `x = *h`, `f(*h)` with a Hash, a Struct, or an object defining #to_a:
    a splat converts its operand through #to_a, so a Hash spreads its [k, v]
    pairs rather than landing as one element. Rewrite the operand to
@@ -16938,10 +16955,23 @@ int desugar_splat_to_a(Compiler *c) {
     int val = nt_ref(nt, id, "expression");
     if (val < 0) continue;
     NodeKind vk = nt_kind(nt, val);
+    if (vk == NK_YieldNode && nt_int(nt, val, "splat_value", 0)) continue;
     if (vk == NK_NONE || nt_is_target_kind(vk)) continue;
     if (vk == NK_CallNode && nt_str(nt, val, "name") &&
         sp_streq(nt_str(nt, val, "name"), "to_a")) continue;
     TyKind t = infer_type(c, val);
+    /* The inner splat is in value position. It applies the runtime
+       splat protocol once, then the outer splat spreads that Array. */
+    if (vk == NK_YieldNode && splat_yield_varies(c, val, t)) {
+      int value = nt_new_node(nt, "SplatNode");
+      if (value < 0) continue;
+      nt_node_set_ref(nt, value, "expression", val);
+      nt_node_set_int(nt, val, "splat_value", 1);
+      nt_node_set_ref(nt, id, "expression", value);
+      comp_stamp_scope_from(c, value, id);
+      changed = 1;
+      continue;
+    }
     /* A Range or an Enumerator handed to a method of the program: its
        parameters were bound to the one value, `f(*(3..4))` to [3..4]. Left
        to the settled rounds, where the operand's kind is no longer a guess.

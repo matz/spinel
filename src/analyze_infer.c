@@ -14528,6 +14528,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     int inner = nt_ref(nt, id, "expression");
     if (inner < 0) return TY_UNKNOWN;
     NodeKind ik = nt_kind(nt, inner);
+    if (ik == NK_YieldNode && nt_int(nt, inner, "splat_value", 0)) return TY_POLY_ARRAY;
     if (ik == NK_RangeNode) {
       int lo = nt_ref(nt, inner, "left");
       return (lo >= 0 && infer_type(c, lo) == TY_STRING) ? TY_STRING : TY_INT;

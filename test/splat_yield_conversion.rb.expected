@@ -1,0 +1,8 @@
+keep
+Keep
+"can't convert Bad to Array (Bad#to_a gives Integer)"
+[3, 4]
+Plain
+[3, 4]
+keep
+Keep

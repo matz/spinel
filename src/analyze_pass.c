@@ -29879,7 +29879,7 @@ static void cr_collect_implied(Compiler *c, const NodeTable *nt, int id, char **
    methods of those names run (a program's own are the only ones asked): a
    program class's once one of it can exist (the mark is held for its class,
    cr_live_reach_as), a builtin exception's reopening's as the runtime raises
-   one. These are the methods the text dispatchers call (exc_text_method), so
+   one. These are the methods the text dispatchers call (cplan_exc_text_hook), so
    what they call is kept with them. The rows are the same for every file's
    root. */
 void cr_collect_program_end(Compiler *c, char ***out, int *n, int *cap) {

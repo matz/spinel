@@ -6085,13 +6085,12 @@ const char *bigint_arith_fn(const char *op) {
    default exception message/to_s path must dispatch to the user method rather
    than reporting the stored message (which defaults to the class name). Only
    an override reachability kept counts: the dispatcher has an arm for no
-   other (exc_text_method). */
+   other (cplan_exc_text_hook). */
 int exc_has_user_msg_override(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i) && !class_is_exc_reopen(c, i)) continue;
     for (int k = 0; k < 2; k++) {
-      int mi = exc_text_method(c, i, k, NULL);
-      if (mi >= 0) return 1;
+      if (cplan_exc_text_hook(c, i, k).mi >= 0) return 1;
     }
   }
   return 0;

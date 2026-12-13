@@ -1773,7 +1773,6 @@ void arity_message(char *out, size_t n, int given, int min, int max, const char 
 void arity_kw_suffix(const Compiler *c, int params, char *out, size_t n);
 void scope_arity_kw_suffix(Compiler *c, const Scope *m, char *out, size_t n);
 void emit_arity_raise(Buf *b, const char *given, int min, int max, const char *kw);
-int class_to_io_dispatched(Compiler *c, int host, int op, int k);
 /* Does an instantiated class answer #to_a through sp_obj_to_a_fn? */
 int obj_to_a_any(Compiler *c, int host, int op);
 int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t cap);   /* cid's #each walk, boxed */
@@ -1827,7 +1826,6 @@ const char *conv_wrong_cls_name(TyKind t);
 const char *conv_cls_name_of(Compiler *c, TyKind t);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
-int conv_takes_no_args(Compiler *c, int mi);
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
@@ -2016,10 +2014,6 @@ int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
   return g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm);
 }
-/* the program's own Array#inspect (a reopened Array), or -1 (codegen.c) */
-int array_user_inspect_mi(Compiler *c);
-int string_user_inspect_mi(Compiler *c);
-int hash_user_inspect_mi(Compiler *c);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);
@@ -3046,7 +3040,6 @@ int arm_arg_param(Compiler *c, Scope *m);
    placement the layout does not give a positional call) is refused at
    compile time. A rest takes its arguments boxed, as a PolyArray: each
    text in argv must be a boxed value then. (codegen_fold.c) */
-int exc_text_method(Compiler *c, int i, int want_message, int *dcls);
 int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b);
 void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b);
 /* Does `given` arguments into m fail its count rule? Then msg holds CRuby's

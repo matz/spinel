@@ -3226,4 +3226,46 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
 
+/* Settled runtime protocol/hook dispatch target for a program class:
+   `mi` is the callable method scope (-1 for none), `def_class` the defining
+   class (or receiver class when a module method was copied in). */
+typedef struct {
+  int mi;
+  int def_class;
+} CplanClassHook;
+
+/* Core runtime protocol hooks (`to_io`, `succ`, Range linear `to_int`, `write`,
+   operator/comparison/hash hooks, plain `[]=` absence, `attr_reader :hash`). */
+CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k);
+CplanClassHook cplan_succ_hook(Compiler *c, int k);
+int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
+CplanClassHook cplan_write_hook(Compiler *c, int k);
+CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
+int cplan_aset_plain_nomm(Compiler *c, int k);
+int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
+int cplan_class_opens_cmp(Compiler *c, int k);
+
+/* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,
+   and `to_json` protocol hooks. */
+int conv_takes_no_args(Compiler *c, int mi);
+CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape);
+CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
+CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
+CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
+CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
+CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only);
+CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i);
+int cplan_to_json_kwonly(Compiler *c, Scope *m);
+int cplan_to_json_root(Compiler *c);
+int cplan_to_json_guarded(Compiler *c, const char *cn);
+CplanClassHook cplan_to_json_hook(Compiler *c, int cid);
+int cplan_to_json_in_chain(Compiler *c, int cid);
+
+/* Reopened builtin `#inspect`, Exception `#message`/`#to_s`, Struct/Data
+   class-side default methods, and blank-slate universal-name checks. */
+int cplan_builtin_inspect_hook(Compiler *c, int core_slot);
+CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message);
+int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name);
+int cplan_class_answers_universal(Compiler *c, int k, const char *name);
+
 #endif

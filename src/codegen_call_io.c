@@ -146,12 +146,12 @@ static void emit_io_read_buffer(Compiler *c, const char *name, const char *r, co
 
 /* Can IO#reopen's argument be an IO without being one statically? A boxed
    value, or a program object whose #to_io the runtime dispatches
-   (class_to_io_dispatched). */
+   (cplan_to_io_hook). */
 static int reopen_arg_may_be_io(Compiler *c, int arg) {
   if (yield_site_type(c, arg) == TY_POLY) return 1;
   TyKind t = repr_as_ty(c, arg);
   int cid = ty_is_object(t) ? ty_object_class(t) : -1;
-  return cid >= 0 && !c->classes[cid].is_native_class && class_to_io_dispatched(c, ic_operand_host(c, arg), arg, cid);
+  return cid >= 0 && !c->classes[cid].is_native_class && cplan_to_io_hook(c, ic_operand_host(c, arg), arg, cid).mi >= 0;
 }
 
 /* reopen(other) on the handle text r: the IO other is or answers, else

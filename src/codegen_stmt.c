@@ -460,7 +460,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
   TyKind t = tr.as_ty;
   /* an Array where the program reopens Array#inspect: printed boxed, which
      runs that method (sp_array_user_inspect), rooted for the call */
-  if ((ty_is_array(t) || ty_is_ptr_array(t)) && array_user_inspect_mi(c) >= 0) {
+  if ((ty_is_array(t) || ty_is_ptr_array(t)) && cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -469,7 +469,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
   }
   /* a Hash where the program reopens Hash#inspect: printed boxed, which runs that method
      (sp_hash_user_inspect), rooted for the call */
-  if (ty_is_hash(t) && hash_user_inspect_mi(c) >= 0) {
+  if (ty_is_hash(t) && cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -478,7 +478,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
   }
   /* a String where the program reopens String#inspect: printed boxed, which runs that method
      (sp_str_user_inspect), rooted for the call */
-  if (t == TY_STRING && string_user_inspect_mi(c) >= 0) {
+  if (t == TY_STRING && cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -516,7 +516,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
          _n == 0; })) {
     emit_indent(b, indent);
     /* (the program's own Array#inspect prints it, as for any Array) */
-    if (array_user_inspect_mi(c) >= 0)
+    if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0)
       buf_puts(b, "{ sp_RbVal _ea = sp_box_poly_array(sp_PolyArray_new()); SP_GC_ROOT_RBVAL(_ea); sp_puts_line(sp_poly_inspect(_ea)); }\n");
     else buf_puts(b, "fputs(\"[]\\n\", stdout);\n");
     return;

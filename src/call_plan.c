@@ -21948,6 +21948,62 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   return cplan_guarded_presence_side(c, -1, cls, 0, name, own, out);
 }
+/* The table has no point in the program at which to settle a
+   remove_method. Leave those names to the site's version lookup. */
+static int send_row_removed(Compiler *c, int cls, const char *name) {
+  for (int k = cls; k >= 0; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->nremoves; i++)
+      if (sp_streq(ci->removes[i], name)) return 1;
+  }
+  return 0;
+}
+
+int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row) {
+  MethodLookup ml = { .def_class = -1 }, attr = { .def_class = -1 };
+  mtab_enter(c);   /* one survey of the final tables, independent of any send site */
+  int mi = call_target(c, -1, cls, name, CT_CAPTURE | (singleton ? CT_CMETHOD : CT_NOFACE), &ml);
+  int writer = 0;
+  if (!singleton) {
+    char *ivar = NULL;
+    if (name_is_plain_setter(name)) {
+      size_t len = strlen(name);
+      ivar = sp_xmalloc(len + 1);
+      ivar[0] = '@';
+      setter_base_name(name, ivar + 1, len);
+      writer = ivar_name_ok(ivar);
+    }
+    call_target(c, -1, cls, writer ? ivar + 1 : name, CT_ATTR | (writer ? CT_WRITER : 0), &attr);
+    free(ivar);
+  }
+  int guarded = !singleton && cplan_guarded_presence(c, cls, name, 0, NULL);
+  int answers = mi >= 0 || ml.kind == ML_ATTR || attr.kind == ML_ATTR || guarded;
+  if (!row) { mtab_leave(c); return answers; }
+  int vis = cplan_method_vis(c, -1, cls, name, singleton ? CPV_CMETHOD : 0, NULL);
+  int undef = !singleton && cplan_undefined(c, cls, 0, name);
+  mtab_leave(c);
+
+  *row = (CplanSendRow){ .mi = -1, .vis = vis, .guarded = guarded };
+  /* A nearer attribute beats a def. The def wins a tie. */
+  if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
+      (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
+    ml = attr;
+    mi = -1;
+  }
+  if (!singleton && send_row_removed(c, cls, name)) row->kind = CP_SEND_SITE;
+  else if (undef && !guarded) row->kind = CP_SEND_NONE;
+  else if (ml.kind == ML_ATTR) {
+    row->kind = CP_SEND_ATTR;
+    row->writer = writer;
+  } else if (mi < 0) {
+    if (guarded || (ml.kind != ML_NONE && ml.kind != ML_TABLE)) row->kind = CP_SEND_SITE;
+  } else if (ml.kind == ML_METHOD || ml.kind == ML_ENTRY || ml.kind == ML_TABLE) {
+    row->kind = CP_SEND_METHOD;
+    row->mi = cplan_arm_fn(c, mi);
+  } else row->kind = CP_SEND_SITE;
+  return answers;
+}
+
 /* Does module `em` reach `mod` through any chain of included or prepended
    modules (cycle-safe, no fixed depth truncation)? */
 static int cplan_mod_reaches(Compiler *c, int em, int mod) {

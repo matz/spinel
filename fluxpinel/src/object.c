@@ -460,6 +460,13 @@ static FxClass *fx_class_by_id(sp_int cls_id) {
   /* a class that only the runtime names, or a class of the kernel (host.c) */
   for (int j = 0; (cls_id <= FX_EXC_CLS_BASE || fx_kernel_cls(cls_id)) && j < L.nbuiltins; j++)
     if (L.builtins[j]->cls_id == cls_id) return L.builtins[j];
+  /* a builtin class that the kernel reopened (class Object): the kernel
+     gives it an id of its own, and the class of the walker answers the
+     name, so the id has no FxClass (fx_host_init) */
+  if (fx_kernel_cls(cls_id) && fx_kernel_hooks.class_name) {
+    const char *name = fx_kernel_hooks.class_name((sp_Class){ cls_id, NULL });
+    if (name && *name) return fx_builtin(name);
+  }
   return NULL;
 }
 

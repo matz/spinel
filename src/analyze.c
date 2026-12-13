@@ -53198,6 +53198,34 @@ static int an_tx_src_cmp(const void *a, const void *b) {
   if (x->body != y->body) return x->body < y->body ? -1 : 1;
   return x->idx < y->idx ? -1 : x->idx > y->idx;
 }
+/* A String arm of a local operator write uses the ordinary assignment
+   and binary call. An arm may narrow the slot later, so prepare the
+   alternative by operator and leave the original node in place. */
+static void prepare_string_local_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_LocalVariableOperatorWriteNode, id) {
+    const char *op = nt_str(nt, id, "binary_operator");
+    const char *name = nt_str(nt, id, "name");
+    int value = nt_ref(nt, id, "value");
+    if (!name || value < 0 || !op ||
+        !(sp_streq(op, "*") || sp_streq(op, "%") || sp_streq(op, "<<"))) continue;
+    int base = nt->count;
+    int rd = ast_lvar_read(nt, name);
+    int call = ast_call_args(nt, rd, op, &value, 1);
+    int wr = ast_lvar_write(nt, name, call);
+    int depth = (int)nt_int(nt, id, "depth", 0);
+    nt_node_set_int(nt, rd, "depth", depth);
+    nt_node_set_int(nt, wr, "depth", depth);
+    comp_stamp_scope_from(c, base, id);
+    comp_set_ntype(c, rd, TY_STRING);
+    comp_set_ntype(c, call, TY_STRING);
+    comp_set_ntype(c, wr, TY_STRING);
+    /* The argument list also holds the RHS. Keep that path inside the
+       original write so both parent walks reach its lexical block. */
+    nt_node_set_ref(nt, id, "str_local_write", wr);
+  }
+}
+
 /* Copy body locals from transplanted module sources onto their shared-body
    class clones and finalize untyped non-parameter locals before repr_seal, so
    codegen never mutates local slots post-seal. */
@@ -53243,6 +53271,7 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
       if (!lv->is_param && lv->type == TY_UNKNOWN) lv_set_type(lv, TY_POLY);
     }
   }
+  prepare_string_local_writes(c);
 }
 
 /* ty_unify's join of two classes of the program's own, which it asks

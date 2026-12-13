@@ -1,0 +1,47 @@
+0
+"a"
+true
+nil
+["abc", "b"]
+true
+["(x|xy)(z|yzw)(w*)", "xyzw", ["xyzw", "x", "yzw", ""], true]
+["(x|xy)(z|yzw)(w*)", "xyzwww", ["xyzwww", "x", "yzw", "ww"], true]
+["(x|xy)(z|yzw)(w*)", "xzw", ["xzw", "x", "z", "w"], true]
+true
+["(\\w+)\\s+(\\w+)?", "xy zz", ["xy zz", "xy", "zz"], true]
+["(\\w+)\\s+(\\w+)?", "x  ", ["x  ", "x", nil], true]
+["(\\w+)\\s+(\\w+)?", "z x y", ["z x", "z", "x"], true]
+true
+["((x)|y)+", "xyxy", ["xyxy", "y", "x"], true]
+["((x)|y)+", "yx", ["yx", "x", "x"], true]
+["((x)|y)+", "yyy", ["yyy", "y", nil], true]
+true
+["(x+)(y*)(x*)", "xxyyxx", ["xxyyxx", "xx", "yy", "xx"], true]
+["(x+)(y*)(x*)", "yx", ["x", "x", "", ""], true]
+["(x+)(y*)(x*)", "zx", ["x", "x", "", ""], true]
+true
+["(?:(x)|(y)|(z))+", "xyz", ["xyz", "x", "y", "z"], true]
+["(?:(x)|(y)|(z))+", "zyx", ["zyx", "x", "y", "z"], true]
+["(?:(x)|(y)|(z))+", "zz", ["zz", nil, nil, "z"], true]
+true
+["(x{1,3})(x{0,2})y", "xxxxxy", ["xxxxxy", "xxx", "xx"], true]
+["(x{1,3})(x{0,2})y", "xy", ["xy", "x", ""], true]
+["(x{1,3})(x{0,2})y", "xxxy", ["xxxy", "xxx", ""], true]
+true
+["^(\\w+)$|(z)", "xy\nz", ["xy", "xy", nil], true]
+["^(\\w+)$|(z)", "zz", ["zz", "zz", nil], true]
+["^(\\w+)$|(z)", "x y", nil, true]
+nil
+41
+41
+[nil, nil, nil]
+[31, 31, 31]
+[33, 33, 33]
+["Name: abcdefghij\nStart: 123456789\nLength: 16", "abcdefghij", "123456789", "16"]
+6
+44
+true
+"abcdefghij"
+"16"
+false
+#<Encoding:UTF-8>

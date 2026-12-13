@@ -14839,7 +14839,7 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
 CallPlan cplan_user(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx(), renamed = 0;
+  int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
   const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, &renamed) : NULL;
   if (k) return cplan_dep(*k);
@@ -18177,7 +18177,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
 CallPlan cplan_refuse(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx(), renamed = 0;
+  int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
   const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, &renamed) : NULL;
   if (k) return *k;

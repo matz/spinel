@@ -892,7 +892,11 @@ def section_select(checks, root, _prefix, _sources)
        "a define_method with a call of binding in it"],
     "a private with no argument before it" =>
       [nil, "a define_method after a private with no argument",
-       "class Left\n  NAMES = ARGV.empty? ? %w[a] : ARGV\n  private\n  NAMES.each { |name| define_method(\"\#{name}_x\") { 1 } }\nend\n"]
+       "class Left\n  NAMES = ARGV.empty? ? %w[a] : ARGV\n  private\n  NAMES.each { |name| define_method(\"\#{name}_x\") { 1 } }\nend\n"],
+    "a private before it, and a public under a condition" =>
+      [nil, "a define_method after a private with no argument",
+       "class Left\n  NAMES = ARGV.empty? ? %w[a] : ARGV\n  private\n  public if NAMES.empty?\n" \
+       "  NAMES.each { |name| define_method(\"\#{name}_x\") { 1 } }\nend\n"]
   }
   left.each do |title, (body, reason, text)|
     text ||= "class Left\n  def self.make(name)\n#{body}  end\n  make(ARGV.empty? ? \"a\" : \"b\")\nend\n"
@@ -901,6 +905,24 @@ def section_select(checks, root, _prefix, _sources)
     out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
     checks << ["select: the rule leaves a define_method with #{title}",
                st.success? && out.lines.last == "xpin: the interpreter runs all of the program: bin/left.rb:#{line}: #{reason}\n", out + err]
+  end
+  # A define_method that the rule takes: what is near it looks like a
+  # reason to leave it, and is none.
+  taken = {
+    "a retry of a begin in the rescue around it" =>
+      "    begin\n      tag = name.size\n      define_method(\"\#{name}_tag\") { tag }\n    rescue\n" \
+      "      begin\n        raise \"again\" if rand > 2\n      rescue\n        retry\n      end\n    end\n",
+    "a public with no argument after a private" =>
+      nil
+  }
+  taken.each do |title, body|
+    text = "class Taken\n  def self.make(name)\n#{body}  end\n  make(ARGV.empty? ? \"a\" : \"b\")\nend\n"
+    text = "class Taken\n  NAMES = ARGV.empty? ? %w[a] : ARGV\n  private\n  public\n  NAMES.each { |name| define_method(\"\#{name}_x\") { 1 } }\nend\n" if body.nil?
+    line = text.lines.index { |l| l.include?("define_method") } + 1
+    at = project(root, "select", "bin/taken.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/taken.rb", dir: at)
+    checks << ["select: the rule takes a define_method with #{title}",
+               st.success? && out.lines.first.start_with?("xpin: bin/taken.rb:#{line}: the interpreter runs the define_method "), out + err]
   end
 end
 

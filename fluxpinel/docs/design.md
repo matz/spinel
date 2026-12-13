@@ -1720,7 +1720,11 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   the globals that the program assigned, not in the order of CRuby.
 - **Constants.** A bare name looks in the lexical scopes but the top
   level, then in the ancestors of the innermost one, then in Object, then
-  in the builtin classes. A top-level `def` defines a method of Object.
+  in the builtin classes. The lexical scopes of a place are the class
+  bodies around it, as in CRuby: the body of `class A::B` does not look
+  in `A`. A frame keeps them (`FxNest`). A def, a block and a String of
+  an eval have the scopes of the place where they are written. A
+  top-level `def` defines a method of Object.
 - **Freeze.** `freeze` on an object sets the frozen bit of its heap
   header, and an ivar write to a frozen object raises FrozenError. A class
   keeps its own frozen flag.
@@ -2568,10 +2572,6 @@ These facts apply to spinel commit `ffac8340d`.
   Fluxpinel both fail under `SPINEL_GC_STRESS=2`. AOT code meets it less often,
   since a literal there is a static String (`gc_minor_thread_local_slot`
   passes AOT and fails Fluxpinel under the stress mode).
-- A class keeps one lexical parent, the scope of its first definition.
-  In CRuby, the lexical scope belongs to each class body: the body of
-  `class A::B` does not search `A`. Fluxpinel searches `A` there
-  (`class_new_superclass_order`).
 - The runtime shows a class value by its name, through
   `fx_class_name_hook`. Thus `p K` for a Struct class with
   `keyword_init: true` shows `K`, but CRuby shows `K(keyword_init: true)`.

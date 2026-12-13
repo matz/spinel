@@ -114,13 +114,18 @@ module Fluxpinel
 
         # The call with no argument that gives the node a visibility
         # that is not public, or nil. Such a call is the last one before
-        # the node in the body of the class or module of the node.
+        # the node in the body of the class or module of the node. A
+        # `public` counts when it is a statement of that body: one under
+        # a condition or in a block does not always run.
         def self.visibility(scope, node)
           return nil unless scope.is_a?(Prism::ClassNode) || scope.is_a?(Prism::ModuleNode)
+          top = scope.body.is_a?(Prism::StatementsNode) ? scope.body.body : []
           last = nil
           calls(scope) do |n|
             next unless VISIBILITY.include?(n.name) && n.receiver.nil? && n.arguments.nil? && n.block.nil?
-            last = n if n.location.start_offset < node.location.start_offset && (last.nil? || last.location.start_offset < n.location.start_offset)
+            next if n.name == :public && top.none? { |s| s.equal?(n) }
+            next unless n.location.start_offset < node.location.start_offset
+            last = n if last.nil? || last.location.start_offset < n.location.start_offset
           end
           last.nil? || last.name == :public ? nil : last.name.to_s
         end
@@ -251,11 +256,14 @@ module Fluxpinel
           CLOSURES.include?(node.class) && (!node.locals.include?(name) || has?(node, Prism::RedoNode))
         end
 
-        # a node of the class is in the node, and in no scope in it
+        # A node of the class is in the node, and in no scope in it. A
+        # `retry` in a `rescue` of a `begin` in the node is one of that
+        # `begin`, and does not count.
         def self.has?(node, klass)
           return false if node.nil?
           node.compact_child_nodes.each do |child|
             next if SCOPES.include?(child.class)
+            next if klass == Prism::RetryNode && node.is_a?(Prism::BeginNode) && child.is_a?(Prism::RescueNode)
             return true if child.is_a?(klass) || has?(child, klass)
           end
           false
@@ -265,15 +273,17 @@ module Fluxpinel
         # the file shows: `-> { }`, `proc { }`, `lambda { }`, `Proc.new
         # { }` or `method(:name)`, or a local of the scope with such a
         # write or that is a block parameter. The interpreter does not
-        # call such a value of the compiled part.
-        def self.proc?(write, scope, seen = [])
+        # call such a value of the compiled part. seen has the locals
+        # whose writes one question looks at already: each one once.
+        def self.proc?(write, scope, seen = {})
           return true if write.is_a?(Prism::BlockParameterNode)
           value = write.respond_to?(:value) ? write.value : nil
           return true if value.is_a?(Prism::LambdaNode)
           if value.is_a?(Prism::LocalVariableReadNode)
             from = value.name
-            return false if seen.include?(from)
-            writes(scope, nil) { |w, _| return true if w.name == from && proc?(w, scope, seen + [from]) }
+            return false if seen[from]
+            seen[from] = true
+            writes(scope, nil) { |w, _| return true if w.name == from && proc?(w, scope, seen) }
             return false
           end
           return false unless value.is_a?(Prism::CallNode)

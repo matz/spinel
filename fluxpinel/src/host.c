@@ -418,40 +418,37 @@ static FxClass *fx_api_scope_path(const char *path, size_t n, const char *scope)
   return k;
 }
 
-/* The lexical class of a place of the kernel. scope has the paths of the
+/* The lexical scopes of a place of the kernel. scope has the paths of the
    classes and modules around the place, the outermost first, with a space
-   between two ("A A::B", or "Object" for the top level). The answer is
-   the class of the last path. A constant that the code reads comes from
-   each class of scope, so a class with no lexical scope gets the class
-   before it: a class of the kernel has none, and a class keeps the scope
-   of its first body (fx_meta_scope in walk.c). */
-static FxClass *fx_api_scope(const char *scope) {
-  FxClass *k = L.object, *around = NULL;
+   between two ("A A::B", or "Object" for the top level). The answer has
+   the class of each path, the last one first: NULL for the top level. */
+static const FxNest *fx_api_scope(const char *scope) {
+  const FxNest *nest = NULL;
   for (const char *p = scope; *p;) {
     size_t len = strcspn(p, " ");
     if (len) {
-      k = fx_api_scope_path(p, len, scope);
-      if (around && k != L.object && (!k->lexical || k->lexical == L.object)) k->lexical = around;
-      around = k;
+      FxClass *k = fx_api_scope_path(p, len, scope);
+      if (k != L.object) nest = fx_nest(k, nest);
     }
     p += len;
     while (*p == ' ') p++;
   }
-  return k;
+  return nest;
 }
 
 /* Fluxpinel.eval_with(recv, scope, src, names, values, path, line): the
    code src runs as code at a place of the kernel does. self is recv, and
-   the lexical class is the last one of scope (fx_api_scope): a def of the
-   code is one of that class, and a constant of the code comes from the
-   classes of scope, the innermost first. The code reads the locals of the
+   the lexical scopes are the classes of scope (fx_api_scope): a def of
+   the code is one of the last class, and a constant of the code comes
+   from each of them, the last one first. The code reads the locals of the
    place: names has their names, and values their values at the call. A
    write of one of them in the code stays in the code. path and line name
    the place in a backtrace. */
 static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names,
                                      sp_RbVal values, const char *path, sp_RbVal line) {
   SP_GC_SAVE();
-  FxClass *k = fx_api_scope(scope);
+  const FxNest *nest = fx_api_scope(scope);
+  FxClass *k = nest ? nest->klass : L.object;
   if (names.tag != SP_TAG_NIL && !fx_is_array(names))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_poly_class_name(names)));
   if (values.tag != SP_TAG_NIL && !fx_is_array(values))
@@ -465,6 +462,7 @@ static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const cha
   memset(&ctx, 0, sizeof ctx);
   ctx.self = recv;
   ctx.cref = k;
+  ctx.nest = nest;
   ctx.definee = k;
   ctx.vis = FX_VIS_PUBLIC;
   ctx.vis_scope = 1;

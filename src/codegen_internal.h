@@ -3375,6 +3375,11 @@ int view_discarded(const Compiler *c, int id);
 static inline int call_handle_read_as_bytes(Compiler *c, int id) {
   return call_reads_bytes_face(c, id) && !view_discarded(c, id) && !call_lifted_reads_bytes(c, id);
 }
+/* call_handle_read_as_bytes of a call to the program's method mi, which answers its String as a handle: a call that
+   is not boxed (its consumer boxes the method's answer by the method's face, emit_boxed_ret_call). */
+static inline int call_reads_ret_bytes(Compiler *c, int id, int mi) {
+  return repr_method_ret_is_handle(&c->scopes[mi]) && repr_of(c, id).kind != RK_BOXED && call_handle_read_as_bytes(c, id);
+}
 /* A String receiver bound to a shadow copy of a handle's bytes (1: boxed
    face receiver; 2: held chain shadow). */
 int view_push_str_shadow(Compiler *c, int id, int mode);

@@ -7840,14 +7840,6 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Does call id read the String handle that the program's method mi, a builtin class's reopening, answers as its bytes
-   (sp_strbuf_read)? Only a call whose value is a String read as bytes: no native handle was asked for, emit_call_lifted
-   does not read it already, and the call is not boxed (its consumer boxes the method's answer by the method's face,
-   emit_boxed_ret_call). */
-static int reopen_ret_reads_bytes(Compiler *c, int id, int mi) {
-  return repr_method_ret_is_handle(&c->scopes[mi]) && repr_of(c, id).kind != RK_BOXED &&
-         !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
-}
 static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 /* A call a visibility cell guards (CallPlan.vis_cell): main's def, which the lookup binds where
    its visibility only the run tells, runs unless the cell holds private, where the call
@@ -7898,7 +7890,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   int top = c->scopes[mi].class_id < 0;
   if (!top && ci == comp_core_class(c, CORE_NILCLASS)) {
     /* (self is the `int self` the bool reopens take) */
-    int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+    int wrap_b = call_reads_ret_bytes(c, id, mi);
     if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_printf(b, "), %s(0", mc_method(c, &c->scopes[mi]));
@@ -7909,7 +7901,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
     return 1;
   }
   if (!top && ci == comp_core_class(c, CORE_NUMERIC)) {
-    int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+    int wrap_b = call_reads_ret_bytes(c, id, mi);
     if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     size_t at = b->len;
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
@@ -7967,7 +7959,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         int mi = pl.mi, ci = pl.owner_ci;
         if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
         if (g_plan_check) ucall_observe(c, id, mi, ci, 0);
-        int wrap_b = reopen_ret_reads_bytes(c, id, mi);
+        int wrap_b = call_reads_ret_bytes(c, id, mi);
         if (wrap_b) buf_puts(b, "sp_strbuf_read(");
         size_t at = b->len;
         buf_puts(b, mc_method(c, &c->scopes[mi]));
@@ -8000,7 +7992,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
           if (g_plan_check) ucall_observe(c, id, oc_mi, oc_ci, 0);
-          int wrap_b = reopen_ret_reads_bytes(c, id, oc_mi);
+          int wrap_b = call_reads_ret_bytes(c, id, oc_mi);
           if (wrap_b) buf_puts(b, "sp_strbuf_read(");
           size_t at = b->len;
           /* the method's own name: an alias's call names the method it
@@ -8022,7 +8014,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       if (hc_mi >= 0 && emit_reopen_block_call(c, id, recv, hc_mi, NULL, b)) return 1;
       if (hc_mi >= 0) {
         if (g_plan_check) ucall_observe(c, id, hc_mi, hc_ci, 0);
-        int wrap_b = reopen_ret_reads_bytes(c, id, hc_mi);
+        int wrap_b = call_reads_ret_bytes(c, id, hc_mi);
         if (wrap_b) buf_puts(b, "sp_strbuf_read(");
         size_t at = b->len;
         buf_printf(b, "%s(", mc_method(c, &c->scopes[hc_mi]));
@@ -8051,7 +8043,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                                (rt == TY_STR_ARRAY) ? "sp_box_str_array" :
                                (rt == TY_FLOAT_ARRAY) ? "sp_box_float_array" : "sp_box_poly_array";
           if (emit_reopen_block_call(c, id, recv, oc_mi2, box_fn, b)) return 1;
-          int wrap_b = reopen_ret_reads_bytes(c, id, oc_mi2);
+          int wrap_b = call_reads_ret_bytes(c, id, oc_mi2);
           if (wrap_b) buf_puts(b, "sp_strbuf_read(");
           size_t at = b->len;
           buf_printf(b, "%s(", mc_method(c, &c->scopes[oc_mi2]));

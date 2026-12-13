@@ -17082,8 +17082,8 @@ static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
    face fact (the plan seen before an arm is emitted is not the plan it is emitted under: an alias, a reopening reached
    late): the builtin default arm of a boxed dispatch (emit_builtin_arm_boxed), the class-value arms
    (emit_poly_cls_value_builtin, cls_value_known_arm), emit_face_value, a builtin row's handle answer and a typed String
-   Array's splice answer boxed by emit_str_box_rooted, and a fiber's value tail of unknown face. Every other site boxes
-   by its static face (sp_strface_box_h, sp_box_str_new). */
+   Array's splice answer boxed by emit_str_box_rooted. Every other site boxes by its static face (sp_strface_box_h,
+   sp_box_str_new). */
 #define SP_STR_BOX(x) SP_ONE_FACE(x, sp_strface_box_h, sp_box_str_new, sp_strface_zero_box, sp_strface_box_self)
 /* A mutator whose receiver is no variable (`String(a[0]) << "!"`): when
    the receiver's bytes are a live payload's view the String is the

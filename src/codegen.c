@@ -20578,10 +20578,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         emit_super_block_arg(c, id, s, &c->scopes[xm], 1, &call);
         buf_puts(&call, ")");
         if (text) emit_boxed_ret_call(c, &c->scopes[xm], call.p, b);
-        else if (!native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id) &&
-                 repr_method_ret_is_handle(&c->scopes[xm]))
-          buf_printf(b, "sp_strbuf_read(%s)", call.p);
-        else buf_puts(b, call.p);
+        else buf_printf(b, call_reads_ret_bytes(c, id, xm) ? "sp_strbuf_read(%s)" : "%s", call.p);
         free(call.p);
         if (q != xn - 1) buf_puts(b, " : ");
       }

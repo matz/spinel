@@ -14369,6 +14369,26 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, "), %s)%s", kind, eq ? "" : ")");
       return 1;
     }
+    /* a String or Hash subclass instance without an == of its own is the builtin's value: against another
+       of its kind, a String or a Hash, it compares by content */
+    if (recv >= 0 && argc == 1) {
+      int sk = 0;   /* 1: a String kind on both sides, 2: a Hash kind */
+      TyKind ts[2] = { rt, a0 };
+      int sub = 0, str = 0, hsh = 0;
+      for (int q = 0; q < 2; q++) {
+        if (ty_is_object(ts[q]) && comp_ary_is_str(c, ty_object_class(ts[q]))) { str++; sub++; }
+        else if (ty_is_object(ts[q]) && comp_ary_is_hash(c, ty_object_class(ts[q]))) { hsh++; sub++; }
+        else if (ts[q] == TY_STRING) str++;
+        else if (ty_is_hash(ts[q])) hsh++;
+      }
+      sk = sub > 0 && str == 2 ? 1 : sub > 0 && hsh == 2 ? 2 : 0;
+      if (sk) {
+        int own = 0;
+        for (int q = 0; q < 2; q++)
+          if (ty_is_object(ts[q]) && cplan_implied_target(c, id, q ? argv[0] : recv, ty_object_class(ts[q]), "==", 0, NULL) >= 0) own = 1;
+        if (!own) { emit_poly_eq_ordered(c, recv, argv[0], eq, b); return 1; }
+      }
+    }
     /* a user object or Struct against a typed Array, or an empty `[]` literal.
        Object#== and Struct#== answer false for an Array; a class that defines
        its own == (or a <=> that Comparable#== calls, or a native ==) is left

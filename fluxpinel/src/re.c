@@ -577,24 +577,12 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     SP_GC_ROOT_RBVAL(strpat[0]);
     argv = strpat;
   }
-  if (argc < 1 || !fx_is_regexp(argv[0])) {
-    /* start_with?(a, re, ...) */
-    if (!FX_IS("start_with?")) return 0;
-    int any = 0;
-    for (int i = 0; i < argc; i++) any |= fx_is_regexp(argv[i]);
-    if (!any) return 0;
-  }
-  mrb_regexp_pattern *pat = argc >= 1 && fx_is_regexp(argv[0]) ? (mrb_regexp_pattern *)argv[0].v.p : NULL;
+  if (argc < 1 || !fx_is_regexp(argv[0])) return 0;
+  mrb_regexp_pattern *pat = (mrb_regexp_pattern *)argv[0].v.p;
   if (FX_IS("scan") && argc == 1 && blk) return fx_re_scan_each(r, argv[0], blk, out);
   if (blk) return 0;
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
-  if (FX_IS("start_with?")) {
-    sp_bool hit = FALSE;
-    for (int i = 0; i < argc && !hit; i++) hit = sp_str_start_with_boxed(s, argv[i]);
-    *out = sp_box_bool(hit);
-    return 1;
-  }
   if (FX_IS("scan") && argc == 1) {
     *out = sp_box_poly_array(sp_re_scan_poly(pat, s));
     return 1;
@@ -766,8 +754,7 @@ static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
   if (fx_is_regexp(r)) return fx_re_regexp(r, name, argc, argv, blk, out);
   if (fx_is_string(r)) return fx_re_string(r, name, argc, argv, blk, out);
   /* a Symbol matches as its name */
-  if (r.tag == SP_TAG_SYM && (FX_IS("=~") || FX_IS("match") || FX_IS("match?") || FX_IS("[]") ||
-                              FX_IS("slice") || FX_IS("start_with?"))) {
+  if (r.tag == SP_TAG_SYM && (FX_IS("=~") || FX_IS("match") || FX_IS("match?") || FX_IS("[]") || FX_IS("slice"))) {
     int any = 0;
     for (int i = 0; i < argc; i++) any |= fx_is_regexp(argv[i]);
     /* sym[i], sym[range] and sym[str] are the name's; the table has

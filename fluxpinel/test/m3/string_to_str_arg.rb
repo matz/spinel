@@ -37,3 +37,32 @@ class Counted
 end
 k = Counted.new
 p "a" + k, k.n, "xkx".include?(k), k.n
+
+# Only candidates reached before the first match convert, even past four
+# arguments. A converter can replace the receiver before the comparison.
+k = Counted.new
+p "keep".start_with?("k", k), "look".end_with?("k", k), k.n
+p "look".end_with?("a", "b", "c", "d", k), k.n
+class Declines
+  def to_str = nil
+end
+p t { "x".start_with?(Bad.new) }, t { "x".end_with?(/x/) }
+p t { "x".end_with?(Declines.new) }, t { "x".end_with?(N.new) }
+p :key.start_with?("z", /k(e)/, k), $1, :key.end_with?("z", "y"), k.n
+s = +"old"
+arg = Object.new
+arg.define_singleton_method(:to_str) { s.replace("new"); "ne" }
+p s.start_with?(arg, nil), s
+
+# A String subclass supplies bytes directly. A module replacing the
+# constant does not give its includers String storage.
+class Prefix < String
+  def to_str = raise("unexpected conversion")
+end
+p "keep".start_with?(Prefix.new("k"))
+Object.const_set(:String, Module.new)
+class NamedAncestor
+  include String
+  def to_str = "ep"
+end
+p "keep".end_with?(NamedAncestor.new)

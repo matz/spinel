@@ -3728,8 +3728,12 @@ sp_int sp_poly_arg_int_obj(sp_RbVal v) {
 sp_String *sp_poly_arg_str_obj(sp_RbVal v) {
   if (v.v.p && sp_obj_to_str_fn) {
     SP_GC_ROOT_RBVAL(v);   /* across the user #to_str, as sp_poly_check_str_obj roots it */
-    sp_String *r = sp_obj_to_str_handle((int)v.cls_id, v.v.p);
-    if (r) return r;
+    int found;
+    sp_RbVal r = sp_obj_to_str_fn((int)v.cls_id, v.v.p, &found);
+    if (r.tag != SP_TAG_NIL) return (sp_String *)r.v.p;
+    /* A comparison may decline conversion with nil. A strict argument
+       names the bad answer, distinguishing it from an absent method. */
+    if (found) (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
   }
   sp_raise_cls("TypeError",
                sp_sprintf("no implicit conversion of %s into String",
@@ -18014,6 +18018,28 @@ SP_NORETURN void sp_scan_bad_pattern(sp_RbVal pat) {
   const char *n = pat.tag == SP_TAG_NIL ? "nil" : pat.tag == SP_TAG_BOOL ? (pat.v.b ? "true" : "false")
                 : sp_poly_class_name(pat);
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", n));
+}
+/* The caller holds all arguments, evaluated in order. Only candidates up
+   to the first match convert. A to_str may replace the receiver's buffer,
+   so read its bytes after the conversion, on every turn. */
+sp_bool sp_poly_str_affix(sp_RbVal recv, sp_bool prefix, sp_int n, const sp_RbVal *args) {
+  if (!sp_rbval_is_string(recv) && recv.tag != SP_TAG_SYM)
+    sp_raise_nomethod(sp_nomethod_msg(prefix ? "start_with?" : "end_with?", recv));
+  SP_GC_ROOT_RBVAL(recv);
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal arg = args[i];
+    int regexp = prefix && arg.tag == SP_TAG_OBJ && arg.cls_id == SP_BUILTIN_REGEX;
+    const char *part = NULL;
+    if (!regexp) {
+      part = sp_strface_b_box(arg);
+      if (!part) part = sp_poly_arg_str_chk(arg);
+    }
+    SP_GC_ROOT_STR(part);
+    const char *s = recv.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)recv.v.i) : sp_rbval_string_bytes(recv);
+    if (regexp ? sp_re_start_with((mrb_regexp_pattern *)arg.v.p, s)
+               : prefix ? sp_str_start_with(s, part) : sp_str_end_with(s, part)) return TRUE;
+  }
+  return FALSE;
 }
 sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat) {
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)

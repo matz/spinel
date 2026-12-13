@@ -1992,6 +1992,27 @@ static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bo
   return r;
 }
 
+/* Runtime readers such as sp_strface_b_box ask about a builtin ancestor.
+   The kernel's class table cannot interpret the walker's class ids. */
+static FX_ANC_FN int fx_hook_class_kind_of_name(int cls_id, const char *name) {
+  if (fx_kernel_cls(cls_id) && fx_kernel_hooks.class_kind_of_name)
+    return fx_kernel_hooks.class_kind_of_name(cls_id, name);
+  int found = 0;
+  FX_HOOKED({
+    const FxClass *k = fx_class_by_id(cls_id);
+    const FxClass *anc[128];
+    int n = k ? fx_ancestors(k, anc, 128) : 0;
+    /* A constant can be rebound to a module with the same name. Only
+       the builtin itself justifies a runtime reader using its layout. */
+    sp_int builtin = fx_builtin_id(name);
+    for (int i = 0; i < n; i++) {
+      if (anc[i] == k) continue;
+      if (builtin ? anc[i]->cls_id == builtin : !strcmp(anc[i]->name, name)) { found = 1; break; }
+    }
+  });
+  return found;
+}
+
 static int fx_hook_class_is_module(sp_Class c) {
   if (fx_kernel_cls(c.cls_id) && fx_kernel_hooks.class_is_module)
     return fx_kernel_hooks.class_is_module(c);
@@ -2036,6 +2057,7 @@ static void fx_object_init(void) {
   sp_obj_to_s_fn = fx_hook_obj_to_s;
   sp_obj_inspect_fn = fx_hook_obj_inspect;
   sp_class_is_module_fn = fx_hook_class_is_module;
+  sp_class_kind_of_name_fn = fx_hook_class_kind_of_name;
   SP_INSTALL_HOOK(sp_user_binop_hook, fx_hook_binop);
   /* the coerce hook has a library twin from spinel 268fb1885 on, which the
      runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */

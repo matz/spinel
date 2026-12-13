@@ -4808,8 +4808,8 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   return sp_poly_rb_equal(a, b);
 }
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
-   whatever it returns (Ruby's == may answer any object), `!=` its
-   negation; anything else the runtime equality. */
+   whatever it returns (Ruby's == may answer any object). An explicit
+   != supplies its own answer, otherwise negate the truthiness of ==. */
 #define SP_PRIM_CID_INT (-2001)
 #define SP_PRIM_CID_FLT (-2002)
 #define SP_PRIM_CID_SYM (-2003)
@@ -4832,6 +4832,10 @@ static sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
   sp_RbVal ua = a.tag == SP_TAG_OBJ && a.cls_id < 0 ? sp_poly_bsub_obj(a) : a;
   if (ua.tag == SP_TAG_OBJ && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_MATCHDATA) && sp_user_binop_hook) {
     sp_bool h = FALSE;
+    if (ne && ua.cls_id >= 0) {
+      sp_RbVal r = sp_user_binop_hook("!=", ua, b, &h);
+      if (h) return r;
+    }
     sp_RbVal r = sp_user_binop_hook("==", ua, b, &h);
     if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
   }

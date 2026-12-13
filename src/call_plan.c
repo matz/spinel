@@ -27094,6 +27094,47 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
   return ivx;
 }
 
+/* A superclass's self != x may depend on a subclass's ==. Derive
+   inequality dynamically only when no explicit != takes precedence. */
+static int descendant_eq_only(Compiler *c, int id, int cls) {
+  int nd = 0, found = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  for (int q = 0; q < nd && !found; q++)
+    found = call_target(c, id, ds[q], "==", CT_OWN, NULL) >= 0;
+  if (!found) return 0;
+  for (int q = 0; q < nd; q++)
+    if (call_target(c, id, ds[q], "!=", CT_OWN, NULL) >= 0) return 0;
+  return 1;
+}
+
+CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,
+                                     int boxed_operands, int boxed_result) {
+  CplanObjectEq p = { .boxed = boxed_operands, .mi = -1, .def_class = -1 };
+  if (!ty_is_object(rt)) return p;
+  int cls = ty_object_class(rt), value = comp_ty_value_obj(c, rt);
+  MethodLookup ml = { .def_class = -1 };
+  int ne = sp_streq(name, "!=");
+  /* A boxed operand always compares through ==. A boxed result alone
+     needs that route if the receiver has no == (including Struct#eql?
+     sharing the equality emitter). Value objects have no boxed hook. */
+  int eq = -1;
+  if (!value && (boxed_operands || boxed_result || ne || sp_streq(name, "=="))) {
+    eq = call_target(c, id, cls, "==", 0, &ml);
+    if (!ne && boxed_result && eq < 0) p.boxed = 1;
+  }
+  if (p.boxed || (!value && sp_streq(name, "=="))) {
+    p.mi = eq;
+  } else {
+    p.mi = call_target(c, id, cls, name, 0, &ml);
+    /* With a boxed result even an explicit != below cls needs dynamic
+       dispatch. Its answer need not be a boolean. */
+    if (ne && !value && p.mi < 0 && eq < 0)
+      p.boxed = boxed_result || descendant_eq_only(c, id, cls);
+  }
+  if (p.mi >= 0) p.def_class = ml.def_class;
+  return p;
+}
+
 int cplan_class_opens_cmp(Compiler *c, int k) {
   static const char *const ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
   if (class_is_comparable(c, k)) return 1;

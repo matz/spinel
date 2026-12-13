@@ -3272,6 +3272,15 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
+/* Equality after protocol delegation. A boxed comparison consults the
+   receiver's == hook, a direct comparison uses the requested operator. */
+typedef struct {
+  int boxed;
+  int mi, def_class;
+} CplanObjectEq;
+CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,
+                                     int boxed_operands, int boxed_result);
+
 int cplan_class_opens_cmp(Compiler *c, int k);
 
 /* Conversion, Enumerable, `dig`, `to_str`, `instance_variables_to_inspect`,

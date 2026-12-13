@@ -27,3 +27,9 @@ p :abc.to_param
 p Nodes::Symbol.new(:x).name
 p Nodes::Symbol.new(:x).describe
 p :abcd.length
+
+# A reopening written `Object::Symbol` is the builtin's too.
+class Object::Symbol
+  def to_label = "#{name}!"
+end
+p :abc.to_label

@@ -43070,14 +43070,14 @@ static int rbself_builtin(const char *cn) {
 
 /* Does class definition def name the top-level constant it is written
    with, so that a builtin's name there reopens the builtin: one at the top
-   level, or in Object's own bodies, or written `::Symbol`? A `class Symbol`
+   level, or in Object's own bodies, or written `::Symbol` or `Object::Symbol`? A `class Symbol`
    in another class's or module's body defines a class of its own
    (`ActionDispatch::Journey::Nodes::Symbol`), whose defs and bare calls are
    no builtin Symbol's. */
 static int rbself_top_level_def(Compiler *c, int def) {
   const NodeTable *nt = c->nt;
   int cp = class_def_path(nt, def);
-  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) return nt_ref(nt, cp, "parent") < 0;
+  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) return engine_parent_is_object((NodeTable *)nt, cp);
   const int *par = comp_parent_map(c);
   for (int a = par[def]; a >= 0; a = par[a]) {
     NodeKind ak = nt_kind(nt, a);
@@ -43233,7 +43233,7 @@ static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByNam
    include/prepend/extend calls `mix[0..nmix)` and direct body-statement owner
    map `stmt_cls[0..n0)`. NULL if mixed into multiple classes, a non-builtin,
    or extended. */
-static const char *rbself_module_host_indexed(const Compiler *c, NodeTable *nt, const int *mix, int nmix,
+static const char *rbself_module_host_indexed(Compiler *c, NodeTable *nt, const int *mix, int nmix,
                                               const int *stmt_cls, int n0, const char *mod) {
   const char *host = NULL;
   for (int q = 0; q < nmix; q++) {

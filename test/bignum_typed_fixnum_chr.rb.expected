@@ -20,5 +20,8 @@
 "bignum out of char range"
 "bignum out of char range"
 "bignum out of char range"
+"éĀ"
+#<Encoding:UTF-8>
+"qéĀ"
 "qAAq"
 "q"

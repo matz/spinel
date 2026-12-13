@@ -94,4 +94,11 @@ begin
 rescue RangeError => e
   p e.message
 end
+c = "".b
+c.concat("é", x + 175)
+p c, c.encoding
+r = ARGV.size > 0 ? :sym : "".b
+r << (x % 95 + 32)
+r.concat("é", x + 175)
+p r
 p s, b

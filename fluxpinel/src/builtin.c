@@ -637,6 +637,11 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       return 1;
     }
   }
+  if ((fx_is_string(r) || r.tag == SP_TAG_SYM) &&
+      (!strcmp(name, "start_with?") || !strcmp(name, "end_with?"))) {
+    *out = sp_box_bool(sp_poly_str_affix(r, name[0] == 's', argc, argv));
+    return 1;
+  }
   /* the logic operators of nil, true and false take one value */
   if (argc != 1 && (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL) && (!strcmp(name, "&") || !strcmp(name, "|") || !strcmp(name, "^")))
     fx_arity_error(argc, 1, 0, 0);
@@ -769,12 +774,6 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
     }
     if (fx_is_array(r) && !strcmp(name, "include?")) {
       *out = sp_box_bool(sp_PolyArray_include(sp_poly_to_poly_array(r), a));
-      return 1;
-    }
-    if (fx_is_string(r) && fx_is_string(a) &&
-        (!strcmp(name, "start_with?") || !strcmp(name, "end_with?"))) {
-      const char *s = sp_poly_recv_s(r, name), *x = sp_poly_recv_s(a, name);
-      *out = sp_box_bool(name[0] == 's' ? sp_str_start_with(s, x) : sp_str_end_with(s, x));
       return 1;
     }
     /* the String-separator form, as codegen emits it (codegen_call_recv.c) */
@@ -1086,7 +1085,7 @@ static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out) {
 static int fx_str_takes_to_str(const char *name) {
   static const char *const names[] = {
     "+", "<<", "concat", "prepend", "replace", "insert", "sub", "sub!", "gsub", "gsub!", "split", "scan",
-    "start_with?", "end_with?", "partition", "rpartition", "index", "rindex", "byteindex", "byterindex",
+    "partition", "rpartition", "index", "rindex", "byteindex", "byterindex",
     "include?", "delete", "delete!", "count", "squeeze", "squeeze!", "tr", "tr!", "tr_s", "tr_s!", "center",
     "ljust", "rjust", "casecmp", "casecmp?", "chomp", "chomp!", "delete_prefix", "delete_prefix!",
     "delete_suffix", "delete_suffix!", "unpack", "unpack1", NULL };
@@ -1102,9 +1101,8 @@ static sp_RbVal fx_to_str_arg(sp_RbVal v) {
   if (!m) return v;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  if (!fx_is_string(s))
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_str gives %s)", sp_poly_class_name(v),
-                                         sp_poly_class_name(v), sp_poly_class_name(s)));
+  SP_GC_ROOT_RBVAL(s);
+  if (!fx_is_string(s)) (void)sp_obj_to_str_answer(s, sp_poly_class_name(v));
   return s;
 }
 
@@ -1161,6 +1159,7 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
    and rindex read their argument and not the block. */
 static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
   static const char *const names[] = {
+    "start_with?", "end_with?",
     "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
     "to_a", "entries", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
     "downcase!", "capitalize!", "swapcase!", "casecmp", "casecmp?", "size", "length", NULL

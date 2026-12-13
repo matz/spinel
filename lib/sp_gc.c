@@ -95,6 +95,7 @@ sp_RbVal (*sp_obj_inspect_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found) = NULL;
 sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
+const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
 int (*sp_obj_conv_fn)(int cls_id, void *p, int which, sp_RbVal *out) = NULL;
 const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;

@@ -31,11 +31,9 @@ str_range/str_range#last/0	the row answers a String for an end of a Range of Sym
 str_range/str_range#max/0	the row answers a String for a Range of Symbols; CRuby answers the Symbol
 str_range/str_range#min/0	the row answers a String for a Range of Symbols; CRuby answers the Symbol
 string/string#concat/0	the row answers a new String; CRuby answers the receiver itself
-string/string#end_with?/1	bop_rows[] has no String#start_with? with one argument; the pair stays together
 string/string#gsub/2	the row leaves $~ as it is; CRuby sets it for a String pattern too
 string/string#prepend/0	the row answers a new String; CRuby answers the receiver itself
 string/string#sub/2	the row leaves $~ as it is; CRuby sets it for a String pattern too
 string/string#to_s/0	the row answers the receiver; an instance of a subclass of String answers a plain String
 string/string#to_str/0	the row answers a new String; CRuby answers the receiver itself
 symbol/symbol#[]/2	the row reads both arguments as Integers; CRuby takes a Regexp and a group too
-symbol/symbol#start_with?/1	the String argument of the row takes any boxed value (TypeError for a Regexp); CRuby matches a Regexp

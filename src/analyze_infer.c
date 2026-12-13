@@ -3062,7 +3062,9 @@ int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed) {
    the name itself, or the call is the builtin's own (builtin_only: a super's),
    and every ancestor is a user class whose whole method surface spinel knows
    -- not an exception, a native class, or a class whose superclass is a
-   builtin. */
+   builtin. A class's instance-method list (`instance_methods` and its
+   forms) also takes a class below an explicit `< BasicObject` whose chain
+   surely includes Kernel or surely lacks it (an_blank_slate_kernel). */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses || class_is_exc_subclass(c, cid)) return 0;
@@ -3074,14 +3076,25 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (c->classes[k].is_native_class) return 0;
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
-      /* (a class below BasicObject lists its chain and BasicObject's own
-         methods, refl_object_methods_vis; an instance of one has no
-         #methods to answer) */
+      /* (a class below BasicObject lists its chain, BasicObject's own
+         methods and Kernel's where it surely includes Kernel,
+         refl_object_methods_vis; an instance of one has no #methods to
+         answer, and one whose Kernel only the run time decides stays
+         refused) */
       if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
-          !(is_instance_method_list(name) && class_is_blank_slate(c, k))) return 0;
+          !(is_instance_method_list(name) && an_blank_slate_kernel(c, cid) >= 0)) return 0;
     }
   }
   return 1;
+}
+/* For class cid below an explicit `< BasicObject` (class_is_blank_slate): 1
+   where its chain surely includes Kernel, 0 where it surely lacks it (no
+   include that may run brings it in: cplan_class_kernel), -1 for one that
+   only the run time decides, and for any other class */
+int an_blank_slate_kernel(Compiler *c, int cid) {
+  if (!class_is_blank_slate(c, cid)) return -1;
+  if (elab_class_includes_kernel(c, cid)) return 1;
+  return cplan_class_kernel(c, cid) == KERN_LACKS ? 0 : -1;
 }
 
 /* The argument of obj.methods / public_methods / singleton_methods: 1 for
@@ -9365,8 +9378,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       !poly_recv_class_values(c, id))
     { *out = TY_POLY; return 1; }
   /* ...and its UnboundMethod (emit_boxed_class_instance_method), where the walk does not bound the receiver */
-  if (recv >= 0 && rt == TY_POLY && argc == 1 && is_instance_method_name(name) && method_sym_arg(c, id) &&
-      method_obj_target_mi(c, id) < 0 && !an_user_defines_method(c, name) && !poly_recv_class_values(c, id))
+  if (recv >= 0 && cplan_boxed_instance_name(c, id, name, rt, argc) && method_obj_target_mi(c, id) < 0)
     { *out = TY_POLY; return 1; }
   /* const_get(:K) with a literal name resolves to the constant's type (codegen
      emits cst_<K>); a literal name that does not resolve raises NameError at
@@ -10764,6 +10776,8 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
     if (sp_streq(name, "[]") && argc == 1 && comp_ntype(c, argv[0]) == TY_POLY &&
         cls_fact_may_hold_builtin(c, argv[0], CORE_RANGE))
       { *out = TY_POLY; return 1; }
+    /* a splat of a run-time length: a group's String for one key, an Array of groups for two */
+    if (sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) { *out = TY_POLY; return 1; }
     if (sp_streq(name, "[]") && argc == 1) { *out = TY_STRING; return 1; }
     if (sp_streq(name, "[]") && argc == 2) { *out = TY_POLY_ARRAY; return 1; }   /* md[start, length] (#2507) */
     if (sp_streq(name, "named_captures") && argc == 1) {
@@ -11331,6 +11345,15 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
    have their own arms), such as a Symbol, an Array, a Hash, a Range or one
    of the program's objects that is no Numeric, while no to_c is defined that
    Complex would call. It is CRuby's TypeError, or nil under exception: false. */
+/* A Kernel#Complex operand that is one of the program's objects and no
+   Numeric: the runtime converts a lone one through its #to_c and answers
+   "not a real" for one of two, so it goes boxed */
+int an_complex_operand_object(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int num = comp_builtin_class_named(c, "Numeric");
+  return !(num >= 0 && is_descendant(c, ty_object_class(t), num));
+}
+
 int an_complex_operand_no_number(Compiler *c, TyKind t) {
   if (ty_is_untyped(t) || ty_is_nil_or_void(t) || t == TY_BOOL || ty_is_numeric(t) || t == TY_STRING ||
       t == TY_COMPLEX || t == TY_RATIONAL)
@@ -11394,7 +11417,8 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
-  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0)) && sp_streq(name, "Complex")) return 1;
+  if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
+      sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;
   return (ty_is_int_or_float(a0)) && nullable_int_value(c, argv[0]);
 }

@@ -575,17 +575,18 @@ static sp_int fx_hook_to_int(int cls_id, void *p, int *ok) {
   return r;
 }
 
-/* to_str: the String that the method answers, boxed. *found says whether
-   the class has a to_str; an answer that is no String is nil, as the
-   switch of a compiled program answers (sp_obj_to_str_sw). */
+/* As in sp_obj_to_str_sw, a NULL receiver is a class probe. An actual
+   receiver can also have a singleton to_str. */
 static sp_RbVal fx_hook_to_str_u(int cls_id, void *p, int *found) {
   sp_RbVal v = sp_box_obj(p, cls_id);
-  FxMethod *m = fx_hook_method(v, "to_str");
+  FxMethod *m = p ? fx_find_method(fx_lookup_class(v), sp_sym_intern("to_str")) : fx_hook_method(v, "to_str");
   *found = m != NULL;
   if (!m) return sp_box_nil();
+  if (!p) return sp_box_bool(1);
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  return fx_is_string(s) ? s : sp_box_nil();
+  SP_GC_ROOT_RBVAL(s);
+  return sp_str_cmp_conv(s, v) ? s : sp_box_nil();
 }
 
 static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
@@ -655,6 +656,7 @@ static void fx_array_init(void) {
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
   sp_obj_to_path_fn = fx_hook_to_path;
+  sp_bm_desc_fn = fx_method_desc_hook;
 }
 
 #undef FX_IS

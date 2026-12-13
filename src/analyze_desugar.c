@@ -15471,6 +15471,40 @@ static int cow_reaches_mm(Compiler *c, int id, int recv, const char *attr, const
   }
   return 0;
 }
+/* Does a class below the receiver's (an object typed as its class, which may
+   hold an instance of one) answer `name` otherwise than the receiver's own
+   class: another method, a generated accessor where it has a method or none,
+   or an accessor of another class? The op-assign is then the two calls, which
+   dispatch on the class the object is, where the store went to the receiver
+   class's member (or raised NoMethodError for a subclass's accessor). */
+static int cow_half_differs_below(Compiler *c, int id, int recv, const char *name) {
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return 0;
+  int cid = ty_object_class(rt);
+  MethodLookup bl = { .def_class = -1, .kind = ML_NONE };
+  int bm = call_target(c, id, cid, name, 0, &bl);
+  /* (the class answers it: a method, a generated accessor of its chain, or
+     a Struct member, whose reader stands for its writer too) */
+  char wb[256];
+  int setter = setter_base_name(name, wb, sizeof wb), rec = 0;
+  for (int a = cid; a >= 0 && !rec; a = c->classes[a].parent) rec = c->classes[a].is_struct;
+  int base_answers = bm >= 0 || bl.kind != ML_NONE || call_attr_target(c, id, cid, name, CT_ATTR, NULL) ||
+                     (setter && (call_attr_target(c, id, cid, wb, CT_ATTR | CT_WRITER, NULL) ||
+                                 (rec && call_attr_target(c, id, cid, wb, CT_ATTR, NULL))));
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == cid || !is_descendant(c, k, cid)) continue;
+    MethodLookup kl = { .def_class = -1, .kind = ML_NONE };
+    int km = call_target(c, id, k, name, 0, &kl);
+    /* (a method of its own, defined off the class's chain; or an accessor
+       or method where the class has none. An accessor re-declared below one
+       the class has, also one made a method over a Struct member, keeps the
+       class's store) */
+    int own = km >= 0 && km != bm && !scope_of_accessor(&c->scopes[km]) && kl.def_class >= 0 && kl.def_class != cid &&
+              !is_descendant(c, cid, kl.def_class);
+    if (own || (!base_answers && (km >= 0 || kl.kind == ML_ATTR))) return 1;
+  }
+  return 0;
+}
 /* A receiver node an op-assign's lowering made (a read of its temp, a copy):
    the class facts are the original receiver's (desugar_missing_method_calls) */
 static void cow_fact_like(NodeTable *nt, int node, int recv) {
@@ -15505,6 +15539,12 @@ int desugar_call_op_write(Compiler *c, int settled) {
     if (rk == NK_NONE) continue;
     int simple = rk == NK_LocalVariableReadNode || rk == NK_SelfNode ||
                  rk == NK_InstanceVariableReadNode || rk == NK_ConstantReadNode;
+    /* defined?(w.n += 1) is "assignment": as the writer call it read
+       "method", also where a class defines `def n=`. Nothing runs under it,
+       so the op-assign stays as written. desugar_defined_method_call has
+       looked through any parentheses around it, so the defined? names it
+       as its value. */
+    if (defined_operand(nt, id)) continue;
     free(wname);
     wname = setter_name_of(attr);
     int has_def_writer = 0;
@@ -15513,6 +15553,9 @@ int desugar_call_op_write(Compiler *c, int settled) {
     free(aname);
     aname = name_dup(attr);
     int via_mm = cow_reaches_mm(c, id, recv, attr, wname);
+    if (!has_def_writer &&
+        (cow_half_differs_below(c, id, recv, attr) || cow_half_differs_below(c, id, recv, wname)))
+      has_def_writer = 1;
     if (via_mm) {
       /* (under defined? the op-assign stays as written: "assignment") */
       int under_defined = 0;
@@ -15543,10 +15586,6 @@ int desugar_call_op_write(Compiler *c, int settled) {
         if (c->classes[k].is_native_class && comp_native_method_find(c, k, attr, 0, 0) >= 0 &&
             comp_native_method_find(c, k, wname, 1, 0) >= 0) boxed_native = 1;
     if (!has_def_writer) {
-      /* defined?(w.n += 1) is "assignment": as the writer call it read "method".
-         desugar_defined_method_call has looked through any parentheses
-         around it, so the defined? names it as its value. */
-      if (defined_operand(nt, id)) continue;
       if (!boxed_native && !no_store && !is_pow_op(op)) {
         if (!parent) parent = an_parent_map(nt);
         if (!parent) continue;
@@ -15697,8 +15736,11 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
       int rm = nk >= 0 ? comp_native_method_find(c, nk, attr, 0, 0) : -1;
       int wm = nk >= 0 ? comp_native_method_find(c, nk, wname, 1, 0) : -1;
       native_pair = rm >= 0 && wm >= 0 && (c->native_methods[wm].share & NSH_KEEPS);
-      /* (or a class with a method_missing that misses a half: the two calls reach it) */
-      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname)) continue;
+      /* (or a class with a method_missing that misses a half: the two calls
+         reach it; or a class below that answers a half otherwise: the two
+         calls dispatch on the class the object is) */
+      if (!native_pair && !cow_reaches_mm(c, id, recv, attr, wname) &&
+          !cow_half_differs_below(c, id, recv, attr) && !cow_half_differs_below(c, id, recv, wname)) continue;
       if (!native_pair) {
         int under_defined = 0;
         NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_ref(nt, d, "value") == id) under_defined = 1;
@@ -28461,6 +28503,168 @@ int desugar_index_value_block_pass(Compiler *c) {
       nt_node_set_int(nt, id, "dyn_arm", 1);
       nt_node_set_str(nt, id, "dyn_name", nt_str(nt, call, "dyn_name"));
     }
+    nt_node_set_int(nt, id, "node_line", line);
+    nt_node_set_int(nt, id, "node_file", file);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = c->nscope[id];
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
+/* `recv.display(port)`: Object#display writes the receiver to the port, as
+   `port.write(recv)`, and answers nil. The emitters serve only the form
+   with no argument (written to the standard output), so the port form
+   raised NoMethodError on every receiver. It becomes
+   `(t = recv; port.write(t); nil)`, the receiver evaluated ahead of the
+   port as CRuby has it (self, a constant or a literal is read as it is).
+   With no port, display writes to $stdout: in a program that assigns
+   $stdout, `recv.display` becomes `(t = recv; $stdout.write(t); nil)`.
+   A receiver that may answer a display of the program's own keeps the
+   call as written (display_port_owners). */
+/* 0: the program defines no display; 1: only on classes, its own or a
+   builtin's reopening; 2: on Object, Kernel or the top level, or bound by
+   a name only the run time knows (define_method, alias_method, attr_*) */
+static int display_port_owners(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int own = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && !nt_int(nt, d, "node_bi", 0) && sp_streq(dn, "display")) { own = 1; break; }
+  }
+  if (!an_name_maker_free(c, "display", NB_NO_DEFS)) return 2;
+  if (!own) return 0;
+  if (call_target(c, id, -1, "display", CT_TOP, NULL) >= 0) return 2;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Object") || sp_streq(kn, "Kernel") || sp_streq(kn, "BasicObject")) &&
+        call_target(c, id, k, "display", 0, NULL) >= 0)
+      return 2;
+  }
+  return 1;
+}
+/* Does a builtin's reopening that a value of type rt is an instance of
+   (its class, or Numeric, Comparable or Enumerable above it) define
+   display? */
+static int display_port_builtin_owned(Compiler *c, int id, TyKind rt) {
+  const char *bn = builtin_class_of_type(rt);
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (!kn || !is_builtin_reopen(kn)) continue;
+    if (!(bn && sp_streq(kn, bn)) && !sp_streq(kn, "Numeric") && !sp_streq(kn, "Comparable") &&
+        !sp_streq(kn, "Enumerable") && bn)
+      continue;
+    if (call_target(c, id, k, "display", 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+/* `(t.is_a?(K1) || ...) ? t.display(port) : <write>`, for the classes K
+   with a display of their own (`t.display` where port is -1, the call
+   written with none); the port is evaluated in either arm, after the
+   receiver t. The kept call is marked, so this pass leaves it. -1 when
+   no owner is found or one has no name to test by. */
+static int display_port_split(Compiler *c, int id, int t, int port, int write) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_kind(nt, t) != NK_LocalVariableReadNode && nt_kind(nt, t) != NK_SelfNode) return -1;
+  int cond = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (call_target(c, id, k, "display", CT_OWN, NULL) < 0) continue;
+    if (!class_ruby_name(c, k)) return -1;
+    int kc = sus_class_const(c, k);
+    if (kc < 0) return -1;
+    int test = fwd_new_call(nt, nt_clone_subtree(nt, t), "is_a?", kc);
+    nt_mark_builtin_call(nt, test);
+    if (cond < 0) cond = test;
+    else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
+  }
+  if (cond < 0) return -1;
+  int kargs = -1;
+  if (port >= 0) {
+    kargs = nt_new_node(nt, "ArgumentsNode");
+    int kport = nt_clone_subtree(nt, port);
+    nt_node_set_arr(nt, kargs, "arguments", &kport, 1);
+  }
+  int keep = ast_call(nt, nt_clone_subtree(nt, t), "display", kargs);
+  nt_node_set_int(nt, keep, "display_kept", 1);
+  int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &keep, 1);
+  nt_node_set_arr(nt, es, "body", &write, 1);
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", cond);
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+int desugar_display_port(Compiler *c) {
+  static const char *const names[] = { "display", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, free_name = -1, stdout_assigned = -1;
+  int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_int(nt, id, "node_bi", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
+    if (recv < 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int argc = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    /* display with no port writes to $stdout: through it, once the program
+       can store another object there */
+    if (argc == 0 && stdout_assigned < 0) stdout_assigned = std_stream_assigned(c, "$stdout");
+    if (argc == 0 ? !stdout_assigned : argc != 1 || nt_is_nonpos_arg_kind(nt_kind(nt, av[0]))) continue;
+    if (free_name < 0) free_name = display_port_owners(c, id);
+    /* with a display of the program's own on classes only, a receiver
+       whose class (or a builtin's reopening above it) does not answer it
+       still takes Object's; with one on Object, Kernel or the top level (or
+       bound by name), every call stays */
+    if (free_name == 2) break;
+    int guard = 0;
+    if (nt_int(nt, id, "display_kept", 0)) continue;
+    if (free_name == 1) {
+      TyKind rt = infer_type(c, recv);
+      if (rt == TY_VOID) continue;
+      if (ty_is_untyped(rt)) {
+        /* a boxed receiver: the program's classes with a display of their
+           own run it, every other value takes Object's (display_port_split) */
+        if (display_port_builtin_owned(c, id, rt)) continue;
+        guard = 1;
+      }
+      else if (ty_is_object(rt)) {
+        int k = ty_object_class(rt);
+        if (k < 0 || k >= c->nclasses || call_answers(c, id, k, "display", 0, NULL)) continue;
+      }
+      else if (display_port_builtin_owned(c, id, rt)) continue;
+    }
+    int encl = c->nscope[id];
+    if (encl < 0 || encl >= c->nscopes) continue;
+    Scope *sc = &c->scopes[encl];
+    int base = nt->count;
+    int stmts[3], ns = 0;
+    if (!value_arg_pure(nt, recv)) {
+      char tn[64];
+      snprintf(tn, sizeof tn, "_spdr%s", comp_node_tag(c, id));
+      scope_local_intern(sc, tn);
+      stmts[ns++] = hwi_lwrite(nt, tn, recv, -1);
+      recv = hwi_lread(nt, tn);
+    }
+    int port = argc ? av[0] : ast_gvar_read(nt, "$stdout");
+    int wargs = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, wargs, "arguments", &recv, 1);
+    int write = ast_call(nt, port, "write", wargs);
+    if (guard) {
+      write = display_port_split(c, id, recv, argc ? port : -1, write);
+      if (write < 0) continue;
+    }
+    stmts[ns++] = write;
+    stmts[ns++] = nt_new_node(nt, "NilNode");
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    int body = ast_stmts(nt, stmts, ns);
+    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
     nt_node_set_int(nt, id, "node_line", line);
     nt_node_set_int(nt, id, "node_file", file);
     comp_grow_node_arrays(c);

@@ -1,0 +1,6 @@
+[:accept]
+"lit 1"
+"cat 2"
+{CAT: :visit_CAT, LIT: :visit_LIT}
+[:own]
+:own

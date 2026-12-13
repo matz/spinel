@@ -1,0 +1,27 @@
+false
+false
+1
+1
+1
+true
+true
+false
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Module: Mo"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Class: K"]
+[FrozenError, "can't modify frozen Module: Mo"]
+1
+1
+5
+4
+3
+9
+1
+3

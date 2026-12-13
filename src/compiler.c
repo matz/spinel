@@ -1561,8 +1561,15 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
     if (pr != VOR_EXPLORE) return (int)pr;
     int r = 0, ne = 0;
     const int *el = nt_arr(nt, recv, "elements", &ne);
-    for (int k = 0; k < ne && !r; k++)
-      r = nt_kind(nt, el[k]) != NK_SplatNode && vo_walk_node(w, el[k], depth + 1);
+    for (int k = 0; k < ne && !r; k++) {
+      if (nt_kind(nt, el[k]) != NK_SplatNode) { r = vo_walk_node(w, el[k], depth + 1); continue; }
+      /* `[*src]` holds src's elements */
+      int src = nt_ref(nt, el[k], "expression");
+      if (src < 0) continue;
+      TyKind et = ty_array_elem(comp_ntype(c, src));
+      r = (et != TY_INT && et != TY_NIL && et != TY_POLY && et != TY_UNKNOWN) ||
+          array_src_holds_non_int(w, c, src, depth + 1);
+    }
     return vo_pred_leave(vo_walk_memo(w), &fr, r);
   }
   if (rk == NK_LocalVariableReadNode) {
@@ -1571,7 +1578,10 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
     if (!vn || !sc) return 0;
     int si = (int)(sc - c->scopes);
     VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
+    /* keyed apart from the value walk's own entry for this local (sub 0):
+       `x = [x]` reads x as an element, and that read must still reach x's
+       other writes rather than meet this walk as a cycle */
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), (VoKey){ VOK_LOCAL, si, 1, vn }, depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
     int r = 0;
     for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0 && !r; wi = comp_lvw_next_sc(c, wi)) {
@@ -1597,8 +1607,18 @@ static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
     static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    return recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_non_int(w, c, recv, depth + 1)
-         ? VO_STOP_1 : VO_STOP_0;
+    if (recv < 0 || !nm || !str_in(nm, elem_rd)) return VO_STOP_0;
+    if (array_src_holds_non_int(w, c, recv, depth + 1)) return VO_STOP_1;
+    if (sp_streq(nm, "fetch")) {
+      /* a miss answers the default or the block's value */
+      int na = 0;
+      const int *args = nt_call_args(nt, node, &na);
+      if (na >= 2 && vo_walk_node(w, args[1], depth + 1)) return VO_STOP_1;
+      int blk = nt_ref(nt, node, "block");
+      int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+      if (body >= 0 && vo_walk_node(w, body, depth + 1)) return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   return VO_CONT;
 }
@@ -3604,6 +3624,11 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
     MethodLookup cmp = { .def_class = -1 };
     if (call_target(c, id, cid, "<=>", 0, &cmp) >= 0 && (ro < 0 || cmp.def_class != ro)) return 0;
   }
+  /* ...and so are String's, but not its == and eql?, which compare bytes */
+  if (c->classes[cid].ary_str && (is_cmp_op(n) || sp_streq(n, "between?") || sp_streq(n, "clamp"))) {
+    MethodLookup cmp = { .def_class = -1 };
+    if (call_target(c, id, cid, "<=>", 0, &cmp) >= 0 && (ro < 0 || cmp.def_class != ro)) return 0;
+  }
   return !is_arysub_object_name(n) && comp_arysub_builtin_name(c, id, cid, n);
 }
 /* Whether call `id` on a receiver of type rt, an Array subclass instance, is
@@ -4974,12 +4999,24 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
      its parent chain was walked at every call asked */
   int nd = 0, ans = 0;
   const int *ds = comp_descendants(c, class_id, &nd);
+  /* (a public generated writer answers its `name=` too: `c.karat = 5` read
+     as a value on a Coin whose Gold has attr_accessor :karat; a protected
+     or private one keeps the visibility-checked call; where the class
+     answers the name itself, a writer of its chain or a Struct member's,
+     the answer is the class's, not a subclass's) */
+  char wbase[256];
   /* (the candidate owner of "does a subclass answer name": it reads the chains of the program's classes, no call's) */
   mtab_enter(c);
+  int wr = setter_base_name(name, wbase, sizeof wbase) && !comp_writer_in_chain(c, class_id, wbase, NULL);
+  if (wr) {
+    MethodLookup own = { .def_class = -1, .kind = ML_NONE };
+    wr = call_target(c, -1, class_id, name, 0, &own) < 0 && own.kind == ML_NONE;
+  }
   for (int i = 0; i < nd && !ans; i++) {
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
-    ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL);
+    ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL) ||
+          (wr && comp_writer_in_chain(c, k, wbase, NULL) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC);
   }
   mtab_leave(c);
   return ans;

@@ -17249,7 +17249,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    sp_poly_blk_conv judges the answer), or a Regexp.try_convert argument
    through its #to_regexp (row 7, Compiler.uses_re_conv), or a Kernel#Rational
    argument through its #to_r (row 8), else its #to_int (row 0)
-   (Compiler.uses_rat_conv; sp_poly_kernel_rational judges the answer). */
+   (Compiler.uses_rat_conv; sp_poly_kernel_rational judges the answer), or a
+   lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv). */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -17260,12 +17261,13 @@ static const char *kconv_name(int w) {
     case 6: return "to_proc";
     case 7: return "to_regexp";
     case 8: return "to_r";
+    case 9: return "to_c";
     default: return NULL;
   }
 }
 static int kconv_row_wanted(Compiler *c, int w) {
   return w == 5 ? c->uses_kw_to_hash : w == 6 ? c->uses_blk_conv : w == 7 ? c->uses_re_conv :
-         w == 8 ? c->uses_rat_conv : (w < 4 && c->uses_kconv) || (w == 0 && c->uses_rat_conv);
+         w == 8 ? c->uses_rat_conv : w == 9 ? c->uses_c_conv : (w < 4 && c->uses_kconv) || (w == 0 && c->uses_rat_conv);
 }
 /* The receiver the Kernel#Integer / #Float bridge hands method `tmi` of
    class `callee`: boxed for a method that takes its self boxed (one a
@@ -17291,7 +17293,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
 }
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
-    for (int w = 0; w < 9; w++) {
+    for (int w = 0; w < 10; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       int tmi = -1;
       int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
@@ -17333,7 +17335,7 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
                    rn ? rn : c->classes[i].name);
       }
     }
-    for (int w = 5; w < 9; w++)
+    for (int w = 5; w < 10; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }
@@ -17973,7 +17975,7 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   emit_conv_bridge(c, b, "to_path", TY_STRING,
                    "static const char *sp_obj_to_path_sw(int cls_id, void *p)",
                    TY_STRING, "return NULL;");
-  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv) emit_kconv_bridge(c, b);
+  if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) emit_kconv_bridge(c, b);
   emit_obj_cls_name_rt(c, b);
   /* the switch is built aside: the walk's table, built with it, comes first */
   Buf sw = {0}, irows = {0};
@@ -21231,6 +21233,15 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
   else if (pt == TY_BOOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_BOOL", v); snprintf(arg, asz, "%s.v.b", v); }
   else if (pt == TY_CLASS) { snprintf(guard, gsz, "%s.tag == SP_TAG_CLASS", v); snprintf(arg, asz, "sp_unbox_class(%s)", v); }
+  /* a Time or Range parameter: the box of that builtin, unboxed as the
+     typed call reads it (a reopened operator whose operand is one) */
+  else if (pt == TY_TIME || pt == TY_RANGE) {
+    Buf ub; memset(&ub, 0, sizeof ub);
+    emit_unbox_text(c, pt, v, &ub);
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", v, v, pt == TY_TIME ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
+    snprintf(arg, asz, "%s", ub.p ? ub.p : "0");
+    free(ub.p);
+  }
   else if (pt == TY_MATCHDATA) {
     snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);
     snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_MatchData *)%s.v.p)", v, v);
@@ -21543,7 +21554,8 @@ static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, Cpla
   CplanCells eq_live;
   int eq_has = hook_op_scope(c, k, "==", 1, NULL) >= 0;
   int eq_guarded = eq_has && cplan_hook_live_cells(c, k, "==", 1, &eq_live);
-  if ((eq_has && !eq_guarded) || !class_is_comparable(c, k)) return -1;
+  /* (a String subclass keeps String#==, which compares bytes) */
+  if ((eq_has && !eq_guarded) || !class_is_comparable(c, k) || c->classes[k].ary_str) return -1;
   int cmp_defcls = -1;
   int cmp_mi = hook_op_scope(c, k, "<=>", 1, &cmp_defcls);
   if (cmp_mi < 0 || !c->scopes[cmp_mi].reachable || scope_is_shadowed(c, cmp_mi) ||
@@ -22373,6 +22385,8 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
   for (int k = 0; g_has_user_cmp && k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || ci->is_struct || ci->is_data || class_is_exc_subclass(c, k)) continue;
+    /* (a String subclass keeps String#==, which compares bytes) */
+    if (ci->ary_str) continue;
     if (!class_is_comparable(c, k) || class_default_cmp(c, k) == BDC_BUILTIN) continue;
     if (hook_op_scope(c, k, "==", 1, NULL) >= 0 || hook_op_scope(c, k, "<=>", 1, NULL) < 0 || !class_has_obj_cmp_arm(c, k)) continue;
     buf_printf(b, "    case %d: { sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0; }\n", k);
@@ -22700,7 +22714,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_int_fn = sp_obj_to_int_sw;\n");
     buf_puts(b, "  sp_obj_to_str_fn = sp_obj_to_str_sw;\n");
     buf_puts(b, "  sp_obj_to_path_fn = sp_obj_to_path_sw;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
   if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
@@ -27710,8 +27724,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     if (any) {
       for (int i = 0; i < c->nclasses; i++) {
         if (!class_is_exc_subclass(c, i)) continue;
-        if (c->classes[i].nincluded_mods == 0 && c->classes[i].nprepended_mods == 0 &&
-            c->classes[i].nincluded_mod_names == 0) continue;
+        const ClassInfo *xi = &c->classes[i];
+        int has_cmp = xi->cmp_inc_at || xi->cmp_prepended, has_enum = xi->enum_inc_at || xi->enum_prepended;
+        if (xi->nincluded_mods == 0 && xi->nprepended_mods == 0 && xi->nincluded_mod_names == 0 && !has_cmp && !has_enum) continue;
         const char *cn0 = class_ruby_name(c, i);
         if (!cn0) cn0 = c->classes[i].name;
         if (!cn0) continue;
@@ -27730,6 +27745,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
            string is what the match compares. */
         for (int m = 0; m < c->classes[i].nincluded_mod_names; m++)
           buf_printf(b, "\"%s\", ", c->classes[i].included_mod_names[m]);
+        /* Comparable and Enumerable, included or prepended */
+        if (has_cmp) buf_puts(b, "\"Comparable\", ");
+        if (has_enum) buf_puts(b, "\"Enumerable\", ");
         buf_puts(b, "0 };\n");
         buf_printf(b, "    if(!strcmp(cls,\"%s\"))return _m%d;\n", cn, i);
         if (c->classes[i].name && !sp_streq(cn, c->classes[i].name))
@@ -29721,7 +29739,7 @@ char *codegen_program(const NodeTable *nt) {
     buf_puts(&b, "static sp_int sp_obj_to_int_sw(int cls_id, void *p, int *ok) SP_COLD SP_NOINLINE;\n");
     buf_puts(&b, "static sp_RbVal sp_obj_to_str_sw(int cls_id, void *p, int *found) SP_COLD SP_NOINLINE;\n");
     buf_puts(&b, "static const char *sp_obj_to_path_sw(int cls_id, void *p) SP_COLD SP_NOINLINE;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv)
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv)
       buf_puts(&b, "static int sp_obj_conv_sw(int cls_id, void *p, int which, sp_RbVal *out) SP_COLD SP_NOINLINE;\n");
   }
   if (c->nclasses > 0) buf_puts(&b, "static const char *sp_obj_cls_name_rt(int cls_id) SP_COLD SP_NOINLINE;\n");

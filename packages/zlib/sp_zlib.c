@@ -1237,13 +1237,14 @@ static SP_INLINE void sp_zlib_deflate_body(sp_zlib_bw *w, const unsigned char *p
 }
 
 /* Emit `n` bytes at `p` as one or more RFC 1951 stored blocks (BTYPE 00, up
-   to 65535 bytes each), setting BFINAL on the last chunk when `final`. */
-static void sp_zlib_deflate_stored(sp_zlib_bw *w, const unsigned char *p, size_t n, int final) {
-  sp_zlib_out_reserve(w->o, n + 5 * (n / 65535 + 1) + 8);
+   to `max` bytes each, 65535 at most), setting BFINAL on the last chunk when
+   `final`. */
+static void sp_zlib_deflate_stored(sp_zlib_bw *w, const unsigned char *p, size_t n, int final, size_t max) {
+  sp_zlib_out_reserve(w->o, n + 5 * (n / max + 1) + 8);
   size_t off = 0;
   do {
     size_t chunk = n - off;
-    if (chunk > 65535) chunk = 65535;
+    if (chunk > max) chunk = max;
     int last = (off + chunk == n) ? final : 0;
     sp_zlib_bw_put(w, last ? 1 : 0, 1);   /* BFINAL */
     sp_zlib_bw_put(w, 0, 2);               /* BTYPE 00: stored */
@@ -1273,11 +1274,7 @@ static SP_NOINLINE void sp_zlib_deflate_small(sp_zlib_bw *w, const unsigned char
 /* `n` bytes at `p` as stored blocks when `level == 0`, or one fixed-Huffman
    block otherwise, BFINAL set when `final`. The bits of the block's end
    wait in `w`. */
-static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
-  if (level == 0) {
-    sp_zlib_deflate_stored(w, p, n, final);
-    return;
-  }
+static void sp_zlib_deflate_fixed_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
   sp_zlib_bw_put(w, final ? 1 : 0, 1);   /* BFINAL */
   sp_zlib_bw_put(w, 1, 2);               /* BTYPE 01: fixed Huffman */
   if (n < SP_Z_MIN_MATCH) {
@@ -1299,6 +1296,36 @@ static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, si
   else                sp_zlib_deflate_body(w, p, n, level, head, prev, SP_Z_HASH_BITS, SP_Z_RING - 1);
   free(head);
   free(prev);
+}
+
+/* A stored chunk of input fixed Huffman did not shrink: 16383 bytes, the
+   literals one zlib block holds at the default memLevel, so incompressible
+   input comes out in the blocks zlib writes for it. */
+#define SP_Z_STORED_CHUNK 16383
+
+/* `n` bytes at `p` as deflate blocks: fixed Huffman, or stored when that
+   would be shorter -- random or already compressed input grows by about an
+   eighth as fixed-Huffman literals, and by five bytes a chunk stored, which
+   is what zlib writes for it. The fixed encoding is written first and
+   rolled back when it lost: the bytes before it are untouched, and the bit
+   writer's pending bits are restored with it. */
+static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
+  if (level == 0) {
+    sp_zlib_deflate_stored(w, p, n, final, 65535);
+    return;
+  }
+  size_t len0 = w->o->len;
+  uint64_t buf0 = w->buf;
+  int cnt0 = w->cnt;
+  sp_zlib_deflate_fixed_into(w, p, n, level, final);
+  if (w->o->err) return;
+  size_t fixed_bits = (w->o->len - len0) * 8 + (size_t)w->cnt - (size_t)cnt0;
+  size_t stored_bits = (n + 5 * (n / SP_Z_STORED_CHUNK + 1)) * 8 + 7;
+  if (fixed_bits <= stored_bits) return;
+  w->o->len = len0;
+  w->buf = buf0;
+  w->cnt = cnt0;
+  sp_zlib_deflate_stored(w, p, n, final, SP_Z_STORED_CHUNK);
 }
 
 /* The output from `off` onwards as a length-set BINARY string on the GC heap,

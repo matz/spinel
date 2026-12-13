@@ -8,3 +8,5 @@ true
 [:receiver, :first, :second, :match, :receiver, :first, :second, :third]
 true
 true
+true
+"can't convert AffixDeclines to String (AffixDeclines#to_str gives NilClass)"

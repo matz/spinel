@@ -1965,6 +1965,26 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
   return r;
 }
 
+/* The eql? of an instance of a program's subclass of String, which the
+   runtime asks where it compares two String handles. */
+static sp_RbVal fx_hook_eql_user_u(sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  FxMethod *m = fx_find_method(fx_lookup_class(a), sp_sym_intern("eql?"));
+  if (!m) return sp_box_nil();
+  *handled = TRUE;
+  return fx_invoke(m, a, 1, &b);
+}
+
+static sp_RbVal fx_hook_eql_user(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  (void)op;
+  *handled = FALSE;
+  if (!fx_is_fx_object(a)) return sp_box_nil();
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_eql_user_u(a, b, handled));
+  return r;
+}
+
 /* The coerce protocol: `5 * obj` is `x, y = obj.coerce(5); x * y`. */
 static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(num);
@@ -1990,6 +2010,27 @@ static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bo
   sp_RbVal r;
   FX_HOOKED(r = fx_hook_coerce_u(op, num, obj, handled));
   return r;
+}
+
+/* Runtime readers such as sp_strface_b_box ask about a builtin ancestor.
+   The kernel's class table cannot interpret the walker's class ids. */
+static FX_ANC_FN int fx_hook_class_kind_of_name(int cls_id, const char *name) {
+  if (fx_kernel_cls(cls_id) && fx_kernel_hooks.class_kind_of_name)
+    return fx_kernel_hooks.class_kind_of_name(cls_id, name);
+  int found = 0;
+  FX_HOOKED({
+    const FxClass *k = fx_class_by_id(cls_id);
+    const FxClass *anc[128];
+    int n = k ? fx_ancestors(k, anc, 128) : 0;
+    /* A constant can be rebound to a module with the same name. Only
+       the builtin itself justifies a runtime reader using its layout. */
+    sp_int builtin = fx_builtin_id(name);
+    for (int i = 0; i < n; i++) {
+      if (anc[i] == k) continue;
+      if (builtin ? anc[i]->cls_id == builtin : !strcmp(anc[i]->name, name)) { found = 1; break; }
+    }
+  });
+  return found;
 }
 
 static int fx_hook_class_is_module(sp_Class c) {
@@ -2036,7 +2077,9 @@ static void fx_object_init(void) {
   sp_obj_to_s_fn = fx_hook_obj_to_s;
   sp_obj_inspect_fn = fx_hook_obj_inspect;
   sp_class_is_module_fn = fx_hook_class_is_module;
+  sp_class_kind_of_name_fn = fx_hook_class_kind_of_name;
   SP_INSTALL_HOOK(sp_user_binop_hook, fx_hook_binop);
+  SP_INSTALL_HOOK(sp_user_eql_hook, fx_hook_eql_user);
   /* the coerce hook has a library twin from spinel 268fb1885 on, which the
      runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */
 #ifdef FX_HOOK_LIB

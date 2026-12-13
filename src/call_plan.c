@@ -6079,8 +6079,14 @@ int cplan_target_writer_switch(Compiler *c, int tgt, int cid, const char *nm) {
   if (c->classes[cid].is_native_class || c->classes[cid].c_struct) return 0;
   if (cplan_overridden(c, cid, nm, 0)) return 1;
   char base[256];
-  /* (the writer the target makes on its receiver: the implied call of its row) */
-  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0) return 0;
+  /* (the writer the target makes on its receiver: the implied call of its
+     row; or, where the class's chain has no such writer, one only a class
+     below has: the switch's default raises the NoMethodError the class's
+     own raises. A writer the chain has that the call cannot take, a
+     private one, keeps its store.) */
+  if (!setter_base_name(nm, base, sizeof base)) return 0;
+  if (cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0 &&
+      call_attr_target(c, tgt, cid, base, CT_ATTR | CT_WRITER, NULL)) return 0;
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++)
@@ -12074,6 +12080,69 @@ static int cm_capture_class(Compiler *c, int id, const char **name) {
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
   return ci >= 0 && ci < c->nclasses ? ci : -1;
 }
+/* Is method mi a method of its class's singleton, as a Method of it names
+   its owner: a class method of the class's own, not a copy (a module's, an
+   inherited one specialized for the class, an extend's), unless taken as an
+   instance method (unbound; a module function is both) */
+static int method_owner_singleton(Compiler *c, int mi, int unbound) {
+  const Scope *m = &c->scopes[mi];
+  return m->is_cmethod && !m->origin_module_ci && !m->is_cmethod_copy && m->class_id >= 0 && !unbound;
+}
+
+/* Method#owner of method mi as node mn makes the Method (-1: none): the
+   class an alias was made in (method_obj_alias_owner), else for a
+   builtin's wrapper that reaches the program's def of the name instead (a
+   reopen's or a prepended module's, cplan_bam_reopen_target) that def's,
+   else what a builtin's or an accessor's wrapper stands for (bam_owner:
+   the builtin's class or module by name in *bname), else the module a
+   copy came from or mi's class; *sg 1 for that class's singleton */
+int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname) {
+  int h = mn >= 0 ? method_obj_alias_owner(c, mn, sg) : -1;
+  *bname = NULL;
+  if (h >= 0) { *sg = *sg && !unbound; return h; }
+  int rd = cplan_bam_reopen_target(c, mi);
+  if (rd >= 0) return cplan_method_owner(c, -1, rd, unbound, sg, bname);
+  const Scope *m = &c->scopes[mi];
+  *sg = 0;
+  if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
+  /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
+  if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
+  *sg = method_owner_singleton(c, mi, unbound);
+  return m->origin_module_ci ? m->origin_module_ci - 1 : m->class_id;
+}
+
+const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc) {
+  if (rt != TY_POLY || argc != 1 || !is_instance_method_name(name)) return NULL;
+  const char *sym = method_sym_arg(c, id);
+  return sym && !an_user_defines_method(c, name) && !poly_recv_class_values(c, id) ? sym : NULL;
+}
+
+int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
+  /* A kept block can run after a redefinition. Asking at its source
+     point would manufacture an entry for the wrong time. */
+  int site = id >= 0 && elab_in_kept_block(c, id) ? -1 : id;
+  return call_target(c, site, cls, sym, CT_CAPTURE, ml);
+}
+
+CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym) {
+  const ClassInfo *ki = &c->classes[cls];
+  if (is_builtin_reopen(ki->name) || ki->is_singleton_of) return (CplanInstanceArm){ .kind = CP_IM_SKIP };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = boxed_class_instance_method_target(c, id, cls, sym, &ml);
+  if (mi < 0 || comp_scope_is_private_helper(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_ABSENT };
+  if (ml.kind == ML_ENTRY) return (CplanInstanceArm){ .kind = CP_IM_ENTRY };
+  if (comp_scope_copied_away(c, mi)) return (CplanInstanceArm){ .kind = CP_IM_COPIED };
+  int pf = scope_proc_form_of(c, mi);
+  if (pf >= 0) mi = pf;
+  /* A copy from a mixin lives in the class's method table but its
+     UnboundMethod still belongs to the module. Only substitute the
+     run-time Class.new identity for a method owned by this class. */
+  int sg;
+  const char *builtin;
+  int own = ml.def_class == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
+  return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
+}
+
 /* The program class an instance_method capture id (or public_instance_method) asks of: its receiver's, a
    constant's or self's (bare, as a class body's or a class method's); -1 for any other */
 static int cplan_instance_capture_class(Compiler *c, int id) {
@@ -15330,15 +15399,54 @@ static int ver_cond_scope(Compiler *c, const Scope *s) {
 }
 /* Does a class's chain (its class side when sg) find, for a method of a
    conditional scope, such a scope, so that a list of its methods names a
-   method that may not exist yet? */
-static int ver_list_chain(Compiler *c, int k, int sg) {
-  for (int si = 1; si < c->nscopes; si++) {
-    const Scope *s = &c->scopes[si];
-    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s)) continue;
-    int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
-    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m])) return 1;
+   method that may not exist yet? For a list of the class's own methods
+   (own: `instance_methods(false)` and its kin), only a scope of the class
+   itself counts: Object's, a module's or a superclass's is none of its own,
+   and of those only one the list names by visibility (list, NULL: any). */
+static int ver_list_vis_named(const char *list, int vis) {
+  if (!list || sp_streq(list, "methods")) return 1;
+  if (sp_streq(list, "private_instance_methods") || sp_streq(list, "private_methods")) return vis == SP_VIS_PRIVATE;
+  if (sp_streq(list, "protected_instance_methods") || sp_streq(list, "protected_methods")) return vis == SP_VIS_PROTECTED;
+  if (sp_streq(list, "public_instance_methods") || sp_streq(list, "public_methods")) return vis == SP_VIS_PUBLIC;
+  return vis != SP_VIS_PRIVATE;   /* instance_methods: the public and the protected */
+}
+/* May a visibility call change method name's visibility after its def (`private :foo`, a
+   visibility call given what may name it): a list asked before such a call sees the def's own. */
+static int ver_vis_may_change(const NodeTable *nt, const char *name) {
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn || !(visibility_of_name(cn) > 0 || sp_streq(cn, "private_class_method") || sp_streq(cn, "public_class_method")))
+      continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, k, &ac);
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *an = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (ak == NK_DefNode) continue;   /* (`private def m`: the def's own visibility) */
+      if (!an || sp_streq(an, name)) return 1;
+    }
   }
   return 0;
+}
+static int ver_list_chain(Compiler *c, int k, int sg, const char *own) {
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    /* (a module's method an include copies into k, origin_module_ci, is the module's, not k's own) */
+    if (!s->is_cmethod != !sg || !ver_cond_scope(c, s) || (own && (s->class_id != k || s->origin_module_ci))) continue;
+    if (own && !sg && k >= 0 && !ver_vis_may_change(c->nt, s->name) &&
+        !ver_list_vis_named(own, comp_method_vis(&c->classes[k], s->name))) continue;
+    int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
+    if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m]) &&
+        (!own || (c->scopes[m].class_id == k && !c->scopes[m].origin_module_ci))) return 1;
+  }
+  return 0;
+}
+/* Is list call id given `false` alone, a list of the receiver's own
+   methods (`private_instance_methods(false)`)? */
+static int ver_list_own(const NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  return ac == 1 && nt_kind(nt, av[0]) == NK_FalseNode;
 }
 /* Does list-of-methods call id (is_method_presence_query, kind 3) list a
    method that may not exist yet: its receiver's chain finds a method of a
@@ -15352,6 +15460,7 @@ static int ver_list_held(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), sg = !is_instance_method_list(name);
+  const char *own = ver_list_own(nt, id) ? name : NULL;
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
   NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
   if (nt_is_const_ref_kind(rk)) {
@@ -15359,13 +15468,14 @@ static int ver_list_held(Compiler *c, int id) {
     /* a read a pass rewrote from a local has no place in the record: its
        name, as the list builtin resolves it */
     if (k < -1 && rk == NK_ConstantReadNode) k = const_node_class_index(c, r);
-    return k < 0 || ver_list_chain(c, k, sg);
+    return k < 0 || ver_list_chain(c, k, sg, own);
   }
   /* self in a class or module body is that class, as a constant naming
      it is (a list a body makes of the methods it has defined) */
-  const Scope *cs = r < 0 ? comp_scope_of(c, id) : NULL;
-  int body = r < 0 ? self_class_body(c, id) : -1;
-  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg);
+  int bare = r < 0 || rk == NK_SelfNode;   /* (`self.instance_methods(false)` there too) */
+  const Scope *cs = bare ? comp_scope_of(c, id) : NULL;
+  int body = bare ? self_class_body(c, id) : -1;
+  if (!(cs && cs->name) && body >= 0) return ver_list_chain(c, body, sg, own);
   TyKind rt = r >= 0 ? comp_ntype(c, r) : TY_UNKNOWN;
   if (rt == TY_CLASS) {
     for (int si = 1; si < c->nscopes; si++) {
@@ -15379,7 +15489,7 @@ static int ver_list_held(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++) {
     int a = k;
     while (a >= 0 && a != ty_object_class(rt)) a = c->classes[a].parent;
-    if (a >= 0 && ver_list_chain(c, k, 0)) return 1;
+    if (a >= 0 && ver_list_chain(c, k, 0, NULL)) return 1;
   }
   return 0;
 }
@@ -15499,7 +15609,8 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   int pq = is_method_presence_query(name);
   /* (not mms_rewrite's visibility check, which only words the error) */
   if (!nt_int(nt, id, "mm_vis_query", 0) && (nt_int(nt, id, "cond_def_reflect", 0) || (pq == 1 && ver_refl_named(c, id)) ||
-       ((pq == 2 ? c->nver_refl || c->ncond_lone_disp || (c->ncond_disp && ver_list_held(c, id)) : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name))) &&
+       ((pq == 2 ? (ver_list_own(nt, id) ? ver_list_held(c, id) : c->nver_refl || c->ncond_lone_disp || (c->ncond_disp && ver_list_held(c, id)))
+                 : pq == 3 && ver_list_held(c, id)) && !cplan_recv_own_member(c, id, name))) &&
       cplan_reachable(c, id))
     return "a method defined under a condition only the run time decides is not answered for by "
            "respond_to?, method_defined?, instance_methods and their kin (it would answer as if "
@@ -19200,9 +19311,15 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
       if (p2 == bcid) { anc = 1; break; }
     if (anc && (call_answers(c, id, k, name, 0, NULL))) {
       cpoly_family(&sp, &cap, PB_SUBDISPATCH);
-      break;
+      return cpoly_keep(c, sp);
     }
   }
+  /* (a `name=` a subclass's public generated writer answers, where the
+     class answers none: the re-entry asks comp_subclass_answers, which
+     counts that writer) */
+  char wb[256];
+  if (setter_base_name(name, wb, sizeof wb) && comp_subclass_answers(c, bcid, name))
+    cpoly_family(&sp, &cap, PB_SUBDISPATCH);
   return cpoly_keep(c, sp);
 }
 

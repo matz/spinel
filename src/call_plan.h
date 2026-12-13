@@ -2611,6 +2611,19 @@ int cplan_const_recv_class(Compiler *c, int id, int recv, int *core);
    (elab_self_at), asked in the plan's frame: a program class or module,
    -1 for main, below -1 for one it does not know */
 int cplan_self_class(Compiler *c, int id);
+/* The Ruby owner of a captured method, shared by the descriptor,
+   Method#owner and a class-value arm. A builtin is named in *bname. */
+int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const char **bname);
+/* A literal instance_method capture on a boxed class value outside
+   the bounded class-value walk. Pass the receiver type in the current
+   view. A statically resolved capture takes precedence. */
+const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyKind rt, int argc);
+/* Shared by capture and immediate bind_call. The latter also handles
+   attribute helpers and has its own policy for version entries. */
+int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml);
+typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
+typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
+CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
    instance method (ie_receiverless_self_class), or a receiver held as an object pointer (repr_of: RK_PTR); the
    class its type names where nothing inherits from it, else, with *read, the class read from the head of the object

@@ -2271,6 +2271,22 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     *out = TY_POLY;
     return 1;
   }
+  /* A boxed String split call with a block yields each piece and returns the
+     box it traversed (iter_boxed_str_block_arm), or the piece array when a
+     block argument is nil. */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "split") && argc <= 2 &&
+      nt_ref(nt, id, "block") >= 0 && !an_user_defines_or_reads(c, name)) {
+    int sb = nt_ref(nt, id, "block");
+    if (nt_kind(nt, sb) == NK_BlockNode) {
+      const char *sbp = block_param_name(c, sb, 0);
+      Scope *sbs = sbp ? comp_scope_of(c, sb) : NULL;
+      LocalVar *sbl = (sbs && sbp) ? scope_local(sbs, sbp) : NULL;
+      if (!an_read_only_inference() && sbl && !ty_is_string(sbl->type) && sbl->type != TY_POLY)
+        lv_set_type(sbl, sbl->type == TY_UNKNOWN ? TY_STRING : TY_POLY);
+    }
+    *out = TY_POLY;
+    return 1;
+  }
   /* poly.each_char { |c| } / each_line { |l| }: the block param is a String
      (one char, one line) and the call answers the receiver's string, as
      String#each_char answers self (#3402). */

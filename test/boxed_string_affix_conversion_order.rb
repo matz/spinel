@@ -43,3 +43,11 @@ events.clear
 p has_affix_suffix(boxed, events, match, skip), events, text.bytesize
 p has_affix_prefix(boxed, events, "no", [/\Ay/, 1].first, skip), events
 p boxed.start_with?(AffixSubclass.new("y")), boxed.end_with?(AffixSubclass.new("y"))
+
+# A strict conversion distinguishes a missing method from a nil result.
+class AffixDeclines
+  def to_str = nil
+end
+declines = [AffixDeclines.new, 1].first
+p boxed.start_with?("y", declines)
+p((boxed.end_with?(declines) rescue $!.message))

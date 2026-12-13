@@ -1897,6 +1897,7 @@ int an_proc_binding_poly_user(Compiler *c);
 /* obj.methods / public_methods / singleton_methods on an instance of `cid`
    fold to a static symbol list */
 int an_object_methods_listable(Compiler *c, int id, int cid, const char *name);
+int an_blank_slate_kernel(Compiler *c, int cid);   /* class cid below `< BasicObject`: 1 Kernel surely in its chain, 0 surely not, -1 neither or no such class */
 int an_ivar_reflection_spelled(Compiler *c);   /* a computed name may be an ivar reflection's: the program spells one */
 int an_object_methods_all_arg(Compiler *c, int cid, int argc, const int *argv);
 int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int argc, const int *argv);   /* a boxed receiver's list, per class it can hold */

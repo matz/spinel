@@ -6982,7 +6982,8 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   TyKind at = repr_as_ty(c, argv[0]);
   if (nt_kind(c->nt, argv[1]) != NK_KeywordHashNode || repr_of(c, id).kind != RK_BOXED ||
       !(at == TY_NIL || at == TY_POLY ||
-        ((at == TY_BOOL || an_complex_operand_no_number(c, at)) && sp_streq(klass, "Complex")) ||
+        ((at == TY_BOOL || an_complex_operand_no_number(c, at) || an_complex_operand_object(c, at)) &&
+         sp_streq(klass, "Complex")) ||
         (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
@@ -7004,6 +7005,10 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
   /* Complex: an operand it cannot take (a Symbol, an Array, ...) answers
      nil when the flag is false, and a String that does not parse is read
      softly, as a String operand of known type is */
+  /* Complex: a program object converts through its #to_c under protection,
+     a raise or an answer that is no Complex being nil (rb_protect) */
+  if (sp_streq(klass, "Complex"))
+    buf_printf(b, "else if (!_t%d.v.b && sp_poly_is_user_obj(_t%d)) _out = sp_poly_complex_soft_obj(_t%d);\n", te, tv, tv);
   if (sp_streq(klass, "Complex"))
     buf_printf(b, "else if (!_t%d.v.b && !sp_poly_complex_takes(_t%d)) _out = sp_box_nil();\n"
                   "else if (!_t%d.v.b && sp_rbval_is_string(_t%d)) {"
@@ -7201,8 +7206,10 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
        the runtime, whose TypeError names it as the lone argument and is
        "not a real" as one of two; the float construction read a Symbol as
        its id and refused an Array */
-    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0]))) re_poly = 1;
-    if (argc >= 2 && an_complex_operand_no_number(c, repr_as_ty(c, argv[1]))) im_poly = 1;
+    if (an_complex_operand_no_number(c, repr_as_ty(c, argv[0])) ||
+        an_complex_operand_object(c, repr_as_ty(c, argv[0]))) re_poly = 1;
+    if (argc >= 2 && (an_complex_operand_no_number(c, repr_as_ty(c, argv[1])) ||
+                      an_complex_operand_object(c, repr_as_ty(c, argv[1])))) im_poly = 1;
     if (re_poly || im_poly) {
       /* A boxed component carries its class at RUN time, and the flag says
          which components render as Float. Read off the static type it is
@@ -8358,31 +8365,15 @@ void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
   else emit_boxed(c, arg, b);
 }
 
-/* Evaluate the arguments before trying any candidate. Each conversion may
-   change the held receiver, so borrow its bytes after the conversion. */
+/* Hold the receiver and every argument before the runtime tries the first
+   candidate. The conversions themselves are conditional on earlier misses. */
 static void emit_poly_string_affix(Compiler *c, const char *name, int recv, const int *argv, int argc, Buf *b) {
-  int prefix = sp_streq(name, "start_with?");
-  const char *fn = prefix ? "sp_str_start_with" : "sp_str_end_with";
   buf_puts(b, "({ ");
   int tv = emit_rooted_arg_list(c, &recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
-  char subject[112];
-  snprintf(subject, sizeof subject, "_t%d.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)_t%d.v.i) : sp_rbval_string_bytes(_t%d)",
-           tv, tv, tv);
-  buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) ? (", tv, tv);
-  for (int j = 0; j < argc; j++) {
-    int a = first + j, t = ++g_tmp;
-    if (j) buf_puts(b, " || ");
-    if (prefix)
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX"
-                    " ? sp_re_start_with((mrb_regexp_pattern *)_t%d.v.p, %s) : ", a, a, a, subject);
-    buf_printf(b, "({ const char *_t%d = sp_strface_b_box(_t%d);"
-                  " if (!_t%d) _t%d = sp_poly_arg_str_chk(_t%d);"
-                  " SP_GC_ROOT_STR(_t%d); %s(%s, _t%d); })",
-               t, a, t, t, a, t, fn, subject, t);
-    if (prefix) buf_puts(b, ")");
-  }
-  buf_printf(b, ") : (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
+  buf_printf(b, "sp_poly_str_affix(_t%d, %d, %d, (sp_RbVal[]){", tv, sp_streq(name, "start_with?"), argc);
+  for (int j = 0; j < argc; j++) buf_printf(b, "%s_t%d", j ? ", " : "", first + j);
+  buf_puts(b, "}); })");
 }
 
 /* The index of a boxed pop(n), shift(n), delete_at(i) or insert(i, ...)
@@ -12393,8 +12384,9 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
       if (re_lit_index(c, argv[ai]) < 0 && atmp_ty[ai] != TY_REGEX) return -1;
       continue;
     }
+    /* a write payload takes any operand, as its #to_s */
+    if (sp_streq(spec, "text")) continue;
     TyKind aw = ffi_spec_to_ty(spec);
-    if (sp_streq(spec, "text")) aw = TY_STRING;
     if (aw == TY_UNKNOWN) return -1;
     if (!(atmp_ty[ai] == TY_POLY || atmp_ty[ai] == aw ||
           (aw == TY_FLOAT && atmp_ty[ai] == TY_INT)))
@@ -12455,6 +12447,12 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
          operand's #to_s, as the typed call's (emit_to_s_expr): unboxed as
          a String, an Integer's was read as a pointer */
       if (atmp_ty[ai] == TY_POLY && aw != ffi) buf_printf(cb, "sp_poly_to_s(%s)", tn);
+      /* (a typed operand other than a String: its #to_s, through its box) */
+      else if (aw != ffi && atmp_ty[ai] != TY_STRING) {
+        buf_puts(cb, "sp_poly_to_s(");
+        emit_boxed_text_h(c, atmp_ty[ai], atmp_h && atmp_h[ai], tn, cb);
+        buf_puts(cb, ")");
+      }
       /* a boxed operand in a String slot: its String, or CRuby's TypeError
          naming its class (unboxed as a String, an Integer was a pointer) */
       else if (atmp_ty[ai] == TY_POLY && aw == TY_STRING) buf_printf(cb, "sp_poly_arg_str_chk(%s)", tn);
@@ -16657,7 +16655,7 @@ static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, in
     const LrMixin *mx = elab_class_mixins(c, cur, &nm);
     for (int i = 0; i < nm; i++) {
       /* (a core module's id is negative; -1 is none) */
-      int m = mx[i].kind == LR_INCLUDE && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
+      int m = (mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
       if (m != -1) mixin_set_add(out, n, cap, m);
     }
     for (int m = 0; m < c->classes[cur].nincluded_mods; m++)
@@ -16845,19 +16843,24 @@ static void refl_note_core_public(void *ud, const char *m, int vis) {
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
+   Below an explicit `< BasicObject` the root is BasicObject's rows instead,
+   and Kernel's where the chain surely includes it (an_blank_slate_kernel).
    `singleton_only` stops at the singleton links (Object#singleton_methods). */
 static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int priv, int singleton_only,
                                     ReflNames *r) {
+  int bk = singleton_only ? -1 : an_blank_slate_kernel(c, cid);
   mtab_build_enter(c);
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (singleton_only && !c->classes[k].is_singleton_of) break;
     refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
   }
   if (singleton_only) { mtab_build_leave(c); return; }
-  /* A class below BasicObject (`class B < BasicObject`): BasicObject's own
-     methods, and the program's reopening of it, follow the chain, and no
-     Object or Kernel method is among them. */
-  if (class_is_blank_slate(c, cid)) {
+  /* A class below BasicObject (`class B < BasicObject`) whose Kernel only the
+     run time decides: BasicObject's own methods, and the program's reopening
+     of it, follow the chain, and no Object or Kernel method is among them.
+     (One whose chain surely has Kernel or surely lacks it, bk, takes the
+     rows below.) */
+  if (bk < 0 && class_is_blank_slate(c, cid)) {
     int bo = comp_core_class(c, CORE_BASIC_OBJECT), in_chain = 0;
     for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
       if (k == bo) in_chain = 1;
@@ -16874,9 +16877,11 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
   /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
      defs among them, which the chain does not reach) */
   if (priv || !pub) {
-    refl_note_top_defs(c, pub, prot, priv, r);
+    if (bk < 0) refl_note_top_defs(c, pub, prot, priv, r);
     static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
     for (int u = 0; roots[u] >= 0; u++) {
+      /* (a blank slate's chain reaches no Object, and Kernel only where it includes it) */
+      if (bk >= 0 && (roots[u] == CORE_OBJECT || (roots[u] == CORE_KERNEL && !bk))) continue;
       int k = comp_core_class(c, roots[u]);
       if (k >= 0) refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
     }
@@ -16889,6 +16894,17 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     core_own_methods_each("Enumerable", 10, refl_note_core_public, &x);
   if (class_is_comparable(c, cid))
     core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
+  if (bk >= 0) {
+    /* (the program's reopening of BasicObject, where the chain does not reach it) */
+    int bo = comp_core_class(c, CORE_BASIC_OBJECT), in_chain = 0;
+    for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
+      if (k == bo) in_chain = 1;
+    if (bo >= 0 && !in_chain && !(priv || !pub)) refl_own_instance_methods(c, bo, pub, prot, priv, 1, r);
+    core_own_methods_each("BasicObject", 11, refl_note_core_public, &x);
+    if (bk) core_own_methods_each("Kernel", 6, refl_note_core_public, &x);
+    mtab_build_leave(c);
+    return;
+  }
   for (int i = 0; respond_universal[i]; i++) refl_note_row(r, respond_universal[i], pub);
   if (priv) {
     const char *const *pv = object_private_method_names();
@@ -18394,7 +18410,7 @@ int class_includes_module(Compiler *c, int cid, int mod) {
     int n = 0;
     const LrMixin *mx = elab_class_mixins(c, cur, &n);
     for (int i = 0; i < n; i++)
-      if (mx[i].kind == LR_INCLUDE && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
     if (c->classes[cur].parent == cur) break;
   }
   return 0;
@@ -19131,7 +19147,7 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
    a second Queue row (SizedQueue's) and the native classes after them. The
    first POLY_ARITY_EVERY (String to TrueClass) and Object alone decide
    whether every class refuses the count (poly_arity_rows). */
-#define POLY_ARITY_BUILTINS 21
+#define POLY_ARITY_BUILTINS 22
 #define POLY_ARITY_EVERY 9
 #define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
@@ -19535,7 +19551,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
   static const char *const CLS[POLY_ARITY_BUILTINS] = {
     "String", "Integer", "Float", "Symbol", "Array", "Hash", "Range",
     "NilClass", "TrueClass", "Time", "Rational", "Complex", "Regexp", "MatchData",
-    "Enumerator", "Method", "Proc", "Queue", "Mutex", "File", "Object" };
+    "Enumerator", "Method", "Proc", "Queue", "Mutex", "File", "Module", "Object" };
   /* (a test reads the receiver's temp up to three times: the callers pass it thrice) */
   static const char *const TST[POLY_ARITY_BUILTINS] = {
     "sp_rbval_is_string(_t%d)",
@@ -19560,6 +19576,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX",
     "_t%d.tag == SP_TAG_OBJ && sp_poly_io_owns(_t%d) && !sp_poly_io_is_stat(_t%d)",
+    "_t%d.tag == SP_TAG_CLASS",
     "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0" };
   if (reopened_owns(c, id, "Object", name) || reopened_owns(c, id, "Kernel", name) ||
       reopened_owns(c, id, "Comparable", name) || reopened_owns(c, id, "Enumerable", name) ||
@@ -19580,6 +19597,10 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        type `x.send(:sync=)` boxed where the IO arm's answer is not. Beside
        a class that takes the count, they raise for their own range. */
     if (!partial && !is_obj && q >= POLY_ARITY_EVERY) continue;
+    /* Both class and module values take Module's instance_method
+       captures. Other singleton-side calls can have class-specific
+       counts and cannot use this shared tag test. */
+    if (sp_streq(CLS[q], "Module") && !is_instance_method_name(name)) continue;
     if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
@@ -24009,14 +24030,21 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
           int recv_run = recv >= 0 && !recv_stageable && !recv_evaluated;
           int rrt = recv_run ? ++g_tmp : -1;
           if (recv_run) recv_stageable = 1;
+          /* A receiver typed as a class with subclasses may hold an instance
+             of one, which CRuby's text names: the run time writes it from
+             the receiver as it is, as for a boxed receiver above (where the
+             arguments are staged, which stages the receiver with them) */
+          int dyn_text = ty_is_object(grt) && repr_dyn_cls(c, grt) && anon_ci < 0 && !recv_evaluated && gstage;
           if (sp_streq(dflt, "sp_box_nil()")) {
             buf_puts(b, "sp_raise_nomethod(");
-            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            if (dyn_text) emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
+            else emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_puts(b, ")");
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");
-            emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
+            if (dyn_text) emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
+            else emit_gate_msg(c, gm.p, recv, recv_run, rrt, recv_stageable, gstage, gac, gav, b);
             buf_printf(b, "), %s)", dflt);
           }
           free(gm.p);
@@ -29261,10 +29289,20 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
       free(rb.p);
       return 1;
     }
-    /* a def in a subclass overrides the reader for that subclass */
+    /* a def in a subclass overrides the reader for that subclass; where
+       the call answers a box, its default arm boxes the field with its nil
+       bit */
+    Buf ro; memset(&ro, 0, sizeof ro);
+    if (!rb_oint && oint_kind(rty) && ivi >= 0 && ivar_has_nilbit(c, dispatch_cid, ivi) && repr_as_ty(c, id) == TY_POLY) {
+      char pfx[64], bt[320];
+      snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
+      ivar_nilbit_test(c, dispatch_cid, ivi, pfx, bt, sizeof bt);
+      buf_printf(&ro, "((%s){ %s%siv_%s, %s != 0 })", oint_ctype(rty), g_self, g_self_deref, iv_c(rn), bt);
+    }
     if (!(rty != TY_UNKNOWN && sp_streq(g_self_deref, "->") &&
-          emit_reader_override_dispatch(c, id, dispatch_cid, name, g_self, rb.p, rty, rty_h, rb_oint, b)))
+          emit_reader_override_dispatch(c, id, dispatch_cid, name, g_self, ro.p ? ro.p : rb.p, rty, rty_h, ro.p ? 1 : rb_oint, b)))
       buf_puts(b, rb.p);
+    free(ro.p);
     free(rb.p);
     return 1;
   }

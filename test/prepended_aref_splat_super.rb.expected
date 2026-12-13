@@ -1,0 +1,11 @@
+[:array, 10]
+[:array, [20, 30]]
+[:array, [10, 20]]
+[:array, 20]
+[:hash, 2]
+[:hash, nil]
+[:match, "bc"]
+[:match, ["b", "c"]]
+[:match, "c"]
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)

@@ -6276,7 +6276,11 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
                   (arysub_box_id), as emit_boxed / emit_boxed_text do: with
                   the class id the poly empty?/length path treated it as a
                   plain user object and raised NoMethodError (#7449). */ \
-               else if (ty_is_object(lt)) { buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, ", t); \
+               /* (and one of a class with subclasses by the id it carries, \
+                  as emit_boxed_text boxes it: `(w || 1).tag` on a Gold \
+                  held as a Coin ran Coin's method) */ \
+               else if (ty_is_object(lt)) { buf_printf((TB), "sp_box_nullable_obj%s((void *)_t%d, ", \
+                                                       repr_dyn_cls(c, lt) ? "_dyn" : "", t); \
                                             arysub_box_id(c, lt, (TB)); buf_puts((TB), ")"); } \
                else if (ty_is_hash(lt) && hash_box_cls(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, hash_box_cls(lt)); \
                else if (ty_is_array(lt)) buf_printf((TB), "sp_box_nullable_obj((void *)_t%d, %s)", t, \
@@ -7118,6 +7122,23 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
+
+  /* a class-level variable write, where the program freezes a class: the
+     frozen check ahead of the write, which is emitted as it was */
+  { static int fz_skip = -1;
+    if (fz_skip != id) {
+      Buf g; memset(&g, 0, sizeof g);
+      if (emit_class_freeze_guard(c, id, &g)) {
+        int sv = fz_skip; fz_skip = id;
+        buf_printf(b, "({ %s", g.p);
+        emit_expr_node(c, id, b);
+        buf_puts(b, "; })");
+        fz_skip = sv;
+        free(g.p);
+        return;
+      }
+      free(g.p);
+    } }
 
   /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
   for (int i = g_n_argov - 1; i >= 0; i--)

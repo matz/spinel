@@ -6050,20 +6050,20 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
        has `<=>` and (for sort) the result lands in a modeled consumer. */
     if (!nested && sp_streq(name, "sort") && argc == 0 && nt_ref(nt, id, "block") < 0) {
       buf_puts(b, "sp_PtrArray_sort_obj("); emit_expr(c, recv, b);
-      buf_printf(b, ", %d)", ecls);
+      buf_printf(b, ", %d, %d)", ecls, repr_dyn_cls(c, ty_object(ecls)));
       return 1;
     }
     if (!nested && sp_streq(name, "sort!") && argc == 0 && nt_ref(nt, id, "block") < 0) {
       int tr = ++g_tmp;
       buf_printf(b, "({ sp_PtrArray *_t%d = ", tr); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_PtrArray_sort_obj_bang(_t%d, %d); _t%d; })", tr, ecls, tr);
+      buf_printf(b, "; sp_PtrArray_sort_obj_bang(_t%d, %d, %d); _t%d; })", tr, ecls, repr_dyn_cls(c, ty_object(ecls)), tr);
       return 1;
     }
     if (!nested && (is_minmax_query(name)) && argc == 0 &&
         nt_ref(nt, id, "block") < 0) {
       buf_printf(b, "((%s *)sp_PtrArray_minmax_obj(", ecn);
       emit_expr(c, recv, b);
-      buf_printf(b, ", %d, %d))", ecls, sp_streq(name, "max") ? 1 : 0);
+      buf_printf(b, ", %d, %d, %d))", ecls, repr_dyn_cls(c, ty_object(ecls)), sp_streq(name, "max") ? 1 : 0);
       return 1;
     }
     /* min or max with a comparator the loop does not lower (emit_minmax_cmp_expr:
@@ -14277,11 +14277,13 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         else buf_printf(&ovs, "_t%d", ovt);
         Buf ovr; memset(&ovr, 0, sizeof ovr);
         /* a field with a nil bit is read with it where the call's
-           consumer wants the oint, as below */
+           consumer wants the oint, as below, or the call answers a box
+           (its default arm boxes the nil) */
         int ovk = rdc >= 0 ? rdc : cid;
         char ovivn[300]; snprintf(ovivn, sizeof ovivn, "@%s", rn2);
         int oviv = comp_ivar_index(&c->classes[ovk], ovivn);
-        int ov_oint = oviv >= 0 && repr_opt_producer(c, id) && ivar_has_nilbit(c, ovk, oviv);
+        int ov_oint = oviv >= 0 && oint_kind(ovty) && (repr_opt_producer(c, id) || repr_as_ty(c, id) == TY_POLY) &&
+                      ivar_has_nilbit(c, ovk, oviv);
         if (ov_oint) {
           char objp[320], bit[400];
           snprintf(objp, sizeof objp, "(%s)->", ovs.p);
@@ -15068,6 +15070,20 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
       int t = ++g_tmp;
       buf_printf(b, "({ sp_Range _t%d = sp_range_ix(", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
       buf_printf(b, "; sp_MatchData_aref_range(%s, _t%d.first, _t%d.last, (int)_t%d.excl); })", r, t, t, t);
+    }
+    else if (sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && nt_ref(nt, argv[0], "expression") >= 0 &&
+             repr_of(c, id).kind == RK_BOXED) {
+      /* a splat of a run-time length (a super(*args) from a module prepended to MatchData): one key reads
+         a group, two a slice of them */
+      int tm = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "({ sp_MatchData *_t%d = %s; SP_GC_ROOT(_t%d); sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(",
+                 tm, r, tm, tk);
+      emit_boxed(c, nt_ref(nt, argv[0], "expression"), b);
+      buf_printf(b, ")); SP_GC_ROOT(_t%d); _t%d->len == 1 ? sp_MatchData_aref_poly_v(_t%d, _t%d->data[0])"
+                    " : _t%d->len == 2 ? sp_box_nullable_obj((void *)sp_MatchData_aref_len(_t%d, sp_poly_arg_int_chk(_t%d->data[0]),"
+                    " sp_poly_arg_int_chk(_t%d->data[1])), SP_BUILTIN_POLY_ARRAY)"
+                    " : (sp_raise_arity(_t%d->len, 1, 2, NULL), sp_box_nil()); })",
+                 tk, tk, tm, tk, tk, tm, tk, tk, tk);
     }
     else if (sp_streq(name, "[]") && argc == 1) {
       /* A Symbol/String key selects a named capture group; an Integer key is a
@@ -18670,6 +18686,23 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     emit_int_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
     { *out = 1; return 1; }
   }
+  /* a splat of a run-time length into `[]` of a boxed receiver (a super(*args) from a module prepended to a builtin
+     keeps it): the list is read once, and its length picks the element read or the slice */
+  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "[]") && argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
+      nt_ref(nt, id, "block") < 0) {
+    int ts = ++g_tmp, tk = ++g_tmp, sx = nt_ref(nt, argv[0], "expression");
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = ", ts, tk);
+    if (sx < 0) {
+      if (!emit_anon_rest_ref(c, argv[0], b)) buf_puts(b, "sp_PolyArray_new()");
+    }
+    else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, sx, b); buf_puts(b, "))"); }
+    buf_printf(b, "; SP_GC_ROOT(_t%d); _t%d->len == 1 ? sp_poly_index_poly(_t%d, _t%d->data[0])"
+                  " : _t%d->len == 2 ? sp_poly_slice(_t%d, sp_poly_arg_int_chk(_t%d->data[0]), sp_poly_arg_int_chk(_t%d->data[1]))"
+                  " : (sp_raise_arity(_t%d->len, 1, 2, NULL), sp_box_nil()); })",
+               tk, tk, ts, tk, tk, ts, tk, tk, tk);
+    { *out = 1; return 1; }
+  }
   if (recv >= 0 && rt == TY_POLY && sp_streq(name, "[]") && argc == 1) {
     /* An argument a length dispatch's arm reads from a boxed splat operand
        (splat_operand_read): the read is the Array the splat makes of the
@@ -19089,8 +19122,12 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
   else {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, arg, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
-               tn, tn, tn);
+    /* (a program with a #to_str converts an object name through it) */
+    if (prog_has_conv_method(c, arg, "to_str", TY_STRING))
+      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_name(_t%d)); })", tn, tn, tn);
+    else
+      buf_printf(b, "; _t%d.tag == SP_TAG_SYM ? (sp_sym)_t%d.v.i : sp_sym_intern(sp_poly_to_s(_t%d)); })",
+                 tn, tn, tn);
   }
 }
 
@@ -20199,10 +20236,10 @@ static void emit_poly_str_transform(Compiler *c, int recv, int argc, const int *
      later `x.rebind` argument) is held before the others run. */
   int alloc = subtree_may_allocate(c, recv) || operand_may_allocate(c, recv);
   for (int i = 0; i < argc; i++) alloc += subtree_may_allocate(c, argv[i]) || operand_may_allocate(c, argv[i]);
-  /* a boxed String argument's check can raise TypeError: the receiver's
-     NoMethodError is asked first, as CRuby asks it before the call */
+  /* a boxed argument's String or Integer check can raise TypeError: the
+     receiver's NoMethodError is asked first, as CRuby asks it before the call */
   for (int i = 0; i < argc; i++)
-    if (!(int_args & (1u << i)) && yield_site_type(c, argv[i]) == TY_POLY) alloc = 2;
+    if (yield_site_type(c, argv[i]) == TY_POLY) alloc = 2;
   int tr = -1, ta[2] = { -1, -1 }, views[2] = { -1, -1 }, mark = g_n_argov;
   /* chomp's separator takes nil, which strips nothing */
   int nil_ok = sp_streq(fn, "chomp_sep");

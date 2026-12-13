@@ -22728,10 +22728,23 @@ static int rbs_name_non_ascii(const char *name) {
     if (*p >= 0x80) return 1;
   return 0;
 }
+/* Can RBS spell the method name bare: an operator, or ASCII letters, digits
+   and underscores not led by a digit, with at most a closing `?`, `!` or
+   `=`? A define_method can name a method anything (`foo-bar`, `a b`). */
+static int rbs_name_bare(const char *name) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "**", "==", "!=", "===", "=~", "!~",
+    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~", "!", "[]", "[]=", "+@", "-@", "`", NULL };
+  for (int i = 0; ops[i]; i++) if (sp_streq(name, ops[i])) return 1;
+  const char *p = name;
+  if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p == '_')) return 0;
+  while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_') p++;
+  if (*p == '?' || *p == '!' || *p == '=') p++;
+  return !*p;
+}
 /* Append `def <name>` (`def self.<name>` for a singleton method), the name
    quoted when RBS cannot spell it bare. */
 static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
-  const char *q = rbs_name_non_ascii(name) ? "`" : "";
+  const char *q = rbs_name_bare(name) ? "" : "`";
   buf_printf(b, "def %s%s%s%s", cmeth ? "self." : "", q, name, q);
 }
 /* Is ty one of the ` | `-separated overloads in line? */

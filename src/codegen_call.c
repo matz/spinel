@@ -17177,7 +17177,7 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
 }
 
 /* The builtin default arm of a boxed list call (methods, public_methods,
-   private_methods, protected_methods, singleton_methods) beside a class of
+   private_methods, singleton_methods) beside a class of
    the program that defines the name itself, for a list the shared helper
    (sp_value_methods_poly, the whole list) does not make: one with a
    `false` or a run-time argument, or the singleton list. The receivers the

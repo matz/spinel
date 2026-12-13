@@ -27,3 +27,10 @@ p Exception.new.pick
 p RuntimeError.new.pick
 p ArgumentError.new("bad").describe
 p ArgumentError.new("detail").describe { |label| label.upcase }
+
+def describe_or_return
+  ArgumentError.new("detail").describe { |label| return label.size }
+  99
+end
+
+p describe_or_return

@@ -373,11 +373,17 @@ static int seed_int_box_gives_way(TyKind seed, TyKind val) {
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
    is dropped, and the slot re-derives from its writes. A box gives way only
-   on the settled types, as for a parameter's seed (param_seed_holds). */
+   on the settled types, as for a parameter's seed (param_seed_holds). An
+   `Integer` pin written a Bignum covers it, as a parameter's seed does
+   (param_seed_takes_bigint): the pin does not hold, so the write widens the
+   slot to the Bignum slot as it widens one with no seed, and the pin stays,
+   now on that slot. Held, the write was refused: no conversion keeps a
+   Bignum in the 64-bit slot. */
 int class_ivar_pin_holds(ClassInfo *ci, const char *name, TyKind vt) {
   if (!class_ivar_pinned(ci, name)) return 0;
   int iv = comp_ivar_index(ci, name);
   if (iv < 0) return 1;
+  if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
   if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
   if (!form && !g_seed_box_settled) { ci->ivar_box_held = 1; return 1; }

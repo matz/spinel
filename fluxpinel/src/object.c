@@ -1965,6 +1965,26 @@ static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *h
   return r;
 }
 
+/* The eql? of an instance of a program's subclass of String, which the
+   runtime asks where it compares two String handles. */
+static sp_RbVal fx_hook_eql_user_u(sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  FxMethod *m = fx_find_method(fx_lookup_class(a), sp_sym_intern("eql?"));
+  if (!m) return sp_box_nil();
+  *handled = TRUE;
+  return fx_invoke(m, a, 1, &b);
+}
+
+static sp_RbVal fx_hook_eql_user(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  (void)op;
+  *handled = FALSE;
+  if (!fx_is_fx_object(a)) return sp_box_nil();
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_eql_user_u(a, b, handled));
+  return r;
+}
+
 /* The coerce protocol: `5 * obj` is `x, y = obj.coerce(5); x * y`. */
 static sp_RbVal fx_hook_coerce_u(const char *op, sp_RbVal num, sp_RbVal obj, sp_bool *handled) {
   SP_GC_ROOT_RBVAL(num);
@@ -2059,6 +2079,7 @@ static void fx_object_init(void) {
   sp_class_is_module_fn = fx_hook_class_is_module;
   sp_class_kind_of_name_fn = fx_hook_class_kind_of_name;
   SP_INSTALL_HOOK(sp_user_binop_hook, fx_hook_binop);
+  SP_INSTALL_HOOK(sp_user_eql_hook, fx_hook_eql_user);
   /* the coerce hook has a library twin from spinel 268fb1885 on, which the
      runtime's arithmetic reads (FX_HOOK_LIB, Makefile) */
 #ifdef FX_HOOK_LIB

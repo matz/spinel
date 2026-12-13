@@ -282,6 +282,8 @@ int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name) {
     if (p[i].mi < 0 && p[i].rdcls < 0) continue;
     ClassInfo *ci = &c->classes[p[i].cls];
     if (ci->name && sp_streq(ci->name, cls)) return 1;
+    /* a guard class's reopening moved onto Object (desugar_builtin_reopen_methods) stands for the class's own */
+    if (p[i].cls == comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, name) && root_guard_admits(c, p[i].cls, name, cls)) return 1;
     if (comp_class_is_module(c, ci) && cplan_module_put_ahead(c, p[i].cls)) return 1;
   }
   return 0;
@@ -920,7 +922,10 @@ static int cplan_root_keeps_builtin(Compiler *c, int call, const char *cls, cons
    reach): for a name no ancestor of cls ahead of root owns, as CRuby's
    lookup reaches the reopening first. */
 static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
-  if (!cls || builtin_answers_ahead_of(cls, name, core_class_name(root))) return;
+  /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
+  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_marked(c, name) &&
+                  root_guard_admits(c, comp_core_class(c, root), name, cls);
+  if (!cls || (!guard_own && builtin_answers_ahead_of(cls, name, core_class_name(root)))) return;
   /* A call in a closure the record does not place has no place in the
      load: before the program's def it reaches the builtin's method, which
      only a name the builtin owns (Kernel's tap, frozen?) could tell apart,

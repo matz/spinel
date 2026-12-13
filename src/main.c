@@ -47,6 +47,11 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <spawn.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
 #include "timing.h"
 
 /* Native Windows builds its programs differently, over the lib/win32 shim,
@@ -374,6 +379,17 @@ static int cc_part_cmp(const void *a, const void *b) {
   return x - y;
 }
 
+/* Give the pages malloc keeps for freed memory back to the system. The
+   native step frees much and then waits on cc for most of the build, and
+   until this the process stays as large as it was. */
+static void cc_release_freed_memory(void) {
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#elif defined(__APPLE__)
+  malloc_zone_pressure_relief(NULL, 0);
+#endif
+}
+
 static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
                           const char *c_path, int jobs) {
   if (jobs > 64) jobs = 64;
@@ -405,6 +421,8 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   char hdr[4200];
   if (rc == 0 && c_split(pre, dir, nparts, parts, hdr, sizeof hdr) != nparts) rc = -1;
   sp_timing_end(tm_split, "cc_split", "");
+  /* the split's tables are freed; the parts compile for most of the build */
+  cc_release_freed_memory();
   double tm_cc = sp_timing_now();
   /* the parts through `jobs` slots, the biggest first */
   if (rc == 0) {
@@ -2069,6 +2087,9 @@ ready_to_link:;
     free(cmd.p);
     return cc_rc;
   }
+  /* The frontend's state is freed by now; give the pages malloc keeps for it
+     back to the system before cc runs beside this process. */
+  cc_release_freed_memory();
   double tm_ccall = sp_timing_now();
   cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");

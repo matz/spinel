@@ -77,7 +77,7 @@ enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FAC
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
-static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
+static struct { Compiler *c; int id; int kind; int saved; int val; NodeTypeView prior; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
@@ -245,6 +245,16 @@ static __attribute__((noreturn)) void view_too_deep(void) {
   exit(1);
 }
 
+/* The stack saves the previous view, never the inferred slot. Repr
+   and CallPlan caches still need the same invalidation on a change. */
+static NodeTypeView exchange_type_view(Compiler *c, int id, NodeTypeView next) {
+  NodeTypeView prev = c->ntype_view[id];
+  TyKind was = comp_ntype_settled(c, id);
+  c->ntype_view[id] = next;
+  if (was != comp_ntype_settled(c, id)) comp_touch_node(c, id);
+  return prev;
+}
+
 static int view_open(Compiler *c, int id, int kind, int v) {
   if (view_sp >= VIEW_MAX) {
     view_too_deep();
@@ -253,10 +263,9 @@ static int view_open(Compiler *c, int id, int kind, int v) {
   view_stack[tok].c = c;
   view_stack[tok].id = id;
   view_stack[tok].kind = kind;
-  view_stack[tok].saved = (int)c->ntype[id];
   view_stack[tok].val = v;
   unsigned long e0 = comp_ty_edits;
-  comp_set_ntype(c, id, (TyKind)v);
+  view_stack[tok].prior = exchange_type_view(c, id, (NodeTypeView){ (TyKind)v, 1 });
   comp_view_ty_edits += comp_ty_edits - e0;
   view_nodes++;
   return tok;
@@ -617,18 +626,15 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
 typedef struct {
   ArmBinding binding;
   ArmRead read;
-  TyKind saved[];
+  NodeTypeView saved[];
 } BindingView;
-
-static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
-  for (int i = 0; i < f->n; i++)
-    if (f->nodes[i] < c->node_cap) comp_set_ntype(c, f->nodes[i], types[i]);
-}
 
 static void binding_view_restore(Compiler *c, BindingView *v) {
   unsigned long e0 = comp_ty_edits;
   arm_bind_slots(&v->binding, 1);
-  arm_types(c, &v->read.fact, v->saved);
+  const ArmFact *f = &v->read.fact;
+  for (int i = f->n - 1; i >= 0; i--)
+    if (comp_node_in(c, f->nodes[i])) exchange_type_view(c, f->nodes[i], v->saved[i]);
   arm_read_release(&v->read);
   comp_view_ty_edits += comp_ty_edits - e0;
 }
@@ -641,8 +647,9 @@ static int binding_open(Compiler *c, int block, const ArmBinding *b, ArmRead rea
   BindingView *v = sp_xmalloc(sizeof *v + (size_t)f->n * sizeof *v->saved);
   *v = (BindingView){ *b, read };
   view_stack[tok].pre = v;
-  for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
-  arm_types(c, f, f->types);
+  for (int i = 0; i < f->n; i++)
+    if (comp_node_in(c, f->nodes[i]))
+      v->saved[i] = exchange_type_view(c, f->nodes[i], (NodeTypeView){ f->types[i], 1 });
   return tok;
 }
 
@@ -685,7 +692,7 @@ static void view_close(int tok) {
     return;
   }
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
-  /* A typed face continues to VK_TYPE to put the cached type back. */
+  /* A typed face continues to VK_TYPE to restore the previous view. */
   if (tok == view_face) {
     view_face = view_stack[tok].arm_saved.pd_skip;
     if (view_stack[tok].kind == VK_FACE) return;
@@ -703,7 +710,7 @@ static void view_close(int tok) {
     free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;
-    comp_set_ntype(view_stack[tok].c, view_stack[tok].id, (TyKind)view_stack[tok].saved);
+    exchange_type_view(view_stack[tok].c, view_stack[tok].id, view_stack[tok].prior);
     comp_view_ty_edits += comp_ty_edits - e0;
   } else if (view_stack[tok].kind == VK_NILNARROW) {
     unsigned long e0 = comp_ty_edits;

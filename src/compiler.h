@@ -1401,12 +1401,17 @@ enum { UC_NONE, UC_TOP, UC_INST, UC_CMETH, UC_SUPER, UC_SEND_BLIND, UC_IE,
                        stands for the union the call was typed over */
 typedef struct { int mi; short owner_ci; unsigned char via; } UCallInf;
 
+/* A temporary type can itself be TY_UNKNOWN. Its presence is separate
+   from its value so a nested arm can also hide a known outer type. */
+typedef struct { TyKind type; int active; } NodeTypeView;
+
 /* Hide the viewed node arrays from non-owners during ty-setter-check.
    The renames end with this header, so similarly named fields of other
    records are unaffected. compiler.c owns allocation/growth/free, and
    codegen_view.c owns temporary overrides. */
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)
 #define ntype sp_guarded_ntype
+#define ntype_view sp_guarded_ntype_view
 #define nilnarrow sp_guarded_nilnarrow
 #endif
 
@@ -1414,6 +1419,7 @@ typedef struct {
   const NodeTable *nt;
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
+  NodeTypeView *ntype_view;  /* [node_cap] innermost emission view, owned by codegen_view.c */
   int *norigin;     /* [node_cap] node id -> where its degraded type came from: the
                        child (or the slot's why.node, for a read) that carried the
                        poly in, itself when the poly was born here, -1 when the
@@ -3541,7 +3547,10 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
       digested);
     - for a stamp that tells when the type moved;
     - for a report of what the analysis concluded. */
-static inline TyKind comp_ntype_settled(const Compiler *c, int id) { return comp_node_in(c, id) ? c->ntype[id] : TY_UNKNOWN; }
+static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
+  if (!comp_node_in(c, id)) return TY_UNKNOWN;
+  return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
+}
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline TyKind comp_nilnarrow_of(const Compiler *c, int id) {
@@ -3587,10 +3596,13 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
 }
 
 static inline TyKind comp_set_ntype(Compiler *c, int id, TyKind t) {
+  /* An independent arm check can replay inference inside an outer
+     binding. Its snapshot and restore address the same visible slot. */
+  TyKind *slot = c->ntype_view[id].active ? &c->ntype_view[id].type : &((TyKind *)c->ntype)[id];
 #ifdef SP_EMIT_TRACE
-  if (c->ntype[id] != t) emit_trace_fact(c, id, 't', (int)c->ntype[id], (int)t);
+  if (*slot != t) emit_trace_fact(c, id, 't', (int)*slot, (int)t);
 #endif
-  if (c->ntype[id] != t) { ((TyKind *)c->ntype)[id] = t; comp_touch_node(c, id); }
+  if (*slot != t) { *slot = t; comp_touch_node(c, id); }
   return t;
 }
 static inline char comp_set_empty_arr_recv(Compiler *c, int id, char v) {
@@ -3634,19 +3646,6 @@ static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {
   return t;
 }
 
-/* Swap a node's cached type for the duration of one re-entered emission and
-   answer the old one, so the caller can restore it. `x&.pred?` is inferred
-   poly (its nil arm needs somewhere to live) while the value arm still
-   renders a C bool: the safe-navigation emitter puts the natural type back
-   while it emits that arm, because dispatches downstream read the cache to
-   type their own temps (#4070). */
-static inline TyKind comp_sn_retype(Compiler *c, int id, TyKind t) {
-  if (!comp_node_in(c, id)) return t;
-  TyKind old = c->ntype[id];
-  comp_set_ntype(c, id, t);
-  return old;
-}
-
 /* repr.c: the representation decisions the inline readers below defer to */
 int repr_value_obj(const Compiler *c, TyKind t);
 
@@ -3659,8 +3658,7 @@ static inline TyKind comp_ntype(const Compiler *c, int id) {
     TyKind yt;
     if (sp_yield_site_type_hook(c, id, &yt)) return yt;
   }
-  if (!comp_node_in(c, id)) return TY_UNKNOWN;
-  return c->ntype[id];
+  return comp_ntype_settled(c, id);
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
@@ -3722,6 +3720,7 @@ int scope_is_initialize(const Scope *s);
 
 #if defined(SP_TY_GUARD) && !defined(SP_NODE_FACT_OWNER)
 #undef ntype
+#undef ntype_view
 #undef nilnarrow
 #endif
 

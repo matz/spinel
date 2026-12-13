@@ -2088,6 +2088,18 @@ int comp_ivar_index(ClassInfo *ci, const char *name) {
   return name_idx_find(&ci->ivars_ix, ci->ivars, ci->nivars, name);
 }
 
+/* Resolve the backing slot with the same spelling in inference and emission. */
+int comp_attr_ivar_index(ClassInfo *ci, const char *base) {
+  char local[258];
+  size_t len = strlen(base);
+  char *ivar = len + 2 <= sizeof local ? local : sp_xmalloc(len + 2);
+  ivar[0] = '@';
+  memcpy(ivar + 1, base, len + 1);
+  int idx = comp_ivar_index(ci, ivar);
+  if (ivar != local) free(ivar);
+  return idx;
+}
+
 int comp_ivar_intern(ClassInfo *ci, const char *name, int side) {
   int idx = comp_ivar_index(ci, name);
   if (idx >= 0) {
@@ -4424,6 +4436,17 @@ int proc_parameters_lambda_mode(const NodeTable *nt, int argc, const int *argv) 
   if (vk == NK_IntegerNode || vk == NK_FloatNode || vk == NK_StringNode || vk == NK_SymbolNode) return 1;
   return -2;
 }
+
+/* Use the caller's scratch space for common names without limiting the
+   spelling that capture, table lookup and field access can resolve. */
+char *setter_base_of(const char *name, char *scratch, size_t cap) {
+  if (!name_is_plain_setter(name)) return NULL;
+  size_t len = strlen(name);
+  char *base = len <= cap ? scratch : sp_xmalloc(len);
+  memcpy(base, name, len - 1);
+  base[len - 1] = '\0';
+  return base;
+}
 /* The attribute a setter name writes: "x=" -> "x". 0 when the name is not a
    plain setter or does not fit. */
 int setter_base_name(const char *name, char *out, size_t cap) {
@@ -4457,18 +4480,19 @@ void comp_add_sg_writer(ClassInfo *ci, const char *name) {
   name_add(&ci->sg_writers, &ci->nsg_writers, &ci->csg_writers, name);
 }
 void comp_add_sg_decl(ClassInfo *ci, const char *base, int writer, int node) {
-  char nm[260];
-  if (snprintf(nm, sizeof nm, "%s%s", base, writer ? "=" : "") >= (int)sizeof nm) return;
+  char *setter = writer ? setter_name_of(base) : NULL;
+  const char *nm = writer ? setter : base;
   int n0 = ci->nsg_decl, cap0 = ci->csg_decl;
   name_add(&ci->sg_decl, &ci->nsg_decl, &ci->csg_decl, nm);
   if (ci->csg_decl != cap0 || !ci->sg_decl_node) {
     ci->sg_decl_node = sp_xrealloc(ci->sg_decl_node,
                                    sizeof(int) * (size_t)(ci->csg_decl > 0 ? ci->csg_decl : 1));
   }
-  if (ci->nsg_decl > n0) { ci->sg_decl_node[ci->nsg_decl - 1] = node; return; }
+  if (ci->nsg_decl > n0) ci->sg_decl_node[n0] = node;
   /* declared again: the latest declaration is the one in force */
-  for (int i = 0; i < ci->nsg_decl; i++)
+  else for (int i = 0; i < ci->nsg_decl; i++)
     if (sp_streq(ci->sg_decl[i], nm) && node > ci->sg_decl_node[i]) ci->sg_decl_node[i] = node;
+  free(setter);
 }
 void comp_add_sg_civ(ClassInfo *ci, const char *name) {
   if (name) name_add(&ci->sg_civ, &ci->nsg_civ, &ci->csg_civ, name);

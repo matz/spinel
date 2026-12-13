@@ -2984,6 +2984,7 @@ int        module_reopen_class(Compiler *c);
 int        reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own);   /* a reopening's copy of a Class or Module instance method, not its `def self.x` */   /* the `class Module` reopening, or -1 */
 int        class_reopen_own_cmethod(Compiler *c, int si);   /* scope si is either reopening's own copy of its method */
 int        module_const_class_cmethod(Compiler *c, int call, int ci, const char *name);   /* `Module.x`: Class's copy where both reopenings give x */
+int        comp_attr_ivar_index(ClassInfo *ci, const char *base);
 int        comp_ivar_index(ClassInfo *ci, const char *name);  /* -1 if none */
 /* The objects an ivar of a class can be held by (ClassInfo.ivar_side) */
 enum { IVS_INST = 1, IVS_CLASS = 2 };
@@ -3382,6 +3383,8 @@ int        vis_decl_class(Compiler *c, int id);   /* the class such a word acts 
 int        setter_base_name(const char *name, char *out, size_t cap);
 char      *name_dup(const char *name);
 char      *setter_name_of(const char *attr);
+/* NULL for a non-setter. Free the result if it differs from scratch. */
+char      *setter_base_of(const char *name, char *scratch, size_t cap);
 void       comp_add_undef(ClassInfo *ci, const char *name);
 void       comp_add_remove(ClassInfo *ci, const char *name);
 int        comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name);

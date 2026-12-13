@@ -4950,14 +4950,14 @@ static void ct_accessor_met(Compiler *c, int id, int cls, const char *name, Cpla
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n) {
   int cap = 8;
   CplanClassArm *r = sp_xmalloc(sizeof *r * (size_t)cap);
-  char base[256];
-  int wr = setter_base_name(sym, base, sizeof base), framed = mn >= 0 ? elab_plan_enter(c, mn) : 0;
+  char *base = setter_base_of(sym, NULL, 0);
+  int framed = mn >= 0 ? elab_plan_enter(c, mn) : 0;
   *n = 0;
   for (int k = 0; k < c->nclasses; k++) {
     /* (the accessor lists only narrow the classes asked, every class as the
        candidates are: no answer is read off them here) */
     mtab_enter(c);
-    int reader = comp_reader_in_chain(c, k, sym, NULL), writer = !reader && wr && comp_writer_in_chain(c, k, base, NULL), mi;
+    int reader = comp_reader_in_chain(c, k, sym, NULL), writer = !reader && base && comp_writer_in_chain(c, k, base, NULL), mi;
     mtab_leave(c);
     CplanClassArmKind kind = reader ? CP_CARM_READER : CP_CARM_WRITER;
     CplanAccessor acc = { -1, -1, -1 };
@@ -4979,6 +4979,7 @@ CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, in
     }
     r[(*n)++] = (CplanClassArm){ k, mi, kind };
   }
+  free(base);
   if (framed) elab_plan_leave(c);
   return r;
 }
@@ -4986,11 +4987,11 @@ CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, in
    writer's as `x=`; -1 for none) */
 static int ct_accessor_class(Compiler *c, int cls, const char *name) {
   int dc = -1;
-  char base[256];
+  char *base = setter_base_of(name, NULL, 0);
   mtab_enter(c);   /* (entry construction: the accessor lists' own answer) */
-  int found = setter_base_name(name, base, sizeof base) ? comp_writer_in_chain(c, cls, base, &dc)
-                                                         : comp_reader_in_chain(c, cls, name, &dc);
+  int found = base ? comp_writer_in_chain(c, cls, base, &dc) : comp_reader_in_chain(c, cls, name, &dc);
   mtab_leave(c);
+  free(base);
   return found ? dc : -1;
 }
 /* (the Struct or the Data on cls's superclass chain whose member `name`
@@ -9124,6 +9125,16 @@ int ct_main_target(Compiler *c, int id, const char *name) {
   if (p.region < 0 || elab_method_at(c, -1, name, 1, p, &d) != ELAB_YES) return -1;
   return call_target(c, id, -1, name, CT_TOP, NULL);
 }
+/* Both table lookup modes receive the setter spelling. Keep the
+   common short writer allocation-free without imposing a name limit. */
+static int ct_table_attr(Compiler *c, int cls, const char *name, unsigned flags, int *dc) {
+  char local[256];
+  char *base = (flags & CT_WRITER) ? setter_base_of(name, local, sizeof local) : NULL;
+  if (!base) return comp_reader_in_chain(c, cls, name, dc);
+  int found = comp_writer_in_chain(c, cls, base, dc);
+  if (base != local) free(base);
+  return found;
+}
 /* An attribute and an explicit method can both own one name. CRuby's
    attr_accessor defines an ordinary method, so a `def` at an equal-or-more-
    derived class replaces it: the more-derived definition wins, and a same-class
@@ -9133,10 +9144,8 @@ int ct_main_target(Compiler *c, int id, const char *name) {
    the method at all (#3907, #3909, #3910). Where the attribute wins, *attr is
    set, the scope is -1 and *def_class the class that declares it. */
 static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
-  char base[256];
-  int wr = (flags & CT_WRITER) && setter_base_name(name, base, sizeof base);
   int adc = -1, mdc = -1;
-  int has_attr = wr ? comp_writer_in_chain(c, cls, base, &adc) : comp_reader_in_chain(c, cls, name, &adc);
+  int has_attr = ct_table_attr(c, cls, name, flags, &adc);
   int mi = comp_method_in_chain(c, cls, name, &mdc);
   int attr_wins = has_attr;
   if (has_attr && mi >= 0) {
@@ -9169,9 +9178,8 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   if (flags & CT_CMETHOD) return comp_cmethod_in_chain(c, cls, name, def_class);
   if (flags & CT_CAPTURE) return comp_self_method_in_chain(c, cls, name, def_class);
   if (flags & CT_ATTR) {
-    char base[256];
-    int adc = -1, wr = (flags & CT_WRITER) && setter_base_name(name, base, sizeof base);
-    if (wr ? comp_writer_in_chain(c, cls, base, &adc) : comp_reader_in_chain(c, cls, name, &adc)) {
+    int adc = -1;
+    if (ct_table_attr(c, cls, name, flags, &adc)) {
       *attr = 1;
       if (def_class) *def_class = adc;
     }
@@ -9677,16 +9685,18 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
   MtOrigin unasked_from = MTO_AT;   /* (where an unasked answer comes from, --method-table-check) */
-  char setter[300];
+  char setter[300], *long_setter = NULL;
   /* (a writer's name is its attribute's base: the call is the setter) */
   if (flags & CT_WRITER) {
     /* (spelled by hand: snprintf here was a measurable share of the inference passes, asked at every attribute read) */
     size_t nl = strlen(name);
-    if (nl + 2 > sizeof setter) nl = sizeof setter - 2;
-    memcpy(setter, name, nl);
-    setter[nl] = '=';
-    setter[nl + 1] = 0;
-    name = setter;
+    if (nl + 2 > sizeof setter) name = long_setter = setter_name_of(name);
+    else {
+      memcpy(setter, name, nl);
+      setter[nl] = '=';
+      setter[nl + 1] = 0;
+      name = setter;
+    }
   }
   /* (a no-site ask of a reader the call sites share, made while a node's frame is open: its read stays that node's) */
   int open = !((flags & CT_SHARED) && id < 0 && mtab_framed(c));
@@ -9803,6 +9813,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (r >= 0) IMEMO_DEP_SCOPE(r);
   if (open) mtab_leave(c);
   if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, NTI_NONE, cls, flags, name, ml->why, unasked_from);
+  free(long_setter);
   return r;
 }
 /* See call_plan.h. */
@@ -9841,6 +9852,14 @@ static int pr_named_own(Compiler *c, int cls, const char *name, int mi) {
   for (int k = 0; k < n - 1; k++) if (to[k] >= 0 && c->scopes[to[k]].origin_module_ci == 0) return 1;
   return n == 0 || pr_guarded_own(c, cls, name);
 }
+/* Attribute tables store the base name, while presence and listing
+   ask about the complete method name. */
+static char *pr_writer_base(const char *name) {
+  if (!name_is_plain_setter(name)) return NULL;
+  char *base = name_dup(name);
+  base[strlen(name) - 1] = '\0';
+  return base;
+}
 /* Whether the final tables hold name on cls's side as a method of it: the
    method mi the table lookup found, an accessor or an alias; mi is the
    generated iterator of a Struct or a Data class (unless CT_REACH: what a
@@ -9848,20 +9867,18 @@ static int pr_named_own(Compiler *c, int cls, const char *name, int mi) {
    copy under CT_OWN, no method of the class's. Under CT_OWN the
    class's own entries: its defs, a prepend's renamed body, its aliases and
    the accessors it introduces. */
-static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, int mi) {
+static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, int mi, const char *base) {
   ClassInfo *k = &c->classes[cls];
-  char base[256];
   if (side & CT_CMETHOD) {
     if (mi >= 0 && !((side & CT_OWN) && pr_cmethod_copy(c, mi))) return 1;
     if ((side & CT_OWN) && elab_has_multi_own(c, cls, 1, name)) return 1;
     if (pr_alias(c, cls, side, name)) return 1;
-    if (name_is_plain_setter(name)) return setter_base_name(name, base, sizeof base) && comp_is_sg_writer(k, base) && (!(side & CT_OWN) || comp_sg_accessor_own(c, cls, name));
+    if (base) return comp_is_sg_writer(k, base) && (!(side & CT_OWN) || comp_sg_accessor_own(c, cls, name));
     return comp_is_sg_reader(k, name) && (!(side & CT_OWN) || comp_sg_accessor_own(c, cls, name));
   }
-  int wr = setter_base_name(name, base, sizeof base);
   if (!(side & CT_OWN))
     return (mi >= 0 && !method_hidden_from_reflection(c, cls, name) && ((side & CT_REACH) || !scope_is_struct_synth(c, mi))) || comp_reader_in_chain(c, cls, name, NULL) ||
-           (wr && comp_writer_in_chain(c, cls, base, NULL)) || pr_alias(c, cls, side, name);
+           (base && comp_writer_in_chain(c, cls, base, NULL)) || pr_alias(c, cls, side, name);
   /* (a guard entry the table answers by the name, ENTRY_TABLE, is the
      compiler's: the class's own is the body it hides, pr_guarded_own) */
   if (mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded)
@@ -9870,7 +9887,7 @@ static int pr_in_table(Compiler *c, int cls, unsigned side, const char *name, in
          elab_has_multi_own(c, cls, 0, name) ||
          pr_prep_body(c, cls, name) >= 0 ||
          (comp_is_reader(k, name) && pr_accessor_own(c, cls, name, 0, 0)) ||
-         (wr && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0)) || pr_alias(c, cls, side, name);
+         (base && comp_is_writer(k, base) && pr_accessor_own(c, cls, base, 1, 0)) || pr_alias(c, cls, side, name);
 }
 /* Does instance class cls answer name with no entry of its own, by what a mixin or a core class brings: the names of
    Enumerable once it includes the module and has the `each` it serves (the synthesized __enum_to_a marks any yielding
@@ -9902,9 +9919,11 @@ static int pr_undef(Compiler *c, int cls, unsigned side, const char *name) {
 static int pr_table(Compiler *c, int cls, unsigned side, const char *name, CplanPresence *out) {
   mtab_enter(c);
   int mi = ct_table(c, cls, name, side, NULL, NULL);
-  *out = (CplanPresence){ .table = pr_in_table(c, cls, side, name, mi), .vis = ct_vis(c, cls, name, side),
+  char *base = pr_writer_base(name);
+  *out = (CplanPresence){ .table = pr_in_table(c, cls, side, name, mi, base), .vis = ct_vis(c, cls, name, side),
                           .undef = pr_undef(c, cls, side, name), .implied = pr_implied(c, cls, side, name),
                           .sg_only = !(side & CT_CMETHOD) && cls >= 0 && comp_name_is_sg_alias_only(c, cls, name) };
+  free(base);
   mtab_leave(c);
   return mi;
 }
@@ -10111,9 +10130,9 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
     ClassInfo *cl = &c->classes[p];
     for (int r = 0; r < cl->nreaders; r++) fn(ud, cl->readers[r]);
     for (int w = 0; w < cl->nwriters; w++) {
-      char wn[256];
-      snprintf(wn, sizeof wn, "%s=", cl->writers[w]);
+      char *wn = setter_name_of(cl->writers[w]);
       fn(ud, wn);
+      free(wn);
     }
     for (int a = 0; a < cl->naliases; a++) {
       mtab_enter(c);
@@ -10144,12 +10163,12 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
     if (!shadowed) fn(ud, rc->readers[i]);
   }
   for (int i = 0; i < rc->nwriters; i++) {
-    char nm[260];
-    if (snprintf(nm, sizeof nm, "%s=", rc->writers[i]) >= (int)sizeof nm) continue;
+    char *nm = setter_name_of(rc->writers[i]);
     mtab_enter(c);
     int shadowed = call_target(c, -1, cls, nm, CT_OWN, NULL) >= 0;
     mtab_leave(c);
     if (!shadowed) fn(ud, nm);
+    free(nm);
   }
 }
 
@@ -10239,8 +10258,9 @@ static void list_instance_candidates(Compiler *c, int ci, unsigned side, CplanCa
   for (int i = 0; i < k->nreaders; i++)
     if (pr_accessor_own(c, ci, k->readers[i], 0, 1)) list_ask(c, ci, side, k->readers[i], fn, ud);
   for (int i = 0; i < k->nwriters; i++) {
-    char wn[256]; snprintf(wn, sizeof wn, "%s=", k->writers[i]);
+    char *wn = setter_name_of(k->writers[i]);
     if (pr_accessor_own(c, ci, k->writers[i], 1, 1)) list_ask(c, ci, side, wn, fn, ud);
+    free(wn);
   }
   const char *mn;
   for (int it = 0; (mn = elab_multi_own_name(c, ci, 0, &it)); )
@@ -10262,8 +10282,9 @@ static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCa
       if (kc->alias_new[i]) list_ask(c, cls, side, kc->alias_new[i], fn, ud);
     for (int i = 0; i < kc->nsg_readers; i++) list_ask(c, cls, side, kc->sg_readers[i], fn, ud);
     for (int i = 0; i < kc->nsg_writers; i++) {
-      char wn[256]; snprintf(wn, sizeof wn, "%s=", kc->sg_writers[i]);
+      char *wn = setter_name_of(kc->sg_writers[i]);
       list_ask(c, cls, side, wn, fn, ud);
+      free(wn);
     }
     const char *mn;
     for (int it = 0; (mn = elab_multi_own_name(c, k, 1, &it)); )
@@ -10301,11 +10322,10 @@ static int module_own_vis(Compiler *c, int ci, int si, const char *m) {
    visibility it gives, -1 for a def (the caller reads the def's). */
 static int module_carries(Compiler *c, int m, const char *nm) {
   ClassInfo *kc = &c->classes[m];
-  char base[256];
-  if (setter_base_name(nm, base, sizeof base)) {
-    if (comp_is_writer(kc, base)) return 1;
-  }
-  else if (comp_is_reader(kc, nm)) return 1;
+  char *base = pr_writer_base(nm);
+  int found = base ? comp_is_writer(kc, base) : comp_is_reader(kc, nm);
+  free(base);
+  if (found) return 1;
   for (int i = 0; i < kc->naliases; i++) if (kc->alias_new[i] && sp_streq(kc->alias_new[i], nm)) return 1;
   return 0;
 }
@@ -23858,7 +23878,7 @@ typedef struct { int guard, cls, sg, mi, ar; const char *name; int from, face; }
    from: the copies' entry's VerEntry.from where mi is a module's versioned
    copy (mixin_copies_module), 0 where it is none, -1 until asked
    (ver_pre_needed). */
-typedef struct { int cls; unsigned flags; const char *name; int n; int ok, mi, sg, ar, from; } VerPre;
+typedef struct { int cls; unsigned flags; char *name; int n; int ok, mi, sg, ar, from; } VerPre;
 /* The survey's state for one build (ver_entries_build): the entries the
    calls need, an open addressing table over them to tell the asks that
    repeat one (ix holds an index into v, -1 free), and the asks' memo
@@ -23997,7 +24017,9 @@ static VerPre *ver_pre(Compiler *c, VerNeeds *o, int id, const char *nm, int k, 
     VerPre *w = &o->pre[at];
     if (w->cls == k && w->flags == flags && w->n == n && sp_streq(w->name, nm)) return w;
   }
-  VerPre p = { k, flags, nm, n, 0, -1, 0, 0, -1 };
+  /* Chain walks can pass a temporary setter name. Keep the key and
+     any resulting VerNeed valid until the survey builds its entries. */
+  VerPre p = { k, flags, name_dup(nm), n, 0, -1, 0, 0, -1 };
   unsigned fl = flags;
   int nv = elab_chain_versions(c, k, (flags & CT_CMETHOD) != 0, nm, vs, VER_MAX_ARMS);
   /* (or one, for a call its face entry may close: ct_face_for) */
@@ -24051,6 +24073,7 @@ static void ver_need(Compiler *c, int id, const char *nm, int k, unsigned flags,
      copy has its guard entries: ver_entries_build) */
   if (!(flags & CT_TOP)) {
     VerPre *p = ver_pre(c, arg, id, nm, k, flags);
+    nm = p->name;
     face = p->ok ? ct_call_face(c, id, k, p->sg, nm, flags, 0) : VF_NONE;
     asked = p->ok && !ver_pre_needed(c, arg, p, face);
     mi = p->mi; sg = p->sg; ar = p->ar;
@@ -24699,6 +24722,7 @@ void ver_entries_build(Compiler *c) {
     int super = o.v[i].guard == VER_ENTRY_GUARD && o.v[i].from;
     ver_entry_add(c, e >= 0 && !super ? c->scopes[e].name : o.v[i].name, (struct VerEntry){ NULL, o.v[i].guard, o.v[i].cls, o.v[i].sg, o.v[i].ar, e, .finds = finds, .from = o.v[i].from, .behind = behind + 1, .face = o.v[i].face });
   }
+  for (unsigned i = 0; i < o.nbpre; i++) free(o.pre[i].name);
   free(o.v); free(o.ix); free(o.pre); free(o.ga);
   ver_vcall_twins(c);
   ver_entries_index(c);

@@ -7801,10 +7801,12 @@ static int lr_wrapped_vis(ElabRec *x, int call, int cls, int sg, int node, int b
   if (is_attr_decl_reader(nm) || is_attr_decl_writer(nm)) {
     for (int i = 0; i < ac; i++) {
       const char *a = vis_arg_name(nt, av[i]);
-      char w[256];
       if (is_attr_decl_reader(nm)) lr_method(x, cls, sg, a, node, LR_VIS, bvis, may, NULL);
-      if (a && is_attr_decl_writer(nm) && snprintf(w, sizeof w, "%s=", a) < (int)sizeof w)
+      if (a && is_attr_decl_writer(nm)) {
+        char *w = setter_name_of(a);
         lr_method(x, cls, sg, w, node, LR_VIS, bvis, may, NULL);
+        free(w);
+      }
     }
     return 1;
   }
@@ -8210,9 +8212,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       }
     else if (attr_r || attr_w) {
       if (attr_r) lr_method(x, cls, sg, an_, node, LR_READER, st, may, NULL);
-      char w[256];
-      if (an_ && attr_w && snprintf(w, sizeof w, "%s=", an_) < (int)sizeof w)
+      if (an_ && attr_w) {
+        char *w = setter_name_of(an_);
         lr_method(x, cls, sg, w, node, LR_WRITER, st, may, NULL);
+        free(w);
+      }
     }
     else if (mix) {
       LrClass *k = lr_class(x->r, cls);
@@ -24874,12 +24878,13 @@ static void lr_check_name(Compiler *c, ClassInfo *k, int cls, int sg, const char
                                "the record's surface: aliases",
                                "the record's surface: visibility" };
   int now[LR_SF_N] = { 0 }, rec[LR_SF_N] = { 0 }, nl = (int)strlen(name), w = nl > 1 && name[nl - 1] == '=';
-  char base[256];
-  snprintf(base, sizeof base, "%.*s", w ? nl - 1 : nl, name);
   if (cls >= 0) {
+    char *base = w ? name_dup(name) : NULL;
+    if (w) base[nl - 1] = '\0';
     now[LR_SF_READER] = !w && (sg ? comp_is_sg_reader(k, name) : comp_is_own_reader(k, name));
     now[LR_SF_WRITER] = w && (sg ? comp_is_sg_writer(k, base)
                                  : comp_is_writer(k, base) && !(k->is_struct && comp_is_reader(k, base) && !comp_is_own_reader(k, base)));
+    free(base);
     now[LR_SF_UNDEF] = !sg && lr_table_has(k->undefs, NULL, k->nundefs, name);
     int mf = 0;   /* a module_function copy: the table keeps its instance side's privacy as the Scope's flag */
     for (int i = 0; i < c->nscopes && !mf; i++)

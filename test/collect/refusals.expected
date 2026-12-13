@@ -2914,6 +2914,18 @@ spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_private_instance_methods.rb [promote] rc=1
 spinel: test/reject/runtime_condition_def_private_instance_methods.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_private_list_top_level_boxed.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_private_list_top_level_boxed.rb:9: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_private_list_top_level_boxed.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_private_list_top_level_boxed.rb:9: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_private_list_top_level_object.rb [default] rc=1
+spinel: test/reject/runtime_condition_def_private_list_top_level_object.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/runtime_condition_def_private_list_top_level_object.rb [promote] rc=1
+spinel: test/reject/runtime_condition_def_private_list_top_level_object.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/runtime_condition_def_private_methods.rb [default] rc=1
 spinel: test/reject/runtime_condition_def_private_methods.rb:7: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
 spinel: 1 refusal, nothing written

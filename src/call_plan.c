@@ -15330,11 +15330,14 @@ static int ver_cond_scope(Compiler *c, const Scope *s) {
 }
 /* Does a class's chain (its class side when sg) find, for a method of a
    conditional scope, such a scope, so that a list of its methods names a
-   method that may not exist yet? */
+   method that may not exist yet? A conditional def at the top level is
+   Object's private method, which every object's chain holds (its
+   private_methods list it) though no class's lookup finds it. */
 static int ver_list_chain(Compiler *c, int k, int sg) {
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (!s->is_cmethod != !sg || !ver_cond_scope(c, s)) continue;
+    if (!sg && s->class_id < 0) return 1;
     int m = call_target(c, -1, k, comp_scope_user_name(s), sg ? CT_CMETHOD : 0, NULL);
     if (m >= 0 && m < c->nscopes && ver_cond_scope(c, &c->scopes[m])) return 1;
   }

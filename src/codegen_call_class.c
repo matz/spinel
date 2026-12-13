@@ -5262,28 +5262,6 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* An exception class whose own class methods a pick by name may call: a
-   reopened builtin one, or a program one some reached code can hold (a
-   class no reached code names, and none descends from, has no class
-   methods compiled, and no exception of it is raised). */
-static int exc_cls_pick_class(Compiler *c, int k) {
-  if (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)) return 0;
-  return class_is_exc_reopen(c, k) || is_builtin_reopen(c->classes[k].name) || cplan_class_value_possible(c, k);
-}
-/* How many such exception classes define class method `name` themselves,
-   with no parameter; with str_only, 0 unless each of them answers a String. */
-static int exc_cls_name_definers(Compiler *c, int id, const char *name, int str_only) {
-  int n = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    MethodLookup ml = { .def_class = -1 };
-    int kmi = call_target(c, id, k, name, CT_CMETHOD, &ml);
-    if (!exc_cls_pick_class(c, k)) continue;
-    if (kmi < 0 || ml.def_class != k || comp_scope_copied_away(c, kmi) || c->scopes[kmi].nparams > 0) continue;
-    if (str_only && c->scopes[kmi].ret != TY_STRING) return 0;
-    n++;
-  }
-  return n;
-}
 /* The class value of an exception carries its class by name (cls_id -1):
    a reopened builtin exception class (`class RuntimeError; def self.name`)
    has no arm in the cls_id switch, nor has a program exception class when
@@ -5292,24 +5270,14 @@ static int exc_cls_name_definers(Compiler *c, int id, const char *name, int str_
    ancestry answers, as Ruby's lookup does. Emits, for the switch's default
    arm (class value _t<tk>, result _t<tr>), a head that sets the result and
    leaves the switch when one of them answers; nothing when none can. */
-static void emit_exc_cls_name_pick(Compiler *c, int id, const char *name, int tk, int tr,
-                                   TyKind slot, int slot_h, int onil, int any_id, Buf *b) {
-  if (onil) return;
-  int xk[32], xm[32], xn = 0;
-  for (int k = 0; k < c->nclasses && xn < 32; k++) {
-    if (!exc_cls_pick_class(c, k)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int kmi = call_target(c, id, k, name, CT_CMETHOD, &ml);
-    if (kmi < 0 || ml.def_class != k || comp_scope_copied_away(c, kmi) || c->scopes[kmi].nparams > 0) continue;
-    xk[xn] = k; xm[xn] = kmi; xn++;
-  }
-  if (!xn) return;
+static void emit_exc_cls_name_pick(Compiler *c, int id, const CplanExcClassArm *arms, int xn,
+                                   int tk, int tr, TyKind slot, int slot_h, int any_id, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "{ const char *_xc%d = %s_t%d.cls_id < 0 ? sp_class_to_s(_t%d) : NULL; static const char *const _xn%d[] = {",
              t, any_id ? "1 || " : "", tk, tk, t);
   for (int q = 0; q < xn; q++) {
-    const char *rn = class_ruby_name(c, xk[q]);
-    buf_printf(b, "%s\"%s\"", q ? ", " : "", rn ? rn : c->classes[xk[q]].name);
+    const char *rn = class_ruby_name(c, arms[q].cls);
+    buf_printf(b, "%s\"%s\"", q ? ", " : "", rn ? rn : c->classes[arms[q].cls].name);
   }
   /* (only an exception class's name: an unknown name ends the walk at once,
      and a reopened Exception would otherwise answer for any class) */
@@ -5317,20 +5285,48 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const char *name, int tk
                 "(sp_user_exc_parent_fn && sp_user_exc_parent_fn(_xc%d))) ? sp_exc_nearest_cls(_xc%d, _xn%d, %d) : -1; "
                 "switch (_xi%d) {", t, t, t, t, t, t, t, xn, t);
   for (int q = 0; q < xn; q++) {
-    Scope *s = &c->scopes[xm[q]];
-    char call[256];
-    if (cmethod_takes_self_cls(c, s)) snprintf(call, sizeof call, "%s(_t%d)", mc_method(c, s), tk);
-    else snprintf(call, sizeof call, "%s()", mc_method(c, s));
+    Scope *s = &c->scopes[arms[q].mi];
+    Buf call = {0};
+    if (cmethod_takes_self_cls(c, s)) buf_printf(&call, "%s(_t%d)", mc_method(c, s), tk);
+    else buf_printf(&call, "%s()", mc_method(c, s));
     TyKind kr = repr_method_ret_ty(s);
     int kr_h = repr_method_ret_is_handle(s);
     buf_printf(b, " case %d: _t%d = ", q, tr);
-    if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, s, call, b);
-    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call, b);
-    else emit_coerce_text_h(c, id, kr, kr_h, slot, slot_h, CO_HOLD, call, "an exception class method result", b);
+    if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, s, call.p, b);
+    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
+    else emit_coerce_text_h(c, id, kr, kr_h, slot, slot_h, CO_HOLD, call.p, "an exception class method result", b);
+    free(call.p);
     buf_puts(b, "; break;");
   }
   buf_printf(b, " } if (_xi%d >= 0) break; } ", t);
 }
+
+/* A class value without a class-id arm may still reach an exception
+   override by name. Otherwise the ordinary Module reader answers. */
+static void emit_class_reader_default(Compiler *c, int id, const char *name, int tk, int tr,
+                                      TyKind slot, int slot_h, int onil, Buf *b) {
+  char nb[128];
+  if (is_class_name_name(name)) snprintf(nb, sizeof nb, "sp_str_frozen_name(sp_class_name_or_nil(_t%d))", tk);
+  else snprintf(nb, sizeof nb, "%s(_t%d)", comp_class_reader_fn(c, name, 0), tk);
+  buf_puts(b, " default: ");
+  if (!onil) {
+    int n;
+    CplanExcClassArm *a = cplan_exc_class_arms(c, id, name, 0, &n);
+    if (n) emit_exc_cls_name_pick(c, id, a, n, tk, tr, slot, slot_h, 0, b);
+    free(a);
+  }
+  if (slot == TY_POLY && !is_class_name_name(name)) {
+    /* A class display override returns its Ruby object directly.
+       The builtin display borrows a C name for a fresh String. */
+    buf_printf(b, "if (!sp_user_display_box(sp_box_class(_t%d), %d, &_t%d)) "
+                  "_t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); break;",
+               tk, is_inspect_name(name), tr, tr, comp_class_reader_fn(c, name, 1), tk);
+  }
+  else if (slot == TY_POLY) buf_printf(b, "_t%d = sp_box_str_new(%s); break;", tr, nb);
+  else if (slot_h) buf_printf(b, "_t%d = sp_strface_h_bytes(%s); break;", tr, nb);
+  else buf_printf(b, "_t%d = %s; break;", tr, nb);
+}
+
 
 /* Default-arm fallback on a dynamic TY_CLASS dispatch when Object (reopened)
    or a top-level def defines `name`. Classes without a matching singleton
@@ -6990,21 +6986,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
              takes no argument */
           char nb9am[96];
           if (!rdef9 && argc == 0 && is_name_reader(name)) {
-            char nb[128];
-            if (is_class_name_name(name)) snprintf(nb, sizeof nb, "sp_str_frozen_name(sp_class_name_or_nil(_t%d))", tk9);
-            else snprintf(nb, sizeof nb, "%s(_t%d)", comp_class_reader_fn(c, name, 0), tk9);
-            buf_puts(b, " default: ");
-            emit_exc_cls_name_pick(c, id, name, tk9, tr9, slot9, slot9_h, onil9, 0, b);
-            if (slot9 == TY_POLY && !is_class_name_name(name)) {
-              /* A class display override returns its Ruby object directly.
-                 The builtin display borrows a C name for a fresh String. */
-              buf_printf(b, "if (!sp_user_display_box(sp_box_class(_t%d), %d, &_t%d)) "
-                            "_t%d = SP_SEBOX(sp_String_from_cstr(%s(_t%d))); break;",
-                         tk9, is_inspect_name(name), tr9, tr9, comp_class_reader_fn(c, name, 1), tk9);
-            }
-            else if (slot9 == TY_POLY) buf_printf(b, "_t%d = sp_box_str_new(%s); break;", tr9, nb);
-            else if (slot9_h) buf_printf(b, "_t%d = sp_strface_h_bytes(%s); break;", tr9, nb);
-            else buf_printf(b, "_t%d = %s; break;", tr9, nb);
+            emit_class_reader_default(c, id, name, tk9, tr9, slot9, slot9_h, onil9, b);
           }
           else if (!rdef9 && is_name_reader(name) &&
                    class_name_reader_arity_msg(c, id, name, argc, argv, nb9am, sizeof nb9am))
@@ -7558,12 +7540,16 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          themselves -- a program one, or a reopened builtin one -- answer by
          the class's name, the nearest up its ancestry first
          (emit_exc_cls_name_pick); Module#name for any other class */
-      if (!bi && exc_recv && is_class_name_name(name) && exc_cls_name_definers(c, id, name, 1)) {
+      int nx = 0;
+      CplanExcClassArm *xa = !bi && exc_recv && is_class_name_name(name)
+        ? cplan_exc_class_arms(c, id, name, 1, &nx) : NULL;
+      if (nx) {
         int tk = ++g_tmp, tr = ++g_tmp;
         int hdl = cls_reader_handle_open(c, id, name, b);
         buf_printf(b, "({ sp_Class _t%d = ", tk); emit_expr(c, recv, b);
         buf_printf(b, "; const char *_t%d = NULL; do { ", tr);
-        emit_exc_cls_name_pick(c, id, name, tk, tr, TY_STRING, 0, 0, 1, b);
+        emit_exc_cls_name_pick(c, id, xa, nx, tk, tr, TY_STRING, 0, 1, b);
+        free(xa);
         buf_printf(b, "_t%d = %s(_t%d); } while (0); _t%d; })", tr, comp_class_reader_fn(c, name, 0), tk, tr);
         if (hdl) buf_puts(b, "))");
         return 1;

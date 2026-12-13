@@ -1428,6 +1428,11 @@ enum { CLS_LOWER_SWITCH = 1, CLS_LOWER_PROC = 2 };   /* how cplan_cls_value_arms
 int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **cls, int **mi, unsigned *lower);
 /* Can class k be a run-time class value: named by reached code, or an ancestor of one that is */
 int cplan_class_value_possible(Compiler *c, int k);
+/* Exception class methods selected by runtime class name. The direct
+   String reader needs every answer to be a String. The caller frees the
+   arms, NULL when none apply. */
+typedef struct { int cls, mi; } CplanExcClassArm;
+CplanExcClassArm *cplan_exc_class_arms(Compiler *c, int id, const char *name, int strings_only, int *n);
 /* Does class k answer call `call`'s `name` by a `class << self` accessor, not a class method? */
 int cplan_cls_own_sg_answers(Compiler *c, int call, int k, const char *name, int argc);
 /* Is class method mi of class p a per-subclass copy of an ancestor's method? */

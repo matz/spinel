@@ -14790,6 +14790,31 @@ int cplan_class_value_possible(Compiler *c, int k) {
   }
   return 0;
 }
+/* A builtin exception can carry only its name. Include each defining
+   class once and let sp_exc_nearest_cls walk from the actual receiver.
+   Program classes need a reachable class value, including ancestors of
+   classes that reached code can hold. */
+CplanExcClassArm *cplan_exc_class_arms(Compiler *c, int id, const char *name, int strings_only, int *n) {
+  CplanExcClassArm *a = NULL;
+  int cap = 0;
+  *n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_exc_reopen(c, k) && !class_is_exc_subclass(c, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, name, CT_CMETHOD, &ml);
+    if (mi < 0 || ml.def_class != k || comp_scope_copied_away(c, mi) || c->scopes[mi].nparams > 0) continue;
+    if (!class_is_exc_reopen(c, k) && !is_builtin_reopen(c->classes[k].name) && !cplan_class_value_possible(c, k)) continue;
+    if (strings_only && c->scopes[mi].ret != TY_STRING) {
+      free(a);
+      *n = 0;
+      return NULL;
+    }
+    SP_VEC_ENSURE(a, cap, *n + 1, 4);
+    a[(*n)++] = (CplanExcClassArm){ k, mi };
+  }
+  return a;
+}
+
 /* See call_plan.h. The arms of the class-valued dispatch emit_call_class_arms writes for a class
    method called on a Class value held in a variable, a parameter or a constant that names no one
    class: each class a value may hold that answers the name by a class method (not by a

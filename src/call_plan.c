@@ -16727,6 +16727,514 @@ static int cplan_bycount_gap(Compiler *c, int id) {
   return gap;
 }
 
+/* Hash#compare_by_identity's keys (#9171, #11078): the runtime's identity
+   Hash finds a key by sp_poly_equal, which is CRuby's equal? for every value
+   but an Integer past the fixnum range that fits 64 bits and a Float that
+   is no flonum, two equal ones of which are one key here (docs/limitations.md;
+   matz 2026-11-09). A key of any kind is taken: an instance of a class laid
+   out by value never is one, as a stored object is not laid out so
+   (an_phase_value_types). */
+/* The hash has to be held in one local or ivar whose every use the
+   compiler sees: each a call on it of a kind that takes no new hash out of
+   it (those keep identity in CRuby). NULL when the use is accepted, else
+   the reason. */
+static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
+  const NodeTable *nt = c->nt;
+  int call = par[use];
+  NodeKind ck = call >= 0 ? nt_kind(nt, call) : NK_NONE;
+  /* `h[k] += 1`, `h[k] ||= v`: an index write reads and stores key k */
+  if ((ck == NK_IndexOperatorWriteNode || ck == NK_IndexOrWriteNode || ck == NK_IndexAndWriteNode) &&
+      nt_ref(nt, call, "receiver") == use)
+    return NULL;   /* (a key of any kind) */
+  if (ck != NK_CallNode || nt_ref(nt, call, "receiver") != use)
+    return "the hash is used other than as a receiver";
+  const char *m = nt_str(nt, call, "name");
+  static const char *const keyed[] = { "[]", "[]=", "store", "fetch", "key?", "has_key?", "include?",
+                                       "member?", "delete", "dig", NULL };
+  static const char *const plain[] = { "each", "each_pair", "each_key", "each_value", "keys", "values",
+                                       "size", "length", "count", "empty?", "any?", "none?", "all?",
+                                       "delete_if", "keep_if", "reject!", "select!", "filter!", "clear",
+                                       "compare_by_identity", "compare_by_identity?", "freeze", "frozen?",
+                                       "to_a", "map", "flat_map", "each_with_object", "sum", "min_by",
+                                       "max_by", "sort_by", "find", "detect", "default", "nil?", NULL };
+  for (int i = 0; plain[i]; i++) if (m && sp_streq(m, plain[i])) return NULL;
+  for (int i = 0; keyed[i]; i++) if (m && sp_streq(m, keyed[i])) return NULL;
+  return "a method that answers another hash, or one the compiler cannot follow, is called on it";
+}
+
+static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) return "its keys are Strings, Integers or Floats";
+  const int *par = comp_parent_map(c);
+  /* the holder: `x = <hash>.compare_by_identity`, `@x = ...`, `@x ||= ...`,
+     or `x.compare_by_identity` on the holder itself */
+  int holder_kind = -1; const char *hname = NULL; int hcls = -1; Scope *hsc = NULL;
+  NodeKind rk = nt_kind(nt, recv);
+  int p = par[id];
+  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if (nt_is_lvar_or_ivar_read_kind(rk)) {
+    holder_kind = rk; hname = nt_str(nt, recv, "name");
+  } else if (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
+             pk == NK_InstanceVariableOrWriteNode || pk == NK_LocalVariableOrWriteNode) {
+    holder_kind = (pk == NK_LocalVariableWriteNode || pk == NK_LocalVariableOrWriteNode)
+                  ? NK_LocalVariableReadNode : NK_InstanceVariableReadNode;
+    hname = nt_str(nt, p, "name");
+  }
+  const char *why = NULL;
+  /* its answer is the hash again: one more name the uses below do not see,
+     unless it is the holder's write or nothing reads it */
+  if (nt_is_lvar_or_ivar_read_kind(rk)) {
+    if (pk != NK_StatementsNode) why = "its answer is used as another name for the hash";
+  }
+  if (!why && !hname) why = "the hash is not held in a local or an instance variable";
+  else if (holder_kind == NK_InstanceVariableReadNode) hcls = comp_ivar_owner(c, rk == NK_InstanceVariableReadNode ? recv : p);
+  else hsc = comp_scope_of(c, id);
+  for (int n = 0; !why && n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    const char *nn = nt_str(nt, n, "name");
+    if (!nn || !sp_streq(nn, hname)) continue;
+    int same = holder_kind == NK_InstanceVariableReadNode ? comp_ivar_owner(c, n) == hcls
+                                                          : comp_scope_of(c, n) == hsc;
+    if (!same) continue;
+    if (k == holder_kind) { why = cbi_use_ok(c, n, par); continue; }
+    /* every value stored into the holder is this hash, a new empty one made
+       identity the same way, or nil */
+    int isw = holder_kind == NK_InstanceVariableReadNode
+              ? (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
+                 k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableAndWriteNode)
+              : (nt_is_lvar_write_kind(k));
+    if (!isw) continue;
+    int v = nt_ref(nt, n, "value");
+    if (n == p || (v >= 0 && nt_kind(nt, v) == NK_NilNode)) continue;
+    /* a hash made right there, which no other name holds: `{...}` (its keys
+       of the kinds above), `Hash.new(...)`, `... .compare_by_identity` */
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+    int vr = vn ? nt_ref(nt, v, "receiver") : -1;
+    if (vn && sp_streq(vn, "compare_by_identity")) continue;
+    if (vn && sp_streq(vn, "new") && vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
+        sp_streq(nt_str(nt, vr, "name"), "Hash")) continue;
+    if (v >= 0 && nt_kind(nt, v) == NK_HashNode) continue;   /* (its keys of any kind) */
+    why = "the variable holding it is also given another value";
+  }
+  return why;
+}
+
+ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
+  NodeKind ek = nt_kind(nt, enc);
+  if (ek != NK_ConstantPathNode && ek != NK_StringNode) return CHR_ENC_RUNTIME;
+  const char *enm = NULL, *parnm = NULL;
+  char up[32];
+  if (ek == NK_ConstantPathNode) {
+    enm = nt_str(nt, enc, "name");
+    int par = nt_ref(nt, enc, "parent");
+    parnm = (par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode) ? nt_str(nt, par, "name") : NULL;
+  } else {
+    const char *sn = nt_str(nt, enc, "unescaped");
+    if (!sn) sn = nt_str(nt, enc, "content");
+    if (sn) {
+      size_t k = 0;
+      for (; sn[k] && k < sizeof up - 1; k++)
+        up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k] == '-' ? '_' : sn[k];
+      up[k] = 0;
+      enm = up; parnm = "Encoding";
+    }
+  }
+  int is_enc = parnm && sp_streq(parnm, "Encoding") && enm;
+  if (is_enc && sp_streq(enm, "UTF_8")) return CHR_ENC_UTF8;
+  if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY"))) return CHR_ENC_BINARY;
+  if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII"))) return CHR_ENC_ASCII;
+  return CHR_ENC_UNSUP;
+}
+
+CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  CplanRegexpUnion ru = { RGU_MULTI, argv, argc, -1, 0 };
+  /* `Regexp.union([a, b])`: a lone Array argument supplies the operands. */
+  if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode)
+    ru.ops = nt_arr(nt, argv[0], "elements", &ru.nops);
+  /* `Regexp.union(*[a, b])`: so does a splatted literal */
+  else if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
+           nt_ref(nt, argv[0], "expression") >= 0 &&
+           nt_kind(nt, nt_ref(nt, argv[0], "expression")) == NK_ArrayNode)
+    ru.ops = nt_arr(nt, nt_ref(nt, argv[0], "expression"), "elements", &ru.nops);
+  /* A single Array-valued argument whose elements are only known at run time
+     (a variable/expression, not a literal) is joined by the runtime helper. */
+  else if (argc == 1) {
+    int ua = argv[0];
+    int splat = nt_kind(nt, ua) == NK_SplatNode && nt_ref(nt, ua, "expression") >= 0;
+    if (splat) ua = nt_ref(nt, ua, "expression");
+    Repr uar = repr_of(c, ua);
+    if (uar.elem == TY_POLY || uar.elem == TY_STRING || (splat && !uar.untyped)) {
+      ru.kind = RGU_ARRAY_EXPR;
+      ru.ua = ua;
+      ru.splat = splat;
+      return ru;
+    }
+    if (!splat && uar.kind == RK_BOXED) {
+      ru.kind = RGU_BOXED_ARG;
+      ru.ua = ua;
+      return ru;
+    }
+  }
+  if (ru.nops == 1) {
+    if (re_lit_src(c, ru.ops[0])) { ru.kind = RGU_LIT_PAT; return ru; }
+    Repr or0 = repr_of(c, ru.ops[0]);
+    if (or0.kind != RK_BOXED && or0.as_ty == TY_REGEX) { ru.kind = RGU_REGEX_EXPR; return ru; }
+    if (or0.kind == RK_BOXED) { ru.kind = RGU_BOXED_OP; return ru; }
+    if (or0.as_ty != TY_STRING && nt_kind(nt, ru.ops[0]) != NK_SplatNode) {
+      ru.kind = RGU_OTHER_OP;
+      return ru;
+    }
+  }
+  return ru;
+}
+
+TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out) {
+  const NodeTable *nt = c->nt;
+  int cp = id >= 0 && id < nt->count ? comp_parent_map(c)[id] : -1;
+  TyKind ht = cp >= 0 ? repr_as_ty(c, cp) : TY_UNKNOWN;
+  int fresh = nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name"), "new") &&
+              nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode &&
+              sp_streq(nt_str(nt, nt_ref(nt, recv, "receiver"), "name"), "Hash") &&
+              nt_ref(nt, recv, "block") < 0;
+  if (fresh && ty_is_hash(ht) && ht != rt) {
+    if (fresh_out) *fresh_out = 1;
+    return ht;
+  }
+  if (fresh_out) *fresh_out = 0;
+  return rt;
+}
+
+enum {
+  CRCS_NONE = 0,
+  CRCS_PROC_RLIMIT,
+  CRCS_PROC_DAEMON,
+  CRCS_REGEXP_UNION,
+  CRCS_SLICE_GROUP,
+  CRCS_STR_LINE_ITER,
+  CRCS_STR_UNIT_ITER,
+  CRCS_STR_IO_UNIT_ITER,
+  CRCS_IO_ITER,
+  CRCS_CHR,
+  CRCS_COMPARE_BY_ID,
+  CRCS_DATA_WITH,
+  CRCS_IVAR_SET,
+  CRCS_IVAR_GET
+};
+
+static int cplan_call_shape_op(const char *name) {
+  static const struct { const char *name; int op; } rows[] = {
+    { "getrlimit",             CRCS_PROC_RLIMIT },
+    { "setrlimit",             CRCS_PROC_RLIMIT },
+    { "daemon",                CRCS_PROC_DAEMON },
+    { "union",                 CRCS_REGEXP_UNION },
+    { "slice_before",          CRCS_SLICE_GROUP },
+    { "slice_after",           CRCS_SLICE_GROUP },
+    { "each_line",             CRCS_STR_LINE_ITER },
+    { "lines",                 CRCS_STR_LINE_ITER },
+    { "chars",                 CRCS_STR_UNIT_ITER },
+    { "bytes",                 CRCS_STR_UNIT_ITER },
+    { "codepoints",            CRCS_STR_UNIT_ITER },
+    { "each_char",             CRCS_STR_IO_UNIT_ITER },
+    { "each_byte",             CRCS_STR_IO_UNIT_ITER },
+    { "each_codepoint",        CRCS_IO_ITER },
+    { "each",                  CRCS_IO_ITER },
+    { "chr",                   CRCS_CHR },
+    { "compare_by_identity",   CRCS_COMPARE_BY_ID },
+    { "with",                  CRCS_DATA_WITH },
+    { "instance_variable_set", CRCS_IVAR_SET },
+    { "instance_variable_get", CRCS_IVAR_GET },
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
+    if (sp_streq(name, rows[i].name)) return rows[i].op;
+  return CRCS_NONE;
+}
+
+/* May call `id` take a reopening's own method of its name ahead of the
+   builtin arms (emit_call_body)? One without a block may; so may one with a
+   literal block whose String method of the program's own yields, or a
+   non-yielding reopen of Array/Hash/Range/String/Symbol/IO. */
+int reopen_override_block_ok(Compiler *c, int id) {
+  int blk = nt_ref(c->nt, id, "block");
+  if (blk < 0) return 1;
+  { int r = nt_ref(c->nt, id, "receiver");
+    const char *nm = nt_str(c->nt, id, "name");
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
+    if (nm && (ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)) {
+      int aci = comp_core_class(c, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
+      MethodLookup ml = { .def_class = -1 };
+      int ami = aci >= 0 ? call_target(c, id, aci, nm, 0, &ml) : -1;
+      if (ami >= 0 && ml.def_class == aci && c->scopes[ami].name && sp_streq(c->scopes[ami].name, nm))
+        return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
+    }
+    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_IO)) {
+      int sci = comp_core_class(c, rt == TY_IO ? CORE_IO : rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
+      MethodLookup ml = { .def_class = -1 };
+      int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
+      if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
+          !c->scopes[smi].yields) return 1;
+    } }
+  if (nt_kind(c->nt, blk) != NK_BlockNode) return 0;
+  const CallPlan p = cplan_user(c, id);
+  return p.via == UC_REOPEN && p.mi >= 0 && c->scopes[p.mi].yields &&
+         c->scopes[p.mi].class_id == comp_core_class(c, CORE_STRING);
+}
+
+/* The method of a reopened Array or Hash that answers call id, or -1 */
+int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out) {
+  if (!ty_is_array(rt) && !ty_is_obj_array(rt) && !ty_is_hash(rt)) return -1;
+  const char *acn = ty_is_hash(rt) ? "Hash" : "Array";
+  int aci = comp_builtin_class_named(c, acn);
+  MethodLookup ml = { .def_class = -1 };
+  int ami = aci >= 0 ? call_target(c, id, aci, nm, 0, &ml) : -1;
+  if (ami < 0 || ml.def_class != aci || !c->scopes[ami].name || !sp_streq(c->scopes[ami].name, nm)) return -1;
+  if (cplan_reopen_runs_builtin(c, id, ami)) return -1;
+  if (aci_out) *aci_out = aci;
+  return ami;
+}
+
+/* The method of a program's reopening of a primitive (String, Integer, Float,
+   Symbol, Range, Time, IO, Class) that call `id` runs ahead of the builtin
+   arms, with its class in *ci; -1 when no reopening claims the name. */
+int reopen_primitive_mi(Compiler *c, int id, int *ci) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block");
+  int reopen_ok = recv >= 0 && nm && reopen_override_block_ok(c, id);
+  if (recv < 0 || !nm || !(reopen_ok || (blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) || cplan_builtin_call(c, id)) return -1;
+  TyKind rt = repr_as_ty(c, recv);
+  const char *oc = ty_is_string(rt) ? "String"
+                 : rt == TY_INT ? "Integer"
+                 : rt == TY_FLOAT ? "Float"
+                 : rt == TY_SYMBOL ? "Symbol"
+                 : rt == TY_RANGE ? "Range"
+                 : rt == TY_TIME ? "Time"
+                 : rt == TY_IO ? "File"
+                 : rt == TY_CLASS ? "Class" : NULL;
+  if (!oc) return -1;
+  int cls = rt == TY_IO ? io_reopen_class(c, id, nm) : comp_core_class(c, builtin_core_class_slot(oc));
+  int mi = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
+  if (mi < 0 || !(reopen_ok || !c->scopes[mi].yields)) return -1;
+  if (ci) *ci = cls;
+  return mi;
+}
+
+int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyKind *lt_out) {
+  TyKind rt = repr_as_ty(c, recv);
+  NodeKind lk = nt_kind(c->nt, recv);
+  if (!ty_is_unknown_or_void(rt) || (lk != NK_HashNode && lk != NK_ArrayNode)) return -1;
+  int en = 0;
+  nt_arr(c->nt, recv, "elements", &en);
+  if (en != 0) return -1;
+  TyKind lt = lk == NK_HashNode ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
+  int lmi = array_hash_reopen_mi(c, id, lt, nm, NULL);
+  if (lmi < 0) return -1;
+  TyKind mret = (TyKind)c->scopes[lmi].ret;
+  Repr cr = repr_of(c, id);
+  int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
+  int fits = !ty_is_unknown_or_void(mret) && (slot_box || mret == cr.as_ty || mret == TY_POLY);
+  if (!fits || !cplan_reopen_def_public(c, id, lmi, nm)) return -1;
+  if (lt_out) *lt_out = lt;
+  return lmi;
+}
+
+/* Shared Array/Hash reopen predicate (including empty `{}`/`[]`). */
+static int cplan_array_hash_reopen_takes(Compiler *c, int id, int recv, const char *nm) {
+  if (cplan_builtin_call(c, id) || !reopen_override_block_ok(c, id)) return 0;
+  if (array_hash_reopen_mi(c, id, repr_as_ty(c, recv), nm, NULL) >= 0) return 1;
+  return cplan_empty_lit_reopen_mi(c, id, recv, nm, NULL) >= 0;
+}
+
+/* Builtin / reflection call-shape refusals decided purely from the CallNode,
+   settled types and class/scope tables (CRF_CALL_SHAPE). Returns the `what`
+   string for unsup_message, or NULL when no refusal applies. */
+static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t cap) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return NULL;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!name || recv < 0) return NULL;
+  int op = cplan_call_shape_op(name);
+  if (!op) return NULL;
+
+  int block = nt_ref(nt, id, "block");
+  int argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  const char *why = NULL;
+
+  switch (op) {
+  case CRCS_PROC_RLIMIT:
+    if (const_recv_core_class(c, recv) == CORE_PROCESS && cplan_const_user(c, id, recv, 0).mi < 0 &&
+        ((sp_streq(name, "getrlimit") && argc == 1) ||
+         (sp_streq(name, "setrlimit") && argc >= 2 && argc <= 3)) &&
+        nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
+      why = "Process.getrlimit or Process.setrlimit with a splat, keyword or block argument";
+    break;
+
+  case CRCS_PROC_DAEMON:
+    if (const_recv_core_class(c, recv) == CORE_PROCESS && cplan_const_user(c, id, recv, 0).mi < 0 &&
+        nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
+      why = "Process.daemon with a splat, keyword or block argument";
+    break;
+
+  case CRCS_REGEXP_UNION:
+    if (const_recv_core_class(c, recv) == CORE_REGEXP && cplan_const_user(c, id, recv, 0).mi < 0) {
+      CplanRegexpUnion ru = cplan_regexp_union_plan(c, argc, argv);
+      if (ru.kind == RGU_MULTI) {
+        for (int i = 0; i < ru.nops; i++)
+          if (!re_lit_src(c, ru.ops[i]) && nt_kind(nt, ru.ops[i]) == NK_SplatNode) {
+            why = "Regexp.union operand splatted beside others";
+            break;
+          }
+      }
+    }
+    break;
+
+  case CRCS_SLICE_GROUP: {
+    TyKind rt = repr_as_ty(c, recv);
+    if (ty_is_array(rt) && argc == 1 && block < 0 && repr_as_ty(c, argv[0]) == TY_PROC &&
+        !cplan_array_hash_reopen_takes(c, id, recv, name))
+      why = "slice_before/slice_after with a Proc pattern; use the block form";
+    break;
+  }
+
+  case CRCS_STR_LINE_ITER:
+  case CRCS_STR_UNIT_ITER:
+  case CRCS_STR_IO_UNIT_ITER:
+  case CRCS_IO_ITER: {
+    if (block < 0 || nt_kind(nt, block) != NK_BlockArgumentNode) break;
+    TyKind rt = repr_as_ty(c, recv);
+    if (rt == TY_STRING && op != CRCS_IO_ITER && reopen_primitive_mi(c, id, NULL) < 0) {
+      if (op != CRCS_STR_LINE_ITER || string_line_args(c, argc, argv))
+        why = "a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line";
+    } else if (rt == TY_IO && (op == CRCS_IO_ITER || op == CRCS_STR_IO_UNIT_ITER || sp_streq(name, "each_line")) &&
+               reopen_primitive_mi(c, id, NULL) < 0) {
+      why = "&-argument form here";
+    }
+    break;
+  }
+
+  case CRCS_CHR: {
+    TyKind rt = repr_as_ty(c, recv);
+    if ((rt == TY_INT || rt == TY_BIGINT) && argc == 1 &&
+        (rt == TY_BIGINT || reopen_primitive_mi(c, id, NULL) < 0) &&
+        cplan_chr_enc_kind(nt, argv[0]) == CHR_ENC_UNSUP)
+      why = "Integer#chr with a non-constant or unsupported encoding";
+    break;
+  }
+
+  case CRCS_COMPARE_BY_ID: {
+    TyKind rt = comp_recv_type(c, recv);
+    if (ty_is_hash(rt) && !cplan_array_hash_reopen_takes(c, id, recv, name)) {
+      int fresh = 0;
+      TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
+      const char *cbi_why = NULL;
+      if (fresh) {
+        int fa = 0; (void)call_args(nt, recv, &fa);
+        cbi_why = cbi_identity_refusal(c, id, recv, ht);
+        if (!cbi_why && fa > 1) cbi_why = "Hash.new takes one default here";
+      } else {
+        cbi_why = argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
+      }
+      if (cbi_why) {
+        snprintf(buf, cap, "Hash#compare_by_identity (identity-keyed hashing): %s", cbi_why);
+        why = buf;
+      }
+    } else if (rt == TY_POLY && !nt_int(nt, id, "dyn_arm", 0)) {
+      why = "Hash#compare_by_identity (identity-keyed hashing)";
+    }
+    break;
+  }
+
+  case CRCS_DATA_WITH: {
+    TyKind rt = repr_as_ty(c, recv);
+    if (ty_is_object(rt)) {
+      int cid = ty_object_class(rt);
+      if (cid >= 0 && cid < c->nclasses && c->classes[cid].is_struct && c->classes[cid].is_data &&
+          !call_answers(c, -1, cid, name, 0, NULL)) {
+        int wargc = 0; const int *wargv = nt_call_args(nt, id, &wargc);
+        if (wargc > 0 && (nt_argv_kwh(nt, wargv, wargc) < 0 || wargc > 1))
+          why = "Data#with with a positional argument (keywords only)";
+      }
+    }
+    break;
+  }
+
+  case CRCS_IVAR_SET:
+  case CRCS_IVAR_GET: {
+    TyKind rt = repr_as_ty(c, recv);
+    if (!ty_is_object(rt)) break;
+    int cid = ty_object_class(rt);
+    if (cid < 0 || cid >= c->nclasses) break;
+    if (class_is_blank_slate(c, cid) && !elab_class_includes_kernel(c, singleton_visible_ci(c, cid))) break;
+    if (comp_native_answer_class(c, cid, name) >= 0) break;
+    int und = cplan_undef_at(c, id, cid, name);
+    if (und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name))) break;
+    if (comp_call_reaches_own(c, id, cid, name)) break;
+    int is_set = (op == CRCS_IVAR_SET);
+    if (argc >= 1 && nt_type(nt, argv[0]) &&
+        (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
+      if (is_set && argc != 2) { why = "instance_variable_set takes exactly 2 arguments"; break; }
+      if (!is_set && argc != 1) { why = "instance_variable_get takes exactly 1 argument"; break; }
+      NodeKind a0k = nt_kind(nt, argv[0]);
+      const char *sym = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
+      if (is_set && ivar_name_ok(sym) && !c->classes[cid].is_data) {
+        int is_val = repr_of(c, recv).kind == RK_VOBJ;
+        NodeKind rk = nt_kind(nt, recv);
+        int recv_lvalue = (rk == NK_LocalVariableReadNode ||
+                           rk == NK_InstanceVariableReadNode || rk == NK_SelfNode);
+        int mi = -1;
+        for (int i = c->classes[cid].is_struct ? c->classes[cid].nmembers : 0; i < c->classes[cid].nivars; i++)
+          if (comp_ivar_on(&c->classes[cid], i, IVS_INST) && sp_streq(c->classes[cid].ivars[i], sym)) { mi = i; break; }
+        if (mi >= 0) {
+          if (is_val && !recv_lvalue)
+            why = "instance_variable_set on a by-value object requires an lvalue receiver";
+        } else if (!(!is_val && c->classes[cid].is_struct && c->classes[cid].computed_ivar_set)) {
+          why = "instance_variable_set to an ivar absent from the fixed object layout";
+        }
+      }
+    } else if (is_set && argc == 2 && block < 0 &&
+               nt_kind(nt, argv[0]) != NK_SymbolNode && nt_kind(nt, argv[0]) != NK_StringNode &&
+               repr_of(c, recv).kind == RK_VOBJ) {
+      why = "instance_variable_set with a computed name on a by-value object";
+    }
+    break;
+  }
+  }
+
+  if (!why) return NULL;
+  /* emit_call_non_proc_block (TypeError), emit_builtin_arity_guard
+     (ArgumentError, non_nil=1 for &. parity; == 1 only so poly_arity_plan's
+     prefix guard does not suppress TY_POLY compare_by_identity),
+     emit_vis_refusal (private/protected NoMethodError) and
+     emit_root_reopen_call (Object/Numeric/NilClass reopen) run ahead of the
+     builtin/reflection arms */
+  if (block >= 0 && nt_kind(nt, block) == NK_BlockArgumentNode) {
+    const char *bcn = NULL;
+    if (cplan_block_arg(c, id, &bcn) == CB_RAISE) return NULL;
+  }
+  if (builtin_arity_violation(c, id, 1) == 1) return NULL;
+  CplanVisRefusal vr;
+  cplan_call_vis(c, id, 0, &vr);
+  if (vr.kind != CVR_NONE) return NULL;
+  CallPlan rp = cplan_user(c, id);
+  if (nt_str(nt, id, "send_blind") && rp.via == UC_SEND_BLIND) return NULL;
+  if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT) return NULL;
+  /* emit_call_body_ordinary routes yielding builtin reopens through their proc
+     form (emit_call_reopen_arms) ahead of the builtin emitters for receiver
+     kinds emit_call_reopen_arms dispatches. */
+  if (block >= 0 && !nt_safe_nav(nt, id) &&
+      rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields &&
+      scope_proc_form_of(c, rp.mi) >= 0) {
+    TyKind rrt = repr_as_ty(c, recv);
+    if (ty_is_hash(rrt) || ty_is_array(rrt) || rrt == TY_STRING || rrt == TY_INT || rrt == TY_IO ||
+        (rrt == TY_BIGINT && rp.owner_ci == comp_core_class(c, CORE_NUMERIC)))
+      return NULL;
+  }
+  return why;
+}
+
 static void cplan_refuse_set(CallPlan *p, int from, int rkind, const char *msg, char *buf, size_t cap) {
   p->dispatch = CP_REFUSE; p->rfrom = (unsigned char)from; p->rkind = (unsigned char)rkind;
   snprintf(buf, cap, "%s", msg);
@@ -18175,6 +18683,9 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     if (why) { cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE, why, buf, cap); return; }
   }
   if (!what && (what = cplan_eval_what(c, id))) from = CRF_EVAL;
+  char shape_buf[320];
+  if (!what && (what = cplan_call_shape_why(c, id, shape_buf, sizeof shape_buf)))
+    from = CRF_CALL_SHAPE;
   if (!what && cplan_io_reopen_yields(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
   if (!what && cplan_bind_call_gap(c, id)) { what = "call"; from = CRF_BIND_CALL; }
   if (!what && cplan_poly_splat_gap(c, id)) {

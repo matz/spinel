@@ -13,7 +13,6 @@
 #include "value_pos.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
-static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt);
 
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
    leaves it bare when the node is one (node_is_oint: the dispatcher's
@@ -7405,40 +7404,21 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
   return 1;
 }
 
-/* Hash#compare_by_identity on a typed hash (#9171): the identity variant's
-   call, or a refusal naming why (cbi_identity_refusal). */
+/* Hash#compare_by_identity on a typed hash (#9171): the plan refuses
+   unrepresentable shapes (CRF_CALL_SHAPE); here we emit the identity variant. */
 static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind rt, int argc, Buf *b) {
+  (void)argc;
   const NodeTable *nt = c->nt;
-  /* `x = Hash.new(...).compare_by_identity`: the fresh hash is the one
-     x holds, so it takes x's variant -- the key writes type x, not the
-     `Hash.new` in front of the call */
-  int cp = id >= 0 && id < nt->count ? comp_parent_map(c)[id] : -1;
-  TyKind ht = cp >= 0 ? repr_as_ty(c, cp) : TY_UNKNOWN;
-  int fresh = nt_kind(nt, recv) == NK_CallNode && sp_streq(nt_str(nt, recv, "name"), "new") &&
-              nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_ConstantReadNode &&
-              sp_streq(nt_str(nt, nt_ref(nt, recv, "receiver"), "name"), "Hash") &&
-              nt_ref(nt, recv, "block") < 0;
-  if (fresh && ty_is_hash(ht) && ht != rt) {
+  refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+  int fresh = 0;
+  TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
+  if (fresh) {
     int fa = 0; const int *fv = call_args(nt, recv, &fa);
-    const char *why = cbi_identity_refusal(c, id, recv, ht);
-    if (!why && fa > 1) why = "Hash.new takes one default here";
-    if (!why && fa == 1 && ht != TY_POLY_POLY_HASH && ht != TY_SYM_POLY_HASH) why = "its keys are Strings, Integers or Floats";
-    if (why) {
-      char msg[256];
-      snprintf(msg, sizeof msg, "Hash#compare_by_identity (identity-keyed hashing): %s", why);
-      unsupported(c, id, msg);
-    }
     buf_printf(b, "sp_%sHash_compare_by_identity(", ty_hash_cname(ht));
     if (fa == 1) emit_hash_new_with_default(c, ht, fv[0], b);
     else buf_printf(b, "sp_%sHash_new()", ty_hash_cname(ht));
     buf_puts(b, ")");
     return 1;
-  }
-  const char *why = argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
-  if (why) {
-    char msg[256];
-    snprintf(msg, sizeof msg, "Hash#compare_by_identity (identity-keyed hashing): %s", why);
-    unsupported(c, id, msg);
   }
   /* a Symbol-keyed hash already finds a key by its identity: a Symbol is
      its own value. Only the predicate tells the two apart. */
@@ -10325,55 +10305,31 @@ static int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
 /* Integer#chr(enc) on the sp_int r; also BG_CHR's arm for a receiver typed
    Bignum whose value is a Fixnum */
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r) {
-  const NodeTable *nt = c->nt;
-  /* The encoding argument is resolved at compile time from the constant
-     path (Encoding values barely exist as runtime objects). UTF_8 encodes
-     the codepoint (1-4 bytes);
-     the single-byte encodings keep byte semantics. A dynamic or
-     unknown encoding is a loud reject, not a silent byte-truncation
-     (which is what this arm previously did for EVERY chr(enc)). */
-  const char *enm = NULL, *parnm = NULL;
-  NodeKind ek = nt_kind(nt, enc);
-  if (ek == NK_ConstantPathNode) {
-    enm = nt_str(nt, enc, "name");
-    int par = nt_ref(nt, enc, "parent");
-    parnm = (par >= 0 &&
-             nt_kind(nt, par) == NK_ConstantReadNode)
-            ? nt_str(nt, par, "name") : NULL;
-  }
-  /* a name as a string literal ('utf-8', "BINARY"), any case, as
-     Encoding.find reads it */
-  else if (ek == NK_StringNode) {
-    const char *sn = nt_str(nt, enc, "unescaped");
-    if (!sn) sn = nt_str(nt, enc, "content");
-    if (sn) {
-      static char up[32];
-      size_t k = 0;
-      for (; sn[k] && k < sizeof up - 1; k++)
-        up[k] = (sn[k] >= 'a' && sn[k] <= 'z') ? (char)(sn[k] - 32) : sn[k] == '-' ? '_' : sn[k];
-      up[k] = 0;
-      enm = up; parnm = "Encoding";
-    }
-  }
-  int is_enc = parnm && sp_streq(parnm, "Encoding") && enm;
-  if (is_enc && sp_streq(enm, "UTF_8"))
+  switch (cplan_chr_enc_kind(c->nt, enc)) {
+  case CHR_ENC_UTF8:
     buf_printf(b, "sp_int_chr_utf8(%s)", r);
-  else if (is_enc && (sp_streq(enm, "ASCII_8BIT") || sp_streq(enm, "BINARY")))
+    return;
+  case CHR_ENC_BINARY:
     buf_printf(b, "sp_int_chr_binary(%s)", r);
-  /* US-ASCII holds 0..127 only: a higher code is CRuby's RangeError */
-  else if (is_enc && (sp_streq(enm, "US_ASCII") || sp_streq(enm, "ASCII")))
+    return;
+  case CHR_ENC_ASCII:
+    /* US-ASCII holds 0..127 only: a higher code is CRuby's RangeError */
     buf_printf(b, "sp_int_chr_ascii(%s)", r);
-  /* an encoding named in the source that spinel's Strings cannot be
-     (UTF-8 and ASCII-8BIT only) */
-  else if (ek == NK_ConstantPathNode || ek == NK_StringNode)
-    unsupported(c, id, "Integer#chr with a non-constant or unsupported encoding");
-  /* one computed at run time (an Encoding or a name): sp_int_chr_enc
-     resolves it as Encoding.find does */
-  else {
+    return;
+  case CHR_ENC_UNSUP:
+    /* an encoding named in the source that spinel's Strings cannot be
+       (UTF-8 and ASCII-8BIT only): refused by the plan (CRF_CALL_SHAPE) */
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    return;
+  case CHR_ENC_RUNTIME: {
+    /* one computed at run time (an Encoding or a name): sp_int_chr_enc
+       resolves it as Encoding.find does */
     int te = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d_n = (%s); sp_RbVal _t%d = ", te, r, te);
     emit_boxed(c, enc, b);
     buf_printf(b, "; sp_int_chr_enc(_t%d_n, _t%d); })", te, te);
+    return;
+  }
   }
 }
 
@@ -12788,9 +12744,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     if (wargc == 0) { emit_expr(c, recv, b); { *out = 1; return 1; } }
     int wkwh = nt_argv_kwh(nt, wargv, wargc);
     /* Data#with takes keyword arguments only; a positional argument (the only
-       arg, or one alongside the keyword hash) is an ArgumentError in CRuby. */
+       arg, or one alongside the keyword hash) is refused by the plan (CRF_CALL_SHAPE). */
     if (wkwh < 0 || wargc > 1) {
-      unsupported(c, id, "Data#with with a positional argument (keywords only)");
+      refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
       { *out = 0; return 1; }
     }
     int scid = (int)(sc - c->classes);
@@ -20387,101 +20343,6 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
 }
 
 
-/* Hash#compare_by_identity's keys (#9171, #11078): the runtime's identity
-   Hash finds a key by sp_poly_equal, which is CRuby's equal? for every value
-   but an Integer past the fixnum range that fits 64 bits and a Float that
-   is no flonum, two equal ones of which are one key here (docs/limitations.md;
-   matz 2026-11-09). A key of any kind is taken: an instance of a class laid
-   out by value never is one, as a stored object is not laid out so
-   (an_phase_value_types). */
-/* The hash has to be held in one local or ivar whose every use the
-   compiler sees: each a call on it of a kind that takes no new hash out of
-   it (those keep identity in CRuby). NULL when the use is accepted, else
-   the reason. */
-static const char *cbi_use_ok(Compiler *c, int use, const int *par) {
-  const NodeTable *nt = c->nt;
-  int call = par[use];
-  NodeKind ck = call >= 0 ? nt_kind(nt, call) : NK_NONE;
-  /* `h[k] += 1`, `h[k] ||= v`: an index write reads and stores key k */
-  if ((ck == NK_IndexOperatorWriteNode || ck == NK_IndexOrWriteNode || ck == NK_IndexAndWriteNode) &&
-      nt_ref(nt, call, "receiver") == use)
-    return NULL;   /* (a key of any kind) */
-  if (ck != NK_CallNode || nt_ref(nt, call, "receiver") != use)
-    return "the hash is used other than as a receiver";
-  const char *m = nt_str(nt, call, "name");
-  static const char *const keyed[] = { "[]", "[]=", "store", "fetch", "key?", "has_key?", "include?",
-                                       "member?", "delete", "dig", NULL };
-  static const char *const plain[] = { "each", "each_pair", "each_key", "each_value", "keys", "values",
-                                       "size", "length", "count", "empty?", "any?", "none?", "all?",
-                                       "delete_if", "keep_if", "reject!", "select!", "filter!", "clear",
-                                       "compare_by_identity", "compare_by_identity?", "freeze", "frozen?",
-                                       "to_a", "map", "flat_map", "each_with_object", "sum", "min_by",
-                                       "max_by", "sort_by", "find", "detect", "default", "nil?", NULL };
-  for (int i = 0; plain[i]; i++) if (m && sp_streq(m, plain[i])) return NULL;
-  for (int i = 0; keyed[i]; i++) {
-    if (!m || !sp_streq(m, keyed[i])) continue;
-    /* a key of any kind (the note above cbi_use_ok) */
-    return NULL;
-  }
-  return "a method that answers another hash, or one the compiler cannot follow, is called on it";
-}
-static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt) {
-  const NodeTable *nt = c->nt;
-  if (rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) return "its keys are Strings, Integers or Floats";
-  const int *par = comp_parent_map(c);
-  /* the holder: `x = <hash>.compare_by_identity`, `@x = ...`, `@x ||= ...`,
-     or `x.compare_by_identity` on the holder itself */
-  int holder_kind = -1; const char *hname = NULL; int hcls = -1; Scope *hsc = NULL;
-  NodeKind rk = nt_kind(nt, recv);
-  int p = par[id];
-  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
-  if (nt_is_lvar_or_ivar_read_kind(rk)) {
-    holder_kind = rk; hname = nt_str(nt, recv, "name");
-  } else if (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
-             pk == NK_InstanceVariableOrWriteNode || pk == NK_LocalVariableOrWriteNode) {
-    holder_kind = (pk == NK_LocalVariableWriteNode || pk == NK_LocalVariableOrWriteNode)
-                  ? NK_LocalVariableReadNode : NK_InstanceVariableReadNode;
-    hname = nt_str(nt, p, "name");
-  }
-  const char *why = NULL;
-  /* its answer is the hash again: one more name the uses below do not see,
-     unless it is the holder's write or nothing reads it */
-  if (nt_is_lvar_or_ivar_read_kind(rk)) {
-    if (pk != NK_StatementsNode) why = "its answer is used as another name for the hash";
-  }
-  if (!why && !hname) why = "the hash is not held in a local or an instance variable";
-  else if (holder_kind == NK_InstanceVariableReadNode) hcls = comp_ivar_owner(c, rk == NK_InstanceVariableReadNode ? recv : p);
-  else hsc = comp_scope_of(c, id);
-  for (int n = 0; !why && n < nt->count; n++) {
-    NodeKind k = nt_kind(nt, n);
-    const char *nn = nt_str(nt, n, "name");
-    if (!nn || !sp_streq(nn, hname)) continue;
-    int same = holder_kind == NK_InstanceVariableReadNode ? comp_ivar_owner(c, n) == hcls
-                                                          : comp_scope_of(c, n) == hsc;
-    if (!same) continue;
-    if (k == holder_kind) { why = cbi_use_ok(c, n, par); continue; }
-    /* every value stored into the holder is this hash, a new empty one made
-       identity the same way, or nil */
-    int isw = holder_kind == NK_InstanceVariableReadNode
-              ? (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                 k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableAndWriteNode)
-              : (nt_is_lvar_write_kind(k));
-    if (!isw) continue;
-    int v = nt_ref(nt, n, "value");
-    if (n == p || (v >= 0 && nt_kind(nt, v) == NK_NilNode)) continue;
-    /* a hash made right there, which no other name holds: `{...}` (its keys
-       of the kinds above), `Hash.new(...)`, `... .compare_by_identity` */
-    const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-    int vr = vn ? nt_ref(nt, v, "receiver") : -1;
-    if (vn && sp_streq(vn, "compare_by_identity")) continue;
-    if (vn && sp_streq(vn, "new") && vr >= 0 && nt_kind(nt, vr) == NK_ConstantReadNode &&
-        sp_streq(nt_str(nt, vr, "name"), "Hash")) continue;
-    if (v >= 0 && nt_kind(nt, v) == NK_HashNode) continue;   /* (its keys of any kind) */
-    why = "the variable holding it is also given another value";
-  }
-  return why;
-}
-
 /* `=~` answers the match offset or nil, so it rides boxed like the typed
    form does; `!~` is that nil, as a bool. */
 static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv, int arg, Buf *b) {
@@ -20637,11 +20498,12 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          is this one, which the program spelling it anywhere gives every such
          send. A probe drops the arm (its send then raises NoMethodError); one
          emitted outside a probe, a builtin Method wrapper's, raises here. */
-      if (nt_int(nt, id, "dyn_arm", 0) && !g_unsup_probe) {
+      if (nt_int(nt, id, "dyn_arm", 0)) {
+        if (g_unsup_probe) longjmp(g_unsup_recover, 1);
         buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); sp_box_nil(); })");
         return 1;
       }
-      unsupported(c, id, "Hash#compare_by_identity (identity-keyed hashing)");
+      refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
       break;
     case PPF_METHODS_REFL:
       /* obj.methods / public_methods / private_methods / singleton_methods on a boxed receiver: the

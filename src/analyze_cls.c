@@ -8018,8 +8018,9 @@ static int cfj_recv_ok(Compiler *c, int call, const ClsSet *s, int j) {
   if (!m) return 0;
   /* (a call the join's class does not answer runs as its subclasses'
      dispatch, which the call plan builds only for a family on Object:
-     under BasicObject alone the call would raise) */
-  if (cfj_fact_answers(c, call, s, m, j)) return cfj_on_object(c, j) || cfj_class_answers(c, -1, j, m);
+     under BasicObject alone the call would raise. Asked where the call is:
+     a remove_method ahead of it leaves the class without one) */
+  if (cfj_fact_answers(c, call, s, m, j)) return cfj_on_object(c, j) || cfj_class_answers(c, call, j, m);
   /* (Object's nil and class questions, which read the object or the class
      it is at run time, where no class of the program has one and the join
      sits on Object: BasicObject answers none of them. Not the identity

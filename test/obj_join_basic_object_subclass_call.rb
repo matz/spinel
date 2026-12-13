@@ -14,3 +14,32 @@ x = ARGV.empty? ? Volt.new : Amp.new
 p x.read
 y = ARGV.empty? ? Amp.new : Volt.new
 p y.read
+
+# held boxed, a send keeps BasicObject's answer: no #send or #public_send,
+# only __send__
+class Probe < BasicObject
+end
+class Volts < Probe
+  def peak = 4
+end
+class Amps < Probe
+  def peak = 5
+end
+z = ARGV.empty? ? Volts.new : Amps.new
+p((z.send(:peak) rescue :no_send))
+p((z.public_send(:peak) rescue :no_public_send))
+p z.__send__(:peak)
+
+# a remove_method ahead of the call leaves the class without the method
+class Sensor < BasicObject
+  def level = 0
+  remove_method :level
+end
+class Hot < Sensor
+  def level = 7
+end
+class Cold < Sensor
+  def level = 8
+end
+w = ARGV.empty? ? Hot.new : Cold.new
+p w.level

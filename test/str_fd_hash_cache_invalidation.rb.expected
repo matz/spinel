@@ -72,7 +72,7 @@ scan before: ["a1", "b2", "c3"]
 scan after setbyte: ["z1", "b2", "c3"]
 scan after replace: ["x9", "y8"]
 pack buffer lookup old: nil
-pack buffer hash: false
+pack buffer hash: true
 bytesplice: "01XYZ56789"
 bytesplice hash: true
 append_as_bytes: "append!x"
@@ -88,3 +88,11 @@ slice nil strint: {}
 slice nil strstr: {}
 slice nil strpoly: {}
 slice nil local: {}
+slice strint mut identity: false
+slice strstr mut identity: false
+slice strpoly mut identity: false
+slice polypoly mut identity: false
+slice strint mut encoding: "ASCII-8BIT"
+slice strstr mut encoding: "ASCII-8BIT"
+slice strpoly mut encoding: "ASCII-8BIT"
+slice polypoly mut encoding: "ASCII-8BIT"

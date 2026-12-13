@@ -442,10 +442,16 @@ static inline uint64_t sp_str_hash_compute(const char*s){
    payloads are the Hash keys, whose grow/delete/rehash probes are the
    repeated hashes. */
 static inline int sp_str_fd_hash_kept(const char*s){
+#if defined(SP_THREADS) && UINTPTR_MAX <= 0xffffffffu
+  (void)s;return 0;
+#else
+  const sp_str_hdr*hd=((const sp_str_hdr*)(s-1))-1;
+  if(sp_str_hdr_size_load(hd)&SP_STR_SIZE_EXT_WRITABLE)return 0;
 #ifdef SP_THREADS
   return sp_str_fd_owner_frozen(s);
 #else
-  (void)s;return 1;
+  return 1;
+#endif
 #endif
 }
 /* Cold path: compute (and, for a heap/heap-frozen string, cache) the FNV

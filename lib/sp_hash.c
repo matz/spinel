@@ -67,8 +67,8 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_STR_EQ(a, b)              sp_str_probe_eq((a), (b))
 #define SP_HK_STR_IS_FROZEN(k) sp_str_slice_arg_frozen(k)
 #define SP_HK_INT_IS_FROZEN(k) TRUE
-#define SP_HK_STR_SLICE_KEY(src, idx, k, kf) ((kf) ? (k) : (src)->keys[idx])
-#define SP_HK_INT_SLICE_KEY(src, idx, k, kf) (k)
+#define SP_HK_STR_SLICE_SNAP(k) ((k) && !sp_str_slice_arg_frozen(k) ? sp_hash_key_from_str(k) : (k))
+#define SP_HK_INT_SLICE_SNAP(k) (k)
 #define SP_HK_STR_OCC(h, i)             ((h)->keys[i] != NULL)
 #define SP_HK_STR_MARK_OCC(h, i)        ((void)0)
 #define SP_HK_STR_CLR_SLOT(h, i)        ((h)->keys[i] = NULL)
@@ -331,22 +331,14 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
      probes and stores the moved key against the matched value. */ \
   void T##_slice_into(T *dst, T *src, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!src)) sp_nil_recv("slice"); \
-    SP_HK_##KK##_ROOT(k); \
-    /* Frozenness is monotonic, and the snapshot must precede the probe:
-       a replace + freeze landing between probe and check would store
-       the moved key against the matched entry's value. */ \
-    sp_bool kf = SP_HK_##KK##_IS_FROZEN(k); \
-    sp_int idx = T##_slot(src, k); \
-    if (idx < 0) return; \
     SP_GC_ROOT(dst); \
     SP_GC_ROOT(src); \
-    /* CRuby stores the argument key, replacing only a mutable String
-       with a frozen copy -- and a mutable argument may have moved since
-       the probe, so it takes the matched entry's stored key, which is
-       that frozen copy. A frozen argument is stored as itself. */ \
-    SP_HK_##KK##_TYPE sk = SP_HK_##KK##_SLICE_KEY(src, idx, k, kf); \
+    SP_HK_##KK##_ROOT(k); \
+    k = SP_HK_##KK##_SLICE_SNAP(k); \
+    sp_int idx = T##_slot(src, k); \
+    if (idx < 0) return; \
     sp_oint v = SP_HV_NIL(src, idx) ? sp_oint_nil() : sp_oint_of(src->vals[idx]); \
-    T##_oset(dst, sk, v); \
+    T##_oset(dst, k, v); \
   } \
   sp_oint T##_oget(T *h, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("[]"); \
@@ -1003,16 +995,15 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
      matched entry's stored key with its value. */ \
   void T##_slice_into(T *dst, T *src, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!src)) sp_nil_recv("slice"); \
-    SP_HK_##KK##_ROOT(k); \
-    sp_bool kf = SP_HK_##KK##_IS_FROZEN(k); \
-    sp_int idx = T##_slot(src, k); \
-    if (idx < 0) return; \
     SP_GC_ROOT(dst); \
     SP_GC_ROOT(src); \
-    SP_HK_##KK##_TYPE sk = SP_HK_##KK##_SLICE_KEY(src, idx, k, kf); \
+    SP_HK_##KK##_ROOT(k); \
+    k = SP_HK_##KK##_SLICE_SNAP(k); \
+    sp_int idx = T##_slot(src, k); \
+    if (idx < 0) return; \
     sp_strelem v = src->vals[idx]; \
     SP_GC_ROOT(v); \
-    T##_set_e(dst, sk, v); \
+    T##_set_e(dst, k, v); \
   } \
   const char *T##_fetch_or(T *h, SP_HK_##KK##_TYPE k, const char *d) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("fetch"); \

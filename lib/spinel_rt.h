@@ -9004,7 +9004,7 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v);
    String may change between a has_key probe and a second get probe, which
    would store the moved key against the matched entry's value (or a
    default); the stored key is the frozen copy the entry was made with. */
-static inline void sp_StrPolyHash_slice_into(sp_StrPolyHash*dst,sp_StrPolyHash*src,const char*k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT_STR(k);SP_GC_ROOT(dst);SP_GC_ROOT(src);sp_bool kf=sp_str_slice_arg_frozen(k);sp_int idx=sp_StrPolyHash_find_slot(src,k);if(idx<0)return;const char*sk=kf?k:src->keys[idx];sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_StrPolyHash_set(dst,sk,v);}
+static inline void sp_StrPolyHash_slice_into(sp_StrPolyHash*dst,sp_StrPolyHash*src,const char*k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT_STR(k);SP_GC_ROOT(dst);SP_GC_ROOT(src);if(k&&!sp_str_slice_arg_frozen(k))k=sp_hash_key_from_str(k);sp_int idx=sp_StrPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_StrPolyHash_set(dst,k,v);}
 static sp_bool sp_StrPolyHash_has_key(sp_StrPolyHash*h,const char*k){if (SP_UNLIKELY(!h)) sp_nil_recv("key?");sp_int idx=(sp_int)(sp_str_hash(k)&h->mask);while(h->keys[idx]){if(sp_str_probe_eq(h->keys[idx],k))return TRUE;idx=(idx+1)&h->mask;}return FALSE;}
 static sp_int sp_StrPolyHash_length(sp_StrPolyHash*h){return h->len;}
 sp_StrArray*sp_StrPolyHash_keys(sp_StrPolyHash*h);
@@ -9392,7 +9392,7 @@ sp_RbVal sp_poly_to_h_subject(sp_RbVal v);
 void sp_PolyPolyHash_set(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal v);
 /* Hash#slice's one-key copy, as sp_StrPolyHash_slice_into: one probe, and
    the matched entry's stored key goes in with its value. */
-static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash*dst,sp_PolyPolyHash*src,sp_RbVal k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT(dst);SP_GC_ROOT(src);SP_GC_ROOT_RBVAL(k);sp_bool k_mut_plain=k.tag==SP_TAG_OBJ&&k.cls_id==SP_BUILTIN_STRBUF&&k.v.p&&!((sp_gc_hdr*)((char*)k.v.p-sizeof(sp_gc_hdr)))->scan&&!sp_str_is_frozen_val(sp_String_cstr((sp_String*)k.v.p));sp_int idx=sp_PolyPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal sk=k;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);if(k_mut_plain){sp_RbVal st=src->keys[idx];if(st.tag==SP_TAG_OBJ&&st.cls_id==SP_BUILTIN_STRBUF&&st.v.p&&!((sp_gc_hdr*)((char*)st.v.p-sizeof(sp_gc_hdr)))->scan&&sp_str_is_frozen_val(sp_String_cstr((sp_String*)st.v.p)))sk=st;else{const char*sb=sp_rbval_string_bytes(st);if(!sb)sb=sp_String_cstr((sp_String*)k.v.p);sk=sp_box_str_new(sp_hash_key_from_str(sb));}}SP_GC_ROOT_RBVAL(sk);sp_PolyPolyHash_set(dst,sk,v);}
+static inline void sp_PolyPolyHash_slice_into(sp_PolyPolyHash*dst,sp_PolyPolyHash*src,sp_RbVal k){if(SP_UNLIKELY(!src))sp_nil_recv("slice");SP_GC_ROOT(dst);SP_GC_ROOT(src);SP_GC_ROOT_RBVAL(k);if(k.tag==SP_TAG_OBJ&&k.cls_id==SP_BUILTIN_STRBUF&&k.v.p&&!((sp_gc_hdr*)((char*)k.v.p-sizeof(sp_gc_hdr)))->scan&&!sp_str_is_frozen_val(sp_String_cstr((sp_String*)k.v.p)))k=sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String*)k.v.p)));sp_int idx=sp_PolyPolyHash_find_slot(src,k);if(idx<0)return;sp_RbVal v=src->vals[idx];SP_GC_ROOT_RBVAL(v);sp_PolyPolyHash_set(dst,k,v);}
 /* Marshal.dump/load hash vtable slots (sp_marshal_v.hash_new/hash_set):
    kept here (not moved to lib/sp_cold.c with the rest of the sp_marv_*
    vtable fns) since they'd otherwise force sp_PolyPolyHash_new/set --

@@ -2762,39 +2762,14 @@ sp_RbVal sp_poly_hash_slice(sp_RbVal v, int n, sp_RbVal *keys)
         }
         continue;
       }
-      /* Snapshot mutability before the probe: frozenness is monotonic,
-         and a replace + freeze landing after the probe must not let the
-         moved key fall through to the direct store below at the probed
-         bucket. */
-      sp_bool rk_mut_plain = rk.tag == SP_TAG_OBJ && rk.cls_id == SP_BUILTIN_STRBUF && rk.v.p &&
+      if (rk.tag == SP_TAG_OBJ && rk.cls_id == SP_BUILTIN_STRBUF && rk.v.p &&
           !((sp_gc_hdr *)((char *)rk.v.p - sizeof(sp_gc_hdr)))->scan &&
-          !sp_str_is_frozen_val(sp_String_cstr((sp_String *)rk.v.p));
+          !sp_str_is_frozen_val(sp_String_cstr((sp_String *)rk.v.p)))
+        rk = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)rk.v.p)));
       sp_int hs = sp_hash_slot(sp_rbval_hash_key(rk));
       sp_int si = sp_pph_find_slot_prehashed(src, rk, hs);
       if (si < 0) continue;
       val = src->vals[si];
-      if (rk_mut_plain) {
-        /* A mutable plain String argument is the one key CRuby replaces
-           with a frozen copy, and the only one that can move between
-           the probe and the store: store the matched entry's stored
-           key when it is that frozen plain copy, else a fresh frozen
-           plain copy of its bytes (a stored String subclass), through
-           set so the bucket is probed with the stored key's own hash. */
-        sp_RbVal st = src->keys[si];
-        sp_RbVal sk;
-        if (st.tag == SP_TAG_OBJ && st.cls_id == SP_BUILTIN_STRBUF && st.v.p &&
-            !((sp_gc_hdr *)((char *)st.v.p - sizeof(sp_gc_hdr)))->scan &&
-            sp_str_is_frozen_val(sp_String_cstr((sp_String *)st.v.p)))
-          sk = st;
-        else {
-          const char *sb = sp_rbval_string_bytes(st);
-          if (!sb) sb = sp_String_cstr((sp_String *)rk.v.p);
-          sk = sp_box_str_new(sp_hash_key_from_str(sb));
-        }
-        SP_GC_ROOT_RBVAL(sk);
-        sp_PolyPolyHash_set(h, sk, val);
-        continue;
-      }
       if (SP_UNLIKELY(h->len * 2 >= h->cap)) sp_PolyPolyHash_grow(h);
       sp_int idx = (sp_int)(hs & h->mask);
       sp_bool hit = FALSE;

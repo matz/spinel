@@ -238,7 +238,7 @@ const char *sp_hash_key_from_str(const char *data) {
   sp_String *h = sp_String_new_inline_len(data, (int64_t)len);
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
-  if (sh && sp_str_marker_load(data) == m && sh->len == len &&
+  if (sh && sp_str_fd_hash_kept(h->data) && sp_str_marker_load(data) == m && sh->len == len &&
       sp_str_is_binary(data) == bin && (m != 0xfd || sp_str_fd_gen(sh) == gen1)) {
     uint64_t hv1 = sp_str_hash_word_load(sh);
     if (hv1 && memcmp(data, h->data, len) == 0 &&

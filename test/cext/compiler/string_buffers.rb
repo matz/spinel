@@ -43,3 +43,18 @@ rescue RangeError => e
 end
 p [Buffers.chr("A"), Buffers.chr(321)]
 p Buffers.quiet
+
+class HashTrigger
+  def initialize(target)
+    @target = target
+  end
+
+  def to_int
+    { @target => 1 }[@target]
+    1
+  end
+end
+
+xored = +"hello"
+Buffers.xor_in_place(xored, HashTrigger.new(xored))
+p [xored, xored.hash == xored.dup.hash, { "idmmn" => 99 }[xored]]

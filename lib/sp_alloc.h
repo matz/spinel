@@ -283,7 +283,8 @@ static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
    repopulate it. A retired view (0xf9) keeps its generation bits unused;
    a 0xfe header's low bits are its allocation size, so only 0xfd payloads
    are bumped or read. */
-#define SP_STR_SIZE_GEN_MASK 0x3fffffffu
+#define SP_STR_SIZE_EXT_WRITABLE 0x20000000u
+#define SP_STR_SIZE_GEN_MASK 0x1fffffffu
 static inline uint32_t sp_str_fd_gen(const sp_str_hdr *h) {
   return sp_str_hdr_size_load(h) & SP_STR_SIZE_GEN_MASK;
 }

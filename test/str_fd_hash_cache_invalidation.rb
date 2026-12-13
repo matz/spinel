@@ -208,7 +208,7 @@ pb = +"pack_target_string"
 pb.hash
 [65].pack("C", buffer: pb)
 check("pack buffer lookup old", { "pack_target_string" => 1 }[pb])
-check("pack buffer hash", pb.hash == "A".hash)
+check("pack buffer hash", pb.hash == "pack_target_stringA".hash)
 
 bs = +"0123456789"
 bs.hash
@@ -268,3 +268,19 @@ hsp["x"] = :v
 check("slice nil strpoly", hsp.slice(arr[5]))
 kn = arr.size > 5 ? arr[0] : nil
 check("slice nil local", hsi.slice(kn))
+
+fk = String.new("slice_key").freeze
+mk = String.new("slice_key")
+mk_bin = String.new("slice_key").force_encoding(Encoding::BINARY)
+h_si = { fk => 1 }
+h_ss = { fk => "v" }
+h_sp = { fk => :v }
+h_pp = { fk => 1, 2 => :two }
+check("slice strint mut identity", h_si.slice(mk).keys[0].equal?(h_si.keys[0]))
+check("slice strstr mut identity", h_ss.slice(mk).keys[0].equal?(h_ss.keys[0]))
+check("slice strpoly mut identity", h_sp.slice(mk).keys[0].equal?(h_sp.keys[0]))
+check("slice polypoly mut identity", h_pp.slice(mk).keys[0].equal?(h_pp.keys[0]))
+check("slice strint mut encoding", h_si.slice(mk_bin).keys[0].encoding.name)
+check("slice strstr mut encoding", h_ss.slice(mk_bin).keys[0].encoding.name)
+check("slice strpoly mut encoding", h_sp.slice(mk_bin).keys[0].encoding.name)
+check("slice polypoly mut encoding", h_pp.slice(mk_bin).keys[0].encoding.name)

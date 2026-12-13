@@ -8,11 +8,14 @@
 def race_check(label, flipper, source)
   bad = 0
   stop = false
+  started = false
   t = Thread.new do
     while !stop
+      started = true
       flipper.call
     end
   end
+  Thread.pass until started
   3000.times do
     h = {}
     h[source] = 1
@@ -39,11 +42,14 @@ race_check("encoding race", -> { s.force_encoding(Encoding::BINARY); s.force_enc
 def race_check2(label, flipper)
   bad = 0
   stop = false
+  started = false
   t = Thread.new do
     while !stop
+      started = true
       flipper.call
     end
   end
+  Thread.pass until started
   3000.times do
     bad += 1 unless yield
   end

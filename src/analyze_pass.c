@@ -24482,6 +24482,118 @@ int desugar_block_destructure_params_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* The comparator block of a sort, sort!, min, max or minmax call `id`
+   whose parameters gather the pair it is handed into a rest, `|*b|` or
+   `|x, *y|`: its BlockNode, and its ParametersNode in *pn_out; else -1.
+   Not a block with optionals, keywords or a block parameter, nor a call
+   of a name the program defines, whose block may be handed another count
+   of values. */
+static int cbr_block(Compiler *c, int id, int *pn_out) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !(sp_streq(nm, "sort") || sp_streq(nm, "sort!") || sp_streq(nm, "min") ||
+               sp_streq(nm, "max") || sp_streq(nm, "minmax")))
+    return -1;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0 || nt_kind(nt, bp) != NK_BlockParametersNode) return -1;
+  int pn = nt_ref(nt, bp, "parameters");
+  if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return -1;
+  int rest = nt_ref(nt, pn, "rest");
+  if (rest < 0 || nt_kind(nt, rest) != NK_RestParameterNode) return -1;
+  int on = 0, kn = 0;
+  nt_arr(nt, pn, "optionals", &on);
+  nt_arr(nt, pn, "keywords", &kn);
+  if (on || kn || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return -1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, nm) && !nt_int(nt, d, "node_bi", 0)) return -1;
+  }
+  *pn_out = pn;
+  return blk;
+}
+
+int desugar_cmp_block_rest_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  int pn;
+  return cbr_block(c, id, &pn) >= 0;
+}
+
+/* `a.sort { |*b| b[0] <=> b[1] }` -> `a.sort { |__cmpa, __cmpb| *b =
+   [__cmpa, __cmpb]; b[0] <=> b[1] }`: the comparator is handed the two
+   values it compares, which the parameters as written take as a
+   multiple assignment takes them (`|x, *y|`: y = [b]). The emitters bind
+   two parameters, and gave the rest nil. */
+int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pn = -1;
+  int blk = cbr_block(c, id, &pn);
+  if (blk < 0) return 0;
+  int rest = nt_ref(nt, pn, "rest");
+  int nreq = 0, npost = 0;
+  nt_arr(nt, pn, "requireds", &nreq);
+  nt_arr(nt, pn, "posts", &npost);
+  int mw = nt_new_node(nt, "MultiWriteNode");
+  if (mw < 0) return 0;
+  /* the parameters as targets: the requireds, the rest and the posts */
+  int src = nt_new_node(nt, "MultiTargetNode");
+  if (src < 0) return 0;
+  { int n = 0; const int *r = nt_arr(nt, pn, "requireds", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "lefts", cp, n); free(cp); } }
+  { int n = 0; const int *r = nt_arr(nt, pn, "posts", &n);
+    if (n) { int *cp = sp_xmalloc(sizeof(int) * (size_t)n); memcpy(cp, r, sizeof(int) * (size_t)n);
+             nt_node_set_arr(nt, src, "rights", cp, n); free(cp); } }
+  int splat = nt_new_node(nt, "SplatNode");
+  if (splat < 0) return 0;
+  if (nt_str(nt, rest, "name")) {
+    int t = nt_new_local_of(nt, "LocalVariableTargetNode", rest);
+    if (t < 0) return 0;
+    nt_node_set_ref(nt, splat, "expression", t);
+  }
+  nt_node_set_ref(nt, src, "rest", splat);
+  if (!bdp_fill_targets(nt, src, mw)) return 0;
+  int reqs[2], reads[2];
+  for (int k = 0; k < 2; k++) {
+    char an[64]; snprintf(an, sizeof an, "__cmp%c_%s", 'a' + k, comp_node_tag(c, blk));
+    reqs[k] = nt_new_node(nt, "RequiredParameterNode");
+    reads[k] = nt_new_node(nt, "LocalVariableReadNode");
+    if (reqs[k] < 0 || reads[k] < 0) return 0;
+    nt_node_set_str(nt, reqs[k], "name", an);
+    nt_node_set_int(nt, reqs[k], "desugared_param", DPN_NAMELESS);
+    nt_node_set_str(nt, reads[k], "name", an);
+  }
+  int arr = nt_new_node(nt, "ArrayNode");
+  if (arr < 0) return 0;
+  nt_node_set_arr(nt, arr, "elements", reads, 2);
+  nt_node_set_ref(nt, mw, "value", arr);
+  nt_node_set_int(nt, mw, "destr_splice", 1);
+  /* prepend the assignment to the block's body */
+  int body = nt_ref(nt, blk, "body");
+  int is_stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode;
+  int obn = 0; const int *ob0 = is_stmts ? nt_arr(nt, body, "body", &obn) : NULL;
+  int cnt = 1 + (is_stmts ? obn : body >= 0);
+  int *bb = sp_xmalloc(sizeof(int) * (size_t)cnt);
+  bb[0] = mw;
+  if (is_stmts) for (int i = 0; i < obn; i++) bb[1 + i] = ob0[i];
+  else if (body >= 0) bb[1] = body;
+  if (is_stmts) nt_node_set_arr(nt, body, "body", bb, cnt);
+  else {
+    int st = nt_new_node(nt, "StatementsNode");
+    if (st < 0) { free(bb); return 0; }
+    nt_node_set_arr(nt, st, "body", bb, cnt);
+    nt_node_set_ref(nt, blk, "body", st);
+  }
+  free(bb);
+  (void)nreq; (void)npost;
+  nt_node_set_arr(nt, pn, "requireds", reqs, 2);
+  nt_node_set_arr(nt, pn, "posts", NULL, 0);
+  nt_node_set_ref(nt, pn, "rest", -1);
+  return 1;
+}
+
 /* The assignment of `rd` to a single `for` target that is not a local: a
    global, instance, class variable or constant write, or the writer call an
    attribute or index target stands for. -1 for a target it cannot write. */

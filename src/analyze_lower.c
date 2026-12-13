@@ -236,6 +236,8 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_MULTI_VALUE_JUMP] = { "desugar_multi_value_jump", 0,
     { NK_ReturnNode, NK_BreakNode, NK_NextNode, NK_YieldNode, NK_CallNode },
     desugar_multi_value_jump_at, desugar_multi_value_jump_left, "`return *a, b`: a jump or call handing out several values" },
+  [LW_CMP_BLOCK_REST] = { "desugar_cmp_block_rest", 0, { NK_CallNode },
+    desugar_cmp_block_rest_at, desugar_cmp_block_rest_left, "`a.sort { |*b| }`: a comparator block's rest parameter" },
   [LW_BLOCK_DESTRUCTURE_PARAMS] = { "desugar_block_destructure_params", 0, { NK_BlockNode, NK_LambdaNode, NK_DefNode },
     desugar_block_destructure_params_at, desugar_block_destructure_params_left, "`|a, (b, c)|`: a destructuring parameter" },
   [LW_FOR_NONLOCAL_INDEX] = { "desugar_for_nonlocal_index", 0, { NK_ForNode },

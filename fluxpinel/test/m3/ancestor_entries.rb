@@ -110,6 +110,16 @@ class Alias < Plain
   alias_method :g, :f
 end
 p Alias.new.g
+# an alias of a method of a prepended module, which a super calls: the
+# super in it goes on after the module
+module Lead; def f = [:lead, *super]; end
+class Led
+  def f = [:led]
+  prepend Lead
+  alias_method :g, :f
+end
+class Follows < Led; def g = [:follows, *super]; end
+p Led.new.g, Follows.new.g
 
 # a block and a define_method body in a method use the entry of the method
 module Blocky
@@ -129,6 +139,36 @@ p o.singleton_class.ancestors[1, 2], o.h
 class Holder; include Ext; end
 p o.singleton_class.ancestors[1, 3], o.h, Holder.new.h
 p o.singleton_methods.sort, o.is_a?(Ext)
+
+# an include into a module that is in the ancestors two times: each entry
+# takes the module
+module Tail; def f = [:tail, *super]; end
+module Dual; def f = [:dual, *super]; end
+class Stone; def f = [:stone]; end
+class Carved < Stone; include Dual; prepend Dual; def f = [:carved, *super]; end
+module Dual; include Tail; end
+p Carved.ancestors.take(6), Carved.new.f
+# the entry in the list of the superclass takes it, and the one of the
+# subclass has it after itself then
+module Tail2; end
+module Dual2; end
+class Lower; end
+class Upper < Lower; include Dual2; end
+class Lower; include Dual2; end
+module Dual2; include Tail2; end
+p Upper.ancestors.take(5)
+# a prepend into such a module
+module Head3; end
+module Dual3; end
+class Takes3; include Dual3; prepend Dual3; end
+module Dual3; prepend Head3; end
+p Takes3.ancestors.take(5)
+
+# a method after more than 128 ancestors
+class Far; def far = :far; end
+class Near < Far; end
+130.times { Near.include(Module.new) }
+p Near.new.far
 
 # a cycle
 module Ring; end

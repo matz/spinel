@@ -339,12 +339,14 @@ static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int searc
 
 /* k includes the module m. A module k is in the lists of the classes that
    have it: each of its entries there takes m too, unless m is in the
-   ancestors after that entry already. */
+   ancestors after that entry already. The newest entry is first, as in
+   CRuby: an entry in the list of a superclass takes m before the one of a
+   subclass looks for m after itself. */
 static void fx_include_module(FxClass *k, FxClass *m) {
   if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic include detected");
   fx_methods_gen++;   /* the new entries are after each lookup so far */
   fx_entries_add(k->chain, k->chain->origin, m, 1, 0);
-  for (int i = 0, n = k->is_module ? k->nuses : 0; i < n; i++) {
+  for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
     FxEntry *u = k->uses[i];
     int have = 0;
     for (const FxEntry *w = u; w; w = fx_entry_up(w)) have |= fx_entry_copy(w) && w->mod == m;
@@ -375,7 +377,7 @@ static void fx_prepend_module(FxClass *k, FxClass *m) {
   fx_methods_gen++;   /* the new entries are after each lookup so far */
   int had_no_origin = fx_entry_ensure_origin(k);
   fx_entries_add(k->chain, k->chain, m, 0, 0);
-  for (int i = 0, n = k->is_module ? k->nuses : 0; i < n; i++) {
+  for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
     FxEntry *u = k->uses[i];
     if (u->is_origin) continue;
     if (had_no_origin && !u->bare) {
@@ -1049,13 +1051,14 @@ static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
 }
 
+/* The walk of the entries themselves: a lookup has no limit on the count
+   of the ancestors. */
 static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) {
-  const FxClass *anc[128];
-  int n = fx_ancestors(c, anc, 128);
-  for (int i = 0; i < n; i++) {
-    FxMethod *m = fx_table_get(&anc[i]->methods, name);
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
-    if (fx_builtin_module_has(anc[i], name)) return NULL;
+    if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -1102,6 +1105,10 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
    - A call found m at the first entry of its owner. An include or a
      prepend since then can have put a newer entry of the owner before
      it, so an entry that is newer than the call (gen) does not count.
+   - An alias is in the table of a class with the owner of its first
+     method, which can be before that class (a module that the class
+     prepends). So an at of another class than the owner does not count,
+     and the search is that of a call.
 
    A module that is in the ancestors two times thus has its method called
    two times, each time with the next entries after it. From a method of a
@@ -1110,6 +1117,7 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
 static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
+  if (at && at->mod != from) at = NULL;
   const FxEntry *e = at ? at : c->chain;
   while (e && (e->mod != from || e->born > gen)) e = fx_entry_up(e);
   if (!e) return NULL;

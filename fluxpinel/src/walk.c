@@ -778,7 +778,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
 
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
-                              const FxEntry *at);
+                              const FxEntry *at, unsigned gen);
 static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self, int argc, sp_RbVal *argv,
                                const FxBlock *blk);
 
@@ -824,6 +824,9 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     if (!blk && fx_kernel(name, argc, argv, &out)) return out;
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
+  /* the generation of the lookup that found m: fx_poll can run another
+     thread, whose include or prepend is after that lookup */
+  unsigned gen = fx_methods_gen;
   SP_GC_SAVE();
   fx_poll();
   sp_RbVal me = self;
@@ -832,7 +835,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
     /* the body is a lambda: a strict arity, and a return ends the method */
     FxBlock b = ((FxProc *)m->proc)->b;
     b.lambda = 1;
-    return fx_yield_at(&b, argc, argv, 1, &me, NULL, 0, m, blk, at);
+    return fx_yield_at(&b, argc, argv, 1, &me, NULL, 0, m, blk, at, gen);
   }
   const pm_def_node_t *def = m->def;
   /* $~ is local to the method: the caller's registers come back on exit */
@@ -842,7 +845,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.nest = m->nest;
   f.method = m;
   f.entry = at;
-  f.gen = fx_methods_gen;
+  f.gen = gen;
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv);
@@ -877,13 +880,14 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
    frame, with sdefs for its singleton_defs (the body of Class.new,
    class_eval and instance_eval); constants stay those of the home. m is
    set for the body of a method that define_method made: the block is the
-   body, super starts from m, and mblk is the block of the call. With no
+   body, super starts from m at the entry at with the generation gen (as
+   fx_invoke_at), and mblk is the block of the call. With no
    m, mblk is the block that Proc#call got: the block parameter of the
    block takes it (nil when there is none), and a yield in the body still
    goes to the block of the home. */
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
-                              const FxEntry *at) {
+                              const FxEntry *at, unsigned gen) {
   if (b->cfn) return b->cfn(b->ctx, argc, argv);
   if (!b->node) {
     if (self) fx_gap("a Symbol block as a class body");
@@ -908,7 +912,7 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   bf.singleton_defs = definee ? sdefs : h->singleton_defs;
   bf.method = m ? m : h->method;
   bf.entry = m ? at : h->entry;
-  bf.gen = m ? fx_methods_gen : h->gen;
+  bf.gen = m ? gen : h->gen;
   bf.vis_scope = definee || m;
   bf.parent = h;
   bf.block = m ? mblk : h->block;
@@ -955,7 +959,7 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
 
 static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk) {
-  return fx_yield_at(b, argc, argv, strict, self, definee, sdefs, m, mblk, NULL);
+  return fx_yield_at(b, argc, argv, strict, self, definee, sdefs, m, mblk, NULL, fx_methods_gen);
 }
 
 static sp_RbVal fx_yield_x(const FxBlock *b, int argc, sp_RbVal *argv, int strict) {

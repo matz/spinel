@@ -10,6 +10,7 @@
 #include "sp_alloc.h"     /* sp_str_alloc_raw, sp_str_set_len, sp_str_byte_len, sp_float_to_s */
 #include "sp_dtoa.h"      /* sp_format_float / sp_read_float (locale-independent) */
 #include "sp_string.h"    /* sp_String: a shared String handle in a box */
+#include "sp_str.h"       /* sp_utf8_valid_len */
 #include "sp_range.h"     /* the three Range kinds, their boxes and constructors */
 #include "sp_exc.h"       /* sp_Exception: an exception's message and backtrace */
 #include <limits.h>
@@ -145,6 +146,20 @@ static size_t sp_mar_sym_pool_add(sp_mar_buf *b, const char *s, size_t len) {
   b->sym_pool_len = need;
   return off;
 }
+static inline void sp_mar_sym_e(sp_mar_buf *b);
+/* A Symbol CRuby dumps as UTF-8 text: non-ASCII, and valid UTF-8 (its
+   loader refuses :E true on any other bytes, which stay binary). */
+static int sp_mar_sym_utf8(const char *s, size_t len) {
+  int hi = 0;
+  for (size_t i = 0; i < len;) {
+    if ((unsigned char)s[i] < 0x80) { i++; continue; }
+    int n = sp_utf8_valid_len((const unsigned char *)s + i, len - i);
+    if (!n) return 0;
+    hi = 1;
+    i += (size_t)n;
+  }
+  return hi;
+}
 static int sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
   if (!name) { name = ""; len = 0; }
   uint32_t h = sp_mar_str_hash(name, len);
@@ -176,8 +191,11 @@ static int sp_mar_sym_n(sp_mar_buf *b, const char *name, size_t len) {
   b->wsyms[slot].hash = h;
   b->wsyms[slot].id_plus1 = id_plus1;
   b->nws++;
+  int text = sp_mar_sym_utf8(name, len);
+  if (text) sp_mar_b(b, 'I');
   sp_mar_b(b, ':');
   sp_mar_bytes(b, name, len);
+  if (text) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, 'T'); }
   return id_plus1;
 }
 void sp_mar_sym(sp_mar_buf *b, const char *name) {

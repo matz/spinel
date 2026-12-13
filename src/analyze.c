@@ -53106,7 +53106,9 @@ static void prepare_string_local_writes(Compiler *c) {
     comp_set_ntype(c, rd, TY_STRING);
     comp_set_ntype(c, call, TY_STRING);
     comp_set_ntype(c, wr, TY_STRING);
-    nt_node_set_int(nt, id, "str_local_write", wr + 1);
+    /* The argument list also holds the RHS. Keep that path inside the
+       original write so both parent walks reach its lexical block. */
+    nt_node_set_ref(nt, id, "str_local_write", wr);
   }
 }
 

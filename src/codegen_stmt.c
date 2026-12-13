@@ -3514,7 +3514,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     }
   }
   if (t == TY_STRING) {
-    int wr = (int)nt_int(nt, id, "str_local_write", 0) - 1;
+    int wr = nt_ref(nt, id, "str_local_write");
     if (wr >= 0) { emit_assign(c, wr, b, 0); return; }
   }
   unsupported(c, id, "operator assignment");

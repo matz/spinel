@@ -22893,6 +22893,16 @@ static char *build_rbs_text(Compiler *c) {
       const char *prn = class_ruby_name(c, cls->parent);
       if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
+    else {
+      /* a core exception superclass has no class of the program's: without
+         it the RBS class was no Exception, which `raise` and `rescue` ask */
+      const char *en = superclass_builtin_exc_name(c, c->nt, class_def_super(c->nt, cls->def_node));
+      if (en) en = errno_canonical_name(en);
+      /* (the ones core RBS declares generic take their arguments) */
+      if (en) buf_printf(&b, " < %s%s", en,
+                         sp_streq(en, "KeyError") || sp_streq(en, "NoMatchingPatternKeyError") ? "[untyped, untyped]" :
+                         sp_streq(en, "NameError") || sp_streq(en, "NoMethodError") || sp_streq(en, "FrozenError") ? "[untyped]" : "");
+    }
     buf_puts(&b, "\n");
     /* an instance's ivar is `@x`, the class object's own (one the class
        body sets) `self.@x`, and a name the program uses on both sides is

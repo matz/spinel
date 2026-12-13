@@ -239,6 +239,7 @@ int is_map_alias(const char *n); /* map collect: Enumerable transformation alias
 int is_instance_eval_family(const char *n); /* instance_eval instance_exec */
 int is_reflective_access(const char *n); /* instance_variable_get/set, class_variable_get/set, const_get/set, remove_* */
 int is_unspelled_ivar_writer(const char *n); /* instance_variable_set, instance_eval/exec, define_singleton_method, Marshal, YAML, Psych */
+int is_object_reach_reflection(const char *n); /* the ivar reflections, sends and method lookups, instance_eval/exec, to_enum, method */
 int is_name_checked_call(const char *n); /* CRuby's answer turns on the name given: a NameError for one not allowed or not there */
 int is_reflective_listing(const char *n); /* instance_variables class_variables constants */
 int is_local_reflection(const char *n); /* eval binding local_variable_get/set local_variables */
@@ -459,6 +460,7 @@ int is_block_self_call(const char *recv, const char *n); /* those, define_method
 int is_class_relatives_query(const char *n); /* ancestors superclass subclasses descendants included_modules */
 int is_ancestry_list_name(const char *n);     /* ancestors included_modules: the lists a class's mixins are in */
 int is_class_query(const char *n); /* class */
+int is_nil_query(const char *n); /* nil? */
 int is_method_owner_query(const char *n); /* owner */
 int is_instance_method_name(const char *n); /* instance_method public_instance_method */
 int is_method_relocating_call(const char *n); /* alias_method remove_method instance_method public_instance_method */

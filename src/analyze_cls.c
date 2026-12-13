@@ -49,6 +49,7 @@
 #include "codegen_call_arms.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
+#include "value_pos.h"
 
 int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 
@@ -7638,6 +7639,886 @@ static int cls_fact_bounded_raw(Compiler *c, int k) {
      the runtime's */
   if (ci->def_node < 0 && !ci->is_struct && !ci->is_data && !ci->is_singleton_of) return 0;
   return 1;
+}
+
+/* See compiler.h. */
+/* (a class whose objects are not plain ones: a Struct or Data, one embedding
+   a builtin value or a native struct, a value type, a reopened builtin. Not
+   comp_plain_class, which also turns away a class whose objects answer a
+   builtin's methods -- a core mixin's, an exception's, a builtin
+   superclass's: a join keeps those, and cfj_name_breaks denies the names
+   they answer) */
+static int cfj_plain_chain(const Compiler *c, int k) {
+  for (int h = 0; k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->is_struct || ci->is_data || ci->is_anon_struct || ci->is_native_class ||
+        ci->is_builtin_const || ci->is_value_type || ci->ary_root || ci->ary_hash ||
+        ci->ary_str || ci->ary_time || ci->ary_range || ci->c_struct || ci->nsub_root ||
+        ci->cext_layout || (ci->name && is_builtin_reopen_name(ci->name)))
+      return 0;
+  }
+  return 1;
+}
+/* (the parent walk, not is_descendant: that one answers no for a class no
+   reached code names, a mark compute_reachable moves as the types settle,
+   and a join asked meanwhile must not move with it) */
+static int cfj_below(const Compiler *c, int k, int anc) {
+  for (int h = 0; k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++)
+    if (k == anc) return 1;
+  return 0;
+}
+/* does class side j have an entry of name (a def, an attr form, an alias)? */
+static int cfj_has(Compiler *c, int j, const char *name) {
+  if (elab_defines(c, j, name)) return 1;
+  int n = 0;
+  const ElabSurface *sf = elab_class_surface(c, j, 0, &n);
+  for (int i = 0; i < n; i++)
+    if (sf[i].name && sp_streq(sf[i].name, name) && !sf[i].undef) return 1;
+  return 0;
+}
+/* is class dc one of the join's chain (a reopened Object's aside) whose
+   own entry of name the load record holds? */
+static int cfj_chain_own(Compiler *c, int join, int dc, const char *name) {
+  return dc >= 0 && dc < c->nclasses && cfj_below(c, join, dc) &&
+         !(c->classes[dc].name && is_object_base_name(c->classes[dc].name)) && cfj_has(c, dc, name);
+}
+/* does the join's chain (its user classes, a reopened Object's aside)
+   answer name: is the method or the attribute call_target finds for it on
+   the join (a writer `x=` asked as x's) the entry of one of those classes,
+   as the load record holds it? *attr (when asked): 1 an attr reader
+   answers, 2 a writer, 0 a method or none. (Deny-first: an answer the
+   record does not confirm -- a module's method, one the compiler made, a
+   define_method's, an accessor an undef hides -- is no entry of the
+   chain's, and is taken as an attribute's for the arity check.) */
+static int cfj_chain_find(Compiler *c, int join, const char *name, int *attr) {
+  char base[256];
+  int wr = setter_base_name(name, base, sizeof base);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, join, wr ? base : name, wr ? CT_WRITER : 0, &ml);
+  int at = mi < 0 && ml.kind == ML_ATTR;
+  int own = (mi >= 0 && cfj_chain_own(c, join, c->scopes[mi].class_id, name)) ||
+            ((mi >= 0 || at) && cfj_chain_own(c, join, ml.def_class, name));
+  if (attr) *attr = (own ? at : mi >= 0 || at) ? (wr ? 2 : 1) : 0;
+  return own;
+}
+static int cfj_chain_has(Compiler *c, int join, const char *name) { return cfj_chain_find(c, join, name, NULL); }
+/* does module or class k of the program, or a module mixed into it, have
+   name: a module of the program by its own entries (with own, k's too), a
+   builtin module by its table (one the program reopens keeps the builtin's
+   methods), a mixin elab_mixin_module does not resolve taken to have every
+   name? Without own only the builtin modules count: the join's call runs
+   such a module's own method, which no override below the join reaches. */
+/* (each module once per ask: modules that include each other's includes
+   reach one module by many paths, and a walk per path grew with their
+   number multiplied) */
+static int *cfj_mx_seen, cfj_mx_cap, cfj_mx_stamp;
+static int cfj_mixins_walk(Compiler *c, int k, const char *name, int own) {
+  if (own && cfj_has(c, k, name)) return 1;
+  int n = 0;
+  const LrMixin *mx = elab_class_mixins(c, k, &n);
+  for (int i = 0; i < n; i++) {
+    int mod = elab_mixin_module(c, &mx[i]);
+    if (mod >= 0 && mod < c->nclasses) {
+      if (cfj_mx_seen[mod] == cfj_mx_stamp) continue;
+      cfj_mx_seen[mod] = cfj_mx_stamp;
+      const ClassInfo *mc = &c->classes[mod];
+      if (mc->is_builtin_const && mc->name && builtin_owns_instance_method(mc->name, name)) return 1;
+      if (cfj_mixins_walk(c, mod, name, own)) return 1;
+    }
+    /* (a builtin module the program does not reopen, by its id) */
+    else if (mod < -1) {
+      if (builtin_id_has_instance_method(mod, name)) return 1;
+    }
+    else return 1;
+  }
+  return 0;
+}
+static int cfj_mixins_have(Compiler *c, int k, const char *name, int own) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  if (cfj_mx_cap < c->nclasses) {
+    cfj_mx_seen = sp_xrealloc(cfj_mx_seen, sizeof *cfj_mx_seen * (size_t)c->nclasses);
+    for (int i = cfj_mx_cap; i < c->nclasses; i++) cfj_mx_seen[i] = 0;
+    cfj_mx_cap = c->nclasses;
+  }
+  if (++cfj_mx_stamp <= 0) {
+    for (int i = 0; i < cfj_mx_cap; i++) cfj_mx_seen[i] = 0;
+    cfj_mx_stamp = 1;
+  }
+  cfj_mx_seen[k] = cfj_mx_stamp;
+  return cfj_mixins_walk(c, k, name, own);
+}
+/* ... a builtin one, for any class on the join's chain */
+static int cfj_chain_mixin_owns(Compiler *c, int join, const char *name) {
+  for (int j = join, h = 0; j >= 0 && h < c->nclasses; j = c->classes[j].parent, h++) {
+    const char *cn = c->classes[j].name;
+    if (cn && is_object_base_name(cn)) continue;
+    if (cfj_mixins_have(c, j, name, 0)) return 1;
+  }
+  return 0;
+}
+/* does the program give every object name: a method or an attribute of
+   Object, Kernel or BasicObject, or of a module mixed into one of them
+   (cplan_object_side_answers)? The join's call reaches that method, and no
+   override below the join. (A define_method or an alias_method on them is
+   a reflection, which denies every join first: cfj_program_reflects.) */
+static int cfj_object_side_has(Compiler *c, const char *name) {
+  return cplan_object_side_answers(c, -1, name, 0, 1);
+}
+/* a name an object of class k defines that a held join may not send to it:
+   a protocol the runtime calls with no call of the program's (to_str,
+   coerce, ==, to_s, a case/in pattern's deconstruct, wherever the join's
+   chain has it too), and one the join
+   answers only from Object, Kernel or BasicObject (the program's own
+   methods there included), or from a builtin class it sits on, the
+   missing-method pair among them. Not initialize: new runs it on the class it builds, and no
+   held object is sent it (a send or an instance_eval that could is a
+   reflection, which denies the join itself: cfj_program_reflects) */
+static int cfj_name_breaks(Compiler *c, int join, const char *name) {
+  if (!name || is_initialize_name(name)) return 0;
+  if (method_name_implicitly_invoked(name) || is_pattern_protocol_name(name)) return 1;
+  if (cfj_chain_has(c, join, name)) return 0;
+  /* (the program's own Object or Kernel method, and a builtin class's under
+     Object that the join's chain sits on: an Exception's backtrace or
+     detailed_message, a Numeric's) */
+  if (cfj_object_side_has(c, name) || builtin_id_below_object_answers(class_builtin_parent(c, join), name)) return 1;
+  /* (and a builtin one: Object's, Kernel's or BasicObject's, of any visibility) */
+  return cfj_chain_mixin_owns(c, join, name) ||
+         builtin_id_has_instance_method(builtin_class_id(core_class_name(CORE_OBJECT)), name) || is_method_missing_name(name);
+}
+/* does the join's chain answer name, at the nearest class that has it, by
+   an attr form: 1 a reader, 2 a writer, 0 a def or nothing */
+static int cfj_chain_attr(Compiler *c, int join, const char *name) {
+  int a = 0;
+  return cfj_chain_find(c, join, name, &a) ? a : 0;
+}
+/* a def of k overriding an attr form of the join's chain with parameters
+   the attr's call does not take: the join's call is checked against the
+   attr form's arity (none for a reader, one for a writer) */
+static int cfj_attr_arity_breaks(Compiler *c, int join, const Scope *s) {
+  int a = cfj_chain_attr(c, join, s->name);
+  if (!a) return 0;
+  int plain = s->rest_idx < 0 && s->kwrest_idx < 0 && s->nrequired == s->nparams;
+  return !(plain && s->nparams == (a == 1 ? 0 : 1));
+}
+/* the load record's defs and define_methods, those under a run-time
+   condition too (elab_entries), read again when its histories move */
+/* (indexed by class: head[k] the first entry of class k, next[i] the one
+   after entry i, in the record's order) */
+static struct { const Compiler *c; unsigned long gen; int n, nh, *head, *next; ElabEntry *e; } cfj_ent;
+static const ElabEntry *cfj_defs(Compiler *c, int *n) {
+  unsigned long gen = elab_hist_gen(c);
+  if (cfj_ent.c != c || cfj_ent.gen != gen || !gen || cfj_ent.nh != c->nclasses) {
+    free(cfj_ent.e); free(cfj_ent.head); free(cfj_ent.next);
+    cfj_ent.e = elab_entries(c, 1u << LR_DEF | 1u << LR_DEFINE_METHOD | ELAB_ENTRY_MAY, &cfj_ent.n);
+    cfj_ent.c = c; cfj_ent.gen = gen; cfj_ent.nh = c->nclasses;
+    cfj_ent.head = sp_xmalloc(sizeof *cfj_ent.head * (size_t)(c->nclasses + 1));
+    cfj_ent.next = sp_xmalloc(sizeof *cfj_ent.next * (size_t)(cfj_ent.n + 1));
+    for (int k = 0; k <= c->nclasses; k++) cfj_ent.head[k] = -1;
+    for (int i = cfj_ent.n - 1; i >= 0; i--) {
+      int k = cfj_ent.e[i].cls;
+      cfj_ent.next[i] = -1;
+      if (k >= 0 && k < c->nclasses) { cfj_ent.next[i] = cfj_ent.head[k]; cfj_ent.head[k] = i; }
+    }
+  }
+  *n = cfj_ent.n;
+  return cfj_ent.e;
+}
+/* does class k (below join) keep its objects from being held as join? Its
+   defs are the load record's (cfj_defs), each with the method scope the
+   scope walk made of it for the arity check */
+static int cfj_class_breaks(Compiler *c, int k, int join) {
+  int n = 0;
+  elab_class_mixins(c, k, &n);
+  if (n > 0) return 1;
+  const ElabSurface *sf = elab_class_surface(c, k, 0, &n);
+  for (int i = 0; i < n; i++)
+    if (sf[i].undef || cfj_name_breaks(c, join, sf[i].name)) return 1;
+  const ElabEntry *ent = cfj_defs(c, &n);
+  for (int i = cfj_ent.head[k]; i >= 0; i = cfj_ent.next[i]) {
+    const ElabEntry *e = &ent[i];
+    if (e->cls != k || e->sg || !e->name) continue;
+    /* (a def with no method scope to read its parameters from overrides an
+       attr form of the chain with parameters unknown: denied) */
+    const Scope *s = e->scope > 0 && e->scope < c->nscopes ? &c->scopes[e->scope] : NULL;
+    if (cfj_name_breaks(c, join, e->name) || (s ? cfj_attr_arity_breaks(c, join, s) : cfj_chain_attr(c, join, e->name) != 0))
+      return 1;
+  }
+  return 0;
+}
+/* does the program reach objects in a way no call on the join shows: by a
+   reflection, a send of a computed name, a definition of an unread name?
+   (kept while the node table's names and nodes stay as they are, as
+   an_ivar_reflection_spelled keeps its answer) */
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; signed char r; } cfj_rf = { .r = -1 };
+static int cfj_program_reflects(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (cfj_rf.r >= 0 && cfj_rf.c == c && cfj_rf.nt == nt && cfj_rf.ver == nt->version && cfj_rf.edits == nt->edits)
+    return cfj_rf.r;
+  int r = c->names_by_value || elab_defines_unreadable(c, NULL) ||
+          elab_names_method(c, METHOD_MISSING_NAME);
+  static const NodeKind kinds[3] = { NK_CallNode, NK_SymbolNode, NK_StringNode };
+  static const char *const fields[3] = { "name", "value", "content" };
+  for (int pass = 0; pass < 3 && !r; pass++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[pass], &n);
+    for (int i = 0; i < n && !r; i++) r = is_object_reach_reflection(nt_str(nt, v[i], fields[pass]));
+  }
+  cfj_rf.c = c; cfj_rf.nt = nt; cfj_rf.ver = nt->version; cfj_rf.edits = nt->edits; cfj_rf.r = (signed char)r;
+  return r;
+}
+/* (the answer so far per join class: ty_unify asks at every join of two
+   classes, each answer walks the classes below and their methods. Kept
+   while the classes, the methods, the load record's entries and mixins and
+   the method tables stay as they are: a method added later may break a
+   join) */
+static struct {
+  const Compiler *c;
+  int nscopes, nclasses;
+  unsigned long hgen, mgen;
+  unsigned shape, tgen;
+  signed char *ok;
+} cfj_m;
+static void cfj_memo_check(Compiler *c) {
+  unsigned long hgen = elab_hist_gen(c), mgen = elab_mixin_gen(c);
+  unsigned shape = comp_class_shape_gen(), tgen = comp_table_gen;
+  if (cfj_m.c == c && cfj_m.nscopes == c->nscopes && cfj_m.nclasses == c->nclasses && cfj_m.hgen == hgen &&
+      cfj_m.mgen == mgen && cfj_m.shape == shape && cfj_m.tgen == tgen)
+    return;
+  free(cfj_m.ok);
+  memset(&cfj_m, 0, sizeof cfj_m);
+  cfj_m.c = c; cfj_m.nscopes = c->nscopes; cfj_m.nclasses = c->nclasses;
+  cfj_m.hgen = hgen; cfj_m.mgen = mgen; cfj_m.shape = shape; cfj_m.tgen = tgen;
+  cfj_m.ok = sp_xmalloc((size_t)c->nclasses + 1);
+  memset(cfj_m.ok, -1, (size_t)c->nclasses + 1);
+}
+/* may an object of any class below class j be held as j? The answer is j's
+   alone, whichever two classes meet there: every class below it is plain
+   and keeps nothing a call on j would miss (cfj_class_breaks). So a join is
+   the same however the classes are unified, two siblings or a sibling and
+   the join itself. */
+static int cfj_join_ok(Compiler *c, int j) {
+  if (j < 0 || j >= c->nclasses || cfj_program_reflects(c)) return 0;
+  cfj_memo_check(c);
+  if (cfj_m.ok[j] >= 0) return cfj_m.ok[j];
+  int ok = cfj_plain_chain(c, j);
+  for (int k = 0; ok && k < c->nclasses; k++)
+    if (k != j && cfj_below(c, k, j) && (!cfj_plain_chain(c, k) || cfj_class_breaks(c, k, j))) ok = 0;
+  cfj_m.ok[j] = (signed char)ok;
+  return ok;
+}
+/* the nearest class at or above both a and b, or -1 */
+static int cfj_lca(const Compiler *c, int a, int b) {
+  for (int k = a, h = 0; k >= 0 && h < c->nclasses; k = c->classes[k].parent, h++)
+    if (cfj_below(c, b, k)) return k;
+  return -1;
+}
+
+/* The uses of a joined value. A node whose class fact holds objects of two
+   or more classes of one family is typed as their join, and every place
+   its value goes is then compiled against the join: a call by the method
+   the join's chain finds, an op-write by the operator the slot's own class
+   finds, a missing method's error by the class held. Only the places below
+   are known to send the value on by the class it is at run time; any other
+   use of such a node, in the whole program, keeps the family boxed (the
+   join is denied, and stays denied for the run):
+   - a read of a local or an @ivar, a call's answer, a local's or an
+     @ivar's write, a parameter, a branch of an if, unless, case, `and`,
+     `or`, a begin or parentheses: as a node, each is itself such a use;
+   - a statement whose value is dropped, the last of a method (its answer:
+     each call of it is a node of its own), an if's or a loop's condition;
+   - the value written to a local or an @ivar (its reads are nodes of
+     their own), returned or yielded, a `super` call's answer;
+   - a block's value, where the block's call is the program's method on
+     every class of the receiver (its yield is a node of its own) or a
+     builtin iterator that drops it (each, times and the like);
+   - the receiver of a call that every class of the fact answers by the
+     program's own public method or attribute, or of Object's `nil?`,
+     `equal?`, `!`, `frozen?`, `is_a?`, `kind_of?`, `instance_of?` or
+     `class`, which read the class at run time, where no class of the
+     program defines it;
+   - a positional argument of a call to the program's own method: one that
+     every class of the receiver's fact answers so, one on self that every
+     class at or below the enclosing class answers so (or its class method),
+     a class method of one of its classes, `new` on one with an initialize
+     of its own, a receiverless call elsewhere whose name only the program
+     defines, or Object's `equal?`, `==`, `!=` where no class of the program
+     has one;
+   - an element of an Array literal, a value of a Hash literal, the value
+     `<<`, `push`, `append`, `unshift` or `[]=` stores into a value that is
+     only an Array or a Hash: the container boxes it with its class, and
+     each read of it back out is a node of its own.
+   Every other place denies: a case subject or a when, an op-write or a
+   `||=` of any kind, interpolation, a builtin's argument, a block's value,
+   a class variable or a global, a splat, a node of another kind. */
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; int valid, ndeny;
+                unsigned char *deny, *seen; } cfj_us;
+/* the join of every class of fact s, or -1: two or more classes, all of the
+   program's, none a Class object, no builtin value beside them */
+static int cfj_set_join(Compiler *c, const ClsSet *s) {
+  if (s->all || s->bv || s->os || s->pr || s->bc || s->ec || cls_bk_any(s) || s->n < 2) return -1;
+  int j = -1;
+  for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k)) {
+    if (k >= c->nclasses) return -1;
+    j = j < 0 ? k : cfj_lca(c, j, k);
+    if (j < 0) return -1;
+  }
+  return cfj_join_ok(c, j) ? j : -1;
+}
+/* is k a class of the program's own whose method may answer a held object
+   (not Object, Kernel or a builtin reopened, not a module)? */
+static int cfj_own_class(Compiler *c, int k) {
+  return k >= 0 && k < c->nclasses && cls_fact_bounded(c, k) && cfj_plain_chain(c, k);
+}
+/* is call_target's answer t, ml a def or an attribute of a class of the
+   program's own, one the class tables hold (not a version a run decides
+   between, not Object's or a builtin's)? */
+static int cfj_own_method(Compiler *c, int t, const MethodLookup *ml) {
+  return ((t >= 0 && (ml->kind == ML_METHOD || ml->kind == ML_TABLE)) || ml->kind == ML_ATTR) && cfj_own_class(c, ml->def_class);
+}
+/* does class k answer `name`, called at node call, by a public method or
+   attribute of the program's own? */
+static int cfj_class_answers(Compiler *c, int call, int k, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  int at = -1;
+  if (k < 0 || k >= c->nclasses || cplan_method_vis(c, call, k, name, 0, &at) != SP_VIS_PUBLIC) return 0;
+  /* (a writer `v=` is asked as v's, as the plan finds an attr_writer's) */
+  char base[256];
+  int wr = setter_base_name(name, base, sizeof base);
+  return cfj_own_method(c, call_target(c, call, k, wr ? base : name, wr ? CT_WRITER : 0, &ml), &ml);
+}
+/* is fact s a set of the program's classes alone (no Class object, no builtin)? */
+static int cfj_fact_plain(const Compiler *c, const ClsSet *s) {
+  if (!s || s->all || s->bv || s->os || s->pr || s->bc || s->ec || cls_bk_any(s) || s->n < 1) return 0;
+  for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k))
+    if (k >= c->nclasses) return 0;
+  return 1;
+}
+/* ...does every class of fact s? For a node typed as join j whose fact is
+   not such a set (the facts cannot follow an Array's elements), every class
+   at or below j */
+static int cfj_fact_answers(Compiler *c, int call, const ClsSet *s, const char *name, int j) {
+  if (elab_method_vis_varies(c, name)) return 0;
+  if (!cfj_fact_plain(c, s) && j >= 0) {
+    /* (asked with no call: the call's own receiver fact would leave a class out) */
+    for (int k = 0; k < c->nclasses; k++)
+      if (cfj_below(c, k, j) && !cfj_class_answers(c, -1, k, name)) return 0;
+    return 1;
+  }
+  if (!cfj_fact_plain(c, s)) return 0;
+  for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k))
+    if (!cfj_class_answers(c, call, k, name)) return 0;
+  return 1;
+}
+/* does class j sit on Object (not on BasicObject alone)? */
+static int cfj_on_object(Compiler *c, int j) {
+  return j >= 0 && j < c->nclasses && !class_is_blank_slate(c, j);
+}
+/* may a value of fact s (join j) be the receiver of call? */
+static int cfj_recv_ok(Compiler *c, int call, const ClsSet *s, int j) {
+  const char *m = nt_str(c->nt, call, "name");
+  if (!m) return 0;
+  if (cfj_fact_answers(c, call, s, m, j)) return 1;
+  /* (Object's nil and class questions, which read the object or the class
+     it is at run time, where no class of the program has one and the join
+     sits on Object: BasicObject answers none of them. Not the identity
+     questions, frozen?, equal? and object_id: on a value typed as an
+     object that is nil they answer for no object) */
+  if (is_kind_query(m) || is_class_query(m) || is_nil_query(m))
+    return cfj_on_object(c, j) && !elab_names_method(c, m) && !cfj_object_side_has(c, m);
+  return 0;
+}
+/* is node r's value only an Array (an Array or a Hash, with hash), of the
+   builtins and of no class of the program's? */
+static int cfj_fact_container(Compiler *c, int r, int hash) {
+  const ClsSet *s = r >= 0 ? cls_fact_node(c, r) : NULL;
+  if (!s || s->all || !s->bv || s->os || s->pr || s->bc || s->ec || s->n > 0) return 0;
+  for (int k = 0; k <= CLS_BK_OTHER; k++)
+    if (cls_bk_has(s, k) && k != CORE_ARRAY && !(hash && k == CORE_HASH)) return 0;
+  return 1;
+}
+/* does class k (or a class above it) answer class method `name` by a
+   public def of the program's own? */
+static int cfj_cmethod_answers(Compiler *c, int k, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  if (!cfj_own_class(c, k) || elab_method_vis_varies(c, name)) return 0;
+  int mi = call_target(c, -1, k, name, CT_CMETHOD, &ml);
+  if (mi < 0 || !cfj_own_class(c, c->scopes[mi].class_id)) return 0;
+  int at = -1;
+  return comp_cmethod_vis_declared(c, k, name, &at) == SP_VIS_PUBLIC;
+}
+/* may value v be a positional argument of call? */
+static int cfj_arg_ok(Compiler *c, int call, int v) {
+  const NodeTable *nt = c->nt;
+  const char *m = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver");
+  if (!m) return 0;
+  /* (stored into an Array or a Hash, boxed with the class it is: its reads
+     back out are nodes of their own) */
+  if (is_push_unshift(m))
+    return cfj_fact_container(c, r, 0);
+  if (is_index_assign(m)) {
+    int n = 0;
+    const int *av = call_args(nt, call, &n);
+    return n >= 2 && av[n - 1] == v && cfj_fact_container(c, r, 1);
+  }
+  /* (Object's identity and equality, where no class of the program has one) */
+  if (is_identity_query(m))
+    return !elab_names_method(c, m) && !cfj_object_side_has(c, m);
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {
+    if (nt_is_const_ref_kind(nt_kind(nt, r))) {
+      int k = const_node_class_index(c, r);
+      /* (`Holder.new(x)`: the program's initialize takes it) */
+      if (is_new_name(m)) {
+        MethodLookup ml = { .def_class = -1 };
+        return cfj_own_class(c, k) && cfj_own_method(c, call_target(c, -1, k, "initialize", 0, &ml), &ml);
+      }
+      return cfj_cmethod_answers(c, k, m);   /* (`Holder.wrap(x)`) */
+    }
+    return cfj_fact_answers(c, call, cls_fact_node(c, r), m, -1);
+  }
+  /* (a call on self: the method the enclosing class finds, on every class
+     at or below it for an instance method; a class method's for one) */
+  Scope *sc = comp_scope_of(c, call);
+  if (sc && sc->class_id >= 0 && sc->class_id < c->nclasses && cfj_own_class(c, sc->class_id))
+    return sc->is_cmethod ? cfj_cmethod_answers(c, sc->class_id, m) : cfj_fact_answers(c, call, NULL, m, sc->class_id);
+  /* (else a name no builtin and no Object or Kernel method of the program's answers) */
+  return elab_names_method(c, m) && !builtin_method_known_any(m) && !cfj_object_side_has(c, m);
+}
+/* may a block's value be a joined one: is the block call's method
+   takes its value at a yield (a node of its own) -- the program's, on every
+   class of the receiver -- or of a builtin iterator that drops it? */
+static int cfj_block_ok(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  const char *m = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver");
+  if (!m) return 0;
+  const ClsSet *rs = r >= 0 ? cls_fact_node(c, r) : NULL;
+  /* (a builtin's loop, which drops it: a receiver no class of the program's is) */
+  if (is_block_loop_method(m) && rs && !rs->all && rs->n == 0 && (rs->bv || cls_bk_any(rs))) return 1;
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return cfj_fact_answers(c, call, rs, m, -1);
+  return 0;
+}
+static int cfj_is_jump(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  return jump == *(const int *)ud;
+}
+/* does `return` ret leave its method, its value the method's answer (each
+   call of it a node of its own)? Not one a lambda or a define_method's
+   block binds (the jump fact), nor one written outside a def */
+static int cfj_return_answers(Compiler *c, int ret) {
+  Scope *sc = comp_scope_of(c, ret);
+  int d = sc ? sc->def_node : -1;
+  return d >= 0 && nt_kind(c->nt, d) == NK_DefNode && vp_each_jump(c->nt, d, elab_return_jumps(c), cfj_is_jump, &ret);
+}
+/* is the value of node v used only where a join is known to hold? (the
+   node's own kind first, then where vp_climb says its value ends) */
+static int cfj_node_ok(Compiler *c, const int *par, int v, int j, const VpUp *up) {
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, v)) {
+  case NK_SelfNode: case NK_RequiredParameterNode: case NK_OptionalParameterNode:
+    return 1;   /* (self is its method's class, as before; a parameter's reads are nodes of their own) */
+  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_CallNode:
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_IfNode: case NK_UnlessNode:
+  case NK_CaseNode: case NK_AndNode: case NK_OrNode: case NK_ParenthesesNode: case NK_BeginNode:
+  case NK_StatementsNode: case NK_ElseNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_BlockNode:
+    break;
+  default:
+    return 0;
+  }
+  if (up->kind == VPU_DROPPED || up->kind == VPU_ROOT) return 1;
+  if (up->kind != VPU_ENDED) return 0;
+  /* (a method's answer: each call of it is a node of its own; a loop's body,
+     an effect clause: dropped) */
+  if (vp_up_def(nt, up) >= 0 || vp_up_loop(nt, up) >= 0 || vp_up_effect_clause(nt, up)) return 1;
+  int bc = vp_up_block_call(nt, par, up);
+  if (bc >= 0) return cfj_block_ok(c, bc);
+  int p = up->parent, n = up->node;
+  switch (nt_kind(nt, p)) {
+  case NK_ProgramNode:
+    return 1;
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
+    return 1;   /* (its reads are nodes of their own) */
+  case NK_IfNode: case NK_UnlessNode: case NK_WhileNode: case NK_UntilNode:
+    return nt_ref(nt, p, "predicate") == n;
+  case NK_ArgumentsNode: {
+    int q = par[p];
+    NodeKind qk = q >= 0 ? nt_kind(nt, q) : NK_ProgramNode;
+    /* (a method's answer, as its tail; a `return` a lambda binds reaches a
+       caller whose facts do not hold it: denies) */
+    if (qk == NK_ReturnNode) return cfj_return_answers(c, q);
+    if (qk == NK_YieldNode) return 1;
+    return qk == NK_CallNode && cfj_arg_ok(c, q, n);
+  }
+  case NK_CallNode:
+    if (nt_ref(nt, p, "block") == n) return cfj_block_ok(c, p);
+    return nt_ref(nt, p, "receiver") == n && cfj_recv_ok(c, p, cls_fact_node(c, n), j);
+  case NK_ArrayNode: {
+    /* (an element: as for `<<`; not a multiple write's values, which go to
+       its targets, no node of the walk) */
+    int g = par[p];
+    return !(g >= 0 && nt_kind(nt, g) == NK_MultiWriteNode);
+  }
+  case NK_AssocNode: {
+    int h = par[p];
+    return nt_ref(nt, p, "value") == n && h >= 0 && nt_kind(nt, h) == NK_HashNode;
+  }
+  default:
+    return 0;
+  }
+}
+/* the deny and seen marks, one per class, for this compile (a deny stays) */
+static void cfj_marks(Compiler *c) {
+  if (cfj_us.c != c) {
+    free(cfj_us.deny); free(cfj_us.seen);
+    memset(&cfj_us, 0, sizeof cfj_us);
+    cfj_us.c = c;
+  }
+  if (cfj_us.ndeny < c->nclasses) {
+    cfj_us.deny = realloc(cfj_us.deny, (size_t)c->nclasses + 1);
+    cfj_us.seen = realloc(cfj_us.seen, (size_t)c->nclasses + 1);
+    if (!cfj_us.deny || !cfj_us.seen) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    memset(cfj_us.deny + cfj_us.ndeny, 0, (size_t)(c->nclasses - cfj_us.ndeny) + 1);
+    memset(cfj_us.seen + cfj_us.ndeny, 0, (size_t)(c->nclasses - cfj_us.ndeny) + 1);
+    cfj_us.ndeny = c->nclasses;
+  }
+}
+static void cfj_deny(int j) {
+  cfj_us.deny[j] = 1;
+  comp_touch_global();   /* (every answer inference kept that a join gave goes) */
+}
+/* a variable's, an attribute's or a container's element slot a joined value
+   is written into: kind 'l' a local, 'i' an @ivar, 'c' a @@cvar, 'g' a
+   $global, 'a' an attribute (by its writer's name, `v=`), 'x' any element */
+typedef struct { char kind; const char *name; int join; } CfjSlot;
+static void cfj_slot_add(CfjSlot **v, int *n, int *cap, char kind, const char *name, int join) {
+  if (!name && kind != 'x') return;
+  for (int i = *n - 1; i >= 0; i--)
+    if ((*v)[i].kind == kind && (*v)[i].join == join && ((*v)[i].name == name || (name && (*v)[i].name && !strcmp((*v)[i].name, name)))) return;
+  if (*n == *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *v = realloc(*v, sizeof **v * (size_t)*cap);
+    if (!*v) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  (*v)[(*n)++] = (CfjSlot){ kind, name, join };
+}
+/* does slot record r name the slot of kind k and name nm (an @ivar and the
+   attribute of the same name, `@v` and `v=`, are one slot)? */
+static int cfj_slot_is(const CfjSlot *r, char k, const char *nm) {
+  if (r->kind == 'x' || k == 'x') return r->kind == k;
+  if (!nm || !r->name) return 0;
+  char rk = r->kind == 'a' ? 'i' : r->kind, kk = k == 'a' ? 'i' : k;
+  if (rk != kk) return 0;
+  const char *a = r->name, *b = nm;
+  size_t la = strlen(a), lb = strlen(b);
+  if (r->kind == 'i') { a++; la--; }
+  if (r->kind == 'a') la--;
+  if (k == 'i') { b++; lb--; }
+  if (k == 'a') lb--;
+  return la == lb && !strncmp(a, b, la);
+}
+/* the slot kind of a write node's kind: 'l', 'i', 'c', 'g', or 0; *rmw: an
+   op-write, `||=` or `&&=`, which reads the slot before it writes */
+static char cfj_write_slot(NodeKind k, int *rmw) {
+  *rmw = 0;
+  switch (k) {
+  case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode: *rmw = 1; /* fallthrough */
+  case NK_LocalVariableWriteNode: return 'l';
+  case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: *rmw = 1; /* fallthrough */
+  case NK_InstanceVariableWriteNode: return 'i';
+  case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: *rmw = 1; /* fallthrough */
+  case NK_ClassVariableWriteNode: return 'c';
+  case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: *rmw = 1; /* fallthrough */
+  case NK_GlobalVariableWriteNode: return 'g';
+  case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode: *rmw = 1; return 'a';
+  case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: *rmw = 1; return 'x';
+  default: return 0;
+  }
+}
+/* Do the facts follow node v's value? Not where they say every class, nor
+   where they hold classes of the program's beside a builtin part: such a set
+   is no join's, so no walk sees the node, though its type may be one */
+static int cfj_value_followed(Compiler *c, int v) {
+  const ClsSet *s = v >= 0 ? cls_fact_node(c, v) : NULL;
+  if (!s || s->all) return 0;
+  return s->n == 0 || !(s->bv || s->os || cls_bk_any(s));
+}
+/* is node w an operator write (`+=` and the like, not `||=` or `&&=`)? */
+static int cfj_operator_write(NodeKind k) {
+  return k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+         k == NK_ClassVariableOperatorWriteNode || k == NK_GlobalVariableOperatorWriteNode ||
+         k == NK_CallOperatorWriteNode;
+}
+/* a slot's key, one per local / @ivar or attribute / @@cvar / $global name:
+   its kind ('a' an attribute, as the @ivar of its name) and the bare name */
+static int cfj_slot_key(char kind, const char *nm, char *out, size_t cap) {
+  if (!nm || !kind || kind == 'x') return 0;
+  size_t l = strlen(nm);
+  if (kind == 'i' && l && nm[0] == '@') { nm++; l--; }
+  if (kind == 'a' && l && nm[l - 1] == '=') l--;
+  if (l + 2 > cap) return 0;
+  out[0] = kind == 'a' ? 'i' : kind;
+  memcpy(out + 1, nm, l); out[l + 1] = 0;
+  return 1;
+}
+/* ...and a local's key: the scope that owns the local node v names (a
+   block's own parameter is its block's, a local the block shares is the
+   method's) beside the name, as the class facts keep one fact per local;
+   0 when v's scope has no such local */
+static int cfj_local_key(Compiler *c, int v, const char *nm, char *out, size_t cap) {
+  if (!nm || v < 0 || v >= c->nt->count || !c->nscope) return 0;
+  int si = c->nscope[v];
+  if (si < 0 || si >= c->nscopes) return 0;
+  LocalVar *lv = scope_local(&c->scopes[si], nm);
+  if (!lv) return 0;
+  int n = snprintf(out, cap, "l%d:%s", lv->owner >= 0 ? lv->owner : si, nm);
+  return n > 0 && (size_t)n < cap;
+}
+/* Is some operator write's slot one that also takes a value of no class
+   fact (a call's, an element's, a parameter's or a multiple write's target)?
+   Such a slot may hold an object that left through a sink the facts do not
+   follow, and the operator write calls the operator of the class the slot is
+   typed as (codegen's op-write), not the object's. A local has one fact,
+   which each of its reads carries: the slot takes such a value where a read
+   of it is not followed, or where it is a parameter or a target that no
+   read shows. An @ivar, a @@cvar, a $global or an attribute is asked by its
+   name, in any class. */
+static int cfj_opw_reads_unfollowed(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  SpStrSet opw = {0}, seen = {0}, decl = {0};
+  char key[192];
+  int any = 0;
+  for (int w = 0; w < nt->count; w++) {
+    NodeKind k = nt_kind(nt, w);
+    if (!cfj_operator_write(k)) continue;
+    int rmw = 0;
+    char sk = cfj_write_slot(k, &rmw);
+    const char *nm = nt_str(nt, w, "name");
+    if (sk == 'l' ? cfj_local_key(c, w, nm, key, sizeof key) : cfj_slot_key(sk, nm, key, sizeof key)) { sp_strset_add_copy(&opw, key, 64); any = 1; }
+    else { sp_strset_free_owned(&opw); return 1; }   /* (a slot of no name: denies) */
+  }
+  int hit = 0;
+  for (int w = 0; any && !hit && w < nt->count; w++) {
+    NodeKind k = nt_kind(nt, w);
+    char sk = 0;
+    const char *nm = nt_str(nt, w, "name");
+    int rmw = 0;
+    switch (k) {
+    case NK_LocalVariableReadNode:
+      /* (the local's fact: every value written to it, its parameter's too) */
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = 1; continue; }   /* (a read of no local: denies) */
+      sp_strset_add_copy(&seen, key, 64);
+      if (sp_strset_has(&opw, key) && !cfj_value_followed(c, w)) hit = 1;
+      continue;
+    case NK_LocalVariableTargetNode: case NK_RequiredParameterNode: case NK_OptionalParameterNode:
+    case NK_RestParameterNode: case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode:
+    case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
+      /* (asked by its reads, after the walk; one no read shows denies) */
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = 1;
+      else if (sp_strset_has(&opw, key)) sp_strset_add_copy(&decl, key, 64);
+      continue;
+    case NK_InstanceVariableTargetNode: sk = 'i'; break;
+    case NK_ClassVariableTargetNode: sk = 'c'; break;
+    case NK_GlobalVariableTargetNode: sk = 'g'; break;
+    case NK_CallNode: {
+      /* (an attribute writer's argument) */
+      int an = 0;
+      const int *av = call_args(nt, w, &an);
+      if (!nm || !name_is_plain_setter(nm) || an < 1 || cfj_value_followed(c, av[an - 1])) continue;
+      sk = 'a'; break;
+    }
+    default:
+      sk = cfj_write_slot(k, &rmw);
+      if (!sk || rmw) continue;
+      if (cfj_value_followed(c, nt_ref(nt, w, "value"))) continue;
+    }
+    if (sk == 'l') { if (!cfj_local_key(c, w, nm, key, sizeof key) || sp_strset_has(&opw, key)) hit = 1; }
+    else if (cfj_slot_key(sk, nm, key, sizeof key) && sp_strset_has(&opw, key)) hit = 1;
+  }
+  for (int i = 0; !hit && i < decl.cap; i++)
+    if (decl.slots[i] && !sp_strset_has(&seen, decl.slots[i])) hit = 1;
+  sp_strset_free_owned(&opw);
+  sp_strset_free_owned(&seen);
+  sp_strset_free_owned(&decl);
+  return hit;
+}
+/* node v's value, typed as join j: deny j where a use of it is not one the
+   join holds, and note the slots it is written into (*sl) */
+static void cfj_use_one(Compiler *c, const int *par, int v, int j, CfjSlot **sl, int *nsl, int *csl) {
+  const NodeTable *nt = c->nt;
+  VpUp up;
+  vp_climb(nt, par, v, VPS_ALL, &up);
+  if (!cfj_node_ok(c, par, v, j, &up)) cfj_deny(j);
+  /* (where the value is written: a variable it is or reaches, an element, an attribute) */
+  int rmw = 0, e = up.kind == VPU_ENDED ? up.parent : -1;
+  NodeKind vk = nt_kind(nt, v), pk = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+  char sk = cfj_write_slot(vk, &rmw);
+  char rk = vk == NK_LocalVariableReadNode ? 'l' : vk == NK_InstanceVariableReadNode ? 'i'
+          : vk == NK_ClassVariableReadNode ? 'c' : vk == NK_GlobalVariableReadNode ? 'g' : 0;
+  if (rk) sk = rk;
+  if (sk == 'l' || sk == 'i' || sk == 'c' || sk == 'g') cfj_slot_add(sl, nsl, csl, sk, nt_str(nt, v, "name"), j);
+  int wk = 0;
+  char ws = e >= 0 ? cfj_write_slot(pk, &wk) : 0;
+  if (ws == 'l' || ws == 'i' || ws == 'c' || ws == 'g') cfj_slot_add(sl, nsl, csl, ws, nt_str(nt, e, "name"), j);
+  if (pk == NK_ArrayNode || pk == NK_AssocNode) cfj_slot_add(sl, nsl, csl, 'x', NULL, j);
+  if (pk == NK_ArgumentsNode && par[e] >= 0 && nt_kind(nt, par[e]) == NK_CallNode) {
+    const char *cm = nt_str(nt, par[e], "name");
+    if (cm && (is_push_unshift(cm) || is_store_alias(cm))) cfj_slot_add(sl, nsl, csl, 'x', NULL, j);
+    else if (name_is_plain_setter(cm)) cfj_slot_add(sl, nsl, csl, 'a', cm, j);   /* (by the writer's name) */
+  }
+}
+/* does an object of class k compare by an == of the program's (its own ==
+   or ===, or Comparable's from its <=>)? A typed Array's or Hash's search
+   (count, include?, index, delete, value?) has no arm for such a value:
+   only a boxed one is asked through its == */
+static int cfj_class_compares(Compiler *c, int k) {
+  return cfj_class_answers(c, -1, k, "==") || cfj_class_answers(c, -1, k, "===") ||
+         (cfj_class_answers(c, -1, k, "<=>") && class_is_comparable(c, k));
+}
+/* the class node v's settled type is an object of, or -1 */
+static int cfj_typed_cls(Compiler *c, int v) {
+  if (v < 0) return -1;
+  TyKind t = infer_type(c, v);
+  return ty_is_object(t) ? ty_object_class(t) : -1;
+}
+/* A read-modify-write of a slot a joined value is written into reads the
+   slot before it writes: the facts do not follow its answer, so the slot's
+   other reads are no node the walk sees. Each such write denies. (By name,
+   in any scope or class: a local or an @ivar of another of the same name
+   denies too.) And a write of a value the facts do not follow -- every
+   class -- into such a slot: its reads then hold every class. With by_type
+   (once inference has settled), a value typed as the slot's join or a class
+   below it is one the verify walk sees, as are the slot's reads: no deny. */
+static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type) {
+  const NodeTable *nt = c->nt;
+  for (int v = 0; v < nt->count && nsl > 0; v++) {
+    int rmw = 0;
+    NodeKind vk = nt_kind(nt, v);
+    char sk = cfj_write_slot(vk, &rmw);
+    const char *nm = nt_str(nt, v, "name");
+    char *wn = NULL;
+    if (sk == 'a' && nm) {
+      /* (an attribute op-write, by its writer's name) */
+      size_t l = strlen(nm);
+      wn = sp_xmalloc(l + 2);
+      memcpy(wn, nm, l); wn[l] = '='; wn[l + 1] = 0;
+      nm = wn;
+    }
+    int vcls = -1;
+    if (sk && !rmw) {
+      int val = nt_ref(nt, v, "value");
+      if (val >= 0 && cfj_value_followed(c, val)) { free(wn); continue; }
+      vcls = by_type ? cfj_typed_cls(c, val) : -1;
+    }
+    else if (!sk && vk == NK_CallNode && nm) {
+      /* (a writer's or a store's argument) */
+      int an = 0;
+      const int *av = call_args(nt, v, &an);
+      if (an < 1 || cfj_value_followed(c, av[an - 1])) continue;
+      vcls = by_type ? cfj_typed_cls(c, av[an - 1]) : -1;
+      if (is_push_unshift(nm) || is_store_alias(nm)) sk = 'x';
+      else if (name_is_plain_setter(nm)) sk = 'a';
+      else continue;
+    }
+    else if (!sk) continue;
+    for (int i = 0; i < nsl; i++)
+      if (cfj_slot_is(&sl[i], sk, nm) && sl[i].join < cfj_us.ndeny && !cfj_us.deny[sl[i].join] &&
+          !(vcls >= 0 && is_descendant(c, vcls, sl[i].join)))
+        cfj_deny(sl[i].join);
+    free(wn);
+  }
+}
+static void cfj_use_scan(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  cfj_marks(c);
+  if (cfj_us.valid && cfj_us.nt == nt && cfj_us.ver == nt->version && cfj_us.edits == nt->edits) return;
+  /* (once the analysis is sealed the uses are settled: codegen's ty_unify
+     reads the joins the analysis made and changes none of its answers) */
+  if (cfj_us.valid && c->repr_sealed) return;
+  cfj_us.nt = nt; cfj_us.ver = nt->version; cfj_us.edits = nt->edits; cfj_us.valid = 1;
+  int np = c->ncls_pool, n = c->cls_fact_n < nt->count ? c->cls_fact_n : nt->count;
+  if (!c->cls_fact || np <= 0) return;
+  int *pj = sp_xmalloc(sizeof *pj * (size_t)np);
+  for (int i = 0; i < np; i++) pj[i] = -2;
+  CfjSlot *sl = NULL;
+  int nsl = 0, csl = 0;
+  const int *par = comp_parent_map(c);
+  for (int v = 0; v < n; v++) {
+    int p = c->cls_fact[v];
+    if (p == CF_ALL || p < 0 || p >= np) continue;
+    if (pj[p] == -2) pj[p] = cfj_set_join(c, &c->cls_pool[p]);
+    int j = pj[p];
+    if (j >= 0 && j < cfj_us.ndeny) cfj_us.seen[j] = 1;
+    if (j < 0 || j >= cfj_us.ndeny || cfj_us.deny[j]) continue;
+    cfj_use_one(c, par, v, j, &sl, &nsl, &csl);
+  }
+  /* A join over classes that compare by an == of the program's denies: the
+     joined value may be a typed container's needle where no fact follows
+     it (an element read back into an @ivar), and the container's search
+     has no arm for it (cfj_class_compares) */
+  for (int j = 0; j < cfj_us.ndeny; j++) {
+    if (!cfj_us.seen[j] || cfj_us.deny[j]) continue;
+    for (int k = 0; k < c->nclasses; k++)
+      if (cfj_below(c, k, j) && cfj_class_compares(c, k)) { cfj_deny(j); break; }
+  }
+  /* A value of no fact -- one that left through such a sink, or any other
+     value two of a join's classes unify to (a join is the class's, not the
+     node's) -- is no node the walk above sees: where an operator write may
+     read it, every join is denied */
+  { int any = 0;
+    for (int j = 0; j < cfj_us.ndeny && !any; j++) any = cfj_us.seen[j] && !cfj_us.deny[j];
+    if (any && cfj_opw_reads_unfollowed(c))
+      for (int j = 0; j < cfj_us.ndeny; j++)
+        if (!cfj_us.deny[j]) cfj_deny(j);
+  }
+  cfj_slot_writes(c, sl, nsl, 0);
+  free(sl);
+  free(pj);
+}
+/* See compiler.h. */
+int cls_fact_join_verify(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (!c->cls_fact || !cfj_us.valid || cfj_us.c != c || c->repr_sealed) return 0;
+  int live = 0;
+  for (int j = 0; j < cfj_us.ndeny && !live; j++) live = cfj_us.seen[j] && !cfj_us.deny[j];
+  if (!live) return 0;
+  int before = 0;
+  for (int j = 0; j < cfj_us.ndeny; j++) before += cfj_us.deny[j];
+  CfjSlot *sl = NULL;
+  int nsl = 0, csl = 0;
+  const int *par = comp_parent_map(c);
+  for (int v = 0; v < nt->count; v++) {
+    TyKind t = infer_type(c, v);
+    if (!ty_is_object(t)) continue;
+    int j = ty_object_class(t);
+    if (j < 0 || j >= cfj_us.ndeny || !cfj_us.seen[j] || cfj_us.deny[j]) continue;
+    /* (a node whose fact is this class alone holds no other class's object;
+       one whose fact is a join's set the scan walked) */
+    const ClsSet *s = cls_fact_node(c, v);
+    if (s && cfj_fact_plain(c, s)) {
+      int k = cls_set_next(s, -1);
+      if ((s->n == 1 && k == j) || cfj_set_join(c, s) == j) continue;
+    }
+    cfj_use_one(c, par, v, j, &sl, &nsl, &csl);
+  }
+  cfj_slot_writes(c, sl, nsl, 1);
+  free(sl);
+  int after = 0;
+  for (int j = 0; j < cfj_us.ndeny; j++) after += cfj_us.deny[j];
+  return after > before;
+}
+int cls_fact_join(Compiler *c, int a, int b) {
+  if (!c || a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return -1;
+  /* (before the class facts are made, no use is known: no join) */
+  if (!c->cls_fact) return -1;
+  if (a == b) return a;
+  int join = cfj_lca(c, a, b);
+  if (!cfj_join_ok(c, join)) return -1;
+  cfj_use_scan(c);
+  /* (only a join some node's fact holds: the walk saw its uses. Two classes
+     that meet only where the facts do not follow -- an op-write's answer --
+     stay apart) */
+  if (join >= cfj_us.ndeny || cfj_us.deny[join] || !cfj_us.seen[join]) return -1;
+  return join;
 }
 
 /* See compiler.h. */

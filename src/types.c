@@ -937,6 +937,7 @@ int ty_recv_builtin_result(const char *name, int argc, TyKind arg0, TyKind arg1,
    forward mapping would cascade the nested type through the fixpoint and
    destabilize it). */
 
+int (*g_ty_obj_lca)(int a, int b);
 TyKind ty_unify(TyKind a, TyKind b) {
   if (a == b) return a;
   if (a == TY_UNKNOWN) return b;
@@ -989,6 +990,10 @@ TyKind ty_unify(TyKind a, TyKind b) {
      to poly stripped every IO method from an `h = nil; h = <accept>` slot. */
   if (a == TY_NIL && b == TY_IO) return b;
   if (b == TY_NIL && a == TY_IO) return a;
+  if (g_ty_obj_lca && ty_is_object(a) && ty_is_object(b)) {
+    int k = g_ty_obj_lca(ty_object_class(a), ty_object_class(b));
+    if (k >= 0) return ty_object(k);
+  }
   return TY_POLY;
 }
 

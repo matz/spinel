@@ -3267,6 +3267,24 @@ void cls_fact_same(Compiler *c, int node, int as);
 /* Does node's fact say nothing of its classes: every class, or the closed
    world's value from anywhere (every class, Class object and builtin)? */
 int cls_fact_unbounded(Compiler *c, int node);
+/* The class a slot holding objects of classes a and b is typed: the nearest
+   class both descend from, as a declaration `# @rbs @x: Base` would type
+   it; -1 (the slot stays boxed) when there is none, when a class on either
+   chain is not a plain object class, or when an object of a class below
+   the join may run what a held base's call does not (a runtime protocol
+   it defines, a case/in pattern's deconstruct among them; a method of
+   that class answered at the join only by Object, Kernel, BasicObject or
+   a builtin module the join's chain mixes in; a def overriding the
+   chain's attr form with other parameters; an undef, a mixin), or the
+   program reaches objects by reflection */
+int cls_fact_join(Compiler *c, int a, int b);
+/* Once inference has settled: each node typed as a class a join allowed,
+   whose class fact does not show it (an element read back out of an Array,
+   what a block takes from one: the facts hold the classes beside the
+   builtins'), is checked as cls_fact_join's walk checks a joined value;
+   a use the join does not hold denies it. 1 when a join was denied (the
+   fixpoint then runs again, the slots it typed widening to a box). */
+int cls_fact_join_verify(Compiler *c);
 
 typedef struct { int cls; int mi; int rdcls; int native; } PolyCand;
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n);

@@ -35098,6 +35098,11 @@ int desugar_ext_forwarders(Compiler *c) {
     if (!cls || (body >= 0 && nt_kind(nt, body) != NK_StatementsNode)) continue;
     /* a class the list names, a class above one, or a module mixed into one */
     if (!ext_class_def_wanted(c, cls) && !ext_mixin_def_wanted(c, m)) continue;
+    /* a builtins/ file's definition is the compiler's, not the program's:
+       desugar_builtins takes Enumerable's methods out of a module holding
+       only them, and a forwarder there made it the program's reopening, so
+       `[[1]].flat_map { }` under `--ext-class all` found no method */
+    if (ext_def_in_builtins(nt, m)) continue;
     /* the forwarders of `new`, last in the first body of the class, which
        an empty class gets here */
     char nkey[EXT_NEW_KEY];

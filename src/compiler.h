@@ -3204,6 +3204,7 @@ int        ext_method_exported(Compiler *c, int class_id, int si, int typed);
 int        ext_scope_host_callable(Compiler *c, int si);
 int        ext_class_def_wanted(Compiler *c, const char *key);
 int        ext_mixin_def_wanted(Compiler *c, int def);
+int        ext_def_in_builtins(const NodeTable *nt, int d);
 const char *ext_fwd_orig(const char *name, int *nfixed, int *rest, int *block);
 int ext_fwd_kw(const char *name);
 int        ext_fwd_callee(Compiler *c, int class_id, int si, int *is_new);

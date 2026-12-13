@@ -9406,13 +9406,36 @@ static int ext_class_listed(Compiler *c, int k) {
   return 0;
 }
 
+/* Whether definition node d is in a builtins/ file, which the parser splices
+   ahead of a program that calls one of its methods: the compiler's, not the
+   program's */
+int ext_def_in_builtins(const NodeTable *nt, int d) {
+  const char *fp = d >= 0 ? nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0)) : NULL;
+  return fp && strstr(fp, "/builtins/") != NULL;
+}
+
+/* Whether every definition of class ci is in a builtins/ file */
+static int ext_class_only_builtins(Compiler *c, const ClassInfo *ci) {
+  const NodeTable *nt = c->nt;
+  if (!ext_def_in_builtins(nt, ci->def_node)) return 0;
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int w = 0; w < 2; w++)
+    NT_FOREACH_KIND(nt, kinds[w], d) {
+      const char *key = class_def_key(c, d);
+      if (key && sp_streq(key, ci->name) && !ext_def_in_builtins(nt, d)) return 0;
+    }
+  return 1;
+}
+
 /* Whether class_id is one the list can export: a class or module of the
-   program (not a reopened builtin, not a package's native class). A module
-   exports its singleton methods only. */
+   program (not a reopened builtin, not a package's native class, not one
+   only a builtins/ file defines). A module exports its singleton methods
+   only. */
 static int ext_class_exportable(Compiler *c, int class_id) {
   if (class_id < 0 || class_id >= c->nclasses) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  return ci->name && !is_builtin_reopen(ci->name) && !ci->is_native_class;
+  return ci->name && !is_builtin_reopen(ci->name) && !ci->is_native_class &&
+         !ext_class_only_builtins(c, ci);
 }
 
 int ext_item_classes(Compiler *c, const char *item, int *a, int *b) {

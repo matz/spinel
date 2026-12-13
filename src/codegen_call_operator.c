@@ -973,6 +973,28 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     }
+    /* a boxed receiver against an object of the program's: a String there
+       compares by String#<=>'s inverse rule (sp_str_cmp_obj, as the typed
+       String arm below), anything else by the boxed <=> */
+    if ((lrt == TY_POLY || ty_is_untyped(lrt)) && repr_of(c, recv).kind == RK_BOXED &&
+        ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      /* (a builtin class's <=> the program reopens answers first, as below) */
+      if (lrt == TY_POLY && emit_cmp_reopen_arm(c, id, recv, argv, b)) return 1;
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      /* (a boxed answer keeps a program <=>'s own value, a Bignum, a Float
+         or a Rational: sp_poly_spaceship_v) */
+      if (boxed)
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_box_oint(sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d)) : sp_poly_spaceship_v(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+      else {
+        oint_unwrap_open(c, id, TY_INT, b);
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d) : sp_poly_spaceship(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+        oint_unwrap_close(c, id, b);
+      }
+      return 1;
+    }
     /* nil <=> nil is 0; nil <=> anything-else is nil (#2383) */
     if (lrt == TY_NIL) {
       oint_unwrap_open(c, id, TY_INT, b);

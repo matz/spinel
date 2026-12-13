@@ -4931,7 +4931,8 @@ static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const c
    not the operand of `defined?` (`defined`, the node the walk is at, or
    NULL where it is not known: that call is never split, so the shape this
    notes for it is never looked for), no splat beside the `**` but a lone
-   one of a local beside operands that run no code, no pair-only
+   one of a local after a send's method name, beside operands that run no
+   code, no pair-only
    hash literal among the operands, which is never empty); the one without
    takes the rows of its own shape. */
 static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defined) {
@@ -4950,10 +4951,13 @@ static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defi
       if (!x || PM_NODE_TYPE(x) != PM_LOCAL_VARIABLE_READ_NODE) lvar_splat = 0;
     }
   }
-  /* (a lone splat of a local is split too where the `**` operands and the
-     `&` operand run no code) */
+  /* (a lone splat of a local after a send's method name is split too
+     where the `**` operands and the `&` operand run no code) */
   if (nsplat > 0) {
-    if (nsplat > 1 || !lvar_splat) drop = 0;
+    if (nsplat > 1 || !lvar_splat || PM_NODE_TYPE(args->nodes[0]) == PM_SPLAT_NODE ||
+        !(sp_pm_name_is(g_parser, c->name, "__send__") || sp_pm_name_is(g_parser, c->name, "send") ||
+          sp_pm_name_is(g_parser, c->name, "public_send")))
+      drop = 0;
     const pm_node_t *bk = c->block;
     if (bk && PM_NODE_TYPE(bk) != PM_BLOCK_NODE) {
       const pm_node_t *bx = PM_NODE_TYPE(bk) == PM_BLOCK_ARGUMENT_NODE

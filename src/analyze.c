@@ -39766,7 +39766,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        read in the branch has the elements CRuby read ahead of them) */
     int ok = 1, own_splat = 0;
     const char *cnm = nt_str(nt, id, "name");
-    /* (or a lone splat of a local, with `**` operands and a `&` operand
+    /* (or a send's lone splat of a local after the method name, with `**` operands and a `&` operand
        that run no code, as a delegator's `t.__send__(m, *args, **kw,
        &block)`: nothing runs between the reads, and the splat read in the
        branch has the elements CRuby read. Where its length is known the
@@ -39779,7 +39779,12 @@ static void split_kwsplat_calls(Compiler *c, int from) {
         int x = nt_ref(nt, args[i], "expression");
         if (x < 0 || nt_kind(nt, x) != NK_LocalVariableReadNode) lvar_splat = 0;
       }
-    if (nspl0 == 1 && lvar_splat) {
+    /* (a send naming its method ahead of the splat: one whose splat
+       carries the name, as an alias of send forwards, dispatches on a
+       name the split cannot see, and each arm of it was built twice) */
+    int send_name = cnm && (sp_streq(cnm, "__send__") || sp_streq(cnm, "send") || sp_streq(cnm, "public_send")) &&
+                    n > 1 && nt_kind(nt, args[0]) != NK_SplatNode;
+    if (nspl0 == 1 && lvar_splat && send_name) {
       int ken = 0; const int *kev = nt_arr(nt, kh, "elements", &ken);
       for (int i = 0; i < ken && lvar_splat; i++) {
         int v = nt_kind(nt, kev[i]) == NK_AssocSplatNode ? nt_ref(nt, kev[i], "value") : -1;

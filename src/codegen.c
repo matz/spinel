@@ -21233,6 +21233,15 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
   else if (pt == TY_SYMBOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_SYM", v); snprintf(arg, asz, "(sp_sym)%s.v.i", v); }
   else if (pt == TY_BOOL) { snprintf(guard, gsz, "%s.tag == SP_TAG_BOOL", v); snprintf(arg, asz, "%s.v.b", v); }
   else if (pt == TY_CLASS) { snprintf(guard, gsz, "%s.tag == SP_TAG_CLASS", v); snprintf(arg, asz, "sp_unbox_class(%s)", v); }
+  /* a Time or Range parameter: the box of that builtin, unboxed as the
+     typed call reads it (a reopened operator whose operand is one) */
+  else if (pt == TY_TIME || pt == TY_RANGE) {
+    Buf ub; memset(&ub, 0, sizeof ub);
+    emit_unbox_text(c, pt, v, &ub);
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", v, v, pt == TY_TIME ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
+    snprintf(arg, asz, "%s", ub.p ? ub.p : "0");
+    free(ub.p);
+  }
   else if (pt == TY_MATCHDATA) {
     snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);
     snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_MatchData *)%s.v.p)", v, v);

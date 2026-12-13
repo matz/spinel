@@ -15083,6 +15083,31 @@ int cplan_class_value_possible(Compiler *c, int k) {
   }
   return 0;
 }
+CplanClassSwitch cplan_class_switch(Compiler *c, int id, int cid, const char *name) {
+  CplanClassSwitch p = {0};
+  if (cid < 0 || cid >= c->nclasses || !name) return p;
+  int base = call_target(c, id, cid, name, CT_CMETHOD, NULL);
+  if (base < 0) return p;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  p.arms = sp_xmalloc((size_t)(nd + 1) * sizeof *p.arms);
+  for (int i = 0; i <= nd; i++) {
+    int k = i ? ds[i - 1] : cid;
+    if (i && c->classes[k].unreferenced) continue;
+    int mi = i ? call_target(c, id, k, name, CT_CMETHOD, NULL) : base;
+    if (mi < 0) continue;
+    p.arms[p.n].cls = k;
+    p.arms[p.n++].mi = mi;
+    /* The base implementation can be inherited from above cid. Counting
+       definitions inside the subtree misses the first override below it. */
+    if (mi != base) p.multiple = 1;
+    const Scope *s = &c->scopes[mi];
+    if (s->yields) p.yields = 1;
+    if (s->blk_param && s->blk_param[0]) p.wants_block = 1;
+  }
+  return p;
+}
+
 /* A builtin exception can carry only its name. Include each defining
    class once and let sp_exc_nearest_cls walk from the actual receiver.
    Program classes need a reachable class value, including ancestors of

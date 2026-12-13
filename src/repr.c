@@ -12,6 +12,20 @@
 #include "call_plan.h"
 #include "builtin_ops.h"
 
+TyKind repr_class_switch_ret(Compiler *c, const CplanClassSwitch *p, int *oint) {
+  *oint = 0;
+  if (!p->n) return TY_UNKNOWN;
+  TyKind ret = c->scopes[p->arms[0].mi].ret;
+  int any = 0;
+  for (int i = 0; i < p->n; i++) {
+    const Scope *s = &c->scopes[p->arms[i].mi];
+    if ((TyKind)s->ret != ret) return TY_POLY;
+    if (oint_kind(ret) && method_ret_is_oint(s)) any = 1;
+  }
+  *oint = any;
+  return ty_is_nil_void_or_unknown(ret) ? TY_POLY : ret;
+}
+
 /* The reader method `nm` resolved on class cid: the ivar it answers, when
    that ivar carries a nil bit (its read is an sp_oint). */
 static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
@@ -369,8 +383,15 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int x = nt_ref(nt, r, "receiver");
       TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;
       if (nullable_int_value(c, node)) return 1;
-      if (ty_is_object(xt) && call_target(c, node, ty_object_class(xt), nm, CT_CMETHOD, NULL) >= 0)
-        return class_switch_arm_oint(c, node, ty_object_class(xt), nm);
+      if (ty_is_object(xt)) {
+        CplanClassSwitch p = cplan_class_switch(c, node, ty_object_class(xt), nm);
+        if (p.n) {
+          int any;
+          repr_class_switch_ret(c, &p, &any);
+          free(p.arms);
+          return any;
+        }
+      }
     }
     /* a class or module value only the run time knows: the switch over the
        classes with a class method of the name (#8985) */

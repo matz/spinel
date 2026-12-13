@@ -1,0 +1,5 @@
+Admin::Widget 0 a
+Admin::Widget 0 x
+Shop::Widget 1 s
+Shop::Widget 1 x
+NameError: uninitialized constant Plain::Widget

@@ -10166,6 +10166,10 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
         if (out_n >= cap) { cap *= 2; int *t = realloc(nb, sizeof(int) * (size_t)cap); if (!t) { free(nb); free(dl_buf); return changed; } nb = t; }
         nb[out_n++] = live;
         again = 1;
+        /* (the detached if lets go of the arm it hands on, so the parent
+           map names the list it moved to: an `elsif`'s IfNode is held by
+           its if alone) */
+        nt_node_set_ref(nt, st[k], "subsequent", -1);
       }
       else if (live >= 0) {
         const char *ldl = nt_str(nt, live, "dead_locals");
@@ -10181,6 +10185,11 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
           memcpy(nb + out_n, lb, sizeof(int) * (size_t)ln);
           out_n += ln;
           again = 1;
+          /* (the live arm's list lets go of the statements it handed on:
+             left holding them, the detached list would stay their parent
+             in the map, and a class spliced out of `if true` inside a
+             module would read as one at the top level) */
+          nt_node_set_arr(nt, live, "body", NULL, 0);
         }
       }
       round_chg = 1;

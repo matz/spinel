@@ -7428,14 +7428,15 @@ const char*sp_int_chr_utf8(sp_int n){
 }
 /* Integer#chr(Encoding::US_ASCII) and chr(Encoding::BINARY): one byte, 7-bit
    for US-ASCII. A code past the encoding's range is CRuby's RangeError: out
-   of char range beyond 32 bits, an invalid codepoint of the encoding below. */
-static const char*sp_int_chr_byte_enc(sp_int n,sp_int max,const char*en){
+   of char range beyond 32 bits, an invalid codepoint of the encoding below.
+   BINARY asks for bytes, so every byte of it is BINARY, 0..127 too, as
+   "A".b is; US-ASCII is the text side. */
+static void sp_int_chr_byte_check(sp_int n,sp_int max,const char*en){
   if(n<0||(int64_t)n>0xFFFFFFFFLL)sp_raise_cls("RangeError",sp_sprintf("%lld out of char range",(long long)n));
   if(n>max)sp_raise_cls("RangeError",sp_sprintf("invalid codepoint 0x%llX in %s",(long long)n,en));
-  return sp_int_chr(n);
 }
-const char*sp_int_chr_ascii(sp_int n){return sp_int_chr_byte_enc(n,127,"US-ASCII");}
-const char*sp_int_chr_binary(sp_int n){return sp_int_chr_byte_enc(n,255,"ASCII-8BIT");}
+const char*sp_int_chr_ascii(sp_int n){sp_int_chr_byte_check(n,127,"US-ASCII");return sp_plain_char((unsigned char)n);}
+const char*sp_int_chr_binary(sp_int n){sp_int_chr_byte_check(n,255,"ASCII-8BIT");return sp_bin_char((unsigned char)n);}
 /* Integer#chr(enc) with an encoding known only at run time (an Encoding
    or a name, resolved as Encoding.find does: an unknown name is its
    ArgumentError). Spinel's Strings are UTF-8 or ASCII-8BIT, so another

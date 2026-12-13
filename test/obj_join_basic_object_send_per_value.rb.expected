@@ -2,3 +2,6 @@
 7
 :no_send
 :no_public_send
+:send
+:send
+:public_send

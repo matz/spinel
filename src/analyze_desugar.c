@@ -8390,8 +8390,9 @@ int desugar_public_send_recv(Compiler *c) {
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
     /* (the method that made the call, which a blank slate lacks: on a boxed
        receiver the call's blank-slate guard raises for it, not for the
-       method it names now; __send__ is BasicObject's own) */
-    if (!sp_streq(nm, "__send__")) nt_node_set_str(nt, id, "sent_by", nm);
+       method it names now; __send__ is BasicObject's own; of a send of a
+       send, the outer one, which runs first) */
+    if (!sp_streq(nm, "__send__") && !nt_str(nt, id, "sent_by")) nt_node_set_str(nt, id, "sent_by", nm);
     comp_stamp_scope_from(c, base, id);
     expand_static_splat_args(c, id, id + 1);
     /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load

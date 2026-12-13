@@ -26774,10 +26774,9 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   if (!is_obj_m) return 0;
   int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
   for (int k = 0; k < c->nclasses; k++) {
-    if (!class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
-        cplan_class_kernel(c, k) != KERN_LACKS) continue;
-    if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) continue;
-    if (cplan_has_method_missing(c, id, k, 0)) {
+    int mm = 0;
+    if (!cplan_blank_slate_lacks(c, id, k, name, &mm) && !mm) continue;
+    if (mm) {
       if (nmm == cmm) {
         cmm = cmm ? cmm * 2 : 8;
         mm_cls = sp_xrealloc(mm_cls, sizeof(int) * (size_t)cmm);

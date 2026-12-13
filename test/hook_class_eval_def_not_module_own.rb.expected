@@ -1,0 +1,10 @@
+[:module, false, []]
+[:before, false]
+[:in_hook, false]
+[:after, true]
+:inst
+[:module, false]
+{host: "example.org"}
+false
+:both
+:both

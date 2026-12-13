@@ -80,6 +80,16 @@ int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
+/* Is DefNode d a module mixin hook the load walk splices into each mixing
+   class (lr_fire_mixin): `def self.included/extended/prepended` in a module
+   body, or `def included/...` in its `class << self` (analyze_desugar.c) */
+int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
+/* lr_fire_mixin's choice to copy a hook's body, shared with the scope
+   walk (analyze_elab.c): the mixin site's half, the hook's half, and
+   whether the hook's body holds a super */
+int lr_mixin_body_site(const NodeTable *nt, int node, int frame);
+int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts);
+int lr_hook_has_super(const NodeTable *nt, int hb);
 /* The definite-assignment walk (analyze.c), shared with the nil facts
    (analyze_nil.c): the program's parent map, each statement's place in its
    list (filled one list at a time, -1 for a node not in its parent's list),

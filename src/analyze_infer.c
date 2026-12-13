@@ -11337,6 +11337,15 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
       an_object_methods_listable(c, id, ty_object_class(rt), name))
     return 1;
   if (recv >= 0 && rt == TY_POLY && an_poly_object_methods_listable(c, id, name, argc, argv)) return 1;
+  /* (the builtin's own answer, the default arm of a boxed call beside a
+     class of the program that defines the name itself: a list, of every
+     receiver no class's own method took, whatever its arguments pick;
+     emit_poly_default_object_list) */
+  if (an_builtin_only && recv >= 0 && rt == TY_POLY && nt_kind(c->nt, recv) != NK_SelfNode &&
+      nt_ref(c->nt, id, "block") < 0 && an_object_methods_all_arg(c, -1, argc, argv) >= 0 &&
+      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
+       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")))
+    return 1;
   return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
 }
 

@@ -4243,4 +4243,11 @@ int exc_attrs_family_name(const char *cn);
 void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
 int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
 void emit_raise_placeholder(Compiler *c, int id, Buf *b);
+/* shared by codegen_call.c and codegen_call_nil.c (a call on a receiver that may be nil) */
+void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n);
+int emit_nil_target_call(Compiler *c, int id, Buf *b);
+int later_operand_runs(Compiler *c, const int *ops, int n, int kwh, int k);
+int poly_index_key_oint(Compiler *c, int id, int node);
+void render_operand(Compiler *c, int node, int handle, int oint, Buf *out, Buf *pre);
+void emit_call_held(Compiler *c, int id, Buf *b);
 #endif

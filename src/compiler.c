@@ -3604,6 +3604,11 @@ int comp_arysub_name_is_array(Compiler *c, int id, int cid, const char *n) {
     MethodLookup cmp = { .def_class = -1 };
     if (call_target(c, id, cid, "<=>", 0, &cmp) >= 0 && (ro < 0 || cmp.def_class != ro)) return 0;
   }
+  /* ...and so are String's, but not its == and eql?, which compare bytes */
+  if (c->classes[cid].ary_str && (is_cmp_op(n) || sp_streq(n, "between?") || sp_streq(n, "clamp"))) {
+    MethodLookup cmp = { .def_class = -1 };
+    if (call_target(c, id, cid, "<=>", 0, &cmp) >= 0 && (ro < 0 || cmp.def_class != ro)) return 0;
+  }
   return !is_arysub_object_name(n) && comp_arysub_builtin_name(c, id, cid, n);
 }
 /* Whether call `id` on a receiver of type rt, an Array subclass instance, is

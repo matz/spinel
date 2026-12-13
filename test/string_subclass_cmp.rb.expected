@@ -1,0 +1,161 @@
+== CmpOne
+a<a2: false
+a<=a2: false
+a>b: true
+a>=b: true
+a==a2: true
+a<str: false
+a>str: true
+str<a: false
+str>a: true
+a<=>b: 1
+between: false
+between2: false
+clamp: ArgumentError: min argument must be less than or equal to max argument
+sort: ["a", "b"]
+max: "a"
+min: "b"
+minmax: ["a", "b"]
+sort block: ["a", "a", "b"]
+eql: true
+a==str: true
+str==a: true
+== CmpNeg
+a<a2: true
+a<=a2: true
+a>b: false
+a>=b: false
+a==a2: true
+a<str: true
+a>str: false
+str<a: false
+str>a: true
+a<=>b: -1
+between: false
+between2: false
+clamp: "b"
+sort: ["b", "a"]
+max: "b"
+min: "a"
+minmax: ["b", "a"]
+sort block: ["b", "a", "a"]
+eql: true
+a==str: true
+str==a: true
+== CmpZero
+a<a2: false
+a<=a2: true
+a>b: false
+a>=b: true
+a==a2: true
+a<str: false
+a>str: false
+str<a: false
+str>a: true
+a<=>b: 0
+between: true
+between2: true
+clamp: "a"
+sort: ["b", "a"]
+max: "b"
+min: "b"
+minmax: ["b", "b"]
+sort block: ["b", "a", "a"]
+eql: true
+a==str: true
+str==a: true
+== CmpNil
+a<a2: ArgumentError: comparison of CmpNil with CmpNil failed
+a<=a2: ArgumentError: comparison of CmpNil with CmpNil failed
+a>b: ArgumentError: comparison of CmpNil with CmpNil failed
+a>=b: ArgumentError: comparison of CmpNil with CmpNil failed
+a==a2: true
+a<str: ArgumentError: comparison of CmpNil with String failed
+a>str: ArgumentError: comparison of CmpNil with String failed
+str<a: false
+str>a: true
+a<=>b: nil
+between: ArgumentError: comparison of CmpNil with String failed
+between2: ArgumentError: comparison of CmpNil with CmpNil failed
+clamp: ArgumentError: comparison of CmpNil with CmpNil failed
+sort: ArgumentError: comparison of CmpNil with CmpNil failed
+max: ArgumentError: comparison of CmpNil with CmpNil failed
+min: ArgumentError: comparison of CmpNil with CmpNil failed
+minmax: ArgumentError: comparison of CmpNil with CmpNil failed
+sort block: ArgumentError: comparison of CmpNil with CmpNil failed
+eql: true
+a==str: true
+str==a: true
+== no blocks
+== CmpOne
+a<a2: false
+a<=a2: false
+a>b: true
+a>=b: true
+a<str: false
+a>str: true
+a<=>b: 1
+a==a2: true
+a!=a2: false
+a!=str: false
+eql: true
+between: false
+between2: false
+clamp: ArgumentError: min argument must be less than or equal to max argument
+sort: ["a", "b"]
+max: "a"
+min: "b"
+== CmpNeg
+a<a2: true
+a<=a2: true
+a>b: false
+a>=b: false
+a<str: true
+a>str: false
+a<=>b: -1
+a==a2: true
+a!=a2: false
+a!=str: false
+eql: true
+between: false
+between2: false
+clamp: "b"
+sort: ["b", "a"]
+max: "b"
+min: "a"
+== CmpZero
+a<a2: false
+a<=a2: true
+a>b: false
+a>=b: true
+a<str: false
+a>str: false
+a<=>b: 0
+a==a2: true
+a!=a2: false
+a!=str: false
+eql: true
+between: true
+between2: true
+clamp: "a"
+sort: ["b", "a"]
+max: "b"
+min: "b"
+== CmpNil
+a<a2: ArgumentError: comparison of CmpNil with CmpNil failed
+a<=a2: ArgumentError: comparison of CmpNil with CmpNil failed
+a>b: ArgumentError: comparison of CmpNil with CmpNil failed
+a>=b: ArgumentError: comparison of CmpNil with CmpNil failed
+a<str: ArgumentError: comparison of CmpNil with String failed
+a>str: ArgumentError: comparison of CmpNil with String failed
+a<=>b: nil
+a==a2: true
+a!=a2: false
+a!=str: false
+eql: true
+between: ArgumentError: comparison of CmpNil with String failed
+between2: ArgumentError: comparison of CmpNil with CmpNil failed
+clamp: ArgumentError: comparison of CmpNil with CmpNil failed
+sort: ArgumentError: comparison of CmpNil with CmpNil failed
+max: ArgumentError: comparison of CmpNil with CmpNil failed
+min: ArgumentError: comparison of CmpNil with CmpNil failed

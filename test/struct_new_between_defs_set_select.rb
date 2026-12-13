@@ -23,4 +23,4 @@ class G
     p nodes.select { |n| n > 0 }
   end
 end
-G.new([1, 2, 3])
+G.new([-1, 0, 1, 2, 3])

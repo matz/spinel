@@ -2287,14 +2287,25 @@ static const char *hook_module_leaf(const NodeTable *nt, const int *par, int d) 
 }
 /* Does any argument of call k name the module of leaf `leaf` (a constant
    of that leaf), or is any not a constant at all (it may hold the module)? */
-static int call_args_may_name(const NodeTable *nt, int k, const char *leaf) {
+static int const_may_name(Compiler *c, const char *an, const char *leaf) {
+  /* (a constant aliasing the module names it too, through a chain of them:
+     `AliasM = M`; the constants are not counted yet when the walk asks, so
+     the chain is bounded by a fixed depth, a longer one taken to name it) */
+  for (int d = 0; an && d < 64; d++) {
+    if (sp_streq(an, leaf)) return 1;
+    an = const_alias_source(c, an);
+  }
+  return an != NULL;
+}
+static int call_args_may_name(Compiler *c, int k, const char *leaf) {
+  const NodeTable *nt = c->nt;
   int ac = 0;
   const int *av = nt_call_args(nt, k, &ac);
   for (int i = 0; i < ac; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
     if (!nt_is_const_ref_kind(ak)) return 1;
     const char *an = nt_str(nt, av[i], "name");
-    if (!an || sp_streq(an, leaf)) return 1;
+    if (!an || const_may_name(c, an, leaf)) return 1;
   }
   return 0;
 }
@@ -2356,20 +2367,25 @@ static int hook_always_copied(Compiler *c, int d, const char *param) {
       int ac = 0;
       const int *av = nt_call_args(nt, k, &ac);
       if (sp_streq(kn, hn)) { if (ac > 0) ok = 0; continue; }
-      if (is_send_family(kn)) {
-        /* (a send naming the hook or a mixin, or of a name it computes, or
-           handing the module over) */
+      if (is_send_family(kn) || is_method_object_maker(kn)) {
+        /* (a send naming the hook or a mixin, or handing the module over; a
+           Method made of one the same, whose call runs it:
+           `Opts.method(:included).call(K)`. A name it computes is no such
+           firing: one that reaches the hook runs it as a call, whose
+           `base.class_eval` on a run-time class is refused, and none
+           reaches Module#include, which a send of a computed name answers
+           with NoMethodError) */
         for (int i = 0; i < ac && ok; i++) {
           NodeKind ak = nt_kind(nt, av[i]);
           const char *sv = ak == NK_SymbolNode ? nt_str(nt, av[i], "value")
                          : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
-          if (i == 0 && !sv) ok = 0;
-          else if (sv && (sp_streq(sv, hn) || sp_streq(sv, mix))) ok = 0;
-          else if (nt_is_const_ref_kind(ak) && (!nt_str(nt, av[i], "name") || sp_streq(nt_str(nt, av[i], "name"), leaf))) ok = 0;
+          if (sv && (sp_streq(sv, hn) || sp_streq(sv, mix))) ok = 0;
+          else if (nt_is_const_ref_kind(ak) && (!nt_str(nt, av[i], "name") || const_may_name(c, nt_str(nt, av[i], "name"), leaf)))
+            ok = 0;
         }
         continue;
       }
-      if (!sp_streq(kn, mix) || !call_args_may_name(nt, k, leaf)) continue;
+      if (!sp_streq(kn, mix) || !call_args_may_name(c, k, leaf)) continue;
       int st = par[k], frame = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
       if (frame < 0 || !lr_mixin_body_site(nt, k, frame) || class_def_builder(nt, frame) >= 0) ok = 0;
       else {

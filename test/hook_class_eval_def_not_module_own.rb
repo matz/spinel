@@ -85,3 +85,47 @@ end
 
 p InBody.new.both_ways
 p InSingleton.both_ways
+
+# A module included through a constant aliasing it, in a `class << self`
+# (run as a call): the hook's block stays the module's, as for the module's
+# own name, and both includers get the method.
+module ViaAlias
+  def self.included(base)
+    base.class_eval do
+      def via_alias = :via_alias
+    end
+  end
+end
+AliasOfViaAlias = ViaAlias
+class ViaAliasInBody
+  include ViaAlias
+end
+class ViaAliasInSingleton
+  class << self
+    include AliasOfViaAlias
+  end
+end
+p ViaAliasInBody.new.via_alias
+p ViaAliasInSingleton.via_alias
+
+# A send of a computed name on an instance of a plain class reaches no
+# module's hook nor Module#include: the hook's block is still none of the
+# module's.
+module Guarded
+  def self.included(base)
+    base.class_eval do
+      p [:guarded_in_hook, method_defined?(:guarded)]
+      def guarded = :guarded unless method_defined?(:guarded)
+    end
+  end
+end
+class Visitor
+  def accept(name) = send(name, 1)
+  def visit_one(x) = x
+end
+class GuardedHost
+  include Guarded
+end
+p Visitor.new.accept(:visit_one)
+p Guarded.method_defined?(:guarded)
+p GuardedHost.new.guarded

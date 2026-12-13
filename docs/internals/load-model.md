@@ -131,7 +131,9 @@ which the builders' lowering writes to a local where the call stood
 (`desugar_inline_struct_blocks`, its nodes `NT_PF_NODE_IN_PLACE`): its forms
 are recorded as a top-level body's are, ordered against the calls the
 statement holds by `lr_run_order`, up to the first statement that is a
-`raise` or may jump out of the body (`lr_nested_body`). One ahead of a call on a path that
+`raise` or may jump out of the body (`lr_nested_body`). A builder's forms are
+never may for its class, whatever condition its call runs under: the block runs
+as the call makes the class, a new one each time. One ahead of a call on a path that
 may not run (`(class K; def self.m = 1; self; end if c)&.m`) may have run
 there, and one after it in a statement that runs again has run on its last
 run (`lr_last_before`). Each

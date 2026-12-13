@@ -8441,17 +8441,20 @@ static void lr_nested_body(LrNested *n, int node, int e, int qmay) {
   const LrStmt *s = &x->r->st[e];
   int rescued = nt_int(nt, s->node, "rescue_sure", 0) == PROG_RS_STARTS + 1;
   int opens = !cnd && !s->skip && !s->unsure ? LR_NF_OPENS : 0, cut = rescued && !lr_quiet_ahead(nt, par, node, s->node);
+  /* (a builder's block runs as its call makes the class, a new one each run: its forms stand wherever an instance of
+     the class may, whatever condition the call runs under, so none of them is a may version of it) */
+  int fresh = !nt_is_class_or_mod_kind(nt_kind(nt, node)), fc = fresh ? 0 : cnd;
   x->r->nb[b].f = x->r->nnbf;
   for (int i = 0; i < upto; i++) {
-    int rs = cnd || cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
+    int rs = fresh ? PROG_RS_SURE : cnd || cut ? PROG_RS_MAY : rescued ? prog_rescue_sure(nt, st[i]) : PROG_RS_SURE;
     x->r->nbf = lr_grow(x->r->nbf, &x->r->cnbf, x->r->nnbf, 1);
     x->r->nbf[x->r->nnbf++] = (unsigned char)(opens | (rs != PROG_RS_SURE ? LR_NF_PARTIAL : 0) |
-                                              (rs == PROG_RS_MAY ? LR_NF_MAY : 0) | (cnd ? LR_NF_COND : 0));
+                                              (rs == PROG_RS_MAY ? LR_NF_MAY : 0) | (fc ? LR_NF_COND : 0));
   }
   x->r->nb[b].nf = upto;
   for (int i = 0; i < upto; i++) {
-    int in = (cnd || !lr_alias_form(nt, st[i])) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
-    lr_body_stmt_forms(&y, ci, node, st, i, i + 1, &vs, 0, in ? LR_MAY_IN : x->r->st[e].may);
+    int in = (fc || !lr_alias_form(nt, st[i])) && (x->r->nbf[x->r->nb[b].f + i] & LR_NF_MAY);
+    lr_body_stmt_forms(&y, ci, node, st, i, i + 1, &vs, 0, in ? LR_MAY_IN : fresh ? 0 : x->r->st[e].may);
   }
   x->r->nb[b].placed = upto;
   x->r->nb[b].vs = vs;   /* (the visibility the rest of the body, lr_body_defs, goes on in) */

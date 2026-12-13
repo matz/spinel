@@ -1,7 +1,9 @@
 # A Struct.new or Data.define block written in a value (an argument, an Array
 # element, a receiver) is its class's body, run where its statement runs: a
 # def self.new there answers the class's constructor, its attrs, aliases and
-# private section apply from that statement on.
+# private section apply from that statement on. Under a condition the run
+# decides, its forms still stand on every instance: the block runs as the
+# call makes the class.
 p Struct.new(:b) { def self.new(*a) = [:inline, *a] }.new(1)
 D = [Struct.new(:a) { def self.new(*a) = [:c, *a] }].first
 p D.new(1)
@@ -40,3 +42,8 @@ H = pick(Data.define(:a) do
 end)
 H.count
 p H.made, G.made
+p((ARGV.empty? ? Struct.new(:x) { alias_method :y, :x } : nil)&.new(7)&.y)
+p((ARGV.empty? ? Data.define(:x) { alias y x } : nil)&.new(x: 8)&.y)
+p((ARGV.empty? && Struct.new(:x) { def w = x + 1; alias_method :z, :w })&.new(9)&.z)
+k = (Struct.new(:x) { alias_method :y=, :x=; attr_reader :t } if ARGV.empty?)
+p k&.new(1)&.tap { |o| o.y = 10 }&.x

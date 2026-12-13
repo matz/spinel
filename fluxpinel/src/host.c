@@ -421,14 +421,16 @@ static FxClass *fx_api_scope_path(const char *path, size_t n, const char *scope)
 /* The lexical scopes of a place of the kernel. scope has the paths of the
    classes and modules around the place, the outermost first, with a space
    between two ("A A::B", or "Object" for the top level). The answer has
-   the class of each path, the last one first: NULL for the top level. */
+   the class of each path, the last one first: NULL for the top level.
+   Object after another path is a scope as each class is: a body of
+   Object in a module. */
 static const FxNest *fx_api_scope(const char *scope) {
   const FxNest *nest = NULL;
   for (const char *p = scope; *p;) {
     size_t len = strcspn(p, " ");
     if (len) {
       FxClass *k = fx_api_scope_path(p, len, scope);
-      if (k != L.object) nest = fx_nest(k, nest);
+      if (k != L.object || nest) nest = fx_nest(k, nest);
     }
     p += len;
     while (*p == ' ') p++;

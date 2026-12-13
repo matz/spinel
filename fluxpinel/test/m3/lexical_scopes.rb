@@ -115,3 +115,25 @@ module Right
 end
 shared = Shared.new
 p shared.left, shared.right
+
+# Object as a scope: its constant comes before one of the scopes around
+TOKEN = :object
+class Plain; end
+class Marked
+  TOKEN = :marked
+end
+module Asker
+  TOKEN = :asker
+  def self.on_object = Object.new.instance_eval("[TOKEN, Module.nesting.size]")
+  def self.on_plain = Plain.new.instance_eval("TOKEN")
+  def self.on_marked = Marked.new.instance_eval("TOKEN")
+  def self.in_plain = Plain.class_eval("[TOKEN, Module.nesting]")
+  def self.in_object = Object.class_eval("[TOKEN, Module.nesting]")
+end
+p Asker.on_object, Asker.on_plain, Asker.on_marked, Asker.in_plain, Asker.in_object
+module Around
+  TOKEN = :around
+  class ::Object
+    p TOKEN, Module.nesting
+  end
+end

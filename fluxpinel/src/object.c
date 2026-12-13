@@ -1251,11 +1251,13 @@ static int fx_const_path(const FxClass *scope, sp_sym name, sp_RbVal *out) {
 }
 
 /* A constant as a bare name reads it: the lexical scopes nest from the
-   innermost out (but the top level), then the ancestors of cref, the
-   innermost one, then Object. */
+   innermost out, then the ancestors of cref, the innermost one, then
+   Object. The top level is no scope of nest. Object is one when a place
+   is in a body of Object (`class ::Object` in a module) or in a String
+   of an eval on it, and its constants then come before those of the
+   scopes around, as in CRuby. */
 static int fx_const_lookup_load(const FxNest *nest, const FxClass *cref, sp_sym name, sp_RbVal *out, int load) {
   for (const FxNest *n = nest; n; n = n->outer) {
-    if (n->klass == L.object) continue;
     FxConst *c = fx_const_find(n->klass, name, load);
     if (c) { *out = c->value; return 1; }
   }

@@ -2102,9 +2102,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind spat = repr_as_ty(c, argv[0]);
-  if (spat == TY_PROC)
-    unsupported(c, x->id, "slice_before/slice_after with a Proc pattern; use the block form");
+  refuse_from_plan(c, x->id, CRF_CALL_SHAPE, "refuse-call-shape");
   buf_printf(b, "sp_Enumerator_new_from_items(sp_poly_slice_groups(");
   emit_boxed(c, x->recv, b); buf_puts(b, ", ");
   emit_boxed(c, argv[0], b);
@@ -2603,7 +2601,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         /* (one representation: a value held as the handle answers the
            String the expression is typed as) */
         else if (vheld && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) {
-          buf_printf(b, "); SP_STR_B(_t%d); })", tv);
+          buf_printf(b, "); sp_strbuf_read(_t%d); })", tv);
         }
         else {
           buf_printf(b, "); _t%d; })", tv);
@@ -2770,19 +2768,16 @@ void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *a
     return;
   }
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ((_t%d = sp_poly_frange_ix(_t%d)).tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? ", ti, ti, ti, ti);
-  /* (one-String mode: the splice answers the element, the handle, and the
-     store the String's bytes; both arms answer the bytes) */
-  int one_s = ty_array_elem(rt) == TY_STRING;
-  if (one_s) buf_puts(b, "SP_STR_B(");
+  /* (both arms answer the bytes: the splice the String it stored, the store its argument) */
   int v = bind_boxed_index_arm(c, argv[0], ti, TY_RANGE);
   emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
   view_unwind(v);
-  buf_puts(b, one_s ? ") : SP_STR_B(" : " : ");
+  buf_puts(b, " : ");
   v = bind_boxed_index_arm(c, argv[0], ti, TY_INT);
   emit_call_array_arms(c, id, b, c->nt, "[]=", recv, 2, argv, rt);
   view_unwind(v);
   view_unbind(rbind);
-  buf_puts(b, one_s ? "); })" : "; })");
+  buf_puts(b, "; })");
 }
 
 /* `arr.slice!(i)` whose boxed index may be a Range (value_may_be_range),
@@ -3007,7 +3002,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
                  the oint, and as the String it is typed where it was held as the
                  handle */
               if (voint) { oint_open(c, id, et, b); buf_printf(b, "_t%d", tv); oint_close(c, id, b); buf_puts(b, "; })"); }
-              else if (held_h) buf_printf(b, "SP_STR_B(_t%d); })", tv);
+              else if (held_h && !native_handle_wanted(c, id) && !repr_of(c, id).handle) buf_printf(b, "sp_strbuf_read(_t%d); })", tv);
               else buf_printf(b, "_t%d; })", tv);
               return 1;
             }
@@ -3212,7 +3207,7 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     /* a method a reopening of String adds (keep): self is the instance,
        as in CRuby; the copy made it another String, so `equal?(self)` was
        false and an ivar it kept was written under the copy and lost */
-    if (keep) { int s = view_bind_temp(n, t); view_hold_handle(s); return s; }
+    if (keep) { ran_first_bind_read(n, t); return g_n_argov - 1; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
        `m.to_s` answered m) */

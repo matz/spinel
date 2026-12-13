@@ -2138,11 +2138,17 @@ void compute_reachable(Compiler *c, int typed) {
      define_method of it in the program) implicitly; format, sprintf, printf
      and a String's % keep that conversion and its bridge. */
   {
-    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0;
+    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
       has_kcap |= new_call_passes_capacity(c->nt, id);
+      /* a Data's keyword key may be an object that converts through its #to_str (rb_check_id) */
+      if (sp_streq(nm, "define")) {
+        int dr = nt_ref(c->nt, id, "receiver");
+        const char *dn = dr >= 0 ? key_name(c, dr) : NULL;
+        if (dn && sp_streq(dn, "Data")) has_dkey = 1;
+      }
       if (sp_streq(nm, "Integer")) has_kint = 1;
       else if (sp_streq(nm, "Rational") && nt_ref(c->nt, id, "receiver") < 0) has_krat = 1;
       else if (sp_streq(nm, "Float") ||
@@ -2206,6 +2212,7 @@ void compute_reachable(Compiler *c, int typed) {
     /* Kernel#Complex converts a lone program object through its #to_c (row 9) */
     c->uses_c_conv = has_kcpx && has_to_c;
     if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
+    if (has_dkey) MARK_NAME("to_str");
     if (has_kcap) MARK_NAME("to_int");
     if (has_kflt || has_unum) MARK_NAME("to_f");
     if (c->uses_kw_to_hash) MARK_NAME("to_hash");
@@ -2213,7 +2220,7 @@ void compute_reachable(Compiler *c, int typed) {
     if (c->uses_re_conv) MARK_NAME("to_regexp");
     if (c->uses_rat_conv) { MARK_NAME("to_r"); MARK_NAME("to_int"); }
     if (c->uses_c_conv) MARK_NAME("to_c");
-    if (has_kint || has_kcap || has_kflt || has_unum || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
+    if (has_kint || has_kcap || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
         c->uses_rat_conv || c->uses_c_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
@@ -8968,7 +8975,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
        not compile. So does a Range of Integers, which is a value too (an
        sp_Range): `(1..3).method(:size)` cast the struct to the pointer and
        the C did not compile, for any name. */
-    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT));
+    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
+                    (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
     /* A boxed local that may hold an instance of a class whose sym has
        versions (bam_versions_of), its Method only called or asked about
        itself (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
@@ -9104,6 +9112,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
       else if (cmp_only) { sym_arity = builtin_comparable_arity(sym); have_arity = 1; }
       else if (num_only && builtin_numeric_arity(sym, &sym_arity)) have_arity = 1;
       else if (bcls && builtin_enumerable_owns(bcls, sym) && builtin_enumerable_arity(sym, &sym_arity)) have_arity = 1;
+      /* a class-gated exception accessor (KeyError#key, LoadError#path) takes no argument, where the name-level
+         span below reads Hash#key's */
+      if (!have_arity && is_gated_exception_accessor(sym) && (rt == TY_EXCEPTION || rt == TY_POLY || rt == TY_UNKNOWN)) {
+        sym_arity = 0;
+        have_arity = 1;
+      }
       if (!have_arity) {
         /* the receiver class's own spec row answers first -- TrueClass's
            to_s is zero-arg where the name-level span below reads
@@ -9323,9 +9337,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* a super_method's: CRuby renders it with its owner alone (bam_super) */
     if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
-    if (poly_self && rt == TY_POLY && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
+    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
     /* ...and an object of a class of the program's may (bam_obj_may_lack) */
-    else if (poly_self && rt == TY_POLY && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
+    else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
        lacks it too: the bind's test takes it in (sp_poly_lacks_never_made) */
     if (poly_self && rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);
@@ -38841,7 +38855,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
           variadic = 2;
           continue;
         }
-        return 0;
+        /* (an element read's arms are calls without keywords, which a `**kw` takes as it takes the call written) */
+        if (!sp_streq(cnm, "[]")) return 0;
       }
       /* Only where the old expansion would cut the list: a splat of a
          local, into a name it cuts to its arity. Any other keeps its splat
@@ -38856,7 +38871,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       int req = 0;
       for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0 && p != s->rest_idx) req++;
       if (req < lo) lo = req;
-      if (s->nparams > hi) hi = s->nparams;
+      /* (a `**kw` is no positional: the counts the arity message names stop at the last positional) */
+      int npos = s->kwrest_idx >= 0 ? s->nparams - 1 : s->nparams;
+      if (npos > hi) hi = npos;
     }
     if (hi > 8) return 0;
     /* a rest parameter's arms run to the cap; the arity message keeps the
@@ -42899,6 +42916,11 @@ static void lower_builtin_supers(Compiler *c) {
   /* (the parents of the nodes there are now: the lowering adds nodes, which rebuilds the map the next ask) */
   int *par0 = sp_xmalloc(sizeof(int) * (size_t)(n0 > 0 ? n0 : 1));
   memcpy(par0, comp_parent_map(c), sizeof(int) * (size_t)n0);
+  /* (a block that reads the match state, which CRuby's String#sub sets in the frame of the prepended method and
+     the block of the caller reads its own of: a super into String keeps its own block only, where one is read) */
+  int blocks_read_match = 0;
+  for (int id = 0; id < n0 && !blocks_read_match; id++)
+    if (nt_kind(nt, id) == NK_BlockNode && subtree_reads_match_globals(c, id)) blocks_read_match = 1;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_super_kind(k)) continue;
@@ -42954,12 +42976,15 @@ static void lower_builtin_supers(Compiler *c) {
     char *mn = sp_xstrdup(mname);
     /* (a spread whose length the run gives into a builtin of bounded counts, whose splat call the call layer does
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
-    int range[2], spread = (path == BSP_OBJECT || path == BSP_ARRAY) && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
+    int range[2], spread = (path == BSP_OBJECT || path == BSP_ARRAY || path == BSP_PREPENDED) && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
-       passing it would make the method a yielding one, spliced at each call) */
+       passing it would make the method a yielding one, spliced at each call. A super from a module prepended to Array, Hash
+   or String hands the method's block on; one prepended to another builtin, whose reopened yielding methods are
+   refused, hands none) */
     int pre = nt->count;
     int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
-                                 : (path == BSP_PREPENDED || (path == BSP_OBJECT && !object_method_reads_block(mn)));
+                                 : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
+                                    (path == BSP_OBJECT && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
     if (elems && nt_kind(nt, id) == NK_CallNode) {
@@ -45332,6 +45357,156 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
   return 1;
 }
+/* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a
+   constant Array literal the program writes once, or an Array literal, holds are mixed in one call at a time, in order.
+   The mixin is resolved at compile time by its constant, so another list is refused where the block mixes in its
+   parameter. */
+static int mixin_each_encl(const NodeTable *nt, const int *par, int n) {
+  for (int p = n >= 0 ? par[n] : -1; p >= 0; p = par[p]) if (nt_is_class_or_mod_kind(nt_kind(nt, p))) return p;
+  return -1;
+}
+/* Is the one constant of that name the program defines (a module or class, or a constant write)? */
+static int mixin_each_const_unique(const NodeTable *nt, const char *nm) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) { const char *mn = class_def_name(nt, m); if (mn && sp_streq(mn, nm)) n++; }
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) { const char *mn = class_def_name(nt, m); if (mn && sp_streq(mn, nm)) n++; }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), nm)) n++;
+  return n == 1;
+}
+static int mixin_each_list(const NodeTable *nt, const int *par, int each, int recv, int *mods, int cap) {
+  int arr = recv;
+  if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+    const char *cn = nt_str(nt, recv, "name");
+    int nw = 0, w0 = -1;
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) { nw++; w0 = w; }
+    NT_FOREACH_KIND(nt, NK_ConstantOrWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) nw++;
+    NT_FOREACH_KIND(nt, NK_ConstantOperatorWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) nw++;
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) { int t = nt_ref(nt, w, "target"); if (t >= 0 && cn && sp_streq(nt_str(nt, t, "name"), cn)) nw++; }
+    if (nw != 1 || w0 < 0) return -1;
+    /* (the write is seen from the body: at the top level, or in the body's module or one around it) */
+    int we = mixin_each_encl(nt, par, w0);
+    if (we >= 0) {
+      int vis = 0;
+      for (int e = mixin_each_encl(nt, par, each); e >= 0 && !vis; e = mixin_each_encl(nt, par, e)) vis = e == we;
+      if (!vis) return -1;
+    }
+    arr = nt_ref(nt, w0, "value");
+    /* (an Array nothing reaches but each: the constant is read only as the receiver of an each, through no alias) */
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) {
+      if (!nt_str(nt, k, "name") || !sp_streq(nt_str(nt, k, "name"), cn)) continue;
+      if (nt_int(nt, k, "mixin_each_tail", 0)) continue;   /* (the list read an earlier expansion left as its body's value) */
+      int pp = par[k];
+      if (pp < 0 || nt_kind(nt, pp) != NK_CallNode || nt_ref(nt, pp, "receiver") != k ||
+          !nt_str(nt, pp, "name") || !sp_streq(nt_str(nt, pp, "name"), "each"))
+        return -1;
+    }
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, k) if (nt_str(nt, k, "name") && sp_streq(nt_str(nt, k, "name"), cn)) return -1;
+  }
+  if (arr < 0 || nt_kind(nt, arr) != NK_ArrayNode) return -1;
+  int n = 0; const int *el = nt_arr(nt, arr, "elements", &n);
+  if (n < 1 || n > cap) return -1;
+  for (int i = 0; i < n; i++) {
+    /* (a constant read where the body reads it: a name the program defines once) */
+    if (nt_kind(nt, el[i]) != NK_ConstantReadNode || !nt_str(nt, el[i], "name") || !mixin_each_const_unique(nt, nt_str(nt, el[i], "name"))) return -1;
+    mods[i] = el[i];
+  }
+  return n;
+}
+/* the mixin statement the block of the each call holds, and its name; -1 when the block is another shape */
+static int mixin_each_block_mixin(Compiler *c, const NodeTable *nt, int blk, const char **mname, int *param_read) {
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  const char *pn = block_param_name(c, blk, 0);
+  if (!pn || block_param_name(c, blk, 1)) return 0;
+  int hit = 0;
+  for (int i = 0; i < bn; i++) {
+    int st = bs[i];
+    if (nt_kind(nt, st) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, st, "name");
+    if (!nm || !is_mixin_call(nm)) continue;
+    { int mr = nt_ref(nt, st, "receiver"); if (mr >= 0 && nt_kind(nt, mr) != NK_SelfNode) continue; }
+    int an = 0; const int *av = nt_call_args(nt, st, &an);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !nt_str(nt, av[0], "name") || !sp_streq(nt_str(nt, av[0], "name"), pn)) continue;
+    hit = 1;
+    *mname = nm;
+    *param_read = av[0];
+    if (bn == 1) return 2;   /* the lone statement: expandable */
+  }
+  return hit;
+}
+static int mixin_each_stmt(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "each")) return 0;
+  int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver"), an = 0;
+  nt_call_args(nt, id, &an);
+  if (rv < 0 || an || blk < 0) return 0;
+  const int *par = lower_parents(c, lc);
+  int pr = par ? par[id] : -1;
+  if (pr < 0 || nt_kind(nt, pr) != NK_StatementsNode) return 0;
+  int gp = par[pr];
+  if (gp < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, gp))) return 0;
+  const char *mn = NULL; int pread = -1;
+  return mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+}
+int desugar_body_mixin_each_left(Compiler *c, LowerCtx *lc, int id) { return mixin_each_stmt(c, lc, id) > 0; }
+int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int kind = mixin_each_stmt(c, lc, id);
+  if (kind < 1) return 0;
+  int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver");
+  const char *mn = NULL; int pread = -1;
+  mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+  int mods[64];
+  int n = kind == 2 ? mixin_each_list(nt, lower_parents(c, lc), id, rv, mods, 64) : -1;
+  int bp = nt_ref(nt, blk, "parameters");
+  (void)bp;
+  if (n < 1) {
+    unsupported_feature(c, id, "a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)");
+    return 0;
+  }
+  int pr = lower_parents(c, lc)[id], bn = 0;
+  const int *bs = nt_arr(nt, pr, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1));
+  int w = 0;
+  for (int i = 0; i < bn; i++) {
+    if (bs[i] != id) { nb[w++] = bs[i]; continue; }
+    for (int k = 0; k < n; k++) {
+      int call = nt_new_node(nt, "CallNode");
+      int mod = nt_clone_subtree(nt, mods[k]);
+      int an2 = nt_new_node(nt, "ArgumentsNode");
+      comp_grow_node_arrays(c);
+      nt_node_set_arr(nt, an2, "arguments", &mod, 1);
+      nt_node_set_str(nt, call, "name", mn);
+      nt_node_set_ref(nt, call, "arguments", an2);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      int cs[3] = { call, an2, mod };
+      for (int q = 0; q < 3; q++) {
+        if (line && !nt_int(nt, cs[q], "node_line", 0)) nt_node_set_int(nt, cs[q], "node_line", line);
+        if (file && !nt_int(nt, cs[q], "node_file", 0)) nt_node_set_int(nt, cs[q], "node_file", file);
+        c->nscope[cs[q]] = c->nscope[id];
+      }
+      nb[w++] = call;
+    }
+    /* (the each's value, the list, is the body's when it is the last statement) */
+    if (i == bn - 1) {
+      int rd = nt_clone_subtree(nt, rv);
+      comp_grow_node_arrays(c);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      if (line && !nt_int(nt, rd, "node_line", 0)) nt_node_set_int(nt, rd, "node_line", line);
+      if (file && !nt_int(nt, rd, "node_file", 0)) nt_node_set_int(nt, rd, "node_file", file);
+      c->nscope[rd] = c->nscope[id];
+      nt_node_set_int(nt, rd, "mixin_each_tail", 1);
+      nb[w++] = rd;
+    }
+  }
+  nt_node_set_arr(nt, pr, "body", nb, w);
+  free(nb);
+  return 1;
+}
 /* `class_exec(7) { |n| define_method(:seven) { n } }` as a statement of a
    class or module body, on self: the block runs once, there, with the
    arguments for its parameters and the class for self, which is
@@ -45627,6 +45802,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_PAREN_OPERANDS);
   lower_run(c, &lc, LW_SEND_CLASS_MAKERS);
   lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
+  lower_run(c, &lc, LW_BODY_MIXIN_EACH);           /* LIST.each { |m| include m } in a class body -> include A; include B */
   lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
   lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
   /* class X < DelegateClass(C) -> class DelegateClass_C < ::Delegator (C's delegating methods); class X < it */

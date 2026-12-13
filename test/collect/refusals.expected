@@ -352,6 +352,26 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
 spinel: 2 refusals, nothing written
+== test/reject/body_mixin_each_aliased_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_aliased_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_aliased_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_aliased_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_local_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_local_list.rb:5: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_local_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_local_list.rb:5: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_mutated_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_mutated_list.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_mutated_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_mutated_list.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_shadowed_module.rb [default] rc=1
+spinel: test/reject/body_mixin_each_shadowed_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_shadowed_module.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_shadowed_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_unseen_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_unseen_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
 spinel: 1 refusal, nothing written

@@ -1086,38 +1086,46 @@ const char *sp_exc_parent_of_name(const char *cls) {
    The same classes the accessors' own gates admit. A program that adds a
    method of that name to Object reaches it on every other exception, as
    CRuby's lookup does. */
+static const char *const SP_EXC_ACC_OWN[][2] = {
+  {"key", "KeyError"}, {"key", "NoMatchingPatternKeyError"}, {"matchee", "NoMatchingPatternKeyError"},
+  {"args", "NoMethodError"}, {"private_call?", "NoMethodError"},
+  {"reason", "LocalJumpError"}, {"exit_value", "LocalJumpError"},
+  {"tag", "UncaughtThrowError"}, {"value", "UncaughtThrowError"},
+  {"status", "SystemExit"}, {"success?", "SystemExit"},
+  {"signo", "SignalException"}, {"signm", "SignalException"},
+  {"name", "NameError"}, {"errno", "SystemCallError"}, {"result", "StopIteration"},
+  {"error_code", "Socket::ResolutionError"},
+  {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
+  {"path", "LoadError"}, {"path", "SyntaxError"},
+  {"error_char", "Encoding::UndefinedConversionError"},
+  {"error_bytes", "Encoding::InvalidByteSequenceError"},
+  {"readagain_bytes", "Encoding::InvalidByteSequenceError"},
+  {"incomplete_input?", "Encoding::InvalidByteSequenceError"},
+  {"source_encoding_name", "Encoding::UndefinedConversionError"},
+  {"source_encoding_name", "Encoding::InvalidByteSequenceError"},
+  {"destination_encoding_name", "Encoding::UndefinedConversionError"},
+  {"destination_encoding_name", "Encoding::InvalidByteSequenceError"},
+  {"source_encoding", "Encoding::UndefinedConversionError"},
+  {"source_encoding", "Encoding::InvalidByteSequenceError"},
+  {"destination_encoding", "Encoding::UndefinedConversionError"},
+  {"destination_encoding", "Encoding::InvalidByteSequenceError"},
+};
+/* Is acc the name of a class-gated accessor (the names of sp_exc_has_acc)? */
+sp_bool sp_exc_acc_gated_name(const char *acc) {
+  if (!acc) return 0;
+  if (!strcmp(acc, "receiver")) return 1;
+  for (size_t i = 0; i < sizeof SP_EXC_ACC_OWN / sizeof SP_EXC_ACC_OWN[0]; i++)
+    if (!strcmp(acc, SP_EXC_ACC_OWN[i][0])) return 1;
+  return 0;
+}
 sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
   if (!e || !acc) return 0;
   const char *c = e->cls_name;
   if (!strcmp(acc, "receiver"))
     return sp_exc_cls_matches(c, "NameError") || sp_exc_cls_matches(c, "KeyError") ||
            sp_exc_cls_matches(c, "FrozenError");
-  static const char *const OWN[][2] = {
-    {"key", "KeyError"}, {"key", "NoMatchingPatternKeyError"}, {"matchee", "NoMatchingPatternKeyError"},
-    {"args", "NoMethodError"}, {"private_call?", "NoMethodError"},
-    {"reason", "LocalJumpError"}, {"exit_value", "LocalJumpError"},
-    {"tag", "UncaughtThrowError"}, {"value", "UncaughtThrowError"},
-    {"status", "SystemExit"}, {"success?", "SystemExit"},
-    {"signo", "SignalException"}, {"signm", "SignalException"},
-    {"name", "NameError"}, {"errno", "SystemCallError"}, {"result", "StopIteration"},
-    {"error_code", "Socket::ResolutionError"},
-    {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
-    {"path", "LoadError"}, {"path", "SyntaxError"},
-    {"error_char", "Encoding::UndefinedConversionError"},
-    {"error_bytes", "Encoding::InvalidByteSequenceError"},
-    {"readagain_bytes", "Encoding::InvalidByteSequenceError"},
-    {"incomplete_input?", "Encoding::InvalidByteSequenceError"},
-    {"source_encoding_name", "Encoding::UndefinedConversionError"},
-    {"source_encoding_name", "Encoding::InvalidByteSequenceError"},
-    {"destination_encoding_name", "Encoding::UndefinedConversionError"},
-    {"destination_encoding_name", "Encoding::InvalidByteSequenceError"},
-    {"source_encoding", "Encoding::UndefinedConversionError"},
-    {"source_encoding", "Encoding::InvalidByteSequenceError"},
-    {"destination_encoding", "Encoding::UndefinedConversionError"},
-    {"destination_encoding", "Encoding::InvalidByteSequenceError"},
-  };
-  for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++)
-    if (!strcmp(acc, OWN[i][0]) && sp_exc_cls_matches(c, OWN[i][1])) return 1;
+  for (size_t i = 0; i < sizeof SP_EXC_ACC_OWN / sizeof SP_EXC_ACC_OWN[0]; i++)
+    if (!strcmp(acc, SP_EXC_ACC_OWN[i][0]) && sp_exc_cls_matches(c, SP_EXC_ACC_OWN[i][1])) return 1;
   return 0;
 }
 /* NameError#name (NoMethodError inherits it): the carried missing name.

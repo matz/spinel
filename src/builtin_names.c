@@ -105,8 +105,7 @@ static const BuiltinClass *builtin_class_by_id(int id);
    are what it lists (ML_INSTANCE: BN_INSTANCE_METHOD_LIST), whether it is the object form the plan also walks for
    singleton-bearing receivers (ML_OBJECT) or the singleton list itself (ML_SINGLETON), and the visibilities it
    shows (method_list_vis_mask, method_defined_vis_mask). The traits, the masks and the name lists the call plan
-   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.
-   protected_methods has no mask yet */
+   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.  */
 enum { ML_CHAIN = 1, ML_INSTANCE = 2, ML_OBJECT = 4, ML_SINGLETON = 8 };
 static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "instance_methods",           ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
@@ -116,7 +115,7 @@ static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "methods",                    ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
   { "public_methods",             ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC },
   { "private_methods",            ML_OBJECT,              1 << SP_VIS_PRIVATE },
-  { "protected_methods",          ML_OBJECT,              0 },
+  { "protected_methods",          ML_OBJECT,              1 << SP_VIS_PROTECTED },
   { "singleton_methods",          ML_SINGLETON,           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
 };
 #define MLIST_N ((int)(sizeof mlist_tbl / sizeof mlist_tbl[0]))
@@ -2823,7 +2822,7 @@ int method_list_vis_mask(const char *n) {
     if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
   return 0;
 }
-/* Any method list of the rows, whatever visibilities it shows (protected_methods, which has no mask yet, too) */
+/* Any method list of the rows, whatever visibilities it shows */
 int is_method_list(const char *n) {
   for (int i = 0; n && i < MLIST_N; i++)
     if (sp_streq(n, mlist_tbl[i].name)) return 1;

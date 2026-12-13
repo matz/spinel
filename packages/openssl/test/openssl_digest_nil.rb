@@ -48,3 +48,15 @@ end
 show("override, hexdigest") { Forwarding.new("x").hexdigest }
 show("override, hexdigest data") { Forwarding.new.hexdigest("x") }
 show("override, digest") { Forwarding.new("x").digest.unpack1("H*") }
+
+# A Symbol is an argument like any other, whatever its name.
+def fed = D.new("SHA256").update("a")
+show("symbol digest") { fed.digest(:__sp_absent).unpack1("H*") }
+show("symbol hexdigest") { fed.hexdigest(:__sp_absent) }
+def arity
+  yield
+rescue ArgumentError => e
+  e.message
+end
+puts arity { fed.digest("a", "b") }
+puts arity { fed.hexdigest("a", "b") }

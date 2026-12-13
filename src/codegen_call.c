@@ -27857,8 +27857,10 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   int nullable = 0;
   TyKind nty = dispatch_narrowed_ty(c, id, dispatch_cid, mi, &nullable);
   if (nty == TY_UNKNOWN) {
+    /* (the method's C result, not its Ruby value: an initialize called for
+       its effect is a void C call whatever its last expression is) */
     int wrap_b = mi >= 0 && call_handle_read_as_bytes(c, id) && repr_of(c, id).as_ty == TY_STRING &&
-                 dispatch_ret_over(c, dispatch_cid, name, 0, mi, (TyKind)c->scopes[mi].ret, id) == TY_STRING;
+                 dispatch_ret_over(c, dispatch_cid, name, 0, mi, repr_method_ret_ty(&c->scopes[mi]), id) == TY_STRING;
     if (wrap_b) buf_puts(b, "sp_strbuf_read(");
     emit_dispatch(c, dispatch_cid, name, selfptr, nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), b);
     if (wrap_b) buf_puts(b, ")");

@@ -224,7 +224,9 @@ nodes:
 # raise, CRuby's TypeError "no implicit conversion of <its class> into
 # <class>" (rb_convert_type, a block argument's and a double splat's), whose
 # `immediates` says how it names nil, true and false: as themselves (value,
-# "of nil") or by their class (class, "of NilClass"). The
+# "of nil") or by their class (class, "of NilClass"), and `class_name` how it
+# names another object's class: by its own name (real, rb_obj_classname), or
+# as the class's to_s answers, a program's own `self.to_s` too (display). The
 # call plan's entry for an implied call that may run before any version
 # answers that in its else arm (NtConversion, VF_IMPLIED). `boxed:
 # arms` says a boxed operand converts through the plan's arms, which the
@@ -234,8 +236,8 @@ nodes:
 # no entry. A name joins when the readers of its rows ask the plan.
 conversions:
   to_ary:  {class: Array, missing: keep, boxed: arms}
-  to_proc: {class: Proc, missing: raise, immediates: class}
-  to_hash: {class: Hash, missing: raise, immediates: value}
+  to_proc: {class: Proc, missing: raise, immediates: class, class_name: real}
+  to_hash: {class: Hash, missing: raise, immediates: value, class_name: display}
 
 # Node kinds that hold a scalar literal: a value no method of the program's can
 # be called on, which `nonliteral` tests.

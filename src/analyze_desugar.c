@@ -16665,17 +16665,15 @@ int desugar_to_proc_block_arg(Compiler *c) {
        value (`class Array; def to_proc`, `&[9]`), or a reopened Object's for either (not a Proc, a Method,
        a Symbol, nil or a Hash, which the builtins convert, nor a boxed value, which is decided at run time) */
     /* (the block argument makes the call on its expression: the plan's site and operand) */
-    int objk = comp_core_class(c, CORE_OBJECT);
-    int obj_tp = objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0;
     if (ty_is_object(ct)) {
-      int cid = ty_object_class(ct);
-      if (cid < 0) continue;
-      if (cplan_implied_target(c, blk, ex, cid, "to_proc", 0, NULL) < 0 && !(obj_tp && !class_is_blank_slate(c, cid))) continue;
+      if (cplan_block_arg_to_proc(c, blk, ex, ty_object_class(ct)) != BTP_CONVERTS) continue;
     }
     else {
       if (ty_is_unknown_or_void(ct) || ct == TY_POLY || ct == TY_PROC || ct == TY_SYMBOL || ct == TY_NIL ||
           ct == TY_METHOD || ct == TY_CURRY || ty_is_hash(ct)) continue;
-      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 && !obj_tp) continue;
+      int objk = comp_core_class(c, CORE_OBJECT);
+      if (comp_builtin_kind_reopen_mi(c, id, ct, "to_proc") < 0 &&
+          !(objk >= 0 && cplan_implied_target(c, blk, ex, objk, "to_proc", 0, NULL) >= 0)) continue;
     }
     int st = -1, idx = -1;
     if (!tp_enclosing_stmt(c, id, &st, &idx)) continue;  /* can't hoist -> leave (reject) */
@@ -25200,9 +25198,12 @@ static int chk_temp_value(Compiler *c, int v) {
 /* A `&` operand: each value it can be, seen through the compiler's temps
    (a boxed operand is converted at run time, by __blk_conv, which takes a
    Proc, a Method, a Symbol or nil, and a builtin's value through no
-   to_proc of the program's) */
+   to_proc of the program's); not the answer of the to_proc the block
+   argument's lowering calls (implied_conv) where it is typed a Proc, which
+   the block takes as it is (another answer is checked as any value) */
 static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) {
   int v = chk_temp_value(c, e);
+  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) return;
   int lv[8], nl = chk_value_leaves(c->nt, v, lv, 0, 8);
   if (nl <= 0 || depth >= 4) { refuse_conv_hook_at(c, site, v, "to_proc"); return; }
   for (int l = 0; l < nl; l++) {
@@ -40162,16 +40163,21 @@ static const char *mms_mid(Compiler *c, int cls, int sg, int called) {
 }
 /* `raise TypeError, "no implicit conversion of #{self.class} into <class>"`, CRuby's error for the implied
    conversion cv that finds no method of its name on the object it runs on, class cls's instance (an entry's else
-   arm, VK_UNMADE with NTM_RAISE): nil, true and false named themselves where cv's message does (immediates) */
+   arm, VK_UNMADE with NTM_RAISE): nil, true and false named themselves where cv's message does (immediates), and
+   another object's class by its own name (real_name, Module's own to_s: mms_class_text) or as its to_s answers */
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *const names[4] = { NULL, "nil", "true", "false" };
   const char *itself = cv->immediates ? names[mms_itself(c, cls)] : NULL;
   char text[160];
   snprintf(text, sizeof text, " into %s", cv->target);
-  int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode");
-  int who = itself ? nt_new_frozen_str_like(nt, -1, itself) : fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
-  if (!itself) nt_mark_builtin_call(nt, who);   /* (the class the object is, as disp_raise_no_method_self names it) */
+  int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode"), who;
+  if (itself) who = nt_new_frozen_str_like(nt, -1, itself);
+  else if (cv->real_name) who = mms_class_text(nt, nt_new_node(nt, "SelfNode"), 1);
+  else {
+    who = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
+    nt_mark_builtin_call(nt, who);   /* (the class the object is, as disp_raise_no_method_self names it) */
+  }
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[3] = { nt_new_frozen_str_like(nt, -1, "no implicit conversion of "), es, nt_new_frozen_str_like(nt, -1, text) };
   nt_node_set_arr(nt, em, "parts", parts, 3);

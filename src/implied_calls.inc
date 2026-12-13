@@ -9,7 +9,8 @@
      3  a case label for each kind that is a pattern or a target, not a value
      4  a case label for each kind that is a super: the builtin of its def's name
      5  a case label for each kind that has rows
-     6  one conversion per name of the yml's `conversions`: { name, class, missing, boxed arms, immediates } */
+     6  one conversion per name of the yml's `conversions`: { name, class, missing, boxed arms, immediates,
+        real name } */
 #if NTI_PART == 1
   { NK_AliasMethodNode, NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "method_added", NULL, { { NULL, 0, 0, 0 } } },
   { NK_AlternationPatternNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "left", 0, 0, 0 } } },
@@ -198,7 +199,7 @@
   case NK_WhenNode:
   case NK_XStringNode:
 #elif NTI_PART == 6
-  { "to_ary", "Array", NTM_KEEP, 1, 0 },
-  { "to_proc", "Proc", NTM_RAISE, 0, 0 },
-  { "to_hash", "Hash", NTM_RAISE, 0, 1 },
+  { "to_ary", "Array", NTM_KEEP, 1, 0, 0 },
+  { "to_proc", "Proc", NTM_RAISE, 0, 0, 1 },
+  { "to_hash", "Hash", NTM_RAISE, 0, 1, 0 },
 #endif

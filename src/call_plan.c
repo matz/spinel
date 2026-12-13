@@ -5639,8 +5639,10 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodL
      method it proves there is the version) */
   else if (ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
   /* (a conversion whose window holds none at every state, before the first version or after an undef or a
-     removal: the record proves it finds no method, and makes none) */
-  else if (some == 2 && nt_implied_conversion(name)) *m = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
+     removal: the record proves it finds no method, and makes none; not where a method_missing of the program's
+     answers it, which the conversion calls then) */
+  else if (some == 2 && nt_implied_conversion(name) && cplan_mm_method(c, id, cls, 0) < 0)
+    *m = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
   else {
     vi = -1;
     *m = (MethodLookup){ .kind = ML_TABLE, .why = n == ELAB_SPAN_NO_WINDOW ? MLW_UNPLACED : n == -1 ? MLW_MOVES : MLW_MANY, .def_class = -1 };
@@ -20059,7 +20061,7 @@ static const char *cplan_block_no_proc_class(Compiler *c, int blk, int fe) {
   TyKind ft = fr.as_ty;
   if (fr.kind == RK_BOXED || ft == TY_PROC || ft == TY_METHOD || ft == TY_SYMBOL || ft == TY_NIL ||
       ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID || ft == TY_CURRY || ty_is_hash(ft) ||
-      (ty_is_object(ft) && cplan_implied_target(c, blk, fe, ty_object_class(ft), "to_proc", 0, NULL) >= 0)) return NULL;
+      (ty_is_object(ft) && cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) == BTP_CONVERTS)) return NULL;
   return ft == TY_BOOL ? "" : conv_cls_name_of(c, ft);
 }
 int cplan_block_arg(Compiler *c, int id, const char **cn) {
@@ -20071,11 +20073,14 @@ int cplan_block_arg(Compiler *c, int id, const char **cn) {
    respond_to_missing?), does one reach a value of builtin type ft: its
    class, or a core ancestor of it, reopened with one? A to_proc of a class
    of the program's own (`class ToP; def to_proc`) does not, and `&[1]`
-   keeps its TypeError. The `&` argument fe of block argument blk asks
-   its to_proc of the plan, as the implied call it is. */
+   keeps its TypeError. An object's is the plan's answer for its block
+   argument (cplan_block_arg_to_proc): none reaches it only where the
+   record proves it has none. The `&` argument fe of block argument blk
+   asks its to_proc of the plan, as the implied call it is. */
 static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft) {
+  if (ty_is_object(ft)) return cplan_block_arg_to_proc(c, blk, fe, ty_object_class(ft)) != BTP_NONE;
   if (!an_name_binder_free(c, "respond_to?") || !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 1;
-  if (ty_is_object(ft) || ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID) return 1;
+  if (ft == TY_POLY || ft == TY_UNKNOWN || ft == TY_VOID) return 1;
   const char *cls = ft == TY_BOOL ? NULL : conv_cls_name_of(c, ft);
   if (!cls || !cls[0]) return 1;
   int k = comp_builtin_class_named(c, cls);
@@ -20095,6 +20100,20 @@ static int cplan_block_conv_user_reaches(Compiler *c, int blk, int fe, TyKind ft
     p = nx;
   }
   return 0;
+}
+/* See call_plan.h. */
+int cplan_block_arg_to_proc(Compiler *c, int blk, int fe, int cls) {
+  if (cls < 0 || cls >= c->nclasses) return BTP_UNKNOWN;
+  MethodLookup ml = { .def_class = -1 }, oml = { .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
+  if (cplan_implied_target(c, blk, fe, cls, "to_proc", 0, &ml) >= 0) return BTP_CONVERTS;
+  /* (Object's, Kernel's or a top-level def's, which a class that is no blank slate inherits) */
+  int objk = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
+  if (objk >= 0 && cplan_implied_target(c, blk, fe, objk, "to_proc", 0, &oml) >= 0) return BTP_CONVERTS;
+  int none = ml.kind == ML_NONE && ml.why == MLW_RECORD && oml.kind == ML_NONE && oml.why == MLW_RECORD;
+  /* (nor where an instance of a subclass may answer: its to_proc, or its method_missing, which rules out none as a
+     program method_missing of cls's own does, ct_implied_at) */
+  return none && !comp_subclass_answers(c, cls, "to_proc") && !comp_subclass_answers(c, cls, METHOD_MISSING_NAME) ? BTP_NONE
+                                                                                                             : BTP_UNKNOWN;
 }
 int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   const NodeTable *nt = c->nt;

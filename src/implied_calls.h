@@ -38,6 +38,8 @@ typedef struct {
                                  hook that calls the method (the yml's `boxed`) */
   unsigned char immediates;   /* NTM_RAISE's message names nil, true and false themselves ("of nil"), else by their
                                  class ("of NilClass") (the yml's `immediates`) */
+  unsigned char real_name;    /* NTM_RAISE's message names another object's class by its own name, else as the
+                                 class's to_s answers, a program's `self.to_s` too (the yml's `class_name`) */
 } NtConversion;
 
 typedef struct {

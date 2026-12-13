@@ -37000,8 +37000,11 @@ static void mark_nullable_int_locals(Compiler *c) {
       for (int pk = 0; pk <= zn; pk++) {
         const char *pnm = block_param_name(c, blk, pk);
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
+        /* (a boxed array may hold nil anywhere: its element is read with
+           its nil, as a boxed key or a tap's boxed receiver is) */
+        int src = pk ? zv[pk - 1] : recv;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int ||
-            (!(zip && pk) && !nullable_int_elem_expr(c, pk ? zv[pk - 1] : recv))) continue;
+            (!(zip && pk) && !nullable_int_elem_expr(c, src) && infer_type(c, src) != TY_POLY)) continue;
         plv->nullable_int = 1; changed = 1;
       }
     }

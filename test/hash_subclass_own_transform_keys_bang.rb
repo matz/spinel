@@ -31,3 +31,8 @@ i = I.new
 i[:a] = 1
 i.transform_keys! { |k| k.to_s }
 p i, i.class
+
+# a Hash's own transform_keys! with a block that breaks, beside the class's
+j = { a: 1, b: 2 }
+p(j.transform_keys! { |x| break :stop if x == :b; x.to_s })
+p j

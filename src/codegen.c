@@ -22830,9 +22830,15 @@ static char *build_rbs_text(Compiler *c) {
        its nesting with underscores, and a leaf two modules share
        (`A::Item`, `B::Item`) is keyed apart, which read back as A::::Item */
     /* a class the compiler makes for itself is no class of the program's: a
-       singleton class (`def o.tag`), a reopened builtin's keyed class
-       (`Class__reopen`), an anonymous Struct */
-    if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || strstr(cls->name, "__")) continue;
+       singleton class (`def o.tag`), the root an `Object.new`'s singleton
+       class stands on (object_standin) and the class a singleton def no
+       binding traces is parked on (sg_parked), both answering as Object, an
+       anonymous Struct, and the module a `class Class` reopening is
+       registered as (Class__reopen). A `__` in the internal name is no sign
+       of one: a leaf two modules share is keyed `A__Item`, and a program may
+       name a class `Http__Client`. */
+    if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
+        ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     const char *rn = class_ruby_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     int is_mod = comp_class_is_module(c, cls);

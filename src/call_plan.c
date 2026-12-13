@@ -12836,6 +12836,33 @@ static int capture_builtin_root_answers(Compiler *c, int k, const char *sym) {
   const char *root = cu_class_root(c, k);
   return !root || core_method_vis(root, sym, 1, NULL) != 0;
 }
+/* The wrapper's binder facts say when it is safe to prove absence.
+   Use the same site-sensitive targets as Method reflection. A mixin
+   only protects a name it supplies, including inherited core methods. */
+CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
+  CplanCaptureGuard g = {0};
+  int def = c->scopes[wrapper].def_node;
+  if (nt_int(c->nt, def, "bam_may_lack", 0))
+    g.builtin = nt_int(c->nt, def, "bam_never_made", 0) ? CP_BAM_NEVER : CP_BAM_BUILTIN;
+  else if (!nt_int(c->nt, def, "bam_obj_may_lack", 0)) return g;
+  if (builtin_object_method_known(sym) || object_instance_method_name(sym)) return g;
+
+  int n, cap = 0, at = 0;
+  CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (at < n && arms[at].cls == k) { at++; continue; }
+    const ClassInfo *ci = &c->classes[k];
+    if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
+        ci->is_data || ci->is_anon_struct || ci->is_builtin_const || class_is_exc_subclass(c, k)) continue;
+    if (capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
+        comp_chain_core_answers(c, k, sym)) continue;
+    SP_VEC_ENSURE(g.missing, cap, g.n + 1, 4);
+    g.missing[g.n++] = k;
+  }
+  free(arms);
+  return g;
+}
+
 static int ct_capture_hooked(Compiler *c, int k, const char *sym, const char *const *hooks) {
   if (k < 0 || !sym || capture_builtin_answers(c, k, sym) || capture_builtin_root_answers(c, k, sym) ||
       ct_accessor_class(c, k, sym) >= 0)

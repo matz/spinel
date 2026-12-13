@@ -3081,23 +3081,27 @@ static void emit_adapter_thunk(const char *bk, int ki, int oi) {
                "  _sp_proc_poly_ret = _r;\n"
                "  return 0;\n}\n");
 }
-/* Is class k one whose instances answer only the program's methods beside
-   Object's: no builtin class or module (a superclass, an included
-   Comparable or Enumerable, an exception's, a Struct's or Data's) on its chain, nor a native or
-   runtime-backed class? A method its chain does not define is one it
-   lacks. */
-static int bam_class_plain(Compiler *c, int k) {
-  for (int d = 0; k >= 0 && k < c->nclasses && d < 4096; d++, k = c->classes[k].parent) {
-    const ClassInfo *ci = &c->classes[k];
-    if (ci->core_slot >= 0 || ci->is_native_class || ci->rt_family || ci->is_struct || ci->is_data ||
-        ci->is_anon_struct || ci->enum_inc_at || ci->cmp_inc_at || ci->cmp_prepended || ci->enum_prepended ||
-        ci->nprepended_mods || ci->nincluded_mods || class_builtin_superclass_name(c, k) ||
-        class_is_exc_subclass(c, k) || comp_class_is_module(c, ci))
-      return 0;
-    for (int m = 0; m < ci->nincluded_mod_names; m++)
-      if (ci->included_mod_names[m] && is_builtin_module_name(ci->included_mod_names[m])) return 0;
+/* The receiver is already held. A miss raises before allocating the
+   Method, even if the caller never invokes it. */
+static void emit_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
+  CplanCaptureGuard g = cplan_capture_guard(c, id, mi, sym);
+  if (!g.n && !g.builtin) return;
+  buf_puts(b, "if (");
+  if (g.builtin) {
+    buf_printf(b, "%s(_t%d, ", g.builtin == CP_BAM_NEVER ? "sp_poly_lacks_never_made" : "sp_poly_lacks_builtin_method", tv);
+    emit_str_literal(b, sym);
+    buf_puts(b, ")");
   }
-  return 1;
+  if (g.n) {
+    if (g.builtin) buf_puts(b, " || ");
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && ({ int _miss = 0; switch (_t%d.cls_id) {", tv, tv);
+    for (int i = 0; i < g.n; i++) buf_printf(b, " case %d:", g.missing[i]);
+    buf_puts(b, " _miss = 1; } _miss; }))");
+  }
+  free(g.missing);
+  buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+  emit_str_literal(b, sym);
+  buf_printf(b, ", _t%d)); ", tv);
 }
 /* Table-driven classification for Method / UnboundMethod capture and bind_call arms. */
 typedef enum {
@@ -3419,39 +3423,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_puts(b, "({ "); tbr = hold_operand(c, recv, TY_POLY, 1, tbr, 1, " ", b);
       const char *bsym = bam_builtin_sym(c, mi, sym);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
-      /* a nil, a String, an Integer ... that has no method sym: CRuby's
-         NameError at the lookup, where the wrapper bound it anyway
-         (bam_may_lack, desugar_builtin_method_obj) */
-      int bdn = c->scopes[mi].def_node;
-      /* (only an object of a class of the program's where a def of the name
-         a builtin value can have leaves the builtins' test off,
-         bam_obj_may_lack) */
-      int may_lack = nt_int(nt, bdn, "bam_may_lack", 0), obj_only = !may_lack && nt_int(nt, bdn, "bam_obj_may_lack", 0);
-      if (bsym && (may_lack || obj_only) && repr_of(c, recv).kind == RK_BOXED) {
-        /* (a name no object has, bam_never_made: a plain Object lacks it too) */
-        if (obj_only) buf_puts(b, "if ((0");
-        else if (nt_int(nt, bdn, "bam_never_made", 0))
-          buf_printf(b, "if (sp_poly_lacks_never_made(_t%d, ", tbr);
-        else
-          buf_printf(b, "if (sp_poly_lacks_builtin_method(_t%d, ", tbr);
-        if (!obj_only) emit_str_literal(b, bsym);
-        buf_puts(b, ")");
-        /* ...and an object of a class of the program's that answers no
-           method of the name: the classes that do are the ones a def of it
-           names (an alias, an accessor, a method_missing or a def a
-           builtin value can have would have left bam_may_lack off) */
-        int own[32], nown = 0;
-        for (int k = 0; k < c->nclasses && nown <= 32; k++)
-          if (!bam_class_plain(c, k) || call_target(c, -1, k, bsym, CT_METHODS, NULL) >= 0) { if (nown < 32) own[nown] = k; nown++; }
-        if (nown <= 32 && !builtin_object_method_known(bsym)) {
-          buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0 && _t%d.cls_id < %d", tbr, tbr, tbr, c->nclasses);
-          for (int k = 0; k < nown; k++) buf_printf(b, " && _t%d.cls_id != %d", tbr, own[k]);
-          buf_puts(b, ")");
-        }
-        buf_puts(b, ") sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
-        emit_str_literal(b, bsym);
-        buf_printf(b, ", _t%d)); ", tbr);
-      }
+      if (bsym && repr_of(c, recv).kind == RK_BOXED) emit_capture_guard(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
     }

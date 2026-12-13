@@ -8230,8 +8230,7 @@ static int bam_def_at_root(Compiler *c, const char *sym) {
 /* May `x.method(:sym)` on a boxed x raise NameError for an object of a class
    of the program's that answers no method of the name? As
    bam_poly_may_lack, but a def in a class, a module or a reopened builtin
-   is only its own classes': the bind tests those by class (a class that
-   includes a module is not told apart, bam_class_plain). */
+   is only its own classes': the capture plan checks each receiver class (cplan_capture_guard). */
 static int bam_obj_may_lack(Compiler *c, const char *sym) {
   const char *const *priv = object_private_method_names();
   for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;

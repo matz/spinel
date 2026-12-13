@@ -120,8 +120,11 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int ran_h = ran && ran_first_temp_of(rv) >= 0 && ran_first_temp_of(rv) == ran_first_handle(rv);
   int field = !ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc;
   int direct = !ran && repr_native_call_handle(c, fv) && cplan_user(c, fv).dispatch <= CP_DIRECT && !cplan_builtin_handle_row(c, fv);
+  /* (an and/or whose value is a handle is read as one where its view asks for it: emitted plain, it is its bytes) */
+  int lv = !ran && !field && !direct ? logic_value_handle_node(c, v) : -1;
   if (field || direct) fd = view_push_native_handle(fv);
-  int is_h = ran_h || fd >= 0 || view_held_handle(fv >= 0 ? fv : v) || (!ran && logic_value_handle(c, v));
+  else if (lv >= 0) fd = view_push_native_handle(lv);
+  int is_h = ran_h || fd >= 0 || view_held_handle(fv >= 0 ? fv : v);
   /* (the field's handle off a receiver that is a pure read allocates
      nothing: no temp) */
   int temp = (field && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;

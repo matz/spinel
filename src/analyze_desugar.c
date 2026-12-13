@@ -14581,6 +14581,9 @@ static int interp_part_of_core(TyKind t, int cn) {
     case CORE_RANGE: return ty_range_reopened(t);
     case CORE_NILCLASS: return t == TY_NIL;
     case CORE_MATCHDATA: return t == TY_MATCHDATA;
+    case CORE_REGEXP: return t == TY_REGEX;
+    case CORE_RATIONAL: return t == TY_RATIONAL;
+    case CORE_COMPLEX: return t == TY_COMPLEX;
   }
   return 0;
 }
@@ -14588,7 +14591,8 @@ static int interp_part_of_core(TyKind t, int cn) {
    picks the side by value (cplan_bool_sides). An Array, a Hash, a Range,
    MatchData and nil convert by their class's to_s too (`class Array; def to_s`). */
 static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
-                                    CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA };
+                                    CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA,
+                                    CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX };
 enum { NOWN = (int)(sizeof interp_names / sizeof *interp_names) };
 /* Which of interp_names the program reopens with its own to_s; any at all? */
 static int interp_reopened_to_s_owners(Compiler *c, int *own) {
@@ -14596,6 +14600,10 @@ static int interp_reopened_to_s_owners(Compiler *c, int *own) {
   for (int k = 0; k < NOWN; k++) {
     int ci = comp_core_class(c, interp_names[k]);
     own[k] = ci >= 0 && call_target(c, -1, ci, "to_s", CT_METHODS | CT_SHARED, NULL) >= 0;
+    /* (a Regexp, Rational or Complex reopening is Object's guarded method: desugar_builtin_reopen_methods) */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (!own[k] && oc >= 0 && (interp_names[k] == CORE_REGEXP || interp_names[k] == CORE_RATIONAL || interp_names[k] == CORE_COMPLEX))
+      own[k] = root_guard_marked(c, "to_s") && root_guard_admits(c, oc, "to_s", core_class_name(interp_names[k]));
     any |= own[k];
   }
   return any;
@@ -44066,15 +44074,22 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_ref(nt, ifn, "statements", st);
       int els = fwd_new_node_like(nt, d, "ElseNode");
       int est = fwd_new_node_like(nt, d, "StatementsNode");
-      int rc = fwd_new_node_like(nt, d, "CallNode");
-      int ra = fwd_new_node_like(nt, d, "ArgumentsNode");
-      int ne = fwd_new_node_like(nt, d, "ConstantReadNode");
-      nt_node_set_str(nt, ne, "name", "NoMethodError");
-      char msg[300]; snprintf(msg, sizeof msg, "undefined method '%s'", mname);
-      int av[2] = { ne, nt_new_str_like(nt, d, msg) };
-      nt_node_set_arr(nt, ra, "arguments", av, 2);
-      nt_node_set_str(nt, rc, "name", "raise");
-      nt_node_set_ref(nt, rc, "arguments", ra);
+      int rc;
+      /* a name every Object has (to_s, inspect, ==): the other classes keep
+         Object's own method, which the else arm reaches by super (not hash:
+         a super in Object#hash does not compile) */
+      if (is_object_method_name(mname) && !sp_streq(mname, "hash")) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
+      else {
+        rc = fwd_new_node_like(nt, d, "CallNode");
+        int ra = fwd_new_node_like(nt, d, "ArgumentsNode");
+        int ne = fwd_new_node_like(nt, d, "ConstantReadNode");
+        nt_node_set_str(nt, ne, "name", "NoMethodError");
+        char msg[300]; snprintf(msg, sizeof msg, "undefined method '%s'", mname);
+        int av[2] = { ne, nt_new_str_like(nt, d, msg) };
+        nt_node_set_arr(nt, ra, "arguments", av, 2);
+        nt_node_set_str(nt, rc, "name", "raise");
+        nt_node_set_ref(nt, rc, "arguments", ra);
+      }
       nt_node_set_arr(nt, est, "body", &rc, 1);
       nt_node_set_ref(nt, els, "statements", est);
       nt_node_set_ref(nt, ifn, "subsequent", els);

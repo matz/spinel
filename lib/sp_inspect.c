@@ -224,7 +224,8 @@ static inline int sp_sym_label_p(const char *p, size_t len) {
    work identically. `tmp_root` keeps any returned GC string rooted across a
    buffer growth. */
 static inline void sp_ibuf_append_val(sp_ibuf *b, sp_RbVal val, const char **tmp_root) {
-  switch (val.tag) {
+  /* (a program that reopens a builtin's #inspect renders even a scalar through sp_poly_inspect) */
+  switch (sp_builtin_display_fn ? -1 : val.tag) {
     case SP_TAG_INT: {
       sp_ibuf_ensure(b, SP_W_INT_MAX);
       char *end = sp_w_int(b->buf + b->len, val.v.i);

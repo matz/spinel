@@ -347,6 +347,9 @@ static int ic_boxed_builtin(Compiler *c, int node, const char *name) {
 
 static int ic_may_be_object(Compiler *c, int node, const char *name) {
   if (node < 0) return 1;
+  /* A yield shared by multiple splat sites may be builtin at the
+     first site and need a program object's to_a at another. */
+  if (nt_kind(c->nt, node) == NK_YieldNode && nt_int(c->nt, node, "splat_value", 0)) return 1;
   return !ic_builtin_only(c, comp_ntype(c, node), name) && !ic_boxed_builtin(c, node, name);
 }
 

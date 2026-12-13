@@ -16878,6 +16878,22 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
   nt_node_set_ref(nt, call, "arguments", an);
   return call;
 }
+/* A splat uses the same lookup window for a concrete operand and for
+   each class reaching an inlined yield. Struct supplies its own to_a. */
+static int splat_has_to_a(Compiler *c, int id, int val, int cid) {
+  for (int k = cid; k >= 0; k = c->classes[k].parent)
+    if (c->classes[k].is_struct) return 1;
+  return class_answers_own(c, id, val, cid, "to_a");
+}
+
+static int splat_sequence(NodeTable *nt, int bind, int result) {
+  int st[2] = { bind, result };
+  int body = nt_new_node(nt, "StatementsNode"), par = nt_new_node(nt, "ParenthesesNode");
+  nt_node_set_arr(nt, body, "body", st, 2);
+  nt_node_set_ref(nt, par, "body", body);
+  return par;
+}
+
 /* `*x` over an instance whose class has no #to_a but a method_missing that an
    explicit call reaches (mm_user, the answer desugar_missing_method_calls
    splits it by, and the call plan's window answer that the hook holds at
@@ -16897,15 +16913,18 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
    `begin t.to_a; rescue NoMethodError; [t]; end` where it defines neither.
    A hook the program defines only after every run of the splat is not asked
    there; one that some runs meet and some do not leaves the splat as it was
-   (cplan_hook_at; answers 0). */
-static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind vt) {
+   (cplan_hook_at). Return the conversion expression or -1. The source
+   supplies the class fact for the copy, even when val is a held read. */
+static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, int source) {
+  if (mm_user(c, id, cid) < 0 || cplan_window_version(c, id, cid, METHOD_MISSING_NAME, 0, 0) < 0) return -1;
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count;
   char tn[64];
-  snprintf(tn, sizeof tn, "__sc_%s", comp_node_tag(c, id));
+  if (source == val) snprintf(tn, sizeof tn, "__sc_%s", comp_node_tag(c, id));
+  else snprintf(tn, sizeof tn, "__sc_%d_%s", cid, comp_node_tag(c, id));
   /* (the program's defs the plan finds for the instance, the roots and the top level included) */
   int rt_mi = cplan_hook_at(c, id, cid, RESPOND_TO_NAME), rtm_mi = cplan_hook_at(c, id, cid, RESPOND_TO_MISSING_NAME);
-  if (rt_mi == CPH_UNKNOWN || rtm_mi == CPH_UNKNOWN) return 0;   /* (a hook some runs of the site meet and some do not: the splat stays as it was) */
+  if (rt_mi == CPH_UNKNOWN || rtm_mi == CPH_UNKNOWN) return -1;   /* (a hook some runs of the site meet and some do not: the splat stays as it was) */
   int rt_own = rt_mi >= 0, rtm_own = rtm_mi >= 0;
   /* (the include-private flag goes to every respond_to? but one of arity 1, as vm_respond_to does) */
   int rt_args = rt_own && ver_plain_arity(c, rt_mi, 1) == 1 ? 1 : 2;
@@ -16958,15 +16977,76 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, TyKind 
   nt_node_set_ref(nt, nif, "predicate", isnil);
   nt_node_set_ref(nt, nif, "statements", none);
   nt_node_set_ref(nt, nif, "subsequent", nels);
-  int st[2] = { bind, nif };
-  int body = nt_new_node(nt, "StatementsNode"), par = nt_new_node(nt, "ParenthesesNode");
-  nt_node_set_arr(nt, body, "body", st, 2);
-  nt_node_set_ref(nt, par, "body", body);
-  nt_node_set_ref(nt, id, "expression", par);
+  int par = splat_sequence(nt, bind, nif);
   comp_stamp_scope_from(c, base, id);
-  lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), vt);
-  cls_fact_same(c, crecv, val);   /* (the copy holds what the operand holds: the call to method_missing is split by it) */
-  return 1;
+  lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty_object(cid));
+  cls_fact_same(c, crecv, source);
+  return par;
+}
+
+/* The runtime splat hook handles ordinary to_a methods. For a class
+   that converts through method_missing, reuse the checked call above.
+   The exact-class guard proves which block result the held read can
+   stand for. A subclass with a real to_a must still take its own path. */
+static int splat_yield_value(Compiler *c, int id, int val, TyKind type) {
+  Scope *ys = comp_scope_of(c, val);
+  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return -1;
+  int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n;
+  while ((n = yield_block_tails(c, (int)(ys - c->scopes), tails, cap)) == cap) {
+    cap *= 2;
+    tails = sp_xrealloc(tails == local ? NULL : tails, (size_t)cap * sizeof *tails);
+  }
+  if (n < 2) {
+    if (tails != local) free(tails);
+    return -1;
+  }
+  /* One source node per class, plus one so zero means absent. */
+  int *source = NULL, varies = 0;
+  for (int i = 0; i < n; i++) {
+    TyKind other = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    if (other != type && (ty_is_object(type) || ty_is_object(other))) varies = 1;
+    if (!ty_is_object(other)) continue;
+    int k = ty_object_class(other);
+    if (mm_user(c, id, k) < 0 || splat_has_to_a(c, id, val, k)) continue;
+    if (!source) source = sp_xcalloc((size_t)c->nclasses, sizeof *source);
+    source[k] = tails[i] + 1;
+  }
+  if (tails != local) free(tails);
+  if (!varies) { free(source); return -1; }
+
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  int value = nt_new_node(nt, "SplatNode");
+  if (value < 0) { free(source); return -1; }
+  int result = value;
+  char name[64];
+  snprintf(name, sizeof name, "__sy_%s", comp_node_tag(c, id));
+  for (int k = 0; source && k < c->nclasses; k++) {
+    if (!source[k]) continue;
+    int read = ast_lvar_read(nt, name);
+    comp_stamp_scope_from(c, read, id);
+    comp_set_nilnarrow(c, read, ty_object(k));
+    int conv = splat_conv_via_missing(c, id, read, k, source[k] - 1);
+    if (conv < 0) continue;
+    int kp = fwd_new_node_like(nt, id, "ConstantReadNode");
+    nt_node_set_str(nt, kp, "name", c->classes[k].name);
+    int pred = fwd_new_call(nt, ast_lvar_read(nt, name), "instance_of?", kp);
+    nt_mark_builtin_call(nt, pred);
+    result = mm_if_call(nt, id, pred, conv, result, NULL);
+  }
+  free(source);
+  /* Evaluate the yield once before testing any class. The fallback
+     materializes the splat in value position for the outer spread. */
+  int operand = val;
+  if (result != value) {
+    lv_set_type(scope_local_intern(ys, name), TY_POLY);
+    result = splat_sequence(nt, ast_lvar_write(nt, name, val), result);
+    operand = ast_lvar_read(nt, name);
+  }
+  nt_node_set_ref(nt, value, "expression", operand);
+  nt_node_set_int(nt, operand, "splat_value", 1);
+  comp_stamp_scope_from(c, base, id);
+  return result;
 }
 
 /* `[*h]`, `x = *h`, `f(*h)` with a Hash, a Struct, or an object defining #to_a:
@@ -16980,10 +17060,19 @@ int desugar_splat_to_a(Compiler *c) {
     int val = nt_ref(nt, id, "expression");
     if (val < 0) continue;
     NodeKind vk = nt_kind(nt, val);
+    if (nt_int(nt, val, "splat_value", 0)) continue;
     if (vk == NK_NONE || nt_is_target_kind(vk)) continue;
     if (vk == NK_CallNode && nt_str(nt, val, "name") &&
         sp_streq(nt_str(nt, val, "name"), "to_a")) continue;
     TyKind t = infer_type(c, val);
+    if (vk == NK_YieldNode) {
+      int value = splat_yield_value(c, id, val, t);
+      if (value >= 0) {
+        nt_node_set_ref(nt, id, "expression", value);
+        changed = 1;
+        continue;
+      }
+    }
     /* A Range or an Enumerator handed to a method of the program: its
        parameters were bound to the one value, `f(*(3..4))` to [3..4]. Left
        to the settled rounds, where the operand's kind is no longer a guess.
@@ -16999,13 +17088,12 @@ int desugar_splat_to_a(Compiler *c) {
       if (!ty_is_object(t)) continue;
       int cid = ty_object_class(t);
       if (cid < 0) continue;
-      int st = 0;
-      for (int k = cid; k >= 0 && !st; k = c->classes[k].parent) st = c->classes[k].is_struct;
-      if (!st && !class_answers_own(c, id, val, cid, "to_a")) {
-        /* (no #to_a of the class's own: its method_missing, if any, is asked) */
-        /* (and the hook holds at every state the splat may run in: CRuby finds it only once it is defined) */
-        if (mm_user(c, id, cid) < 0 || cplan_window_version(c, id, cid, METHOD_MISSING_NAME, 0, 0) < 0) continue;
-        if (splat_conv_via_missing(c, id, val, cid, t)) changed = 1;
+      if (!splat_has_to_a(c, id, val, cid)) {
+        int conv = splat_conv_via_missing(c, id, val, cid, val);
+        if (conv >= 0) {
+          nt_node_set_ref(nt, id, "expression", conv);
+          changed = 1;
+        }
         continue;
       }
     }

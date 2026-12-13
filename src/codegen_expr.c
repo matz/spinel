@@ -7141,27 +7141,32 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   view_unbind(g_n_argov - (held));
 }
 
+/* A class-level variable write, where the program freezes a class: the
+   frozen check ahead of the write, which is emitted as it was. 1 when it
+   emitted the guarded write. */
+static int emit_expr_class_freeze_guarded(Compiler *c, int id, Buf *b) {
+  static int fz_skip = -1;
+  if (fz_skip == id) return 0;
+  Buf g; memset(&g, 0, sizeof g);
+  if (emit_class_freeze_guard(c, id, &g)) {
+    int sv = fz_skip; fz_skip = id;
+    buf_printf(b, "({ %s", g.p);
+    emit_expr_node(c, id, b);
+    buf_puts(b, "; })");
+    fz_skip = sv;
+    free(g.p);
+    return 1;
+  }
+  free(g.p);
+  return 0;
+}
+
 static void emit_expr_node(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) unsupported(c, id, "expression (no type)");
 
-  /* a class-level variable write, where the program freezes a class: the
-     frozen check ahead of the write, which is emitted as it was */
-  { static int fz_skip = -1;
-    if (fz_skip != id) {
-      Buf g; memset(&g, 0, sizeof g);
-      if (emit_class_freeze_guard(c, id, &g)) {
-        int sv = fz_skip; fz_skip = id;
-        buf_printf(b, "({ %s", g.p);
-        emit_expr_node(c, id, b);
-        buf_puts(b, "; })");
-        fz_skip = sv;
-        free(g.p);
-        return;
-      }
-      free(g.p);
-    } }
+  if (emit_expr_class_freeze_guarded(c, id, b)) return;
 
   /* Hoisted call argument: substitute the rooted temp (see emit_args_filled). */
   for (int i = g_n_argov - 1; i >= 0; i--)

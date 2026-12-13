@@ -1550,8 +1550,8 @@ SP_TLS int sp_rescue_sp = 0;
 SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
 SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 SP_TLS void *sp_re_frame_top = NULL;
-void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
-void (*sp_re_unwind_to_hook)(void *top) = NULL;
+SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
+SP_TLS void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
 SP_TLS int sp_unwind_target = -1;
 SP_TLS int sp_unwind_exc_top = 0;
@@ -1644,6 +1644,7 @@ void sp_exc_ctx_save(void *p) {            /* current globals -> ctx */
   x->rn = rn; x->hooked = sp_at_exit_inherited; x->pcause = sp_pending_cause; x->icause = sp_inflight_cause;
   x->mmw = sp_exc_mm_why;
   x->retop = sp_re_frame_top;
+  x->reunwind = sp_re_unwind_hook; x->reunwind_to = sp_re_unwind_to_hook;
   /* The container-walk path travels with the green thread, like the handler
      stack above it: a fiber suspended in the middle of an #inspect resumes
      still knowing what it was inside, and the fiber that runs meanwhile starts
@@ -1696,6 +1697,7 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
   sp_rescue_sp = x->rn; sp_at_exit_inherited = x->hooked; sp_pending_cause = x->pcause; sp_inflight_cause = x->icause;
   sp_exc_mm_why = x->mmw;
   sp_re_frame_top = x->retop;
+  sp_re_unwind_hook = x->reunwind; sp_re_unwind_to_hook = x->reunwind_to;
   if (x->rrn > sp_poly_recur_cap) sp_poly_recur_grow(x->rrn);
   for (int i = 0; i < x->rrn; i++) sp_poly_recur_stack[i] = x->rrf[i];
   sp_poly_recur_top = x->rrn;

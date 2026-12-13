@@ -1720,7 +1720,11 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	fi; \
 	for t in test/match_frame_raise_unwind.rb; do \
 	  $(SPINEL) --gc=none "$$t" -o "$$tmp/m" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL ($$t compile)"; tail -5 "$$tmp/cc.out"; ok=0; continue; }; \
-	  $(TIMEOUT60) "$$tmp/m" > "$$tmp/m.out" 2>&1; cmp -s "$$tmp/m.out" "$$t.expected" || { echo "gc-none-test: FAIL ($$t output)"; diff "$$t.expected" "$$tmp/m.out" | head -5; ok=0; }; \
+	  if ! $(TIMEOUT60) "$$tmp/m" > "$$tmp/m.out" 2>&1; then \
+	    echo "gc-none-test: FAIL ($$t run)"; tail -5 "$$tmp/m.out"; ok=0; \
+	  elif ! cmp -s "$$tmp/m.out" "$$t.expected"; then \
+	    echo "gc-none-test: FAIL ($$t output)"; diff "$$t.expected" "$$tmp/m.out" | head -5; ok=0; \
+	  fi; \
 	done; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi
 

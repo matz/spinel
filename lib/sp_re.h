@@ -233,10 +233,10 @@ void sp_re_frames_unwind(int to_catch, int idx);
 /* A break or a proc's return pops them down to the frame live where its
    landing was armed (sp_re_unwind_to_hook). */
 void sp_re_frames_unwind_to(void *top);
-extern void (*sp_re_unwind_to_hook)(void *top);
+extern SP_TLS void (*sp_re_unwind_to_hook)(void *top);
 /* (both defined in lib/sp_exc.c, and declared with it in lib/sp_exc_ctx.h) */
 extern SP_TLS void *sp_re_frame_top;
-extern void (*sp_re_unwind_hook)(int to_catch, int idx);
+extern SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx);
 extern SP_TLS volatile int sp_exc_top;
 extern SP_TLS volatile int sp_catch_top;
 /* The match registers of one green thread across a switch: `$~` is

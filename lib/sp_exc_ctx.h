@@ -113,6 +113,8 @@ typedef struct {
   void *icause;                      /* sp_inflight_cause: the exception an ensure body runs for */
   int mmw;                           /* sp_exc_mm_why */
   void *retop;                       /* sp_re_frame_top */
+  void (*reunwind)(int, int);        /* sp_re_unwind_hook (thread-local, as the top is) */
+  void (*reunwind_to)(void *);       /* sp_re_unwind_to_hook */
   sp_poly_recur_frame *rrf; int rrn, rrcap;  /* sp_poly_recur_stack prefix [0..sp_poly_recur_top) */
   int live;                          /* 1 from sp_exc_ctx_load until the next sp_exc_ctx_save:
                                         the fiber is running and its handler state lives in
@@ -148,13 +150,13 @@ extern SP_TLS int sp_at_exit_inherited;
 extern SP_TLS int sp_exc_mm_why;
 /* The innermost live $~ frame of the running fiber (lib/sp_re.h's
    sp_re_frame, opaque here) and what pops the ones a raise or a throw jumps
-   over, installed by the first frame pushed: defined in lib/sp_exc.c, so a
+   over, installed by the first frame a thread pushes: defined in lib/sp_exc.c, so a
    program without a Regexp links no regexp code for them. */
 extern SP_TLS void *sp_re_frame_top;
-extern void (*sp_re_unwind_hook)(int to_catch, int idx);
+extern SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx);
 /* ...and what pops them down to a given one, for a break or a proc's return:
    their landings record the frame live where they were armed */
-extern void (*sp_re_unwind_to_hook)(void *top);
+extern SP_TLS void (*sp_re_unwind_to_hook)(void *top);
 static inline void sp_re_unwind_to(void *top) {
   if (sp_re_frame_top != top) sp_re_unwind_to_hook(top);
 }

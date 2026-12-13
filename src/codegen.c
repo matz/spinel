@@ -22627,8 +22627,10 @@ static int ret_slot_widened(const Scope *s) {
    degrade comment when any param/return widened to untyped. */
 /* A method's type as RBS, `(Integer, Integer) -> Array[Integer]`. Answers
    whether any slot widened to untyped. */
+static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
+static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable);
 static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
-  int degraded = 0;
+  int degraded = 0, nullable = 0;
   buf_puts(b, "(");
   int j = 0;
   for (int i = 0; i < s->nparams; i++) {
@@ -22650,6 +22652,10 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
       if (callee_param_is_declared_kwarg(c, s, s->pnames[i])) buf_printf(b, "%s: ", s->pnames[i]);
     }
     ty_to_rbs_into(c, pt, b);
+    /* a slot that may hold nil, as --emit-types' "nullable" says (a rest's
+       is the Array's, not its element's) */
+    if (p && i != s->rest_idx && i != s->kwrest_idx &&
+        types_json_nullable(c, -1, pt, p, &nullable) && nullable) buf_puts(b, "?");
     j++;
   }
   buf_puts(b, ")");
@@ -22675,6 +22681,9 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   else {
     if (two) buf_puts(b, "(");
     ty_to_rbs_into(c, s->ret, b);
+    /* a value that may be nil (`a.index(x)`), as --emit-types'
+       "return_nullable" says */
+    if (types_json_return_nullable(c, s, &nullable) && nullable) buf_puts(b, "?");
     if (ret_slot_widened(s)) degraded = 1;
     if (two) {
       buf_puts(b, " | ");

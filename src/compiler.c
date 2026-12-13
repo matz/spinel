@@ -125,6 +125,7 @@ static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, in
    arrays (TY_UNKNOWN == 0). Shared by comp_resize_node_arrays() and
    comp_free_node_arrays() so allocation, growth, and teardown cannot drift. */
 #define COMP_NODE_ZERO_ARRAYS(X) \
+  X(ntype_view,           NodeTypeView) \
   X(ntype,                TyKind) \
   X(nilnarrow,            TyKind) \
   X(ffi_str_raw,          unsigned char) \

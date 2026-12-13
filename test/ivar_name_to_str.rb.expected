@@ -1,0 +1,12 @@
+1
+true
+[TypeError, "can't convert B to String (B#to_str gives Integer)"]
+[TypeError, "#<X:0xX> is not a symbol nor a string"]
+[TypeError, "3 is not a symbol nor a string"]
+[TypeError, "can't convert B to String (B#to_str gives Integer)"]
+[TypeError, "#<X:0xX> is not a symbol nor a string"]
+[TypeError, "3 is not a symbol nor a string"]
+5
+true
+8
+[8, 8, 8]

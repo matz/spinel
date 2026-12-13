@@ -36051,7 +36051,7 @@ int desugar_inline_struct_blocks(Compiler *c) {
     if (pk == NK_ClassNode && nt_ref(nt, par, "superclass") == id) continue;
     /* the receiver of a call (`Struct.new(:x) { ... }.new(1)`): that call is
        the one wrapped, on the local, so its receiver is the class itself */
-    int at = pk == NK_CallNode && nt_ref(nt, par, "receiver") == id ? par : id;
+    int at = pk == NK_CallNode && nt_ref(nt, par, "receiver") == id ? par : id, made = nt->count;
     int call = nt_clone_subtree(nt, id);
     int wr = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
     int rd = fwd_new_node_like(nt, id, "LocalVariableReadNode");
@@ -36069,6 +36069,10 @@ int desugar_inline_struct_blocks(Compiler *c) {
     nt_node_set_arr(nt, st, "body", sv, 2);
     nt_node_reset_keep_loc(nt, at, "ParenthesesNode");
     nt_node_set_ref(nt, at, "body", st);
+    /* the write runs where the call stood, once, and so does every node of
+       its copy: node_in_place says so to the load record (lr_unplaced),
+       which places the block's defs there */
+    for (int j = made; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
     changed = 1;
   }
   free(parent);

@@ -832,6 +832,30 @@ static int cplan_top_def_live_cell(Compiler *c, int call, const char *name, int 
   if (cplan_top_def_surely_live(c, call, name)) return 0;
   return cplan_top_def_live_hist(c, name, cell);
 }
+/* The side of main's history of `name` a presence reader at call `call` on main answers from its version cell, *cell:
+   its singleton's (1, a `def self.m` at the top level) or Object's (0, a top-level def of any visibility), whichever
+   alone holds versions of the name, as defs a builtin of Object's does not answer ahead of, with no undef or removal
+   and a visibility the record knows, where only the run tells whether one has run at `call`
+   (cplan_top_def_surely_live, elab_method_at); -1 for none */
+static int main_unsure_hist(Compiler *c, int call, const char *name, int *cell) {
+  ElabVersion vs[VER_MAX_ARMS], v0[1];
+  if (call < 0 || !name || builtin_answers_ahead_of(core_class_name(CORE_OBJECT), name, NULL)) return -1;
+  int n1 = elab_history_versions(c, -1 /* main */, 1, name, vs, VER_MAX_ARMS), sg = n1 > 0;
+  int nv = sg ? n1 : elab_history_versions(c, -1, 0, name, vs, VER_MAX_ARMS);
+  if (nv < 1 || vs[0].cell < 0 || (sg && elab_history_versions(c, -1, 0, name, v0, 1) != 0)) return -1;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE || elab_version_vis(c, &vs[i]) < 0) return -1;
+  if (sg) {
+    const LrDef *d = NULL;
+    LoadPoint p = elab_point_of(c, call);
+    if (p.region < 0 || (elab_method_at(c, -1, name, 1, p, &d) == ELAB_YES && d && !d->may)) return -1;
+  }
+  else if (elab_main_object_one_entry(c, name) || call_target(c, -1, -1, name, CT_TOP, NULL) < 0 ||
+           elab_main_method_vis_at(c, call, name) == 0 || cplan_top_def_surely_live(c, call, name))
+    return -1;
+  if (cell) *cell = vs[0].cell;
+  return sg;
+}
 /* The live version of the top-level def `name` that call `call`, which has
    an explicit receiver, runs where the root lookup finds the def open to it:
    public at the call, as the load record has it there (cplan_root_method).
@@ -8280,6 +8304,20 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
       cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
     presence_arm(c, ctx->out, k, &cs, -1);
 }
+/* ...main's: the cells of the history of qm whose versions call id may or may not find live, main_unsure_hist,
+   which ver_vis_guard_hists keeps written for the reader; each live version answers for the visibilities mask counts */
+static int pres_main_cells(Compiler *c, int id, const char *qm, int mask, CplanCells *out) {
+  int sg = main_unsure_hist(c, id, qm, NULL);
+  return sg >= 0 && presence_cells_of(c, -1 /* main */, sg, qm, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
+}
+/* ...unless a hook of the program's answers the question on main's class, Object: respond_to_missing?, which CRuby
+   asks for a name main has no method of (a defined? and a respond_to? alike), or, for a respond_to?, the program's own
+   respond_to?. The cells tell only whether the def ran, so the list answers no such reader, as the object branch
+   gives up a class whose hook answers (respond_to_missing_answers) */
+static int pres_main_hooked(Compiler *c, int id, int dm, int at) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return respond_to_missing_answers(c, id, oc) || (!dm && oc >= 0 && call_target(c, at, oc, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0);
+}
 /* See call_plan.h. */
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   const NodeTable *nt = c->nt;
@@ -8305,6 +8343,12 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     out->form = PRL_CLASS;
     PresListClassCtx ctx = { side, mask, out };
     md_query_classes(c, id, recv, rn, qm, pres_list_class_cb, &ctx);
+  }
+  else if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ct_runs_on_main(c, dm ? v : id) &&
+           !pres_main_hooked(c, id, dm, dm ? v : id) && pres_main_cells(c, dm ? v : id, qm, mask, &cs)) {
+    /* self is main: its top-level or singleton def's cells, where only the run tells whether it ran */
+    out->form = PRL_MAIN;
+    presence_arm(c, out, -1, &cs, -1);
   }
   else if (recv >= 0 && (ty_is_untyped(rt))) {
     /* a boxed receiver: the classes whose cells answer */
@@ -10645,6 +10689,17 @@ static int ct_cls_fact_excludes_subtree(Compiler *c, int r, int k, int mode) {
 /* The classes (and sides) a call of nm that node id makes may run on, landing
    on at (self too where at's node is a SelfNode). Each handed to fn with the
    flags call_target is asked with (ct_version_classes, ct_implied_classes). */
+/* The class of the instance receiver r is, where it is a constant's `new` that builds one: the program class the
+   record settles the constant to, with no class method `new` of the program's on its chain; -1 for any other. Asked
+   only where inference gives r no object type (before the first round: compute_reachable's first pass) */
+static int ct_new_value_class(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  int k = r >= 0 && nt_kind(nt, r) == NK_CallNode && is_new_name(nt_str(nt, r, "name")) && nt_ref(nt, r, "block") < 0
+              ? nt_ref(nt, r, "receiver") : -1;
+  k = k >= 0 && nt_is_const_ref_kind(nt_kind(nt, k)) ? elab_class_ref_at(c, k, NULL) : -1;
+  return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].is_builtin_const &&
+         call_target(c, -1, k, "new", CT_CMETHOD, NULL) < 0 ? k : -1;
+}
 static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = at.kind == CTL_VALUE ? at.node : -1;
@@ -10662,7 +10717,7 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
     free(rcs);
     return;
   }
-  int oc = comp_core_class(c, CORE_OBJECT);
+  int oc = comp_core_class(c, CORE_OBJECT), nk;
   if (at.kind == CTL_SELF || rk == NK_SelfNode) {
     Scope *sc = comp_scope_of(c, id);
     int self_cls = sc && sc->class_id >= 0 ? sc->class_id : c->node_cbody[id];
@@ -10685,6 +10740,8 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
   }
   else if (ty_is_object(rt))
     ct_class_and_descendants(c, id, nm, ty_object_class(rt), 0, fn, arg);
+  else if ((nk = ct_new_value_class(c, r)) >= 0)
+    fn(c, id, nm, nk, 0, arg);   /* (the instance is of that class itself, never a descendant's) */
   else if (r >= 0 && (rt == TY_BOOL || (core_of_type(rt) >= 0 && rt != TY_CLASS && rt != TY_EXCEPTION))) {
     /* A concrete non-Class builtin value (e.g. Float from to_f in
        Numeric#truncate) can only reach top-level defs, its own core class
@@ -17341,6 +17398,13 @@ int cplan_dsm_memo(Compiler *c, int id) {
    (Scope.reachable) never runs its versions, so no reader can find one early. A file no live require reaches
    (prog_node_in_dropped_file) defines nothing, and a define_method or attr_* whose self is an object
    (an_object_definer_missing) raises CRuby's NoMethodError (cplan_missing). */
+/* Where a definer that is a version of body host runs, as a refusal names it: in a method body, a lambda, a block or
+   an END block */
+static const char *body_host_words(const NodeTable *nt, int host) {
+  NodeKind k = host >= 0 ? nt_kind(nt, host) : NK_NONE;
+  return k == NK_LambdaNode ? "in a lambda" : k == NK_BlockNode ? "in a block" : k == NK_PostExecutionNode ? "in an END block" :
+         "in a method body";
+}
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -17432,20 +17496,21 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   const char *vn, *why = NULL;
   for (int k = 0; run && host >= 0 && !why && (vn = elab_call_form_name(nt, id, k, b, sizeof b, NULL)); k++)
     why = cplan_call_version_unread(c, id, host, cls, sg, vn);
+  const char *where = body_host_words(nt, host);
   if (why) {
     if (kw_undef)
-      snprintf(buf, cap, "`undef` in a method body is not supported where %s (see docs/limitations.md)", why);
+      snprintf(buf, cap, "`undef` %s is not supported where %s (see docs/limitations.md)", where, why);
     else if (rm || um)
-      snprintf(buf, cap, "Module#%s in a method body is not supported where %s (see docs/limitations.md)", nm, why);
+      snprintf(buf, cap, "Module#%s %s is not supported where %s (see docs/limitations.md)", nm, where, why);
     else
-      snprintf(buf, cap, "%s%s in a method body is not supported where %s: the method it defines would be "
+      snprintf(buf, cap, "%s%s %s is not supported where %s: the method it defines would be "
                "found before that body runs (see docs/limitations.md)", kw_al ? "`" : "Module#",
-               kw_al ? "alias`" : nm, why);
+               kw_al ? "alias`" : nm, where, why);
     return buf;
   }
   if (run && host >= 0 && al && elab_body_alias_scope(c, id) <= 0) {
-    snprintf(buf, cap, "%s in a method body is supported only when its target resolves to a single fixed method of the "
-             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method");
+    snprintf(buf, cap, "%s %s is supported only when its target resolves to a single fixed method of the "
+             "program (see docs/limitations.md)", kw_al ? "`alias`" : "Module#alias_method", where);
     return buf;
   }
   if (run && host < 0 && kw_al && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
@@ -24870,6 +24935,14 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, 
   c->ver_vis_reads[c->nver_vis_reads++] = (struct VerVisRead){ nm, cell, call, 0, live };
   if (call < 0) c->ver_vis_read_new = 1;
 }
+/* ...a presence reader at call id (the bare call a defined? asks) of main's def qm whose liveness only the run tells
+   there (main_unsure_hist): its history's cell is written and read (pres_main_cells) */
+static void ver_main_presence_read(Compiler *c, int id, const char *qm) {
+  int cell = -1;
+  if (!qm || !ct_runs_on_main(c, id) || main_unsure_hist(c, id, qm, &cell) < 0) return;
+  ver_vis_read_add(c, -1, qm, cell, 1);
+  ver_vis_read_add(c, id, qm, cell, 1);
+}
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
    before the calls' plans are asked: each top-level def of one version, with no twin, whose
    visibility only the run tells, and which some call of the name with a receiver other
@@ -24923,6 +24996,14 @@ static void ver_vis_guard_hists(Compiler *c) {
         }
       }
     }
+  }
+  /* (and a reader of main's own presence of a private top-level def the run may or may not have made: a receiverless
+     respond_to? of a literal name and flag, a defined? of a bare call, cplan_presence_list's PRL_MAIN) */
+  for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id))
+    ver_main_presence_read(c, id, nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0) ver_main_presence_read(c, v, nt_str(nt, v, "name"));
   }
   /* (and a respond_to? of such a name, which reads the cell for its answer, cplan_top_def_cell) */
   for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id)) {
@@ -25978,7 +26059,7 @@ static int cplan_respond_to_has_cells(Compiler *c, int id, TyKind rt, const char
   int all = argc >= 2 && nt_kind(c->nt, argv[1]) == NK_TrueNode;
   int ci = cplan_presence_class(c, id);
   CplanPresList l;
-  int is_obj = cplan_presence_list(c, id, rt, &l) && l.form == PRL_OBJECT;
+  int is_obj = cplan_presence_list(c, id, rt, &l) && (l.form == PRL_OBJECT || l.form == PRL_MAIN);
   cplan_presence_list_free(&l);
   if (is_obj) return 1;
   CplanCells cs;

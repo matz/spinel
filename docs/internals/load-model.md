@@ -122,12 +122,21 @@ below); a constant write marked `LR_LATE`, held as a possible write
 (`lr_record_unplaced`); and a visibility word that runs later or is sent,
 held on the table it names (`lr_unplaced_words`). A class or module body in a
 value (`z = [(class K; def m = 1; end; 0)]`, an argument, a multiple
-assignment's value, a hash value, a parenthesised value) that surely runs
-whenever its statement does (`lr_runs_up_to`: no condition, rescue modifier,
-block, lambda, safe navigation or `defined?` between) is placed at that
-statement: its forms are recorded as a top-level body's are, ordered against
-the calls the statement holds by `lr_run_order`, up to the first statement
-that is a `raise` or may jump out of the body (`lr_nested_body`). Each
+assignment's value, a hash value, a parenthesised value) with no block,
+lambda, def, `defined?` or `begin` between it and its statement
+(`lr_nested_up_to`; a condition, a rescue modifier or a safe navigation
+between makes its versions may) is placed at that statement, and so is a
+class builder's block in a value (`p(Struct.new(:a) { def self.z = 1 }.z)`),
+which the builders' lowering writes to a local where the call stood
+(`desugar_inline_struct_blocks`, its nodes `NT_PF_NODE_IN_PLACE`): its forms
+are recorded as a top-level body's are, ordered against the calls the
+statement holds by `lr_run_order`, up to the first statement that is a
+`raise` or may jump out of the body (`lr_nested_body`). A builder's forms are
+never may for its class, whatever condition its call runs under: the block runs
+as the call makes the class, a new one each time. One ahead of a call on a path that
+may not run (`(class K; def self.m = 1; self; end if c)&.m`) may have run
+there, and one after it in a statement that runs again has run on its last
+run (`lr_last_before`). Each
 placed statement of the body has the frame facts a top-level body's statement
 has (`LrNbody.f`, `lr_form_stmt`): in a `begin` with a rescue clause or an
 iterator's block the body runs whole once it opens, so its forms apply as the
@@ -152,12 +161,12 @@ defs of its own versions, so the holds close over the names they reach in one
 worklist (`lr_nested_hold_close`); the record is then made again with the held
 bodies unplaced, and asked once more (`lr_nested_hold`). A class body that is no
 statement of the load phase otherwise (in a lambda, in a block kept to run
-later, a class builder's block in an expression, a body behind a condition,
-a body held) is its class's body all the same: its public defs are versions
-of the body around it, and its other definitions (and the forms of a placed
-body past a `raise` or a jump) are recorded after the placed bodies,
-`unplaced`, so the registrations apply them but no query at a point sees
-them (`lr_record_unplaced`, `lr_body_defs`).
+later, a class builder's block in a method body, a body held) is its class's
+body all the same: its public defs are versions of the body around it, and
+its other definitions (and the forms of a placed body past a `raise` or a
+jump) are recorded after the placed bodies, `unplaced`, so the registrations
+apply them but no query at a point sees them (`lr_record_unplaced`,
+`lr_body_defs`).
 
 Some answers wait for the whole record. A file in a region after region 0
 is walked after everything the entry does, so the answers recorded on the
@@ -513,8 +522,13 @@ ends at in a partial statement among them (the reach is asked again of the
 finished record, below); a class-method word (`private_class_method`, `public_class_method`) keeps
 barring every name it takes, as the class side's faces read it. So is a definer call on self that stands in a
 method's body, a def's or a `define_method`'s or
-`define_singleton_method`'s block's, with no class body between
-(`lr_body_call`, `lr_in_method_body`; one in a block a class body hands a
+`define_singleton_method`'s block's, with no class body between, or in a
+class or module body that itself stands in such a body or in a lambda, a
+block or an exit handler (`-> { class K; alias_method :b, :a; end }`),
+except there a form of a name Ruby calls by itself (`to_s`, `to_ary`,
+`each` and their kin), which stays unplaced: a builtin's callback of the
+name reads the table, not the version
+(`lr_body_call`, `lr_in_body_run`; one in a block a class body hands a
 method that yields keeps its form, since that block is spliced into the
 class body's statement): a `define_method` or `define_singleton_method` with a
 literal name and a literal block, a version of the history of the class
@@ -611,7 +625,11 @@ word naming the name that is no body's version (one at the top level or
 in a class body the load places, one with a name only the run spells,
 one whose frame the tree does not spell), an entry a literal send makes
 (`send(:define_method, :m)`: Spinel makes no method of it, so a version
-would hide the method CRuby has; a send of a visibility word is none);
+would hide the method CRuby has; a send of a visibility word is none),
+on the classes the send may reach only (`lr_send_reach`,
+`lr_bform_reaches`): one on main defines on main's singleton, which no
+class's chain holds, and the two sides of a plain program class share no
+chain, so a version on another class there is free of it;
 in a body, also every other
 entry it makes that is no version (an alias, an undef, a barred definer
 call, a `module_function` copy); at the top level, an
@@ -653,8 +671,9 @@ gathers (`lr_body_names_read`), so each ask is a lookup:
   form, itself or through a method of the program it calls (`lr_body_followed`,
   read from the tree alone: `lr_call_node_defines` / `lr_body_defines` with
   `LR_DEFINES_TREE`, unwrapping literal `send` and followable `super`, where
-  every def and word counts as followed, so the answer is the same while the
-  walk records and after it): the readers those calls reach answer from the
+  every def, word, bare section word and definer call on self (the body's own
+  entries) counts as followed, so the answer is the same while the walk
+  records and after it): the readers those calls reach answer from the
   start, where a version would be its own visibility before CRuby has the
   method;
 - a word or a non-public def in a class method a call may run on a

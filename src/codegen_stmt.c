@@ -17414,6 +17414,14 @@ static void emit_remove_missing_raise(Compiler *c, int ci, int call, Buf *b, int
     return;
   }
 }
+/* Is call id a remove_method or undef_method the record holds as a version of a body (elab_body_call_version): a
+   statement of a class or singleton class body that runs in a lambda, a block or a method, which writes its version's
+   cells where it runs rather than standing as the body's declaration? */
+static int body_edit_version(Compiler *c, int id) {
+  const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+  int cls = -1, sg = 0;
+  return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) && elab_body_call_version(c, id, &cls, &sg) >= 0;
+}
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
    while emit_class_body_stmts has emit_begin emit that body: emit_stmts
@@ -17487,7 +17495,13 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
       }
       /* a remove_method of a name the class has no method of its own of
          where it runs raises CRuby's NameError there */
-      if (cn && sp_streq(cn, "remove_method") && ci >= 0) emit_remove_missing_raise(c, ci, stmts[k], b, indent);
+      if (cn && is_remove_method_name(cn) && ci >= 0) emit_remove_missing_raise(c, ci, stmts[k], b, indent);
+      /* a remove_method or undef_method the record holds as a version of the body it runs in (a class body in a
+         lambda, a block or an exit handler) writes its version's cells where it runs */
+      if (body_edit_version(c, stmts[k])) {
+        emit_stmt_or_defer(c, stmts[k], b, indent);
+        continue;
+      }
       /* a String class_eval or module_eval left in the body (one
          desugar_string_class_eval could not expand) defines its methods only
          by running: it is emitted as a statement, refused there (deferred at
@@ -22256,10 +22270,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
           continue;
         }
         {
-          int brc = -1, brs = 0;
           const char *snm = sk == NK_CallNode ? nt_str(nt, stmts[k], "name") : NULL;
-          int body_rm = snm && (is_remove_method_name(snm) || is_undef_method_name(snm)) &&
-                        elab_body_call_version(c, stmts[k], &brc, &brs) >= 0;
+          int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&
                                !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;

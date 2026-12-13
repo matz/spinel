@@ -1,0 +1,19 @@
+[:inline, 1]
+[:c, 1]
+3
+7
+NoMethodError
+[:one, :two]
+false
+:maybe
+:y
+:v
+:d
+[:blk, 0]
+[:blk, 1]
+1
+0
+7
+8
+10
+10

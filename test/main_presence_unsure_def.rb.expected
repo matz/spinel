@@ -1,0 +1,19 @@
+false
+false
+false
+false
+[false, nil]
+false
+nil
+[false, nil, :none]
+[nil, false, nil]
+[false, false, nil, false]
+[false, nil]
+[true, "method"]
+[true, "method", 6]
+[false, false, nil]
+[false, false, nil, false]
+[false, false, nil]
+[:qf, true, "method", 7]
+[:qm, true, true]
+[:qn, true, true, "method"]

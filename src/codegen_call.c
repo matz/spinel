@@ -1800,6 +1800,11 @@ static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call,
   /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
   else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), call);
   else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, call, b);
+  /* A typed arm may differ from the call in nilability alone. */
+  else if (want == pr && oint_kind(want) && wr.kind == RK_OPT && !method_ret_is_oint(&c->scopes[pf]))
+    buf_printf(b, "%s(%s)", oint_of(want), call);
+  else if (want == pr && oint_kind(want) && wr.kind != RK_OPT && method_ret_is_oint(&c->scopes[pf]))
+    buf_printf(b, "%s(%s)", oint_arg(want), call);
   else buf_puts(b, call);
 }
 
@@ -1807,20 +1812,6 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   refuse_from_plan(c, id, CRF_IO_REOPEN, "refuse-io-reopen");
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TYPED_CALL);
   int args = nt_ref(c->nt, id, "arguments");
-  if (io.direct) {
-    int mi = io.arm[0].fn;
-    if (g_plan_check) ucall_observe(c, id, mi, io.arm[0].cls, 0);
-    Buf cb = {0};
-    buf_printf(&cb, "%s(", mc_method(c, &c->scopes[mi]));
-    int open = emit_reopen_recv_args(c, id, mi, recv, 0, NULL, 0, &cb);
-    emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, &cb);
-    buf_puts(&cb, open ? "); })" : ")");
-    if (io.yields) emit_reopen_pf_result(c, id, mi, cb.p, b);
-    else buf_puts(b, cb.p);
-    free(cb.p);
-    free(io.arm);
-    return;
-  }
   int boxed = repr_of(c, id).kind == RK_BOXED;
   /* a call that can answer nil (the builtin's getbyte) is read with its
      nil: each arm answers its oint */
@@ -1850,12 +1841,24 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     int kmi = io.arm[i].fn;
     if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
+    /* The receiver and explicit arguments are shared. Binding defaults
+       belongs inside the selected arm, after the visibility check. */
+    Buf pre = {0};
+    CgPre saved_pre = cg_pre_enter(&pre, 0);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
     ArmDflt saved = arm_dflt_enter(h, &c->scopes[kmi]);
     emit_args_filled(c, kmi, args, ", ", &cb);
     arm_dflt_leave(saved);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
+    cg_pre_leave(saved_pre);
+    if (pre.len) {
+      Buf scoped = {0};
+      buf_printf(&scoped, "({ %s%s; })", pre.p, cb.p);
+      free(cb.p);
+      cb = scoped;
+    }
+    free(pre.p);
     Buf vb; memset(&vb, 0, sizeof vb);
     int vis = io.arm[i].vis;
     if (vis != SP_VIS_PUBLIC)
@@ -16286,7 +16289,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      builtin value: `5.each { }`). */
   CallPlan wp = cplan_user(c, id);
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
-  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) && !an_lazy_each_fuses(c, id) &&
+  /* A switch between reopened methods also produces the selected
+     method's value, even when their return types differ. */
+  int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
+                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH));
+  int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||

@@ -1422,14 +1422,13 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
     const Scope *m = &c->scopes[mi];
     int fn = scope_unspliced_fn(c, mi);
     a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn };
+    if (sp_streq(c->classes[k].name, "IO")) a.covers_io = 1;
     if (m->yields) a.yields = 1;
     if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
   }
-  if (use == IO_TYPED_CALL) {
-    a.direct = a.n == 1 && a.arm[0].vis == SP_VIS_PUBLIC && sp_streq(c->classes[a.arm[0].cls].name, "IO");
-    /* Even with an IO arm, sp_io_pick_class can miss (e.g. a stat handle). */
-    a.builtin = builtin_io_method_known(name);
-  }
+  /* TY_IO includes non-stream handles such as File::Stat. Even a
+     sole public IO definition must go through the runtime kind pick. */
+  if (use == IO_TYPED_CALL && !a.covers_io) a.builtin = builtin_io_method_known(name);
   return a;
 }
 
@@ -1456,11 +1455,10 @@ CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name) {
    one survey, without retaining the arms across inference rounds. */
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
   CplanIOArms a = cplan_io_arms(c, id, name, IO_TARGETS);
-  CplanIOResult r = { .leaves_builtin = a.n > 0 };
+  CplanIOResult r = { .leaves_builtin = a.n > 0 && !a.covers_io };
   for (int i = 0; i < a.n; i++) {
     int fn = a.arm[i].fn, first = a.arm[0].fn;
     if (fn >= 0 && first >= 0 && c->scopes[fn].ret != c->scopes[first].ret) r.mixed = 1;
-    if (sp_streq(c->classes[a.arm[i].cls].name, "IO")) r.leaves_builtin = 0;
   }
   free(a.arm);
   return r;

@@ -395,12 +395,14 @@ build/csrc/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 # for the toolchain key its probe records are stored under.
 # A source archive from `make dist` carries no .git: it records the revision
 # and release it was cut from in .spinel-dist, and a build from it reads them
-# there so its `spinel --version` names the build it is.
+# there so its `spinel --version` names the build it is. The file wins over git:
+# an archive unpacked inside another repository must not take that
+# repository's revision.
 build/csrc/spinel_rev.h: FORCE | build/csrc
-	@r=$$(git rev-parse --short HEAD 2>/dev/null); \
-	d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
-	       --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); \
-	if [ -z "$$r" ] && [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); fi; \
+	@if [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); \
+	else r=$$(git rev-parse --short HEAD 2>/dev/null); \
+	  d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
+	         --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); fi; \
 	[ -n "$$r" ] || r=unknown; \
 	case "$$d" in \
 	  "") d=unreleased ;; \

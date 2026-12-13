@@ -2370,7 +2370,8 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
   const char *root = cls >= 0 ? comp_super_builtin_root(c, cls, &self) : NULL;
   int slot = root ? builtin_core_class_slot(root) : -1;
   return !self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[cls]) &&
-         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
+         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT ||
+          (builtin_core_class_slot(bowner) == CORE_KERNEL && an_blank_slate_kernel(c, cls) == 1)) &&
          object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
          !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
 }

@@ -1383,6 +1383,74 @@ int cplan_exc_reopened(Compiler *c, const char *name, int skip) {
   return 0;
 }
 
+/* Reflection asks the table. A call asks at its load point, allowing
+   blind sends and the protected access of an IO-family caller. */
+static int io_arm_vis(Compiler *c, int id, int k, const char *name, CplanIOUse use) {
+  if (use == IO_TARGETS) return SP_VIS_PUBLIC;
+  if (use == IO_RESPONDS) {
+    CplanPresence pr;
+    cplan_table_presence(c, k, 0, name, &pr);
+    return pr.vis;
+  }
+  const NodeTable *nt = c->nt;
+  int stamped = nt_str(nt, id, "vis_enforce") != NULL;
+  if (!stamped && (nt_str(nt, id, "send_blind") || nt_int(nt, id, "dyn_arm", 0) ||
+                   nt_ignore_visibility(nt, id))) return SP_VIS_PUBLIC;
+  if (!stamped && use == IO_TYPED_CALL && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode &&
+      cplan_visibility_class(c, id, -1) < 0) return SP_VIS_PUBLIC;
+  int owner = -1;
+  int vis = cplan_method_vis(c, id, k, name, 0, &owner);
+  if (vis == SP_VIS_PROTECTED && (use == IO_TYPED_CALL || !stamped) && owner >= 0) {
+    Scope *cs = comp_scope_of(c, id);
+    if (cs && !cs->is_cmethod && io_family_descends(c, cs->class_id, owner)) return SP_VIS_PUBLIC;
+  }
+  return vis;
+}
+
+CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
+  CplanIOArms a = {0};
+  int count;
+  const int *ks = io_family_classes(c, &count);
+  if (!count) return a;
+  /* A call binds as it calls. A question about another name (respond_to?)
+     asks what is reachable where it runs. */
+  const char *own[2];
+  int calls = 0, no = id >= 0 ? call_node_names(c, id, own) : 0;
+  for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
+  unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
+  for (int i = 0; i < count; i++) {
+    int k = ks[i];
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, name, flags, &ml);
+    if (mi < 0 || ml.def_class != k) continue;
+    if (!a.arm) a.arm = sp_xmalloc((size_t)count * sizeof *a.arm);
+    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use) };
+    if (use == IO_TYPED_CALL) {
+      const Scope *m = &c->scopes[mi];
+      if (m->blk_param && *m->blk_param && !m->yields) a.block = 1;
+    }
+  }
+  if (use == IO_TYPED_CALL) {
+    a.direct = a.n == 1 && a.arm[0].vis == SP_VIS_PUBLIC && sp_streq(c->classes[a.arm[0].cls].name, "IO");
+    /* Even with an IO arm, sp_io_pick_class can miss (e.g. a stat handle). */
+    a.builtin = builtin_io_method_known(name);
+  }
+  return a;
+}
+
+/* Return types can still change in inference. Read both answers from
+   one survey, without retaining the arms across inference rounds. */
+CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
+  CplanIOArms a = cplan_io_arms(c, id, name, IO_TARGETS);
+  CplanIOResult r = { .leaves_builtin = a.n > 0 };
+  for (int i = 0; i < a.n; i++) {
+    if (c->scopes[a.arm[i].mi].ret != c->scopes[a.arm[0].mi].ret) r.mixed = 1;
+    if (sp_streq(c->classes[a.arm[i].cls].name, "IO")) r.leaves_builtin = 0;
+  }
+  free(a.arm);
+  return r;
+}
+
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n) {
   int count;
   const int *ks = comp_exc_reopenings(c, &count);
@@ -2302,7 +2370,8 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
   const char *root = cls >= 0 ? comp_super_builtin_root(c, cls, &self) : NULL;
   int slot = root ? builtin_core_class_slot(root) : -1;
   return !self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[cls]) &&
-         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
+         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT ||
+          (builtin_core_class_slot(bowner) == CORE_KERNEL && an_blank_slate_kernel(c, cls) == 1)) &&
          object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
          !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
 }
@@ -2991,7 +3060,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     int eci = io_reopen_class(c, id, name);
     int emi = eci >= 0 ? call_target(c, id, eci, name, 0, NULL) : -1;
     if (emi >= 0) {
-      cplan_set(p, emi, eci, UC_REOPEN, io_reopen_ret_mixed(c, id, name) ? CP_SWITCH : CP_DIRECT);
+      cplan_set(p, emi, eci, UC_REOPEN, cplan_io_result(c, id, name).mixed ? CP_SWITCH : CP_DIRECT);
       return;
     }
   }
@@ -3141,9 +3210,11 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
   if (p->via == UC_REOPEN) {
     int recv = nt_ref(c->nt, id, "receiver");
     if (recv >= 0 && comp_ntype(c, recv) == TY_IO) {
-      int ks[16], nk = io_reopen_defs(c, id, name, 0, ks, 16);
-      for (int i = 0; i < nk; i++)
-        if (call_target(c, id, ks[i], name, 0, NULL) == mi) return 1;
+      CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
+      int match = 0;
+      for (int i = 0; i < io.n; i++) if (io.arm[i].mi == mi) { match = 1; break; }
+      free(io.arm);
+      if (match) return 1;
     }
     int n, found = 0;
     CplanExcArm *a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
@@ -8540,6 +8611,15 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
      a builtin of the class's chain answers the name, Kernel#to_s, or the rows cannot tell: the program's absence
      proves nothing of it) */
   else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
+    presence_arm(c, ctx->out, k, NULL, PRA_NO);
+  /* (...and where the call takes an entry whose cells the reader cannot list, the chain holding a mixin of a module
+     the record cannot resolve (elab_chain_versions -1): an included hook's `base.class_eval` block, which the load
+     copies into the includer's body, with `include(*mods) if ...` after its guarded def. Where the call runs at its
+     point alone, the record's answer there is the answer: none live, no) */
+  else if (pk == PR_CELLS && pr.table && !(ctx->side & CT_CMETHOD) && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           ct_runs_at_point_only(c, id) &&
+           elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO &&
            cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
     presence_arm(c, ctx->out, k, NULL, PRA_NO);
 }
@@ -14844,7 +14924,7 @@ CallPlan cplan_user_in(Compiler *c, int id, int self_ci, int flags) {
 CallPlan cplan_user(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx(), renamed = 0;
+  int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
   const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, &renamed) : NULL;
   if (k) return cplan_dep(*k);
@@ -16619,12 +16699,11 @@ static int cplan_io_reopen_yields(Compiler *c, int id) {
   if (!name || recv < 0 || comp_ntype(c, recv) != TY_IO) return 0;
   int ci = io_reopen_class(c, id, name);
   if (ci < 0 || call_target(c, id, ci, name, 0, NULL) < 0) return 0;
-  int ks[16], n = io_reopen_defs(c, id, name, 0, ks, 16);
-  for (int i = 0; i < n; i++) {
-    Scope *km = &c->scopes[call_target(c, id, ks[i], name, 0, NULL)];
-    if (km->yields) return 1;
-  }
-  return 0;
+  CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
+  int yields = 0;
+  for (int i = 0; i < io.n; i++) if (c->scopes[io.arm[i].mi].yields) { yields = 1; break; }
+  free(io.arm);
+  return yields;
 }
 
 static int cplan_bind_call_gap(Compiler *c, int id) {
@@ -18703,7 +18782,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
 CallPlan cplan_refuse(Compiler *c, int id) {
   CallPlan res;
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
-  int plain = cplan_plain_ctx(), renamed = 0;
+  int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
   const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, &renamed) : NULL;
   if (k) return *k;
@@ -19765,8 +19844,13 @@ PolyPlan cplan_poly_block(Compiler *c, int id) {
   int cand[CPB_MAX_CANDS];
   int nc = poly_block_dispatch_cands(c, id, cand, CPB_MAX_CANDS);
   const char *name = nt_str(c->nt, id, "name");
+  /* (a call a literal send or public_send was rewritten to: a blank slate
+     without the send raises for it rather than run the method) */
+  const char *sent = nt_str(c->nt, id, "sent_by");
   for (int i = 0; i < nc; i++) {
-    cpoly_add(&bp, &cap, PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL), TY_UNKNOWN, PC_VOID);
+    int no_send = sent && *sent && cplan_blank_slate_lacks(c, id, cand[i], sent, NULL);
+    cpoly_add(&bp, &cap, no_send ? PA_NO_SEND : PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL),
+              TY_UNKNOWN, PC_VOID);
     if (c->classes[cand[i]].is_native_class) bp.native_block = 1;
   }
   if (nc == 0) return cpoly_keep(c, bp);
@@ -19835,6 +19919,16 @@ int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod) {
     if (ci < 0 && !self_is_main(c, id)) return 0;
   }
   return cplan_mm_method(c, id, ci, cmethod) >= 0;
+}
+
+/* See call_plan.h. */
+int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *mm) {
+  if (mm) *mm = 0;
+  if (k < 0 || k >= c->nclasses || !class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
+      cplan_class_kernel(c, k) != KERN_LACKS) return 0;
+  if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
+  if (cplan_has_method_missing(c, id, k, 0)) { if (mm) *mm = 1; return 0; }
+  return 1;
 }
 
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {

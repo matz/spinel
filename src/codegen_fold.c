@@ -7486,23 +7486,36 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_GsubWalk _t%d; sp_enum_gsub_walk_init(&_t%d, _t%d); SP_GC_ROOT_RBVAL(_t%d.pat); SP_GC_ROOT_STR(_t%d.s); SP_GC_ROOT(_t%d.out);\n",
              tw, tw, te, tw, tw, tw);
+  /* (a generator's elements are pulled as the block asks for them, and its
+     value is the answer: sp_enum_with_index_streams) */
+  int ts = ++g_tmp, tr = ++g_tmp, tf = ++g_tmp, tc = ++g_tmp, tx = ++g_tmp, tg = ++g_tmp, tfeed = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d.e ? sp_PolyArray_new() : sp_Enumerator_to_a(_t%d); SP_GC_ROOT(_t%d);\n",
-             ta, tw, te, ta);
+  buf_printf(g_pre, "sp_bool _t%d = !_t%d.e && sp_enum_with_index_streams(_t%d);"
+                    " sp_Enumerator *_t%d = _t%d ? sp_enum_prepare_run(_t%d) : NULL; SP_GC_ROOT(_t%d);"
+                    " sp_Fiber *_t%d = _t%d ? sp_enum_run_fiber(_t%d) : NULL; SP_GC_ROOT(_t%d); sp_int _t%d = 0;\n",
+             ts, tw, te, tr, ts, te, tr, tf, ts, tr, tf, tc);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(), _t%d = sp_box_nil(), _t%d = sp_box_nil();"
+                    " SP_GC_ROOT_RBVAL(_t%d); SP_GC_ROOT_RBVAL(_t%d); SP_GC_ROOT_RBVAL(_t%d);\n",
+             tx, tg, tfeed, tx, tg, tfeed);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_PolyArray *_t%d = (_t%d.e || _t%d) ? sp_PolyArray_new() : sp_Enumerator_to_a(_t%d); SP_GC_ROOT(_t%d);\n",
+             ta, tw, ts, te, ta);
   /* (whether the answer needs each block value copied, asked once) */
   int tk = ++g_tmp;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_enum_with_index_copies(_t%d);\n", tk, te);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d.e ? sp_enum_gsub_walk_next(&_t%d, _t%d) : _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
-             ti, tw, tw, ta, ti, ta, ti);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d.e ? sp_enum_gsub_walk_next(&_t%d, _t%d) :"
+                    " _t%d ? sp_enum_with_index_gen_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d, &_t%d) : _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
+             ti, tw, tw, ta, ts, tr, tf, tc, tfeed, tx, tg, ti, ta, ti);
   Scope *bs = comp_scope_of(c, block);
   if (p0) {
     LocalVar *b0 = p0_orig ? scope_local(bs, p0_orig) : NULL;
     Repr p0r = (b0 && b0->type != TY_UNKNOWN) ? repr_of_slot(c, b0) : (Repr){ .as_ty = TY_POLY };
     TyKind p0t = p0r.as_ty;
-    char vb0[48];
-    snprintf(vb0, sizeof vb0, "sp_PolyArray_get(_t%d, _t%d)", ta, ti);
+    char vb0[96];
+    snprintf(vb0, sizeof vb0, "(_t%d ? _t%d : sp_PolyArray_get(_t%d, _t%d))", ts, tx, ta, ti);
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "lv_%s = ", p0);
     if (p0t == TY_POLY) buf_puts(g_pre, vb0);
@@ -7530,16 +7543,21 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (_t%d.e) sp_enum_gsub_walk_put(&_t%d, _t%d);\n", tw, tw, tv);
     emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "else if (_t%d) _t%d = _t%d;\n", ts, tfeed, tv);
+    emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "else sp_PolyArray_push(_t%d, _t%d ? sp_enum_with_index_copy(_t%d, _t%d) : _t%d);\n", tres, tk, tk, tv, tv);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d) sp_enum_run_close(_t%d, _t%d);\n", ts, tr, tf);
   /* The kept answer is boxed, whatever the enumerator's method. The
      consumer takes the node's own type: a dispatch arm declares its slot
      by it (an sp_StrArray * for a map over Strings, through a boxed
      receiver whose other arms are user methods) and the box could not be
      assigned to it, so a concrete type is unboxed here. */
-  char kept[160];
-  snprintf(kept, sizeof kept, "(_t%d.e ? sp_enum_gsub_walk_finish(&_t%d) : sp_enum_with_index_kept(_t%d, _t%d, _t%d))", tw, tw, te, ta, tres);
+  char kept[200];
+  snprintf(kept, sizeof kept, "(_t%d.e ? sp_enum_gsub_walk_finish(&_t%d) : _t%d ? _t%d : sp_enum_with_index_kept(_t%d, _t%d, _t%d))",
+           tw, tw, ts, tg, te, ta, tres);
   Repr kr = repr_of(c, id);
   TyKind kt = kr.as_ty;
   if (kr.kind == RK_BOXED || kt == TY_POLY || kt == TY_UNKNOWN || kt == TY_NIL || kt == TY_VOID) buf_puts(b, kept);

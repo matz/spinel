@@ -8381,12 +8381,8 @@ int io_family_class(Compiler *c, int k) {
 }
 /* A typed IO's kind is only known at run time. Its reopened method is looked
    up as a File's first (File, then IO), then as a socket's. */
-/* Set while a typed IO's call (g_io_skip_node) is re-emitted as the
-   builtin it overrides: the reopenings are out of sight for that call
-   alone, not for the calls in its arguments. */
-int g_io_skip_reopen = 0, g_io_skip_node = -1;
 int io_reopen_class(Compiler *c, int id, const char *name) {
-  if (!name || g_io_skip_reopen) return -1;
+  if (!name || (id >= 0 && c->io_builtin_node == id)) return -1;
   for (int i = 0; io_family[i] >= 0; i++) {
     int k = comp_core_class(c, io_family[i]);
     MethodLookup ml = { .def_class = -1 };
@@ -8394,16 +8390,14 @@ int io_reopen_class(Compiler *c, int id, const char *name) {
   }
   return -1;
 }
-/* The IO-family reopenings that define `name` themselves (public ones only
-   when asked), in class order, into ks[]; their count. */
 /* The IO-family reopenings (io_family_class) in class order, kept while the
-   class count and shape hold: io_reopen_defs asked every class's name at
+   class count and shape hold: cplan_io_arms asked every class's name at
    each call it serves, a boxed call's visibility check among them, which a
    program of many classes paid at every site (#10546). */
 static int *iofc_ids, iofc_n, iofc_nclasses = -1;
 static unsigned iofc_shape;
 static const Compiler *iofc_c;
-static const int *io_family_classes(Compiler *c, int *n) {
+const int *io_family_classes(Compiler *c, int *n) {
   if (iofc_c != c || iofc_nclasses != c->nclasses || iofc_shape != comp_class_shape_gen()) {
     free(iofc_ids);
     iofc_ids = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
@@ -8413,36 +8407,6 @@ static const int *io_family_classes(Compiler *c, int *n) {
   }
   *n = iofc_n;
   return iofc_ids;
-}
-int io_reopen_defs(Compiler *c, int id, const char *name, int public_only, int *ks, int max) {
-  int n = 0, nf = 0;
-  const int *fam = io_family_classes(c, &nf);
-  /* a call of the name binds as it calls; a node that only asks about the name (a respond_to?) asks where it runs */
-  const char *own[2];
-  int calls = 0, no = id >= 0 ? call_node_names(c, id, own) : 0;
-  for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
-  unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
-  for (int i = 0; i < nf && n < max; i++) {
-    int k = fam[i];
-    MethodLookup ml = { .def_class = -1 };
-    if (call_target(c, id, k, name, flags, &ml) < 0 || ml.def_class != k) continue;
-    if (public_only) {
-      CplanPresence pr;
-      cplan_table_presence(c, k, 0, name, &pr);
-      if (pr.vis != SP_VIS_PUBLIC) continue;
-    }
-    ks[n++] = k;
-  }
-  return n;
-}
-/* Do the reopenings defining `name` answer different types? A typed IO's
-   call is then boxed, each kind's answer boxed into it. */
-int io_reopen_ret_mixed(Compiler *c, int id, const char *name) {
-  int ks[16], n = io_reopen_defs(c, id, name, 0, ks, 16);
-  for (int i = 1; i < n; i++)
-    if (c->scopes[call_target(c, id, ks[i], name, 0, NULL)].ret !=
-        c->scopes[call_target(c, id, ks[0], name, 0, NULL)].ret) return 1;
-  return 0;
 }
 /* The builtin superclass of an IO-family class, as lib/sp_io.c walks a
    handle's kind (sp_io_super_of); NULL above IO. */
@@ -8460,13 +8424,6 @@ int io_family_descends(Compiler *c, int k, int owner) {
   for (const char *n = c->classes[k].name; n; n = io_super_name(n))
     if (sp_streq(n, c->classes[owner].name)) return 1;
   return 0;
-}
-/* Does some IO kind reach no reopening of `name` (no IO#name among them),
-   so that the builtin answers for it? */
-int io_reopen_leaves_builtin(Compiler *c, int id, const char *name) {
-  int ks[16], n = io_reopen_defs(c, id, name, 0, ks, 16);
-  for (int i = 0; i < n; i++) if (sp_streq(c->classes[ks[i]].name, "IO")) return 0;
-  return n > 0;
 }
 
 /* Builtin classes that the builtin class table lacks: Monitor, and

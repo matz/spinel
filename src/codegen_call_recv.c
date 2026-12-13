@@ -17999,13 +17999,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     break;
   case P0_POLAR_RECT: {
     /* Numeric#arg / #angle / #phase, #rect / #rectangular and #polar on a poly value */
-    int has_user = 0;
-    if (!g_poly_builtin_arm) {
-      has_user = comp_poly_arm_reader_any(c, name, argc);
-      for (int kk = 0; kk < c->nclasses && !has_user; kk++)
-        if (call_target(c, id, kk, name, CT_CMETHOD, NULL) >= 0) has_user = 1;
-    }
-    if (!has_user) {
+    if (g_poly_builtin_arm || !cplan_poly_user_answer(c, id, name, argc)) {
       if (arm->flag == 2) {
         buf_puts(b, "sp_poly_polar("); emit_expr(c, recv, b); buf_puts(b, ")");
       } else {
@@ -18042,14 +18036,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   case P0_NUM_QUERY: {
     /* Numeric queries / rounding / Range endpoints: dispatch on the runtime tag */
     int nf = (arm->flag == 1);
-    int has_user = 0, has_cm = 0;
-    if (!g_poly_builtin_arm)
-      for (int kk = 0; kk < c->nclasses && !has_user; kk++) {
-        if (comp_poly_arm_defines_n(c, kk, name, argc) ||
-            (!c->classes[kk].is_native_class && call_attr_target(c, id, kk, name, CT_ATTR, NULL))) has_user = 1;
-        if (nf && call_target(c, id, kk, name, CT_CMETHOD, NULL) >= 0) has_cm = 1;
-      }
-    if (!has_user && has_cm && g_cls_tag_skip != id) {
+    int has_user = !g_poly_builtin_arm && cplan_poly_query_instance(c, id, name, argc);
+    if (!has_user && nf && !g_poly_builtin_arm && g_cls_tag_skip != id && cplan_any_cmethod_at(c, id, name)) {
       TyKind rty = repr_as_ty(c, id);
       if (rty != TY_FLOAT) { *out = 0; return 1; }
       Buf pb2; memset(&pb2, 0, sizeof pb2);
@@ -18262,10 +18250,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 static int aref_cmethod_owns(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0 || nt_kind(c->nt, blk) != NK_BlockNode) return cls_value_owns_name(c, id, "[]");
-  if (g_cls_tag_skip == id) return 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (call_target(c, id, k, "[]", CT_CMETHOD, NULL) >= 0) return 1;
-  return 0;
+  return g_cls_tag_skip != id && cplan_any_cmethod_at(c, id, "[]");
 }
 
 /* Element access on a boxed receiver: an index read, []= and [] with one or two arguments (emit_poly_call's arms, in their order) */
@@ -21422,13 +21407,8 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       if (rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
           ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) ||
            (argc == 0 && repr_of(c, id).as_ty == TY_ENUMERATOR))) {
-        int oci = comp_core_class(c, CORE_OBJECT);
-        int has_user = oci >= 0 && call_target(c, id, oci, name, 0, NULL) >= 0;
-        if (!g_poly_builtin_arm) {
-          if (!has_user) has_user = comp_poly_arm_reader_any(c, name, argc);
-          for (int kk = 0; kk < c->nclasses && !has_user; kk++)
-            if (call_target(c, id, kk, name, CT_CMETHOD, NULL) >= 0) has_user = 1;
-        }
+        int has_user = cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
+                       (!g_poly_builtin_arm && cplan_poly_user_answer(c, id, name, argc));
         if (!has_user && argc == 0) {
           buf_puts(b, "sp_poly_cycle("); emit_boxed(c, recv, b); buf_puts(b, ")");
           return 1;

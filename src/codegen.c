@@ -27713,8 +27713,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
     if (any) {
       for (int i = 0; i < c->nclasses; i++) {
         if (!class_is_exc_subclass(c, i)) continue;
-        if (c->classes[i].nincluded_mods == 0 && c->classes[i].nprepended_mods == 0 &&
-            c->classes[i].nincluded_mod_names == 0) continue;
+        const ClassInfo *xi = &c->classes[i];
+        int has_cmp = xi->cmp_inc_at || xi->cmp_prepended, has_enum = xi->enum_inc_at || xi->enum_prepended;
+        if (xi->nincluded_mods == 0 && xi->nprepended_mods == 0 && xi->nincluded_mod_names == 0 && !has_cmp && !has_enum) continue;
         const char *cn0 = class_ruby_name(c, i);
         if (!cn0) cn0 = c->classes[i].name;
         if (!cn0) continue;
@@ -27733,6 +27734,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
            string is what the match compares. */
         for (int m = 0; m < c->classes[i].nincluded_mod_names; m++)
           buf_printf(b, "\"%s\", ", c->classes[i].included_mod_names[m]);
+        /* Comparable and Enumerable, included or prepended */
+        if (has_cmp) buf_puts(b, "\"Comparable\", ");
+        if (has_enum) buf_puts(b, "\"Enumerable\", ");
         buf_puts(b, "0 };\n");
         buf_printf(b, "    if(!strcmp(cls,\"%s\"))return _m%d;\n", cn, i);
         if (c->classes[i].name && !sp_streq(cn, c->classes[i].name))

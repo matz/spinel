@@ -7533,6 +7533,11 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) {
      poly array must still answer BasicSocket / IO) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO)
     return sp_io_is_a((sp_File *)v.v.p, cn);
+  /* an exception takes the builtin modules its class includes or prepends
+     from the names of its class */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) &&
+      (strcmp(cn, "Comparable") == 0 || strcmp(cn, "Enumerable") == 0))
+    return (sp_bool)(sp_exc_is_a((sp_Exception *)v.v.p, cn) != 0);
   /* a user object takes the builtin modules it includes from the class
      table, which the program's is_a? hook reads */
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_poly_is_a_hook) {

@@ -16648,7 +16648,7 @@ static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, in
     const LrMixin *mx = elab_class_mixins(c, cur, &nm);
     for (int i = 0; i < nm; i++) {
       /* (a core module's id is negative; -1 is none) */
-      int m = mx[i].kind == LR_INCLUDE && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
+      int m = (mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
       if (m != -1) mixin_set_add(out, n, cap, m);
     }
     for (int m = 0; m < c->classes[cur].nincluded_mods; m++)
@@ -18403,7 +18403,7 @@ int class_includes_module(Compiler *c, int cid, int mod) {
     int n = 0;
     const LrMixin *mx = elab_class_mixins(c, cur, &n);
     for (int i = 0; i < n; i++)
-      if (mx[i].kind == LR_INCLUDE && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond && elab_mixin_module(c, &mx[i]) == mod) return 1;
     if (c->classes[cur].parent == cur) break;
   }
   return 0;

@@ -5421,7 +5421,11 @@ static int cmp_block_shape(Compiler *c, int block, int bn, const int *bb,
   if (!nil_cmp && !cmp_boxed && cmp_ans_by_sign(c, cmp_ty) && iter_step_needs_frame(c, block)) nil_cmp = 1;
   if (cmp_tail_raises(c, bn > 0 ? bb[bn - 1] : -1, cmp_ty, cmp_boxed)) nil_cmp = 1;
   if (nil_cmp) cmp_boxed = 1;
-  else if (cmp_ty != TY_INT && !cmp_boxed && !cmp_ans_by_sign(c, cmp_ty)) return 0;
+  /* any other answer, a String, a Symbol, an Array, true, is asked `> 0`
+     and `< 0` as rb_cmpint asks it (sp_poly_cmp_ans), which raises for
+     those: boxed, as a Float answer is. Standing down let the blockless
+     sort, min or max answer the natural order. */
+  else if (cmp_ty != TY_INT && !cmp_boxed && !cmp_ans_by_sign(c, cmp_ty) && ty_is_unknown_or_void(cmp_ty)) return 0;
   *out_ty = cmp_ty;
   *out_boxed = cmp_boxed;
   *out_nil = nil_cmp;

@@ -1,0 +1,25 @@
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+NoMethodError: undefined method '>' for an instance of Array
+ArgumentError: comparison of Symbol with 0 failed
+NoMethodError: undefined method '>' for true
+NoMethodError: undefined method '>' for false
+NoMethodError: undefined method '>' for an instance of Range
+1
+[3, 2, 1]
+[1, 2, 3]
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+ArgumentError: comparison of String with 0 failed
+[3, 2, 1]
+1
+3
+[1, 2, 3]
+3

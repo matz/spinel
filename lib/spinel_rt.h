@@ -6429,10 +6429,20 @@ SP_NORETURN SP_COLD static void sp_poly_nil_nomethod(const char *op) {
    comparison it lacks: it mixes Comparable into, or defines <, <=, >, >=,
    between? or clamp in, a builtin class, Object or Kernel, or at the top
    level. */
-static sp_bool sp_cmp_builtin_open = 0;
+/* Both are the generated unit's: lib/sp_poly_cold.c reaches them through
+   sp_poly_cmp_ans, and a private copy there would stay unset. */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_cmp_builtin_open;
+#else
+sp_bool sp_cmp_builtin_open = 0;
+#endif
 /* The program's exception classes that do so (an exception of one shares
    the builtin exception id): a NULL-ended list, or NULL */
-static const char *const *sp_cmp_exc_open = NULL;
+#ifdef SPINEL_EXT_HOST
+extern const char *const *sp_cmp_exc_open;
+#else
+const char *const *sp_cmp_exc_open = NULL;
+#endif
 /* Is v a builtin value whose class has none of <, <=, >, >=, between? and
    clamp (no Comparable): true, false, an Array, a Range, a Proc, a Method,
    a Regexp, a MatchData, an exception, a bare Object.new? */

@@ -15536,7 +15536,12 @@ SP_UNUSED sp_int sp_poly_cmp_ans(sp_RbVal r, sp_RbVal a, sp_RbVal b) {
   if (SP_UNLIKELY(r.tag == SP_TAG_FLT)) return (r.v.f > 0) - (r.v.f < 0);
   if (SP_UNLIKELY(sp_poly_is_rational(r) && r.v.p)) { sp_int n = ((sp_Rational *)r.v.p)->num; return (n > 0) - (n < 0); }
   if (SP_UNLIKELY(sp_poly_is_brat(r) && r.v.p)) { int s = sp_bigint_sign(((sp_BigRational *)r.v.p)->num); return (s > 0) - (s < 0); }
-  return sp_poly_to_i(r);
+  if (SP_LIKELY(r.tag == SP_TAG_INT)) return r.v.i;
+  /* anything else is asked `> 0` and `< 0`, as rb_cmpint asks it: a String
+     or a Symbol fails the comparison with 0, an Array or true has no `>` */
+  if (sp_poly_gt(r, sp_box_int(0))) return 1;
+  if (sp_poly_lt(r, sp_box_int(0))) return -1;
+  return 0;
 }
 
 SP_UNUSED sp_bool sp_frange_cover_frange(sp_FloatRange a, sp_FloatRange b) {

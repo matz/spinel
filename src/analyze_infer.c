@@ -619,12 +619,42 @@ static void spread_arm_facts(Compiler *c) {
   }
 }
 
+/* A send to a variadic Kernel function (puts, print, p) can fall
+   through the program's arms with the entire list. Prepare its bare
+   builtin form before sealing, as for the fixed-count spread entries. */
+static void prepare_kernel_spread(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return;
+  int argc, lo, hi;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, av[0]) != NK_SplatNode) return;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !kernel_private_method(name) ||
+      !(builtin_kernel_fn_span(name, 0, &lo, &hi) || builtin_name_arity_span(name, 0, &lo, &hi)) || hi >= 0 ||
+      (nt_ref(nt, id, "block") >= 0 && !builtin_read_ignores_block(name))) return;
+
+  int base = nt->count;
+  int lv = ast_lvar_read(nt, "__spinel_splat_list");
+  int sp = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, sp, "expression", lv);
+  int call = ast_call_args(nt, -1, name, &sp, 1);
+  nt_node_set_int(nt, call, "kernel_recv", 1);
+  nt_node_set_int(nt, call, "line", nt_int(nt, id, "line", 0));
+  nt_mark_builtin_call(nt, call);
+  comp_stamp_scope_from(c, base, id);
+  comp_set_ntype(c, lv, TY_POLY_ARRAY);
+  comp_set_ntype(c, sp, TY_POLY_ARRAY);
+  comp_set_ntype(c, call, TY_POLY);
+  nt_node_set_int(nt, id, "kernel_spread", call + 1);
+}
+
 /* Materialize only the bounded counts a generic splat entry can
    render. The arguments are the entry's own parameters, independent
    of the original splat and of the source method's local variables. */
 void an_prepare_builtin_entries(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    prepare_kernel_spread(c, id);
     if (!an_bi_generic_splat(c, id)) { prepare_spread(c, id); continue; }
     const char *name = nt_str(nt, id, "name");
     if (cplan_bind_builtin_entry(c, id, name)) continue;

@@ -36603,9 +36603,11 @@ static void mark_nullable_int_locals(Compiler *c) {
      only thing the check is here to catch. */
   long rounds_max = c->nscopes + 2 + c->ngvars;
   for (int s = 0; s < c->nscopes; s++) rounds_max += c->scopes[s].nlocals;
-  /* a class variable's slot flips too: `@@a = @@b` and `class_variable_set`
-     chains written in reverse order advance one slot per round */
-  for (int k = 0; k < c->nclasses; k++) rounds_max += c->classes[k].ncvars;
+  /* a class variable's slot and an ivar's flip too: `@@a = @@b`, `@a = @b`
+     and `class_variable_set` chains written in reverse order advance one slot
+     per round */
+  for (int k = 0; k < c->nclasses; k++)
+    rounds_max += c->classes[k].ncvars + c->classes[k].nivars;
   int converged = 0;
   block_sites_index(c);   /* the block arm reads each method's yields */
   int nimeth = 0;

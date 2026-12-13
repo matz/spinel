@@ -37268,6 +37268,15 @@ static int kernel_fn_few_counts(const char *name, int *lo, int *hi) {
     if (sp_streq(name, tab[i].name)) { *lo = tab[i].lo; *hi = tab[i].hi; return 1; }
   return 0;
 }
+/* Is scope s a forward to the same name (fw_build_def's fw_same) that still
+   answers to that name? An alias_method renames the scope, and the renamed
+   one hands its arguments to another name. */
+static int splat_fw_same_scope(const NodeTable *nt, const Scope *s) {
+  if (s->def_node < 0 || !nt_int(nt, s->def_node, "fw_same", 0)) return 0;
+  const char *dn = nt_str(nt, s->def_node, "name");
+  return dn && s->name && sp_streq(dn, s->name);
+}
+
 /* Is the splat call `id` of `name` one a method of the program's own of
    the name may take with counts other than the builtin's l..h? Its splat
    call reaches such a method as before, rather than the builtin's arms. A
@@ -37281,7 +37290,7 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
   for (int si = 0; si < c->nscopes; si++) {
     const Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
-    if (s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
+    if (splat_fw_same_scope(nt, s)) continue;
     int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
     if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
     if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
@@ -38576,7 +38585,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       if (splat_builtin_ctor_other_cnew(c, s, id)) continue;
       /* (a delegator's forward to the same name of a name only the tables
          give counts for: what it reaches decides, splat_builtin_spec_range) */
-      if (spec && s->def_node >= 0 && nt_int(nt, s->def_node, "fw_same", 0)) continue;
+      if (spec && splat_fw_same_scope(nt, s)) continue;
       if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of

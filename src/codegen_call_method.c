@@ -1088,6 +1088,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     }
     else if (repr_self_handle(c, t2)) { ot_self = TY_STRING; ot_self_handle = 1; }
     else if (user_own >= 0) ot_self = ty_object(user_own);
+    else if (bind_user_owner(c, t2) >= 0) ot_self = ty_object(bind_user_owner(c, t2));
     else if (c->scopes[t2].class_id >= 0)
       ot_self = infer_builtin_self(c, c->scopes[t2].class_id);
   }
@@ -1151,7 +1152,10 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     buf_printf(b, "sp_RbVal _t%d = ", tchk); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (!(", tchk);
     int ocid = user_own >= 0 ? user_own : comp_builtin_class_named(c, own);
+    int ucid = user_own >= 0 ? -1 : bind_user_owner(c, t2);
     if (user_own >= 0) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == %d)", tchk, tchk, tchk, user_own);
+    /* (a class of the program: its objects and those of the classes below it, by id) */
+    else if (ucid >= 0) { buf_printf(b, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_a(_t%d, (sp_Class){%d, NULL})", tchk, tchk, ucid); ocid = -1; }
     else { char _rn[24]; snprintf(_rn, sizeof _rn, "_t%d", tchk); emit_poly_isa_test(c, own, ocid, _rn, 0, b); }
     /* the builtin-name arm above tests the builtin's own tag or cls_id: a
        user class under the owner (`S2 < String` on a reopened String, an
@@ -2972,6 +2976,12 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   buf_puts(b, ").cls_id)");
 }
 
+/* Is method mi's C function left out of the program (scope_is_emitted): no call reaches it, or it is a module's
+   method its includes copied away, whose copies are the functions? */
+int scope_unemitted(Compiler *c, int mi) {
+  return !scope_is_emitted(c, mi);
+}
+
 /* The unbound Method object of method umi, as `instance_method(:sym)` at id
    makes it: the same sp_BoundMethod with a NULL self, so name/arity/owner
    ride the Method arms; #bind supplies the self (#2676). */
@@ -2988,8 +2998,12 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
      the UnboundMethod reports is the builtin's own, as Method#name does */
   const char *usym = method_sym_arg(c, id);
   const char *udisp = usym && strncmp(usym, "__bam_", 6) == 0 ? bam_builtin_sym(c, umi, usym) : usym;
-  buf_puts(b, "sp_bm_set_unbound(sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, (sp_int)(uintptr_t)&");
-  buf_puts(b, mc_method(c, &c->scopes[umi]));
+  /* (a target no call reaches is not emitted, as for a bound Method's maker: the Method binds no address, and
+     nothing can call it -- a class value's capture of a class no object of the program is an instance of) */
+  int unemitted = scope_unemitted(c, umi);
+  buf_puts(b, "sp_bm_set_unbound(sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, ");
+  if (unemitted) buf_puts(b, "(sp_int)0");
+  else { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[umi])); }
   buf_puts(b, ", ");
   emit_str_literal(b, udisp);
   { int ar; if (method_scope_arity(c, umi, &ar)) buf_printf(b, ", (sp_int)%d", ar); else buf_puts(b, ", (sp_int)-1"); }
@@ -3001,7 +3015,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
     int _pa = method_poly_abi(c, umi, 0, &_pf, &_prt);
     /* an instance method binds at #bind, which stamps the bound thunk */
     int _tmin = 0, _tmax = 0;
-    const char *_th = c->scopes[umi].is_cmethod ? emit_method_thunk(c, umi, 0, -1, &_tmin, &_tmax) : NULL;
+    const char *_th = c->scopes[umi].is_cmethod && !unemitted ? emit_method_thunk(c, umi, 0, -1, &_tmin, &_tmax) : NULL;
     emit_bm_abi_args(b, "0", _ab, _s, _fx, _rs, _ab ? _rt : _prt, _pa, _pf, _th, _tmin, _tmax); }
   buf_puts(b, ")");
   if (pp) buf_printf(b, ", %s)", pp);

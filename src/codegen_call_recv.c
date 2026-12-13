@@ -1150,6 +1150,18 @@ static int emit_slice_okey_key(Compiler *c, int key, TyKind rt, int th, int tr, 
   return 1;
 }
 
+/* values_at's answer for a key the typed hash _t<th> (kind rt) does not
+   hold, pushed onto the result _t<tr>: what Hash#[] answers for it, the
+   default (or nil), not nil alone. key_boxed is the key, boxed; only a
+   default proc reads it, so a table with typed values, which has none,
+   takes sp_box_nil() */
+static void emit_values_at_miss(Compiler *c, TyKind rt, int th, int tr, const char *key_boxed, Buf *b) {
+  char hs[32]; snprintf(hs, sizeof hs, "_t%d", th);
+  buf_printf(b, " sp_PolyArray_push(_t%d, sp_poly_hash_foreign_miss(", tr);
+  emit_boxed_text(c, rt, hs, b);
+  buf_printf(b, ", %s));", key_boxed);
+}
+
 /* One key of values_at / fetch_values in the table's own kind, as `_t<tk>`.
    A Bignum key (hash_bigint_key), or a boxed key on an Integer-keyed table,
    is the Integer it holds: `okg` guards the lookup by whether an sp_int
@@ -7076,7 +7088,13 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
     else if (oint_kind(ct) && repr_opt_producer(c, id)) emit_oint_expr(c, argv[1], ct, b);
     else emit_expr(c, argv[1], b);
   }
-  else if (ct == TY_POLY_ARRAY) buf_puts(b, "({ sp_PolyArray *_va = sp_PolyArray_new(); sp_PolyArray_push(_va, sp_box_nil()); _va; })");
+  /* values_at: the one key's miss is the hash's default (Hash#[]), not nil */
+  else if (ct == TY_POLY_ARRAY) {
+    char hs[32]; snprintf(hs, sizeof hs, "_t%d", tr);
+    buf_puts(b, "({ sp_PolyArray *_va = sp_PolyArray_new(); sp_PolyArray_push(_va, sp_poly_hash_foreign_miss(");
+    emit_boxed_text(c, rt, hs, b);
+    buf_puts(b, ", sp_box_nil())); _va; })");
+  }
   else if (ct == TY_INT_ARRAY) buf_puts(b, "({ sp_IntArray *_va = sp_IntArray_new(); sp_IntArray_push_nilable(_va, sp_oint_nil()); _va; })");
   else { buf_puts(b, "({ sp_StrArray *_va = sp_StrArray_new(); "); emit_array_entry(b, "Str", "push"); buf_puts(b, "(_va, NULL); _va; })"); }
   buf_puts(b, " : ");
@@ -7592,8 +7610,8 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
           }
           else if (hash_key_misses(c, argv[a], kt) &&
                    !(hash_nil_key_stored(c, argv[a], kt) && !(is_fetch && nt_ref(nt, id, "block") >= 0))) {
-            /* a key of a kind the table cannot hold: values_at answers nil,
-               fetch_values raises naming the key, boxed once here */
+            /* a key of a kind the table cannot hold: values_at answers the
+               hash's miss, fetch_values raises naming the key, boxed once here */
             int fv_blk = nt_ref(nt, id, "block");
             if (is_fetch && fvpa >= 0) {
               buf_printf(b, " sp_RbVal _t%d = ", tk); emit_boxed(c, argv[a], b); buf_puts(b, ";");
@@ -7615,7 +7633,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
               emit_boxed_text(c, rt, htmp, b);
               buf_printf(b, "); sp_raise_key_not_found(_t%d);", tk);
             }
-            else buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_nil());", tr);
+            else { char ks[32]; snprintf(ks, sizeof ks, "_t%d", tk); emit_values_at_miss(c, rt, th, tr, ks, b); }
             continue;
           }
           /* (a boxed key is kept as it was for fetch_values' KeyError,
@@ -7687,7 +7705,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
             else emit_boxed_text(c, kt, keytmp, b);
             buf_puts(b, "); }");
           }
-          else if (!use_default) buf_printf(b, " else sp_PolyArray_push(_t%d, sp_box_nil());", tr);
+          else if (!use_default) { buf_puts(b, " else"); emit_values_at_miss(c, rt, th, tr, "sp_box_nil()", b); }
           if (is_splat) buf_puts(b, " } }");
         }
         buf_printf(b, " _t%d; })", tr);

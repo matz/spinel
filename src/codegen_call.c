@@ -23853,8 +23853,11 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
           buf_puts(b, "(sp_raise_cls(\"ArgumentError\", ({ ");
           if (recv >= 0 && subtree_has_side_effect(c, recv)) { buf_puts(b, "(void)("); emit_expr(c, recv, b); buf_puts(b, "); "); }
           for (int k = 0; k < aac; k++) { buf_puts(b, "(void)("); emit_expr(c, aav[k], b); buf_puts(b, "); "); }
-          buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"; })), %s)", aac, aac < alo ? aloe : ahie,
-                     ret_scalar ? default_value_from_compiler(c, ret) : dflt);
+          /* (a call whose value is the nullable form, sp_oint / sp_ofloat: its nil) */
+          const char *aval = ret_scalar ? default_value_from_compiler(c, ret) : dflt;
+          if (ret_scalar && repr_of(c, id).kind == RK_OPT && (ret == TY_INT || ret == TY_FLOAT))
+            aval = ret == TY_INT ? "sp_oint_nil()" : "sp_ofloat_nil()";
+          buf_printf(b, "\"wrong number of arguments (given %d, expected %s)\"; })), %s)", aac, aac < alo ? aloe : ahie, aval);
           return 1;
         } }
       /* respond_to?'s own ask of respond_to_missing? (desugar_respond_to_missing, past visibility) on a receiver

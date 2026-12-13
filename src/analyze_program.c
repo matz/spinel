@@ -1970,6 +1970,8 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
   int n = nt_nroots(nt), ncands = 0, capcands = 0;
   const int *parent = comp_parent_map(c);
   ProgCandLoad *cands = NULL;
+  ANameHash named = {0};
+  int names = -1;   /* program_called_names, once a load in a method asks */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int nc = prog_load_ncand(nt, id), open = prog_load_open(nt, id);
     if (!seen[id] || (!nc && !open)) continue;
@@ -1977,6 +1979,15 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
        ever made: it never runs, tzinfo's RubyDataSource#require_data
        without tzinfo-data) */
     if (prog_load_in_unmade_class(nt, parent, id)) continue;
+    /* (nor one in a method the program never names, which nothing calls:
+       a plugin loader no code of the program runs) */
+    int def = -1;
+    for (int p = parent[id], d = 0; p >= 0 && d < 256 && def < 0; p = parent[p], d++)
+      if (nt_kind(nt, p) == NK_DefNode) def = p;
+    if (def >= 0) {
+      if (names < 0) names = program_called_names(c, &named);
+      if (names && def_never_named(c, &named, def)) continue;
+    }
     SP_VEC_ENSURE(cands, capcands, ncands + 1, 8);
     cands[ncands++] = (ProgCandLoad){ id, prog_file_of(nt, id), prog_top_stmt_of(c, parent, id), nc, open };
   }
@@ -2011,6 +2022,7 @@ static void prog_unplace_candidates(Compiler *c, const unsigned char *seen, cons
     free(seq);
   }
   prog_earliest_free(&ec);
+  anh_free(&named);
   free(cands);
   free(pos);
 }

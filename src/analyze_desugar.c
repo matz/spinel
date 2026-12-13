@@ -49642,13 +49642,15 @@ static int pum_body_speaks(const PumBody *pb, int n) {
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (pum_body_speaks(pb, _ch)) return 1; }
   return 0;
 }
-int prune_unnamed_methods(Compiler *c) {
+/* The names the program may call a method by (named), and those it may
+   define one by (defined; arg_cb: one of them is a callback a builtin
+   calls with an argument). 0 when any method may be called by a name the
+   table does not hold: a name made at run time, a listing, a hook every
+   def runs, or a method C calls. */
+static int pum_collect(Compiler *c, ANameHash *named, ANameHash *defined, int *arg_cb_out) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (an --ext-entry or --ext-class method is a root nothing names) */
-  /* (and --dump-load-record and --warn-widen, which tell of the program
-     as written: a never-bound parameter is a method nothing calls) */
-  if (c->n_cext_extensions || (g_ext_entries && *g_ext_entries) ||
-      (g_ext_classes && *g_ext_classes) || g_dump_load_record || g_opt_warn_widen)
+  if (c->n_cext_extensions || (g_ext_entries && *g_ext_entries) || (g_ext_classes && *g_ext_classes))
     return 0;
   /* a hook that hears of each method defined: every def runs it */
   static const char *const HOOKS[] = { "method_added", "singleton_method_added", "method_removed",
@@ -49683,7 +49685,6 @@ int prune_unnamed_methods(Compiler *c) {
   }
   /* every name a node holds, but a def's own; and the names the program
      defines (its defs, and every symbol or string it may define one by) */
-  ANameHash named = {0}, defined = {0};
   int arg_cb = 0;
   for (int id = 0; id < nt->count; id++) {
     const SpNode *nd = &nt->nodes[id];
@@ -49694,15 +49695,15 @@ int prune_unnamed_methods(Compiler *c) {
     if (k == NK_DefNode && !nt_int(nt, id, "node_bi", 0)) {
       const char *dn = nt_str(nt, id, "name");
       if (dn) {
-        if (!anh_has(&defined, dn)) anh_add(&defined, dn);
+        if (!anh_has(defined, dn)) anh_add(defined, dn);
         if (pum_arg_callback(dn)) arg_cb = 1;
       }
     }
     if (nd->name_sym && k != NK_DefNode) {
       const char *nm = nt->sym_cstr[nd->name_sym];
-      if (!anh_has(&named, nm)) anh_add(&named, nm);
-      if (nt_is_str_or_sym_kind(k) && !anh_has(&defined, nm)) {
-        anh_add(&defined, nm);
+      if (!anh_has(named, nm)) anh_add(named, nm);
+      if (nt_is_str_or_sym_kind(k) && !anh_has(defined, nm)) {
+        anh_add(defined, nm);
         if (pum_arg_callback(nm)) arg_cb = 1;
       }
     }
@@ -49710,9 +49711,9 @@ int prune_unnamed_methods(Compiler *c) {
       const char *v = nd->s[j].val;
       /* (a def's own name, and the name a rename kept for a local: it binds one) */
       if (!v || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname")) continue;
-      if (!anh_has(&named, v)) anh_add(&named, v);
-      if ((nt_is_str_or_sym_kind(k)) && !anh_has(&defined, v)) {
-        anh_add(&defined, v);
+      if (!anh_has(named, v)) anh_add(named, v);
+      if ((nt_is_str_or_sym_kind(k)) && !anh_has(defined, v)) {
+        anh_add(defined, v);
         if (pum_arg_callback(v)) arg_cb = 1;
       }
     }
@@ -49723,7 +49724,7 @@ int prune_unnamed_methods(Compiler *c) {
       NtImplied im[16];
       int ni = nt_implied_calls(nt, id, im, 16);
       for (int j = 0; j < ni && j < 16; j++)
-        if (im[j].name && !anh_has(&named, im[j].name)) anh_add(&named, im[j].name);
+        if (im[j].name && !anh_has(named, im[j].name)) anh_add(named, im[j].name);
     }
   }
   /* a super names the method of its def's name, in an ancestor */
@@ -49734,7 +49735,7 @@ int prune_unnamed_methods(Compiler *c) {
       for (int p = par[sp]; p >= 0; p = par[p])
         if (nt_kind(nt, p) == NK_DefNode) {
           const char *dn = nt_str(nt, p, "name");
-          if (dn && !anh_has(&named, dn)) anh_add(&named, dn);
+          if (dn && !anh_has(named, dn)) anh_add(named, dn);
           break;
         }
     }
@@ -49742,8 +49743,37 @@ int prune_unnamed_methods(Compiler *c) {
      later def of its name may replace it (inline_replacing_def) */
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && nt_int(nt, d, "rbs_line", 0) && !anh_has(&named, dn)) anh_add(&named, dn);
+    if (dn && nt_int(nt, d, "rbs_line", 0) && !anh_has(named, dn)) anh_add(named, dn);
   }
+  *arg_cb_out = arg_cb;
+  return 1;
+}
+
+/* Does the program never name def d, so that nothing calls it (named: a
+   program_called_names that answered 1)? */
+int def_never_named(Compiler *c, const ANameHash *named, int d) {
+  const NodeTable *nt = c->nt;
+  const char *dn = d >= 0 && nt_kind(nt, d) == NK_DefNode ? nt_str(nt, d, "name") : NULL;
+  return dn && !nt_int(nt, d, "node_bi", 0) && !anh_has(named, dn) && !pum_callback_name(dn);
+}
+/* The names the program may call a method by, into *named, which the
+   caller frees; 0 when any method may be called (pum_collect). */
+int program_called_names(Compiler *c, ANameHash *named) {
+  ANameHash defined = {0};
+  int cb = 0, ok = pum_collect(c, named, &defined, &cb);
+  anh_free(&defined);
+  return ok;
+}
+
+int prune_unnamed_methods(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (--dump-load-record and --warn-widen tell of the program as written:
+     a never-bound parameter is a method nothing calls) */
+  if (g_dump_load_record || g_opt_warn_widen) return 0;
+  ANameHash named = {0}, defined = {0};
+  int arg_cb = 0;
+  if (!pum_collect(c, &named, &defined, &arg_cb)) { anh_free(&named); anh_free(&defined); return 0; }
+  const int *par = comp_parent_map(c);
   PumBody pb = { nt, &defined, arg_cb };
   int blanked = 0, *drop = NULL, ndrop = 0, cdrop = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {

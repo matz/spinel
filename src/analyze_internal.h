@@ -1501,6 +1501,11 @@ int desugar_iter_splat_args(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
 int desugar_enum_pair_lone_param(Compiler *c);
 int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and reading tells nothing (#11708) */
+/* The names the program may call a method by, into *named (the caller
+   frees it); 0 when a name made at run time or a listing may call any. */
+int program_called_names(Compiler *c, ANameHash *named);
+/* Does the program never name def d (named: program_called_names's)? */
+int def_never_named(Compiler *c, const ANameHash *named, int d);
 int sym_block_values(Compiler *c, int id);
 void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */

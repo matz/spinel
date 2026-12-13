@@ -1627,6 +1627,30 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, "_t%d; })", d);
       return 1;
     }
+    /* clone of a native-bound object: the copy its binding makes, frozen as
+       the receiver is or as `freeze:` says, as CRuby's clone */
+    if (dkw_ok && fdm == FDM_CLONE && ty_is_object(drt) && drr.kind != RK_VOBJ &&
+        c->classes[ty_object_class(drt)].is_native_class && c->classes[ty_object_class(drt)].nsub_root <= 0) {
+      int ncid = ty_object_class(drt);
+      int nm = comp_native_method_find(c, ncid, name, 0, 0);
+      if (nm >= 0 && sp_streq(c->native_methods[nm].ret, "self")) {
+        int to = ++g_tmp, td = ++g_tmp;
+        buf_puts(b, "({ "); emit_ctype(c, drt, b); buf_printf(b, " _t%d = ", to);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
+        /* (nil's clone is nil, and clone(freeze: false) of it CRuby's ArgumentError) */
+        int nil_arm = drr.may_nil && !view_nil_tested(c, recv);
+        if (nil_arm && freeze_mode == 0)
+          buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
+        emit_ctype(c, drt, b);
+        if (nil_arm) buf_printf(b, " _t%d = _t%d ? %s(_t%d) : NULL; ", td, to, c->native_methods[nm].csym, to);
+        else buf_printf(b, " _t%d = %s(_t%d); ", td, c->native_methods[nm].csym, to);
+        if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
+        else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
+        buf_printf(b, "_t%d; })", td);
+        return 1;
+      }
+    }
     if (dkw_ok && ty_is_object(drt) && drr.kind != RK_VOBJ) {
       int cid = ty_object_class(drt);
       /* native-bound classes have no generated pool/struct copy; their dup

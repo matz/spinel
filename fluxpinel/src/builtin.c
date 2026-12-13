@@ -195,6 +195,14 @@ static int fx_is_integer(sp_RbVal v) {
   return v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT;
 }
 
+/* A word that is a Bignum of CRuby: an Integer past 62 bits. A Bignum is
+   no character, so chr, String#<< and String#concat raise the RangeError
+   of a Bignum for it, with no number in the message. */
+static int fx_int_past_fixnum(sp_RbVal v) {
+  const sp_int max = ((sp_int)1 << 62) - 1;
+  return v.tag == SP_TAG_INT && (v.v.i > max || v.v.i < -max - 1);
+}
+
 /* A String is a handle (STRBUF), frozen or not. */
 static int fx_is_string(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF;
@@ -440,7 +448,7 @@ static int fx_int_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   if (!fx_is_integer(r)) return 0;
   if (FX_IS("[]") && fx_int_aref(r, argc, argv, out)) return 1;
   sp_Bigint *b = r.tag == SP_TAG_BIGINT ? (sp_Bigint *)r.v.p : NULL;
-  if (b && argc <= 1 && FX_IS("chr")) sp_raise_cls("RangeError", "bignum out of char range");
+  if ((b || fx_int_past_fixnum(r)) && argc <= 1 && FX_IS("chr")) sp_raise_cls("RangeError", "bignum out of char range");
   /* chr(encoding): the character of the codepoint in the encoding, an
      Encoding or the name of one, as CRuby checks it (rb_enc_uint_chr): a
      negative codepoint, or one past the widest character of UTF-8, is out

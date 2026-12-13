@@ -30,3 +30,14 @@ begin
 rescue ArgumentError => e
   puts e.message
 end
+# an Integer past 62 bits is a Bignum of CRuby, which is no character:
+# the message has no number. The last Fixnum on each side has its number.
+[2**62, -(2**62) - 1, 9223372036854775807, 2**62 - 1, -(2**62)].each do |i|
+  [[], [Encoding::UTF_8], ["UTF-8"], [Encoding::BINARY]].each do |args|
+    begin
+      i.chr(*args)
+    rescue RangeError => e
+      puts e.message
+    end
+  end
+end

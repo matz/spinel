@@ -63,14 +63,6 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   return 1;
 }
 
-/* An operand of << or of concat that is an Integer past 62 bits. An
-   Integer of the interpreter is a word, and CRuby keeps such a value as a
-   Bignum, which is no character: the RangeError is that of a Bignum. */
-static int fx_str_bignum(sp_RbVal a) {
-  const sp_int max = ((sp_int)1 << 62) - 1;
-  return a.tag == SP_TAG_INT && (a.v.i > max || a.v.i < -max - 1);
-}
-
 /* The name of an Encoding or of an encoding as a String, for
    force_encoding: 1 for binary, 0 for UTF-8 and US-ASCII, -1 else. */
 static int fx_str_enc_mode(sp_RbVal e) {
@@ -400,7 +392,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("<<")) {
       if (!sp_rbval_is_string(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
-      if (fx_str_bignum(a)) sp_raise_cls("RangeError", "bignum out of char range");
+      if (fx_int_past_fixnum(a)) sp_raise_cls("RangeError", "bignum out of char range");
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
@@ -528,7 +520,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_PolyArray *upto = NULL;
     SP_GC_ROOT(upto);
     for (int i = 0; name[0] == 'c' && i < argc; i++) {
-      if (!fx_str_bignum(argv[i])) continue;
+      if (!fx_int_past_fixnum(argv[i])) continue;
       upto = sp_PolyArray_new();
       for (int j = 0; j < i; j++) sp_PolyArray_push(upto, argv[j]);
       sp_PolyArray_push(upto, sp_box_u64(UINT64_MAX));

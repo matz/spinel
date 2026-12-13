@@ -4594,7 +4594,13 @@ static void cf_scal_build(CF *f) {
     { "__enumw_inject1", "reduce" }, { "__enumw_each_slice", "each_slice" }, { "__enumw_each_cons", "each_cons" },
     { "__enumw_each_entry", "each_entry" }, { "__enumw_with_index", "with_index" },
     { "__enumw_str_chars_with_index", "with_index" }, { "__enumw_str_bytes_with_index", "with_index" },
-    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" } };
+    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" },
+    { "__enumw_str_each_char_all", "all?" }, { "__enumw_str_each_char_any", "any?" },
+    { "__enumw_str_each_char_none", "none?" }, { "__enumw_str_each_char_one", "one?" },
+    { "__enumw_str_each_char_find", "find" }, { "__enumw_str_each_char_find", "detect" },
+    { "__enumw_str_each_char_with_index_all", "all?" }, { "__enumw_str_each_char_with_index_any", "any?" },
+    { "__enumw_str_each_char_with_index_none", "none?" }, { "__enumw_str_each_char_with_index_one", "one?" },
+    { "__enumw_str_each_char_with_index_find", "find" }, { "__enumw_str_each_char_with_index_find", "detect" } };
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;

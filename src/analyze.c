@@ -8967,6 +8967,66 @@ static int walk_rewrite_shadowed(Compiler *c, const char *rn) {
   }
   return 0;
 }
+static int user_defines_method(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (nt_int(nt, d, "node_bi", 0)) continue;
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, nm)) return 1;
+  }
+  return 0;
+}
+static int desugar_each_char_early_exit(Compiler *c, int id, int recv, const char *nm, const char *rn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (sp_streq(nm, "with_index")) return 0;
+  if (nt_safe_nav(nt, id) || nt_safe_nav(nt, recv)) return 0;
+  const LowerRow *swr = lower_row_nt(nt, id, LR_STR_WALK);
+  if (!swr || !ecw_helper_spliced(nt, swr->target)) return 0;
+  if (walk_rewrite_shadowed(c, "each_char") || user_defines_method(nt, nm)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (sp_streq(rn, "each_char")) {
+    int src = nt_ref(nt, recv, "receiver");
+    if (src < 0) return 0;
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    if (nargs < 0) return 0;
+    int na[2] = { src, an ? av[0] : -1 };
+    nt_node_set_arr(nt, nargs, "arguments", na, an + 1);
+    nt_node_set_str(nt, id, "name", swr->target);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    comp_grow_node_arrays(c);
+    return 1;
+  }
+  if (sp_streq(rn, "with_index")) {
+    if (user_defines_method(nt, "with_index")) return 0;
+    int inner = nt_ref(nt, recv, "receiver");
+    if (inner < 0 || nt_kind(nt, inner) != NK_CallNode || nt_safe_nav(nt, inner)) return 0;
+    const char *inm = nt_str(nt, inner, "name");
+    if (!inm || !sp_streq(inm, "each_char") || nt_ref(nt, inner, "block") >= 0 || nt_ref(nt, inner, "arguments") >= 0) return 0;
+    int src = nt_ref(nt, inner, "receiver");
+    if (src < 0) return 0;
+    int ran = 0; const int *rav = nt_call_args(nt, recv, &ran);
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    if (nargs < 0) return 0;
+    int na[3] = { src, -1, -1 };
+    int cnt = 1;
+    if (ran == 1) {
+      na[cnt++] = rav[0];
+    } else if (an == 1) {
+      int zero = nt_new_node(nt, "IntegerNode");
+      if (zero < 0) return 0;
+      nt_node_set_int(nt, zero, "value", 0);
+      na[cnt++] = zero;
+    }
+    if (an == 1) na[cnt++] = av[0];
+    nt_node_set_arr(nt, nargs, "arguments", na, cnt);
+    nt_node_set_str(nt, id, "name", swr->target);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    comp_grow_node_arrays(c);
+    return 1;
+  }
+  return 0;
+}
 /* a Hash literal, or a merge into one (`{}.merge!(a)` in `{}.merge!(a).merge!(b)`):
    a Hash nothing else holds */
 static int fresh_hash_merge_recv(const NodeTable *nt, int recv) {
@@ -10030,6 +10090,7 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode) return;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || nt_ref(nt, recv, "block") >= 0) return;
+  if (desugar_each_char_early_exit(c, id, recv, nm, rn)) return;
   /* str.each_char/each_line/each_byte(blockless, no args).with_index ->
      chars/lines/bytes.each.with_index, so the pair types as an array element
      plus an int index. Only each_char was rewritten, so the other two kept an

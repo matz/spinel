@@ -138,3 +138,133 @@ def __enumw_each_entry(recv)
   recv.each { |x| yield x }
   recv
 end
+
+def __enumw_str_each_char_all(str)
+  result = true
+  str.each_char do |x|
+    unless yield(x)
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __enumw_str_each_char_any(str)
+  result = false
+  str.each_char do |x|
+    if yield(x)
+      result = true
+      break
+    end
+  end
+  result
+end
+
+def __enumw_str_each_char_none(str)
+  result = true
+  str.each_char do |x|
+    if yield(x)
+      result = false
+      break
+    end
+  end
+  result
+end
+
+def __enumw_str_each_char_one(str)
+  n = 0
+  str.each_char do |x|
+    if yield(x)
+      n += 1
+      break if n > 1
+    end
+  end
+  n == 1
+end
+
+def __enumw_str_each_char_find(str, ifnone = nil)
+  found = nil
+  hit = false
+  str.each_char do |x|
+    if yield(x)
+      found = x
+      hit = true
+      break
+    end
+  end
+  if !hit && !nil.equal?(ifnone)
+    found = ifnone.call
+  end
+  found
+end
+
+def __enumw_str_each_char_with_index_all(str, off = 0)
+  result = true
+  i = off
+  str.each_char do |x|
+    unless yield(x, i)
+      result = false
+      break
+    end
+    i += 1
+  end
+  result
+end
+
+def __enumw_str_each_char_with_index_any(str, off = 0)
+  result = false
+  i = off
+  str.each_char do |x|
+    if yield(x, i)
+      result = true
+      break
+    end
+    i += 1
+  end
+  result
+end
+
+def __enumw_str_each_char_with_index_none(str, off = 0)
+  result = true
+  i = off
+  str.each_char do |x|
+    if yield(x, i)
+      result = false
+      break
+    end
+    i += 1
+  end
+  result
+end
+
+def __enumw_str_each_char_with_index_one(str, off = 0)
+  n = 0
+  i = off
+  str.each_char do |x|
+    if yield(x, i)
+      n += 1
+      break if n > 1
+    end
+    i += 1
+  end
+  n == 1
+end
+
+def __enumw_str_each_char_with_index_find(str, off = 0, ifnone = nil)
+  found = nil
+  hit = false
+  i = off
+  str.each_char do |x|
+    if yield(x, i)
+      found = [x, i]
+      hit = true
+      break
+    end
+    i += 1
+  end
+  if !hit && !nil.equal?(ifnone)
+    found = ifnone.call
+  end
+  found
+end

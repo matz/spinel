@@ -1,0 +1,45 @@
+true
+false
+true
+false
+true
+false
+true
+false
+false
+"c"
+nil
+"e"
+:miss
+"c"
+:none
+true
+false
+true
+false
+nil
+:empty
+false
+"う"
+["う", 3]
+:no
+true
+false
+true
+true
+true
+["e", 4]
+:nope
+true
+["c", 12]
+true
+:brk
+:fbrk
+["c", 2]
+false
+true
+:ret
+1
+2
+3
+["a", "b", "c"]

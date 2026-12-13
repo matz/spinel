@@ -2763,11 +2763,23 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   return emit_setter_assign_value(c, id, argv, b);
 }
 
-static void emit_accessor_arm(Compiler *c, int id, CplanAccessorArm arm, Buf *b) {
-  buf_printf(b, "%s(", mc_method(c, &c->scopes[arm.mi]));
-  const char *lead = emit_cmethod_self_cls_arg(c, arm.mi, arm.cls, NULL, b);
-  emit_args_filled(c, arm.mi, nt_ref(c->nt, id, "arguments"), lead, b);
-  buf_puts(b, ")");
+/* A selected class method binds its own arguments. Keep defaults,
+   splat gathers, arity checks and their roots inside the arm that runs.
+   The receiver and any shared block have already been evaluated. */
+static void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *recv_val,
+                                  int blk_tmp, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  Buf pre = {0}, call = {0};
+  CgPre saved = cg_pre_enter(&pre, 0);
+  buf_printf(&call, "%s(", mc_method(c, m));
+  const char *lead = emit_cmethod_self_cls_arg(c, mi, cls, recv_val, &call);
+  emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, &call);
+  emit_cmethod_block_arg(c, id, m, blk_tmp, &call);
+  buf_puts(&call, ")");
+  cg_pre_leave(saved);
+  if (pre.len) buf_printf(b, "({ %s%s; })", pre.p, call.p);
+  else buf_puts(b, call.p);
+  free(call.p); free(pre.p);
 }
 
 /* Module.accessor.cmethod(args): the plan distinguishes a constant
@@ -2779,7 +2791,7 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
     nd_callee(c, id, arm.mi, arm.def_class, 0);
     int wr = cm_ret_wants_oint(c, id, cm);
     cm_ret_open(cm, wr, b);
-    emit_accessor_arm(c, id, arm, b);
+    emit_cmethod_arm_call(c, id, arm.mi, arm.cls, NULL, -1, b);
     cm_ret_close(cm, wr, b);
     return;
   }
@@ -2809,12 +2821,12 @@ static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccesso
     if (!void_res) buf_printf(b, "_t%d_r = ", tcid);
     if (!void_res && rr.kind == RK_BOXED && cm->ret != TY_POLY) {
       Buf cb = {0};
-      emit_accessor_arm(c, id, arm, &cb);
+      emit_cmethod_arm_call(c, id, arm.mi, arm.cls, NULL, -1, &cb);
       emit_boxed_ret_call(c, cm, cb.p, b);
       free(cb.p);
     } else {
       if (!void_res) cm_ret_open(cm, wr, b);
-      emit_accessor_arm(c, id, arm, b);
+      emit_cmethod_arm_call(c, id, arm.mi, arm.cls, NULL, -1, b);
       if (!void_res) cm_ret_close(cm, wr, b);
     }
     buf_puts(b, "; ");
@@ -7618,26 +7630,15 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, " _t%d; switch (", rtmp);
           emit_obj_dispatch_key(c, cid, objptr.p ? objptr.p : "", b);
           buf_puts(b, ") {");
-          /* Argument binding can run defaults, gather splats or raise.
-             Keep its statements and roots in the chosen arm, including
-             the fallback, just as for class-value dispatch. */
           for (int i = 0; i <= plan.n; i++) {
             int fallback = i == plan.n;
             int k = fallback ? cid : plan.arms[i].cls;
             int kmi = fallback ? defmi : plan.arms[i].mi;
             Scope *ms = &c->scopes[kmi];
-            Buf pre = {0}, call = {0};
-            CgPre saved = cg_pre_enter(&pre, 0);
-            buf_printf(&call, "%s(", mc_method(c, ms));
-            const char *lead = emit_cmethod_self_cls_arg(c, kmi, k, ocv.p, &call);
-            emit_args_filled(c, kmi, nt_ref(nt, id, "arguments"), lead, &call);
-            emit_cmethod_block_arg(c, id, ms, blk_tmp, &call);
-            buf_puts(&call, ")");
-            cg_pre_leave(saved);
-
+            Buf call = {0};
+            emit_cmethod_arm_call(c, id, kmi, k, ocv.p, blk_tmp, &call);
             if (fallback) buf_puts(b, " default: { ");
             else buf_printf(b, " case %d: { ", k);
-            if (pre.p) buf_puts(b, pre.p);
             if (unified == TY_POLY && method_is_void(ms))
               buf_printf(b, "%s; _t%d = sp_box_nil()", call.p, rtmp);
             else {
@@ -7649,7 +7650,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
               else buf_puts(b, call.p);
             }
             buf_puts(b, "; break; }");
-            free(call.p); free(pre.p);
+            free(call.p);
           }
           /* the value in the slot the inference gave the call: boxed where
              that slot is a box and the arms agreed on a plain type (#8645) */

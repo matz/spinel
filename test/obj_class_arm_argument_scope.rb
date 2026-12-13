@@ -25,3 +25,15 @@ begin
 rescue ArgumentError
   puts "arity"
 end
+
+module Config
+  class << self
+    attr_accessor :adapter
+  end
+end
+
+def run = Config.adapter.pick
+Config.adapter = Base
+p run
+Config.adapter = Child
+p run

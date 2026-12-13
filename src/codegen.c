@@ -22135,6 +22135,15 @@ static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
     snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_%s_HASH", v, v, id);
     snprintf(arg, asz, "(sp_%sHash *)%s.v.p", ty_hash_cname(pt), v);
   }
+  /* a Time or Range parameter: the box of that builtin, unboxed as the
+     typed call reads it (a reopened operator whose operand is one) */
+  else if (pt == TY_TIME || pt == TY_RANGE) {
+    Buf ub; memset(&ub, 0, sizeof ub);
+    emit_unbox_text(c, pt, v, &ub);
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %s", v, v, pt == TY_TIME ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
+    snprintf(arg, asz, "%s", ub.p ? ub.p : "0");
+    free(ub.p);
+  }
   else if (pt == TY_MATCHDATA) {
     snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s.tag == SP_TAG_OBJ && %s.cls_id == SP_BUILTIN_MATCHDATA))", v, v, v);
     snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_MatchData *)%s.v.p)", v, v);
@@ -22726,6 +22735,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (nobj) any = 1;
     if (!any) continue;
     int cid = k;
+    /* (a Range of Floats or Strings too, where the reopening takes self boxed) */
+    if (bcase && g_range_self_boxed && sp_streq(bcase, "SP_BUILTIN_RANGE"))
+      buf_puts(b, "    case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:\n");
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
     if (eq_undef) buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");

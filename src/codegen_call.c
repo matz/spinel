@@ -2154,7 +2154,7 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
     if (ri >= 0 && g_range_self_boxed) {
       opened++;
       buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || "
-                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE)) ? %d : ", tv, tv, tv, tv, ri);
+                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_TIME_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE)) ? %d : ", tv, tv, tv, tv, tv, tv, ri);
     }
     else if (ri >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE) ? %d : ", tv, tv, ri); }
     /* a boxed thread / fiber / matchdata is a handle box naming the builtin, like a Time's */
@@ -4508,14 +4508,23 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
              t, test, t);
   return 1;
 }
-static void emit_poly_eq_ordered(Compiler *c, int recv, int arg, int eq, Buf *b) {
+/* A call the builtin operator alone answers: an alias's, or the version entry's else arm for a reopened Time or Range */
+static int builtin_op_call(Compiler *c, int id) {
+  return cplan_builtin_call(c, id) || nt_int(c->nt, id, "entry_builtin_op", 0);
+}
+static void emit_poly_eq_ordered(Compiler *c, int recv, int arg, int eq, const char *fn, Buf *b) {
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
+  /* (the builtin == an alias captured asks no reopened ==, a primitive's either) */
+  int bonly = sp_streq(fn, "sp_poly_eq_builtin");
+  /* (the builtin != an alias captured calls the == and negates it, a reopened != never asked) */
+  int cne = sp_streq(fn, "sp_poly_eq_negated");
+  if (cne) { fn = prim_reopened_eq(c, TY_POLY, -1) ? "sp_poly_eq_op" : "sp_poly_eq"; eq = 0; bonly = 1; }
   /* (a != of a boxed receiver whose class the program gives a primitive == asks it: sp_poly_ne_value) */
-  if (!eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
+  if (!bonly && !eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
-  if (eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
+  if (!bonly && eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   buf_puts(b, eq ? "" : "(!");
-  emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
+  emit_poly_cmp_ordered(c, fn, recv, arg, b);
   buf_puts(b, eq ? "" : ")");
 }
 
@@ -13144,12 +13153,24 @@ static int poly_nil_eq_is_users(Compiler *c, int id, int eq) {
   }
   return 0;
 }
+/* Does the program reopen Time or Range with an `==`? A boxed receiver
+   that may be one asks the method (sp_poly_bhook_op), nil operand or not. */
+static int poly_nil_eq_is_reopened(Compiler *c, int id) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *n = c->classes[k].name;
+    if (!n || (!sp_streq(n, "Time") && !sp_streq(n, "Range"))) continue;
+    if (cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* The hook answers for a program object whose method takes nil: `!=` its
    own, else the negation of its `==`. Any other value is nil only when it
    is nil. A call typed boxed keeps the method's answer. `arg`, where it is
    no literal nil (-1 for one), is a call typed nil, run after the receiver
    for its effect (`x == none`). */
 static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
+  /* (a reopened Time or Range == answers a value that is no program object: sp_poly_eq_value asks it) */
+  int reop = poly_nil_eq_is_reopened(c, id);
   int tv = ++g_tmp, tu = ++g_tmp;
   int boxed = repr_of(c, id).kind == RK_BOXED;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
@@ -13171,6 +13192,11 @@ static void emit_poly_nil_eq_user(Compiler *c, int id, int recv, int arg, int eq
     buf_printf(b, "sp_poly_user_cmp(\"!=\", _t%d, sp_box_nil(), &_t%d) ? %s_t%d%s : ",
                tv, tu, boxed ? "" : "sp_poly_truthy(", tu, boxed ? "" : ")");
   buf_printf(b, "sp_poly_user_cmp(\"==\", _t%d, sp_box_nil(), &_t%d) ? ", tv, tu);
+  if (reop) {
+    if (boxed) buf_printf(b, "%s_t%d%s : sp_poly_eq_value(_t%d, sp_box_nil(), %d); })", eq ? "" : "sp_box_bool(!sp_poly_truthy(", tu, eq ? "" : "))", tv, eq ? 0 : 1);
+    else buf_printf(b, "%ssp_poly_truthy(_t%d) : sp_poly_truthy(sp_poly_eq_value(_t%d, sp_box_nil(), %d)); })", eq ? "" : "!", tu, tv, eq ? 0 : 1);
+    return;
+  }
   if (boxed)
     buf_printf(b, "%s_t%d%s : sp_box_bool(%ssp_poly_nil_p(_t%d)); })",
                eq ? "" : "sp_box_bool(!sp_poly_truthy(", tu, eq ? "" : "))", eq ? "" : "!", tv);
@@ -13535,11 +13561,43 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
          Decided before anything is written, so the wrap below cannot be left
          half-emitted across the goto. */
       if ((a_nil || a_niltyped) && ty_is_object(ot)) goto equality_skip_nil;
+      /* a captured builtin == (an alias in a reopened Time or Range, or in a
+         class of the program) is not the method the hook asks: the general
+         path below calls sp_poly_eq_builtin. The builtin != calls ==, so a
+         captured != takes the branch below, which asks the reopened == alone. */
+      if ((a_nil || a_niltyped) && ot == TY_POLY && eq && cplan_builtin_call(c, id) &&
+          (poly_nil_eq_is_users(c, id, eq) || poly_nil_eq_is_reopened(c, id))) goto equality_skip_nil;
       /* The nil-typed operand's evaluation. As the RECEIVER it runs before the
          test, which a comma expresses; as the ARGUMENT it runs after the
          receiver, which needs the test's value held while it runs. */
-      if ((a_nil || a_niltyped) && ot == TY_POLY && poly_nil_eq_is_users(c, id, eq)) {
+      /* (a captured != beside a reopened Time or Range == takes the branch below: the user-class helper asks the
+         reopened != first) */
+      if ((a_nil || a_niltyped) && ot == TY_POLY && poly_nil_eq_is_users(c, id, eq) &&
+          !(!eq && builtin_op_call(c, id) && poly_nil_eq_is_reopened(c, id))) {
         emit_poly_nil_eq_user(c, id, recv, a_nil ? -1 : argv[0], eq, b);
+        return 1;
+      }
+      if ((a_nil || a_niltyped) && ot == TY_POLY && poly_nil_eq_is_reopened(c, id)) {
+        int neq = eq ? 0 : 1;
+        int tr = a_nil ? 0 : ++g_tmp;
+        /* (a nil-typed argument is a call: it runs after the receiver, once, for its effect) */
+        if (!a_nil) {
+          buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_boxed(c, recv, b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (void)(", tr); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); ");
+        }
+        if (repr_of(c, id).kind == RK_BOXED) {
+          /* (the builtin != an alias captured asks the reopened == alone and negates it) */
+          int negate = builtin_op_call(c, id) && !eq;
+          buf_puts(b, negate ? "sp_box_bool(!sp_poly_truthy(sp_poly_eq_value(" : "sp_poly_eq_value(");
+          if (a_nil) emit_boxed(c, recv, b); else buf_printf(b, "_t%d", tr);
+          buf_printf(b, ", sp_box_nil(), %d)%s", negate ? 0 : neq, negate ? "))" : "");
+        }
+        else {
+          buf_puts(b, eq ? "sp_poly_eq(" : "(!sp_poly_eq(");
+          if (a_nil) emit_boxed(c, recv, b); else buf_printf(b, "_t%d", tr);
+          buf_puts(b, eq ? ", sp_box_nil())" : ", sp_box_nil()))");
+        }
+        if (!a_nil) buf_puts(b, "; })");
         return 1;
       }
       int nt_tmp = 0;
@@ -13708,7 +13766,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int own = 0;
         for (int q = 0; q < 2; q++)
           if (ty_is_object(ts[q]) && cplan_implied_target(c, id, q ? argv[0] : recv, ty_object_class(ts[q]), "==", 0, NULL) >= 0) own = 1;
-        if (!own) { emit_poly_eq_ordered(c, recv, argv[0], eq, b); return 1; }
+        if (!own) { emit_poly_eq_ordered(c, recv, argv[0], eq, "sp_poly_eq", b); return 1; }
       }
     }
     /* a user object or Struct against a typed Array, or an empty `[]` literal.
@@ -13766,14 +13824,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
            Ruby has one Hash, and a StrPolyHash built at runtime (JSON.parse)
            equals the same pairs written as a StrIntHash literal. Box both
            and let sp_poly_eq's cross-variant arm walk the pairs. */
-        emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+        emit_poly_eq_ordered(c, recv, argv[0], eq, "sp_poly_eq", b);
         return 1;
       }
       if ((ty_is_hash(rt) || ty_is_hash(a0)) && rt != TY_POLY && a0 != TY_POLY &&
           !(ty_is_object(rt) && eq_class_has_own_eq(c, ty_object_class(rt)))) {
         if (ty_is_hash(rt) && ty_is_object(a0) && call_answers(c, -1, ty_object_class(a0), "to_hash", 0, &ml) &&
             cplan_method_vis(c, -1, ty_object_class(a0), "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
-          emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+          emit_poly_eq_ordered(c, recv, argv[0], eq, "sp_poly_eq", b);
           return 1;
         }
         /* hash vs a concrete non-hash: never equal, except an object whose
@@ -13864,10 +13922,14 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         int ta = ++g_tmp, tb = ++g_tmp;
         buf_puts(b, "({ "); ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", b);
         buf_printf(b, "sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, %d); })", ta, tb, eq ? 0 : 1);
+        /* (the builtin == an alias captured does not call a reopened Time#== or Range#==; the builtin != does call it) */
+        if (builtin_op_call(c, id) && eq) buf_printf(b, "; sp_box_bool(sp_poly_eq_builtin(_t%d, _t%d)); })", ta, tb);
+        else if (builtin_op_call(c, id)) buf_printf(b, "; sp_box_bool(!sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, 0))); })", ta, tb);
+        else buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, %d); })", ta, tb, eq ? 0 : 1);
         return 1;
       }
-      emit_poly_eq_ordered(c, recv, argv[0], eq, b);
+      /* (the builtin == an alias captured does not call a reopened Time#== or Range#==) */
+      emit_poly_eq_ordered(c, recv, argv[0], eq, builtin_op_call(c, id) ? (eq ? "sp_poly_eq_builtin" : "sp_poly_eq_negated") : "sp_poly_eq", b);
       return 1;
     }
     {
@@ -15408,7 +15470,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
            may be a fresh box, so it is rooted across the receiver's box. */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
         buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_sub(sp_box_time(_t%d), _t%d); })", tu, tt, tu);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s(sp_box_time(_t%d), _t%d); })", tu,
+                   builtin_op_call(c, id) ? "sp_poly_sub_builtin" : "sp_poly_sub", tt, tu);
       }
       else if (ar.kind == RK_BOXED) {
         /* Time + poly: the boxed addition's Time arm, which takes any real
@@ -15417,7 +15480,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
            boxed Rational(3, 4) shifted the Time by 0 seconds. */
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);
         buf_printf(b, "; sp_RbVal _t%d = ", tu); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_as_time_chk(sp_poly_add(sp_box_time(_t%d), _t%d)); })", tu, tt, tu);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_as_time_chk(%s(sp_box_time(_t%d), _t%d)); })", tu,
+                   builtin_op_call(c, id) ? "sp_poly_add_builtin" : "sp_poly_add", tt, tu);
       }
       else if (at == TY_FLOAT) {
         buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", tt); emit_expr(c, recv, b);

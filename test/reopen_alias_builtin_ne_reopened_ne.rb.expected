@@ -1,0 +1,13 @@
+Range ==
+false
+Range !=
+true
+Time ==
+false
+Time !=
+true
+Range ==
+[false]
+Time ==
+Range ==
+[false, false]

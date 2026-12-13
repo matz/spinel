@@ -16709,7 +16709,7 @@ int an_range_step_rat(Compiler *c, int id, int infer) {
   if (recv < 0 || range_lit_endless(c, recv)) return 0;
   /* a program's own Range#step is not this walk */
   int rg = comp_core_class(c, CORE_RANGE);
-  int mi = rg >= 0 ? comp_method_in_chain(c, rg, "step", NULL) : -1;
+  int mi = rg >= 0 ? call_target(c, id, rg, "step", 0, NULL) : -1;
   if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
       !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return 0;
   int rn = nt_paren_single(nt, recv);

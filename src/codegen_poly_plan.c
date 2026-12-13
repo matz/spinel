@@ -3230,8 +3230,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
   int is_strsplit = ps->strsplit, is_index = ps->index;
   /* a boxed Range of Times answers its methods through sp_trange_send */
+  /* (a Range whose reopening has the method takes that method's arm, a Range of Times or objects too) */
   if (trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
-      (ret == TY_POLY || is_scalar_ret(ret))) {
+      (ret == TY_POLY || is_scalar_ret(ret)) && an_builtin_reopen_owner(c, T->id, CORE_RANGE, name) < 0) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);
     if (pos_argc == 0) buf_puts(&call, "sp_box_nil()");

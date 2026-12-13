@@ -6144,8 +6144,14 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
    builtin, where it otherwise resolved to the reopen's own `first`. */
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
-                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") ||
+                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") || sp_streq(cn, "Range") ||
                 sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
+}
+/* (a Range's alias names the builtin only for a method the builtin has: a name an included module defines
+   resolves through the chain) */
+static int alias_prim_target(const char *cn, const char *od) {
+  if (!alias_prim_class(cn)) return 0;
+  return !sp_streq(cn, "Range") || sp_streq(od, "!=") || builtin_instance_method_known("Range", od);
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
    name -- before node `at`? */
@@ -6338,7 +6344,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
   int class_new = singleton && sp_streq(od, "new") && !is_builtin_reopen(cls->name) && !comp_class_is_module(c, cls);
   if (s >= 0 && cid >= 0 &&
       (singleton ? builtin_cmethod_known(cls->name, od) || class_new :
-       alias_prim_class(cls->name) || (ep && builtin_instance_method_known(ep, od))) &&
+       alias_prim_target(cls->name, od) || (ep && builtin_instance_method_known(ep, od))) &&
       !alias_target_defined_before(c, cls, cid, od, s, singleton)) {
     for (int i = cls->naliases - 1; i >= 0; i--)
       if (cls->alias_node[i] == s && sp_streq(cls->alias_new[i], nw)) { cls->alias_builtin[i] = singleton ? 2 : 1; c->has_cm_builtin_alias |= singleton; comp_class_shape_changed(); break; }

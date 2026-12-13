@@ -3082,6 +3082,42 @@ spinel: test/reject/remove_runtime_name_module_behind.rb:9: Module#remove_method
 spinel: test/reject/remove_runtime_name_visibility.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
 == test/reject/remove_runtime_name_visibility.rb [promote] rc=1
 spinel: test/reject/remove_runtime_name_visibility.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/reopen_alias_range_pct_and_write.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_and_write.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_and_write.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_and_write.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_copy.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_copy.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_copy.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_copy.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_method.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_method.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_method.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_method.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_time.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_time.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_or_write_time.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_or_write_time.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_string_range.rb [default] rc=1
+spinel: test/reject/reopen_alias_range_pct_string_range.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
+== test/reject/reopen_alias_range_pct_string_range.rb [promote] rc=1
+spinel: test/reject/reopen_alias_range_pct_string_range.rb:4: Range#% through an alias, on a Range of Strings, Times or objects, is not supported
+spinel: 1 refusal, nothing written
 == test/reject/reopen_float_super_comparable.rb [default] rc=1
 spinel: test/reject/reopen_float_super_comparable.rb:2: super in a reopened Float or Integer ==, eql? or equal? is not supported: it reaches Comparable#== or Numeric#eql?, which compare by value
 spinel: 1 refusal, nothing written

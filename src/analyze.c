@@ -50772,10 +50772,12 @@ static int an_latch_range_self_boxed(Compiler *c) {
     if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) { typed = 1; break; }
     if (rk == TY_POLY && !cplan_builtin_call(c, id)) boxed = 1;
   }
+  /* (a reopened ==, which an Array or a Hash calls for an element with no call of the name in the program) */
+  if (!typed && !boxed && call_answers(c, -1, rci, "==", 0, NULL)) boxed = 1;
   if (!typed && boxed)
     for (int n = 0; n < nt->count && !typed; n++) {
       TyKind t = comp_ntype(c, n);
-      typed = t == TY_STR_RANGE || t == TY_FLOAT_RANGE;
+      typed = t == TY_STR_RANGE || t == TY_FLOAT_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
     }
   /* (an instance of a subclass of Range, whose Range is of the kind its ends make) */
   for (int k = 0; k < c->nclasses && !typed; k++) typed = comp_ary_is_range(c, k);

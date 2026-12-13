@@ -11,6 +11,7 @@
 #include "repr.h"
 #include "holder.h"
 #include "value_pos.h"
+#include "value_origin.h"
 #include "builtin_ops.h"
 #include "codegen_call_arms.h"
 
@@ -19757,6 +19758,94 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
    the same pin, has already sized the result slot to it. The last-resort
    rows are not taken here: the Hash face answers in emit_unresolved_call,
    once every poly-receiver emitter of its own has declined the name. */
+/* Does the program hold a Range of Strings, Times or objects? A boxed Range may be one only then. */
+static int program_has_nonint_range(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_RangeNode, NK_CallNode, NK_LocalVariableWriteNode };
+  for (int i = 0; i < 3; i++) {
+    NT_FOREACH_KIND(nt, kinds[i], id) {
+      TyKind t = repr_as_ty(c, id);
+      if (t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE) return 1;
+    }
+  }
+  return 0;
+}
+static int nonint_range_ty(TyKind t) { return t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE; }
+/* Can a value that reaches the receiver be a Range of Strings, Times or objects? A literal, or a leaf whose type is
+   settled and no such Range, cannot; a local, a conditional or a method of the program's is followed to what it holds;
+   anything else (a parameter, a block parameter, an element read, a boxed result) may. */
+static VoAction nonint_range_origin_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, n)) {
+  case NK_RangeNode:
+    return nonint_range_ty(repr_as_ty(c, n)) ? VO_STOP_1 : VO_STOP_0;
+  case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode: case NK_NilNode:
+  case NK_TrueNode: case NK_FalseNode: case NK_InterpolatedStringNode: case NK_HashNode: case NK_ArrayNode:
+    return VO_STOP_0;
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
+  case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
+  case NK_AndNode: case NK_OrNode:
+    return VO_CONT;
+  case NK_LocalVariableReadNode: {
+    Scope *sc = comp_scope_of(c, n);
+    const char *vn = nt_str(nt, n, "name");
+    LocalVar *lv = sc && vn ? scope_local(sc, vn) : NULL;
+    if (!lv || lv->is_param || lv->is_block_param) return VO_STOP_1;
+    if (comp_lvw_first_valued(c, (int)(sc - c->scopes), vn) < 0) return VO_STOP_1;
+    /* the walk follows a plain, `||=` and `&&=` write by its value; any other write of the name (an operator write, a
+       multiple-assignment or pattern target, a kind it does not know) may hold one */
+    int si = (int)(sc - c->scopes);
+    for (int wi = comp_lvw_first_sc(c, si, vn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+      NodeKind wk = nt_kind(nt, wi);
+      const char *wn = nt_str(nt, wi, "name");
+      if (!comp_is_local_write(wk) || !wn || !sp_streq(wn, vn) || comp_scope_of(c, wi) != sc) continue;
+      if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode && wk != NK_LocalVariableAndWriteNode) return VO_STOP_1;
+    }
+    return VO_CONT;
+  }
+  case NK_SelfNode: {
+    /* the receiver of each call of the method that holds it (an alias wrapper: `def %(o) = pct_b(o)`), where none
+       reaches it by a send or a Method */
+    Scope *sc = comp_scope_of(c, n);
+    if (!sc || !sc->name || sc->class_id < 0) return VO_STOP_1;
+    static const char *const dyn[] = { "send", "public_send", "__send__", "method", "instance_method", "public_method" };
+    for (int i = 0; i < 6; i++) if (an_calls_named_first(c, dyn[i]) >= 0) return VO_STOP_1;
+    int seen = 0;
+    for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0 || vo_walk_node(w, r, depth + 1)) return VO_STOP_1;
+      seen = 1;
+    }
+    return seen ? VO_STOP_0 : VO_STOP_1;
+  }
+  case NK_CallNode: {
+    int tg[CPT_MAX];
+    int r = nt_ref(nt, n, "receiver");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nt_ref(nt, n, "block") < 0 && cplan_targets(c, n, tg, CPT_MAX) > 0)
+      return VO_CONT;
+    break;
+  }
+  default:
+    break;
+  }
+  TyKind t = infer_type(c, n);
+  return t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID || nonint_range_ty(t) || repr_of(c, n).kind == RK_BOXED ? VO_STOP_1 : VO_STOP_0;
+}
+static int recv_may_hold_nonint_range(Compiler *c, int recv) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_BAIL_OP | VO_FOLLOW_CALLS,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = nonint_range_origin_node,
+    .on_vp_special = NULL
+  };
+  return vo_walk_run(c, &cfg, recv, c);
+}
 static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const char **name_p,
                                int recv, int argc, const int *argv, Buf *b) {
   static const RecvArm step_arms[] = {
@@ -19817,6 +19906,17 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     tv = hold_operand_pre(c, recv, TY_POLY, 1, tv, 1);
     int slot = view_bind_temp(recv, tv);
     for (int k = 0; k < argc; k++) hold_and_bind_pre(c, argv[k], 1);
+    /* (the builtin `%` an alias captured, on a Range of Strings, Times or objects: its Enumerator asks `%` again, and
+       CRuby's answer then depends on the program's own `%`, which a build does not follow) */
+    if ((step_arm->flag || nt_int(nt, id, "step_pct", 0)) && cplan_builtin_call(c, id) && program_has_nonint_range(c) &&
+        recv_may_hold_nonint_range(c, recv)) {
+      /* (a receiver's kind is known at run time only: a program with such a Range anywhere is refused, as the typed
+         call is; --defer-refusals raises where the call is made) */
+      if (!defer_refusals_at(c, id))
+        unsupported_feature(c, id, "Range#% through an alias, on a Range of Strings, Times or objects, is not supported");
+      else
+        buf_printf(g_pre, "if (sp_poly_range_nonnum(_t%d)) sp_raise_cls(\"NotImplementedError\", \"Range#%% through an alias, on a Range of Strings, Times or objects, is not supported\");\n", tv);
+    }
     int sv = g_aseq_step_node; g_aseq_step_node = id;
     Buf fb; memset(&fb, 0, sizeof fb);
     Buf ab; memset(&ab, 0, sizeof ab);

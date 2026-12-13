@@ -26131,6 +26131,13 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
                                                     : disp_forward_call(nt, name, w->ar, w->blk);
     if (rec_aref) nt_node_set_int(nt, call, "index_ctor", w->cls + 1);
     if (str_reader) nt_mark_builtin_call(nt, call);
+    /* (the builtin operator of a reopened Time or Range is the builtin's alone: a boxed one asks the reopened method
+       first, which this arm is the answer of; the emitters read the record, as no call is marked for it, which every
+       pass would then take as a program with an alias of a builtin) */
+    if (!sg && cls >= 0 && c->classes[cls].name &&
+        (sp_streq(c->classes[cls].name, "Time") || sp_streq(c->classes[cls].name, "Range")) &&
+        (sp_streq(name, "+") || sp_streq(name, "-") || sp_streq(name, "%") || sp_streq(name, "==") || sp_streq(name, "!=")))
+      nt_node_set_int(nt, call, "entry_builtin_op", 1);
     /* (a builtin's own singleton method, which a program's def of the name runs after: Kernel's module function bare, as
        desugar_kernel_recv leaves `Kernel.puts x`, any other builtin's the call on its constant, which its emitter lowers) */
     BuiltinSingletonAt own_sg = sg && w->ar >= 0 ? ver_builtin_cside(c, cls, name, w->ar) : (BuiltinSingletonAt){ BSA_UNKNOWN, 0 };

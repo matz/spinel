@@ -429,7 +429,7 @@ static int builtin_write_ignores_block(const char *nm) {
 int builtin_read_ignores_block(const char *nm) {
   static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
     "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
-    "start_with?", "end_with?",
+    "start_with?", "end_with?", "strip", "lstrip", "rstrip",
     "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
     "assoc", "rassoc", "sample", "deconstruct", "to_ary",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",

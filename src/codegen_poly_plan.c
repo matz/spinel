@@ -2763,15 +2763,15 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
   const NodeTable *nt = c->nt;
   enum {
     SPN_NONE = 0, SPN_INDEX, SPN_FETCH, SPN_DELETE, SPN_DIG, SPN_VALUES_AT,
-    SPN_INTERSECT, SPN_STRSETOP, SPN_STORE, SPN_SPLIT, SPN_ENCODE,
+    SPN_INTERSECT, SPN_STRSETOP, SPN_STRIP, SPN_STORE, SPN_SPLIT, SPN_ENCODE,
     SPN_STRFTIME, SPN_MERGE, SPN_JOIN, SPN_UNPACK1, SPN_PACK,
     SPN_COVER, SPN_GCDLCM, SPN_TRY_CONVERT
   };
   static const PolyNameArm k_spn[] = {
     {"[]", SPN_INDEX, NULL, 0}, {"fetch", SPN_FETCH, NULL, 0}, {"delete", SPN_DELETE, NULL, 0},
     {"dig", SPN_DIG, NULL, 0}, {"values_at", SPN_VALUES_AT, NULL, 0}, {"intersect?", SPN_INTERSECT, NULL, 0},
-    {"count", SPN_STRSETOP, NULL, 0}, {"squeeze", SPN_STRSETOP, NULL, 0}, {"strip", SPN_STRSETOP, NULL, 0},
-    {"lstrip", SPN_STRSETOP, NULL, 0}, {"rstrip", SPN_STRSETOP, NULL, 0}, {"store", SPN_STORE, NULL, 0},
+    {"count", SPN_STRSETOP, NULL, 0}, {"squeeze", SPN_STRSETOP, NULL, 0}, {"strip", SPN_STRIP, NULL, 0},
+    {"lstrip", SPN_STRIP, NULL, 0}, {"rstrip", SPN_STRIP, NULL, 0}, {"store", SPN_STORE, NULL, 0},
     {"split", SPN_SPLIT, NULL, 0}, {"encode", SPN_ENCODE, NULL, 0}, {"strftime", SPN_STRFTIME, NULL, 0},
     {"merge", SPN_MERGE, NULL, 0}, {"join", SPN_JOIN, NULL, 0}, {"unpack1", SPN_UNPACK1, NULL, 0},
     {"pack", SPN_PACK, NULL, 0}, {"cover?", SPN_COVER, NULL, 0}, {"gcdlcm", SPN_GCDLCM, NULL, 0},
@@ -2863,6 +2863,14 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
   if (is_strsetop_n)
     for (int a = 0; a < argc; a++)
       if (repr_as_ty(c, argv[a]) != TY_STRING) { is_strsetop_n = 0; break; }
+  /* String's strip family ignores a literal block and converts each set
+     with to_str. A user method of the same name gets the original arguments
+     and block, so the conversion belongs inside the String arm. */
+  if (sop == SPN_STRIP && argc >= 1 && argc <= 8 && !has_splat_arg &&
+      nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) {
+    int blk = nt_ref(nt, id, "block");
+    is_strsetop_n = blk < 0 || nt_kind(nt, blk) == NK_BlockNode;
+  }
   /* Hash#store when a user class also owns the name: a boxed hash takes
      the runtime store, anything else its own arm or the default (#4195). */
   int is_pstore = sop == SPN_STORE && argc == 2 && !has_splat_arg &&
@@ -3463,6 +3471,13 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
             const char *read = T->atmp_h && T->atmp_h[a] ? "sp_strbuf_read" : "SP_STR_B";
             t = ++g_tmp;
             buf_printf(b, "const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d); ", t, read, atmp[a], t);
+          } else {
+            char arg[32];
+            snprintf(arg, sizeof arg, "_t%d", t);
+            t = ++g_tmp;
+            buf_printf(b, "const char *_t%d = sp_poly_arg_str_chk(", t);
+            emit_poly_temp_boxed(c, T, a, arg, b);
+            buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", t);
           }
           sl += snprintf(sets + sl, sizeof sets - (size_t)sl, "%s_t%d", a ? ", " : "", t);
         }

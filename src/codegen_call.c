@@ -12823,6 +12823,9 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
            Float that can be nil: the arm converts it, a TypeError for nil,
            once the dispatch has found the receiver takes the method. */
         TyKind tt = poly_arg_temp_ty(c, name, pos_argc, argv[a]);
+        /* A set's to_str can rebind the slots holding this and later sets.
+           Keep their captured values alive until the String arm uses them. */
+        if (is_strsetop_n && ps.str_arm == CP_STR_BUILTIN && !ty_is_string(tt)) arm_runs = 1;
         if (tt == TY_POLY && at != TY_POLY) {
           atmp_ty[a] = TY_POLY;
           atmp[a] = emit_poly_arg_temp(c, argv[a], TY_POLY, 0, 1, atmp[a], ran, b);

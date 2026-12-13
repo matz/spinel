@@ -2027,10 +2027,11 @@ ready_to_link:;
   }
   else {
     snprintf(bin_path, sizeof bin_path, "%s%s", o->output ? o->output : basename, o->output ? "" : o->target_em ? ".js" : o->target_wasi ? ".wasm" : EXE_SUFFIX);
-    if (!o->eval_used && !o->output && !o->print_build && !(o->c_only && inc_flags.on) &&
+    if (!o->eval_used && !o->print_build && !(o->c_only && inc_flags.on) &&
         paths_refer_same_file(o->source, bin_path)) {
-      fprintf(stderr, "spinel: default output '%s' would overwrite source '%s' (use -o to specify an output path)\n",
-              bin_path, o->source);
+      fprintf(stderr, "spinel: %s '%s' would overwrite source '%s' (%s)\n",
+              o->output ? "output" : "default output", bin_path, o->source,
+              o->output ? "choose another -o path" : "use -o to specify an output path");
       goto fail_early;
     }
   }
@@ -2219,6 +2220,10 @@ int main(int argc, char **argv) {
 
   char emit_out[4096];
   if (configure_emit_opts(&o, basename, emit_out, sizeof emit_out)) return 1;
+  if ((o.emit_rbs || o.emit_types || o.emit_symbol_map) && paths_refer_same_file(o.source, emit_out)) {
+    fprintf(stderr, "spinel: output '%s' would overwrite source '%s' (choose another -o path)\n", emit_out, o.source);
+    return 1;
+  }
 
   /* ---------- pipeline: parse -> AST -> codegen ---------- */
   /* The target's integer width is the pointer width of the C compiler that

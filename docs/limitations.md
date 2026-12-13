@@ -1745,6 +1745,16 @@ it. The step ceiling (`MRB_REGEXP_STEP_LIMIT`) bounds the catastrophic shapes
 the same way, so `("a" * 40 + "!") =~ /(a*)*b\1/` raises in milliseconds
 rather than running for years.
 
+**A counted repeat is its copies.** `X{2}` is `XX` and `X{1,2}` is
+`X(?:X)?`, whatever `X` is. CRuby's Onigmo lays a larger body out as a
+counted loop that an empty iteration leaves at once, so where `X` can match
+empty CRuby's answer follows the size of `X`: `/(|a){2}b/` leaves `"a"` in the
+group against `"ab"` in both, and with an unused sixty-character alternative
+added to the group CRuby leaves `""`. `/(?:(?:|a)*?b*){1,2}b/` matches `"ab"`
+of `"abab"` here, as CRuby's own `/(?:(?:|a)*?b*)(?:(?:|a)*?b*)?b/` does,
+where CRuby matches all four. Matching it exactly would need Onigmo's
+bytecode-size threshold, which CRuby 3.2 and 4.0 already draw differently.
+
 **A POSIX bracket and a word boundary read Unicode above ASCII.**
 `[[:alpha:]]` and its ten siblings hold what CRuby's brackets hold in every
 script, and `\b` / `\B` sit beside a character of any script, both read off

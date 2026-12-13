@@ -5967,17 +5967,23 @@ void settle_object_builtin_aliases(Compiler *c) {
    name no subclass defines. (An inherited body is not copied: its super
    would start from k rather than from the class that defines it.) */
 static const char *alias_body_copy(Compiler *c, int k, int want, const char *od) {
-  int si = -1;
+  int si = -1, other = -1;
   for (int s = 1; s < c->nscopes && si < 0; s++) {
     Scope *sc = &c->scopes[s];
-    if (sc->class_id == k && !sc->is_cmethod && sc->def_node == want && sc->name &&
-        sp_streq(comp_scope_user_name(sc), od)) si = s;
+    if (sc->class_id != k || sc->is_cmethod || sc->def_node != want || !sc->name) continue;
+    if (sp_streq(comp_scope_user_name(sc), od)) si = s;
+    else if (other < 0) other = s;
   }
+  /* (od may itself be an alias, `alias to_a children; alias parts to_a`:
+     the body is then the def's own scope, under the def's name) */
+  if (si < 0) si = other;
   if (si < 0) return NULL;
-  char nm[256];
-  snprintf(nm, sizeof nm, "__inc %d %s", c->classes[k].prep_shadow_count++, od);
+  const char *un = comp_scope_user_name(&c->scopes[si]);
+  char nm[256], unb[256];
+  snprintf(unb, sizeof unb, "%s", un ? un : od);
+  snprintf(nm, sizeof nm, "__inc %d %s", c->classes[k].prep_shadow_count++, unb);
   int di = scope_clone_method(c, si, k, nm, 0, SCM_SET_REACHABLE);
-  comp_scope_set_shadow(c, di, SHADOW_INC, od);
+  comp_scope_set_shadow(c, di, SHADOW_INC, unb);
   Scope *src = &c->scopes[si], *dst = &c->scopes[di];
   dst->is_include_copy = src->is_include_copy;
   { dst->origin_module_ci = src->origin_module_ci; comp_touch_scope(dst->idx); }

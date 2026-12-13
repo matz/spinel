@@ -43068,6 +43068,26 @@ static int rbself_builtin(const char *cn) {
   return str_in(cn, B);
 }
 
+/* Does class definition def name the top-level constant it is written
+   with, so that a builtin's name there reopens the builtin: one at the top
+   level, or in Object's own bodies, or written `::Symbol`? A `class Symbol`
+   in another class's or module's body defines a class of its own
+   (`ActionDispatch::Journey::Nodes::Symbol`), whose defs and bare calls are
+   no builtin Symbol's. */
+static int rbself_top_level_def(Compiler *c, int def) {
+  const NodeTable *nt = c->nt;
+  int cp = class_def_path(nt, def);
+  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) return nt_ref(nt, cp, "parent") < 0;
+  const int *par = comp_parent_map(c);
+  for (int a = par[def]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (!nt_is_class_or_mod_kind(ak) && ak != NK_SingletonClassNode) continue;
+    const char *on = ak == NK_SingletonClassNode ? NULL : class_def_name(nt, a);
+    if (!on || !sp_streq(on, "Object")) return 0;
+  }
+  return 1;
+}
+
 /* 1 for Array, 2 for Random, else 0 (the `is_array` of rbself_walk) */
 static int rbself_kind(const char *cn) {
   static const char *const A[] = { "Array", NULL };
@@ -43235,7 +43255,7 @@ static const char *rbself_module_host_indexed(const Compiler *c, NodeTable *nt, 
       target = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
     } else if (id < n0 && stmt_cls[id] >= 0) {
       target = class_def_key(c, stmt_cls[id]);
-      if (!target) return NULL;
+      if (!target || !rbself_top_level_def(c, stmt_cls[id])) return NULL;
     }
     if (!target || !rbself_builtin(target) || (host && !sp_streq(host, target))) return NULL;
     host = target;
@@ -43677,7 +43697,7 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   int owner = lc->owner;
   if (owner < 0 || !class_def_is_class(nt, owner) || class_def_body(nt, owner) != lc->body) return 0;
   const char *cn = class_def_key(c, owner);
-  if (!cn || !rbself_builtin(cn)) return 0;
+  if (!cn || !rbself_builtin(cn) || !rbself_top_level_def(c, owner)) return 0;
   char *defs[512]; int nd = 0, n0 = nt->count, changed = 0;
   /* (the names the bodies define are kept while the table holds: the lowering asks them for each statement of
      each reopening, and most statements change nothing) */
@@ -43701,7 +43721,7 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   for (int ci = 0; ci < ncd; ci++) {
     int m2 = cds[ci];
     const char *cn2 = class_def_key(c, m2);
-    if (!cn2 || !sp_streq(cn2, cn)) continue;
+    if (!cn2 || !sp_streq(cn2, cn) || !rbself_top_level_def(c, m2)) continue;
     int b2 = class_def_body(nt, m2);
     int bn2 = 0; const int *bs2 = b2 >= 0 ? nt_arr(nt, b2, "body", &bn2) : NULL;
     for (int q = 0; q < bn2 && nd < 512; q++)
@@ -43732,7 +43752,7 @@ int desugar_builtin_reopen_self_calls(Compiler *c) {
     if (class_def_is_module(nt, m)) {
       SP_VEC_ENSURE(mods, cmods, nmods + 1, 32);
       mods[nmods++] = m;
-    } else if (class_def_is_class(nt, m)) {
+    } else if (class_def_is_class(nt, m) && rbself_top_level_def(c, m)) {
       SP_VEC_ENSURE(clss, cclss, nclss + 1, 32);
       clss[nclss++] = m;
     }

@@ -2798,6 +2798,15 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* A send by a run-time name has one answer per class and side, without
+   a call site. A null row asks only whether a class outside the table
+   could answer, including a guarded method or an attribute. */
+enum { CP_SEND_NONE, CP_SEND_METHOD, CP_SEND_ATTR, CP_SEND_SITE };
+typedef struct {
+  int kind, mi, vis, guarded, writer;
+} CplanSendRow;
+int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row);
+
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)
    extends `mod` unconditionally or has no guarded extend for `mod`, else

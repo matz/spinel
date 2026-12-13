@@ -15001,6 +15001,17 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
    returns it); 2 for group_by, whose String keys are copied as a Hash
    copies one; 0 otherwise */
 int sp_enum_with_index_copies(sp_Enumerator *e);
+/* Enumerator#with_index { } over a generator (Enumerator.new { |y| }): its
+   elements are pulled one at a time as the block asks for them, not made
+   first, and the answer is the generator's value, as CRuby's with_index
+   answers what each returns. sp_enum_with_index_streams answers 1 for such
+   an Enumerator; sp_enum_with_index_gen_pull advances the walk (`feed` is the
+   block's last value, which the generator's `y.yield` answers), answering
+   1 with the element in *out, or 0 at the end with the generator's value in
+   *ret. */
+int sp_enum_with_index_streams(sp_Enumerator *e);
+int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cursor, sp_RbVal feed,
+                            sp_RbVal *out, sp_RbVal *ret);
 /* with_index over a gsub or gsub! Enumerator: one substitution's walk (sp_poly_cold.c). e is NULL for another
    Enumerator. The with_index loop roots pat, s and out. */
 typedef struct {

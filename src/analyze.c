@@ -7662,6 +7662,17 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
      opaque enumerator element and a BOXED index: passed to anything wanting
      an Integer -- a Struct field another site builds with a literal -- the
      boxed value met an sp_int parameter and the build failed (#3939). */
+  /* str.each_char.each_with_index { } is str.each_char.with_index { } (and
+     each_line's): both give the block the piece and its index and answer
+     the String (the chars rewrite below answered the pieces) */
+  if (sp_streq(nm, "each_with_index") && (sp_streq(rn, "each_char") || sp_streq(rn, "each_line")) &&
+      nt_ref(nt, id, "block") >= 0 &&
+      nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, recv, "arguments") < 0 && !nt_safe_nav(nt, id) &&
+      !walk_rewrite_shadowed(c, rn) && !prog_defines_method_named(nt, "each_with_index") &&
+      !prog_defines_method_named(nt, "with_index")) {
+    nt_node_set_str(nt, id, "name", "with_index");
+    nm = nt_str(nt, id, "name");
+  }
   if (sp_streq(nm, "with_index") && nt_ref(nt, recv, "arguments") < 0 &&
       (is_str_each_iter(rn)) &&
       !(enum_chain_kept(c, lc, id)) &&

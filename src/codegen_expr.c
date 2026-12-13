@@ -5047,7 +5047,7 @@ static int lit_table(Compiler *c, int id, int is_hash) {
   return lt;
 }
 
-enum { LC_NONE, LC_INT, LC_FLT, LC_SYM, LC_ADDR, LC_STR_B, LC_BOXED };
+enum { LC_NONE, LC_INT, LC_FLT, LC_SYM, LC_ADDR, LC_BOXED };
 /* (a typed literal's rows are cheap calls: the loop pays only past a few hundred) */
 enum { LIT_LOOP_MIN_ROWS = 256 };
 
@@ -5067,17 +5067,9 @@ static int lit_fzl_addr(const char *t) {
 
 /* One argument of a row as a static table's row, by its emitted text (lit_leaf_row's reading) */
 static int lit_col_kind(const char *t, Buf *row) {
-  static const char sb[] = "SP_STR_B(";
   size_t tl = strlen(t);
   if (lit_leaf_row(t, row)) return LC_BOXED;
   if (lit_fzl_addr(t)) { buf_printf(row, "%s,", t); return LC_ADDR; }
-  if (tl > sizeof sb && strncmp(t, sb, sizeof sb - 1) == 0 && t[tl - 1] == ')') {
-    char *in = strndup(t + sizeof sb - 1, tl - sizeof sb);
-    int ok = lit_fzl_addr(in);
-    if (ok) buf_printf(row, "%s,", in);
-    free(in);
-    return ok ? LC_STR_B : LC_NONE;
-  }
   const char *p = t;
   int sym = strncmp(p, "((sp_sym)", 9) == 0;
   if (sym) p += 9;
@@ -5135,7 +5127,7 @@ static void lit_rows_as_loop(int t, size_t from) {
     int lc = ++g_tmp;
     for (int i = 0; i < ncol; i++) {
       emit_indent(&out, g_indent);
-      if (kind[i] == LC_ADDR || kind[i] == LC_STR_B)
+      if (kind[i] == LC_ADDR)
         buf_printf(&out, "static __typeof__(%.*s) const", (int)strcspn(rows[i].p, ","), rows[i].p);
       else buf_printf(&out, "static const %s", kind[i] == LC_INT ? "long long" : kind[i] == LC_FLT ? "double" :
                                                kind[i] == LC_SYM ? "sp_sym" : "sp_RbVal");
@@ -5144,7 +5136,7 @@ static void lit_rows_as_loop(int t, size_t from) {
     emit_indent(&out, g_indent);
     buf_printf(&out, "for (sp_int _li%d = 0; _li%d < %d; _li%d++) %s(_t%d", lc, lc, nrows, lc, fn, t);
     for (int i = 0; i < ncol; i++)
-      buf_printf(&out, kind[i] == LC_STR_B ? ", SP_STR_B(_lc%d_%d[_li%d])" : ", _lc%d_%d[_li%d]", lc, i, lc);
+      buf_printf(&out, ", _lc%d_%d[_li%d]", lc, i, lc);
     buf_puts(&out, ");\n");
     g_pre->len = from; g_pre->p[from] = 0;
     buf_puts(g_pre, out.p);
@@ -6129,8 +6121,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
        made a handle too (a literal's is its site's). So is a left typed as
        the handle, and a chain whose value is (`[(s || nil)]` of a String
        parameter s): an arm left as it was, nil's `(0, NULL)` or a literal's
-       bytes, made the chain a void * that SP_STR_B read the handle through
-       as bytes. */
+       bytes, made the chain a void * that sp_strbuf_read read the handle
+       through as bytes. */
     int lhandle = (lt == TY_STRING && repr_of(c, left).strbuf_src == RS_HANDLE);
     /* An unresolved left emits a poly fallback. One that diverges -- a bare
        name nothing defines raises NameError -- makes the whole chain diverge:

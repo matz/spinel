@@ -2524,7 +2524,7 @@ void emit_expr_as_value_of(Compiler *c, int node, int owner, Buf *b) {
 
 /* Call or super `id` as `emit` renders it. One-String mode: a call to a
    method that answers no value is a `void` C call, which the String faces
-   (SP_STR_B, sp_strface_h_bytes) cannot take; it raises before anything reads it,
+   (sp_strbuf_read, sp_strface_h_bytes) cannot take; it raises before anything reads it,
    so it reads as nil's String. (A call typed some other kind -- an
    Integer's oint, a box, an Array -- answers its own nil of that kind
    already.) */

@@ -10150,7 +10150,7 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   /* a value with no C slot of its own (nil) is held boxed */
   if (!boxed && (ty_is_nil_void_or_unknown(ty))) { boxed = 1; ty = TY_POLY; }
   /* One representation: a String is held as its handle (emit_strbuf_handle_of)
-     and read where it is used (SP_STR_B); a handle so held stays alive and
+     and read where it is used (sp_strbuf_read); a handle so held stays alive and
      keeps its identity, and a head-held handle temp is reused without a
      second hold or re-evaluation. */
   if (!boxed && ty_is_string(ty)) {

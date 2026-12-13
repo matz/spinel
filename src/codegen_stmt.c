@@ -646,7 +646,9 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
           if (ms->blk_param && ms->blk_param[0] && !ms->yields) buf_puts(&cb, ", NULL");
           buf_puts(&cb, ")");
           if (method_is_void(ms)) buf_printf(&md_expr, "(%s, \"\")", cb.p);
-          else if (repr_method_ret_ty(ms) == TY_STRING) buf_printf(&md_expr, "SP_STR_B(%s)", cb.p);
+          /* (a String the method answers as its handle is read as its bytes) */
+          else if (repr_method_ret_ty(ms) == TY_STRING)
+            buf_printf(&md_expr, repr_method_ret_is_handle(ms) ? "sp_strbuf_read(%s)" : "%s", cb.p);
           else {
             buf_puts(&md_expr, "sp_poly_to_s(");
             emit_boxed_ret_call(c, ms, cb.p, &md_expr);
@@ -674,7 +676,9 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
           if (ns->blk_param && ns->blk_param[0] && !ns->yields) buf_puts(&cb, ", NULL");
           buf_puts(&cb, ")");
           if (method_is_void(ns)) buf_printf(&nil_expr, "(%s, \"\")", cb.p);
-          else if (repr_method_ret_ty(ns) == TY_STRING) buf_printf(&nil_expr, "SP_STR_B(%s)", cb.p);
+          /* (a String the method answers as its handle is read as its bytes) */
+          else if (repr_method_ret_ty(ns) == TY_STRING)
+            buf_printf(&nil_expr, repr_method_ret_is_handle(ns) ? "sp_strbuf_read(%s)" : "%s", cb.p);
           else {
             buf_puts(&nil_expr, "sp_poly_to_s(");
             emit_boxed_ret_call(c, ns, cb.p, &nil_expr);
@@ -11444,7 +11448,7 @@ static int hc_in_splice_or_expr(void) { return g_expr_depth > 0 || g_block_id >=
    dropped: a loop that cached nothing is emitted as it always was). The
    refresh is _SP_HCR<id>(), defined around the loop. A region opened inside
    an expression or in a spliced body (inl) may sit in a macro's argument
-   (`SP_STR_B(({ ... }))`, an Enumerable method of enumerable.rb
+   (`sp_strbuf_read(({ ... }))`, an Enumerable method of enumerable.rb
    interpolated), where no directive is seen: its refresh is written out at
    each place instead. A push's mark (hc_after_stmt) becomes a statement
    that reloads the entries of its receiver's kind whose array is that

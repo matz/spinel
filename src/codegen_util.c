@@ -2360,7 +2360,7 @@ void emit_held_boxed_text(Compiler *c, TyKind held, const char *text, Buf *b) {
 /* Value node into an element of typed Array kind rt, as its slot converts
    or refuses it (emit_coerce), the face aside: where the element is held as
    the handle, a String of either face, which that slot takes as it is
-   (CF_FIT, its text under SP_STR_B), is written as it is, for
+   (CF_FIT, its text under sp_strbuf_read), is written as it is, for
    emit_typed_elem_hold to take its handle. An element another String
    container answers (one_str_elem_call) is written as the handle that
    container holds (strh_elem_handle_text), the element as it is held
@@ -3314,7 +3314,7 @@ void typed_elem_getf(char *out, size_t n, TyKind rt, const char *k, const char *
    keeps? The handle element emitters then render v as the call it is. */
 /* g_one_elem_raw lives in g_cg.arm (codegen_internal.h) */
 /* One representation: the temps held by face (__auto_type, a handle or
-   bytes), which view_bind reads through SP_STR_B wherever the node held is
+   bytes), which view_bind reads through sp_strbuf_read wherever the node held is
    bound to one: the binder writes `_t<n>` and the consumer takes bytes.
    Keyed on the temp and the node: a temp's number is reused (a declined
    rendering resets g_tmp, each function counts from its own start), and

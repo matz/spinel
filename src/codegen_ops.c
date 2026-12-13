@@ -43,7 +43,7 @@ static char *op_recv_text(Compiler *c, const BopCtx *x) {
           (BOPX_BOXED_USE, op_row_boxed). The
           kind is the row's result, or the call's type when the row has none.
           For a String Array's element, the handle $O names: the bytes of
-          it (SP_STR_B) unless the call is the raw read (typed_elem_read_raw)
+          it (sp_strbuf_read) unless the call is the raw read (typed_elem_read_raw)
      $h   the receiver held across the arguments (hold_recv_open, rooted
           in a temp of its C type): the hold opens before anything else is
           emitted or any temp is taken, and closes after the row's text

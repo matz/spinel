@@ -356,7 +356,7 @@ int strh_elem_slot(Compiler *c, int v);
 #define ONE_SA_BOXO ("SP_SEBOX(")
 #define ONE_SA_GE ("_e")
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
-void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
+void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
@@ -1732,12 +1732,12 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
 void emit_value_identity(Compiler *c, int recv, int arg, Buf *b);
 /* The hold of String `node` that a slot or a container keeps, as its
    handle: `sp_String *_t<t> = <handle>;` and, when `root`, its
-   root, into b. The bytes are taken where the hold is read (SP_STR_B), so
+   root, into b. The bytes are taken where the hold is read (sp_strbuf_read), so
    an operand that runs between the hold and the read and changes the
    String in place is seen, and one that rebinds the slot is not. */
 void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b);
 /* hold_string_handle_decl of `node` into a new rooted temp, then bound:
-   its handle reads are the temp and its value reads SP_STR_B of it. The
+   its handle reads are the temp and its value reads sp_strbuf_read of it. The
    binding's mark, for view_unbind; -1, writing nothing, when the override
    table is full. */
 int hold_string_handle(Compiler *c, int node, Buf *b);
@@ -3304,7 +3304,7 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    (or a conversion of it) before any read of the binding: the slot records
    ARGOV_RAN. view_bind_temp_o is view_bind_o's form, and
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
-   temp (SP_STR_B, sp_unbox_class). */
+   temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
 /* A materialized receiver. Close both binding and type with view_unwind. */
 int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);

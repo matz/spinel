@@ -25790,7 +25790,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   buf_puts(b, "({ ");
   /* the operands in their order, a String among them held as its handle
      (one representation: either face's text gives it), and read where it
-     is used, SP_STR_B: it stays alive and keeps its identity, and its bytes
+     is used, sp_strbuf_read: it stays alive and keeps its identity, and its bytes
      are taken in the call, after every operand ran */
   for (int i = 0; i < nb; i++) {
     if (copy[i]) {

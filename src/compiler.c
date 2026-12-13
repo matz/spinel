@@ -6010,11 +6010,12 @@ int comp_method_overridden(Compiler *c, int cid, const char *name, int cmeth) {
 /* ---- Descendants of a class ----
    Five passes ask "which classes descend from X" by walking every class's
    parent chain, for every call node they visit, every fixpoint round:
-   (call nodes x classes x chain depth). Parent links are set while classes
-   are collected and never after, so the answer is fixed for the whole of
-   inference; it is computed once per class -- every proper descendant, in
-   ascending order, the order the loops it replaces visited them in -- and
-   rebuilt only when the class count changes. */
+   (call nodes x classes x chain depth). Parent links are set once, by
+   resolve_parents, and never after, so the answer is fixed from there on;
+   it is computed once per class -- every proper descendant, in ascending
+   order, the order the loops it replaces visited them in -- and rebuilt
+   when the class count changes, and once when resolve_parents has linked
+   the parents (comp_descendants_reset). */
 static int **desc_lists; static int *desc_counts; static int desc_nclasses = -1;
 /* (each class's subclasses by its parent link, made with the lists: a
    list is the walk down them, sorted, where it read every class's chain) */

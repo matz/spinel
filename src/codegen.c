@@ -18999,8 +18999,9 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
       for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
       if (cls->nmembers == 0) buf_puts(&ml, "\"\"");
       if (kwh >= 0) {
-        buf_printf(b, " (void)sp_kw_splat_check(_t%d.tag != SP_TAG_NIL ? _t%d : sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
-                      "(const char *const[]){%s}, %d, NULL, 1);", th, th, ml.p, cls->nmembers);
+        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 1); "
+                      "else (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
+                      "(const char *const[]){%s}, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
       } else if (cls->nmembers > 0) {
         buf_printf(b, " (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
                       "(const char *const[]){%s}, %d, NULL, 1);", ml.p, cls->nmembers);

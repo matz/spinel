@@ -2138,11 +2138,17 @@ void compute_reachable(Compiler *c, int typed) {
      define_method of it in the program) implicitly; format, sprintf, printf
      and a String's % keep that conversion and its bridge. */
   {
-    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0;
+    int has_kint = 0, has_kflt = 0, has_hmerge = 0, has_kcap = 0, has_tryconv = 0, has_krat = 0, has_kcpx = 0, has_dkey = 0;
     NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
       const char *nm = nt_str(c->nt, id, "name");
       if (!nm) continue;
       has_kcap |= new_call_passes_capacity(c->nt, id);
+      /* a Data's keyword key may be an object that converts through its #to_str (rb_check_id) */
+      if (sp_streq(nm, "define")) {
+        int dr = nt_ref(c->nt, id, "receiver");
+        const char *dn = dr >= 0 ? key_name(c, dr) : NULL;
+        if (dn && sp_streq(dn, "Data")) has_dkey = 1;
+      }
       if (sp_streq(nm, "Integer")) has_kint = 1;
       else if (sp_streq(nm, "Rational") && nt_ref(c->nt, id, "receiver") < 0) has_krat = 1;
       else if (sp_streq(nm, "Float") ||
@@ -2206,6 +2212,7 @@ void compute_reachable(Compiler *c, int typed) {
     /* Kernel#Complex converts a lone program object through its #to_c (row 9) */
     c->uses_c_conv = has_kcpx && has_to_c;
     if (has_kint) { MARK_NAME("to_int"); MARK_NAME("to_str"); MARK_NAME("to_i"); }
+    if (has_dkey) MARK_NAME("to_str");
     if (has_kcap) MARK_NAME("to_int");
     if (has_kflt || has_unum) MARK_NAME("to_f");
     if (c->uses_kw_to_hash) MARK_NAME("to_hash");
@@ -2213,7 +2220,7 @@ void compute_reachable(Compiler *c, int typed) {
     if (c->uses_re_conv) MARK_NAME("to_regexp");
     if (c->uses_rat_conv) { MARK_NAME("to_r"); MARK_NAME("to_int"); }
     if (c->uses_c_conv) MARK_NAME("to_c");
-    if (has_kint || has_kcap || has_kflt || has_unum || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
+    if (has_kint || has_kcap || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
         c->uses_rat_conv || c->uses_c_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }

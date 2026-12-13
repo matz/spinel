@@ -7401,6 +7401,41 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       buf_puts(b, "sp_kernel_rational1_obj_v("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)");
       return 1;
     }
+    /* One that is no number and that none of the program's own #to_r or
+       #to_int reaches (an_rational_operand_conv_free): as in a program
+       with none, the TypeError, or a String subclass's text parsed, where
+       it read as its address. With exception: false a TypeError is nil, as
+       is a text that does not parse. */
+    if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && an_rational_conv_maybe(c) &&
+        an_rational_operand_conv_free(c, repr_as_ty(c, argv[0]))) {
+      /* (a String's text strictly, as Rational(String) reads it) */
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+      if (soft_convert_r)
+        buf_printf(b, "sp_poly_no_rational(_t%d) ? sp_box_nil() : ({ sp_convert_soft = 1; sp_convert_failed = 0; ", tv);
+      buf_printf(b, "sp_Rational _r%d = sp_rbval_is_string(_t%d) ? sp_str_to_r_strict(sp_rbval_string_bytes(_t%d) ? "
+                    "sp_rbval_string_bytes(_t%d) : \"\") : sp_poly_kernel_rational1(_t%d); ", tv, tv, tv, tv, tv);
+      if (soft_convert_r)
+        buf_printf(b, "sp_convert_soft = 0; sp_convert_failed ? sp_box_nil() : sp_box_rational(_r%d); }); })", tv);
+      else
+        buf_printf(b, "_r%d; })", tv);
+      return 1;
+    }
+    /* One that is no number, which a #to_r or #to_int (or method_missing)
+       of the program's may answer, but which is boxed as a builtin -- a
+       reopened builtin's value, or an Array or Hash subclass's object: the
+       conversion bridge has no row for its class, and it read as its
+       address. Refused. */
+    if (argc == 1 && repr_of(c, argv[0]).kind != RK_BOXED && an_rational_conv_maybe(c) &&
+        !rat_program_obj(c, argv[0])) {
+      TyKind t0 = repr_as_ty(c, argv[0]);
+      if (!ty_is_untyped(t0) && !ty_is_nil_or_void(t0) && !ty_is_numeric(t0) && t0 != TY_STRING &&
+          t0 != TY_RATIONAL && t0 != TY_COMPLEX && t0 != TY_TIME && !repr_of(c, argv[0]).big)
+        unsupported_feature(c, argv[0], "Kernel#Rational of a builtin's value or a builtin subclass's object that "
+                                        "the program's #to_r, #to_int or method_missing may answer: the conversion "
+                                        "has no call of it");
+    }
     if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);
       if (repr_of(c, argv[0]).kind == RK_BOXED ||

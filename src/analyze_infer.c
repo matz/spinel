@@ -11476,6 +11476,47 @@ int an_rational_operand_own_conv(Compiler *c, TyKind t) {
   return ty_is_object(t) && c->classes[ty_object_class(t)].ary_root <= 0;
 }
 
+/* Could a #to_r, #to_int or method_missing the program gives class `o`
+   answer for an operand of class `cid` (-1: a builtin's value)? One of a
+   module, a reopened builtin or the top level may be any value's; a plain
+   class's only its own instances' and its descendants'. */
+static int rat_conv_owner_reaches(Compiler *c, int o, int cid) {
+  if (o < 0 || o >= c->nclasses) return 1;
+  if (comp_class_is_module(c, &c->classes[o])) return 1;
+  if (!comp_class_in_namespace(c, o) && is_builtin_reopen(c->classes[o].name)) return 1;
+  return cid >= 0 && is_descendant(c, cid, o);
+}
+
+/* A Kernel#Rational operand that is no number, in a program that defines a
+   #to_r or #to_int (an_rational_conv_maybe) which cannot reach it: an Array,
+   a Hash, a Symbol, true, or an object of an Array, Hash, String or Time
+   subclass, boxed as its builtin (arysub_box_id). It converts as it does in
+   a program with none of them: a String's text parsed (whatever #to_r its
+   subclass has, as CRuby reads a String first), a Time through Time#to_r,
+   any other the TypeError. */
+int an_rational_operand_conv_free(Compiler *c, TyKind t) {
+  if (ty_is_untyped(t) || ty_is_nil_or_void(t) || ty_is_numeric(t) || t == TY_STRING || t == TY_RATIONAL ||
+      t == TY_COMPLEX || t == TY_TIME)
+    return 0;
+  int cid = -1;
+  if (ty_is_object(t)) {
+    cid = ty_object_class(t);
+    if (cid < 0 || cid >= c->nclasses || c->classes[cid].ary_root <= 0) return 0;
+    if (comp_ary_is_str(c, cid)) cid = -1;   /* read as its String */
+  }
+  static const char *const conv[] = { "to_r", "to_int", "method_missing", NULL };
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->is_cmethod || !str_in(sc->name, conv)) continue;
+    if (rat_conv_owner_reaches(c, sc->class_id, cid)) return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int r = 0; r < c->classes[k].nreaders; r++)
+      if (c->classes[k].readers[r] && str_in(c->classes[k].readers[r], conv) && rat_conv_owner_reaches(c, k, cid))
+        return 0;
+  return 1;
+}
+
 /* A Kernel#Rational operand of a type that is no number Rational takes: not
    a number, a String, nil or a Time (Time#to_r), such as a Symbol, an Array,
    a Range, true or one of the program's objects, while the program cannot
@@ -11500,6 +11541,7 @@ static int conv_arg_can_answer_nil(Compiler *c, const NodeTable *nt, const char 
   if (nt_kind(nt, argv[1]) != NK_KeywordHashNode) return 0;
   if (a0 == TY_NIL || a0 == TY_POLY) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_own_conv(c, a0)) return 1;
+  if (sp_streq(name, "Rational") && an_rational_conv_maybe(c) && an_rational_operand_conv_free(c, a0)) return 1;
   if ((a0 == TY_BOOL || an_complex_operand_no_number(c, a0) || an_complex_operand_object(c, a0)) &&
       sp_streq(name, "Complex")) return 1;
   if (sp_streq(name, "Rational") && an_rational_operand_no_number(c, a0)) return 1;

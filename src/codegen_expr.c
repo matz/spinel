@@ -1793,8 +1793,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      boxed ivar into an sp_int when the def writer had no other call site to
      type its parameter (#4827); the arms below convert to `want`. */
   if (rmi < 0) {
-    char rivn[300]; snprintf(rivn, sizeof rivn, "@%s", attr);
-    int riv = comp_ivar_index(&c->classes[cid], rivn);
+    int riv = comp_attr_ivar_index(&c->classes[cid], attr);
     TyKind ivt = riv >= 0 ? c->classes[cid].ivar_types[riv] : TY_UNKNOWN;
     if (!ty_is_nil_void_or_unknown(ivt)) { rdt = ivt; rdt_h = repr_ivar_is_handle(ivt); }
     if (riv >= 0 && rdt == ivt && oint_kind(ivt) && ivar_has_nilbit(c, cid, riv)) rnb = riv;
@@ -1955,8 +1954,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     /* the writer is the ivar's store: a boxed field takes the value boxed,
        as a plain attr write does (a reader written out over an
        `attr_accessor`'s writer, `meth.name ||= "unknown"`) */
-    char wivn[300]; snprintf(wivn, sizeof wivn, "@%s", attr);
-    int wiv = comp_ivar_index(&c->classes[cid], wivn);
+    int wiv = comp_attr_ivar_index(&c->classes[cid], attr);
     TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
     int wivt_h = wiv >= 0 && repr_ivar_is_handle(wivt);
     buf_printf(b, "((sp_%s *)_t%d)->iv_%s = ", c->classes[cid].c_name, tr, iv_c(attr));
@@ -1967,11 +1965,10 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   }
   buf_puts(b, "); ");
   if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
-    char ivn[300], obj[64], mk[400];
-    snprintf(ivn, sizeof ivn, "@%s", attr);
+    char obj[64], mk[400];
+    int iv = comp_attr_ivar_index(&c->classes[cid], attr);
     snprintf(obj, sizeof obj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);
-    const char *m = comp_ivar_index(&c->classes[cid], ivn) >= 0
-                      ? ivar_set_mark(c, cid, ivn, obj, "->", mk, sizeof mk) : NULL;
+    const char *m = iv >= 0 ? ivar_set_mark(c, cid, c->classes[cid].ivars[iv], obj, "->", mk, sizeof mk) : NULL;
     if (m) buf_printf(b, "%s ", m);
   }
   { char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
@@ -7984,8 +7981,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
     if (recv >= 0 && attr && ty_is_object(rt)) {
       int class_id = ty_object_class(rt);
-      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
-      int iidx = comp_ivar_index(&c->classes[class_id], ivn);
+      int iidx = comp_attr_ivar_index(&c->classes[class_id], attr);
       TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
       int tr = ++g_tmp;
       buf_puts(b, "({ ");
@@ -7996,7 +7992,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
       char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
       char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-      const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, ivn, tn, "->", mk, sizeof mk) : NULL;
+      const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
       /* a field with a nil bit read as the node's oint (node_is_oint):
          after the write, nil exactly when the bit says so (`&&=` over nil) */
       int ao = oint_kind(ivt) && iidx >= 0 && ivar_has_nilbit(c, class_id, iidx) && repr_opt_producer(c, id);

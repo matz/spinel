@@ -7525,7 +7525,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
     if (ty_is_object(rrt)) {
       int cid = ty_object_class(rrt);
-      CplanClassSwitch plan = cplan_class_switch(c, id, cid, name);
+      CplanClassSwitch plan = cplan_class_switch(c, id, robj, cid, name);
       if (plan.n && !plan.yields) {
         int defmi = plan.arms[0].mi;
         TyKind cret = (TyKind)c->scopes[defmi].ret;

@@ -15083,8 +15083,11 @@ int cplan_class_value_possible(Compiler *c, int k) {
   }
   return 0;
 }
-CplanClassSwitch cplan_class_switch(Compiler *c, int id, int cid, const char *name) {
+CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const char *name) {
   CplanClassSwitch p = {0};
+  /* nil.class is NilClass, outside this hierarchy. Leave a nullable
+     receiver to class-value dispatch, including its missing-method arm. */
+  if (nil_fact_node(c, obj)) return p;
   if (cid < 0 || cid >= c->nclasses || !name) return p;
   int base = call_target(c, id, cid, name, CT_CMETHOD, NULL);
   if (base < 0) return p;

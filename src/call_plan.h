@@ -1446,7 +1446,7 @@ typedef struct CplanClassSwitch {
   struct { int cls, mi; } *arms;
   int n, multiple, yields, wants_block;
 } CplanClassSwitch;
-CplanClassSwitch cplan_class_switch(Compiler *c, int id, int cid, const char *name);
+CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const char *name);
 
 /* Exception class methods selected by runtime class name. The direct
    String reader needs every answer to be a String. The caller frees the

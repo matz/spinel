@@ -384,7 +384,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       TyKind xt = x >= 0 ? comp_ntype(c, x) : TY_UNKNOWN;
       if (nullable_int_value(c, node)) return 1;
       if (ty_is_object(xt)) {
-        CplanClassSwitch p = cplan_class_switch(c, node, ty_object_class(xt), nm);
+        CplanClassSwitch p = cplan_class_switch(c, node, x, ty_object_class(xt), nm);
         if (p.n) {
           int any;
           repr_class_switch_ret(c, &p, &any);

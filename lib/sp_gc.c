@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <time.h>
 #include "sp_gc.h"
+#include "sp_alloc.h"  /* sp_str_hash_word_store (retirement publication) */
 #include <signal.h>
 #include <unistd.h>
 #include "sp_marshal.h"   /* sp_marshal_vt -- the instance lives here (always linked) */
@@ -1529,8 +1530,12 @@ static sp_fd_retired_t sp_fd_retired[1];
 static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
 void sp_fd_retire(char *base) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
-  fh->hash = 0;
+  sp_str_hash_word_store(fh, 0);
+#ifdef SP_THREADS
+  SP_ATOMIC_STORE(&base[sizeof(sp_str_hdr)], (char)0xf9, __ATOMIC_RELEASE);
+#else
   base[sizeof(sp_str_hdr)] = (char)0xf9;
+#endif
 #ifndef SP_GC_NONE   /* (--gc=none: no sweep frees it, so no list holds it; #10699) */
   sp_fd_retired_t *r = SP_FD_RETIRED_MINE;
   if (r->n == r->cap) {

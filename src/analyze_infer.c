@@ -566,6 +566,33 @@ static TyKind io_builtin_answer(Compiler *c, int id) {
   return result;
 }
 
+/* A Method pattern is a call of ===. Its receiver determines the target
+   and result, while its argument is the subject temp of the active arm.
+   Boxed patterns already have a dynamic Method arm. */
+static void prepare_when_methods(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_WhenNode, w) {
+    int n = 0;
+    const int *conds = nt_arr(nt, w, "conditions", &n);
+    for (int i = 0; i < n; i++) {
+      int cond = conds[i];
+      if (comp_ntype_settled(c, cond) != TY_METHOD) continue;
+      if (nt_int(nt, cond, "when_method_call", 0)) continue;
+      int base = nt->count;
+      int arg = ast_lvar_read(nt, "__spinel_when_subject");
+      int call = ast_call_args(nt, cond, "===", &arg, 1);
+      comp_stamp_scope_from(c, base, cond);
+      comp_set_ntype(c, arg, TY_POLY);
+      CallPlan mp = cplan_method_call(c, call);
+      TyKind rt = mp.method_call && mp.mi >= 0 && mp.dispatch != CP_SWITCH ? (TyKind)c->scopes[mp.mi].ret : TY_POLY;
+      if (ty_is_unknown_or_void(rt)) rt = TY_POLY;
+      comp_set_ntype(c, call, rt);
+      comp_set_nilnarrow(c, call, rt);
+      nt_node_set_int(nt, cond, "when_method_call", call + 1);
+    }
+  }
+}
+
 /* A source-site spread keeps the call's original identity, scope
    and visibility. Its parameters are the boxed elements of the list. */
 BuiltinSpread an_spread_operands(Compiler *c, int id) {
@@ -619,12 +646,42 @@ static void spread_arm_facts(Compiler *c) {
   }
 }
 
+/* A send to a variadic Kernel function (puts, print, p) can fall
+   through the program's arms with the entire list. Prepare its bare
+   builtin form before sealing, as for the fixed-count spread entries. */
+static void prepare_kernel_spread(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return;
+  int argc, lo, hi;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, av[0]) != NK_SplatNode) return;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || !kernel_private_method(name) ||
+      !(builtin_kernel_fn_span(name, 0, &lo, &hi) || builtin_name_arity_span(name, 0, &lo, &hi)) || hi >= 0 ||
+      (nt_ref(nt, id, "block") >= 0 && !builtin_read_ignores_block(name))) return;
+
+  int base = nt->count;
+  int lv = ast_lvar_read(nt, "__spinel_splat_list");
+  int sp = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, sp, "expression", lv);
+  int call = ast_call_args(nt, -1, name, &sp, 1);
+  nt_node_set_int(nt, call, "kernel_recv", 1);
+  nt_node_set_int(nt, call, "line", nt_int(nt, id, "line", 0));
+  nt_mark_builtin_call(nt, call);
+  comp_stamp_scope_from(c, base, id);
+  comp_set_ntype(c, lv, TY_POLY_ARRAY);
+  comp_set_ntype(c, sp, TY_POLY_ARRAY);
+  comp_set_ntype(c, call, TY_POLY);
+  nt_node_set_int(nt, id, "kernel_spread", call + 1);
+}
+
 /* Materialize only the bounded counts a generic splat entry can
    render. The arguments are the entry's own parameters, independent
    of the original splat and of the source method's local variables. */
 void an_prepare_builtin_entries(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    prepare_kernel_spread(c, id);
     if (!an_bi_generic_splat(c, id)) { prepare_spread(c, id); continue; }
     const char *name = nt_str(nt, id, "name");
     if (cplan_bind_builtin_entry(c, id, name)) continue;
@@ -655,6 +712,7 @@ void an_prepare_builtin_entries(Compiler *c) {
     }
     cplan_record_builtin_entry(c, id, name, entry);
   }
+  prepare_when_methods(c);
 }
 
 /* Both the call plan (the settled receiver) and inference (its
@@ -6122,6 +6180,13 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           if (bnt != TY_UNKNOWN) et = (et == TY_UNKNOWN) ? bnt : ty_unify(et, bnt);
           { *out = et != TY_UNKNOWN ? ty_array_of(et) : TY_POLY_ARRAY; return 1; }
         }
+        /* flat_map takes each block value in one level flat, of any kind:
+           the general Array, which the boxed walk builds (codegen_fold's
+           boxed map path). Not where a class of the program defines or reads the
+           name: its dispatch answers */
+        if (blk >= 0 && (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) &&
+            !an_user_defines_or_reads(c, name))
+          { *out = TY_POLY_ARRAY; return 1; }
       }
       return infer_poly_user_dispatch(c, id, nt, name, recv, argc, argv, out);
     }
@@ -11696,7 +11761,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* the redirect recorded that this call yields its original receiver (#2981) */
   {
     int sr = nt_int(c->nt, id, "enum_self_result", -1);
-    if (sr >= 0) return infer_type(c, sr);
+    if (sr >= 0) return !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : infer_type(c, sr);
   }
   const NodeTable *nt = c->nt;
   /* `singleton_class.define_method(name) { ... }` answers the Symbol it defines (a run-time name's goes into the

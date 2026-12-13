@@ -86,7 +86,7 @@ static int dt_class_ok(Compiler *c, int k, int side) {
 
 /* May a definition in class or module k (on side) be one the table holds?
    A module's instance method is: the classes that include it say whether
-   they can hold it, each asked on its own (dt_answers_at_all). */
+   they can hold it, each asked on its own (cplan_send_row). */
 static int dt_def_ok(Compiler *c, int k, int side) {
   ClassInfo *ci = &c->classes[k];
   if (side == 0 && comp_class_is_module(c, ci))
@@ -105,20 +105,6 @@ static int dt_builtin_name(Compiler *c, const char *n) {
   for (int i = 0; kernel_private_method_at(i); i++) if (sp_streq(kernel_private_method_at(i), n)) return 1;
   for (int i = 0; i < c->n_native_methods; i++) if (sp_streq(c->native_methods[i].name, n)) return 1;
   return 0;
-}
-
-/* A setter's name, `x=`: its attribute's base into base. */
-static int dt_setter(const char *n, char *base, size_t cap) {
-  size_t l = strlen(n);
-  if (l < 2 || l >= cap || n[l - 1] != '=') return 0;
-  if (!(n[0] == '_' || (n[0] >= 'a' && n[0] <= 'z') || (n[0] >= 'A' && n[0] <= 'Z') || (unsigned char)n[0] >= 0x80)) return 0;
-  for (size_t i = 0; i + 1 < l; i++) {
-    unsigned char ch = (unsigned char)n[i];
-    if (!(ch == '_' || ch >= 0x80 || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))) return 0;
-  }
-  memcpy(base, n, l - 1);
-  base[l - 1] = 0;
-  return 1;
 }
 
 static int dt_program_ok(Compiler *c);
@@ -179,59 +165,24 @@ static DtAns dt_answer(Compiler *c, int k, const char *n, int side) {
   DtAns a;
   memset(&a, 0, sizeof a);
   a.mi = -1;
-  MethodLookup ml = { .def_class = -1 };
-  char base[256];
-  int w = side == 0 && dt_setter(n, base, sizeof base);
-  /* (the dispatcher's row for every class and name the sends may reach: no call's question) */
-  mtab_enter(c);
-  int mi, at = -1, vis, guarded = 0, undef = 0;
-  CplanCells cs;
-  if (side == 0) {
-    mi = call_target(c, -1, k, n, CT_CAPTURE | CT_NOFACE, &ml);
-    /* an attribute nearer than the def answers (a def of the same class wins the tie) */
-    MethodLookup ma = { .def_class = -1 };
-    (void)call_target(c, -1, k, w ? base : n, CT_ATTR | (w ? CT_WRITER : 0), &ma);
-    if (ma.kind == ML_ATTR && ma.def_class >= 0 &&
-        (mi < 0 || (ma.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, ma.def_class, ml.def_class)))) {
-      ml = ma;
-      mi = -1;
-    }
-    vis = cplan_method_vis(c, -1, k, n, 0, &at);
-    guarded = cplan_guarded_presence(c, k, n, 0, &cs);
-    undef = cplan_undefined(c, k, 0, n);
-  }
-  else {
-    mi = call_target(c, -1, k, n, CT_CMETHOD | CT_CAPTURE, &ml);
-    vis = cplan_method_vis(c, -1, k, n, CPV_CMETHOD, &at);
-  }
-  mtab_leave(c);
-  /* (a remove_method on the chain takes the method away where it has run:
-     the record answers that at a call's point, which a table has none of) */
-  for (int j = k; side == 0 && j >= 0; j = c->classes[j].parent) {
-    const ClassInfo *ji = &c->classes[j];
-    for (int r = 0; r < ji->nremoves; r++)
-      if (sp_streq(ji->removes[r], n)) { a.kind = DT_SITE; return a; }
-  }
-  int bit = core_bit_of_vis(vis);
+  CplanSendRow row;
+  cplan_send_row(c, k, n, side, &row);
+  int bit = core_bit_of_vis(row.vis);
   a.vis = (unsigned char)(bit > 0 ? bit : 1);
-  a.guarded = (unsigned char)guarded;
-  if (undef && !guarded) return a;
-  if (ml.kind == ML_ATTR) {
+  a.guarded = (unsigned char)row.guarded;
+  if (row.kind == CP_SEND_NONE) return a;
+  if (row.kind == CP_SEND_SITE) { a.kind = DT_SITE; return a; }
+  if (row.kind == CP_SEND_ATTR) {
     ClassInfo *ki = &c->classes[k];
-    /* (a Struct's or Data's member is the layout's, not an ivar the thunk reads by
-       name; a class no reached code makes an instance of has no layout written) */
+    /* A Struct or Data member has no ivar thunk. A class with no
+       instances has no emitted layout. */
     if (side || ki->is_struct || ki->is_data || ki->no_instance) { a.kind = DT_SITE; return a; }
     a.kind = DT_ATTR;
-    a.w = (unsigned char)w;
-    a.amin = a.amax = (short)w;
+    a.w = (unsigned char)row.writer;
+    a.amin = a.amax = (short)row.writer;
     return a;
   }
-  if (mi < 0) {
-    if (guarded || (ml.kind != ML_NONE && ml.kind != ML_TABLE)) a.kind = DT_SITE;
-    return a;
-  }
-  if (ml.kind != ML_METHOD && ml.kind != ML_ENTRY && ml.kind != ML_TABLE) { a.kind = DT_SITE; return a; }
-  int fmi = cplan_arm_fn(c, mi);
+  int fmi = row.mi;
   int amin = 0, amax = 0;
   /* (a method no reached code calls has no function: a send the analysis
      lets reach it keeps its case, whose default raised for it) */
@@ -243,22 +194,6 @@ static DtAns dt_answer(Compiler *c, int k, const char *n, int side) {
   a.amin = (short)amin;
   a.amax = (short)amax;
   return a;
-}
-
-/* ...and only whether a class the table cannot hold answers name n there
-   (any answer needs the site) */
-static int dt_answers_at_all(Compiler *c, int k, const char *n, int side) {
-  MethodLookup ml = { .def_class = -1 };
-  char base[256];
-  int w = side == 0 && dt_setter(n, base, sizeof base);
-  mtab_enter(c);   /* (the dispatcher's survey of the classes it leaves to the sites: no call's question) */
-  int mi = side ? call_target(c, -1, k, n, CT_CMETHOD | CT_CAPTURE, &ml)
-             : call_target(c, -1, k, n, CT_CAPTURE | CT_NOFACE, &ml);
-  MethodLookup ma = { .def_class = -1 };
-  if (side == 0) (void)call_target(c, -1, k, w ? base : n, CT_ATTR | (w ? CT_WRITER : 0), &ma);
-  int guarded = side == 0 && cplan_guarded_presence(c, k, n, 0, NULL);
-  mtab_leave(c);
-  return mi >= 0 || ml.kind == ML_ATTR || ma.kind == ML_ATTR || guarded;
 }
 
 /* Do class k's and its superclass's answers say the same (no row)? */
@@ -306,11 +241,18 @@ static void dt_build(Compiler *c) {
   for (int k = 0; k < ncls; k++) {
     ClassInfo *ki = &c->classes[k];
     int ok = dt_def_ok(c, k, 0), okc = dt_def_ok(c, k, 1);
-    char wn[300];
     for (int i = 0; i < ki->nreaders; i++) DT_MARK(ki->readers[i], ok);
-    for (int i = 0; i < ki->nwriters; i++) { snprintf(wn, sizeof wn, "%s=", ki->writers[i]); DT_MARK(wn, ok); }
+    for (int i = 0; i < ki->nwriters; i++) {
+      char *wn = setter_name_of(ki->writers[i]);
+      DT_MARK(wn, ok);
+      free(wn);
+    }
     for (int i = 0; i < ki->nsg_readers; i++) DT_MARK(ki->sg_readers[i], okc);
-    for (int i = 0; i < ki->nsg_writers; i++) { snprintf(wn, sizeof wn, "%s=", ki->sg_writers[i]); DT_MARK(wn, okc); }
+    for (int i = 0; i < ki->nsg_writers; i++) {
+      char *wn = setter_name_of(ki->sg_writers[i]);
+      DT_MARK(wn, okc);
+      free(wn);
+    }
     for (int i = 0; i < ki->naliases; i++) DT_MARK(ki->alias_new[i], ki->alias_sg && ki->alias_sg[i] ? okc : ok);
   }
 #undef DT_MARK
@@ -333,7 +275,7 @@ static void dt_build(Compiler *c) {
         if (!ok && side == 0 && dt_def_ok(c, k, 0)) continue;
         /* (a class the table cannot hold only says whether it answers: any answer needs the site) */
         if (!ok) {
-          if (!site && dt_answers_at_all(c, k, n, side)) site = 1;
+          if (!site && cplan_send_row(c, k, n, side, NULL)) site = 1;
           continue;
         }
         as[k * 2 + side] = dt_answer(c, k, n, side);
@@ -416,10 +358,13 @@ static int dt_emit_rows(Compiler *c, int k, int side, Buf *fns, Buf *rows) {
       snprintf(fn, sizeof fn, "sp_dtab_a%d_%d", k, i);
       buf_printf(fns, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n"
                       "  (void)argc; (void)argv; (void)blk; (void)kwpos;\n", fn);
-      char ivar[300];
-      size_t l = strlen(g_dt.names[i]);
-      snprintf(ivar, sizeof ivar, "@%.*s", (int)(a->w ? l - 1 : l), g_dt.names[i]);
+      size_t len = strlen(g_dt.names[i]) - a->w;
+      char *ivar = sp_xmalloc(len + 2);
+      ivar[0] = '@';
+      memcpy(ivar + 1, g_dt.names[i], len);
+      ivar[len + 1] = '\0';
       emit_attr_ivar_thunk_body(c, k, a->w, ivar, fns);
+      free(ivar);
       flags |= DT_F_ARITY;
     }
     if (a->guarded && !(flags & DT_F_NEEDS_SITE)) {

@@ -1,0 +1,98 @@
+append before: 1
+append after lookup new: nil
+append after lookup old: 1
+append stored new: 2
+append stored old: 1
+append size: 2
+append hash eq: true
+setbyte before: 10
+setbyte lookup new: nil
+setbyte lookup old: 10
+setbyte stored new: 11
+setbyte size: 2
+long before: 12
+long lookup new: nil
+long stored new: 13
+long hash eq: true
+splice lookup new: nil
+splice stored: 2
+replace lookup new: nil
+replace stored: 3
+clear lookup: nil
+clear stored: 4
+prepend lookup: nil
+prepend stored: 5
+insert lookup: nil
+insert stored: 6
+mutators size: 6
+bang before: 1
+strip! lookup new: nil
+strip! stored: 2
+squeeze! lookup new: nil
+squeeze! stored: 3
+tr! lookup new: nil
+tr! stored: 4
+delete! lookup new: nil
+delete! stored: 5
+upcase! lookup new: nil
+upcase! stored: 6
+bang size: 6
+bang hash eq: true
+enc utf8 lookup: 7
+enc binary lookup same obj: nil
+enc binary lookup utf8 lit: 7
+enc size: 2
+enc binary stored: 8
+enc binary hash eq: true
+enc back lookup: 7
+enc back size: 2
+enc back hash eq: true
+encode before: 9
+encode binary lookup: 9
+encode binary encoding: "ASCII-8BIT"
+encode back lookup: 9
+encode size: 1
+nul lookup: 1
+nul plain lookup: 2
+nul mutated lookup: nil
+nul mutated stored: 3
+nul size: 3
+nul hash eq: true
+frozen sum: 44850
+frozen size after delete: 200
+frozen deleted lookup: nil
+frozen kept lookup: 1
+frozen rehash lookup: 299
+mutable sum: 79800
+mutable size after delete: 300
+mutable deleted lookup: nil
+mutable kept lookup: 1
+mutable reinsert: 99
+scan before: ["a1", "b2", "c3"]
+scan after setbyte: ["z1", "b2", "c3"]
+scan after replace: ["x9", "y8"]
+pack buffer lookup old: nil
+pack buffer hash: true
+bytesplice: "01XYZ56789"
+bytesplice hash: true
+append_as_bytes: "append!x"
+append_as_bytes hash: true
+iobuffer: "IOBUFFER_TARGET"
+iobuffer hash: true
+gsub walk 100 same: "ok"
+gsub walk 100 diff: "ok"
+gsub walk 700 same: "raised:string modified"
+gsub walk 700 diff: "raised:string modified"
+scan block mutation: ["a1", "z2", "c3"]
+slice nil strint: {}
+slice nil strstr: {}
+slice nil strpoly: {}
+slice nil local: {}
+slice strint mut identity: false
+slice strstr mut identity: false
+slice strpoly mut identity: false
+slice polypoly mut identity: false
+slice strint mut encoding: "ASCII-8BIT"
+slice strstr mut encoding: "ASCII-8BIT"
+slice strpoly mut encoding: "ASCII-8BIT"
+slice polypoly mut encoding: "ASCII-8BIT"

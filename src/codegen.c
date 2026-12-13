@@ -4694,12 +4694,14 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
      caller's registers back on every ordinary exit, early returns included.
      A method that reads them starts with none of its own, whatever its
      caller matched (sp_re_frame_push_fresh) -- unless it takes a block: the
-     block runs in its caller's frame and reads the caller's registers,
-     which the method's frame would have cleared under it. */
+     block runs in its caller's frame and reads and writes the caller's
+     registers, which a frame of its own would clear under the block and
+     then restore over the block's match. Such a method keeps no frame of
+     its own unless it matches. */
   if (s->name && s->def_node >= 0) {
     int reads = g_reads_match_regs && subtree_reads_match_regs(c, nt_ref(c->nt, s->def_node, "body"));
-    if (reads || scope_performs_match(c, si)) {
-      int fresh = reads && !s->blk_param && !s->yields;
+    int fresh = reads && !s->blk_param && !s->yields;
+    if (fresh || scope_performs_match(c, si)) {
       buf_printf(b, "    sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); %s(&_sp_rf);\n",
                  fresh ? "sp_re_frame_push_fresh" : "sp_re_frame_push");
     }
@@ -9388,7 +9390,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
        longjmp jumps over; the exception and catch stacks record theirs inside
        the runtime calls that open their arms, but this node is built here. */
     buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
-    buf_puts(b, "    _h.recur_mark = sp_poly_recur_save();\n");
+    buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
     buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
     /* a proc's return out of an ensure body drops the exception that body
        had in flight: the landing gives back the one in flight at the call */
@@ -12265,6 +12267,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const char *brk_home_var = g_brk_ser_var ? g_brk_ser_var
                            : is_block_node && create == g_block_id ? g_block_brk_var : NULL;
   int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
+  /* A body that reads or writes $~ does so in the frame it was made in,
+     whichever method calls it: it records that frame (sp_re_home) and
+     switches to it on entry (sp_re_lex_enter), in a program that reads the
+     registers at all */
+  int re_lex = g_reads_match_regs && (subtree_reads_match_regs(c, body) || subtree_performs_match(c, body));
   /* a lambda whose body can top-level-break returns that value: box the ret */
   if (is_lambda && vp_first_jump(c->nt, body, VJ_BREAK) >= 0) ret = TY_POLY;
   /* A lambda with an early `return <e>` (possibly non-local, inside a nested
@@ -12521,7 +12528,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      the cap struct itself first (sp_Proc_scan does not), then each cell --
      matching the sp_hashproc convention; marking only the cells would leave
      the cap struct unreachable and free it out from under the proc. */
-  if (ncap > 0 || cap_self || self_boxed || rself_boxed || ie_fb || cap_cls || ret_proc || brk_blk) {
+  if (ncap > 0 || cap_self || self_boxed || rself_boxed || ie_fb || cap_cls || ret_proc || brk_blk || re_lex) {
     buf_printf(&g_procs, "typedef struct {");
     emit_cap_fields(c, bs, &caps, &g_procs);
     if (cap_self && self_is_value) buf_printf(&g_procs, " sp_%s __self_val;", self_cls);
@@ -12532,6 +12539,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
     if (ret_proc) buf_puts(&g_procs, " sp_int _home;");  /* home method's proc-return id (sp_proc_home.id) */
     if (brk_blk) buf_puts(&g_procs, " sp_int _brkhome;");  /* the call site's break serial (sp_brk_push) */
+    if (re_lex) buf_puts(&g_procs, " uint64_t _rehome;");  /* the $~ frame it was made in (sp_re_home) */
     buf_printf(&g_procs, " } _proc_cap_%s;\n", pid);
     buf_printf(&g_procs, "static void _proc_cap_scan_%s(void *p) {\n", pid);
     buf_printf(&g_procs, "  sp_gc_mark(p);\n");
@@ -12625,6 +12633,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   Buf *pb = &proc_body_buf;
   buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
+  if (re_lex)
+    buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, ((_proc_cap_%s *)_cap)->_rehome);\n", pid);
   size_t proc_frame_ins = pb->len;
   if (ncap == 0 && !cap_self && !self_boxed && !ie_fb && !cap_cls && !ret_proc) buf_puts(pb, "    (void)_cap;\n");
   buf_puts(pb, "    (void)args;\n");
@@ -13190,7 +13200,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int bself = nt_ref(nt, (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block"), "binding_self");
   int tbs = bself >= 0 ? ++g_tmp : 0;
   if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
-  if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk) {
+  if (ncap == 0 && !cap_self && !self_boxed && !rself_boxed && !ie_fb && !cap_cls && !ret_proc && !brk_blk && !re_lex) {
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
                pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
   }
@@ -13235,6 +13245,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (rself_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__rself_dflt = %s;\n", pid, rself_src.p); }
       if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
+      if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
     }
     buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, _capv_%s, _proc_cap_scan_%s, %d, %s, %d, %s)",
                pid, pid, pid, meta_arity, is_lambda ? "TRUE" : "FALSE", meta_count, meta_args);
@@ -22575,18 +22586,22 @@ static int rbs_class_path_ok(const char *rn) {
 }
 /* A method the compiler made for itself (`__enum_any?__0`, the reader
    `__spinel_cg_L` of a constant): no method of the program, and not always a
-   name RBS can spell. */
-static int rbs_internal_name(const char *name) {
-  static const char *const pre[] = { "__enum", "__spinel_", "__int_", "__flt_", "__cmp_", "__mon_", NULL };
-  for (int i = 0; name && pre[i]; i++)
-    if (strncmp(name, pre[i], strlen(pre[i])) == 0) return 1;
+   name RBS can spell. A helper of the other prefixes comes from the prelude,
+   so the program's own `def __int_cents` is the program's. */
+static int rbs_internal_name(Compiler *c, int si) {
+  static const char *const pre[] = { "__enum", "__int_", "__flt_", "__cmp_", "__mon_", NULL };
+  const char *name = c->scopes[si].name;
+  if (!name) return 0;
+  if (strncmp(name, "__spinel_", 9) == 0) return 1;
+  for (int i = 0; pre[i]; i++)
+    if (strncmp(name, pre[i], strlen(pre[i])) == 0) return comp_scope_is_prelude(c, si);
   return 0;
 }
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
    `__noarg to_s`, `__to_enum_each`, `kind#__cond1`). */
-static int rbs_left_out(Compiler *c, const char *name) {
-  return rbs_internal_name(name) || name_is_synth_method(c, name);
+static int rbs_left_out(Compiler *c, int si) {
+  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name);
 }
 /* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
    identifier in ASCII letters only, so such a method name is written quoted,
@@ -22602,6 +22617,14 @@ static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
   const char *q = rbs_name_non_ascii(name) ? "`" : "";
   buf_printf(b, "def %s%s%s%s", cmeth ? "self." : "", q, name, q);
 }
+/* Is ty one of the ` | `-separated overloads in line? */
+static int rbs_line_has_overload(const char *line, const char *ty) {
+  size_t n = strlen(ty);
+  for (const char *q = line; (q = strstr(q, ty)) != NULL; q++)
+    if ((q == line || (q - line >= 3 && strncmp(q - 3, " | ", 3) == 0)) &&
+        (!q[n] || strncmp(q + n, " | ", 3) == 0)) return 1;
+  return 0;
+}
 /* One `def` line for scope s and every later version of the same method (a
    def the program runs again: the same class, side and name), joined as
    RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
@@ -22609,6 +22632,7 @@ static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
    marks the versions written. */
 static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done) {
   buf_printf(b, "  %s: ", defprefix);
+  size_t from = b->len;
   int degraded = rbs_method_type_into(c, b, s);
   for (int sj = (int)(s - c->scopes) + 1; done && sj < c->nscopes; sj++) {
     Scope *t = &c->scopes[sj];
@@ -22617,8 +22641,9 @@ static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s
     Buf one; memset(&one, 0, sizeof one);
     int d = rbs_method_type_into(c, &one, t);
     done[sj] = 1;
-    /* a version of the same shape adds nothing */
-    if (one.p && !strstr(b->p, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
+    /* a version of the same shape as one this line already has adds
+       nothing; another method's line of that shape is no reason to drop it */
+    if (one.p && !rbs_line_has_overload(b->p + from, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
     free(one.p);
   }
   if (degraded) buf_puts(b, " # spinel: widened to untyped (slow path)");
@@ -22631,7 +22656,7 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s->class_id != ci || !!s->is_cmethod != !!cmeth || done[si]) continue;
-    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, s->name)) continue;
+    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, si)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
     rbs_def_prefix(&pre, cmeth, s->name);
@@ -22649,13 +22674,13 @@ static char *build_rbs_text(Compiler *c) {
   int has_top = 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name)) { has_top = 1; break; }
+    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si)) { has_top = 1; break; }
   }
   if (has_top) {
     buf_puts(&b, "class Object\n");
     for (int si = 1; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name) && !done[si]) {
+      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si) && !done[si]) {
         done[si] = 1;
         Buf pre; memset(&pre, 0, sizeof pre);
         rbs_def_prefix(&pre, 0, s->name);
@@ -22739,7 +22764,7 @@ static const char *emit_file_path(Compiler *c, int fid) {
    C only where a call site splices it, which emission decides (g_spliced);
    before that, only a method that does not yield is known not to be. */
 static int scope_splices_decide(Compiler *c, int si) {
-  return rbs_internal_name(c->scopes[si].name) && !scope_is_emitted(c, si);
+  return rbs_internal_name(c, si) && !scope_is_emitted(c, si);
 }
 static int scope_code_left_out(Compiler *c, int si) {
   if (!scope_splices_decide(c, si) || (si < g_spliced_n && g_spliced[si])) return 0;

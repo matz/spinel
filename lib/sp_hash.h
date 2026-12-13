@@ -98,6 +98,7 @@ sp_IntArray*sp_StrIntHash_values(sp_StrIntHash*h);
 void sp_StrIntHash_set_nil(sp_StrIntHash*h,const char*k);
 static inline void sp_StrIntHash_oset(sp_StrIntHash*h,const char*k,sp_oint v){if(SP_UNLIKELY(v.nil))sp_StrIntHash_set_nil(h,k);else sp_StrIntHash_set(h,k,v.v);}
 sp_oint sp_StrIntHash_vget(sp_StrIntHash*h,const char*k);
+void sp_StrIntHash_slice_into(sp_StrIntHash*dst,sp_StrIntHash*src,const char*k);
 sp_bool sp_StrIntHash_has_nil_value(sp_StrIntHash*h);
 sp_oint sp_StrIntHash_delete_o(sp_StrIntHash*h,const char*k);
 sp_StrIntHash*sp_StrIntHash_merge(sp_StrIntHash*a,sp_StrIntHash*b);
@@ -114,6 +115,7 @@ sp_StrStrHash*sp_StrStrHash_new_cap(sp_int n);
 sp_StrStrHash*sp_StrStrHash_new_with_default_e(sp_strelem d);
 void sp_StrStrHash_grow(sp_StrStrHash*h);
 sp_strelem sp_StrStrHash_get_e(sp_StrStrHash*h,const char*k);
+void sp_StrStrHash_slice_into(sp_StrStrHash*dst,sp_StrStrHash*src,const char*k);
 /* the element's bytes (SP_SEB): what a reader of the String takes; the element as the container keeps it is the _e form, the handle */
 static inline const char *sp_StrStrHash_get(sp_StrStrHash*h,const char*k){sp_strelem e=sp_StrStrHash_get_e(h,k);return SP_SEB(e);}
 void sp_StrStrHash_set_e(sp_StrStrHash*h,const char*k,sp_strelem v);
@@ -142,6 +144,7 @@ sp_IntStrHash*sp_IntStrHash_new_with_default_e(sp_strelem d);
 void sp_IntStrHash_grow(sp_IntStrHash*h);
 void sp_IntStrHash_set_e(sp_IntStrHash*h,sp_int k,sp_strelem v);
 sp_strelem sp_IntStrHash_get_e(sp_IntStrHash*h,sp_int k);
+void sp_IntStrHash_slice_into(sp_IntStrHash*dst,sp_IntStrHash*src,sp_int k);
 static inline const char *sp_IntStrHash_get(sp_IntStrHash*h,sp_int k){sp_strelem e=sp_IntStrHash_get_e(h,k);return SP_SEB(e);}
 sp_IntStrHash*sp_IntStrHash_merge(sp_IntStrHash*a,sp_IntStrHash*b);
 void sp_IntStrHash_update(sp_IntStrHash*a,sp_IntStrHash*b);
@@ -169,6 +172,7 @@ sp_int sp_IntIntHash_get(sp_IntIntHash*h,sp_int k);
 void sp_IntIntHash_set_nil(sp_IntIntHash*h,sp_int k);
 static inline void sp_IntIntHash_oset(sp_IntIntHash*h,sp_int k,sp_oint v){if(SP_UNLIKELY(v.nil))sp_IntIntHash_set_nil(h,k);else sp_IntIntHash_set(h,k,v.v);}
 sp_oint sp_IntIntHash_vget(sp_IntIntHash*h,sp_int k);
+void sp_IntIntHash_slice_into(sp_IntIntHash*dst,sp_IntIntHash*src,sp_int k);
 sp_bool sp_IntIntHash_has_nil_value(sp_IntIntHash*h);
 sp_oint sp_IntIntHash_delete_o(sp_IntIntHash*h,sp_int k);
 sp_IntIntHash*sp_IntIntHash_merge(sp_IntIntHash*a,sp_IntIntHash*b);

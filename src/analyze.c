@@ -770,6 +770,8 @@ typedef struct {
   int typed;                    /* the node types are settled */
   int *kid_first, *kid_next;    /* class -> its first subclass (parent link), class -> the next */
   int *desc, *desc_seen, kid_n, desc_stamp;  /* cr_live_desc's answer and its visit stamps */
+  ANameHash host_memo;          /* cr_live_host_method's answer by name, for this call */
+  signed char *host_vals; int host_cap;
 } CrLive;
 
 /* A builtin exception class the runtime builds whether or not the program writes a `new` of it: the errors
@@ -1325,25 +1327,40 @@ static void cr_live_all(CrLive *lv) {
 
 /* Does a user/reopened method on Object, Kernel, BasicObject, Module,
    Class__reopen, or top-level answer `nm`? A bare/self call to one inside a
-   singleton method or class/module body can hand `self` out. */
-static int cr_live_host_method(Compiler *c, const char *nm) {
+   singleton method or class/module body can hand `self` out.
+   (The answer is the same for a name throughout a compute_reachable call --
+   the scopes, classes and aliases it scans change only in the scope-shape
+   passes, before the calls are made -- so it is memoized in lv->host_memo:
+   an event per name had each scan walk every scope and class again.) */
+static int cr_live_host_method(CrLive *lv, const char *nm) {
+  Compiler *c = lv->c;
   if (!nm || !nm[0]) return 0;
-  for (int s = 1; s < c->nscopes; s++) {
+  int ix = anh_find(&lv->host_memo, nm);
+  if (ix >= 0) return lv->host_vals[ix];
+  int ans = 0;
+  for (int s = 1; s < c->nscopes && !ans; s++) {
     const Scope *sc = &c->scopes[s];
     if (sc->is_cmethod || !sc->name || !sp_streq(sc->name, nm)) continue;
     int k = sc->class_id;
-    if (k < 0) return 1;
+    if (k < 0) { ans = 1; break; }
     const char *cn = c->classes[k].name;
-    if (cn && (is_builtin_method_host_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME))) return 1;
+    if (cn && (is_builtin_method_host_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME))) ans = 1;
   }
-  for (int k = 0; k < c->nclasses; k++) {
+  for (int k = 0; k < c->nclasses && !ans; k++) {
     const char *cn = c->classes[k].name;
     if (!cn || (!is_builtin_method_host_name(cn) && !sp_streq(cn, CLASS_REOPEN_NAME))) continue;
     const ClassInfo *ci = &c->classes[k];
     for (int i = 0; i < ci->naliases; i++)
-      if ((!ci->alias_sg || !ci->alias_sg[i]) && ci->alias_new[i] && sp_streq(ci->alias_new[i], nm)) return 1;
+      if ((!ci->alias_sg || !ci->alias_sg[i]) && ci->alias_new[i] && sp_streq(ci->alias_new[i], nm)) { ans = 1; break; }
   }
-  return 0;
+  ix = lv->host_memo.n;
+  anh_add(&lv->host_memo, sp_xstrdup(nm));
+  if (ix == lv->host_cap) {
+    lv->host_cap = lv->host_cap ? lv->host_cap * 2 : 64;
+    lv->host_vals = sp_xrealloc(lv->host_vals, sizeof *lv->host_vals * (size_t)lv->host_cap);
+  }
+  lv->host_vals[ix] = (signed char)ans;
+  return ans;
 }
 
 static void cr_live_self_call_one(CrLive *lv, int d, const char *call, int im, int host_m) {
@@ -1369,7 +1386,7 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
        program may bind to any object: the instance side opens, the class's
        and each named subclass's, as `K.instance_method(:m)` opens K's) */
     int im = is_instance_method_name(r->call);
-    int host_m = cr_live_host_method(c, r->call);
+    int host_m = cr_live_host_method(lv, r->call);
     int nd = cr_live_desc(lv, r->cls);
     if (nd >= 0) {
       for (int i = 0; i < nd; i++) {
@@ -1657,6 +1674,8 @@ static void cr_live_end(CrLive *lv) {
   free(lv->open_next); free(lv->cls_first); free(lv->cls_next); free(lv->weak_done);
   free(lv->seg_first); free(lv->seg_next); anh_free(&lv->seg);
   free(lv->kid_first); free(lv->kid_next); free(lv->desc); free(lv->desc_seen);
+  for (int i = 0; i < lv->host_memo.n; i++) free((char *)lv->host_memo.key[i]);
+  anh_free(&lv->host_memo); free(lv->host_vals);
 }
 
 /* The scopes of a name, from `first` along `link`, that can take `argc`
@@ -1772,6 +1791,7 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   c->scopes[mi2].is_ext_entry = 1;
 }
 void compute_reachable(Compiler *c, int typed) {
+  cr_hook_memo_reset();   /* the entries and the typed filter the lists read change only between calls */
   mtab_enter(c);   /* (a scan of every call's name) */
   /* Build per-scope call sets (CallNode names, not entering nested DefNodes). */
   char ***scope_calls = sp_xcalloc((size_t)c->nscopes, sizeof(char **));
@@ -2307,6 +2327,7 @@ void compute_reachable(Compiler *c, int typed) {
   }
   free(scope_calls); free(sc_n); free(sc_cap); free(queue);
   mtab_leave(c);
+  cr_hook_memo_reset();
   if (typed) c->reach_passes++;
 }
 
@@ -8399,8 +8420,7 @@ static int bam_def_at_root(Compiler *c, const char *sym) {
 /* May `x.method(:sym)` on a boxed x raise NameError for an object of a class
    of the program's that answers no method of the name? As
    bam_poly_may_lack, but a def in a class, a module or a reopened builtin
-   is only its own classes': the bind tests those by class (a class that
-   includes a module is not told apart, bam_class_plain). */
+   is only its own classes': the capture plan checks each receiver class (cplan_capture_guard). */
 static int bam_obj_may_lack(Compiler *c, const char *sym) {
   const char *const *priv = object_private_method_names();
   for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;
@@ -53520,6 +53540,7 @@ void analyze_program(Compiler *c) {
   AN_PHASE("arm_facts", an_arm_facts(c));
   AN_PHASE("accessor_arms", cplan_record_accessors(c));
   AN_PHASE("builtin_arm_facts", an_builtin_arm_facts(c));
+  AN_PHASE("held_methods", cplan_record_held_methods(c));
   /* whole-program conservative nothrow / may_raise facts for setjmp elision */
   AN_PHASE("raise_facts", an_raise_facts(c));
   if (elab_check_on(c)) elab_check_visibility(c);

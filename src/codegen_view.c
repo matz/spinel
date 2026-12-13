@@ -76,7 +76,7 @@
 enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_DISPATCH_TEMPS = -22 };
 static struct { Compiler *c; int id; int kind; int saved; int val; NodeTypeView prior; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -364,16 +364,46 @@ int view_face_top_is_retype(void) {
   return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
+/* Call width does not count towards nesting depth. Install each boxed
+   argument as soon as its value is held, so later arguments see it too.
+   A nested dispatch owns its own group, including on refusal. */
+struct DispatchTemps {
+  int n;
+  struct { int node; NodeTypeView saved; } items[];
+};
+
+void view_bind_dispatch_temp(Compiler *c, int node, int temp, DispatchTemps **group, int capacity) {
+  if (!*group) {
+    int tok = view_open_mark(VK_DISPATCH_TEMPS, node, 0, NULL);
+    DispatchTemps *v = sp_xmalloc(sizeof *v + (size_t)capacity * sizeof *v->items);
+    v->n = 0;
+    view_stack[tok].c = c;
+    view_stack[tok].pre = *group = v;
+    view_nodes++;
+  }
+  DispatchTemps *v = *group;
+  view_hold(view_bind_temp(node, temp));
+  v->items[v->n].node = node;
+  unsigned long e0 = comp_ty_edits;
+  v->items[v->n++].saved = exchange_type_view(c, node, (NodeTypeView){ TY_POLY, 1 });
+  comp_view_ty_edits += comp_ty_edits - e0;
+}
+
 /* The innermost type view (view_push) on `node`, if one is open. A view
    overrides the node's cached type for the emission it covers, so a per-site
    answer for that node (yield_site_type) must yield to it too: a redispatched
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
-  for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
+  for (int i = view_sp - 1; i >= 0; i--) {
+    if (view_stack[i].kind == VK_DISPATCH_TEMPS) {
+      const DispatchTemps *v = view_stack[i].pre;
+      for (int j = v->n - 1; j >= 0; j--)
+        if (v->items[j].node == node) { *kind = TY_POLY; return 1; }
+    } else if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
+  }
   return 0;
 }
 
@@ -707,6 +737,13 @@ static void view_close(int tok) {
   if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);
+    free(v);
+  } else if (view_stack[tok].kind == VK_DISPATCH_TEMPS) {
+    DispatchTemps *v = (DispatchTemps *)view_stack[tok].pre;
+    unsigned long e0 = comp_ty_edits;
+    for (int i = v->n - 1; i >= 0; i--)
+      exchange_type_view(view_stack[tok].c, v->items[i].node, v->items[i].saved);
+    comp_view_ty_edits += comp_ty_edits - e0;
     free(v);
   } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;

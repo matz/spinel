@@ -1755,8 +1755,6 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
    NoMethodError as CRuby does. When the reopenings answer different
    types the call is boxed (io_reopen_ret_mixed), each answer boxed. */
 static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
-int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
-void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
@@ -1852,8 +1850,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_File *_t%d = %s; SP_GC_ROOT(_t%d);\n", trv, rb.p ? rb.p : "NULL", trv);
   free(rb.p);
-  int *hsv = NULL, *hty = NULL;
-  int hn = hoist_dispatch_args(c, args, &hsv, &hty);
+  DispatchArgs held = hoist_dispatch_args(c, args, 0);
   /* one sp_Proc temp for the call's block, passed as the last argument to
      each IO reopen method with a `&b` parameter (emit_trailing_blk_arg) */
   int bt = -1;
@@ -1909,7 +1906,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     free(vb.p);
   }
   buf_puts(b, "; })");
-  unhoist_dispatch_args(c, hn, hsv, hty);
+  view_unwind(held.mark);
 }
 /* The dispatch key of a whole dispatch: emit_poly_dispatch_key_pick's, and
    an Array subclass instance, boxed as its Array, keys by the class its
@@ -11062,7 +11059,11 @@ static const char *g_pd_ret_ctype = NULL;
 static const char *const *g_pd_param_ctypes = NULL;
 static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                       const int *pid, const TyKind *pty, const unsigned char *pty_h, int np) {
-  if (pd_disabled() || !b->p || b->len <= from) return 0;
+  /* Keep hoisted dispatch helpers within ISO C's 127-parameter minimum:
+     GCC's IPA-SRA tracks parameter indices in 8 bits and miscompiles static
+     functions with 256+ parameters at -O2 by dropping parameters 256+ as
+     unused. Wide calls stay inline at the site. */
+  if (pd_disabled() || np > 127 || !b->p || b->len <= from) return 0;
   /* a line directive written since the region began (or one the line map
      would have written, when it is off) keeps the region in place: its text
      decides with the map on, and this count decides the same with it off,
@@ -21825,20 +21826,13 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
    override slot, however many there are (argov_reserve): past a table of 64
    the rest stayed in the arms and ran after the ones hoisted, a `**` operand
    among them. A hoisted value reads as the boxed temp it is through a view
-   of its node as poly. Each override's binding slot and its view (or -1)
-   go to *sv / *vw, which unhoist_dispatch_args undoes and frees; the count
-   is returned. */
-/* Set by a dispatch over many classes: a plain read or a literal is
-   hoisted too, so the arms read only temps and one function can hold them
-   for every site (pd_hoist, #12511). Left in place, each site's own local
-   or literal made its arms a function of their own, or none. */
-static int g_hoist_plain_args;
-int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
+   of its node as poly. A dispatch shared across many classes also holds
+   plain reads and literals so the same function can serve every site
+   (pd_hoist, #12511). */
+DispatchArgs hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain) {
   const NodeTable *nt = c->nt;
-  /* (read once: a dispatch inside an argument decides its own) */
-  int hoist_plain = g_hoist_plain_args;
-  g_hoist_plain_args = 0;
-  int hoisted_n = 0, hargc = 0;
+  DispatchArgs args = { .mark = view_mark(), .all_boxed = 1 };
+  int hargc = 0;
   const int *hav = argsN >= 0 ? nt_arr(nt, argsN, "arguments", &hargc) : NULL;
   /* the keywords' values too, and a computed key, in source order: each arm
      rendered its own keyword hash, so `z: lit(3)` ran once per candidate
@@ -21874,8 +21868,7 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
       if (v >= 0) { hds[nhn] = 0; hn[nhn++] = v; }
     }
   }
-  int *hoisted_sv = sp_xmalloc(sizeof(int) * (size_t)(nhn + 1));
-  int *hoisted_vw = sp_xmalloc(sizeof(int) * (size_t)(nhn + 1));
+  DispatchTemps *temps = NULL;
   for (int a = 0; a < nhn; a++) {
     const char *aty = nt_type(nt, hn[a]);
     NodeKind ak = nt_kind(nt, hn[a]);
@@ -21906,10 +21899,8 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
         else if (needs_root(vt)) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", ht);
         buf_puts(g_pre, "\n");
         free(vb.p);
-        hoisted_sv[hoisted_n] = g_n_argov;
-        hoisted_vw[hoisted_n] = -1;   /* read where it stands: its own type */
         view_bind_temp(v, ht);
-        hoisted_n++;
+        args.all_boxed = 0;
       }
       if (conv) {
         Buf cb2; memset(&cb2, 0, sizeof cb2);
@@ -21935,26 +21926,11 @@ int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw) {
       continue;
     argov_reserve();
     int ht = hoist_boxed_rooted(c, hn[a]);
-    hoisted_sv[hoisted_n] = g_n_argov;
-    view_hold(view_bind_temp(hn[a], ht));
-    hoisted_vw[hoisted_n] = view_push(c, hn[a], TY_POLY);
-    hoisted_n++;
+    view_bind_dispatch_temp(c, hn[a], ht, &temps, nhn);
   }
   free(hn); free(hds);
-  *sv = hoisted_sv; *vw = hoisted_vw;
-  return hoisted_n;
+  return args;
 }
-
-/* Undo hoist_dispatch_args' overrides in reverse: the views and the
-   bindings are stacks. */
-void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw) {
-  for (int h = n - 1; h >= 0; h--) {
-    if (vw[h] >= 0) view_pop(c, vw[h]);
-    view_unbind(sv[h]);
-  }
-  free(sv); free(vw);
-}
-
 
 /* Is `id` inside `root`, reached without entering a definition or a lambda
    (whose bodies run when they are called, not where they are written)? */
@@ -23394,14 +23370,10 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           snprintf(raise, sizeof raise,
                    "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, 0, (sp_RbVal[]){sp_box_nil()}))",
                    cls_value_raise_name(nt, id, nm), tv);
-          int *hoisted_sv, *hoisted_ty;
           int targ0 = g_tmp;
           /* (the number of classes past which the arms are shared: a few
              keep their arguments where they stand) */
-          int sv_plain = g_hoist_plain_args;
-          g_hoist_plain_args = nc >= 64;
-          int hoisted_n = hoist_dispatch_args(c, argsN, &hoisted_sv, &hoisted_ty);
-          g_hoist_plain_args = sv_plain;
+          DispatchArgs held = hoist_dispatch_args(c, argsN, nc >= 64);
           /* (a call the desugar sent to method_missing raises with the arguments written after the name, read
              from their hoisted temps, as BasicObject's hook's error has them) */
           { const char *wn = cls_value_raise_name(nt, id, nm);
@@ -23531,8 +23503,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
              that reads anything else (a local left in place, a block) keeps
              the arms here. */
           char *hcall = NULL;
-          int boxed_args = 1;
-          for (int h = 0; h < hoisted_n; h++) if (hoisted_ty[h] < 0) boxed_args = 0;
+          int boxed_args = held.all_boxed;
           /* a splat, `**`, block argument or `...` is spread in the arm
              itself, into frame locals (`_sp_bi_a`) a function cannot see */
           for (int a = 0; a < argc && boxed_args; a++) {
@@ -23589,7 +23560,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           if (setter_val) { buf_puts(b, "; "); emit_boxed(c, argv[0], b); buf_puts(b, "; })"); }
           if (g_plan_check) pa_end(c, pa_frame, cplan_poly_cmeth(c, id));
           free(eb2.p);
-          unhoist_dispatch_args(c, hoisted_n, hoisted_sv, hoisted_ty);
+          view_unwind(held.mark);
           free(ccls);
           return 1;
         }
@@ -23611,29 +23582,28 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
            Class-typed value takes, on the class the box holds; any other
            value takes what the call compiles to without them */
         { Buf sg; memset(&sg, 0, sizeof sg);
-          int tv = -1, hn = 0, *hsv = NULL, *hty = NULL;
+          int tv = -1;
+          DispatchArgs held = {0};
           char kt[64];
           if (nc == 0 && cls_sg_args_ok(nt, nm, argc, argv) && cls_value_sg_accessor_any(c, nm)) {
             tv = hoist_boxed_rooted(c, recv);
             snprintf(kt, sizeof kt, "sp_unbox_class(_t%d)", tv);
             /* a setter's value runs once, ahead of the arms that store it */
-            hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &hsv, &hty);
+            held = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
           }
           if (tv >= 0 && emit_cls_value_sg_accessor_of(c, id, recv, kt, nm, argc, argv, &sg)) {
             Buf eb3; memset(&eb3, 0, sizeof eb3);
-            int slot3 = view_bind_temp(recv, tv);
+            view_bind_temp(recv, tv);
             int sv3 = g_cls_tag_skip;
             g_cls_tag_skip = id;
             emit_cls_tag_else_boxed(c, id, tv, &eb3);
             g_cls_tag_skip = sv3;
-            view_unbind(g_n_argov - 1);
-            (void)slot3;
             buf_printf(b, "((_t%d.tag == SP_TAG_CLASS) ? %s : %s)", tv, sg.p, eb3.p ? eb3.p : "sp_box_nil()");
             free(eb3.p); free(sg.p);
-            unhoist_dispatch_args(c, hn, hsv, hty);
+            view_unwind(held.mark);
             return 1;
           }
-          if (tv >= 0) unhoist_dispatch_args(c, hn, hsv, hty);
+          if (tv >= 0) view_unwind(held.mark);
           free(sg.p); }
       }
       /* no class method takes a Class value: the builtin answer for its class */
@@ -23908,7 +23878,7 @@ if (recv >= 0 && nm && (grt == TY_RATIONAL || grt == TY_COMPLEX)) {
             buf_puts(b, "sp_raise_nomethod(");
             emit_gate_msg_args(c, nm, recv, gstage, gac, gav, b);
             buf_puts(b, ")");
-            poly_kind_arms_close(c, &psa, b);
+            poly_kind_arms_close(&psa, b);
           }
           else {
             buf_puts(b, "(sp_raise_cls(\"NoMethodError\", ");
@@ -26854,8 +26824,7 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   Buf hp = {0}, ip = {0};
   CgPre sv_pre = cg_pre_enter(&hp, 0);
   int tv = hoist_boxed_rooted(c, recv);
-  int *hsv = NULL, *hvw = NULL;
-  int hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &hsv, &hvw);
+  DispatchArgs held = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
   view_bind_temp(recv, tv);
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -26872,7 +26841,7 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   emit_boxed(c, id, &eb);
   cg_pre_leave(sv_pre);
   g_core_aref_skip = sv;
-  view_unbind(g_n_argov - 1);
+  view_unwind(held.mark);
   char tvn[24], key[64];
   snprintf(tvn, sizeof tvn, "_t%d", tv);
   class_value_key(c, recv, tvn, key, sizeof key);
@@ -26884,7 +26853,6 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
              hp.p ? hp.p : "", tvn, key, ka, key, kh, key, ka, argc, ab.p, ip.p ? ip.p : "",
              eb.p ? eb.p : "sp_box_nil()");
   free(ab.p); free(eb.p); free(hp.p); free(ip.p);
-  unhoist_dispatch_args(c, hn, hsv, hvw);
   return 1;
 }
 /* The arm of a class value's split (cvb_split) on a builtin class or module,
@@ -30373,10 +30341,9 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
                   "sp_class_is_module_fn && sp_class_is_module_fn(_t%d) ? \"module\" : \"class\", "
                   "sp_class_to_s(_t%d))); } ", sym, tk, tk);
   }
-  int *hsv, *hty;
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
-  int hn = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), &hsv, &hty);
+  DispatchArgs held = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -30398,7 +30365,7 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
     buf_puts(b, " } ");
   }
   buf_printf(b, "_t%d; })", tr);
-  unhoist_dispatch_args(c, hn, hsv, hty);
+  view_unwind(held.mark);
 }
 
 /* `um.bind_call(obj, args...)` on a boxed receiver (an UnboundMethod read out of an Array, `[A.instance_method(:z),
@@ -30419,10 +30386,9 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   buf_printf(b, "({ sp_RbVal _t%d = ", tu);
   emit_boxed(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tu);
-  int *hsv, *hty;
   Buf hp; memset(&hp, 0, sizeof hp);
   Buf *sv_pre = g_pre; g_pre = &hp;
-  int hn = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), &hsv, &hty);
+  DispatchArgs held = hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
   g_pre = sv_pre;
   buf_drain_to(&hp, b);
   Buf ob; memset(&ob, 0, sizeof ob);
@@ -30442,7 +30408,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   }
   buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
   buf_printf(b, "_t%d; })", tr);
-  unhoist_dispatch_args(c, hn, hsv, hty);
+  view_unwind(held.mark);
   return 1;
 }
 

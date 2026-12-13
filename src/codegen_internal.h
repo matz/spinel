@@ -3302,6 +3302,10 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
 int view_bind_temp(int node, int t);
 /* A materialized receiver. Close both binding and type with view_unwind. */
 int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
+/* One view for a dispatch's rooted boxed arguments, opened at the first
+   binding. Start with a null group and unwind to the dispatch's mark. */
+typedef struct DispatchTemps DispatchTemps;
+void view_bind_dispatch_temp(Compiler *c, int node, int temp, DispatchTemps **group, int capacity);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);

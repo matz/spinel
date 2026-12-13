@@ -47574,6 +47574,156 @@ int desugar_body_send_decl_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, id, "receiver", -1);   /* (the body's own self: `private` and its kin take no receiver) */
   return 1;
 }
+/* `LIST.each { |m| include m }` as a statement of a class or module body (also extend and prepend, on self): the modules a
+   constant Array literal the program writes once, or an Array literal, holds are mixed in one call at a time, in order.
+   The mixin is resolved at compile time by its constant, so another list is refused where the block mixes in its
+   parameter. */
+static int mixin_each_encl(const NodeTable *nt, const int *par, int n) {
+  for (int p = n >= 0 ? par[n] : -1; p >= 0; p = par[p]) if (nt_is_class_or_mod_kind(nt_kind(nt, p))) return p;
+  return -1;
+}
+/* Is the one constant of that name the program defines (a module or class, or a constant write)? */
+static int mixin_each_const_unique(const NodeTable *nt, const char *nm) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) { const char *mn = class_def_name(nt, m); if (mn && sp_streq(mn, nm)) n++; }
+  NT_FOREACH_KIND(nt, NK_ClassNode, m) { const char *mn = class_def_name(nt, m); if (mn && sp_streq(mn, nm)) n++; }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (sp_streq(nt_str(nt, w, "name"), nm)) n++;
+  return n == 1;
+}
+static int mixin_each_list(const NodeTable *nt, const int *par, int each, int recv, int *mods, int cap) {
+  int arr = recv;
+  if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+    const char *cn = nt_str(nt, recv, "name");
+    int nw = 0, w0 = -1;
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) { nw++; w0 = w; }
+    NT_FOREACH_KIND(nt, NK_ConstantOrWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) nw++;
+    NT_FOREACH_KIND(nt, NK_ConstantOperatorWriteNode, w) if (cn && sp_streq(nt_str(nt, w, "name"), cn)) nw++;
+    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) { int t = nt_ref(nt, w, "target"); if (t >= 0 && cn && sp_streq(nt_str(nt, t, "name"), cn)) nw++; }
+    if (nw != 1 || w0 < 0) return -1;
+    /* (the write is seen from the body: at the top level, or in the body's module or one around it) */
+    int we = mixin_each_encl(nt, par, w0);
+    if (we >= 0) {
+      int vis = 0;
+      for (int e = mixin_each_encl(nt, par, each); e >= 0 && !vis; e = mixin_each_encl(nt, par, e)) vis = e == we;
+      if (!vis) return -1;
+    }
+    arr = nt_ref(nt, w0, "value");
+    /* (an Array nothing reaches but each: the constant is read only as the receiver of an each, through no alias) */
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) {
+      if (!nt_str(nt, k, "name") || !sp_streq(nt_str(nt, k, "name"), cn)) continue;
+      if (nt_int(nt, k, "mixin_each_tail", 0)) continue;   /* (the list read an earlier expansion left as its body's value) */
+      int pp = par[k];
+      if (pp < 0 || nt_kind(nt, pp) != NK_CallNode || nt_ref(nt, pp, "receiver") != k ||
+          !nt_str(nt, pp, "name") || !sp_streq(nt_str(nt, pp, "name"), "each"))
+        return -1;
+    }
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, k) if (nt_str(nt, k, "name") && sp_streq(nt_str(nt, k, "name"), cn)) return -1;
+  }
+  if (arr < 0 || nt_kind(nt, arr) != NK_ArrayNode) return -1;
+  int n = 0; const int *el = nt_arr(nt, arr, "elements", &n);
+  if (n < 1 || n > cap) return -1;
+  for (int i = 0; i < n; i++) {
+    /* (a constant read where the body reads it: a name the program defines once) */
+    if (nt_kind(nt, el[i]) != NK_ConstantReadNode || !nt_str(nt, el[i], "name") || !mixin_each_const_unique(nt, nt_str(nt, el[i], "name"))) return -1;
+    mods[i] = el[i];
+  }
+  return n;
+}
+/* the mixin statement the block of the each call holds, and its name; -1 when the block is another shape */
+static int mixin_each_block_mixin(Compiler *c, const NodeTable *nt, int blk, const char **mname, int *param_read) {
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  const char *pn = block_param_name(c, blk, 0);
+  if (!pn || block_param_name(c, blk, 1)) return 0;
+  int hit = 0;
+  for (int i = 0; i < bn; i++) {
+    int st = bs[i];
+    if (nt_kind(nt, st) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, st, "name");
+    if (!nm || !is_mixin_call(nm)) continue;
+    { int mr = nt_ref(nt, st, "receiver"); if (mr >= 0 && nt_kind(nt, mr) != NK_SelfNode) continue; }
+    int an = 0; const int *av = nt_call_args(nt, st, &an);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !nt_str(nt, av[0], "name") || !sp_streq(nt_str(nt, av[0], "name"), pn)) continue;
+    hit = 1;
+    *mname = nm;
+    *param_read = av[0];
+    if (bn == 1) return 2;   /* the lone statement: expandable */
+  }
+  return hit;
+}
+static int mixin_each_stmt(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, "each")) return 0;
+  int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver"), an = 0;
+  nt_call_args(nt, id, &an);
+  if (rv < 0 || an || blk < 0) return 0;
+  const int *par = lower_parents(c, lc);
+  int pr = par ? par[id] : -1;
+  if (pr < 0 || nt_kind(nt, pr) != NK_StatementsNode) return 0;
+  int gp = par[pr];
+  if (gp < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, gp))) return 0;
+  const char *mn = NULL; int pread = -1;
+  return mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+}
+int desugar_body_mixin_each_left(Compiler *c, LowerCtx *lc, int id) { return mixin_each_stmt(c, lc, id) > 0; }
+int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int kind = mixin_each_stmt(c, lc, id);
+  if (kind < 1) return 0;
+  int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver");
+  const char *mn = NULL; int pread = -1;
+  mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+  int mods[64];
+  int n = kind == 2 ? mixin_each_list(nt, lower_parents(c, lc), id, rv, mods, 64) : -1;
+  int bp = nt_ref(nt, blk, "parameters");
+  (void)bp;
+  if (n < 1) {
+    unsupported_feature(c, id, "a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)");
+    return 0;
+  }
+  int pr = lower_parents(c, lc)[id], bn = 0;
+  const int *bs = nt_arr(nt, pr, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1));
+  int w = 0;
+  for (int i = 0; i < bn; i++) {
+    if (bs[i] != id) { nb[w++] = bs[i]; continue; }
+    for (int k = 0; k < n; k++) {
+      int call = nt_new_node(nt, "CallNode");
+      int mod = nt_clone_subtree(nt, mods[k]);
+      int an2 = nt_new_node(nt, "ArgumentsNode");
+      comp_grow_node_arrays(c);
+      nt_node_set_arr(nt, an2, "arguments", &mod, 1);
+      nt_node_set_str(nt, call, "name", mn);
+      nt_node_set_ref(nt, call, "arguments", an2);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      int cs[3] = { call, an2, mod };
+      for (int q = 0; q < 3; q++) {
+        if (line && !nt_int(nt, cs[q], "node_line", 0)) nt_node_set_int(nt, cs[q], "node_line", line);
+        if (file && !nt_int(nt, cs[q], "node_file", 0)) nt_node_set_int(nt, cs[q], "node_file", file);
+        c->nscope[cs[q]] = c->nscope[id];
+      }
+      nb[w++] = call;
+    }
+    /* (the each's value, the list, is the body's when it is the last statement) */
+    if (i == bn - 1) {
+      int rd = nt_clone_subtree(nt, rv);
+      comp_grow_node_arrays(c);
+      long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+      if (line && !nt_int(nt, rd, "node_line", 0)) nt_node_set_int(nt, rd, "node_line", line);
+      if (file && !nt_int(nt, rd, "node_file", 0)) nt_node_set_int(nt, rd, "node_file", file);
+      c->nscope[rd] = c->nscope[id];
+      nt_node_set_int(nt, rd, "mixin_each_tail", 1);
+      nb[w++] = rd;
+    }
+  }
+  nt_node_set_arr(nt, pr, "body", nb, w);
+  free(nb);
+  return 1;
+}
 /* `class_exec(7) { |n| define_method(:seven) { n } }` as a statement of a
    class or module body, on self: the block runs once, there, with the
    arguments for its parameters and the class for self, which is
@@ -47869,6 +48019,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_PAREN_OPERANDS);
   lower_run(c, &lc, LW_SEND_CLASS_MAKERS);
   lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
+  lower_run(c, &lc, LW_BODY_MIXIN_EACH);           /* LIST.each { |m| include m } in a class body -> include A; include B */
   lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
   lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
   lower_run(c, &lc, LW_SELF_SUPERCLASS);

@@ -1880,15 +1880,16 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
    that zlib's sync flush writes (00 00 ff ff), so an inflater has all of
    it at once. A piece's matches stay inside it: each starts with an empty
    window, as zlib's full flush does (zlib's own sync flush keeps the
-   window, so a stream in pieces is valid and not zlib's bytes). */
-const char *sp_zlib_deflate_block(const char *src, sp_int level, sp_int final) {SP_GC_ROOT_STR(src);
+   window, so a stream in pieces is valid and not zlib's bytes). The window
+   is the stream's, so no distance passes what its header declares. */
+const char *sp_zlib_deflate_block(const char *src, sp_int level, sp_int window_bits, sp_int final) {SP_GC_ROOT_STR(src);
   sp_zlib_err = NULL;
   size_t n = src ? sp_str_byte_len(src) : 0;
   sp_zlib_out o;
   o.p = NULL; o.len = 0; o.cap = 0; o.err = 0;
   sp_zlib_bw w;
   w.o = &o; w.buf = 0; w.cnt = 0;
-  if ((n > 0 || final) && sp_zlib_deflate_into(&w, (const unsigned char *)src, n, (int)level, 15, final != 0) < 0) o.err = 1;
+  if ((n > 0 || final) && sp_zlib_deflate_into(&w, (const unsigned char *)src, n, (int)level, sp_zd_wbits((int)window_bits), final != 0) < 0) o.err = 1;
   if (!final) {
     sp_zlib_bw_put(&w, 0, 3);   /* BFINAL 0, BTYPE 00: stored */
     sp_zlib_bw_flush(&w);       /* a stored block starts on a byte */

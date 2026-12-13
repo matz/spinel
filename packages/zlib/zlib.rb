@@ -82,7 +82,7 @@ module Zlib
     native_func :inflate_part, [:string, :int, :int, :string], :string, "sp_zlib_inflate_part"
     native_func :inflate_at, [:int],                :int,    "sp_zlib_inflate_at"
     native_func :deflate,    [:string, :int, :int], :string, "sp_zlib_deflate"
-    native_func :deflate_block, [:string, :int, :int], :string, "sp_zlib_deflate_block"
+    native_func :deflate_block, [:string, :int, :int, :int], :string, "sp_zlib_deflate_block"
     native_func :crc32,      [:string, :any],       :any,    "sp_zlib_crc32_of"
     native_func :adler32,    [:string, :any],       :any,    "sp_zlib_adler32_of"
     native_func :last_error, [],                    :cstring, "sp_zlib_last_error"
@@ -660,7 +660,7 @@ module Zlib
     # is 1; the checksum moves on over it.
     def block(final)
       data = @buf
-      out = Native.deflate_block(data, @level, final)
+      out = Native.deflate_block(data, @level, @window_bits, final)
       raise Error, Native.last_error if out.nil?
       @buf = String.new
       @total_in += data.bytesize

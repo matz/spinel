@@ -2976,20 +2976,6 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   buf_puts(b, ").cls_id)");
 }
 
-/* How many of the n held methods (cplan_held_methods) have a C function to compare a held one's with: one left out
-   of the program (scope_unemitted) has none, and no UnboundMethod holds it. */
-int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n) {
-  int k = 0;
-  for (int i = 0; i < n; i++) k += !scope_unemitted(c, targets[i].mi);
-  return k;
-}
-
-/* Is method mi's C function left out of the program (scope_is_emitted): no call reaches it, or it is a module's
-   method its includes copied away, whose copies are the functions? */
-int scope_unemitted(Compiler *c, int mi) {
-  return !scope_is_emitted(c, mi);
-}
-
 /* The unbound Method object of method umi, as `instance_method(:sym)` at id
    makes it: the same sp_BoundMethod with a NULL self, so name/arity/owner
    ride the Method arms; #bind supplies the self (#2676). */
@@ -3008,7 +2994,7 @@ static void emit_unbound_capture(Compiler *c, int id, int umi, Buf *b) {
   const char *udisp = usym && strncmp(usym, "__bam_", 6) == 0 ? bam_builtin_sym(c, umi, usym) : usym;
   /* (a target no call reaches is not emitted, as for a bound Method's maker: the Method binds no address, and
      nothing can call it -- a class value's capture of a class no object of the program is an instance of) */
-  int unemitted = scope_unemitted(c, umi);
+  int unemitted = !scope_is_emitted(c, umi);
   buf_puts(b, "sp_bm_set_unbound(sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(NULL, SP_BM_SELF_NONE, ");
   if (unemitted) buf_puts(b, "(sp_int)0");
   else { buf_puts(b, "(sp_int)(uintptr_t)&"); buf_puts(b, mc_method(c, &c->scopes[umi])); }
@@ -3208,7 +3194,7 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
       an_user_defines_method(c, "bind")) return 0;
   int n;
   const CplanHeldMethod *targets = cplan_held_methods(c, &n);
-  if (!held_methods_emitted(c, targets, n)) return 0;
+  if (!n) return 0;
   int tu = ++g_tmp, tr = ++g_tmp;
   size_t start = b->len;
   buf_printf(b, "({ sp_RbVal _t%d = ", tu);
@@ -3218,7 +3204,6 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
                 "sp_BoundMethod *_t%d = NULL; ", tu, tu, tu, tu, tu, tu, tr);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
-    if (scope_unemitted(c, targets[i].mi)) continue;
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) _t%d = ", tu, mc_method(c, &c->scopes[targets[i].mi]), tr);
     if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture)) { buf_erase(b, start, b->len - start); return 0; }
     buf_puts(b, ";\nelse ");

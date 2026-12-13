@@ -30367,7 +30367,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
       an_user_defines_method(c, "bind_call")) return 0;
   int nheld;
   const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
-  if (!held_methods_emitted(c, targets, nheld)) return 0;
+  if (!nheld) return 0;
   TyKind slot = repr_of(c, id).as_ty;
   int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
   if (ty_is_unknown_or_void(slot)) { slot = TY_POLY; slot_h = 0; }
@@ -30391,7 +30391,6 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   emit_ctype_h(c, slot, slot_h, b);
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   for (int i = 0; i < nheld; i++) {
-    if (scope_unemitted(c, targets[i].mi)) continue;
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
     emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, slot_h, NULL, b);
     buf_puts(b, " }\nelse ");

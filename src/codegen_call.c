@@ -26758,13 +26758,18 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(nt, id, "name");
   if (recv < 0 || !name || repr_of(c, recv).kind != RK_BOXED || cplan_builtin_call(c, id) ||
       nt_int(nt, id, "defined_ask", 0)) return 0;
-  if (is_itself_name(name) && nt_ignore_visibility(nt, id)) return 0;
+  /* (a call a literal send or public_send was rewritten to: the guarded
+     method is the send, which a blank slate without Kernel lacks) */
+  const char *sent = nt_str(nt, id, "sent_by");
+  int via_send = sent && *sent;
+  if (via_send) name = sent;
+  else if (is_itself_name(name) && nt_ignore_visibility(nt, id)) return 0;
   if (basicobject_own_method(name)) return 0;
   /* (a define_singleton_method that moves its receiver to a singleton
      class: the receiver is the pointer in its slot, an object of the class) */
   if (sg_activates_ci(c, id) >= 0) return 0;
-  int is_obj_m = 0;
-  for (int u = 0; respond_universal_all[u]; u++)
+  int is_obj_m = via_send;
+  for (int u = 0; !is_obj_m && respond_universal_all[u]; u++)
     if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }
   if (!is_obj_m) return 0;
   int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;

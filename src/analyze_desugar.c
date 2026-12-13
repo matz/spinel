@@ -8297,16 +8297,6 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
   return changed;
 }
 
-/* May the boxed receiver recv hold only objects of blank-slate classes with no
-   Kernel (no builtin, no Class object), none of which has #send or
-   #public_send? */
-static int send_recv_blank_slates_only(Compiler *c, int recv) {
-  const ClsSet *s = recv >= 0 && c->cls_fact ? cls_fact_node(c, recv) : NULL;
-  if (!s || s->all || s->bv || s->os || s->pr || s->bc || cls_bk_any(s) || s->n < 1) return 0;
-  for (int k = cls_set_next(s, -1); k >= 0; k = cls_set_next(s, k))
-    if (k >= c->nclasses || !class_is_blank_slate(c, k) || elab_class_includes_kernel(c, singleton_visible_ci(c, k))) return 0;
-  return 1;
-}
 int desugar_public_send_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -8342,9 +8332,6 @@ int desugar_public_send_recv(Compiler *c) {
          singleton class has the includes of the object's class) */
       if (ty_is_object(bsrt) && class_is_blank_slate(c, ty_object_class(bsrt)) &&
           !elab_class_includes_kernel(c, singleton_visible_ci(c, ty_object_class(bsrt)))) continue;
-      /* (so is a boxed one whose class facts hold only such blank slates: two
-         subclasses of a BasicObject class held in one slot) */
-      if (!ty_is_object(bsrt) && send_recv_blank_slates_only(c, bsrecv)) continue;
       /* A socket's #send is the datagram write, not Object#send: CRuby picks
          by the receiver's class, and `u.send("ping", 0, host, port)` would
          otherwise retarget to a method named "ping" (#2922). */
@@ -8401,6 +8388,10 @@ int desugar_public_send_recv(Compiler *c) {
        that permission, since nothing else distinguishes it from the
        ordinary call it now looks like (#4070 follow-up). */
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
+    /* (the method that made the call, which a blank slate lacks: on a boxed
+       receiver the call's blank-slate guard raises for it, not for the
+       method it names now; __send__ is BasicObject's own) */
+    if (!sp_streq(nm, "__send__")) nt_node_set_str(nt, id, "sent_by", nm);
     comp_stamp_scope_from(c, base, id);
     expand_static_splat_args(c, id, id + 1);
     /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load

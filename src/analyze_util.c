@@ -1058,6 +1058,27 @@ int const_node_match_class_or_named(Compiler *c, int node) {
   }
   return const_path_builtin_other(c, node, k) ? -1 : k;
 }
+/* Is class k, found for path id by its leaf alone, one a compact header
+   named under a builtin (`class Regexp::Lexer`, ruby name "Regexp::Lexer")
+   while id's parent names a class of the program's that is not that
+   builtin? Its ancestors' and mixins' paths were tried before the leaf. */
+static int const_path_misses_builtin_leaf(Compiler *c, int id, int k) {
+  const NodeTable *nt = c->nt;
+  const char *rn = c->classes[k].ruby_name_cache;
+  const char *sep = rn ? strstr(rn, "::") : NULL;
+  if (!sep || strstr(sep + 2, "::") || c->classes[k].enclosing_class >= 0) return 0;
+  char head[128];
+  size_t hl = (size_t)(sep - rn);
+  if (hl >= sizeof head) return 0;
+  memcpy(head, rn, hl); head[hl] = 0;
+  if (!is_builtin_class_name(head) && !is_builtin_module_name(head)) return 0;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0 || !nt_is_const_ref_kind(nt_kind(nt, par))) return 0;
+  int pci = const_node_class_index(c, par);
+  if (pci < 0 || pci >= c->nclasses || comp_class_ref_core(c, pci) >= 0) return 0;
+  const char *prn = class_ruby_name(c, pci);
+  return prn && !sp_streq(prn, head);
+}
 static int const_node_class_index_tree(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *key = const_key_at(c, id);
@@ -1107,8 +1128,14 @@ static int const_node_class_index_tree(Compiler *c, int id) {
       if (path[0]) k = comp_class_at_ruby_path(c, path);
     }
   }
+  int by_key = k < 0;
   if (k < 0 && key) k = comp_class_at_ruby_path(c, key);
   if (k < 0 && key) k = comp_class_c_name_lookup(c, key);
+  /* (a class a compact header put under a builtin, `class Regexp::Lexer`,
+     keeps its leaf as its own name: a path under a class of the program's
+     that holds no such member, `Parser::Lexer`, does not name it, and
+     raises NameError as in CRuby) */
+  if (by_key && k >= 0 && nt_kind(nt, id) == NK_ConstantPathNode && const_path_misses_builtin_leaf(c, id, k)) return -1;
   /* a class alias the alias table resolves (`K = k`, k holding a Class.new);
      a path's only where its scope holds the alias (a builtin's, `class
      Exception; EA = Al2; end` read as ArgumentError::EA, among them) */

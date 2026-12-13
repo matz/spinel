@@ -319,6 +319,14 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* unresolved constant: emit the expression which will raise NameError */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
+  else if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_CallNode &&
+           ({ int _r = nt_ref(c->nt, arg, "receiver");
+              _r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, _r)) && repr_as_ty(c, _r) == TY_UNKNOWN &&
+              const_node_class_index(c, _r) < 0; })) {
+    /* a call on an unresolved constant (`Parser::Missing.m`): the
+       receiver's read raises NameError before the call, as CRuby's does */
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(c->nt, arg, "receiver"), b); buf_puts(b, "); putchar('\\n');\n");
+  }
   else if (t == TY_ENUMERATOR) {
     /* an Enumerator's to_s is Object's (class name and address) */
     buf_puts(b, "{ sp_Enumerator *_pe = ("); emit_expr(c, arg, b);

@@ -29784,13 +29784,19 @@ static int cr_call_argc(const NodeTable *nt, int id) {
    count raises ArgumentError there at run time. A replaced version or an
    entry is reached by the calls bound to it (cr_collect_versions), but a
    super's entry (sup) by the super: the entry over a layer of versions the
-   call plan binds it to (super_layer_entry). Answers the number of
-   targets, or CPT_UNKNOWN where the plan cannot list them. */
+   call plan binds it to (super_layer_entry). A named entry (ENTRY_NAMED:
+   the entry of a history the load phase leaves open, such as a def under
+   a run-time condition in an included hook's class_eval block) is the
+   method by name, which the table answers: a target as a method is.
+   Answers the number of targets, or CPT_UNKNOWN where the plan cannot
+   list them. */
 static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int *cap) {
   int tg[CPT_MAX], ntg = cplan_emitted_targets(c, id, tg, CPT_MAX);
   for (int i = 0; i < ntg; i++) {
     char m[24];
-    if (c->scopes[tg[i]].replaced || (c->scopes[tg[i]].entry != ENTRY_NONE && !(sup && c->scopes[tg[i]].entry == ENTRY_DISPATCH))) continue;
+    int en = c->scopes[tg[i]].entry;
+    if (c->scopes[tg[i]].replaced ||
+        (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
     snprintf(m, sizeof m, "\x01%d", tg[i]);
     cr_add_name(out, n, cap, m);
   }

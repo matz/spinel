@@ -16214,7 +16214,20 @@ int bind_call_params(Compiler *c, int call_id, int mi) {
   int args = mi >= 0 ? nt_ref(c->nt, call_id, "arguments") : -1;
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
-  return bind_args_params(c, call_id, mi, argv, argc);
+  int changed = bind_args_params(c, call_id, mi, argv, argc);
+  /* A call resolved to a version entry runs one of its arms: bind the same
+     arguments into each arm's own parameters too. The entry's params are
+     only a relay's; without this, an arm's parameters wait for the entry's
+     synthesized relay call to type them -- one fixpoint generation later,
+     so a reader of the parameter's type during desugar sees TY_UNKNOWN
+     through the whole pass. */
+  if (mi >= 0 && c->scopes[mi].entry) {
+    int arms[VER_MAX_ARMS + 1], na = ver_entry_targets(c, mi, arms, NULL);
+    for (int j = 0; j < na; j++)
+      if (arms[j] >= 0 && arms[j] != mi)
+        changed |= bind_args_params(c, call_id, arms[j], argv, argc);
+  }
+  return changed;
 }
 
 /* A newly observed protocol edge must not narrow an unknown operand:

@@ -50184,9 +50184,10 @@ int program_called_names(Compiler *c, ANameHash *named) {
 
 int prune_unnamed_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  /* (--dump-load-record and --warn-widen tell of the program as written:
-     a never-bound parameter is a method nothing calls) */
-  if (g_dump_load_record || g_opt_warn_widen) return 0;
+  /* (--dump-load-record, --warn-widen, --emit-rbs and --emit-types tell
+     of the program as written: a never-bound parameter is a method nothing
+     calls, and the signatures list every method) */
+  if (g_dump_load_record || g_opt_warn_widen || g_opt_emit_rbs || g_opt_emit_types) return 0;
   ANameHash named = {0}, defined = {0};
   int arg_cb = 0;
   if (!pum_collect(c, &named, &defined, &arg_cb)) { anh_free(&named); anh_free(&defined); return 0; }

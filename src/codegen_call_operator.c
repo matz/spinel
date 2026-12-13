@@ -1104,6 +1104,30 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       oint_unwrap_close(c, id, b);
       return 1;
     }
+    /* an Integer or Float against an object of the program's: Integer's own
+       <=> (a program's Object#<=> is not its), which asks the operand's
+       #coerce and answers nil without one, as the boxed comparison does */
+    if ((lrt == TY_INT || lrt == TY_FLOAT || lrt == TY_BIGINT) && ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
+      buf_printf(b, "sp_poly_spaceship(_t%d, _t%d)", ta, tb);
+      if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* Array#<=> against an object of the program's that has no #to_ary: nil
+       (rb_check_array_type), with the operands run */
+    if (ty_is_array(lrt) && ty_is_object(lat) && latr.kind != RK_VOBJ &&
+        !call_answers(c, -1, ty_object_class(lat), "to_ary", 0, NULL) &&
+        cplan_core_method(c, id, CORE_OBJECT, "to_ary") < 0) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (!boxed) oint_unwrap_open(c, id, TY_INT, b);
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, boxed ? "), sp_box_nil())" : "), sp_oint_nil())");
+      if (!boxed) oint_unwrap_close(c, id, b);
+      return 1;
+    }
     /* Symbol#<=> is defined only between Symbols; a String (or any other
        non-Symbol) operand is not comparable and answers nil (#3081). A Symbol
        receiver can reach here typed as a string (it prints as its name), so

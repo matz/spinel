@@ -3866,6 +3866,10 @@ SP_COLD void sp_case_opts_unmapped(sp_RbVal recv, int turkic, const char *opt) {
 }
 
 SP_COLD void sp_case_opts_check(sp_int argc, const sp_RbVal *o, int down, sp_RbVal recv) {
+  /* A typed String that may be nil, and is: nil has none of these methods,
+     so CRuby raises NoMethodError whatever the options are. The arguments
+     have run, and the call this check guards raises it. */
+  if (recv.tag == SP_TAG_NIL) return;
   if (argc <= 0) return;
   if (argc > 2) { sp_raise_cls("ArgumentError", "too many options"); return; }
   const char *a = sp_case_opt_name(o[0]);

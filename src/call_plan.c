@@ -19551,14 +19551,35 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   return k < 0 || call_target(c, id, k, name, 0, NULL) < 0;
 }
 
+/* MatchData inherits != and === from == unless it supplies the
+   requested operator. For a live call, test each candidate in order. */
+static CplanMatchOp matchdata_op(Compiler *c, int id, const char *name, int live) {
+  CplanMatchOp op = { .mi = -1 };
+  int cls = comp_core_class(c, CORE_MATCHDATA);
+  if (cls < 0) return op;
+  int mi = call_target(c, id, cls, name, 0, NULL);
+  if (mi >= 0 && (!live || !cplan_reopen_runs_builtin(c, id, mi))) op.mi = mi;
+  else if (sp_streq(name, "!=") || sp_streq(name, "===")) {
+    mi = call_target(c, id, cls, "==", 0, NULL);
+    if (mi >= 0 && (!live || !cplan_reopen_runs_builtin(c, id, mi)))
+      op = (CplanMatchOp){ .mi = mi, .via_eq = 1 };
+  }
+  return op;
+}
+
+int cplan_matchdata_target(Compiler *c, int id, const char *name) {
+  return matchdata_op(c, id, name, 0).mi;
+}
+
+CplanMatchOp cplan_matchdata_live_op(Compiler *c, int id, const char *name) {
+  return matchdata_op(c, id, name, 1);
+}
+
 int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int recv, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || cplan_builtin_call(c, id)) return 0;
   if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || rt != TY_MATCHDATA) return 0;
-  int mci = comp_core_class(c, CORE_MATCHDATA);
-  if (mci < 0) return 0;
-  int mi = call_target(c, id, mci, name, 0, NULL);
-  if (mi < 0 && (sp_streq(name, "!=") || sp_streq(name, "==="))) mi = call_target(c, id, mci, "==", 0, NULL);
+  int mi = cplan_matchdata_target(c, id, name);
   return mi >= 0 && !cplan_reopen_runs_builtin(c, id, mi);
 }
 int cplan_matchdata_reopen_boxed(Compiler *c, int id) {

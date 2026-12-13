@@ -20135,9 +20135,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
           continue;
         }
         if (ct == TY_MATCHDATA) {
-          int mci = comp_core_class(c, CORE_MATCHDATA);
-          int tmi = mci >= 0 ? call_target(c, cs, mci, "===", 0, NULL) : -1;
-          if (tmi < 0 && mci >= 0) tmi = call_target(c, cs, mci, "==", 0, NULL);
+          int tmi = cplan_matchdata_target(c, cs, "===");
           if (tmi >= 0) {
             int pix = arm_arg_param(c, &c->scopes[tmi]);
             LocalVar *plv = pix >= 0 && pix != c->scopes[tmi].rest_idx && c->scopes[tmi].pnames[pix]

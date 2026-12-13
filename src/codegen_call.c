@@ -14215,34 +14215,28 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        method (or negate MatchData#== for !=, via its proc form if it yields)
        ahead of the nil, hash, array, and boxed folds. */
     if (recv >= 0 && rt == TY_MATCHDATA && !cplan_builtin_call(c, id)) {
-      int mci = comp_core_class(c, CORE_MATCHDATA);
-      if (mci >= 0) {
-        int mdmi = call_target(c, id, mci, name, 0, NULL);
-        if (mdmi >= 0 && !cplan_reopen_runs_builtin(c, id, mdmi)) return 0;
-        if (!eq) {
-          int eqmi = call_target(c, id, mci, "==", 0, NULL);
-          if (eqmi >= 0 && !cplan_reopen_runs_builtin(c, id, eqmi)) {
-            int fn = scope_unspliced_fn(c, eqmi);
-            if (fn >= 0) {
-              Scope *um = &c->scopes[fn];
-              int uretb = (um->ret == TY_BOOL);
-              Buf cb = {0};
-              buf_printf(&cb, "%s(", mc_method(c, um));
-              int open = emit_reopen_recv_args(c, id, fn, recv, repr_self_boxed(c, fn), NULL, 0, &cb);
-              emit_callee_block_arg(c, id, um, &cb);
-              buf_puts(&cb, open ? "); })" : ")");
-              buf_puts(b, "(!");
-              if (uretb) buf_puts(b, cb.p);
-              else {
-                buf_puts(b, "sp_poly_truthy(");
-                emit_boxed_ret_call(c, um, cb.p, b);
-                buf_puts(b, ")");
-              }
-              buf_puts(b, ")");
-              free(cb.p);
-              return 1;
-            }
+      CplanMatchOp op = cplan_matchdata_live_op(c, id, name);
+      if (op.mi >= 0 && !op.via_eq) return 0;
+      if (op.via_eq) {
+        int fn = scope_unspliced_fn(c, op.mi);
+        if (fn >= 0) {
+          Scope *um = &c->scopes[fn];
+          int uretb = (um->ret == TY_BOOL);
+          Buf cb = {0};
+          buf_printf(&cb, "%s(", mc_method(c, um));
+          int open = emit_reopen_recv_args(c, id, fn, recv, repr_self_boxed(c, fn), NULL, 0, &cb);
+          emit_callee_block_arg(c, id, um, &cb);
+          buf_puts(&cb, open ? "); })" : ")");
+          buf_puts(b, "(!");
+          if (uretb) buf_puts(b, cb.p);
+          else {
+            buf_puts(b, "sp_poly_truthy(");
+            emit_boxed_ret_call(c, um, cb.p, b);
+            buf_puts(b, ")");
           }
+          buf_puts(b, ")");
+          free(cb.p);
+          return 1;
         }
       }
     }

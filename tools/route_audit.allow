@@ -40,7 +40,6 @@ src/analyze_pass.c infer_block_params_call_arms comp_name_responders which class
 src/analyze_scope.c cm_call_names which classes answer the name
 src/analyze_scope.c poly_recv_defines which classes answer the name
 src/analyze_util.c send_blind_recv_owns comp_name_responders which classes answer the name
-src/codegen.c exc_reopen_definers which reopened exception classes answer the name
 src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer the name
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer
 src/compiler.c cc_build which classes answer the name
@@ -75,7 +74,6 @@ src/analyze_util.c an_blank_slates_lacking a name's presence
 src/analyze_util.c io_reopen_class a name's presence in an IO reopening
 src/analyze_util.c io_reopen_defs a name's presence in an IO reopening
 src/analyze_util.c io_reopen_ret_mixed a name's presence in an IO reopening
-src/codegen.c exc_class_defines a name's presence on an exception class
 src/codegen_call.c emit_class_value_responds_helper comp_cmethod_in_chain each class's own class methods, for respond_to? with a run-time name
 src/codegen_call.c emit_reopen_arm_test comp_cmethod_in_chain which classes define a class Class reopening's name otherwise
 src/codegen_call.c class_method_named a name's presence as a class method

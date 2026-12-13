@@ -1473,6 +1473,11 @@ typedef struct {
   struct IvarWalkMemo *ivar_walk_memo;   /* per class ivar, the source walk's answers from a read, kept while no fact moves (analyze_pass.c, ivar_src_walk), made on first ask */
   struct SlotWriteIndex *slot_write_index;   /* each named slot's writes, by family and name (analyze_pass.c, slot_writes_each), made on first ask */
   struct ContainerMemo *container_memo;   /* container_literals' answers, kept while what they rest on stands (analyze_pass.c, container_kept), made on first ask */
+  struct {
+    unsigned char *flags;
+    int *reopen, nreopen, nclasses;
+    unsigned shape;
+  } exc_classes;
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
@@ -3691,6 +3696,10 @@ void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 int is_descendant(Compiler *c, int k, int anc);
 int class_has_subclass(Compiler *c, int ocid);
 int is_exc_name(const char *n);
+int class_has_exc_name(Compiler *c, int ci);
+int class_is_exc_reopen(Compiler *c, int ci);
+int any_exc_reopen(Compiler *c);
+const int *comp_exc_reopenings(Compiler *c, int *n);
 int comp_class_is_module(Compiler *c, const ClassInfo *ci);
 int scope_is_initialize(const Scope *s);
 

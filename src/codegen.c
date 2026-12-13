@@ -13385,15 +13385,6 @@ static int exc_ivar_get_hook(Compiler *c) {
   return 0;
 }
 
-/* True when one of the program's exception classes defines `name` itself
-   (as call id's lookup finds it there: call_target on the class's own
-   table): reflection on an exception then has to call it, not answer for it. */
-int exc_class_defines(Compiler *c, int id, const char *name) {
-  for (int k = 0; k < c->nclasses; k++)
-    if (class_is_exc_subclass(c, k) && call_target(c, id, k, name, CT_OWN, NULL) >= 0) return 1;
-  return 0;
-}
-
 /* Does the program have an exception class with ivars of its own? */
 static int exc_ivar_classes(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++)
@@ -13402,86 +13393,6 @@ static int exc_ivar_classes(Compiler *c) {
 }
 
 
-/* Per-class exception facts, computed once per class table: bit 1 the class
-   carries a builtin exception's name, bit 2 it is that builtin's reopening
-   (no superclass of its own). The name test is a scan of the builtin table,
-   and these are asked for every class at every call site the dispatch
-   emits, so asking afresh each time made the emission grow with call sites
-   times classes. */
-static unsigned char *g_excf;
-static int g_excf_n = -1, g_excf_any;
-static const Compiler *g_excf_c;
-/* the reopenings (bit 2), in declaration order: the few of them are what
-   exc_reopen_definers walks, asked per class of every poly dispatch it
-   resolves, where a scan of the whole table for them grew with the classes */
-static int *g_excf_reopen, g_excf_nreopen;
-static void excf_fill(Compiler *c) {
-  if (g_excf_c == c && g_excf_n == c->nclasses) return;
-  free(g_excf); free(g_excf_reopen);
-  g_excf = sp_xcalloc((size_t)c->nclasses + 1, 1);
-  g_excf_reopen = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
-  g_excf_n = c->nclasses; g_excf_c = c; g_excf_any = 0; g_excf_nreopen = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].name || !is_exc_name(c->classes[k].name)) continue;
-    g_excf[k] = 1;
-    if (class_def_super(c->nt, c->classes[k].def_node) < 0) {
-      g_excf[k] |= 2; g_excf_any = 1;
-      if (g_excf_reopen) g_excf_reopen[g_excf_nreopen++] = k;
-    }
-  }
-}
-int any_exc_reopen(Compiler *c) { excf_fill(c); return g_excf_any; }
-int class_has_exc_name(Compiler *c, int ci) {
-  excf_fill(c);
-  return ci >= 0 && ci < g_excf_n && (g_excf[ci] & 1);
-}
-
-/* A reopening of a builtin exception class: an entry under the builtin's
-   name with no superclass of its own. */
-int class_is_exc_reopen(Compiler *c, int ci) {
-  excf_fill(c);
-  return ci >= 0 && ci < g_excf_n && (g_excf[ci] & 2);
-}
-
-/* The reopenings of builtin exception classes that define method mname, at
-   most max of them, in declaration order: a call on a value whose static type
-   is the base exception picks among them by the runtime class name. Returns
-   the count. */
-int exc_reopen_definers(Compiler *c, const char *mname, int *out, int max) {
-  int n = 0;
-  excf_fill(c);
-  if (!g_excf_any || !g_excf_reopen) return 0;
-  for (int i = 0; i < g_excf_nreopen && n < max; i++) {
-    int k = g_excf_reopen[i];
-    int mi = call_target(c, -1, k, mname, 0, NULL);
-    if (mi < 0 || c->scopes[mi].class_id != k) continue;
-    out[n++] = k;
-  }
-  return n;
-}
-
-/* The scope of the initialize that the program's reopenings of builtin
-   exception classes give an exception built as the builtin `from`: the
-   nearest reopening that defines one, going up the builtin ancestry from
-   `from` (itself too when `inclusive`), or -1 when the builtin's own runs.
-   skip_ci is a class to pass over (the reopening whose super is asked). The
-   chain is static: a reopening continues at the builtin above it
-   (NoMethodError's at NameError's). */
-int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci) {
-  int seen = 0;
-  for (int i = 0; builtin_ancestor_at(from, i); i++) {
-    const char *a = builtin_ancestor_at(from, i);
-    if (!seen) { seen = sp_streq(a, from); if (!seen || !inclusive) continue; }
-    /* each ancestor's own reopening is asked by name: a list of every
-       reopening that defines initialize is capped (exc_reopen_definers), and
-       one past the cap would hide a reopened ancestor */
-    int rci = comp_builtin_class_named(c, a);
-    if (rci < 0 || rci == skip_ci || !class_is_exc_reopen(c, rci)) continue;
-    int mi = call_target(c, -1, rci, "initialize", 0, NULL);
-    if (mi >= 0 && c->scopes[mi].class_id == rci) return mi;
-  }
-  return -1;
-}
 /* The initialize a `super` from the initialize of exception class ci reaches
    among those reopenings: a reopening continues at the builtin above it, a
    class of the program at the builtin it descends from, inclusive. */
@@ -13490,17 +13401,23 @@ static int exc_super_reopen_initialize(Compiler *c, int ci) {
   return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
 }
 
+/* A method dispatch supplies its arms, the boxed class key uses the
+   whole index of reopenings. Both use the same runtime ancestry walk. */
+static int emit_exc_pick(Compiler *c, const CplanExcArm *xr, const int *classes, int xn, const char *cls_expr, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "static const char *const _xn%d[] = {", t);
+  for (int q = 0; q < xn; q++) buf_printf(b, "%s\"%s\"", q ? ", " : "", c->classes[xr ? xr[q].cls : classes[q]].name);
+  buf_printf(b, "}; int _xi%d = sp_exc_nearest_cls(%s, _xn%d, %d); ", t, cls_expr, t, xn);
+  return t;
+}
+
 /* Emits the head of a pick among the reopenings xr[0..xn) that define one
    method: the one the runtime class cls_expr (a const char * expression)
    reaches first up its ancestry, as Ruby's lookup takes the most-derived
    definition whatever order the reopenings were written in. Leaves _xi<T>
    holding the index into xr (-1: none of them) and returns T. */
-int emit_exc_reopen_pick_head(Compiler *c, const int *xr, int xn, const char *cls_expr, Buf *b) {
-  int t = ++g_tmp;
-  buf_printf(b, "static const char *const _xn%d[] = {", t);
-  for (int q = 0; q < xn; q++) buf_printf(b, "%s\"%s\"", q ? ", " : "", c->classes[xr[q]].name);
-  buf_printf(b, "}; int _xi%d = sp_exc_nearest_cls(%s, _xn%d, %d); ", t, cls_expr, t, xn);
-  return t;
+int emit_exc_reopen_pick_head(Compiler *c, const CplanExcArm *xr, int xn, const char *cls_expr, Buf *b) {
+  return emit_exc_pick(c, xr, NULL, xn, cls_expr, b);
 }
 
 /* The default #inspect of the object the void * variable `p` holds, for a
@@ -20550,9 +20467,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
        -- the class's own parent for a reopening, the builtin it descends
        from (inclusive) for a subclass. */
     if (barm == BSUP_EXC_REOPEN) {
-      int xr0[8], xr[8], xn = 0;
-      int xn0 = exc_reopen_definers(c, uname, xr0, 8);
-      for (int q = 0; q < xn0; q++) if (xr0[q] != s->class_id) xr[xn++] = xr0[q];
+      int xn;
+      CplanExcArm *xr = cplan_exc_arms(c, id, uname, EXC_SUPER, s->class_id, &xn);
       char from[160];
       if (class_is_exc_reopen(c, s->class_id))
         snprintf(from, sizeof from, "sp_exc_parent_of_name(\"%s\")", c->classes[s->class_id].name);
@@ -20579,9 +20495,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"); ",
                    pk, uname, scn);
       for (int q = 0; q < xn; q++) {
-        int xm = call_target(c, id, xr[q], uname, CT_REACH, NULL);
-        /* (a record that finds no version at the super leaves the reopening's last def) */
-        if (xm < 0) xm = call_target(c, -1, xr[q], uname, 0, NULL);
+        int xm = xr[q].mi;
         if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
         Buf call; memset(&call, 0, sizeof call);
         buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[xm]), g_self);
@@ -20594,6 +20508,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         free(call.p);
         if (q != xn - 1) buf_puts(b, " : ");
       }
+      free(xr);
       if (text && r.kind != RK_BOXED) buf_puts(b, ")");
       buf_puts(b, "; })");
       return;
@@ -28671,8 +28586,7 @@ void emit_zero_arg_boxed_call(Compiler *c, int mi, const char *self, Buf *b) {
    errors the runtime raises itself are then built through it
    (emit_exc_reinit_dispatch). */
 static int exc_has_reopen_initialize(Compiler *c) {
-  int xr[8];
-  return any_exc_reopen(c) && exc_reopen_definers(c, "initialize", xr, 8) > 0;
+  return cplan_exc_reopened(c, "initialize", -1);
 }
 
 /* The statements that run the reopened initialize im on the exception C
@@ -28739,10 +28653,8 @@ int emit_reinit_init_text(Compiler *c, int im, const char *self, const char *msg
    argument raises ArgumentError, as the call would. */
 static void emit_exc_reinit_dispatch(Compiler *c, Buf *b) {
   if (!exc_has_reopen_initialize(c)) return;
-  /* every reopening that defines one, not the first eight: the pick is by the
-     class's ancestry, so a later one must be in it */
-  int *xr = sp_xcalloc((size_t)c->nclasses + 1, sizeof *xr);
-  int xn = exc_reopen_definers(c, "initialize", xr, c->nclasses);
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, "initialize", EXC_INIT, -1, &xn);
   buf_puts(b, "static void *sp_user_exc_reinit(const char *cls, const char *msg, void *obj){\n  ");
   int pk = emit_exc_reopen_pick_head(c, xr, xn, "cls", b);
   buf_printf(b, "\n  if (_xi%d < 0) return NULL;\n"
@@ -28750,8 +28662,7 @@ static void emit_exc_reinit_dispatch(Compiler *c, Buf *b) {
                 "  if (!e) e = sp_exc_new(cls, (&(\"\\xff\")[1]));\n"
                 "  SP_GC_ROOT(e);\n", pk);
   for (int q = 0; q < xn; q++) {
-    int im = call_target(c, -1, xr[q], "initialize", CT_METHODS, NULL);
-    if (im < 0) continue;
+    int im = xr[q].mi;
     /* a yielding initialize has no function of its own: its proc-form clone runs it, without a block */
     int pf = c->scopes[im].yields ? scope_proc_form_of(c, im) : -1;
     if (pf >= 0) im = pf;
@@ -28817,8 +28728,8 @@ static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
    (exc_builtin_reopen_initialize). Answers the exception, or NULL. */
 static void emit_exc_new_dispatch(Compiler *c, Buf *b) {
   if (!exc_has_reopen_initialize(c)) return;
-  int *xr = sp_xcalloc((size_t)c->nclasses + 1, sizeof *xr);
-  int xn = exc_reopen_definers(c, "initialize", xr, c->nclasses);
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, "initialize", EXC_INIT, -1, &xn);
   buf_puts(b, "static void *sp_user_exc_new(const char *cls, sp_int argc, const sp_RbVal *av){\n  ");
   int pk = emit_exc_reopen_pick_head(c, xr, xn, "cls", b);
   static const char *const rkw[] = { "FrozenError", "KeyError", "NameError", "NoMethodError" };
@@ -28838,8 +28749,7 @@ static void emit_exc_new_dispatch(Compiler *c, Buf *b) {
                  construction, an initialize records them */
               "  if (rkw) e->has_recv = 0;\n  if (!strcmp(cls, \"KeyError\")) e->has_key = 0;\n");
   for (int q = 0; q < xn; q++) {
-    int im = call_target(c, -1, xr[q], "initialize", CT_METHODS, NULL);
-    if (im < 0) continue;
+    int im = xr[q].mi;
     /* a yielding initialize has no function of its own: its proc-form clone runs it, without a block */
     int pf = c->scopes[im].yields ? scope_proc_form_of(c, im) : -1;
     if (pf >= 0) im = pf;
@@ -28848,7 +28758,7 @@ static void emit_exc_new_dispatch(Compiler *c, Buf *b) {
     /* the counts the arms spell: every one a fixed window takes, and past a rest a few more */
     int top = fixed ? hi : (hi > 1 ? hi : 1) + 4;
     buf_printf(b, "  if (_xi%d == %d) switch (argc) {\n", pk, q);
-    for (int n = 0; n <= top; n++) emit_exc_new_argc_arm(c, xr[q], im, n, b);
+    for (int n = 0; n <= top; n++) emit_exc_new_argc_arm(c, xr[q].cls, im, n, b);
     if (fixed) buf_printf(b, "default: sp_raise_arity(argc, %d, %d, NULL); return NULL;\n", lo, hi);
     else buf_puts(b, "default: return NULL;\n");
     buf_puts(b, "}\n");
@@ -28892,20 +28802,18 @@ static void emit_exc_text_tail(Compiler *c, Buf *b) {
     }
     for (int f = msg ? 0 : 1; f < 2; f++) {
       const char *fn = f ? "to_s" : "message";
-      int xr[8], n = exc_reopen_definers(c, fn, xr, 8), kept = 0;
-      for (int q = 0; q < n; q++) {
-        int mi = call_target(c, -1, xr[q], fn, CT_METHODS | CT_SHARED, NULL);
-        if (mi >= 0 && c->scopes[mi].reachable) xr[kept++] = xr[q];
-      }
+      int kept;
+      CplanExcArm *xr = cplan_exc_arms(c, -1, fn, EXC_TEXT, -1, &kept);
       if (!kept) continue;
       buf_puts(b, "  { ");
       int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
       for (int q = 0; q < kept; q++) {
-        int mi = call_target(c, -1, xr[q], fn, CT_METHODS | CT_SHARED, NULL);
+        int mi = xr[q].mi;
         buf_printf(b, " if (_xi%d == %d) return ", pk, q);
         emit_exc_text_call(c, mi, "e", b);
         buf_puts(b, ";");
       }
+      free(xr);
       buf_puts(b, " }\n");
     }
     buf_puts(b, "  return sp_exc_message_idbox(e);\n}\n");
@@ -28949,12 +28857,11 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
       /* the reopening nearest the runtime class up its ancestry, so a
          RuntimeError keys to a RuntimeError reopening ahead of a
          StandardError one declared before it */
-      int xr[256], xn = 0;
-      for (int i = 0; i < c->nclasses && xn < 256; i++)
-        if (class_is_exc_reopen(c, i)) xr[xn++] = i;
+      int xn;
+      const int *xr = comp_exc_reopenings(c, &xn);
       if (xn > 0) {
         buf_puts(b, "  { ");
-        int t = emit_exc_reopen_pick_head(c, xr, xn, "n", b);
+        int t = emit_exc_pick(c, NULL, xr, xn, "n", b);
         buf_printf(b, "static const int _xc%d[] = {", t);
         for (int q = 0; q < xn; q++) buf_printf(b, "%s%d", q ? ", " : "", xr[q]);
         buf_printf(b, "}; if (_xi%d >= 0) return _xc%d[_xi%d]; }\n", t, t, t);
@@ -30488,10 +30395,5 @@ void codegen_caches_free(const Compiler *c) {
   if (g_excsub_c == c) {
     free(g_excsub); g_excsub = NULL;
     g_excsub_n = -1; g_excsub_gen = 0; g_excsub_c = NULL;
-  }
-  if (g_excf_c == c) {
-    free(g_excf); free(g_excf_reopen);
-    g_excf = NULL; g_excf_reopen = NULL;
-    g_excf_n = -1; g_excf_any = 0; g_excf_nreopen = 0; g_excf_c = NULL;
   }
 }

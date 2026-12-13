@@ -1671,22 +1671,10 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          class_has_exc_name(c, k);
 }
 
-/* The reopening of a builtin exception class whose `name` serves class k
-   in a poly dispatch arm: k itself when it is that reopening, else -1. A
-   boxed exception of any other class with no method of its own for the name
-   is re-keyed at run time to the reopening nearest its class
-   (emit_poly_dispatch_key), so no arm guesses one here. */
-int exc_arm_definer(Compiler *c, int k, const char *name) {
-  int xr[8];
-  int xn = exc_reopen_definers(c, name, xr, 8);
-  for (int q = 0; q < xn; q++) if (xr[q] == k) return k;
-  return -1;
-}
-
 /* Whether a user exception class answers `name`: the dispatch key then has
    to map a boxed exception (tagged SP_BUILTIN_EXCEPTION) to its class. */
 int poly_exc_cand(Compiler *c, const char *name) {
-  { int xr[8]; if (exc_reopen_definers(c, name, xr, 8) > 0) return 1; }
+  if (cplan_exc_reopened(c, name, -1)) return 1;
   /* a class with the method or a reader is one of the name's candidates
      (comp_poly_candidates): asked of the exception subclasses alone, where
      every candidate of the name was asked whether it is one (#10546) */
@@ -2003,7 +1991,8 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
   if (exc_cand) {
     /* a boxed exception keys by its user class (sp_exc_user_cls_id); every
        other value by the rule below */
-    int xr[8], xn = pick_name ? exc_reopen_definers(c, pick_name, xr, 8) : 0;
+    int xn = 0;
+    CplanExcArm *xr = pick_name ? cplan_exc_arms(c, -1, pick_name, EXC_CALL, -1, &xn) : NULL;
     if (xn > 0) {
       /* an exception -- the runtime's, or a user subclass instance boxed
          under its own class -- whose class has no method of its own for
@@ -2024,7 +2013,8 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       char xcls[64]; snprintf(xcls, sizeof xcls, "((sp_Exception *)_t%d.v.p)->cls_name", tv);
       int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
       buf_printf(b, "static const int _xc%d[] = {", pk);
-      for (int q = 0; q < xn; q++) buf_printf(b, "%s%d", q ? ", " : "", xr[q]);
+      for (int q = 0; q < xn; q++) buf_printf(b, "%s%d", q ? ", " : "", xr[q].cls);
+      free(xr);
       buf_printf(b, "}; _k%d = _xi%d >= 0 ? _xc%d[_xi%d] : 0x7fffffff; } _k%d; })", kt, pk, pk, pk, kt);
       return;
     }
@@ -3499,8 +3489,7 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
         return 0;
     }
   }
-  int xr[1];
-  if (exc_reopen_definers(c, name, xr, 1) > 0) return 0;
+  if (cplan_exc_reopened(c, name, -1)) return 0;
   return 1;
 }
 

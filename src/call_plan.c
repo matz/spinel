@@ -1298,14 +1298,81 @@ int cplan_exc_object_method(Compiler *c, int call, const char *name) {
       c->scopes[mi].nparams != 0 || c->scopes[mi].yields) return -1;
   return mi;
 }
-/* the reopenings of builtin exception classes that define name: the first
-   stands for them, picked among at run time by the class name (call `call`) */
+/* True when one of the program's exception classes defines `name` itself
+   (as call id's lookup finds it there: call_target on the class's own
+   table): reflection on an exception then has to call it, not answer for it. */
+int exc_class_defines(Compiler *c, int id, const char *name) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_exc_subclass(c, k) && call_target(c, id, k, name, CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+
+/* The scope of the initialize that the program's reopenings of builtin
+   exception classes give an exception built as the builtin `from`: the
+   nearest reopening that defines one, going up the builtin ancestry from
+   `from` (itself too when `inclusive`), or -1 when the builtin's own runs.
+   skip_ci is a class to pass over (the reopening whose super is asked). The
+   chain is static: a reopening continues at the builtin above it
+   (NoMethodError's at NameError's). */
+int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci) {
+  int seen = 0;
+  for (int i = 0; builtin_ancestor_at(from, i); i++) {
+    const char *a = builtin_ancestor_at(from, i);
+    if (!seen) { seen = sp_streq(a, from); if (!seen || !inclusive) continue; }
+    int rci = comp_builtin_class_named(c, a);
+    if (rci < 0 || rci == skip_ci || !class_is_exc_reopen(c, rci)) continue;
+    int mi = call_target(c, -1, rci, "initialize", 0, NULL);
+    if (mi >= 0 && c->scopes[mi].class_id == rci) return mi;
+  }
+  return -1;
+}
+/* Only a method defined on the reopening itself contributes an arm.
+   Inherited answers are selected by sp_exc_nearest_cls at run time. */
+static int exc_own_method(Compiler *c, int k, const char *name) {
+  int mi = call_target(c, -1, k, name, 0, NULL);
+  return mi >= 0 && c->scopes[mi].class_id == k ? mi : -1;
+}
+
+int cplan_exc_reopened(Compiler *c, const char *name, int skip) {
+  int n;
+  const int *ks = comp_exc_reopenings(c, &n);
+  for (int i = 0; i < n; i++)
+    if (ks[i] != skip && exc_own_method(c, ks[i], name) >= 0) return 1;
+  return 0;
+}
+
+CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n) {
+  int count;
+  const int *ks = comp_exc_reopenings(c, &count);
+  CplanExcArm *arms = NULL;
+  *n = 0;
+  for (int i = 0; i < count; i++) {
+    int k = ks[i];
+    if (k == skip) continue;
+    int mi = exc_own_method(c, k, name);
+    if (mi < 0) continue;
+    if (use == EXC_SUPER) {
+      /* Where the load record finds no version at super, keep the last def. */
+      int at = call_target(c, id, k, name, CT_REACH, NULL);
+      if (at >= 0) mi = at;
+    } else if (use == EXC_TEXT || use == EXC_INIT) {
+      mi = call_target(c, -1, k, name, CT_METHODS | (use == EXC_TEXT ? CT_SHARED : 0), NULL);
+      if (mi < 0 || (use == EXC_TEXT && !c->scopes[mi].reachable)) continue;
+    } else if (id >= 0) {
+      mi = call_target(c, id, k, name, 0, NULL);
+      if (mi < 0) continue;
+    }
+    if (!arms) arms = sp_xmalloc((size_t)count * sizeof *arms);
+    arms[(*n)++] = (CplanExcArm){ k, mi };
+  }
+  return arms;
+}
+
 static void cplan_exc_reopen(Compiler *c, int call, const char *name, CallPlan *p) {
-  int xr[8];
-  int xn = exc_reopen_definers(c, name, xr, 8);
-  if (xn <= 0) return;
-  int mi = call_target(c, call, xr[0], name, 0, NULL);
-  if (mi >= 0) cplan_set(p, mi, xr[0], UC_REOPEN, xn > 1 ? CP_SWITCH : CP_DIRECT);
+  int n;
+  CplanExcArm *a = cplan_exc_arms(c, call, name, EXC_CALL, -1, &n);
+  if (n) cplan_set(p, a[0].mi, a[0].cls, UC_REOPEN, n > 1 ? CP_SWITCH : CP_DIRECT);
+  free(a);
 }
 
 /* Does the chain of root class `top` (one with no user superclass) go on
@@ -2021,10 +2088,7 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
     if (root && builtin_core_class_slot(root) == CORE_OBJECT && !(sh & (SAS_FWD | SAS_UNSPELLED | SAS_KW)) && counted)
       return BSUP_JSON_TEXT;
   }
-  if (any_exc_reopen(c) && exc) {
-    int xr[8], xn = exc_reopen_definers(c, uname, xr, 8);
-    for (int q = 0; q < xn; q++) if (xr[q] != cid) return BSUP_EXC_REOPEN;
-  }
+  if (exc && cplan_exc_reopened(c, uname, cid)) return BSUP_EXC_REOPEN;
   /* (a reopening's own method above takes what it declares) */
   const char *exp;
   if (cplan_super_count_fails(c, id, s, uname, bowner, &exp) >= 0) return BSUP_ARITY;
@@ -2915,10 +2979,11 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
       for (int i = 0; i < nk; i++)
         if (call_target(c, id, ks[i], name, 0, NULL) == mi) return 1;
     }
-    int xr[8], xn = exc_reopen_definers(c, name, xr, 8);
-    for (int i = 0; i < xn; i++)
-      if (call_target(c, id, xr[i], name, 0, NULL) == mi) return 1;
-    return 0;
+    int n, found = 0;
+    CplanExcArm *a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+    for (int i = 0; i < n; i++) if (a[i].mi == mi) { found = 1; break; }
+    free(a);
+    return found;
   }
   if (p->via == UC_IE) {
     int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
@@ -17766,12 +17831,6 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     }
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, id, k, name, 0, &ml), defcls = ml.def_class;
-    /* an exception class with no method of its own for the name takes
-       the builtin reopening's (`class Exception; def brief`) */
-    if (mi < 0 && any_exc_reopen(c) && (class_has_exc_name(c, k) || class_is_exc_subclass(c, k))) {
-      int xd = exc_arm_definer(c, k, name);
-      if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
-    }
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
@@ -18214,10 +18273,6 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     }
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, id, k, name, 0, &ml), defcls = ml.def_class;
-    if (mi < 0 && any_exc_reopen(c) && (class_has_exc_name(c, k) || class_is_exc_subclass(c, k))) {
-      int xd = exc_arm_definer(c, k, name);
-      if (xd >= 0) { defcls = xd; mi = call_target(c, id, xd, name, 0, NULL); }
-    }
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
@@ -19668,8 +19723,7 @@ int cplan_root_closed(Compiler *c, int id, int *vis) {
      program's or a reopening that answers the name; the exception arms ask
      its class at run time) */
   if (rt == TY_EXCEPTION) {
-    int xr[1];
-    if (is_gated_exception_accessor(name) || exc_reopen_definers(c, name, xr, 1) > 0) return -1;
+    if (is_gated_exception_accessor(name) || cplan_exc_reopened(c, name, -1)) return -1;
     for (int k = 0; k < c->nclasses; k++)
       if (class_is_exc_subclass(c, k) && cplan_class_answers_ahead_of_object(c, id, k, name)) return -1;
   }

@@ -9798,13 +9798,15 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
                      call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
-    int xr[8];
-    int xn = exc_reopen_definers(c, name, xr, 8);
-    if (xn > 0) {
-      TyKind xt = an_user_call(c, id, call_target(c, id, xr[0], name, 0, NULL), UC_REOPEN, xr[0]);
-      for (int q = 1; q < xn; q++)
-        if (method_call_ret(c, call_target(c, id, xr[q], name, 0, NULL), id) != xt) { *out = TY_POLY; return 1; }
-      { *out = xt; return 1; }
+    int n;
+    CplanExcArm *a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+    if (n) {
+      TyKind xt = an_user_call(c, id, a[0].mi, UC_REOPEN, a[0].cls);
+      for (int q = 1; q < n; q++)
+        if (method_call_ret(c, a[q].mi, id) != xt) { xt = TY_POLY; break; }
+      free(a);
+      *out = xt;
+      return 1;
     }
   }
   /* a method only the program's exception classes define, on a receiver
@@ -16054,9 +16056,7 @@ int super_reaches_exc_text(Compiler *c, int id, int reopen) {
   if (cplan_super_target(c, id, s0, &ml) >= 0) return 0;
   const char *uname = comp_super_name(c, ml.from, s);
   if (!uname || !is_exception_message(uname)) return 0;
-  int xr[8], xn = reopen ? exc_reopen_definers(c, uname, xr, 8) : 0;
-  for (int q = 0; q < xn; q++)
-    if (xr[q] != s->class_id) return 0;
+  if (reopen && cplan_exc_reopened(c, uname, s->class_id)) return 0;
   /* (Exception#message answers #to_s: one of the program's own answering
      no String leaves the answer untyped) */
   int mis[16];
@@ -16074,8 +16074,7 @@ int super_reaches_exc_text(Compiler *c, int id, int reopen) {
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap) {
   Scope *s = comp_scope_of(c, id);
   if (!s || s->class_id < 0) return 0;
-  int cid = s->class_id, n = 0, wide = 0, xr[8];
-  if (exc_reopen_definers(c, "to_s", xr, 8) > 0) wide = 1;
+  int cid = s->class_id, n = 0, wide = cplan_exc_reopened(c, "to_s", -1);
   for (int k = 0; k < c->nclasses; k++) {
     if (k != cid && !is_descendant(c, k, cid)) continue;
     int mi = cplan_implied_target(c, id, -1, k, "to_s", 0, NULL);

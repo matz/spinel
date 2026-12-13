@@ -1197,6 +1197,28 @@ static void emit_const_get_own_miss(Compiler *c, int recv, const char *qm, Buf *
   emit_str_literal(b, qb);
   buf_puts(b, "), sp_box_nil())");
 }
+/* A reopened method answers only below its defining class. Check the
+   builtin surface as well when no reopening matches. */
+static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
+  if (!xn) return 0;
+  int xt = ++g_tmp;
+  buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
+  emit_expr(c, recv, b);
+  buf_puts(b, "); ");
+  char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
+  int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
+  free(xr);
+  buf_printf(b, "(_xi%d >= 0 || (_t%d && sp_poly_responds_builtin(", pk, xt);
+  char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
+  emit_boxed_text(c, TY_EXCEPTION, xv, b);
+  buf_puts(b, ", \"");
+  emit_c_escaped(b, qm);
+  buf_puts(b, "\"))); })");
+  return 1;
+}
+
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
@@ -1229,26 +1251,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (boxed) buf_puts(b, ")");
       return 1;
     }
-    /* an exception answers a name a builtin exception's reopening defines
-       only when its runtime class is under that reopening: asked at run
-       time, the builtin surface beside it */
-    int xr[8], xn = 0;
-    if (qm && recv >= 0 && rt == TY_EXCEPTION && argc == 1) xn = exc_reopen_definers(c, qm, xr, 8);
-    if (xn > 0) {
-      int xt = ++g_tmp;
-      buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
-      emit_expr(c, recv, b);
-      buf_puts(b, "); ");
-      char xcls[64]; snprintf(xcls, sizeof xcls, "(_t%d ? _t%d->cls_name : NULL)", xt, xt);
-      int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
-      buf_printf(b, "(_xi%d >= 0 || (_t%d && sp_poly_responds_builtin(", pk, xt);
-      char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
-      emit_boxed_text(c, TY_EXCEPTION, xv, b);
-      buf_puts(b, ", \"");
-      emit_c_escaped(b, qm);
-      buf_puts(b, "\"))); })");
-      return 1;
-    }
+    if (qm && recv >= 0 && rt == TY_EXCEPTION && argc == 1 && emit_exc_respond_to(c, recv, qm, b)) return 1;
     /* true or false where TrueClass or FalseClass defines the name: the
        value picks its class's answer */
     int bta, bfa, bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
@@ -1489,6 +1492,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(b, "(");
           int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
           for (int u = 0; !uni_hid && respond_universal[u]; u++) uni_hid = sp_streq(qm, respond_universal[u]);
+          int xn;
+          CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
           for (int k = 0; k < c->nclasses; k++) {
             int arm = 0;
             for (int i = 0; listed && i < pl.n; i++) arm |= pl.arm[i].cls == k;
@@ -1516,9 +1521,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
             /* an exception class with no method of its own for the name
                answers through a builtin reopening its runtime class is under */
-            int xr[8], xn = 0;
-            if (!has && (class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k))) xn = exc_reopen_definers(c, qm, xr, 8);
-            if (!has && xn <= 0) continue;
+            if (!has && (!xn || (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)))) continue;
             const char *kn = c->classes[k].name;
             int root = kn && is_object_root(kn);
             if (root) { root_seen = 1; continue; }
@@ -1547,7 +1550,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
               buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
               for (int q = 0; q < xn; q++)
                 buf_printf(b, "%ssp_exc_cls_matches(((sp_Exception *)_t%d.v.p)->cls_name, \"%s\")",
-                           q ? " || " : "", tv, c->classes[xr[q]].name);
+                           q ? " || " : "", tv, c->classes[xr[q].cls].name);
               buf_puts(b, "))");
             }
             else if (nonpublic) {
@@ -1569,6 +1572,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             }
             first = 0;
           }
+          free(xr);
           /* A root class's method (a `class Object` reopening) answers for
              every other value, by the first of Object, Kernel and
              BasicObject that defines it: a private one only to a true

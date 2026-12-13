@@ -1482,12 +1482,8 @@ int reopened_builtin_chain_id(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
-int exc_class_defines(Compiler *c, int id, const char *name);
-int class_is_exc_reopen(Compiler *c, int ci);
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
-int class_has_exc_name(Compiler *c, int ci);
-int any_exc_reopen(Compiler *c);
 char **dsend_candidates(Compiler *c, int *out_n);
 void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b);
 /* the names respond_to? supers' switches case on, interned before the symbol table is written */
@@ -1502,9 +1498,8 @@ void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
    builtin cannot take; the Array's temp, -2 where the arm reads its arguments as written and a bare super's rest past
    them is counted with no Array, or -1 where nothing is gathered (the arm runs the block argument itself). */
 int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b);
-int exc_reopen_definers(Compiler *c, const char *mname, int *out, int max);
-int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
-int emit_exc_reopen_pick_head(Compiler *c, const int *xr, int xn, const char *cls_expr, Buf *b);
+struct CplanExcArm;
+int emit_exc_reopen_pick_head(Compiler *c, const struct CplanExcArm *xr, int xn, const char *cls_expr, Buf *b);
 int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);

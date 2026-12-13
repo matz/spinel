@@ -120,6 +120,19 @@ class Led
 end
 class Follows < Led; def g = [:follows, *super]; end
 p Led.new.g, Follows.new.g
+# an alias of a method of an included module, with the module before the
+# class of the alias too: the super in it goes on after the included one
+module Inner; def f = [:inner, *super]; end
+class Core; def f = [:core]; end
+class Shell < Core; include Inner; alias_method :g, :f; end
+class Wrapped < Shell; prepend Inner; def g = [:wrapped, *super]; end
+p Wrapped.ancestors.take(5), Wrapped.new.g
+# the same with the alias in a module
+module Kept; def f = [:kept, *super]; end
+module Keeper; include Kept; alias_method :g, :f; end
+class Vault; def f = [:vault]; end
+class Opened < Vault; include Keeper; prepend Kept; def g = [:opened, *super]; end
+p Opened.ancestors.take(5), Opened.new.g
 
 # a block and a define_method body in a method use the entry of the method
 module Blocky
@@ -139,6 +152,12 @@ p o.singleton_class.ancestors[1, 2], o.h
 class Holder; include Ext; end
 p o.singleton_class.ancestors[1, 3], o.h, Holder.new.h
 p o.singleton_methods.sort, o.is_a?(Ext)
+# a singleton class that prepends a module keeps its own methods
+module Ahead; def ahead = 1; end
+lone = Object.new
+def lone.own; end
+lone.singleton_class.prepend(Ahead)
+p lone.singleton_methods(false), lone.singleton_methods.sort
 
 # an include into a module that is in the ancestors two times: each entry
 # takes the module

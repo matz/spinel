@@ -1105,10 +1105,12 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
    - A call found m at the first entry of its owner. An include or a
      prepend since then can have put a newer entry of the owner before
      it, so an entry that is newer than the call (gen) does not count.
-   - An alias is in the table of a class with the owner of its first
-     method, which can be before that class (a module that the class
-     prepends). So an at of another class than the owner does not count,
-     and the search is that of a call.
+   - An alias is in the table of a class or a module with the owner of its
+     first method. The alias was made with the ancestors of that class,
+     so the entry of the owner is after the first entry of the class: a
+     module that the class prepends, the class itself, or a later one.
+     With an at of another class than the owner, the search starts at
+     that first entry.
 
    A module that is in the ancestors two times thus has its method called
    two times, each time with the next entries after it. From a method of a
@@ -1117,9 +1119,17 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
 static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                    const FxEntry **found) {
   const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
-  if (at && at->mod != from) at = NULL;
   const FxEntry *e = at ? at : c->chain;
+  if (at && at->mod != from && at->is_origin) {
+    /* the entry before the prepended modules, whose origin is at */
+    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
+      if (h->origin == at && h != at) { e = h; break; }
+  }
   while (e && (e->mod != from || e->born > gen)) e = fx_entry_up(e);
+  /* an owner that is not after the entry of the alias: the first entry of
+     the owner, as for a call */
+  if (!e && at && at->mod != from)
+    for (e = c->chain; e && (e->mod != from || e->born > gen);) e = fx_entry_up(e);
   if (!e) return NULL;
   /* the methods of a class that prepends a module are at its origin */
   e = e->origin;
@@ -2772,8 +2782,10 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     /* the methods of the singleton class, then those of the modules that
-       the object extends: the entries of the singleton class */
-    for (const FxEntry *e = k ? k->chain : NULL; e; e = all ? e->next : NULL) {
+       the object extends: the entries of the singleton class. Without
+       all, the entry with the methods of the singleton class alone, which
+       is after the modules that the class prepends. */
+    for (const FxEntry *e = !k ? NULL : all ? k->chain : k->chain->origin; e; e = all ? e->next : NULL) {
       if (e->bare) continue;
       const FxMethodTable *t = &e->mod->methods;
       for (int i = 0; i < t->n; i++) {

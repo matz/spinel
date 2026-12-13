@@ -36,7 +36,11 @@ static inline sp_bool sp_String_is_frozen(sp_String*s){if(!s)return TRUE;sp_gc_h
 static inline sp_bool sp_String_is_immutable(sp_String *s) {
   return sp_String_is_frozen(s) || (s && s->temporarily_locked);
 }
-static inline sp_String*sp_String_freeze(sp_String*s){if(s){if(s->temporarily_locked)sp_raise_locked_str();sp_gc_hdr*h=(sp_gc_hdr*)((char*)s-sizeof(sp_gc_hdr));h->frozen=1;}return s;}
+static inline sp_String*sp_String_freeze(sp_String*s){if(s){if(s->temporarily_locked)sp_raise_locked_str();sp_gc_hdr*h=(sp_gc_hdr*)((char*)s-sizeof(sp_gc_hdr));
+#ifdef SP_THREADS
+  SP_ATOMIC_FENCE(__ATOMIC_RELEASE);  /* the payload's last writes land before the frozen bit does */
+#endif
+  h->frozen=1;}return s;}
 
 /* A mutable String's payload carries the same length-bearing sp_str_hdr that
    inline String views use, so an escaped const char* is binary-safe (the
@@ -64,7 +68,7 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
-  h->len = (uint32_t)s->len; h->hash = 0;
+  h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0); sp_str_fd_gen_bump(h);
   h->size &= ~SP_STR_SIZE_ASCII7;   /* the bytes just changed */
   if (SP_EXPECT(s->binary != 0, 0)) h->size |= SP_STR_SIZE_BINARY;
   sp_str_lcache_drop(s->data);
@@ -378,8 +382,11 @@ static inline sp_String*sp_String_adopt(const char*s,sp_String*o){
   o->len=(int64_t)sp_str_byte_len(s);
   o->binary=(h->size&SP_STR_SIZE_BINARY)!=0;
   if(mk!=0xfe)sp_String_freeze(o);
-  ((unsigned char*)s)[-1]=0xfd;
   if(o->len==0)h->size|=SP_STR_SIZE_ASCII7;
+#ifdef SP_THREADS
+  SP_ATOMIC_FENCE(__ATOMIC_RELEASE);
+#endif
+  ((unsigned char*)s)[-1]=0xfd;
   return o;
 }
 /* A static of one byte or none (0xff: the character table s[i] answers
@@ -410,6 +417,19 @@ static inline sp_String*sp_String_key_handle(const char*k){
   if(!k)return NULL;
   if(((const unsigned char*)k)[-1]==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(o)return o;}
   return sp_String_new_shared(k);
+}
+/* A Hash#slice argument that may be stored as itself: frozen, and for a
+   0xfd payload still its owner's current payload. A payload a concurrent
+   replace has since swapped out reads frozen through its owner (and
+   retires to 0xf9), but its bytes are the pre-replace snapshot while its
+   handle answers the new bytes, so storing it would key the entry by
+   bytes a lookup by that handle cannot find. */
+static inline sp_bool sp_str_slice_arg_frozen(const char*k){
+  if(!k||!sp_str_is_frozen_val(k))return FALSE;
+  unsigned char mk=sp_str_marker_load(k);
+  if(mk==0xf9)return FALSE;
+  if(mk==0xfd){sp_String*o=(sp_String*)(void*)((sp_str_hdr*)sp_fd_base(k))->next;if(!o||o->data!=k)return FALSE;}
+  return TRUE;
 }
 /* sp_String_new_shared for a String no one else holds (a literal's copy, a
    temporary, a plain String a handle parameter reads off the boxed channel):
@@ -455,6 +475,7 @@ static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   s->binary=(unsigned)mode;
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(mode)h->size|=SP_STR_SIZE_BINARY;else h->size&=~SP_STR_SIZE_BINARY;
+  sp_str_hash_word_store(h,0);  /* the BINARY tag feeds the hash of a non-ASCII String; no generation bump: CRuby's gsub does not raise for a force_encoding in its block */
   sp_str_lcache_drop(s->data);
   if(a7)sp_fd_mark_ascii7(s);
   return s;

@@ -1595,6 +1595,10 @@ void ivar_slots_free(IvarSlots *sl);
    else (analyze_pass.c) */
 int getter_exit_ivars(Compiler *c, int mi, const char **names, int max);
 void cr_collect_calls(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap, int instance_self);
+/* Drop the hook op name -> entry scopes lists cr_collect_calls's
+   cr_mark_hook_entries memoizes: valid for one compute_reachable call, so it
+   runs before and after each. */
+void cr_hook_memo_reset(void);
 void cr_collect_program_end(Compiler *c, char ***out, int *n, int *cap);   /* the printer of an uncaught exception */
 int cr_ty_builtin_value(Compiler *c, TyKind t);
 void compute_reachable(Compiler *c, int typed);

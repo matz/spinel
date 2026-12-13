@@ -3606,7 +3606,6 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b);
    NULL pointer, a poly tag. Shared by the index-or/and-write forms. */
 void emit_slot_nil_test(Compiler *c, TyKind t, int tmp, int want_nil, Buf *b);
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b);
-int matchdata_reopen_defines_op(Compiler *c, int id, const char *name);
 int exc_um_only_acc(const char *name);
 int exc_um_reentered(int id);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
@@ -4099,8 +4098,6 @@ static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!repr_
 static inline void oint_close(Compiler *c, int id, Buf *b) { if (!repr_opt_producer(c, id)) buf_puts(b, ")"); }
 static inline void oint_lift_open(Compiler *c, int id, TyKind t, Buf *b) { if (repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_of(t)); }
 static inline void oint_lift_close(Compiler *c, int id, Buf *b) { if (repr_opt_producer(c, id)) buf_puts(b, ")"); }
-/* `obj.class.name`'s dispatch switch has an arm answering an sp_oint / sp_ofloat */
-int class_switch_arm_oint(Compiler *c, int call, int cid, const char *name);
 /* node as an sp_oint / sp_ofloat: the bare producer, a plain value wrapped
    in sp_oint_of, nil as sp_oint_nil(); a slot read as its slot's own oint */
 void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b);

@@ -63,7 +63,12 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_STR_TYPE                  const char *
 #define SP_HK_STR_HASH_VAL(k)           sp_str_hash(k)
 #define SP_HK_STR_HASH(mask, k)         ((sp_int)(sp_str_hash(k) & (mask)))
+#define SP_HK_STR_IDX_FROM_VAL(mask, k, hv) ((sp_int)((hv) & (mask)))
 #define SP_HK_STR_EQ(a, b)              sp_str_probe_eq((a), (b))
+#define SP_HK_STR_IS_FROZEN(k) sp_str_slice_arg_frozen(k)
+#define SP_HK_INT_IS_FROZEN(k) TRUE
+#define SP_HK_STR_SLICE_SNAP(k) ((k) && !sp_str_slice_arg_frozen(k) ? sp_hash_key_from_str(k) : (k))
+#define SP_HK_INT_SLICE_SNAP(k) (k)
 #define SP_HK_STR_OCC(h, i)             ((h)->keys[i] != NULL)
 #define SP_HK_STR_MARK_OCC(h, i)        ((void)0)
 #define SP_HK_STR_CLR_SLOT(h, i)        ((h)->keys[i] = NULL)
@@ -100,6 +105,7 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
 #define SP_HK_INT_TYPE                  sp_int
 #define SP_HK_INT_HASH_VAL(k)           sp_int_hash_val(k)
 #define SP_HK_INT_HASH(mask, k)         _sp_istr_idx((mask), (k))
+#define SP_HK_INT_IDX_FROM_VAL(mask, k, hv) _sp_istr_idx((mask), (k))
 #define SP_HK_INT_EQ(a, b)              ((a) == (b))
 #define SP_HK_INT_OCC(h, i)             ((h)->used[i])
 #define SP_HK_INT_MARK_OCC(h, i)        ((h)->used[i] = TRUE)
@@ -319,6 +325,21 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     if (idx < 0 || SP_HV_NIL(h, idx)) return sp_oint_nil(); \
     return sp_oint_of(h->vals[idx]); \
   } \
+  /* Hash#slice's one-key copy: one probe, and the matched entry's stored
+     key goes into dst with its value (its nil included). Probing twice --
+     has_key, then get -- lets a mutable String key move between the two
+     probes and stores the moved key against the matched value. */ \
+  void T##_slice_into(T *dst, T *src, SP_HK_##KK##_TYPE k) { \
+    if (SP_UNLIKELY(!src)) sp_nil_recv("slice"); \
+    SP_GC_ROOT(dst); \
+    SP_GC_ROOT(src); \
+    SP_HK_##KK##_ROOT(k); \
+    k = SP_HK_##KK##_SLICE_SNAP(k); \
+    sp_int idx = T##_slot(src, k); \
+    if (idx < 0) return; \
+    sp_oint v = SP_HV_NIL(src, idx) ? sp_oint_nil() : sp_oint_of(src->vals[idx]); \
+    T##_oset(dst, k, v); \
+  } \
   sp_oint T##_oget(T *h, SP_HK_##KK##_TYPE k) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("[]"); \
     sp_int idx = T##_slot(h, k); \
@@ -341,17 +362,42 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     SP_HK_##KK##_CHECK_KEY(k); \
     SP_HK_##KK##_WB(h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
-    sp_int idx = SP_HK_##KK##_HASH(h->mask, k); \
-    while (SP_HK_##KK##_OCC(h, idx)) { \
-      if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
-        h->vals[idx] = v; \
-        if (SP_UNLIKELY(h->vnil != NULL)) sp_nilbit_clr(h->vnil, idx); \
-        return; \
+    sp_int idx; \
+    for (;;) { \
+      /* Frozenness is snapshotted before the hash: a key frozen at the \
+         snapshot cannot move under the probe, where a key that freezes \
+         mid-probe (an ABA write and back) must still re-walk the chain \
+         the first probe compared against its moving bytes. */ \
+      sp_bool kf = SP_HK_##KK##_IS_FROZEN(k); \
+      uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          h->vals[idx] = v; \
+          if (SP_UNLIKELY(h->vnil != NULL)) sp_nilbit_clr(h->vnil, idx); \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
       } \
-      idx = (idx + 1) & h->mask; \
+      sp_hash_iter_check_add(h); \
+      if (kf) break; \
+      SP_HK_##KK##_OWN_KEY(h, k); \
+      /* a mutation that raced the key copy moved its hash off the probed \
+         bucket: probe again with the copy's own hash. The probe above \
+         compared the pre-copy bytes, so a copy under the same hash \
+         re-walks the chain before it is stored. */ \
+      if (SP_HK_##KK##_HASH_VAL(k) != hv) continue; \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          h->vals[idx] = v; \
+          if (SP_UNLIKELY(h->vnil != NULL)) sp_nilbit_clr(h->vnil, idx); \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
+      } \
+      break; \
     } \
-    sp_hash_iter_check_add(h); \
-    SP_HK_##KK##_OWN_KEY(h, k); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
     h->vals[idx] = v; \
@@ -364,18 +410,36 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     SP_HK_##KK##_CHECK_KEY(k); \
     SP_HK_##KK##_WB(h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
-    sp_int idx = SP_HK_##KK##_HASH(h->mask, k); \
-    while (SP_HK_##KK##_OCC(h, idx)) { \
-      if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
-        if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
-        h->vals[idx] = 0; \
-        sp_nilbit_set(h->vnil, idx); \
-        return; \
+    sp_int idx; \
+    for (;;) { \
+      sp_bool kf = SP_HK_##KK##_IS_FROZEN(k); \
+      uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
+          h->vals[idx] = 0; \
+          sp_nilbit_set(h->vnil, idx); \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
       } \
-      idx = (idx + 1) & h->mask; \
+      sp_hash_iter_check_add(h); \
+      if (kf) break; \
+      SP_HK_##KK##_OWN_KEY(h, k); \
+      if (SP_HK_##KK##_HASH_VAL(k) != hv) continue; \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
+          h->vals[idx] = 0; \
+          sp_nilbit_set(h->vnil, idx); \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
+      } \
+      break; \
     } \
-    sp_hash_iter_check_add(h); \
-    SP_HK_##KK##_OWN_KEY(h, k); \
     if (!h->vnil) h->vnil = sp_nilbits_new(h, h->cap); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
@@ -927,6 +991,20 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     sp_int idx = T##_slot(h, k); \
     return idx >= 0 ? h->vals[idx] : h->default_v; \
   } \
+  /* Hash#slice's one-key copy, as the Integer-valued one: one probe, the
+     matched entry's stored key with its value. */ \
+  void T##_slice_into(T *dst, T *src, SP_HK_##KK##_TYPE k) { \
+    if (SP_UNLIKELY(!src)) sp_nil_recv("slice"); \
+    SP_GC_ROOT(dst); \
+    SP_GC_ROOT(src); \
+    SP_HK_##KK##_ROOT(k); \
+    k = SP_HK_##KK##_SLICE_SNAP(k); \
+    sp_int idx = T##_slot(src, k); \
+    if (idx < 0) return; \
+    sp_strelem v = src->vals[idx]; \
+    SP_GC_ROOT(v); \
+    T##_set_e(dst, k, v); \
+  } \
   const char *T##_fetch_or(T *h, SP_HK_##KK##_TYPE k, const char *d) { \
     if (SP_UNLIKELY(!h)) sp_nil_recv("fetch"); \
     sp_int idx = T##_slot(h, k); \
@@ -940,16 +1018,32 @@ static sp_StrArray *sp_hash_str_arr_new_cap(sp_int n) {
     ENV_SET(h, k, v); \
     sp_gc_wb((void *)h); \
     if (h->len * 2 >= h->cap) T##_grow(h); \
-    sp_int idx = SP_HK_##KK##_HASH(h->mask, k); \
-    while (SP_HK_##KK##_OCC(h, idx)) { \
-      if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
-        h->vals[idx] = v; \
-        return; \
+    sp_int idx; \
+    for (;;) { \
+      sp_bool kf = SP_HK_##KK##_IS_FROZEN(k); \
+      uint64_t hv = SP_HK_##KK##_HASH_VAL(k); \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          h->vals[idx] = v; \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
       } \
-      idx = (idx + 1) & h->mask; \
+      sp_hash_iter_check_add(h); \
+      if (kf) break; \
+      SP_HK_##KK##_OWN_KEY(h, k); \
+      if (SP_HK_##KK##_HASH_VAL(k) != hv) continue; \
+      idx = SP_HK_##KK##_IDX_FROM_VAL(h->mask, k, hv); \
+      while (SP_HK_##KK##_OCC(h, idx)) { \
+        if (SP_HK_##KK##_EQ(h->keys[idx], k)) { \
+          h->vals[idx] = v; \
+          return; \
+        } \
+        idx = (idx + 1) & h->mask; \
+      } \
+      break; \
     } \
-    sp_hash_iter_check_add(h); \
-    SP_HK_##KK##_OWN_KEY(h, k); \
     SP_HK_##KK##_MARK_OCC(h, idx); \
     h->keys[idx] = k; \
     h->vals[idx] = v; \
@@ -1400,24 +1494,48 @@ sp_StrStrHash *sp_StrStrHash_invert(sp_StrStrHash *h) {
       return r;
     }
     nv = sp_String_key_handle(k);
+    /* probe, copy, and re-probe when the copy's hash moved off the probed
+       bucket (a concurrent write of the value String); a copy under the
+       same hash re-walks the chain, as the probe compared pre-copy bytes.
+       nk is read once: re-reading it per round would discard the frozen
+       copy and retry without bound under a sustained concurrent write */
     nk = SP_SEB(h->vals[idx]);
-    sp_int ri = SP_HK_STR_HASH(r->mask, nk);
-    int found = 0;
-    while (r->keys[ri] != NULL) {
-      if (sp_str_probe_eq(r->keys[ri], nk)) {
-        sp_gc_wb((void *)r);
-        r->vals[ri] = nv;
-        found = 1;
-        break;
+    SP_GC_ROOT_STR(nk);
+    for (;;) {
+      sp_bool kf = sp_str_slice_arg_frozen(nk);
+      uint64_t hv = sp_str_hash(nk);
+      sp_int ri = (sp_int)(hv & r->mask);
+      int found = 0;
+      while (r->keys[ri] != NULL) {
+        if (sp_str_probe_eq(r->keys[ri], nk)) {
+          sp_gc_wb((void *)r);
+          r->vals[ri] = nv;
+          found = 1;
+          break;
+        }
+        ri = (ri + 1) & r->mask;
       }
-      ri = (ri + 1) & r->mask;
-    }
-    if (!found) {
-      nk = sp_hash_key_str(nk);
+      if (found) break;
+      if (!kf) {
+        nk = sp_hash_key_str(nk);
+        if (sp_str_hash(nk) != hv) continue;
+        ri = (sp_int)(hv & r->mask);
+        while (r->keys[ri] != NULL) {
+          if (sp_str_probe_eq(r->keys[ri], nk)) {
+            sp_gc_wb((void *)r);
+            r->vals[ri] = nv;
+            found = 1;
+            break;
+          }
+          ri = (ri + 1) & r->mask;
+        }
+        if (found) break;
+      }
       sp_gc_wb((void *)r);
       r->keys[ri] = nk;
       r->vals[ri] = nv;
       r->order[r->len++] = nk;
+      break;
     }
   }
   return r;

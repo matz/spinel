@@ -131,29 +131,6 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   return 1;
 }
 
-/* Does `obj.class.name`'s dispatch switch over cid and the classes below it
-   have an arm that answers an sp_oint / sp_ofloat? Then the switch's value
-   is one, the other arms' plain values wrapped. Whether the call's value can
-   be nil is analysis's (nullable_int_value); this is the C type of call
-   `call`'s switch, which every receiver's call gets. */
-int class_switch_arm_oint(Compiler *c, int call, int cid, const char *name) {
-  if (cid < 0 || cid >= c->nclasses || !name) return 0;
-  int mi = call_target(c, call, cid, name, CT_CMETHOD, NULL);
-  if (mi < 0) return 0;
-  TyKind r = (TyKind)c->scopes[mi].ret;   /* every arm answers this, or the switch is a poly value */
-  if (!oint_kind(r)) return 0;
-  int any = method_ret_is_oint(&c->scopes[mi]);
-  int nd = 0;
-  const int *ds = comp_descendants(c, cid, &nd);
-  for (int i = 0; i < nd; i++) {
-    int kmi = call_target(c, call, ds[i], name, CT_CMETHOD, NULL);
-    if (kmi < 0) continue;
-    if ((TyKind)c->scopes[kmi].ret != r) return 0;
-    if (method_ret_is_oint(&c->scopes[kmi])) any = 1;
-  }
-  return any;
-}
-
 /* `mark` (or NULL) is the slot's assigned mark (ivar_set_mark), set after
    the store. */
 static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int iv_h, int tmp,
@@ -7548,24 +7525,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     TyKind rrt = robj >= 0 ? repr_as_ty(c, robj) : TY_UNKNOWN;
     if (ty_is_object(rrt)) {
       int cid = ty_object_class(rrt);
-      int defmi = call_target(c, id, cid, name, CT_CMETHOD, NULL), dyield = 0, wants_blk = 0;
-      for (int k = 0; defmi >= 0 && k < c->nclasses; k++) {
-        int km = is_descendant(c, k, cid) ? call_target(c, id, k, name, CT_CMETHOD, NULL) : -1;
-        if (km >= 0) {
-          if (c->scopes[km].yields) dyield = 1;
-          if (c->scopes[km].blk_param && c->scopes[km].blk_param[0]) wants_blk = 1;
-        }
-      }
-      if (defmi >= 0 && !dyield) {
-        /* Count distinct class method impls across the hierarchy: the ones
-           each class answers the name with (an alias's name, `class << self;
-           alias fetch_entry lookup; end`, names no method of its own) */
-        int nimpl = 0;
-        for (int k = 0; k < c->nclasses; k++) {
-          MethodLookup ml = { .def_class = -1 };
-          if (!is_descendant(c, k, cid)) continue;
-          if (call_target(c, id, k, name, CT_CMETHOD, &ml) >= 0 && ml.def_class == k) nimpl++;
-        }
+      CplanClassSwitch plan = cplan_class_switch(c, id, robj, cid, name);
+      if (plan.n && !plan.yields) {
+        int defmi = plan.arms[0].mi;
         TyKind cret = (TyKind)c->scopes[defmi].ret;
         /* Stash the receiver object in a temp (referenced in every switch case) */
         Buf objptr; memset(&objptr, 0, sizeof objptr);   /* heap text: a 64-byte buffer cut long local names silently */
@@ -7581,7 +7543,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(g_pre, " _t%d = %s;\n", ot, rb.p ? rb.p : ""); free(rb.p);
           buf_printf(&objptr, "_t%d", ot);
         }
-        int blk_tmp = nimpl > 1 && wants_blk ? hoist_call_block_proc(c, id) : -1;
+        int blk_tmp = plan.multiple && plan.wants_block ? hoist_call_block_proc(c, id) : -1;
         /* the object's class as a value, for a class of a site's family: an
            instance of a site class answers the class made at run time it was
            built for, the receiving class of each arm */
@@ -7592,7 +7554,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           emit_obj_class_value(c, cid, op, &ocv);
           if (!self_recv) buf_printf(&ocv, " : ((sp_Class){%d, NULL}))", cid);
         }
-        if (nimpl <= 1) {
+        if (!plan.multiple) {
           /* single implementation: call directly. The value still has to fit
              the slot the INFERENCE gave this call: the many-implementation
              branch below unifies the returns and boxes each arm, and this one
@@ -7642,23 +7604,14 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           free(dcb.p);
         }
         else {
-          /* Check if all descendants agree on return type */
-          TyKind unified = cret;
-          for (int k2 = 0; k2 < c->nclasses; k2++) {
-            if (!is_descendant(c, k2, cid)) continue;
-            int kmi2 = call_target(c, id, k2, name, CT_CMETHOD, NULL);
-            if (kmi2 < 0) continue;
-            TyKind kr = (TyKind)c->scopes[kmi2].ret;
-            if (kr != unified) { unified = TY_POLY; break; }
-          }
-          /* arms that all answer nothing: nil, boxed */
-          if (ty_is_nil_void_or_unknown(unified)) unified = TY_POLY;
+          int arm_oint;
+          TyKind unified = repr_class_switch_ret(c, &plan, &arm_oint);
           int unified_h = (unified == TY_STRING);
           int rtmp = ++g_tmp;
           /* an arm that can answer nil makes the switch an sp_oint, the
              others' plain values wrapped (node_is_oint asks the same) */
           int oarms = unified != TY_POLY && oint_kind(unified) &&
-                      (nullable_int_value(c, id) || class_switch_arm_oint(c, id, cid, name));
+                      (nullable_int_value(c, id) || arm_oint);
           buf_puts(b, "({ ");
           if (unified == TY_POLY) buf_puts(b, "sp_RbVal");
           else if (oarms) buf_puts(b, oint_ctype(unified));
@@ -7666,10 +7619,8 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, " _t%d; switch (", rtmp);
           emit_obj_dispatch_key(c, cid, objptr.p ? objptr.p : "", b);
           buf_puts(b, ") {");
-          for (int k = 0; k < c->nclasses; k++) {
-            if (!is_descendant(c, k, cid)) continue;
-            int kmi = call_target(c, id, k, name, CT_CMETHOD, NULL);
-            if (kmi < 0) continue;
+          for (int i = 0; i < plan.n; i++) {
+            int k = plan.arms[i].cls, kmi = plan.arms[i].mi;
             TyKind kr = (TyKind)c->scopes[kmi].ret;
             buf_printf(b, " case %d: ", k);
             if (unified == TY_POLY && method_is_void(&c->scopes[kmi])) {
@@ -7744,8 +7695,10 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           else buf_printf(b, " } _t%d; })", rtmp);
         }
         free(objptr.p); free(ocv.p);
+        free(plan.arms);
         return 1;
       }
+      free(plan.arms);
       Buf sgb; memset(&sgb, 0, sizeof sgb);
       if (!class_has_subclass(c, cid) &&
           emit_sg_accessor(c, id, cid, c->classes[cid].name, name, argc, argv, &sgb)) {

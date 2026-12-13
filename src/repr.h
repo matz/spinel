@@ -160,6 +160,11 @@ TyKind repr_method_ret_ty(const Scope *sc);
 int repr_method_ret_is_handle(const Scope *sc);
 Repr repr_of_ret(const Compiler *c, const Scope *sc);
 int method_is_void(const Scope *s);
+struct CplanClassSwitch;
+/* Common result of an obj.class.m switch, including the optional
+   numeric ABI required when any same-typed arm returns a nil bit. */
+TyKind repr_class_switch_ret(Compiler *c, const struct CplanClassSwitch *p, int *oint);
+
 int method_ret_is_oint(const Scope *s);
 int scope_takes_self_by_value(const Compiler *c, const Scope *s);
 

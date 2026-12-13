@@ -1500,6 +1500,19 @@ int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k);
 /* Object fallback behind a class-gated exception accessor, or -1. */
 int cplan_exc_object_method(Compiler *c, int call, const char *name);
 
+/* The runtime picks the nearest defining IO, File or socket class. Keep
+   non-public arms in the pick even for respond_to?. Caller frees arm. */
+typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUse;
+typedef struct { int cls, mi, vis; } CplanIOArm;
+typedef struct {
+  CplanIOArm *arm;
+  int n;
+  int direct, builtin, block;  /* typed call only */
+} CplanIOArms;
+CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
+typedef struct { int mixed, leaves_builtin; } CplanIOResult;
+CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
+
 /* Builtin exception reopenings in declaration order. For super omit its
    own class (skip), otherwise pass -1. The caller frees the returned
    arms, NULL when none. The runtime picks the nearest ancestor. */

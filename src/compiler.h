@@ -1417,6 +1417,7 @@ typedef struct { TyKind type; int active; } NodeTypeView;
 
 typedef struct {
   const NodeTable *nt;
+  int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
   NodeTypeView *ntype_view;  /* [node_cap] innermost emission view, owned by codegen_view.c */
@@ -3055,10 +3056,7 @@ int        io_family_name(const char *n);
 int        io_family_class(Compiler *c, int k);
 /* The reopened IO-family class whose method `name` a typed IO calls, or -1. */
 int        io_reopen_class(Compiler *c, int id, const char *name);
-extern int g_io_skip_reopen, g_io_skip_node;
-int        io_reopen_leaves_builtin(Compiler *c, int id, const char *name);
-int        io_reopen_defs(Compiler *c, int id, const char *name, int public_only, int *ks, int max);
-int        io_reopen_ret_mixed(Compiler *c, int id, const char *name);
+const int *io_family_classes(Compiler *c, int *n); /* borrowed, class order */
 int        io_family_descends(Compiler *c, int k, int owner);
 const char *io_super_name(const char *k);
 /* Like comp_method_in_class but walks the superclass chain. On success,

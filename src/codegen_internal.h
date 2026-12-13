@@ -3174,6 +3174,8 @@ int view_push_binding(Compiler *c, int block, const ArmBinding *binding, const i
    *node is in/out; -1 matches any open conversion and receives its node. */
 int view_push_conversion(Compiler *c, int node, const void *plan);
 const void *view_conversion(Compiler *c, int *node);
+/* A mark for view_unwind, including the fallback's later argument bindings. */
+int io_builtin_view_open(Compiler *c, int node);
 /* The effective method for this call emission; the node keeps its own name. */
 int view_push_target(Compiler *c, int node, const char *name);
 const char *view_call_name(Compiler *c, int node);

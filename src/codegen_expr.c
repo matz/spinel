@@ -2144,13 +2144,6 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
-  /* an argument of a call re-emitted as its builtin sees the reopenings */
-  if (g_io_skip_reopen && id != g_io_skip_node) {
-    g_io_skip_reopen = 0;
-    emit_expr(c, id, b);
-    g_io_skip_reopen = 1;
-    return;
-  }
   if (id == g_nsub_cast.node) {
     g_nsub_cast.node = -1;
     buf_printf(b, "((%s *)(", g_nsub_cast.type);

@@ -567,13 +567,16 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     /* a private one too when the second argument is true (_a) */
     Buf ab;
     memset(&ab, 0, sizeof ab);
-    emit_io_pick(c, -1, tv, ms->name, 0, &ab);
+    CplanIOArms io = cplan_io_arms(c, -1, ms->name, IO_RESPONDS);
+    if (!io.n) continue;
+    emit_io_pick(c, tv, &io, &ab);
     int pt = ++g_tmp;
     char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
     buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && !strcmp(_n%d, \"", tv, tv, tv);
     emit_c_escaped(b, ms->name);
     buf_printf(b, "\") && ({ int %s = %s; %s != 0x7fffffff && (_a%d || ", pn, ab.p, pn, tv);
-    emit_io_pick_public(c, -1, ms->name, pn, b);
+    emit_io_pick_public(&io, pn, b);
+    free(io.arm);
     buf_puts(b, "); }))");
     free(ab.p);
   }

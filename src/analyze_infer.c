@@ -555,14 +555,12 @@ TyKind an_builtin_answer(Compiler *c, int id) {
 }
 
 /* A typed IO's builtin arm runs without the program's reopening.
-   As in infer_type, arguments see their own reopenings. */
+   The override names the call, so its arguments keep their own reopenings. */
 static TyKind io_builtin_answer(Compiler *c, int id) {
-  int skip = g_io_skip_reopen, node = g_io_skip_node;
-  g_io_skip_reopen = 1;
-  g_io_skip_node = id;
+  int outer = c->io_builtin_node;
+  c->io_builtin_node = id;
   TyKind result = an_builtin_answer(c, id);
-  g_io_skip_reopen = skip;
-  g_io_skip_node = node;
+  c->io_builtin_node = outer;
   return result;
 }
 
@@ -9148,7 +9146,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
         int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
-        if (oc_mi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
+        if (oc_mi >= 0 && rt == TY_IO && cplan_io_result(c, id, name).mixed) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -12150,14 +12148,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     int eci = rt == TY_IO ? io_reopen_class(c, id, name)
             : comp_core_class(c, rt == TY_RANGE || rkind ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
     int emi = eci >= 0 ? call_target(c, id, eci, name, 0, NULL) : -1;
-    if (emi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) return an_planned_call_ret(c, id, TY_POLY);
-    /* a kind no reopening serves gets the builtin's answer: boxed when the
-       two answer different types */
-    if (emi >= 0 && rt == TY_IO && io_reopen_leaves_builtin(c, id, name)) {
-      TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
-      TyKind bt = io_builtin_answer(c, id);
-      if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
-      return ur;
+    if (emi >= 0 && rt == TY_IO) {
+      CplanIOResult io = cplan_io_result(c, id, name);
+      if (io.mixed) return an_planned_call_ret(c, id, TY_POLY);
+      if (io.leaves_builtin) {
+        TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
+        TyKind bt = io_builtin_answer(c, id);
+        if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
+        return ur;
+      }
     }
     if (emi >= 0) return an_user_call(c, id, emi, UC_REOPEN, eci);
   }
@@ -15841,12 +15840,6 @@ unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  if (g_io_skip_reopen && id != g_io_skip_node) {
-    g_io_skip_reopen = 0;
-    TyKind t = infer_type(c, id);
-    g_io_skip_reopen = 1;
-    return t;
-  }
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
      asks what one call would be with this receiver pinned to one concrete
      kind (the face table in types.h). Only that receiver node, only for the

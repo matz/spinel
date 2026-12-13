@@ -2976,6 +2976,14 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   buf_puts(b, ").cls_id)");
 }
 
+/* How many of the n held methods (cplan_held_methods) have a C function to compare a held one's with: one left out
+   of the program (scope_unemitted) has none, and no UnboundMethod holds it. */
+int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n) {
+  int k = 0;
+  for (int i = 0; i < n; i++) k += !scope_unemitted(c, targets[i].mi);
+  return k;
+}
+
 /* Is method mi's C function left out of the program (scope_is_emitted): no call reaches it, or it is a module's
    method its includes copied away, whose copies are the functions? */
 int scope_unemitted(Compiler *c, int mi) {
@@ -3187,15 +3195,16 @@ static int emit_boxed_class_instance_method(Compiler *c, int id, const char *nam
 
 /* `u.bind(obj)` on a boxed receiver (an UnboundMethod read out of a container): a value that is no UnboundMethod
    has no bind (CRuby's NoMethodError); else the method it holds, told by its function among those the program's
-   captures take (bind_call_held_targets), binds obj as a typed `bind` of that capture does (emit_method_bind_target:
+   captures take (cplan_held_methods), binds obj as a typed `bind` of that capture does (emit_method_bind_target:
    obj checked against its owner, the Method's call ABI stamped), one that takes a block by its proc form. A
    Method whose function is none of them raises NotImplementedError. 0, emitting nothing, for a receiver that is
    not boxed. */
 static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
   if (recv < 0 || argc != 1 || repr_of(c, recv).kind != RK_BOXED || nt_kind(c->nt, argv[0]) == NK_SplatNode ||
       an_user_defines_method(c, "bind")) return 0;
-  int ts[64], caps[64], n = bind_call_held_targets(c, ts, caps, 64);
-  if (!n) return 0;
+  int n;
+  const CplanHeldMethod *targets = cplan_held_methods(c, &n);
+  if (!held_methods_emitted(c, targets, n)) return 0;
   int tu = ++g_tmp, tr = ++g_tmp;
   size_t start = b->len;
   buf_printf(b, "({ sp_RbVal _t%d = ", tu);
@@ -3205,8 +3214,9 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
                 "sp_BoundMethod *_t%d = NULL; ", tu, tu, tu, tu, tu, tu, tr);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
-    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) _t%d = ", tu, mc_method(c, &c->scopes[ts[i]]), tr);
-    if (!emit_method_bind_target(c, &x, b, ts[i], caps[i])) { buf_erase(b, start, b->len - start); return 0; }
+    if (scope_unemitted(c, targets[i].mi)) continue;
+    buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) _t%d = ", tu, mc_method(c, &c->scopes[targets[i].mi]), tr);
+    if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture)) { buf_erase(b, start, b->len - start); return 0; }
     buf_puts(b, ";\nelse ");
   }
   buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");

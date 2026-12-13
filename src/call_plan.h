@@ -2664,6 +2664,11 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
 typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
 CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+/* The functions a boxed UnboundMethod can hold, each with a capture
+   that supplies its calling convention. Shared by bind and bind_call. */
+typedef struct { int mi, capture; } CplanHeldMethod;
+void cplan_record_held_methods(Compiler *c);
+const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
    instance method (ie_receiverless_self_class), or a receiver held as an object pointer (repr_of: RK_PTR); the
    class its type names where nothing inherits from it, else, with *read, the class read from the head of the object

@@ -7301,7 +7301,7 @@ const char *class_value_instance_method_sym(Compiler *c, int node) {
 
 /* The method `recv.instance_method(:sym)` (call id, its receiver boxed) captures when the receiver holds the Class
    object of k itself, or -1 where k has no such method or the receiver cannot hold k (emit_boxed_class_instance_method's
-   case for k, and the targets a bind of the capture may meet, bind_call_held_targets). A class or module the value
+   case for k, also used by cplan_record_held_methods). A class or module the value
    only inherits from, which poly_cls_value_reaches also counts, takes no case: the switch keys on the class the value
    is. Where the receiver's class facts are bounded they say which Class objects it holds. */
 int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml) {

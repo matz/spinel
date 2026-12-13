@@ -39,6 +39,8 @@ typedef struct {
 typedef struct { int recv; const char *name; CplanAccessorArms arms; } AccessorSite;
 
 struct CplanMemo {
+  CplanHeldMethod *held;
+  int nheld, cheld;
   struct { const char *name; BuiltinEntry entry; } *entries;
   int nentries, centries;
   BuiltinSpread *spreads;
@@ -209,6 +211,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].name);
     free(m->builtin[i].argv);
   }
+  free(m->held);
   free(m->spreads);
   free(m->accessors);
   free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
@@ -12434,6 +12437,57 @@ CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const ch
   const char *builtin;
   int own = ml.def_class == cls && cplan_method_owner(c, id, mi, 1, &sg, &builtin) == cls;
   return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
+}
+
+static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *seen, int mi, int capture) {
+  if (mi < 0 || seen[mi]) return;
+  const Scope *s = &c->scopes[mi];
+  if (s->class_id < 0 || s->is_cmethod || s->entry) return;
+  seen[mi] = 1;
+  if (m->nheld == m->cheld) {
+    m->cheld = m->cheld ? 2 * m->cheld : 8;
+    m->held = sp_xrealloc(m->held, (size_t)m->cheld * sizeof *m->held);
+  }
+  m->held[m->nheld++] = (CplanHeldMethod){ mi, capture };
+}
+
+/* Collect once after representation settles, before any emitter opens
+   a view. A versioned capture holds one of its entry's functions. A
+   boxed class holds exactly the function its capture arm selected,
+   including the proc form of a method that takes a block. */
+void cplan_record_held_methods(Compiler *c) {
+  if (an_calls_named_first(c, "bind") < 0 && an_calls_named_first(c, "bind_call") < 0) return;
+  int *ids = NULL;
+  int n = an_calls_named_if(c, is_instance_method_name, c->nt->count, &ids);
+  if (!n) { free(ids); return; }
+  struct CplanMemo *m = cplan_memo(c);
+  unsigned char *seen = sp_xcalloc((size_t)c->nscopes, 1);
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], mi = method_obj_target_mi(c, id);
+    if (mi >= 0) {
+      int to[2 * (VER_MAX_ARMS + 1)];
+      int count = cplan_method_held(c, mi, id, to);
+      for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id);
+      continue;
+    }
+    const char *name = nt_str(c->nt, id, "name");
+    int recv = nt_ref(c->nt, id, "receiver"), argc;
+    if (recv < 0 || is_public_method_lookup(name)) continue;
+    nt_call_args(c->nt, id, &argc);
+    const char *sym = cplan_boxed_instance_name(c, id, name, repr_of(c, recv).as_ty, argc);
+    if (!sym) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      CplanInstanceArm arm = cplan_boxed_instance_arm(c, id, k, sym);
+      if (arm.kind == CP_IM_METHOD) held_method_add(c, m, seen, arm.mi, id);
+    }
+  }
+  free(seen);
+  free(ids);
+}
+
+const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n) {
+  *n = c->cplan_memo ? c->cplan_memo->nheld : 0;
+  return *n ? c->cplan_memo->held : NULL;
 }
 
 /* The program class an instance_method capture id (or public_instance_method) asks of: its receiver's, a

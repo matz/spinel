@@ -53351,6 +53351,7 @@ void analyze_program(Compiler *c) {
   AN_PHASE("arm_facts", an_arm_facts(c));
   AN_PHASE("accessor_arms", cplan_record_accessors(c));
   AN_PHASE("builtin_arm_facts", an_builtin_arm_facts(c));
+  AN_PHASE("held_methods", cplan_record_held_methods(c));
   /* whole-program conservative nothrow / may_raise facts for setjmp elision */
   AN_PHASE("raise_facts", an_raise_facts(c));
   if (elab_check_on(c)) elab_check_visibility(c);

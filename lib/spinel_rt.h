@@ -9297,6 +9297,7 @@ static sp_RbVal sp_Object_ivar_get(sp_Object *o, sp_sym k){
   return idx >= 0 ? o->ivars->vals[idx] : sp_box_nil();
 }
 sp_RbVal sp_Object_ivar_set(sp_Object *o, sp_sym k, sp_RbVal v);
+sp_RbVal sp_Object_ivar_remove(sp_Object *o, sp_sym k);
 static sp_bool sp_Object_ivar_defined(sp_Object *o, sp_sym k){
   return o&&o->ivars&&sp_SymPolyHash_has_key(o->ivars,k);
 }

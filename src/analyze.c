@@ -51959,6 +51959,19 @@ static void an_phase_value_types(Compiler *c) {
        bit, which a by-value struct doesn't have: force heap representation
        and mark the class so codegen guards its ivar stores. A poly-receiver
        freeze can hit any boxable instance, so it marks every class. */
+    /* remove_instance_variable unsets a field of the object itself, which a
+       by-value copy cannot: the receiver's class (any, for a boxed one) and
+       its subclasses keep their pointer */
+    if (ty_k == NK_CallNode && nt_str(c->nt, id, "name") && sp_streq(nt_str(c->nt, id, "name"), "remove_instance_variable")) {
+      int rrecv = nt_ref(c->nt, id, "receiver");
+      TyKind rrt = rrecv >= 0 ? comp_ntype(c, rrecv) : TY_UNKNOWN;
+      int rq = -1;
+      if (rrecv < 0) { Scope *rs = comp_scope_of(c, id); if (rs && rs->class_id >= 0 && !rs->is_cmethod) rq = rs->class_id; }
+      else if (ty_is_object(rrt)) rq = ty_object_class(rrt);
+      for (int q2 = 0; q2 < c->nclasses; q2++)
+        if ((rrecv >= 0 && !ty_is_object(rrt)) || (rq >= 0 && (q2 == rq || is_descendant(c, q2, rq))))
+          c->classes[q2].is_value_type = 0;
+    }
     if (ty_k == NK_CallNode) {
       const char *fzn = nt_str(c->nt, id, "name");
       /* `o.clone(freeze: true)` freezes the copy, an instance of o's class:

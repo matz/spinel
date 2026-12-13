@@ -22506,12 +22506,28 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *p = scope_local(s, s->pnames[i]);
     TyKind pt = (p && p->type != TY_UNKNOWN) ? p->type : TY_POLY;
-    if (j > 0) buf_puts(b, ", ");
-    ty_to_rbs_into(c, pt, b);
     if (ty_degraded(pt)) degraded = 1;
+    if (j > 0) buf_puts(b, ", ");
+    /* RBS types a rest by its element and a keyword rest by its value */
+    if (i == s->rest_idx) {
+      buf_puts(b, "*");
+      pt = ty_is_array(pt) ? ty_array_elem(pt) : TY_POLY;
+    }
+    else if (i == s->kwrest_idx) {
+      buf_puts(b, "**");
+      pt = ty_is_hash(pt) ? ty_hash_val(pt) : TY_POLY;
+    }
+    else {
+      if (s->pdefault && s->pdefault[i] >= 0) buf_puts(b, "?");
+      if (callee_param_is_declared_kwarg(c, s, s->pnames[i])) buf_printf(b, "%s: ", s->pnames[i]);
+    }
+    ty_to_rbs_into(c, pt, b);
     j++;
   }
-  buf_puts(b, ") -> ");
+  buf_puts(b, ")");
+  /* the block's types are per call site, not one slot */
+  if (s->yields || s->blk_param) buf_puts(b, " ?{ (*untyped) -> untyped }");
+  buf_puts(b, " -> ");
   /* a yielding method called without a block answers another value
      (ret_noblock: the Enumerator of `return to_enum unless block_given?`,
      or of a builtin iterator given the method's own block), which the

@@ -211,7 +211,7 @@ the field layouts coincide by construction.
 | `NilClass`, `nil`                      | `nil`                                 |
 | `bool`                                 | `bool`                                |
 | `void` (return only)                   | `-` (no pin: unused, not typed)       |
-| `Foo`, `Foo::Bar` (nominal)            | `obj_Foo`, `obj_Foo_Bar`              |
+| `Foo`, `Foo::Bar` (nominal)            | `obj_Foo`, `obj_Foo::Bar`             |
 | `Time`, `Thread`, `Fiber`, `Random`, `File`, `IO`, a socket class, `Class` | `obj_Time`, ... (the builtin's own kind) |
 | `Range`, an exception class (`StandardError`, `Errno::ENOENT`) | `obj_Range`, ... (applies; the slot stays inferred) |
 | `IO::Buffer` (a native class)          | `obj_IO_Buffer`                       |
@@ -342,7 +342,7 @@ so the boxed fallback is never silent.
 ### Unqualified type resolution
 
 Inside `module Foo; class Bar`, an unqualified reference like
-`def record: () -> Base` is resolved to `obj_Foo_Base` (single-level
+`def record: () -> Base` is resolved to `obj_Foo::Base` (single-level
 parent fallback). A wrong guess is a no-op because the analyzer
 silently drops seeds for unknown types -- no symbol table is required.
 Covers the common sibling-in-module pattern; full lexical lookup is
@@ -479,7 +479,7 @@ the seed file and pins the named params / returns / ivars before the
 inference fixpoint):
 
 ```
-class <QualifiedName>           # enter class scope; nested names use `_`
+class <QualifiedName>           # enter class scope; nested names use `::`
 meth <name> <ret> <ptypes>      # `-` means "leave alone"; ptypes is
 cmeth <name> <ret> <ptypes>     # comma-separated, or `-` for nullary;
                                 # a keyword's field is `name:type`

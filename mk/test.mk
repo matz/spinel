@@ -2231,7 +2231,7 @@ regen-rbs-expected: $(RBS_EXTRACT_BIN)
 endif
 
 # End-to-end --rbs seeding check (#1417). The extractor emits a module-nested
-# class under its qualified name (`Outer_Box`), but the compiler's class table
+# class under its qualified name (`Outer::Box`), but the compiler's class table
 # stores the leaf name (`Box`) + enclosing_class. seed_class_index must match
 # the two so the seed reaches the class. The fixture's `@label` is declared
 # `String?` but only ever assigned nil, so inference alone leaves it poly --

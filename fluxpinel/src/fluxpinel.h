@@ -717,6 +717,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
                           sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_require_lib(const char *name);
 static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel);
+static void fx_require_exact(const char *path);
 
 /* RUBY_DESCRIPTION of Fluxpinel, which `fluxpinel -v` prints: the version
    of Fluxpinel, the commit of spinel and the version of Ruby that spinel

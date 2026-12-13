@@ -1,0 +1,15 @@
+[1, 2]
+[3, 2]
+[1, 2]
+[3, 2]
+[1, 2]
+"wrong number of arguments (given 1, expected 0)"
+nil
+1
+nil
+[3, 2]
+nil
+"x"
+["z"]
+nil
+1.5

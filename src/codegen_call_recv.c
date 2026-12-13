@@ -3458,8 +3458,27 @@ else {
     /* held across the value, as the poly arm holds it */
     Buf rdl; char tyl[32];
     snprintf(tyl, sizeof tyl, "sp_%sArray *", k);
+    /* a call typed boxed for the block it hands on, which is nil or runs
+       no code here (`&blk` of a nil local): the plain answer, boxed */
+    const char *dbox = repr_of(c, id).kind != RK_BOXED ? NULL :
+                       rt == TY_INT_ARRAY ? "sp_box_oint(" : rt == TY_FLOAT_ARRAY && !df_boxed ? "sp_box_ofloat(" : NULL;
+    if (dbox) buf_puts(b, dbox);
     int cdl = hold_recv_open(c, recv, 0, tyl, "SP_GC_ROOT", b, &rdl);
     if (rt == TY_INT_ARRAY) emit_int_array_delete(c, rdl.p, argv[0], dnil, NULL, b);
+    else if (rt == TY_STR_ARRAY && repr_of(c, id).kind == RK_BOXED) {
+      /* (boxed, as the block form answers the String it removed) */
+      if (a0 == TY_POLY) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; sp_rbval_is_string(_t%d) ? SP_SEBOX(sp_StrArray_delete_e(%s, sp_poly_elem_e(_t%d))) : sp_box_nil(); })",
+                   tv, rdl.p, tv);
+      }
+      else {
+        buf_printf(b, "SP_SEBOX(sp_StrArray_delete_e(%s, ", rdl.p);
+        emit_strbuf_handle_of(c, argv[0], b);
+        buf_puts(b, "))");
+      }
+    }
     else if (rt == TY_STR_ARRAY) emit_str_array_delete(c, id, rdl.p, argv[0], rt, a0, b);
     else {
       buf_printf(b, "sp_%sArray_delete%s(%s, ", k, df_boxed ? "_key" : rt == TY_FLOAT_ARRAY ? "_on" : "", rdl.p);
@@ -3470,6 +3489,7 @@ else {
     }
     free(rdl.p);
     if (cdl) buf_puts(b, "; })");
+    if (dbox) buf_puts(b, ")");
     { *out = 1; return 1; }
   }
   int block = nt_ref(nt, id, "block");

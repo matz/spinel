@@ -13362,6 +13362,29 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     free(own);
     comp_stamp_nodes_from(c, base, id);
     expand_static_splat_args(c, base, nt->count);
+    /* (an arm `r.max(n) { cmp }` is max(n) with a block, which the load
+       stage's lowering serves, by sort, and the call's emitter does not:
+       the lowering is asked at the arm, as at a written one. It rewrites
+       the arm in place, which stays the arm of its name.) */
+    { int an = 0; const int *av = nt_arr(nt, id, "dyn_send_arms", &an);
+      int *aw = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
+      if (an > 0) memcpy(aw, av, sizeof(int) * (size_t)an);
+      for (int k = 0; k < an; k++) {
+        int a = aw[k], jn = 0;
+        const char *an_nm = nt_str(nt, a, "dyn_name");
+        if (nt_kind(nt, a) != NK_CallNode || !an_nm || !nt_str(nt, a, "name") ||
+            !(sp_streq(an_nm, "max") || sp_streq(an_nm, "min")) || !sp_streq(nt_str(nt, a, "name"), an_nm) ||
+            nt_ref(nt, a, "block") < 0) continue;
+        const int *jv = nt_call_args(nt, a, &jn);
+        /* (a splat's arm, `max(*a, &b)`, the stage's own walk serves) */
+        if (jn != 1 || nt_kind(nt, jv[0]) == NK_SplatNode) continue;
+        char *dn = sp_xstrdup(an_nm);
+        lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, a);
+        nt_node_set_int(nt, a, "dyn_arm", 1);
+        nt_node_set_str(nt, a, "dyn_name", dn);
+        free(dn);
+      }
+      free(aw); }
     /* A send no candidate can serve (a computed name whose only methods of
        that shape take other counts: activerecord's
        `public_send(:"clear_#{attribute}_change")`) keeps no arms, so the

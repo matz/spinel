@@ -24915,6 +24915,17 @@ static int ivar_same_holder(Compiler *c, int a, int b) {
   return holder_of_node_slot(c, a, &ha) && holder_of_node_slot(c, b, &hb) &&
          ha.cid >= 0 && ha.cid == hb.cid && ha.cls_slot == hb.cls_slot;
 }
+/* Do instance-ivar nodes `a` and `b` name one object's slot across an
+   inheritance line? A method of a class runs on its subclasses' instances
+   too, so an `@b.call(x)` in Base reads the `@b = ->(v) { }` a Sub method
+   wrote, and a Sub method reads what Base wrote. Two siblings never share an
+   instance, and a class-level ivar (cls_slot) is its own class's alone. */
+static int ivar_inherited_holder(Compiler *c, int a, int b) {
+  HolderRef ha, hb;
+  if (!holder_of_node_slot(c, a, &ha) || !holder_of_node_slot(c, b, &hb)) return 0;
+  if (ha.cls_slot || hb.cls_slot || ha.cid < 0 || hb.cid < 0 || ha.cid == hb.cid) return 0;
+  return is_descendant(c, ha.cid, hb.cid) || is_descendant(c, hb.cid, ha.cid);
+}
 typedef struct { Compiler *c; int self; } PleMark;
 static int ple_mark_leaf(const VpLeaf *leaf, void *ud) {
   PleMark *m = ud;
@@ -24960,7 +24971,7 @@ static void ple_mark_escaped(Compiler *c, int x) {
   for (int i = 0; i < ple_npw; i++) {
     if (ple_pw[i * 4] != want_kind) continue;
     if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
-        !(want_kind == 2 && ivar_same_holder(c, ple_pw[i * 4 + 2], x))) continue;
+        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
     const char *wn = nt_str(nt, ple_pw[i * 4 + 2], "name");
     if (!wn || !sp_streq(wn, vn)) continue;
     ple_escaped[ple_pw[i * 4 + 3]] = 1;
@@ -27252,7 +27263,7 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     }
     else if (want_kind == 2) {
       Scope *ws = comp_scope_of(c, w);
-      if (!ws || (ws->class_id != call_cls && !ivar_same_holder(c, w, recv))) continue;
+      if (!ws || (ws->class_id != call_cls && !ivar_same_holder(c, w, recv) && !ivar_inherited_holder(c, w, recv))) continue;
     }
     const char *wname = nt_str(nt, w, "name");
     if (!wname || !sp_streq(wname, varname)) continue;

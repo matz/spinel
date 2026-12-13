@@ -22602,6 +22602,14 @@ static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
   const char *q = rbs_name_non_ascii(name) ? "`" : "";
   buf_printf(b, "def %s%s%s%s", cmeth ? "self." : "", q, name, q);
 }
+/* Is ty one of the ` | `-separated overloads in line? */
+static int rbs_line_has_overload(const char *line, const char *ty) {
+  size_t n = strlen(ty);
+  for (const char *q = line; (q = strstr(q, ty)) != NULL; q++)
+    if ((q == line || (q - line >= 3 && strncmp(q - 3, " | ", 3) == 0)) &&
+        (!q[n] || strncmp(q + n, " | ", 3) == 0)) return 1;
+  return 0;
+}
 /* One `def` line for scope s and every later version of the same method (a
    def the program runs again: the same class, side and name), joined as
    RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
@@ -22609,6 +22617,7 @@ static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
    marks the versions written. */
 static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done) {
   buf_printf(b, "  %s: ", defprefix);
+  size_t from = b->len;
   int degraded = rbs_method_type_into(c, b, s);
   for (int sj = (int)(s - c->scopes) + 1; done && sj < c->nscopes; sj++) {
     Scope *t = &c->scopes[sj];
@@ -22617,8 +22626,9 @@ static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s
     Buf one; memset(&one, 0, sizeof one);
     int d = rbs_method_type_into(c, &one, t);
     done[sj] = 1;
-    /* a version of the same shape adds nothing */
-    if (one.p && !strstr(b->p, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
+    /* a version of the same shape as one this line already has adds
+       nothing; another method's line of that shape is no reason to drop it */
+    if (one.p && !rbs_line_has_overload(b->p + from, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
     free(one.p);
   }
   if (degraded) buf_puts(b, " # spinel: widened to untyped (slow path)");

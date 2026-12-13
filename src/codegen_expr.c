@@ -1835,6 +1835,24 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else emit_unbox_nilable_text(c, want, sv, b);
   }
   buf_puts(b, " : ({ ");
+  /* A rejected writer has no argument slot. Run the RHS for its
+     effects only, after short-circuiting and before the access error.
+     Unwrapping an optional number here would raise on nil. */
+  if (plan.missing_writer || wvis != SP_VIS_PUBLIC) {
+    Buf pre = {0}, rhs = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    emit_expr_for_effect(c, v, &rhs);
+    cg_pre_leave(saved);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "(void)(%s); ", rhs.p ? rhs.p : "0");
+    free(rhs.p);
+    char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
+    char *wn = setter_name_of(attr);
+    emit_orw_access_error(c, wvis, wn, cid, rt, rv, b);
+    free(wn);
+    buf_printf(b, "; %s; }); })", wo ? oint_nil(want) : default_value_from_compiler(c, want));
+    return 1;
+  }
   /* An empty container literal has no type of its own: comp_ntype answers
      poly and the emitter picks the concrete container from how the attribute
      is used later, so `_t%d` was declared sp_RbVal and initialized with an
@@ -1848,14 +1866,14 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      stays in its oint form through the call and the answer: unwrapped, a
      nil raised before the writer could take it (`self.n &&= other`) */
   LocalVar *wpv = NULL;
-  if (wmi >= 0 && wvis == SP_VIS_PUBLIC) {
+  if (wmi >= 0) {
     Scope *ws = &c->scopes[wmi];
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && repr_has_opt(c, v);
   /* A guarded field store has the same nullable representation as a
      plain field store. Carry the bit alongside the held RHS. */
-  int field_store = !plan.missing_writer && wmi < 0 && wvis == SP_VIS_PUBLIC;
+  int field_store = wmi < 0;
   int wiv = field_store ? comp_attr_ivar_index(&c->classes[cid], attr) : -1;
   TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
   int wbit = wiv >= 0 && oint_kind(wivt) && ivar_has_nilbit(c, cid, wiv);
@@ -1882,13 +1900,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     emit_frozen_obj_guard(c, cid, fobj, b);
   }
   buf_puts(b, "(void)(");
-  if (plan.missing_writer || wvis != SP_VIS_PUBLIC) {
-    char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
-    char *wn = setter_name_of(attr);
-    emit_orw_access_error(c, wvis, wn, cid, rt, rv, b);
-    free(wn);
-  }
-  else if (wmi >= 0) {
+  if (wmi >= 0) {
     buf_puts(b, mc_method(c, &c->scopes[wmi]));
     buf_printf(b, "((sp_%s *)_t%d, ", wcn, tr);
     { Scope *ws = &c->scopes[wmi];

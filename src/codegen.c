@@ -6647,11 +6647,27 @@ const char *method_ret_zero(Compiler *c, const Scope *s) {
   return default_value_from_compiler(c, repr_method_ret_ty(s));
 }
 
+/* Reopened builtins whose self is a GC-managed pointer. Its signature
+   and the root in the method prologue must use the same representation. */
+static TyKind builtin_self_pointer_type(ScopeSelfKind sk) {
+  switch (sk) {
+    case SA_SELF_TIME:   return TY_TIME;
+    case SA_SELF_THREAD: return TY_THREAD;
+    case SA_SELF_FIBER:  return TY_FIBER;
+    case SA_SELF_RANDOM: return TY_RANDOM;
+    case SA_SELF_EXC:    return TY_EXCEPTION;
+    case SA_SELF_IO:     return TY_IO;
+    default:             return TY_VOID;
+  }
+}
+
 /* The C type of instance method s's self parameter, as its signature spells
    it ahead of the name `self` (the space or the star included): the class's
    struct pointer, the value of a value type, or the builtin's own
    representation where the class reopens one. */
 static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, Buf *b) {
+  TyKind ptr = builtin_self_pointer_type(sk);
+  if (ptr != TY_VOID) { emit_ctype(c, ptr, b); return; }
   const char *cn = c->classes[cls_id].c_name;
   switch (sk) {
     case SA_SELF_STRBUF:    buf_puts(b, "sp_String *"); break;
@@ -6663,12 +6679,6 @@ static void emit_self_ctype_for_kind(Compiler *c, ScopeSelfKind sk, int cls_id, 
     case SA_SELF_BOOL:      buf_puts(b, "int "); break;
     case SA_SELF_BOXED:     buf_puts(b, "sp_RbVal "); break;
     case SA_SELF_RANGE:     buf_puts(b, "sp_Range "); break;
-    case SA_SELF_TIME:      buf_puts(b, "sp_Time *"); break;
-    case SA_SELF_THREAD:    buf_puts(b, "sp_thread *"); break;
-    case SA_SELF_FIBER:     buf_puts(b, "sp_Fiber *"); break;
-    case SA_SELF_RANDOM:    emit_ctype(c, TY_RANDOM, b); break;
-    case SA_SELF_EXC:       buf_puts(b, "sp_Exception *"); break;
-    case SA_SELF_IO:        buf_puts(b, "sp_File *"); break;
     case SA_SELF_CLASS:     buf_puts(b, "sp_Class "); break;
     case SA_SELF_VOBJ:      buf_printf(b, "sp_%s ", cn); break;
     default:                buf_printf(b, "sp_%s *", cn); break;
@@ -9017,22 +9027,23 @@ static void gc_wb_insert_seg(Compiler *c, Buf *b, size_t fn_off) {
   }
 }
 
-/* The root a method's `self` takes when its body can allocate, or NULL.
-   Every parameter is rooted by the callee, but self is the receiver the
-   caller holds, and the caller roots one only when it is a call's answer
-   (`Pt.new(1, 2).desc`). Two kinds of self arrive as other new values the
-   argument alone holds: a boxed self, which an instance method reopening
-   Object, Numeric, Array or Hash takes (`sp_RbVal self`): every read of $~
-   hands a new MatchData, so `$~.pair(1)` freed it at the body's first
-   allocation; and a String reopening's `const char *self`, which an
-   interpolation hands a new String (`"a#{i}".two`). A typed class's
-   receiver comes from a call or a variable. */
-static const char *method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk) {
-  if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return NULL;
-  const char *m = sk == SA_SELF_BOXED ? "SP_GC_ROOT_RBVAL"
-                : sk == SA_SELF_STR_BYTES ? "SP_GC_ROOT_STR" : NULL;
-  int body = m ? nt_ref(c->nt, s->def_node, "body") : -1;
-  return body >= 0 && subtree_may_allocate(c, body) ? m : NULL;
+/* A reopening can receive a fresh value directly, e.g.
+   File.open(path).probe or Time.at(1).probe. Like a boxed receiver or
+   a String read, that self may be the only reference during the body.
+   Ordinary user objects keep their existing caller-owned lifetime. */
+static void emit_method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk, Buf *b) {
+  int handle = sk == SA_SELF_STRBUF;
+  TyKind t = handle || sk == SA_SELF_STR_BYTES ? TY_STRING
+           : sk == SA_SELF_BOXED ? TY_POLY : builtin_self_pointer_type(sk);
+  if (t == TY_VOID) return;
+  if (!handle) {
+    if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return;
+    int body = nt_ref(c->nt, s->def_node, "body");
+    if (body < 0 || !subtree_may_allocate(c, body)) return;
+  }
+  buf_puts(b, "    ");
+  emit_gc_root_var_h(c, t, handle, "self", b);
+  buf_puts(b, "\n");
 }
 /* A method whose container return seed gave way to the box its body answers
    (Scope.ret_rbs_cont) is emitted as two functions: the body under
@@ -9300,9 +9311,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   size_t gc_save_off = b->len;
   buf_puts(b, "    SP_GC_SAVE();\n");
   size_t gc_save_len = b->len - gc_save_off;
-  const char *sr;
-  if (abi.self_kind == SA_SELF_STRBUF) buf_puts(b, "    SP_GC_ROOT(self);\n");
-  else if ((sr = method_self_root(c, s, abi.self_kind)) != NULL) buf_printf(b, "    %s(self);\n", sr);
+  emit_method_self_root(c, s, abi.self_kind, b);
   /* a define_method block's locals of its definer are cells it reads through the environment loaded here */
   NameSet env_names = {0};
   char env_st[32];

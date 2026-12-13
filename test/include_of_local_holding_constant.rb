@@ -32,6 +32,19 @@ class Page
   extend extended
 end
 
+# (two locals in one include, and a def of the class writing a local of the
+# same name, which is its own)
+class Both
+  short = Shortcuts
+  nav = Navigation
+  include short, nav
+
+  def note
+    short = :mine
+    short
+  end
+end
+
 v = View.new
 p v.link
 p v.nav
@@ -39,3 +52,6 @@ p View.include?(Navigation)
 p Page.new.short
 p Page.nav
 p Page.include?(Shortcuts)
+b = Both.new
+p [b.short, b.nav, b.note]
+p Both.ancestors.take(3)

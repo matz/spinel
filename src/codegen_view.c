@@ -73,10 +73,10 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
-       VK_NIL_TESTED = -17, VK_NILNARROW = -18 };
+       VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19 };
 static struct { Compiler *c; int id; int kind; int saved; int val; ArmCtx arm_saved; const void *pre; } view_stack[VIEW_MAX];
 static int view_face = -1;   /* the innermost face entry, or -1 */
 static int view_stmt = -1;   /* the innermost statement entry, or -1 */
@@ -158,6 +158,13 @@ int view_bind_temp(int node, int t) { return view_ran(view_bind(node, "_t%d", t)
 int view_bind_temp_o(int node, int t) { return view_ran(view_bind_o(node, "_t%d", t)); }
 int view_bind_temp_read(int node, const char *reader, int t) {
   return view_ran(view_bind(node, "%s(_t%d)", reader, t));
+}
+
+int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {
+  int mark = view_mark();
+  view_bind_temp(node, temp);
+  view_push(c, node, type);
+  return mark;
 }
 
 void view_unbind(int n) {
@@ -277,6 +284,13 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
   return tok;
 }
 
+/* The builtin arm and its own gap watch have one lifetime. */
+void view_push_builtin_probe(int id, int *hit) {
+  view_push_arm(id, g_prbd_skip, 1);
+  g_arm.gap_watch = id;
+  g_arm.gap_hit = hit;
+}
+
 int view_push_gap_watch(int id, int *hit) {
   int tok = view_save_arm();
   g_arm.gap_watch = id;
@@ -322,23 +336,23 @@ int view_push_face(int node, TyKind kind) {
   view_stack[tok].c = NULL;
   view_stack[tok].id = node;
   view_stack[tok].kind = VK_FACE;
-  view_stack[tok].saved = (int)kind;
-  view_stack[tok].val = 0;
+  view_stack[tok].val = (int)kind;
   view_stack[tok].arm_saved.pd_skip = view_face;   /* the face it hides */
   view_face = tok;
   return tok;
 }
-/* A face that only keeps its node's kind where the inference is asked again
-   (face_of), and closes none of the inference's own faces (face_active): a
-   Range subclass instance read as its Range, boxed, whose call opens the
-   faces any boxed receiver's does. */
-int view_push_retype_face(int node, TyKind kind) {
-  int tok = view_push_face(node, kind);
-  view_stack[tok].val = 1;
+/* A receiver seen through a concrete face needs both the type read by
+   Repr and the pin read by inference. Open and unwind them as one
+   entry. A face-only query above leaves the cached type untouched. */
+int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype) {
+  int tok = view_open(c, node, retype ? VK_RETYPE_FACE : VK_TYPE, (int)kind);
+  view_stack[tok].arm_saved.pd_skip = view_face;
+  view_face = tok;
   return tok;
 }
+
 int view_face_top_is_retype(void) {
-  return view_face >= 0 && view_stack[view_face].val == 1;
+  return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
 
 /* The innermost type view (view_push) on `node`, if one is open. A view
@@ -347,7 +361,7 @@ int view_face_top_is_retype(void) {
    receiver is a yield whose site type is the block's own, not the view's. */
 int view_type_top(int node, TyKind *kind) {
   for (int i = view_sp - 1; i >= 0; i--)
-    if (view_stack[i].kind == VK_TYPE && view_stack[i].id == node) {
+    if (view_stack[i].id == node && (view_stack[i].kind == VK_TYPE || view_stack[i].kind == VK_RETYPE_FACE)) {
       *kind = (TyKind)view_stack[i].val;
       return 1;
     }
@@ -357,7 +371,7 @@ int view_type_top(int node, TyKind *kind) {
 int view_face_top(int *node, TyKind *kind) {
   if (view_face < 0) return 0;
   *node = view_stack[view_face].id;
-  *kind = (TyKind)view_stack[view_face].saved;
+  *kind = (TyKind)view_stack[view_face].val;
   return 1;
 }
 
@@ -395,6 +409,33 @@ static int view_open_mark(int kind, int node, int v, const void *p) {
   view_stack[tok].pre = p;
   return tok;
 }
+/* A dispatch arm and its nested value splices must restore the same
+   self mapping on refusal as on normal return. Only the outer arm
+   installs the dispatch flags. */
+typedef struct {
+  IeBody body;
+  int node, discard, nil_ivars;
+} IeView;
+
+int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard) {
+  int tok = view_open_mark(VK_IE_BODY, body, 0, NULL);
+  IeView *v = sp_xmalloc(sizeof *v);
+  view_stack[tok].c = c;
+  view_stack[tok].pre = v;
+  view_nodes++;
+  v->node = g_ie_poly_node;
+  v->discard = g_ie_discard_value;
+  v->nil_ivars = g_ie_nil_ivars;
+  int fallback = call >= 0 && cls < 0;
+  if (call >= 0) {
+    g_ie_poly_node = call;
+    g_ie_discard_value = discard;
+    if (fallback) g_ie_nil_ivars = call + 1;
+  }
+  v->body = ie_body_retype(c, body, cls, fallback);
+  return tok;
+}
+
 /* The helper's own target record is scoped to its conversion emission. */
 int view_push_conversion(Compiler *c, int node, const void *plan) {
   int tok = view_open_mark(VK_CONVERSION, node, 0, plan);
@@ -570,17 +611,95 @@ int view_nilnarrow_override(const Compiler *c, int id, TyKind *out) {
   return 0;
 }
 
+/* One view for a whole body. A node per entry would make VIEW_MAX a
+   limit on block size. The saved types belong to this particular use of
+   the fact, so an inner block restores the outer view even on refusal. */
+typedef struct {
+  ArmBinding binding;
+  ArmRead read;
+  TyKind saved[];
+} BindingView;
+
+static void arm_types(Compiler *c, const ArmFact *f, const TyKind *types) {
+  for (int i = 0; i < f->n; i++)
+    if (f->nodes[i] < c->node_cap) comp_set_ntype(c, f->nodes[i], types[i]);
+}
+
+static void binding_view_restore(Compiler *c, BindingView *v) {
+  unsigned long e0 = comp_ty_edits;
+  arm_bind_slots(&v->binding, 1);
+  arm_types(c, &v->read.fact, v->saved);
+  arm_read_release(&v->read);
+  comp_view_ty_edits += comp_ty_edits - e0;
+}
+
+static int binding_open(Compiler *c, int block, const ArmBinding *b, ArmRead read) {
+  int tok = view_open_mark(VK_BINDING, block, 0, NULL);
+  view_stack[tok].c = c;
+  view_nodes++;
+  const ArmFact *f = &read.fact;
+  BindingView *v = sp_xmalloc(sizeof *v + (size_t)f->n * sizeof *v->saved);
+  *v = (BindingView){ *b, read };
+  view_stack[tok].pre = v;
+  for (int i = 0; i < f->n; i++) v->saved[i] = comp_ntype_settled(c, f->nodes[i]);
+  arm_types(c, f, f->types);
+  return tok;
+}
+
+int view_push_binding(Compiler *c, int block, const ArmBinding *b, const int *bb, int bn) {
+  if (!b->changed && !g_arm_check) return -1;
+  if (view_sp >= VIEW_MAX) view_too_deep();
+  unsigned long e0 = comp_ty_edits;
+  ArmRead read = arm_read(c, block, b->type[0], b, bb, bn);
+  arm_bind_slots(b, 0);
+  int tok = binding_open(c, block, b, read);
+  comp_view_ty_edits += comp_ty_edits - e0;
+  return tok;
+}
+
+/* A single-parameter dispatch arm uses its statement fact. The
+   symbol-proc pair has its own fact and inherits the active binding. */
+int view_push_iteration(Compiler *c, int block, TyKind kind, int pair) {
+  if (view_sp >= VIEW_MAX) view_too_deep();
+  unsigned long e0 = comp_ty_edits;
+  ArmBinding b = pair < 0 ? iteration_binding(c, block, kind) : (ArmBinding){0};
+  arm_bind_slots(&b, 0);
+  ArmRead read = iteration_read(c, block, kind, pair);
+  int tok = binding_open(c, block, &b, read);
+  comp_view_ty_edits += comp_ty_edits - e0;
+  return tok;
+}
+
 /* the entry on top, put back */
 static void view_close(int tok) {
+  if (view_stack[tok].kind == VK_IE_BODY) {
+    IeView *v = (IeView *)view_stack[tok].pre;
+    ie_body_restore(view_stack[tok].c, v->body);
+    g_ie_poly_node = v->node;
+    g_ie_discard_value = v->discard;
+    g_ie_nil_ivars = v->nil_ivars;
+    free(v);
+    view_nodes--;
+    return;
+  }
   if (view_stack[tok].kind == VK_ARM) { g_arm = view_stack[tok].arm_saved; return; }
-  if (view_stack[tok].kind == VK_FACE) { view_face = view_stack[tok].arm_saved.pd_skip; return; }
+  /* A typed face continues to VK_TYPE to put the cached type back. */
+  if (tok == view_face) {
+    view_face = view_stack[tok].arm_saved.pd_skip;
+    if (view_stack[tok].kind == VK_FACE) return;
+    view_stack[tok].kind = VK_TYPE;
+  }
   if (view_stack[tok].kind == VK_STMT) { view_stmt = view_stack[tok].saved; return; }
   if (view_stack[tok].kind == VK_BIND_PARKED) {
     /* (a refusal may have dropped the binding itself: its slot is then free, or another's) */
     if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
-  if (view_stack[tok].kind == VK_TYPE) {
+  if (view_stack[tok].kind == VK_BINDING) {
+    BindingView *v = (BindingView *)view_stack[tok].pre;
+    binding_view_restore(view_stack[tok].c, v);
+    free(v);
+  } else if (view_stack[tok].kind == VK_TYPE) {
     unsigned long e0 = comp_ty_edits;
     comp_set_ntype(view_stack[tok].c, view_stack[tok].id, (TyKind)view_stack[tok].saved);
     comp_view_ty_edits += comp_ty_edits - e0;
@@ -620,46 +739,6 @@ void view_unwind(int mark) {
     view_close(view_sp);
   }
   if (g_n_argov > (mark & 0xffff)) view_unbind(mark & 0xffff);
-}
-
-/* ---- per-arm facts (#7483) ---- */
-
-/* the sites that read the recorded fact instead of typing the body again */
-static int arm_site_reads(int site) {
-  return site == ARM_SITE_TAP || site == ARM_SITE_EACH_SLICE || site == ARM_SITE_SPLIT ||
-         site == ARM_SITE_SCAN || site == ARM_SITE_STR_UPTO || site == ARM_SITE_COMB_CONS ||
-         site == ARM_SITE_FOLD_POLY || site == ARM_SITE_FOLD_POLY2 || site == ARM_SITE_FOLD_PAIR ||
-         site == ARM_SITE_THEN;
-}
-
-/* a node typed after the body under the same arm (the pair call of a
-   `map(&:sym)`), from its own fact (keyed by -2 - node) */
-void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node) {
-  arm_body_infer(c, site, -2 - node, kind, &node, 1);
-  (void)block;
-}
-
-void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n) {
-  const ArmFact *rf = !g_arm_check && arm_site_reads(site) ? arm_fact_find(c, block, kind) : NULL;
-  if (rf) {
-    /* the body's types under this arm, as the analysis recorded them */
-    for (int i = 0; i < rf->n; i++) if (rf->nodes[i] < c->node_cap) comp_set_ntype(c, rf->nodes[i], rf->types[i]);
-  }
-  else for (int j = 0; j < n; j++) infer_type(c, body[j]);
-  if (g_arm_check) {
-    const ArmFact *f = arm_fact_find(c, block, kind);
-    if (!f) fprintf(stderr, "arm-check: MISSING site %d block %d line %lld kind %s\n", site, block,
-                    (long long)(block >= 0 ? nt_int(c->nt, block, "node_line", 0) : 0), ty_name(kind));
-    else
-      for (int i = 0; i < f->n; i++)
-        if (f->nodes[i] < c->node_cap && c->ntype[f->nodes[i]] != f->types[i]) {
-          fprintf(stderr, "arm-check: MISMATCH site %d block %d kind %s node %d (%s) line %lld: fact %s, codegen %s\n",
-                  site, block, ty_name(kind), f->nodes[i], nt_type(c->nt, f->nodes[i]) ? nt_type(c->nt, f->nodes[i]) : "?",
-                  (long long)nt_int(c->nt, f->nodes[i], "node_line", 0), ty_name(f->types[i]),
-                  ty_name(c->ntype[f->nodes[i]]));
-          break;
-        }
-  }
 }
 
 /* A constant receiver whose read effect already ran (saved is zero), or

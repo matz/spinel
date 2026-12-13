@@ -16734,6 +16734,8 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
   if (pre.len) { Buf w = {0}; buf_printf(&w, "({ %s %s; })", pre.p, cx.p); free(cx.p); cx = w; }
   free(pre.p);
   if (mret == TY_POLY) buf_puts(b, cx.p);
+  /* (an answer that holds its nil beside the value, sp_oint: an entry whose else arm keeps the object) */
+  else if (method_ret_is_oint(ts)) buf_printf(b, "%s(%s)", oint_box(mret), cx.p);
   else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text_h(c, mret, repr_method_ret_is_handle(ts), cx.p, &bx);
          buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
   free(cx.p);
@@ -16757,9 +16759,10 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
    Only the forwarder is followed: a `def deconstruct` written after the
    alias replaces it, and is the method that runs. */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
-  /* (site, a pattern node, makes the call and is the plan's site; -1: a dispatcher's, with none) */
+  /* (site, a pattern node, makes the call on the value matched and is the plan's site; -1: a dispatcher's, with
+     none) */
   MethodLookup ml_mi = { .def_class = -1 };
-  int mi = cplan_implied_target(c, site, site, cid, "deconstruct", 0, &ml_mi), dc = ml_mi.def_class;
+  int mi = cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct", 0, &ml_mi), dc = ml_mi.def_class;
   if (mi < 0 || dc < 0) return -1;
   ClassInfo *dci = &c->classes[dc];
   int dn = c->scopes[mi].def_node;
@@ -16767,7 +16770,7 @@ int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
   for (int k = 0; fwd && k < dci->naliases; k++)
     if (dci->alias_new[k] && sp_streq(dci->alias_new[k], "deconstruct#inherited")) {
       MethodLookup ml_fwd = { .def_class = -1 };
-      mi = cplan_implied_target(c, site, site, dc, "deconstruct#inherited", 0, &ml_fwd);
+      mi = cplan_implied_target(c, site, NTI_MATCHED, dc, "deconstruct#inherited", 0, &ml_fwd);
       dc = ml_fwd.def_class;
       break;
     }
@@ -16777,7 +16780,7 @@ int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls) {
 /* Class cid's #deconstruct_keys: the pattern pat's call (see comp_deconstruct_method). */
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls) {
   MethodLookup ml_mi = { .def_class = defcls ? *defcls : -1 };
-  int mi = cplan_implied_target(c, site, site, cid, "deconstruct_keys", 0, &ml_mi);
+  int mi = cplan_implied_target(c, site, NTI_MATCHED, cid, "deconstruct_keys", 0, &ml_mi);
   if (defcls) *defcls = ml_mi.def_class;
   return mi;
 }
@@ -23469,7 +23472,7 @@ static int why_poly_candidate(Compiler *c, int id) {
     any = si; break;
   }
   if (any < 0) return -1;
-  return ty_degraded(an_builtin_answer(c, id)) ? -1 : any;
+  return ty_degraded(an_read_builtin_arm(c, id, 0)) ? -1 : any;
 }
 
 /* Follow a slot's why to the expression the poly was born at. `first` is
@@ -24334,7 +24337,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (gp < 0 || !nt_is_module_body_kind(nt_kind(nt, gp)) || nt_ref(nt, gp, "body") != p) continue;
     if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
         nt_str(nt, id, "alias_absent")) continue;
-    if (dk == 2 && (c->nautoloads > 0 || nt_int(nt, id, "mixin_class_arg", 0) ||
+    if (dk == 2 && (nt_int(nt, id, "mixin_class_arg", 0) ||
                     nt_int(nt, id, "mixin_const_later", 0))) continue;
     int ci = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
     if (nt_kind(nt, gp) == NK_SingletonClassNode) {
@@ -29374,13 +29377,6 @@ static void emit_file_top_decls(Compiler *c, Buf *b) {
   for (int f = 1; f < n; f++)
     if (has[f]) buf_printf(b, "static int sp_loaded_%d;\n%svoid sp_file_%d_top(void);\n", f, file_top_storage(), f);
   emit_class_presence_decls(c, b);
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (!a->first) continue;
-    int slot = a->slot;
-    buf_printf(b, "static int sp_auto_%d_registered;\nstatic int *sp_auto_%d_loaded;\n"
-                  "static void (*sp_auto_%d_top)(void);\nstatic const char *sp_auto_%d_feature;\n", slot, slot, slot, slot);
-  }
   emit_required_table(c, b, has);
   free(has);
 }

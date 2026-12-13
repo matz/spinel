@@ -406,8 +406,13 @@ enum { CT_CMETHOD = 1, CT_OWN = 2, CT_TOP = 4, CT_REACH = 8, CT_CAPTURE = 16, CT
    or parentheses: nt_vcall) on a chain that holds an undef, whose undef
    arm raises CRuby's NameError for it, where the others raise
    NoMethodError (ct_call_face); VF_SUPER the entry of a super that may
-   meet no version of the chain, whose raise is super's NoMethodError */
-enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER };
+   meet no version of the chain, whose raise is super's NoMethodError;
+   VF_IMPLIED the entry of an implied conversion (a row of
+   tools/implied_calls.yml's `conversions`) that may meet no version of the
+   chain, whose else arm answers what the conversion does where the object
+   has no method of the name (NtConversion.missing: NTM_KEEP, nil, the value
+   kept), not a call's NoMethodError */
+enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
 /* The names call node id itself calls, into out: a call's or an attribute
    target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
    other node). call_target binds a call of one of them to the method
@@ -508,6 +513,8 @@ typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* the method `recv.instance_method(:sym)` on a boxed receiver captures for the Class object of k (analyze_util.c) */
+int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml);
 /* Does an attribute (attr_reader, attr_writer, a Struct member) answer this
    ask: call_target's answer has no scope and its kind is ML_ATTR? *out
    (optional) is call_target's, so def_class names the class declaring it. */
@@ -623,6 +630,41 @@ int cplan_builtin_hash_positionals(Compiler *c, int id, const char *cls, const c
    every element is `key:` or spreads nothing; -1 where a key or a `**`
    operand is the run time's (`k => v`, `**h`). */
 int cplan_hash_holds_key_past(Compiler *c, int h, const char *key);
+/* A generic builtin entry has a separate call for every argument
+   count the builtin rows cover. Its receiver and operands are boxed. */
+#define BI_GENERIC_MAX 4
+typedef struct {
+  int lo, hi, most, maxn;
+  int self, el[BI_GENERIC_MAX], call[BI_GENERIC_MAX + 1];
+} BuiltinEntry;
+int cplan_bind_builtin_entry(Compiler *c, int id, const char *name);
+void cplan_record_builtin_entry(Compiler *c, int id, const char *name, BuiltinEntry entry);
+int cplan_is_entry_call(const Compiler *c, int id);
+int cplan_builtin_entry(const Compiler *c, int id, const char *name, BuiltinEntry *out);
+
+/* The fallback of a program dispatch can spread a source splat at
+   zero, one or two arguments. Keep those shapes local to the site. */
+typedef struct {
+  int call, recv, block, lo, hi, el[2], args[3];
+  const char *name;
+  TyKind result[3];
+} BuiltinSpread;
+void cplan_record_spread(Compiler *c, BuiltinSpread spread);
+BuiltinSpread *cplan_spread_at(Compiler *c, int index); /* analysis writer */
+const BuiltinSpread *cplan_spread(const Compiler *c, int id);
+BuiltinSpread an_spread_operands(Compiler *c, int id);
+
+/* Results of the builtin side of a call that also reaches program
+   methods. Analysis records the unjoined answers before codegen. A view
+   with a different signature cannot use the original call's result. */
+typedef struct { TyKind answer, bare, hash, array, conversion, class_value; } CallArmResults;
+void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results);
+int cplan_class_builtin_arm(Compiler *c, int id, const char *name);
+TyKind cplan_class_arm_result(Compiler *c, int id);
+TyKind cplan_splat_conversion(Compiler *c, int id);
+TyKind cplan_builtin_result(Compiler *c, int id, int omit_block);
+TyKind cplan_builtin_default(Compiler *c, int id, const char *name, int argc, int omit_block, int count_arm);
+
 /* Match the builtin row at the supplied receiver family's emission stage.
    A negative stage accepts any stage and only unguarded rows. When argcp
    is supplied, it receives the call's operand count when the family has rows. */
@@ -2125,8 +2167,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry
    whose cells tell at run time whether the undef has run (its undef arm
-   raises: ver_entry_make)? The call then raises NoMethodError where it
-   is. */
+   raises: ver_entry_make), nor a version the record proves in force at
+   every state the call may run in (ct_every_span)? The call then raises
+   NoMethodError where it is. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);

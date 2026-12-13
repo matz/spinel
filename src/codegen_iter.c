@@ -4122,6 +4122,14 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
   g_cg.loop = sv_loop;
 }
 
+/* Only the block reads the narrowed local. The receiver, parameter
+   declaration and loop bookkeeping keep their ordinary types. */
+static void emit_iteration_arm_body(Compiler *c, int block, TyKind kind, Buf *b, int indent) {
+  int tok = view_push_iteration(c, block, kind, -1);
+  emit_loop_body(c, nt_ref(c->nt, block, "body"), b, indent);
+  view_pop(c, tok);
+}
+
 /* `recv.tap { |x| body }` / `recv.then { |x| body }` (alias yield_self) in
    expression position. tap runs the block for its side effect and yields the
    (unchanged) receiver; then yields the block's value. The loop body emits into
@@ -4149,23 +4157,9 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   /* a boxed receiver that may be one goes through the dispatch, whose
      builtin arm comes back here (user_defines_or_reads is 0 inside it) */
   if (et == TY_POLY && user_defines_or_reads(c, name)) return 0;
-  /* An empty array literal receiver (`[].tap { |a| a << x }.join`) has no
-     element type of its own, so comp_ntype leaves it unknown. Adopt the block
-     param's container type (it was typed from the pushes) and materialize a
-     FRESH container of it below -- matching the analyze-side tap result type so
-     a downstream `.join` / `p` dispatches correctly (#3200, #3208). */
-  int empty_arr_adopt = 0;
-  if (is_tap) {
-    NodeKind rk = nt_kind(nt, recv);
-    int rel = 0;
-    if (rk == NK_ArrayNode) nt_arr(nt, recv, "elements", &rel);
-    if (rk == NK_ArrayNode && rel == 0) {
-      const char *bp = block_param_name(c, block, 0);
-      Scope *bsc2 = bp ? comp_scope_of(c, block) : NULL;
-      LocalVar *blv = bsc2 ? scope_local(bsc2, rename_local(bp)) : NULL;
-      if (blv && ty_is_array(blv->type)) { et = blv->type; empty_arr_adopt = 1; }
-    }
-  }
+  LocalVar *empty = is_tap ? tap_empty_array_slot(c, block, recv) : NULL;
+  int empty_arr_adopt = empty && ty_is_array(empty->type);
+  if (empty_arr_adopt) et = empty->type;
   if (et == TY_UNKNOWN) return 0;
   /* a nil receiver (`nil.tap { }`) has no scalar C type: carry it boxed.
      A receiver with no value (void: a method answering nothing usable, or
@@ -4240,42 +4234,20 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     if (needs_root(rett)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_h(c, rett, rett_h, tres, g_pre); buf_puts(g_pre, "\n"); }
   }
 
-  /* pin the block param to the receiver type if inference widened it */
   Scope *tsc = p0 ? comp_scope_of(c, block) : NULL;
-  /* (by the parameter's own name: inside an inlined method p0 is the
-     renamed one, and the lookup by it found no slot, so a parameter whose
-     slot holds its nil was bound plain and the C did not build) */
-  LocalVar *tlv0 = (tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
-  TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
+  ArmBinding binding = tap_binding(c, block, et);
+  LocalVar *tlv0 = binding.slot[0];
   Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){0};
-  int use_shadow = tlv0 && (tlvr.as_ty != et || tlvr.handle != et_h) && et != TY_UNKNOWN;
-  /* A boxed receiver over a SCALAR block parameter keeps the parameter typed
-     and unboxes the value into it, rather than shadowing the parameter as
-     boxed: the body was inferred against the scalar and reads it as one
-     (`v.negative?` on an sp_int), and the shadow's retype does not reach the
-     cached node types, so the two disagreed and the C did not build. Under
-     --int-overflow=promote every Integer local is boxed while a block
-     parameter is not, which is where this shape lives (#4730). The unbox
-     raises past the word, as the other typed sinks do. */
-  /* A boxed nil is the parameter's nil, which an oint parameter keeps as
-     any narrowing unbox keeps it: sp_poly_to_i read it as 0, so under
-     promote `x = nil; x.then { |y| y.nil? }` answered false. */
+  int unbox_scalar = et == TY_POLY && ty_is_int_or_float(binding.type[0]);
   const char *unbox = NULL;
-  if (use_shadow && et == TY_POLY && tsaved0 == TY_INT) unbox = slot_is_oint(tlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
-  else if (use_shadow && et == TY_POLY && tsaved0 == TY_FLOAT) unbox = slot_is_oint(tlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
-  /* A parameter default filled in at the call site binds the parameter
-     under its declare_default_locals spelling, declared from the slot the
-     Ruby name finds */
-  LocalVar *dlv0 = (!tlv0 && tsc && p0) ? scope_local(tsc, block_param_name(c, block, 0)) : NULL;
-  if (dlv0 && et == TY_POLY && dlv0->type == TY_INT) unbox = slot_is_oint(dlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
-  else if (dlv0 && et == TY_POLY && dlv0->type == TY_FLOAT) unbox = slot_is_oint(dlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
-  /* the body reads the parameter typed: its cached types follow (the tail's
-     kind decides the result slot's conversion below) */
-  if (unbox) { use_shadow = 0; for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]); }
+  if (unbox_scalar && binding.type[0] == TY_INT)
+    unbox = slot_is_oint(tlv0) ? "sp_unbox_oint" : "sp_poly_to_i";
+  else if (unbox_scalar)
+    unbox = slot_is_oint(tlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
+  int use_shadow = tlv0 && !unbox && (tlvr.as_ty != et || tlvr.handle != et_h);
+  int view = use_shadow || unbox ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int din = g_indent;
   if (use_shadow) {
-    lv_set_storage_type(tlv0, et);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
     din = g_indent + 1;
     emit_indent(g_pre, din); emit_ctype_h(c, et, et_h, g_pre);
@@ -4346,7 +4318,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   step_arm_end(c, arm);
   g_indent = sv;
   if (use_shadow) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-  if (tlv0) lv_set_storage_type(tlv0, tsaved0);
+  if (view >= 0) view_pop(c, view);
 
   /* The retained receiver supplies tap's result after the block. Its
      bytes view uses the live payload so a subsequent box keeps the
@@ -4853,15 +4825,10 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (!hn || bn < 1) return 0;
   (void)recv;
-  Scope *hs = comp_scope_of(c, block);
-  TyKind hkt = ty_hash_key(rt), hvt = ty_hash_val(rt);
-  LocalVar *klv = (kp && hs) ? scope_local(hs, p0_raw) : NULL;
-  LocalVar *vlv = (vp && hs) ? scope_local(hs, p1_raw) : NULL;
-  TyKind ksaved = klv ? klv->type : TY_UNKNOWN;
-  TyKind vsaved = vlv ? vlv->type : TY_UNKNOWN;
-  if (klv) lv_set_storage_type(klv, hkt);
-  if (vlv) lv_set_storage_type(vlv, hvt);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  ArmBinding binding = filter_binding(c, block, rt);
+  TyKind hkt = binding.type[0], hvt = binding.type[1];
+  LocalVar *klv = binding.slot[0], *vlv = binding.slot[1];
+  int view = view_push_binding(c, block, &binding, bb, bn);
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp;
   int tn = ++g_tmp, tk = ++g_tmp, tkey = ++g_tmp, tnv = ++g_tmp;
   /* rooted: a receiver that is a temporary has no other holder once its own
@@ -4975,8 +4942,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   emit_hash_iter_pop(tm, b, indent);
   emit_indent(b, indent);
   buf_printf(b, "sp_int _t%d = _t%d ? _t%d->len : 0;\n", tw, t, t);
-  if (klv) lv_set_storage_type(klv, ksaved);
-  if (vlv) lv_set_storage_type(vlv, vsaved);
+  if (view >= 0) view_pop(c, view);
   *tr = t; *torig = to; *twp = tw;
   return 1;
 }
@@ -5024,11 +4990,9 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (!kk || bn < 1) return 0;
   int region = g_ensure_depth < MAX_ENSURE_DEPTH;
-  TyKind et = ty_array_elem(rt);
-  Scope *fs = comp_scope_of(c, block);
-  LocalVar *flv = (fs && bp0) ? scope_local(fs, bp0) : NULL;
-  TyKind fsaved = flv ? flv->type : TY_UNKNOWN;
-  int fnsaved = flv ? flv->nullable_int : 0;
+  ArmBinding binding = filter_binding(c, block, rt);
+  TyKind et = binding.type[0], fsaved = binding.saved[0];
+  LocalVar *flv = binding.slot[0];
   /* (one-String mode: a String Array's element is its handle, which a
      parameter the scope holds as the handle takes as it is, so a bang in
      the block changes the element; the loop reads and writes the handles) */
@@ -5043,13 +5007,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
      the handle too, as one the scope holds so is (one_h), not the bytes */
   int held_h = flv && !one_h && !boxed_cell && et == TY_STRING && typed_elem_is_handle(rt) &&
                !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
-  if (flv && !one_h && !boxed_cell) {
-    /* a widened parameter shadowed at a numeric element type still holds
-       the element's nil */
-    if (fsaved == TY_POLY && (ty_is_int_or_float(et))) flv->nullable_int = 1;
-    lv_set_storage_type(flv, et);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-  }
+  int view = flv && !one_h && !boxed_cell ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int t = ++g_tmp, ti = ++g_tmp, to = ++g_tmp, tw = ++g_tmp, tk = ++g_tmp, tnv = ++g_tmp, te = ++g_tmp;
   int eid = ++g_tmp, tj = ++g_tmp;
   int has_retval = ensure_region_has_retval();
@@ -5221,7 +5179,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     /* (a block that cut the array leaves it cut, as CRuby does: the kept
        elements past its new end are gone) */
     else buf_printf(b, "if (_t%d && _t%d->len > _t%d) _t%d->len = _t%d;\n", t, t, tw, t, tw);
-    if (flv) { lv_set_storage_type(flv, fsaved); flv->nullable_int = fnsaved; }
+    if (view >= 0) view_pop(c, view);
     *tr = t; *torig = to; *twp = tw;
     return 1;
   }
@@ -5286,7 +5244,7 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
     emit_indent(b, indent);
     buf_printf(b, "if (_excf%d) { sp_pending_exc_obj = _excobj%d; sp_reraise_continues = 1; sp_raise_cls(_exccls%d, _excmsg%d); }\n", eid, eid, eid, eid);
   }
-  if (flv) { lv_set_storage_type(flv, fsaved); flv->nullable_int = fnsaved; }
+  if (view >= 0) view_pop(c, view);
   *tr = t; *torig = to; *twp = tw;
   return 1;
 }
@@ -5661,16 +5619,12 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     const char *sv_tap_nx = g_ie_next_var;
     if (tap_next) g_ie_next_var = NULL;
     if (use_shadow_t && !tap_escapes) {
-      int tbody_bn = 0; const int *tbody_bb = body >= 0 ? nt_arr(nt, body, "body", &tbody_bn) : NULL;
-      lv_set_storage_type(tlv0, et);
-      arm_body_infer(c, ARM_SITE_TAP, block, et, tbody_bb, tbody_bn);
       emit_indent(b, indent); buf_puts(b, tap_next ? "do {\n" : "{\n");
       emit_indent(b, indent + 1); emit_ctype_h(c, et, et_h, b);
       if (ro) buf_printf(b, " lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
       else buf_printf(b, " lv_%s = _t%d;\n", p0, tr);
-      emit_loop_body(c, body, b, indent + 1);
+      emit_iteration_arm_body(c, block, et, b, indent + 1);
       emit_indent(b, indent); buf_puts(b, tap_next ? "} while (0);\n" : "}\n");
-      lv_set_storage_type(tlv0, tsaved0);
     }
     else {
       if (p0) {
@@ -5719,7 +5673,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        the slice was stored raw into a boxed slot) */
     const char *es_p0_orig = p0 ? block_param_name(c, block, 0) : NULL;
     LocalVar *clv0 = (csc && es_p0_orig) ? scope_local(csc, es_p0_orig) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     int use_shadow_es = np_es == 1 && clv0 && clv0->type != rt && rt != TY_UNKNOWN;
     int ta = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
@@ -5744,9 +5697,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_loop_body(c, body, b, bodyIndent);
     }
     else if (use_shadow_es) {
-      int esb_bn = 0; const int *esb_bb = body >= 0 ? nt_arr(nt, body, "body", &esb_bn) : NULL;
-      lv_set_storage_type(clv0, rt);
-      arm_body_infer(c, ARM_SITE_EACH_SLICE, block, rt, esb_bb, esb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); emit_ctype(c, rt, b);
       buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts);
@@ -5755,10 +5705,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
          reads it */
       { char vn[300]; snprintf(vn, sizeof vn, "lv_%s", p0);
         emit_indent(b, bodyIndent); emit_gc_root_var(c, rt, vn, b); buf_puts(b, "\n"); }
-      emit_loop_body(c, body, b, bodyIndent);
+      emit_iteration_arm_body(c, block, rt, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) { emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts); }
@@ -5778,7 +5727,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     TyKind et = TY_STRING;
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     int use_shadow_sp = clv0 && clv0->type != et && et != TY_UNKNOWN;
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
@@ -5824,18 +5772,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {\n", ti, ti, tm, ti);
     int spIndent = indent + 1;
     if (use_shadow_sp) {
-      int sb_bn = 0; const int *sb_bb = body >= 0 ? nt_arr(nt, body, "body", &sb_bn) : NULL;
       /* (the element is the handle the Array keeps, so a change through the
          parameter shows in the Array, and so is the parameter that holds
          it, its body inferred over that slot) */
-      lv_set_storage_type(clv0, TY_STRING);
-      arm_body_infer(c, ARM_SITE_SPLIT, block, TY_STRING, sb_bb, sb_bn);
       emit_indent(b, spIndent); buf_puts(b, "{\n"); spIndent++;
       emit_indent(b, spIndent); buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, tm, ti);
-      emit_loop_body(c, body, b, spIndent);
+      emit_iteration_arm_body(c, block, TY_STRING, b, spIndent);
       spIndent--;
       emit_indent(b, spIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) {
@@ -5869,7 +5813,6 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     TyKind et = TY_STRING;
     Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
     LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
     /* a parameter that is the shared handle takes each
        match, a fresh String, as a handle of its own (a plain String under
        a String-typed shadow would hand the body a copy) */
@@ -5920,15 +5863,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     free(rb.p);
     int bodyIndent = indent + 1;
     if (use_shadow_sc) {
-      int scb_bn = 0; const int *scb_bb = body >= 0 ? nt_arr(nt, body, "body", &scb_bn) : NULL;
-      lv_set_storage_type(clv0, TY_STRING);
-      arm_body_infer(c, ARM_SITE_SCAN, block, TY_STRING, scb_bb, scb_bn);
       emit_indent(b, bodyIndent); buf_puts(b, "{\n"); bodyIndent++;
       emit_indent(b, bodyIndent); buf_printf(b, "sp_String *lv_%s = %s;\n", p0, sc_get_e);
-      emit_loop_body(c, body, b, bodyIndent);
+      emit_iteration_arm_body(c, block, TY_STRING, b, bodyIndent);
       bodyIndent--;
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
-      lv_set_storage_type(clv0, csaved0);
     }
     else {
       if (p0) {
@@ -6031,18 +5970,13 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
         emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", ta);
         Scope *ssc = comp_scope_of(c, block);
         LocalVar *slv = (ssc && p0_orig) ? scope_local(ssc, p0_orig) : NULL;
-        TyKind saved = slv ? slv->type : TY_UNKNOWN;
         int use_shadow = slv && slv->type != TY_STRING;
         emit_indent(b, indent);
         buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, ta, ti);
         if (use_shadow) {
-          int sbn = 0; const int *sbb = body >= 0 ? nt_arr(nt, body, "body", &sbn) : NULL;
-          lv_set_storage_type(slv, TY_STRING);
-          arm_body_infer(c, ARM_SITE_STR_UPTO, block, TY_STRING, sbb, sbn);
           emit_indent(b, indent + 1);
           buf_printf(b, "sp_String *lv_%s = sp_StrArray_get_e(_t%d, _t%d);\n", p0, ta, ti);
-          emit_loop_body(c, body, b, indent + 1);
-          lv_set_storage_type(slv, saved);
+          emit_iteration_arm_body(c, block, TY_STRING, b, indent + 1);
         }
         else {
           emit_indent(b, indent + 1);
@@ -6573,21 +6507,16 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       const char *rpn = rename_local(pn);
       Scope *csc_ec = comp_scope_of(c, block);
       LocalVar *clv_ec = csc_ec ? scope_local(csc_ec, pn) : NULL;
-      TyKind csaved_ec = clv_ec ? clv_ec->type : TY_UNKNOWN;
       int use_shadow_ec = clv_ec && clv_ec->type != rt && rt != TY_UNKNOWN;
       if (use_shadow_ec) {
-        int bodyBn = 0; const int *bodyBb = body >= 0 ? nt_arr(nt, body, "body", &bodyBn) : NULL;
-        lv_set_storage_type(clv_ec, rt);
-        arm_body_infer(c, ARM_SITE_COMB_CONS, block, rt, bodyBb, bodyBn);
         emit_indent(b, indent + 1); buf_puts(b, "{\n");
         emit_indent(b, indent + 2); emit_ctype(c, rt, b);
         buf_printf(b, " lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", rpn, k, ta, ti, tnn);
         /* (held, as each_slice's window is) */
         { char vn[300]; snprintf(vn, sizeof vn, "lv_%s", rpn);
           emit_indent(b, indent + 2); emit_gc_root_var(c, rt, vn, b); buf_puts(b, "\n"); }
-        emit_loop_body(c, body, b, indent + 2);
+        emit_iteration_arm_body(c, block, rt, b, indent + 2);
         emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        lv_set_storage_type(clv_ec, csaved_ec);
       }
       else {
         emit_indent(b, indent + 1);
@@ -8574,11 +8503,9 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     buf_printf(b, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                ta, tr, rb.p ? rb.p : "", tr, ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_INT_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
     int done = emit_iteration_stmt(c, id, b, indent);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return done;
   }
 

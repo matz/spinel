@@ -7,6 +7,7 @@
 #include "repr.h"
 #include "holder.h"
 #include "builtin_names.h"
+#include "implicit_calls.h"
 #include <prism/pack.h>
 #include <stdint.h>
 #include <limits.h>
@@ -373,8 +374,17 @@ static int an_pure_reads = 0;
    (emit_poly_builtin_default_at): its recomputed answer is not recorded */
 static int an_pinned_node = -1;
 int an_pin_node(int id) { int sv = an_pinned_node; an_pinned_node = id; return sv; }
-void an_pure_read_begin(void) { an_pure_reads++; }
-void an_pure_read_end(void) { an_pure_reads--; }
+/* A builtin query owns a private memo generation even during a
+   pure read. Keep nested changes of read mode out of the caller's
+   generation. Neither mode publishes builtin answers to node facts. */
+void an_pure_read_begin(void) {
+  if (an_builtin_only && !an_pure_reads) bomemo_new_gen();
+  an_pure_reads++;
+}
+void an_pure_read_end(void) {
+  an_pure_reads--;
+  if (an_builtin_only && !an_pure_reads) bomemo_new_gen();
+}
 int an_read_only_inference(void) { return an_builtin_only || an_pure_reads; }
 /* What call `id` would be typed if no user class owned the name: the
    builtin answer alone. Nothing is cached and no node's type is written
@@ -511,7 +521,7 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
   }
   return 1;
 }
-TyKind an_builtin_answer(Compiler *c, int id) {
+static TyKind an_builtin_answer_form(Compiler *c, int id, int omit_block) {
   int was = an_builtin_only, was_recv = an_bo_recv;
   if (!was) bomemo_new_gen();
   an_builtin_only = 1;
@@ -520,7 +530,7 @@ TyKind an_builtin_answer(Compiler *c, int id) {
      (`def take(*a, &b) = to_a.take(*a, &b)`): the builtin's answer is the
      call's without it, which the rows know */
   TyKind t;
-  if (an_block_unused_by_builtin(c, id)) {
+  if (omit_block || an_block_unused_by_builtin(c, id)) {
     NodeTable *nt = (NodeTable *)c->nt;
     int blk = nt_ref(nt, id, "block");
     nt_node_set_ref(nt, id, "block", -1);
@@ -530,6 +540,190 @@ TyKind an_builtin_answer(Compiler *c, int id) {
   an_builtin_only = was;
   an_bo_recv = was_recv;
   return t;
+}
+
+TyKind an_builtin_answer(Compiler *c, int id) {
+  return an_builtin_answer_form(c, id, 0);
+}
+
+/* A typed IO's builtin arm runs without the program's reopening.
+   As in infer_type, arguments see their own reopenings. */
+static TyKind io_builtin_answer(Compiler *c, int id) {
+  int skip = g_io_skip_reopen, node = g_io_skip_node;
+  g_io_skip_reopen = 1;
+  g_io_skip_node = id;
+  TyKind result = an_builtin_answer(c, id);
+  g_io_skip_reopen = skip;
+  g_io_skip_node = node;
+  return result;
+}
+
+/* A source-site spread keeps the call's original identity, scope
+   and visibility. Its parameters are the boxed elements of the list. */
+BuiltinSpread an_spread_operands(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BuiltinSpread sp = { .call = id, .recv = nt_ref(nt, id, "receiver"),
+                       .block = nt_ref(nt, id, "block"), .name = nt_str(nt, id, "name") };
+  for (int k = 0; k < 2; k++) sp.el[k] = ast_lvar_read(nt, "__spinel_splat_elem");
+  for (int n = 0; n < 3; n++) sp.args[n] = ast_args(nt, sp.el, n);
+  comp_grow_node_arrays(c);
+  for (int k = 0; k < 2; k++) {
+    c->nscope[sp.el[k]] = c->nscope[id];
+    comp_set_ntype(c, sp.el[k], TY_POLY);
+  }
+  for (int n = 0; n < 3; n++) c->nscope[sp.args[n]] = c->nscope[id];
+  return sp;
+}
+
+static void prepare_spread(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || comp_ntype(c, recv) != TY_POLY) return;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc < 1 || argc > 2 || nt_kind(nt, av[0]) != NK_SplatNode) return;
+  const char *name = nt_str(nt, id, "name");
+  int lo, hi;
+  if (!name || !builtin_name_arity_span(name, 0, &lo, &hi) || hi < 0 || hi > 2 || hi < lo) return;
+  BuiltinSpread sp = an_spread_operands(c, id);
+  /* The caller can forward &b to a program method even when the
+     builtin reader takes no block. Measure the actual builtin form. */
+  if (sp.block >= 0 && builtin_read_ignores_block(name)) sp.block = -1;
+  sp.lo = lo < 0 ? 0 : lo;
+  sp.hi = hi;
+  cplan_record_spread(c, sp);
+}
+
+/* The operand nodes must exist before representation sealing. Read
+   the answers afterwards, alongside the other builtin arm facts. */
+static void spread_arm_facts(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  BuiltinSpread *sp;
+  for (int i = 0; (sp = cplan_spread_at(c, i)); i++) {
+    int args = nt_ref(nt, sp->call, "arguments");
+    an_pure_read_begin();
+    for (int n = sp->lo; n <= sp->hi; n++) {
+      nt_node_set_ref(nt, sp->call, "arguments", sp->args[n]);
+      sp->result[n] = an_builtin_answer_form(c, sp->call, sp->block < 0);
+    }
+    nt_node_set_ref(nt, sp->call, "arguments", args);
+    an_pure_read_end();
+  }
+}
+
+/* Materialize only the bounded counts a generic splat entry can
+   render. The arguments are the entry's own parameters, independent
+   of the original splat and of the source method's local variables. */
+void an_prepare_builtin_entries(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!an_bi_generic_splat(c, id)) { prepare_spread(c, id); continue; }
+    const char *name = nt_str(nt, id, "name");
+    if (cplan_bind_builtin_entry(c, id, name)) continue;
+    BuiltinEntry entry = { .most = -1 };
+    if (!builtin_recv_arity_span(name, &entry.lo, &entry.hi)) continue;
+    bop_generic_entry(name, &entry.most);
+    entry.maxn = entry.hi < 0 || entry.hi > BI_GENERIC_MAX ? BI_GENERIC_MAX : entry.hi;
+    if (entry.most >= 0 && entry.most < entry.maxn) entry.maxn = entry.most;
+    if (entry.lo > entry.maxn) continue;
+
+    int sc = c->nscope[id];
+    entry.self = ast_lvar_read(nt, "__spinel_bi_self");
+    for (int k = 0; k < entry.maxn; k++)
+      entry.el[k] = ast_lvar_read(nt, "__spinel_bi_arg");
+    for (int n = entry.lo; n <= entry.maxn; n++)
+      entry.call[n] = ast_call_args(nt, entry.self, name, entry.el, n);
+    comp_grow_node_arrays(c);
+    for (int k = -1; k < entry.maxn; k++) {
+      int v = k < 0 ? entry.self : entry.el[k];
+      c->nscope[v] = sc;
+      comp_set_ntype(c, v, TY_POLY);
+      comp_set_nilnarrow(c, v, TY_POLY);
+    }
+    for (int n = entry.lo; n <= entry.maxn; n++) {
+      c->nscope[entry.call[n]] = sc;
+      int args = nt_ref(nt, entry.call[n], "arguments");
+      if (args >= 0) c->nscope[args] = sc;
+    }
+    cplan_record_builtin_entry(c, id, name, entry);
+  }
+}
+
+/* Both the call plan (the settled receiver) and inference (its
+   face) must see the owner, including for arity refusals. */
+static TyKind face_arm_answer(Compiler *c, int id, int recv, TyKind face) {
+  TyKind saved = comp_ntype_settled(c, recv);
+  comp_set_ntype(c, recv, face);
+  an_face_push(recv, face);
+  TyKind answer = an_builtin_answer_form(c, id, face == TY_CLASS && nt_ref(c->nt, id, "block") >= 0);
+  an_face_pop();
+  comp_set_ntype(c, recv, saved);
+  return answer;
+}
+
+/* Source arms and a late, rewritten call use the same builtin-only
+   inference. Never publish a result for a different list of operands.
+   An omitted block gets first refusal before the original form. */
+TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block) {
+  TyKind t = cplan_builtin_result(c, id, omit_block);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = an_builtin_answer_form(c, id, omit_block);
+  if (omit_block && t == TY_UNKNOWN) {
+    t = cplan_builtin_result(c, id, 0);
+    if (t == TY_UNKNOWN) t = an_builtin_answer(c, id);
+  }
+  an_pure_read_end();
+  return t;
+}
+
+/* Only the dispatch arms that can ask for a separate builtin answer.
+   Preserve the original poly result (which can join several arities).
+   Keep each concrete collection answer separate from that join. */
+void an_builtin_arm_facts(Compiler *c) {
+  spread_arm_facts(c);
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    const char *name = nt_str(nt, id, "name");
+    if (recv < 0 || !name || id >= c->node_cap) continue;
+    TyKind rt = comp_ntype(c, recv);
+    /* Splat lowering widens a non-array answer to the checked Array.
+       Retain the unwrapped answer for the actual conversion call. */
+    if (nt_int(nt, id, "splat_to_a", 0) && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
+      an_pure_read_begin();
+      TyKind raw = infer_call(c, id);
+      an_pure_read_end();
+      cplan_record_arm_results(c, id, rt, (CallArmResults){ .conversion = raw });
+      continue;
+    }
+    int hash_face = rt == TY_POLY && ty_poly_hash_face_name(name);
+    if (!hash_face && rt != TY_POLY && rt != TY_IO && rt != TY_BOOL &&
+        !(g_promote_mode && comp_ntype(c, id) == TY_POLY)) continue;
+    int class_face = rt == TY_POLY && (is_class_value_reflection(name) || cplan_class_builtin_arm(c, id, name));
+    if (!class_face && !hash_face && rt != TY_IO && !cplan_is_entry_call(c, id) && !an_user_defines_or_reads(c, name) &&
+        !(c->poly_builtin_ty && c->poly_builtin_ty[id] != TY_UNKNOWN)) continue;
+    an_pure_read_begin();
+    TyKind answer = rt == TY_IO ? io_builtin_answer(c, id) : an_builtin_answer(c, id);
+    TyKind bare = answer, hash = TY_UNKNOWN;
+    if (nt_ref(nt, id, "block") >= 0 && !an_block_unused_by_builtin(c, id))
+      bare = an_builtin_answer_form(c, id, 1);
+    unsigned owners = 0;
+    if (rt == TY_POLY && an_user_defines_or_reads(c, name)) {
+      int argc;
+      nt_call_args(nt, id, &argc);
+      owners = ty_poly_face_owners(name, argc, nt_ref(nt, id, "block") >= 0, nt_call_args_plain(nt, id), 1);
+    }
+    if (hash_face || (owners & PF_HASH)) hash = face_arm_answer(c, id, recv, TY_POLY_POLY_HASH);
+    TyKind array = owners & (PF_ARRAY | PF_ENUM) ? face_arm_answer(c, id, recv, TY_POLY_ARRAY) : TY_UNKNOWN;
+    TyKind cls = class_face ? face_arm_answer(c, id, recv, TY_CLASS) : TY_UNKNOWN;
+    /* Class#freeze returns the Class itself even beside a wider override. */
+    if (cls != TY_UNKNOWN && is_freeze_name(name) && nt_ref(nt, id, "arguments") < 0) cls = TY_CLASS;
+    an_pure_read_end();
+    cplan_record_arm_results(c, id, rt, (CallArmResults){
+      .answer = answer, .bare = bare, .hash = hash, .array = array, .class_value = cls
+    });
+  }
 }
 
 /* What call `id`, on a chain from a yield, answers at a site whose receiver
@@ -2880,7 +3074,11 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
   for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     if (c->classes[k].is_native_class) return 0;
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
-      if (class_def_super(nt, c->classes[k].def_node) >= 0) return 0;
+      /* (a class below BasicObject lists its chain and BasicObject's own
+         methods, refl_object_methods_vis; an instance of one has no
+         #methods to answer) */
+      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
+          !(is_instance_method_list(name) && class_is_blank_slate(c, k))) return 0;
     }
   }
   return 1;
@@ -3717,8 +3915,6 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   return !ty_is_unknown_or_void(kt);
 }
 TyKind infer_call(Compiler *c, int id) {
-  int n; comp_autoloads(c, id, &n);
-  if (n) return TY_NIL;
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
      (desugar_builtin_scalar_calls' bx_big_call) */
@@ -5362,6 +5558,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   /* Dir#seek answers itself; IO#seek answers 0. Keep either in a box. */
   if (sp_streq(name, "seek") && argc == 1 && an_program_makes_dir(c))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* an exception of the program defines #path: LoadError#path,
+     SyntaxError#path and the program's #path can be read from the same
+     receiver, so the result is boxed */
+  if (sp_streq(name, "path") && argc == 0 && exc_subclass_defines(c, "path"))
     { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   static const AnPolyRule AN_POLY_IO_RULES[] = {
     { "read_nonblock",     0, APR_AC_ANY, 0,                          TY_STRING    },
@@ -8286,6 +8487,7 @@ static int kernel_kw_argc(const NodeTable *nt, int argc, const int *argv) {
   return argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argc - 1 : argc;
 }
 
+static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out);
 /* Kernel's conversions on a receiver, and the backtick's, typed (infer_receiverless_call's) */
 static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Kernel conversion with an explicit user-object receiver: obj.send(:Float, x)
@@ -8310,6 +8512,9 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
         if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
         { *out = kconv_integer_kind(c, id, argv[0], kw_argc < argc && kconv_noraise_kw(c, argc, argv)); return 1; }
       }
+      /* (typed as the bare call: a Bignum, a boxed or an exception: false
+         operand, or an object whose conversion is a big Rational, is boxed) */
+      if (sp_streq(name, "Rational") && infer_kernel_numeric(c, nt, name, -1, argc, argv, out)) return 1;
       if (sp_streq(name, "Rational")) { *out = bop_kernel_fn_named(name)->result; return 1; }
       if (sp_streq(name, "Complex"))  { *out = bop_kernel_fn_named(name)->result; return 1; }
       if (kw_argc == 1) {
@@ -8346,6 +8551,11 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
    (infer_receiverless_call's) */
 static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const char *name, int argc, const int *argv, TyKind *out) {
   int kw_argc = kernel_kw_argc(nt, argc, argv);
+  /* Kernel#Rational reached here (a send of it) is typed as the bare call,
+     before the row's fixed Rational below: a Bignum, a boxed or an
+     exception: false operand, or an object converting to a big Rational,
+     answers boxed */
+  if (sp_streq(name, "Rational") && infer_kernel_numeric(c, nt, name, -1, argc, argv, out)) return 1;
   /* Kernel conversions */
   if (sp_streq(name, "Integer") && (kw_argc == 1 || kw_argc == 2)) {
     if (g_promote_mode && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }   /* see above (#4688) */
@@ -9276,30 +9486,18 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   }
 
   /* tap: run block, return self */
-  if (sp_streq(name, "tap") && recv >= 0) {
-    /* `[].tap { |a| a << x }`: the empty-array-literal receiver has no element
-       type of its own (rt stays unknown/poly), so the block param -- typed from
-       its pushes -- carries the real container type. Return it so the tap result
-       and any chained `.join` (or the `p` that inspects it) agree with the
-       container codegen materializes for the receiver (#3200, #3208). */
-    NodeKind rk = nt_kind(nt, recv);
-    int rel = 0;
-    if (rk == NK_ArrayNode) nt_arr(nt, recv, "elements", &rel);
+  if (is_tap_name(name) && recv >= 0) {
     int tblk = nt_ref(nt, id, "block");
-    if (rk == NK_ArrayNode && rel == 0 && tblk >= 0) {
-      const char *bp = block_param_name(c, tblk, 0);
-      Scope *bs = bp ? comp_scope_of(c, tblk) : NULL;
-      LocalVar *blv = (bs && bp) ? scope_local(bs, bp) : NULL;
-      if (blv) {
-        /* the tap node may be inferred before the block body typed the param;
-           infer the body now so blv->type is settled before we read it. */
-        int bdy = nt_ref(nt, tblk, "body");
-        int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
-        for (int j = 0; j < bbn; j++) infer_subtree(c, bbb[j]);
-        if (ty_is_array(blv->type)) { *out = blv->type; return 1; }
-      }
+    LocalVar *blv = tap_empty_array_slot(c, tblk, recv);
+    if (blv) {
+      /* The tap can be inferred before the pushes in its body (#3200). */
+      int bdy = nt_ref(nt, tblk, "body");
+      int bbn = 0; const int *bbb = bdy >= 0 ? nt_arr(nt, bdy, "body", &bbn) : NULL;
+      for (int j = 0; j < bbn; j++) infer_subtree(c, bbb[j]);
+      if (ty_is_array(blv->type)) { *out = blv->type; return 1; }
     }
-    { *out = rt; return 1; }
+    *out = rt;
+    return 1;
   }
   /* then / yield_self: run block, return block result -- the builtin's, not
      a program class's own method of the name, which the user-call typing
@@ -9376,13 +9574,7 @@ static int infer_indexed_each_terminal(Compiler *c, int id, const NodeTable *nt,
           int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
           if (bn > 0) {
             TyKind bt = infer_type(c, bb[bn - 1]);
-            if (ty_is_numeric(bt)) acc = ty_promote_numeric(acc, bt);
-            /* a boxed body (a fold that may promote under
-               --int-overflow=promote, a Rational) cannot fold back into a
-               numeric seed slot: the accumulator is boxed, as the array
-               inject rule has it */
-            else if (ty_is_numeric(acc) && (bt == TY_POLY || bt == TY_BIGINT || bt == TY_RATIONAL || bt == TY_COMPLEX))
-              acc = TY_POLY;
+            acc = fold_accumulator_type(acc, bt);
           }
         }
         { *out = acc; return 1; }
@@ -10953,7 +11145,8 @@ static int is_poly_exc_boxed_accessor(int id, const char *name) {
          sp_streq(name, "error_code") || sp_streq(name, "key") || sp_streq(name, "receiver") ||
          sp_streq(name, "args") || sp_streq(name, "private_call?") ||
          sp_streq(name, "signo") || sp_streq(name, "signm") ||
-         sp_streq(name, "line") || sp_streq(name, "column");
+         sp_streq(name, "line") || sp_streq(name, "column") ||
+         is_enc_error_reader(name);
 }
 /* ...called with no argument, and #exception with or without a message:
    the receiver or a copy of it, boxed (the emitter's poly arm) */
@@ -11092,9 +11285,13 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
   int n = ks ? nk : c->nclasses, any = 0;
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;
+    /* (a class of its own reader or method of the name rules the list out
+       whether or not the census has seen it built yet: compute_instantiated
+       re-derives types while every class reads as not built, and a list
+       typed then stayed where the dispatch's arm answers the reader) */
     if (call_answers(c, id, k, name, 0, NULL)) return 0;
-    if (an_object_methods_listable(c, id, k, name)) any = 1;
+    if (c->classes[k].instantiated && an_object_methods_listable(c, id, k, name)) any = 1;
   }
   return any;
 }
@@ -11110,7 +11307,8 @@ const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, 
   const int *ks = poly_recv_classes(c, id, &nk);
   for (int i = 0, n = ks ? nk : c->nclasses; i < n; i++) {
     int k = ks ? ks[i] : i;
-    if (k >= 0 && k < c->nclasses && c->classes[k].instantiated && call_answers(c, id, k, name, 0, NULL))
+    /* (built or not yet seen built: see an_poly_object_methods_listable) */
+    if (k >= 0 && k < c->nclasses && call_answers(c, id, k, name, 0, NULL))
       return NULL;
   }
   return cn;
@@ -11330,6 +11528,22 @@ static int an_bare_type(Compiler *c, int id, const char *name, TyKind *out) {
 /* The type call node id answers, from its receiver, name and arguments:
    the rules below, in their order, the first that knows the call deciding
    it. */
+/* A Kernel#Rational operand of the program's classes that converts
+   through its own #to_r or #to_int (an_rational_operand_own_conv), where
+   that answer may be more than an sp_Rational holds: a #to_r answering a
+   boxed value (a big Rational), a #to_int a boxed value or a Bignum. The
+   call is then boxed (sp_poly_kernel_rational_v converts it). The methods
+   are the ones the call reaches (its site, ic_operand_host). */
+static int rat_obj_conv_wide(Compiler *c, int arg) {
+  TyKind t = infer_type(c, arg);
+  if (!an_rational_operand_own_conv(c, t) || comp_ty_value_obj(c, t)) return 0;
+  int cid = ty_object_class(t), site = ic_operand_host(c, arg);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  int mi = cplan_implied_target(c, site, arg, cid, "to_r", 0, NULL);
+  if (mi >= 0) return c->scopes[mi].ret == TY_POLY;
+  mi = cplan_implied_target(c, site, arg, cid, "to_int", 0, NULL);
+  return mi >= 0 && (c->scopes[mi].ret == TY_POLY || c->scopes[mi].ret == TY_BIGINT);
+}
 /* Kernel#Complex and #Rational, typed (infer_call_inner's) */
 static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind *out) {
   /* Exception-suppressed String or nullable conversion can answer nil, so it
@@ -11357,6 +11571,7 @@ static int infer_kernel_numeric(Compiler *c, const NodeTable *nt, const char *na
        Rational (sp_poly_kernel_rational_v) */
     if (infer_type(c, argv[0]) == TY_POLY ||
         (argc == 2 && infer_type(c, argv[1]) == TY_POLY)) { *out = TY_POLY; return 1; }
+    if (rat_obj_conv_wide(c, argv[0]) || (argc == 2 && rat_obj_conv_wide(c, argv[1]))) { *out = TY_POLY; return 1; }
     *out = bop_kernel_fn_named(name)->result;
     return 1;
   }
@@ -11838,10 +12053,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
        two answer different types */
     if (emi >= 0 && rt == TY_IO && io_reopen_leaves_builtin(c, id, name)) {
       TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
-      int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
-      g_io_skip_reopen = 1; g_io_skip_node = id;
-      TyKind bt = an_builtin_answer(c, id);
-      g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
+      TyKind bt = io_builtin_answer(c, id);
       if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
       return ur;
     }
@@ -11998,7 +12210,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* A boxed receiver ordered against a class: Module#< and friends answer
      nil for unrelated classes, so the result stays boxed as it does for a
      class-typed receiver. */
-  if (recv >= 0 && argc == 1 && rt == TY_POLY && infer_type(c, argv[0]) == TY_CLASS &&
+  if (recv >= 0 && argc == 1 && rt == TY_POLY && a0 == TY_CLASS &&
       (is_cmp_op(name) || sp_streq(name, "<=>"))) return TY_POLY;
   /* A class method of the name reachable through a Class value the box
      holds meets the builtin's Array answer in the boxed Array, which the
@@ -15541,7 +15753,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* see an_builtin_answer: the asked call's receiver keeps its own type */
   if (an_builtin_only && id == an_bo_recv && comp_ntype_settled(c, id) != TY_UNKNOWN)
     return comp_ntype_settled(c, id);
-  int bo_ok = an_builtin_only && !an_pure_reads && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
+  int bo_ok = an_builtin_only && !face_active() && an_ie_class_id < 0 && g_infer_blv_pin == 0;
   if (bo_ok) {
     unsigned long e = infer_memo_edits(c);
     if (e != g_bomemo_edits) { g_bomemo_edits = e; bomemo_new_gen(); }

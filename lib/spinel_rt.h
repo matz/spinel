@@ -2393,6 +2393,18 @@ sp_Rational sp_poly_kernel_rational(sp_RbVal v);
    `exception: false`: there a failed conversion, or one that raised, is 2
    in *had and raises nothing. */
 sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had);
+/* The same answer boxed, as the call typed boxed reads it: a Rational,
+   small or big, or an Integer, a Fixnum or a Bignum (sp_kernel_rational_obj
+   raises RangeError for the big ones). */
+sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had);
+/* One step of the two-argument form's conversion of an object operand, in
+   CRuby's nurat_convert order (sp_poly_kernel_rational_v takes them): step 0
+   converts one with no #to_r through its #to_int (protected: an Integer
+   answer is the operand, anything else or a raise leaves it), step 1 one
+   with a #to_r through that (a Rational, small or big, is the operand, nil
+   leaves it, anything else is TypeError). Any other value is answered as
+   it is. */
+sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step);
 /* Kernel#Rational's argument (the two-argument form's, and a plain value's
    under the one-argument form): nil is no number, "can't convert nil into
    Rational" as CRuby raises; a program's object converts through its own
@@ -2618,8 +2630,48 @@ static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s);   /* below */
    whether a value with no conversion (sp_poly_no_rational) raises: with one
    argument (argc 1, b unused) the TypeError sp_poly_kernel_rational1 raises,
    with two CRuby's "not an integer", once nil and a String are read. */
+/* Kernel#Rational of one object of the program's classes, boxed: through
+   its #to_r or #to_int (sp_kernel_rational_obj_v, `mode` as there), an
+   Integer answer as its Rational, a Bignum's big; nil where `exception:
+   false` has no conversion, and CRuby's TypeError for an object with
+   neither otherwise. */
+static SP_UNUSED sp_RbVal sp_kernel_rational1_obj_v(sp_RbVal v, int mode) {
+  int had = 0;
+  /* (an object slot holding no object is a nil) */
+  if (v.tag == SP_TAG_NIL || !v.v.p) {
+    if (mode == 2) return sp_box_nil();
+    sp_raise_cls("TypeError", "can't convert nil into Rational");
+  }
+  sp_RbVal r = sp_kernel_rational_obj_v(v, mode, &had);
+  if (had == 2 || (!had && mode == 2)) return sp_box_nil();
+  if (!had) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
+  if (r.tag == SP_TAG_INT) return sp_box_rational(sp_rational_new(r.v.i, 1));
+  if (r.tag == SP_TAG_BIGINT) { SP_GC_ROOT_RBVAL(r); return SP_BRAT_BOX((sp_Bigint *)r.v.p, sp_bigint_new_int(1)); }
+  return r;
+}
 static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int argc, int strict1) {
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  /* An object of the program's classes among two operands converts in
+     CRuby's order (nurat_convert): a nil operand raises first; then each
+     operand in turn, a String parsed, a non-finite Float raised, an object
+     with no #to_r through its #to_int; then each object with a #to_r
+     through that. One left an object has no conversion, "not an integer".
+     (The answers are big where they are: a Bignum or a big Rational.) */
+  if (argc == 2 && (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) {
+    /* (an object slot holding no object is a nil) */
+    if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL || (sp_poly_is_user_obj(a) && !a.v.p) || (sp_poly_is_user_obj(b) && !b.v.p))
+      sp_raise_cls("TypeError", "can't convert nil into Rational");
+    for (int i = 0; i < 2; i++) {
+      sp_RbVal *v = i ? &b : &a;
+      if (sp_rbval_is_string(*v)) *v = SP_STR_TO_R_STRICT_BOXED(sp_rbval_string_bytes(*v) ? sp_rbval_string_bytes(*v) : sp_str_empty);
+      else if (v->tag == SP_TAG_FLT && !isfinite(v->v.f))
+        sp_raise_cls("FloatDomainError", isnan(v->v.f) ? "NaN" : v->v.f > 0 ? "Infinity" : "-Infinity");
+      else *v = sp_kernel_rational_obj_step(*v, 0);
+    }
+    a = sp_kernel_rational_obj_step(a, 1);
+    b = sp_kernel_rational_obj_step(b, 1);
+    if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) sp_raise_cls("TypeError", "not an integer");
+  }
   /* (a String by Kernel's strict reader, as a typed one is read: text that is
      no number is ArgumentError, where String#to_r answers 0. A nil beside it
      is the TypeError first) */
@@ -2630,6 +2682,8 @@ static SP_UNUSED sp_RbVal sp_poly_kernel_rational_v(sp_RbVal a, sp_RbVal b, int 
   if (argc == 1) {
     if (a.tag == SP_TAG_BIGINT) return SP_BRAT_BOX((sp_Bigint *)a.v.p, sp_bigint_new_int(1));
     if (sp_poly_is_brat(a)) return a;
+    /* (an object's conversion may answer a Bignum or a big Rational) */
+    if (sp_poly_is_user_obj(a) && a.v.p) return sp_kernel_rational1_obj_v(a, 0);
     return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational1_conv(a));
   }
   if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Rational");
@@ -9401,8 +9455,9 @@ sp_PolyArray *sp_poly_pop_n(sp_RbVal v, sp_int n, int from_front);
    checked before the index converts: nil, a number, a Symbol or a Hash has
    no such method in CRuby (Hash#shift takes no argument, and String#insert
    exactly two), so its NoMethodError or ArgumentError comes before the
-   index's TypeError, and a count of 0 does not answer []. argc is the
-   call's. */
+   index's TypeError, and a count of 0 does not answer []. A frozen Array
+   raises FrozenError here too, as CRuby's modify check comes before the
+   index, except for delete_at, which converts first. argc is the call's. */
 void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc);
 /* pop(n) / shift(n) with a count that converts (nil, a Float, an object's
    #to_int): the receiver is checked first */
@@ -10647,8 +10702,11 @@ static sp_RbVal sp_poly_set_str(sp_RbVal v, const char *key, sp_RbVal val) {
   /* An Array indexed by a String is a TypeError, not a write to be dropped:
      the static path raises it, and a boxed receiver reaching the same call
      used to absorb the assignment instead (#3925). */
-  if (sp_poly_is_array_kind(v.cls_id))
+  if (sp_poly_is_array_kind(v.cls_id)) {
+    /* a frozen Array raises before the key converts */
+    if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
     sp_raise_cls("TypeError", SPL("no implicit conversion of String into Integer"));
+  }
   if (v.cls_id == SP_BUILTIN_STR_POLY_HASH) { sp_StrPolyHash_set((sp_StrPolyHash*)v.v.p, key, val); return val; }
   /* OpenStruct#["name"] = v sets the member of that name; the write was
      dropped. Interning a new name allocates, so the value is rooted. */

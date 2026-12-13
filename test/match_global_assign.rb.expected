@@ -1,0 +1,49 @@
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+["", nil]
+"2024-05-06"
+"2024"
+"05"
+"06"
+""
+""
+"06"
+"z"
+"2024-05-06"
+"2024"
+"05"
+"06"
+"06"
+""
+""
+"05"
+nil
+nil
+"2024-05-06"
+"2024"
+wrong argument type Integer (expected MatchData)
+wrong argument type String (expected MatchData)
+"2024-05-06"
+[nil, nil]
+"ut"
+nil
+"ut"
+"o"
+"hell"
+"o w"
+"orld"
+"hello"
+"hello"
+undefined method 'pre_match' for nil
+undefined method 'post_match' for nil
+""
+nil
+"a"
+""
+"b"

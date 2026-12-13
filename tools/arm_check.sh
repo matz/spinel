@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # arm_check.sh -- compile the corpus with --arm-check and count where the
-# per-arm facts (#7483, analyze_arm.c) and codegen's per-arm typing of a
-# block body (arm_body_infer, codegen_view.c) disagree.
+# per-arm facts (#7483, analyze_arm.c) and an independent reading of the
+# block under the active binding disagree.
 #
 #   tools/arm_check.sh [-v]
 #
 # The compiler prints
-#   MISSING   codegen typed a block body under a parameter type the
+#   MISSING   the emitter requested a body under a parameter type the
 #             analysis recorded no fact for
-#   MISMATCH  a node of the body that codegen typed otherwise than the fact
+#   MISMATCH  a node of the body disagrees with the stored fact
 # The run fails on either, and when the C differs with the flag.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

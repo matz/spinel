@@ -1102,6 +1102,19 @@ sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc) {
     {"name", "NameError"}, {"errno", "SystemCallError"}, {"result", "StopIteration"},
     {"error_code", "Socket::ResolutionError"},
     {"line", "JSON::ParserError"}, {"column", "JSON::ParserError"},
+    {"path", "LoadError"}, {"path", "SyntaxError"},
+    {"error_char", "Encoding::UndefinedConversionError"},
+    {"error_bytes", "Encoding::InvalidByteSequenceError"},
+    {"readagain_bytes", "Encoding::InvalidByteSequenceError"},
+    {"incomplete_input?", "Encoding::InvalidByteSequenceError"},
+    {"source_encoding_name", "Encoding::UndefinedConversionError"},
+    {"source_encoding_name", "Encoding::InvalidByteSequenceError"},
+    {"destination_encoding_name", "Encoding::UndefinedConversionError"},
+    {"destination_encoding_name", "Encoding::InvalidByteSequenceError"},
+    {"source_encoding", "Encoding::UndefinedConversionError"},
+    {"source_encoding", "Encoding::InvalidByteSequenceError"},
+    {"destination_encoding", "Encoding::UndefinedConversionError"},
+    {"destination_encoding", "Encoding::InvalidByteSequenceError"},
   };
   for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++)
     if (!strcmp(acc, OWN[i][0]) && sp_exc_cls_matches(c, OWN[i][1])) return 1;
@@ -1143,11 +1156,11 @@ sp_RbVal sp_exc_receiver_acc(sp_Exception *e) {SP_GC_ROOT(e);
   if (e && !e->has_recv) sp_raise_cls("ArgumentError", "no receiver is available");
   return e->xrecv;
 }
-/* LoadError#path: the feature a require that loaded nothing was given
+/* LoadError#path and SyntaxError#path: the feature a require that loaded nothing was given
    (sp_raise_load_error); nil for one raised by hand, as in CRuby, unless
    the program set its @path, which CRuby's reader answers */
 sp_RbVal sp_exc_path_acc(sp_Exception *e) {SP_GC_ROOT(e);
-  sp_exc_acc_gate(e, SP_BCLS_LOADERROR, "LoadError", "path");
+  if (!(e && sp_exc_cls_matches(e->cls_name, "SyntaxError"))) sp_exc_acc_gate(e, SP_BCLS_LOADERROR, "LoadError", "path");
   sp_RbVal v;
   if (e && sp_exc_ivar_get_fn && sp_exc_ivar_get_fn(e, "@path", &v)) return v;
   return e->has_key ? e->xkey : sp_box_nil();

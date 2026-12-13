@@ -36,13 +36,6 @@ static int bam_wrapper_is_operator(Compiler *c, const Scope *m) {
 /* The call a boxed receiver's arm re-enters (emit_face_arm) takes the
    answer as it is too: the arm boxes a nil as nil. */
 CgFaceOint g_face_oint = { -1, 0 };   /* got: the oint's kind */
-/* A block's value that cannot go back into a numeric seed's slot (#3220,
-   #3308): a boxed value, a Rational, a Complex or an object. The fold accumulates boxed.
-   (A Bignum is numeric: the slot widens to it, ty_promote_numeric.) Asked by
-   the Array inject and the each.with_index one. */
-static int inject_value_leaves_seed_slot(TyKind acc_ty, Repr br) {
-  return ty_is_numeric(acc_ty) && (br.kind == RK_BOXED || br.as_ty == TY_RATIONAL || br.as_ty == TY_COMPLEX || ty_is_object(br.as_ty));
-}
 static int oint_kept(Compiler *c, int id, TyKind t) {
   if (id == g_face_oint_id) { if (t != TY_UNKNOWN) g_face_oint_got = t; return 1; }
   return repr_opt_producer(c, id);
@@ -1756,22 +1749,11 @@ void bp_elem_read(Compiler *c, int block, const char *orig, const char *k, int t
   else buf_printf(b, "sp_%sArray_%s(_t%d, _t%d)", k, bp_slot_oint(c, block, orig, k) ? "oget" : "get", ta, ti);
 }
 #define BP0(c, block) block_param_name((c), (block), 0)
-/* A block parameter's slot, once pinned to the element kind `et` (a
-   comparator's shadow), holds its nil: a parameter widened to poly by
-   another block is pinned, and keeps a nil element nil. */
-static int bp_pinned_oint(LocalVar *lv, TyKind et) {
-  if (!lv || !oint_kind(et)) return 0;
-  TyKind saved = lv->type;
-  lv_set_storage_type(lv, et);
-  int r = slot_is_oint(lv);
-  lv_set_storage_type(lv, saved);
-  return r;
-}
 
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || (!sp_streq(name, "uniq") && !sp_streq(name, "uniq!"))) return 0;
+  if (!name || !is_uniq_family(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (recv < 0 || block < 0) return 0;
@@ -1800,18 +1782,17 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     /* If the block param was widened to a wider type than the receiver's
        element type (e.g. the same name is poly in another block in this scope),
        its lv_ is declared at the wider C type. Shadow it with an et-typed local
-       inside a fresh C block and re-infer the body, so the typed-array get
-       assigns into a matching lvalue. */
-    Scope *csc = p0 ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv0 = (csc && p0) ? scope_local(csc, p0) : NULL;
-    TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
+       inside a fresh C block. The binding uses the Ruby name even
+       when the inliner has renamed the C local. */
+    ArmBinding binding = element_binding(c, block, recv);
+    LocalVar *clv0 = binding.slot[0];
     int trecv = ++g_tmp, tseen = ++g_tmp, tres = ++g_tmp, ti = ++g_tmp;
     /* a multi-param block over a poly array (a Hash's pairs) splats each
        element across its params; the survivor pushed is the element */
     char es[64]; typed_elem_getf(es, sizeof es, rt, rk, "_t%d, _t%d", trecv, ti);
     int np = 0; while (block_param_name(c, block, np)) np++;
     int splat = gather || (bare && (rr.elem == TY_POLY || rr.kind == RK_BOXED)) || (rr.elem == TY_POLY && np >= 2 && !block_param_is_multi(c, block, 0));
-    int use_shadow = !splat && clv0 && clv0->type != et && et != TY_UNKNOWN;
+    int use_shadow = !splat && binding.changed && et != TY_UNKNOWN;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -1827,10 +1808,9 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray *_t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", rk, tres, rk, tres);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
     int din = g_indent + 1;
+    int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
     if (use_shadow) {
       int bt_h = (et == TY_STRING);
-      lv_set_storage_type(clv0, et);
-      for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
       emit_indent(g_pre, din); buf_puts(g_pre, "{\n"); din++;
       emit_indent(g_pre, din);
       if (bp_slot_oint(c, block, BP0(c, block), rk)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et), p0, rk, trecv, ti);
@@ -1891,7 +1871,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     else buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_%sArray_push%s(_t%d, lv_%s);\n", tseen, tkey, rk,
                     keep_nil ? "_o" : "", tres, p0);
     if (use_shadow) { din--; emit_indent(g_pre, din); buf_puts(g_pre, "}\n"); }
-    if (clv0) lv_set_storage_type(clv0, csaved0);
+    if (view >= 0) view_pop(c, view);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
     if (bang) {
       int tm = ++g_tmp, tn = ++g_tmp, to = ++g_tmp;
@@ -2362,14 +2342,6 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   const char *p0r = p0 ? rename_local(p0) : NULL;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc > 1) return 0;
-  /* pin the block param to poly before typing the body, so `x.<user method>`
-     resolves to the runtime dynamic-dispatch path rather than a static one. */
-  Scope *bsc = p0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *blv = (bsc && p0) ? scope_local(bsc, p0) : NULL;
-  TyKind saved = blv ? blv->type : TY_UNKNOWN;
-  if (blv) lv_set_storage_type(blv, TY_POLY);
-  arm_body_infer(c, ARM_SITE_FOLD_POLY, block, TY_POLY, bb, bn);
-
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp, tr = ++g_tmp;
   /* the receiver, then the initial value, then the receiver's check: nil, a
      number, a boolean or a Symbol has no sum (it answered the initial
@@ -2399,6 +2371,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); "
                 "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) { ",
              tacc, tacc, tacc, tacc, ti, ti, ta, ti);
+  int sum_view = view_push_iteration(c, block, TY_POLY, -1);
   /* a block of any other shape than plain requireds binds the element by
      the proc distribution */
   if (block_binds_gathered(c, block)) {
@@ -2430,7 +2403,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
     free(valb.p);
   }
   buf_printf(b, " sp_sum_result(&_t%dS); })", tacc);
-  if (blv) lv_set_storage_type(blv, saved);
+  view_pop(c, sum_view);
   return 1;
 }
 static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b);
@@ -4088,29 +4061,6 @@ static void emit_seedless_fold_answer(Compiler *c, int id, TyKind et, int tn, in
     buf_printf(b, "(_t%d > 0 ? _t%d : %s(%s))", tn, tacc, oint_arg(et), oint_nil(et));
 }
 
-/* Most folds already have the bindings the loop needs. In that case the
-   settled body is the one to read, including for the accumulator probe.
-   A shared block or a widened accumulator can still need a different
-   binding. Keep that legacy retyping here until those bodies have facts
-   for each binding, as the single-parameter arms do in analyze_arm.c. */
-static void fold_retype(Compiler *c, const FoldBinding *binding, const int *bb, int bn, int restore) {
-  /* --arm-check also compiles with the old unconditional refresh so the
-     corpus comparison can catch a stale body even when its slots agree. */
-  if (!binding->changed && !g_arm_check) return;
-  for (int i = 0; i < 3; i++)
-    if (binding->slot[i])
-      lv_set_storage_type(binding->slot[i], restore ? binding->saved[i] : binding->type[i]);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-}
-
-static TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn) {
-  FoldBinding binding = fold_binding(c, block, acc, elem, indexed);
-  fold_retype(c, &binding, bb, bn, 0);
-  acc = fold_accumulator_after_body(c, acc, bb[bn - 1]);
-  fold_retype(c, &binding, bb, bn, 1);
-  return acc;
-}
-
 /* reduce/inject with a block { |acc, elem| body } as an expression.
    Handles typed (non-poly) arrays where both params are scalar. */
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
@@ -4199,114 +4149,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   int init = (argc > 0 && argv) ? argv[0] : -1;
   if (range && init < 0) return 0;
 
-  /* Accumulator type comes from the seed init when provided, else from the element type. */
-  TyKind acc_ty = et;
-  int init_empty_arr = 0, init_empty_hash = 0;
-  if (init >= 0) {
-    TyKind it = repr_as_ty(c, init);
-    /* an empty array-literal seed accumulates a poly array (mirrors the
-       inference rule; the block decides the element mix) */
-    if (it == TY_UNKNOWN && nt_kind(nt, init) == NK_ArrayNode) {
-      int sen = 0; nt_arr(nt, init, "elements", &sen);
-      /* (or the Integer or Float Array the block's pushes give it,
-         reduce_empty_seed_kind) */
-      if (sen == 0) {
-        TyKind sk = reduce_empty_seed_kind(c, id);
-        it = ty_is_num_array(sk) ? sk : TY_POLY_ARRAY;
-        init_empty_arr = 1;
-      }
-    }
-    /* an empty `{}` seed accumulates a general (boxed key/value) hash so any
-       key type the block writes fits -- matches each_with_object({}) (#2958) */
-    else if (it == TY_UNKNOWN && nt_kind(nt, init) == NK_HashNode) {
-      int sen = 0; nt_arr(nt, init, "elements", &sen);
-      if (sen == 0) { it = TY_POLY_POLY_HASH; init_empty_hash = 1; }
-    }
-    if (it != TY_UNKNOWN) acc_ty = it;
-    /* a nil seed carries no accumulator type -- TY_NIL emits as `void` -- and
-       the fold really is "nothing yet, then whatever the block returns", so
-       accumulate boxed (#3356); a seed held as nil that is no written one
-       (an ivar nothing sets, a method answering nil) too */
-    if (nt_kind(nt, init) == NK_NilNode || repr_as_ty(c, init) == TY_NIL) acc_ty = TY_POLY;
-  }
-  /* An int seed folded over floats accumulates float (matches the reduce
-     return-type promotion in infer_type); keep the C accumulator type in step.
-     Only a numeric body promotes -- a poly body keeps the seed type (codegen
-     re-types the params and re-infers the body under the shadow below), and an
-     array accumulator never numeric-promotes (the pre-shadow body may have
-     typed `a << x` as an int shift). */
-  if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
-    Repr br = repr_of(c, bb[bn - 1]);
-    TyKind bt = br.as_ty;
-    /* With no seed over an Array of one class, the accumulator starts as an
-       element: a block answering anything else rides boxed, as the
-       inference has it (infer_array_reduce), the first element boxed too. */
-    if (objs && init < 0 && (br.kind == RK_BOXED || bt != et)) acc_ty = TY_POLY;
-    /* ...and so over an Array of numbers or Strings: a block answering a value of another kind (`r << x`, an
-       Array; `x.to_s` over Integers) has no place in the element's slot */
-    else if (init < 0 && acc_ty != TY_POLY && bt != TY_UNKNOWN && bt != TY_NIL && !ty_is_numeric(bt) &&
-             bt != acc_ty)
-      acc_ty = TY_POLY;
-    else if (ty_is_numeric(bt)) acc_ty = ty_promote_numeric(acc_ty, bt);
-    /* Folding a POLY element array: the block's value is boxed, and the
-       seed's slot cannot take it back -- a numeric seed would truncate
-       (#2982), an object or value-type seed cannot hold an sp_RbVal at all
-       (#2886, served by sp_user_binop_hook). Keep the accumulator boxed. */
-    else if (acc_ty != TY_POLY && init >= 0 && et == TY_POLY &&
-             (br.kind == RK_BOXED || ty_is_object(bt) || bt == TY_RATIONAL ||
-              bt == TY_COMPLEX || bt == TY_BIGINT))
-      acc_ty = TY_POLY;
-    /* Even over a concretely-typed (int/float) element array, a block whose
-       value is boxed (a Rational/Complex, or poly because a fold OPERAND is
-       poly -- a parameter called with Integer and Rational call sites), or
-       an object, cannot fold back into a scalar numeric accumulator slot --
-       keep the accumulator boxed (#3220, #3308). */
-    else if (acc_ty != TY_POLY && init >= 0 && inject_value_leaves_seed_slot(acc_ty, br))
-      acc_ty = TY_POLY;
-    /* With no seed the accumulator starts at the first element and kept that
-       type however the block answered. A body that is an UNRESOLVED call --
-       `inject(:nope)`, whose value is the NoMethodError raise -- answers the
-       boxed token, and assigning it into the scalar slot did not build
-       (#3831). Codegen runs after inference settles, so an unknown body type
-       here means genuinely unresolved, not not-yet-inferred. */
-    else if (acc_ty != TY_POLY && init < 0 && ty_is_numeric(acc_ty) &&
-             (br.kind == RK_BOXED || bt == TY_UNKNOWN))
-      acc_ty = TY_POLY;
-  }
-  /* A block that may answer nil leaves nil in the accumulator, which the
-     slot of a number, a Symbol or a boolean seed cannot hold: accumulate
-     boxed, as the inference types the fold (fold_block_may_answer_nil) */
-  if (init >= 0 && acc_ty != TY_POLY && fold_seed_slot_has_no_nil(acc_ty) && fold_block_may_answer_nil(c, block))
-    acc_ty = TY_POLY;
-  /* A seed of any kind (a hash, an array, an object, a String, a Symbol, ...)
-     whose block body evaluates to a boxed poly value
-     (e.g. a method returning poly because it is also folded in a poly context)
-     cannot take that value back into the concrete accumulator slot -- keep the
-     accumulator boxed (mirrors the inference widening, #3240). A body that just
-     returns the accumulator param (`h[x]=...; h`) keeps the seed's type. */
-  if (acc_ty != TY_POLY && init >= 0 &&
-      !reduce_tail_from_acc(c, bb[bn - 1], p0_orig, acc_ty) &&
-      repr_of(c, bb[bn - 1]).kind == RK_BOXED)
-    acc_ty = TY_POLY;
+  FoldSeed seed = fold_seed(c, id, block, init, bb[bn - 1], et, 0);
+  int init_empty_arr = seed.empty_array, init_empty_hash = seed.empty_hash, bacc = seed.boxed_string;
+  TyKind acc_ty = seed.acc;
   if (init >= 0 && ty_is_array(acc_ty) && acc_ty != TY_POLY_ARRAY)
     acc_ty = fold_probe(c, block, acc_ty, et, 0, bb, bn);
-  int hacc = 0, bacc = 0;
-  if (acc_ty == TY_STRING && init >= 0 && p0_orig) {
-    Scope *hsc = comp_scope_of(c, block);
-    hacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).handle;
-    bacc = repr_of_slot(c, hsc ? scope_local(hsc, p0_orig) : NULL).kind == RK_BOXED &&
-           repr_as_ty(c, id) == TY_STRING;
-    if (!hacc && bacc) acc_ty = TY_POLY;
-  }
-  /* Not the seed's own kind for an accumulator a nested block captures boxed:
-     its cell is declared at the frame's top with the parameter's own type
-     (emit_cell_decl), and the fresh cell each turn and every read through it
-     have to agree with that, so it accumulates boxed */
-  {
-    Scope *csc = comp_scope_of(c, block);
-    LocalVar *cl0 = (csc && p0_orig) ? scope_local(csc, p0_orig) : NULL;
-    if (cl0 && cl0->is_cell && cl0->type == TY_POLY) { acc_ty = TY_POLY; hacc = 0; }
-  }
   int acc_h = (acc_ty == TY_STRING);
   int ta = ++g_tmp, tacc = ++g_tmp, ti = ++g_tmp;
   buf_puts(b, "({ ");
@@ -4388,9 +4235,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   if (needs_root(acc_ty) && !comp_ty_value_obj(c, acc_ty)) {
     emit_gc_root_tmp_h(c, acc_ty, acc_h, tacc, b); buf_puts(b, " ");
   }
-  FoldBinding binding = fold_binding(c, block, acc_ty, et, 0);
+  ArmBinding binding = fold_binding(c, block, acc_ty, et, 0);
   LocalVar *rlv0 = binding.slot[0], *rlv1 = binding.slot[1];
-  fold_retype(c, &binding, bb, bn, 0);
+  int fold_view = view_push_binding(c, block, &binding, bb, bn);
   /* The element a step binds is a shadow of its own, not the function's
      rooted local, and the block may take it out of the array (`a.clear`)
      and then allocate, or a poll at the step's head (emit_step_polls) run
@@ -4542,7 +4389,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "_t%d; })", tacc);
   /* A program method beside the builtin can emit this block again with
      boxed parameters (#10931). Restore the body's types with the slots. */
-  fold_retype(c, &binding, bb, bn, 1);
+  if (fold_view >= 0) view_pop(c, fold_view);
   return 1;
 }
 
@@ -4919,11 +4766,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
 
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   int init = (argc > 0 && argv) ? argv[0] : -1;
-  TyKind acc_ty = elem_t;
-  if (init >= 0) { TyKind it = repr_as_ty(c, init); if (it != TY_UNKNOWN) acc_ty = it; }
-  { Repr br = repr_of(c, bb[bn - 1]);
-    if (acc_ty != br.as_ty && inject_value_leaves_seed_slot(acc_ty, br)) acc_ty = TY_POLY;
-    else if (ty_is_numeric(br.as_ty)) acc_ty = ty_promote_numeric(acc_ty, br.as_ty); }
+  TyKind acc_ty = fold_seed(c, id, block, init, bb[bn - 1], elem_t, 1).acc;
   const char *p0 = rename_local(p0o);
   if (g_promote_mode && ty_is_numeric(acc_ty) && acc_ty != TY_BIGINT)
     acc_ty = fold_probe(c, block, acc_ty, elem_t, 1, bb, bn);
@@ -4955,8 +4798,8 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   if (off >= 0) emit_with_index_offset(c, off, b); else buf_puts(b, "0");
   buf_puts(b, "; ");
 
-  FoldBinding binding = fold_binding(c, block, acc_ty, elem_t, 1);
-  fold_retype(c, &binding, bb, bn, 0);
+  ArmBinding binding = fold_binding(c, block, acc_ty, elem_t, 1);
+  int fold_view = view_push_binding(c, block, &binding, bb, bn);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++, _t%d++) { ",
              ti, ti, k, ta, ti, tidx);
   buf_puts(b, "{ ");
@@ -5006,7 +4849,7 @@ int emit_each_with_index_chain(Compiler *c, int id, Buf *b) {
   else if (acc_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING) buf_printf(b, "SP_STR_B(_t%d); })", tacc);
   else buf_printf(b, "_t%d; })", tacc);
 
-  fold_retype(c, &binding, bb, bn, 1);
+  if (fold_view >= 0) view_pop(c, fold_view);
   return 1;
 }
 
@@ -5166,29 +5009,25 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
     tflag = ++g_tmp; emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = %d;\n", tflag, (is_all || is_none) ? 1 : 0);
   }
 
-  /* override block-param types so the body expression types correctly */
-  Scope *bsc = block >= 0 ? comp_scope_of(c, block) : NULL;
-  LocalVar *lv = NULL, *li = NULL; TyKind sv = TY_UNKNOWN, si = TY_UNKNOWN;
+  int block_body = block >= 0 ? nt_ref(nt, block, "body") : -1;
+  int block_n = 0;
+  const int *block_stmts = block_body >= 0 ? nt_arr(nt, block_body, "body", &block_n) : NULL;
+  ArmBinding binding = {0};
+  int fold_view = -1;
   if (block >= 0) {
-    lv = scope_local(bsc, vo); sv = lv ? lv->type : TY_UNKNOWN;
-    if (lv) lv_set_storage_type(lv, elem_t);
-    li = scope_local(bsc, io); si = li ? li->type : TY_UNKNOWN;
-    if (li && !(li->is_cell && si == TY_POLY)) lv_set_storage_type(li, TY_INT);
-    int body = nt_ref(nt, block, "body");
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+    binding = indexed_terminal_binding(c, block, elem_t);
+    fold_view = view_push_binding(c, block, &binding, block_stmts, block_n);
   }
+  LocalVar *li = binding.slot[1];
   /* a map's result, made at the receiver's length and filled slot by slot
      where each value goes in through the plain store of its kind
      (map_fills_fresh), as map.with_index's is */
   int fresh = 0, tfill = -1;
   if (is_map) {
-    int mbody = block >= 0 ? nt_ref(nt, block, "body") : -1;
-    int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
     int mboxed = 0;
-    ewi_block_value_ty(c, block, mbb, mbn, repr_of(c, id).elem, &mboxed);
-    fresh = !mboxed && mbn > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
-            map_fills_fresh(c, block, rk, repr_of(c, id).elem, mbb[mbn - 1]);
+    ewi_block_value_ty(c, block, block_stmts, block_n, repr_of(c, id).elem, &mboxed);
+    fresh = !mboxed && block_n > 0 && array_kind_ty(rk) != TY_UNKNOWN && array_kind_ty(rk) != TY_STR_ARRAY &&
+            map_fills_fresh(c, block, rk, repr_of(c, id).elem, block_stmts[block_n - 1]);
     emit_indent(g_pre, g_indent);
     if (fresh) {
       tfill = ++g_tmp;
@@ -5320,7 +5159,7 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
 
-  if (lv) lv_set_storage_type(lv, sv); if (li) lv_set_storage_type(li, si);
+  if (fold_view >= 0) view_pop(c, fold_view);
 
   char res[32]; TyKind res_t;
   if (is_map || collect_pair || is_toh) {
@@ -5645,11 +5484,11 @@ int emit_sort_cmp_expr(Compiler *c, int id, Buf *b) {
   if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   /* an element parameter holding its nil (an Integer array with nils):
      the elements move as oints, and their nil bits with them */
-  int ono = 0;
-  if (oint_kind(et) && !hash_sort) {
-    Scope *nbs = comp_scope_of(c, block);
-    ono = nbs && ((p0 && bp_pinned_oint(scope_local(nbs, p0), et)) || (p1 && bp_pinned_oint(scope_local(nbs, p1), et)));
-  }
+  /* The loop declares renamed C locals, but the parameter slots belong
+     to the original names even in a spliced yielding method. */
+  ArmBinding binding = comparator_binding(c, block, et);
+  LocalVar *slv0 = binding.slot[0], *slv1 = binding.slot[1];
+  int ono = !hash_sort && (repr_slot_kind_as(c, slv0, et) == RK_OPT || repr_slot_kind_as(c, slv1, et) == RK_OPT);
   const char *sf = ono ? "oset" : "set";
   int trv = ++g_tmp, tr = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tj = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -5703,20 +5542,10 @@ else {
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, ta, rd);
     fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "_t%d", tj);
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, tb, rd); }
-  Scope *sbsc = comp_scope_of(c, block);
-  /* (by the parameters' own names: inside an inlined yielding method p0 and
-     p1 are the renamed ones, and the lookup by them found no slot, so a
-     nil-holding parameter was declared plain and the C did not build) */
-  LocalVar *slv0 = (sbsc && p0) ? scope_local(sbsc, block_param_name(c, block, 0)) : NULL;
-  LocalVar *slv1 = (sbsc && p1) ? scope_local(sbsc, block_param_name(c, block, 1)) : NULL;
-  TyKind spt0 = slv0 ? slv0->type : TY_UNKNOWN;
-  TyKind spt1 = slv1 ? slv1->type : TY_UNKNOWN;
   /* (one representation: a String element's parameter is its handle, so
      a change through it, `a << "!"`, reaches the element) */
   int pet_h = (et == TY_STRING);
-  if (slv0) lv_set_storage_type(slv0, et);
-  if (slv1) lv_set_storage_type(slv1, et);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh ntype cache */
+  int fold_view = view_push_binding(c, block, &binding, bb, bn);
   int save = g_indent; g_indent += 3;
   /* Shadow the outer (possibly poly) block params with et-typed locals */
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n"); g_indent++;
@@ -5770,12 +5599,8 @@ else {
              tc, tbuf, to, tb, tj, tbuf, to, ta, ti);
   g_indent--; g_indent = save;
   emit_indent(g_pre, g_indent + 3); buf_puts(g_pre, "}\n");
-  if (slv0) lv_set_storage_type(slv0, spt0);
-  if (slv1) lv_set_storage_type(slv1, spt1);
-  /* (and the body's types back under them: a block the program also hands
-     to another iteration -- a `__send__(m, &b)` forwarding it to each arm --
-     read its parameter as the element there, #12853) */
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
+  /* A forwarded block can also be emitted for another iteration (#12853). */
+  if (fold_view >= 0) view_pop(c, fold_view);
   emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");   /* while merge */
   emit_indent(g_pre, g_indent + 2);
   { char rd[96];
@@ -5829,11 +5654,9 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray *_t%d = sp_enum_items_from(%s); SP_GC_ROOT(_t%d);\n",
                ta, rb.p ? rb.p : "sp_box_nil()", ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_POLY_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return handled;
   }
   /* a range receiver materializes to its int array once and re-enters with
@@ -5845,11 +5668,9 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                ta, tr, rb.p ? rb.p : "", tr, ta);
     free(rb.p);
-    view_bind_temp(recv, ta);
-    int v = view_push(c, recv, TY_INT_ARRAY);
+    int v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
     int handled = emit_minmax_cmp_expr(c, id, b);
-    view_pop(c, v);
-    view_unbind(g_n_argov - 1);
+    view_unwind(v);
     return handled;
   }
   /* an Array of one class (narrow_object_arrays) is an sp_PtrArray whose
@@ -5876,12 +5697,11 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   int cmp_boxed = 0, nil_cmp = 0;
   if (!cmp_block_shape(c, block, bn, bb, &cmp_ty, &cmp_boxed, &nil_cmp)) return 0;
   int trv = ++g_tmp, tn = ++g_tmp, tmin = ++g_tmp, tmax = ++g_tmp, ti = ++g_tmp, te = ++g_tmp;
-  Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lv_p0 = (bsc && p0) ? scope_local(bsc, p0) : NULL;
-  LocalVar *lv_p1 = (bsc && p1) ? scope_local(bsc, p1) : NULL;
+  ArmBinding binding = comparator_binding(c, block, et);
+  LocalVar *lv_p0 = binding.slot[0], *lv_p1 = binding.slot[1];
   /* an element parameter holding its nil (an Integer array with nils):
      the elements move as oints, and their nil bits with them */
-  int ono = bp_pinned_oint(lv_p0, et) || bp_pinned_oint(lv_p1, et);
+  int ono = repr_slot_kind_as(c, lv_p0, et) == RK_OPT || repr_slot_kind_as(c, lv_p1, et) == RK_OPT;
   int hold = !ono && typed_elem_is_handle(rt);
   Buf ect; memset(&ect, 0, sizeof ect);
   if (ono) buf_puts(&ect, oint_ctype(et)); else emit_ctype_h(c, et, hold, &ect);
@@ -5917,16 +5737,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     if (objs || hold) buf_printf(g_pre, "_t%d = %s;\n", te, rd);
     else buf_printf(g_pre, "%s _t%d = %s;\n", ecs, te, rd); }
-  /* Block params may be widened to TY_POLY across multiple block sites.
-     Pin them to the element type for body emission:
-     - temporarily set scope types to `et`
-     - refresh ntype cache for body nodes (infer_type writes to cache)
-     - emit C shadow declarations inside { } to give lv_p0/lv_p1 the right C type */
-  TyKind saved_p0 = lv_p0 ? lv_p0->type : TY_UNKNOWN;
-  TyKind saved_p1 = lv_p1 ? lv_p1->type : TY_UNKNOWN;
-  if (lv_p0) lv_set_storage_type(lv_p0, et);
-  if (lv_p1) lv_set_storage_type(lv_p1, et);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* refresh cache */
+  int fold_view = view_push_binding(c, block, &binding, bb, bn);
   int save = g_indent; g_indent++;
   int tacc = is_min ? tmin : tmax;
   /* Open C shadow scope with et-typed block param vars */
@@ -5976,9 +5787,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   free(sg.p);
   free(cm.p);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-  if (lv_p0) lv_set_storage_type(lv_p0, saved_p0);
-  if (lv_p1) lv_set_storage_type(lv_p1, saved_p1);
-  for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);  /* (as sort's, above) */
+  if (fold_view >= 0) view_pop(c, fold_view);
   g_indent = save;
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   free(ect.p);
@@ -6156,11 +5965,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
                  ta, tr, rb.p ? rb.p : "", tr, ta);
       free(rb.p);
-      view_bind_temp(es_recv, ta);
-      int v = view_push(c, es_recv, TY_INT_ARRAY);
+      int v = view_bind_typed_temp(c, es_recv, ta, TY_INT_ARRAY);
       int done = emit_collect_expr(c, id, b);
-      view_pop(c, v);
-      view_unbind(g_n_argov - 1);
+      view_unwind(v);
       return done;
     }
   }
@@ -6609,14 +6416,10 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
                ti2, ti2, trecv2, trecv2, tarr2, ti2);
     /* pin block param to TY_POLY via shadow declaration */
-    Scope *csc2 = p0p ? comp_scope_of(c, block) : NULL;
-    LocalVar *clv2 = (csc2 && p0p) ? scope_local(csc2, p0p) : NULL;
-    TyKind csaved2 = clv2 ? clv2->type : TY_UNKNOWN;
-    if (clv2) lv_set_storage_type(clv2, TY_POLY);
-    arm_body_infer(c, ARM_SITE_FOLD_POLY2, block, TY_POLY, bb2, bn2);
+    int map_view = view_push_iteration(c, block, TY_POLY, -1);
     int spair = tpair2 && np2 == 1 && nt_str(nt, block, "sym_proc_arg") ? nt_ref(nt, block, "sym_proc_pair") : -1;
     int tpacked2 = 0;
-    if (spair >= 0) arm_node_infer(c, ARM_SITE_FOLD_PAIR, block, TY_POLY, spair);
+    int pair_view = spair >= 0 ? view_push_iteration(c, block, TY_POLY, spair) : -1;
     emit_indent(g_pre, g_indent + 1);
     buf_puts(g_pre, "{\n");
     int celled2 = 0;
@@ -6766,7 +6569,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
-    if (clv2) lv_set_storage_type(clv2, csaved2);
+    if (pair_view >= 0) view_pop(c, pair_view);
+    view_pop(c, map_view);
     buf_printf(b, "_t%d", tres2);
     return 1;
   }
@@ -6898,12 +6702,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   /* If the block param's scope type was widened (e.g. TY_POLY), pin it to
      the element type and use a C shadow declaration so body emission sees the
      right type. */
-  Scope *csc = (p0 && !splat_bound) ? comp_scope_of(c, block) : NULL;
-  /* (the scope holds the parameter under its own name: inside an inlined
-     yielding method p0 is the renamed one, and the lookup by it found no
-     slot, so a nil-holding parameter was bound without its nil (#12779)) */
-  LocalVar *clv0 = (csc && p0) ? scope_local(csc, block_param_name(c, block, 0)) : NULL;
-  TyKind csaved0 = clv0 ? clv0->type : TY_UNKNOWN;
+  ArmBinding binding = element_binding(c, block, recv);
+  LocalVar *clv0 = splat_bound ? NULL : binding.slot[0];
   /* a parameter the scope holds as the shared handle binds each String
      element through it (elem_param_is_handle) rather than shadowing it */
   int as_handle = elem_param_is_handle(c, clv0, et_elem);
@@ -6920,12 +6720,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
      (box_to_poly). select and reject then keep the element itself. */
   int boxed_cell = !as_handle && !args_view && clv0 && clv0->is_cell && clv0->type == TY_POLY &&
                    ty_is_object(et_elem);
-  int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && clv0->type != et_elem && et_elem != TY_UNKNOWN;
+  int use_shadow = !boxed_cell && !as_handle && !args_view && clv0 && binding.changed && et_elem != TY_UNKNOWN;
   int sh_h = (et_elem == TY_STRING);
-  if (use_shadow) {
-    lv_set_storage_type(clv0, et_elem);
-    for (int j = 0; j < bn; j++) infer_subtree(c, bb[j]);
-  }
+  int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
 
   int bodyIndent = g_indent + 1;
   int innerIndent = use_shadow ? bodyIndent + 1 : bodyIndent;
@@ -7069,7 +6866,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
   }
   if (use_shadow) { emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "}\n"); }
-  if (use_shadow && clv0) lv_set_storage_type(clv0, csaved0);
+  if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }

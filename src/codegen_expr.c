@@ -4266,15 +4266,6 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           }
         }
         if (!named) (void)const_path_scope_lacks(c, id, fullname, sizeof fullname); }
-      /* a class scope reaches Object's constants: a registration there runs
-         its file before the NameError */
-      if (an_const_read_effect(c, id).autoload) {
-        buf_puts(checks, checks->len ? "" : "(");
-        emit_const_read_open(c, id, NULL, checks);
-        buf_puts(checks, "0");
-        emit_const_read_close(c, id, NULL, checks);
-        buf_puts(checks, ", ");
-      }
       emit_const_undefined_raise(b, checks->p, fullname);
       checks->len = 0;
     }
@@ -4398,23 +4389,14 @@ static int defined_super_reaches(Compiler *c, int sup) {
   return v < 0 ? -1 : v > 0;
 }
 
-/* One segment's test in a defined? path whose reads have a flag or an
-   autoload: its presence flag, or a registration whose file has not started
-   to run. CRuby answers "constant" for a pending registration whatever its
-   file defines, and nil inside the file until it assigns the constant (the
-   file counts as loaded from its start, sp_load_file). A segment with a
-   registration but no flag of its own keeps the registration's answer once
-   the file has run when a definition exists. */
+/* One segment's test in a defined? path whose reads have a flag: its
+   presence flag. */
 static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
   ConstReadEffect ce = an_const_read_effect(c, seg);
-  int a = ce.autoload;
   buf_puts(b, "(");
   if (ce.presence) buf_printf(b, "cst_%s__set", ce.presence->name);
   else if (ce.class_presence) buf_printf(b, "sp_class_present_%d", ce.class_presence - 1);
-  else if (a && const_seg_resolves(c, seg)) { buf_printf(b, "sp_auto_%d_registered)", a); return; }
-  else if (!a) buf_puts(b, "0");
-  if (a) buf_printf(b, "%s(sp_auto_%d_registered && (!sp_auto_%d_loaded || !*sp_auto_%d_loaded))",
-                    ce.presence || ce.class_presence ? " || " : "", a, a, a);
+  else buf_puts(b, "0");
   buf_puts(b, ")");
 }
 
@@ -4554,14 +4536,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
   return 1;
 }
 static int emit_defined_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
-  int v = nt_kind(nt, id) == NK_DefinedNode ? nt_ref(nt, id, "value") : -1;
-  int par = c->nautoloads && v >= 0 && nt_kind(nt, v) == NK_ConstantPathNode ? nt_ref(nt, v, "parent") : -1;
-  size_t mark = b->len;
-  if (par < 0 || !emit_const_autoload_run(c, par, b)) return emit_defined_value(c, id, b, nt, ty_k);
-  int result = emit_defined_value(c, id, b, nt, ty_k);
-  if (result) buf_puts(b, ")");
-  else buf_erase(b, mark, b->len - mark);
-  return result;
+  return emit_defined_value(c, id, b, nt, ty_k);
 }
 static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 /* The answer, nil when an operand the call or the literal asks of is not
@@ -4705,7 +4680,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
     }
     else if (nt_kind_is_constant(vk) &&
-             (effect.autoload || effect.class_presence)) {
+             effect.class_presence) {
       int reads[16], n = comp_defined_reads(c, id, reads, 16);
       buf_puts(b, "(");
       for (int k = 0; k < n; k++) {
@@ -6469,7 +6444,12 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
          leaves before the temp is written, and the placeholder its
          expression form ends in is no value of the temp's type */
       int r_jumps = value_jump_away(c, r) >= 0;
-      if (r_jumps) emit_expr(c, r, &rv);
+      /* a return has no expression form: the fallback `x = e rescue return`
+         runs it as a statement, as `v = lookup || return` does */
+      int rs = nt_paren_single(nt, r);
+      int r_ret = rs >= 0 && nt_kind(nt, rs) == NK_ReturnNode;
+      if (r_ret) emit_stmt(c, rs, &rv, g_indent + 1);
+      else if (r_jumps) emit_expr(c, r, &rv);
       else if (rt == TY_POLY && repr_of(c, r).kind != RK_BOXED) emit_boxed(c, r, &rv);
       else if (res_o) emit_oint_expr(c, r, rt, &rv);
       else if (hdem) emit_strbuf_handle_of(c, r, &rv);
@@ -6482,7 +6462,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       g_rescue_save_depth--;
       cg_pre_leave(sv_pre);
       buf_drain_to(&rpre, b);
-      if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
+      if (r_ret) buf_puts(b, rv.p ? rv.p : "");
+      else if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
       else buf_printf(b, "_t%d = %s;", t, rv.p ? rv.p : "");
       free(rv.p);
     }

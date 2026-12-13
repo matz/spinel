@@ -1011,8 +1011,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         if (sen == 0) it = TY_POLY_POLY_HASH;
       }
       if (it != TY_UNKNOWN) {
-        /* The accumulator is reassigned to the block body each iteration,
-           so an int seed folded over floats accumulates float. An array
+        /* A block observes the seed itself, then its own previous answer.
+           Join those values as assignments, not arithmetic operands. An array
            seed never numeric-promotes (`a << x` pre-types as an int shift
            before the accumulator's type shadows the block param). */
         int rblk = nt_ref(nt, id, "block");
@@ -1020,22 +1020,11 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
         int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
         if (rbn > 0 && !ty_is_array(it) && !ty_is_hash(it)) {
           TyKind bt = infer_type(c, rbb[rbn - 1]);
-          if (ty_is_numeric(bt)) it = ty_promote_numeric(it, bt);
-          /* A boxed block result (a poly element mixing into the fold, as
-             on a user Enumerable's materialized element array) cannot be
-             narrowed back to the seed's type without truncating: an int
-             seed folded over floats came out an Integer (#2982). */
-          else if (it != TY_POLY && ty_array_elem(rt) == TY_POLY &&
-                   (bt == TY_POLY || ty_is_object(bt) || bt == TY_RATIONAL ||
-                    bt == TY_COMPLEX || bt == TY_BIGINT)) it = TY_POLY;
-          /* a block yielding a boxed value (a Rational/Complex, or poly
-             because a fold OPERAND is poly -- a parameter called with
-             Integer and Rational call sites), or an object (an element of
-             an Array of one class), cannot fold back into a scalar numeric
-             seed slot, even over an int/float array (#3220, #3308) */
-          else if (it != TY_POLY && ty_is_numeric(it) &&
-                   (bt == TY_RATIONAL || bt == TY_COMPLEX ||
-                    bt == TY_POLY || bt == TY_BIGINT || ty_is_object(bt))) it = TY_POLY;
+          /* A block can change the accumulator's class even when the
+             array itself has a single concrete element type. */
+          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
+              ty_array_elem(rt) == TY_POLY)
+            it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
              nil, an arm without a value) leaves nil in the accumulator,
              which the slot of a number, a Symbol or a boolean seed cannot
@@ -1153,6 +1142,8 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (!ty_is_untyped(bt) &&
           (ty_array_elem(rt) == TY_POLY || (ty_is_obj_array(rt) && bt != ty_array_elem(rt))))
         { *out = TY_POLY; return 1; }
+      if (ty_is_numeric(bt) && ty_is_numeric(ty_array_elem(rt)))
+        { *out = ty_unify(ty_array_elem(rt), bt); return 1; }
       if (bt != TY_UNKNOWN) { *out = bt; return 1; }
       /* Settled and still unknown: the body is an unresolved call, whose
          value is the boxed NoMethodError raise (`inject(:nope)` desugars
@@ -2370,6 +2361,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       (sp_streq(name, "message") || sp_streq(name, "result") ||
        sp_streq(name, "errno") || sp_streq(name, "error_code") ||
        sp_streq(name, "line") || sp_streq(name, "column") ||
+       is_enc_error_reader(name) ||
        sp_streq(name, "key") || sp_streq(name, "receiver") ||
        sp_streq(name, "backtrace") || sp_streq(name, "cause") ||
        sp_streq(name, "full_message") || sp_streq(name, "detailed_message") ||

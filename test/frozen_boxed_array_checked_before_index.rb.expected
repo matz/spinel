@@ -1,0 +1,63 @@
+bi pop(nil) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi shift('1') => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi pop(Idx) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi shift(arg) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi pop(-1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi shift(-1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi pop(note(nil)) => arg
+FrozenError: can't modify frozen Array: [1, 2, 3]
+bi insert(Idx) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi insert(arg, 9) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi insert('1', 9) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi insert(Idx, 9, 8) => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[arg] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi['1'] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[Idx] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[nil, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[arg, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[0, nil] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[0, Idx] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi delete_at(Idx) => to_int
+FrozenError: can't modify frozen Array: [1, 2, 3]
+bi delete_at(10) => nil
+bs pop('1') => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+bs shift(Idx) => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+bs insert(Idx, 'z') => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+bs[Idx] = 'z' => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+bs[arg, 1] = 'z' => FrozenError: can't modify frozen Array: ["a", "b", "c"]
+bp pop(nil) => FrozenError: can't modify frozen Array: [1, "b", :c]
+bp shift(-1) => FrozenError: can't modify frozen Array: [1, "b", :c]
+bp insert(arg, 9, 8) => FrozenError: can't modify frozen Array: [1, "b", :c]
+bp[Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, "b", :c]
+an pop(Idx) => FrozenError: can't modify frozen Array: [1, 2, 3]
+an pop(-1) => FrozenError: can't modify frozen Array: [1, 2, 3]
+an insert(nil, 9) => FrozenError: can't modify frozen Array: [1, 2, 3]
+an[arg] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+an[Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+rows[0][Idx, 1] = 9 => FrozenError: can't modify frozen Array: [1, 2, 3]
+bi[Idx, 1] = 9; FrozenError
+bi[0, nil] = 9; FrozenError
+bi['1'] = 9; FrozenError
+b pop(Idx) => to_int
+[6]
+b pop(-1) => ArgumentError: negative array size
+b shift(nil) => TypeError: no implicit conversion from nil to integer
+b insert(Idx, 9) => to_int
+[1, 9, 2, 3, 4, 5]
+b[Idx, 1] = 7 => to_int
+7
+b[0, Idx] = 8 => to_int
+8
+b[nil, 1] = 9 => TypeError: no implicit conversion from nil to integer
+b['1'] = 9 => TypeError: no implicit conversion of String into Integer
+b[1.5, 1] = 6 => 6
+to_int
+[8, 5, 2, 3, 4, 5]
+s[Idx, 1] = 'X' => to_int
+"X"
+s[nil, 1] = 'X' => TypeError: no implicit conversion from nil to integer
+s[/(c)/, 1] = 'Y' => "Y"
+s insert(Idx, 'z') => to_int
+"azXYdef"
+"azXYdef"

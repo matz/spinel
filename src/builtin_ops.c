@@ -462,10 +462,14 @@ static const BuiltinOp bop_rows[] = {
     "sp_poly_recv_s($r, \"to_str\")", 0, 0, 0, 1 },   /* the String itself */
   { TY_POLY, "undump", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE,
     "sp_box_str_new(sp_str_undump(sp_poly_recv_s($r, \"undump\")))", 0, 0, 0, 1 },
-  { TY_POLY, "upcase", 1, BOP_ARGC_ANY, BF_NONE, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
-  { TY_POLY, "downcase", 1, BOP_ARGC_ANY, BF_NONE, TY_POLY, BOPE_POLY_CASE_OPTIONS, "1" },
-  { TY_POLY, "capitalize", 1, BOP_ARGC_ANY, BF_NONE, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
-  { TY_POLY, "swapcase", 1, BOP_ARGC_ANY, BF_NONE, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
+  /* The case mappings given options. They leave a block unused, as the rows
+     with none above do, so `x.downcase(:ascii) { }` maps and checks its
+     options as it would without one: a row that refused the block left the
+     call to the dispatch, which raised NoMethodError naming String or Symbol. */
+  { TY_POLY, "upcase", 1, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
+  { TY_POLY, "downcase", 1, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_POLY_CASE_OPTIONS, "1" },
+  { TY_POLY, "capitalize", 1, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
+  { TY_POLY, "swapcase", 1, BOP_ARGC_ANY, BF_ANY, TY_POLY, BOPE_POLY_CASE_OPTIONS, "0" },
 
   /* Random's scalar readers and byte string, also used by its poly face. */
   { TY_RANDOM, "rand", 0, 0, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_Random_rand_float($r)", 0, 0, 0 },
@@ -501,6 +505,15 @@ static const BuiltinOp bop_rows[] = {
   { TY_EXCEPTION, "line", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_line_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "column", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_column_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "result", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_result($r)", 0, 0, 0 },
+  /* Encoding::UndefinedConversionError and Encoding::InvalidByteSequenceError readers */
+  { TY_EXCEPTION, "source_encoding_name", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_src_name_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "destination_encoding_name", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_dst_name_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "source_encoding", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_src_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "destination_encoding", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_dst_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "error_char", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_char_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "error_bytes", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_bytes_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "readagain_bytes", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_readagain_acc($r)", 0, 0, 0 },
+  { TY_EXCEPTION, "incomplete_input?", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_incomplete_acc($r)", 0, 0, 0 },
 
   /* Process::Tms: four cumulative CPU times, all Float (#3044), fields of
      the by-value struct */

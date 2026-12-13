@@ -6834,10 +6834,11 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       if (recv >= 0) {
         TyKind frt = infer_type(c, recv);
         unsigned fnum = 0;
-        /* a boxed local may hold Arrays of several kinds: the joined
-           value widens each one where it is built (below), where one
-           answered kind left the others typed */
-        int fboxed = frt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode;
+        /* a boxed local or ivar may hold Arrays of several kinds: the
+           joined value widens each one where it is built (below), where
+           one answered kind left the others typed */
+        int fboxed = frt == TY_POLY && (nt_kind(nt, recv) == NK_LocalVariableReadNode ||
+                                        nt_kind(nt, recv) == NK_InstanceVariableReadNode);
         if (frt != TY_POLY_ARRAY && !fboxed) {
           TyKind fbv = block_store_value_ty(c, fbody, fbn > 0 ? fbs[fbn - 1] : -1, (TyKind)vt,
                                             ty_is_array(frt) ? ty_array_elem(frt) : TY_UNKNOWN, &fnum);
@@ -20857,6 +20858,14 @@ int block_sites(Compiler *c, int si, const int **sites) {
   return bsi_len[si];
 }
 
+/* The calls handing on this method's block, from block_reach's index. */
+int block_forward_sites(int si, const int **sites) {
+  *sites = NULL;
+  if (!bsi_fstart || si < 0 || si >= bsi_ns || !bsi_flen[si]) return 0;
+  *sites = bsi_fnode + bsi_fstart[si];
+  return bsi_flen[si];
+}
+
 /* The arguments site `site` of scope `si` binds the block of `call` (the
    call that passes it) with. A site that is the method's whole body and
    hands on exactly the method's own parameters -- `def run(*a, &b) =
@@ -26227,6 +26236,16 @@ static TyKind block_elem_ty(Compiler *c, int id, int block, const char *name, in
   return TY_POLY;
 }
 
+/* A fold passes its seed first and the previous block value thereafter.
+   Bind both before inferring locals and method arguments that read the
+   accumulator. Rebinding only the loop body cannot widen those uses. */
+static TyKind fold_param_type(Compiler *c, int block, TyKind seed) {
+  if (seed == TY_POLY) return seed;
+  int tail = ic_block_value(c->nt, block);
+  TyKind value = tail >= 0 ? infer_type(c, tail) : TY_UNKNOWN;
+  return fold_accumulator_type(seed, value);
+}
+
 /* infer_block_params's per-call arms for the Enumerable family's blocks:
    each_cons / each_slice and their map / with_index / inject chains,
    with_index, combination / permutation, sort and the comparator blocks,
@@ -26357,7 +26376,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
       if (acc_t == TY_NIL) acc_t = TY_POLY;   /* a nil seed: boxed, as the plain reduce arm's */
       if (acc_t == TY_UNKNOWN) acc_t = elem;
       if (p0) {
-        if (bp_widen(bs, p0, acc_t)) changed = 1;
+        if (bp_widen(bs, p0, fold_param_type(c, block, acc_t))) changed = 1;
       }
       if (block_param_is_multi(c, block, 1)) {
         int lc = block_param_multi_count(c, block, 1);
@@ -26532,19 +26551,7 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
         acc_t = TY_POLY_POLY_HASH;
     }
     if (acc_t == TY_UNKNOWN) acc_t = et2;
-    /* the accumulator is reassigned to the block's value each step, so a
-       boxed block result widens it rather than truncating -- whatever the
-       element type (an int-array fold whose OPERAND is poly, e.g. a
-       parameter called with Integer and Rational, still folds boxed;
-       #2982, #3308) */
-    if (acc_t != TY_POLY) {
-      int rbody = nt_ref(nt, block, "body");
-      int rbn = 0; const int *rbb = rbody >= 0 ? nt_arr(nt, rbody, "body", &rbn) : NULL;
-      TyKind bt3 = rbn > 0 ? infer_type(c, rbb[rbn - 1]) : TY_UNKNOWN;
-      if (bt3 == TY_POLY || ty_is_object(bt3) || bt3 == TY_RATIONAL ||
-          bt3 == TY_COMPLEX || bt3 == TY_BIGINT) acc_t = TY_POLY;
-    }
-    if (!acc_wait && bp_widen(rs, p0, acc_t)) changed = 1;
+    if (!acc_wait && bp_widen(rs, p0, fold_param_type(c, block, acc_t))) changed = 1;
     const char *rp1 = block_param_name(c, block, 1);
     if (rp1) {
       if (bp_widen(rs, rp1, et2)) changed = 1;
@@ -30086,6 +30093,16 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
   for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  /* A call site bound to a type clone (`ts_site`) runs that copy under its
+     clone name (`name#ts<k>`), so mark the copy by scope: a dynamic-send arm
+     (`dyn_arm`) skips `cr_count_name` and earlier reachability passes run
+     before `g_cr_typed` is set, leaving the copy unemitted while the call
+     site invokes it. */
+  if (k0 == NK_CallNode && id < c->ts_site_cap && c->ts_site[id] > 0) {
+    char mark[24];
+    snprintf(mark, sizeof mark, "\x01%d", c->ts_site[id] - 1);
+    cr_add_name(out, n, cap, mark);
+  }
   if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
   for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
   if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap);

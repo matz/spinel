@@ -1915,7 +1915,9 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
   int eq = !strcmp(op, "==");
   if (!(lt || le || gt || ge || eq)) return 0;
   FxClass *comparable = fx_builtin("Comparable");
-  if (eq && !fx_is_a(a, comparable)) return 0;
+  /* String#== is its own method: an instance of a subclass of String is
+     == by its bytes, whatever <=> the program wrote */
+  if (eq && (!fx_is_a(a, comparable) || fx_is_string_class(fx_lookup_class(a)))) return 0;
   FxMethod *cmp = fx_find_method(fx_lookup_class(a), sp_sym_intern("<=>"));
   if (!cmp && !fx_is_a(a, comparable)) return 0;
   /* no <=> in the program: Object#<=>, 0 for the same object or for an

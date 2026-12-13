@@ -12,6 +12,19 @@ class Logger
     ERROR = 3
     FATAL = 4
     UNKNOWN = 5
+
+    def self.coerce(severity)
+      return severity if severity.is_a?(Integer)
+      case severity.to_s.downcase
+      when "debug" then DEBUG
+      when "info" then INFO
+      when "warn" then WARN
+      when "error" then ERROR
+      when "fatal" then FATAL
+      when "unknown" then UNKNOWN
+      else raise ArgumentError, "invalid log level: #{severity}"
+      end
+    end
   end
   include Severity
 
@@ -76,7 +89,7 @@ class Logger
   end
 
   def level=(sev)
-    @level = Logger.coerce_level(sev)
+    @level = Severity.coerce(sev)
   end
   alias sev_threshold level
   alias sev_threshold= level=
@@ -89,7 +102,7 @@ class Logger
   def with_level(severity)
     key = Fiber.current
     prev = level
-    sev = Logger.coerce_level(severity)
+    sev = Severity.coerce(severity)
     # the Hash is shared between threads: its reads and writes take the
     # logger's monitor; the block runs outside it
     @mon.synchronize { @level_override[key] = sev }
@@ -100,19 +113,6 @@ class Logger
       @mon.synchronize { @level_override[key] = prev }
     end
     result
-  end
-
-  def self.coerce_level(sev)
-    return sev if sev.is_a?(Integer)
-    case sev.to_s.downcase
-    when "debug" then DEBUG
-    when "info" then INFO
-    when "warn" then WARN
-    when "error" then ERROR
-    when "fatal" then FATAL
-    when "unknown" then UNKNOWN
-    else raise ArgumentError, "invalid log level: #{sev}"
-    end
   end
 
   def datetime_format=(f)

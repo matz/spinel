@@ -269,6 +269,16 @@ sp_RbVal sp_exc_error_code_acc(sp_Exception *e);   /* Socket::ResolutionError#er
 SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
 sp_RbVal sp_exc_parse_line_acc(sp_Exception *e);     /* JSON::ParserError#line */
 sp_RbVal sp_exc_parse_column_acc(sp_Exception *e);   /* JSON::ParserError#column */
+sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which);   /* the readers of the Encoding conversion errors */
+sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_src_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_dst_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_char_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e);
+sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e);
+
 enum { SP_SYSERR_NONE, SP_SYSERR_NUM, SP_SYSERR_BASE, SP_SYSERR_BARE };
 int sp_syserr_kind(const char *cls, sp_int *num);   /* where cls stands in the SystemCallError family */
 const char *sp_syserr_text(int has_num, sp_int num, const char *func, const char *msg);

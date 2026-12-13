@@ -62,7 +62,10 @@
 #               (ct_implied_row): a row without it keeps the last definition,
 #               and gets no entry that nothing would call. Every lowering of
 #               a planned row's sites calls the plan's answer, a version or
-#               the entry (emit_boxed_to_ary_arms). Needs an operand. Temporary: each row gets it in the
+#               the entry (emit_boxed_to_ary_arms), or makes the call
+#               explicit (`*x` as `x.to_a`, `&x` as `x.to_proc`, a `for` as
+#               `each`), which binds as any call of the name and so meets
+#               what the plan answers at the row. Needs an operand. Temporary: each row gets it in the
 #               change that moves its reader onto the plan, and the key goes
 #               once every row has it (#10866, step 4). Until then the readers of
 #               an unplanned row ask cplan_implied_target at its site, which
@@ -92,28 +95,28 @@ nodes:
   # ---- conversions: a value is made into the type the syntax needs ----
   EmbeddedStatementsNode:  {calls: [{name: to_s, operand: statements, side: inst, when: nonliteral}]}
   EmbeddedVariableNode:    {calls: [{name: to_s, operand: variable, side: inst}]}
-  SplatNode:               {calls: [{name: to_a, operand: expression, side: inst, when: nonliteral}]}
-  AssocSplatNode:          {calls: [{name: to_hash, operand: value, side: inst, when: nonliteral}]}
-  BlockArgumentNode:       {calls: [{name: to_proc, operand: expression, side: inst, when: nonliteral}]}
+  SplatNode:               {calls: [{name: to_a, operand: expression, side: inst, when: nonliteral, planned: true}]}
+  AssocSplatNode:          {calls: [{name: to_hash, operand: value, side: inst, when: nonliteral, planned: true}]}
+  BlockArgumentNode:       {calls: [{name: to_proc, operand: expression, side: inst, when: nonliteral, planned: true}]}
   MultiWriteNode:          {calls: [{name: to_ary, operand: value, side: inst, when: nonliteral, planned: true}]}
   MultiTargetNode:         {calls: [{name: to_ary, operand: yielded, side: inst, planned: true}]}
-  ImplicitRestNode:        {calls: [{name: to_ary, operand: yielded, side: inst}]}
+  ImplicitRestNode:        {calls: [{name: to_ary, operand: yielded, side: inst, planned: true}]}
   BlockParametersNode:     {calls: [{name: to_ary, operand: yielded, side: inst, when: multi_target, planned: true}]}
   NumberedParametersNode:  {calls: [{name: to_ary, operand: yielded, side: inst, when: multi_target, planned: true}]}
-  XStringNode:             {calls: [{name: "`", operand: self, side: both}]}
-  InterpolatedXStringNode: {calls: [{name: "`", operand: self, side: both}]}
+  XStringNode:             {calls: [{name: "`", operand: self, side: both, planned: true}]}
+  InterpolatedXStringNode: {calls: [{name: "`", operand: self, side: both, planned: true}]}
 
   # ---- a Hash literal hashes its keys (and compares those that meet), as
   # does a keyword argument whose key is not a symbol ----
-  AssocNode:               {calls: [{name: hash, operand: key, side: both, when: nonliteral},
-                                    {name: eql?, operand: key, side: both, when: nonliteral}]}
+  AssocNode:               {calls: [{name: hash, operand: key, side: both, when: nonliteral, planned: true},
+                                    {name: eql?, operand: key, side: both, when: nonliteral, planned: true}]}
 
   # ---- iteration and comparison ----
-  ForNode:                 {calls: [{name: each, operand: collection, side: inst}]}
+  ForNode:                 {calls: [{name: each, operand: collection, side: inst, planned: true}]}
   WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both}]}
   RescueNode:              {calls: [{name: "===", operand: exceptions.*, side: class}]}
-  RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral},
-                                    {name: "<=>", operand: right, side: inst, when: nonliteral}]}
+  RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral, planned: true},
+                                    {name: "<=>", operand: right, side: inst, when: nonliteral, planned: true}]}
   CaseMatchNode:           {calls: [{name: inspect, operand: predicate, side: inst, when: no_else}]}
   MatchRequiredNode:       {calls: [{name: inspect, operand: value, side: inst},
                                     {name: "===", operand: pattern, side: both}]}
@@ -145,20 +148,20 @@ nodes:
   # ---- assignments that read or write through a method ----
   CallTargetNode:          {calls: [{name_field: name, operand: receiver, side: inst}]}
   IndexTargetNode:         {calls: [{name: "[]=", operand: receiver, side: inst}]}
-  CallOperatorWriteNode:   {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
+  CallOperatorWriteNode:   {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
                                     {name_field: binary_operator, operand: none, side: inst},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  CallOrWriteNode:         {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  CallAndWriteNode:        {calls: [{name_field: name, operand: receiver, side: inst, absent: self},
-                                    {name_field: write_name, operand: receiver, side: inst, absent: self}]}
-  IndexOperatorWriteNode:  {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  CallOrWriteNode:         {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  CallAndWriteNode:        {calls: [{name_field: name, operand: receiver, side: inst, absent: self, planned: true},
+                                    {name_field: write_name, operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexOperatorWriteNode:  {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
                                     {name_field: binary_operator, operand: none, side: inst},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
-  IndexOrWriteNode:        {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
-  IndexAndWriteNode:       {calls: [{name: "[]", operand: receiver, side: inst, absent: self},
-                                    {name: "[]=", operand: receiver, side: inst, absent: self}]}
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexOrWriteNode:        {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
+  IndexAndWriteNode:       {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
+                                    {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
   # `x += 1` calls + on the variable's value
   LocalVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst}]}
   InstanceVariableOperatorWriteNode: {calls: [{name_field: binary_operator, operand: node, side: inst}]}
@@ -210,13 +213,29 @@ nodes:
 
 # Conversions that leave a value of their own class as it is: CRuby's
 # rb_check_array_type answers an Array, or an instance of a subclass of it,
-# without calling to_ary. Each name gives the builtin class it converts to;
-# every row of the name then receives no call on an operand of that class,
-# a condition on the operand's type, which the call plan's landing resolver
-# (ct_landing_classes) tests where the types tell. A name joins when the
-# readers of its rows ask the plan.
+# without calling to_ary. Each name gives the builtin class it converts to
+# (`class`); every row of the name then receives no call on an operand of
+# that class, a condition on the operand's type, which the call plan's
+# landing resolver (ct_landing_classes) tests where the types tell. CRuby
+# makes such a call only where the object has a method of the name, and
+# `missing` says what the conversion answers where it has none (no program
+# version has run yet): keep, it is not made and the value stays as it is
+# (rb_check_array_type answers nil, as a to_ary that answers nil does), or
+# raise, CRuby's TypeError "no implicit conversion of <its class> into
+# <class>" (rb_convert_type, a block argument's and a double splat's), whose
+# `immediates` says how it names nil, true and false: as themselves (value,
+# "of nil") or by their class (class, "of NilClass"). The
+# call plan's entry for an implied call that may run before any version
+# answers that in its else arm (NtConversion, VF_IMPLIED). `boxed:
+# arms` says a boxed operand converts through the plan's arms, which the
+# lowering asks for only as it emits them (cplan_boxed_to_ary_classes, to_ary's
+# alone), so the demand asks them ahead (ver_conversions_ask); without it a boxed
+# operand converts through the run-time hook (sp_obj_conv_sw), which takes
+# no entry. A name joins when the readers of its rows ask the plan.
 conversions:
-  to_ary: Array
+  to_ary:  {class: Array, missing: keep, boxed: arms}
+  to_proc: {class: Proc, missing: raise, immediates: class}
+  to_hash: {class: Hash, missing: raise, immediates: value}
 
 # Node kinds that hold a scalar literal: a value no method of the program's can
 # be called on, which `nonliteral` tests.

@@ -131,17 +131,12 @@ typedef struct {
 _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 128,
                "SpNode fits in 2 cache lines (128 bytes)");
 
-/* Parse inputs for each closed autoload registration. The Compiler's copy
-   adds the load record's slot and declaration ownership. */
-typedef struct { int node, file, slot, first; char *name, *path; } AutoloadRegistration;
-
 /* Candidate graph file ids for a computed LoadNode (`how == "set"`).
    Stored off-node instead of dynamic `"cand_%d"` int fields (and off
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
 typedef struct {
-  AutoloadRegistration *autoloads; int nautoloads, cautoloads;
   LoadCands *load_cands; int nload_cands, cload_cands;
   SpNode *nodes;
   int count;           /* number of allocated node slots */
@@ -722,11 +717,6 @@ void nt_dump(const NodeTable *nt, FILE *out);
 /* A hash of every node's type, content and fields (SPINEL_LOWER_CHECK). */
 unsigned long long nt_content_hash(const NodeTable *nt);
 
-void nt_add_autoload(NodeTable *nt, int node, int file, const char *name, const char *path);
-/* Does a registration of the program name constant `name`? A defined? of it
-   is then the run time's question until the load record answers it at the
-   read (elab_autoload_read): "constant" while the registration is pending. */
-int nt_autoload_named(const NodeTable *nt, const char *name);
 void nt_add_load_cands(NodeTable *nt, int node, const int *files, int n);
 const int *nt_load_cands(const NodeTable *nt, int node, int *out_n);
 void nt_free(NodeTable *nt);

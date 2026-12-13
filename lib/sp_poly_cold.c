@@ -3462,6 +3462,40 @@ sp_bool sp_io_responds_core(sp_File *f, const char *m, int typed, int has_consol
   return strcmp(k, "TCPServer") == 0 && sp_io_in_lists(m, serverm, serverm_t, serverm_b, typed);
 }
 #include "spinel_rt_responds_generated.h"
+/* The readers of Encoding::UndefinedConversionError and
+   Encoding::InvalidByteSequenceError read from the Array that
+   sp_enc_stage_info (lib/sp_cold.c) stages in the xkey slot: [source name,
+   destination name, error character or bytes, the byte that cut a sequence
+   short or nil, whether the String ended inside a sequence]. nil on an
+   error the program made itself, as in CRuby. which: 0 source_encoding_name,
+   1 destination_encoding_name, 2 source_encoding, 3 destination_encoding,
+   4 error_char (UndefinedConversionError only), 5 error_bytes,
+   6 readagain_bytes and 7 incomplete_input? (InvalidByteSequenceError only). */
+sp_RbVal sp_exc_enc_acc(sp_Exception *e, int which) {SP_GC_ROOT(e);
+  static const char *const names[] = { "source_encoding_name", "destination_encoding_name", "source_encoding",
+                                       "destination_encoding", "error_char", "error_bytes", "readagain_bytes",
+                                       "incomplete_input?" };
+  if (which == 4) sp_exc_acc_gate(e, SP_BCLS_ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", names[which]);
+  else if (which >= 5) sp_exc_acc_gate(e, SP_BCLS_ENCODING_INVALIDBYTESEQUENCEERROR, "Encoding::InvalidByteSequenceError", names[which]);
+  else if (!(e && sp_exc_is_cls(e, SP_BCLS_ENCODING_INVALIDBYTESEQUENCEERROR, "Encoding::InvalidByteSequenceError")))
+    sp_exc_acc_gate(e, SP_BCLS_ENCODING_UNDEFINEDCONVERSIONERROR, "Encoding::UndefinedConversionError", names[which]);
+  if (!e->has_key || e->xkey.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(e->xkey.cls_id)) return sp_box_nil();
+  sp_PolyArray *a = sp_poly_to_poly_array(e->xkey);
+  if (which >= 4) return a->data[which == 4 || which == 5 ? 2 : which - 3];
+  sp_RbVal name = a->data[which & 1];
+  if (which < 2) return name;
+  const char *n = sp_rbval_string_bytes(name);
+  return sp_box_encoding(!strcmp(n, "ASCII-8BIT") ? sp_encoding_binary()
+                         : !strcmp(n, "US-ASCII") ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
+sp_RbVal sp_exc_enc_src_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 0); }
+sp_RbVal sp_exc_enc_dst_name_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 1); }
+sp_RbVal sp_exc_enc_src_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 2); }
+sp_RbVal sp_exc_enc_dst_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 3); }
+sp_RbVal sp_exc_enc_char_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 4); }
+sp_RbVal sp_exc_enc_bytes_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 5); }
+sp_RbVal sp_exc_enc_readagain_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 6); }
+sp_RbVal sp_exc_enc_incomplete_acc(sp_Exception *e) { return sp_exc_enc_acc(e, 7); }
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) {
   const char *cn;
   if (!m) return 0;
@@ -3598,9 +3632,16 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
     if (strcmp(m, "errno") == 0) return sp_exc_is_a(ve, "SystemCallError");
     if (strcmp(m, "error_code") == 0) return sp_exc_is_a(ve, "Socket::ResolutionError");
     if (strcmp(m, "line") == 0 || strcmp(m, "column") == 0) return sp_exc_is_a(ve, "JSON::ParserError");
+    if (strcmp(m, "error_char") == 0) return sp_exc_is_a(ve, "Encoding::UndefinedConversionError");
+    if (strcmp(m, "error_bytes") == 0 || strcmp(m, "readagain_bytes") == 0 || strcmp(m, "incomplete_input?") == 0)
+      return sp_exc_is_a(ve, "Encoding::InvalidByteSequenceError");
+    if (strcmp(m, "source_encoding_name") == 0 || strcmp(m, "destination_encoding_name") == 0 ||
+        strcmp(m, "source_encoding") == 0 || strcmp(m, "destination_encoding") == 0)
+      return sp_exc_is_a(ve, "Encoding::UndefinedConversionError") || sp_exc_is_a(ve, "Encoding::InvalidByteSequenceError");
     if (strcmp(m, "status") == 0 || strcmp(m, "success?") == 0) return sp_exc_is_a(ve, "SystemExit");
     if (strcmp(m, "signo") == 0 || strcmp(m, "signm") == 0) return sp_exc_is_a(ve, "SignalException");
     if (strcmp(m, "tag") == 0 || strcmp(m, "value") == 0) return sp_exc_is_a(ve, "UncaughtThrowError");
+    if (strcmp(m, "path") == 0) return sp_exc_is_a(ve, "LoadError") || sp_exc_is_a(ve, "SyntaxError");
     if (strcmp(m, "result") == 0) return sp_exc_is_a(ve, "StopIteration");
     if (strcmp(m, "reason") == 0 || strcmp(m, "exit_value") == 0) return sp_exc_is_a(ve, "LocalJumpError");
     return 0;
@@ -5361,6 +5402,11 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
     if (a.v.p == b.v.p) return TRUE;
     return a.v.p && b.v.p && sp_range_eql(*(sp_Range *)a.v.p, *(sp_Range *)b.v.p);
   }
+  /* String#eql? of two String handles is their bytes; a subclass's own ==
+     is not asked */
+  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_STRBUF && b.cls_id == SP_BUILTIN_STRBUF &&
+      a.v.p && b.v.p)
+    return sp_str_eq(sp_String_cstr((sp_String *)a.v.p), sp_String_cstr((sp_String *)b.v.p));
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */
   if (sp_poly_is_user_obj(a)) return sp_poly_eql_strict_obj(a, b);
@@ -5391,6 +5437,9 @@ sp_RbVal sp_poly_set_poly(sp_RbVal v, sp_RbVal key, sp_RbVal val) {
      #to_int, and anything else is the TypeError the static path raises rather
      than a write to drop on the floor (#3926). */
   if (sp_poly_is_array_kind(v.cls_id)) {
+    /* a frozen Array raises before the key converts, as CRuby's modify
+       check comes first */
+    if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
     /* a Range index, held boxed: the splice over its span */
     if (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_RANGE) {
       (void)sp_poly_splice_range(v, *(sp_Range *)key.v.p, val);
@@ -6438,6 +6487,9 @@ sp_RbVal sp_poly_splice_key(sp_RbVal recv, sp_RbVal key, sp_RbVal n, sp_RbVal sr
     (void)sp_str_aset_box_key3((sp_String *)recv.v.p, key, n, src);
     return recv;
   }
+  /* a frozen Array raises before the start and length convert */
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id) && sp_poly_frozen(recv))
+    sp_raise_frozen_array_v(recv);
   sp_int start = sp_poly_arg_int_chk(key), len = sp_poly_arg_int_chk(n);
   return sp_poly_splice(recv, start, len, src);
 }
@@ -8032,6 +8084,14 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) {
   if (!strcmp(which, "error_code")) return sp_exc_error_code_acc(e);
   if (!strcmp(which, "line"))    return sp_exc_parse_line_acc(e);
   if (!strcmp(which, "column"))  return sp_exc_parse_column_acc(e);
+  if (!strcmp(which, "source_encoding_name")) return sp_exc_enc_src_name_acc(e);
+  if (!strcmp(which, "destination_encoding_name")) return sp_exc_enc_dst_name_acc(e);
+  if (!strcmp(which, "source_encoding")) return sp_exc_enc_src_acc(e);
+  if (!strcmp(which, "destination_encoding")) return sp_exc_enc_dst_acc(e);
+  if (!strcmp(which, "error_char")) return sp_exc_enc_char_acc(e);
+  if (!strcmp(which, "error_bytes")) return sp_exc_enc_bytes_acc(e);
+  if (!strcmp(which, "readagain_bytes")) return sp_exc_enc_readagain_acc(e);
+  if (!strcmp(which, "incomplete_input?")) return sp_exc_enc_incomplete_acc(e);
   if (!strcmp(which, "key"))     return sp_exc_key_acc(e);
   if (!strcmp(which, "receiver")) return sp_exc_receiver_acc(e);
   if (!strcmp(which, "matchee")) return sp_exc_matchee_acc(e);
@@ -11732,17 +11792,15 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
 
 /* See spinel_rt.h. (The bridge roots the object across its method; the
    answer is read before anything else allocates.) */
-sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
+sp_RbVal sp_kernel_rational_obj_v(sp_RbVal v, int mode, int *had) {
   sp_RbVal a = sp_box_nil();
   int soft = mode == 2, r;
   *had = 0;
-  if (!v.v.p) return sp_rational_new(0, 1);
+  if (!v.v.p) return a;
   if ((r = sp_obj_conv(v, 8, soft, &a)) != 0) {
     *had = 1;
-    if (r == 1 && sp_poly_is_rational(a) && a.v.p) return *(sp_Rational *)a.v.p;
-    if (soft) { *had = 2; return sp_rational_new(0, 1); }
-    if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_BIG_RATIONAL)
-      sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    if (r == 1 && ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a))) return a;
+    if (soft) { *had = 2; return sp_box_nil(); }
     /* (the two-argument form's #to_r answering nil is no conversion, and
        CRuby then calls no #to_int either) */
     if (mode == 1 && a.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "not an integer");
@@ -11753,13 +11811,36 @@ sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
      raises its own TypeError) */
   if ((r = sp_obj_conv(v, 0, 1, &a)) != 0) {
     *had = 1;
-    if (r == 1 && a.tag == SP_TAG_INT) return sp_rational_new(a.v.i, 1);
-    if (soft) { *had = 2; return sp_rational_new(0, 1); }
-    if (r == 1 && a.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    if (r == 1 && sp_obj_conv_is_integer(a)) return a;
+    if (soft) { *had = 2; return sp_box_nil(); }
     if (mode == 1) sp_raise_cls("TypeError", "not an integer");
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Rational", sp_poly_class_name(v)));
   }
+  return a;
+}
+sp_Rational sp_kernel_rational_obj(sp_RbVal v, int mode, int *had) {
+  sp_RbVal a = sp_kernel_rational_obj_v(v, mode, had);
+  if (*had != 1) return sp_rational_new(0, 1);
+  if (a.tag == SP_TAG_INT) return sp_rational_new(a.v.i, 1);
+  if (sp_poly_is_rational(a)) return *(sp_Rational *)a.v.p;
+  /* (a Bignum or a big Rational, where the call is typed the small one) */
+  sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_rational_new(0, 1);
+}
+sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step) {
+  sp_RbVal a = sp_box_nil();
+  if (!sp_poly_is_user_obj(v) || !v.v.p) return v;
+  int has_r = sp_obj_conv_fn && sp_obj_conv_fn((int)v.cls_id, v.v.p, 8, NULL);
+  if (step == 0) {
+    if (!has_r && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
+    return v;
+  }
+  if (!has_r || sp_obj_conv(v, 8, 0, &a) != 1) return v;
+  if ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a)) return a;
+  if (a.tag == SP_TAG_NIL) return v;
+  const char *cn = sp_poly_class_name(v);
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(a)));
+  return v;
 }
 
 sp_Rational sp_poly_kernel_rational(sp_RbVal v) {
@@ -12615,7 +12696,11 @@ sp_RbVal sp_marv_hash_default(sp_RbVal h, int *has_proc) {
 }
 
 void sp_poly_ary_index_recv_chk(sp_RbVal v, const char *m, sp_int argc) {
-  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) return;
+  if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) {
+    /* delete_at converts its index first, and answers nil out of range */
+    if (sp_poly_frozen(v) && strcmp(m, "delete_at") != 0) sp_raise_frozen_array_v(v);
+    return;
+  }
   int pop = strcmp(m, "pop") == 0 || strcmp(m, "shift") == 0;
   /* a Queue reads pop's argument as non_block (sp_poly_pop_any) */
   if (pop && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_QUEUE && v.v.p) return;

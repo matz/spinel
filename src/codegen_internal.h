@@ -1579,9 +1579,7 @@ void emit_trace_node(Compiler *c, int id, int kind);
 #endif
 /* A require, as its value (codegen_stmt.c) */
 void emit_load_call(Compiler *c, int id, Buf *b);
-int emit_autoload_register(Compiler *c, int id, Buf *b);
 int ivar_slot_below(Compiler *c, int k, const char *nm);
-int emit_const_autoload_run(Compiler *c, int id, Buf *b);   /* codegen_util.c */
 void emit_file_feature(const NodeTable *nt, int f, Buf *b);
 void emit_load_path_seed(Compiler *c, Buf *b);
 void native_load_flag(const NodeTable *nt, int id, char *buf, size_t n);
@@ -2903,14 +2901,12 @@ void emit_ds_param_extract(Compiler *c, Scope *m, int i, int ds_hash_tmp,
 int is_arith_op(const char *op);
 int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
-TyKind an_builtin_answer(Compiler *c, int id);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int call_ignored_block_drops(Compiler *c, int id);
 TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
-int an_bi_generic_splat(Compiler *c, int id);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int poly_splat_keyed(const char *name);
@@ -3166,18 +3162,14 @@ int emit_builtin_op_stage(Compiler *c, int id, int recv, TyKind rt, const char *
    row of the class's singleton chain emits it */
 int emit_builtin_class_op(Compiler *c, int id, const char *cls, const char *name, Buf *b);
 
-/* #7483: a block's body typed again under one arm's type for its parameter
-   (the caller set the parameter's slot to `kind`): each statement's
-   inference rerun, as the sites below did inline. */
-enum { ARM_SITE_TAP = 1, ARM_SITE_EACH_SLICE, ARM_SITE_SPLIT, ARM_SITE_SCAN, ARM_SITE_STR_UPTO,
-       ARM_SITE_COMB_CONS, ARM_SITE_FOLD_POLY, ARM_SITE_FOLD_POLY2, ARM_SITE_THEN, ARM_SITE_FOLD_PAIR };
-void arm_body_infer(Compiler *c, int site, int block, TyKind kind, const int *body, int n);
-void arm_node_infer(Compiler *c, int site, int block, TyKind kind, int node);
+int view_push_iteration(Compiler *c, int block, TyKind kind, int pair);
 /* codegen_view.c: a node's cached type overridden for one nested emission.
    view_push answers a token for the matching view_pop; a recovery point
    saves view_mark() and view_unwind()s back to it after a refusal.
    view_depth() counts the views of nodes open. */
 int view_push(Compiler *c, int id, TyKind t);
+/* A block binding, or -1 if the settled binding already applies. */
+int view_push_binding(Compiler *c, int block, const ArmBinding *binding, const int *bb, int bn);
 /* A borrowed CallPlan, erased here to avoid a circular header dependency.
    *node is in/out; -1 matches any open conversion and receives its node. */
 int view_push_conversion(Compiler *c, int node, const void *plan);
@@ -3271,10 +3263,12 @@ static inline int call_lifted_reads_bytes(Compiler *c, int id) {
    receiver and that method returns a String handle. An emission-side answer (codegen_call.c) that repr_native_call_handle
    reads until the arm carries its face as a call-plan fact (String plan PR 1b). */
 int reopen_arm_returns_handle(Compiler *c, int id);
+int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */
 int view_push_native_handle(int node);
 /* the arm context with call id's gap watched into *hit (ArmCtx.gap_watch), popped by view_pop */
+void view_push_builtin_probe(int id, int *hit);
 int view_push_gap_watch(int id, int *hit);
 /* the arm context with frame f the innermost dynamic send (ArmCtx.dsend), popped by view_pop */
 int view_push_dsend(const DsendFrame *f);
@@ -3288,7 +3282,9 @@ int view_push_root_arm(int cid);
    pushed and popped like a view (view_pop) and put back by view_unwind
    (face_of, analyze.h). */
 int view_push_face(int node, TyKind kind);
-int view_push_retype_face(int node, TyKind kind);
+/* One token for the cached receiver type and its inference pin.
+   A retype allows nested faces, as for a Range subclass. */
+int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype);
 /* the statement whose prelude buffer `pre` is open (emit_with_prelude), and
    the innermost such statement: 0 when none is open. view_push_stmt answers
    -1 (nothing to pop) when the stack is too deep to take one. */
@@ -3308,6 +3304,8 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
    temp (SP_STR_B, sp_unbox_class). */
 int view_bind_temp(int node, int t);
+/* A materialized receiver. Close both binding and type with view_unwind. */
+int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
 int view_bind_temp_o(int node, int t);
 int view_bind_temp_read(int node, const char *reader, int t);
 void view_unbind(int n);
@@ -3709,6 +3707,8 @@ int brk_wrapper_light(Compiler *c, int id);
 int brk_wrapper_surely_light(Compiler *c, int id);
 int is_enum_stream_walk(Compiler *c, int id);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt, int start_node, int len_node, int range_node, int rhs_node, Buf *b);
+/* A held Array or String index in one dispatch arm. Close with view_unwind. */
+int bind_boxed_index_arm(Compiler *c, int node, int temp, TyKind kind);
 int aset_range_held(Compiler *c, TyKind rt, const int *argv);
 int emit_poly_array_ordered_set(Compiler *c, int recv, const int *argv, int statement, Buf *b);
 void emit_aset_range_held(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b);

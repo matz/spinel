@@ -106,9 +106,16 @@ int an_range_step_rat(Compiler *c, int id, int infer);
 int an_def_value_used(const NodeTable *nt, const int *par, int v);
 int *an_parent_map(const NodeTable *nt);
 /* the per-arm facts (analyze_arm.c, #7483) */
-typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types; } ArmFact;
+typedef struct ArmFact { int block; TyKind kind; int n; int *nodes; TyKind *types;
+  /* A binding has up to three slots. Its first type is kind. */
+  int bound;
+  TyKind second, third, accumulator;
+  struct ArmInput { int read; TyKind type; } *inputs;
+  int ninputs;
+} ArmFact;
 void an_arm_facts(Compiler *c);
 const ArmFact *arm_fact_find(const Compiler *c, int block, TyKind kind);
+void arm_facts_free(Compiler *c);
 
 /* The nil fact (analyze_nil.c, #7444): whether an object-typed value, or a
    builtin one held as a pointer (nil_fact_tracked), may be nil, decided once
@@ -144,14 +151,14 @@ void an_const_presence(Compiler *c);
    every read (analyze_const.c). */
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
-typedef struct { const LocalVar *presence; int autoload, class_presence; } ConstReadEffect;
+typedef struct { const LocalVar *presence; int class_presence; } ConstReadEffect;
 /* Does a constant read with this effect run nothing of its own: no autoload,
    no presence check that can raise NameError, no class-presence check? The
    one answer the value-position predicates ask (poly_inert, the order
    record's walk_value_only, the String operand binder, the read's prefix).
    A path's parent is asked separately. */
 static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
-  return !e.presence && !e.autoload && !e.class_presence;
+  return !e.presence && !e.class_presence;
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
@@ -1070,9 +1077,10 @@ int elab_history_holds_scope(Compiler *c, int cls, int sg, const char *name, int
 /* ...and whether it holds a def or define_method in a body the walk does
    not place (LrDef.unplaced: a class body in a lambda or a proc), of which
    no version is made, or one the compiler made no method scope of
-   (LrDef.scope 0: `K.define_method(:m) { }` in a block): 1, else 0 (also
-   with no record) */
-int elab_history_unplaced_def(Compiler *c, int cls, int sg, const char *name);
+   (LrDef.scope 0: `K.define_method(:m) { }` in a block), or with removals
+   an undef or a remove_method in such a body, which no window sees: 1,
+   else 0 (also with no record) */
+int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int removals);
 /* ...and whether main's history of `name` and Object's are one entry of
    Object's method table, each holding a version (a top-level def and a
    reopening of Object's): their versions write one cell, and a call on main
@@ -1128,9 +1136,6 @@ int elab_runs_unseen(Compiler *c);
    of a computed name with arguments or a block may also be one of them, as
    its name may be a definer's; LoadRecord.names_any is the two together */
 int elab_defines_unreadable(Compiler *c, int *sends);
-int elab_autoload_read(Compiler *c, int id);
-int elab_autoload_scope_open(Compiler *c, int id);
-int elab_autoload_file_defines(Compiler *c, int slot, int file);
 /* may a version of `name` run outside its interval: does the program name
    the method by a Symbol or a String, name or make methods by computed
    names, or run code the record has not seen? */
@@ -1606,6 +1611,9 @@ void an_pure_read_begin(void);
 /* pin one node against infer_type recording its answer; returns the previous pin */
 int an_pin_node(int id);
 void an_pure_read_end(void);
+/* Read a recorded arm, or measure an unrecorded signature under
+   the current view without publishing it as a fact about the site. */
+TyKind an_read_builtin_arm(Compiler *c, int id, int omit_block);
 
 /* String#lines' argument shapes besides none: (sep), (chomp: ...) and
    (sep, chomp: ...), sep a String -- what a boxed receiver takes the
@@ -1684,15 +1692,40 @@ TyKind block_next_value_ntype(const Compiler *c, int node);
 TyKind block_value_join_ty(Compiler *c, int body, TyKind tail);
 int block_leaving_jump(Compiler *c, int blk);
 int block_next_value_nullable(Compiler *c, int blk);
-/* A reduce block binds the accumulator and the element, or the accumulator
-   and an indexed element (one pair or its two leaves). */
+/* The slots a block reads under an iteration arm, resolved through the
+   original Ruby names. An indexed reduction can bind two leaves. */
 typedef struct {
   LocalVar *slot[3];
   TyKind type[3], saved[3];
   int changed;
-} FoldBinding;
-FoldBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+  /* A numeric element narrowed from a box retains its nil bit. */
+  int nullable_element, saved_nullable;
+} ArmBinding;
+LocalVar *tap_empty_array_slot(Compiler *c, int block, int recv);
+ArmBinding tap_binding(Compiler *c, int block, TyKind receiver);
+ArmBinding filter_binding(Compiler *c, int block, TyKind receiver);
+ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
+ArmBinding element_binding(Compiler *c, int block, int recv);
+ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
+ArmBinding boxed_merge_binding(Compiler *c, int block);
+/* Install or restore the same slots in analysis and its scoped view. */
+void arm_bind_slots(const ArmBinding *binding, int restore);
+ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);
+ArmBinding indexed_terminal_binding(Compiler *c, int block, TyKind elem);
 TyKind fold_accumulator_after_body(Compiler *c, TyKind acc, int tail);
+TyKind fold_probe(Compiler *c, int block, TyKind acc, TyKind elem, int indexed, const int *bb, int bn);
+/* A recorded fact is borrowed. A synthetic arm, or an independent
+   check, uses a temporary result owned by this read. */
+typedef struct { ArmFact fact; int owned; } ArmRead;
+ArmRead arm_read(Compiler *c, int block, TyKind kind, const ArmBinding *binding,
+                 const int *body, int n);
+ArmRead iteration_read(Compiler *c, int block, TyKind kind, int pair);
+void arm_read_release(ArmRead *read);
+typedef struct {
+  TyKind acc;
+  int empty_array, empty_hash, boxed_string;
+} FoldSeed;
+FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind elem, int indexed);
 int fold_seed_slot_has_no_nil(TyKind t);
 int fold_block_may_answer_nil(Compiler *c, int blk);
 TyKind block_store_value_ty(Compiler *c, int body, int tail, TyKind joined, TyKind elem, unsigned *num);
@@ -1878,8 +1911,9 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
-int *ie_body_retype(Compiler *c, int body, int cls);
-void ie_body_restore(Compiler *c, int *snap);
+typedef struct { int *snapshot; int poly_else; } IeBody;
+IeBody ie_body_retype(Compiler *c, int body, int cls, int fallback);
+void ie_body_restore(Compiler *c, IeBody state);
 
 /* instance_exec keyword-arg helpers: the call's trailing KeywordHashNode (or
    -1), and the value node bound to a keyword name within it (or -1). */

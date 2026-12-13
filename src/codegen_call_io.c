@@ -1199,12 +1199,16 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* A call of boxed IO arm pa with a count CRuby refuses: the handle _t<tio> (an IO, or the receiver's NoMethodError
    raised), then the arguments evaluated, then CRuby's ArgumentError, and the call's dead value; closes the arm's
    statement expression */
-static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, int tio, int argc, const int *argv,
-                                     Buf *b) {
+static void emit_poly_io_wrong_count_of(Compiler *c, int id, const char *count, int tio, int argc, const int *argv,
+                                        Buf *b) {
   buf_printf(b, "(void)_t%d; ", tio);
   for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); "); }
   buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); %s; })",
-             argc, pa->count, raise_tail_value_node(c, id));
+             argc, count, raise_tail_value_node(c, id));
+}
+static void emit_poly_io_wrong_count(Compiler *c, int id, const PolyIoArm *pa, int tio, int argc, const int *argv,
+                                     Buf *b) {
+  emit_poly_io_wrong_count_of(c, id, pa->count, tio, argc, argv, b);
 }
 
 /* the IO methods on a poly receiver that may hold a stream (write, read, gets, puts, print, ...) */
@@ -1488,8 +1492,9 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     int mname = argc == 0 && sp_streq(name, "owned?");
     int rx_timeout = argc == 0 && pa && (pa->flags & PIO_ALT_RX_TO);
     int boxed_path = argc == 0 && pa && pa->op == PIO_PATH && repr_of(c, id).kind == RK_BOXED;
+    int exc_path = boxed_path && sp_streq(name, "path") && exc_subclass_defines(c, "path");
     int tdr = 0;
-    if (dirfn || qname || mname || rx_timeout) {
+    if (dirfn || qname || mname || rx_timeout || exc_path) {
       tdr = ++g_tmp;
       buf_puts(b, "({ "); tdr = hold_operand(c, recv, TY_POLY, 1, tdr, 1, " ", b);
       if (rx_timeout)
@@ -1502,6 +1507,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (mname)
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX ? "
                       "sp_Mutex_owned((sp_mutex *)_t%d.v.p) : ", tdr, tdr, tdr);
+      /* LoadError#path and SyntaxError#path, where the receiver may be an
+         exception beside the program's own with a #path */
+      if (exc_path)
+        buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
+                      "? sp_poly_exc_acc(_t%d, \"path\") : ", tdr, tdr, tdr, tdr, tdr);
       if (dirfn) {
         buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR ? ", tdr, tdr);
         if (q_close) buf_printf(b, "((void)sp_Dir_close((sp_Dir *)_t%d.v.p), sp_box_nil()) : ", tdr);
@@ -1526,6 +1536,12 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (pa) {
       switch (pa->op) {
       case PIO_UNARY:
+        /* every one of these takes no argument: a count it refuses is
+           CRuby's ArgumentError (a splat's count is the run time's) */
+        if (argc != 0 && !nt_argv_has_splat(nt, argv, argc)) {
+          emit_poly_io_wrong_count_of(c, id, "0", tio2, argc, argv, b);
+          break;
+        }
         if ((pa->flags & PIO_F_ARGC0_INNER) && argc != 0) goto fallback_fileno;
         buf_printf(b, "%s(_t%d); })", pa->fn, tio2);
         break;
@@ -1645,6 +1661,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         buf_puts(b, "; })");
         break;
       case PIO_BOOL_SETTER:
+        /* the setter takes exactly one (sync= sent with none, or with two) */
+        if (argc != 1 && !nt_argv_has_splat(nt, argv, argc)) {
+          emit_poly_io_wrong_count_of(c, id, "1", tio2, argc, argv, b);
+          break;
+        }
         if ((pa->flags & PIO_F_ARGC1_INNER) && argc < 1) goto fallback_fileno;
         emit_io_bool_setter(c, id, tio, pa->fn, (pa->flags & PIO_F_ROOT_SETTER) != 0, argv[0], b);
         break;

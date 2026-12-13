@@ -148,7 +148,7 @@ KPIS = [
     group: "layer1",
     scope: :codegen_c,
     desc: "infer_type/infer_subtree/infer_call/an_builtin_answer callbacks in codegen",
-    rx: /\b(?:infer_type|infer_subtree|infer_call|an_builtin_answer)\s*\(/
+    rx: /\b(?:infer_type|infer_subtree|infer_call|an_builtin_answer(?:_form)?)\s*\(/
   },
   {
     key: "cg_comp_ntype",

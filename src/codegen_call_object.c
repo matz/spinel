@@ -874,9 +874,9 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* (a default that reads self reads the receiver, as the body does) */
         char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
         CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
-        int *dsnap = ie_body_retype(c, nbody, -2 - id);
+        int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
         emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
-        ie_body_restore(c, dsnap);
+        view_pop(c, dsnap);
         cg_self_unbind(sv_dsb);
         buf_drain_to(&bb, g_pre);
       }
@@ -910,10 +910,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_block_param_name = g_block_owner_param_name;
         g_block_owner_param_name = g_yield_block_fallback_param_name;
       }
-      int *nsnap = ie_body_retype(c, nbody, -2 - id);
+      int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
       emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -936,7 +936,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_oint_expr(c, nbb[nbn - 1], nbt, &vb);
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(nbt), tr, vb.p ? vb.p : oint_nil(nbt)); free(vb.p);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -953,7 +953,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nres_h) buf_printf(g_pre, " _t%d = %s; SP_GC_ROOT(_t%d);\n", tr, vb.p ? vb.p : "NULL", tr);
         else buf_printf(g_pre, " _t%d = %s;\n", tr, vb.p ? vb.p : "0");
         free(vb.p);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -963,7 +963,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       else {
         Buf vb = expr_buf(c, nbb[nbn - 1]);
-        ie_body_restore(c, nsnap);
+        view_pop(c, nsnap);
         g_cg.yield = sv_nyield;
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
@@ -1952,15 +1952,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (then_bn >= 1) {
         Scope *tsc = bp0 ? comp_scope_of(c, blk) : NULL;
         LocalVar *tlv0 = (tsc && bp0) ? scope_local(tsc, bp0) : NULL;
-        TyKind tsaved0 = tlv0 ? tlv0->type : TY_UNKNOWN;
         Repr tlvr = tlv0 ? repr_of_slot(c, tlv0) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
         int recv_h = (rtype == TY_STRING);
         int use_shadow_th = tlv0 && (tlvr.as_ty != rtype || tlvr.handle != recv_h) && rtype != TY_UNKNOWN;
-        /* Pin block param type early so body_ty is computed with correct cache */
-        if (use_shadow_th && tlv0) {
-          lv_set_storage_type(tlv0, rtype);
-          arm_body_infer(c, ARM_SITE_THEN, blk, rtype, then_bb, then_bn);
-        }
+        int then_view = use_shadow_th ? view_push_iteration(c, blk, rtype, -1) : -1;
         /* the tail's type as the arm typed it (the fact just applied), or
            as the analysis settled it */
         TyKind body_ty = repr_as_ty(c, then_bb[then_bn - 1]);
@@ -1991,7 +1986,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         g_indent = save_ind;
         emit_indent(g_pre, bodyIndent); buf_printf(g_pre, "_t%d = %s;\n", tres, vb.p ? vb.p : "0"); free(vb.p);
         if (use_shadow_th) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-        if (use_shadow_th && tlv0) lv_set_storage_type(tlv0, tsaved0);
+        if (then_view >= 0) view_pop(c, then_view);
         buf_printf(b, "_t%d", tres);
         return 1;
       }

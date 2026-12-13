@@ -7,6 +7,7 @@
 #include "value_pos.h"
 #include "ffi_spec.h"
 #include "ast_build.h"
+#include "implied_calls.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -709,6 +710,8 @@ unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is 
 int infer_memo_usable(void);                       /* ... and whether it is in use */
 unsigned an_infer_tree_gen(void);                  /* the open top-level inference tree's generation, 0 outside one */
 TyKind an_builtin_answer(Compiler *c, int id);
+void an_prepare_builtin_entries(Compiler *c);
+void an_builtin_arm_facts(Compiler *c);
 /* the kind of a value of class self_cls: a reopened builtin's own (Time -> TY_TIME),
    else the object */
 TyKind infer_builtin_self(Compiler *c, int self_cls);
@@ -894,6 +897,7 @@ void infer_bigint_loop_locals(Compiler *c);
    none of whose operands is); see analyze.h g_no_bigint. */
 void refuse_bigint_values(Compiler *c);
 void block_sites_index(Compiler *c);
+int block_forward_sites(int si, const int **sites);
 int block_sites(Compiler *c, int si, const int **sites);
 int block_site_args(Compiler *c, int si, int site, int call);
 int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
@@ -1406,6 +1410,8 @@ int sd_hold_call_all(Compiler *c, int id, int **pre);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
+int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
+int disp_rescue_no_method(Compiler *c, int body, int answer);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
 int disp_self_call(NodeTable *nt, const char *callee, int ar, int blk);
 int disp_string_reader_def(NodeTable *nt, int like, const char *name, int arity, int *call);
@@ -1788,4 +1794,27 @@ void sce_text_names_fail(int stmt);
 int dmc_local_kind(NodeKind k);
 int cb_program_defines(const NodeTable *nt, const char *nm, const char *cname);
 extern int sce_names_only;
+/* shared by analyze.c and analyze_capture.c (proc capture detection); the
+   (key, scope) -> node list index is analyze.c's (mp_add) */
+typedef struct MpEnt { const char *key; int sc; int *ids; int n, cap; struct MpEnt *next; } MpEnt;
+typedef struct { MpEnt **tab; int nb; } MpIx;
+int aname_has(ANameSet *s, const char *nm);
+void a_mark_subtree(Compiler *c, int id, char *inproc);
+int a_call_lifts_block(Compiler *c, int id);
+int a_block_forwarded_to_proc(Compiler *c, int id);
+int a_scope_returns_a_yield(Compiler *c, int mi);
+void detect_bigint_loop_vars(Compiler *c);
+void propagate_bigint_cascade(Compiler *c);
+int cmp_int_asc(const void *a, const void *b);
+int an_alias_first(Compiler *c, const char *nm);
+int an_call_target_any(Compiler *c, int u, int (*pred)(Compiler *, int));
+void mp_add(MpIx *ix, const char *k, int sc, int id);
+const int *mp_get(const MpIx *ix, const char *k, int sc, int *n);
+void mp_free(MpIx *ix);
+/* shared by analyze.c and analyze_ie.c (the instance_eval self map) */
+int ie_nonobj_node(Compiler *c, int node);
+int ie_recv_mark(Compiler *c, int id, TyKind rt);
+void proc_binding_selves(Compiler *c);
+void mark_ie_rebindable_literals(Compiler *c);
+int register_ie_block_ivars(Compiler *c);
 #endif

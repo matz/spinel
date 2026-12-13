@@ -259,6 +259,7 @@ int is_substitution(const char *n); /* gsub sub */
 int is_substitution_bang(const char *n); /* gsub! sub! */
 int is_str_reassign_mutator(const char *n); /* prepend << concat replace delete_prefix! delete_suffix! */
 int is_element_at_alias(const char *n); /* [] at */
+int is_uniq_family(const char *n); /* uniq uniq! */
 int is_map_bang_alias(const char *n); /* collect! map! */
 int is_each_or_pair(const char *n); /* each each_pair */
 int is_proc_constructor(const char *n); /* lambda proc */
@@ -619,6 +620,7 @@ int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on In
 int builtin_numeric_arity(const char *name, int *out);
 
 int is_gated_exception_accessor(const char *n); /* accessors owned by specific exception classes */
+int is_enc_error_reader(const char *n);         /* the readers of the Encoding conversion errors */
 const char *const *gated_exception_accessor_owners(const char *n); /* the builtin classes that define it, NULL-terminated; NULL when n is not gated */
 int is_symbol_exception_accessor(const char *n); /* exception accessors that can return a Symbol */
 

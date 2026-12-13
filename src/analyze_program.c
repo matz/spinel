@@ -478,12 +478,11 @@ static void prog_reach(const Compiler *c, unsigned char *seen, unsigned char *li
   live[0] = 1;
   prog_reach_push(nt, seen, stack, &top, nt_root(nt, 0), 0);
   while (top > 0) {
-    int id = stack[--top], dead = seen[id] == 2, nauto = 0;
-    const AutoloadRegistration *a = dead && !open ? NULL : comp_autoloads(c, id, &nauto);
-    if ((!dead || open) && (nt_kind(nt, id) == NK_LoadNode || nauto)) {
-      int nc = nauto ? nauto : prog_load_ncand(nt, id);
-      for (int k = nauto ? 0 : -1; k < nc; k++) {   /* its file, and a closed set's */
-        int t = nauto ? a[k].file : k < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, k);
+    int id = stack[--top], dead = seen[id] == 2;
+    if ((!dead || open) && nt_kind(nt, id) == NK_LoadNode) {
+      int nc = prog_load_ncand(nt, id);
+      for (int k = -1; k < nc; k++) {   /* its file, and a closed set's */
+        int t = k < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, k);
         if (t > 0 && t < n && !live[t]) {
           live[t] = 1;
           prog_reach_push(nt, seen, stack, &top, nt_root(nt, t), 0);
@@ -509,10 +508,6 @@ static void prog_tops_scan(Compiler *c, unsigned char *has, const unsigned char 
   const NodeTable *nt = c->nt;
   int n = nt_nroots(nt);
   for (int i = 0; i < n; i++) has[i] = i > 0 && !prog_defines_only(c, i);
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (seen[a->node] && a->file > 0 && a->file < n) has[a->file] = 1;
-  }
   const int *parent = comp_parent_map(c);
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     int f = (int)nt_int(nt, id, "target_file", -1);
@@ -653,13 +648,10 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
 }
 
-/* A registration runs where its ordinary call stands, including in a body
-   whose bare calls otherwise default to declarations. */
+/* Does a bare call that is a statement of class ci's body run where it
+   stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   const NodeTable *nt = c->nt;
-  int n;
-  comp_autoloads(c, id, &n);
-  if (n) return 1;
   const char *cn = nt_str(nt, id, "name");
   int is_user = cn && call_target(c, id, -1, cn, CT_TOP, NULL) >= 0;
   /* a class_eval family call given a `&blk` runs it: not the reopen a
@@ -700,9 +692,7 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
 
 /* The same for a singleton-class body, which runs only the output calls. */
 int prog_sclass_call_executable(Compiler *c, int id) {
-  int n;
-  comp_autoloads(c, id, &n);
-  return n || is_stmt_output_name(nt_str(c->nt, id, "name"));
+  return is_stmt_output_name(nt_str(c->nt, id, "name"));
 }
 
 /* Is the load of an autoload in a singleton class body that no emitter
@@ -720,79 +710,6 @@ static int prog_autoload_load_dropped(Compiler *c, int id) {
   return 0;
 }
 
-/* A registration must survive every body/statement filter on its recorded
-   path. Method bodies run separately; their declaration's operands do not. */
-static int prog_registration_dropped(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int n; const int *up = elab_node_parents(c, &n);
-  for (int ch = id, p = id >= 0 && id < n ? up[id] : -1; p >= 0; ch = p, p = up[p]) {
-    NodeKind k = nt_kind(nt, p), ck = nt_kind(nt, ch);
-    if ((nt_is_module_body_kind(k)) &&
-        ch == nt_ref(nt, p, "body") && ck != NK_StatementsNode) return 1;
-    if (k == NK_SingletonClassNode) {
-      int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
-      if (xk != NK_SelfNode && !((nt_is_const_ref_kind(xk)) &&
-          const_node_class_index(c, x) >= 0)) return 1;
-    }
-    if (k == NK_AliasMethodNode || k == NK_UndefNode ||
-        (k == NK_DefNode && ch == nt_ref(nt, p, "receiver"))) return 1;
-    if (k == NK_CallNode) {
-      const char *name = nt_str(nt, p, "name");
-      if (nt_ref(nt, p, "receiver") < 0 && (is_mixin_call(name) || visibility_of_name(name) ||
-          is_attr_decl_reader(name) || is_attr_decl_writer(name) || is_const_visibility_name(name))) return 1;
-      if (ch != nt_ref(nt, p, "block") && (is_define_method_name(name) || is_define_singleton_method_name(name))) return 1;
-      if (class_eval_reopen_class(c, p, c->node_cbody[p]) >= 0) return 1;
-      int rv = nt_ref(nt, p, "receiver"), block = nt_ref(nt, p, "block");
-      if (is_record_class_builder(nt_str(nt, rv, "name"), name) && block >= 0 &&
-          nt_kind(nt, nt_ref(nt, block, "body")) == NK_BeginNode) return 1;
-    }
-    int owner = up[p]; NodeKind ok = nt_kind(nt, owner);
-    if (k != NK_StatementsNode || p != nt_ref(nt, owner, "body") ||
-        (!nt_is_module_body_kind(ok))) continue;
-    if (ok == NK_SingletonClassNode && (ck == NK_InstanceVariableWriteNode || ck == NK_InstanceVariableOrWriteNode ||
-        ck == NK_InstanceVariableAndWriteNode || ck == NK_InstanceVariableOperatorWriteNode)) return 1;
-    if (ck == NK_CallNode && ch != id && nt_ref(nt, ch, "receiver") < 0 &&
-        !(ok == NK_SingletonClassNode ? prog_sclass_call_executable(c, ch) : prog_stmt_call_executable(c, ch, c->node_cbody[ch]))) return 1;
-  }
-  return 0;
-}
-
-/* Is a receiverless mixin call a plain statement of a class, module or
-   singleton-class body, possibly inside a begin? Anywhere else (the top level,
-   a modifier `if`, a block) the emitters do not run it as a declaration. */
-static int prog_mixin_plain_stmt(Compiler *c, int id) {
-  int n; const int *up = elab_node_parents(c, &n);
-  for (int p = id >= 0 && id < n ? up[id] : -1; p >= 0; p = up[p]) {
-    NodeKind k = nt_kind(c->nt, p);
-    if (nt_is_module_body_kind(k)) return 1;
-    if (k != NK_StatementsNode && k != NK_BeginNode) return 0;
-  }
-  return 0;
-}
-
-/* Does another registration, of another constant, name registration a's
-   file? */
-static int prog_autoload_file_shared(const Compiler *c, const AutoloadRegistration *a) {
-  for (int i = 0; i < c->nautoloads; i++)
-    if (c->autoloads[i].file == a->file && c->autoloads[i].slot != a->slot) return 1;
-  return 0;
-}
-
-/* Is some parent segment of constant path `cp` (`Outer::Box`) a constant an
-   autoload defines? CRuby runs the file at the definition, before the class
-   opens; the scope walk registers the class there, without the scope the
-   file makes. */
-static int prog_path_scope_autoloaded(Compiler *c, int cp) {
-  NodeKind ck = cp >= 0 ? nt_kind(c->nt, cp) : NK_NONE;
-  for (int p = ck == NK_ConstantPathNode || ck == NK_ConstantPathTargetNode ? nt_ref(c->nt, cp, "parent") : -1; p >= 0;
-       p = nt_kind(c->nt, p) == NK_ConstantPathNode ? nt_ref(c->nt, p, "parent") : -1)
-    if (elab_autoload_read(c, p)) return 1;
-  return 0;
-}
-
-static int prog_header_scope_autoloaded(Compiler *c, int id) {
-  return prog_path_scope_autoloaded(c, class_def_path(c->nt, id));
-}
 
 /* A literal block of the zero-argument builtin lambda constructor. */
 static int prog_lambda_block(Compiler *c, const int *parent, int b) {
@@ -820,8 +737,7 @@ static void prog_refuse_block_return(Compiler *c, int id) {
    once the load sites are known, ahead of the desugaring:
      - a require of the program's own entry file, which CRuby runs again as
        a new file since `$0` is not a loaded feature;
-     - an autoload: its file loads at the constant's first reference
-       (part 4);
+     - an autoload call the parse did not make a load;
      - in a required file, an END block, registered when its statement
        runs; and a non-lambda `return` in a block at its top level, which
        ends the file's load from wherever the block runs. */
@@ -835,21 +751,6 @@ void prog_refuse_loads(Compiler *c) {
       unsupported_feature(c, id, "load model: an autoload call that may run a method of the program named autoload or the builtin one");
     if (au_refuse == 2)
       unsupported_feature(c, id, "load model: an autoload call through the program's own autoload, which calls super, names no path the compiler reads");
-    if (c->nautoloads && (is_const_query_name(name) || is_constants_list_name(name) || is_autoload_query_name(name)))
-      unsupported_feature(c, id, "load model: constant-table query with autoload registrations, for now");
-    /* a receiverless include of an autoloaded module that is not a plain
-       statement of a class body (the top level, a modifier `if`, a block, a
-       `send`): the declaration does not take effect there, or the module's
-       methods reach the record only after the file runs */
-    int margc = 0;
-    const int *mav = c->nautoloads && nt_ref(nt, id, "receiver") < 0 ? call_args(nt, id, &margc) : NULL;
-    int msent = 0;
-    const char *sent = mav ? call_sent_name(nt, id, &msent) : NULL;
-    int msend = mav && margc > msent && is_send_family(name) && sent && is_mixin_call(sent);
-    if (!msend && !(mav && is_mixin_call(name) && !prog_mixin_plain_stmt(c, id))) mav = NULL;
-    for (int j = msend ? msent : 0; mav && j < margc; j++)
-      if (elab_autoload_read(c, mav[j]))
-        unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
     if (!is_autoload_name(name)) continue;
     if (nt_int(nt, id, "autoload_own", 0)) continue;   /* (the parse found the program's own method, which runs as any call) */
     int rv = nt_ref(nt, id, "receiver");
@@ -867,23 +768,8 @@ void prog_refuse_loads(Compiler *c) {
     if (rk != NK_SelfNode && elab_value_not_module(c, rv)) continue;
     if (shadow == ELAB_UNKNOWN || (rk != NK_SelfNode && rk != NK_ConstantReadNode && rk != NK_ConstantPathNode))
       unsupported_feature(c, id, "load model: unresolved autoload owner");
-    int n; const AutoloadRegistration *a = comp_autoloads(c, id, &n);
-    if (!n) unsupported_feature(c, id, "load model: unresolved autoload registration");
-    /* These body emitters do not dispatch an implicit rescue/ensure body.
-       Any other dropped ancestor has the same effect on the registration. */
-    if (prog_registration_dropped(c, id))
-      unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
-    for (int j = 0; j < n; j++) {
-      if (elab_point_from(c, id).region > 0 && c->node_cbody[id] >= 0)
-        unsupported_feature(c, id, "load model: autoload registration in a deferred class or module body, for now");
-      if (!a[j].slot) unsupported_feature(c, id, "load model: unresolved autoload owner");
-      if (!a[j].file) unsupported_feature(c, id, "the load model does not load the program's own entry file again, for now");
-      /* after another registration's autoload ran the file, CRuby still
-         answers defined? of this one "constant" until its own runs; the
-         runtime keeps the file's state, not each registration's */
-      if (a[j].file > 0 && prog_autoload_file_shared(c, &a[j]) && !elab_autoload_file_defines(c, a[j].slot, a[j].file))
-        unsupported_feature(c, id, "load model: autoload registrations sharing a file that does not define each one's constant, for now");
-    }
+    /* (no registration is left to take: the parse made each one it could read a load) */
+    unsupported_feature(c, id, "load model: unresolved autoload registration");
   }
   /* An autoload's load stands where the call stood: in a singleton class
      body whose emitter runs no statement of its own, it would not run. */
@@ -892,27 +778,6 @@ void prog_refuse_loads(Compiler *c) {
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, auk[ki], id)
     if (nt_int(nt, id, "autoload", 0) && prog_autoload_load_dropped(c, id))
       unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one with a rescue or ensure clause, or of a value that is no class of the program)");
-  if (c->nautoloads) {
-    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id)
-      if (elab_autoload_scope_open(c, id))
-        unsupported_feature(c, id, "the load model loads an autoload's file at its constant's first reference only later, for now");
-    int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id)
-      if ((class_def_is_class(nt, id) || class_def_is_module(nt, id)) && prog_header_scope_autoloaded(c, id))
-        unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      const char *nm = nt_str(nt, id, "name");
-      int sent_args = 0;
-      const char *sent = nm && is_send_family(nm) ? call_sent_name(nt, id, &sent_args) : NULL;
-      if (sent) nm = sent;
-      if (!nm || !is_mixin_call(nm)) continue;
-      int rv = nt_ref(nt, id, "receiver");
-      if (rv >= 0 && nt_kind(nt, rv) == NK_CallNode && is_singleton_class_name(nt_str(nt, rv, "name")))
-        rv = nt_ref(nt, rv, "receiver");
-      if (rv >= 0 && nt_kind(nt, rv) == NK_ConstantPathNode && prog_path_scope_autoloaded(c, rv))
-        unsupported_feature(c, id, "load model: a class header whose scope an autoload defines, for now");
-    }
-  }
   const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, kinds[ki], id) {
@@ -1793,7 +1658,7 @@ typedef struct {
   int n, built, nopen;
   int *in_off;
   ProgLoadEdge *in_edges, *open_edges;
-  unsigned char *has_auto, *memo_state, *memo_h;
+  unsigned char *memo_state, *memo_h;
   int *memo_val;
 } ProgEarliestCtx;
 
@@ -1802,14 +1667,9 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
   int n = ec->n, nopen = 0;
   ec->built = 1;
   ec->in_off = sp_xcalloc((size_t)n + 1, sizeof(int));
-  ec->has_auto = sp_xcalloc((size_t)n, 1);
   ec->memo_state = sp_xcalloc((size_t)n, 1);
   ec->memo_h = sp_xcalloc((size_t)n, 1);
   ec->memo_val = sp_xcalloc((size_t)n, sizeof(int));
-  for (int k = 0; k < c->nautoloads; k++) {
-    int f = c->autoloads[k].file;
-    if (f > 0 && f < n && seen[c->autoloads[k].node]) ec->has_auto[f] = 1;
-  }
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (!seen[id]) continue;
     if (prog_load_open(nt, id)) { nopen++; continue; }
@@ -1842,7 +1702,7 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
 
 static void prog_earliest_free(ProgEarliestCtx *ec) {
   free(ec->in_off); free(ec->in_edges); free(ec->open_edges);
-  free(ec->has_auto); free(ec->memo_state); free(ec->memo_h); free(ec->memo_val);
+  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val);
 }
 
 /* The earliest position in the order (pos) at which file f's top level can
@@ -1857,7 +1717,6 @@ static int prog_file_earliest(ProgEarliestCtx *ec, const int *pos, int f, int de
   enum { DEPTH = 32 };
   if (f <= 0 || f >= ec->n) { *out_clean = 1; *out_h = 0; return -1; }
   if (depth >= DEPTH) { *out_clean = 0; *out_h = 0; return -1; }
-  if (ec->has_auto[f]) { *out_clean = 1; *out_h = 0; return -1; }
   if (ec->memo_state[f] == 2 && depth + ec->memo_h[f] < DEPTH) {
     *out_clean = 1; *out_h = ec->memo_h[f];
     return ec->memo_val[f];
@@ -2231,10 +2090,6 @@ void prog_settle_files(Compiler *c) {
     int st = prog_root_stmts(c, f), m = 0;
     const int *v = st >= 0 && live[f] ? nt_arr(nt, st, "body", &m) : NULL;
     for (int k = 0; k < m; k++) { q.stmt = v[k]; elab_load_sites(c, v[k], prog_site_note, &q); }
-  }
-  for (int k = 0; k < c->nautoloads; k++) {
-    const AutoloadRegistration *a = &c->autoloads[k];
-    if (seen[a->node] && a->file > 0 && a->file < n) { nsite[a->file]++; ok[a->file] = 0; spoil[a->file] = 1; }
   }
   /* (an open require, one whose path only the run knows, may run a file first: asked of each file as it is
      placed, prog_open_may_run_first, where the file's own statements, and those of the files it loads, cannot) */

@@ -10131,36 +10131,18 @@ static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf
 static int spread_pattern_pred(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
 }
-/* Kernel's functions that take any count of arguments past some (puts, print, p) */
-static int kernel_fn_any_count(const char *name) {
-  int lo = 0, hi = 0;
-  return (builtin_kernel_fn_span(name, 0, &lo, &hi) || builtin_name_arity_span(name, 0, &lo, &hi)) && hi < 0;
-}
 /* The bare Kernel function `name` given the list in temp `lt` as its splat, its answer boxed into `_t<tr>`: a
    dispatch's default (emit_poly_builtin_default_spread). An instance of a class in lack[0..nlack) raises
    NoMethodError, as the default did. With `io`, a receiver `_t<tv>` that is an IO takes IO's puts or print of each
    element instead. 0 where the function's emission refuses. */
-static int emit_kernel_fn_whole_splat(Compiler *c, int id, const char *name, int io, int tv, int lt, int tr,
+static int emit_kernel_fn_whole_splat(Compiler *c, int kc, const char *name, int io, int tv, int lt, int tr,
                                       int label, const int *lack, int nlack, Buf *b) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int lv = nt_new_node(nt, "LocalVariableReadNode");
-  int sp = nt_new_node(nt, "SplatNode");
-  int an = nt_new_node(nt, "ArgumentsNode");
-  int kc = nt_new_node(nt, "CallNode");
-  if (lv < 0 || sp < 0 || an < 0 || kc < 0) return 0;
-  nt_node_set_str(nt, lv, "name", "__spinel_splat_list");
-  nt_node_set_ref(nt, sp, "expression", lv);
-  nt_node_set_arr(nt, an, "arguments", &sp, 1);
-  nt_node_set_ref(nt, kc, "receiver", -1);
-  nt_node_set_str(nt, kc, "name", name);
-  nt_node_set_ref(nt, kc, "arguments", an);
-  nt_node_set_int(nt, kc, "kernel_recv", 1);
-  nt_node_set_int(nt, kc, "line", nt_int(nt, id, "line", 0));
-  nt_mark_builtin_call(nt, kc);
-  comp_grow_node_arrays(c);
-  comp_set_ntype(c, lv, TY_POLY_ARRAY);
-  comp_set_ntype(c, sp, TY_POLY_ARRAY);
-  comp_set_ntype(c, kc, TY_POLY);
+  const NodeTable *nt = c->nt;
+  if (!sp_streq(nt_str(nt, kc, "name"), name)) return 0;
+  int argc;
+  const int *args = nt_call_args(nt, kc, &argc);
+  if (argc != 1) return 0;
+  int lv = nt_ref(nt, args[0], "expression");
   int slot = view_bind(lv, "_t%d", lt);
   Buf one; memset(&one, 0, sizeof one);
   Buf *sv_pre = g_pre, pre; memset(&pre, 0, sizeof pre);
@@ -10217,16 +10199,15 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
      than the arms per count: the bare function given the whole list, Kernel's on every receiver but an IO, which
      takes IO's own puts or print. It raised NoMethodError for the receivers that do not define it, where CRuby's
      send runs Kernel's) */
-  if (!uni && !kfn && argc == 1 && ret == TY_POLY && tr >= 0 && !nt_str(nt, id, "vis_enforce") &&
-      nt_str(nt, id, "send_blind") && kernel_private_method(name) && kernel_fn_any_count(name) &&
-      (nt_ref(nt, id, "block") < 0 || builtin_read_ignores_block(name))) {
+  int kc = (int)nt_int(nt, id, "kernel_spread", 0) - 1;
+  if (!uni && !kfn && argc == 1 && ret == TY_POLY && tr >= 0 && kc >= 0) {
     const char *own[8];
     int no = builtin_recv_owner_classes(name, own, 8);
     int io = no == 1 && sp_streq(own[0], "IO") && (sp_streq(name, "puts") || sp_streq(name, "print"));
     /* (an instance of a class without Kernel's function, a blank slate or one that undefines it, raises as the
        default did: the test ahead of the arm) */
     int lack[16], nl = cplan_kernel_lacking_classes(c, recv, name, lack, 16);
-    if (nl >= 0 && (no == 0 || io) && emit_kernel_fn_whole_splat(c, id, name, io, tv, atmp[0], tr, label, lack, nl, b))
+    if (nl >= 0 && (no == 0 || io) && emit_kernel_fn_whole_splat(c, kc, name, io, tv, atmp[0], tr, label, lack, nl, b))
       return 1;
   }
   if (!uni && ((ret != TY_POLY && ret != TY_POLY_ARRAY) || poly_splat_keyed(name) ||

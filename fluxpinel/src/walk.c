@@ -2193,8 +2193,56 @@ static __attribute__((unused)) int fx_fill_keywords(const pm_def_node_t *d) {
   return p->keywords.size > 0 || (p->keyword_rest && PM_NODE_TYPE_P(p->keyword_rest, PM_KEYWORD_REST_PARAMETER_NODE));
 }
 
+/* Whether the node names state of the top level that the kernel keeps in
+   C variables of its own, so the walker has another copy of it: an
+   instance variable of main, or a global variable. A read of a global
+   that the walker takes from the runtime ($stdout, $0) is no such node. */
+static bool fx_fill_state_visit(const pm_node_t *n, void *data) {
+  static const char *const shared[] = { "$stdout", "$stderr", "$stdin", "$/", "$?", "$$", "$0", "$PROGRAM_NAME",
+                                        "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"" };
+  switch (PM_NODE_TYPE(n)) {
+  case PM_GLOBAL_VARIABLE_READ_NODE: {
+    const char *name = sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name));
+    for (size_t i = 0; i < sizeof shared / sizeof shared[0]; i++)
+      if (!strcmp(name, shared[i])) return true;
+    *(int *)data = 1;
+    return false;
+  }
+  case PM_GLOBAL_VARIABLE_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_OR_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_AND_WRITE_NODE:
+  case PM_GLOBAL_VARIABLE_TARGET_NODE:
+  case PM_INSTANCE_VARIABLE_READ_NODE:
+  case PM_INSTANCE_VARIABLE_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_OPERATOR_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_OR_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_AND_WRITE_NODE:
+  case PM_INSTANCE_VARIABLE_TARGET_NODE:
+    *(int *)data = 1;
+    return false;
+  default:
+    return true;
+  }
+}
+
+/* Whether fill mode defines a def of the top level of a file of the
+   kernel. The kernel has the method as a C function with no row in a
+   table, so the walker calls a copy of its own, a private method of
+   Object. A method that names state of the top level stays undefined:
+   its copy would read another value than the native method does. The
+   list has such a method with the kind 'g'. */
+static int fx_fill_wants_top(const pm_def_node_t *d) {
+  int state = 0;
+  if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_fill_state_visit, &state);
+  if (d->body) pm_visit_node(d->body, fx_fill_state_visit, &state);
+  fx_fill_note(L.object, d, state ? 'g' : 'i');
+  return !state;
+}
+
 /* Whether fill mode defines the def: a method of a class of the kernel
-   that the table does not have. It notes the method for the list. */
+   that the table does not have, or a method of the top level. It notes
+   the method for the list. */
 static int fx_fill_wants(FxFrame *f, const pm_def_node_t *d) {
   FxClass *k;
   int single;
@@ -2206,6 +2254,8 @@ static int fx_fill_wants(FxFrame *f, const pm_def_node_t *d) {
     k = f->definee ? f->definee : f->cref;
     single = f->singleton_defs == 1;
   }
+  /* fill mode enters no body of Object, so the frame is the top level */
+  if (k == L.object && !d->receiver) return fx_fill_wants_top(d);
   if (!k || !fx_kernel_cls(k->cls_id)) return 0;
   sp_sym name = fx_sym(d->name);
   /* A method with a keyword parameter has no row, or a row that takes

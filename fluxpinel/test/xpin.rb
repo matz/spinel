@@ -138,9 +138,10 @@ def section_aot(checks, root, prefix, sources)
   checks << ["keywords: a native method takes the keywords of the interpreter",
              st.success? && out == "nil\n0\n\"b\"\n\"<x>\"\nunknown keyword: :nope\n", out + err]
   # the fill: the interpreter of the binary runs the methods that the
-  # table of the kernel does not have, which are the private ones
+  # table of the kernel does not have, which are the private ones and
+  # those of the top level
   checks << ["fill: xpin build tells the count",
-             build_err.include?("xpin: 2 methods of the native part run in the interpreter (xpin check lists them)\n"), build_err]
+             build_err.include?("xpin: 3 methods of the native part run in the interpreter (xpin check lists them)\n"), build_err]
   probe = 'p Tally.instance_method(:words).source_location&.last, Tally.instance_method(:total).source_location'
   out, err, st = run(built, "-e", probe, dir: dir)
   checks << ["fill: a private method is Ruby in the binary", st.success? && out == "67\nnil\n", out + err]
@@ -148,9 +149,13 @@ def section_aot(checks, root, prefix, sources)
   out, err, st = run(built, "-e", relabel, dir: dir)
   checks << ["fill: a write of an instance variable raises",
              st.success? && out == "the interpreter does not write @name of a native Tally\n\"a\"\n", out + err]
+  top = 'p tally_of(%w[a b a]).count("a"), Object.private_method_defined?(:tally_of), method(:tally_of).source_location&.last'
+  out, err, st = run(built, "-e", top, dir: dir)
+  checks << ["fill: a method of the top level is Ruby in the binary", st.success? && out == "2\ntrue\n89\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
-  list = "2 methods of the native part run in the interpreter:\n  Tally#words (lib/tally.rb:67)\n" \
-         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises NotImplementedError\n"
+  list = "3 methods of the native part run in the interpreter:\n  Tally#words (lib/tally.rb:67)\n" \
+         "  Tally#relabel (lib/tally.rb:71): it writes an instance variable, so a call raises NotImplementedError\n" \
+         "  Object#tally_of (lib/tally.rb:89)\n"
   checks << ["fill: xpin check lists the methods", st.success? && out.include?(list), out + err]
   record = File.read(File.join(dir, "build/xpin/built"))
   checks << ["aot: the record names the source files",

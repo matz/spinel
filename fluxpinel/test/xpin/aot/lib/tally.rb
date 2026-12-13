@@ -83,3 +83,7 @@ class Label
     "<#{@text}>"
   end
 end
+
+# A method of the top level of the native part. No table of the kernel
+# names it: the interpreter of the binary runs it from this source.
+def tally_of(words) = Tally.of("top", words)

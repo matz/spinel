@@ -112,6 +112,11 @@ from the same `spin.toml`. The result is a binary of spinel alone.
   `xpin build` prints the count of such methods, and `xpin check` lists
   them. There is one limit. Such a method cannot write an instance
   variable.
+- **A method of the top level is one of the interpreter too.** spinel
+  does not export such a method, so the interpreter runs its own copy
+  from the source. It has no copy of a method that names a global
+  variable or an instance variable of the top level, and `xpin check`
+  lists such a method.
 - **`xpin check` shows the next step.** It prints the step of the project,
   the files of the native part, each line that spinel cannot compile, and
   the count of the parameters and returns that have no type.

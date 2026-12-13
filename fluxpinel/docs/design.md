@@ -1238,7 +1238,8 @@ stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
 
 The interpreter of a binary calls a method of a native class through the
 table of `--ext-class` (section 3.6). The table does not serve each
-method: a private method has no row.
+method: a private method has no row. A method of the top level has no
+row either, as the table has the methods of the classes only.
 
 A binary of `xpin build` fills these in. Its interpreter defines each
 such method from the source, and runs it on the native object.
@@ -1267,6 +1268,18 @@ such method from the source, and runs it on the native object.
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
+- **A method of the top level.** A `def` at the top level of a file of
+  the kernel is a C function of the kernel. Fill mode defines it as a
+  private method of Object, as CRuby does.
+  - The interpreter calls its own copy. Native code calls the native
+    copy.
+  - The kernel keeps a global variable and an instance variable of the
+    top level in C variables. The interpreter has another copy of each.
+    Fill mode thus leaves a method that names one, and a call of it in
+    the interpreter raises `NoMethodError`.
+  - A read of a special global that has its value from the runtime
+    (section 3.3.4), such as `$stdout`, is no such name.
+  - The list has a method that fill mode leaves, with a note.
 - **The files at run time.** The fill reads the source files, so they
   must be there when the binary runs. A file that is not there is left
   out, and a call of its methods raises `NoMethodError`.
@@ -1530,9 +1543,9 @@ spinel refuses. spinel compiles the rest of the program. With no
   - A backtrace names a copy that is not the main file by its path in
     the directory of the build. spinel has no option that gives a file
     another name.
-  - The interpreter does not see a method that the program defines at
-    its top level. The fill takes the methods of the classes of the
-    kernel only.
+  - The interpreter runs its own copy of a method of the top level. It
+    has no copy of a method that names a global variable or an instance
+    variable of the top level (section 3.3.19).
   - The limits of the boundary apply to the code that the interpreter
     runs (sections 3.6.3 and 3.6.6).
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
@@ -1947,8 +1960,9 @@ same program runs there for the answer of a test.
 
 ### 3.6.6 Limits of the exports
 
-- A private method has no row in the table. A binary of `xpin build`
-  fills such a method in from its source (section 3.3.19).
+- A private method has no row in the table, and a method of the top
+  level has none either. A binary of `xpin build` fills such a method in
+  from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
   the classes in that case (`KERNEL_EXT_CLASS`).

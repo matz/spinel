@@ -194,16 +194,17 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
      method -- so a program printed "112113" where CRuby prints "pq" and nothing
      in it had changed (#4425). Decided at run time on the tag, because that is
      where the answer is: the typed arm above is the same rule with the tag
-     known at compile time. */
+     known at compile time. A boxed Bignum is never a character (one that
+     fits the word is boxed as an Integer), its RangeError as above. */
   if (repr_as_ty(c, arg) == TY_POLY) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
     if (rtext)
-      buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str_in(%s, _t%d.v.i)"
-                    " : sp_poly_arg_str_chk(_t%d); })", ta, rtext, ta, ta);
+      buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str_in(%s, _t%d.v.i)", ta, rtext, ta);
     else
-      buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str(_t%d.v.i)"
-                    " : sp_poly_arg_str_chk(_t%d); })", ta, ta, ta);
+      buf_printf(b, "; _t%d.tag == SP_TAG_INT ? sp_int_codepoint_to_str(_t%d.v.i)", ta, ta);
+    buf_printf(b, " : _t%d.tag == SP_TAG_BIGINT ? (sp_raise_cls(\"RangeError\", \"bignum out of char range\"),"
+                  " (const char *)NULL) : sp_poly_arg_str_chk(_t%d); })", ta, ta);
     return;
   }
   emit_str_expr(c, arg, b);

@@ -17027,9 +17027,10 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     k = c->classes[cid].is_singleton_of - 1;
   }
-  /* (methods(false) and singleton_methods(false) are the singleton methods alone; public_methods(false) and
-     private_methods(false) add the class's own of their visibility) */
-  if ((sp_streq(name, "public_methods") || sp_streq(name, "private_methods")) && k >= 0) {
+  /* (methods(false) and singleton_methods(false) are the singleton methods alone; public_methods(false),
+     private_methods(false) and protected_methods(false) add the class's own of their visibility) */
+  if ((sp_streq(name, "public_methods") || sp_streq(name, "private_methods") || sp_streq(name, "protected_methods")) &&
+      k >= 0) {
     refl_at(r, id, k, CT_OWN);   /* (the class's own methods ask the plan at the call, as a chain's list does) */
     refl_own_instance_methods(c, k, pub, prot, priv, 0, r);
   }
@@ -17135,7 +17136,8 @@ static int emit_poly_default_object_list(Compiler *c, int id, const char *name, 
   int prot = 0, sg = 0;
   if (!object_method_list_form(name, &prot, &sg)) return 0;
   int all = an_object_methods_all_arg(c, -1, argc, argv);
-  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods");
+  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
+               sp_streq(name, "protected_methods");
   if (all < 0 || (all == 1 && helper)) return 0;
   int tv = ++g_tmp, ta = ++g_tmp;
   TyKind ct = repr_as_ty(c, id);
@@ -17251,11 +17253,11 @@ int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const
 typedef struct { ReflNames *r; int form; } ReflCoreNote;
 static void refl_core_note(void *ud, const char *m, int vis) {
   ReflCoreNote *n = ud;
-  refl_note_row(n->r, m, n->form == 2 ? vis == 4 : vis == 1 || (n->form == 1 && vis == 2));
+  refl_note_row(n->r, m, n->form == 2 ? vis == 4 : n->form == 3 ? vis == 2 : vis == 1 || (n->form == 1 && vis == 2));
 }
 static void refl_value_methods(Compiler *c, const char *cls, int form, ReflNames *r) {
   ReflCoreNote n = { r, form };
-  int prot = form == 1, priv = form == 2;
+  int pub = form < 2, prot = form == 1 || form == 3, priv = form == 2;
   mtab_build_enter(c);
   for (const char *p = core_class_ancestors(cls); p && *p;) {
     size_t l;
@@ -17264,7 +17266,7 @@ static void refl_value_methods(Compiler *c, const char *cls, int form, ReflNames
     snprintf(an, sizeof an, "%.*s", (int)l, p);
     int uk = comp_builtin_class_named(c, an);
     if (uk >= 0 && c->classes[uk].is_builtin_const && c->classes[uk].enclosing_class < 0)
-      refl_own_instance_methods(c, uk, !priv, prot, priv, 1, r);
+      refl_own_instance_methods(c, uk, pub, prot, priv, 1, r);
     if (priv && builtin_core_class_slot(an) == CORE_OBJECT) refl_note_top_defs(c, 0, 0, 1, r);
     core_own_methods_each(p, l, refl_core_note, &n);
     p = next;
@@ -17312,7 +17314,8 @@ void refl_core_instance_methods(Compiler *c, const char *cls, int vm, int inheri
 
 /* The builtin classes a value's #methods lists (an_value_methods_class),
    in the order sp_value_methods numbers them: class i's #public_methods is
-   3i, its #methods 3i+1 and its #private_methods 3i+2 (the list's form). */
+   4i, its #methods 4i+1, its #private_methods 4i+2 and its
+   #protected_methods 4i+3 (the list's form). */
 static const char *const value_methods_classes[] = {
   "NilClass", "TrueClass", "FalseClass", "Integer", "Float", "Symbol", "String", "Array", "Hash",
   "Range", "Regexp", "Rational", "Proc", "Time", "Object", NULL };
@@ -17321,14 +17324,14 @@ static const int value_methods_by_name_from = 6;
 
 /* The list of form `form` (value_methods_index) and back */
 static const char *value_methods_form_name(int form) {
-  return form == 2 ? "private_methods" : form ? "methods" : "public_methods";
+  return form == 3 ? "protected_methods" : form == 2 ? "private_methods" : form ? "methods" : "public_methods";
 }
 static int value_methods_form(const char *name) {
-  return sp_streq(name, "private_methods") ? 2 : sp_streq(name, "methods") ? 1 : 0;
+  return sp_streq(name, "protected_methods") ? 3 : sp_streq(name, "private_methods") ? 2 : sp_streq(name, "methods") ? 1 : 0;
 }
 static int value_methods_index(const char *cls, int form) {
   for (int i = 0; value_methods_classes[i]; i++)
-    if (sp_streq(value_methods_classes[i], cls)) return 3 * i + form;
+    if (sp_streq(value_methods_classes[i], cls)) return 4 * i + form;
   return -1;
 }
 
@@ -17356,8 +17359,8 @@ static void emit_refl_names_table(Compiler *c, int cid, const ReflNames *r, Buf 
   mtab_build_leave(c);
 }
 
-/* sp_value_methods(k): a fresh Array of the names of class k/3 of
-   value_methods_classes, the list of form k%3 (value_methods_index,
+/* sp_value_methods(k): a fresh Array of the names of class k/4 of
+   value_methods_classes, the list of form k%4 (value_methods_index,
    refl_value_methods), one static table per list. sp_value_methods_poly(v,
    form): the list of a boxed
    value's class -- an immediate's by its tag, an instance of one of the
@@ -17367,7 +17370,7 @@ static void emit_refl_names_table(Compiler *c, int cid, const ReflNames *r, Buf 
    finished program calls them (as pd_emit_used writes its helpers). */
 void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntexts, Buf *protos,
                                 Buf *defs) {
-  enum { NVM = 3 * (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) };
+  enum { NVM = 4 * (int)(sizeof value_methods_classes / sizeof value_methods_classes[0]) };
   unsigned char used[NVM] = {0};
   int poly = 0, any = 0;
   for (int t = 0; t < ntexts; t++) {
@@ -17388,13 +17391,13 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
               "  for (int i = 0; n && n[i]; i++) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n[i])));\n"
               "  return a;\n}\n");
   buf_puts(b, "static sp_PolyArray *sp_value_methods(int k) {\n  const char *const *n = NULL;\n  switch (k) {\n");
-  for (int form = 0; form < 3; form++) {
+  for (int form = 0; form < 4; form++) {
     for (int i = 0; value_methods_classes[i]; i++) {
-      if (!poly && !used[3 * i + form]) continue;
+      if (!poly && !used[4 * i + form]) continue;
       ReflNames r = {0};
       refl_value_methods(c, value_methods_classes[i], form, &r);
       int leaf = comp_builtin_class_named(c, value_methods_classes[i]);
-      buf_printf(b, "  case %d: { static const char *const t[] = { ", 3 * i + form);
+      buf_printf(b, "  case %d: { static const char *const t[] = { ", 4 * i + form);
       emit_refl_names_table(c, leaf, &r, b);
       buf_puts(b, "NULL }; n = t; break; }\n");
       refl_free(&r);
@@ -17404,14 +17407,14 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
   if (!poly) return;
   buf_puts(b, "static sp_PolyArray *sp_value_methods_poly(sp_RbVal v, int form) {\n  SP_GC_ROOT_RBVAL(v);\n"
               "  if (v.tag == SP_TAG_NIL) return sp_value_methods(form);\n"
-              "  if (v.tag == SP_TAG_BOOL) return sp_value_methods((v.v.b ? 3 : 6) + form);\n"
-              "  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_value_methods(9 + form);\n"
-              "  if (v.tag == SP_TAG_FLT) return sp_value_methods(12 + form);\n"
-              "  if (v.tag == SP_TAG_SYM) return sp_value_methods(15 + form);\n"
+              "  if (v.tag == SP_TAG_BOOL) return sp_value_methods((v.v.b ? 4 : 8) + form);\n"
+              "  if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_value_methods(12 + form);\n"
+              "  if (v.tag == SP_TAG_FLT) return sp_value_methods(16 + form);\n"
+              "  if (v.tag == SP_TAG_SYM) return sp_value_methods(20 + form);\n"
               "  if (sp_poly_is_user_obj(v)) {\n    const char *const *n = NULL;\n");
-  for (int form = 0; form < 3; form++) {
+  for (int form = 0; form < 4; form++) {
     const char *name = value_methods_form_name(form);
-    int pub = form != 2, prot = form == 1, priv = form == 2;
+    int pub = form < 2, prot = form == 1 || form == 3, priv = form == 2;
     buf_printf(b, "    if (form == %d) switch (v.cls_id) {\n", form);
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].instantiated || c->classes[k].is_singleton_of ||
@@ -17428,8 +17431,8 @@ void emit_value_methods_helpers(Compiler *c, const char *const *texts, int ntext
   buf_puts(b, "    if (n) return sp_value_methods_from_table(n);\n  } else {\n    const char *cn = sp_poly_class_name(v);\n");
   for (int i = value_methods_by_name_from; value_methods_classes[i]; i++)
     buf_printf(b, "    if (!strcmp(cn, \"%s\")) return sp_value_methods(%d + form);\n",
-               value_methods_classes[i], 3 * i);
-  buf_puts(b, "    if (!strcmp(cn, \"BasicObject\")) sp_raise_poly_nomethod(form == 2 ? \"private_methods\" : form ? \"methods\" : \"public_methods\", v);\n"
+               value_methods_classes[i], 4 * i);
+  buf_puts(b, "    if (!strcmp(cn, \"BasicObject\")) sp_raise_poly_nomethod(form == 3 ? \"protected_methods\" : form == 2 ? \"private_methods\" : form ? \"methods\" : \"public_methods\", v);\n"
               "  }\n  sp_raise_cls(\"NotImplementedError\", sp_sprintf(SPL(\"spinel: the methods of an instance of %s are not listed\"),"
               " sp_poly_class_name(v)));\n  return NULL;\n}\n");
 }
@@ -17457,7 +17460,8 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
-      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods")) &&
+      (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
+       sp_streq(name, "protected_methods")) &&
       an_object_methods_all_arg(c, -1, argc, argv) == 1) cls = "";
   if (!cls) return 0;
   int form = value_methods_form(name), prot = form == 1;

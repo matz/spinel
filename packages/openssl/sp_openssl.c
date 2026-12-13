@@ -1319,9 +1319,11 @@ const char *sp_ssl_cipher(sp_int h) {
   return sp_str_dup_external(ci ? SSL_CIPHER_get_name(ci) : "");
 }
 
-/* Send close_notify and release the slot. The fd is NOT closed: Ruby's IO
-   owns it and will close it itself, and closing it here would pull the
-   descriptor out from under a still-live IO object. */
+/* Send close_notify and release the slot. An unfinished handshake has no
+   session to close, and SSL_shutdown on one queues an error that the next
+   read on this thread would report as its own. The fd is NOT closed:
+   Ruby's IO owns it and will close it itself, and closing it here would
+   pull the descriptor out from under a still-live IO object. */
 sp_int sp_ssl_close(sp_int h) {
   sp_ssl_conn *c = sp_ssl_at(h);
   if (!c) return -1;
@@ -1329,10 +1331,11 @@ sp_int sp_ssl_close(sp_int h) {
     c->close_deferred = 1;
     return 0;
   }
-  SSL_shutdown(c->ssl);
+  if (!SSL_in_init(c->ssl)) SSL_shutdown(c->ssl);
   SSL_free(c->ssl);
   SSL_CTX_free(c->ctx);
   sp_ssl_vacate(c);
+  ERR_clear_error();
   return 0;
 }
 

@@ -649,7 +649,12 @@ module OpenSSL
           return :wait_writable unless exception
           raise SSLErrorWaitWritable, "write would block"
         else
-          raise SSLError, "SSL_connect returned an error: #{Native.last_error}"
+          reason = Native.last_error
+          if @handle >= 0
+            Native.discard(@handle)
+            @handle = -1
+          end
+          raise SSLError, "SSL_connect returned an error: #{reason}"
         end
       end
 

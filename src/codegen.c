@@ -11525,12 +11525,6 @@ static void emit_cap_fill(Buf *out, int indent, const char *pid, const NameSet *
    built where the definer runs and stored in one global per definer scope. The method it defines loads that global
    into a rooted local of its own as it starts, so a call already running keeps the environment it began with when
    its body runs the definer again, and reads and writes the cells through it as a proc body does (g_cap_struct). */
-/* Does the method pass emit scope s (the one that decides which scopes the loop below skips)? */
-int scope_is_emitted(Compiler *c, int s) {
-  const Scope *sc = &c->scopes[s];
-  return !(prog_is_top_scope(c, sc) || sc->yields || (!sc->reachable && (!sc->is_proc_form || !proc_form_live(c, s))) ||
-           scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));
-}
 static NameSet env_caps(const Scope *dm, Scope *host) {
   NameSet caps = {0};
   for (int i = 0; i < dm->nenv_names; i++) {
@@ -29290,7 +29284,12 @@ char *codegen_program(const NodeTable *nt) {
   /* A proc form is named only by a poly dispatch, which is emitted later, so
      the reachability pass cannot see it. Emit it and let the C compiler drop
      it if no arm ends up calling it (#3399). */
-  for (int s = 1; s < c->nscopes; s++) { if (prog_is_top_scope(c, &c->scopes[s]) || c->scopes[s].yields || (!c->scopes[s].reachable && (!c->scopes[s].is_proc_form || !proc_form_live(c, s))) || scope_is_shadowed(c, s) || comp_scope_copied_away(c, s)) continue; emit_method_signature(c, &c->scopes[s], &b); buf_puts(&b, ";\n"); if (poll_pure_wrapped(c, s)) poll_pure_proto(c, s, &b); }
+  for (int s = 1; s < c->nscopes; s++) {
+    if (!scope_is_emitted(c, s)) continue;
+    emit_method_signature(c, &c->scopes[s], &b);
+    buf_puts(&b, ";\n");
+    if (poll_pure_wrapped(c, s)) poll_pure_proto(c, s, &b);
+  }
 
   emit_cext_dispatch(c, &b);
   emit_user_exc_dispatch(c, &b);

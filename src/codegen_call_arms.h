@@ -531,8 +531,6 @@ const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);
 int bind_user_owner(Compiler *c, int target);   /* the class of the program an instance method of it binds objects of, or -1 */
-int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n);   /* the held methods with a C function */
-int scope_unemitted(Compiler *c, int mi);   /* method mi's C function is left out of the program (!scope_is_emitted) */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);

@@ -2689,6 +2689,8 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
 typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
 CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+/* Does this scope have a function once reachability has settled? */
+int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
 typedef struct { int mi, capture; } CplanHeldMethod;

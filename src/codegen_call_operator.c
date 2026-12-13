@@ -1560,6 +1560,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         return 1;
       }
     }
+    /* Comparable on a class whose `<=>` is the one Object answers (its own
+       default, or one the program writes on Object): the boxed comparison
+       asks it at run time, and its nil raises the Comparable ArgumentError */
+    if (ty_is_object(rt) && !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+        class_is_comparable(c, ty_object_class(rt))) {
+      int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+      buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) %s 0)", ta, tb2, name);
+      return 1;
+    }
     /* an object whose class has no such method and no Comparable to supply
        it (a `<=>` alone gives none): CRuby's NoMethodError, raised once the
        argument has run */

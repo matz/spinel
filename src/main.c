@@ -47,6 +47,11 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <spawn.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
 #include "timing.h"
 
 /* Native Windows builds its programs differently, over the lib/win32 shim,
@@ -2069,6 +2074,13 @@ ready_to_link:;
     free(cmd.p);
     return cc_rc;
   }
+  /* The frontend's state is freed by now; give the pages malloc keeps for it
+     back to the system before cc runs beside this process. */
+#if defined(__GLIBC__)
+  malloc_trim(0);
+#elif defined(__APPLE__)
+  malloc_zone_pressure_relief(NULL, 0);
+#endif
   double tm_ccall = sp_timing_now();
   cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");

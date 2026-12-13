@@ -17673,6 +17673,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
             emit_oint_expr(c, value, ivt, b);
           else if (ix >= 0 && repr_ivar_is_handle(ivt) && ty_is_string(st))
             emit_strbuf_handle_of(c, value, b);
+          /* (an object of a class below the slot's, cast) */
+          else if (ix >= 0 && repr_of(c, value).kind != RK_BOXED && slot_takes_subclass(c, ivt, repr_as_ty(c, value)))
+            emit_expr_slot(c, value, ivt, b);
           else emit_expr(c, value, b);
         }
         else if (ivt == TY_POLY) buf_puts(b, "sp_box_nil()");
@@ -17786,6 +17789,9 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
       if (j == 0 && ln == 0) {
         if (rpoly && st != TY_POLY) emit_boxed(c, value, b);
         else if (rlv && slot_is_oint(rlv)) emit_oint_expr(c, value, rlv->type, b);
+        /* (an object of a class below the local's, cast) */
+        else if (rlv && repr_of(c, value).kind != RK_BOXED && slot_takes_subclass(c, rlv->type, repr_as_ty(c, value)))
+          emit_expr_slot(c, value, rlv->type, b);
         else emit_expr(c, value, b);
       }
       else if (rpoly) buf_puts(b, "sp_box_nil()");

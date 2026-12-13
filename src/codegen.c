@@ -24189,6 +24189,14 @@ static int program_needs_class_machinery(Compiler *c) {
     const char *ty = nt_type(nt, i);
     NodeKind ty_k = nt_kind(nt, i);
     if (!ty || (dsl && dsl[i]) || node_scope_unemitted(c, i) || cg_const_node_pruned(i)) continue;
+    /* a multiple assignment of an object boxes it and destructures it as
+       its implied to_ary answers, and a target typed as a class takes its
+       part through the bank's checked unbox (sp_poly_unbox_cls), though no
+       node is typed boxed (`self.w, = A.new`) */
+    if (ty_k == NK_MultiWriteNode) {
+      int mv = nt_ref(nt, i, "value");
+      if (mv >= 0 && mv < c->node_cap && ty_is_object(comp_ntype_settled(c, mv))) need = 1;
+    }
     if (ty_k == NK_CallNode) {
       const char *nm = nt_str(nt, i, "name");
       if (nm && (sp_streq(nm, "class") || sp_streq(nm, "is_a?") ||

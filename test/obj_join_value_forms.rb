@@ -113,3 +113,43 @@ def scalar_masgn
   x.tag
 end
 p scalar_masgn
+
+# ...into an @ivar typed as the base (`@x, = a`)
+class IBase
+  def tag = "ibase"
+end
+class IA < IBase
+  def tag = "ia"
+end
+class IB < IBase
+  def tag = "ib"
+end
+def imk(i) = i.even? ? IA.new : IB.new
+class IHolder
+  def initialize(i) = @x = imk(i)
+  def put
+    a = IA.new
+    @x, = a
+    @x.tag
+  end
+end
+p IHolder.new(1).put
+
+# ...into a local after a splat (`*r, x = a`)
+class QBase
+  def tag = "qbase"
+end
+class QA < QBase
+  def tag = "qa"
+end
+class QB < QBase
+  def tag = "qb"
+end
+def qmk(i) = i.even? ? QA.new : QB.new
+def post_splat(i)
+  x = qmk(i)
+  a = QA.new
+  *r, x = a
+  [x.tag, r.size]
+end
+p post_splat(1)

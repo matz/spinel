@@ -1,0 +1,14 @@
+"<BR>&lt;A HREF=&quot;url&quot;&gt;&lt;/A&gt;"
+"<br>&lt;a href=&quot;url&quot;&gt;&lt;/a&gt;"
+"<BR><A HREF=\"url\"></A>"
+"&lt;BR&gt;<A HREF=\"url\"></A>"
+"&lt;img src=x&gt;<b>"
+"<b>"
+""
+#<Encoding:UTF-8>
+"\xE3\x81\x82 x"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:UTF-8>
+"unknown encoding name - ISO-JOKE-1"
+"no implicit conversion of nil into String"
+"a b"

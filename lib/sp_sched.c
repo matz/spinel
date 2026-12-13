@@ -3645,6 +3645,8 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   }
 #endif
   SP_GC_ROOT(f);   /* root the freshly-built fiber across the allocation below */
+  /* the scheduler keeps a thread's `$~` (run_thread_once), not the fiber */
+  f->re_shared = 1;
   SP_GC_ROOT_RBVAL(arg);
   f->owner = 0;   /* the thread's own fiber: the scheduler runs it on any worker */
   f->thread_main = 1;

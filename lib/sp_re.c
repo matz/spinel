@@ -305,6 +305,38 @@ void sp_re_switch_in(sp_re_switch *s) {
   sp_re_pp_span[0] = f->pp_span[0]; sp_re_pp_span[1] = f->pp_span[1];
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
 }
+/* A Fiber's own `$~` (CRuby keeps one per fiber): the registers it left at
+   its last switch away, put back when it runs again (lib/sp_fiber.c). Off
+   the root stack, which is the fiber's own and does not follow a switch: the
+   collector reaches the strings through the fiber (sp_re_slot_mark). */
+typedef struct { sp_re_frame f; int sub_matched; } sp_re_slot;
+void *sp_re_slot_new(void) { return calloc(1, sizeof(sp_re_slot)); }
+void sp_re_slot_free(void *p) { free(p); }
+void sp_re_slot_save(void *p) {
+  sp_re_slot *s = (sp_re_slot *)p;
+  sp_re_save_into(&s->f);
+  s->sub_matched = sp_re_sub_matched;
+}
+/* NULL: a fiber that has not saved any starts with no match */
+void sp_re_slot_load(const void *p) {
+  const sp_re_slot *s = (const sp_re_slot *)p;
+  if (!s) {
+    if (sp_re_switch_held()) sp_re_clear_last_match();
+    sp_re_sub_matched = 0;
+    return;
+  }
+  sp_re_load_from(&s->f);
+  sp_re_sub_matched = s->sub_matched;
+}
+void sp_re_slot_mark(const void *p) {
+  const sp_re_slot *s = (const sp_re_slot *)p;
+  if (!s) return;
+  for (int i = 0; i < 10; i++) sp_mark_string(s->f.captures[i]);
+  sp_mark_string(s->f.last_str);
+  sp_mark_string(s->f.match_str);
+  sp_mark_string(s->f.match_pre);
+  sp_mark_string(s->f.match_post);
+}
 void sp_re_thread_begin(void) {
   sp_re_clear_last_match();
   sp_re_sub_matched = 0;

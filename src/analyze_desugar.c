@@ -24214,6 +24214,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         /* (a method_missing has no call by name to read the channels from:
            a missing call passing a block or keywords would lose them, so
            one rewritten only by its super's skip above keeps the refusal) */
+        /* Integer and Float conversion hooks are invoked without
+           arguments by the runtime. With no named caller, use the fixed
+           builtin rewrite with zero forwarded slots. Leaving a raw ...
+           here makes a zero-argument builtin look like a unary call. */
+        if (arity == -2 && !nlead && (is_to_integer(dname) || is_numeric_conversion(dname)))
+          arity = 0;
         if (arity < 0 && via) {
           /* A callee that takes anything and sorts it out itself -- a proc's
              `.call`, a `__send__` (the deprecation proxy's method_missing),

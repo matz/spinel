@@ -29776,15 +29776,55 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
 /* Runtime operator/protocol hooks run the chain version entry the plan made
    (cplan_hook_entry): mark those entries reachable whenever their operator or
    protocol is reached, so the hook's reference to them is always emitted. */
+/* hook op name -> the scopes of its classes' chain entries: asked once per
+   name per compute_reachable call, not once per call of the name -- a call of
+   `+` scanned every class, so the calls x classes a program had grew together.
+   The lists stand for a call: the version entries and the typed filter's
+   `instantiated` flags they read change only between calls (the desugar
+   fixpoint's ver_entries_demand, compute_instantiated), never inside one. */
+static ANameHash g_cr_hook;
+static char **g_cr_hook_key;
+static int **g_cr_hook_sc, *g_cr_hook_sn, g_cr_hook_cap;
+/* See analyze_internal.h. */
+void cr_hook_memo_reset(void) {
+  for (int i = 0; i < g_cr_hook.n; i++) { free(g_cr_hook_key[i]); free(g_cr_hook_sc[i]); }
+  anh_free(&g_cr_hook); memset(&g_cr_hook, 0, sizeof g_cr_hook);
+  free(g_cr_hook_key); free(g_cr_hook_sc); free(g_cr_hook_sn);
+  g_cr_hook_key = NULL; g_cr_hook_sc = NULL; g_cr_hook_sn = NULL; g_cr_hook_cap = 0;
+}
+static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, int *ns) {
+  int ix = anh_find(&g_cr_hook, name);
+  if (ix < 0) {
+    ix = g_cr_hook.n;
+    if (ix == g_cr_hook_cap) {
+      g_cr_hook_cap = g_cr_hook_cap ? g_cr_hook_cap * 2 : 16;
+      g_cr_hook_key = sp_xrealloc(g_cr_hook_key, sizeof *g_cr_hook_key * (size_t)g_cr_hook_cap);
+      g_cr_hook_sc = sp_xrealloc(g_cr_hook_sc, sizeof *g_cr_hook_sc * (size_t)g_cr_hook_cap);
+      g_cr_hook_sn = sp_xrealloc(g_cr_hook_sn, sizeof *g_cr_hook_sn * (size_t)g_cr_hook_cap);
+    }
+    g_cr_hook_key[ix] = sp_xstrdup(name);
+    anh_add(&g_cr_hook, g_cr_hook_key[ix]);
+    int *list = NULL, ln = 0, lc = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      if (g_cr_typed && !c->classes[k].instantiated && !(c->classes[k].name && is_builtin_reopen(c->classes[k].name))) continue;
+      int e = cplan_hook_entry(c, k, name, ar);
+      if (e < 0) continue;
+      SP_VEC_ENSURE(list, lc, ln + 1, 16);
+      list[ln++] = e;
+    }
+    g_cr_hook_sc[ix] = list; g_cr_hook_sn[ix] = ln;
+  }
+  *ns = g_cr_hook_sn[ix];
+  return g_cr_hook_sc[ix];
+}
 static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
   int ar = cplan_hook_op_arity(name);
   if (ar < 0) return;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (g_cr_typed && !c->classes[k].instantiated && !(c->classes[k].name && is_builtin_reopen(c->classes[k].name))) continue;
-    int e = cplan_hook_entry(c, k, name, ar);
-    if (e < 0) continue;
+  int ns = 0;
+  const int *scs = cr_hook_entry_scopes(c, name, ar, &ns);
+  for (int i = 0; i < ns; i++) {
     char mark[24];
-    snprintf(mark, sizeof mark, "\x01%d", e);
+    snprintf(mark, sizeof mark, "\x01%d", scs[i]);
     cr_add_name(out, n, cap, mark);
   }
   /* Comparable's boxed `==` / `!=` derives from `<=>` in sp_user_binop_dispatch. */

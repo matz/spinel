@@ -8,4 +8,8 @@ class Fields
   end
 
   def self.list = KINDS
+
+  # the class is the self of each call, and the interpreter does not use
+  # this method to run the call
+  def self.instance_eval(*) = raise("not for the interpreter")
 end

@@ -86,17 +86,10 @@ module FluxpinelCRuby
     print "\n"
   end
 
-  # A binding with the module as the lexical class and an object as self.
-  # A String of module_eval sees the locals of its caller, so this method
-  # has no local with a name that a program uses.
-  def self.place(__fx_mod)
-    __fx_mod.module_eval("proc { |__fx_self| __fx_self.instance_eval { binding } }")
-  end
-
   # Fluxpinel.eval_with: the code runs in a binding with recv as self, the
-  # module of the path scope as the lexical class, and the locals.
+  # modules of the paths of scope as the lexical classes, and the locals.
   def self.eval_with(recv, scope, src, names, values, path, line)
-    place = FluxpinelCRuby.place(Object.const_get(scope)).call(recv)
+    place = FluxpinelCRuby.place(scope.split).call(recv)
     (names || []).zip(values || []) { |name, value| place.local_variable_set(name, value) }
     place.eval(src, path, line)
   end
@@ -111,6 +104,20 @@ module FluxpinelCRuby
     "fx_api_session" => -> { Session.new },
     "fx_api_feed" => ->(session, line) { session.feed(line) }
   }.freeze
+end
+
+# A Proc that answers a binding with an object as self, and with the
+# modules of the paths as the lexical classes, the outermost first. A
+# String of module_eval sees the locals and the lexical classes of its
+# caller. So this method has no local with a name that a program uses, and
+# it is at the top level, where Object is the one lexical class. An object
+# can have an instance_eval of its own, so the call is that of BasicObject.
+def FluxpinelCRuby.place(__fx_paths)
+  __fx_src = "proc { |__fx_self| ::BasicObject.instance_method(:instance_eval).bind_call(__fx_self) { binding } }"
+  __fx_paths.drop(1).reverse_each do |__fx_path|
+    __fx_src = "::Object.const_get(#{__fx_path.inspect}).module_eval(#{__fx_src.inspect})"
+  end
+  Object.const_get(__fx_paths.first).module_eval(__fx_src)
 end
 
 class Module

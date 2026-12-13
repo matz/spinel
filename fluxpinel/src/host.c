@@ -396,12 +396,14 @@ static const pm_constant_id_list_t *fx_api_names(sp_RbVal names, int n) {
   return list;
 }
 
-/* The class or module of a path from the top level ("A::B"). */
-static FxClass *fx_api_scope(const char *scope) {
+/* The class or module of a path from the top level ("A::B"): the n bytes
+   at path. scope is the text for an error. */
+static FxClass *fx_api_scope_path(const char *path, size_t n, const char *scope) {
   FxClass *k = L.object;
-  for (const char *p = scope; *p;) {
-    const char *e = strstr(p, "::");
-    size_t len = e ? (size_t)(e - p) : strlen(p);
+  for (const char *p = path, *end = path + n; p < end;) {
+    const char *e = p;
+    while (e < end && !(e + 1 < end && e[0] == ':' && e[1] == ':')) e++;
+    size_t len = (size_t)(e - p);
     if (len) {
       char *part = strndup(p, len);
       sp_sym name = sp_sym_intern(part);
@@ -411,15 +413,38 @@ static FxClass *fx_api_scope(const char *scope) {
       k = fx_class_value(v);
       if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", scope));
     }
-    p += len + (e ? 2 : 0);
+    p = e < end ? e + 2 : end;
+  }
+  return k;
+}
+
+/* The lexical class of a place of the kernel. scope has the paths of the
+   classes and modules around the place, the outermost first, with a space
+   between two ("A A::B", or "Object" for the top level). The answer is
+   the class of the last path. A constant that the code reads comes from
+   each class of scope, so a class with no lexical scope gets the class
+   before it: a class of the kernel has none, and a class keeps the scope
+   of its first body (fx_meta_scope in walk.c). */
+static FxClass *fx_api_scope(const char *scope) {
+  FxClass *k = L.object, *around = NULL;
+  for (const char *p = scope; *p;) {
+    size_t len = strcspn(p, " ");
+    if (len) {
+      k = fx_api_scope_path(p, len, scope);
+      if (around && k != L.object && (!k->lexical || k->lexical == L.object)) k->lexical = around;
+      around = k;
+    }
+    p += len;
+    while (*p == ' ') p++;
   }
   return k;
 }
 
 /* Fluxpinel.eval_with(recv, scope, src, names, values, path, line): the
    code src runs as code at a place of the kernel does. self is recv, and
-   the lexical class is the one of the path scope: a constant and a def
-   of the code are those of that class. The code reads the locals of the
+   the lexical class is the last one of scope (fx_api_scope): a def of the
+   code is one of that class, and a constant of the code comes from the
+   classes of scope, the innermost first. The code reads the locals of the
    place: names has their names, and values their values at the call. A
    write of one of them in the code stays in the code. path and line name
    the place in a backtrace. */

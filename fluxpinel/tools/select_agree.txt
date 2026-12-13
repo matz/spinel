@@ -1,7 +1,7 @@
 # The programs of test/reject of spinel that xpin compile --select builds with the
 # interpreter for some places, and that answer as CRuby does. Each line has
 # the name and the count of the places. make select-agree writes this file.
-# spinel: d1a8ac1fa530
+# spinel: 49fca2405a4c
 class_macro_after_a_require_of_a_symbol_on_kernel	1
 class_macro_after_an_own_load_a_subclass_aliases	1
 class_macro_after_an_own_load_a_subclass_undefines	1

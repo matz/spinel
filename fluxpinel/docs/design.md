@@ -1507,8 +1507,10 @@ spinel refuses. spinel compiles the rest of the program. With no
   ```
 
   - The interpreter runs the text with the `self` of the place.
-  - The second argument is the class or the module around the place.
-    The text reads its constants there.
+  - The second argument has the classes and the modules around the
+    place, the outermost first. The text reads its constants there. For
+    a place in `module Inner` in `module Outer`, the argument is
+    `"Outer Outer::Inner"`.
   - The text reads the locals of the place that it names. The call
     gives the value of each of them.
   - The last two arguments are the file and the line of the node, for a
@@ -1520,15 +1522,18 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The text writes a local of the place.
   - The code after the node writes such a local. A write in another
     branch of an `if` or of a `case` is no such write.
-  - A loop or a block around the node writes such a local again.
+  - A loop or a block around the node writes such a local again. A
+    block with a `redo` and a `begin` with a `retry` are such loops.
   - A block of the place writes such a local.
-  - The place gives such a local a Proc or a Method, such as `-> { }`.
-    The interpreter does not call a Proc of the compiled part. The check
-    reads the text of the place only: it does not see a Proc that comes
-    through a parameter.
+  - The place gives such a local a Proc or a Method, such as `-> { }`,
+    or another local with such a value. The interpreter does not call a
+    Proc of the compiled part. The check reads the text of the place
+    only. It does not see a Proc that comes through a parameter or from
+    a call.
 - **The text needs the place.** `eval_with.rb` also leaves a node whose
   text has one of these:
   - a `yield`, or a block parameter of the method
+  - a parameter with no name of the block around the node: `_1` or `it`
   - a `super`, a `return`, a `break` or a `next` of the method itself
   - a variable of the last match, such as `$1`
   - a global variable that the two sides do not share (section 3.3.19)
@@ -1537,10 +1542,14 @@ spinel refuses. spinel compiles the rest of the program. With no
     instance variable of an object of the compiled part, and does not
     write it
   - a `def`, a class body or an assignment of a constant
-  - a call of `binding`, `local_variables` or `eval`
+  - a call of `binding`, `local_variables` or `eval`, with no receiver
+    or on `self` or `Kernel`
   - a heredoc, or an argument with no name, such as `...`
   - a place in the body of `class << self`, or in a class with a path
     in the name of an inner class
+  - a place in a class body after a `private`, a `protected` or a
+    `module_function` with no argument: the method of the text would
+    not get that visibility
 - **The rule of `define_method`.** spinel refuses a `define_method`
   whose method it does not know when it compiles. A name that the
   program makes when it runs is the first case. The rule gives the call
@@ -2037,8 +2046,10 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.eval_with(recv, scope, src, names, values, path, line)`
   runs the String `src` as code at a place of the kernel.
   - `self` is `recv`.
-  - `scope` is a path from the top level, such as `"A::B"`. The code
-    reads its constants in that class or module.
+  - `scope` has the paths from the top level of the classes and modules
+    around the place, the outermost first, such as `"A A::B"`. The last
+    one is the lexical class. The code reads its constants in each of
+    them.
   - `names` and `values` are two Arrays: the names of the locals of the
     place, and their values at the call. The code reads those locals. A
     write of one of them stays in the code.

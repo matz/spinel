@@ -809,8 +809,8 @@ def section_select(checks, root, _prefix, _sources)
   want_define, = Open3.capture2("ruby", "bin/define.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "defined", "bin/define.rb", "-o", "define", dir: dir)
   note = "the interpreter runs the define_method (the compiled part does not see a method that it defines)\n"
-  places = [15, 33, 36].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
-           "xpin: bin/define.rb:46: the interpreter runs the load\n" \
+  places = [17, 35, 38].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
+           "xpin: bin/define.rb:48: the interpreter runs the load\n" \
            "xpin: lib/fields.rb:7: #{note}" \
            "xpin: built define with the interpreter for those 5 places in "
   checks << ["select: a program with define_method calls of names of the run", st.success? && err.start_with?(places), err]
@@ -822,17 +822,18 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the binary gives that output with the stress of the collector",
              st.success? && out == want_define && err.empty?, out + err]
   # The call of the interpreter has the text of the define_method, the
-  # class around it, the locals and the place. It has the lines of the
-  # define_method, so each line of the file keeps its number.
+  # classes around it (the outermost first), the locals and the place. It
+  # has the lines of the define_method, so each line of the file keeps its
+  # number.
   defined = File.join(dir, "defined")
   fields = File.join(dir, "lib/fields.rb")
-  given = { "bin/define.rb" => ['      ::Fluxpinel.eval_with(self, "Shop::Macros", "define_method(\"\#{name}_\#{SUFFIX}\") do |by = 1|\n' \
+  given = { "bin/define.rb" => ['      ::Fluxpinel.eval_with(self, "Shop Shop::Macros", "define_method(\"\#{name}\#{SEP}\#{SUFFIX}\") do |by = 1|\n' \
                                 '        [name, more.size, @base + by, __LINE__, File.basename(__FILE__)]\n      end", ' \
-                                '["name", "more"], [name, more], __FILE__, 15',
+                                '["name", "more"], [name, more], __FILE__, 17',
                                 "",
                                 ")",
-                                '        ::Fluxpinel.eval_with(self, "Shop::Item", "self.class.define_method(\"\#{kind}_it\") { @base * by }", ' \
-                                '["kind", "by"], [kind, by], __FILE__, 33)'],
+                                '        ::Fluxpinel.eval_with(self, "Shop Shop::Item", "self.class.define_method(\"\#{kind}_it\") { @base * by }", ' \
+                                '["kind", "by"], [kind, by], __FILE__, 35)'],
             "lib/fields.rb" => ['    ::Fluxpinel.eval_with(self, "Fields", "define_method(\"\#{kind}_field\") ' \
                                 "{ \\\"\\\#{kind}:\\\#{at}:\\\#{File.basename(#{fields.inspect.inspect[1...-1]})}\\\" }\", " \
                                 "[\"kind\", \"at\"], [kind, at], #{fields.inspect}, 7)"] }
@@ -866,10 +867,35 @@ def section_select(checks, root, _prefix, _sources)
        "a define_method with the local twice that is a Proc of the compiled part"],
     "a body that is a block of the compiled part" =>
       ["    body = proc { 1 }\n    define_method(\"\#{name}_body\", &body)\n",
-       "a define_method with no block of its own"]
+       "a define_method with no block of its own"],
+    "a local with a Proc of another local" =>
+      ["    twice = ->(x) { x * 2 }\n    body = twice\n    define_method(\"\#{name}_body\") { |v| body.call(v) }\n",
+       "a define_method with the local body that is a Proc of the compiled part"],
+    "a local of a block with a redo" =>
+      ["    [0].each do |tag|\n      tag += 1\n      define_method(\"\#{name}_tag\") { tag } if tag == 1\n      redo if tag == 1\n    end\n",
+       "a define_method with the local tag that a loop or a block around it writes again"],
+    "a local of a begin with a retry" =>
+      ["    tries = 1\n    begin\n      tag = tries\n      define_method(\"\#{name}_tag\") { tag } if tries == 1\n" \
+       "      raise \"again\" if tries == 1\n    rescue\n      tries += 1\n      retry\n    end\n",
+       "a define_method with the local tag that a loop or a block around it writes again"],
+    "a numbered parameter of the block around it" =>
+      ["    %w[x y].each { define_method(\"\#{name}_\#{_1}\") { 1 } }\n",
+       "a define_method with the parameter _1 of the block around it"],
+    "the parameter it of the block around it" =>
+      ["    %w[x y].each { define_method(\"\#{name}_\#{it}\") { 1 } }\n",
+       "a define_method with the parameter it of the block around it"],
+    "an eval on self" =>
+      ["    secret = 42\n    define_method(\"\#{name}_secret\") { self.eval(\"secret\") }\n",
+       "a define_method with a call of eval in it"],
+    "a binding of Kernel" =>
+      ["    define_method(\"\#{name}_place\") { Kernel.binding }\n",
+       "a define_method with a call of binding in it"],
+    "a private with no argument before it" =>
+      [nil, "a define_method after a private with no argument",
+       "class Left\n  NAMES = ARGV.empty? ? %w[a] : ARGV\n  private\n  NAMES.each { |name| define_method(\"\#{name}_x\") { 1 } }\nend\n"]
   }
-  left.each do |title, (body, reason)|
-    text = "class Left\n  def self.make(name)\n#{body}  end\n  make(ARGV.empty? ? \"a\" : \"b\")\nend\n"
+  left.each do |title, (body, reason, text)|
+    text ||= "class Left\n  def self.make(name)\n#{body}  end\n  make(ARGV.empty? ? \"a\" : \"b\")\nend\n"
     line = text.lines.index { |l| l.include?("define_method") } + 1
     at = project(root, "select", "bin/left.rb" => text)
     out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)

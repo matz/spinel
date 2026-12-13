@@ -6,13 +6,15 @@
 require_relative "../lib/fields"
 
 module Shop
+  SEP = "_"
+
   module Macros
     SUFFIX = "at"
 
-    # the name has a constant of this module and a local, and the call
-    # is on three lines
+    # the name has a constant of this module, one of the module around
+    # it and a local, and the call is on three lines
     def stamp(name, *more)
-      define_method("#{name}_#{SUFFIX}") do |by = 1|
+      define_method("#{name}#{SEP}#{SUFFIX}") do |by = 1|
         [name, more.size, @base + by, __LINE__, File.basename(__FILE__)]
       end
     end

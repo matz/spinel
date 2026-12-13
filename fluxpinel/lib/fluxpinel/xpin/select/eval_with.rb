@@ -6,9 +6,10 @@
 #   ::Fluxpinel.eval_with(self, "Scope", "the text", ["a"], [a], PATH, LINE)
 #
 # The interpreter runs the text with the self of the place, with the
-# class or module around the place for the constants, and with the locals
-# that the text names. The call has the lines of the node, so each line
-# of the file keeps its number.
+# classes and modules around the place for the constants, and with the
+# locals that the text names. "Scope" has the path of each such class,
+# the outermost first: "Outer Outer::Inner". The call has the lines of
+# the node, so each line of the file keeps its number.
 #
 # A local goes to the interpreter as its value at the call, and the text
 # has a local of its own from then on. A block in the text can run later,
@@ -16,16 +17,19 @@
 #
 # - the text writes no local of the place
 # - no code of the place writes such a local after the call, or again
-#   before a later run of the call (a loop, or a block around the two)
+#   before a later run of the call (a loop, a block around the two, a
+#   `redo` of the block of the local, a `retry` of the `begin` around)
 #
 # A value goes to the interpreter as it is. The interpreter does not call
 # a Proc of the compiled part, so a local that the place gives such a
 # value stays out of the text.
 #
 # The text also must not need what the place alone has: the block of the
-# method (`yield`, a block parameter), the method itself (`super`,
-# `return`), the last match (`$~`, `$1`), a global variable that the two
-# sides do not share, a class variable. A def, a class body and an
+# method (`yield`, a block parameter), a parameter with no name of the
+# block around (`_1`, `it`), the method itself (`super`, `return`), the
+# last match (`$~`, `$1`), a global variable that the two sides do not
+# share, a class variable, the visibility that a `private` with no
+# argument gives the methods after it. A def, a class body and an
 # assignment of a constant stay in the compiled part, where the rest of
 # the program finds what they make. An assignment of an instance variable
 # stays there too: the interpreter reads an instance variable of an
@@ -56,10 +60,14 @@ module Fluxpinel
         # The global variables that the two sides share: the list of
         # fx_fill_state_visit (src/walk.c).
         SHARED = %w[$stdout $stderr $stdin $? $$ $0 $PROGRAM_NAME $LOAD_PATH $: $-I $LOADED_FEATURES $"].freeze
-        # a call with no receiver that reads the frame of the place
+        # a call with no receiver, or on `self` or `Kernel`, that reads
+        # the frame of the place
         FRAME = %i[binding local_variables eval].freeze
         # the same, for a call that is not in a block of the text
         FRAME_TOP = %i[block_given? iterator? __method__ __callee__].freeze
+        # a call with no argument that gives the methods after it a
+        # visibility
+        VISIBILITY = %i[public private protected module_function].freeze
 
         # node: the node that the interpreter runs. place: its file
         # (Rules::Place). what and note: those of the Edit.
@@ -73,6 +81,8 @@ module Fluxpinel
           names, written = locals_of(node)
           return Skip.new("a #{what} that writes the local #{written}") if written
           home = above.rindex { |n| SCOPES.include?(n.class) } || 0
+          hidden = visibility(above[home], node)
+          return Skip.new("a #{what} after a #{hidden} with no argument") if hidden
           why = shared(above[home..] + [node], names)
           return Skip.new("a #{what} with #{why}") if why
           at = node.location
@@ -86,8 +96,9 @@ module Fluxpinel
           Edit.new(at.start_offset, at.end_offset, "::Fluxpinel.eval_with(#{args.join(', ')}#{lines})", what, note)
         end
 
-        # The path of the class or module around the place from the top
-        # level, or nil when the text of the file does not tell it.
+        # The paths from the top level of the classes and modules around
+        # the place, the outermost first, with a space between two. nil
+        # when the text of the file does not tell them.
         def self.scope_of(above, place)
           mods = above.select { |n| n.is_a?(Prism::ClassNode) || n.is_a?(Prism::ModuleNode) }
           return "Object" if mods.empty?
@@ -96,7 +107,31 @@ module Fluxpinel
           return nil unless mods.drop(1).all? { |n| n.constant_path.is_a?(Prism::ConstantReadNode) }
           first = mods.first.constant_path
           return nil unless plain_path?(first)
-          [place.text(first).delete_prefix("::").delete(" \t\n"), *mods.drop(1).map { |n| n.constant_path.name.to_s }].join("::")
+          paths = [place.text(first).delete_prefix("::").delete(" \t\n")]
+          mods.drop(1).each { |n| paths << "#{paths.last}::#{n.constant_path.name}" }
+          paths.join(" ")
+        end
+
+        # The call with no argument that gives the node a visibility
+        # that is not public, or nil. Such a call is the last one before
+        # the node in the body of the class or module of the node.
+        def self.visibility(scope, node)
+          return nil unless scope.is_a?(Prism::ClassNode) || scope.is_a?(Prism::ModuleNode)
+          last = nil
+          calls(scope) do |n|
+            next unless VISIBILITY.include?(n.name) && n.receiver.nil? && n.arguments.nil? && n.block.nil?
+            last = n if n.location.start_offset < node.location.start_offset && (last.nil? || last.location.start_offset < n.location.start_offset)
+          end
+          last.nil? || last.name == :public ? nil : last.name.to_s
+        end
+
+        # each call of a scope, but those of a scope in it
+        def self.calls(scope, &block)
+          scope.compact_child_nodes.each do |child|
+            next if SCOPES.include?(child.class)
+            block.call(child) if child.is_a?(Prism::CallNode)
+            calls(child, &block)
+          end
         end
 
         # `A`, `A::B` or `::A::B`
@@ -124,6 +159,8 @@ module Fluxpinel
             name = n.class.name.delete_prefix("Prism::")
             return "a def or a class body in it" if SCOPES.include?(n.class)
             return "a yield in it" if n.is_a?(Prism::YieldNode)
+            return "the parameter #{n.name} of the block around it" if numbered?(n) && n.depth >= level
+            return "the parameter it of the block around it" if n.is_a?(Prism::ItLocalVariableReadNode) && level.zero?
             return "a #{JUMPS[n.class]} of the method around it" if JUMPS.key?(n.class) && level.zero?
             return "a variable of the last match in it" if MATCHES.include?(n.class)
             return "the global variable #{n.name} in it" if name.start_with?("GlobalVariable") && !SHARED.include?(n.name.to_s)
@@ -132,10 +169,23 @@ module Fluxpinel
             return "an assignment of a constant in it" if name.match?(/\AConstant.*(Write|Target)Node\z/)
             return "a heredoc in it" if n.respond_to?(:opening) && n.opening.to_s.start_with?("<<")
             return "an argument with no name in it" if anonymous?(n)
-            next unless n.is_a?(Prism::CallNode) && n.receiver.nil?
+            next unless n.is_a?(Prism::CallNode) && frame_receiver?(n.receiver)
             return "a call of #{n.name} in it" if FRAME.include?(n.name) || (FRAME_TOP.include?(n.name) && level.zero?)
           end
           nil
+        end
+
+        # `_1` to `_9`: a local that only the block around it gives
+        def self.numbered?(node)
+          node.is_a?(Prism::LocalVariableReadNode) && node.name.to_s.match?(/\A_[1-9]\z/)
+        end
+
+        # The receiver of a call that reads the frame of its caller:
+        # none, `self`, `Kernel` or `::Kernel`.
+        def self.frame_receiver?(recv)
+          return true if recv.nil? || recv.is_a?(Prism::SelfNode)
+          return recv.name == :Kernel if recv.is_a?(Prism::ConstantReadNode)
+          recv.is_a?(Prism::ConstantPathNode) && recv.parent.nil? && recv.name == :Kernel
         end
 
         # `...`, `*`, `**` or `&` that passes an argument of the method on
@@ -176,15 +226,13 @@ module Fluxpinel
               next
             end
             next unless names.include?(name)
-            return "the local #{name} that is a Proc of the compiled part" if proc?(w)
+            return "the local #{name} that is a Proc of the compiled part" if proc?(w, path.first)
             return "the local #{name} that the assignment around it writes" if path.any? { |n| n.equal?(w) }
             later = above.find { |n| CLOSURES.include?(n.class) && path.none? { |p| p.equal?(n) } }
             return "the local #{name} that a block writes" if later
             common = 0
             common += 1 while common < above.size && above[common].equal?(path[common])
-            again = above.first(common).find do |n|
-              LOOPS.include?(n.class) || (CLOSURES.include?(n.class) && !n.locals.include?(name.to_sym))
-            end
+            again = above.first(common).find { |n| again?(n, name.to_sym) }
             return "the local #{name} that a loop or a block around it writes again" if again
             next if w.location.start_offset < node.location.start_offset
             next if other_branch?(path, above, common)
@@ -193,13 +241,41 @@ module Fluxpinel
           nil
         end
 
+        # The code of the node runs again with the same local of the
+        # name: a loop, a `begin` with a `retry`, or a block. A block
+        # with the local as its own has a new one for each run, but a
+        # `redo` runs it again with the same one.
+        def self.again?(node, name)
+          return true if LOOPS.include?(node.class)
+          return has?(node.rescue_clause, Prism::RetryNode) if node.is_a?(Prism::BeginNode)
+          CLOSURES.include?(node.class) && (!node.locals.include?(name) || has?(node, Prism::RedoNode))
+        end
+
+        # a node of the class is in the node, and in no scope in it
+        def self.has?(node, klass)
+          return false if node.nil?
+          node.compact_child_nodes.each do |child|
+            next if SCOPES.include?(child.class)
+            return true if child.is_a?(klass) || has?(child, klass)
+          end
+          false
+        end
+
         # The write gives the local a Proc or a Method that the text of
         # the file shows: `-> { }`, `proc { }`, `lambda { }`, `Proc.new
-        # { }` or `method(:name)`. The interpreter does not call such a
-        # value of the compiled part.
-        def self.proc?(write)
+        # { }` or `method(:name)`, or a local of the scope with such a
+        # write or that is a block parameter. The interpreter does not
+        # call such a value of the compiled part.
+        def self.proc?(write, scope, seen = [])
+          return true if write.is_a?(Prism::BlockParameterNode)
           value = write.respond_to?(:value) ? write.value : nil
           return true if value.is_a?(Prism::LambdaNode)
+          if value.is_a?(Prism::LocalVariableReadNode)
+            from = value.name
+            return false if seen.include?(from)
+            writes(scope, nil) { |w, _| return true if w.name == from && proc?(w, scope, seen + [from]) }
+            return false
+          end
           return false unless value.is_a?(Prism::CallNode)
           return %i[proc lambda method].include?(value.name) if value.receiver.nil?
           value.name == :new && value.receiver.is_a?(Prism::ConstantReadNode) && value.receiver.name == :Proc

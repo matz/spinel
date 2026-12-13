@@ -16,9 +16,11 @@
 #   C variable, and Fluxpinel reads none of them. `xpin compile --select`
 #   adds the call after each assignment of a constant.
 # - Fluxpinel.eval_with(recv, scope, src, names, values, path, line) runs
-#   the String src as code at a place of the kernel. self is recv, and the
-#   lexical class is the one that the String scope names from the top
-#   level ("A::B", or "Object"). The code reads the locals of the place:
+#   the String src as code at a place of the kernel. self is recv. The
+#   String scope has the paths from the top level of the classes and
+#   modules around the place, the outermost first ("A A::B", or "Object"):
+#   the last one is the lexical class, and a constant of the code comes
+#   from each of them. The code reads the locals of the place:
 #   names is the Array of their names, and values the Array of their
 #   values at the call (nil and nil for none). A write of such a local in
 #   the code stays in the code. path and line name the place in a

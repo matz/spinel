@@ -29045,14 +29045,12 @@ char *codegen_program(const NodeTable *nt) {
     comp_free(c);
     return sp_xstrdup("");
   }
+  /* --emit-rbs reads the slots here, as they settled, and is written after
+     the emission below has run: an RBS for a program the compile refuses
+     was written with exit 0, as --emit-types' JSON once was (#4509). The C
+     is discarded. */
   const char *rbs_out = g_opt_emit_rbs;
-  if (rbs_out) {
-    char *rbs = build_rbs_text(c);
-    write_text_file(rbs_out, rbs);
-    free(rbs);
-    comp_free(c);
-    return sp_xstrdup("");
-  }
+  char *rbs_text = rbs_out ? build_rbs_text(c) : NULL;
   /* --emit-types is written after the emission below has run: a refusal is
      a codegen verdict, and the JSON that answered "no diagnostics" for a
      program the compile refuses was worth less than no JSON (#4509). The C
@@ -29960,6 +29958,13 @@ char *codegen_program(const NodeTable *nt) {
             types_out ? "" : ", nothing written");
     if (types_out) fprintf(stderr, "Wrote %s\n", types_out);
     exit(1);
+  }
+  if (rbs_text) {
+    write_text_file(rbs_out, rbs_text);
+    free(rbs_text);
+    free(b.p);
+    comp_free(c);
+    return sp_xstrdup("");
   }
   if (repr_text || order_text) {
     if (repr_text) fputs(repr_text, stdout);

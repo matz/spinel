@@ -17,5 +17,8 @@
 "bignum out of char range"
 "bignum out of char range"
 "no implicit conversion of nil into String"
+"bignum out of char range"
+"bignum out of char range"
+"bignum out of char range"
 "qAAq"
 "q"

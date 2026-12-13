@@ -78,4 +78,20 @@ begin
 rescue TypeError => e
   p e.message
 end
+begin
+  s << (x - 79) ** 62
+rescue RangeError => e
+  p e.message
+end
+w = ARGV.size > 0 ? "str" : z
+begin
+  s << w
+rescue RangeError => e
+  p e.message
+end
+begin
+  b.concat(w, w)
+rescue RangeError => e
+  p e.message
+end
 p s, b

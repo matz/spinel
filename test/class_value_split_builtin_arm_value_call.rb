@@ -3,7 +3,7 @@
 # a call made on its answer, `Time.now[:error] = v`, runs only where holder is
 # Time. Time has no []=, and the compiler refused the whole program for it.
 # The call now raises where it runs, as CRuby's does: NoMethodError, after the
-# receiver and the arguments are evaluated.
+# receiver, the arguments (in order) and the `&expr` are evaluated.
 class Notes
   def initialize
     @values = {}
@@ -15,6 +15,10 @@ class Notes
 
   def values
     @values
+  end
+
+  def put(key, value, &blk)
+    @values[key] = value
   end
 end
 
@@ -40,6 +44,20 @@ p holder.now.values
 begin
   other = [Time, Board.new][ARGV.size]
   other.now[:error] = message("on Time")
+rescue NoMethodError => e
+  puts e.message
+end
+
+begin
+  other = [Time, Board.new][ARGV.size]
+  other.now.[]=(message("first"), [message("second")])
+rescue NoMethodError => e
+  puts e.message
+end
+
+begin
+  other = [Time, Board.new][ARGV.size]
+  other.now.put(message("key"), (20000.times.map { |i| i.to_s }; message("collected")), &(message("block"); nil))
 rescue NoMethodError => e
   puts e.message
 end

@@ -26967,8 +26967,9 @@ static const char *cvb_arm_value_class(TyKind t) {
   return ty_is_string(t) ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
        : t == TY_TIME ? "Time" : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : NULL;
 }
-/* The refused call on an arm's builtin value, where it runs: CRuby's NoMethodError after the receiver and the
-   arguments are evaluated, when CRuby's builtin lacks the method; else, as the arm itself, NotImplementedError */
+/* The refused call on an arm's builtin value, where it runs: CRuby's NoMethodError after the receiver, the
+   arguments and the `&expr` are evaluated in order (emit_raise_operands), when CRuby's builtin lacks the
+   method; else, as the arm itself, NotImplementedError */
 static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -26977,8 +26978,8 @@ static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) 
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
   emit_boxed(c, recv, b);
   buf_puts(b, "; ");
-  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
-  for (int a = 0; a < argc; a++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[a], b); buf_puts(b, "); "); }
+  if (repr_box_holds_heap(c, recv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", t);
+  emit_raise_operands(c, id, 0, 0, b);
   if (bcn && !builtin_method_known(bcn, nm ? nm : "")) {
     buf_puts(b, "sp_raise_nomethod(sp_nomethod_msg(\"");
     emit_c_escaped(b, nm ? nm : "");

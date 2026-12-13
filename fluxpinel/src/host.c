@@ -422,20 +422,21 @@ static FxClass *fx_api_scope_path(const char *path, size_t n, const char *scope)
    classes and modules around the place, the outermost first, with a space
    between two ("A A::B", or "Object" for the top level). The answer has
    the class of each path, the last one first: NULL for the top level.
-   Object after another path is a scope as each class is: a body of
-   Object in a module. */
+   Object with another path is a scope as each class is: a body of Object
+   in a module, or a class body in a body of Object. */
 static const FxNest *fx_api_scope(const char *scope) {
   const FxNest *nest = NULL;
   for (const char *p = scope; *p;) {
     size_t len = strcspn(p, " ");
     if (len) {
       FxClass *k = fx_api_scope_path(p, len, scope);
-      if (k != L.object || nest) nest = fx_nest(k, nest);
+      nest = fx_nest(k, nest);
     }
     p += len;
     while (*p == ' ') p++;
   }
-  return nest;
+  /* Object alone is the top level */
+  return nest && nest->klass == L.object && !nest->outer ? NULL : nest;
 }
 
 /* Fluxpinel.eval_with(recv, scope, src, names, values, path, line): the

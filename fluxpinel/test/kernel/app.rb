@@ -138,6 +138,10 @@ module FxKernel
 
   def self.script(src) = Fluxpinel.eval(src)
 
+  # a String as code at a place of the kernel, with the lexical scopes of
+  # the place and one local of it
+  def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
+
   # AOT code that drives a console session, as a socket server would
   #: (Array[String]) -> String
   def self.console(lines)

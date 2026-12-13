@@ -66,9 +66,9 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
 /* An operand of << or of concat that is an Integer past 62 bits. An
    Integer of the interpreter is a word, and CRuby keeps such a value as a
    Bignum, which is no character: the RangeError is that of a Bignum. */
-static void fx_str_no_bignum(sp_RbVal a) {
+static int fx_str_bignum(sp_RbVal a) {
   const sp_int max = ((sp_int)1 << 62) - 1;
-  if (a.tag == SP_TAG_INT && (a.v.i > max || a.v.i < -max - 1)) sp_raise_cls("RangeError", "bignum out of char range");
+  return a.tag == SP_TAG_INT && (a.v.i > max || a.v.i < -max - 1);
 }
 
 /* The name of an Encoding or of an encoding as a String, for
@@ -400,7 +400,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("<<")) {
       if (!sp_rbval_is_string(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
-      fx_str_no_bignum(a);
+      if (fx_str_bignum(a)) sp_raise_cls("RangeError", "bignum out of char range");
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
@@ -515,11 +515,22 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
      before the change (s.concat(s)), takes an Integer of concat as a
      codepoint, and gives the receiver the encoding that the parts make,
      as CRuby does: an empty binary String and a UTF-8 part with a
-     character past ASCII make a UTF-8 String */
+     character past ASCII make a UTF-8 String. The runtime takes each
+     part in its turn, so an Integer of concat that is a Bignum of CRuby
+     goes to it as a Bignum: its RangeError comes after the error of a
+     part before it. */
   if (FX_IS("concat") || FX_IS("prepend")) {
     fx_str_mut(r, name);
-    for (int i = 0; name[0] == 'c' && i < argc; i++) fx_str_no_bignum(argv[i]);
-    sp_strbuf_concat_list((sp_String *)r.v.p, argc, argv, name[0] == 'p');
+    sp_RbVal parts[argc ? argc : 1];
+    sp_RbVal big = sp_box_nil();
+    SP_GC_ROOT_RBVAL(big);
+    for (int i = 0; i < argc; i++) {
+      parts[i] = argv[i];
+      if (name[0] != 'c' || !fx_str_bignum(argv[i])) continue;
+      if (big.tag == SP_TAG_NIL) big = sp_box_u64(UINT64_MAX);
+      parts[i] = big;
+    }
+    sp_strbuf_concat_list((sp_String *)r.v.p, argc, parts, name[0] == 'p');
     *out = r;
     return 1;
   }

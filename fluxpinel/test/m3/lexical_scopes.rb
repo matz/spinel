@@ -137,3 +137,21 @@ module Around
     p TOKEN, Module.nesting
   end
 end
+
+# a builtin class is a constant of Object, and a class body in a body of
+# Object has Object as a scope
+module Shadow
+  String = :shadow
+  def self.on_object = Object.new.instance_eval("String")
+  def self.in_object = Object.class_eval("[String, Comparable]")
+  def self.here = String
+end
+p Shadow.on_object, Shadow.in_object, Shadow.here
+class Parent
+  TOKEN = :parent
+end
+class ::Object
+  class Child < Parent
+    p TOKEN, Module.nesting
+  end
+end

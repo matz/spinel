@@ -40,5 +40,16 @@ class Word
   def to_str = "word"
 end
 show { c = +"a "; c.concat(Word.new, "!"); c }
+
+# each part in its turn: the error of a part comes before that of a
+# Bignum after it, and the receiver does not change
+class Loud
+  def to_str = (puts "to_str"; "loud")
+end
+show { c = +"x"; c.concat(nil, 2**62); c }
+show { c = +"x"; c.concat(2**62, nil); c }
+kept = +"x"
+show { kept.concat(Loud.new, 2**62); kept }
+p kept
 show { c = "x".freeze; c.concat("y"); c }
 show { c = "x".freeze; c << 2**62; c }

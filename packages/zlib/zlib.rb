@@ -14,10 +14,12 @@
 #   FULL_FLUSH, Deflate#flush and GzipWriter#flush answer what was written
 #   so far, ending on a byte. Each block starts with an empty window (what
 #   zlib calls FULL_FLUSH), so a match never reaches back past a flush.
-# * deflate emits fixed-Huffman blocks. The output is a valid stream every
-#   inflater reads, at a ratio below zlib's own, which builds a dynamic table
-#   per block. Zlib::BEST_COMPRESSION buys a deeper match search, not a
-#   different format.
+# * deflate is zlib's algorithm (sp_zlib.c): a stream compressed in one
+#   call -- Zlib.deflate, Zlib.gzip, Deflate#finish with no flush before
+#   it, GzipWriter without a flush -- is byte for byte what libz writes at
+#   that level. A stream with flushes in it is valid and compresses as
+#   well per piece, but restarts the window at each flush where libz
+#   keeps it, so its bytes are its own.
 # * a preset dictionary (Deflate#set_dictionary) is named in the header but
 #   not matched into; Inflate#set_dictionary reads streams that do. #params
 #   changes the level at a block boundary. ZStream's #avail_in / #avail_out

@@ -24705,7 +24705,7 @@ static int concat_args_code_late(Compiler *c, int argc, const int *argv) {
   for (int a = 0; a < argc; a++) {
     Repr r = repr_of(c, argv[a]);
     if (r.kind == RK_BOXED) return 0;
-    if (r.ty == TY_INT) late |= recode;
+    if (r.ty == TY_INT || r.ty == TY_BIGINT) late |= recode;
     else if (ty_is_string(r.ty)) recode |= concat_operand_may_recode(c, argv[a]);
     else return 0;
   }

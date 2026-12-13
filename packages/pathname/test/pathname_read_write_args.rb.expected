@@ -1,0 +1,48 @@
+13
+"héllo\nworld\n"
+"UTF-8"
+"ASCII-8BIT"
+"h"
+"\nwo"
+"world\n"
+"h\xC3\xA9llo\nworld\n"
+"h\xC3"
+"\xC3\xA9l"
+["héllo\n", "world\n"]
+["héllo", "world"]
+["hél", "l", "o\nworl", "d\n"]
+["héllo\nworld\n"]
+["hé", "llo", "\n", "wor", "ld\n"]
+3
+"h\xC3abco\nworld\n"
+1
+"h\xC3abco\nworld\nZ"
+2
+"h\x00\x01bco\nworld\nZ"
+1
+"h\x00\x01bco\nworld\nZq"
+15
+"h\x00"
+"hé\nz\n"
+"UTF-8"
+"ASCII-8BIT"
+["hé", "z"]
+"UTF-8"
+"ASCII-8BIT"
+"ASCII-8BIT"
+"UTF-8"
+6
+6
+#<ArgumentError: both textmode and binmode specified>
+#<ArgumentError: binmode specified twice>
+#<ArgumentError: negative offset -1 given>
+#<ArgumentError: negative length -1 given>
+4
+3
+384
+2
+"aXY"
+#<IOError: not opened for reading>
+""
+1
+"\xFF"

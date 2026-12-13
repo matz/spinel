@@ -492,7 +492,14 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
                        tv, tv, tv, tv, tv, tp, tv);
           }
           else emit_oint_expr(c, argv[1], TY_INT, b);
-          if (argc == 3) {
+          TyKind ot = argc == 3 ? repr_as_ty(c, argv[2]) : TY_INT;
+          if (argc == 3 && (ot == TY_NIL || ot == TY_POLY || (ot == TY_INT && repr_opt_producer(c, argv[2])))) {
+            /* (a nil offset reads from the start, as CRuby's does) */
+            buf_printf(b, "; sp_oint _t%d = ", to); emit_oint_expr(c, argv[2], TY_INT, b);
+            buf_printf(b, "; const char *_t%d = _t%d.nil ? sp_file_read_o(_t%d, _t%d) : sp_file_read_at_o(_t%d, _t%d, _t%d.v); ",
+                       tr, to, tp, tl, tp, tl, to);
+          }
+          else if (argc == 3) {
             buf_printf(b, "; sp_int _t%d = ", to); emit_int_expr(c, argv[2], b);
             buf_printf(b, "; const char *_t%d = sp_file_read_at_o(_t%d, _t%d, _t%d); ", tr, tp, tl, to);
           }

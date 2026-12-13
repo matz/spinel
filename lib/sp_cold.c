@@ -4361,7 +4361,10 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   if (!fp)
     sp_raise_cls("Errno::ENOENT",
                  sp_sprintf("No such file or directory @ rb_sysopen - %s", path ? path : ""));
-  if (n < 0) n = 0;
+  if (n < 0) {
+    fclose(fp);
+    sp_raise_cls("ArgumentError", sp_sprintf("negative length %lld given", (long long)n));
+  }
   sp_file_read_refuse_dir(fp, path);
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));

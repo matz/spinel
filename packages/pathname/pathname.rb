@@ -440,24 +440,42 @@ class Pathname
 
   # ---- reading and writing ----
 
-  def read
-    File.read(@path)
+  # read, binread, readlines, write and binwrite take what File's take after
+  # the path: a length and offset (a separator and limit, chomp: for
+  # readlines), and the open options (mode:, encoding:, binmode:, perm: ...),
+  # as CRuby's do. A String is UTF-8 or binary here: an encoding other than
+  # those raises NotImplementedError, an unknown one is ignored, as CRuby
+  # ignores it.
+  def read(length = nil, offset = nil, **opts)
+    kind = __spinel_read_kind(opts)
+    # (a byte order mark is looked for in a read of the whole file only: a
+    # read with a length answers its bytes as they are)
+    kind = :default if kind == :bom && !length.nil?
+    s = File.read(@path, length, offset)
+    __spinel_read_as(s, kind, length.nil? && (offset.nil? || offset == 0))
   end
 
-  def binread
-    File.binread(@path)
+  def binread(length = nil, offset = nil)
+    File.binread(@path, length, offset)
   end
 
-  def write(content)
-    File.write(@path, content)
+  def readlines(*args, chomp: false, **opts)
+    kind = __spinel_read_kind(opts)
+    lines = case args.size
+            when 0 then File.readlines(@path, chomp: chomp)
+            when 1 then File.readlines(@path, args[0], chomp: chomp)
+            when 2 then File.readlines(@path, args[0], args[1], chomp: chomp)
+            else raise ArgumentError, "wrong number of arguments (given #{args.size + 1}, expected 1..3)"
+            end
+    lines.each_with_index.map { |line, i| __spinel_read_as(line, kind, i == 0) }
   end
 
-  def binwrite(content)
-    File.binwrite(@path, content)
+  def write(content, offset = nil, **opts)
+    __spinel_write(content, offset, opts, false)
   end
 
-  def readlines
-    File.readlines(@path)
+  def binwrite(content, offset = nil, **opts)
+    __spinel_write(content, offset, opts, true)
   end
 
   # With a block, answers nil (CRuby's Pathname#each_line is IO.foreach's);
@@ -471,6 +489,88 @@ class Pathname
   def open(mode = "r")
     File.open(@path, mode) { |io| yield io }
   end
+
+  private
+
+  # The read options as one of :text, :binary, :bom (UTF-8 with a leading
+  # byte order mark dropped) or :default (text, or bytes for a read with a
+  # length, as File.read answers); an open mode that cannot read raises
+  # IOError, as CRuby's open does.
+  def __spinel_read_kind(opts)
+    mode = opts[:mode]
+    enc = opts[:encoding] || opts[:external_encoding]
+    bin = false
+    if mode.is_a?(Integer)
+      __spinel_unreadable(mode) if (mode & 3) == File::WRONLY
+    elsif !mode.nil?
+      m, menc = mode.to_s.split(":", 2)
+      __spinel_unreadable(m) unless m.start_with?("r") || m.include?("+")
+      bin = m.include?("b")
+      enc ||= menc
+      if opts.key?(:binmode) && m.include?("b")
+        raise ArgumentError, "binmode specified twice"
+      end
+    end
+    if opts[:binmode] && opts[:textmode]
+      raise ArgumentError, "both textmode and binmode specified"
+    end
+    bin ||= opts[:binmode] ? true : false
+    if enc
+      name = enc.to_s.split(":", 2)[0].upcase
+      return :bom if name == "BOM|UTF-8"
+      return :text if name == "UTF-8"
+      return :binary if name == "BINARY" || name == "ASCII-8BIT"
+      if Encoding.name_list.any? { |n| n.upcase == name }
+        raise NotImplementedError, "spinel: a String is UTF-8 or binary, not #{enc}"
+      end
+    end
+    bin ? :binary : :default
+  end
+
+  # (the open runs first, as CRuby's does: "w" truncates the file, then the
+  # read raises)
+  def __spinel_unreadable(mode)
+    File.open(@path, mode) { |_io| nil }
+    raise IOError, "not opened for reading"
+  end
+
+  def __spinel_read_as(s, kind, at_start)
+    case kind
+    when :binary then s.b
+    when :text then s.dup.force_encoding("UTF-8")
+    when :bom
+      if at_start && s.b.start_with?("\xEF\xBB\xBF".b)
+        s.b[3..].force_encoding("UTF-8")
+      else
+        s.dup.force_encoding("UTF-8")
+      end
+    else s
+    end
+  end
+
+  def __spinel_write(content, offset, opts, bin)
+    mode = opts[:mode]
+    perm = opts[:perm]
+    enc = opts[:encoding] || opts[:external_encoding]
+    if enc
+      name = enc.to_s.split(":", 2)[0].upcase
+      unless name == "UTF-8" || name == "BINARY" || name == "ASCII-8BIT" || !Encoding.name_list.any? { |n| n.upcase == name }
+        raise NotImplementedError, "spinel: a String is UTF-8 or binary, not #{enc}"
+      end
+    end
+    if offset.nil?
+      mode ||= bin ? "wb" : "w"
+      return File.write(@path, content, mode: mode, perm: perm) if perm
+      return File.write(@path, content, mode: mode)
+    end
+    return File.write(@path, content, offset) if mode.nil? && perm.nil?
+    File.open(@path, mode || "r+", perm || 0o666) do |io|
+      io.seek(offset)
+      io.write(content)
+    end
+  end
+
+  public
 
   # ---- directory contents ----
 

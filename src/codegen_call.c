@@ -17116,6 +17116,59 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
   return 1;
 }
 
+/* The builtin default arm of a boxed list call (methods, public_methods,
+   private_methods, protected_methods, singleton_methods) beside a class of
+   the program that defines the name itself, for a list the shared helper
+   (sp_value_methods_poly, the whole list) does not make: one with a
+   `false` or a run-time argument, or the singleton list. The receivers the
+   arm meets are those no class's own method took: each other instantiated
+   class's list, as the boxed list without an override makes it; a builtin
+   value's whole list by the shared helper, and any other of its lists a
+   NotImplementedError naming the limit, where the arm raised NoMethodError
+   for every object. 0 for a list the shared helper makes (or none). */
+static int value_methods_form(const char *name);
+static int emit_poly_default_object_list(Compiler *c, int id, const char *name, int recv, int argc,
+                                         const int *argv, Buf *b) {
+  int prot = 0, sg = 0;
+  if (!object_method_list_form(name, &prot, &sg)) return 0;
+  int all = an_object_methods_all_arg(c, -1, argc, argv);
+  int helper = sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods");
+  if (all < 0 || (all == 1 && helper)) return 0;
+  int tv = ++g_tmp, ta = ++g_tmp;
+  TyKind ct = repr_as_ty(c, id);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {",
+             tv, ta, tv, tv);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
+    /* (a class that defines the name is the dispatch's own arm; one whose list cannot be made ahead of time says so) */
+    if (comp_name_responder(c, k, name, 0) >= 0 || call_answers(c, id, k, name, 0, NULL)) continue;
+    if (!an_object_methods_listable(c, id, k, name)) {
+      buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of an instance of %s is not listed:"
+                    " an exception, a native class or a class under a builtin; see docs/limitations.md\"); break;",
+                 k, name, c->classes[k].name);
+      continue;
+    }
+    buf_printf(b, " case %d: _t%d = ", k, ta);
+    emit_object_methods_list(c, id, k, name, 1, prot, sg, all, argc > 0 ? argv[0] : -1, b);
+    buf_puts(b, "; break;");
+  }
+  buf_printf(b, " default: break; } if (!_t%d) ", ta);
+  /* (a builtin value: its whole list where the call asks it and the shared helper makes it) */
+  if (helper && all == 2) {
+    buf_puts(b, "{ if (");
+    emit_cond(c, argv[0], b);
+    buf_printf(b, ") _t%d = sp_value_methods_poly(_t%d, %d); else ", ta, tv, value_methods_form(name));
+  }
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: this %s list of a builtin value is not made; see docs/limitations.md\");",
+             name);
+  if (helper && all == 2) buf_puts(b, " }");
+  if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);
+  else buf_printf(b, " sp_box_poly_array(_t%d); })", ta);
+  return 1;
+}
+
 /* obj.methods / obj.public_methods / obj.singleton_methods on a typed user
    object: the class chain is static, so the list is too. The receiver is
    evaluated for its effects. `all` is an_object_methods_all_arg's answer:
@@ -17391,6 +17444,13 @@ int emit_value_methods_reflection(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(nt, id, "name");
   TyKind rt = repr_as_ty(c, recv);
   const char *cls = an_value_methods_class_at(c, id, recv, rt, name, argc, argv);
+  /* ...and the same default for a list the shared helper does not make (a
+     class's own, `false`, or one a run-time value picks; the singleton
+     list): each class's, as the boxed list without a program override
+     makes it (emit_poly_object_methods_reflection) */
+  if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&
+      emit_poly_default_object_list(c, id, name, recv, argc, argv, b))
+    return 1;
   /* the builtin default of a boxed call beside a class's own `methods`
      (emit_poly_builtin_default): the list, for the receivers no arm took */
   if (!cls && rt == TY_POLY && g_arm.builtin_arm && g_arm.pd_skip == id && nt_kind(nt, recv) != NK_SelfNode &&

@@ -1454,6 +1454,11 @@ int cplan_cmethod_is_inherited_copy(Compiler *c, int mi, int p);
    instead of the name: a same-name method the class's lookup does not find
    there (a module method a singleton def shadows) is no target of it. */
 int cplan_cbody_direct(Compiler *c, int id);
+/* Conservative guards before choosing a boxed builtin. A class method
+   may answer even when a literal block rules out the class-tag switch. */
+int cplan_any_cmethod_at(Compiler *c, int id, const char *name);
+int cplan_poly_user_answer(Compiler *c, int id, const char *name, int argc);
+int cplan_poly_query_instance(Compiler *c, int id, const char *name, int argc);
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name);
 /* Does call id on a boxed receiver reach a `class << self` accessor of `name`
    at argument count `argc` (with plain positional arguments) ahead of any

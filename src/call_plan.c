@@ -15494,6 +15494,27 @@ int cplan_boxed_sg_reaches_any(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* Unlike cplan_boxed_cmethod this asks about a possible method, not
+   the lowering of the class-tag arm. Keep call-site versions and aliases. */
+int cplan_any_cmethod_at(Compiler *c, int id, const char *name) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0) return 1;
+  return 0;
+}
+
+int cplan_poly_user_answer(Compiler *c, int id, const char *name, int argc) {
+  return comp_poly_arm_reader_any(c, name, argc) || cplan_any_cmethod_at(c, id, name);
+}
+
+/* Numeric queries distinguish instance arms from class-only answers.
+   Ask for readers at the call's point, including versioned attributes. */
+int cplan_poly_query_instance(Compiler *c, int id, const char *name, int argc) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_poly_arm_defines_n(c, k, name, argc) ||
+        (!c->classes[k].is_native_class && call_attr_target(c, id, k, name, CT_ATTR, NULL))) return 1;
+  return 0;
+}
+
 int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) return 0;

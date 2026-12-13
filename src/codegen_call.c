@@ -8728,10 +8728,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
      be the receiver): the view the literal asks for, as the typed arm reads
      it; anything else raises as before */
   { int pmode = sp_streq(name, "parameters") ? proc_parameters_lambda_mode(nt, argc, argv) : -2;
-    int pcm = 0;
-    for (int kk = 0; kk < c->nclasses && !pcm && pmode != -2; kk++)
-      if (call_target(c, id, kk, name, CT_CMETHOD, NULL) >= 0) pcm = 1;
-    if (pmode != -2 && !pcm && repr_of(c, id).elem == TY_POLY) {
+    if (pmode != -2 && !cplan_any_cmethod_at(c, id, name) && repr_of(c, id).elem == TY_POLY) {
       int tv = ++g_tmp;
       buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 0, tv, 1, " ", b);
       buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"

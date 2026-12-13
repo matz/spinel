@@ -463,8 +463,7 @@ static int poly_target_call(Compiler *c, int id) {
       call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm) ||
       (nil_target_read_rebound(c, r, a) && nt_kind(nt, r) != NK_LocalVariableReadNode))
     return 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) return 0;
+  if (cplan_any_cmethod_at(c, id, nm)) return 0;
   NilOperands o = { NULL, NULL, 0, 0 };
   nil_target_operands(c, id, 1, &o);
   int ok = o.n > 0 && o.node[o.n - 1] != r;

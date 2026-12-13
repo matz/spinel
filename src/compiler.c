@@ -4974,12 +4974,24 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
      its parent chain was walked at every call asked */
   int nd = 0, ans = 0;
   const int *ds = comp_descendants(c, class_id, &nd);
+  /* (a public generated writer answers its `name=` too: `c.karat = 5` read
+     as a value on a Coin whose Gold has attr_accessor :karat; a protected
+     or private one keeps the visibility-checked call; where the class
+     answers the name itself, a writer of its chain or a Struct member's,
+     the answer is the class's, not a subclass's) */
+  char wbase[256];
   /* (the candidate owner of "does a subclass answer name": it reads the chains of the program's classes, no call's) */
   mtab_enter(c);
+  int wr = setter_base_name(name, wbase, sizeof wbase) && !comp_writer_in_chain(c, class_id, wbase, NULL);
+  if (wr) {
+    MethodLookup own = { .def_class = -1, .kind = ML_NONE };
+    wr = call_target(c, -1, class_id, name, 0, &own) < 0 && own.kind == ML_NONE;
+  }
   for (int i = 0; i < nd && !ans; i++) {
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
-    ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL);
+    ans = comp_method_in_chain(c, k, name, NULL) >= 0 || comp_reader_in_chain(c, k, name, NULL) ||
+          (wr && comp_writer_in_chain(c, k, wbase, NULL) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC);
   }
   mtab_leave(c);
   return ans;

@@ -3101,6 +3101,39 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   return 0;
 }
 
+/* An operator op-assigned to a local of class cid2 that a switch arm can
+   call directly: one parameter, no block (yielded, or a `&` parameter named
+   or not), and an answer of cid2's class or one below (emit_op_assign_lv) */
+static int opa_fits(Compiler *c, const Scope *s, int cid2) {
+  TyKind r = (TyKind)s->ret;
+  return s->nparams == 1 && !s->yields && !s->blk_param && ty_is_object(r) &&
+         (ty_object_class(r) == cid2 || is_descendant(c, ty_object_class(r), cid2));
+}
+/* Does class k, strictly below cid2, answer op with an operator of its own
+   (not mi2, the class's) that fits and takes the argument (of type p2t) as
+   it is or boxed? *ks and *kdef: that operator and its class */
+static int opa_arm(Compiler *c, int id, const char *op, int cid2, int k, int mi2, TyKind p2t,
+                   Scope **ks, int *kdef) {
+  if (k == cid2 || !is_descendant(c, k, cid2)) return 0;
+  MethodLookup kl = { .def_class = -1 };
+  int km = call_target(c, id, k, op, 0, &kl);
+  if (km < 0 || km == mi2 || kl.def_class < 0) return 0;
+  /* (a private or protected one raises; the class's call keeps its answer) */
+  if (cplan_method_vis(c, id, k, op, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  Scope *s = &c->scopes[km];
+  LocalVar *kp = s->nparams >= 1 ? scope_local(s, s->pnames[0]) : NULL;
+  if (!kp || !(kp->type == p2t || (kp->type == TY_POLY && p2t != TY_POLY)) || !opa_fits(c, s, cid2)) return 0;
+  /* (an Integer or Float the class's operator takes with its nil beside it
+     goes only to one that takes it so too, or boxed; a plain one is lifted
+     in the arm) */
+  Scope *bs = &c->scopes[mi2];
+  LocalVar *bp = bs->nparams >= 1 ? scope_local(bs, bs->pnames[0]) : NULL;
+  if (bp && slot_is_oint(bp) && kp->type != TY_POLY && !(kp->type == p2t && slot_is_oint(kp))) return 0;
+  if (ks) *ks = s;
+  if (kdef) *kdef = kl.def_class;
+  return 1;
+}
+
 /* The read side of a local's `x OP= v`. Ruby reads x before it evaluates v,
    but the arms below spell the read as `lval` beside the rhs, and C leaves
    the order of the two unspecified: `x += (x = 100.0; 2.25)` became
@@ -3354,19 +3387,58 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     if (mi2 >= 0) {
       Scope *ms2 = &c->scopes[mi2];
       LocalVar *p2 = ms2->nparams >= 1 ? scope_local(ms2, ms2->pnames[0]) : NULL;
+      TyKind p2t = p2 ? p2->type : repr_as_ty(c, v);
+      /* A class below with an operator of its own: the object may be of
+         that class. A switch on the class the object is gives an arm to
+         each such class whose operator takes the argument as the class's
+         does (or boxed) and answers an object the local holds; the class's
+         own objects, and the rest, take the class's operator as before */
+      int narms = 0;
+      if (p2 && ml.def_class >= 0 && cplan_overridden(c, cid2, op, 0) && !comp_ty_value_obj(c, t) &&
+          !class_is_exc_subclass(c, cid2) && opa_fits(c, ms2, cid2))
+        for (int k = 0; k < c->nclasses; k++) narms += opa_arm(c, id, op, cid2, k, mi2, p2t, NULL, NULL);
       const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
       int atmp2 = ++g_tmp;
-      TyKind p2t = p2 ? p2->type : repr_as_ty(c, v);
+      /* (an Integer or Float the operator takes with its nil beside it, `def
+         +(n = nil)`, is passed so: sp_oint / sp_ofloat) */
+      int p2o = p2 && slot_is_oint(p2);
       emit_indent(g_pre, g_indent);
-      emit_ctype(c, p2t, g_pre);
+      if (p2o) buf_puts(g_pre, oint_ctype(p2t)); else emit_ctype(c, p2t, g_pre);
       buf_printf(g_pre, " _t%d = ", atmp2);
       /* box the rhs when the operator's param widened to poly (promote mode) */
-      if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
+      if (p2o) emit_oint_expr(c, v, p2t, g_pre);
+      else if (p2t == TY_POLY && repr_of(c, v).kind != RK_BOXED) emit_boxed(c, v, g_pre);
       else emit_expr(c, v, g_pre);
       buf_puts(g_pre, ";\n");
-      buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
-                 lval, mc_method(c, ms2),
+      /* (the answer cast to the local's class where it is an object of a
+         class below it, `def -(o) = Silver.new` into a Coin local) */
+      TyKind mr = (TyKind)ms2->ret;
+      int below = ty_is_object(mr) && ty_object_class(mr) != cid2 && is_descendant(c, ty_object_class(mr), cid2);
+      char cast[300] = "";
+      if (below || narms) snprintf(cast, sizeof cast, "(sp_%s *)", c->classes[cid2].c_name);
+      if (narms) {
+        /* (the switch reads the object's class: a nil local raises the
+           NoMethodError `x + 1` raises, after the argument has run) */
+        buf_printf(b, "if (SP_UNLIKELY(!(%s))) sp_nil_recv_raise(\"%s\"); ", rd, op);
+        buf_puts(b, "switch ("); emit_obj_dispatch_key(c, cid2, rd, b); buf_puts(b, ") {");
+        for (int k = 0; k < c->nclasses; k++) {
+          Scope *ks = NULL; int kdef = -1;
+          if (!opa_arm(c, id, op, cid2, k, mi2, p2t, &ks, &kdef)) continue;
+          LocalVar *kp = scope_local(ks, ks->pnames[0]);
+          char at[32]; snprintf(at, sizeof at, "_t%d", atmp2);
+          Buf ab; memset(&ab, 0, sizeof ab);
+          if (kp->type == TY_POLY && p2o) buf_printf(&ab, "%s(%s)", oint_box(p2t), at);
+          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_text(c, p2t, at, &ab);
+          else if (slot_is_oint(kp) && !p2o) buf_printf(&ab, "%s(%s)", oint_of(p2t), at);
+          buf_printf(b, " case %d: %s = %s%s((sp_%s *)%s, %s); break;", k, lval, cast,
+                     mc_method(c, ks), c->classes[kdef].c_name, rd, ab.p ? ab.p : at);
+          free(ab.p);
+        }
+        buf_puts(b, " default: ");
+      }
+      buf_printf(b, "%s = %s%s((sp_%s *)%s, _t%d);", lval, cast, mc_method(c, ms2),
                  c->classes[ml.def_class].c_name, rd, atmp2);
+      buf_puts(b, narms ? " break; }\n" : "\n");
       return;
     }
   }
@@ -16969,9 +17041,11 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       emit_indent(b, indent);
       buf_printf(b, "{ sp_RbVal _t%d = ", tv);
       if (vdisp) {
+        /* (a receiver the guard does not test, an ivar, boxes as nil, whose
+           store the switch's default arm raises NoMethodError for) */
         buf_printf(b, "({ sp_%s *_t%d = ", c->classes[ty_object_class(crt)].c_name, tp);
         emit_node_or_tmp(c, crecv, recv_tmp, b);
-        buf_printf(b, "; sp_box_obj((void *)_t%d, _t%d->cls_id); })", tp, tp);
+        buf_printf(b, "; _t%d ? sp_box_obj((void *)_t%d, _t%d->cls_id) : sp_box_nil(); })", tp, tp, tp);
       }
       else if (recv_tmp >= 0) buf_printf(b, "_t%d", recv_tmp); else emit_boxed(c, crecv, b);
       buf_puts(b, "; ");
@@ -18711,7 +18785,8 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && masgn_ev_is_mm(nt, lefts[i]) &&
             !cplan_target_writer_switch(c, lefts[i], rc2, setnm))
           masgn_call_store_h(c, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, 0, b);
-        else if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && !masgn_ev_is_mm(nt, lefts[i]))
+        else if (!wr2 && wmi2 < 0 && comp_native_method_find(c, rc2, setnm, 1, 0) < 0 && !masgn_ev_is_mm(nt, lefts[i]) &&
+                 !cplan_target_writer_switch(c, lefts[i], rc2, setnm))
           unsupported(c, id, "multiple assignment call target no writer");
         else masgn_store_h(c, id, mt, lefts[i], masgn_nil_el(c, els[i]) ? NULL : rv, tmpts[i], tmpts_h[i], tmps[i], ttr[i], ttk[i], indent, b);
         continue;

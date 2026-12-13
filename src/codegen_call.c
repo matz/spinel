@@ -29298,10 +29298,20 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
       free(rb.p);
       return 1;
     }
-    /* a def in a subclass overrides the reader for that subclass */
+    /* a def in a subclass overrides the reader for that subclass; where
+       the call answers a box, its default arm boxes the field with its nil
+       bit */
+    Buf ro; memset(&ro, 0, sizeof ro);
+    if (!rb_oint && oint_kind(rty) && ivi >= 0 && ivar_has_nilbit(c, dispatch_cid, ivi) && repr_as_ty(c, id) == TY_POLY) {
+      char pfx[64], bt[320];
+      snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
+      ivar_nilbit_test(c, dispatch_cid, ivi, pfx, bt, sizeof bt);
+      buf_printf(&ro, "((%s){ %s%siv_%s, %s != 0 })", oint_ctype(rty), g_self, g_self_deref, iv_c(rn), bt);
+    }
     if (!(rty != TY_UNKNOWN && sp_streq(g_self_deref, "->") &&
-          emit_reader_override_dispatch(c, id, dispatch_cid, name, g_self, rb.p, rty, rty_h, rb_oint, b)))
+          emit_reader_override_dispatch(c, id, dispatch_cid, name, g_self, ro.p ? ro.p : rb.p, rty, rty_h, ro.p ? 1 : rb_oint, b)))
       buf_puts(b, rb.p);
+    free(ro.p);
     free(rb.p);
     return 1;
   }

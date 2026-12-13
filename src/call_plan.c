@@ -6079,8 +6079,14 @@ int cplan_target_writer_switch(Compiler *c, int tgt, int cid, const char *nm) {
   if (c->classes[cid].is_native_class || c->classes[cid].c_struct) return 0;
   if (cplan_overridden(c, cid, nm, 0)) return 1;
   char base[256];
-  /* (the writer the target makes on its receiver: the implied call of its row) */
-  if (!setter_base_name(nm, base, sizeof base) || cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0) return 0;
+  /* (the writer the target makes on its receiver: the implied call of its
+     row; or, where the class's chain has no such writer, one only a class
+     below has: the switch's default raises the NoMethodError the class's
+     own raises. A writer the chain has that the call cannot take, a
+     private one, keeps its store.) */
+  if (!setter_base_name(nm, base, sizeof base)) return 0;
+  if (cplan_implied_target(c, tgt, nt_ref(c->nt, tgt, "receiver"), cid, nm, 0, NULL) < 0 &&
+      call_attr_target(c, tgt, cid, base, CT_ATTR | CT_WRITER, NULL)) return 0;
   int nd = 0;
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++)
@@ -19305,9 +19311,15 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
       if (p2 == bcid) { anc = 1; break; }
     if (anc && (call_answers(c, id, k, name, 0, NULL))) {
       cpoly_family(&sp, &cap, PB_SUBDISPATCH);
-      break;
+      return cpoly_keep(c, sp);
     }
   }
+  /* (a `name=` a subclass's public generated writer answers, where the
+     class answers none: the re-entry asks comp_subclass_answers, which
+     counts that writer) */
+  char wb[256];
+  if (setter_base_name(name, wb, sizeof wb) && comp_subclass_answers(c, bcid, name))
+    cpoly_family(&sp, &cap, PB_SUBDISPATCH);
   return cpoly_keep(c, sp);
 }
 

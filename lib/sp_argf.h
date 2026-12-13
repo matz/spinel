@@ -70,9 +70,19 @@ sp_StrArray *sp_get_loaded_features(void);
        the first time;
      - a feature loaded already (neither): its feature; false.
    Any other path raises CRuby's LoadError. Answers whether this call ran
-   the file. */
-typedef struct { const char *path; const char *bare; int *loaded; void (*top)(void); } sp_LoadCand;
-int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel,
+   the file.
+   A file that defines (`defines`, prog_file_defines) has its methods and
+   classes placed at its literal load. A require the load model does not
+   see (`unplaced`: a computed-name send of require, a CallNode require)
+   cannot run it ahead of that load: one that would raises
+   NotImplementedError (not where the file's load began and raised); once
+   the file has run it answers false, as any require does. */
+typedef struct { const char *path; const char *bare; int *loaded; void (*top)(void); int defines; } sp_LoadCand;
+/* A load that began and raised (sp_load_file) is retried by such a require,
+   as CRuby retries it: the file's literal load has been reached. */
+void sp_load_note_failed(int *loaded);
+int sp_load_failed(const int *loaded);
+int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel, int unplaced,
                       int (*require)(const char *, int *, void (*)(void)));
 /* What $LOAD_PATH holds as the program starts, under the graph model, as
    CRuby's does: the directories from -I, as File.expand_path gives them

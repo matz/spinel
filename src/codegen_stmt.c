@@ -15459,7 +15459,7 @@ static void emit_load_set(Compiler *c, int id, Buf *b) {
   buf_puts(b, ", ");
   if (rel) emit_str_literal(b, nt_str(nt, id, "dir"));
   else buf_puts(b, "NULL");
-  buf_printf(b, ", %d, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
+  buf_printf(b, ", %d, 0, sp_Kernel_%s)", rel, mc(nt_str(nt, id, "method")));
 }
 /* The run-time $LOAD_PATH as CRuby's starts
    (sp_load_path_seed): the directories from -I, absolute, then the

@@ -1722,7 +1722,7 @@ static int sp_zd_level(int level) {
    for raw deflate, +16 for gzip; zlib writes 8 as 9. */
 static int sp_zd_wbits(int window_bits) {
   int b = window_bits < 0 ? -window_bits : window_bits & 15;
-  if (b == 0) return 15;
+  if (b == 0 || b > 15) return 15;   /* (the Ruby side refuses these first) */
   return b < 9 ? 9 : b;
 }
 
@@ -1838,7 +1838,10 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
     sp_zlib_out_byte(&o, sp_zd_zlib_flg((int)level, wbits));
   }
   else if (kind == SP_Z_GZIP) {
-    static const unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff };
+    /* libz's: no mtime, XFL 2 at level 9 and 4 below level 2, OS Unix */
+    int lv = sp_zd_level((int)level);
+    unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3 };
+    hdr[8] = (unsigned char)(lv == 9 ? 2 : lv < 2 ? 4 : 0);
     sp_zlib_out_write(&o, hdr, 10);
   }
 

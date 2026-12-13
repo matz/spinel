@@ -1461,6 +1461,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - `refusals.rb` reads the places from the output of spinel.
   - `locate.rb` finds the nodes of a place.
   - `rules.rb` lists the rules. A rule is a file of `rules/`.
+  - `eval_with.rb` makes a node into code that the interpreter runs. It
+    is the tool of a rule.
   - `consts.rb` adds the statements that give the constants of the
     program to the interpreter.
   - `stage.rb` holds the files that spinel reads.
@@ -1475,15 +1477,17 @@ spinel refuses. spinel compiles the rest of the program. With no
   compiles. It reads the kind and the name of the node from the line of
   the refusal, such as ``CallNode `load` ``. The number of the node is
   the one of spinel, so the line, the kind and the name find the node.
+  Some lines of spinel have no node. The rule of such a line tells the
+  kind and the name itself.
 - **One node for one refusal.** The line of a refusal has no column, and
   one such line can stand for two refused nodes of a line of the
   program. A line can also have a node of the same kind and name that
   spinel compiles, such as a call of a method `load` of the program. A
   rewrite of that node changes what the program does. The choice thus
   rewrites a line that has one such node only (see "No choice").
-- **A rewrite keeps the lines.** The node and its new text are on one
-  line each. Each line of a file thus keeps its number in a message of
-  spinel and in a backtrace.
+- **A rewrite keeps the lines.** The new text of a node has as many
+  lines as the node. Each line of a file thus keeps its number in a
+  message of spinel and in a backtrace.
 - **The rule of `load`.** `load(path)` becomes
   `(::Fluxpinel.load(path); true)`. `Fluxpinel.load` runs the file at
   the top level and reads the path as `load` of the interpreter does. It
@@ -1492,6 +1496,64 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a `load` with a second argument
   - a `load` with a splat or a block
   - a `load` on more than one line
+- **A node as code of the interpreter.** `eval_with.rb` replaces a node
+  with a call of `Fluxpinel.eval_with` (section 3.6.5). The call has the
+  text of the node as a String. This is the call for
+  `define_method("#{name}_at") { name }` on line 3 of `module Macros`:
+
+  ```ruby
+  ::Fluxpinel.eval_with(self, "Macros", "define_method(...) { name }",
+                        ["name"], [name], __FILE__, 3)
+  ```
+
+  - The interpreter runs the text with the `self` of the place.
+  - The second argument is the class or the module around the place.
+    The text reads its constants there.
+  - The text reads the locals of the place that it names. The call
+    gives the value of each of them.
+  - The last two arguments are the file and the line of the node, for a
+    backtrace. The call has the lines of the node.
+- **One variable is not on the two sides.** A local goes to the
+  interpreter as its value at the call. A block of the text can run
+  later, and it then has a local of its own. `eval_with.rb` thus leaves
+  a node in these cases:
+  - The text writes a local of the place.
+  - The code after the node writes such a local. A write in another
+    branch of an `if` or of a `case` is no such write.
+  - A loop or a block around the node writes such a local again.
+  - A block of the place writes such a local.
+  - The place gives such a local a Proc or a Method, such as `-> { }`.
+    The interpreter does not call a Proc of the compiled part. The check
+    reads the text of the place only: it does not see a Proc that comes
+    through a parameter.
+- **The text needs the place.** `eval_with.rb` also leaves a node whose
+  text has one of these:
+  - a `yield`, or a block parameter of the method
+  - a `super`, a `return`, a `break` or a `next` of the method itself
+  - a variable of the last match, such as `$1`
+  - a global variable that the two sides do not share (section 3.3.19)
+  - a class variable
+  - an assignment of an instance variable: the interpreter reads an
+    instance variable of an object of the compiled part, and does not
+    write it
+  - a `def`, a class body or an assignment of a constant
+  - a call of `binding`, `local_variables` or `eval`
+  - a heredoc, or an argument with no name, such as `...`
+  - a place in the body of `class << self`, or in a class with a path
+    in the name of an inner class
+- **The rule of `define_method`.** spinel refuses a `define_method`
+  whose method it does not know when it compiles. A name that the
+  program makes when it runs is the first case. The rule gives the call
+  to the interpreter with `eval_with.rb`, with its receiver and its
+  block.
+  - The interpreter defines the method, and the interpreter alone has
+    it. Code that the interpreter runs calls the method.
+  - The compiled part does not see the method. A call there raises
+    `NoMethodError`, and so does a `send`. `respond_to?` answers false,
+    and `instance_methods` does not list the method.
+  - The command tells that limit on the line of the place.
+  - The rule leaves a `define_method` with no block of its own, such as
+    one with `&blk`. Such a body can be a block of the compiled part.
 - **The constants.** spinel keeps a constant of the program in a C
   variable, and no table of the kernel names it. The first round with a
   rewrite thus adds a statement after each assignment of a constant
@@ -1591,13 +1653,14 @@ spinel refuses. spinel compiles the rest of the program. With no
     interpreter for the places of the lines before.
   - The interpreter runs all of the program, with the reason.
 - **A new rule.** A rule is one file of `rules/` and one row of
-  `Rules::ALL`. It reads the node and the text of its file only.
+  `Rules::ALL`. It reads the node and the file of the node only.
   1. Run `make select-agree` (section 4.1). The file
      `build/select-agree/reasons.tsv` counts the programs for each reason
      that ends the choice. Choose a kind of place from it.
-  2. Write the rule. `takes?` reads the kind and the name of the refusal.
-     `rewrite` gives the new text of the node, or the reason to leave the
-     node.
+  2. Write the rule. `takes?` reads the refusal. `target` gives the kind
+     and the name of its node. `rewrite` gives the new text of the node,
+     or the reason to leave the node. Use `EvalWith.edit` for a node
+     that the interpreter runs with the locals of its place.
   3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
      program with such a place. Read the new text in `DIR`.
   4. Add a program to `test/xpin/select` and its checks to
@@ -1971,6 +2034,16 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.constant(mod, name, value)` gives a constant of the module
   `mod` to Fluxpinel. A constant of the kernel is a C variable, and
   Fluxpinel reads none of them (section 3.3.22).
+- `Fluxpinel.eval_with(recv, scope, src, names, values, path, line)`
+  runs the String `src` as code at a place of the kernel.
+  - `self` is `recv`.
+  - `scope` is a path from the top level, such as `"A::B"`. The code
+    reads its constants in that class or module.
+  - `names` and `values` are two Arrays: the names of the locals of the
+    place, and their values at the call. The code reads those locals. A
+    write of one of them stays in the code.
+  - `path` and `line` name the place in a backtrace.
+  - Each call parses the String again, as `eval` does.
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
@@ -2284,6 +2357,10 @@ kernel. It does not see these things of the kernel, which are C variables:
 A global variable of the string is in the table of Fluxpinel (section
 3.3.4). AOT code does not see it. `eval` with a binding needs the locals,
 so it needs a change to spinel.
+
+`Fluxpinel.eval_with` is the call for a String that reads locals (section
+3.6.5). AOT code gives the names and the values of those locals with the
+call. The String does not write a local of AOT code.
 
 ### 5.3 Dynamic dispatch
 

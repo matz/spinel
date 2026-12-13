@@ -86,12 +86,28 @@ module FluxpinelCRuby
     print "\n"
   end
 
+  # A binding with the module as the lexical class and an object as self.
+  # A String of module_eval sees the locals of its caller, so this method
+  # has no local with a name that a program uses.
+  def self.place(__fx_mod)
+    __fx_mod.module_eval("proc { |__fx_self| __fx_self.instance_eval { binding } }")
+  end
+
+  # Fluxpinel.eval_with: the code runs in a binding with recv as self, the
+  # module of the path scope as the lexical class, and the locals.
+  def self.eval_with(recv, scope, src, names, values, path, line)
+    place = FluxpinelCRuby.place(Object.const_get(scope)).call(recv)
+    (names || []).zip(values || []) { |name, value| place.local_variable_set(name, value) }
+    place.eval(src, path, line)
+  end
+
   FUNCS = {
     "fx_api_load" => ->(path) { FluxpinelCRuby.fresh.eval(File.read(path), path) },
     "fx_api_eval" => ->(src) { FluxpinelCRuby.fresh.eval(src) },
     "fx_api_call" => ->(obj, name, args) { obj.public_send(name, *args) },
     # CRuby has the constant already
     "fx_api_constant" => ->(_mod, _name, value) { value },
+    "fx_api_eval_with" => ->(*args) { FluxpinelCRuby.eval_with(*args) },
     "fx_api_session" => -> { Session.new },
     "fx_api_feed" => ->(session, line) { session.feed(line) }
   }.freeze

@@ -65,6 +65,9 @@ module Fluxpinel
           copy(@main)
         end
 
+        # the file is the main file
+        def main?(file) = file == @main
+
         # the path of a file of the program in the stage
         def path(file)
           File.join(@dir, file.delete_prefix(@root + "/"))

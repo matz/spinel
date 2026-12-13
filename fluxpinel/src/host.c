@@ -365,6 +365,104 @@ sp_RbVal fx_api_constant(sp_RbVal mod, const char *name, sp_RbVal value) {
   return value;
 }
 
+/* The list of the names of a call of Fluxpinel.eval_with, as the names
+   of a frame. A frame keeps its list, so one list serves each call with
+   the same names. */
+static const pm_constant_id_list_t *fx_api_names(sp_RbVal names, int n) {
+  static pm_constant_id_list_t **lists;
+  static int nlists, cap;
+  /* The names are in the pool of the sources, which the first parse
+     makes: a call from a class body of the kernel can be before it. */
+  if (L.nsources == 0) {
+    FxSource *s;
+    fx_parse(strdup("(fluxpinel)"), strdup("(fluxpinel)"), strdup(""), 0, &s);
+  }
+  pm_constant_id_t ids[n > 0 ? n : 1];
+  for (int i = 0; i < n; i++) {
+    const char *s = sp_sym_to_s(sp_sym_intern(sp_poly_arg_str_chk(sp_poly_arr_get(names, i))));
+    ids[i] = pm_constant_pool_insert_constant(&L.pool, (const uint8_t *)s, strlen(s));
+  }
+  for (int i = 0; i < nlists; i++)
+    if (lists[i]->size == (size_t)n && (n == 0 || !memcmp(lists[i]->ids, ids, sizeof *ids * (size_t)n)))
+      return lists[i];
+  pm_constant_id_list_t *list = calloc(1, sizeof *list);
+  pm_constant_id_list_init(list);
+  for (int i = 0; i < n; i++) pm_constant_id_list_append(list, ids[i]);
+  if (nlists == cap) {
+    cap = cap ? cap * 2 : 8;
+    lists = realloc(lists, sizeof *lists * (size_t)cap);
+  }
+  lists[nlists++] = list;
+  return list;
+}
+
+/* The class or module of a path from the top level ("A::B"). */
+static FxClass *fx_api_scope(const char *scope) {
+  FxClass *k = L.object;
+  for (const char *p = scope; *p;) {
+    const char *e = strstr(p, "::");
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len) {
+      char *part = strndup(p, len);
+      sp_sym name = sp_sym_intern(part);
+      free(part);
+      sp_RbVal v;
+      if (!fx_const_path(k, name, &v)) sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s", scope));
+      k = fx_class_value(v);
+      if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", scope));
+    }
+    p += len + (e ? 2 : 0);
+  }
+  return k;
+}
+
+/* Fluxpinel.eval_with(recv, scope, src, names, values, path, line): the
+   code src runs as code at a place of the kernel does. self is recv, and
+   the lexical class is the one of the path scope: a constant and a def
+   of the code are those of that class. The code reads the locals of the
+   place: names has their names, and values their values at the call. A
+   write of one of them in the code stays in the code. path and line name
+   the place in a backtrace. */
+static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names,
+                                     sp_RbVal values, const char *path, sp_RbVal line) {
+  SP_GC_SAVE();
+  FxClass *k = fx_api_scope(scope);
+  if (names.tag != SP_TAG_NIL && !fx_is_array(names))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_poly_class_name(names)));
+  if (values.tag != SP_TAG_NIL && !fx_is_array(values))
+    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", sp_poly_class_name(values)));
+  int n = names.tag == SP_TAG_NIL ? 0 : (int)sp_poly_length(names);
+  int nv = values.tag == SP_TAG_NIL ? 0 : (int)sp_poly_length(values);
+  if (n != nv) sp_raise_cls("ArgumentError", sp_sprintf("%d names for %d values", n, nv));
+  int at = (int)sp_poly_arg_int_chk(line);
+  const pm_constant_id_list_t *list = fx_api_names(names, n);
+  FxFrame ctx;
+  memset(&ctx, 0, sizeof ctx);
+  ctx.self = recv;
+  ctx.cref = k;
+  ctx.definee = k;
+  ctx.vis = FX_VIS_PUBLIC;
+  ctx.vis_scope = 1;
+  FX_FRAME(vars, list, recv, k);
+  fx_frame_context(&vars, &ctx);
+  for (int i = 0; i < n; i++) vars.locals[i] = sp_poly_arr_get(values, i);
+  return fx_eval_in(&vars, &ctx, src, path, at, NULL);
+}
+
+sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_RbVal names, sp_RbVal values,
+                          const char *path, sp_RbVal line) {
+  SP_GC_ROOT_RBVAL(recv);
+  SP_GC_ROOT_RBVAL(names);
+  SP_GC_ROOT_RBVAL(values);
+  SP_GC_ROOT_STR(scope);
+  SP_GC_ROOT_STR(src);
+  SP_GC_ROOT_STR(path);
+  fx_api_check();
+  sp_RbVal r;
+  FX_LOCKED(r = fx_api_eval_with_run(recv, scope, src, names, values, path, line));
+  return r;
+}
+
 #else
 
 static void fx_host_init(void) {}

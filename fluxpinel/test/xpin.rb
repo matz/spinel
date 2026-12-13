@@ -804,6 +804,78 @@ def section_select(checks, root, _prefix, _sources)
           %w[i Object back 38], %w[g Object separator 42]]
   checks << ["select: the interpreter does not define a method of the top level that names a global variable",
              out.lines.map { |l| l.chomp.split("\t").values_at(0, 2, 3, 5) } == rows, out]
+  # bin/define.rb: the interpreter runs each define_method with a name of
+  # the run, with the self and the locals of its place
+  want_define, = Open3.capture2("ruby", "bin/define.rb", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "--rewritten", "defined", "bin/define.rb", "-o", "define", dir: dir)
+  note = "the interpreter runs the define_method (the compiled part does not see a method that it defines)\n"
+  places = [15, 33, 36].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
+           "xpin: bin/define.rb:46: the interpreter runs the load\n" \
+           "xpin: lib/fields.rb:7: #{note}" \
+           "xpin: built define with the interpreter for those 5 places in "
+  checks << ["select: a program with define_method calls of names of the run", st.success? && err.start_with?(places), err]
+  out, err, st = run(File.join(dir, "define"), dir: dir)
+  checks << ["select: the interpreter defines the methods, and the file that it runs calls them",
+             st.success? && out == want_define && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "define"), chdir: dir)
+  checks << ["select: the binary gives that output with the stress of the collector",
+             st.success? && out == want_define && err.empty?, out + err]
+  # The call of the interpreter has the text of the define_method, the
+  # class around it, the locals and the place. It has the lines of the
+  # define_method, so each line of the file keeps its number.
+  defined = File.join(dir, "defined")
+  fields = File.join(dir, "lib/fields.rb")
+  given = { "bin/define.rb" => ['      ::Fluxpinel.eval_with(self, "Shop::Macros", "define_method(\"\#{name}_\#{SUFFIX}\") do |by = 1|\n' \
+                                '        [name, more.size, @base + by, __LINE__, File.basename(__FILE__)]\n      end", ' \
+                                '["name", "more"], [name, more], __FILE__, 15',
+                                "",
+                                ")",
+                                '        ::Fluxpinel.eval_with(self, "Shop::Item", "self.class.define_method(\"\#{kind}_it\") { @base * by }", ' \
+                                '["kind", "by"], [kind, by], __FILE__, 33)'],
+            "lib/fields.rb" => ['    ::Fluxpinel.eval_with(self, "Fields", "define_method(\"\#{kind}_field\") ' \
+                                "{ \\\"\\\#{kind}:\\\#{at}:\\\#{File.basename(#{fields.inspect.inspect[1...-1]})}\\\" }\", " \
+                                "[\"kind\", \"at\"], [kind, at], #{fields.inspect}, 7)"] }
+  texts = given.keys.map { |f| File.read(File.join(defined, f)) }
+  checks << ["select: the call of the interpreter has the text, the class, the locals and the place of a define_method",
+             given.values.zip(texts).all? { |lines, text| (lines - text.lines(chomp: true)).empty? } &&
+             texts.map { |t| t.lines.size } == given.keys.map { |f| File.read(File.join(dir, f)).lines.size }, texts.join]
+  out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/define.rb", chdir: defined)
+  checks << ["select: the files with those calls give the output of CRuby under CRuby", st.success? && out == want_define, out + err]
+  # A define_method that the rule leaves, and the reason: the text and
+  # its place need one variable for the two, or the text needs what the
+  # place alone has.
+  left = {
+    "a local that the block writes" =>
+      ["    count = 0\n    define_method(\"\#{name}_up\") { count += 1 }\n",
+       "a define_method that writes the local count"],
+    "a local that the code after the define_method writes" =>
+      ["    tag = \"x\"\n    define_method(\"\#{name}_tag\") { tag }\n    tag = \"y\"\n",
+       "a define_method with the local tag that the code after it writes"],
+    "a local that a loop around the define_method writes again" =>
+      ["    i = 0\n    while i < 2\n      define_method(\"\#{name}_\#{i}\") { i }\n      i += 1\n    end\n",
+       "a define_method with the local i that a loop or a block around it writes again"],
+    "a global variable of the compiled part" =>
+      ["    define_method(\"\#{name}_count\") { $count }\n",
+       "a define_method with the global variable $count in it"],
+    "an assignment of an instance variable" =>
+      ["    define_method(\"\#{name}_set\") { |v| @value = v }\n",
+       "a define_method with an assignment of @value in it"],
+    "a local that is a Proc of the compiled part" =>
+      ["    twice = ->(x) { x * 2 }\n    define_method(\"\#{name}_twice\") { |v| twice.call(v) }\n",
+       "a define_method with the local twice that is a Proc of the compiled part"],
+    "a body that is a block of the compiled part" =>
+      ["    body = proc { 1 }\n    define_method(\"\#{name}_body\", &body)\n",
+       "a define_method with no block of its own"]
+  }
+  left.each do |title, (body, reason)|
+    text = "class Left\n  def self.make(name)\n#{body}  end\n  make(ARGV.empty? ? \"a\" : \"b\")\nend\n"
+    line = text.lines.index { |l| l.include?("define_method") } + 1
+    at = project(root, "select", "bin/left.rb" => text)
+    out, err, st = run(XPIN, "compile", "--select", "--dry-run", "bin/left.rb", dir: at)
+    checks << ["select: the rule leaves a define_method with #{title}",
+               st.success? && out.lines.last == "xpin: the interpreter runs all of the program: bin/left.rb:#{line}: #{reason}\n", out + err]
+  end
 end
 
 # The sections in threads, and their checks in the order of the list.

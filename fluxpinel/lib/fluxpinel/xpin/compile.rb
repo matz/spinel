@@ -271,7 +271,8 @@ module Fluxpinel
         return selection unless selection.native?
         # the places go to the user before the link, which takes the time
         selection.parts.each do |part|
-          say "#{part.file.delete_prefix(@root + '/')}:#{part.line}: the interpreter runs the #{part.what}"
+          note = part.note ? " (#{part.note})" : ""
+          say "#{part.file.delete_prefix(@root + '/')}:#{part.line}: the interpreter runs the #{part.what}#{note}"
         end
         return selection if dry
         kernel = File.read(kernel_c)

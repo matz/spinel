@@ -22642,20 +22642,22 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
 
 /* Build the inferred-signature dump as RBS, mirroring the legacy backend:
    top-level methods wrapped in `class Object`, then a `class` block per user
-   class with its ivars and instance/singleton methods. */
+   class with its ivars and instance/singleton methods. main's own `def
+   self.k` is no method of Object's, and RBS has no way to declare it: it is
+   left out. */
 static char *build_rbs_text(Compiler *c) {
   Buf b; memset(&b, 0, sizeof b);
   char *done = sp_xcalloc((size_t)c->nscopes + 1, 1);
   int has_top = 0;
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name)) { has_top = 1; break; }
+    if (s->class_id < 0 && !s->is_cmethod && s->name && *s->name && !rbs_left_out(c, s->name)) { has_top = 1; break; }
   }
   if (has_top) {
     buf_puts(&b, "class Object\n");
     for (int si = 1; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, s->name) && !done[si]) {
+      if (s->class_id < 0 && !s->is_cmethod && s->name && *s->name && !rbs_left_out(c, s->name) && !done[si]) {
         done[si] = 1;
         Buf pre; memset(&pre, 0, sizeof pre);
         rbs_def_prefix(&pre, 0, s->name);

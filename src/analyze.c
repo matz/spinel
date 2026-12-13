@@ -12787,6 +12787,20 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
 }
 
 static int demr_user_method_ignores_block(Compiler *c, int er);
+/* Does Hash#store leave call id's block unused, so the call is []= without
+   it: one written at the call, or a `&` operand that hands a Proc or nil
+   (call_block_arg_callable) and runs no code, a local read, nil or a
+   Symbol? Another operand converts by its to_proc, or raises TypeError,
+   before the store. */
+static int store_block_unused(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) return 1;
+  if (nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int bx = nt_ref(nt, blk, "expression");
+  NodeKind bk = bx >= 0 ? nt_kind(nt, bx) : NK_NONE;
+  return (bk == NK_NilNode || bk == NK_SymbolNode || bk == NK_LocalVariableReadNode) && call_block_arg_callable(c, id);
+}
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -13612,7 +13626,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
       int hrc = rty->recv;
       int ha = nt_ref(nt, id, "arguments"), hac = 0;
       if (ha >= 0) nt_arr(nt, ha, "arguments", &hac);
-      if (hrc >= 0 && hac == 2 && nt_ref(nt, id, "block") < 0 &&
+      /* (a block store leaves unused goes with the rename: store_block_unused) */
+      int sblk = nt_ref(nt, id, "block"), sdrop = sblk >= 0 && store_block_unused(c, id);
+      if (hrc >= 0 && hac == 2 && (sblk < 0 || sdrop) &&
           an_reopen_owner(c, id, CORE_HASH) < 0) {
         /* (not where a Hash reopen defines its own store) */
         TyKind hrt = demr_recv_ty(c, rty);
@@ -13634,6 +13650,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         if (ty_is_hash(hrt) || sub) {
           int own_aset = ty_is_hash(hrt) && comp_builtin_kind_reopen_mi(c, id, hrt, "[]=") >= 0;
           nt_node_set_str(nt, id, "name", "[]=");
+          if (sdrop) nt_node_set_ref(nt, id, "block", -1);
           if (sub || own_aset) nt_mark_builtin_call(nt, id);
           *changed = 1;
         }
@@ -13809,7 +13826,7 @@ static int demr_is_candidate(Compiler *c, const NodeTable *nt, int id, const cha
     return sp_streq(nm, "rfind");
   case 's':
     if (sp_streq(nm, "store"))
-      return blk < 0 && demr_call_argc(nt, id) == 2;
+      return demr_call_argc(nt, id) == 2;   /* (a block it leaves unused: the rewrite decides) */
     if (sp_streq(nm, "step")) {
       int sa = nt_ref(nt, id, "arguments"), sac = 0;
       const int *sav = sa >= 0 ? nt_arr(nt, sa, "arguments", &sac) : NULL;
@@ -52551,12 +52568,16 @@ static void an_phase_reconcile_check(Compiler *c) {
      the name, and a typed hash has no other `store` arm. */
   NT_FOREACH_KIND(c->nt, NK_CallNode, sid) {
     const char *snm = nt_str(c->nt, sid, "name");
-    if (!snm || !sp_streq(snm, "store") || nt_ref(c->nt, sid, "block") >= 0) continue;
+    if (!snm || !sp_streq(snm, "store")) continue;
+    /* (a block store leaves unused goes with the rename: store_block_unused) */
+    int sdrop = nt_ref(c->nt, sid, "block") >= 0;
+    if (sdrop && !store_block_unused(c, sid)) continue;
     int src = nt_ref(c->nt, sid, "receiver"), sa = nt_ref(c->nt, sid, "arguments"), sac = 0;
     if (sa >= 0) nt_arr(c->nt, sa, "arguments", &sac);
     if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0) {
       if (comp_builtin_kind_reopen_mi(c, sid, comp_ntype(c, src), "[]=") >= 0) nt_mark_builtin_call((NodeTable *)c->nt, sid);
       nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
+      if (sdrop) nt_node_set_ref((NodeTable *)c->nt, sid, "block", -1);
     }
   }
   mark_scan_rtchecks(c);

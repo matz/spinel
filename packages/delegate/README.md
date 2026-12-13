@@ -2,9 +2,12 @@
 
 `require "delegate"`: `Delegator` and `SimpleDelegator`, from Ruby 4.0.9's
 bundled `delegate.rb` (0.6.1), with the changes below. Each one is marked
-`# spinel:` in the source. Against ruby/spec `library/delegate`, 9 of its 54
-examples pass. 23 are refused for `DelegateClass`, and most of the rest call
-Kernel's reflection methods on a delegator.
+`# spinel:` in the source. Against ruby/spec `library/delegate`, 43 of its 54
+examples pass. The rest: one `delegate_class` example adds a method to a
+`Class.new` at run time; `public_methods` / `protected_methods` asked of the
+boxed target (4); `methods` of nil (2, the extractor's: it drops a
+`before :all`); the `complain` matcher (2); `@delegate[0] += 2`; one
+`private_methods` assertion. 20 more are harness skew (`mock`).
 
 Changes:
 
@@ -33,19 +36,25 @@ Changes:
   (written out as a list) where 0.6.1 adds `super`, Kernel's. `protected_methods`
   is the target's. `private_methods` is defined on `Delegator`, as a list of
   its own private methods.
-- `DelegateClass(superclass)` is left out. It builds its class by evaluating
-  generated source (`class_eval` of a String) and singleton methods that call
-  `super`, and `class Foo < DelegateClass(Bar)` needs a method call in
-  superclass position.
+- `DelegateClass(superclass)` is no method of the package. 0.6.1 builds its
+  class at run time (`define_method` for each of the superclass's public and
+  protected instance methods, and singleton methods that call `super`); the
+  compiler writes that class out instead, for `class Foo < DelegateClass(Bar)`
+  (desugar_delegate_class_superclass): a Delegator subclass with
+  `__getobj__` / `__setobj__` over `@delegate_dc_obj` and a method passing
+  its arguments on (`...`) for each public and protected method of Bar's
+  chain as the program writes it, less Delegator's public methods and
+  `to_s`, `inspect`, `=~`, `!~`, `===`. A builtin Bar's methods are the ones
+  the program names. Being real methods, they are what `instance_methods`
+  lists. `Foo = DelegateClass(Bar) do ... end` and `DelegateClass` anywhere
+  else are not taken.
 
 Known gaps:
 
 - A delegator's target is a boxed value (`__getobj__` is dispatched through
-  `Delegator`). Builtin methods reached through it with forwarded arguments
-  and a block, such as `SimpleDelegator.new([3, 1, 2]).max`, raise
-  `NoMethodError`, because a boxed builtin call has no route that takes a
-  forwarded block and splat. Targets that are objects of the program work.
-- `DelegateClass`, as above.
+  `Delegator`). `SimpleDelegator.new({a: 1})[:b] = 2`, an index assignment
+  forwarded by `method_missing` to a Hash, raises TypeError. A DelegateClass
+  delegating method (`[]=`, passing `...`) takes it.
 - `method(:name)` is not defined on a delegator, and `methods`,
   `public_methods` and `protected_methods` ask the boxed target, which
   raises `NoMethodError` (the gap above).

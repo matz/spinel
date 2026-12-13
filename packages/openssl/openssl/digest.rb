@@ -74,6 +74,11 @@ module OpenSSL
       end
     end
 
+    # The argument count of #digest and #hexdigest, checked as CRuby does.
+    def self.arity(given)
+      raise ArgumentError, "wrong number of arguments (given #{given}, expected 0..1)" if given > 1
+    end
+
     def self.length_of(name)
       raise ArgumentError, "string contains null byte" if name.include?("\0")
       case name.to_s.upcase
@@ -155,11 +160,13 @@ module OpenSSL
 
     # With `data`, the digest of `data` alone, and the object is reset. A nil
     # passed in is an argument, and raises; only a call with none reads the
-    # object's state.
-    def digest(data = (omitted = true; nil))
-      return Digest.finish(@name, @state) if omitted
+    # object's state. A splat tells the two apart: a default that marks the
+    # omission is compiled to a sentinel Symbol, which a caller can pass.
+    def digest(*args)
+      Digest.arity(args.size)
+      return Digest.finish(@name, @state) if args.empty?
       reset
-      Digest.raw(@name, data)
+      Digest.raw(@name, args[0])
     end
 
     # unpack1("H*") answers a String, but only a numeric directive types the
@@ -168,12 +175,13 @@ module OpenSSL
     # boxed receiver takes #to_s's type too.
     # Neither form goes through #digest, as CRuby's does not: a subclass's
     # own leaves #hexdigest (and #to_s) alone.
-    def hexdigest(data = (omitted = true; nil))
-      if omitted
+    def hexdigest(*args)
+      Digest.arity(args.size)
+      if args.empty?
         value = Digest.finish(@name, @state)
       else
         reset
-        value = Digest.raw(@name, data)
+        value = Digest.raw(@name, args[0])
       end
       "#{value.unpack1("H*")}"
     end

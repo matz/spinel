@@ -21,3 +21,7 @@ after the refusal: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b
 override, hexdigest: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
 override, hexdigest data: 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881
 override, digest: TypeError: no implicit conversion of nil into String
+symbol digest: TypeError: no implicit conversion of Symbol into String
+symbol hexdigest: TypeError: no implicit conversion of Symbol into String
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)

@@ -2061,9 +2061,9 @@ static void wcn_add(char *out, size_t cap, const char *t) { strncat(out, t, cap 
    leading underscores, then the class's owner, as the record holds it,
    and the owner's enclosing chain, each by the last name of its Ruby
    path, then the leaf, joined by `__` (`_Outer__Foo`). A compact header
-   under a builtin (`module Comparable::Ext`) is nested in nothing, so the
-   builtin is no part of the name. Its Ruby path in rb when asked
-   (A::B::Foo). The owner the name is built from. */
+   under a builtin the program has not opened (`module Comparable::Ext`)
+   takes the builtin's name for its owner's (Comparable__Ext). Its Ruby
+   path in rb when asked (A::B::Foo). The owner the name is built from. */
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap) {
   const NodeTable *nt = c->nt;
   int owner = -2;
@@ -2087,12 +2087,16 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
     for (const char *p = strstr(rn, "::"); p; p = strstr(p + 2, "::")) q = p + 2;
     seg[ns++] = q;
   }
+  int bcore = elab_header_core_owner(c, id);
+  const char *bown = bcore >= 0 && builtin_class_at(bcore) ? builtin_class_at(bcore)->name : NULL;
+  if (bown) { wcn_add(out, cap, bown); wcn_add(out, cap, "__"); }
   while (ns > 0) { wcn_add(out, cap, seg[--ns]); wcn_add(out, cap, "__"); }
   const char *leaf = nt_str(nt, np, "name");
   if (leaf) wcn_add(out, cap, leaf);
   /* and its Ruby path, when asked: the owner's, then the leaf */
   if (rb && rcap > 1) {
     rb[0] = 0;
+    if (bown) { wcn_add(rb, rcap, bown); wcn_add(rb, rcap, "::"); }
     if (owner >= 0) { wcn_add(rb, rcap, class_ruby_name(c, owner)); wcn_add(rb, rcap, "::"); }
     if (leaf) wcn_add(rb, rcap, leaf);
   }
@@ -17693,9 +17697,20 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   /* a class with no superclass written (or a builtin one) ends at Object */
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
-  /* a builtin class's own superclass chain is not modelled: a reopened
-     builtin holding the name may sit on it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) r = bc_merge(r, BC_UNSURE);
+  /* a builtin class's own superclass chain is not walked above: a builtin
+     the program gives the name (`class Integer::Unit`) may sit on it. One
+     of k's ancestors in CRuby's tables is asked for the name; a class the
+     tables lack may have any of them above it */
+  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
+    int held = !builtin_ancestor_at(k, 0);
+    const char *a;
+    for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
+      char *fn = bc_join(a, n);
+      held = bc_has(&b->defs, fn);
+      free(fn);
+    }
+    if (held) r = bc_merge(r, BC_UNSURE);
+  }
   return r;
 }
 

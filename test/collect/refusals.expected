@@ -1258,10 +1258,6 @@ spinel: 1 refusal, nothing written
 == test/reject/class_method_self_word_barred.rb [promote] rc=1
 spinel: test/reject/class_method_self_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
 spinel: 1 refusal, nothing written
-== test/reject/class_named_like_monitor_path.rb [default] rc=1
-spinel: test/reject/class_named_like_monitor_path.rb:4: unsupported class name 'Monitor': collides with the builtin class of that name
-== test/reject/class_named_like_monitor_path.rb [promote] rc=1
-spinel: test/reject/class_named_like_monitor_path.rb:4: unsupported class name 'Monitor': collides with the builtin class of that name
 == test/reject/class_new_basicsocket_builder.rb [default] rc=1
 spinel: test/reject/class_new_basicsocket_builder.rb:4: class Socket < BasicSocket: subclassing BasicSocket is not supported yet (a subclass would answer differently from CRuby); wrap a BasicSocket in an instance variable instead
 == test/reject/class_new_basicsocket_builder.rb [promote] rc=1
@@ -1502,14 +1498,10 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
 == test/reject/compact_class_internal_name_clash.rb [promote] rc=1
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
-== test/reject/compact_path_native_parent_collision.rb [default] rc=1
-spinel: test/reject/compact_path_native_parent_collision.rb:7: a class or module named Helper under the builtin String is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_native_parent_collision.rb [promote] rc=1
-spinel: test/reject/compact_path_native_parent_collision.rb:7: a class or module named Helper under the builtin String is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_native_parent_two_bodies.rb [default] rc=1
-spinel: test/reject/compact_path_native_parent_two_bodies.rb:7: a class or module named Helper under the builtin String is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_native_parent_two_bodies.rb [promote] rc=1
-spinel: test/reject/compact_path_native_parent_two_bodies.rb:7: a class or module named Helper under the builtin String is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
+== test/reject/compact_path_kernel_parent_collision.rb [default] rc=1
+spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
+== test/reject/compact_path_kernel_parent_collision.rb [promote] rc=1
+spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
 == test/reject/compact_path_struct_parent_in_module.rb [default] rc=1
 spinel: test/reject/compact_path_struct_parent_in_module.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
 == test/reject/compact_path_struct_parent_in_module.rb [promote] rc=1

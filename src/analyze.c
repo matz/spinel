@@ -4001,8 +4001,10 @@ static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, ch
   qc_header_owner_path_in(nt, par, NULL, rh, out, outsz);
 }
 
-/* Refuse a class or module under a builtin parent (`class String::Helper`)
-   beside another definition of the same leaf that would collide or merge. */
+/* Refuse a class or module under Kernel or BasicObject (`module
+   Kernel::Helper`) beside another definition of the same leaf that would
+   collide or merge: Object's ancestors hold it, so a bare read finds it,
+   and the class stays under the body it is written in. */
 static void qc_refuse_builtin_parent_collisions(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nh = 0, ch = 0;
@@ -4016,7 +4018,9 @@ static void qc_refuse_builtin_parent_collisions(Compiler *c) {
       const char *hn = p >= 0 && (nt_kind(nt, p) == NK_ConstantReadNode ||
                                   (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0))
                        ? nt_str(nt, p, "name") : NULL;
-      if (!hn || !(is_builtin_class_name(hn) || is_builtin_module_name(hn))) continue;
+      /* (under any other builtin the class is the builtin's entity in the
+         load record, apart from every other class of its leaf) */
+      if (!hn || !(sp_streq(hn, "Kernel") || sp_streq(hn, "BasicObject"))) continue;
       if (!nt_key_name(nt, cp)) continue;
       SP_VEC_ENSURE(hdrs, ch, nh + 1, 8);
       hdrs[nh++] = id;
@@ -4462,8 +4466,9 @@ static int qcr_name_node(const NodeTable *nt, int id) {
 /* Is definition id nested, as the rule reads it: its entity's owner is a
    class or module other than Object, or the record holds none and the
    name is a path; a path headed by a builtin's name (`class Integer::Box`)
-   only where a segment or a lexical header stands between. The walk asks
-   it at a header it has placed (header_qualified). */
+   where the builtin owns the entity (elab_header_core_owner), or a
+   segment or a lexical header stands between. The walk asks it at a
+   header it has placed (header_qualified). */
 int qc_rule_nested(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int cp = qcr_name_node(nt, id);
@@ -4480,7 +4485,7 @@ int qc_rule_nested(Compiler *c, int id) {
       int lex = 0;
       for (int a = comp_parent_map(c)[id]; a >= 0 && !lex; a = comp_parent_map(c)[a])
         if (nt_is_class_or_mod_kind(nt_kind(nt, a))) lex = 1;
-      nested = lex;
+      nested = lex || elab_header_core_owner(c, id) >= 0;
     }
   }
   return nested;

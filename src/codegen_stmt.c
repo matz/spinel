@@ -22274,8 +22274,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     TyKind rt = repr_of(c, recv).as_ty;
     if (!ty_is_object(rt)) { unsupported(c, id, is_or ? "call-or-write (non-object)" : "call-and-write (non-object)"); return; }
     int class_id = ty_object_class(rt);
-    char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
-    int iidx = comp_ivar_index(&c->classes[class_id], ivn);
+    int iidx = comp_attr_ivar_index(&c->classes[class_id], attr);
     TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
     int tr = ++g_tmp;
     emit_indent(b, indent);
@@ -22292,7 +22291,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
     char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
     char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-    const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, ivn, tn, "->", mk, sizeof mk) : NULL;
+    const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
     buf_puts(b, "(void)"); emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }

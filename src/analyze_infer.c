@@ -13665,16 +13665,14 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
       TyKind at = v3 >= 0 ? infer_type(c, v3) : TY_UNKNOWN;
       TyKind rr = rmi2 >= 0 ? (TyKind)c->scopes[rmi2].ret : TY_UNKNOWN;
       if (rml.kind == ML_ATTR) {
-        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
-        int iv = comp_ivar_index(&c->classes[cid2], ivn);
+        int iv = comp_attr_ivar_index(&c->classes[cid2], attr);
         if (iv >= 0) rr = ivar_value_ty(&c->classes[cid2], iv);
       }
       if (ty_is_unknown_or_void(rr)) return at;
       if (at == TY_UNKNOWN) return rr;
       return ty_unify(rr, at);
     }
-    char ivn2[300]; snprintf(ivn2, sizeof ivn2, "@%s", attr);
-    int ii2 = comp_ivar_index(&c->classes[cid2], ivn2);
+    int ii2 = comp_attr_ivar_index(&c->classes[cid2], attr);
     if (ii2 >= 0) return ivar_value_ty(&c->classes[cid2], ii2);
   }
   int v2 = nt_ref(nt, id, "value");

@@ -1906,6 +1906,29 @@ void ctor_arity_emit(CtorArityArms *g, Buf *b) {
   g->arms = NULL; g->narms = 0;
 }
 
+/* A call whose arms lay the arguments out from the call's own nodes
+   (emit_class_value_new_kw: keywords, or a block the arms splice): a class
+   whose positional parameters cannot hold them has no arm, as the hoisted
+   arms leave it out (ctor_arm_incompat). Its parameters were typed
+   from the classes the call's class facts list; the switch reaches every
+   class whose value escapes, and converting the argument to such a
+   parameter's type refused the program. */
+static int ctor_call_args_incompat(Compiler *c, int id, Scope *is) {
+  const NodeTable *nt = c->nt;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  if (argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_BlockArgumentNode) argc--;
+  if (!is || argc <= 0 || nt_argv_has_splat(nt, argv, argc)) return 0;
+  for (int a = 0; a < argc; a++)
+    if (nt_kind(nt, argv[a]) == NK_ForwardingArgumentsNode) return 0;
+  int kwh = nt_argv_kwh(nt, argv, argc);
+  if (kwh >= 0 && nt_argv_has_kwsplat(nt, argv, argc)) return 0;
+  ArgLayout L;
+  arg_layout(c, is, argv, kwh >= 0 ? argc - 1 : argc, kwh, 0, &L);
+  int bad = ctor_arm_incompat(c, is, &L, argv);
+  arg_layout_free(&L);
+  return bad;
+}
+
 /* A class that defines its own `self.new` is built by it, whatever it
    answers: `k.new(...)` on a Class value calls that method, as a static
    `K.new(...)` always has. The `new` dispatches below gave every class a
@@ -1928,6 +1951,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   if (cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), ci) || !dynamic_new_may_reach(c, id, ci)) return 1;
   Scope *ks = &c->scopes[kmi];
   if (!scope_has_callable_symbol(c, kmi)) return 1;   /* no symbol: the default raises */
+  if (!hoisted && ctor_call_args_incompat(c, id, ks)) return 1;
   /* A `self.new` that YIELDS has no proc parameter to hand the block to --
      it is spliced at its yields, which this arm cannot do. One that keeps a
      named `&blk` takes it as a trailing C parameter, exactly as a stored-block
@@ -2702,6 +2726,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        keeps every arm. */
     if (!nt_argv_has_splat(nt, argv, argc) && !dynamic_new_may_reach(c, id, ci)) continue;
     if (emit_ctor_splice_arm(c, id, ci, rt2, rtid, b)) continue;
+    if (ctor_call_args_incompat(c, id, &c->scopes[initm])) continue;
     /* the layout's own statements (a keyword check, a hoisted argument)
        belong to this arm: ahead of the switch every arm's check ran for
        every class, and one class's keywords were unknown to the next */

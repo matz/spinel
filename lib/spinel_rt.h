@@ -6344,9 +6344,30 @@ static void sp_poly_cmp_fail(sp_RbVal a, sp_RbVal b) {
 /* A user class's own comparison, when it defines one. sp_poly_cmp knows only
    the builtin orderings, so a boxed user object failed the comparison instead
    of calling the method the class wrote (#3501). */
+/* Is v a builtin value whose class has no `op` of its own, so that CRuby's
+   lookup finds Object's (the program's, when it defines one): true, false
+   and nil, and the values without Comparable, for <, <=, > and >=; and of
+   those the ones without a <=> of their own (an Array has one, a Hash
+   none) for <=>. A Complex undefines the four, and answers NoMethodError. */
+static int sp_poly_kernel_op_recv(sp_RbVal v, const char *op) {
+  if (v.tag == SP_TAG_BOOL || v.tag == SP_TAG_NIL) return 1;
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0) return 0;
+  int spaceship = op[0] == '<' && op[1] == '=' && op[2] == '>';
+  switch (v.cls_id) {
+    case SP_BUILTIN_PROC: case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE:
+    case SP_BUILTIN_STR_RANGE: case SP_BUILTIN_TIME_RANGE: case SP_BUILTIN_OBJ_RANGE:
+    case SP_BUILTIN_OBJECT: case SP_BUILTIN_METHOD:
+    case SP_BUILTIN_REGEX: case SP_BUILTIN_MATCHDATA: case SP_BUILTIN_EXCEPTION:
+      return 1;
+    default: break;
+  }
+  if (sp_poly_is_array_kind(v.cls_id)) return !spaceship;
+  if (sp_poly_is_hash_kind(v.cls_id)) return spaceship;
+  return 0;
+}
 static int sp_poly_user_cmp(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) {
   if (!sp_user_binop_hook) return 0;
-  if (!(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_MATCHDATA) &&
+  if (!(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_MATCHDATA) && !sp_poly_kernel_op_recv(a, op) &&
       !sp_poly_is_user_obj(a) && !sp_poly_is_user_obj(a = sp_poly_bsub_obj(a))) return 0;
   sp_bool h = FALSE;
   sp_RbVal r = sp_user_binop_hook(op, a, b, &h);
@@ -6546,16 +6567,16 @@ static int sp_poly_class_ord(sp_RbVal a, sp_RbVal b, sp_int *r) {
    SP_POLY_CLASS_CMP: they match a nil or a Class receiver only. */
 static sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i < b.v.i; return sp_poly_lt_slow(a, b); }
-static sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_NIL_RECV("<"); SP_POLY_CLASS_CMP(<); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i < b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 0);   /* Hash#<: the subset test */ SP_POLY_USER_CMP("<"); sp_poly_recv_ck(a, "<"); SP_POLY_COERCE_CMP("<"); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp < 0; }
+static sp_bool sp_poly_lt_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_CLASS_CMP(<); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i < b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 0);   /* Hash#<: the subset test */ SP_POLY_USER_CMP("<"); SP_POLY_NIL_RECV("<"); sp_poly_recv_ck(a, "<"); SP_POLY_COERCE_CMP("<"); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp < 0; }
 static sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_le(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i <= b.v.i; return sp_poly_le_slow(a, b); }
-static sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_NIL_RECV("<="); SP_POLY_CLASS_CMP(<=); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i <= b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 1);   /* Hash#<=: the subset test */ SP_POLY_USER_CMP("<="); sp_poly_recv_ck(a, "<="); SP_POLY_COERCE_CMP("<="); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp <= 0; }
+static sp_bool sp_poly_le_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_CLASS_CMP(<=); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i <= b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 1);   /* Hash#<=: the subset test */ SP_POLY_USER_CMP("<="); SP_POLY_NIL_RECV("<="); sp_poly_recv_ck(a, "<="); SP_POLY_COERCE_CMP("<="); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp <= 0; }
 static sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i > b.v.i; return sp_poly_gt_slow(a, b); }
-static sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_NIL_RECV(">"); SP_POLY_CLASS_CMP(>); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i > b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 2);   /* Hash#>: the subset test */ SP_POLY_USER_CMP(">"); sp_poly_recv_ck(a, ">"); SP_POLY_COERCE_CMP(">"); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp > 0; }
+static sp_bool sp_poly_gt_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_CLASS_CMP(>); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i > b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 2);   /* Hash#>: the subset test */ SP_POLY_USER_CMP(">"); SP_POLY_NIL_RECV(">"); sp_poly_recv_ck(a, ">"); SP_POLY_COERCE_CMP(">"); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp > 0; }
 static sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_ge(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return a.v.i >= b.v.i; return sp_poly_ge_slow(a, b); }
-static sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_NIL_RECV(">="); SP_POLY_CLASS_CMP(>=); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i >= b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 3);   /* Hash#>=: the subset test */ SP_POLY_USER_CMP(">="); sp_poly_recv_ck(a, ">="); SP_POLY_COERCE_CMP(">="); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp >= 0; }
+static sp_bool sp_poly_ge_slow(sp_RbVal a, sp_RbVal b) { SP_POLY_CLASS_CMP(>=); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return a.v.i >= b.v.i;   /* see sp_poly_eq */ if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_hash_kind(a.cls_id)) return sp_poly_hash_rel(a, b, 3);   /* Hash#>=: the subset test */ SP_POLY_USER_CMP(">="); SP_POLY_NIL_RECV(">="); sp_poly_recv_ck(a, ">="); SP_POLY_COERCE_CMP(">="); if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE; sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable); if (!comparable) sp_poly_cmp_fail(a, b); return cmp >= 0; }
 /* A typed Bignum compared with a boxed value (codegen's
    emit_bigint_cmp_inexact), in either order: an Integer at run time
    compares as a bigint, as the typed Bignum arm does, and any other value

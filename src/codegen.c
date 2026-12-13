@@ -20483,14 +20483,30 @@ static BuiltinDefaultCmp class_default_cmp(Compiler *c, int cid) {
    (sp_poly_lacks_cmp)? A class or module that is a builtin, Object, Kernel
    or BasicObject opens one (cplan_class_opens_cmp), a module the top level
    includes does, or the top level defines one. */
+/* Comparable's methods that sp_poly_lacks_cmp answers for */
+static const char *const cmp_lack_ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
+static int object_reopen_class(Compiler *c);
+static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int str_reopen, int *defcls_out);
+/* Is Object's reopening k's only opening the comparisons it defines, each
+   one the binop table calls (emit_user_op_dispatch's Object arms)? A value
+   that lacks one of the others then raises NoMethodError, as in CRuby. */
+static int object_cmp_ops_dispatched(Compiler *c, int k) {
+  if (k != object_reopen_class(c) || class_is_comparable(c, k) ||
+      call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0) return 0;
+  for (int u = 0; cmp_lack_ops[u]; u++) {
+    if (call_target(c, -1, k, cmp_lack_ops[u], CT_METHODS | CT_SHARED, NULL) < 0) continue;
+    if (cmp_lack_ops[u][0] != '<' && cmp_lack_ops[u][0] != '>') return 0;   /* between?, clamp */
+    if (user_op_arm_scope(c, k, cmp_lack_ops[u], 1, 0, NULL) < 0) return 0;
+  }
+  return 1;
+}
 static int program_opens_builtin_cmp(Compiler *c) {
-  static const char *const cmp_lack_ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
   for (int i = 0; i < c->ntoplevel_includes; i++)
     if (c->toplevel_includes[i] >= 0 && cplan_class_opens_cmp(c, c->toplevel_includes[i])) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
-    if (cplan_class_opens_cmp(c, k)) return 1;
+    if (cplan_class_opens_cmp(c, k) && !object_cmp_ops_dispatched(c, k)) return 1;
   }
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
@@ -21195,12 +21211,102 @@ static int program_has_user_eql(Compiler *c) {
   }
   return 0;
 }
+/* The comparisons a builtin value without one of its own takes from the
+   program's Object (sp_poly_kernel_op_recv says which values lack which) */
+static const char *const *kernel_cmp_ops(void) {
+  static const char *const ops[] = { "<", ">", "<=", ">=", "<=>", NULL };
+  return ops;
+}
+/* The program's reopening of Object, or -1 */
+static int object_reopen_class(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].name && sp_streq(c->classes[k].name, "Object") && is_builtin_reopen(c->classes[k].name)) return k;
+  return -1;
+}
+/* Does the Object reopening ko define one of those comparisons, with an
+   emitted method to call? */
+static int class_has_kernel_cmp(Compiler *c, int ko) {
+  for (const char *const *op = kernel_cmp_ops(); *op; op++)
+    if (user_op_arm_scope(c, ko, *op, 1, 0, NULL) >= 0) return 1;
+  return 0;
+}
+/* The arms of class k's operators in `uops` (emit_user_op_dispatch):
+   each operator it defines, called with the operand unboxed as its
+   parameter takes it. bcase names the builtin a reopening is for, bself
+   its receiver as the method takes it. */
+static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
+                               const char *bcase, const char *bself, int str_reopen, int prim) {
+  for (int u = 0; uops[u]; u++) {
+    if (str_reopen && !sp_streq(uops[u], "<<")) continue;
+    if (prim && !sp_streq(uops[u], "==")) continue;
+    int defcls = -1;
+    int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, &defcls);
+    if (mi < 0) continue;
+    Scope *m = &c->scopes[mi];
+    const char *dcn = c->classes[defcls].c_name;
+    int self_vt = c->classes[defcls].is_value_type;
+    char argbuf[160], gb[96];
+    int api = arm_arg_param(c, m);
+    /* no parameter takes the argument: the arm raises, whatever it holds */
+    if (api < 0) { gb[0] = 0; snprintf(argbuf, sizeof argbuf, "b"); }
+    else user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf);
+    /* (a reopening of Object takes self boxed, whatever class the arm is for) */
+    const int boxed_self = repr_self_boxed(c, mi);
+    char armself[160];
+    if (boxed_self) snprintf(armself, sizeof armself, "a");
+    else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
+    const char *arg = argbuf;
+    Buf pre = {0}, args = {0};
+    char raise[640];
+    int builds = 0;
+    int calls = emit_arm_args_text(c, mi, armself, &arg, 1, &pre, &args, &builds, raise, sizeof raise);
+    const char *guard = gb[0] ? gb : NULL;
+    CplanCells op_live;
+    int op_guarded = cplan_hook_live_cells(c, k, uops[u], 1, &op_live);
+    buf_printf(b, "      if (strcmp(op, \"%s\") == 0", uops[u]);
+    if (op_guarded) {
+      buf_puts(b, " && (");
+      emit_cells_answer(c, &op_live, b);
+      buf_puts(b, ")");
+    }
+    if (guard && calls) buf_printf(b, " && (%s)", guard);
+    buf_puts(b, ") {\n");
+    if (!calls) {
+      buf_printf(b, "        *handled = TRUE; %s\n      }\n", raise);
+      free(pre.p); free(args.p);
+      continue;
+    }
+    Buf call; memset(&call, 0, sizeof call);
+    /* an alias (`alias + |`) resolves to its target's scope: name the C
+       function after the RESOLVED method, not the queried operator */
+    if (boxed_self) buf_printf(&call, "%s(a%s)", mc_method(c, m), args.p);
+    else if (bcase) buf_printf(&call, "%s(%s%s)", mc_method(c, m), bself, args.p);
+    else buf_printf(&call, "%s(%s(sp_%s *)a.v.p%s)", mc_method(c, m), self_vt ? "*" : "", dcn, args.p);
+    /* the operands a and b are unrooted: an arm that builds before its call roots them */
+    buf_printf(b, "        %s%s*handled = TRUE; return ",
+               builds ? "SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); " : "", pre.p ? pre.p : "");
+    emit_boxed_ret_call(c, m, call.p, b);
+    buf_puts(b, ";\n      }\n");
+    free(pre.p); free(args.p); free(call.p);
+  }
+}
 /* The operator table behind both: a cls_id switch, then each operator in
    `uops` the class defines; `derive_eq` adds Comparable's `==` from `<=>`. */
 static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const char *const *uops, int derive_eq) {
   buf_printf(b, "static sp_RbVal %s(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
-  buf_puts(b, "  *handled = FALSE;\n  switch (a.cls_id) {\n");
+  buf_puts(b, "  *handled = FALSE;\n");
+  /* a builtin value whose class has no such comparison (true, nil, an
+     Array's `<`) finds the program's Object method, as CRuby's lookup does */
+  /* (true, false and nil ahead of the switch, whose ids are no class's;
+     a builtin object after it, past a reopening's own arms) */
+  Buf karms = {0};
+  { int ko = derive_eq ? object_reopen_class(c) : -1;
+    if (ko >= 0 && class_has_kernel_cmp(c, ko)) emit_class_op_arms(c, &karms, ko, kernel_cmp_ops(), "SP_BUILTIN_OBJECT", "a", 0, 0); }
+  if (karms.p) buf_printf(b, "  if (a.tag != SP_TAG_OBJ && !a.cls_id && sp_poly_kernel_op_recv(a, op)) {\n%s    return a;\n  }\n", karms.p);
+  /* (only an object's id is a class's: true and nil carry 0, and a primitive
+     sp_poly_eq_value hands the table carries its SP_PRIM_CID) */
+  buf_puts(b, "  switch (a.tag == SP_TAG_OBJ || a.cls_id ? a.cls_id : -0x7fffffff) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     /* A reopened builtin's boxed values carry the builtin's own id, and its
        methods take self as the reopening's signature does: activesupport's
@@ -21235,59 +21341,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
-    for (int u = 0; uops[u]; u++) {
-      if (str_reopen && !sp_streq(uops[u], "<<")) continue;
-      if (prim && !sp_streq(uops[u], "==")) continue;
-      int defcls = -1;
-      int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, &defcls);
-      if (mi < 0) continue;
-      Scope *m = &c->scopes[mi];
-      const char *dcn = c->classes[defcls].c_name;
-      int self_vt = c->classes[defcls].is_value_type;
-      char argbuf[160], gb[96];
-      int api = arm_arg_param(c, m);
-      /* no parameter takes the argument: the arm raises, whatever it holds */
-      if (api < 0) { gb[0] = 0; snprintf(argbuf, sizeof argbuf, "b"); }
-      else user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf);
-      /* (a reopening of Object takes self boxed, whatever class the arm is for) */
-      const int boxed_self = repr_self_boxed(c, mi);
-      char armself[160];
-      if (boxed_self) snprintf(armself, sizeof armself, "a");
-      else snprintf(armself, sizeof armself, "((sp_%s *)a.v.p)", bcase ? c->classes[k].name : dcn);
-      const char *arg = argbuf;
-      Buf pre = {0}, args = {0};
-      char raise[640];
-      int builds = 0;
-      int calls = emit_arm_args_text(c, mi, armself, &arg, 1, &pre, &args, &builds, raise, sizeof raise);
-      const char *guard = gb[0] ? gb : NULL;
-      CplanCells op_live;
-      int op_guarded = cplan_hook_live_cells(c, k, uops[u], 1, &op_live);
-      buf_printf(b, "      if (strcmp(op, \"%s\") == 0", uops[u]);
-      if (op_guarded) {
-        buf_puts(b, " && (");
-        emit_cells_answer(c, &op_live, b);
-        buf_puts(b, ")");
-      }
-      if (guard && calls) buf_printf(b, " && (%s)", guard);
-      buf_puts(b, ") {\n");
-      if (!calls) {
-        buf_printf(b, "        *handled = TRUE; %s\n      }\n", raise);
-        free(pre.p); free(args.p);
-        continue;
-      }
-      Buf call; memset(&call, 0, sizeof call);
-      /* an alias (`alias + |`) resolves to its target's scope: name the C
-         function after the RESOLVED method, not the queried operator */
-      if (boxed_self) buf_printf(&call, "%s(a%s)", mc_method(c, m), args.p);
-      else if (bcase) buf_printf(&call, "%s(%s%s)", mc_method(c, m), bself, args.p);
-      else buf_printf(&call, "%s(%s(sp_%s *)a.v.p%s)", mc_method(c, m), self_vt ? "*" : "", dcn, args.p);
-      /* the operands a and b are unrooted: an arm that builds before its call roots them */
-      buf_printf(b, "        %s%s*handled = TRUE; return ",
-                 builds ? "SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); " : "", pre.p ? pre.p : "");
-      emit_boxed_ret_call(c, m, call.p, b);
-      buf_puts(b, ";\n      }\n");
-      free(pre.p); free(args.p); free(call.p);
-    }
+    emit_class_op_arms(c, b, k, uops, bcase, bself, str_reopen, prim);
     /* Comparable's `==` is derived from `<=>`: a class that defines the
        compare but not the equality still answers `a == b` as `(a <=> b) == 0`.
        Without an arm the boxed path fell through to identity and said false
@@ -21354,7 +21408,10 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     }
     buf_puts(b, "      break;\n    }\n");
   }
-  buf_puts(b, "    default: break;\n  }\n  return sp_box_nil();\n}\n");
+  buf_puts(b, "    default: break;\n  }\n");
+  if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
+  free(karms.p);
+  buf_puts(b, "  return sp_box_nil();\n}\n");
 }
 
 /* Generate sp_user_to_io_dispatch: the cls_id switch behind IO.select's
@@ -29067,6 +29124,7 @@ static int class_has_user_binop(Compiler *c, int k) {
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
+  if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   const char *const *uops = user_binop_ops();

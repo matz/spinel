@@ -566,6 +566,33 @@ static TyKind io_builtin_answer(Compiler *c, int id) {
   return result;
 }
 
+/* A Method pattern is a call of ===. Its receiver determines the target
+   and result, while its argument is the subject temp of the active arm.
+   Boxed patterns already have a dynamic Method arm. */
+static void prepare_when_methods(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_WhenNode, w) {
+    int n = 0;
+    const int *conds = nt_arr(nt, w, "conditions", &n);
+    for (int i = 0; i < n; i++) {
+      int cond = conds[i];
+      if (comp_ntype_settled(c, cond) != TY_METHOD) continue;
+      if (nt_int(nt, cond, "when_method_call", 0)) continue;
+      int base = nt->count;
+      int arg = ast_lvar_read(nt, "__spinel_when_subject");
+      int call = ast_call_args(nt, cond, "===", &arg, 1);
+      comp_stamp_scope_from(c, base, cond);
+      comp_set_ntype(c, arg, TY_POLY);
+      CallPlan mp = cplan_method_call(c, call);
+      TyKind rt = mp.method_call && mp.mi >= 0 && mp.dispatch != CP_SWITCH ? (TyKind)c->scopes[mp.mi].ret : TY_POLY;
+      if (ty_is_unknown_or_void(rt)) rt = TY_POLY;
+      comp_set_ntype(c, call, rt);
+      comp_set_nilnarrow(c, call, rt);
+      nt_node_set_int(nt, cond, "when_method_call", call + 1);
+    }
+  }
+}
+
 /* A source-site spread keeps the call's original identity, scope
    and visibility. Its parameters are the boxed elements of the list. */
 BuiltinSpread an_spread_operands(Compiler *c, int id) {
@@ -655,6 +682,7 @@ void an_prepare_builtin_entries(Compiler *c) {
     }
     cplan_record_builtin_entry(c, id, name, entry);
   }
+  prepare_when_methods(c);
 }
 
 /* Both the call plan (the settled receiver) and inference (its

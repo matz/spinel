@@ -4463,6 +4463,10 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
 }
 static void emit_poly_eq_ordered(Compiler *c, int recv, int arg, int eq, Buf *b) {
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
+  /* (a != of a boxed receiver whose class the program gives a primitive == asks it: sp_poly_ne_value) */
+  if (!eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
+  /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
+  if (eq && prim_reopened_eq(c, TY_POLY, -1)) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   buf_puts(b, eq ? "" : "(!");
   emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
   buf_puts(b, eq ? "" : ")");
@@ -14100,6 +14104,16 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   Repr a0r = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0 = argc >= 1 ? a0r.as_ty : TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
+  /* `a != b` on an Integer, Float, Symbol, nil, true or false whose class the program gives an == (and no !=): the
+     negation of that == (BasicObject#!=), asked of the boxed pair as the poly path asks it */
+  if (argc == 1 && recv >= 0 && sp_streq(name, "!=") && prim_reopened_eq(c, rt, id)) {
+    int ta = ++g_tmp, tb = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[0], b);
+    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "; sp_poly_eq_value(_t%d, _t%d, 1); })", ta, tb);
+    else buf_printf(b, "; sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, 1)); })", ta, tb);
+    return 1;
+  }
   /* Object#equal? is pointer identity and is never overridden, so a plain user
      object (e.g. a package's Set) answers it even with no user-defined method
      (#2629). A pointer-backed arg compares by address; anything else (a scalar,

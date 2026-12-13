@@ -50,7 +50,6 @@
 #include "method_table_check.h"
 #include "sp_strtab.h"
 
-int class_has_exc_name(Compiler *c, int ci);   /* codegen.c */
 
 #define CF_ALL   0      /* the pool index of the set of every class */
 #define CF_EMPTY 1      /* ... and of no class */

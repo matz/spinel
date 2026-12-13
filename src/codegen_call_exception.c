@@ -163,8 +163,7 @@ static int exc_detailed_user_below(Compiler *c, int id, int base, int nocase) {
 static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (recv < 0 || argc != 1 || nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  int xr[1];
-  int reopened = exc_reopen_definers(c, "detailed_message", xr, 1) > 0;
+  int reopened = cplan_exc_reopened(c, "detailed_message", -1);
   if (rt == TY_POLY) {
     if (!g_poly_builtin_arm && user_defines_or_reads(c, "detailed_message")) return 0;
     /* a reader's class (the keyword is an argument the reader does not
@@ -563,7 +562,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
   }
-  /* a method only the program's exception classes define, on a receiver
+  /* a method a program exception class defines, on a receiver
      typed as a generic exception (a `rescue A, B => ex` binding, a
      parameter it is passed to): the call re-enters with the receiver boxed
      as the exception it is, and the poly dispatch keys it by its user class,
@@ -615,8 +614,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if (xrt == TY_EXCEPTION ||
         (xob >= 0 && class_is_exc_subclass(c, xob) &&
          (xhit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name))))) {
-      int xr[8];
-      int xn = exc_reopen_definers(c, name, xr, 8);
+      int xn;
+      CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
       if (xn > 0) {
         int xt = ++g_tmp;
         buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
@@ -637,8 +636,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         /* definers that answer different types meet as a boxed value */
         int xpoly = repr_of(c, id).kind == RK_BOXED;
         for (int q = 0; q < xn; q++) {
-          int mi = cplan_method_target(c, id, xr[q], name, 0, NULL);
-          if (g_plan_check) ucall_observe(c, id, mi, xr[q], 1);   /* one definer's arm */
+          int mi = xr[q].mi;
+          if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
           Buf cb; memset(&cb, 0, sizeof cb);
           buf_printf(&cb, "%s(_t%d", mc_method(c, &c->scopes[mi]), xt);
@@ -650,6 +649,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           free(cb.p);
           if (q != xn - 1) buf_puts(b, " : ");
         }
+        free(xr);
         buf_puts(b, "; })");
         return 1;
       }

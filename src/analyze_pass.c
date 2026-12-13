@@ -10074,13 +10074,15 @@ static int bind_dynamic_new_initializers(Compiler *c, int call_id) {
      initialize of the nearest reopening up its ancestry that defines one
      (sp_user_exc_new), which no class of the loop above is: each of those
      takes the arguments, as a static `KeyError.new(v)` gives them */
-  int xr[64], xn = exc_reopen_definers(c, "initialize", xr, 64);
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, "initialize", EXC_INIT, -1, &xn);
   for (int q = 0; q < xn; q++) {
-    int imi = call_target(c, -1, xr[q], "initialize", CT_METHODS, NULL);
+    int imi = xr[q].mi;
     if (imi < 0 || imi >= c->nscopes || seen[imi]) continue;
     seen[imi] = 1;
     if (dynamic_new_fits_initialize(c, imi, npos, kwh)) changed |= bind_call_params(c, call_id, imi);
   }
+  free(xr);
   free(seen);
   return changed;
 }
@@ -19067,6 +19069,18 @@ static int bare_new_bind_params(Compiler *c, int id, Scope *s) {
   }
   return changed;
 }
+
+/* Runtime ancestry can select any reopening. A parameter inferred only
+   from a subclass call could otherwise receive an incompatible argument
+   from a builtin exception. */
+static int bind_exc_reopen_params(Compiler *c, int id, const char *name) {
+  int n, changed = 0;
+  CplanExcArm *a = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+  for (int i = 0; i < n; i++) changed |= bind_call_params(c, id, a[i].mi);
+  free(a);
+  return changed;
+}
+
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -19718,8 +19732,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
            the reopening's initialize runs on the builtin's exception
            (emit_builtin_exc_new_reopened), so it takes v as a call of its own
            class does */
-        int xr1[1];
-        if (sp_streq(name, "new") && rty_k == NK_ConstantReadNode && exc_reopen_definers(c, "initialize", xr1, 1) > 0) {
+        if (sp_streq(name, "new") && rty_k == NK_ConstantReadNode && cplan_exc_reopened(c, "initialize", -1)) {
           int xac; const int *xav = nt_call_args(nt, id, &xac);
           int rim = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), xac, xav);
           if (rim >= 0) changed |= bind_call_params(c, id, rim);
@@ -19869,17 +19882,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
           changed |= bind_call_params(c, id, mi4);
       }
     }
-    /* A builtin exception receiver calling a method that reopenings of
-       builtin exception classes define: the plan picks among them by the
-       class name at run time (cplan_exc_reopen), so each one's parameters
-       take the call's arguments, as an object's override in a subclass
-       does. Bound by no call of its own, `StandardError#echo(v)` took its
-       parameter's type from a program subclass's call alone, and
-       `ArgumentError.new.echo(1)` handed 1 to a Symbol slot. */
-    if (name && rt == TY_EXCEPTION) {
-      int xr[8], xn = exc_reopen_definers(c, name, xr, 8);
-      for (int xi = 0; xi < xn; xi++) changed |= bind_call_params(c, id, call_target(c, id, xr[xi], name, 0, NULL));
-    }
+    if (name && rt == TY_EXCEPTION) changed |= bind_exc_reopen_params(c, id, name);
     /* String#== hands an operand with #to_str to the operand's own == with
        the String (codegen's primitive-against-object arm), so the parameter
        that == binds its argument to, and a subclass override's, takes a

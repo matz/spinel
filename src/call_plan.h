@@ -1471,6 +1471,18 @@ int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k);
 /* Object fallback behind a class-gated exception accessor, or -1. */
 int cplan_exc_object_method(Compiler *c, int call, const char *name);
 
+/* Builtin exception reopenings in declaration order. For super omit its
+   own class (skip), otherwise pass -1. The caller frees the returned
+   arms, NULL when none. The runtime picks the nearest ancestor. */
+typedef struct CplanExcArm { int cls, mi; } CplanExcArm;
+typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
+CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
+int cplan_exc_reopened(Compiler *c, const char *name, int skip);
+int exc_subclass_defines(Compiler *c, const char *name);
+int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
+int exc_class_defines(Compiler *c, int id, const char *name);
+int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
+
 /* ---- CP_REFUSE: a call the compiler refuses ----
    Whether codegen refuses the call node id, and in which words, decided
    from the node, scope and class tables and the settled types alone. The

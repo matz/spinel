@@ -738,6 +738,8 @@ void comp_free(Compiler *c) {
   mtab_report(c);   /* (--method-table-check: the end of the program) */
   mtab_free(c->mtab);
   comp_static_caches_free(c);
+  free(c->exc_classes.flags);
+  free(c->exc_classes.reopen);
   codegen_util_caches_free(c);
   codegen_caches_free(c);
   codegen_call_caches_free(c);
@@ -8213,6 +8215,46 @@ int class_has_subclass(Compiler *c, int ocid) {
   for (int k = 0; k < c->nclasses; k++)
     if (k != ocid && c->classes[k].parent == ocid) return 1;
   return 0;
+}
+
+/* Exception names and builtin reopenings in declaration order. The latter
+   are usually few, even where a boxed call considers every program class. */
+enum { EXC_NAME = 1, EXC_REOPEN = 2 };
+static void exc_classes_fill(Compiler *c) {
+  if (c->exc_classes.nclasses == c->nclasses && c->exc_classes.shape == comp_class_shape_gen()) return;
+  free(c->exc_classes.flags);
+  free(c->exc_classes.reopen);
+  c->exc_classes.nclasses = c->nclasses;
+  c->exc_classes.shape = comp_class_shape_gen();
+  c->exc_classes.flags = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  c->exc_classes.reopen = NULL;
+  c->exc_classes.nreopen = 0;
+  int cap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || !is_exc_name(c->classes[k].name)) continue;
+    c->exc_classes.flags[k] = EXC_NAME;
+    if (class_def_super(c->nt, c->classes[k].def_node) >= 0) continue;
+    c->exc_classes.flags[k] |= EXC_REOPEN;
+    SP_VEC_ENSURE(c->exc_classes.reopen, cap, c->exc_classes.nreopen + 1, 4);
+    c->exc_classes.reopen[c->exc_classes.nreopen++] = k;
+  }
+}
+int class_has_exc_name(Compiler *c, int ci) {
+  exc_classes_fill(c);
+  return ci >= 0 && ci < c->nclasses && (c->exc_classes.flags[ci] & EXC_NAME);
+}
+int class_is_exc_reopen(Compiler *c, int ci) {
+  exc_classes_fill(c);
+  return ci >= 0 && ci < c->nclasses && (c->exc_classes.flags[ci] & EXC_REOPEN);
+}
+int any_exc_reopen(Compiler *c) {
+  exc_classes_fill(c);
+  return c->exc_classes.nreopen != 0;
+}
+const int *comp_exc_reopenings(Compiler *c, int *n) {
+  exc_classes_fill(c);
+  *n = c->exc_classes.nreopen;
+  return c->exc_classes.reopen;
 }
 
 int is_exc_name(const char *n) {

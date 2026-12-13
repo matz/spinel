@@ -22671,6 +22671,10 @@ static char *build_rbs_text(Compiler *c) {
     /* Skip the Spinel-injected Method class so the .rbs reflects only the
        user's program (matches the legacy filter). */
     if (sp_streq(cls->name, "Method")) continue;
+    /* main's ivars (`@count = 1` at the top level) live on the Toplevel
+       pseudo-class, no class of the program's; RBS has no way to declare
+       ivars of main alone, an instance of Object */
+    if (ci == c->toplevel_class) continue;
     /* the class's Ruby path (class_ruby_name): the internal name spells
        its nesting with underscores, and a leaf two modules share
        (`A::Item`, `B::Item`) is keyed apart, which read back as A::::Item */

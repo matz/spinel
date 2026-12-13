@@ -1684,13 +1684,6 @@ int ctor_block_arm_refused(Compiler *c, int id, int ci) {
    out put a call with too few arguments into every such arm -- a class the
    receiver was never going to be stopped the build (#4855). `lead` is the
    separator after the positional arguments. */
-/* "" when the argument list is still empty (nothing written since the open
-   paren), ", " otherwise -- the separator emit_ctor_block_slot needs when the
-   caller cannot count what emit_args_filled wrote. */
-const char *ctor_blk_lead(const Buf *b) {
-  size_t n = b->p ? strlen(b->p) : 0;
-  return (n && b->p[n - 1] != '(') ? ", " : "";
-}
 void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf *b) {
   if (!ctor_init_takes_block(c, initm)) return;
   buf_puts(b, lead);
@@ -1712,6 +1705,15 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
     return;
   }
   emit_ctor_block_value(c, id, b);
+}
+
+/* Bind the arguments of a constructor or user-defined new from the call.
+   The caller supplies the separator after any leading class parameter.
+   The selected method owns the remaining slots, including a stored block. */
+static void emit_ctor_bound_args(Compiler *c, int id, int mi, const char *lead, Buf *b) {
+  if (mi < 0) return;
+  emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  emit_ctor_block_slot(c, id, mi, c->scopes[mi].nparams ? ", " : lead, b);
 }
 
 /* The arm of a dynamic `new` (call id) for class ci that splices the
@@ -2064,20 +2066,16 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
     }
     arg_layout_free(&L);
     g_nren = pd_base;
+    if (ctor_init_takes_block(c, kmi)) {
+      buf_puts(&cb, ks->nparams ? ", " : lead);
+      emit_ctor_block_value(c, id, &cb);
+    }
     g_pre = sv_pre;
   }
   else {
-    /* the layout's own statements belong to this arm, as in the
-       constructor arms of emit_class_value_new_kw */
-    Buf *sv_pre = g_pre; g_pre = &apre;
-    emit_args_filled(c, kmi, nt_ref(c->nt, id, "arguments"), lead, &cb);
-    g_pre = sv_pre;
-  }
-  /* the trailing block slot, as emit_ctor_block_slot appends it for a
-     stored-block initialize */
-  if (ks->blk_param && ks->blk_param[0] && !ks->yields) {
-    buf_puts(&cb, (cb.p && cb.p[strlen(cb.p) - 1] != '(') ? ", " : lead);
-    emit_ctor_block_value(c, id, &cb);
+    CgPre saved = cg_pre_enter(&apre, g_indent);
+    emit_ctor_bound_args(c, id, kmi, lead, &cb);
+    cg_pre_leave(saved);
   }
   buf_puts(&cb, ")");
   TyKind kr = (TyKind)ks->ret;
@@ -2774,10 +2772,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       free(apre.p); free(aval.p);
       continue;
     }
-    emit_args_filled(c, initm, nt_ref(nt, id, "arguments"), emit_ctor_rt_arg(c, ci, rtid, &aval), &aval);
-    /* the constructor's &block slot, as in the positional arms: a `**`
-       forwarded here left it out (#4882) */
-    emit_ctor_block_slot(c, id, initm, aval.p && aval.p[0] ? ", " : "", &aval);
+    emit_ctor_new_args(c, id, ci, initm, rtid, &aval);
     g_pre = sv_pre;
     buf_printf(b, "case %d: { %s _t%d=", ci, apre.p ? apre.p : "", rt2);
     if (c->classes[ci].is_value_type)
@@ -3253,13 +3248,8 @@ static void emit_super_new_ctor(Compiler *c, int id, int ci, const char *rtid, B
   }
   if (emit_ctor_yield_inline(c, id, ci, rtid, b) || emit_ctor_new_with_proc(c, id, ci, rtid, b)) return;
   buf_printf(b, "sp_%s_new(", k->c_name);
-  Buf ab; memset(&ab, 0, sizeof ab);
-  const char *lead = emit_ctor_rt_arg(c, ci, rtid, &ab);
-  if (initm >= 0) emit_args_filled(c, initm, argsn, lead, &ab);
-  emit_ctor_block_slot(c, id, initm, ab.p && ab.p[0] ? ", " : "", &ab);
-  buf_puts(b, ab.p ? ab.p : "");
+  emit_ctor_new_args(c, id, ci, initm, rtid, b);
   buf_puts(b, ")");
-  free(ab.p);
 }
 
 /* `super` in a `self.new` whose ancestors define no class method `new` is
@@ -4021,8 +4011,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
         return 1;
       }
       buf_printf(b, "sp_%s_new(", cls->c_name);
-      emit_args_filled(c, scust, nt_ref(nt, id, "arguments"), "", b);
-      emit_ctor_block_slot(c, id, scust, ctor_blk_lead(b), b);
+      emit_ctor_bound_args(c, id, scust, "", b);
       buf_puts(b, ")");
       return 1;
     }
@@ -5071,9 +5060,7 @@ static int emit_builtin_exc_new_reopened(Compiler *c, int id, Buf *b, const Node
    constructor accepts and forwards it). */
 void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b) {
   const char *lead = emit_ctor_rt_arg(c, ci, rtid, b);
-  if (initm < 0) return;
-  emit_args_filled(c, initm, nt_ref(c->nt, id, "arguments"), lead, b);
-  emit_ctor_block_slot(c, id, initm, c->scopes[initm].nparams > 0 ? ", " : lead, b);
+  emit_ctor_bound_args(c, id, initm, lead, b);
 }
 
 /* See codegen_call_arms.h. */
@@ -5166,8 +5153,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           emit_ctor_alloc_init(c, ci, cp.initm, nt_ref(nt, id, "arguments"), id, NULL, b);
         else if (cp.initm >= 0) {
           buf_printf(b, "sp_%s_new(", c->classes[ci].c_name);
-          emit_args_filled(c, cp.initm, nt_ref(nt, id, "arguments"), "", b);
-          emit_ctor_block_slot(c, id, cp.initm, c->scopes[cp.initm].nparams > 0 ? ", " : "", b);
+          emit_ctor_bound_args(c, id, cp.initm, "", b);
           buf_puts(b, ")");
         }
         else emit_exc_new_no_init(c, id, ci, argc, argv, b);
@@ -5179,8 +5165,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
         buf_puts(b, "(");
         { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
-          emit_args_filled(c, cp.user_new, nt_ref(nt, id, "arguments"), ld, b);
-          emit_ctor_block_slot(c, id, cp.user_new, ctor_blk_lead(b), b); }
+          emit_ctor_bound_args(c, id, cp.user_new, ld, b); }
         buf_puts(b, ")");
         *out = 1;
         return 1;

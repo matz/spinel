@@ -14100,6 +14100,28 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          by a cast */
       int bnm = ncid != cid ? comp_native_method_find(c, ncid, name, argc, 0) : -1;
       int back = bnm >= 0 && sp_streq(c->native_methods[bnm].ret, "self"), done;
+      /* ...but a copy (dup, clone) answers a new native object, smaller than
+         the subclass's: the copy is an instance of the subclass, its
+         instance variables the receiver's and its native part the one the
+         binding made. Not where the native object holds what its finalizer
+         frees, which two objects would then share. */
+      int nroot = c->classes[cid].nsub_root - 1;
+      if (back && is_object_copy(name) && argc == 0 && nroot >= 0 && !c->classes[nroot].native_free) {
+        int ts = ++g_tmp, tn = ++g_tmp, td = ++g_tmp;
+        const char *cs = c->classes[ncid].c_struct, *cn = c->classes[cid].c_name;
+        g_nsub_cast = sv_nc;   /* (the receiver as its own type, the subclass) */
+        buf_printf(b, "({ sp_%s *_t%d = ", cn, ts);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); %s *_t%d = %s((%s *)_t%d); SP_GC_ROOT(_t%d);"
+                      " sp_%s *_t%d = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan);"
+                      " *_t%d = *_t%d; _t%d->nbase = *_t%d; _t%d->cls_id = _t%d->cls_id;",
+                   ts, cs, tn, c->native_methods[bnm].csym, cs, ts, tn,
+                   cn, td, cn, cn, cn, td, ts, td, tn, td, ts);
+        /* (clone keeps the frozen state, as CRuby's) */
+        if (sp_streq(name, "clone")) buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d);", ts, td);
+        buf_printf(b, " _t%d; })", td);
+        return 1;
+      }
       if (back) {
         Buf cb = {0};
         done = emit_native_binding_call(c, id, ncid, name, recv, argc, argv, &cb);

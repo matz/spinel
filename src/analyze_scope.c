@@ -9395,8 +9395,9 @@ void resolve_parents(Compiler *c) {
     }
   }
   /* An initialize of such a class that never calls super leaves the native
-     object unset, which CRuby's first use answers with IOError
-     ("uninitialized stream"); here it would be an empty one */
+     object unset, which CRuby's first use answers with an error (StringIO's
+     IOError "uninitialized stream", StringScanner's ArgumentError
+     "uninitialized StringScanner object"); here it would be an empty one */
   for (int i = 0; i < c->nclasses; i++) {
     if (c->classes[i].nsub_root <= 0) continue;
     int im = call_target(c, -1, i, "initialize", CT_OWN, NULL);
@@ -9418,7 +9419,7 @@ void resolve_parents(Compiler *c) {
     if (has_super) continue;
     char msg[400];
     snprintf(msg, sizeof msg, "%s#initialize does not call super: the %s it is would be left unset, where CRuby "
-             "raises IOError (uninitialized stream) on its first use; call super in initialize",
+             "raises an error on its first use; call super in initialize",
              c->classes[i].name, c->classes[c->classes[i].nsub_root - 1].name);
     unsupported_feature(c, dn, msg);
   }

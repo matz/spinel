@@ -5739,6 +5739,18 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
          index alone like every program class's value: the qualified Ruby
          name (a native_struct may declare "IO::Buffer" over a leaf-keyed
          class) renders from the index. */
+      /* ...unless the program subclasses it (native_subclass, #9269): the
+         object may be an instance of the subclass, whose id is the struct's
+         first field, the object header's cls_id */
+      int _nsub = 0;
+      for (int k = 0; _cidx >= 0 && k < c->nclasses && !_nsub; k++) _nsub = c->classes[k].nsub_root == _cidx + 1;
+      if (_nsub) {
+        int _tn = ++g_tmp;
+        int _nilc = nt_kind(c->nt, recv) == NK_SelfNode ? _cidx : cv_builtin_class_id(c, "NilClass");
+        buf_printf(b, "({ void *_t%d = (void *)(", _tn); emit_expr(c, recv, b);
+        buf_printf(b, "); ((sp_Class){_t%d ? *(sp_int *)_t%d : %d}); })", _tn, _tn, _nilc);
+        return 1;
+      }
       if (_cidx >= 0 && c->classes[_cidx].is_native_class) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_printf(b, "), ((sp_Class){(sp_int)%d}))", _cidx);

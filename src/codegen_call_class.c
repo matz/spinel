@@ -2782,6 +2782,66 @@ int emit_cmethod_setter_assign(Compiler *c, int id, Buf *b) {
   return emit_setter_assign_value(c, id, argv, b);
 }
 
+static void emit_accessor_arm(Compiler *c, int id, CplanAccessorArm arm, Buf *b) {
+  buf_printf(b, "%s(", mc_method(c, &c->scopes[arm.mi]));
+  const char *lead = emit_cmethod_self_cls_arg(c, arm.mi, arm.cls, NULL, b);
+  emit_args_filled(c, arm.mi, nt_ref(c->nt, id, "arguments"), lead, b);
+  buf_puts(b, ")");
+}
+
+/* Module.accessor.cmethod(args): the plan distinguishes a constant
+   receiver from a slot whose class must be tested at run time. */
+static void emit_accessor_call(Compiler *c, int id, int recv, const CplanAccessorArms *a, Buf *b) {
+  if (a->n == 1) {
+    CplanAccessorArm arm = a->arm[0];
+    const Scope *cm = &c->scopes[arm.mi];
+    nd_callee(c, id, arm.mi, arm.def_class, 0);
+    int wr = cm_ret_wants_oint(c, id, cm);
+    cm_ret_open(cm, wr, b);
+    emit_accessor_arm(c, id, arm, b);
+    cm_ret_close(cm, wr, b);
+    return;
+  }
+  Repr rr = repr_of(c, id);
+  TyKind res = rr.as_ty;
+  int res_h = res == TY_STRING, void_res = ty_is_unknown_or_void(res);
+  int tcid = ++g_tmp;
+  Buf rv = {0};
+  buf_puts(&rv, "("); emit_expr(c, recv, &rv); buf_puts(&rv, ")");
+  buf_printf(b, "({ int _t%d = ", tcid);
+  emit_class_value_key(c, recv, rv.p, b);
+  buf_puts(b, "; ");
+  free(rv.p);
+  nd_stamp(id, ND_SWITCH);
+  for (int k = 0; k < a->n; k++)
+    nd_callee(c, id, a->arm[k].mi, a->arm[k].def_class, 1);
+  int wr = !void_res && oint_kind(res) && repr_opt_producer(c, id);
+  if (wr) buf_printf(b, "%s _t%d_r = %s; ", oint_ctype(res), tcid, oint_nil(res));
+  else if (!void_res) {
+    emit_ctype_h(c, res, res_h, b);
+    buf_printf(b, " _t%d_r = %s; ", tcid, res_h ? "NULL" : default_value_from_compiler(c, res));
+  }
+  for (int k = 0; k < a->n; k++) {
+    CplanAccessorArm arm = a->arm[k];
+    const Scope *cm = &c->scopes[arm.mi];
+    buf_printf(b, "if (_t%d == %d) ", tcid, arm.cls);
+    if (!void_res) buf_printf(b, "_t%d_r = ", tcid);
+    if (!void_res && rr.kind == RK_BOXED && cm->ret != TY_POLY) {
+      Buf cb = {0};
+      emit_accessor_arm(c, id, arm, &cb);
+      emit_boxed_ret_call(c, cm, cb.p, b);
+      free(cb.p);
+    } else {
+      if (!void_res) cm_ret_open(cm, wr, b);
+      emit_accessor_arm(c, id, arm, b);
+      if (!void_res) cm_ret_close(cm, wr, b);
+    }
+    buf_puts(b, "; ");
+  }
+  if (void_res) buf_puts(b, "0; })");
+  else buf_printf(b, "_t%d_r; })", tcid);
+}
+
 /* a call on a module or a class: native and FFI functions, singleton accessors, a writer in an instance_eval block, class methods */
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* native binding dispatch (Path B): Module.func(...) where Module declared
@@ -3522,111 +3582,10 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     }
   }
 
-  /* `Module.accessor.cmethod(args)` folded to a constant (Stage-1): emit the
-     resolved constant's class method directly. */
-  if (recv >= 0) {
-    int fold_ci = comp_sg_reader_const(c, recv);
-    if (fold_ci >= 0) {
-      MethodLookup ml = { .def_class = -1 };
-      int mi = call_target(c, id, fold_ci, name, CT_CMETHOD, &ml);
-      if (mi >= 0) {
-        nd_callee(c, id, mi, ml.def_class, 0);
-        int w0 = cm_ret_wants_oint(c, id, &c->scopes[mi]);
-        cm_ret_open(&c->scopes[mi], w0, b);
-        buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-        const char *lead0 = emit_cmethod_self_cls_arg(c, mi, fold_ci, NULL, b);
-        emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), lead0, b);
-        emit_cmethod_block_arg(c, id, &c->scopes[mi], -1, b);
-        buf_puts(b, ")");
-        cm_ret_close(&c->scopes[mi], w0, b);
-        return 1;
-      }
-    }
-    /* Stage-2: the accessor holds one of several constants (stored as a boxed
-       Class). Dispatch the class method via a cls_id cascade over the slot. */
-    int cand[32];
-    int ncand = cplan_accessor_classes(c, id, cand, 32);
-    if (ncand >= 2) {
-      int valid = 0;
-      for (int k = 0; k < ncand; k++) if (call_target(c, id, cand[k], name, CT_CMETHOD, NULL) >= 0) valid++;
-      if (valid > 0) {
-        Repr rr = repr_of(c, id);
-        TyKind res = rr.as_ty;
-        int res_h = (res == TY_STRING);
-        int void_res = (ty_is_unknown_or_void(res));
-        /* A literal block at the call site is lowered to one sp_Proc * temp
-           shared by every candidate branch (lowering it per-branch would
-           emit the proc function once per candidate). */
-        int blk_tmp = -1;
-        if (nt_ref(nt, id, "block") >= 0) {
-          for (int k = 0; k < ncand; k++) {
-            int mi = call_target(c, id, cand[k], name, CT_CMETHOD, NULL);
-            if (mi < 0) continue;
-            Scope *cm = &c->scopes[mi];
-            if (cm->blk_param && cm->blk_param[0] && !cm->yields) {
-              blk_tmp = hoist_call_block_proc(c, id);
-              break;
-            }
-          }
-        }
-        int tcid = ++g_tmp;
-        { Buf rv; memset(&rv, 0, sizeof rv); buf_puts(&rv, "("); emit_expr(c, recv, &rv); buf_puts(&rv, ")");
-          buf_printf(b, "({ int _t%d = ", tcid); emit_class_value_key(c, recv, rv.p, b); buf_puts(b, "; ");
-          free(rv.p); }
-        nd_stamp(id, ND_SWITCH);
-        for (int k = 0; k < ncand; k++) {
-          MethodLookup ml = { .def_class = -1 };
-          int mi = call_target(c, id, cand[k], name, CT_CMETHOD, &ml);
-          if (mi >= 0) nd_callee(c, id, mi, ml.def_class, 1);
-        }
-        if (void_res) {
-          for (int k = 0; k < ncand; k++) {
-            MethodLookup ml = { .def_class = -1 };
-            int mi = call_target(c, id, cand[k], name, CT_CMETHOD, &ml);
-            if (mi < 0) continue;
-            buf_printf(b, "if (_t%d == %d) %s(", tcid, cand[k], mc_method(c, &c->scopes[mi]));
-            { const char *leadv = emit_cmethod_self_cls_arg(c, mi, cand[k], NULL, b);
-              emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), leadv, b); }
-            emit_cmethod_block_arg(c, id, &c->scopes[mi], blk_tmp, b);
-            buf_puts(b, "); ");
-          }
-          buf_printf(b, "0; })");
-          return 1;
-        }
-        /* the result slot holds its nil where the consumer takes the oint */
-        int wr = oint_kind(res) && repr_opt_producer(c, id);
-        if (wr) buf_printf(b, "%s _t%d_r = %s; ", oint_ctype(res), tcid, oint_nil(res));
-        else { emit_ctype_h(c, res, res_h, b); buf_printf(b, " _t%d_r = %s; ", tcid, res_h ? "NULL" : default_value_from_compiler(c, res)); }
-        for (int k = 0; k < ncand; k++) {
-          MethodLookup ml = { .def_class = -1 };
-          int mi = call_target(c, id, cand[k], name, CT_CMETHOD, &ml);
-          if (mi < 0) continue;
-          buf_printf(b, "if (_t%d == %d) _t%d_r = ", tcid, cand[k], tcid);
-          if (rr.kind == RK_BOXED && c->scopes[mi].ret != TY_POLY) {
-            Buf cb; memset(&cb, 0, sizeof cb);
-            buf_printf(&cb, "%s(", mc_method(c, &c->scopes[mi]));
-            { const char *leadb = emit_cmethod_self_cls_arg(c, mi, cand[k], NULL, &cb);
-              emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), leadb, &cb); }
-            emit_cmethod_block_arg(c, id, &c->scopes[mi], blk_tmp, &cb);
-            buf_puts(&cb, ")");
-            emit_boxed_ret_call(c, &c->scopes[mi], cb.p ? cb.p : "0", b);
-            free(cb.p);
-          }
-          else {
-            cm_ret_open(&c->scopes[mi], wr, b);
-            buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-            { const char *leadc = emit_cmethod_self_cls_arg(c, mi, cand[k], NULL, b);
-              emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), leadc, b); }
-            emit_cmethod_block_arg(c, id, &c->scopes[mi], blk_tmp, b);
-            buf_puts(b, ")");
-            cm_ret_close(&c->scopes[mi], wr, b);
-          }
-          buf_puts(b, "; ");
-        }
-        buf_printf(b, "_t%d_r; })", tcid);
-        return 1;
-      }
-    }
+  const CplanAccessorArms *a = cplan_recorded_accessor(c, id);
+  if (a) {
+    emit_accessor_call(c, id, recv, a, b);
+    return 1;
   }
 
   /* Class.cmethod(args) / M::Sub.cmethod(args) -> sp_<Class>_s_<method>(args) */

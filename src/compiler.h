@@ -3202,10 +3202,9 @@ int        comp_method_vis_declared(Compiler *c, int class_id, const char *name,
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?
    Returns 1 (eval) / 2 (exec) / 0. */
 int        comp_trampoline_kind(Compiler *c, int mi);
-/* Stage-1 fold for module singleton accessors holding a constant. */
-int        comp_sg_reader_const(Compiler *c, int call_id); /* const class idx for `Class.reader`, or -1 */
-int        comp_sg_const_candidates(Compiler *c, int class_id, const char *base, int *out, int max);
-int        comp_sg_reader_candidates(Compiler *c, int call_id, int *out, int max); /* Stage-2 distinct consts */
+/* The distinct constant classes written to a singleton reader, in source
+   order. Zero if the set is unknown or empty. The caller frees *out. */
+int        comp_sg_reader_candidates(Compiler *c, int call_id, int **out);
 int        comp_is_nested_int_array_literal(Compiler *c, int node); /* `[[ints],...]` literal */
 /* One class that may answer a poly-dispatched `name`: a user class with the
    method (`mi`) or a reader (`rdcls`, the class holding the attr), or a native

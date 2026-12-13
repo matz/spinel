@@ -36,6 +36,8 @@ typedef struct {
   CallArmResults results;
 } BuiltinResult;
 
+typedef struct { int recv; const char *name; CplanAccessorArms arms; } AccessorSite;
+
 struct CplanMemo {
   struct { const char *name; BuiltinEntry entry; } *entries;
   int nentries, centries;
@@ -45,6 +47,8 @@ struct CplanMemo {
   int *builtin_at, builtin_cap;
   BuiltinResult *builtin;
   int nbuiltin, cbuiltin;
+  AccessorSite **accessors;
+  int accessor_cap;
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
@@ -206,6 +210,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].argv);
   }
   free(m->spreads);
+  free(m->accessors);
   free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
   cplan_omit_free(m);
   cplan_rtr_free(&m->loose);
@@ -2481,19 +2486,62 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   }
 }
 
-/* The finite singleton-accessor union, using the resolver's precedence. */
-int cplan_accessor_classes(Compiler *c, int id, int *out, int cap) {
+/* Resolve the same ordered set for binding, inference, reachability and
+   emission. Keep the receiver class separate from an inherited owner. */
+CplanAccessorArms cplan_accessor_arms(Compiler *c, int id) {
+  CplanAccessorArms a = {0};
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_CallNode || cplan_builtin_call(c, id)) return a;
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name) return a;
+  int *classes;
+  int n = comp_sg_reader_candidates(c, recv, &classes);
+  for (int i = 0; i < n; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, classes[i], name, CT_CMETHOD, &ml);
+    /* A partial switch would silently return its initial value for a
+       missing method. Leave misses and block forwarding to the general
+       dispatch, which also knows the methods' proc forms. */
+    if (mi < 0 || c->scopes[mi].yields || (c->scopes[mi].blk_param && *c->scopes[mi].blk_param)) {
+      free(a.arm);
+      a = (CplanAccessorArms){0};
+      break;
+    }
+    if (!a.arm) a.arm = sp_xmalloc((size_t)n * sizeof *a.arm);
+    a.arm[a.n++] = (CplanAccessorArm){ classes[i], mi, ml.def_class };
+  }
+  free(classes);
+  return a;
+}
+
+/* Once the receiver and method tables settle, the emitter needs only
+   the class keys, targets and defining owners. A renamed or rewritten
+   call cannot borrow the original site's dispatch. */
+void cplan_record_accessors(Compiler *c) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || cplan_builtin_call(c, id)) return 0;
-  int ci = comp_sg_reader_const(c, recv);
-  if (ci >= 0 && call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0) return 0;
-  int n = comp_sg_reader_candidates(c, recv, out, cap);
-  if (n >= 2)
-    for (int i = 0; i < n; i++)
-      if (call_target(c, id, out[i], name, CT_CMETHOD, NULL) >= 0) return n;
-  return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    CplanAccessorArms a = cplan_accessor_arms(c, id);
+    if (!a.n) continue;
+    struct CplanMemo *m = cplan_memo(c);
+    if (!m->accessors) {
+      m->accessor_cap = nt->count;
+      m->accessors = sp_xcalloc((size_t)m->accessor_cap, sizeof *m->accessors);
+    }
+    AccessorSite *site = cplan_keep(c, sp_xmalloc(sizeof *site));
+    site->recv = nt_ref(nt, id, "receiver");
+    site->name = cplan_keep(c, sp_xstrdup(nt_str(nt, id, "name")));
+    site->arms = a;
+    cplan_keep(c, a.arm);
+    m->accessors[id] = site;
+  }
+}
+
+const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id) {
+  const struct CplanMemo *m = c->cplan_memo;
+  const AccessorSite *site = m && id >= 0 && id < m->accessor_cap ? m->accessors[id] : NULL;
+  if (!site || site->recv != nt_ref(c->nt, id, "receiver") || cplan_builtin_call(c, id)) return NULL;
+  const char *name = nt_str(c->nt, id, "name");
+  return name && sp_streq(name, site->name) ? &site->arms : NULL;
 }
 
 /* The name index bounds the native block query before its class scan. */
@@ -2510,22 +2558,11 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   const char *name = nt_str(nt, id, "name");
   if (!name) return;
   int recv = nt_ref(nt, id, "receiver");
-  /* a singleton accessor folding to one constant: that class's method */
-  if (recv >= 0) {
-    int fold_ci = comp_sg_reader_const(c, recv);
-    int fmi = fold_ci >= 0 ? call_target(c, id, fold_ci, name, CT_CMETHOD, NULL) : -1;
-    if (fmi >= 0) { cplan_set(p, fmi, fold_ci, UC_CMETH, CP_DIRECT); return; }
-    int cand[32];
-    int ncand = cplan_accessor_classes(c, id, cand, 32);
-    if (ncand >= 2) {
-      for (int i = 0; i < ncand; i++) {
-        int mi = call_target(c, id, cand[i], name, CT_CMETHOD, NULL);
-        if (mi >= 0) {
-          cplan_set(p, mi, cand[i], UC_CMETH, CP_SWITCH);
-          return;
-        }
-      }
-    }
+  CplanAccessorArms a = cplan_accessor_arms(c, id);
+  if (a.n) {
+    cplan_set(p, a.arm[0].mi, a.arm[0].cls, UC_CMETH, a.n == 1 ? CP_DIRECT : CP_SWITCH);
+    free(a.arm);
+    return;
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
@@ -2907,12 +2944,12 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
   const char *name = p->delegate ? p->delegate : nt_str(c->nt, id, "name");
   if (!name) return 0;
   if (p->via == UC_CMETH) {
-    int cand[32];
-    int ncand = cplan_accessor_classes(c, id, cand, 32);
-    if (ncand >= 2) {
-      for (int i = 0; i < ncand; i++)
-        if (call_target(c, id, cand[i], name, CT_CMETHOD, NULL) == mi) return 1;
-      return 0;
+    CplanAccessorArms a = cplan_accessor_arms(c, id);
+    if (a.n) {
+      int found = 0;
+      for (int i = 0; i < a.n; i++) if (a.arm[i].mi == mi) { found = 1; break; }
+      free(a.arm);
+      return found;
     }
   }
   if (p->by_name) return cplan_cand_arm(c, id, name, mi, 0);
@@ -15277,8 +15314,10 @@ int cplan_cls_value_arm(Compiler *c, int id) {
   if (cplan_boxed_own_arm(c, name, argc)) return 0;
   /* (nor a call the plan binds to class methods already: a singleton
      accessor's slot folding to its classes, whose emitter calls them) */
-  { int recv = nt_ref(nt, id, "receiver"), acc[4];
-    if (comp_sg_reader_const(c, recv) >= 0 || cplan_accessor_classes(c, id, acc, 4) > 0) return 0;
+  { int recv = nt_ref(nt, id, "receiver");
+    CplanAccessorArms a = cplan_accessor_arms(c, id);
+    free(a.arm);
+    if (a.n) return 0;
     /* (nor self, boxed where the top level's main and the class bodies
        share it: its own emitters answer each; an instance_eval/exec rebound
        self may hold a Class value at run time) */

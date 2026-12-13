@@ -19545,24 +19545,12 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       }
       continue;
     }
-    /* `Module.accessor.cmethod(args)` folded to a constant: bind args to the
-       resolved class method's params (so it is not dropped as untyped). */
+    /* Every class the singleton reader can hold receives these arguments. */
     {
-      int fold_ci = comp_sg_reader_const(c, recv);
-      if (fold_ci >= 0) {
-        int fmi = call_target(c, id, fold_ci, name, CT_CMETHOD, NULL);
-        if (fmi >= 0) { changed |= bind_call_params(c, id, fmi); continue; }
-      }
-      int cand[32];
-      int ncand = comp_sg_reader_candidates(c, recv, cand, 32);
-      if (ncand >= 2) {
-        int bound = 0;
-        for (int k = 0; k < ncand; k++) {
-          int cmi = call_target(c, id, cand[k], name, CT_CMETHOD, NULL);
-          if (cmi >= 0) { changed |= bind_call_params(c, id, cmi); bound = 1; }
-        }
-        if (bound) continue;
-      }
+      CplanAccessorArms a = cplan_accessor_arms(c, id);
+      for (int k = 0; k < a.n; k++) changed |= bind_call_params(c, id, a.arm[k].mi);
+      free(a.arm);
+      if (a.n) continue;
     }
     /* `target.seen(x)` where `target` is a Class VALUE the analysis cannot pin
        to one class -- a parameter, an element, an untyped slot. At run time the

@@ -32,7 +32,12 @@ i[:a] = 1
 i.transform_keys! { |k| k.to_s }
 p i, i.class
 
-# a Hash's own transform_keys! with a block that breaks, beside the class's
+# a Hash's own bang form with a block that breaks, beside the class's:
+# transform_values! answers the break's value, and transform_keys! through
+# a parameter still changes the caller's Hash when no break is taken
 j = { a: 1, b: 2 }
-p(j.transform_keys! { |x| break :stop if x == :b; x.to_s })
+p(j.transform_values! { |v| break :stop if v == 2; v * 10 })
 p j
+def keys_s(x) = x.transform_keys! { |k| break :brk if k == :c; k.to_s }
+q = { a: 1, b: 2 }
+p keys_s(q), q

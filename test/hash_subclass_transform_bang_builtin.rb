@@ -32,3 +32,18 @@ p t, t.class, h
 h.transform_values! { |v| v * 2 }
 p h
 p h.transform_keys(&:to_sym)
+
+# ... so is a block that breaks, which walks the receiver in place
+class Own < Hash
+  def []=(k, v)
+    puts "own []="
+  end
+
+  def each
+    puts "own each"
+  end
+end
+o = Own.new
+o.store(:a, 1)
+o.store(:b, 2)
+p(o.transform_values! { |v| break v if v > 1; v + 10 }, o)

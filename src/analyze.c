@@ -7168,11 +7168,39 @@ static int tf_block_sole_param(const NodeTable *nt, int blk) {
       nt_ref(nt, pn, "block") >= 0 || nt_kind(nt, rs[0]) != NK_RequiredParameterNode) return -1;
   return rs[0];
 }
+/* vp_each_jump's callback: the jumps into ud's list (a count first, then
+   the ids, when the list has room) */
+typedef struct { int n, cap; int *ids; } TfJumps;
 static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
   (void)nt;
-  int *v = ud;
-  if (v[0] < 64) v[1 + v[0]++] = jump; else v[65] = 1;
+  TfJumps *j = ud;
+  if (j->n < j->cap) j->ids[j->n] = jump;
+  j->n++;
   return 0;
+}
+/* The names of transform_bang_break_walk's locals, after the call's tag. */
+typedef struct { char h[96], k[96], n[96], o[96], v[96], r[96], i[96]; int keys; } TfWalk;
+/* One step of the walk with `val` the block's value (a fresh node each
+   call): transform_values! stores it, h[k] = val; transform_keys! takes it
+   as the new key and moves the entry. A `next v` becomes this step of v. */
+/* The entry's old key, __tfo[__tfi] */
+static int tf_walk_old(NodeTable *nt, const TfWalk *w) {
+  return te_call(nt, te_lvread(nt, w->o), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
+}
+static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
+  if (!w->keys)
+    return te_call(nt, te_lvread(nt, w->h), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), val }, 2), -1);
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, tf_walk_old(nt, w)), -1));
+  int el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, tf_walk_old(nt, w)), -1)));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  int nv = te_call(nt, te_lvread(nt, w->v), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
+  int st[4] = {
+    te_lvwrite(nt, w->k, val), ifn,
+    te_call(nt, te_lvread(nt, w->h), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nv }, 2), -1),
+    te_call(nt, te_lvread(nt, w->n), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nt_new_node(nt, "TrueNode") }, 2), -1) };
+  return ast_paren(nt, ast_stmts(nt, st, 4));
 }
 /* transform_values! / transform_keys! { } whose block breaks: the bang
    forms change the receiver as they walk it, so a `break v` answers v and
@@ -7197,44 +7225,30 @@ static int tf_collect_jump(const NodeTable *nt, int jump, void *ud) {
 
    Hash#each answers its receiver; each_with_index answers __tfo unless a
    break left it. A `next v` the block owns becomes the step of v (the
-   parenthesized store). Answers 0, changing nothing, for a block of another
-   shape, a mapping argument, or a `next` with a splat. */
-/* The names of transform_bang_break_walk's locals, after the call's tag. */
-typedef struct { char h[96], k[96], n[96], o[96], v[96], r[96], i[96]; int keys; } TfWalk;
-/* One step of the walk with `val` the block's value (a fresh node each
-   call): transform_values! stores it, h[k] = val; transform_keys! takes it
-   as the new key and moves the entry. A `next v` becomes this step of v. */
-static int tf_walk_step(NodeTable *nt, const TfWalk *w, int val) {
-  if (!w->keys)
-    return te_call(nt, te_lvread(nt, w->h), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), val }, 2), -1);
-#define TF_OLD() te_call(nt, te_lvread(nt, w->o), "[]", te_args1(nt, te_lvread(nt, w->i)), -1)
-  int ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, te_lvread(nt, w->n), "key?", te_args1(nt, TF_OLD()), -1));
-  int el = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, te_call(nt, te_lvread(nt, w->h), "delete", te_args1(nt, TF_OLD()), -1)));
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-#undef TF_OLD
-  int nv = te_call(nt, te_lvread(nt, w->v), "[]", te_args1(nt, te_lvread(nt, w->i)), -1);
-  int st[4] = {
-    te_lvwrite(nt, w->k, val), ifn,
-    te_call(nt, te_lvread(nt, w->h), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nv }, 2), -1),
-    te_call(nt, te_lvread(nt, w->n), "[]=", ast_args(nt, (int[2]){ te_lvread(nt, w->k), nt_new_node(nt, "TrueNode") }, 2), -1) };
-  return ast_paren(nt, ast_stmts(nt, st, 4));
-}
+   parenthesized store). Answers 0, changing nothing, for a block with no
+   break or with a redo, one whose parameters are not one plain name (`|v|`;
+   not `|(a, b)|`, `_1` or `it`), a mapping argument, a `next` with a splat,
+   and transform_keys! asked late (below): those keep the splice. */
 static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, id, "arguments") >= 0) return 0;
   if (vp_first_jump(nt, blk, VJ_BREAK) < 0 || vp_first_jump(nt, blk, VJ_REDO) >= 0) return 0;
+  /* (asked late, a parameter's Hash of one key kind is read through a copy
+     the new keys widen, which the caller's Hash never sees: the splice's
+     replace widens the caller's, so transform_keys! keeps it there) */
+  if (late && sp_streq(nm, "transform_keys!")) return 0;
   int param = tf_block_sole_param(nt, blk);
   if (param < 0) return 0;
-  int nx[66] = { 0 };
-  vp_each_jump(nt, blk, VJ_NEXT, tf_collect_jump, nx);
-  if (nx[65]) return 0;
-  for (int i = 0; i < nx[0]; i++) {
-    int an = 0; const int *av = nt_call_args(nt, nx[1 + i], &an);
-    for (int j = 0; j < an; j++) if (nt_kind(nt, av[j]) == NK_SplatNode) return 0;
+  TfJumps nx = { 0, 0, NULL };
+  vp_each_jump(nt, blk, VJ_NEXT, tf_collect_jump, &nx);
+  nx.ids = sp_xmalloc(sizeof(int) * (size_t)(nx.n + 1));
+  nx.cap = nx.n; nx.n = 0;
+  vp_each_jump(nt, blk, VJ_NEXT, tf_collect_jump, &nx);
+  for (int i = 0; i < nx.n; i++) {
+    int an = 0; const int *av = nt_call_args(nt, nx.ids[i], &an);
+    for (int j = 0; j < an; j++) if (nt_kind(nt, av[j]) == NK_SplatNode) { free(nx.ids); return 0; }
   }
   TfWalk w;
   w.keys = sp_streq(nm, "transform_keys!");
@@ -7244,11 +7258,12 @@ static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
   snprintf(w.n, sizeof w.n, "__tfn_%s", tag); snprintf(w.o, sizeof w.o, "__tfo_%s", tag);
   snprintf(w.v, sizeof w.v, "__tfv_%s", tag); snprintf(w.r, sizeof w.r, "__tfr_%s", tag);
   snprintf(w.i, sizeof w.i, "__tfi_%s", tag);
-  for (int i = 0; i < nx[0]; i++) {
-    int an = 0; const int *av = nt_call_args(nt, nx[1 + i], &an);
+  for (int i = 0; i < nx.n; i++) {
+    int an = 0; const int *av = nt_call_args(nt, nx.ids[i], &an);
     int val = an == 0 ? nt_new_node(nt, "NilNode") : an == 1 ? av[0] : ast_array(nt, av, an);
-    nt_node_set_ref(nt, nx[1 + i], "arguments", te_args1(nt, tf_walk_step(nt, &w, val)));
+    nt_node_set_ref(nt, nx.ids[i], "arguments", te_args1(nt, tf_walk_step(nt, &w, val)));
   }
+  free(nx.ids);
   int body = nt_ref(nt, blk, "body");
   int bval = body >= 0 ? ast_paren(nt, body) : nt_new_node(nt, "NilNode");
   int kp = nt_new_node(nt, "RequiredParameterNode");
@@ -7282,6 +7297,13 @@ static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
     nt_node_set_ref(nt, elr, "statements", te_stmts1(nt, te_lvread(nt, w.r)));
     nt_node_set_ref(nt, ifr, "subsequent", elr);
     st[ns++] = ifr;
+  }
+  /* the calls on the receiver are Hash's own, as CRuby's bang forms use
+     no method a subclass defines (as the splice marks its two) */
+  for (int j = base0; j < nt->count; j++) {
+    int r = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
+    const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+    if (rn && sp_streq(rn, w.h)) nt_mark_builtin_call(nt, j);
   }
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, ns));

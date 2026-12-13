@@ -4016,103 +4016,10 @@ int comp_trampoline_kind(Compiler *c, int mi) {
   return kind;
 }
 
-/* Stage-1 static fold for a module-level singleton accessor that holds a
-   constant: if `Class.base = SomeConst` appears exactly once program-wide and
-   every write is the same constant-resolvable class/module, return that
-   class's index; otherwise -1 (polymorphic / non-constant -> runtime path). */
-/* Collect the distinct constant class indices assigned to `Class.base = Const`
-   across the whole program (deduped, in first-seen order). Returns the count, or
-   -1 if any write's RHS is not a constant-resolvable class. */
-/* Index of constant-setter CallNodes (`name` ends in '=', constant receiver),
-   cached per node table. comp_sg_const_candidates is called once per singleton
-   accessor read during the inference fixpoint; scanning every node each time
-   made it O(reads * nodes * iterations). The structural shape indexed here is
-   stable across the pass; per-call filters (base, receiver class, arg) still
-   run fresh. */
-static const NodeTable *sgc_nt = NULL;
-static int *sgc_ids = NULL;
-static int sgc_n = 0, sgc_ntc = -1;
-int comp_sg_const_candidates(Compiler *c, int class_id, const char *base, int *out, int max) {
-  const NodeTable *nt = c->nt;
-  const char *cls_name = c->classes[class_id].name;
-  size_t blen = strlen(base);
-  int count = 0;
-  if (sgc_nt != nt || sgc_ntc != nt->count) {
-    free(sgc_ids);
-    sgc_ids = malloc((size_t)nt->count * sizeof(int));
-    sgc_n = 0;
-    if (sgc_ids) {
-      for (int id = 0; id < nt->count; id++) {
-        NodeKind k = nt_kind(nt, id);
-        if (k != NK_CallNode) continue;
-        const char *nm = nt_str(nt, id, "name");
-        if (!nm) continue;
-        if (!name_is_plain_setter(nm)) continue;
-        int recv = nt_ref(nt, id, "receiver");
-        if (recv < 0) continue;
-        NodeKind rk = nt_kind(nt, recv);
-        if (nt_is_const_ref_kind(rk))
-          sgc_ids[sgc_n++] = id;
-      }
-    }
-    sgc_nt = nt;
-    sgc_ntc = nt->count;
-  }
-  for (int ii = 0; ii < sgc_n; ii++) {
-    int id = sgc_ids[ii];
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    size_t nl = strlen(nm);
-    if (nl != blen + 1 || nm[nl - 1] != '=' || strncmp(nm, base, blen)) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0) continue;
-    const char *rn = nt_str(nt, recv, "name");
-    if (!rn || !sp_streq(rn, cls_name)) continue;
-    int an; const int *av = nt_call_args(nt, id, &an);
-    if (an != 1) return -1;
-    NodeKind vk = nt_kind(nt, av[0]);
-    if (!nt_is_const_ref_kind(vk)) return -1;
-    int rci = const_node_class_index(c, av[0]);
-    if (rci < 0) return -1;
-    int seen = 0;
-    for (int j = 0; j < count; j++) if (out[j] == rci) { seen = 1; break; }
-    if (!seen && count < max) out[count++] = rci;
-  }
-  return count;
-}
-
-/* Stage-1 fold: the accessor holds a single distinct constant program-wide. */
-static int comp_sg_const_binding(Compiler *c, int class_id, const char *base) {
-  int cand[32];
-  int n = comp_sg_const_candidates(c, class_id, base, cand, 32);
-  return n == 1 ? cand[0] : -1;
-}
-
-/* If `call_id` reads a module singleton accessor (`Class.reader`) whose value
-   folds to a single constant via comp_sg_const_binding, return that constant's
-   class index; otherwise -1. */
-int comp_sg_reader_const(Compiler *c, int call_id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, call_id);
-  if (k != NK_CallNode) return -1;
-  if (nt_ref(nt, call_id, "block") >= 0) return -1;
-  if (nt_ref(nt, call_id, "arguments") >= 0) return -1;
-  const char *nm = nt_str(nt, call_id, "name");
-  if (!nm) return -1;
-  if (name_is_plain_setter(nm)) return -1;
-  int recv = nt_ref(nt, call_id, "receiver");
-  if (recv < 0) return -1;
-  NodeKind rk = nt_kind(nt, recv);
-  if (!nt_is_const_ref_kind(rk)) return -1;
-  int ci = const_node_class_index(c, recv);
-  if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm)) return -1;
-  return comp_sg_const_binding(c, ci, nm);
-}
-
-/* If `call_id` reads a module singleton accessor written with 2+ distinct
-   constants (Stage-2), fill out[] with those class indices and return the
-   count; otherwise 0 (or -1 if a non-constant RHS makes it un-resolvable). */
-int comp_sg_reader_candidates(Compiler *c, int call_id, int *out, int max) {
+/* Use the call index for the writer. A nonconstant assignment anywhere
+   invalidates the whole set, even after many constant assignments. */
+int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
+  *out = NULL;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, call_id);
   if (k != NK_CallNode) return 0;
@@ -4127,7 +4034,28 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int *out, int max) {
   if (!nt_is_const_ref_kind(rk)) return 0;
   int ci = const_node_class_index(c, recv);
   if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm)) return 0;
-  return comp_sg_const_candidates(c, ci, nm, out, max);
+
+  char *setter = setter_name_of(nm);
+  int first = an_calls_named_first(c, setter);
+  free(setter);
+  int *classes = NULL, n = 0, cap = 0;
+  unsigned char *seen = NULL;
+  for (int id = first; id >= 0; id = an_calls_named_next(id)) {
+    int owner = nt_ref(nt, id, "receiver");
+    if (owner < 0 || !nt_is_const_ref_kind(nt_kind(nt, owner)) || const_node_class_index(c, owner) != ci) continue;
+    int argc;
+    const int *argv = nt_call_args(nt, id, &argc);
+    int cls = argc == 1 && nt_is_const_ref_kind(nt_kind(nt, argv[0])) ? const_node_class_index(c, argv[0]) : -1;
+    if (cls < 0) { free(classes); free(seen); return 0; }
+    if (!seen) seen = sp_xcalloc((size_t)c->nclasses, 1);
+    if (seen[cls]) continue;
+    seen[cls] = 1;
+    SP_VEC_ENSURE(classes, cap, n + 1, 4);
+    classes[n++] = cls;
+  }
+  free(seen);
+  *out = classes;
+  return n;
 }
 
 /* A constant name that resolves to something at compile time: a value
@@ -8049,9 +7977,10 @@ int class_recv_may_be_dynamic(Compiler *c, int recv) {
      statically and has its own arms on both sides; treating it as dynamic
      would steal them. */
   if (self_class_static_ci(c, recv) >= 0) return 0;
-  if (comp_sg_reader_const(c, recv) >= 0) return 0;
-  { int cand[4]; if (comp_sg_reader_candidates(c, recv, cand, 4) >= 2) return 0; }
-  return 1;
+  int *classes;
+  int n = comp_sg_reader_candidates(c, recv, &classes);
+  free(classes);
+  return n == 0;
 }
 /* ...and once the types are known: a constant whose slot is typed Class or
    poly (const_class_value_only). */
@@ -8247,10 +8176,6 @@ static void comp_static_caches_free(const Compiler *c) {
     free(rdo_list); free(rdo_n);
     rdo_name = NULL; rdo_list = NULL; rdo_n = NULL;
     rdo_cap = rdo_cnt = 0; rdo_c = NULL; rdo_ncls = -1;
-  }
-  if (sgc_nt == c->nt) {
-    free(sgc_ids); sgc_ids = NULL;
-    sgc_n = 0; sgc_nt = NULL; sgc_ntc = -1;
   }
   if (g_top_names.nt == c->nt) {
     anh_free(&g_top_names.names);

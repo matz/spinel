@@ -258,7 +258,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-int cplan_accessor_classes(Compiler *c, int id, int *out, int cap);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
+typedef struct { int cls, mi, def_class; } CplanAccessorArm;
+typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
+void cplan_record_accessors(Compiler *c);
+const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
 /* ...and the methods a super in s that no call stands for may run, into
    to[VER_MAX_ARMS]: that one, or each version a layer of a mixin's copies
    holds below a later one. How many, 0 for none */

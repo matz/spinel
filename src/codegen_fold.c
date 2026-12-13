@@ -6328,10 +6328,18 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* poly-typed receiver (e.g. `arr = nil` default): iterate via
        sp_poly_arr_len / sp_poly_arr_get and build a typed result array */
     int is_map2 = ty_iter_shape(name) == TY_ITER_MAP;
-    if (!is_map2) return 0;
+    /* flat_map walks as map does, each block value taken into the result
+       one level flat (an Array's elements, anything else as it is). Without
+       it a boxed receiver took the Hash face's flat_map, and an Array it held
+       raised NoMethodError (Active Support's notification fanout flat-maps
+       the exceptions its subscribers raised). The general Array result only:
+       the block's values are boxed there. */
+    int is_flat2 = (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) && !user_defines_or_reads(c, name);
+    if (!is_map2 && !is_flat2) return 0;
     Repr res_r2 = repr_of(c, id);
     TyKind restype2 = res_r2.as_ty;
     int res_poly2 = (res_r2.elem == TY_POLY);
+    if (is_flat2 && (!res_poly2 || restype2 != TY_POLY_ARRAY)) return 0;
     const char *rk2 = res_poly2 ? "Poly" : array_kind(restype2);
     if (!rk2) return 0;
     const char *p0p = block_param_name(c, block, 0); if (p0p) p0p = rename_local(p0p);
@@ -6551,7 +6559,8 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     else emit_expr(c, bb2[bn2 - 1], &vb2);
     g_indent = saveIndent2;
     emit_indent(g_pre, g_indent + 2);
-    { const char *sfx = nil_store_sfx(c, rk2, bn2 >= 1 ? bb2[bn2 - 1] : -1);
+    if (is_flat2) buf_printf(g_pre, "sp_PolyArray_flatten_into_n(_t%d, %s, 1);\n", tres2, vb2.p ? vb2.p : "sp_box_nil()");
+    else { const char *sfx = nil_store_sfx(c, rk2, bn2 >= 1 ? bb2[bn2 - 1] : -1);
       const char *psfx = array_push_sfx(rk2, sfx);   /* (a String value of either face: the String Array holds the handle) */
       emit_elem_entry(g_pre, 0, array_kind_ty(rk2), rk2, "push", sfx); buf_printf(g_pre, "(_t%d, ", tres2);
       if (tail_o2) buf_puts(g_pre, vb2.p ? vb2.p : "");

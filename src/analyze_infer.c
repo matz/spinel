@@ -6122,6 +6122,13 @@ static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, con
           if (bnt != TY_UNKNOWN) et = (et == TY_UNKNOWN) ? bnt : ty_unify(et, bnt);
           { *out = et != TY_UNKNOWN ? ty_array_of(et) : TY_POLY_ARRAY; return 1; }
         }
+        /* flat_map takes each block value in one level flat, of any kind:
+           the general Array, which the boxed walk builds (codegen_fold's
+           boxed map path). Not where a class of the program defines or reads the
+           name: its dispatch answers */
+        if (blk >= 0 && (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) &&
+            !an_user_defines_or_reads(c, name))
+          { *out = TY_POLY_ARRAY; return 1; }
       }
       return infer_poly_user_dispatch(c, id, nt, name, recv, argc, argv, out);
     }

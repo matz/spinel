@@ -1185,65 +1185,42 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
        group so its flags survive; a single Array argument is expanded into its
        elements. A Regexp built at run time (`Regexp.compile(s)`, a value held
        in a variable) keeps its source too, and joins by the same #to_s form. */
-    /* `Regexp.union([a, b])`: a lone Array argument supplies the operands. */
-    const int *ops = argv; int nops = argc;
-    if (argc == 1 && nt_kind(nt, argv[0]) == NK_ArrayNode)
-      ops = nt_arr(nt, argv[0], "elements", &nops);
-    /* `Regexp.union(*[a, b])`: so does a splatted literal */
-    else if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
-             nt_ref(nt, argv[0], "expression") >= 0 &&
-             nt_kind(nt, nt_ref(nt, argv[0], "expression")) == NK_ArrayNode)
-      ops = nt_arr(nt, nt_ref(nt, argv[0], "expression"), "elements", &nops);
-    /* A single Array-valued argument whose elements are only known at run time
-       (a variable/expression, not a literal) is joined by the runtime helper. */
-    else if (argc == 1) {
-      /* `Regexp.union(*a)` is the union of a's elements, as `(a)` is */
-      int ua = argv[0];
-      int splat = nt_kind(nt, ua) == NK_SplatNode && nt_ref(nt, ua, "expression") >= 0;
-      if (splat) ua = nt_ref(nt, ua, "expression");
-      Repr uar = repr_of(c, ua);
-      if (uar.elem == TY_POLY || uar.elem == TY_STRING || (splat && !uar.untyped)) {
-        buf_puts(b, "sp_re_union_array(");
-        if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ua, b); buf_puts(b, ")"); }
-        else if (uar.elem == TY_POLY) emit_expr(c, ua, b);
-        /* any other splatted value -- boxed, a scalar, nil, a typed array --
-           is the Array its splat makes, and each element is checked at run
-           time (a non-String, non-Regexp one raises TypeError) */
-        else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ua, b); buf_puts(b, "))"); }
-        buf_puts(b, ")");
-        return 1;
-      }
-      /* a lone boxed argument is told apart at run time: an Array joins
-         its elements, a Regexp is the answer itself */
-      if (!splat && repr_of(c, ua).kind == RK_BOXED) {
-        buf_puts(b, "sp_re_union_boxed("); emit_expr(c, ua, b); buf_puts(b, ")");
-        return 1;
-      }
-    }
-    /* A single Regexp operand is returned unchanged (CRuby keeps its source and
-       flags verbatim, no option-group wrapper). */
-    if (nops == 1 && re_lit_src(c, ops[0]) && emit_regex_pat_to_buf(c, ops[0], b))
+    CplanRegexpUnion ru = cplan_regexp_union_plan(c, argc, argv);
+    const int *ops = ru.ops;
+    int nops = ru.nops;
+    switch (ru.kind) {
+    case RGU_ARRAY_EXPR: {
+      Repr uar = repr_of(c, ru.ua);
+      buf_puts(b, "sp_re_union_array(");
+      if (uar.elem == TY_STRING) { buf_puts(b, "sp_StrArray_to_poly_fmt("); emit_expr(c, ru.ua, b); buf_puts(b, ")"); }
+      else if (uar.elem == TY_POLY) emit_expr(c, ru.ua, b);
+      /* any other splatted value -- boxed, a scalar, nil, a typed array --
+         is the Array its splat makes, and each element is checked at run
+         time (a non-String, non-Regexp one raises TypeError) */
+      else { buf_puts(b, "sp_poly_to_poly_array(sp_splat_to_array("); emit_boxed(c, ru.ua, b); buf_puts(b, "))"); }
+      buf_puts(b, ")");
       return 1;
-    /* a lone Regexp built at run time is the answer itself, as a literal is */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).kind != RK_BOXED &&
-        repr_as_ty(c, ops[0]) == TY_REGEX) {
+    }
+    case RGU_BOXED_ARG:
+      buf_puts(b, "sp_re_union_boxed("); emit_expr(c, ru.ua, b); buf_puts(b, ")");
+      return 1;
+    case RGU_LIT_PAT:
+      if (emit_regex_pat_to_buf(c, ops[0], b)) return 1;
+      break;
+    case RGU_REGEX_EXPR:
       emit_expr(c, ops[0], b);
       return 1;
-    }
-    /* a lone boxed element is told apart at run time as the lone argument
-       is; `*[v]` is the argument v itself, so an Array there joins too */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_of(c, ops[0]).kind == RK_BOXED) {
+    case RGU_BOXED_OP:
       buf_puts(b, nt_kind(nt, argv[0]) == NK_SplatNode ? "sp_re_union_boxed(" : "sp_re_union_one(");
       emit_expr(c, ops[0], b); buf_puts(b, ")");
       return 1;
-    }
-    /* ...and so is a lone operand of another kind, boxed for the check: a
-       Symbol is escaped by name, anything else is the TypeError */
-    if (nops == 1 && !re_lit_src(c, ops[0]) && repr_as_ty(c, ops[0]) != TY_STRING &&
-        nt_kind(nt, ops[0]) != NK_SplatNode) {
+    case RGU_OTHER_OP:
       buf_puts(b, "sp_re_union_one("); emit_boxed(c, ops[0], b); buf_puts(b, ")");
       return 1;
+    case RGU_MULTI:
+      break;
     }
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
     int ts = ++g_tmp, tp = ++g_tmp, tf = ++g_tmp;
     /* the flags the operands give the union: a BINARY one makes it BINARY */
     emit_indent(g_pre, g_indent);
@@ -1265,8 +1242,6 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       else {
         Repr ar = repr_of(c, ops[i]);
         TyKind at = ar.as_ty;
-        if (nt_kind(nt, ops[i]) == NK_SplatNode)
-          unsupported(c, id, "Regexp.union operand splatted beside others");
         if (ar.kind == RK_BOXED) { buf_puts(&ab, "sp_re_union_operand_f("); emit_expr(c, ops[i], &ab); buf_printf(&ab, ", &_t%d)", tf); }
         /* any other kind is checked boxed: a Symbol or a number among
            several operands is CRuby's TypeError */
@@ -1394,10 +1369,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int block = nt_ref(nt, id, "block");
     /* The loop below runs a literal block's body. A block argument that
        reached here (`s.bytes(&pr)`, `s.chars(&b)` for a method's own &b)
-       has none: the loop ran nothing and answered the receiver, where CRuby
-       calls the proc for each element, or answers the Array when it is nil. */
-    if (nt_kind(nt, block) == NK_BlockArgumentNode)
-      unsupported(c, id, "a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line");
+       has none: the plan refuses it (CRF_CALL_SHAPE). */
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
     int body = nt_ref(nt, block, "body");
     /* the parameter's C name, which an inlined yield renames, and its own,
        which the scope knows it by */

@@ -2102,9 +2102,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind spat = repr_as_ty(c, argv[0]);
-  if (spat == TY_PROC)
-    unsupported(c, x->id, "slice_before/slice_after with a Proc pattern; use the block form");
+  refuse_from_plan(c, x->id, CRF_CALL_SHAPE, "refuse-call-shape");
   buf_printf(b, "sp_Enumerator_new_from_items(sp_poly_slice_groups(");
   emit_boxed(c, x->recv, b); buf_puts(b, ", ");
   emit_boxed(c, argv[0], b);

@@ -19936,7 +19936,6 @@ const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
 }
 
 static void emit_call_unwrapped(Compiler *c, int id, Buf *b);
-static int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out);
 /* A copy of the receiver carries its instance variables (BOPF_COPY_CLASS:
    dup, clone, Hash#merge and #compact; Kernel's dup and clone on any other
    value, is_object_copy). An Array's, a Hash's, a Random's or an
@@ -25939,46 +25938,6 @@ static void emit_utime_arg_bad(Compiler *c, int node, TyKind t, Buf *b) {
   buf_printf(b, "); sp_raise_cls(\"TypeError\", \"can't convert %s into time\");", cn ? cn : "Object");
 }
 
-/* May call `id` take a reopening's own method of its name ahead of the
-   builtin arms (emit_call_body)? One without a block may;
-   so may one with a literal block whose String method of the program's own
-   yields: emit_reopen_primitive_call runs it (the proc form, or spliced),
-   the program's method winning as in CRuby, where the builtin arm had the
-   name. Without the flag such a call keeps the builtin arms. */
-int reopen_override_block_ok(Compiler *c, int id) {
-  int blk = nt_ref(c->nt, id, "block");
-  if (blk < 0) return 1;
-  /* An Array's, a Hash's or a Range's reopen of the name that does not
-     yield takes the call, block and all (emit_array_hash_reopen_call, the
-     scalar reopens' call below): one with a `&b` parameter is handed the
-     block as a proc, any other leaves it unused, as in CRuby. The analysis
-     types the call by the reopen the same way; the builtin arms answered
-     the builtin's loop. */
-  { int r = nt_ref(c->nt, id, "receiver");
-    const char *nm = nt_str(c->nt, id, "name");
-    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
-    if (nm && (ty_is_array(rt) || ty_is_obj_array(rt) || ty_is_hash(rt) || rt == TY_RANGE)) {
-      int aci = comp_core_class(c, ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : CORE_ARRAY);
-      MethodLookup ml = { .def_class = -1 };
-      int ami = aci >= 0 ? call_target(c, id, aci, nm, 0, &ml) : -1;
-      if (ami >= 0 && ml.def_class == aci && c->scopes[ami].name && sp_streq(c->scopes[ami].name, nm))
-        return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
-    }
-    /* so does a String's, a Symbol's or an IO's (`class IO; def tap = 42`);
-       a method defined only in a File reopen runs the builtin arms, which
-       also serve STDOUT, a pipe and a socket */
-    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_IO)) {
-      int sci = comp_core_class(c, rt == TY_IO ? CORE_IO : rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
-      MethodLookup ml = { .def_class = -1 };
-      int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
-      if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
-          !c->scopes[smi].yields) return 1;
-    } }
-  if (nt_kind(c->nt, blk) != NK_BlockNode) return 0;
-  const CallPlan p = cplan_user(c, id);
-  return p.via == UC_REOPEN && p.mi >= 0 && c->scopes[p.mi].yields &&
-         c->scopes[p.mi].class_id == comp_core_class(c, CORE_STRING);
-}
 /* emit_reopen_primitive_call, with a plain answer lifted into an oint
    where the node is one (a `&.` left to the plain call) */
 static void emit_reopen_primitive_call_o(Compiler *c, int id, int ci, int mi, int recv, const char *nm, Buf *b) {
@@ -31403,18 +31362,6 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
    answered 1. Only a method the reopen defines itself under this very name,
    as the analyzer types it; a yielding one has no function of its own and
    goes through its proc form. Answers whether it emitted the call. */
-/* The method of a reopened Array or Hash that answers call id, or -1 */
-static int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out) {
-  if (!ty_is_array(rt) && !ty_is_obj_array(rt) && !ty_is_hash(rt)) return -1;
-  const char *acn = ty_is_hash(rt) ? "Hash" : "Array";
-  int aci = comp_builtin_class_named(c, acn);
-  MethodLookup ml = { .def_class = -1 };
-  int ami = aci >= 0 ? call_target(c, id, aci, nm, 0, &ml) : -1;
-  if (ami < 0 || ml.def_class != aci || !c->scopes[ami].name || !sp_streq(c->scopes[ami].name, nm)) return -1;
-  if (cplan_reopen_runs_builtin(c, id, ami)) return -1;
-  if (aci_out) *aci_out = aci;
-  return ami;
-}
 static int emit_array_hash_reopen_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, int keep_handle, Buf *b) {
   int aci = -1, ami = array_hash_reopen_mi(c, id, rt, nm, &aci);
   if (ami < 0) return 0;
@@ -31716,34 +31663,6 @@ void emit_call_body(Compiler *c, int id, Buf *b) {
   if (!emit_builtin_handle_call(c, id, b)) emit_call_body_ordinary(c, id, b);
 }
 
-/* The method of a program's reopening of a primitive (String, Integer, Float,
-   Symbol, Range, Time, IO, Class) that call `id` runs ahead of the builtin
-   arms, with its class in *ci; -1 when no reopening claims the name (the
-   builtin arms have it). The Method wrapper's block lane reaches the same
-   non-yielding reopen or prepend as its blockless lane. */
-static int reopen_primitive_mi(Compiler *c, int id, int *ci) {
-  const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver");
-  const char *nm = nt_str(nt, id, "name");
-  int blk = nt_ref(nt, id, "block");
-  int reopen_ok = recv >= 0 && nm && reopen_override_block_ok(c, id);
-  if (recv < 0 || !nm || !(reopen_ok || (blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) || cplan_builtin_call(c, id)) return -1;
-  TyKind rt = repr_as_ty(c, recv);
-  const char *oc = ty_is_string(rt) ? "String"
-                 : rt == TY_INT ? "Integer"
-                 : rt == TY_FLOAT ? "Float"
-                 : rt == TY_SYMBOL ? "Symbol"
-                 : rt == TY_RANGE ? "Range"
-                 : rt == TY_TIME ? "Time"
-                 : rt == TY_IO ? "File"
-                 : rt == TY_CLASS ? "Class" : NULL;
-  if (!oc) return -1;
-  int cls = rt == TY_IO ? io_reopen_class(c, id, nm) : comp_core_class(c, builtin_core_class_slot(oc));
-  int mi = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
-  if (mi < 0 || !(reopen_ok || !c->scopes[mi].yields)) return -1;
-  if (ci) *ci = cls;
-  return mi;
-}
 /* Whether call `id`'s answer, run through a program's reopening of its
    builtin receiver ahead of the builtin arms, is a String handle: the
    method's own return representation, which the call's text is. */
@@ -31857,35 +31776,25 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       if (reopen_ok && emit_array_hash_reopen_call(c, id, recvR, rtR, nmR, 0, b)) return;
       /* (an empty `{}` or `[]` has no kind of its own here, so the identity copy below took `{}.dup` for the
          literal itself: a Hash or an Array all the same, its reopening's method answers, the literal boxed) */
-      NodeKind lkR = nt_kind(ntR, recvR);
-      if (reopen_ok && ty_is_unknown_or_void(rtR) && (lkR == NK_HashNode || lkR == NK_ArrayNode)) {
-        int en = 0;
-        nt_arr(ntR, recvR, "elements", &en);
-        TyKind lt = lkR == NK_HashNode ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
-        int lmi = en == 0 ? array_hash_reopen_mi(c, id, lt, nmR, NULL) : -1;
-        /* (the method answers its own C type; the call's slot may be the literal's kind, or a box: a method whose
-           answer fits neither, a scalar where the slot is the literal's, is left to the paths below) */
-        TyKind mret = lmi >= 0 ? (TyKind)c->scopes[lmi].ret : TY_UNKNOWN;
+      TyKind lt = TY_UNKNOWN;
+      int lmi = reopen_ok ? cplan_empty_lit_reopen_mi(c, id, recvR, nmR, &lt) : -1;
+      if (lmi >= 0) {
+        TyKind mret = (TyKind)c->scopes[lmi].ret;
         Repr cr = repr_of(c, id);
         int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
-        int fits = lmi >= 0 && !ty_is_unknown_or_void(mret) && (slot_box || mret == cr.as_ty || mret == TY_POLY);
-        /* (nor a private or protected one, which the literal's call, with an explicit receiver, cannot reach) */
-        if (fits && !cplan_reopen_def_public(c, id, lmi, nmR)) fits = 0;
-        if (fits) {
-          int pv = view_push(c, recvR, lt);
-          Buf rb; memset(&rb, 0, sizeof rb);
-          int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, slot_box, &rb);
-          view_pop(c, pv);
-          if (done) {
-            const char *t = rb.p ? rb.p : "sp_box_nil()";
-            if (done == 2 || (mret == cr.as_ty && !slot_box)) buf_puts(b, t);
-            else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_ret_call(c, &c->scopes[lmi], t, b); }
-            else emit_unbox_text(c, cr.as_ty, t, b);
-            free(rb.p);
-            return;
-          }
+        int pv = view_push(c, recvR, lt);
+        Buf rb; memset(&rb, 0, sizeof rb);
+        int done = emit_array_hash_reopen_call(c, id, recvR, lt, nmR, slot_box, &rb);
+        view_pop(c, pv);
+        if (done) {
+          const char *t = rb.p ? rb.p : "sp_box_nil()";
+          if (done == 2 || (mret == cr.as_ty && !slot_box)) buf_puts(b, t);
+          else if (slot_box) { if (mret == TY_POLY) buf_puts(b, t); else emit_boxed_ret_call(c, &c->scopes[lmi], t, b); }
+          else emit_unbox_text(c, cr.as_ty, t, b);
           free(rb.p);
+          return;
         }
+        free(rb.p);
       }
     }
   }

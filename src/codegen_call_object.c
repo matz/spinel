@@ -3765,6 +3765,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
   const NodeTable *nt = c->nt;
   uint8_t op = OBJ_NAME_OP(ivc_ops, name);
   if (!op) return 0;
+  refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
   if ((op == IVC_GET || op == IVC_SET) &&
       argc >= 1 && nt_type(nt, argv[0]) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
@@ -3772,11 +3773,6 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     const char *sym = a0k == NK_SymbolNode
                         ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
     int is_set = (op == IVC_SET);
-    /* Arity is statically known: get takes just the name, set the name and a
-       value. A wrong count is a clear diagnostic rather than falling through to
-       the misleading by-value-receiver message below. */
-    if (is_set && argc != 2) { unsupported(c, id, "instance_variable_set takes exactly 2 arguments"); return 1; }
-    if (!is_set && argc != 1) { unsupported(c, id, "instance_variable_get takes exactly 1 argument"); return 1; }
     int is_val = repr_of(c, recv).kind == RK_VOBJ;
     NodeKind rk = nt_kind(nt, recv);
     /* (a value object's self where the method takes it by pointer, as its initialize does: the field access a
@@ -3789,7 +3785,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     if (!ivar_name_ok(sym)) {
       buf_puts(b, "(");
       if (recv >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
-      if (is_set) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
+      if (is_set && argc >= 2) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
       emit_ivar_name_error(c, b, sym, argv[0]);
       /* (a set keeps its value's type: `@1` reads as a slot to the analysis) */
       buf_printf(b, ", %s)", ivar_raise_tail(c, id));
@@ -3802,13 +3798,6 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     for (int i = c->classes[cid].is_struct ? c->classes[cid].nmembers : 0; i < c->classes[cid].nivars; i++)
       if (comp_ivar_on(&c->classes[cid], i, IVS_INST) && sp_streq(c->classes[cid].ivars[i], sym)) { mi = i; break; }
     if (mi >= 0) {
-      /* A value object is passed by value, so a field write only sticks when
-         the receiver is an lvalue (a local / ivar / self); a pointer object
-         can be mutated through any reference. */
-      if (is_set && is_val && !recv_lvalue) {
-        unsupported(c, id, "instance_variable_set on a by-value object requires an lvalue receiver");
-        return 1;
-      }
       TyKind mt = c->classes[cid].ivar_types[mi];
       int mt_h = repr_ivar_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
@@ -3953,8 +3942,9 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         buf_puts(b, "; })");
         return 1;
       }
-      unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
-      return 1;
+      /* refused above by CRF_CALL_SHAPE; never silently degrade to NoMethodError */
+      fprintf(stderr, "spinel: internal error: CRF_CALL_SHAPE missed ivar refusal at node %d\n", id);
+      abort();
     }
     /* unless a computed write may have put the name in the object's table (#8219) */
     if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
@@ -3983,13 +3973,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
       break;
     case IVC_SET:
-      if (argc == 2) {
-        if (repr_of(c, recv).kind == RK_VOBJ) {
-          unsupported(c, id, "instance_variable_set with a computed name on a by-value object");
-          return 1;
-        }
-        return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);
-      }
+      if (argc == 2) return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);
       break;
     }
   }

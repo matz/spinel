@@ -38846,7 +38846,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
           variadic = 2;
           continue;
         }
-        return 0;
+        /* (an element read's arms are calls without keywords, which a `**kw` takes as it takes the call written) */
+        if (!sp_streq(cnm, "[]")) return 0;
       }
       /* Only where the old expansion would cut the list: a splat of a
          local, into a name it cuts to its arity. Any other keeps its splat
@@ -38861,7 +38862,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       int req = 0;
       for (int p = 0; p < s->nparams; p++) if (s->pdefault && s->pdefault[p] < 0 && p != s->rest_idx) req++;
       if (req < lo) lo = req;
-      if (s->nparams > hi) hi = s->nparams;
+      /* (a `**kw` is no positional: the counts the arity message names stop at the last positional) */
+      int npos = s->kwrest_idx >= 0 ? s->nparams - 1 : s->nparams;
+      if (npos > hi) hi = npos;
     }
     if (hi > 8) return 0;
     /* a rest parameter's arms run to the cap; the arity message keeps the

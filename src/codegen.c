@@ -23366,7 +23366,7 @@ static char *build_types_json(Compiler *c) {
         c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes) {
       const Scope *s = &c->scopes[c->nscope[id]];
       buf_puts(&b, ",\"owner\":\"");
-      json_escape_into(&b, s->class_id >= 0 ? c->classes[s->class_id].name : "Object");
+      json_escape_into(&b, s->class_id >= 0 ? class_ruby_name(c, s->class_id) : "Object");
       buf_puts(&b, "\"");
       if (s->is_cmethod) buf_puts(&b, ",\"singleton\":true");
     }
@@ -23382,7 +23382,7 @@ static char *build_types_json(Compiler *c) {
           Buf sig; memset(&sig, 0, sizeof sig);
           int degraded = rbs_method_type_into(c, &sig, s);
           buf_puts(&b, ",\"owner\":\"");
-          json_escape_into(&b, s->class_id >= 0 ? c->classes[s->class_id].name : "Object");
+          json_escape_into(&b, s->class_id >= 0 ? class_ruby_name(c, s->class_id) : "Object");
           buf_puts(&b, "\"");
           if (s->is_cmethod) buf_puts(&b, ",\"singleton\":true");
           buf_puts(&b, ",\"signature\":\"");

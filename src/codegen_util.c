@@ -451,7 +451,7 @@ void nd_callee(Compiler *c, int id, int mi, int owner_ci, int add) {
   if (!m->name || !*m->name) return;
   char ent[256];
   if (owner_ci >= 0 && owner_ci < c->nclasses)
-    snprintf(ent, sizeof ent, "%s%s%s", c->classes[owner_ci].name, m->is_cmethod ? "." : "#", m->name);
+    snprintf(ent, sizeof ent, "%s%s%s", class_ruby_name(c, owner_ci), m->is_cmethod ? "." : "#", m->name);
   else snprintf(ent, sizeof ent, "%s", m->name);
   if (id >= g_ndtarget_cap) {
     int ncap = g_ndtarget_cap ? g_ndtarget_cap : 1024;

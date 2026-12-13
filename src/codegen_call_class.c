@@ -3732,7 +3732,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     if (kt != TY_POLY && kt != TY_UNKNOWN && (at == TY_POLY || at == TY_UNKNOWN)) { arg_layout_free(&L); return; }
   }
   if (ctor_arm_incompat(c, is, &L, argv)) { arg_layout_free(&L); return; }
-  int pd_uid = is && default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
+  int pd_uid = is && call_defaults_ordered(c, is, &L) ? ++g_tmp : 0, pd_base = g_nren;
   Buf pdpre = {0}, ab = {0};
   Buf afill; memset(&afill, 0, sizeof afill);   /* nil bytes of given members (#9093) */
   /* a default reading the instance: allocate first, then run initialize

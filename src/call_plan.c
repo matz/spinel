@@ -15347,7 +15347,8 @@ static int ver_list_chain(Compiler *c, int k, int sg) {
    others. A class value of another form is asked of the classes it can be
    (poly_cls_value_reaches); an object's list is its class's and the
    classes below it (an object's singleton_methods, its own, lists none of
-   a class's). A receiver of no class known here is taken to. */
+   a class's); a boxed one, by what it can hold. A receiver of no class
+   known here, or a boxed one the walk does not bound, is taken to. */
 static int ver_list_held(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -15372,6 +15373,22 @@ static int ver_list_held(Compiler *c, int id) {
       const Scope *s = &c->scopes[si];
       if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
     }
+    return 0;
+  }
+  /* A boxed receiver the walk bounds is asked of what it can hold: a Class
+     value as the branch above asks it, an object as its class's chain is
+     asked (each class it can be an instance of, a reopened builtin's
+     included, whose values are no tracked instances: poly_recv_may_be) */
+  if (rt == TY_POLY) {
+    int nk = 0;
+    if (!poly_recv_classes(c, id, &nk)) return 1;
+    for (int si = 1; si < c->nscopes; si++) {
+      const Scope *s = &c->scopes[si];
+      if (!s->is_cmethod == !sg && ver_cond_scope(c, s) && poly_cls_value_reaches(c, id, s->class_id)) return 1;
+    }
+    if (is_singleton_method_list(name)) return 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if (poly_recv_may_be(c, id, k) && ver_list_chain(c, k, 0)) return 1;
     return 0;
   }
   if (!ty_is_object(rt)) return 1;

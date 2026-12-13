@@ -979,18 +979,19 @@ int cplan_main_singleton_call(Compiler *c, int id);
    recorded the plan's answer (cplan_main_singleton_call): its receiver is
    main, so its value is main's text. Every phase may ask it. */
 int cplan_main_text_call(const Compiler *c, int id);
-/* Does Object's program method of the name answer call id for the receivers no
-   class arm of its dispatch took (builtin values, instances of classes without
-   a method of their own)? The second also asks class_id's chain. A call that
-   binds the builtin's own method (the super of a program's own reflection,
-   rewritten to self's builtin) is not answered by either. */
-int comp_call_reaches_own_any(Compiler *c, int id, const char *name);
+/* Object's fallback for receivers no class arm took. A rewritten
+   builtin super bypasses the program method. Returns its scope or -1. */
+int cplan_object_default(Compiler *c, int id, const char *name);
+/* Whether a reopening on Object or Kernel supplies a fallback for
+   values outside the boxed builtin's domain. */
+int cplan_poly_root_override(Compiler *c, int id, const char *name);
 /* The program's method that call id's lookup meets on builtin class `core`
    (CORE_*): a reopening's, or one it inherits, as call_target answers it
    for the name; -1 where the builtin answers, and where the program has no
    such class. A top-level def is not in a class's table: it is asked with
    CT_TOP (or cplan_root_method, which asks both). */
 int cplan_core_method(Compiler *c, int id, int core, const char *name);
+/* Does class_id or Object answer, including generated readers? */
 int comp_call_reaches_own(Compiler *c, int id, int class_id, const char *name);
 /* A call on a constant receiver recv: the program's singleton method it
    binds (fresh: resolved as cplan_user_fresh is), or, where it binds none,

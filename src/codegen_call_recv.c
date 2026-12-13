@@ -15228,8 +15228,7 @@ int emit_value_recv_call(Compiler *c, int id, Buf *b) {
        under ruby/spec's `$~.should`): leave it to the Object reopening
        dispatch, which boxes the receiver -- a nil $~ included -- instead of
        refusing it as a MatchData method this table lacks */
-    else if (comp_core_class(c, CORE_OBJECT) >= 0 &&
-             call_target(c, id, comp_core_class(c, CORE_OBJECT), name, 0, NULL) >= 0) {
+    else if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0) {
       free(rs.p);
       return 0;
     }
@@ -19273,7 +19272,7 @@ static int poly_class_defines(Compiler *c, const char *name) {
    class is the program's method, and the classes without one re-enter here
    (g_poly_builtin_arm) for the layout's. */
 static int poly_ivar_builtin_arm(Compiler *c, int id, const char *name) {
-  return g_poly_builtin_arm ? !comp_call_reaches_own_any(c, id, name) : !poly_recv_defines(c, id, name);
+  return g_poly_builtin_arm ? cplan_object_default(c, id, name) < 0 : !poly_recv_defines(c, id, name);
 }
 
 /* `o.instance_variable_get(name)` on a receiver whose class is known

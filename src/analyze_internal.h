@@ -84,6 +84,10 @@ const int *comp_parent_map(Compiler *c);
    class (lr_fire_mixin): `def self.included/extended/prepended` in a module
    body, or `def included/...` in its `class << self` (analyze_desugar.c) */
 int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d);
+/* Is s the detached scope, where code nothing runs as written is filed
+   (a hook's own `base.class_eval` block, hook_base_eval_block)?
+   analyze_scope.c */
+int scope_is_detached(const Scope *s);
 /* lr_fire_mixin's choice to copy a hook's body, shared with the scope
    walk (analyze_elab.c): the mixin site's half, the hook's half, and
    whether the hook's body holds a super */

@@ -15002,6 +15002,10 @@ static int call_in_inactive_scope(Compiler *c, int call_id) {
     int s = proc_form_source(c, cs->idx);
     if (s >= 0 && c->scopes[s].entry != ENTRY_NONE) cs = &c->scopes[s];
   }
+  /* (code filed under the detached scope runs never as written: a hook's
+     own `base.class_eval` block, whose copies in the mixing classes bind
+     their own calls) */
+  if (cs && scope_is_detached(cs)) return 1;
   return cs && (cs->is_transplanted_source || cs->entry != ENTRY_NONE) && !comp_scope_may_run(c, (int)(cs - c->scopes));
 }
 

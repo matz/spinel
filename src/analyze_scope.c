@@ -1951,9 +1951,12 @@ static int method_never_named(Compiler *c, const char *name) {
    the top level's scope, and a whole-program walk read the body's
    runtime-name send as live code: every method then took UNKNOWN Strings
    (the share facts' dyn_all), though the body can never run. */
+int scope_is_detached(const Scope *s) {
+  return s && s->name && sp_streq(s->name, "__spinel_detached") && s->def_node < 0;
+}
 static int detached_scope(Compiler *c) {
   for (int s = 1; s < c->nscopes; s++)
-    if (c->scopes[s].name && sp_streq(c->scopes[s].name, "__spinel_detached") && c->scopes[s].def_node < 0)
+    if (scope_is_detached(&c->scopes[s]))
       return s;
   Scope *ds = comp_scope_new(c, "__spinel_detached", -1);
   { ds->class_id = -1; comp_touch_scope_shape(c, ds->idx); }

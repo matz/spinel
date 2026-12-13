@@ -7647,13 +7647,22 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
    calls on an object, ic_core_callback) do: 0 nothing, else the most any
    may (LR_OPAQUE_*)? Its direct answer is enough: what it calls back in
    turn is one of these too. Kept once no such method may, or once the
-   record is made. */
+   record is made. A mixin's hooks (lr_mix_callback) are none: only
+   include, extend and prepend call them, and each of those defines by
+   itself where it is called. */
+static const char *lr_mix_hook(int kind);
+static const char *lr_mix_feat(int kind);
+static int lr_mix_callback(const char *nm) {
+  for (int kind = LR_INCLUDE; kind <= LR_PREPEND; kind++)
+    if (sp_streq(nm, lr_mix_hook(kind)) || sp_streq(nm, lr_mix_feat(kind))) return 1;
+  return 0;
+}
 static int lr_callbacks_define(Compiler *c, int depth) {
   LoadRecord *r = c->lrec;
   if (r->callbacks && !r->watch) return r->callbacks - 1;
   int o = 0;
   for (int i = 0; i < r->nnames && o != LR_OPAQUE_DEFINES; i++)
-    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) &&
+    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && !lr_mix_callback(r->names[i]) &&
         (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)))
       o = lr_most(o, lr_callee_defines(c, r->names[i], 1, depth));
   /* (kept while a def is asked too: a def's root that finds its guess did

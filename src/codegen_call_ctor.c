@@ -3075,36 +3075,17 @@ static void emit_super_new_forward(Compiler *c, int id, int ci, Scope *s,
    each read as a local and the rest spread; a keyword rest is refused.
    0 for a bare super with keyword parameters, which the general path takes. */
 static int emit_super_exc_no_init(Compiler *c, int id, int ci, Buf *b) {
-  NodeTable *nt = (NodeTable *)c->nt;
+  const NodeTable *nt = c->nt;
+  int argsn = nt_ref(nt, id, "arguments");
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode) {
+    Scope *s = comp_scope_of(c, id);
+    if (s->kwrest_idx >= 0) unsupported(c, id, "bare super in an exception's `self.new` with a keyword-rest parameter");
+    argsn = (int)nt_int(nt, id, "exc_super_args", 0) - 1;
+    if (argsn < 0) return 0;
+  }
   int argc = 0;
-  if (nt_kind(nt, id) != NK_ForwardingSuperNode) {
-    int argsn = nt_ref(nt, id, "arguments");
-    const int *argv = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &argc) : NULL;
-    emit_exc_new_no_init(c, id, ci, argc, argv, b);
-    return 1;
-  }
-  Scope *s = comp_scope_of(c, id);
-  if (!s) return 0;
-  /* (Exception#initialize takes no keywords, and ignores a block) */
-  if (s->kwrest_idx >= 0) unsupported(c, id, "bare super in an exception's `self.new` with a keyword-rest parameter");
-  for (int i = 0; i < s->nparams; i++)
-    if (!s->pnames[i] || callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 0;
-  int *pv = s->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)s->nparams) : NULL, *rd = s->nparams > 0 ? sp_xmalloc(sizeof(int) * (size_t)s->nparams) : NULL;
-  for (int i = 0; i < s->nparams; i++) {
-    rd[i] = pv[i] = nt_new_node(nt, "LocalVariableReadNode");
-    nt_node_set_str(nt, pv[i], "name", s->pnames[i]);
-    /* (the rest parameter goes on spread, as `super(*args)`) */
-    if (i == s->rest_idx) { pv[i] = nt_new_node(nt, "SplatNode"); nt_node_set_ref(nt, pv[i], "expression", rd[i]); }
-  }
-  comp_grow_node_arrays(c);
-  for (int i = 0; i < s->nparams; i++) {
-    LocalVar *lv = scope_local(s, s->pnames[i]);
-    c->nscope[pv[i]] = c->nscope[rd[i]] = c->nscope[id];
-    TyKind pt = lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY;
-    comp_set_ntype(c, rd[i], pt);
-  }
-  emit_exc_new_no_init(c, id, ci, s->nparams, pv, b);
-  free(pv); free(rd);
+  const int *argv = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &argc) : NULL;
+  emit_exc_new_no_init(c, id, ci, argc, argv, b);
   return 1;
 }
 

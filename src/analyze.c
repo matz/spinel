@@ -53173,6 +53173,40 @@ static int lower_pty_spawn_block(Compiler *c) {
   return changed;
 }
 
+/* A bare super reaching Class#new can feed Exception#initialize.
+   Build the forwarded list once for all receiver arms, after parameter
+   storage settles. The list is an alternate form, not a child of super. */
+static void prepare_exc_super_args(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, id) {
+    if (!comp_super_is_class_new(c, id)) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (s->kwrest_idx >= 0) continue;
+    int n = s->nparams, i = 0;
+    for (; i < n; i++)
+      if (!s->pnames[i] || callee_param_is_declared_kwarg(c, s, s->pnames[i])) break;
+    if (i < n) continue;
+    int base = nt->count;
+    int *args = n ? sp_xmalloc((size_t)n * sizeof *args) : NULL;
+    for (i = 0; i < n; i++) args[i] = ast_lvar_read(nt, s->pnames[i]);
+    int rest = s->rest_idx;
+    if (rest >= 0 && rest < n) {
+      int spread = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, spread, "expression", args[rest]);
+      args[rest] = spread;
+    }
+    int an = ast_args(nt, args, n);
+    comp_stamp_scope_from(c, base, id);
+    for (i = 0; i < n; i++) {
+      int read = i == rest ? nt_ref(nt, args[i], "expression") : args[i];
+      LocalVar *lv = scope_local(s, s->pnames[i]);
+      comp_set_ntype(c, read, lv && lv->type != TY_UNKNOWN ? lv->type : TY_POLY);
+    }
+    nt_node_set_int(nt, id, "exc_super_args", an + 1);
+    free(args);
+  }
+}
+
 void analyze_program(Compiler *c) {
   g_join_c = c;
   g_ty_obj_lca = obj_class_join;
@@ -53322,6 +53356,7 @@ void analyze_program(Compiler *c) {
      from the settled types, before the String marks read it */
   AN_PHASE("operand_order", order_facts_build(c));
   an_finalize_slots_pre_seal(c);
+  prepare_exc_super_args(c);
   /* the representation flags are final from here (repr.h) */
   repr_seal(c);
   /* the block bodies codegen types per arm, typed here once (#7483) */

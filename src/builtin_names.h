@@ -898,6 +898,7 @@ enum {
   LR_INDEX_BLOCK,      /* desugar_builtin_enum_calls: Array#index with a block */
   LR_WITH_OBJECT,      /* a stored Enumerator's with_object */
   LR_STR_STOP,         /* a String's each_char walk an early answer may leave (desugar_str_stop_calls) */
+  LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS      /* desugar_backtrace_locations */
 };

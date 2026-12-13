@@ -7331,8 +7331,92 @@ static int desugar_str_stop_call(Compiler *c, int id) {
   c->nscope[nargs] = c->nscope[id];
   return 1;
 }
+/* `s.each_char.A(..).m(..) { }`, A each_with_index, with_index, each_slice
+   or each_cons, and m an answer that may come before the walk's end (find,
+   any?, first, take, ..): the Enumerator's to_a made every character before
+   the first block call. The m call becomes `__strw_chain_<m>(s, kind, k,
+   args) { }` (builtins/enumerator.rb), which walks s.each_char's block form
+   through the adapter (kind 0 pairs from the offset k, 1 each_slice(k), 2
+   each_cons(k)) and leaves the walk at the answer. A chain of another shape
+   (an Enumerator asked for itself, a block form, a block passed with &, an
+   adapter after an adapter) keeps each_char's. `id` is the A call. */
+static int desugar_str_chain_call(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int src = nt_ref(nt, id, "receiver");
+  if (!nm || src < 0 || nt_kind(nt, src) != NK_CallNode || nt_safe_nav(nt, src) || nt_safe_nav(nt, id) ||
+      !nt_str(nt, src, "name") || !sp_streq(nt_str(nt, src, "name"), "each_char") ||
+      nt_ref(nt, src, "block") >= 0 || nt_ref(nt, src, "arguments") >= 0 || nt_ref(nt, src, "receiver") < 0 ||
+      nt_ref(nt, id, "block") >= 0)
+    return 0;
+  int kind = sp_streq(nm, "each_with_index") || sp_streq(nm, "with_index") ? 0 :
+             sp_streq(nm, "each_slice") ? 1 : sp_streq(nm, "each_cons") ? 2 : -1;
+  if (kind < 0) return 0;
+  int aargs = nt_ref(nt, id, "arguments"), aan = 0;
+  const int *aav = aargs >= 0 ? nt_arr(nt, aargs, "arguments", &aan) : NULL;
+  if (sp_streq(nm, "each_with_index") ? aan != 0 : kind == 0 ? aan > 1 : aan != 1) return 0;
+  if (aan && (nt_kind(nt, aav[0]) == NK_SplatNode || nt_kind(nt, aav[0]) == NK_KeywordHashNode)) return 0;
+  const LowerRow *r = lower_row_nt(nt, src, LR_STR_CHAIN);
+  if (!r) return 0;
+  const int *par = lower_parents(c, lc);
+  int up = par[id];
+  if (up < 0 || nt_kind(nt, up) != NK_CallNode || nt_ref(nt, up, "receiver") != id || nt_safe_nav(nt, up))
+    return 0;
+  /* (a chain the answer's own row lowers: desugar_str_stop_call) */
+  if (desugar_str_stop_call(c, up)) return 1;
+  const char *m = nt_str(nt, up, "name");
+  int blk = nt_ref(nt, up, "block");
+  if (!m || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  int args = nt_ref(nt, up, "arguments"), an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (an > 1 || (an && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode ||
+                        nt_kind(nt, av[0]) == NK_BlockArgumentNode)))
+    return 0;
+  int b = blk >= 0;
+  const char *helper = NULL;
+  if (sp_streq(m, "all?") || sp_streq(m, "any?") || sp_streq(m, "none?") || sp_streq(m, "one?")) {
+    static const char *const plain[] = { "__strw_chain_all", "__strw_chain_any", "__strw_chain_none", "__strw_chain_one" };
+    static const char *const pat[] = { "__strw_chain_all_p", "__strw_chain_any_p", "__strw_chain_none_p", "__strw_chain_one_p" };
+    int w = sp_streq(m, "all?") ? 0 : sp_streq(m, "any?") ? 1 : sp_streq(m, "none?") ? 2 : 3;
+    /* (a pattern wins over a block, as CRuby's does) */
+    if (an == 1) helper = pat[w];
+    else if (b) helper = plain[w];
+  }
+  else if ((sp_streq(m, "find") || sp_streq(m, "detect")) && an == 0 && b) helper = "__strw_chain_find";
+  else if (sp_streq(m, "find_index") && an == 0 && b) helper = "__strw_chain_find_index";
+  else if (sp_streq(m, "find_index") && an == 1 && !b) helper = "__strw_chain_find_index_of";
+  else if ((sp_streq(m, "include?") || sp_streq(m, "member?")) && an == 1 && !b) helper = "__strw_chain_include";
+  else if (sp_streq(m, "first") && an == 0 && !b) helper = "__strw_chain_first";
+  else if ((sp_streq(m, "first") || sp_streq(m, "take")) && an == 1 && !b) helper = "__strw_chain_first_n";
+  else if (sp_streq(m, "take_while") && an == 0 && b) helper = "__strw_chain_take_while";
+  /* (each_cons's runs collected whole, first(n) / take / take_while, cost
+     more by the walk than by each_char's array: those keep each_char's) */
+  if (!helper || (kind == 2 && (sp_streq(helper, "__strw_chain_first_n") ||
+                                sp_streq(helper, "__strw_chain_take_while"))))
+    return 0;
+  if (walk_rewrite_shadowed(c, "each_char") || prog_defines_method_named(nt, nm) ||
+      prog_defines_method_named(nt, m) || !ecw_helper_spliced(nt, r->target) || !ecw_helper_spliced(nt, helper))
+    return 0;
+  int base = nt->count;
+  int na[4];
+  na[0] = nt_ref(nt, src, "receiver");
+  na[1] = ast_int(nt, kind);
+  na[2] = aan ? aav[0] : kind == 0 ? ast_int(nt, 0) : -1;
+  if (na[2] < 0) return 0;
+  if (an) na[3] = av[0];
+  int nargs = nt_new_node(nt, "ArgumentsNode");
+  if (nargs < 0) return 0;
+  nt_node_set_arr(nt, nargs, "arguments", na, 3 + an);
+  nt_node_set_str(nt, up, "name", helper);
+  nt_node_set_ref(nt, up, "receiver", -1);
+  nt_node_set_ref(nt, up, "arguments", nargs);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[up];
+  return 1;
+}
 static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
   if (desugar_str_stop_call(c, id)) return;
+  if (desugar_str_chain_call(c, lc, id)) return;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return;

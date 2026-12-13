@@ -72,8 +72,6 @@ src/analyze_infer.c std_stream_foreign_writer a name's presence
 src/analyze_pass.c array_push_reopened a name's presence in a reopened Array
 src/analyze_util.c an_blank_slates_lacking a name's presence
 src/analyze_util.c io_reopen_class a name's presence in an IO reopening
-src/analyze_util.c io_reopen_defs a name's presence in an IO reopening
-src/analyze_util.c io_reopen_ret_mixed a name's presence in an IO reopening
 src/codegen_call.c emit_class_value_responds_helper comp_cmethod_in_chain each class's own class methods, for respond_to? with a run-time name
 src/codegen_call.c emit_reopen_arm_test comp_cmethod_in_chain which classes define a class Class reopening's name otherwise
 src/codegen_call.c class_method_named a name's presence as a class method

@@ -1690,56 +1690,45 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
                                         const char *pick_name, Buf *b);
 static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guard, int prim_cand, int exc_cand,
                                        const char *pick_name, Buf *b);
-/* `sp_io_pick_class(<handle>, names, idx)` over the reopened IO classes
-   that define `name` (public ones only when asked): the one the handle's
-   kind is nearest to, or 0x7fffffff. Emits nothing and answers 0 when no
-   reopening defines it. */
-static int emit_io_pick_of(Compiler *c, int id, const char *handle, const char *name, int public_only, Buf *b) {
-  int ks[16], n = io_reopen_defs(c, id, name, public_only, ks, 16);
-  if (!n) return 0;
+/* The nearest defining class for this handle, or the runtime's miss. */
+static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
+  int n = io->n;
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
-  for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", c->classes[ks[i]].name);
+  for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", c->classes[io->arm[i].cls].name);
   buf_puts(b, "NULL}, (const int[]){");
-  for (int i = 0; i < n; i++) buf_printf(b, "%s%d", i ? ", " : "", ks[i]);
+  for (int i = 0; i < n; i++) buf_printf(b, "%s%d", i ? ", " : "", io->arm[i].cls);
   buf_puts(b, "})");
-  return n;
 }
 /* ... for the boxed handle in _t<tv> */
-int emit_io_pick(Compiler *c, int id, int tv, const char *name, int public_only, Buf *b) {
+void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b) {
   char h[48];
   snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
-  return emit_io_pick_of(c, id, h, name, public_only, b);
+  emit_io_pick_of(c, h, io, b);
 }
-/* ` || <the boxed IO in _t<tv> has reopened method qm>`, or nothing when no
-   IO reopening defines it. */
-/* `(_p == k1 || _p == k2 ...)` over the reopenings of qm that are public:
-   the reopening the pick chose answers only if it is one of them. */
-void emit_io_pick_public(Compiler *c, int id, const char *qm, const char *pick, Buf *b) {
-  int ks[16], n = io_reopen_defs(c, id, qm, 0, ks, 16);
+void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b) {
   buf_puts(b, "(0");
-  for (int i = 0; i < n; i++)
-  {
-    CplanPresence pr;
-    cplan_table_presence(c, ks[i], 0, qm, &pr);
-    if (pr.vis == SP_VIS_PUBLIC) buf_printf(b, " || %s == %d", pick, ks[i]);
-  }
+  for (int i = 0; i < io->n; i++)
+    if (io->arm[i].vis == SP_VIS_PUBLIC) buf_printf(b, " || %s == %d", pick, io->arm[i].cls);
   buf_puts(b, ")");
 }
 void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b) {
   /* the nearest reopening by kind, then its visibility: a public IO#foo
      does not answer for a socket whose nearer IPSocket#foo is private */
   Buf ib; memset(&ib, 0, sizeof ib);
-  if (emit_io_pick(c, id, tv, qm, 0, &ib)) {
+  CplanIOArms io = cplan_io_arms(c, id, qm, include_all ? IO_TARGETS : IO_RESPONDS);
+  if (io.n) {
+    emit_io_pick(c, tv, &io, &ib);
     int pt = ++g_tmp;
     buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && "
                   "({ int _p%d = %s; _p%d != 0x7fffffff", tv, tv, pt, ib.p, pt);
     if (!include_all) {
       char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
       buf_puts(b, " && ");
-      emit_io_pick_public(c, id, qm, pn, b);
+      emit_io_pick_public(&io, pn, b);
     }
     buf_puts(b, "; }))");
   }
+  free(io.arm);
   free(ib.p);
 }
 /* The message of a visibility refusal on an IO handle: CRuby names the
@@ -1749,12 +1738,6 @@ static void emit_io_vis_msg(int vis, const char *name, const char *handle, Buf *
                 "sp_io_kind_name(%s), NULL)",
              vis == SP_VIS_PRIVATE ? "private" : "protected", name, handle);
 }
-/* A typed IO calling a method IO-family reopenings define. An IO
-   reopening's method is every handle's; any other is picked by the
-   handle's kind at run time, and a kind none of them serves raises
-   NoMethodError as CRuby does. When the reopenings answer different
-   types the call is boxed (io_reopen_ret_mixed), each answer boxed. */
-static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller);
 int hoist_dispatch_args(Compiler *c, int argsN, int **sv, int **vw);
 void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
@@ -1810,33 +1793,18 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   return out.p;
 }
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b) {
-  const NodeTable *nt = c->nt;
-  int ks[16], n = io_reopen_defs(c, id, name, 0, ks, 16);
-  int args = nt_ref(nt, id, "arguments");
-  /* an explicit receiver reaches only a public method, as at a boxed one
-     (emit_poly_vis_precheck); send and self calls reach any */
-  int plain = nt_str(nt, id, "vis_enforce") != NULL ||
-              (!nt_str(nt, id, "send_blind") && !nt_int(nt, id, "dyn_arm", 0) &&
-               !nt_ignore_visibility(nt, id));
-  if (!nt_str(nt, id, "vis_enforce") && nt_kind(nt, recv) == NK_SelfNode &&
-      cplan_visibility_class(c, id, -1) < 0) plain = 0;
-  Scope *cs = comp_scope_of(c, id);
-  int caller = (cs && !cs->is_cmethod) ? cs->class_id : -1;
-  int all_public = 1;
-  /* codegen splices a method with Scope.yields set into each call site, so
-     the plan refuses this call (cplan_io_reopen_yields, CRF_IO_REOPEN) */
   refuse_from_plan(c, id, CRF_IO_REOPEN, "refuse-io-reopen");
-  for (int i = 0; i < n; i++) {
-    if (plain && io_reopen_call_vis(c, id, ks[i], name, 1, caller) != SP_VIS_PUBLIC) all_public = 0;
-  }
-  if (n == 1 && all_public && sp_streq(c->classes[ks[0]].name, "IO")) {
-    int mi = call_target(c, id, ks[0], name, 0, NULL);
-    if (g_plan_check) ucall_observe(c, id, mi, ks[0], 0);
+  CplanIOArms io = cplan_io_arms(c, id, name, IO_TYPED_CALL);
+  int args = nt_ref(c->nt, id, "arguments");
+  if (io.direct) {
+    int mi = io.arm[0].mi;
+    if (g_plan_check) ucall_observe(c, id, mi, io.arm[0].cls, 0);
     buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
     emit_expr(c, recv, b);
     emit_args_filled(c, mi, args, ", ", b);
     emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
     buf_puts(b, ")");
+    free(io.arm);
     return;
   }
   int boxed = repr_of(c, id).kind == RK_BOXED;
@@ -1856,28 +1824,24 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   int hn = hoist_dispatch_args(c, args, &hsv, &hty);
   /* one sp_Proc temp for the call's block, passed as the last argument to
      each IO reopen method with a `&b` parameter (emit_trailing_blk_arg) */
-  int bt = -1;
-  for (int i = 0; i < n && bt < 0; i++) {
-    const Scope *km = &c->scopes[call_target(c, id, ks[i], name, 0, NULL)];
-    if (km->blk_param && km->blk_param[0] && !km->yields) bt = poly_call_blk_proc(c, id, -1);
-  }
+  int bt = io.block ? poly_call_blk_proc(c, id, -1) : -1;
   int tv = ++g_tmp;
   char h[32];
   snprintf(h, sizeof h, "_r%d", tv);
   buf_printf(b, "({ sp_File *_r%d = _t%d", tv, trv);
   buf_printf(b, "; int _k%d = ", tv);
-  emit_io_pick_of(c, id, h, name, 0, b);
+  emit_io_pick_of(c, h, &io, b);
   buf_puts(b, "; ");
-  for (int i = 0; i < n; i++) {
-    int kmi = call_target(c, id, ks[i], name, 0, NULL);
-    if (g_plan_check) ucall_observe(c, id, kmi, ks[i], 1);   /* one handle kind's arm */
+  for (int i = 0; i < io.n; i++) {
+    int kmi = io.arm[i].mi;
+    if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
     emit_args_filled(c, kmi, args, ", ", &cb);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
     Buf vb; memset(&vb, 0, sizeof vb);
-    int vis = plain ? io_reopen_call_vis(c, id, ks[i], name, 1, caller) : SP_VIS_PUBLIC;
+    int vis = io.arm[i].vis;
     if (vis != SP_VIS_PUBLIC)
     {
       buf_puts(&vb, "(sp_raise_cls(\"NoMethodError\", ");
@@ -1890,14 +1854,14 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     else buf_puts(&vb, cb.p);
     if (vis != SP_VIS_PUBLIC) buf_puts(&vb, ")");
     free(cb.p);
-    if (i < n - 1) buf_printf(b, "_k%d == %d ? %s : ", tv, ks[i], vb.p);
-    else if (builtin_io_method_known(name)) {
+    if (i < io.n - 1) buf_printf(b, "_k%d == %d ? %s : ", tv, io.arm[i].cls, vb.p);
+    else if (io.builtin) {
       /* a builtin IO method a reopening overrides: a kind none of them
          serves runs the builtin -- the call emitted again with the
          reopenings out of sight and the handle in the temp -- where its
          answer fits the call's slot; otherwise the reopening, as before */
       char *bi = emit_io_builtin_call(c, id, recv, tv, want_o);
-      buf_printf(b, "_k%d == %d ? %s : %s", tv, ks[i], vb.p, bi ? bi : vb.p);
+      buf_printf(b, "_k%d == %d ? %s : %s", tv, io.arm[i].cls, vb.p, bi ? bi : vb.p);
       free(bi);
     }
     else {
@@ -1909,6 +1873,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     free(vb.p);
   }
   buf_puts(b, "; })");
+  free(io.arm);
   unhoist_dispatch_args(c, hn, hsv, hty);
 }
 /* The dispatch key of a whole dispatch: emit_poly_dispatch_key_pick's, and
@@ -1977,7 +1942,10 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
   static int io_done = 0;
   if (pick_name && !io_done) {
     Buf ib; memset(&ib, 0, sizeof ib);
-    if (emit_io_pick(c, -1, tv, pick_name, 0, &ib)) {
+    CplanIOArms io = cplan_io_arms(c, -1, pick_name, IO_TARGETS);
+    if (io.n) {
+      emit_io_pick(c, tv, &io, &ib);
+      free(io.arm);
       buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO) ? %s : ", tv, tv, ib.p);
       io_done = 1;
       emit_poly_dispatch_key_pick(c, tv, key_guard, prim_cand, exc_cand, pick_name, b);
@@ -21404,16 +21372,6 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
    switch runs. The switch's arms call the method whatever its visibility, so
    `[obj].any? { |x| x.hid? }`, whose block parameter is boxed, ran a private
    method (#4920). Emits nothing when no class refuses. */
-/* The visibility an IO reopening's method `nm` (on class k) has for call
-   id (cplan_method_vis): public when it is, or protected and the caller is
-   that class's. */
-static int io_reopen_call_vis(Compiler *c, int id, int k, const char *nm, int plain, int caller) {
-  int owner = -1;
-  int vis = cplan_method_vis(c, id, k, nm, 0, &owner);
-  if (vis == SP_VIS_PROTECTED && plain && caller >= 0 && owner >= 0 && io_family_descends(c, caller, owner))
-    vis = SP_VIS_PUBLIC;
-  return vis;
-}
 /* Can the per-class loop below refuse a call of `nm` for any class? Only
    when some class or module declares the name private or protected, lists
    it in an `undef`, or makes an alias of it (the alias carries its target's
@@ -21672,8 +21630,6 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   if (!stamped && !plain) return;
   const char *vnm = nt_str(nt, id, "name");
   if (!vnm) return;
-  Scope *cs = comp_scope_of(c, id);
-  int caller = (cs && !cs->is_cmethod) ? cs->class_id : -1;
   int may_refuse = vis_name_may_refuse(c, vnm);
   for (int k = 0; may_refuse && k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || c->classes[k].is_native_class) continue;
@@ -21765,18 +21721,19 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   }
   if (plain || stamped) emit_object_reopen_vis_precheck(c, id, tv, vnm, b);
   /* a boxed IO handle, by the reopening its kind picks */
-  int ks[16], n = io_reopen_defs(c, id, vnm, 0, ks, 16);
-  for (int i = 0; i < n; i++) {
-    int vis = io_reopen_call_vis(c, id, ks[i], vnm, plain, caller);
+  CplanIOArms io = cplan_io_arms(c, id, vnm, IO_BOXED_CALL);
+  for (int i = 0; i < io.n; i++) {
+    int vis = io.arm[i].vis;
     if (vis == SP_VIS_PUBLIC) continue;
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && ", tv, tv);
-    emit_io_pick(c, id, tv, vnm, 0, b);
+    emit_io_pick(c, tv, &io, b);
     char h[48];
     snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
-    buf_printf(b, " == %d) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", ks[i], tv);
+    buf_printf(b, " == %d) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", io.arm[i].cls, tv);
     emit_io_vis_msg(vis, vnm, h, b);
     buf_puts(b, "); } ");
   }
+  free(io.arm);
 }
 
 /* `Const.m(...)` on a BUILTIN class constant whose closed method table has no

@@ -29882,8 +29882,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
    -- would only add AST-rewrite surface for a receiver shape whose
    answer does not change. A program's own reopen (`class Integer; def
    digits`) wins the same way an Enumerable includer's own method does:
-   checked per call site against the container's real class index
-   (comp_class_index), not by skipping the splice outright the way
+   checked per call site against the container's real class index,
+   not by skipping the splice outright the way
    enumerable.rb's `module Enumerable` guard does. */
 enum { SP_BX_INTEGER = 0, SP_BX_FLOAT = 1, SP_BX_COMPARABLE = 2, SP_BX_MONITOR = 3, SP_BX_N = 4 };
 static const char *const sp_bx_class_name[SP_BX_N] = { "Integer", "Float", "Comparable", "Monitor" };

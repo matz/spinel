@@ -4436,7 +4436,7 @@ static void sg_retarget(Compiler *c, int wnode, const char *snm, int ci) {
 }
 
 /* wnode -> synthesized subclass index map, so every singleton def/extend on
-   one binding shares one subclass. comp_class_index cannot be trusted mid-pass
+   one binding shares one subclass. A lookup by name cannot be trusted mid-pass
    (its index excludes classes added during this pass). */
 typedef struct { int *wkey, *wci, n, cap, seq; } SgMap;
 /* The subclass a binding currently ends at, or -1. */
@@ -17250,7 +17250,7 @@ int infer_changed_store_types(Compiler *c, const NodeTypes *before) {
 /* ---- Bare constant reads CRuby's lookup cannot reach ----
 
    Classes, modules and constants live in one flat namespace keyed by the leaf
-   name (qualify_colliding_* splits a leaf only when two namespaces both define
+   name (elab_prov_apply splits a leaf only when two namespaces both define
    it), so a bare `X` bound to the one `A::X` the program defines wherever it
    was written:
 

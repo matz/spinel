@@ -262,7 +262,7 @@ static int program_writes_core_const(Compiler *c, int core, const char *nm) {
     }
   return 0;
 }
-/* The Ruby leaf of a class's name: a name qualify_colliding_classes gave
+/* The Ruby leaf of a class's name: a name elab_prov_apply gave
    (`Cache__Coder`) carries its path, and its leaf is the last component. */
 static const char *class_leaf_name(const char *n) {
   const char *l = n;
@@ -554,7 +554,7 @@ int const_visibility_call_is_builtin(Compiler *c, int call, int k) {
   return 1;
 }
 /* The program class a constant or constant path names by its leaf, as
-   comp_class_index answers for the name; -1 for a path to a top-level
+   comp_class_c_name_lookup answers for the name; -1 for a path to a top-level
    class whose parent, a class or module of the program, holds no member of
    that name: an explicit scope does not fall back to Object's constants
    (Holder::Target with Target defined at the top level names nothing,

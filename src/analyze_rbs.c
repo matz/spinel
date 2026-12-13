@@ -204,7 +204,7 @@ static void class_qualified_name(Compiler *c, int ci, char *out, size_t cap) {
   for (int x = ci; x >= 0 && n < (int)(sizeof chain / sizeof chain[0]);
        x = c->classes[x].enclosing_class)
     chain[n++] = x;
-  /* A qualify_colliding_classes-renamed link (`Mod__Leaf`) already embeds its
+  /* A link elab_prov_apply qualified (`Mod__Leaf`) already embeds its
      full enclosing path in its stored name; prepending its enclosers again
      would duplicate the module prefix (`Red::Base::Inner` with a renamed
      `Red__Base` link would reconstruct as `Red_Red__Base_Inner`, which no
@@ -279,7 +279,7 @@ static int seed_class_index(Compiler *c, const char *name) {
     if (sp_streq(qn, buf)) return i;
   }
   /* Last resort: compare with underscore runs collapsed on both sides.
-     qualify_colliding_classes renames a colliding leaf to the `Mod__Leaf`
+     elab_prov_apply renames a colliding leaf to the `Mod__Leaf`
      (double-underscore) form -- stored as the class's own name, with the
      enclosing-module link intact -- while the extractor's path join is a
      single underscore (`Mod_Leaf`), so no exact form above can match and

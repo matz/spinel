@@ -6688,8 +6688,8 @@ static void cf_dump_facts(Compiler *c) {
     else for (int i = cls_set_next(s, -1); i >= 0; i = cls_set_next(s, i)) {
       int k = i >= c->nclasses ? i - c->nclasses : i;
       /* the Ruby name, as class_ruby_name builds it (a singleton
-         subclass is its parent; a segment qualify_colliding_classes
-         rewrote is its leaf), without its cache: the name is not
+         subclass is its parent; a segment elab_prov_apply
+         qualified is its leaf), without its cache: the name is not
          settled this early */
       char cn[512] = ""; int chain[16], d = 0;
       for (int e = singleton_visible_ci(c, k); e >= 0 && d < 16; e = c->classes[e].enclosing_class) chain[d++] = e;

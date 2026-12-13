@@ -4445,7 +4445,7 @@ static const char *qc_c_leaf(const char *cn) {
   for (const char *p = strstr(cn, "__"); p; p = strstr(p + 1, "__")) if (p[2]) lf = p + 2;
   return lf;
 }
-/* The reads of the classes qualify_colliding_classes keyed, after the walk,
+/* The reads of the classes elab_prov_apply qualified, after the walk,
    from the load record: a read whose lookup finds a class of the program
    -- where it stands (elab_class_ref_at), else wherever it finds one
    (elab_class_named: a read in a method body, in defined?, in a builder's
@@ -43195,7 +43195,7 @@ static int tmcv_sub_owns_maker(Compiler *c, int id, int k, const char *nm) {
   return call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0;
 }
 /* Class k as a read of its own name: not its Ruby path rebuilt, whose leaf
-   qualify_colliding_classes renamed where two modules nest one (two
+   elab_prov_apply qualified where two modules nest one (two
    `Parser`s), which then resolves to no class */
 static int tmcv_class_read(Compiler *c, int at, int k) {
   int n = tmcv_node(c, "ConstantReadNode", at);

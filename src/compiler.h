@@ -1750,7 +1750,7 @@ typedef struct {
   unsigned char cvar_set_unplaced;   /* a class_variable_set infer_cvar_types could not
                                         give a class and a literal name: any class
                                         variable may be declared at run time */
-  int *class_head, *class_next, class_buckets;   /* name -> class index (comp_class_index) */
+  int *class_head, *class_next, class_buckets;   /* name -> class index (comp_class_c_name_lookup) */
   int *class_def_head, *class_def_next;   /* def node -> class index (comp_class_of_def), same buckets */
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */

@@ -1052,7 +1052,7 @@ const char *comp_class_ruby_leaf(const Compiler *c, int k) {
   /* (a Struct.new or Data.define write is no builder there) */
   if (nn < 0 && dn >= 0 && nt_kind(nt, dn) == NK_ConstantWriteNode) nn = dn;
   if (nn < 0 && dn >= 0 && nt_kind(nt, dn) == NK_ConstantPathWriteNode) nn = nt_ref(nt, dn, "target");
-  /* (a name qualify_colliding_classes rewrote keeps the leaf written) */
+  /* (a name elab_prov_apply qualified keeps the leaf written) */
   const char *src = nn >= 0 ? nt_str(nt, nn, "name") : NULL;
   if (src && strstr(src, "__")) {
     size_t l = strlen(nm), sl = strlen(src);
@@ -1715,9 +1715,9 @@ static char *sp_class_c_name(const Compiler *c, const char *name) {
   return s;
 }
 /* name -> class index: chains over the classes' names, each name linked
-   once, at its lowest index. comp_class_index is called per node during
-   the fixpoint and per class header during the walk, and a scan over the
-   classes made each O(classes). A class keeps the name comp_class_new
+   once, at its lowest index. The lookups by name (comp_class_c_name_lookup,
+   comp_class_c_name_exists) run during the walk and the passes, and a scan
+   over the classes made each O(classes). A class keeps the name comp_class_new
    gives it, so each class is linked as it is made, and the chains are
    relinked, ascending, when the classes outgrow the buckets. */
 static int class_hash_find(const Compiler *c, const char *name) {

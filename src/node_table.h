@@ -1784,9 +1784,8 @@ void nt_decl_in(NodeTable *nt, int id, int scope);
 void nt_rekey_scope(NodeTable *nt, int id, int from, int to);
 
 /* The name a class or module header's constant path is keyed by: the one
-   qualify_colliding_classes gave a colliding header ("qc_name"), else the
-   one the program wrote. (Interim, #10793: the readers move to the class
-   the node opens.) */
+   elab_prov_apply gave a colliding header ("qc_name"), else the one the
+   program wrote. */
 static inline const char *nt_key_name(const NodeTable *nt, int n) {
   const char *q = nt_str(nt, n, "qc_name");
   return q ? q : nt_str(nt, n, "name");

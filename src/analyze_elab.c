@@ -22487,7 +22487,7 @@ int elab_class_provisional(const Compiler *c, int k) {
    places), and none for a path (`module Holder::Leaf`, Holder a value the
    record does not follow): the path names a namespace, and a class of
    another one that shares the leaf is not the one it opens. The lowest
-   index, as comp_class_index answers */
+   index, as comp_class_c_name_lookup answers */
 static int elab_prov_index(Compiler *c, int cp, const char *cname, int owner, int encl) {
   int ci = -1;
   int rel_path = 0, resolved_owner = owner;
@@ -25009,7 +25009,7 @@ static int host_id_cmp(const void *a, const void *b) {
    builder (desugar_class_new_blocks,
    desugar_inline_struct_blocks), const_get (desugar_literal_const_get,
    desugar_self_const_get, desugar_dynamic_const_get), a write through a
-   constant path (desugar_constant_path_self_alias, qualify_colliding_classes),
+   constant path (desugar_constant_path_self_alias),
    instance_eval (refuse_instance_eval_defs), a method_defined? guard
    (desugar_def_unless_method_defined), an alias (desugar_inherited_aliases).
    A define_method block is the program's own code, which those steps read
@@ -25446,9 +25446,8 @@ unsigned long elab_mixin_gen(Compiler *c) {
    Each constant entity, a history keyed (owner, leaf) with a known owner,
    takes one key: the leaf, or, for a nested entity whose leaf another
    entity writes under another owner path (or a builtin class's leaf),
-   the owner's Ruby path joined by `__`, then `__` and the leaf. This is
-   qc_value_collisions' rule, run over the record's entities instead of the
-   lexical writes. */
+   the owner's Ruby path joined by `__`, then `__` and the leaf. The rule
+   is asked of the record's entities, not of the lexical writes. */
 typedef struct { int h, cls_ent; const char *name; char *path, *key; } LrKeyEnt;
 
 /* The Ruby path of a constant owner (lr_const_owner's numbering), its

@@ -26769,8 +26769,10 @@ void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_s
     int n = argc + (send_sym ? 1 : 0);
     buf_printf(b, ", %d, (sp_RbVal[]){", n);
     if (send_sym && nt_int(nt, id, "sent_name_str", 0)) {
+      /* (frozen, as every String literal is in Spinel: spinel_parse.c) */
+      const char *nm = nt_str(nt, id, "name");
       buf_puts(b, "sp_box_str_new(");
-      emit_str_literal(b, nt_str(nt, id, "name"));
+      emit_str_literal_n(b, nm, strlen(nm), 1);
       buf_puts(b, ")");
     } else if (send_sym) buf_printf(b, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, nt_str(nt, id, "name")));
     for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k || send_sym ? ", " : "", t0 + k);

@@ -48,11 +48,11 @@ rescue ::NoMethodError => e
   p e.name, e.args
 end
 
-# a send named by a String passes the name on as written
+# a send named by a String passes the name on as written, the frozen literal
 begin
   v.public_send("peak", 9)
 rescue ::NoMethodError => e
-  p e.name, e.args
+  p e.name, e.args, e.args[0].frozen?
 end
 begin
   w.send("walk", 1) { |i| p i }

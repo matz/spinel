@@ -176,3 +176,92 @@ end
 box = HashBox.new
 box.init_all if ARGV.length > 99
 box.test_nil_ivars([1, nil][ARGV.length > 99 ? 0 : 1])
+
+class MutKey
+  attr_reader :id
+  def initialize(id, h = nil, mode = nil, target = nil)
+    @id = id
+    @h = h
+    @mode = mode
+    @target = target
+    @done = false
+  end
+
+  def hash
+    42
+  end
+
+  def eql?(other)
+    return false unless other.is_a?(MutKey)
+    if !@done && @h
+      if @mode == :del_other_true && other.id == :b
+        @done = true
+        @h.delete(@target)
+        return true
+      elsif @mode == :grow_true && other.id == :b
+        @done = true
+        i = 0
+        while i < 40
+          @h[i] = i
+          i += 1
+        end
+        return true
+      elsif @mode == :del_self_true && other.id == :b
+        @done = true
+        @h.delete(@target)
+        return true
+      elsif @mode == :del_other_false && other.id == :a
+        @done = true
+        @h.delete(@target)
+        return false
+      elsif @mode == :del_and_update_true && other.id == :b
+        @done = true
+        @h.delete(@target)
+        @h[other] = "updated"
+        return true
+      end
+    end
+    @id == other.id || (@id == :q && other.id == :b)
+  end
+end
+
+h1 = {}
+a1 = MutKey.new(:a)
+b1 = MutKey.new(:b)
+h1[a1] = "left"
+h1[b1] = "right"
+q1 = MutKey.new(:q, h1, :del_other_true, a1)
+p h1.fetch(q1)
+p h1.fetch(q1)
+
+h2 = {}
+a2 = MutKey.new(:a)
+b2 = MutKey.new(:b)
+h2[a2] = "left"
+h2[b2] = "right"
+q2 = MutKey.new(:q, h2, :grow_true, a2)
+p h2.fetch(q2)
+
+h3 = {}
+a3 = MutKey.new(:a)
+b3 = MutKey.new(:b)
+h3[a3] = "left"
+h3[b3] = "right"
+q3 = MutKey.new(:q, h3, :del_self_true, b3)
+p h3.fetch(q3)
+
+h4 = {}
+a4 = MutKey.new(:a)
+b4 = MutKey.new(:b)
+h4[a4] = "left"
+h4[b4] = "right"
+q4 = MutKey.new(:q, h4, :del_other_false, a4)
+p h4.fetch(q4)
+
+h5 = {}
+a5 = MutKey.new(:a)
+b5 = MutKey.new(:b)
+h5[a5] = "left"
+h5[b5] = "right"
+q5 = MutKey.new(:q, h5, :del_and_update_true, a5)
+p h5.fetch(q5)

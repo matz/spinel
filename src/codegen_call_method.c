@@ -3433,7 +3433,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_puts(b, "({ "); tbr = hold_operand(c, recv, TY_POLY, 1, tbr, 1, " ", b);
       const char *bsym = bam_builtin_sym(c, mi, sym);
       emit_guarded_public_capture(c, id, bsym, -1, tbr, b);
-      if (bsym && repr_of(c, recv).kind == RK_BOXED) emit_capture_guard(c, id, mi, bsym, tbr, b);
+      if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION)) emit_capture_guard(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
     }

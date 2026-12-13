@@ -779,7 +779,13 @@ void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int a
    typed otherwise? The unbox would read the argument's bits as the
    parameter's type: `initialize(a = 1, b = 2)` types `a` Int, so `k.new("x")`
    on it must not select this class. */
+static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast);
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv) {
+  return ctor_arm_incompat_as(c, is, L, argv, 0);
+}
+/* upcast: an object of a subclass fits a parameter of its ancestor's class, as a layout from the call's own
+   nodes passes it (the hoisted arms' unbox reads the boxed object by the parameter's exact class) */
+static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {
     if (L->from[j] != ARG_NODE) continue;
     LocalVar *cp = is->pnames && is->pnames[j] ? scope_local(is, is->pnames[j]) : NULL;
@@ -797,6 +803,8 @@ int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *arg
       ReprKind pk = repr_of_slot(c, cp).kind;
       if (pk == RK_OPT || (pk == RK_PTR && (!ty_is_object(ptc) || cp->obj_nilable))) continue;
     }
+    if (upcast && ty_is_object(ptc) && ty_is_object(atc) &&
+        is_descendant(c, ty_object_class(atc), ty_object_class(ptc))) continue;
     if (!ty_is_untyped(ptc) && !ty_is_untyped(atc) && ptc != atc)
       return 1;
   }
@@ -1922,9 +1930,18 @@ static int ctor_call_args_incompat(Compiler *c, int id, Scope *is) {
     if (nt_kind(nt, argv[a]) == NK_ForwardingArgumentsNode) return 0;
   int kwh = nt_argv_kwh(nt, argv, argc);
   if (kwh >= 0 && nt_argv_has_kwsplat(nt, argv, argc)) return 0;
+  int npos = kwh >= 0 ? argc - 1 : argc, req = 0, tot = 0;
+  for (int j = 0; j < is->nparams; j++) {
+    if (j == is->rest_idx || j == is->kwrest_idx || !is->pnames || !is->pnames[j] ||
+        callee_param_is_declared_kwarg(c, is, is->pnames[j])) continue;
+    tot++;
+    if (!is->pdefault || is->pdefault[j] < 0) req++;
+  }
+  /* (a count the method cannot take keeps its arm, whose own check raises CRuby's ArgumentError) */
+  if (npos < req || (is->rest_idx < 0 && npos > tot)) return 0;
   ArgLayout L;
-  arg_layout(c, is, argv, kwh >= 0 ? argc - 1 : argc, kwh, 0, &L);
-  int bad = ctor_arm_incompat(c, is, &L, argv);
+  arg_layout(c, is, argv, npos, kwh, 0, &L);
+  int bad = ctor_arm_incompat_as(c, is, &L, argv, 1);
   arg_layout_free(&L);
   return bad;
 }

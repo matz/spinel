@@ -140,6 +140,7 @@ static inline int sp_exc_is_cls(const sp_Exception *e, int tid, const char *name
   }
   return sp_exc_cls_matches(e->cls_name, name);
 }
+sp_bool sp_exc_acc_gated_name(const char *acc);
 sp_bool sp_exc_has_acc(sp_Exception *e, const char *acc);   /* has the class-gated accessor */
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n);
 SP_COLD void sp_exc_acc_gate_slow(sp_Exception *e, int tid, const char *cls, const char *acc);

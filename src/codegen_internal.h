@@ -217,6 +217,8 @@ TyKind masgn_el_lift_from(Compiler *c, int mw, int i);
 TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
+void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
+int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
 #define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
@@ -265,10 +267,10 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b);
 /* The selected native String result, as a handle or a box. */
 /* `@s + x` as a new String for an ivar held as the shared handle (codegen_stmt.c) */
 void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b);
-/* one representation: does and/or v (through parentheses) answer its String
-   as the handle its left is, which a reader of the bytes takes through
-   SP_STR_B? (codegen_expr.c) */
-int logic_value_handle(Compiler *c, int v);
+/* Inner logical node (`a || b` / `a && b`, through parentheses/statements)
+   whose value is a String handle when requested via native_handle_wanted, or
+   -1. (codegen_expr.c) */
+int logic_value_handle_node(Compiler *c, int v);
 /* an exception's message argument that reads a variable
    holding the handle, which the exception then holds (exc_msg_handle), or
    is any other String value the plan hands over as a handle, held in a
@@ -355,7 +357,7 @@ int strh_elem_slot(Compiler *c, int v);
 #define ONE_SA_BOXO ("SP_SEBOX(")
 #define ONE_SA_GE ("_e")
 #define g_one_elem_raw (g_cg.arm.one_elem_raw)   /* the element read emit_expr renders as the handle itself (strh_elem_handle_text) */
-void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are SP_STR_B */
+void one_face_mark(int t, int node);   /* temp t holds node's String by face (__auto_type): its bound reads are sp_strbuf_read */
 int one_face_is(int t, int node);
 static inline const char *str_handle_face_open(int dst_h) { return dst_h ? "" : "sp_strbuf_read("; }
 static inline const char *str_handle_face_close(int dst_h) { return dst_h ? "" : ")"; }
@@ -1729,12 +1731,12 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
 void emit_value_identity(Compiler *c, int recv, int arg, Buf *b);
 /* The hold of String `node` that a slot or a container keeps, as its
    handle: `sp_String *_t<t> = <handle>;` and, when `root`, its
-   root, into b. The bytes are taken where the hold is read (SP_STR_B), so
+   root, into b. The bytes are taken where the hold is read (sp_strbuf_read), so
    an operand that runs between the hold and the read and changes the
    String in place is seen, and one that rebinds the slot is not. */
 void hold_string_handle_decl(Compiler *c, int node, int t, int root, Buf *b);
 /* hold_string_handle_decl of `node` into a new rooted temp, then bound:
-   its handle reads are the temp and its value reads SP_STR_B of it. The
+   its handle reads are the temp and its value reads sp_strbuf_read of it. The
    binding's mark, for view_unbind; -1, writing nothing, when the override
    table is full. */
 int hold_string_handle(Compiler *c, int node, Buf *b);
@@ -2016,6 +2018,7 @@ int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
   return g_cap_struct && g_cap_names && nm && nameset_has(g_cap_names, nm);
 }
+int builtin_display_any(Compiler *c);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);
@@ -3251,7 +3254,7 @@ static inline int native_handle_wanted(const Compiler *c, int id) {
 static inline int call_reads_bytes_face(const Compiler *c, int id) {
   return !native_handle_wanted(c, id) && !view_builtin_arm_call(id);
 }
-/* Whether emit_call_lifted wraps call `id`'s handle result in SP_STR_B(...). */
+/* Whether emit_call_lifted wraps call `id`'s handle result in sp_strbuf_read(...). */
 static inline int call_lifted_reads_bytes(Compiler *c, int id) {
   return call_reads_bytes_face(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
 }
@@ -3298,7 +3301,7 @@ int view_bind(int node, const char *fmt, ...) __attribute__((format(printf, 2, 3
    (or a conversion of it) before any read of the binding: the slot records
    ARGOV_RAN. view_bind_temp_o is view_bind_o's form, and
    view_bind_temp_read binds `reader(_t<t>)` for a reader that only reads the
-   temp (SP_STR_B, sp_unbox_class). */
+   temp (sp_strbuf_read, sp_unbox_class). */
 int view_bind_temp(int node, int t);
 /* A materialized receiver. Close both binding and type with view_unwind. */
 int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type);
@@ -3343,6 +3346,7 @@ static inline void emit_argov_handle(int slot, Buf *b) {
     buf_printf(b, "_t%d", ht);
     return;
   }
+  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
   buf_printf(b, "sp_strface_h_bytes(%s)", t);
 }
 void view_hold_handle(int slot);
@@ -3367,6 +3371,11 @@ int view_discarded(const Compiler *c, int id);
    wrap it itself. */
 static inline int call_handle_read_as_bytes(Compiler *c, int id) {
   return call_reads_bytes_face(c, id) && !view_discarded(c, id) && !call_lifted_reads_bytes(c, id);
+}
+/* call_handle_read_as_bytes of a call to the program's method mi, which answers its String as a handle: a call that
+   is not boxed (its consumer boxes the method's answer by the method's face, emit_boxed_ret_call). */
+static inline int call_reads_ret_bytes(Compiler *c, int id, int mi) {
+  return repr_method_ret_is_handle(&c->scopes[mi]) && repr_of(c, id).kind != RK_BOXED && call_handle_read_as_bytes(c, id);
 }
 /* A String receiver bound to a shadow copy of a handle's bytes (1: boxed
    face receiver; 2: held chain shadow). */

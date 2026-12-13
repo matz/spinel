@@ -558,7 +558,7 @@ static int yield_site_listed(const char *name, TyKind recv) {
      concrete own-kind row (K-033). Before this entry, neither site was
      ever answered here, so the whole yield stayed unwidened and the
      second site's value got forced through the first site's own concrete
-     representation (SP_STR_B on a freshly re-interned Symbol, reading as
+     representation (a String read on a freshly re-interned Symbol, reading as
      NULL) -- a silently wrong value, not a compile failure, because
      String's and Symbol's C representations both happen to coexist inside
      the same narrow (non-poly) slot without the compiler ever noticing

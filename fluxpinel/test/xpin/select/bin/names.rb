@@ -25,10 +25,17 @@ p load(File.join(__dir__, "../plugins/names.rb"))
 p TOTALS
 p calls
 
-# Two defs of one name. The second one is the method of the program, and
-# it names a global variable: the interpreter keeps no copy of the first.
+# Four defs of one name. The last one is the method of the program, and
+# it names a global variable: the interpreter keeps no copy of the first
+# two.
 def again = 1
+def again = 2
 def again = $calls
+def again = $calls + 1
+
+# The reverse order: the interpreter has the last def.
+def back = $calls
+def back = 2
 
 # `$/` is a variable of the program too: the interpreter answers its
 # default value, and not the value that the program gave it.

@@ -1281,7 +1281,8 @@ such method from the source, and runs it on the native object.
     (section 3.3.4), such as `$stdout`, is no such name. `$/` is not
     one of them: the interpreter answers its default value.
   - A later `def` of a name takes the place of an earlier one. When fill
-    mode leaves the later one, the copy of the earlier one goes too.
+    mode leaves the later one, the copy of the earlier one goes too. The
+    list has one row for the name, that of the last `def`.
   - The list has a method that fill mode leaves, with a note.
 - **The files at run time.** The fill reads the source files, so they
   must be there when the binary runs. A file that is not there is left

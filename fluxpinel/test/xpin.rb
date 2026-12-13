@@ -797,10 +797,11 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/names.rb", chdir: named)
   checks << ["select: the files with those calls give the output of CRuby under CRuby", st.success? && out == want_names, out + err]
   # a method of the top level that names a global variable is not one of
-  # the interpreter: the list of the binary tells it. `again` has two
-  # defs, and the first one, which names no global, is not in the list.
+  # the interpreter: the list of the binary tells it. `again` and `back`
+  # have more than one def, and the list has the last def of each.
   out, = Open3.capture2(ENV_OF_RUN.merge("FLUXPINEL_FILLS" => "1"), File.join(dir, "names"), chdir: dir)
-  rows = [%w[i Object note 13], %w[i Object scaled 15], %w[g Object calls 22], %w[g Object again 31], %w[g Object separator 35]]
+  rows = [%w[i Object note 13], %w[i Object scaled 15], %w[g Object calls 22], %w[g Object again 34],
+          %w[i Object back 38], %w[g Object separator 42]]
   checks << ["select: the interpreter does not define a method of the top level that names a global variable",
              out.lines.map { |l| l.chomp.split("\t").values_at(0, 2, 3, 5) } == rows, out]
 end

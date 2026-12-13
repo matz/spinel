@@ -41,7 +41,7 @@ static const char *fx_str_scrub_bang(const char *s, const char *repl) {
 static const char *const fx_str_bangs[] = {
   "upcase!", "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "chomp!", "chop!",
   "squeeze!", "tr!", "tr_s!", "delete!", "delete_prefix!", "delete_suffix!", "succ!", "next!", "reverse!",
-  "unicode_normalize!", NULL
+  NULL
 };
 
 static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -206,10 +206,46 @@ static int fx_str_case_opts(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
 
 /* The methods of String with no block. Answers 1 and sets *out when it
    handles the call. */
+static FxClass *fx_unicode_normalize_mod;
+
+/* String#unicode_normalize, #unicode_normalize!, #unicode_normalized?:
+   load spinel's unicode_normalize/normalize.rb on first call (as CRuby
+   loads unicode_normalize/normalize.rb without reopening String) and call
+   UnicodeNormalize.normalize / UnicodeNormalize.normalized? directly. */
+static int fx_str_unicode_normalize(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  int bang = FX_IS("unicode_normalize!");
+  int pred = FX_IS("unicode_normalized?");
+  if (!bang && !pred && !FX_IS("unicode_normalize")) return 0;
+  if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+  sp_RbVal form = argc == 1 ? argv[0] : sp_box_sym(sp_sym_intern("nfc"));
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(form);
+  L.kwhash = NULL;
+  if (!fx_unicode_normalize_mod) {
+    fx_require_exact(FX_PACKAGES_DIR "/unicode_normalize/unicode_normalize/normalize.rb");
+    FxConst *k = fx_const_own(L.object, sp_sym_intern("UnicodeNormalize"));
+    FxClass *mod = k ? fx_class_value(k->value) : NULL;
+    if (!mod) sp_raise_cls("LoadError", "UnicodeNormalize not defined");
+    fx_unicode_normalize_mod = mod;
+  }
+  sp_RbVal args[2] = { r, form };
+  sp_RbVal res = fx_send(fx_class_box(fx_unicode_normalize_mod), pred ? "normalized?" : "normalize", 2, args);
+  if (bang) {
+    SP_GC_ROOT_RBVAL(res);
+    fx_str_mut(r, name);
+    *out = sp_poly_replace_any(r, res);
+  } else {
+    *out = res;
+  }
+  return 1;
+}
+
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
-  if (blk || !fx_is_string(r)) return 0;
+  if (!fx_is_string(r)) return 0;
+  if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
+  if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
   /* encode with an encoding or options: the table has encode with none */

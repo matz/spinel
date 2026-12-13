@@ -1,0 +1,5 @@
+[true, true, true, true, NilClass]
+[false, false, false, true, Gold]
+[true, NilClass, true, true]
+1
+"undefined method 'nil?' for an instance of Right"

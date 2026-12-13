@@ -400,6 +400,7 @@ typedef struct CgLoopState {
   int         next_oint;
   int         res_poly;
   const char *break_var;
+  TyKind      break_ty;   /* the C slot break_var names: its kind (TY_UNKNOWN where not known) */
   const char *brk_ser_var;
   int         brk_ensure_base;
   int         brk_exc_base;
@@ -562,6 +563,7 @@ extern CgEmitState g_cg;
 #define g_ie_next_oint                     (g_cg.loop.next_oint)
 #define g_ie_res_poly                      (g_cg.loop.res_poly)
 #define g_loop_break_var                   (g_cg.loop.break_var)
+#define g_loop_break_ty                    (g_cg.loop.break_ty)
 #define g_brk_ser_var                      (g_cg.loop.brk_ser_var)
 #define g_brk_ensure_base                  (g_cg.loop.brk_ensure_base)
 #define g_brk_exc_base                     (g_cg.loop.brk_exc_base)

@@ -13593,6 +13593,10 @@ static void emit_disp_arm_assign(Compiler *c, const Scope *s, const char *call, 
   else if (!g_disp_ro && arm_o) buf_printf(b, "%s(%s)", oint_arg(arm_ret), call);
   /* ty_unify widens an Integer arm beside a Bignum one: the slot is a pointer */
   else if (disp_ret == TY_BIGINT && arm_ret == TY_INT) buf_printf(b, "sp_bigint_new_int(%s)", call);
+  /* an arm answering an object of a class below the switch's: the
+     coercion spells the cast C needs */
+  else if (slot_takes_subclass(c, disp_ret, arm_ret))
+    emit_coerce_text_h(c, -1, arm_ret, 0, disp_ret, 0, CO_HOLD, call, "a dispatch arm's value", b);
   else buf_puts(b, call);
   buf_puts(b, "; ");
 }

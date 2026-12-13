@@ -1,0 +1,32 @@
+undefined method 'nope' for an instance of NA
+undefined method 'nope' for an instance of NB
+local: undefined method '+' for an instance of OA
+ivar: undefined method '+' for an instance of OA
+cvar: undefined method '+' for an instance of OA
+global: undefined method '+' for an instance of OA
+attribute: undefined method '*' for an instance of OA
+oa
+local: undefined method '+' for an instance of OB
+ivar: undefined method '+' for an instance of OB
+cvar: undefined method '+' for an instance of OB
+global: undefined method '+' for an instance of OB
+attribute: undefined method '*' for an instance of OB
+ob
+70
+20
+7
+2
+1
+7
+[5]
+[5]
+undefined method '+' for an instance of CmpA
+undefined method '+' for an instance of CmpB
+undefined method 'nope' for an instance of BA
+undefined method 'nope' for an instance of BB
+"undefined method 'nope' for an instance of DA"
+"undefined method 'flag' for an instance of DA"
+"undefined method 'flag' for an instance of DA"
+"undefined method 'nope' for an instance of DB"
+"undefined method 'flag' for an instance of DB"
+"undefined method 'flag' for an instance of DB"

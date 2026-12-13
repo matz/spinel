@@ -1,0 +1,13 @@
+9.5
+["bcf", "tl"]
+[2.0, 0.5]
+true
+["tl", -1.0]
+["bcf", 3.0, Bcf]
+"bcf"
+["deep", "bcf", 3.0]
+["deep", "tl", 1.0]
+[true, false, true]
+[[NotFound, "nf"], [Denied, "dn"]]
+"dn"
+[4, 6, Tri]

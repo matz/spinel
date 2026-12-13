@@ -4202,12 +4202,15 @@ const char *local_init_value(Compiler *c, LocalVar *lv) {
   if (comp_ty_value_obj(c, lv->type)) return "{0}";
   return lv->type == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, lv->type);
 }
+
+static int emit_obj_upcast_open(Compiler *c, TyKind slot, TyKind from, Buf *b);
 /* A value landing in a slot of type `slot`. An Integer or Float slot that
    also sees nil is a nullable scalar (ty_unify's nil join), an oint that
    holds its nil beside the value: a bare `nil`, or a nil-typed expression
    (a void call, an always-nil method), is spelled as the oint's nil, where
    emit_expr renders the numeric 0 that reads as a real value. Every other
-   slot takes emit_expr. */
+   slot takes emit_expr, an object of a class below the slot's with the
+   cast C needs spelled (emit_obj_upcast_open). */
 void emit_expr_slot(Compiler *c, int node, TyKind slot, Buf *b) {
   if (node >= 0 && (ty_is_int_or_float(slot))) {
     const char *sent = oint_nil(slot);   /* a slot that takes nil is an sp_oint */
@@ -4219,7 +4222,10 @@ void emit_expr_slot(Compiler *c, int node, TyKind slot, Buf *b) {
     }
   }
   store_check(c, node, slot, "a value into a typed slot", b);
+  int up = node >= 0 && repr_of(c, node).kind != RK_BOXED &&
+           emit_obj_upcast_open(c, slot, repr_as_ty(c, node), b);
   emit_expr(c, node, b);
+  if (up) buf_puts(b, "))");
 }
 /* A value written into a typed scalar slot -- an Integer or Float array's
    element, a typed accumulator -- from an expression the inference typed

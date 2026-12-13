@@ -4905,14 +4905,15 @@ static int te_yield_step(NodeTable *nt) {
   return te_call(nt, te_lvread(nt, "__ey"), "yield", te_args1(nt, evsplat), -1);
 }
 /* The required parameters of def `def`, when it takes nothing else (no
-   optional, post, rest, keyword or block parameter): NULL and 0 otherwise. */
+   optional, post, rest or keyword parameter; a block parameter is the
+   helper's own block, which it hands to m): NULL and 0 otherwise. */
 static const int *te_required_only_params(const NodeTable *nt, int def, int *n) {
   *n = 0;
   int pn = def >= 0 ? nt_ref(nt, def, "parameters") : -1;
   if (pn < 0) return NULL;
   int on = 0, pon = 0, kn = 0;
   nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &pon); nt_arr(nt, pn, "keywords", &kn);
-  if (on || pon || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0)
+  if (on || pon || kn || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0)
     return NULL;
   const int *reqs = nt_arr(nt, pn, "requireds", n);
   /* (a parameter of the helper's own names, __ey and __ev, would read as
@@ -6337,7 +6338,11 @@ static void synth_to_enum_generators(Compiler *c) {
     { ms->class_id = ci; comp_touch_scope_shape(c, ms->idx); }
     { ms->body = mbody; comp_touch_scope(ms->idx); }
     int ms_idx = c->nscopes - 1;
-    if (nreq > 0) collect_def_params(c, tdef[k], ms);   /* m's required parameters, the helper's own */
+    /* m's required parameters, the helper's own (not m's block parameter:
+       the helper hands m the block that yields to the Enumerator) */
+    reqs = te_required_only_params(nt, tdef[k], &nreq);   /* (the node arrays may have moved) */
+    for (int i = 0; i < nreq; i++)
+      scope_add_param(ms, nt_str(nt, reqs[i], "name"), nt_wname(nt, reqs[i]), -1);
     if (sized) scope_add_param(ms, szp, NULL, -1);
     LocalVar *ey = scope_local_intern(ms, "__ey"); if (ey) ey->is_block_param = 1;
     LocalVar *ev = scope_local_intern(ms, "__ev"); if (ev) ev->is_block_param = 1;

@@ -12795,6 +12795,10 @@ static int demr_user_method_ignores_block(Compiler *c, int er);
 static int store_block_unused(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
+  /* (a splat operand stays out: a send's arm `store(*args, &b)` would take
+     the whole Array as the key) */
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
   if (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) return 1;
   if (nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int bx = nt_ref(nt, blk, "expression");

@@ -321,6 +321,9 @@ static void emit_method(rbs_parser_t *p, rbs_ast_members_method_definition_t *m,
 
     bool emit_inst = method_kind_has(m, 'i') && !overloaded_has(scope, 'i', mname.buf);
     bool emit_cls  = method_kind_has(m, 'c') && !overloaded_has(scope, 'c', mname.buf);
+    /* A quoted name with a space (`` `__prep 0 speak` ``, a define_method's)
+     * cannot be one field of the record, so it seeds nothing. */
+    if (strchr(mname.buf, ' ')) emit_inst = emit_cls = false;
     if (!emit_inst && !emit_cls) { sbuf_free(&mname); sbuf_free(&ret); sbuf_free(&ptypes); return; }
 
     emit_position(out, m->base.location.start_byte);

@@ -4834,7 +4834,7 @@ static sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
   }
   /* (a Time or Array subclass's object asks its class: sp_poly_bsub_obj) */
   sp_RbVal ua = a.tag == SP_TAG_OBJ && a.cls_id < 0 ? sp_poly_bsub_obj(a) : a;
-  if (ua.tag == SP_TAG_OBJ && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_MATCHDATA) && sp_user_binop_hook) {
+  if (ua.tag == SP_TAG_OBJ && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_MATCHDATA || ua.cls_id == SP_BUILTIN_STRBUF) && sp_user_binop_hook) {
     sp_bool h = FALSE;
     if (ne && ua.cls_id >= 0) {
       sp_RbVal r = sp_user_binop_hook("!=", ua, b, &h);

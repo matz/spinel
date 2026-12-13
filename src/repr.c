@@ -32,10 +32,8 @@ static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
   MethodLookup ml = { .def_class = -1 };
   if (cid < 0 || cid >= c->nclasses || !nm || !call_attr_target(c, -1, cid, nm, 0, &ml)) return 0;
   int defc = ml.def_class;
-  char ivb[300];
-  snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, nm));
   int k = defc >= 0 ? defc : cid;
-  int iv = comp_ivar_index(&c->classes[k], ivb);
+  int iv = comp_attr_ivar_index(&c->classes[k], comp_resolve_alias(c, cid, nm));
   return iv >= 0 && ivar_has_nilbit(c, k, iv);
 }
 

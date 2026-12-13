@@ -14268,9 +14268,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          handle alone the override was skipped (`[self.h]` answered the
          field), and as its copy the String lost its identity. */
       if (!comp_ty_value_obj(c, rt)) {
-        char hivn[300]; snprintf(hivn, sizeof hivn, "@%s", rn2);
         int hk = rdc >= 0 ? rdc : cid;
-        int hiv = comp_ivar_index(&c->classes[hk], hivn);
+        int hiv = comp_attr_ivar_index(&c->classes[hk], rn2);
         Repr hrp = repr_of(c, id);
         int want_handle = native_handle_wanted(c, id);
         int hboxed = !want_handle && hrp.as_ty == TY_POLY;
@@ -14310,8 +14309,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
            consumer wants the oint, as below, or the call answers a box
            (its default arm boxes the nil) */
         int ovk = rdc >= 0 ? rdc : cid;
-        char ovivn[300]; snprintf(ovivn, sizeof ovivn, "@%s", rn2);
-        int oviv = comp_ivar_index(&c->classes[ovk], ovivn);
+        int oviv = comp_attr_ivar_index(&c->classes[ovk], rn2);
         int ov_oint = oviv >= 0 && oint_kind(ovty) && (repr_opt_producer(c, id) || repr_as_ty(c, id) == TY_POLY) &&
                       ivar_has_nilbit(c, ovk, oviv);
         if (ov_oint) {
@@ -14334,8 +14332,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       /* a shared-mutable string slot reads out as a GC COPY of the current
          contents (the raw sp_String* handle must not leak into a plain
          string context); a demand-marked read hands out the handle (#3227) */
-      char ivfull[300]; snprintf(ivfull, sizeof ivfull, "@%s", rn2);
-      int rdiv = comp_ivar_index(&c->classes[rdc >= 0 ? rdc : cid], ivfull);
+      int rdiv = comp_attr_ivar_index(&c->classes[rdc >= 0 ? rdc : cid], rn2);
       if (rdiv >= 0 &&
           repr_of_ivar(c, rdc >= 0 ? rdc : cid, rdiv).handle) {
         int tvR = ++g_tmp;

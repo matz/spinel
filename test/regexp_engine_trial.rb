@@ -58,3 +58,20 @@ re = /Name: (\w+)\s+Start: ([1-9]\d*)\s+Length: (\d+)/
 m = re.match(input)
 p m.to_a, m.begin(1), m.end(3), $~ == m, $1, $3
 p m[1].frozen?, m[1].encoding
+
+# An empty iteration that changed the state of a capture goes round once
+# more, in the Pike VM as in the backtracker (Onigmo's NULL_CHECK_MEMST)
+[
+  ['(?:^()|..)+$', "ab"],
+  ['(^()|..)+$', "ab"],
+  ['(?:(^|^\b)?|b)*$', "b"],
+  ['(b(b?)+|b?)*$', "bb"],
+  ['(b(b?)+)*$', "bb"],
+  ['(b()+)*$', "bb"],
+].each do |src, s|
+  whole = "#{src}|(?:-|=)*!"
+  piked = Regexp.new(whole)
+  piked.match(pad)
+  a = piked.match(s).to_a
+  p [src, s, a, a == Regexp.new(whole).match(s).to_a]
+end

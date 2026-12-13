@@ -1872,10 +1872,22 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     int kmi = call_target(c, id, ks[i], name, 0, NULL);
     if (g_plan_check) ucall_observe(c, id, kmi, ks[i], 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
+    /* The receiver and explicit arguments are shared. Binding defaults
+       belongs inside the selected arm, after the visibility check. */
+    Buf pre = {0};
+    CgPre saved_pre = cg_pre_enter(&pre, 0);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
     emit_args_filled(c, kmi, args, ", ", &cb);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
+    cg_pre_leave(saved_pre);
+    if (pre.len) {
+      Buf scoped = {0};
+      buf_printf(&scoped, "({ %s%s; })", pre.p, cb.p);
+      free(cb.p);
+      cb = scoped;
+    }
+    free(pre.p);
     Buf vb; memset(&vb, 0, sizeof vb);
     int vis = plain ? io_reopen_call_vis(c, id, ks[i], name, 1, caller) : SP_VIS_PUBLIC;
     if (vis != SP_VIS_PUBLIC)

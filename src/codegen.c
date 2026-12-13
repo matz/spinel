@@ -27285,6 +27285,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         if (!class_is_exc_subclass(c, i)) continue;
         const ClassInfo *xi = &c->classes[i];
         int has_cmp = xi->cmp_inc_at || xi->cmp_prepended, has_enum = xi->enum_inc_at || xi->enum_prepended;
+        /* (and through a module the class includes: `module MyC; include Comparable; end`) */
+        for (int mi = 0; mi < c->nclasses; mi++) {
+          if (mi == i || !comp_class_is_module(c, &c->classes[mi]) || !class_isa_user(c, i, mi)) continue;
+          has_cmp |= c->classes[mi].cmp_inc_at || c->classes[mi].cmp_prepended;
+          has_enum |= c->classes[mi].enum_inc_at || c->classes[mi].enum_prepended;
+        }
         if (xi->nincluded_mods == 0 && xi->nprepended_mods == 0 && xi->nincluded_mod_names == 0 && !has_cmp && !has_enum) continue;
         const char *cn0 = class_ruby_name(c, i);
         if (!cn0) cn0 = c->classes[i].name;

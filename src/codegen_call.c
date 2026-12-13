@@ -14805,7 +14805,10 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       /* a user exception subclass keeps Exception#==, which is class plus
          message, not Object#== identity; its struct's leading members mirror
          sp_Exception so the base helper reads it (#3743) */
-      if (class_is_exc_subclass(c, ty_object_class(rt)) &&
+      int ek = ty_object_class(rt);
+      /* (unless it includes Comparable and defines <=>, whose == comes before Exception's) */
+      int cmp_eq = class_is_comparable(c, ek) && cplan_has_method(c, id, ek, "<=>", CT_METHODS);
+      if (class_is_exc_subclass(c, ty_object_class(rt)) && !cmp_eq &&
           class_is_exc_subclass(c, ty_object_class(a0))) {
         buf_printf(b, "(%ssp_exc_eq((sp_Exception *)(", eq ? "" : "!");
         emit_expr(c, recv, b);

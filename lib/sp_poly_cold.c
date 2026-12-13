@@ -17957,10 +17957,12 @@ sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
 sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
   return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
 }
+/* (the forward scan reads the length again after each ==, which may grow
+   or shrink the array, as CRuby's rb_ary_index does) */
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
   if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
-  else     { for (sp_int i = 0; i < n; i++)      if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
+  else     { for (sp_int i = 0; i < sp_poly_arr_len(a); i++) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
   return sp_oint_nil();
 }
 sp_bool sp_PolyArray_include_eql(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("include?"); for (sp_int i = 0; i < a->len; i++) if (sp_poly_eql(a->data[i], v)) return TRUE; return FALSE; }

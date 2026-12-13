@@ -40,3 +40,33 @@ p ["a", "b"].count(Coin.new("a"))
 h = { 1 => 2, 3 => 4 }
 p h.value?(Coin.new(4)), h.value?(Coin.new(5)), h.has_value?(Pat.new)
 p({ "a" => "b" }.value?(Coin.new("b")))
+
+# the quantifiers stop once their answer is decided: a later === never runs
+class Stop
+  def initialize(hit) = @hit = hit
+  def ===(x) = x == 1 ? @hit : raise("reached")
+end
+p [1, 2].any?(Stop.new(true)), [1, 2].none?(Stop.new(true)), [1, 2].all?(Stop.new(false))
+class Two
+  def ===(x) = x < 3 ? true : raise("reached")
+end
+p [1, 2, 3].one?(Two.new)
+
+# all? counts misses, so an === that empties the array answers true
+class Empties
+  def initialize(a) = @a = a
+  def ===(x) = (@a.clear; true)
+end
+ea = [1, 2, 3]
+p ea.all?(Empties.new(ea))
+
+# index reads the length again after each ==
+class Grows
+  def initialize(a) = @a = a
+  def ==(o) = (@a << 2 if o == 1 && @a.size == 1; o == 2)
+end
+ga = [1]
+p ga.index(Grows.new(ga)), ga
+
+# a literal nil pattern on arrays that never held nil: all? misses
+p [1, 2].all?(nil), [1.5].all?(nil), [1, 2].none?(nil)

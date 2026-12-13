@@ -720,6 +720,18 @@ static int obj_may_answer(Compiler *c, int cid, const char *name) {
   }
   return name_is_literal(c, name);
 }
+/* An object String#== asks nothing: nothing can answer #to_str for it,
+   nor method_missing or respond_to_missing? in its place, so a String
+   is never == to it (it hands the compare to the object's == otherwise). */
+static int obj_no_to_str(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  static const char *const answers[] = { "to_str", "method_missing", "respond_to_missing?", NULL };
+  for (int i = 0; answers[i]; i++)
+    if (obj_may_answer(c, cid, answers[i])) return 0;
+  return 1;
+}
 /* An object no Array conversion takes: nothing can answer #to_ary for it,
    nor method_missing or respond_to_missing? in its place. */
 static int obj_to_ary_misfit(Compiler *c, TyKind t) {
@@ -2492,20 +2504,34 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
       snprintf(idx, sizeof idx, "_t%d", ti);
       snprintf(arr, sizeof arr, "_t%d", ta);
       /* a literal nil is only there where the array ever held one */
-      if (cat == TY_NIL && elem_nil_sentinel(c, recv, rt))
-        buf_printf(b, " if (sp_%sArray_may_nil(_t%d))", k, ta);
+      int nil_guard = cat == TY_NIL && elem_nil_sentinel(c, recv, rt);
+      if (nil_guard) buf_printf(b, " if (sp_%sArray_may_nil(_t%d)) {", k, ta);
       buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++)", ti, ti, k, ta, ti);
       if (sp_streq(name, "count")) {
         buf_puts(b, " if (sp_poly_rb_equal(");
         emit_elem_boxed_text(c, recv, rt, arr, idx, b);
         buf_printf(b, ", _t%d)) _t%d++;", tv, tc);
+        if (nil_guard) buf_puts(b, " }");
       }
       else {
         /* the quantifiers ask `pattern === element`: a boxed Class, Range
-           or Regexp matches by kind, by cover, by match (count asks ==) */
-        buf_printf(b, " if (sp_poly_case_eq(_t%d, ", tv);
+           or Regexp matches by kind, by cover, by match (count asks ==).
+           Each stops where CRuby's does, once its answer is decided, as a
+           program's === may raise or count its calls: any? and none? at
+           the first match, one? at the second, all? at the first miss
+           (counted as misses, so an === that empties the array still
+           answers true) */
+        int all = sp_streq(name, "all?"), one = sp_streq(name, "one?");
+        buf_printf(b, " if (%ssp_poly_case_eq(_t%d, ", all ? "!" : "", tv);
         emit_elem_boxed_text(c, recv, rt, arr, idx, b);
-        buf_printf(b, ")) _t%d++;", tc);
+        if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
+        else     buf_printf(b, ")) { _t%d++; break; }", tc);
+        /* (an array that never held nil: nil === matches none of its
+           elements, so all? misses on any element) */
+        if (nil_guard) buf_puts(b, " }");
+        if (nil_guard && all) buf_printf(b, " else _t%d = sp_%sArray_length(_t%d) > 0;", tc, k, ta);
+        buf_printf(b, " _t%d %s; })", tc, all || sp_streq(name, "none?") ? "== 0" : one ? "== 1" : "> 0");
+        { *out = 1; return 1; }
       }
     }
     else if (cscalar)
@@ -3376,8 +3402,10 @@ else {
        One with #to_str, or where the program redefines the element's own
        ==, is refused. */
     int dobj = value_obj_compares(c, argv[0]);
+    /* (String#== asks only whether the object has a #to_str, whatever its
+       parameters or answer, before handing the compare to its ==) */
     int dstr_miss = dobj && rt == TY_STR_ARRAY && !program_defines_elem_eq(c, id, rt) &&
-                    !prog_has_conv_method(c, argv[0], "to_str", TY_STRING);
+                    obj_no_to_str(c, repr_as_ty(c, argv[0]));
     int dobj_refused = dobj && !dstr_miss && (!ty_is_num_array(rt) || program_defines_elem_eq(c, id, rt));
     int dnil = elem_nil_sentinel(c, recv, rt);
     int df_never = rt == TY_FLOAT_ARRAY && !df_boxed && !ty_is_int_or_float(a0) &&

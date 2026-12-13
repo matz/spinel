@@ -35851,6 +35851,26 @@ static int ivar_target_nullable(Compiler *c, int t) {
   }
   return changed;
 }
+/* A subclass shares its parent's ivars, so a nil the methods of one class
+   leave in a slot is read by the methods of the other: a slot marked in
+   either is marked in both. One generation per call; the fixpoint carries
+   it on. 1 when a slot changed. */
+static int ivar_nullable_across_parents(Compiler *c) {
+  int changed = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (ci->parent < 0 || ci->parent >= c->nclasses) continue;
+    ClassInfo *pci = &c->classes[ci->parent];
+    for (int piv = 0; piv < pci->nivars; piv++) {
+      if (!pci->ivars[piv] || !ty_is_int_or_float(pci->ivar_types[piv])) continue;
+      int iv = comp_ivar_index(ci, pci->ivars[piv]);
+      if (iv < 0) continue;
+      if (pci->ivar_nullable_int[piv]) changed |= ivar_slot_mark_nullable(ci, iv);
+      else if (ci->ivar_nullable_int[iv]) changed |= ivar_slot_mark_nullable(pci, piv);
+    }
+  }
+  return changed;
+}
 
 /* Propagate nilable-scalar marks through ivar writes, setters, and Struct/Data paths. */
 static int mark_nullable_ivar_struct_round(Compiler *c) {
@@ -36218,6 +36238,7 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
     }
   }
+  changed |= ivar_nullable_across_parents(c);
   return changed;
 }
 

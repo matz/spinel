@@ -8386,8 +8386,10 @@ else {
               else if (skt == TY_SYMBOL) buf_printf(b, " sp_sym _t%d = (sp_sym)sp_poly_to_i(%s);", tsk, el);
               else if (skt == TY_INT) buf_printf(b, " sp_int _t%d = sp_poly_to_i(%s);", tsk, el);
               else buf_printf(b, " const char *_t%d = %ssp_poly_to_s(%s)%s;", tsk, env_key_open(nt, argv[i]), el, env_key_close(nt, argv[i]));
-              buf_printf(b, " if (sp_%sHash_has_key(_t%d, _t%d)) ", hn, th, tsk);
-              emit_hash_entry_copy(rt, svn, tr, th, tsk, b); buf_puts(b, " }");
+              /* one probe copies the matched entry (its stored key with
+                 its value): has_key + get would probe a mutable String
+                 key twice, and it can move between the two */
+              buf_printf(b, " sp_%sHash_slice_into(_t%d, _t%d, _t%d); }", hn, tr, th, tsk);
             }
             continue;
           }
@@ -8405,8 +8407,7 @@ else {
           else {
             buf_printf(b, " { const char *_t%d = ", tk); emit_hash_key(c, argv[i], skt, b);
           }
-          buf_printf(b, "; if (sp_%sHash_has_key(_t%d, _t%d)) ", hn, th, tk);
-          emit_hash_entry_copy(rt, svn, tr, th, tk, b); buf_puts(b, " }");
+          buf_printf(b, "; sp_%sHash_slice_into(_t%d, _t%d, _t%d); }", hn, tr, th, tk);
         }
         buf_printf(b, " _t%d; })", tr);
         return 1;

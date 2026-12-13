@@ -2762,6 +2762,10 @@ sp_RbVal sp_poly_hash_slice(sp_RbVal v, int n, sp_RbVal *keys)
         }
         continue;
       }
+      if (rk.tag == SP_TAG_OBJ && rk.cls_id == SP_BUILTIN_STRBUF && rk.v.p &&
+          !((sp_gc_hdr *)((char *)rk.v.p - sizeof(sp_gc_hdr)))->scan &&
+          !sp_str_is_frozen_val(sp_String_cstr((sp_String *)rk.v.p)))
+        rk = sp_box_str_new(sp_hash_key_from_str(sp_String_cstr((sp_String *)rk.v.p)));
       sp_int hs = sp_hash_slot(sp_rbval_hash_key(rk));
       sp_int si = sp_pph_find_slot_prehashed(src, rk, hs);
       if (si < 0) continue;
@@ -2794,11 +2798,6 @@ sp_RbVal sp_poly_hash_slice(sp_RbVal v, int n, sp_RbVal *keys)
         sp_gc_wb(h);
         h->vals[idx] = val;
       } else {
-        if (rk.tag == SP_TAG_OBJ && rk.cls_id == SP_BUILTIN_STRBUF && rk.v.p) {
-          sp_String *rs = (sp_String *)rk.v.p;
-          if (!((sp_gc_hdr *)((char *)rs - sizeof(sp_gc_hdr)))->scan && !sp_String_is_frozen(rs))
-            rk = sp_box_str_new(sp_hash_key_str(sp_String_cstr(rs)));
-        }
         sp_gc_wb(h);
         h->keys[idx] = rk;
         h->vals[idx] = val;
@@ -8629,10 +8628,44 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
           rh->len * 2 < rh->cap && idx < rh->cap && !rh->occ[idx] &&
           (!eql_ran || !sp_rbval_key_may_callback(k))) {
         sp_RbVal sk = k;
+        int copied = 0;
         if (!rh->ident) {
           const char *bytes = sp_rbval_string_bytes(sk);
-          if (bytes && !((sp_gc_hdr *)((char *)sk.v.p - sizeof(sp_gc_hdr)))->scan)
+          if (bytes && !((sp_gc_hdr *)((char *)sk.v.p - sizeof(sp_gc_hdr)))->scan) {
             sk = sp_box_str_new(sp_hash_key_str(bytes));
+            copied = 1;
+          }
+        }
+        if (copied) {
+          /* a copy made under a concurrent write may hash off the probed
+             bucket: probe again with the copy's own slot hash */
+          sp_int hs2 = sp_hash_slot(sp_pph_hash_key(rh, sk));
+          if (hs2 == hs && rh->ident == ident_before && rh->cap == cap_before &&
+              rh->len == len_before && idx < rh->cap && !rh->occ[idx]) {
+            /* the probe compared pre-copy bytes: re-walk the chain */
+            sp_int idx2 = (sp_int)(hs & rh->mask);
+            int hit2 = 0;
+            while (rh->occ[idx2]) {
+              if (rh->hs[idx2] == hs && sp_pph_eql_key(rh, rh->keys[idx2], sk)) { hit2 = 1; break; }
+              idx2 = (idx2 + 1) & rh->mask;
+            }
+            if (hit2) {
+              sp_gc_wb(rh);
+              rh->vals[idx2] = v;
+              continue;
+            }
+            sp_hash_iter_check_add(rh);
+            sp_gc_wb(rh);
+            rh->keys[idx2] = sk;
+            rh->vals[idx2] = v;
+            rh->hs[idx2] = hs;
+            rh->occ[idx2] = TRUE;
+            rh->order[rh->len++] = idx2;
+            rh->mod_gen++;
+            continue;
+          }
+          sp_PolyPolyHash_set_hashed(rh, sk, v, hs2);
+          continue;
         }
         if (rh->ident == ident_before && rh->cap == cap_before && rh->len == len_before &&
             idx < rh->cap && !rh->occ[idx]) {
@@ -8713,6 +8746,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   if (!run || !run->gen) r = sp_enum_walk_result(run);
   return r;
 }
+#define SP_GSUB_WALK_SNAP 615
 sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   SP_GC_ROOT(e); SP_GC_ROOT(blk);
   sp_RbVal pat = e->sub_pat, recv = e->source;
@@ -8724,6 +8758,20 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   if (!re && !sp_rbval_is_string(pat)) sp_scan_bad_pattern(pat);
   const char *cur = sp_poly_to_s(recv);
   sp_int len = (sp_int)sp_str_byte_len(cur);
+  /* the receiver's write token: a block that writes the receiver raises,
+     as CRuby's gsub does (past the snapshot size: a 0xfd payload's write
+     generation, a 0xfe payload's hash word, as the walk) */
+  int live = sp_rbval_is_string(recv);
+  uint32_t gen0 = 0; uint64_t hv0 = 0; int tok = 0;
+  if (live) {
+    unsigned char m = ((const unsigned char *)cur)[-1];
+    if (m == 0xfd && len > SP_GSUB_WALK_SNAP) { gen0 = sp_str_fd_gen(((sp_str_hdr *)(cur - 1)) - 1); tok = 1; }
+    else if (m == 0xfe && len > SP_GSUB_WALK_SNAP) {
+      sp_str_hdr *hd = ((sp_str_hdr *)(cur - 1)) - 1;
+      if (!sp_str_hash_word_load(hd)) { uint64_t hh = sp_str_hash(cur); sp_str_hash_word_store(hd, hh ? hh : 1); }
+      hv0 = sp_str_hash_word_load(hd); tok = 2;
+    }
+  }
   /* a copy: the block may change the receiver while the walk reads it */
   const char *s = sp_str_substr(cur, 0, len); SP_GC_ROOT_STR(s);
   const char *ps = re ? NULL : sp_poly_to_s(pat); SP_GC_ROOT_STR(ps);
@@ -8750,6 +8798,18 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
     sp_String_append_n(out, s + pos, (size_t)(st - pos));
     sp_RbVal r = sp_penum_call1(blk, sp_box_str_new(sp_str_substr(s, st, en - st)));
     sp_String_append_bin(out, sp_poly_to_s(r));
+    if (live) {
+      const char *cur2 = sp_poly_to_s(recv);
+      if ((sp_int)sp_str_byte_len(cur2) != len || (cur2 != cur && len > SP_GSUB_WALK_SNAP))
+        sp_raise_cls("RuntimeError", "string modified");
+      if (tok == 1) {
+        if (((const unsigned char *)cur2)[-1] != 0xfd ||
+            sp_str_fd_gen(((sp_str_hdr *)(cur2 - 1)) - 1) != gen0)
+          sp_raise_cls("RuntimeError", "string modified");
+      } else if (tok == 2 &&
+                 sp_str_hash_word_load(((sp_str_hdr *)(cur2 - 1)) - 1) != hv0)
+        sp_raise_cls("RuntimeError", "string modified");
+    }
     if (en == st) { if (st < len) sp_String_append_n(out, s + st, 1); pos = en + 1; }
     else pos = en;
   }
@@ -8765,7 +8825,6 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
    The match registers take a copy of the subject. For a subject of up to SP_GSUB_WALK_SNAP bytes each match
    copies it, so `$~` has the bytes of its own search, as in CRuby, which embeds a String of up to 615 bytes. A longer
    subject is copied once, before the walk, so its matches do not copy it. */
-#define SP_GSUB_WALK_SNAP 615
 void sp_enum_gsub_walk_init(sp_GsubWalk *w, sp_Enumerator *e) {
   memset(w, 0, sizeof *w);
   w->pat = sp_box_nil();
@@ -8793,10 +8852,11 @@ static const char *sp_enum_gsub_walk_text(sp_GsubWalk *w) {
   return w->live ? sp_poly_to_s(w->e->source) : w->s;
 }
 /* The header of a subject past SP_GSUB_WALK_SNAP bytes that a block can write in place, or NULL. CRuby raises
-   for a write of such a subject, whose bytes it shares with the match. The header's hash word is 0 after a
-   write of the bytes (sp_fd_publish, the setbyte functions), so sp_enum_gsub_walk_next sets it to the hash
-   before a block call and keeps the word, and sp_enum_gsub_walk_put compares it after: a walk of the same
-   receiver inside the block sets the word again, to the hash of the bytes as written. */
+   for a write of such a subject, whose bytes it shares with the match. A 0xfd subject's write generation
+   (sp_str_fd_gen) moves on every write of its bytes or encoding tag, so sp_enum_gsub_walk_next keeps it
+   before a block call and sp_enum_gsub_walk_put compares it after; a hash lookup in the block no longer
+   hides a write by repopulating the header hash. A 0xfe subject keeps the older token, its hash word,
+   which a write zeroes (sp_str_setbyte_cow) and a nested walk sets again to the hash of the bytes as written. */
 static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
   if (!w->live || w->len <= SP_GSUB_WALK_SNAP) return NULL;
   unsigned char m = ((const unsigned char *)cur)[-1];
@@ -8847,8 +8907,11 @@ int sp_enum_gsub_walk_next(sp_GsubWalk *w, sp_PolyArray *items) {
   s = sp_enum_gsub_walk_text(w);
   w->matched = 1; w->st = st; w->en = en;
   sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, s);
-  if (hd && !hd->hash) { uint64_t h = sp_str_hash(s); hd->hash = h ? h : 1; }
-  if (hd) w->hv = hd->hash;
+  if (hd && ((const unsigned char *)s)[-1] == 0xfd) { w->hv = sp_str_fd_gen(hd); w->hv_gen = 1; }
+  else if (hd) {
+    if (!sp_str_hash_word_load(hd)) { uint64_t h = sp_str_hash(s); sp_str_hash_word_store(hd, h ? h : 1); }
+    w->hv = sp_str_hash_word_load(hd); w->hv_gen = 0;
+  }
   sp_enum_gsub_walk_sub(w, s, w->pos, st - w->pos);
   sp_PolyArray_push(items, w->re ? sp_box_str_new(sp_str_substr(s, st, en - st)) : w->pat);
   return 1;
@@ -8867,7 +8930,9 @@ void sp_enum_gsub_walk_put(sp_GsubWalk *w, sp_RbVal v) {
       sp_raise_cls("RuntimeError", "string modified");
     w->ob = cur;
     sp_str_hdr *hd = sp_enum_gsub_walk_hdr(w, cur);
-    if (hd && hd->hash != w->hv) sp_raise_cls("RuntimeError", "string modified");
+    if (hd && w->hv_gen && ((const unsigned char *)cur)[-1] == 0xfd) {
+      if (sp_str_fd_gen(hd) != w->hv) sp_raise_cls("RuntimeError", "string modified");
+    } else if (hd && sp_str_hash_word_load(hd) != w->hv) sp_raise_cls("RuntimeError", "string modified");
   }
   /* (an empty match steps over one character, one byte of a binary String, as CRuby's does) */
   if (w->en == w->st) {
@@ -11647,7 +11712,7 @@ sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v) {
   if (SP_LIKELY(((const unsigned char *)d)[-1] == 0xfd && j >= 0 && j < n)) {
     sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(d);
     if (!((h->size & SP_STR_SIZE_ASCII7) && (unsigned char)v < 0x80)) sp_str_lcache_drop(d);
-    h->hash = 0;
+    sp_str_hash_word_store(h, 0); sp_str_fd_gen_bump(h);
     d[j] = (char)(v & 0xff);
     return v;
   }
@@ -14778,22 +14843,42 @@ static void sp_PolyPolyHash_set_hashed(sp_PolyPolyHash *h, sp_RbVal k, sp_RbVal 
   sp_gc_wb(h);
   SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
   if (h->len * 2 >= h->cap) sp_PolyPolyHash_grow(h);
-  sp_int idx = hs & h->mask;
-  while (h->occ[idx]) {
-    if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
-      h->vals[idx] = v;
-      return;
+  sp_int idx;
+  for (;;) {
+    idx = hs & h->mask;
+    while (h->occ[idx]) {
+      if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        h->vals[idx] = v;
+        return;
+      }
+      idx = (idx + 1) & h->mask;
     }
-    idx = (idx + 1) & h->mask;
-  }
-  sp_hash_iter_check_add(h);
-  /* An identity Hash stores the very value whose identity it hashed.
-     An ordinary Hash stores a frozen copy of a mutable String key; an
-     instance of a String subclass (a String with a scan of its class's
-     own) is stored as it is, as CRuby copies only a String's own. */
-  if (!h->ident) {
-    const char *bytes = sp_rbval_string_bytes(k);
-    if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) k = sp_box_str_new(sp_hash_key_str(bytes));
+    sp_hash_iter_check_add(h);
+    /* An identity Hash stores the very value whose identity it hashed.
+       An ordinary Hash stores a frozen copy of a mutable String key; an
+       instance of a String subclass (a String with a scan of its class's
+       own) is stored as it is, as CRuby copies only a String's own. */
+    int copied = 0;
+    if (!h->ident) {
+      const char *bytes = sp_rbval_string_bytes(k);
+      if (bytes && !((sp_gc_hdr *)((char *)k.v.p - sizeof(sp_gc_hdr)))->scan) { k = sp_box_str_new(sp_hash_key_str(bytes)); copied = 1; }
+    }
+    if (!copied) break;
+    /* a mutation that raced the copy moved its hash off the probed
+       bucket: probe again with the copy's own hash. The probe above
+       compared the pre-copy bytes, so a copy under the same slot hash
+       re-walks the chain before it is stored. */
+    sp_int hs2 = sp_hash_slot(sp_pph_hash_key(h, k));
+    if (hs2 != hs) { hs = hs2; continue; }
+    idx = hs & h->mask;
+    while (h->occ[idx]) {
+      if (h->hs[idx] == hs && sp_pph_eql_key(h, h->keys[idx], k)) {
+        h->vals[idx] = v;
+        return;
+      }
+      idx = (idx + 1) & h->mask;
+    }
+    break;
   }
   sp_gc_wb(h);
   h->keys[idx] = k;
@@ -19075,22 +19160,40 @@ void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
     return;
   }
   if (h->len * 2 >= h->cap) sp_StrPolyHash_grow(h);
-  sp_int idx = (sp_int)(sp_str_hash(k) & h->mask);
-  while (h->keys[idx]) {
-    if (sp_str_probe_eq(h->keys[idx], k)) {
-      h->vals[idx] = v;
-      return;
+  sp_int idx;
+  for (;;) {
+    sp_bool kf = sp_str_slice_arg_frozen(k);
+    uint64_t hv = sp_str_hash(k);
+    idx = (sp_int)(hv & h->mask);
+    while (h->keys[idx]) {
+      if (sp_str_probe_eq(h->keys[idx], k)) {
+        h->vals[idx] = v;
+        return;
+      }
+      idx = (idx + 1) & h->mask;
     }
-    idx = (idx + 1) & h->mask;
-  }
-  sp_hash_iter_check_add(h);
-  if (!sp_str_is_frozen_val(k)) {
+    sp_hash_iter_check_add(h);
+    if (kf) break;
     SP_GC_ROOT(h);
     SP_GC_ROOT_STR(k);
     SP_GC_ROOT_RBVAL(v);
-    k = sp_hash_key_from_bytes(k, sp_str_byte_len(k), sp_str_is_binary(k));
+    k = sp_hash_key_from_str(k);
     /* Allocating the frozen copy can collect and clear the remembered set. */
     sp_gc_wb((void *)h);
+    /* a mutation that raced the copy moved its hash off the probed
+       bucket: probe again with the copy's own hash. The probe above
+       compared the pre-copy bytes, so a copy under the same hash
+       re-walks the chain before it is stored. */
+    if (sp_str_hash(k) != hv) continue;
+    idx = (sp_int)(hv & h->mask);
+    while (h->keys[idx]) {
+      if (sp_str_probe_eq(h->keys[idx], k)) {
+        h->vals[idx] = v;
+        return;
+      }
+      idx = (idx + 1) & h->mask;
+    }
+    break;
   }
   h->keys[idx] = k;
   h->vals[idx] = v;

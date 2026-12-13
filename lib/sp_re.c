@@ -1091,8 +1091,8 @@ sp_StrArray *sp_re_scan(mrb_regexp_pattern *pat, const char *str) {
 }
 /* Record a scan-with-block match into $~ while reusing the already-kept
    GC-rooted snapshot in sp_re_last_str whenever the mutable String handle `h`
-   was not mutated in place (same payload pointer, encoding, and header hash
-   word, which sp_fd_publish / setbyte zero on any write) and $~ was not
+   was not mutated in place (same payload pointer, encoding, and 0xfd write
+   generation, which every payload write bumps) and $~ was not
    overwritten by the block (verified by monotonic sp_re_last_gen). */
 static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
                                     sp_String *h, const char *str,
@@ -1103,14 +1103,10 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
   if (hd) {
     if (it->kept_gen != 0 && sp_re_last_gen == it->kept_gen && sp_re_last_str &&
         str == it->data && (int)h->binary == it->kept_bin &&
-        hd->hash != 0 && hd->hash == it->hv) {
+        sp_str_fd_gen(hd) == it->hv) {
       snap = sp_re_last_str;
     } else {
-      if (!hd->hash) {
-        uint64_t hv = sp_str_hash(str);
-        hd->hash = hv ? hv : 1;
-      }
-      it->hv = hd->hash;
+      it->hv = sp_str_fd_gen(hd);
       it->kept_bin = (int)h->binary;
     }
   }

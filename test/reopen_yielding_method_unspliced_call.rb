@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # A yielding method of an Object or Array reopening, called with no block
 # on false, on an object of a program class, or through a send's arm on an
 # Array subclass's object, runs the method.

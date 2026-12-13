@@ -778,17 +778,18 @@ def section_select(checks, root, _prefix, _sources)
   checks << ["select: the binary gives that output with the stress of the collector",
              st.success? && out == want_names && err.empty?, out + err]
   # each assignment of a constant has the call that gives the constant
-  # to the interpreter, on its line; one under an `if` stays as it is
+  # to the interpreter, on its line; one under an `if` and one with a
+  # path stay as they are
   named = File.join(dir, "named")
-  given = { "bin/names.rb" => ['TOTALS = [:start, 0]; ::Fluxpinel.constant(Object, "TOTALS", TOTALS)',
-                               'RATE = 1.5; ::Fluxpinel.constant(Object, "RATE", RATE)',
+  given = { "bin/names.rb" => ['TOTALS = [:start, 0]; ::Fluxpinel.constant(::Object, "TOTALS", TOTALS)',
+                               'RATE = 1.5; ::Fluxpinel.constant(::Object, "RATE", RATE)',
                                "UNSEEN = 1 if ARGV"],
             "lib/limits.rb" => ['  MAX = 3; ::Fluxpinel.constant(self, "MAX", MAX)',
                                 '  NAMES = %w[a b]; ::Fluxpinel.constant(self, "NAMES", NAMES)',
                                 '  NONE = nil; ::Fluxpinel.constant(self, "NONE", NONE)',
                                 '    SIZE ||= 2; ::Fluxpinel.constant(self, "SIZE", SIZE)',
                                 '  FIRST = Box.new(7); ::Fluxpinel.constant(self, "FIRST", FIRST)',
-                                'Limits::LATE = "late"; ::Fluxpinel.constant(Limits, "LATE", Limits::LATE)'] }
+                                'Limits::LATE = "late"'] }
   texts = given.keys.map { |f| File.read(File.join(named, f)) }
   checks << ["select: each assignment of a constant gives the constant to the interpreter",
              given.values.zip(texts).all? { |lines, text| (lines - text.lines(chomp: true)).empty? } &&
@@ -796,10 +797,12 @@ def section_select(checks, root, _prefix, _sources)
   out, err, st = Open3.capture3("ruby", "-r", File.join(kernel, "fluxpinel_cruby.rb"), "-I", kernel, "bin/names.rb", chdir: named)
   checks << ["select: the files with those calls give the output of CRuby under CRuby", st.success? && out == want_names, out + err]
   # a method of the top level that names a global variable is not one of
-  # the interpreter: the list of the binary tells it
+  # the interpreter: the list of the binary tells it. `again` has two
+  # defs, and the first one, which names no global, is not in the list.
   out, = Open3.capture2(ENV_OF_RUN.merge("FLUXPINEL_FILLS" => "1"), File.join(dir, "names"), chdir: dir)
+  rows = [%w[i Object note 13], %w[i Object scaled 15], %w[g Object calls 22], %w[g Object again 31], %w[g Object separator 35]]
   checks << ["select: the interpreter does not define a method of the top level that names a global variable",
-             out.lines.map { |l| l.split("\t").values_at(0, 2, 3) } == [%w[i Object note], %w[i Object scaled], %w[g Object calls]], out]
+             out.lines.map { |l| l.chomp.split("\t").values_at(0, 2, 3, 5) } == rows, out]
 end
 
 # The sections in threads, and their checks in the order of the list.

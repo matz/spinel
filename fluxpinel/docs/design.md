@@ -1278,7 +1278,10 @@ such method from the source, and runs it on the native object.
     Fill mode thus leaves a method that names one, and a call of it in
     the interpreter raises `NoMethodError`.
   - A read of a special global that has its value from the runtime
-    (section 3.3.4), such as `$stdout`, is no such name.
+    (section 3.3.4), such as `$stdout`, is no such name. `$/` is not
+    one of them: the interpreter answers its default value.
+  - A later `def` of a name takes the place of an earlier one. When fill
+    mode leaves the later one, the copy of the earlier one goes too.
   - The list has a method that fill mode leaves, with a note.
 - **The files at run time.** The fill reads the source files, so they
   must be there when the binary runs. A file that is not there is left
@@ -1492,17 +1495,21 @@ spinel refuses. spinel compiles the rest of the program. With no
   variable, and no table of the kernel names it. The first round with a
   rewrite thus adds a statement after each assignment of a constant
   (`consts.rb`). `LIMIT = 10` becomes
-  `LIMIT = 10; ::Fluxpinel.constant(Object, "LIMIT", LIMIT)`.
+  `LIMIT = 10; ::Fluxpinel.constant(::Object, "LIMIT", LIMIT)`.
   - The call gives the constant to the interpreter (section 3.6.5).
     spinel boxes the value as it knows the constant, so nil stays nil.
     The constant keeps its type in native code.
   - An object is the same object on the two sides.
-  - The statement follows `NAME = value`, `NAME ||= value` and
-    `Mod::NAME = value`, at the top level or in the body of a class or
-    of a module. In a body, the module of the call is `self`.
+  - The statement follows `NAME = value` and `NAME ||= value`, at the
+    top level or in the body of a class or of a module. In a body, the
+    module of the call is `self`.
   - Any other assignment stays as it is, such as one under an `if`. The
     interpreter does not see such a constant, and a read of it there
     raises `NameError`.
+  - `Mod::NAME = value` stays as it is too. A statement for it would run
+    the text of `Mod` again, which can be a call. It would also read
+    `Mod::NAME` from outside of the module, and that read raises
+    `NameError` for a private constant.
   - The build does not read the C variable. The name of the variable
     depends on the other constants of the program. Its type does not
     tell nil: the variable of `NONE = nil` is an `sp_int` of 0.

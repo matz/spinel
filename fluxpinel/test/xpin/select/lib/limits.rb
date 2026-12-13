@@ -1,5 +1,6 @@
-# Constants of a file that is not the main file: of a module, of a class
-# in the module, and of a path. The interpreter reads each one.
+# Constants of a file that is not the main file: of a module and of a
+# class in the module. The interpreter reads each one. It does not see
+# the constant of the last line, which has a path.
 module Limits
   MAX = 3
   NAMES = %w[a b]

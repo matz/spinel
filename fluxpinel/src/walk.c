@@ -2198,7 +2198,7 @@ static __attribute__((unused)) int fx_fill_keywords(const pm_def_node_t *d) {
    instance variable of main, or a global variable. A read of a global
    that the walker takes from the runtime ($stdout, $0) is no such node. */
 static bool fx_fill_state_visit(const pm_node_t *n, void *data) {
-  static const char *const shared[] = { "$stdout", "$stderr", "$stdin", "$/", "$?", "$$", "$0", "$PROGRAM_NAME",
+  static const char *const shared[] = { "$stdout", "$stderr", "$stdin", "$?", "$$", "$0", "$PROGRAM_NAME",
                                         "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"" };
   switch (PM_NODE_TYPE(n)) {
   case PM_GLOBAL_VARIABLE_READ_NODE: {
@@ -2236,6 +2236,18 @@ static int fx_fill_wants_top(const pm_def_node_t *d) {
   int state = 0;
   if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_fill_state_visit, &state);
   if (d->body) pm_visit_node(d->body, fx_fill_state_visit, &state);
+  if (state) {
+    /* An earlier def of the name is not the method of the kernel any
+       more: its copy goes, and so does its row of the list. */
+    const char *name = sp_sym_to_s(fx_sym(d->name));
+    for (int i = 0; i < fx_nfills; i++) {
+      if (fx_fills[i].kind != 'i' || fx_fills[i].cls != L.object->name || strcmp(fx_fills[i].name, name)) continue;
+      fx_remove_method(L.object, 0, fx_sym(d->name));
+      for (int j = i; j + 1 < fx_nfills; j++) fx_fills[j] = fx_fills[j + 1];
+      fx_nfills--;
+      break;
+    }
+  }
   fx_fill_note(L.object, d, state ? 'g' : 'i');
   return !state;
 }

@@ -24,3 +24,12 @@ def calls = $calls += 1
 p load(File.join(__dir__, "../plugins/names.rb"))
 p TOTALS
 p calls
+
+# Two defs of one name. The second one is the method of the program, and
+# it names a global variable: the interpreter keeps no copy of the first.
+def again = 1
+def again = $calls
+
+# `$/` is a variable of the program too: the interpreter answers its
+# default value, and not the value that the program gave it.
+def separator = $/

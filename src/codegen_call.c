@@ -1745,21 +1745,19 @@ void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
    slot or does not emit. */
 static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o) {
   if (g_n_argov + 1 > MAX_ARG_OVERRIDE) return NULL;
-  /* this may run inside another call's re-emission (an argument's call) */
-  int sv_skip = g_io_skip_reopen, sv_skip_node = g_io_skip_node;
-  g_io_skip_reopen = 1; g_io_skip_node = id;
+  int mark = io_builtin_view_open(c, id);
   TyKind bt = an_read_builtin_arm(c, id, 0);
   Repr cr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   int ct_h = cr.kind != RK_BOXED && nh;
   TyKind ct = ct_h ? TY_STRING : cr.as_ty;
   if (bt == TY_UNKNOWN || (bt != ct && cr.kind != RK_BOXED)) {
-    g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
+    view_unwind(mark);
     return NULL;
   }
-  int slot = view_bind(recv, "_r%d", tv);
-  int vw = view_push(c, id, bt);
-  int vnh = nh ? view_push_native_handle(-1) : -1;
+  view_bind(recv, "_r%d", tv);
+  view_push(c, id, bt);
+  if (nh) view_push_native_handle(-1);
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   Buf *pb = sp_xcalloc(1, sizeof *pb), *sv_gpre = g_pre;
   int sv_probe = g_unsup_probe;
@@ -1772,10 +1770,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   emit_state_release(c, sv_state, !ok);
   memcpy(g_unsup_recover, sv_jb, sizeof(jmp_buf));
   g_unsup_probe = sv_probe; g_pre = sv_gpre;
-  if (vnh >= 0) view_pop(c, vnh);
-  view_pop(c, vw);
-  view_unbind(slot);
-  g_io_skip_reopen = sv_skip; g_io_skip_node = sv_skip_node;
+  view_unwind(mark);
   /* a statement the emission hoisted runs inside the arm, unless it roots
      a temp: that root would outlive the arm's scope */
   int pre = pb->p && pb->len;

@@ -555,14 +555,12 @@ TyKind an_builtin_answer(Compiler *c, int id) {
 }
 
 /* A typed IO's builtin arm runs without the program's reopening.
-   As in infer_type, arguments see their own reopenings. */
+   The override names the call, so its arguments keep their own reopenings. */
 static TyKind io_builtin_answer(Compiler *c, int id) {
-  int skip = g_io_skip_reopen, node = g_io_skip_node;
-  g_io_skip_reopen = 1;
-  g_io_skip_node = id;
+  int outer = c->io_builtin_node;
+  c->io_builtin_node = id;
   TyKind result = an_builtin_answer(c, id);
-  g_io_skip_reopen = skip;
-  g_io_skip_node = node;
+  c->io_builtin_node = outer;
   return result;
 }
 
@@ -15831,12 +15829,6 @@ unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  if (g_io_skip_reopen && id != g_io_skip_node) {
-    g_io_skip_reopen = 0;
-    TyKind t = infer_type(c, id);
-    g_io_skip_reopen = 1;
-    return t;
-  }
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
      asks what one call would be with this receiver pinned to one concrete
      kind (the face table in types.h). Only that receiver node, only for the

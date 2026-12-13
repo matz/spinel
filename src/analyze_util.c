@@ -8381,12 +8381,8 @@ int io_family_class(Compiler *c, int k) {
 }
 /* A typed IO's kind is only known at run time. Its reopened method is looked
    up as a File's first (File, then IO), then as a socket's. */
-/* Set while a typed IO's call (g_io_skip_node) is re-emitted as the
-   builtin it overrides: the reopenings are out of sight for that call
-   alone, not for the calls in its arguments. */
-int g_io_skip_reopen = 0, g_io_skip_node = -1;
 int io_reopen_class(Compiler *c, int id, const char *name) {
-  if (!name || g_io_skip_reopen) return -1;
+  if (!name || (id >= 0 && c->io_builtin_node == id)) return -1;
   for (int i = 0; io_family[i] >= 0; i++) {
     int k = comp_core_class(c, io_family[i]);
     MethodLookup ml = { .def_class = -1 };

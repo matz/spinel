@@ -8301,9 +8301,12 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
   PresenceKind pk = presence_at(c, id, k, ctx->side, qm, &pr);
   if (pk == PR_CELLS && cplan_list_cells(c, id, k, ctx->side, qm, ctx->mask, &cs))
     presence_arm(c, ctx->out, k, &cs, -1);
-  /* (where the record proves none live at the call, a method_defined? there answers no, as the literal branch folds
-     it: the table holds the class's last definition, which the run has not made yet) */
-  else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")))
+  /* (where the record proves none of the program's live at the call, a method_defined? there answers no, as the
+     literal branch folds it: the table holds the class's last definition, which the run has not made yet. Not where
+     a builtin of the class's chain answers the name, Kernel#to_s, or the rows cannot tell: the program's absence
+     proves nothing of it) */
+  else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
     presence_arm(c, ctx->out, k, NULL, PRA_NO);
 }
 /* See call_plan.h. */

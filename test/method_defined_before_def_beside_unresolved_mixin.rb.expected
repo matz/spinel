@@ -2,3 +2,4 @@
 [:after, true]
 [:private_after, true]
 :splatted
+[:builtin, true, true]

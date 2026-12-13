@@ -13,3 +13,11 @@ class Host
   include(*extra_modules) if respond_to?(:extra_modules)
 end
 p Host.new.splatted
+
+# A name a builtin answers (Kernel#to_s) is defined before the program's own
+# def of it has run, beside the same later unresolved mixin.
+class BuiltinNamed
+  p [:builtin, method_defined?(:to_s), BuiltinNamed.method_defined?(:to_s)]
+  def to_s = "a"
+  include(*extra_modules) if respond_to?(:extra_modules)
+end

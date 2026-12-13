@@ -19866,7 +19866,51 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
 }
 
 /* Instance- and class-variable writes: =, the class-variable operator and or/and writes, the instance-variable operator write (emit_stmt_inner's arms, in their order) */
+/* Does the program freeze a class or a module (a `freeze` with no argument on
+   a receiver typed a class, or none)? Its writes of class-level variables
+   then check the frozen flag. Read once per compile. */
+int program_freezes_class(Compiler *c) {
+  static Compiler *seen; static int val;
+  if (seen == c && val >= 0) return val;
+  seen = c; val = 0;
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < nt->count && !val; i++) {
+    if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "arguments") >= 0) continue;
+    const char *nm = nt_str(nt, i, "name");
+    if (!nm || !sp_streq(nm, "freeze")) continue;
+    int r = nt_ref(nt, i, "receiver");
+    if (r < 0 || repr_as_ty(c, r) == TY_CLASS) val = 1;
+  }
+  return val;
+}
+/* The check a class-level variable write makes where the program freezes a
+   class: `if (sp_class_frozen_id(N)) sp_raise_cls(FrozenError ...);` for the
+   class a class-method ivar write or a class variable write belongs to.
+   0 when the node is neither or the program freezes none. */
+int emit_class_freeze_guard(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int cid = -1;
+  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
+      k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode) {
+    Scope *cs = comp_scope_of(c, id);
+    if (cs && cs->is_cmethod && cs->class_id >= 0) cid = cs->class_id;
+  }
+  else if (k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode ||
+           k == NK_ClassVariableAndWriteNode || k == NK_ClassVariableOperatorWriteNode) {
+    HolderRef h;
+    if (holder_of_node_in(c, id, g_class_body_id, &h)) cid = h.cid;
+  }
+  if (cid < 0 || cid >= c->nclasses || !program_freezes_class(c)) return 0;
+  const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
+  buf_printf(b, "if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); ",
+             cid, comp_class_is_module(c, &c->classes[cid]) ? "Module" : "Class", fn ? fn : "?");
+  return 1;
+}
 static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
+  { Buf g; memset(&g, 0, sizeof g);
+    if (emit_class_freeze_guard(c, id, &g)) { emit_indent(b, indent); buf_puts(b, g.p); buf_puts(b, "\n"); }
+    free(g.p); }
   if (ty_k == NK_InstanceVariableWriteNode) {
     const char *nm = nt_str(nt, id, "name");
     int v = nt_ref(nt, id, "value");

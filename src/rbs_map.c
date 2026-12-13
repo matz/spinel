@@ -51,7 +51,7 @@ void sbuf_set(sbuf_t *s, const char *src, size_t n) {
  * traversed. Populated by collect_decl_names in a pre-pass before
  * the emit pass; consulted by resolve_unqualified_name so a bare
  * `Article` written inside `module Views; module Articles` walks
- * the lexical chain (Views_Articles_Article, Views_Article,
+ * the lexical chain (Views::Articles::Article, Views::Article,
  * Article) and picks the first match. Without the set we either
  * always prepend the enclosing scope (wrong when the referent is
  * top-level) or never prepend (wrong for the sibling-in-module
@@ -130,11 +130,9 @@ void name_of_symbol(rbs_parser_t *p, rbs_ast_symbol_t *sym, sbuf_t *out) {
     sbuf_set(out, (const char *) c->start, c->length);
 }
 
-/* Qualified name from a type_name: namespace path joined with "_"
- * plus the leaf symbol. Spinel registers nested classes with "_"
- * separators (e.g. `module Tep; class Json` → `Tep_Json` in
- * @cls_names; `Tep::Security::Cors` → `Tep_Security_Cors`). RBS
- * spells them with `::`, so we translate here. */
+/* Qualified name from a type_name: namespace path joined with "::"
+ * plus the leaf symbol, as Ruby spells it (`Tep::Security::Cors`). A
+ * "_" join read `A::Box` and a top-level `A_Box` as one class. */
 void name_of_type_name(rbs_parser_t *p, rbs_type_name_t *tn, sbuf_t *out) {
     out->len = 0;
     if (tn == NULL) return;
@@ -146,7 +144,7 @@ void name_of_type_name(rbs_parser_t *p, rbs_type_name_t *tn, sbuf_t *out) {
                 rbs_constant_t *c = rbs_constant_pool_id_to_constant(&p->constant_pool, seg->constant_id);
                 if (c != NULL) {
                     sbuf_append(out, (const char *) c->start, c->length);
-                    sbuf_append_cstr(out, "_");
+                    sbuf_append_cstr(out, "::");
                 }
             }
             cur = cur->next;
@@ -254,7 +252,7 @@ static const char *hash_tag_for_kv(const char *k, const char *v) {
  * declaration we're currently inside, e.g. `ActiveRecord` while
  * traversing members of `module ActiveRecord; class RecordInvalid`.
  * Used to resolve unqualified nominal type references: `Base` inside
- * `ActiveRecord` becomes `obj_ActiveRecord_Base`. Without this, the
+ * `ActiveRecord` becomes `obj_ActiveRecord::Base`. Without this, the
  * extractor emits `obj_Base` and the seed misses any class actually
  * stored at the qualified name in spinel's tables. */
 /* (declared in rbs_map.h) */
@@ -269,8 +267,7 @@ static bool type_name_is_unqualified(rbs_type_name_t *tn) {
 }
 
 /* A runtime class has no nominal object-array layout. Read the runtime's
- * class-name vocabulary, rather than keeping a second list here. Compare
- * its qualified spelling with the mapper's underscore-joined name. */
+ * class-name vocabulary, rather than keeping a second list here. */
 static bool runtime_type_arg(const char *tag) {
     static const char *const names[] = {
 #define X(key, name, id, flags) name,
@@ -282,18 +279,9 @@ static bool runtime_type_arg(const char *tag) {
     size_t len = strlen(name);
     if (len > 0 && name[len - 1] == '?') len--;
     /* The runtime's Errno family is open, not just its named table rows. */
-    if (len > 6 && strncmp(name, "Errno_", 6) == 0) return true;
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        const char *p = names[i];
-        size_t j = 0;
-        while (*p && j < len) {
-            char c = *p++;
-            if (c == ':' && *p == ':') { c = '_'; p++; }
-            if (name[j] != c) break;
-            j++;
-        }
-        if (!*p && j == len) return true;
-    }
+    if (len > 7 && strncmp(name, "Errno::", 7) == 0) return true;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (strlen(names[i]) == len && strncmp(names[i], name, len) == 0) return true;
     return false;
 }
 
@@ -318,7 +306,7 @@ static bool map_class_instance(rbs_parser_t *p, rbs_types_class_instance_t *ci,
 
     /* A builtin only when the name has no namespace, or only the root
      * one (`::String`): `Jobs::Store::String` is the class it names.
-     * The whole name is matched, not the text after its last "_",
+     * The whole name is matched, not the text after its last "::",
      * which name_of_type_name also puts between segments; the same
      * holds for `Array[T]` and `Hash[K, V]` below, so neither
      * `Jobs::Array[T]` nor `RowArray[T]` is the builtin container. */
@@ -413,7 +401,7 @@ else {
     bool absolute = (ci->name != NULL && ci->name->rbs_namespace != NULL
                      && ci->name->rbs_namespace->absolute);
     /* The declaration's own namespace first: `Application` inside
-     * `module Rails` is `Rails_Application` when that is declared, even
+     * `module Rails` is `Rails::Application` when that is declared, even
      * with a top-level `Application` in scope. */
     bool self_resolved = false;
     if (!absolute && g_self_scope != NULL && g_self_scope[0] != '\0'
@@ -421,7 +409,7 @@ else {
         sbuf_t own;
         sbuf_init(&own);
         sbuf_append_cstr(&own, g_self_scope);
-        sbuf_append_cstr(&own, "_");
+        sbuf_append_cstr(&own, "::");
         sbuf_append(&own, name.buf, name.len);
         if (known_names_has(own.buf)) {
             sbuf_append(out, own.buf, own.len);
@@ -437,9 +425,9 @@ else if (!absolute && enclosing_scope != NULL && enclosing_scope[0] != '\0') {
          * then each scope that contains it, then the top level. A
          * qualified name walks it too -- `Mid::Leaf` inside `module
          * Outer` is `Outer::Mid::Leaf` -- as Ruby resolves the first
-         * segment of a constant path. `Views_Articles_Helpers` tries
-         * `Views_Articles_Helpers_<name>`, `Views_Articles_<name>`,
-         * `Views_<name>`, then `<name>`. */
+         * segment of a constant path. `Views::Articles::Helpers` tries
+         * `Views::Articles::Helpers::<name>`, `Views::Articles::<name>`,
+         * `Views::<name>`, then `<name>`. */
         sbuf_t candidate;
         sbuf_init(&candidate);
         size_t plen = strlen(enclosing_scope);
@@ -447,7 +435,7 @@ else if (!absolute && enclosing_scope != NULL && enclosing_scope[0] != '\0') {
         while (plen > 0) {
             candidate.len = 0;
             sbuf_append(&candidate, enclosing_scope, plen);
-            sbuf_append_cstr(&candidate, "_");
+            sbuf_append_cstr(&candidate, "::");
             sbuf_append(&candidate, name.buf, name.len);
             if (known_names_has(candidate.buf)) {
                 sbuf_append(out, candidate.buf, candidate.len);
@@ -455,8 +443,8 @@ else if (!absolute && enclosing_scope != NULL && enclosing_scope[0] != '\0') {
                 break;
             }
             /* drop the innermost segment */
-            while (plen > 0 && enclosing_scope[plen - 1] != '_') plen--;
-            if (plen > 0) plen--;
+            while (plen > 0 && enclosing_scope[plen - 1] != ':') plen--;
+            plen = plen >= 2 ? plen - 2 : 0;
         }
         if (!resolved) {
             /* Top-level fallback: emit the name as written. */
@@ -551,7 +539,7 @@ void alias_qualify_name(rbs_parser_t *p, rbs_type_name_t *tn, const char *scope,
     out->len = 0;
     if (!absolute && scope != NULL && scope[0] != '\0') {
         sbuf_append_cstr(out, scope);
-        sbuf_append_cstr(out, "_");
+        sbuf_append_cstr(out, "::");
     }
     sbuf_append(out, leaf.buf, leaf.len);
     sbuf_free(&leaf);
@@ -597,7 +585,7 @@ bool alias_register_decl(rbs_parser_t *p, rbs_ast_declarations_type_alias_t *dec
  * (`Inner::row` in a body of `Outer` is `Outer::Inner::row`, as its
  * first segment resolves there), then the enclosing scopes innermost
  * outward, then the top level. The first candidate `has` knows wins;
- * false when none does. `name` is the "_"-joined form. */
+ * false when none does. `name` is the "::"-joined form. */
 static bool resolve_known_name(const char *name, size_t len, bool absolute,
                                const char *enclosing_scope, bool (*has)(const char *), sbuf_t *out) {
     if (absolute) {
@@ -606,7 +594,7 @@ static bool resolve_known_name(const char *name, size_t len, bool absolute,
     }
     if (g_self_scope != NULL && g_self_scope[0] != '\0') {
         sbuf_set(out, g_self_scope, strlen(g_self_scope));
-        sbuf_append_cstr(out, "_");
+        sbuf_append_cstr(out, "::");
         sbuf_append(out, name, len);
         if (has(out->buf)) return true;
     }
@@ -614,11 +602,11 @@ static bool resolve_known_name(const char *name, size_t len, bool absolute,
         size_t plen = strlen(enclosing_scope);
         while (plen > 0) {
             sbuf_set(out, enclosing_scope, plen);
-            sbuf_append_cstr(out, "_");
+            sbuf_append_cstr(out, "::");
             sbuf_append(out, name, len);
             if (has(out->buf)) return true;
-            while (plen > 0 && enclosing_scope[plen - 1] != '_') plen--;
-            if (plen > 0) plen--;
+            while (plen > 0 && enclosing_scope[plen - 1] != ':') plen--;
+            plen = plen >= 2 ? plen - 2 : 0;
         }
     }
     sbuf_set(out, name, len);
@@ -791,7 +779,7 @@ else {
              * `My_String` keeps its obj_ tag. */
             if (g_self_type == NULL) return false;
             if (strcmp(g_self_type, "Object") == 0) { sbuf_set(out, "poly", 4); return true; }
-            const char *prim = strchr(g_self_type, '_') ? NULL : primitive_tag(g_self_type, strlen(g_self_type));
+            const char *prim = strchr(g_self_type, ':') ? NULL : primitive_tag(g_self_type, strlen(g_self_type));
             if (prim != NULL) { sbuf_set(out, prim, strlen(prim)); return true; }
             sbuf_set(out, "obj_", 4);
             sbuf_append_cstr(out, g_self_type);

@@ -380,9 +380,9 @@ static void emit_attr_member(rbs_parser_t *p, rbs_ast_symbol_t *name, rbs_node_t
  * `class X` line). `lookup_scope` is the *parent* path (used to
  * resolve unqualified type references inside the members). For
  * `module ActiveRecord; class RecordInvalid; def record: () -> Base`:
- * qualified_scope = "ActiveRecord_RecordInvalid",
+ * qualified_scope = "ActiveRecord::RecordInvalid",
  * lookup_scope    = "ActiveRecord".
- * That makes `Base` resolve to `obj_ActiveRecord_Base` -- the sibling-
+ * That makes `Base` resolve to `obj_ActiveRecord::Base` -- the sibling-
  * in-module pattern, which dominates real RBS in practice. Ruby's
  * actual constant lookup walks every enclosing scope outward; this
  * single-level fallback covers the common case without a symbol
@@ -449,8 +449,8 @@ static void traverse_members(rbs_parser_t *p, rbs_node_list_t *members,
 }
 
 /* Pre-pass: collect every Class/Module declaration's qualified name
- * (with "_" separators) into known_names. Recurses through members so
- * `module A; module B; class C` registers all of A, A_B, A_B_C. The
+ * (with "::" separators) into known_names. Recurses through members so
+ * `module A; module B; class C` registers all of A, A::B, A::B::C. The
  * later emit pass uses the set to disambiguate unqualified type
  * references (issue #656). */
 static void collect_decl_names(rbs_parser_t *p, rbs_node_t *node,
@@ -478,7 +478,7 @@ else {
     sbuf_init(&qualified);
     if (parent_scope != NULL && parent_scope[0] != '\0') {
         sbuf_append_cstr(&qualified, parent_scope);
-        sbuf_append_cstr(&qualified, "_");
+        sbuf_append_cstr(&qualified, "::");
     }
     sbuf_append(&qualified, leaf.buf, leaf.len);
     known_names_add(qualified.buf, qualified.len);
@@ -539,7 +539,7 @@ else {
     sbuf_init(&qualified);
     if (scope != NULL && scope[0] != '\0') {
         sbuf_append_cstr(&qualified, scope);
-        sbuf_append_cstr(&qualified, "_");
+        sbuf_append_cstr(&qualified, "::");
     }
     sbuf_append(&qualified, leaf.buf, leaf.len);
     if (members != NULL) {
@@ -578,13 +578,13 @@ else {
         return;
     }
 
-    /* qualified = parent_scope (if any) "_" + leaf -- spinel's
-     * nested-class storage uses underscore as separator. */
+    /* qualified = parent_scope (if any) "::" + leaf, the Ruby path
+     * seed_class_index resolves. */
     sbuf_t qualified;
     sbuf_init(&qualified);
     if (parent_scope != NULL && parent_scope[0] != '\0') {
         sbuf_append_cstr(&qualified, parent_scope);
-        sbuf_append_cstr(&qualified, "_");
+        sbuf_append_cstr(&qualified, "::");
     }
     sbuf_append(&qualified, leaf.buf, leaf.len);
 

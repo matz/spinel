@@ -16525,29 +16525,68 @@ sp_bool sp_poly_has_key(sp_RbVal recv, sp_RbVal key) {
   }
 }
 
+/* A computed instance_variable_set records, beside a new name, how many of the class's declared ivars were set
+   then (the name's cut), under the hidden key "@\x01name": the listings put the name after that many of them */
+int sp_bivar_marker_p(sp_sym k) {
+  const char *n = sp_sym_to_s(k);
+  return n[0] == '@' && n[1] == 1;
+}
+static sp_sym sp_bivar_marker_sym(sp_sym k) {
+  const char *s = sp_sym_to_s(k);
+  size_t n = strlen(s);
+  char sbuf[256];
+  char *buf = n + 2 <= sizeof sbuf ? sbuf : malloc(n + 2);
+  if (!buf) sp_oom_die();
+  buf[0] = '@'; buf[1] = '\x01';
+  memcpy(buf + 2, s, n);
+  sp_sym r = sp_sym_intern_n(buf, n + 2);
+  if (buf != sbuf) free(buf);
+  return r;
+}
+sp_sym sp_bivar_marker_of(sp_sym k) { return sp_bivar_marker_sym(k); }
+sp_int sp_bivar_cut(sp_SymPolyHash *t, sp_sym k) {
+  sp_int i = sp_SymPolyHash_find_slot(t, sp_bivar_marker_sym(k));
+  return i >= 0 && t->vals[i].tag == SP_TAG_INT ? t->vals[i].v.i : -1;
+}
+
+/* The table's names, values and cuts, in order, as one Array [name, value, cut, ...] (-1: no cut) */
 sp_PolyArray *sp_bivar_tbl_pairs(sp_SymPolyHash *t) {
   SP_GC_ROOT(t);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_ivtbl_tables_lock();
   for (sp_int i = 0; t && i < t->len; i++) {
+    if (sp_bivar_marker_p(t->order[i])) continue;
     sp_PolyArray_push(a, sp_box_sym(t->order[i]));
     sp_PolyArray_push(a, sp_SymPolyHash_get(t, t->order[i]));
+    sp_PolyArray_push(a, sp_box_int(sp_bivar_cut(t, t->order[i])));
   }
   sp_ivtbl_tables_unlock();
   return a;
 }
 
-void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep) {
+/* The names whose cut is pos (every name with no cut or one past npos, when pos is -1) into s, ", "-separated,
+   after sep ivars shown ahead of them */
+static void sp_bivar_inspect_cut(sp_String *s, const void *obj, int sep, sp_int pos, sp_int npos) {
   sp_SymPolyHash *t = obj ? (sp_SymPolyHash *)sp_ivtbl_get(obj) : NULL;
   if (!t) return;
   SP_GC_ROOT(s); SP_GC_ROOT(t);
   sp_PolyArray *pr = sp_bivar_tbl_pairs(t); SP_GC_ROOT(pr);
-  for (sp_int i = 0; i + 1 < sp_PolyArray_length(pr); i += 2) {
-    sp_String_append(s, sep || i ? ", " : " ");
+  int shown = sep;
+  for (sp_int i = 0; i + 2 < sp_PolyArray_length(pr); i += 3) {
+    sp_int cut = sp_PolyArray_get(pr, i + 2).v.i;
+    if (pos >= 0 ? cut != pos : (cut >= 0 && cut < npos)) continue;
+    sp_String_append(s, shown ? ", " : " ");
+    shown = 1;
     sp_String_append(s, sp_sym_to_s((sp_sym)sp_PolyArray_get(pr, i).v.i));
     sp_String_append(s, "=");
     sp_String_append(s, sp_poly_inspect(sp_PolyArray_get(pr, i + 1)));
   }
+}
+void sp_bivar_inspect_at(sp_String *s, const void *obj, sp_int pos, int sep) {
+  sp_bivar_inspect_cut(s, obj, sep, pos, 0);
+}
+void sp_bivar_inspect_into(sp_String *s, const void *obj, int sep, sp_int npos) {
+  sp_bivar_inspect_cut(s, obj, sep, -1, npos);
 }
 
 sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {

@@ -3424,7 +3424,7 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* The statements that put the names of the ivars of class k's object obj
    that are assigned into the Array arr (made here when create), in the
    order the class lists them: its rank order, or its static order. */
-void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, int create, Buf *b) {
+static void ivar_list_fill_impl(Compiler *c, int k, const char *obj, const char *arr, int create, int with_dyn, Buf *b) {
   ClassInfo *ivc = &c->classes[k];
   if (create) buf_printf(b, " %s = sp_PolyArray_new();", arr);
   /* a ranked class lists them in the order they were first assigned */
@@ -3448,8 +3448,15 @@ void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, i
   free(ord);
   if (ranked) emit_ivar_order_close(b);
   /* and the names a computed instance_variable_set put in its table (#8219) */
-  if (ivc->computed_ivar_set && !ivc->is_value_type)
+  if (with_dyn && ivc->computed_ivar_set && !ivc->is_value_type)
     buf_printf(b, " sp_bivar_names_into(%s, (const void *)%s);", arr, obj);
+}
+void emit_ivar_list_fill(Compiler *c, int k, const char *obj, const char *arr, int create, Buf *b) {
+  ivar_list_fill_impl(c, k, obj, arr, create, 1, b);
+}
+/* ...the declared ones alone: what sp_bivar_nstatic counts to place a new computed name among them */
+void emit_ivar_list_fill_declared(Compiler *c, int k, const char *obj, const char *arr, int create, Buf *b) {
+  ivar_list_fill_impl(c, k, obj, arr, create, 0, b);
 }
 
 /* A receiver typed as class cid may be an instance of a class below it, which

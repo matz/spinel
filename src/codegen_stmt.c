@@ -8227,6 +8227,9 @@ static int when_obj_eqq_of(Compiler *c, int cond, int k) {
    subject may be nil. */
 static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_nil) {
   TyKind wt = repr_of(c, cond).as_ty;
+  /* A boxed pattern narrowed only in this arm has no statically
+     prepared call. Keep using the boxed Method#=== dispatch. */
+  if (wt == TY_METHOD) return !nt_int(c->nt, cond, "when_method_call", 0);
   if (!ty_is_object(wt) || comp_ty_value_obj(c, wt)) return 0;
   int wcid = ty_object_class(wt), nd = 0;
   const int *ds = comp_descendants(c, wcid, &nd);
@@ -8271,28 +8274,13 @@ static int when_boxed_has_user_arm(Compiler *c, int cond) {
    (a builtin's bound wrapper included), on the Method held in a temp. A nil
    Method (`super_method` with no super) is nil's pattern. */
 static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  int call = nt_new_node(nt, "CallNode"), arg = nt_new_node(nt, "LocalVariableReadNode");
-  int args = nt_new_node(nt, "ArgumentsNode");
-  nt_node_set_str(nt, arg, "name", "__spinel_when_subject");
-  nt_node_set_arr(nt, args, "arguments", &arg, 1);
-  nt_node_set_str(nt, call, "name", "===");
-  nt_node_set_ref(nt, call, "receiver", cond);
-  nt_node_set_ref(nt, call, "arguments", args);
-  nt_node_set_ref(nt, call, "block", -1);
-  comp_grow_node_arrays(c);
-  int sc = c->nscope[cond];
-  c->nscope[call] = c->nscope[arg] = c->nscope[args] = sc;
+  const NodeTable *nt = c->nt;
+  int call = (int)nt_int(nt, cond, "when_method_call", 0) - 1;
+  int arg = nt_call_args(nt, call, NULL)[0];
   /* an Integer or Float subject that can be nil: a nil one matches no live
      Method, as before the Method was called (the parameter the call binds
      has no nil to take) */
   int so = g_case_scrut_oint == t && oint_kind(pt);
-  comp_set_ntype(c, arg, pt); comp_set_nilnarrow(c, arg, pt);
-  /* typed as the target answers, which a call of a resolved target emits */
-  CallPlan mp = cplan_method_call(c, call);
-  TyKind rt = mp.method_call && mp.mi >= 0 && mp.dispatch != CP_SWITCH ? (TyKind)c->scopes[mp.mi].ret : TY_POLY;
-  if (ty_is_unknown_or_void(rt)) rt = TY_POLY;
-  comp_set_ntype(c, call, rt); comp_set_nilnarrow(c, call, rt);
   int tm = ++g_tmp;
   Buf mb; memset(&mb, 0, sizeof mb); emit_expr(c, cond, &mb);
   /* (with no prelude, as in a parameter default, the temp is the
@@ -8305,9 +8293,8 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   }
   free(mb.p);
   buf_puts(b, "(");
-  int ov = g_n_argov;
+  int mark = view_bind_typed_temp(c, arg, t, pt);
   view_bind_temp(cond, tm);
-  view_bind(arg, "_t%d", t);
   buf_printf(b, so ? "_t%d ? (!_o%d.nil && " : "_t%d ? (", tm, t);
   emit_cond(c, call, b);
   buf_puts(b, ") : ");
@@ -8316,7 +8303,7 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   else if (pt == TY_NIL) buf_puts(b, "1");
   else if (needs_root(pt) && !comp_ty_value_obj(c, pt)) buf_printf(b, "_t%d == NULL", t);
   else buf_puts(b, "0");
-  view_unbind(ov);
+  view_unwind(mark);
   buf_puts(b, inl ? "); })" : ")");
 }
 

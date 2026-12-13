@@ -11353,7 +11353,7 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
   if (an_builtin_only && recv >= 0 && rt == TY_POLY && nt_kind(c->nt, recv) != NK_SelfNode &&
       nt_ref(c->nt, id, "block") < 0 && an_object_methods_all_arg(c, -1, argc, argv) >= 0 &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")))
+       sp_streq(name, "singleton_methods")))
     return 1;
   return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
 }

@@ -4930,7 +4930,8 @@ static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const c
    without (split_kwsplat_calls in analyze.c, whose rule this one repeats:
    not the operand of `defined?` (`defined`, the node the walk is at, or
    NULL where it is not known: that call is never split, so the shape this
-   notes for it is never looked for), no splat beside the `**`, no pair-only
+   notes for it is never looked for), no splat beside the `**` but a lone
+   one of a local beside operands that run no code, no pair-only
    hash literal among the operands, which is never empty); the one without
    takes the rows of its own shape. */
 static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defined) {
@@ -4939,10 +4940,35 @@ static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defi
       (const pm_node_t *)c == defined)
     return 0;
   const pm_node_list_t *el = &((const pm_keyword_hash_node_t *)args->nodes[args->size - 1])->elements;
-  int drop = 1;
+  int drop = 1, nsplat = 0, lvar_splat = 1;
   for (size_t k = 0; k < args->size - 1; k++) {
     pm_node_type_t t = PM_NODE_TYPE(args->nodes[k]);
-    if (t == PM_SPLAT_NODE || t == PM_FORWARDING_ARGUMENTS_NODE) drop = 0;
+    if (t == PM_FORWARDING_ARGUMENTS_NODE) drop = 0;
+    if (t == PM_SPLAT_NODE) {
+      const pm_node_t *x = ((const pm_splat_node_t *)args->nodes[k])->expression;
+      nsplat++;
+      if (!x || PM_NODE_TYPE(x) != PM_LOCAL_VARIABLE_READ_NODE) lvar_splat = 0;
+    }
+  }
+  /* (a lone splat of a local is split too where the `**` operands and the
+     `&` operand run no code) */
+  if (nsplat > 0) {
+    if (nsplat > 1 || !lvar_splat) drop = 0;
+    const pm_node_t *bk = c->block;
+    if (bk && PM_NODE_TYPE(bk) != PM_BLOCK_NODE) {
+      const pm_node_t *bx = PM_NODE_TYPE(bk) == PM_BLOCK_ARGUMENT_NODE
+                            ? ((const pm_block_argument_node_t *)bk)->expression : NULL;
+      if (PM_NODE_TYPE(bk) != PM_BLOCK_ARGUMENT_NODE ||
+          (bx && PM_NODE_TYPE(bx) != PM_LOCAL_VARIABLE_READ_NODE && PM_NODE_TYPE(bx) != PM_SYMBOL_NODE))
+        drop = 0;
+    }
+    for (size_t k = 0; k < el->size; k++) {
+      const pm_node_t *v = PM_NODE_TYPE(el->nodes[k]) == PM_ASSOC_SPLAT_NODE
+                           ? ((const pm_assoc_splat_node_t *)el->nodes[k])->value : NULL;
+      if (!v || !(PM_NODE_TYPE(v) == PM_LOCAL_VARIABLE_READ_NODE || PM_NODE_TYPE(v) == PM_NIL_NODE ||
+                  (PM_NODE_TYPE(v) == PM_HASH_NODE && ((const pm_hash_node_t *)v)->elements.size == 0)))
+        drop = 0;
+    }
   }
   for (size_t k = 0; k < el->size; k++) {
     if (PM_NODE_TYPE(el->nodes[k]) != PM_ASSOC_SPLAT_NODE) { drop = 0; continue; }

@@ -39766,8 +39766,39 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        read in the branch has the elements CRuby read ahead of them) */
     int ok = 1, own_splat = 0;
     const char *cnm = nt_str(nt, id, "name");
+    /* (or a lone splat of a local, with `**` operands and a `&` operand
+       that run no code, as a delegator's `t.__send__(m, *args, **kw,
+       &block)`: nothing runs between the reads, and the splat read in the
+       branch has the elements CRuby read. Where its length is known the
+       splat becomes that many positionals, and a `**` operand left on was
+       one more: `h.__send__(:[]=, *a, **kw)` stored into a slice) */
+    int nspl0 = 0, lvar_splat = 1;
+    for (int i = 0; i < n - 1; i++)
+      if (nt_kind(nt, args[i]) == NK_SplatNode) {
+        nspl0++;
+        int x = nt_ref(nt, args[i], "expression");
+        if (x < 0 || nt_kind(nt, x) != NK_LocalVariableReadNode) lvar_splat = 0;
+      }
+    if (nspl0 == 1 && lvar_splat) {
+      int ken = 0; const int *kev = nt_arr(nt, kh, "elements", &ken);
+      for (int i = 0; i < ken && lvar_splat; i++) {
+        int v = nt_kind(nt, kev[i]) == NK_AssocSplatNode ? nt_ref(nt, kev[i], "value") : -1;
+        NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+        int vn = 0;
+        if (vk == NK_HashNode) nt_arr(nt, v, "elements", &vn);
+        if (!(vk == NK_LocalVariableReadNode || vk == NK_NilNode || (vk == NK_HashNode && vn == 0))) lvar_splat = 0;
+      }
+      int bk = nt_ref(nt, id, "block");
+      if (bk >= 0 && nt_kind(nt, bk) != NK_BlockNode) {
+        int bx = nt_kind(nt, bk) == NK_BlockArgumentNode ? nt_ref(nt, bk, "expression") : -2;
+        if (bx == -2 || (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_SymbolNode))
+          lvar_splat = 0;
+      }
+    }
+    else lvar_splat = 0;
     for (int i = 0; i < n - 1; i++) {
       if (nt_kind(nt, args[i]) == NK_SplatNode) {
+        if (lvar_splat) continue;
         ok &= cnm && anh_has(&kwrest, cnm) &&
               kwsplit_own_param(nt, par, n0, args[i], nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode);
         own_splat = 1;
@@ -39886,7 +39917,9 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        built first. */
     /* (the method's own block parameter beside a splat is a Proc or nil,
        passed as it is) */
-    int simple = !own_splat && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
+    int own_blk = bexp >= 0 && blk >= 0 &&
+                  kwsplit_own_param(nt, par, n0, blk, bexp, "block", NK_BlockParameterNode);
+    int simple = !own_splat && !(lvar_splat && own_blk) && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
                  nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
     if (simple) {
       int hc = sd_hold(c, nt, NULL, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);

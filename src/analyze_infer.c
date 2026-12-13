@@ -11761,7 +11761,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* the redirect recorded that this call yields its original receiver (#2981) */
   {
     int sr = nt_int(c->nt, id, "enum_self_result", -1);
-    if (sr >= 0) return infer_type(c, sr);
+    if (sr >= 0) return !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : infer_type(c, sr);
   }
   const NodeTable *nt = c->nt;
   /* `singleton_class.define_method(name) { ... }` answers the Symbol it defines (a run-time name's goes into the

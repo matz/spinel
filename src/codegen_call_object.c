@@ -2803,7 +2803,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   {
     static int self_res_active = -1;
     int sr = nt_int(nt, id, "enum_self_result", -1);
-    if (sr >= 0 && self_res_active != id) {
+    /* (a block that breaks answers its value: emit_brk_wrapped_call holds
+       the receiver as the no-break answer) */
+    if (sr >= 0 && self_res_active != id && !(id != g_brk_skip_id && call_breaks(c, id))) {
       int prev = self_res_active;
       self_res_active = id;
       /* a receiver that acts is read twice here, under the call and as the

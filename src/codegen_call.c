@@ -16311,6 +16311,10 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     wrecv = nt_ref(nt, wrecv, "receiver");
     enum_walk = repr_of(c, id).kind == RK_BOXED;
   }
+  /* a redirected walk answers the receiver it was written on, not the one
+     it walks (`"a".upto("c")` walks `("a".."c")`) */
+  int self_src = enum_walk ? -1 : nt_int(nt, id, "enum_self_result", -1);
+  if (self_src >= 0) { self_ret = 1; wrecv = self_src; }
   int sv_ig = c->an.infer_ignore_brk; c->an.infer_ignore_brk = 1;
   TyKind normal_ty = self_ret ? repr_as_ty(c, wrecv) : cg_natural_type(c, id);
   c->an.infer_ignore_brk = sv_ig;

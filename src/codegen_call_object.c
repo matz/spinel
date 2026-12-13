@@ -1915,10 +1915,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         return 1;
       }
       buf_printf(b, "%s(", fdm == FDM_CLONE ? "sp_str_clone_val" : "sp_str_dup");
-      /* (one-String mode: a receiver of either face, `(v || TEXT).dup`) */
-      buf_puts(b, "SP_STR_B(");
       emit_expr(c, recv, b);
-      buf_puts(b, "))");
+      buf_puts(b, ")");
       return 1;
     }
   }
@@ -2510,10 +2508,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           /* an Integer / Float answer is the `&.`'s oint: the inner call's own
              form, or its plain value wrapped (the re-entry sees which) */
           if (oint_kind(ret2)) emit_oint_expr(c, id, ret2, &vb);
-          else if (ret2_h && !sn_box) {
-            if (native_handle_wanted(c, id)) emit_expr(c, id, &vb);
-            else emit_strbuf_handle_of(c, id, &vb);
-          }
+          else if (ret2_h && !sn_box) emit_strbuf_handle_of(c, id, &vb);
           else emit_expr(c, id, &vb);
           if (vw >= 0) view_pop(c, vw);
           g_sn_skip = sv_skip;

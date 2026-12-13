@@ -493,6 +493,64 @@ static int reader_layout_class(Compiler *c, int def, const char *rn) {
   }
   return best;
 }
+
+/* A reader's arm (PA_READER): the ivar of the class that holds the attr,
+   read through the struct of the topmost ancestor that lays the field out
+   the same way (reader_layout_class), so the arms of the subclasses that
+   inherit it are one text and share one case (arm_texts_flush). pre, when
+   given, runs ahead of the read (the check that spread arguments came
+   empty). */
+static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int tv, int tr, int so,
+                                 const PolyArm *a, const char *pre, Buf *b) {
+  int k = a->key;
+  const char *rn3 = comp_resolve_alias(c, k, name);
+  int rdcls = reader_layout_class(c, a->def, rn3);
+  char fld[600];
+  snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
+  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
+  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  buf_printf(b, " case %d: %s_t%d = ", k, pre ? pre : "", tr);
+  int pconv = PC_SAME;
+  /* an Integer / Float ivar with a nil bit boxes as nil where its bit is
+     set (#3288); a plain one boxes its value */
+  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
+    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
+    buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
+    pconv = PC_BOX_OR_NIL;
+  }
+  /* an oint slot takes the field with its bit: nil where the bit is set */
+  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
+    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
+    buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
+    pconv = PC_BOX_OR_NIL;
+  }
+  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
+  /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
+     this class's ivar widened to poly: coerce down. */
+  else if (ret != TY_POLY && ivt == TY_POLY) {
+    plan_put_boxed(c, so, is_scalar_ret(ret) ? ret : TY_INT, fld, b);
+    pconv = PC_UNBOX;
+  }
+  /* shared-mutable ivar read into a plain string slot: the safe
+     copy, not the raw handle pointer (#3227) */
+  else if (ivt == TY_STRING && ret == TY_STRING) {
+    /* (always published. A consumer that picks the
+       handle up clears the channel before the call, so a publication no one
+       picks up is harmless; asked here, repr_call_returns_handle reads the
+       call under the pickup's own view, which has dropped the box mark, and
+       answered no, so the pickup wrapped the bytes in a new handle and the
+       field's String lost its identity: `{ host: req.host }` held a copy) */
+    str_read_handle(b, fld);
+    pconv = PC_COPY;
+  }
+  else plan_put_value(c, so, ret, ivt, fld, b);
+  buf_puts(b, "; break;");
+  if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
+}
+
 static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr,
                                 int blk_tmp0, int so, const PolyArm *a, Buf *b) {
   int k = a->key, mi = a->mi;
@@ -667,56 +725,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     if (g_plan_check) pa_observe(pf9 ? PA_PROC_FORM : PA_USER, k, mi, cret9, pconv);
     return;
   }
-  /* a reader: the ivar of the class that holds the attr, read through the
-     struct of the topmost ancestor that lays the field out the same way
-     (reader_layout_class), so the arms of the subclasses that inherit it
-     are one text and share one case (arm_texts_flush) */
-  const char *rn3 = comp_resolve_alias(c, k, name);
-  int rdcls = reader_layout_class(c, a->def, rn3);
-  char fld[600];
-  snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
-  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
-  buf_printf(b, " case %d: _t%d = ", k, tr);
-  int pconv = PC_SAME;
-  /* an Integer / Float ivar with a nil bit boxes as nil where its bit is
-     set (#3288); a plain one boxes its value */
-  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
-    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
-    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
-    buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
-    pconv = PC_BOX_OR_NIL;
-  }
-  /* an oint slot takes the field with its bit: nil where the bit is set */
-  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
-    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
-    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
-    buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
-    pconv = PC_BOX_OR_NIL;
-  }
-  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
-  /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
-     this class's ivar widened to poly: coerce down. */
-  else if (ret != TY_POLY && ivt == TY_POLY) {
-    plan_put_boxed(c, so, is_scalar_ret(ret) ? ret : TY_INT, fld, b);
-    pconv = PC_UNBOX;
-  }
-  /* shared-mutable ivar read into a plain string slot: the safe
-     copy, not the raw handle pointer (#3227) */
-  else if (ivt == TY_STRING && ret == TY_STRING) {
-    /* (always published. A consumer that picks the
-       handle up clears the channel before the call, so a publication no one
-       picks up is harmless; asked here, repr_call_returns_handle reads the
-       call under the pickup's own view, which has dropped the box mark, and
-       answered no, so the pickup wrapped the bytes in a new handle and the
-       field's String lost its identity: `{ host: req.host }` held a copy) */
-    str_read_handle(b, fld);
-    pconv = PC_COPY;
-  }
-  else plan_put_value(c, so, ret, ivt, fld, b);
-  buf_puts(b, "; break;");
-  if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
+  emit_poly_reader_arm(c, name, ret, tv, tr, so, a, NULL, b);
 }
 
 /* The arms of one dispatch, written apart and then put out with the classes
@@ -1001,6 +1010,25 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   { int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) { emit_poly_native_arm_n(c, id, name, U, k, nk, b); return; } }
   int mi = a->mi;
+  if (a->kind == PA_READER) {
+    /* a reader takes no arguments: the count the run finds, each splat's
+       array at its length (the one the `**` Hash joined, stk, holding it
+       only where it is not empty), must be zero */
+    Buf pre; memset(&pre, 0, sizeof pre);
+    buf_puts(&pre, "sp_arity_check(0");
+    for (int i = 0; i < U->pos_argc; i++) {
+      if (nt_kind(c->nt, U->argv[i]) != NK_SplatNode) buf_puts(&pre, " + 1");
+      else buf_printf(&pre, " + _t%d->len", i == U->splat_a && U->stk >= 0 ? U->stk : U->atmp[i]);
+    }
+    if (U->kwh >= 0 && U->stk < 0) {
+      if (U->kwall >= 0) buf_printf(&pre, " + (_t%d->len > 0)", U->kwall);
+      else buf_puts(&pre, " + 1");
+    }
+    buf_puts(&pre, ", 0, 0, NULL); ");
+    emit_poly_reader_arm(c, name, U->ret, U->tv, U->tr, plan_slot_oint(c, id, U->ret), a, pre.p, b);
+    free(pre.p);
+    return;
+  }
   if (a->kind == PA_ARITY) {
     char arm_exp[600];
     poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);

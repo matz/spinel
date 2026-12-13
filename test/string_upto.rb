@@ -22,6 +22,7 @@ puts "a".upto("c").to_a.join("-")
 # a block that breaks answers the break's value; run out, the receiver
 p("a".upto("c") { |c| break 5 })
 p("08".upto("11") { |c| break c + "!" })
+p("a".upto("c") { |c| break })
 p("a".upto("e", true) { |c| break c * 2 if c == "c" })
 p("a".upto("c") { |c| break c if c == "z" })
 def start; puts "start"; "x"; end

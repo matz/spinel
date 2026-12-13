@@ -170,6 +170,23 @@ void emit_str_append_arg(Compiler *c, int arg, const char *rtext, Buf *b) {
     emit_expr(c, arg, b); buf_puts(b, ")");
     return;
   }
+  /* An Integer typed Bignum may still be a Fixnum to CRuby (a variable that
+     once held 2**64), and appends its codepoint the same way; a Bignum to
+     CRuby (bit_length over 62, or past the word) raises its RangeError, as
+     Integer#chr does (BG_CHR). NULL is the slot's nil. */
+  if (repr_as_ty(c, arg) == TY_BIGINT) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_Bigint *_t%d = ", t); emit_expr(c, arg, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"TypeError\", "
+                  "\"no implicit conversion of nil into String\"); "
+                  "sp_bigint_bit_length(_t%d) <= 62 && sp_bigint_fits_int(_t%d) ? ",
+               t, t, t, t);
+    if (rtext) buf_printf(b, "sp_int_codepoint_to_str_in(%s, ", rtext);
+    else buf_puts(b, "sp_int_codepoint_to_str(");
+    buf_printf(b, "(sp_int)sp_bigint_to_int(_t%d)) : (sp_raise_cls(\"RangeError\", "
+                  "\"bignum out of char range\"), (const char *)NULL); })", t);
+    return;
+  }
   /* A BOXED integer is the same Integer: `s << 112` appends "p" whether or not
      the operand's type survived to this point. Falling through to the string
      conversion below made it append the decimal digits instead, silently, and

@@ -10330,13 +10330,10 @@ static int module_defines(Compiler *c, int m, const char *nm, int *vis) {
    both define and undefine it. Then each name's answer is the nearest
    module's whatever order sibling includes take. The module has no
    class-level method of `name` of its own or from a module it extends. */
-static int module_tree(Compiler *c, int m, int *mods, int *n, int cap) {
+static int module_children(Compiler *c, int m, int *mods, int *n, unsigned char *seen) {
   const NodeTable *nt = c->nt;
-  if (m < 0 || m >= c->nclasses || *n >= cap) return 0;
-  for (int j = 0; j < *n; j++) if (mods[j] == m) return 0;   /* reached twice */
   ClassInfo *mc = &c->classes[m];
   if (!comp_class_is_module(c, mc) || mc->is_native_class || mc->nincluded_mod_names > 0) return 0;
-  mods[(*n)++] = m;
   int nb = 0;
   const LrOpen *ob = elab_class_bodies(c, m, &nb);
   for (int b = 0; b < nb; b++) {
@@ -10350,7 +10347,9 @@ static int module_tree(Compiler *c, int m, int *mods, int *n, int cap) {
       for (int j = 0; j < an; j++) {
         NodeKind ak = nt_kind(nt, aa[j]);
         int im = nt_is_const_ref_kind(ak) ? class_recv_static_ci(c, aa[j]) : -1;
-        if (im < 0 || !module_tree(c, im, mods, n, cap)) return 0;
+        if (im < 0 || im >= c->nclasses || seen[im]) return 0;
+        seen[im] = 1;
+        mods[(*n)++] = im;
       }
     }
   }
@@ -10378,61 +10377,66 @@ static int module_body_stmt(Compiler *c, int ci, int id) {
   return 0;
 }
 
-static int module_listable(Compiler *c, int m, const char *name) {
+/* A name may be answered by several modules on one path, never by
+   unrelated branches. Check names as we visit them, including names a
+   visibility change or undef mentions without a corresponding def. */
+static int module_name_clear(Compiler *c, const int *mods, int n, int j, const char *name) {
+  int undef, vis;
+  if (!name || !module_answers(c, mods[j], name, &undef)) return 1;
+  if (undef && module_defines(c, mods[j], name, &vis)) return 0;
+  for (int i = j + 1; i < n; i++)
+    if (module_answers(c, mods[i], name, &undef) &&
+        !comp_mixes_in(c, mods[j], mods[i], 0) && !comp_mixes_in(c, mods[i], mods[j], 0)) return 0;
+  return 1;
+}
+
+static int module_listable(Compiler *c, int m, const char *name, int *mods, unsigned char *seen) {
   const NodeTable *nt = c->nt;
   if (m < 0 || m >= c->nclasses) return 0;
   ClassInfo *mc = &c->classes[m];
   if (comp_cmethod_in_chain(c, m, name, NULL) >= 0) return 0;
   for (int e = 0; e < mc->nextended_mods; e++)
     if (comp_method_in_class(c, mc->extended_mods[e], name) >= 0) return 0;
-  int mods[64], n = 0;
-  int ok = module_tree(c, m, mods, &n, 64);
+  /* Each module enters the worklist once. A repeated path, including
+     a cycle, still makes the order ambiguous. */
+  int n = 1;
+  mods[0] = m;
+  seen[m] = 1;
+  for (int i = 0; i < n; i++)
+    if (!module_children(c, mods[i], mods, &n, seen)) return 0;
   /* an include or prepend anywhere but a body's own statement list */
-  if (ok) NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!ok) break;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !(is_include_name(nm) || is_prepend_name(nm))) continue;
     int rcv = nt_ref(nt, id, "receiver");
     if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) continue;   /* refused on its own */
     int owner = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
     if (owner < 0) { Scope *sc = comp_scope_of(c, id); owner = sc ? sc->class_id : -1; }
-    int in_mods = 0;
-    for (int j = 0; j < n; j++) if (mods[j] == owner) in_mods = 1;
-    if (!in_mods || (rcv < 0 && module_body_stmt(c, owner, id))) continue;
-    ok = 0;
+    if (owner < 0 || owner >= c->nclasses || !seen[owner] || (rcv < 0 && module_body_stmt(c, owner, id))) continue;
+    return 0;
   }
-  if (!ok) return 0;
-  /* no two unrelated modules answer for one name */
   for (int j = 0; j < n; j++) {
     ClassInfo *kc = &c->classes[mods[j]];
-    int nnames = 0;
-    const char *names[1024];
-    for (int si = 0; si < c->nscopes && nnames < 1024; si++)
-      if (c->scopes[si].class_id == mods[j] && c->scopes[si].name) names[nnames++] = c->scopes[si].name;
-    for (int i = 0; i < kc->nreaders && nnames < 1024; i++) names[nnames++] = kc->readers[i];
-    for (int i = 0; i < kc->naliases && nnames < 1024; i++) if (kc->alias_new[i]) names[nnames++] = kc->alias_new[i];
-    for (int i = 0; i < kc->nvis && nnames < 1024; i++) names[nnames++] = kc->vis_names[i];
-    for (int i = 0; i < kc->nundefs && nnames < 1024; i++) names[nnames++] = kc->undefs[i];
-    if (nnames >= 1024) return 0;
-    for (int q = 0; q < nnames; q++) {
-      int ua, ub;
-      if (!module_answers(c, mods[j], names[q], &ua)) continue;
-      int va;
-      if (ua && module_defines(c, mods[j], names[q], &va)) return 0;
-      for (int j2 = j + 1; j2 < n; j2++)
-        if (module_answers(c, mods[j2], names[q], &ub) &&
-            !comp_mixes_in(c, mods[j], mods[j2], 0) && !comp_mixes_in(c, mods[j2], mods[j], 0))
-          return 0;
-    }
-    /* a writer's name is its reader's plus `=` */
+    int ns;
+    int *scopes = comp_class_scopes(c, mods[j], &ns);
+    int ok = 1;
+    for (int i = 0; ok && i < ns; i++)
+      ok = module_name_clear(c, mods, n, j, c->scopes[scopes[i]].name);
+    free(scopes);
+    if (!ok) return 0;
+    for (int i = 0; i < kc->nreaders; i++)
+      if (!module_name_clear(c, mods, n, j, kc->readers[i])) return 0;
+    for (int i = 0; i < kc->naliases; i++)
+      if (!module_name_clear(c, mods, n, j, kc->alias_new[i])) return 0;
+    for (int i = 0; i < kc->nvis; i++)
+      if (!module_name_clear(c, mods, n, j, kc->vis_names[i])) return 0;
+    for (int i = 0; i < kc->nundefs; i++)
+      if (!module_name_clear(c, mods, n, j, kc->undefs[i])) return 0;
     for (int i = 0; i < kc->nwriters; i++) {
-      char wn[256]; snprintf(wn, sizeof wn, "%s=", kc->writers[i]);
-      int ua, ub;
-      if (!module_answers(c, mods[j], wn, &ua)) continue;
-      for (int j2 = j + 1; j2 < n; j2++)
-        if (module_answers(c, mods[j2], wn, &ub) &&
-            !comp_mixes_in(c, mods[j], mods[j2], 0) && !comp_mixes_in(c, mods[j2], mods[j], 0))
-          return 0;
+      char *writer = setter_name_of(kc->writers[i]);
+      ok = module_name_clear(c, mods, n, j, writer);
+      free(writer);
+      if (!ok) return 0;
     }
   }
   return 1;
@@ -10445,12 +10449,24 @@ static int module_listable(Compiler *c, int m, const char *name) {
    module cplan_module_listable passes, whose includes form a tree in
    which no two unrelated modules answer for one name, so an includer comes
    before what it includes and sibling order does not matter. */
-static void module_order(Compiler *c, int m, int *order, int *n, int cap) {
-  for (int j = 0; j < *n; j++) if (order[j] == m) return;
-  if (*n >= cap || m < 0 || m >= c->nclasses) return;
-  order[(*n)++] = m;
-  ClassInfo *kc = &c->classes[m];
-  for (int i = kc->nincluded_mods - 1; i >= 0; i--) module_order(c, kc->included_mods[i], order, n, cap);
+static int module_order(Compiler *c, int m, int *order) {
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  int *stack = NULL, cap = 0, top = 0, n = 0;
+  SP_VEC_ENSURE(stack, cap, 1, 8);
+  stack[top++] = m;
+  while (top > 0) {
+    int k = stack[--top];
+    if (k < 0 || k >= c->nclasses || seen[k]) continue;
+    seen[k] = 1;
+    order[n++] = k;
+    ClassInfo *kc = &c->classes[k];
+    /* The last include takes precedence. */
+    SP_VEC_ENSURE(stack, cap, top + kc->nincluded_mods, 8);
+    for (int i = 0; i < kc->nincluded_mods; i++) stack[top++] = kc->included_mods[i];
+  }
+  free(stack);
+  free(seen);
+  return n;
 }
 /* 1 when module m itself answers for nm (its own definition, or a
    visibility line for one a module it includes defines), -1 when it
@@ -10487,7 +10503,11 @@ static void module_name_add(ModNames *a, const char *nm) {
 /* See call_plan.h. */
 int cplan_module_listable(Compiler *c, int m, const char *name) {
   mtab_enter(c);   /* (the question's own reads are the plan's) */
-  int r = module_listable(c, m, name);
+  int *mods = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *mods);
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  int r = module_listable(c, m, name, mods, seen);
+  free(seen);
+  free(mods);
   mtab_leave(c);
   return r;
 }
@@ -10498,9 +10518,9 @@ static void module_candidate(void *ud, const char *nm, int vis) {
 /* See call_plan.h. */
 void cplan_module_methods(Compiler *c, int m, int own, CplanCandFn fn, void *ud) {
   mtab_enter(c);
-  int order[256], n = 0;
+  int *order = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *order);
+  int n = module_order(c, m, order);
   ModNames all = { c, NULL, 0, 0 };
-  module_order(c, m, order, &n, 256);
   /* every name any of them mentions, then each one's answer */
   for (int j = 0; j < n; j++) {
     ClassInfo *kc = &c->classes[order[j]];
@@ -10524,6 +10544,7 @@ void cplan_module_methods(Compiler *c, int m, int own, CplanCandFn fn, void *ud)
   }
   for (int i = 0; i < all.n; i++) free(all.v[i]);
   free(all.v);
+  free(order);
   mtab_leave(c);
 }
 

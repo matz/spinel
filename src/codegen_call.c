@@ -29531,10 +29531,6 @@ static void emit_callee_local_decls(Compiler *c, Scope *tm, Buf *b) {
     if (!blv->name) continue;
     if (blv->is_param) continue;
     if (tm->blk_param && sp_streq(blv->name, tm->blk_param)) continue;
-    /* The method prologue normalizes an untyped block param to a boxed slot;
-       this frame may be emitted before that prologue runs, and declare_local
-       rejects TY_UNKNOWN. */
-    if (blv->type == TY_UNKNOWN) lv_set_storage_type(blv, TY_POLY);
     if (!blv->is_cell) { declare_local_named(c, b, blv, blv->name, 0); continue; }
     /* A celled local: emit_inlined_local_decl declares the plain shadow slot
        the inline iterator binds, then the heap cell the closure reads. */
@@ -29666,7 +29662,6 @@ int declare_default_locals(Compiler *c, Scope *m, int dnode) {
         unsupported_feature(c, dnode, "a parameter default that assigns a local the method body reads "
                                       "(the default is evaluated at the call site)");
     if (!uid) uid = ++g_tmp;
-    if (lv->type == TY_UNKNOWN) lv_set_storage_type(lv, TY_POLY);
     /* past the table's last entry the local is declared as the default
        spells it, unrenamed */
     if (g_nren >= MAX_RENAME) {
@@ -31757,7 +31752,7 @@ int bind_call_held_targets(Compiler *c, int *out, int *caps, int cap) {
       /* (a boxed receiver's capture, emit_boxed_class_instance_method: the method of each class it may hold) */
       int recv = nt_ref(nt, cid, "receiver");
       const char *sym = method_sym_arg(c, cid);
-      if (recv < 0 || !sym || comp_ntype(c, recv) != TY_POLY || !sp_streq(nm, "instance_method")) continue;
+      if (recv < 0 || !sym || repr_as_ty(c, recv) != TY_POLY || !sp_streq(nm, "instance_method")) continue;
       for (int k = 0; k < c->nclasses && h < (int)(sizeof to / sizeof to[0]); k++) {
         if (is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of) continue;
         int t = boxed_class_instance_method_target(c, cid, k, sym, NULL);

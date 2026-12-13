@@ -52937,7 +52937,7 @@ static int an_tx_src_cmp(const void *a, const void *b) {
   return x->idx < y->idx ? -1 : x->idx > y->idx;
 }
 /* Copy body locals from transplanted module sources onto their shared-body
-   class clones and finalize untyped block parameters before repr_seal, so
+   class clones and finalize untyped non-parameter locals before repr_seal, so
    codegen never mutates local slots post-seal. */
 static void an_finalize_slots_pre_seal(Compiler *c) {
   AnTxSrc *tx = NULL;
@@ -52978,7 +52978,7 @@ static void an_finalize_slots_pre_seal(Compiler *c) {
     Scope *sc = &c->scopes[si];
     for (int i = 0; i < sc->nlocals; i++) {
       LocalVar *lv = &sc->locals[i];
-      if (!lv->is_param && lv->type == TY_UNKNOWN && lv->is_block_param) lv_set_type(lv, TY_POLY);
+      if (!lv->is_param && lv->type == TY_UNKNOWN) lv_set_type(lv, TY_POLY);
     }
   }
 }

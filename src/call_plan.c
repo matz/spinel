@@ -8298,6 +8298,14 @@ static int pres_main_cells(Compiler *c, int id, const char *qm, int mask, CplanC
   int sg = main_unsure_hist(c, id, qm, NULL);
   return sg >= 0 && presence_cells_of(c, -1 /* main */, sg, qm, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
 }
+/* ...unless a hook of the program's answers the question on main's class, Object: respond_to_missing?, which CRuby
+   asks for a name main has no method of (a defined? and a respond_to? alike), or, for a respond_to?, the program's own
+   respond_to?. The cells tell only whether the def ran, so the list answers no such reader, as the object branch
+   gives up a class whose hook answers (respond_to_missing_answers) */
+static int pres_main_hooked(Compiler *c, int id, int dm, int at) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  return respond_to_missing_answers(c, id, oc) || (!dm && oc >= 0 && call_target(c, at, oc, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0);
+}
 /* See call_plan.h. */
 int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   const NodeTable *nt = c->nt;
@@ -8325,7 +8333,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     md_query_classes(c, id, recv, rn, qm, pres_list_class_cb, &ctx);
   }
   else if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ct_runs_on_main(c, dm ? v : id) &&
-           pres_main_cells(c, dm ? v : id, qm, mask, &cs)) {
+           !pres_main_hooked(c, id, dm, dm ? v : id) && pres_main_cells(c, dm ? v : id, qm, mask, &cs)) {
     /* self is main: its top-level or singleton def's cells, where only the run tells whether it ran */
     out->form = PRL_MAIN;
     presence_arm(c, out, -1, &cs, -1);

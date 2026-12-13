@@ -2796,7 +2796,8 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
    whose cells answer, the others' answer the reader's own; PRL_CLASS: a
    class value's classes whose cells answer, any other class the
    reflection table's; PRL_CLASS_VALUE (cplan_class_value_presence); PRL_MAIN: self is main, one arm (cls -1)
-   whose cells are its top-level def's or its singleton def's, which the run may or may not have made. 0,
+   whose cells are its top-level def's or its singleton def's, which the run may or may not have made, where no
+   respond_to_missing? or respond_to? of the program's answers on Object (pres_main_hooked). 0,
    with no arms, where no cell answers, and where a class the receiver may
    be answers by its own respond_to?. Freed with
    cplan_presence_list_free. */

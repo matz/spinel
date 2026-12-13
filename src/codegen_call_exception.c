@@ -562,7 +562,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
   }
-  /* a method only the program's exception classes define, on a receiver
+  /* a method a program exception class defines, on a receiver
      typed as a generic exception (a `rescue A, B => ex` binding, a
      parameter it is passed to): the call re-enters with the receiver boxed
      as the exception it is, and the poly dispatch keys it by its user class,

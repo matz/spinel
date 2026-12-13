@@ -9790,6 +9790,16 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
   /* A specialized rescue var is typed as the exception subclass object, but
      its exception-shaped queries still answer as on a base exception, unless
      the subclass defines its own override (#1415). */
+  /* A subclass may override a reopened method. Ask the same boxed
+     dispatch that will see the actual receiver before joining reopenings. */
+  if (recv >= 0 && rt == TY_EXCEPTION && !face_active() && exc_user_method_name(c, id, name, argc)) {
+    an_face_push(recv, TY_POLY);
+    int sv_um = g_exc_um_infer; g_exc_um_infer = id;
+    TyKind ut = infer_call(c, id);
+    g_exc_um_infer = sv_um;
+    an_face_pop();
+    if (ut != TY_UNKNOWN) { *out = ut; return 1; }
+  }
   /* a method a reopening of a builtin exception class defined, reached on a
      base-typed exception or on a user subclass instance whose own chain
      lacks it (`class Exception; def as_json`) */
@@ -9808,17 +9818,6 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
       *out = xt;
       return 1;
     }
-  }
-  /* a method only the program's exception classes define, on a receiver
-     typed as a generic exception: typed as the boxed exception's dispatch
-     types it, which codegen re-enters (exc_user_method_name) */
-  if (recv >= 0 && rt == TY_EXCEPTION && !face_active() && exc_user_method_name(c, id, name, argc)) {
-    an_face_push(recv, TY_POLY);
-    int sv_um = g_exc_um_infer; g_exc_um_infer = id;
-    TyKind ut = infer_call(c, id);
-    g_exc_um_infer = sv_um;
-    an_face_pop();
-    if (ut != TY_UNKNOWN) { *out = ut; return 1; }
   }
   int exc_shaped = rt == TY_EXCEPTION ||
                    (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&

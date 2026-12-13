@@ -20558,6 +20558,7 @@ static void emit_obj_comparable_dispatch(Compiler *c, Buf *b) {
    to not-comparable, which the callers raise as an ArgumentError. */
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz);
+static int class_takes_object_spaceship(Compiler *c, int k);
 /* Whether emit_obj_cmp_dispatch emits a case arm for class k. */
 static int class_has_obj_cmp_arm(Compiler *c, int k) {
   int breopen = 0;
@@ -20568,7 +20569,7 @@ static int class_has_obj_cmp_arm(Compiler *c, int k) {
   else if (!c->classes[k].instantiated || class_default_cmp(c, k) == BDC_BUILTIN) return 0;
   CplanClassHook h = cplan_op_hook(c, k, "<=>", 1);
   int mi = h.mi, defcls = h.def_class;
-  if (mi < 0) return !breopen && class_is_comparable(c, k);
+  if (mi < 0) return !breopen && (class_is_comparable(c, k) || class_takes_object_spaceship(c, k));
   if (breopen && defcls != k) return 0;
   if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return 0;
   mi = scope_unspliced_fn(c, mi);
@@ -20605,6 +20606,15 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     CplanClassHook h = cplan_op_hook(c, k, "<=>", 1);
     int mi = h.mi, defcls = h.def_class;
     if (mi < 0) {
+      /* Object's `<=>` of the program, through the operator table: an
+         Integer or a Float orders, any other answer does not */
+      if (!bcase && class_takes_object_spaceship(c, k)) {
+        buf_printf(b, "    case %d: { sp_bool _h = FALSE; sp_RbVal _r = sp_user_binop_hook(\"<=>\", a, b, &_h);\n"
+                      "      if (_h && _r.tag == SP_TAG_INT) { *comparable = TRUE; return _r.v.i; }\n"
+                      "      if (_h && _r.tag == SP_TAG_FLT && _r.v.f == _r.v.f) { *comparable = TRUE; return (_r.v.f > 0) - (_r.v.f < 0); }\n"
+                      "      *comparable = FALSE; return 0; }\n", k);
+        continue;
+      }
       if (!bcase && class_is_comparable(c, k)) {
         int eq = class_default_cmp(c, k) == BDC_EQUAL &&
                  !comp_comparable_answers_first(c, -1, k, "==") &&
@@ -21230,6 +21240,35 @@ static int class_has_kernel_cmp(Compiler *c, int ko) {
     if (user_op_arm_scope(c, ko, *op, 1, 0, NULL) >= 0) return 1;
   return 0;
 }
+/* The comparisons of `kernel_cmp_ops` that an object of the program's class k
+   finds in Object's reopening ko (CRuby's lookup reaches Object): the ones
+   neither k nor an ancestor below Object defines, and of `<`, `<=`, `>`,
+   `>=` only where Comparable does not answer them. Written into ops (NULL
+   ended); the count. */
+static int class_object_cmp_ops(Compiler *c, int k, int ko, const char **ops) {
+  int n = 0;
+  ops[0] = NULL;
+  if (ko < 0 || k == ko || is_builtin_reopen(c->classes[k].name) || !c->classes[k].instantiated) return 0;
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  if (!root || !(sp_streq(root, "Object") || sp_streq(root, "Struct") || sp_streq(root, "Data"))) return 0;
+  for (const char *const *op = kernel_cmp_ops(); *op; op++) {
+    if (!sp_streq(*op, "<=>") && class_is_comparable(c, k)) continue;
+    if (cplan_op_hook(c, k, *op, 1).mi >= 0) continue;
+    if (user_op_arm_scope(c, ko, *op, 1, 0, NULL) < 0) continue;
+    ops[n++] = *op;
+  }
+  ops[n] = NULL;
+  return n;
+}
+/* Does an object of class k order by the program's Object `<=>`
+   (emit_obj_cmp_dispatch)? */
+static int class_takes_object_spaceship(Compiler *c, int k) {
+  const char *ops[8];
+  int n = class_object_cmp_ops(c, k, object_reopen_class(c), ops);
+  for (int i = 0; i < n; i++)
+    if (sp_streq(ops[i], "<=>")) return 1;
+  return 0;
+}
 /* The arms of class k's operators in `uops` (emit_user_op_dispatch):
    each operator it defines, called with the operand unboxed as its
    parameter takes it. bcase names the builtin a reopening is for, bself
@@ -21337,11 +21376,16 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
+    /* a comparison the class has none of its own of reaches Object's */
+    const char *objops[8];
+    int nobj = derive_eq && !bcase ? class_object_cmp_ops(c, k, object_reopen_class(c), objops) : 0;
+    if (nobj) any = 1;
     if (!any) continue;
     int cid = k;
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
     emit_class_op_arms(c, b, k, uops, bcase, bself, str_reopen, prim);
+    if (nobj) emit_class_op_arms(c, b, object_reopen_class(c), objops, "SP_BUILTIN_OBJECT", "a", 0, 0);
     /* Comparable's `==` is derived from `<=>`: a class that defines the
        compare but not the equality still answers `a == b` as `(a <=> b) == 0`.
        Without an arm the boxed path fell through to identity and said false

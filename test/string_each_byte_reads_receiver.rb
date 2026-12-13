@@ -4,6 +4,7 @@
 # bytes on every turn; each_codepoint and codepoints do the same for a
 # String that is single-byte at the call, and walk any other String's
 # codepoints as they were at the call.
+# spinel: share
 x = +"abc"
 x.each_byte { |b| x << "d" if x.size < 5; p b }
 
@@ -36,3 +37,6 @@ x.each_codepoint { |c| x << "あ" if x.size < 3; p c }
 
 x = +"あ"
 x.each_codepoint { |c| x << "い" if x.size < 3; p c }
+
+x = "ab\xff".b
+x.each_codepoint { |c| x << "\xfe".b if x.bytesize < 5; p c }

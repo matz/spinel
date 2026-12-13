@@ -1418,12 +1418,11 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
        between two turns may allocate. A temporary receiver (`array.join.
        each_char { }`) has no other holder at that point, so the temp is a
        root, the way the array iterators root their hoisted receiver. */
-    /* One representation: the iterator answers its receiver, which for a
-       variable the block can rebind (an ivar, a class variable, a global)
-       is read as a copy of its bytes (sp_strbuf_read_own): the handle
-       is held ahead of the loop and its payload's view answered, which
-       is the String itself where it is stored (`[@s.each_char { }]`
-       stored the copy) */
+    /* One representation: the iterator answers its receiver, whose handle
+       is held ahead of the loop (a block can rebind the variable: an ivar,
+       a class variable, a global) and its payload's view answered, which
+       is the String itself where it is stored. each_char walks a copy of
+       the bytes (sp_strbuf_read_own); each_byte reads the handle's */
     int th_ech = 0;
     Buf hb_ech; memset(&hb_ech, 0, sizeof hb_ech);
     int tr_line = 0, ts_line = 0, tc_line = 0, n_line = 0;
@@ -1433,8 +1432,6 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       th_ech = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
       if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
-      /* each_char walks a copy of the bytes, as CRuby walks a frozen copy;
-         each_byte reads the String itself on every turn (below) */
       if (!is_byte && !is_cp) buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
     }
     free(hb_ech.p);
@@ -1462,7 +1459,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
        (sp_str_codepoints_walk answers NULL for the byte walk) */
     else if (is_byte || is_cp) {
       int tc = 0;
-      char bound[96], elem[128];
+      char bound[160], elem[160];
       if (is_cp) {
         tc = ++g_tmp;
         buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_walk(_t%d); SP_GC_ROOT(_t%d); ", tc, th_ech, tc);

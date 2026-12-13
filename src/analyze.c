@@ -7214,7 +7214,78 @@ static int tf_call_argc(const NodeTable *nt, int id) {
   (void)nt_call_args(nt, id, &an);
   return an;
 }
+/* Does the program define a method named nm (a def of its own, not one of
+   builtins/)? Then a call of that name may be the program's. */
+static int prog_defines_method_named(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && sp_streq(dn, nm) && !nt_int(nt, d, "node_bi", 0)) return 1;
+  }
+  return 0;
+}
+/* Does block `blk` take two or more positionals, `|c, i|`, `_2`? Then a
+   pair handed as two values binds as the packed pair an Enumerator hands
+   (with_index's [c, i]) does; a lone `|x|`, `it` or `|*r|` would not. */
+static int block_takes_pair(const NodeTable *nt, int blk) {
+  int bp = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "parameters") : -1;
+  if (bp < 0) return 0;
+  if (nt_kind(nt, bp) == NK_NumberedParametersNode) return nt_int(nt, bp, "maximum", 0) >= 2;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int pn = nt_ref(nt, bp, "parameters");
+  if (pn < 0) return 0;
+  int rn = 0, on = 0;
+  nt_arr(nt, pn, "requireds", &rn);
+  nt_arr(nt, pn, "optionals", &on);
+  return rn + on >= 2;
+}
+/* `s.each_char.m(args) { }`, m a method that can answer before the walk's
+   end (LR_STR_STOP's rows: all?, any?, find, first, include?, ..) ->
+   `__strw_chars_m(s, args) { }` (builtins/enumerator.rb), which walks the
+   characters with each_char's block form and leaves at the answer: the
+   Enumerator's to_a made every character before the first block call.
+   `s.each_char.with_index(off).m { |c, i| }` likewise, with the offset. Not
+   where the program defines a method of a name the chain calls, whose
+   receiver may then be its own. */
+static int desugar_str_stop_call(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const LowerRow *r = lower_row_nt(nt, id, LR_STR_STOP);
+  if (!r || nt_safe_nav(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  int wi = sp_streq(r->recv_name, "with_index");
+  int src = wi ? nt_ref(nt, recv, "receiver") : recv;
+  if (src < 0 || nt_kind(nt, src) != NK_CallNode || nt_safe_nav(nt, src) || nt_safe_nav(nt, recv) ||
+      !nt_str(nt, src, "name") || !sp_streq(nt_str(nt, src, "name"), "each_char") ||
+      nt_ref(nt, src, "block") >= 0 || nt_ref(nt, src, "arguments") >= 0)
+    return 0;
+  int str = nt_ref(nt, src, "receiver");
+  if (str < 0) return 0;
+  int wan = 0; const int *wav = NULL;
+  if (wi) {
+    if (!block_takes_pair(nt, nt_ref(nt, id, "block"))) return 0;
+    int wa = nt_ref(nt, recv, "arguments");
+    wav = wa >= 0 ? nt_arr(nt, wa, "arguments", &wan) : NULL;
+    /* (an offset of a literal Integer: nil or another value is to_int's) */
+    if (wan > 1 || (wan == 1 && nt_kind(nt, wav[0]) != NK_IntegerNode)) return 0;
+  }
+  if (walk_rewrite_shadowed(c, "each_char") || prog_defines_method_named(nt, nt_str(nt, id, "name")) ||
+      (wi && prog_defines_method_named(nt, "with_index")) || !ecw_helper_spliced(nt, r->target))
+    return 0;
+  int args = nt_ref(nt, id, "arguments");
+  int an = 0; const int *av = !wi && args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (wi) { an = wan; av = wav; }
+  int na[2] = { str, an ? av[0] : -1 };
+  int nargs = nt_new_node(nt, "ArgumentsNode");
+  if (nargs < 0) return 0;
+  nt_node_set_arr(nt, nargs, "arguments", na, an + 1);
+  nt_node_set_str(nt, id, "name", r->target);
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", nargs);
+  comp_grow_node_arrays(c);
+  c->nscope[nargs] = c->nscope[id];
+  return 1;
+}
 static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
+  if (desugar_str_stop_call(c, id)) return;
   NodeTable *nt = (NodeTable *)c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return;
@@ -7464,6 +7535,14 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       (is_str_each_iter(rn)) &&
       !(enum_chain_kept(c, lc, id)) &&
       !walk_rewrite_shadowed(c, rn)) {
+    /* (a chain an early answer ends, `s.each_char.with_index.all? { }`,
+       is the stop call's to lower: desugar_str_stop_call) */
+    if (nt_ref(nt, id, "block") < 0) {
+      int up = lower_parents(c, lc)[id];
+      if (up >= 0 && nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id &&
+          desugar_str_stop_call(c, up))
+        return;
+    }
     /* a block that breaks: the walk's helper answers the String, or the
        break's value through the call's own break wrapper -- the
        (walk; s) form below lets its tail take the break's place */

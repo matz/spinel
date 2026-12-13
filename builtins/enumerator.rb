@@ -138,3 +138,186 @@ def __enumw_each_entry(recv)
   recv.each { |x| yield x }
   recv
 end
+
+# str.each_char.m { } for a method m that can answer before the end (all?,
+# any?, none?, one?, find, find_index, take_while, include?, first): the
+# characters walked in place by each_char's block form, the walk left at the
+# answer, where the Enumerator's to_a made every character first
+# (desugar_str_stop_calls). The _wi forms are each_char.with_index(off) and
+# each_char.each_with_index, the block given the character and its index.
+
+def __strw_chars_all(str)
+  str.each_char { |c| return false unless yield(c) }
+  true
+end
+
+def __strw_chars_all_p(str, pat)
+  str.each_char { |c| return false unless pat === c }
+  true
+end
+
+def __strw_chars_any(str)
+  str.each_char { |c| return true if yield(c) }
+  false
+end
+
+def __strw_chars_any_p(str, pat)
+  str.each_char { |c| return true if pat === c }
+  false
+end
+
+def __strw_chars_none(str)
+  str.each_char { |c| return false if yield(c) }
+  true
+end
+
+def __strw_chars_none_p(str, pat)
+  str.each_char { |c| return false if pat === c }
+  true
+end
+
+def __strw_chars_one(str)
+  seen = false
+  str.each_char do |c|
+    if yield(c)
+      return false if seen
+      seen = true
+    end
+  end
+  seen
+end
+
+def __strw_chars_one_p(str, pat)
+  seen = false
+  str.each_char do |c|
+    if pat === c
+      return false if seen
+      seen = true
+    end
+  end
+  seen
+end
+
+def __strw_chars_find(str)
+  str.each_char { |c| return c if yield(c) }
+  nil
+end
+
+def __strw_chars_find_index(str)
+  i = 0
+  str.each_char do |c|
+    return i if yield(c)
+    i += 1
+  end
+  nil
+end
+
+def __strw_chars_find_index_of(str, obj)
+  i = 0
+  str.each_char do |c|
+    return i if c == obj
+    i += 1
+  end
+  nil
+end
+
+def __strw_chars_include(str, obj)
+  str.each_char { |c| return true if c == obj }
+  false
+end
+
+def __strw_chars_first(str)
+  str.each_char { |c| return c }
+  nil
+end
+
+def __strw_chars_first_n(str, n)
+  raise ArgumentError, "attempt to take negative size" if n < 0
+  acc = []
+  return acc if n == 0
+  str.each_char do |c|
+    acc << c
+    return acc if acc.size == n
+  end
+  acc
+end
+
+def __strw_chars_take_while(str)
+  acc = []
+  str.each_char do |c|
+    return acc unless yield(c)
+    acc << c
+  end
+  acc
+end
+
+def __strw_chars_wi_all(str, off = 0)
+  i = off
+  str.each_char do |c|
+    return false unless yield(c, i)
+    i += 1
+  end
+  true
+end
+
+def __strw_chars_wi_any(str, off = 0)
+  i = off
+  str.each_char do |c|
+    return true if yield(c, i)
+    i += 1
+  end
+  false
+end
+
+def __strw_chars_wi_none(str, off = 0)
+  i = off
+  str.each_char do |c|
+    return false if yield(c, i)
+    i += 1
+  end
+  true
+end
+
+def __strw_chars_wi_one(str, off = 0)
+  i = off
+  seen = false
+  str.each_char do |c|
+    if yield(c, i)
+      return false if seen
+      seen = true
+    end
+    i += 1
+  end
+  seen
+end
+
+def __strw_chars_wi_find(str, off = 0)
+  i = off
+  str.each_char do |c|
+    return [c, i] if yield(c, i)
+    i += 1
+  end
+  nil
+end
+
+def __strw_chars_wi_find_index(str, off = 0)
+  i = off
+  k = 0
+  str.each_char do |c|
+    return k if yield(c, i)
+    i += 1
+    k += 1
+  end
+  nil
+end
+
+def __strw_chars_wi_take_while(str, off = 0)
+  i = off
+  acc = []
+  str.each_char do |c|
+    return acc unless yield(c, i)
+    acc << [c, i]
+    i += 1
+  end
+  acc
+end

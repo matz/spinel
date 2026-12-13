@@ -1,0 +1,115 @@
+true
+false
+true
+false
+"g"
+nil
+nil
+nil
+false
+true
+"a"
+["a", "b", "c"]
+[]
+["a", "b", "c", "d"]
+true
+true
+true
+false
+true
+true
+true
+true
+["c", 12]
+nil
+[["a", 0], ["b", 1]]
+["b", 1]
+false
+true
+true
+true
+"h"
+"é"
+2
+4
+true
+false
+"h"
+["h", "é", "l"]
+[]
+[]
+false
+false
+true
+true
+true
+false
+false
+true
+["l", 12]
+2
+[["h", 0], ["é", 1]]
+["é", 1]
+true
+false
+true
+false
+"\xFF"
+"\xFF"
+nil
+nil
+false
+true
+"\xFF"
+["\xFF", "\x00", "a"]
+[]
+[]
+false
+true
+true
+false
+true
+false
+true
+true
+["a", 12]
+nil
+[["\xFF", 0], ["\x00", 1]]
+["\x00", 1]
+true
+false
+true
+false
+nil
+nil
+nil
+nil
+false
+false
+nil
+[]
+[]
+[]
+true
+false
+true
+false
+true
+false
+true
+false
+nil
+nil
+[]
+nil
+false
+2
+true
+3
+42
+true
+["o", 4]
+["é", 1]
+true
+1
+"attempt to take negative size"

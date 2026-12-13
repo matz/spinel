@@ -21,7 +21,14 @@ static const char *const sp_gen_boot_builtins_enumerator[] = {
   "l:__enumw_each_with_object", "l:__enumw_filter_map", "l:__enumw_inject0", "l:__enumw_inject1",
   "l:__enumw_map", "l:__enumw_reject", "l:__enumw_select", "l:__enumw_str_bytes_with_index",
   "l:__enumw_str_chars_with_index", "l:__enumw_str_codepoints_with_index",
-  "l:__enumw_str_lines_with_index", "l:__enumw_with_index"
+  "l:__enumw_str_lines_with_index", "l:__enumw_with_index", "l:__strw_chars_all",
+  "l:__strw_chars_all_p", "l:__strw_chars_any", "l:__strw_chars_any_p", "l:__strw_chars_find",
+  "l:__strw_chars_find_index", "l:__strw_chars_find_index_of", "l:__strw_chars_first",
+  "l:__strw_chars_first_n", "l:__strw_chars_include", "l:__strw_chars_none",
+  "l:__strw_chars_none_p", "l:__strw_chars_one", "l:__strw_chars_one_p",
+  "l:__strw_chars_take_while", "l:__strw_chars_wi_all", "l:__strw_chars_wi_any",
+  "l:__strw_chars_wi_find", "l:__strw_chars_wi_find_index", "l:__strw_chars_wi_none",
+  "l:__strw_chars_wi_one", "l:__strw_chars_wi_take_while"
 };
 static const char *const sp_gen_boot_builtins_file_foreach_first[] = {
   "l:__sp_foreach_first"
@@ -88,7 +95,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "backtrace_locations", sp_gen_boot_backtrace_locations, 2 },
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 33 },
-  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 15 },
+  { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 37 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
   { "builtins/gem", sp_gen_boot_builtins_gem, 1 },
   { "builtins/integer", sp_gen_boot_builtins_integer, 8 },

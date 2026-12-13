@@ -1,0 +1,17 @@
+[NoMethodError, "undefined method 'upcase!' for nil"]
+[NoMethodError, "undefined method 'downcase!' for nil"]
+[NoMethodError, "undefined method 'capitalize!' for nil"]
+[NoMethodError, "undefined method 'swapcase!' for nil"]
+[NoMethodError, "undefined method 'upcase' for nil"]
+[NoMethodError, "undefined method 'downcase' for nil"]
+[NoMethodError, "undefined method 'swapcase!' for nil"]
+[NoMethodError, "undefined method 'upcase!' for nil"]
+[NoMethodError, "undefined method 'capitalize' for nil"]
+[NoMethodError, "undefined method 'downcase!' for nil"]
+[NoMethodError, "undefined method 'swapcase!' for nil"]
+[1, 2, 3, 4, 5]
+[ArgumentError, "invalid option"]
+[ArgumentError, "invalid second option"]
+[ArgumentError, "invalid option"]
+"abc"
+"abc"

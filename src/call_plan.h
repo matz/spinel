@@ -1444,6 +1444,15 @@ enum { CLS_LOWER_SWITCH = 1, CLS_LOWER_PROC = 2 };   /* how cplan_cls_value_arms
 int cplan_cls_value_arms(Compiler *c, int id, const char *name, int argc, int **cls, int **mi, unsigned *lower);
 /* Can class k be a run-time class value: named by reached code, or an ancestor of one that is */
 int cplan_class_value_possible(Compiler *c, int k);
+/* obj.class.m on a statically typed instance. The first arm is the
+   receiver's class, followed by its reachable descendants. The caller
+   frees arms. A single target can still have multiple receiving classes. */
+typedef struct CplanClassSwitch {
+  struct { int cls, mi; } *arms;
+  int n, multiple, yields, wants_block;
+} CplanClassSwitch;
+CplanClassSwitch cplan_class_switch(Compiler *c, int id, int obj, int cid, const char *name);
+
 /* Exception class methods selected by runtime class name. The direct
    String reader needs every answer to be a String. The caller frees the
    arms, NULL when none apply. */

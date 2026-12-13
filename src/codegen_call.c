@@ -26749,6 +26749,33 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
    sp_blank_slate_rt table so blank-slate instances without that method (and
    without Kernel or method_missing) raise NoMethodError, while every other
    value proceeds unchanged through normal dispatch. */
+/* The NoMethodError of a blank slate that lacks `name`, for call id on the
+   receiver held in _t<tr>: the call's arguments run first, in source order
+   (emit_raise_operands), and are staged on the exception (#args), behind the
+   method's own name where the call was rewritten from a literal send
+   (`send_sym`), as CRuby's send passes them -- `public_send(:peak, 9)`
+   raises with args [:peak, 9]. */
+void emit_blank_slate_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc = 0; const int *argv = call_args(nt, id, &argc);
+  int staged = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  int t0 = g_tmp + 1;
+  g_tmp += argc;
+  emit_raise_operands(c, id, staged, t0, b);
+  buf_puts(b, staged ? "sp_raise_nomethod(sp_nomethod_msg_args(\"" : "sp_raise_nomethod(sp_nomethod_msg(\"");
+  emit_c_escaped(b, name);
+  buf_printf(b, "\", _t%d", tr);
+  if (staged) {
+    int n = argc + (send_sym ? 1 : 0);
+    buf_printf(b, ", %d, (sp_RbVal[]){", n);
+    if (send_sym) buf_printf(b, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, nt_str(nt, id, "name")));
+    for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k || send_sym ? ", " : "", t0 + k);
+    if (n == 0) buf_puts(b, "sp_box_nil()");
+    buf_puts(b, "}");
+  }
+  buf_puts(b, "));");
+}
+
 static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   if (!program_has_blank_slate(c) || g_arm.blank_slate_id == id || g_arm.builtin_arm) return 0;
   if (id != g_brk_skip_id && call_breaks(c, id)) return 0;
@@ -26810,7 +26837,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   {
     CgPre sv_pre = cg_pre_enter(&raise_ops, 0);
-    emit_raise_operands(c, id, 0, 0, &raise_ops);
+    emit_blank_slate_nomethod(c, id, name, via_send, tr, &raise_ops);
     cg_pre_leave(sv_pre);
   }
   {
@@ -26832,9 +26859,7 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
     buf_puts(b, "\")");
     for (int m = 0; m < nmm; m++) buf_printf(b, " && _t%d.cls_id != %d", tr, mm_cls[m]);
   }
-  buf_printf(b, ") { %ssp_raise_nomethod(sp_nomethod_msg(\"", raise_ops.p ? raise_ops.p : "");
-  emit_c_escaped(b, name);
-  buf_printf(b, "\", _t%d)); } %s%s; })", tr, inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
+  buf_printf(b, ") { %s } %s%s; })", raise_ops.p ? raise_ops.p : "", inner_pre.p ? inner_pre.p : "", inner_val.p ? inner_val.p : "");
   free(mm_cls);
   free(gpre.p); free(raise_ops.p); free(inner_pre.p); free(inner_val.p);
   return 1;

@@ -3510,12 +3510,16 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
     emit_indent(&sw, indent);
     buf_printf(&sw, "case %d: {\n", k);
     /* (the plan's PA_NO_SEND: the blank slate raises for the send the call
-       was rewritten from, as the call's guard does in value position) */
+       was rewritten from, after its arguments, as the call's guard does in
+       value position; the method and the block do not run) */
     if (no_send[i]) {
       emit_indent(&sw, indent + 1);
-      buf_puts(&sw, "sp_raise_nomethod(sp_nomethod_msg(\"");
-      emit_c_escaped(&sw, nt_str(nt, id, "sent_by"));
-      buf_printf(&sw, "\", _t%d));\n", trecv);
+      Buf rs = {0};
+      CgPre sv_pre = cg_pre_enter(&rs, 0);
+      emit_blank_slate_nomethod(c, id, nt_str(nt, id, "sent_by"), 1, trecv, &rs);
+      cg_pre_leave(sv_pre);
+      buf_printf(&sw, "{ %s }\n", rs.p ? rs.p : "");
+      free(rs.p);
       emit_indent(&sw, indent + 1); buf_puts(&sw, "break;\n");
       emit_indent(&sw, indent); buf_puts(&sw, "}\n");
       if (g_plan_check) {

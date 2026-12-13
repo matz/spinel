@@ -5962,6 +5962,7 @@ void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b) {
    way, raising sp_complex_reject_bool's TypeError when the flag is true;
    Rational's Boolean keeps its conversion path. Answers 0 (nothing emitted)
    for any other shape, which keeps the path it had. */
+static int rat_operand_no_number(Compiler *c, int node);
 static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, int exc,
                                          const char *klass, Buf *b) {
   TyKind at = repr_as_ty(c, argv[0]);
@@ -5969,7 +5970,8 @@ static int emit_nullable_numeric_convert(Compiler *c, int id, const int *argv, i
       !(at == TY_NIL || at == TY_POLY ||
         ((at == TY_BOOL || an_complex_operand_no_number(c, at) || an_complex_operand_object(c, at)) &&
          sp_streq(klass, "Complex")) ||
-        (sp_streq(klass, "Rational") && an_rational_operand_no_number(c, at)) ||
+        (sp_streq(klass, "Rational") &&
+         (an_rational_operand_no_number(c, at) || rat_operand_no_number(c, argv[0]))) ||
         ((ty_is_int_or_float(at)) && nullable_int_value(c, argv[0]))))
     return 0;
   int arg = argv[0];
@@ -6091,7 +6093,17 @@ static void emit_curry_apply_chain(Compiler *c, int recv, const int *argv, int a
 /* A Kernel#Rational operand of known type that is no number Rational takes
    and that no conversion of the program's could answer: a Symbol, an Array,
    a Range, true, one of the program's objects (an_rational_operand_no_number) */
+static const char *empty_container_class(Compiler *c, int node);
+/* A Kernel#Rational operand that is an empty container (`[]`, `{}`, `Array.new`,
+   `Hash.new`, empty_container_class) whose type, carrying no element type,
+   reads untyped: an Array or a Hash all the same, no number Rational takes */
+static int rat_empty_container(Compiler *c, int node) {
+  return repr_of(c, node).kind != RK_BOXED && ty_is_untyped(repr_as_ty(c, node)) &&
+         nt_kind(c->nt, nt_paren_single(c->nt, node)) != NK_KeywordHashNode &&
+         empty_container_class(c, node) != NULL;
+}
 static int rat_operand_no_number(Compiler *c, int node) {
+  if (rat_empty_container(c, node)) return !an_rational_conv_maybe(c);
   return repr_of(c, node).kind != RK_BOXED && !repr_of(c, node).big &&
          an_rational_operand_no_number(c, repr_as_ty(c, node));
 }
@@ -6560,7 +6572,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     }
     if (argc == 1 && !soft_convert_r && (!an_rational_conv_maybe(c) || rat_program_obj(c, argv[0]))) {
       TyKind t0 = repr_as_ty(c, argv[0]);
-      if (repr_of(c, argv[0]).kind == RK_BOXED ||
+      if (repr_of(c, argv[0]).kind == RK_BOXED || rat_empty_container(c, argv[0]) ||
           (t0 != TY_INT && t0 != TY_BIGINT && t0 != TY_FLOAT && t0 != TY_RATIONAL && t0 != TY_COMPLEX &&
            t0 != TY_STRING && t0 != TY_NIL && t0 != TY_POLY && t0 != TY_UNKNOWN &&
            t0 != TY_TIME && !repr_of(c, argv[0]).big)) {

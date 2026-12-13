@@ -88,6 +88,29 @@ ArmBinding boxed_merge_binding(Compiler *c, int block) {
   return uniform_binding(c, block, 3, TY_POLY);
 }
 
+ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode) {
+  TyKind kt = ty_hash_key(hash_ty), vt = ty_hash_val(hash_ty);
+  const char *p0 = block_param_name(c, block, 0);
+  const char *p1 = block_param_name(c, block, 1);
+  TyKind p0_ty = p1 ? kt : solo_mode == 2 ? TY_POLY : solo_mode ? vt : kt;
+  Scope *sc = comp_scope_of(c, block);
+  ArmBinding b = {0};
+  if (p0 && p0_ty != TY_UNKNOWN) arm_slot(&b, sc, 0, p0, p0_ty);
+  if (p1 && vt != TY_UNKNOWN) arm_slot(&b, sc, 1, p1, vt);
+  return b;
+}
+
+ArmBinding int_elem_binding(Compiler *c, int block, int count) {
+  ArmBinding b = uniform_binding(c, block, count, TY_INT);
+  b.changed = 0;
+  for (int i = 0; i < count && i < 3; i++) {
+    if (!b.slot[i]) continue;
+    if (b.saved[i] == TY_POLY) b.type[i] = TY_POLY;
+    else if (b.saved[i] != TY_INT) b.changed = 1;
+  }
+  return b;
+}
+
 ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed) {
   Scope *sc = comp_scope_of(c, block);
   ArmBinding b = {0};
@@ -611,6 +634,53 @@ static int record_iteration(Compiler *c, int id, int block) {
         return record_binding(c, block, indexed_terminal_binding(c, block, elem));
       }
     }
+  }
+  {
+    TyKind rt = repr_as_ty(c, r), base;
+    if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &base)) rt = base;
+    if (ty_hash_cname(rt)) {
+      TyIterShape shp = ty_iter_shape(nm);
+      if (shp == TY_ITER_SELECT || shp == TY_ITER_REJECT)
+        return record_binding(c, block, hash_block_binding(c, block, rt, 0));
+      int argc = 0;
+      nt_call_args(nt, id, &argc);
+      int is_sum = sp_streq(nm, "sum");
+      int is_scalar = is_sum || is_quantifier_or_count(nm);
+      if (shp == TY_ITER_MAP || sp_streq(nm, "sort_by") ||
+          ((is_find_alias(nm) || sp_streq(nm, "min_by") || sp_streq(nm, "max_by")) && argc == 0) ||
+          (is_scalar && (is_sum ? argc <= 1 : argc == 0) && an_reopen_owner(c, id, CORE_HASH) < 0))
+        return record_binding(c, block, hash_block_binding(c, block, rt, 2));
+    }
+    else if (rt == TY_POLY && ty_poly_hash_face_name(nm)) {
+      /* A boxed receiver reaching the Hash poly face re-enters the Hash
+         block emitter with TY_POLY_POLY_HASH; return 0 so another poly
+         path still visits nested iterations under the settled slots. */
+      TyIterShape shp = ty_iter_shape(nm);
+      if (shp == TY_ITER_SELECT || shp == TY_ITER_REJECT) {
+        record_binding(c, block, hash_block_binding(c, block, TY_POLY_POLY_HASH, 0));
+        return 0;
+      }
+      int argc = 0;
+      nt_call_args(nt, id, &argc);
+      if ((sp_streq(nm, "none?") || sp_streq(nm, "one?")) && argc == 0 &&
+          an_reopen_owner(c, id, CORE_HASH) < 0) {
+        record_binding(c, block, hash_block_binding(c, block, TY_POLY_POLY_HASH, 2));
+        return 0;
+      }
+    }
+  }
+  if (sp_streq(nm, "slice_when") && repr_of(c, r).elem == TY_INT && !an_adjacent_predicate_mode(c, id)) {
+    /* `.inspect` opens this binding; `.to_a` / Enumerator runs under the
+       settled slots (emit_chunk_family_runs), so return 0 to visit nested
+       iterations under both. */
+    record_binding(c, block, int_elem_binding(c, block, 2));
+    return 0;
+  }
+  if (sp_streq(nm, "chunk") && repr_of(c, r).elem == TY_INT) {
+    /* `.inspect` / first-class chunk opens this binding; `.to_a` via
+       emit_chunk_family_runs uses the settled slots, so return 0. */
+    record_binding(c, block, int_elem_binding(c, block, 1));
+    return 0;
   }
   /* Indexed terminals above bind the source element and its index.
      Ordinary projections and uniqueness keys see one element. */

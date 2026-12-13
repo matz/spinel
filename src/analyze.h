@@ -1708,6 +1708,8 @@ ArmBinding iteration_binding(Compiler *c, int block, TyKind kind);
 ArmBinding element_binding(Compiler *c, int block, int recv);
 ArmBinding comparator_binding(Compiler *c, int block, TyKind elem);
 ArmBinding boxed_merge_binding(Compiler *c, int block);
+ArmBinding hash_block_binding(Compiler *c, int block, TyKind hash_ty, int solo_mode);
+ArmBinding int_elem_binding(Compiler *c, int block, int count);
 /* Install or restore the same slots in analysis and its scoped view. */
 void arm_bind_slots(const ArmBinding *binding, int restore);
 ArmBinding fold_binding(Compiler *c, int block, TyKind acc, TyKind elem, int indexed);

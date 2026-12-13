@@ -446,8 +446,6 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   TyKind p1_actual = vt;
   LocalVar *p0_lv = p0_orig ? scope_local(pscope, p0_orig) : NULL;
   LocalVar *p1_lv = p1_orig ? scope_local(pscope, p1_orig) : NULL;
-  TyKind p0_sv = p0_lv ? p0_lv->type : TY_UNKNOWN;
-  TyKind p1_sv = p1_lv ? p1_lv->type : TY_UNKNOWN;
   Repr p0_r = p0_lv ? repr_of_slot(c, p0_lv) : (Repr){ .as_ty = TY_UNKNOWN };
   Repr p1_r = p1_lv ? repr_of_slot(c, p1_lv) : (Repr){ .as_ty = TY_UNKNOWN };
   TyKind p0_decl = p0_r.as_ty;
@@ -554,8 +552,8 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
         buf_printf(g_pre, "lv_%s = sp_%sHash_get(_t%d, _t%d->order[_t%d]);\n", p1, hn, trecv, trecv, ti);
     }
   }
-  if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_actual);
-  if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_actual);
+  ArmBinding binding = hash_block_binding(c, block, hr.as_ty, p0_solo_is_value);
+  int view = view_push_binding(c, block, &binding, bb, bn);
   TyKind bret = (bb && bn > 0) ? repr_as_ty(c, bb[bn - 1]) : TY_UNKNOWN;
   /* A value-carrying next widens the block value past the tail, so the temp is
      boxed when a next yields a different type than the tail expression. */
@@ -589,8 +587,7 @@ static char *emit_hash_block_eval(Compiler *c, int block, Repr hr, const char *h
   /* (answered after the body: a Hash map or select in it read and cleared
      the flag, and the caller took this oint slot for a plain number) */
   g_hbe_oint = vo;
-  if (ns0 && p0_lv) lv_set_storage_type(p0_lv, p0_sv);
-  if (ns1 && p1_lv) lv_set_storage_type(p1_lv, p1_sv);
+  if (view >= 0) view_pop(c, view);
   if (sri1 >= 0) { if (srn1) g_nren = sri1; else buf_setf(&g_ren_to[sri1], "%s", sro1); }
   free(sro1);
   if (sri0 >= 0) { if (srn0) g_nren = sri0; else buf_setf(&g_ren_to[sri0], "%s", sro0); }
@@ -2777,17 +2774,12 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
     { int tnx = ++g_tmp; buf_printf(g_pre, "sp_int _t%d = _t%d + 1; lv_%s = ", tnx, ti, p1);
       bp_elem_read(c, block, block_param_name(c, block, 1), "Int", ta, tnx, g_pre); buf_puts(g_pre, ";\n"); }
     /* emit block body condition */
-    Scope *bsc = comp_scope_of(c, block);
-    LocalVar *lva = bsc ? scope_local(bsc, p0n) : NULL;
-    LocalVar *lvb = bsc ? scope_local(bsc, p1n) : NULL;
-    TyKind pta = lva ? lva->type : TY_UNKNOWN, ptb = lvb ? lvb->type : TY_UNKNOWN;
-    if (lva && lva->type != TY_POLY) lv_set_storage_type(lva, TY_INT);
-    if (lvb && lvb->type != TY_POLY) lv_set_storage_type(lvb, TY_INT);
+    ArmBinding binding = int_elem_binding(c, block, 2);
+    int view = view_push_binding(c, block, &binding, bb, bn);
     emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 2);
     int save = g_indent; g_indent += 2;
     Buf cb; memset(&cb, 0, sizeof cb); emit_expr(c, bb[bn - 1], &cb); g_indent = save;
-    if (lva) lv_set_storage_type(lva, pta);
-    if (lvb) lv_set_storage_type(lvb, ptb);
+    if (view >= 0) view_pop(c, view);
     emit_indent(g_pre, g_indent + 2);
     buf_printf(g_pre, "if (%s) {\n", cb.p ? cb.p : "0"); free(cb.p);
     emit_indent(g_pre, g_indent + 3);
@@ -2828,16 +2820,19 @@ int emit_slice_when_chunk_inspect_expr(Compiler *c, int id, Buf *b) {
   bp_elem_read(c, block, BP0(c, block), "Int", ta, ti, g_pre);
   buf_puts(g_pre, ";\n");
   /* emit key expression */
-  Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lv0 = bsc ? scope_local(bsc, p0n) : NULL;
-  TyKind pt0 = lv0 ? lv0->type : TY_UNKNOWN;
-  if (lv0) lv_set_storage_type(lv0, TY_INT);
+  ArmBinding binding = int_elem_binding(c, block, 1);
+  int view = view_push_binding(c, block, &binding, bb, bn);
   emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
   int save = g_indent; g_indent++;
   Buf kb; memset(&kb, 0, sizeof kb); emit_expr(c, bb[bn - 1], &kb); g_indent = save;
-  if (lv0) lv_set_storage_type(lv0, pt0);
+  Repr kr = repr_of(c, bb[bn - 1]);
+  if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0"); free(kb.p);
+  if (kr.kind == RK_BOXED)
+    buf_printf(g_pre, "sp_int _tkey_%d = sp_poly_to_i(%s);\n", ta, kb.p ? kb.p : "sp_box_int(0)");
+  else
+    buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0");
+  free(kb.p);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "if (_t%d == 0 || _tkey_%d != _t%d) {\n", ti, ta, tpk);
   emit_indent(g_pre, g_indent + 2);
@@ -3062,16 +3057,19 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   buf_printf(g_pre, "lv_%s = ", p0);
   bp_elem_read(c, block, BP0(c, block), "Int", ta, ti, g_pre);
   buf_puts(g_pre, ";\n");
-  Scope *bsc = comp_scope_of(c, block);
-  LocalVar *lv0 = bsc ? scope_local(bsc, p0n) : NULL;
-  TyKind pt0 = lv0 ? lv0->type : TY_UNKNOWN;
-  if (lv0) lv_set_storage_type(lv0, TY_INT);
+  ArmBinding binding = int_elem_binding(c, block, 1);
+  int view = view_push_binding(c, block, &binding, bb, bn);
   emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
   int save = g_indent; g_indent++;
   Buf kb; memset(&kb, 0, sizeof kb); emit_expr(c, bb[bn - 1], &kb); g_indent = save;
-  if (lv0) lv_set_storage_type(lv0, pt0);
+  Repr kr = repr_of(c, bb[bn - 1]);
+  if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0"); free(kb.p);
+  if (kr.kind == RK_BOXED)
+    buf_printf(g_pre, "sp_int _tkey_%d = sp_poly_to_i(%s);\n", ta, kb.p ? kb.p : "sp_box_int(0)");
+  else
+    buf_printf(g_pre, "sp_int _tkey_%d = %s;\n", ta, kb.p ? kb.p : "0");
+  free(kb.p);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "if (!_t%d || _tkey_%d != _t%d) {\n", thas, ta, tpk);
   emit_indent(g_pre, g_indent + 2);
@@ -3081,7 +3079,7 @@ int emit_chunk_first_class_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 2);
   /* a boolean group key boxes as true/false, not its 0/1 bits */
   buf_printf(g_pre, "sp_PolyArray_push(_tpair_%d, %s(_tkey_%d));\n", ta,
-             repr_as_ty(c, bb[bn - 1]) == TY_BOOL ? "sp_box_bool" : "sp_box_int", ta);
+             kr.as_ty == TY_BOOL ? "sp_box_bool" : "sp_box_int", ta);
   emit_indent(g_pre, g_indent + 2);
   buf_printf(g_pre, "sp_PolyArray_push(_tpair_%d, sp_box_int_array(_t%d));\n", ta, tcur);
   emit_indent(g_pre, g_indent + 2);
@@ -3267,20 +3265,13 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   LocalVar *lva = (bsc && p0n) ? scope_local(bsc, p0n) : NULL;
   LocalVar *lvb = (bsc && p1n) ? scope_local(bsc, p1n) : NULL;
   TyKind pta = lva ? lva->type : TY_UNKNOWN, ptb = lvb ? lvb->type : TY_UNKNOWN;
-  /* A poly receiver pins the params poly for the body emission. A typed
-     int/str receiver keeps the pass-assigned parameter types. Boxed elements
-     unbox into them below. */
+  /* Boxed/poly receivers destructure pairs as boxed values in
+     emit_chunk_elem_bind; typed receivers unbox into the pass-assigned
+     parameter slots. */
   int pin_poly = prr.elem == TY_POLY || prr.kind == RK_BOXED;
   /* promote boxes a Struct's int members but not the block params, which
      keep their sp_int declaration: unbox into them as a typed receiver does */
   if (g_promote_mode && pin_poly && pta == TY_INT && (!p1n || ptb == TY_INT)) pin_poly = 0;
-  /* ...only a param whose slot is boxed or untyped already: one the pass
-     typed was declared with that type at the function's top, so it keeps
-     it and the boxed element is unboxed into it, as for a typed receiver */
-  int pin_a = pin_poly && lva && (ty_is_untyped(lva->type));
-  int pin_b = pin_poly && lvb && (ty_is_untyped(lvb->type));
-  if (pin_a) lv_set_storage_type(lva, TY_POLY);
-  if (pin_b) lv_set_storage_type(lvb, TY_POLY);
   TyKind at0 = (lva && lva->type != TY_UNKNOWN) ? repr_of_slot(c, lva).as_ty : TY_POLY;
   TyKind at1 = (lvb && lvb->type != TY_UNKNOWN) ? repr_of_slot(c, lvb).as_ty : TY_POLY;
 
@@ -3505,8 +3496,6 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
   else
     buf_printf(g_pre, "if (sp_%sArray_length(_t%d) > 0) sp_PolyArray_push(_t%d, %s(_t%d));\n",
                group, tcur, tout, box_group, tcur);
-  if (lva) lv_set_storage_type(lva, pta);
-  if (lvb) lv_set_storage_type(lvb, ptb);
   return tout;
 }
 

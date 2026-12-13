@@ -9595,7 +9595,7 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
           char *nm = len < sizeof sbuf ? sbuf : sp_xmalloc(len + 1);
           if (nm) {
             memcpy(nm, p, len); nm[len] = '\0';
-            LocalVar *lv = scope_local_intern(ds, nm);
+            LocalVar *lv = scope_local(ds, nm);
             if (lv) nameset_add(out, lv->name);
             if (nm != sbuf) free(nm);
           }
@@ -12123,10 +12123,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
          are on the lambda itself. */
       nnumbered = (int)nt_int(nt, create, "numbered_max", 0);   /* (the bridge counted them on the lambda) */
       for (int k = 1; k <= nnumbered; k++) {
-        /* NameSet stores the POINTER: use the scope-interned stable name, not
-           a stack buffer. The analyze pass interned _k on this scope already. */
-        LocalVar *nlv = scope_local_intern(bs, numbered_param_name(c, create, k - 1));
-        nameset_add(&params, nlv->name);
+        const char *np = numbered_param_name(c, create, k - 1);
+        if (np) nameset_add(&params, np);
       }
     } }
   /* Keyword params bind in the prologue below (extracted by name from the

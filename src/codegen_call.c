@@ -6078,15 +6078,19 @@ static void cpx_refuse_unbridged_to_c(Compiler *c, int node) {
   if (!an_complex_operand_object(c, t)) return;
   int cid = ty_object_class(t);
   if (cid < 0 || cid >= c->nclasses) return;
+  /* the builtin the class extends, if any */
+  int r = cid, bs = 0;
+  while (c->classes[r].parent >= 0 && !class_is_builtin_reopen(c, c->classes[r].parent)) r = c->classes[r].parent;
+  if (c->classes[r].parent >= 0) bs = builtin_class_id(c->classes[c->classes[r].parent].name);
+  else bs = class_builtin_superclass(c, r);
+  /* a String subclass's object is read as its text, as CRuby reads a
+     String before any #to_c */
+  if (bs && bs == builtin_class_id("String")) return;
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, cid, "to_c", 0, NULL);
   const char *why = NULL;
   if (mi >= 0) {
     /* an Array or Hash subclass's object is boxed as the builtin it
        extends, so the runtime does not see its class */
-    int r = cid, bs = 0;
-    while (c->classes[r].parent >= 0 && !class_is_builtin_reopen(c, c->classes[r].parent)) r = c->classes[r].parent;
-    if (c->classes[r].parent >= 0) bs = builtin_class_id(c->classes[c->classes[r].parent].name);
-    else bs = class_builtin_superclass(c, r);
     if (bs && (bs == builtin_class_id("Array") || bs == builtin_class_id("Hash")))
       why = "is defined on a subclass of Array or Hash";
     if (!why && c->scopes[mi].yields) why = "takes a block (block_given? or yield)";

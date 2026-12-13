@@ -1547,6 +1547,30 @@ int cplan_forwarded_yield_target(Compiler *c, int mi) {
   return -1;
 }
 
+/* A builtin exception's superclass need not have an entry in the
+   program's class table. Continue along the builtin ancestry for a
+   method introduced by a reopening. The definition reached by super
+   depends on the defining class, even when self is a subclass. */
+static int exc_super_method(Compiler *c, int id, const Scope *s, const char *name, MethodLookup *ml) {
+  if (s->class_id < 0 || !any_exc_reopen(c)) return -1;
+  int self;
+  const char *root = comp_super_builtin_root(c, s->class_id, &self);
+  if (!root || !is_exc_name(root)) return -1;
+  for (int i = self ? 1 : 0; builtin_ancestor_at(root, i); i++) {
+    const char *ancestor = builtin_ancestor_at(root, i);
+    if (!is_exc_name(ancestor)) continue;
+    int k = comp_builtin_class_named(c, ancestor);
+    if (k < 0 || k == s->class_id || !class_is_exc_reopen(c, k)) continue;
+    MethodLookup at = { .def_class = -1 };
+    int mi = call_target(c, id, k, name, CT_REACH | CT_OWN, &at);
+    if (mi < 0) continue;
+    at.from = k;
+    *ml = at;
+    return mi;
+  }
+  return -1;
+}
+
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
 static int super_through_guard(Compiler *c, int t);
@@ -1575,6 +1599,8 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   /* no method of the program's answers: the builtin's does, if one, unless the program has a top-level def of the
      name that the lookup could not rule out (below) */
   if (mi < 0) ml->bowner = comp_super_bowner(c, s, uname);
+  if (mi < 0 && id >= 0 && !s->is_cmethod && !ml->bowner && ml->kind == ML_NONE)
+    mi = exc_super_method(c, id, s, uname, ml);
   if (mi < 0 && ml->bowner && cplan_super_top_def_unproven(c, s, uname)) ml->bowner = NULL;
   return mi;
 }

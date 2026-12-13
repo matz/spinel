@@ -20,12 +20,12 @@ module Zlib
         deflate_real(str, level, window_bits)
       end
 
-      def deflate_block(str, level, final)
+      def deflate_block(str, level, window_bits, final)
         if Zlib::FAIL[0] > 0
           Zlib::FAIL[0] -= 1
           return nil
         end
-        deflate_block_real(str, level, final)
+        deflate_block_real(str, level, window_bits, final)
       end
     end
   end

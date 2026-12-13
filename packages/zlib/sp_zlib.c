@@ -14,9 +14,9 @@
    answer for the same reason.
 
    Inflate is complete: stored, fixed-Huffman and dynamic-Huffman blocks, with
-   the zlib and gzip wrappers and their checksums. Deflate is LZ77 with a hash
-   chain emitting fixed-Huffman blocks -- a valid stream any inflater reads,
-   at a ratio below zlib's own, which builds dynamic tables per block.
+   the zlib and gzip wrappers and their checksums. Deflate is zlib's own
+   algorithm (credited where it starts, below): one call over the whole
+   input writes the bytes libz writes.
    Both also work on a stream in pieces, with no state kept here. Deflate
    writes a block per flush, and inflate reads as far as the input it is
    given goes and says where it stopped: the Ruby side keeps the wrapper,
@@ -1063,11 +1063,34 @@ static const unsigned char sp_zlib_fixed_dist_code[30] = {
   30,  1, 17,  9, 25,  5, 21, 13, 29,  3, 19, 11, 27,  7, 23
 };
 
-/* A literal byte, or the end of the block, in the fixed code. */
-static void sp_zlib_emit_lit(sp_zlib_bw *w, unsigned sym) {
-  unsigned c = sp_zlib_fixed_lit_code[sym];
-  sp_zlib_bw_put(w, c & 0xfff, (int)(c >> 12));
-}
+/* ------------------------------------------------------------------ deflate
+
+   The compressor is zlib's: the same match search, the same lazy
+   evaluation, the same blocks and the same Huffman trees, so a stream
+   compressed in one call comes out byte for byte as zlib's does (as
+   CRuby's Zlib.deflate writes it, and as ruby/spec compares it). The
+   algorithm, its heuristics and its tie-breaks are those of zlib by
+   Jean-loup Gailly and Mark Adler (deflate.c and trees.c, zlib.net); this
+   is a separate implementation of them, with the parts zlib uses only for
+   streaming, other strategies and other memory levels left out.
+
+   What has to match, and why each piece is written the way it is:
+
+   * The window is 2 * w_size bytes and slides by w_size once the position
+     passes w_size + MAX_DIST. The upper half is moved down byte for byte
+     as zlib moves it, and the bytes past the input are what zlib's are
+     (zeros, or what the slide left), because the match search reads a
+     little past the input and a different byte there picks a different
+     match among equals.
+   * Positions are 16-bit and 0 is "no match", as in zlib: the byte at
+     position 0 is never a match source.
+   * A block ends after lit_bufsize - 1 symbols (16383 at memLevel 8) or at
+     the end of the input, and each block is stored, fixed or dynamic by
+     zlib's size comparison. A stored block needs its bytes still in the
+     window.
+   * The Huffman trees are built on zlib's heap, ties broken by depth, the
+     lengths capped at 15 (7 for the code-length code) by zlib's overflow
+     repair, the code-length code run-length coded by zlib's rules. */
 
 /* The length symbol (0-28) of a match length of 3-258. Lengths 3-10 have
    a symbol each; after them every four symbols cover twice the lengths of
@@ -1092,159 +1115,586 @@ static int sp_zlib_dist_sym(size_t d) {
   return 2 * top + (int)((x >> (top - 1)) & 1);
 }
 
-/* One match as one call to the writer: the length code, its extra bits,
-   the distance code and its extra bits, 31 bits at most. A symbol without
-   extra bits has a base equal to the value, so its extra part is zero. */
-static void sp_zlib_emit_match(sp_zlib_bw *w, size_t len, size_t dist) {
-  int ls = sp_zlib_len_sym(len), ds = sp_zlib_dist_sym(dist);
-  unsigned c = sp_zlib_fixed_lit_code[257 + ls];
-  int nbits = (int)(c >> 12);
-  uint64_t bits = c & 0xfff;
-  bits |= (uint64_t)(len - SP_Z_LEN_BASE[ls]) << nbits;
-  nbits += SP_Z_LEN_EXTRA[ls];
-  bits |= (uint64_t)sp_zlib_fixed_dist_code[ds] << nbits;
-  nbits += 5;
-  bits |= (uint64_t)(dist - SP_Z_DIST_BASE[ds]) << nbits;
-  nbits += SP_Z_DIST_EXTRA[ds];
-  sp_zlib_bw_put(w, bits, nbits);
-}
 
-#define SP_Z_HASH_BITS       15
-#define SP_Z_HASH_SIZE       (1 << SP_Z_HASH_BITS)
-#define SP_Z_SMALL_LIMIT     4096
-#define SP_Z_SMALL_HASH_BITS 10
-#define SP_Z_SMALL_HASH_SIZE (1 << SP_Z_SMALL_HASH_BITS)
-#define SP_Z_MIN_MATCH       3
-#define SP_Z_MAX_MATCH       258
-#define SP_Z_WINDOW          32768
-/* The length of the chain table for a long input. Twice the window: the
-   entry a position takes over is then never one the search can still
-   reach, whichever of search and insert comes first, and the index is the
-   low 16 bits of the position. */
-#define SP_Z_RING            (2 * SP_Z_WINDOW)
+#define SP_ZD_MIN_MATCH     3
+#define SP_ZD_MAX_MATCH     258
+#define SP_ZD_MIN_LOOKAHEAD (SP_ZD_MAX_MATCH + SP_ZD_MIN_MATCH + 1)
+#define SP_ZD_TOO_FAR       4096   /* a length-3 match further back is not worth it */
+#define SP_ZD_MEM_LEVEL     8
+#define SP_ZD_LITERALS      256
+#define SP_ZD_END_BLOCK     256
+#define SP_ZD_L_CODES       286
+#define SP_ZD_D_CODES       30
+#define SP_ZD_BL_CODES      19
+#define SP_ZD_HEAP_SIZE     (2 * SP_ZD_L_CODES + 1)
+#define SP_ZD_MAX_BITS      15
+#define SP_ZD_MAX_BL_BITS   7
+#define SP_ZD_REP_3_6       16
+#define SP_ZD_REPZ_3_10     17
+#define SP_ZD_REPZ_11_138   18
 
-static SP_INLINE unsigned sp_zlib_hash3_bits(const unsigned char *p, int bits) {
-  uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-  return (unsigned)((v * 0x1e35a7bdU) >> (32 - bits));
-}
+/* A tree entry: `fc` is the frequency while the tree is built and the code
+   after; `dl` is the parent while it is built and the code length after.
+   The sharing is zlib's and is load-bearing: the length pass reads a
+   node's parent where it then writes the length. */
+typedef struct { uint16_t fc, dl; } sp_zd_ct;
 
-static SP_INLINE size_t sp_zlib_match_len(const unsigned char *a, const unsigned char *b, size_t limit) {
-  size_t l = 0;
-  while (l + 8 <= limit) {
-    uint64_t va, vb;
-    memcpy(&va, a + l, 8);
-    memcpy(&vb, b + l, 8);
-    uint64_t diff = va ^ vb;
-    if (diff != 0) {
-#if SP_Z_LITTLE_ENDIAN
-      return l + (size_t)(SP_CTZ64(diff) >> 3);
-#elif SP_Z_BIG_ENDIAN
-      return l + (size_t)(SP_CLZ64(diff) >> 3);
-#else
-      break;
-#endif
-    }
-    l += 8;
-  }
-  while (l < limit && a[l] == b[l]) l++;
-  return l;
-}
+typedef struct {
+  sp_zd_ct *dyn;
+  const sp_zd_ct *stat;          /* the fixed tree, NULL for the code-length tree */
+  const unsigned char *extra;    /* extra bits per code from `base` on */
+  int base, elems, max_length, max_code;
+} sp_zd_desc;
 
-/* Per-level search parameters: { max_chain, good_len, nice_len } for levels
-   1..9. Modeled after zlib's configuration table: level 1 favors speed,
-   level 6 balances speed and ratio, level 9 searches deeply up to MAX_MATCH. */
-static const unsigned short sp_zlib_cfg[9][3] = {
-  {   8,  4,  16 },
-  {  12,  6,  24 },
-  {  16,  8,  32 },
-  {  24, 16,  48 },
-  {  32, 24,  64 },
-  {  64, 48, 128 },
-  { 128, 48, 128 },
-  { 256, 64, 258 },
-  { 256, 64, 258 },
+/* zlib's configuration table, levels 0-9: { good_length, max_lazy,
+   nice_length, max_chain }. Levels 1-3 match greedily (max_lazy is the
+   longest match whose positions are all hashed), 4-9 lazily. */
+static const unsigned short sp_zd_config[10][4] = {
+  {  0,   0,   0,    0 },
+  {  4,   4,   8,    4 },
+  {  4,   5,  16,    8 },
+  {  4,   6,  32,   32 },
+  {  4,   4,  16,   16 },
+  {  8,  16,  32,   32 },
+  {  8,  16, 128,  128 },
+  {  8,  32, 128,  256 },
+  { 32, 128, 258, 1024 },
+  { 32, 258, 258, 4096 },
 };
 
-/* Greedy LZ77 over a hash chain, emitted as one fixed-Huffman block. The
-   chain depth and cutoffs are what `level` buys: more candidates examined
-   per position, the same output format either way.
+static const unsigned char sp_zd_extra_blbits[SP_ZD_BL_CODES] = {
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7
+};
 
-   `prev` is a ring of SP_Z_RING entries, not an entry per input byte, and
-   `mask` turns a position into its entry. The search follows a chain only
-   from a position at most SP_Z_WINDOW behind the one it is at, and the
-   position that takes over that entry is SP_Z_RING further on, which the
-   search has not reached: an entry is never read once it has been
-   overwritten. An input that fits the ring has an entry per byte as it
-   always had, and its mask is all ones. The function is inlined into each
-   of its calls so that `hash_bits` and `mask` fold to constants there. */
-static SP_INLINE void sp_zlib_deflate_body(sp_zlib_bw *w, const unsigned char *p, size_t n,
-                                           int level, int32_t *head, int32_t *prev,
-                                           int hash_bits, size_t mask) {
-  if (level < 1) level = 6;
-  if (level > 9) level = 9;
-  int depth = (int)sp_zlib_cfg[level - 1][0];
-  size_t good_len = (size_t)sp_zlib_cfg[level - 1][1];
-  size_t nice_len = (size_t)sp_zlib_cfg[level - 1][2];
+typedef struct {
+  sp_zlib_bw *w;
+  const unsigned char *in;
+  size_t in_len, in_pos;
+  int level;
 
-  size_t i = 0;
-  while (i < n) {
-    size_t best_len = SP_Z_MIN_MATCH - 1, best_dist = 0;
-    if (head && i + SP_Z_MIN_MATCH <= n) {
-      unsigned h = sp_zlib_hash3_bits(p + i, hash_bits);
-      int32_t cand = head[h];
-      int tries = depth;
-      size_t limit = n - i;
-      if (limit > SP_Z_MAX_MATCH) limit = SP_Z_MAX_MATCH;
-      while (cand >= 0 && tries-- > 0) {
-        size_t d = i - (size_t)cand;
-        if (d > SP_Z_WINDOW) break;              /* chains are newest first */
-        const unsigned char *a = p + (size_t)cand, *b = p + i;
-        /* A candidate replaces the best match only by being longer, so it
-           has to agree with the input one byte past the best match, the byte
-           before it, and at offset 0. Both indices are inside the input,
-           since best_len starts at 2 < 3 <= limit and a match of `limit`
-           bytes ends the search. */
-        if (a[best_len] != b[best_len] || a[best_len - 1] != b[best_len - 1] || a[0] != b[0]) {
-          cand = prev[cand & mask];
-          continue;
-        }
-        size_t l = sp_zlib_match_len(a, b, limit);
-        if (l > best_len) {
-          size_t prev_best = best_len;
-          best_len = l;
-          best_dist = d;
-          if (l >= nice_len || l == limit) break;
-          if (prev_best < good_len && l >= good_len) tries >>= 2;
-        }
-        cand = prev[cand & mask];
+  unsigned char *window;
+  uint16_t *prev, *head;
+  unsigned w_size, w_mask, window_size;
+  unsigned hash_mask, hash_shift, ins_h;
+  long block_start;
+  unsigned strstart, match_start, lookahead, insert;
+  unsigned match_length, prev_match, prev_length;
+  int match_available;
+  unsigned good_match, max_lazy, max_chain;
+  int nice_match;
+
+  unsigned char *sym_buf;
+  unsigned sym_next, sym_end;
+
+  sp_zd_ct dyn_ltree[SP_ZD_HEAP_SIZE];
+  sp_zd_ct dyn_dtree[2 * SP_ZD_D_CODES + 1];
+  sp_zd_ct bl_tree[2 * SP_ZD_BL_CODES + 1];
+  sp_zd_ct static_ltree[288];
+  sp_zd_ct static_dtree[SP_ZD_D_CODES];
+  sp_zd_desc l_desc, d_desc, bl_desc;
+  uint16_t bl_count[SP_ZD_MAX_BITS + 1];
+  int heap[SP_ZD_HEAP_SIZE];
+  int heap_len, heap_max;
+  unsigned char depth[SP_ZD_HEAP_SIZE];
+  unsigned long opt_len, static_len;
+} sp_zd;
+
+/* ---- the trees (zlib's trees.c) */
+
+static void sp_zd_init_block(sp_zd *s) {
+  for (int n = 0; n < SP_ZD_L_CODES; n++) s->dyn_ltree[n].fc = 0;
+  for (int n = 0; n < SP_ZD_D_CODES; n++) s->dyn_dtree[n].fc = 0;
+  for (int n = 0; n < SP_ZD_BL_CODES; n++) s->bl_tree[n].fc = 0;
+  s->dyn_ltree[SP_ZD_END_BLOCK].fc = 1;
+  s->opt_len = s->static_len = 0;
+  s->sym_next = 0;
+}
+
+/* A literal (dist 0) or a match into the symbol buffer and the counts;
+   1 when the buffer is full and the block has to go. */
+static SP_INLINE int sp_zd_tally(sp_zd *s, unsigned dist, unsigned lc) {
+  s->sym_buf[s->sym_next++] = (unsigned char)dist;
+  s->sym_buf[s->sym_next++] = (unsigned char)(dist >> 8);
+  s->sym_buf[s->sym_next++] = (unsigned char)lc;
+  if (dist == 0) s->dyn_ltree[lc].fc++;
+  else {
+    s->dyn_ltree[SP_ZD_LITERALS + 1 + sp_zlib_len_sym(lc + SP_ZD_MIN_MATCH)].fc++;
+    s->dyn_dtree[sp_zlib_dist_sym(dist)].fc++;
+  }
+  return s->sym_next == s->sym_end;
+}
+
+#define SP_ZD_SMALLER(tree, n, m, depth) \
+  ((tree)[n].fc < (tree)[m].fc || ((tree)[n].fc == (tree)[m].fc && (depth)[n] <= (depth)[m]))
+
+static void sp_zd_pqdownheap(sp_zd *s, const sp_zd_ct *tree, int k) {
+  int v = s->heap[k];
+  int j = k << 1;
+  while (j <= s->heap_len) {
+    if (j < s->heap_len && SP_ZD_SMALLER(tree, s->heap[j + 1], s->heap[j], s->depth)) j++;
+    if (SP_ZD_SMALLER(tree, v, s->heap[j], s->depth)) break;
+    s->heap[k] = s->heap[j];
+    k = j;
+    j <<= 1;
+  }
+  s->heap[k] = v;
+}
+
+/* The code lengths from the tree the heap holds, capped at max_length:
+   an overflowing leaf takes the cap, and the counts are then repaired as
+   zlib repairs them (a leaf moves down a level, two move up), the lengths
+   handed out again in heap order. opt_len and static_len add up what the
+   block costs in each code. */
+static void sp_zd_gen_bitlen(sp_zd *s, sp_zd_desc *desc) {
+  sp_zd_ct *tree = desc->dyn;
+  const sp_zd_ct *stree = desc->stat;
+  int max_code = desc->max_code, max_length = desc->max_length;
+  int h, n, m, bits, xbits, overflow = 0;
+  for (bits = 0; bits <= SP_ZD_MAX_BITS; bits++) s->bl_count[bits] = 0;
+  tree[s->heap[s->heap_max]].dl = 0;   /* the root */
+  for (h = s->heap_max + 1; h < SP_ZD_HEAP_SIZE; h++) {
+    n = s->heap[h];
+    bits = tree[tree[n].dl].dl + 1;
+    if (bits > max_length) { bits = max_length; overflow++; }
+    tree[n].dl = (uint16_t)bits;
+    if (n > max_code) continue;   /* not a leaf */
+    s->bl_count[bits]++;
+    xbits = n >= desc->base ? desc->extra[n - desc->base] : 0;
+    unsigned f = tree[n].fc;
+    s->opt_len += (unsigned long)f * (unsigned)(bits + xbits);
+    if (stree) s->static_len += (unsigned long)f * (unsigned)(stree[n].dl + xbits);
+  }
+  if (overflow == 0) return;
+  do {
+    bits = max_length - 1;
+    while (s->bl_count[bits] == 0) bits--;
+    s->bl_count[bits]--;
+    s->bl_count[bits + 1] += 2;
+    s->bl_count[max_length]--;
+    overflow -= 2;
+  } while (overflow > 0);
+  for (bits = max_length; bits != 0; bits--) {
+    n = s->bl_count[bits];
+    while (n != 0) {
+      m = s->heap[--h];
+      if (m > max_code) continue;
+      if ((unsigned)tree[m].dl != (unsigned)bits) {
+        s->opt_len += ((unsigned long)bits - tree[m].dl) * tree[m].fc;
+        tree[m].dl = (uint16_t)bits;
+      }
+      n--;
+    }
+  }
+}
+
+/* Canonical codes from the lengths, bit-reversed for the writer. */
+static void sp_zd_gen_codes(sp_zd_ct *tree, int max_code, const uint16_t *bl_count) {
+  uint16_t next_code[SP_ZD_MAX_BITS + 1];
+  unsigned code = 0;
+  for (int bits = 1; bits <= SP_ZD_MAX_BITS; bits++) {
+    code = (code + bl_count[bits - 1]) << 1;
+    next_code[bits] = (uint16_t)code;
+  }
+  for (int n = 0; n <= max_code; n++) {
+    int len = tree[n].dl;
+    if (len == 0) continue;
+    unsigned c = next_code[len]++, r = 0;
+    for (int i = 0; i < len; i++) { r = (r << 1) | (c & 1); c >>= 1; }
+    tree[n].fc = (uint16_t)r;
+  }
+}
+
+static void sp_zd_build_tree(sp_zd *s, sp_zd_desc *desc) {
+  sp_zd_ct *tree = desc->dyn;
+  const sp_zd_ct *stree = desc->stat;
+  int elems = desc->elems;
+  int n, m, max_code = -1, node;
+  s->heap_len = 0;
+  s->heap_max = SP_ZD_HEAP_SIZE;
+  for (n = 0; n < elems; n++) {
+    if (tree[n].fc != 0) {
+      s->heap[++s->heap_len] = max_code = n;
+      s->depth[n] = 0;
+    }
+    else tree[n].dl = 0;
+  }
+  /* A code needs two symbols at least: zlib forces them in, at 1 each. */
+  while (s->heap_len < 2) {
+    node = s->heap[++s->heap_len] = (max_code < 2 ? ++max_code : 0);
+    tree[node].fc = 1;
+    s->depth[node] = 0;
+    s->opt_len--;
+    if (stree) s->static_len -= stree[node].dl;
+  }
+  desc->max_code = max_code;
+  for (n = s->heap_len / 2; n >= 1; n--) sp_zd_pqdownheap(s, tree, n);
+  node = elems;
+  do {
+    n = s->heap[1];
+    s->heap[1] = s->heap[s->heap_len--];
+    sp_zd_pqdownheap(s, tree, 1);
+    m = s->heap[1];
+    s->heap[--s->heap_max] = n;
+    s->heap[--s->heap_max] = m;
+    tree[node].fc = (uint16_t)(tree[n].fc + tree[m].fc);
+    s->depth[node] = (unsigned char)((s->depth[n] >= s->depth[m] ? s->depth[n] : s->depth[m]) + 1);
+    tree[n].dl = tree[m].dl = (uint16_t)node;
+    s->heap[1] = node++;
+    sp_zd_pqdownheap(s, tree, 1);
+  } while (s->heap_len >= 2);
+  s->heap[--s->heap_max] = s->heap[1];
+  sp_zd_gen_bitlen(s, desc);
+  sp_zd_gen_codes(tree, max_code, s->bl_count);
+}
+
+/* Counts for the code-length code: runs of a length as 16, of zeros as 17
+   or 18, under zlib's run limits. The entry past max_code is a guard. */
+static void sp_zd_scan_tree(sp_zd *s, sp_zd_ct *tree, int max_code) {
+  int prevlen = -1, curlen, nextlen = tree[0].dl, count = 0, max_count = 7, min_count = 4;
+  if (nextlen == 0) { max_count = 138; min_count = 3; }
+  tree[max_code + 1].dl = 0xffff;
+  for (int n = 0; n <= max_code; n++) {
+    curlen = nextlen;
+    nextlen = tree[n + 1].dl;
+    if (++count < max_count && curlen == nextlen) continue;
+    else if (count < min_count) s->bl_tree[curlen].fc = (uint16_t)(s->bl_tree[curlen].fc + count);
+    else if (curlen != 0) {
+      if (curlen != prevlen) s->bl_tree[curlen].fc++;
+      s->bl_tree[SP_ZD_REP_3_6].fc++;
+    }
+    else if (count <= 10) s->bl_tree[SP_ZD_REPZ_3_10].fc++;
+    else s->bl_tree[SP_ZD_REPZ_11_138].fc++;
+    count = 0;
+    prevlen = curlen;
+    if (nextlen == 0) { max_count = 138; min_count = 3; }
+    else if (curlen == nextlen) { max_count = 6; min_count = 3; }
+    else { max_count = 7; min_count = 4; }
+  }
+}
+
+#define SP_ZD_SEND_CODE(s, c, tree) sp_zlib_bw_put((s)->w, (tree)[c].fc, (tree)[c].dl)
+
+static void sp_zd_send_tree(sp_zd *s, const sp_zd_ct *tree, int max_code) {
+  int prevlen = -1, curlen, nextlen = tree[0].dl, count = 0, max_count = 7, min_count = 4;
+  if (nextlen == 0) { max_count = 138; min_count = 3; }
+  for (int n = 0; n <= max_code; n++) {
+    curlen = nextlen;
+    nextlen = tree[n + 1].dl;
+    if (++count < max_count && curlen == nextlen) continue;
+    else if (count < min_count) {
+      do { SP_ZD_SEND_CODE(s, curlen, s->bl_tree); } while (--count != 0);
+    }
+    else if (curlen != 0) {
+      if (curlen != prevlen) { SP_ZD_SEND_CODE(s, curlen, s->bl_tree); count--; }
+      SP_ZD_SEND_CODE(s, SP_ZD_REP_3_6, s->bl_tree);
+      sp_zlib_bw_put(s->w, (uint64_t)(count - 3), 2);
+    }
+    else if (count <= 10) {
+      SP_ZD_SEND_CODE(s, SP_ZD_REPZ_3_10, s->bl_tree);
+      sp_zlib_bw_put(s->w, (uint64_t)(count - 3), 3);
+    }
+    else {
+      SP_ZD_SEND_CODE(s, SP_ZD_REPZ_11_138, s->bl_tree);
+      sp_zlib_bw_put(s->w, (uint64_t)(count - 11), 7);
+    }
+    count = 0;
+    prevlen = curlen;
+    if (nextlen == 0) { max_count = 138; min_count = 3; }
+    else if (curlen == nextlen) { max_count = 6; min_count = 3; }
+    else { max_count = 7; min_count = 4; }
+  }
+}
+
+/* The code-length tree; answers the index in SP_Z_CLEN_ORDER of the last
+   length sent (3 at least), and adds the tree's own cost to opt_len. */
+static int sp_zd_build_bl_tree(sp_zd *s) {
+  int max_blindex;
+  sp_zd_scan_tree(s, s->dyn_ltree, s->l_desc.max_code);
+  sp_zd_scan_tree(s, s->dyn_dtree, s->d_desc.max_code);
+  sp_zd_build_tree(s, &s->bl_desc);
+  for (max_blindex = SP_ZD_BL_CODES - 1; max_blindex >= 3; max_blindex--)
+    if (s->bl_tree[SP_Z_CLEN_ORDER[max_blindex]].dl != 0) break;
+  s->opt_len += 3 * ((unsigned long)max_blindex + 1) + 5 + 5 + 4;
+  return max_blindex;
+}
+
+static void sp_zd_send_all_trees(sp_zd *s, int lcodes, int dcodes, int blcodes) {
+  sp_zlib_bw_put(s->w, (uint64_t)(lcodes - 257), 5);
+  sp_zlib_bw_put(s->w, (uint64_t)(dcodes - 1), 5);
+  sp_zlib_bw_put(s->w, (uint64_t)(blcodes - 4), 4);
+  for (int rank = 0; rank < blcodes; rank++)
+    sp_zlib_bw_put(s->w, s->bl_tree[SP_Z_CLEN_ORDER[rank]].dl, 3);
+  sp_zd_send_tree(s, s->dyn_ltree, lcodes - 1);
+  sp_zd_send_tree(s, s->dyn_dtree, dcodes - 1);
+}
+
+static void sp_zd_compress_block(sp_zd *s, const sp_zd_ct *ltree, const sp_zd_ct *dtree) {
+  unsigned sx = 0;
+  while (sx < s->sym_next) {
+    unsigned dist = s->sym_buf[sx] | ((unsigned)s->sym_buf[sx + 1] << 8);
+    unsigned lc = s->sym_buf[sx + 2];
+    sx += 3;
+    if (dist == 0) { SP_ZD_SEND_CODE(s, lc, ltree); continue; }
+    int code = sp_zlib_len_sym(lc + SP_ZD_MIN_MATCH);
+    SP_ZD_SEND_CODE(s, code + SP_ZD_LITERALS + 1, ltree);
+    if (SP_Z_LEN_EXTRA[code])
+      sp_zlib_bw_put(s->w, lc + SP_ZD_MIN_MATCH - SP_Z_LEN_BASE[code], SP_Z_LEN_EXTRA[code]);
+    code = sp_zlib_dist_sym(dist);
+    SP_ZD_SEND_CODE(s, code, dtree);
+    if (SP_Z_DIST_EXTRA[code])
+      sp_zlib_bw_put(s->w, dist - SP_Z_DIST_BASE[code], SP_Z_DIST_EXTRA[code]);
+  }
+  SP_ZD_SEND_CODE(s, SP_ZD_END_BLOCK, ltree);
+}
+
+static void sp_zd_stored_block(sp_zd *s, const unsigned char *buf, unsigned long len, int last) {
+  sp_zlib_bw_put(s->w, (uint64_t)(last ? 1 : 0), 3);   /* BTYPE 00 */
+  sp_zlib_bw_flush(s->w);
+  unsigned char hdr[4] = {
+    (unsigned char)len, (unsigned char)(len >> 8),
+    (unsigned char)~len, (unsigned char)(~len >> 8)
+  };
+  sp_zlib_out_write(s->w->o, hdr, 4);
+  if (len) sp_zlib_out_write(s->w->o, buf, len);
+}
+
+/* The block of symbols so far, as whichever of stored, fixed and dynamic
+   zlib finds shortest (stored only while its bytes are in the window). */
+static void sp_zd_flush_block(sp_zd *s, int last) {
+  const unsigned char *buf = s->block_start >= 0 ? s->window + s->block_start : NULL;
+  unsigned long stored_len = (unsigned long)((long)s->strstart - s->block_start);
+  sp_zd_build_tree(s, &s->l_desc);
+  sp_zd_build_tree(s, &s->d_desc);
+  int max_blindex = sp_zd_build_bl_tree(s);
+  unsigned long opt_lenb = (s->opt_len + 3 + 7) >> 3;
+  unsigned long static_lenb = (s->static_len + 3 + 7) >> 3;
+  if (static_lenb <= opt_lenb) opt_lenb = static_lenb;
+  if (stored_len + 4 <= opt_lenb && buf != NULL) sp_zd_stored_block(s, buf, stored_len, last);
+  else if (static_lenb == opt_lenb) {
+    sp_zlib_bw_put(s->w, (uint64_t)(2 + (last ? 1 : 0)), 3);   /* BTYPE 01 */
+    sp_zd_compress_block(s, s->static_ltree, s->static_dtree);
+  }
+  else {
+    sp_zlib_bw_put(s->w, (uint64_t)(4 + (last ? 1 : 0)), 3);   /* BTYPE 10 */
+    sp_zd_send_all_trees(s, s->l_desc.max_code + 1, s->d_desc.max_code + 1, max_blindex + 1);
+    sp_zd_compress_block(s, s->dyn_ltree, s->dyn_dtree);
+  }
+  sp_zd_init_block(s);
+  s->block_start = (long)s->strstart;
+}
+
+/* ---- the match search (zlib's deflate.c) */
+
+#define SP_ZD_MAX_DIST(s) ((s)->w_size - SP_ZD_MIN_LOOKAHEAD)
+#define SP_ZD_UPDATE_HASH(s, h, c) ((h) = (((h) << (s)->hash_shift) ^ (c)) & (s)->hash_mask)
+
+/* Hash the string at `str` in and answer the previous head of its chain. */
+static SP_INLINE unsigned sp_zd_insert(sp_zd *s, unsigned str) {
+  SP_ZD_UPDATE_HASH(s, s->ins_h, s->window[str + SP_ZD_MIN_MATCH - 1]);
+  unsigned head = s->head[s->ins_h];
+  s->prev[str & s->w_mask] = (uint16_t)head;
+  s->head[s->ins_h] = (uint16_t)str;
+  return head;
+}
+
+static void sp_zd_slide_hash(sp_zd *s) {
+  unsigned wsize = s->w_size;
+  for (unsigned n = 0; n <= s->hash_mask; n++) {
+    unsigned m = s->head[n];
+    s->head[n] = (uint16_t)(m >= wsize ? m - wsize : 0);
+  }
+  for (unsigned n = 0; n < wsize; n++) {
+    unsigned m = s->prev[n];
+    s->prev[n] = (uint16_t)(m >= wsize ? m - wsize : 0);
+  }
+}
+
+/* Slide the window when the position is far enough up, then read input
+   into it, hashing the strings held back for want of bytes. */
+static void sp_zd_fill_window(sp_zd *s) {
+  unsigned wsize = s->w_size;
+  do {
+    unsigned more = s->window_size - s->lookahead - s->strstart;
+    if (s->strstart >= wsize + SP_ZD_MAX_DIST(s)) {
+      memcpy(s->window, s->window + wsize, wsize - more);
+      s->match_start -= wsize;
+      s->strstart -= wsize;
+      s->block_start -= (long)wsize;
+      if (s->insert > s->strstart) s->insert = s->strstart;
+      sp_zd_slide_hash(s);
+      more += wsize;
+    }
+    size_t avail = s->in_len - s->in_pos;
+    if (avail == 0) break;
+    unsigned n = avail < more ? (unsigned)avail : more;
+    memcpy(s->window + s->strstart + s->lookahead, s->in + s->in_pos, n);
+    s->in_pos += n;
+    s->lookahead += n;
+    if (s->lookahead + s->insert >= SP_ZD_MIN_MATCH) {
+      unsigned str = s->strstart - s->insert;
+      s->ins_h = s->window[str];
+      SP_ZD_UPDATE_HASH(s, s->ins_h, s->window[str + 1]);
+      while (s->insert) {
+        SP_ZD_UPDATE_HASH(s, s->ins_h, s->window[str + SP_ZD_MIN_MATCH - 1]);
+        s->prev[str & s->w_mask] = s->head[s->ins_h];
+        s->head[s->ins_h] = (uint16_t)str;
+        str++;
+        s->insert--;
+        if (s->lookahead + s->insert < SP_ZD_MIN_MATCH) break;
       }
     }
+  } while (s->lookahead < SP_ZD_MIN_LOOKAHEAD && s->in_pos < s->in_len);
+}
 
-    size_t advance = best_dist ? best_len : 1;
-    if (best_dist) sp_zlib_emit_match(w, best_len, best_dist);
-    else           sp_zlib_emit_lit(w, p[i]);
-    /* Every position the match covered still enters the chain: skipping them
-       is what makes a later match miss the only copy it had. */
-    if (head)
-      for (size_t k = i; k < i + advance && k + SP_Z_MIN_MATCH <= n; k++) {
-        unsigned h = sp_zlib_hash3_bits(p + k, hash_bits);
-        prev[k & mask] = head[h];
-        head[h] = (int32_t)k;
-      }
-    i += advance;
+/* How far the bytes at `scan` and `match` agree, from byte 3 on and up to
+   MAX_MATCH: bytes 0 and 1 are compared by the caller, and byte 2 is not
+   compared at all -- equal hashes with the first two equal make it equal,
+   which is zlib's reasoning and its reading. Eight bytes at a step; the
+   window has slack for the step past the end. */
+static SP_INLINE int sp_zd_match_len(const unsigned char *scan, const unsigned char *match) {
+  int len = 3;
+  while (len < SP_ZD_MAX_MATCH) {
+    uint64_t x = sp_zlib_load_le64(scan + len) ^ sp_zlib_load_le64(match + len);
+    if (x) {
+      len += SP_CTZ64(x) >> 3;
+      return len < SP_ZD_MAX_MATCH ? len : SP_ZD_MAX_MATCH;
+    }
+    len += 8;
   }
-  sp_zlib_emit_lit(w, 256);   /* end of block */
+  return SP_ZD_MAX_MATCH;
+}
+
+/* zlib's longest_match: follow the chain from `cur_match`, a quarter of the
+   way once the previous match is good already, keeping the first longest
+   and stopping at nice_match. */
+static unsigned sp_zd_longest_match(sp_zd *s, unsigned cur_match) {
+  unsigned chain_length = s->max_chain;
+  const unsigned char *scan = s->window + s->strstart;
+  int best_len = (int)s->prev_length;
+  int nice_match = s->nice_match;
+  unsigned limit = s->strstart > SP_ZD_MAX_DIST(s) ? s->strstart - SP_ZD_MAX_DIST(s) : 0;
+  unsigned char scan_end1 = scan[best_len - 1];
+  unsigned char scan_end = scan[best_len];
+  if (s->prev_length >= s->good_match) chain_length >>= 2;
+  if ((unsigned)nice_match > s->lookahead) nice_match = (int)s->lookahead;
+  do {
+    const unsigned char *match = s->window + cur_match;
+    if (match[best_len] != scan_end || match[best_len - 1] != scan_end1 ||
+        match[0] != scan[0] || match[1] != scan[1]) continue;
+    int len = sp_zd_match_len(scan, match);
+    if (len > best_len) {
+      s->match_start = cur_match;
+      best_len = len;
+      if (len >= nice_match) break;
+      scan_end1 = scan[best_len - 1];
+      scan_end = scan[best_len];
+    }
+  } while ((cur_match = s->prev[cur_match & s->w_mask]) > limit && --chain_length != 0);
+  return (unsigned)best_len <= s->lookahead ? (unsigned)best_len : s->lookahead;
+}
+
+/* Levels 1-3: take a match at once, hashing its strings when it is short. */
+static void sp_zd_deflate_fast(sp_zd *s, int last) {
+  unsigned hash_head;
+  for (;;) {
+    if (s->lookahead < SP_ZD_MIN_LOOKAHEAD) {
+      sp_zd_fill_window(s);
+      if (s->lookahead == 0) break;
+    }
+    hash_head = 0;
+    if (s->lookahead >= SP_ZD_MIN_MATCH) hash_head = sp_zd_insert(s, s->strstart);
+    if (hash_head != 0 && s->strstart - hash_head <= SP_ZD_MAX_DIST(s))
+      s->match_length = sp_zd_longest_match(s, hash_head);
+    int bflush;
+    if (s->match_length >= SP_ZD_MIN_MATCH) {
+      bflush = sp_zd_tally(s, s->strstart - s->match_start, s->match_length - SP_ZD_MIN_MATCH);
+      s->lookahead -= s->match_length;
+      if (s->match_length <= s->max_lazy && s->lookahead >= SP_ZD_MIN_MATCH) {
+        s->match_length--;
+        do {
+          s->strstart++;
+          (void)sp_zd_insert(s, s->strstart);
+        } while (--s->match_length != 0);
+        s->strstart++;
+      }
+      else {
+        s->strstart += s->match_length;
+        s->match_length = 0;
+        s->ins_h = s->window[s->strstart];
+        SP_ZD_UPDATE_HASH(s, s->ins_h, s->window[s->strstart + 1]);
+      }
+    }
+    else {
+      bflush = sp_zd_tally(s, 0, s->window[s->strstart]);
+      s->lookahead--;
+      s->strstart++;
+    }
+    if (bflush) sp_zd_flush_block(s, 0);
+  }
+  s->insert = s->strstart < SP_ZD_MIN_MATCH - 1 ? s->strstart : SP_ZD_MIN_MATCH - 1;
+  if (last || s->sym_next) sp_zd_flush_block(s, last);
+}
+
+/* Levels 4-9: a match is taken only when the next position does not start
+   a longer one. */
+static void sp_zd_deflate_slow(sp_zd *s, int last) {
+  unsigned hash_head;
+  for (;;) {
+    if (s->lookahead < SP_ZD_MIN_LOOKAHEAD) {
+      sp_zd_fill_window(s);
+      if (s->lookahead == 0) break;
+    }
+    hash_head = 0;
+    if (s->lookahead >= SP_ZD_MIN_MATCH) hash_head = sp_zd_insert(s, s->strstart);
+    s->prev_length = s->match_length;
+    s->prev_match = s->match_start;
+    s->match_length = SP_ZD_MIN_MATCH - 1;
+    if (hash_head != 0 && s->prev_length < s->max_lazy && s->strstart - hash_head <= SP_ZD_MAX_DIST(s)) {
+      s->match_length = sp_zd_longest_match(s, hash_head);
+      if (s->match_length <= 5 &&
+          s->match_length == SP_ZD_MIN_MATCH && s->strstart - s->match_start > SP_ZD_TOO_FAR)
+        s->match_length = SP_ZD_MIN_MATCH - 1;
+    }
+    if (s->prev_length >= SP_ZD_MIN_MATCH && s->match_length <= s->prev_length) {
+      unsigned max_insert = s->strstart + s->lookahead - SP_ZD_MIN_MATCH;
+      int bflush = sp_zd_tally(s, s->strstart - 1 - s->prev_match, s->prev_length - SP_ZD_MIN_MATCH);
+      s->lookahead -= s->prev_length - 1;
+      s->prev_length -= 2;
+      do {
+        if (++s->strstart <= max_insert) (void)sp_zd_insert(s, s->strstart);
+      } while (--s->prev_length != 0);
+      s->match_available = 0;
+      s->match_length = SP_ZD_MIN_MATCH - 1;
+      s->strstart++;
+      if (bflush) sp_zd_flush_block(s, 0);
+    }
+    else if (s->match_available) {
+      if (sp_zd_tally(s, 0, s->window[s->strstart - 1])) sp_zd_flush_block(s, 0);
+      s->strstart++;
+      s->lookahead--;
+    }
+    else {
+      s->match_available = 1;
+      s->strstart++;
+      s->lookahead--;
+    }
+  }
+  if (s->match_available) {
+    (void)sp_zd_tally(s, 0, s->window[s->strstart - 1]);
+    s->match_available = 0;
+  }
+  s->insert = s->strstart < SP_ZD_MIN_MATCH - 1 ? s->strstart : SP_ZD_MIN_MATCH - 1;
+  if (last || s->sym_next) sp_zd_flush_block(s, last);
 }
 
 /* Emit `n` bytes at `p` as one or more RFC 1951 stored blocks (BTYPE 00, up
-   to `max` bytes each, 65535 at most), setting BFINAL on the last chunk when
-   `final`. */
-static void sp_zlib_deflate_stored(sp_zlib_bw *w, const unsigned char *p, size_t n, int final, size_t max) {
-  sp_zlib_out_reserve(w->o, n + 5 * (n / max + 1) + 8);
+   to 65535 bytes each), setting BFINAL on the last chunk when `final`. */
+static void sp_zlib_deflate_stored(sp_zlib_bw *w, const unsigned char *p, size_t n, int final) {
+  sp_zlib_out_reserve(w->o, n + 5 * (n / 65535 + 1) + 8);
   size_t off = 0;
   do {
     size_t chunk = n - off;
-    if (chunk > max) chunk = max;
+    if (chunk > 65535) chunk = 65535;
     int last = (off + chunk == n) ? final : 0;
     sp_zlib_bw_put(w, last ? 1 : 0, 1);   /* BFINAL */
     sp_zlib_bw_put(w, 0, 2);               /* BTYPE 00: stored */
@@ -1262,70 +1712,91 @@ static void sp_zlib_deflate_stored(sp_zlib_bw *w, const unsigned char *p, size_t
   } while (off < n);
 }
 
-/* Stack-allocated 10-bit hash table for small inputs (`n < SP_Z_SMALL_LIMIT`),
-   avoiding heap allocation and 128 KB table initialization. */
-static SP_NOINLINE void sp_zlib_deflate_small(sp_zlib_bw *w, const unsigned char *p, size_t n, int level) {
-  int32_t head[SP_Z_SMALL_HASH_SIZE];
-  int32_t prev[SP_Z_SMALL_LIMIT];
-  memset(head, 0xff, sizeof(head));
-  sp_zlib_deflate_body(w, p, n, level, head, prev, SP_Z_SMALL_HASH_BITS, ~(size_t)0);
+/* The level as zlib takes it: DEFAULT_COMPRESSION (-1) is 6. */
+static int sp_zd_level(int level) {
+  if (level < 0) return 6;
+  return level > 9 ? 9 : level;
 }
 
-/* `n` bytes at `p` as stored blocks when `level == 0`, or one fixed-Huffman
-   block otherwise, BFINAL set when `final`. The bits of the block's end
-   wait in `w`. */
-static void sp_zlib_deflate_fixed_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
-  sp_zlib_bw_put(w, final ? 1 : 0, 1);   /* BFINAL */
-  sp_zlib_bw_put(w, 1, 2);               /* BTYPE 01: fixed Huffman */
-  if (n < SP_Z_MIN_MATCH) {
-    for (size_t i = 0; i < n; i++) sp_zlib_emit_lit(w, p[i]);
-    sp_zlib_emit_lit(w, 256);
-    return;
-  }
-  if (n < SP_Z_SMALL_LIMIT) {
-    sp_zlib_deflate_small(w, p, n, level);
-    return;
-  }
-  size_t ring = n < SP_Z_RING ? n : SP_Z_RING;
-  int32_t *head = (int32_t *)malloc(sizeof(int32_t) * SP_Z_HASH_SIZE);
-  int32_t *prev = (int32_t *)malloc(sizeof(int32_t) * ring);
-  if (!head || !prev) { free(head); free(prev); head = NULL; prev = NULL; }
-  else memset(head, 0xff, sizeof(int32_t) * SP_Z_HASH_SIZE);
-  /* two calls, two inlined bodies: the mask is a constant in each */
-  if (n <= SP_Z_RING) sp_zlib_deflate_body(w, p, n, level, head, prev, SP_Z_HASH_BITS, ~(size_t)0);
-  else                sp_zlib_deflate_body(w, p, n, level, head, prev, SP_Z_HASH_BITS, SP_Z_RING - 1);
-  free(head);
-  free(prev);
+/* The window bits of the stream (9-15) from Ruby's window_bits: negative
+   for raw deflate, +16 for gzip; zlib writes 8 as 9. */
+static int sp_zd_wbits(int window_bits) {
+  int b = window_bits < 0 ? -window_bits : window_bits & 15;
+  if (b == 0 || b > 15) return 15;   /* (the Ruby side refuses these first) */
+  return b < 9 ? 9 : b;
 }
 
-/* A stored chunk of input fixed Huffman did not shrink: 16383 bytes, the
-   literals one zlib block holds at the default memLevel, so incompressible
-   input comes out in the blocks zlib writes for it. */
-#define SP_Z_STORED_CHUNK 16383
-
-/* `n` bytes at `p` as deflate blocks: fixed Huffman, or stored when that
-   would be shorter -- random or already compressed input grows by about an
-   eighth as fixed-Huffman literals, and by five bytes a chunk stored, which
-   is what zlib writes for it. The fixed encoding is written first and
-   rolled back when it lost: the bytes before it are untouched, and the bit
-   writer's pending bits are restored with it. */
-static void sp_zlib_deflate_block_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int final) {
+/* `n` bytes at `p` as deflate blocks through `w`, as zlib writes them for
+   one call that has all of the input: BFINAL on the last block when `last`
+   (a FINISH), otherwise the blocks end where the input does (the caller
+   writes the sync flush). Level 0 is stored blocks. 0, or -1 when the
+   state could not be allocated. */
+static int sp_zlib_deflate_into(sp_zlib_bw *w, const unsigned char *p, size_t n, int level, int wbits, int last) {
+  level = sp_zd_level(level);
   if (level == 0) {
-    sp_zlib_deflate_stored(w, p, n, final, 65535);
-    return;
+    if (n > 0 || last) sp_zlib_deflate_stored(w, p, n, last);
+    return 0;
   }
-  size_t len0 = w->o->len;
-  uint64_t buf0 = w->buf;
-  int cnt0 = w->cnt;
-  sp_zlib_deflate_fixed_into(w, p, n, level, final);
-  if (w->o->err) return;
-  size_t fixed_bits = (w->o->len - len0) * 8 + (size_t)w->cnt - (size_t)cnt0;
-  size_t stored_bits = (n + 5 * (n / SP_Z_STORED_CHUNK + 1)) * 8 + 7;
-  if (fixed_bits <= stored_bits) return;
-  w->o->len = len0;
-  w->buf = buf0;
-  w->cnt = cnt0;
-  sp_zlib_deflate_stored(w, p, n, final, SP_Z_STORED_CHUNK);
+  sp_zd *s = (sp_zd *)calloc(1, sizeof(sp_zd));
+  if (!s) return -1;
+  unsigned hash_bits = SP_ZD_MEM_LEVEL + 7;
+  unsigned lit_bufsize = 1u << (SP_ZD_MEM_LEVEL + 6);
+  s->w = w;
+  s->in = p;
+  s->in_len = n;
+  s->level = level;
+  s->w_size = 1u << wbits;
+  s->w_mask = s->w_size - 1;
+  s->window_size = 2 * s->w_size;
+  s->hash_mask = (1u << hash_bits) - 1;
+  s->hash_shift = (hash_bits + SP_ZD_MIN_MATCH - 1) / SP_ZD_MIN_MATCH;
+  /* 8 bytes of slack past the window for the match compare's last step */
+  s->window = (unsigned char *)calloc(s->window_size + 8, 1);
+  s->prev = (uint16_t *)calloc(s->w_size, sizeof(uint16_t));
+  s->head = (uint16_t *)calloc(s->hash_mask + 1, sizeof(uint16_t));
+  s->sym_buf = (unsigned char *)malloc((size_t)lit_bufsize * 3);
+  int rc = 0;
+  if (!s->window || !s->prev || !s->head || !s->sym_buf) { rc = -1; goto done; }
+  s->sym_end = (lit_bufsize - 1) * 3;
+  s->good_match = sp_zd_config[level][0];
+  s->max_lazy = sp_zd_config[level][1];
+  s->nice_match = sp_zd_config[level][2];
+  s->max_chain = sp_zd_config[level][3];
+  s->match_length = s->prev_length = SP_ZD_MIN_MATCH - 1;
+  for (int i = 0; i < 288; i++) {
+    unsigned c = sp_zlib_fixed_lit_code[i];
+    s->static_ltree[i].fc = (uint16_t)(c & 0xfff);
+    s->static_ltree[i].dl = (uint16_t)(c >> 12);
+  }
+  for (int i = 0; i < SP_ZD_D_CODES; i++) {
+    s->static_dtree[i].fc = sp_zlib_fixed_dist_code[i];
+    s->static_dtree[i].dl = 5;
+  }
+  s->l_desc.dyn = s->dyn_ltree; s->l_desc.stat = s->static_ltree; s->l_desc.extra = SP_Z_LEN_EXTRA;
+  s->l_desc.base = SP_ZD_LITERALS + 1; s->l_desc.elems = SP_ZD_L_CODES; s->l_desc.max_length = SP_ZD_MAX_BITS;
+  s->d_desc.dyn = s->dyn_dtree; s->d_desc.stat = s->static_dtree; s->d_desc.extra = SP_Z_DIST_EXTRA;
+  s->d_desc.base = 0; s->d_desc.elems = SP_ZD_D_CODES; s->d_desc.max_length = SP_ZD_MAX_BITS;
+  s->bl_desc.dyn = s->bl_tree; s->bl_desc.stat = NULL; s->bl_desc.extra = sp_zd_extra_blbits;
+  s->bl_desc.base = 0; s->bl_desc.elems = SP_ZD_BL_CODES; s->bl_desc.max_length = SP_ZD_MAX_BL_BITS;
+  sp_zd_init_block(s);
+  if (level <= 3) sp_zd_deflate_fast(s, last);
+  else sp_zd_deflate_slow(s, last);
+done:
+  free(s->window);
+  free(s->prev);
+  free(s->head);
+  free(s->sym_buf);
+  free(s);
+  return rc;
+}
+
+/* zlib's FLG level bits: 0 for levels 0-1, 1 for 2-5, 2 for 6, 3 for 7-9. */
+static unsigned char sp_zd_zlib_flg(int level, int wbits) {
+  level = sp_zd_level(level);
+  unsigned flags = level < 2 ? 0 : level < 6 ? 1 : level == 6 ? 2 : 3;
+  unsigned header = ((8u + ((unsigned)(wbits - 8) << 4)) << 8) | (flags << 6);
+  header += 31 - header % 31;
+  return (unsigned char)header;
 }
 
 /* The output from `off` onwards as a length-set BINARY string on the GC heap,
@@ -1347,9 +1818,9 @@ static const char *sp_zlib_out_str(sp_zlib_out *o) {
   return sp_zlib_out_str_from(o, 0);
 }
 
-/* The whole of `src` as one fixed-Huffman block, in the wrapper that
-   `window_bits` names: a zlib stream, a gzip member, or raw deflate. NULL,
-   with the error message set, when the output cannot be allocated. */
+/* The whole of `src` compressed as zlib compresses it in one call, in the
+   wrapper that `window_bits` names: a zlib stream, a gzip member, or raw
+   deflate. NULL, with the error message set, when memory runs out. */
 const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {SP_GC_ROOT_STR(src);
   sp_zlib_err = NULL;
   size_t n = src ? sp_str_byte_len(src) : 0;
@@ -1360,19 +1831,23 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
   sp_zlib_out o;
   o.p = NULL; o.len = 0; o.cap = 0; o.err = 0;
 
+  int wbits = sp_zd_wbits((int)window_bits);
   if (kind == SP_Z_ZLIB) {
-    /* CMF 0x78: deflate, 32K window. FLG chosen so the pair divides by 31. */
-    sp_zlib_out_byte(&o, 0x78);
-    sp_zlib_out_byte(&o, 0x9c);
+    /* CMF: deflate and the window; FLG: the level, and the pair divides by 31 */
+    sp_zlib_out_byte(&o, (unsigned char)(8 + ((wbits - 8) << 4)));
+    sp_zlib_out_byte(&o, sp_zd_zlib_flg((int)level, wbits));
   }
   else if (kind == SP_Z_GZIP) {
-    static const unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff };
+    /* libz's: no mtime, XFL 2 at level 9 and 4 below level 2, OS Unix */
+    int lv = sp_zd_level((int)level);
+    unsigned char hdr[10] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3 };
+    hdr[8] = (unsigned char)(lv == 9 ? 2 : lv < 2 ? 4 : 0);
     sp_zlib_out_write(&o, hdr, 10);
   }
 
   sp_zlib_bw w;
   w.o = &o; w.buf = 0; w.cnt = 0;
-  sp_zlib_deflate_block_into(&w, p, n, (int)level, 1);   /* one block for the whole input */
+  if (sp_zlib_deflate_into(&w, p, n, (int)level, wbits, 1) < 0) o.err = 1;
   sp_zlib_bw_flush(&w);
 
   if (kind == SP_Z_ZLIB) {
@@ -1398,21 +1873,23 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
   return sp_zlib_out_str(&o);
 }
 
-/* `src` as one raw fixed-Huffman block, for a stream written in pieces
+/* `src` as raw deflate blocks, for a stream written in pieces
    (Zlib::Deflate#deflate with a flush): no wrapper, which the Ruby side
    writes around the blocks with the checksum it keeps. The last block has
-   BFINAL set. Any other ends on a byte, after the empty stored block that
-   zlib's sync flush writes (00 00 ff ff), so an inflater has all of it at
-   once. A block's matches stay inside it: each starts with an empty
-   window, as zlib's full flush does. */
-const char *sp_zlib_deflate_block(const char *src, sp_int level, sp_int final) {SP_GC_ROOT_STR(src);
+   BFINAL set. Any other piece ends on a byte, after the empty stored block
+   that zlib's sync flush writes (00 00 ff ff), so an inflater has all of
+   it at once. A piece's matches stay inside it: each starts with an empty
+   window, as zlib's full flush does (zlib's own sync flush keeps the
+   window, so a stream in pieces is valid and not zlib's bytes). The window
+   is the stream's, so no distance passes what its header declares. */
+const char *sp_zlib_deflate_block(const char *src, sp_int level, sp_int window_bits, sp_int final) {SP_GC_ROOT_STR(src);
   sp_zlib_err = NULL;
   size_t n = src ? sp_str_byte_len(src) : 0;
   sp_zlib_out o;
   o.p = NULL; o.len = 0; o.cap = 0; o.err = 0;
   sp_zlib_bw w;
   w.o = &o; w.buf = 0; w.cnt = 0;
-  if (n > 0 || final) sp_zlib_deflate_block_into(&w, (const unsigned char *)src, n, (int)level, final != 0);
+  if ((n > 0 || final) && sp_zlib_deflate_into(&w, (const unsigned char *)src, n, (int)level, sp_zd_wbits((int)window_bits), final != 0) < 0) o.err = 1;
   if (!final) {
     sp_zlib_bw_put(&w, 0, 3);   /* BFINAL 0, BTYPE 00: stored */
     sp_zlib_bw_flush(&w);       /* a stored block starts on a byte */

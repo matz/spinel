@@ -15712,6 +15712,15 @@ static int desugar_for_enumerable(Compiler *c) {
    a call on a class whose #each yields several values, the walk's block
    takes them all and packs them: `|*x|`, then `x = x.length <= 1 ? x[0] : x`. */
 static int enum_copy_site(Compiler *c, const Scope *sc);
+static int oa_enum_copy_value(Compiler *c, int v);
+/* An Array literal of Array literals (`[[a, b], [c]]`): rows the build of
+   the table makes itself, which a value read from elsewhere is not */
+static int oa_rows_literal(const NodeTable *nt, int node) {
+  if (node < 0 || nt_kind(nt, node) != NK_ArrayNode) return 0;
+  int en = 0; const int *el = nt_arr(nt, node, "elements", &en);
+  for (int e = 0; e < en; e++) if (nt_kind(nt, el[e]) != NK_ArrayNode) return 0;
+  return en > 0;
+}
 static int desugar_ewi_pack_values(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -17146,8 +17155,13 @@ static int oa_recv_op_ok(const char *nm, int argc, int has_block) {
   if ((is_element_at_alias(nm)) && argc == 1) return 1;
   if (sp_streq(nm, "[]=") && argc == 2) return 1;
   if (is_push_alias(nm) && argc >= 1) return 1;
+  /* concat splices its operands' elements in: each operand is an array of
+     the slot's own kind (step 4) */
+  if (sp_streq(nm, "concat") && argc >= 1) return 1;
   if (is_len_alias(nm) && argc == 0) return 1;
   if (sp_streq(nm, "empty?") && argc == 0) return 1;
+  /* a class test hands out nothing (flat_map's `v.is_a?(Array)`) */
+  if (sp_streq(nm, "is_a?") && argc == 1) return 1;
   if ((is_endpoint_query(nm)) && argc == 0) return 1;
   /* the removals: pop and shift answer an element, delete_at the element at
      an Integer index (step 4 checks the type), and clear the array itself */
@@ -19432,7 +19446,7 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
                      sp_streq(un, "min") || sp_streq(un, "max") ||
                      sp_streq(un, "pop") || sp_streq(un, "shift") ||
                      sp_streq(un, "clear") || sp_streq(un, "delete_at") ||
-                     oa_search_name(un))) { used = 0; break; }
+                     sp_streq(un, "concat") || oa_search_name(un))) { used = 0; break; }
           if (!oa_recv_op_ok(un, uan, nt_ref(nt, u, "block") >= 0)) { used = 0; break; }
           /* what a store puts in the table is a row: a boxed value or another
              kind would be taken as a bare sp_IntArray *. A value not typed
@@ -19805,6 +19819,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
   const NodeTable *nt = c->nt;
   const char *vty = v >= 0 ? nt_type(nt, v) : NULL;
   NodeKind vk = nt_kind(nt, v);
+  int t;
   if (!vty) { sl[S].alive = 0; return; }
   /* not a kill for a local whose branches all have a value: it died while the branches narrowed, and inference then gave it a pointer array no pass had vetted */
   if (sl[S].lv && (vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_ElseNode ||
@@ -20016,8 +20031,29 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
     else if (call_ret[v] >= 0) {
       claimed[v] = 1; oa_uf_union(sl, S, call_ret[v]);
     }
+    /* a builtin's copy inlined at this call with its block (flat_map)
+       answers a local of the copy: the slot is that local's */
+    else if ((t = oa_enum_copy_value(c, v)) >= 0 && t < c->node_cap && read_slot[t] >= 0) {
+      claimed[t] = 1; oa_uf_union(sl, S, read_slot[t]);
+    }
     else sl[S].alive = 0;
     return;
+  }
+  /* `v = yield x` in a builtin's copy for a site with a literal block
+     (flat_map): the value is the block's, its tail an Array literal of
+     rows, which is built as the table where the slot narrows. A block that
+     jumps (`next v`, `break`) answers values of its own: as before. */
+  if (vk == NK_YieldNode) {
+    int site = enum_copy_site(c, comp_scope_of(c, v));
+    int blk = site >= 0 && site < nt->count && nt_kind(nt, site) == NK_CallNode ? nt_ref(nt, site, "block") : -1;
+    int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+    int bn = 0; const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int tail = bn > 0 ? bb[bn - 1] : -1;
+    if (oa_rows_literal(nt, tail) && vp_first_jump(nt, body, VJ_LOOP) < 0) {
+      oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, tail);
+      oa_note_src(S, tail);
+      return;
+    }
   }
   sl[S].alive = 0;
 }
@@ -20041,6 +20077,35 @@ static int oa_want_dropped(Compiler *c, const int *cleared, int n_cleared) {
 static int enum_copy_site(Compiler *c, const Scope *sc) {
   if (!sc || !sc->name || strncmp(sc->name, "__enum_", 7) != 0 || sc->def_node < 0) return -1;
   return (int)nt_int(c->nt, sc->def_node, "enum_site", -1);
+}
+
+/* The local a builtin's copy inlined at call v (one with a literal block)
+   answers: the tail of its body, through the `if block_given?` arm the
+   block selects. -1 when that is not a plain local read. */
+static int oa_enum_copy_value(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") < 0) return -1;
+  int blk = nt_ref(nt, v, "block");
+  if (nt_kind(nt, blk) != NK_BlockNode) return -1;
+  int copy = (int)nt_int(nt, v, "enum_copy", -1);
+  if (copy < 0 || copy >= nt->count || nt_kind(nt, copy) != NK_DefNode) return -1;
+  int t = nt_ref(nt, copy, "body");
+  for (int depth = 0; t >= 0 && depth < 4; depth++) {
+    NodeKind k = nt_kind(nt, t);
+    if (k == NK_LocalVariableReadNode) return t;
+    if (k == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, t, "body", &bn);
+      t = bn > 0 ? bb[bn - 1] : -1;
+    }
+    else if (k == NK_IfNode) {
+      int pred = nt_ref(nt, t, "predicate");
+      const char *pn = pred >= 0 && nt_kind(nt, pred) == NK_CallNode && nt_ref(nt, pred, "receiver") < 0 ? nt_str(nt, pred, "name") : NULL;
+      if (!pn || !sp_streq(pn, "block_given?")) return -1;
+      t = nt_ref(nt, t, "statements");
+    }
+    else return -1;
+  }
+  return -1;
 }
 
 static void oa_mark_subtree(const NodeTable *nt, int id, unsigned char *dead) {
@@ -20660,8 +20725,8 @@ static int oa_stamp_walked_tables(Compiler *c) {
 static unsigned char *oa_dead_block_given_arms(Compiler *c, const int *par, int nc) {
   const NodeTable *nt = c->nt;
   unsigned char *dead = NULL;
-  if (an_calls_named_first(c, "block_given?") < 0) return NULL;
   int fallback = !par;
+  if (an_calls_named_first(c, "block_given?") < 0) goto isa;
   if (!fallback) {
     for (int pred = an_calls_named_first(c, "block_given?"); pred >= 0; pred = an_calls_named_next(pred)) {
       if (pred >= nc || nt_kind(nt, pred) != NK_CallNode || nt_ref(nt, pred, "receiver") >= 0) continue;
@@ -20696,6 +20761,26 @@ static unsigned char *oa_dead_block_given_arms(Compiler *c, const int *par, int 
         if (!dead) dead = (unsigned char *)sp_xcalloc((size_t)nc, 1);
         oa_mark_subtree(nt, arm, dead);
       }
+    }
+  }
+isa:
+  /* ...and, in such a copy, the arms after `if v.is_a?(Array)` where v is
+     typed an Array (flat_map's splice of an Array answer): the test is
+     true, and the to_ary and one-element arms never run for this site */
+  if (an_calls_named_first(c, "is_a?") >= 0 && !prog_defines_method_named(nt, "is_a?")) {
+    NT_FOREACH_KIND(nt, NK_IfNode, id) {
+      if (id >= nc) continue;
+      int pred = nt_ref(nt, id, "predicate"), alt = nt_ref(nt, id, "subsequent");
+      if (alt < 0 || pred < 0 || nt_kind(nt, pred) != NK_CallNode) continue;
+      const char *pn = nt_str(nt, pred, "name");
+      int pr = nt_ref(nt, pred, "receiver"), pan; const int *pav = nt_call_args(nt, pred, &pan);
+      if (!pn || !sp_streq(pn, "is_a?") || pr < 0 || pan != 1 || nt_kind(nt, pr) != NK_LocalVariableReadNode ||
+          nt_kind(nt, pav[0]) != NK_ConstantReadNode || !sp_streq(nt_str(nt, pav[0], "name"), "Array")) continue;
+      if (enum_copy_site(c, comp_scope_of(c, id)) < 0) continue;
+      TyKind vt = infer_type(c, pr);
+      if (!ty_is_array(vt) && !ty_is_obj_array(vt)) continue;
+      if (!dead) dead = (unsigned char *)sp_xcalloc((size_t)nc, 1);
+      oa_mark_subtree(nt, alt, dead);
     }
   }
   return dead;
@@ -21150,6 +21235,25 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
       /* an append answers the array: like a sort result it must land
          in a modeled consumer, or a chained `a.push(x).push(y)` pushes
          an element no slot sees */
+      if (!oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
+    }
+    /* concat(a, ...): each operand is an array whose elements join the
+       slot's, as a value written into it is (a literal of rows built as the
+       table, a slot read the same component); one that is neither, or a
+       splat, keeps the slot boxed. It answers the array, as an append does. */
+    else if (name && sp_streq(name, "concat")) {
+      for (int a = 0; a < argc && sl[S].alive; a++) {
+        NodeKind ak = nt_kind(nt, argv[a]);
+        if (ak == NK_ArrayNode && !nt_argv_has_splat(nt, argv, argc) && oa_rows_literal(nt, argv[a])) {
+          oa_classify_value(c, sl, ctx->n, read_slot, ctx->call_ret, claimed, S, argv[a]);
+          oa_note_src(S, argv[a]);
+        }
+        else if (argv[a] < ctx->nc && read_slot[argv[a]] >= 0) {
+          claimed[argv[a]] = 1;
+          oa_uf_union(sl, S, read_slot[argv[a]]);
+        }
+        else sl[S].alive = 0;
+      }
       if (!oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
     }
     /* clear hands out no element, so it has an emitter for any slot,
@@ -22423,8 +22527,11 @@ static int narrow_object_arrays(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-    if (recv >= 0 && read_slot[recv] >= 0)
+    if (recv >= 0 && read_slot[recv] >= 0) {
       oa_recv_use(c, &ctx, read_slot[recv], id, recv);
+      /* (a slot's concat took its operands as the slot's own: oa_recv_use) */
+      if (name && sp_streq(name, "concat")) continue;
+    }
     int any_slot_arg = 0;
     for (int k = 0; k < argc; k++)
       if (argv[k] >= 0 && argv[k] < nc && read_slot[argv[k]] >= 0) { any_slot_arg = 1; break; }

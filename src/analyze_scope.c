@@ -9897,6 +9897,38 @@ static void mixin_copies_rename(Compiler *c, int ci, int own, const char *shadow
   }
 }
 
+/* Does the program remove a method by a form the class's own list (ClassInfo.removes) does not hold: a remove_method or
+   undef_method through send, __send__ or public_send, or with a splat or a name that is no literal? Where it does,
+   no class's copy can be proved to stay behind its removal. Answered once per program. */
+static int program_removes_dynamically(Compiler *c) {
+  static const NodeTable *seen;
+  static int answer;
+  if (seen == c->nt) return answer;
+  const NodeTable *nt = c->nt;
+  int dyn = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || dyn) continue;
+    int an = nt_ref(nt, id, "arguments"), n = 0;
+    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k = nt_kind(nt, av[0]);
+      if (k != NK_SymbolNode && k != NK_StringNode) continue;
+      const char *sn = nt_str(nt, av[0], "value");
+      if (!sn || sp_streq(sn, "remove_method") || sp_streq(sn, "undef_method")) dyn = 1;
+    }
+    else if (sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method")) {
+      for (int i = 0; i < n; i++) {
+        NodeKind k = nt_kind(nt, av[i]);
+        if (k != NK_SymbolNode && k != NK_StringNode) dyn = 1;
+      }
+    }
+  }
+  seen = nt;
+  answer = dyn;
+  return dyn;
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -9950,6 +9982,20 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        of what the module includes; a top-level def is Object's own private
        method, main's singleton method is not) */
     int oc = -1, own = src->shadow ? -1 : comp_self_method_in_chain(c, ci, src->name, &oc), behind = -1;
+    /* (a hidden copy the module holds stands behind the module's method of its own name: where the class defines that
+       name itself and nothing reaches the module's version before the def, the class's def answers and the copies
+       are never reached, as a method of the module the def overrides is not) */
+    if (src->shadow && src->mixin_guarded) {
+      const char *un = comp_scope_user_name(src);
+      int uoc = -1, uown = comp_self_method_in_chain(c, ci, un, &uoc);
+      if (uoc == ci && uown >= 0 && !c->scopes[uown].is_include_copy && !c->scopes[uown].shadow &&
+          !elab_history_absent(c, ci, 0, un) && !mixin_reached_behind_own(c, ci, 0, uown, ms) &&
+          !module_aliases_name(&c->classes[mod_id], un) && !class_aliases_name(c, &c->classes[ci], un, NULL) &&
+          !scope_calls_super(c, uown) &&
+          !program_removes_dynamically(c) &&
+          !(c->classes[ci].nremoves && name_list_has(c->classes[ci].removes, c->classes[ci].nremoves, un)))   /* (a name the class removes leaves the copy the answer) */
+        continue;
+    }
     if (oc != ci) own = -1;
     if (own < 0 && !src->shadow && ci == comp_core_class(c, CORE_OBJECT)) {
       int top = comp_method_index(c, src->name);

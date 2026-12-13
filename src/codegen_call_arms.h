@@ -326,7 +326,7 @@ const char *ctor_blk_lead(const Buf *b);
 int ctor_block_arm_refused(Compiler *c, int id, int ci);
 void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
 int ctor_block_splices(Compiler *c, int id);
-void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
+void emit_builtin_new_arms(Compiler *c, int id, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
 int emit_class_new_call(Compiler *c, int id, Buf *b);
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b);
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
@@ -389,9 +389,11 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
-int hoist_ctor_block(Compiler *c, int id, Buf *b);
-/* The temp call id's own dispatch hoisted its block into (hoist_ctor_block), or -1 */
-int ctor_blk_tmp_of(int id);
+CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);
+static inline void ctor_block_leave(CgCtorBlock saved) { g_cg.fn.ctor_block = saved; }
+static inline int ctor_blk_tmp_of(int id) {
+  return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
+}
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);

@@ -10076,7 +10076,7 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
       return vp_first_jump(c->nt, nt_ref(c->nt, lblk, "body"), rj) >= 0; }
   /* So does the block of a Class value's `new` (`[Array, K].first.new(3)
      { }`, the receiver a Class or a boxed value), which the dispatch hoists into a proc for the builtin arms
-     (hoist_ctor_block): Array.new and Hash.new run it as a proc, and its
+     (ctor_block_enter): Array.new and Hash.new run it as a proc, and its
      `return` leaves the method around the call. Taken as the proc's own,
      the method went on to its next statement. */
   { int nrecv = nt_ref(c->nt, create, "receiver");
@@ -24484,10 +24484,6 @@ typedef struct EmitUnitState {
   Buf *pre;
   int indent, nren;
   int open_defaults;
-  /* the hoisted block of `k.new(args) { }` (g_ctor_blk_tmp): a refused
-     argument drops the statement and its declaration, and a constructor
-     emitted after it passed the temporary nothing declares */
-  int ctor_blk_tmp;
   /* the frozen-receiver guard an ivar's `||=` holds around its value
      (g_orw_store_guard): a refusal inside the value skipped the restore,
      and a global's `||=` emitted after it took the guard, naming a `self`
@@ -24523,7 +24519,6 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->indent = g_indent;
   s->nren = g_nren;
   s->open_defaults = g_open_defaults;
-  s->ctor_blk_tmp = g_ctor_blk_tmp;
   s->orw_store_guard = g_orw_store_guard;
 }
 
@@ -24540,7 +24535,6 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   g_indent = s->indent;
   g_nren = s->nren;
   g_open_defaults = s->open_defaults;
-  g_ctor_blk_tmp = s->ctor_blk_tmp;
   g_orw_store_guard = s->orw_store_guard;
 }
 /* A probe's snapshot of the emitter state, for a probe that may be

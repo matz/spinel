@@ -463,6 +463,10 @@ typedef struct {
   const char *ctor_self_deref;
 } CgSelfState;
 
+/* A class-value constructor dispatch owns one rooted block. Its call
+   and temporary travel together across nested dispatches and rollback. */
+typedef struct { int call, tmp; } CgCtorBlock;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -524,7 +528,7 @@ typedef struct {
   int           value_discarded;
   const char   *arm_member_fills;
   const char   *native_into;
-  int           ctor_blk_tmp;
+  CgCtorBlock   ctor_block;
 } CgFnState;
 
 typedef struct {
@@ -4195,7 +4199,6 @@ const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
-#define g_ctor_blk_tmp (g_cg.fn.ctor_blk_tmp)
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 #define g_face_oint_id  (g_face_oint.id)

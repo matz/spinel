@@ -810,7 +810,7 @@ def section_select(checks, root, _prefix, _sources)
   _, err, st = run(XPIN, "compile", "--select", "--rewritten", "defined", "bin/define.rb", "-o", "define", dir: dir)
   note = "the interpreter runs the define_method (the compiled part does not see a method that it defines)\n"
   places = [17, 35, 38, 55].map { |n| "xpin: bin/define.rb:#{n}: #{note}" }.join +
-           "xpin: bin/define.rb:65: the interpreter runs the load\n" \
+           "xpin: bin/define.rb:73: the interpreter runs the load\n" \
            "xpin: lib/fields.rb:7: #{note}" \
            "xpin: built define with the interpreter for those 6 places in "
   checks << ["select: a program with define_method calls of names of the run", st.success? && err.start_with?(places), err]

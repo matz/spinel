@@ -94,6 +94,14 @@ module FluxpinelCRuby
     place.eval(src, path, line)
   end
 
+  # A method of a new module with the block as its body. A method of a
+  # module binds to each object.
+  def self.method_of(&body)
+    mod = Module.new
+    mod.define_method(:fluxpinel_place, &body)
+    mod.instance_method(:fluxpinel_place)
+  end
+
   FUNCS = {
     "fx_api_load" => ->(path) { FluxpinelCRuby.fresh.eval(File.read(path), path) },
     "fx_api_eval" => ->(src) { FluxpinelCRuby.fresh.eval(src) },
@@ -107,20 +115,29 @@ module FluxpinelCRuby
 end
 
 # A method that answers a binding with its receiver as self, and with the
-# modules of the paths as the lexical classes, the outermost first. A
-# String of module_eval sees the locals and the lexical classes of its
-# caller. So this method has no local with a name that a program uses, and
-# it is at the top level, where Object is the one lexical class. The
-# method is one of a new module, which binds to each object. Its body is a
-# block of define_method, which keeps the lexical classes: a def of the
-# code is a method of the last one, as a def in a method body is. A block
-# of instance_eval gives such a def to the object alone.
-def FluxpinelCRuby.place(__fx_paths)
-  __fx_src = "::Module.new.tap { |__fx_m| __fx_m.define_method(:__fx_binding) { binding } }.instance_method(:__fx_binding)"
-  __fx_paths.drop(1).reverse_each do |__fx_path|
-    __fx_src = "::Object.const_get(#{__fx_path.inspect}).module_eval(#{__fx_src.inspect})"
+# modules of the paths as the lexical classes, the outermost first: a
+# String of module_eval for each path, one in the other. The method is
+# one of a new module, which binds to each object (method_of). Its body is
+# the block of the innermost String, and a block of define_method keeps
+# the lexical classes: a def of the code is a method of the last one, as
+# a def in a method body is. A block of instance_eval gives such a def to
+# the object alone.
+def FluxpinelCRuby.place(paths)
+  src = "::FluxpinelCRuby.method_of { binding }"
+  paths.drop(1).reverse_each do |path|
+    src = "::Object.const_get(#{path.inspect}).module_eval(#{src.inspect})"
   end
-  Object.const_get(__fx_paths.first).module_eval(__fx_src)
+  Thread.current.thread_variable_set(:fluxpinel_place, [Object.const_get(paths.first), src])
+  FluxpinelCRuby.place_eval
+end
+
+# The module_eval of the outermost String of a place. A String of
+# module_eval sees the locals and the lexical classes of its caller, and
+# the binding of the place has them too. So this method has no local and
+# no parameter, and it is at the top level, where Object is the one
+# lexical class.
+def FluxpinelCRuby.place_eval
+  ::Thread.current.thread_variable_get(:fluxpinel_place)[0].module_eval(::Thread.current.thread_variable_get(:fluxpinel_place)[1])
 end
 
 class Module

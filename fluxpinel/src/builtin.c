@@ -197,10 +197,11 @@ static int fx_is_integer(sp_RbVal v) {
 
 /* A word that is a Bignum of CRuby: an Integer past 62 bits. A Bignum is
    no character, so chr, String#<< and String#concat raise the RangeError
-   of a Bignum for it, with no number in the message. */
+   of a Bignum for it, with no number in the message. The check is in 64
+   bits: a word of 32 bits is never past them. */
 static int fx_int_past_fixnum(sp_RbVal v) {
-  const sp_int max = ((sp_int)1 << 62) - 1;
-  return v.tag == SP_TAG_INT && (v.v.i > max || v.v.i < -max - 1);
+  const int64_t max = ((int64_t)1 << 62) - 1;
+  return v.tag == SP_TAG_INT && ((int64_t)v.v.i > max || (int64_t)v.v.i < -max - 1);
 }
 
 /* A String is a handle (STRBUF), frozen or not. */

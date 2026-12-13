@@ -30,6 +30,8 @@ p FxKernel.scoped("Around Around::Inner", read, 5)
 p FxKernel.scoped("Around Around::Inner", "String", 6)
 # the top level
 p FxKernel.scoped("Object", "[TOKEN, n, String]", 7)
+# the code has the locals of the place and no other one
+p FxKernel.scoped("Around Around::Inner", "local_variables", 7), FxKernel.scoped("Object", "local_variables", 7)
 # a def of the code is a public method of the last class, as a def in a
 # method body is
 FxKernel.scoped("Around Around::Inner", "def from_inner = TOKEN", 8)

@@ -57,6 +57,14 @@ class Object
   end
 end
 
+# a builtin class that the program reopens keeps its ancestors in the
+# interpreter, and a subclass of it has them
+class RuntimeError
+end
+
+class Refused < RuntimeError
+end
+
 item = Shop::Item.new(10)
 item.grow("double")
 item.grow("triple")

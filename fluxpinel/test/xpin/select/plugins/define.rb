@@ -7,3 +7,4 @@ fields = Fields.new
 p Fields.list.map { |kind| fields.send("#{kind}_field") }
 p NAMES.map { |name| item.respond_to?("#{name}_at") }
 p Tag.new.made_unit, Tag.instance_methods(false)
+p RuntimeError.ancestors.take(3), Refused.ancestors.take(4), FrozenError.superclass

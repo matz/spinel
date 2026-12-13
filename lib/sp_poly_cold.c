@@ -17911,6 +17911,52 @@ sp_PolyArray *sp_PolyArray_append_all(sp_PolyArray *a, sp_PolyArray *b) {
   return a;
 }
 sp_int sp_PolyArray_rindex(sp_PolyArray *a, sp_RbVal v) { if (SP_UNLIKELY(!a)) sp_nil_recv("rindex"); for (sp_int i = a->len - 1; i >= 0; i--) if (sp_poly_rb_equal(a->data[i], v)) return i; return -1; }
+/* Array#delete(v) for a needle the typed delete cannot read (a program
+   object, a Rational), as CRuby's rb_ary_delete runs it: each element in
+   turn compared by rb_equal(element, v) -- an object's own == answers, and
+   Integer#== and Float#== hand it the compare -- the unequal ones moved down
+   in place, the length cut at the end. The last element removed is the
+   answer, nil for none. A frozen array raises at the first move or the cut,
+   so only once an element matched; an == that changes the array is read
+   as it left it, element by element, and the cut only ever shortens it, as
+   CRuby's ary_resize_smaller does. */
+sp_oint sp_IntArray_delete_eq(sp_IntArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_oint e = sp_oint_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_oint x = sp_IntArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_int(x.v), v)) { e = x; continue; }
+    if (i != w) sp_IntArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_oint_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);
+  if (w < a->len) sp_IntArray_cut(a, w);
+  return e;
+}
+sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
+  SP_GC_ROOT(a); SP_GC_ROOT_RBVAL(v);
+  if (SP_UNLIKELY(!a)) sp_nil_recv("delete");
+  sp_int w = 0;
+  sp_ofloat e = sp_ofloat_nil();
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_ofloat x = sp_FloatArray_oget(a, i);
+    if (sp_poly_rb_equal(x.nil ? sp_box_nil() : sp_box_float(x.v), v)) { e = x; continue; }
+    if (i != w) sp_FloatArray_oset(a, w, x);
+    w++;
+  }
+  if (a->len == w) return sp_ofloat_nil();
+  if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_FLT_ARRAY);
+  if (w < a->len) sp_FloatArray_cut(a, w);
+  return e;
+}
+/* Float Array#delete of a boxed needle: a Float, an Integer or nil by the
+   typed delete, an object (a program's, a Rational) by Ruby's == */
+sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
+}
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
   if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }

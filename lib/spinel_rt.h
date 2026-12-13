@@ -13635,6 +13635,7 @@ static void sp_throw(const char *tag, int kind, sp_RbVal val) {
       }
       sp_catch_top = i + 1;
       sp_poly_recur_pop(sp_catch_recur_mark[i]);
+      if (sp_re_frame_top) sp_re_unwind_hook(1, i);
       longjmp(sp_catch_stack[i], 1);
     }
     i--;
@@ -13682,6 +13683,7 @@ extern SP_TLS sp_RbVal *sp_brk_val;
 extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
+extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
 extern SP_TLS volatile int sp_brk_top;
 /* shared counter (not SP_TLS) so serials are globally unique; see
    sp_proc_home_seq for the same shape */
@@ -13697,8 +13699,9 @@ static sp_int sp_brk_push(void) {
     sp_brk_serial = (sp_int *)malloc(sizeof(sp_int) * SP_BRK_STACK_MAX);
     sp_brk_exc_top = (int *)malloc(sizeof(int) * SP_BRK_STACK_MAX);
     sp_brk_recur_mark = (int *)malloc(sizeof(int) * SP_BRK_STACK_MAX);
+    sp_brk_re_top = (void **)malloc(sizeof(void *) * SP_BRK_STACK_MAX);
     if (!sp_brk_stack || !sp_brk_val || !sp_brk_serial || !sp_brk_exc_top ||
-        !sp_brk_recur_mark)
+        !sp_brk_recur_mark || !sp_brk_re_top)
       sp_oom_die();
   }
 #ifdef SP_THREADS
@@ -13709,6 +13712,7 @@ static sp_int sp_brk_push(void) {
   sp_brk_serial[sp_brk_top] = s;
   sp_brk_exc_top[sp_brk_top] = sp_exc_top;
   sp_brk_recur_mark[sp_brk_top] = sp_poly_recur_top;
+  sp_brk_re_top[sp_brk_top] = sp_re_frame_top;
   sp_brk_val[sp_brk_top] = sp_box_nil();
   sp_brk_top++;
   return s;
@@ -13735,6 +13739,7 @@ static SP_NORETURN void sp_brk_throw(sp_int serial, sp_RbVal v) {
     }
     sp_brk_top = i + 1;
     sp_poly_recur_pop(sp_brk_recur_mark[i]);
+    sp_re_unwind_to(sp_brk_re_top[i]);
     longjmp(sp_brk_stack[i], 1);
   }
   /* no live scope carries the serial: an escaped/foreign proc's break. An
@@ -13807,6 +13812,7 @@ static void sp_proc_return(sp_int id, sp_RbVal v) {
         sp_unwind_resume();
       }
       sp_poly_recur_pop(h->recur_mark);
+      sp_re_unwind_to(h->re_top);
       longjmp(h->jb, 1);
     }
   }

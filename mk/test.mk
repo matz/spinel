@@ -1680,7 +1680,8 @@ gc-stress-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SPINEL_TIMEOUT)
 	if [ $$ok -eq 1 ]; then echo "gc-stress-test: pass"; else exit 1; fi
 
 # --gc=none: the program answers as with the collector, and the collector
-# (sp_gc_collect and what only it reaches) is not in the binary.
+# (sp_gc_collect and what only it reaches) is not in the binary. A method's
+# $~ frames unwind without the root stack, which --gc=none leaves alone.
 # The program answers as with the collector, and the binary holds neither
 # the collector nor the bookkeeping only a collection reads: the root
 # stack's slow push, the write barrier's slow path and the mark (#10699).
@@ -1717,6 +1718,14 @@ gc-none-test: $(SPINEL) $(SP_RT_NOGC_LIB) $(SPINEL_TIMEOUT)
 	    fi; \
 	  fi; \
 	fi; \
+	for t in test/match_frame_raise_unwind.rb; do \
+	  $(SPINEL) --gc=none "$$t" -o "$$tmp/m" >"$$tmp/cc.out" 2>&1 || { echo "gc-none-test: FAIL ($$t compile)"; tail -5 "$$tmp/cc.out"; ok=0; continue; }; \
+	  if ! $(TIMEOUT60) "$$tmp/m" > "$$tmp/m.out" 2>&1; then \
+	    echo "gc-none-test: FAIL ($$t run)"; tail -5 "$$tmp/m.out"; ok=0; \
+	  elif ! cmp -s "$$tmp/m.out" "$$t.expected"; then \
+	    echo "gc-none-test: FAIL ($$t output)"; diff "$$t.expected" "$$tmp/m.out" | head -5; ok=0; \
+	  fi; \
+	done; \
 	rm -rf "$$tmp"; if [ $$ok -eq 1 ]; then echo "gc-none-test: pass"; else exit 1; fi
 
 # Small-target switches (32-bit MCUs, where the runtime's flash and static RAM

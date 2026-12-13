@@ -22092,6 +22092,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
   if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
   if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
+  if (builtin_display_any(c)) buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   if (comp_any_computed_ivar_set(c)) buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
@@ -22157,6 +22158,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
   if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
+  if (builtin_display_any(c)) buf_puts(b, "  sp_builtin_display_fn = sp_builtin_display;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
@@ -28139,6 +28141,65 @@ static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b)
   buf_puts(b, "}");
 }
 
+/* The builtin classes whose program-reopened #to_s / #inspect a boxed value
+   of theirs runs (sp_builtin_display), with the test that a boxed value is
+   one and the self it passes. Array's and Hash's #inspect and String's are
+   the hooks of their own. */
+static const struct { const char *cls; const char *test; const char *self; int to_s_only; } builtin_display_rows[] = {
+  { "Integer", "v.tag == SP_TAG_INT", "v.v.i", 0 },
+  { "Float", "v.tag == SP_TAG_FLT", "v.v.f", 0 },
+  { "Symbol", "v.tag == SP_TAG_SYM", "(sp_int)v.v.i", 0 },
+  { "TrueClass", "v.tag == SP_TAG_BOOL && v.v.b", "1", 0 },
+  { "FalseClass", "v.tag == SP_TAG_BOOL && !v.v.b", "0", 0 },
+  { "NilClass", "v.tag == SP_TAG_NIL", "0", 0 },
+  { "Range", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE", NULL, 0 },
+  { "Time", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME", "(sp_Time *)v.v.p", 0 },
+  { "MatchData", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA", "(sp_MatchData *)v.v.p", 0 },
+  { "Array", "v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) ", "v", 1 },
+  { "Hash", "v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) ", "v", 1 },
+  { NULL, NULL, NULL, 0 },
+};
+static int builtin_display_mi(Compiler *c, int row, int inspect) {
+  if (inspect && builtin_display_rows[row].to_s_only) return -1;
+  const char *cls = builtin_display_rows[row].cls, *nm = inspect ? "inspect" : "to_s";
+  int k = comp_builtin_class_named(c, cls);
+  if (k < 0 || !class_is_builtin_reopen(c, k) || !cplan_builtin_overridden(c, cls, nm)) return -1;
+  mtab_enter(c);
+  int mi = call_target(c, -1, k, nm, CT_METHODS | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) return -1;
+  /* (a reopening that reaches the class through a module or Object is not this class's own) */
+  if (c->scopes[mi].class_id != k) return -1;
+  return mi;
+}
+int builtin_display_any(Compiler *c) {
+  static Compiler *at; static int ncls = -1, nsc = -1, val;
+  if (at == c && ncls == c->nclasses && nsc == c->nscopes) return val;
+  at = c; ncls = c->nclasses; nsc = c->nscopes; val = 0;
+  for (int r = 0; builtin_display_rows[r].cls && !val; r++)
+    val = builtin_display_mi(c, r, 0) >= 0 || builtin_display_mi(c, r, 1) >= 0;
+  return val;
+}
+static void emit_builtin_display_hook(Compiler *c, Buf *b) {
+  if (!builtin_display_any(c)) return;
+  buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found){\n  *found = 1;\n");
+  for (int inspect = 0; inspect < 2; inspect++) {
+    buf_printf(b, "  if (inspect == %d) {\n", inspect);
+    for (int r = 0; builtin_display_rows[r].cls; r++) {
+      int mi = builtin_display_mi(c, r, inspect);
+      if (mi < 0) continue;
+      const char *self = builtin_display_rows[r].self;
+      if (!self) self = g_range_self_boxed ? "v" : "*(sp_Range *)v.v.p";
+      buf_printf(b, "    if (%s%s) return %s", builtin_display_rows[r].test,
+                 builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "", ppu_open(c));
+      emit_zero_arg_boxed_call(c, mi, self, b);
+      buf_printf(b, "%s;\n", ppu_close(c));
+    }
+    buf_puts(b, "  }\n");
+  }
+  buf_puts(b, "  *found = 0; return sp_box_nil();\n}\n");
+}
+
 /* sp_class_user_to_s / sp_class_user_inspect: a class's own class method
    to_s or inspect (cls_user_display_mi) for the class printed, NULL for any
    other, which prints by its name; sp_class_user_name, its name, for the
@@ -29884,6 +29945,7 @@ char *codegen_program(const NodeTable *nt) {
   }
   if (!g_ext_init_name) emit_cls_user_display_hooks(c, &hooks);
   emit_bivar_nstatic(c, &hooks);
+  if (!g_ext_init_name) emit_builtin_display_hook(c, &hooks);
   emit_super_nomethod_text(c, &hooks);
   emit_exc_text_tail(c, &hooks);
   emit_exc_reinit_dispatch(c, &hooks);

@@ -129,3 +129,20 @@ end
 p Visitor.new.accept(:visit_one)
 p Guarded.method_defined?(:guarded)
 p GuardedHost.new.guarded
+
+# A splat mixin in the hook's block (`include(*extra_modules)`, under a
+# condition that does not hold) runs no mixin of a module Spinel resolves:
+# the block is still none of the module's.
+module Splatted
+  def self.included(base)
+    base.class_eval do
+      def splatted = :splatted unless method_defined?(:splatted)
+      include(*extra_modules) if respond_to?(:extra_modules)
+    end
+  end
+end
+class SplattedHost
+  include Splatted
+end
+p Splatted.method_defined?(:splatted)
+p SplattedHost.new.splatted

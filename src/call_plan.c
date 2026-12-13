@@ -8542,6 +8542,15 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
   else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
            cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
     presence_arm(c, ctx->out, k, NULL, PRA_NO);
+  /* (...and where the call takes an entry whose cells the reader cannot list, the chain holding a mixin of a module
+     the record cannot resolve (elab_chain_versions -1): an included hook's `base.class_eval` block, which the load
+     copies into the includer's body, with `include(*mods) if ...` after its guarded def. Where the call runs at its
+     point alone, the record's answer there is the answer: none live, no) */
+  else if (pk == PR_CELLS && pr.table && !(ctx->side & CT_CMETHOD) && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           ct_runs_at_point_only(c, id) &&
+           elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO &&
+           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
+    presence_arm(c, ctx->out, k, NULL, PRA_NO);
 }
 /* ...main's: the cells of the history of qm whose versions call id may or may not find live, main_unsure_hist,
    which ver_vis_guard_hists keeps written for the reader; each live version answers for the visibilities mask counts */

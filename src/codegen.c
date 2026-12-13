@@ -22701,6 +22701,26 @@ static int rbs_class_path_ok(const char *rn) {
     p += 2;
   }
 }
+/* The type parameters the core declares a generic class with
+   (`Array[unchecked out E]`): a reopening that leaves them out, or changes
+   their count, variance or default, is refused by RBS
+   (GenericParameterMismatchError). NULL for a class that takes none. */
+static const char *rbs_core_type_params(const char *rn) {
+  static const char *const tp[][2] = {
+    { "Array", "[unchecked out E]" }, { "Hash", "[unchecked out K, unchecked out V]" },
+    { "Set", "[unchecked out A]" }, { "Range", "[out E]" }, { "Struct", "[E]" },
+    { "Enumerable", "[unchecked out E]" }, { "Enumerator", "[unchecked out E, out R = void]" },
+    { "Enumerator::Lazy", "[out E, out R = void]" }, { "Enumerator::Chain", "[out E]" },
+    { "Enumerator::Generator", "[out E]" }, { "Enumerator::Product", "[unchecked out E]" },
+    { "Thread::Queue", "[E = untyped]" }, { "Thread::SizedQueue", "[E = untyped]" },
+    { "ObjectSpace::WeakMap", "[K, V]" }, { "ObjectSpace::WeakKeyMap", "[K, V]" },
+    { "Ractor::Port", "[T = untyped]" }, { "NameError", "[T]" }, { "NoMethodError", "[T]" },
+    { "FrozenError", "[T]" }, { "KeyError", "[K, R]" }, { "NoMatchingPatternKeyError", "[M, K]" },
+  };
+  for (size_t i = 0; i < sizeof tp / sizeof tp[0]; i++)
+    if (sp_streq(rn, tp[i][0])) return tp[i][1];
+  return NULL;
+}
 /* A method the compiler made for itself (`__enum_any?__0`, the reader
    `__spinel_cg_L` of a constant): no method of the program, and not always a
    name RBS can spell. A helper of the other prefixes comes from the prelude,
@@ -22856,7 +22876,8 @@ static char *build_rbs_text(Compiler *c) {
     const char *rn = class_ruby_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     int is_mod = comp_class_is_module(c, cls);
-    buf_printf(&b, "%s %s", is_mod ? "module" : "class", rn);
+    const char *tps = rbs_core_type_params(rn);
+    buf_printf(&b, "%s %s%s", is_mod ? "module" : "class", rn, tps ? tps : "");
     if (!is_mod && cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
       const char *prn = class_ruby_name(c, cls->parent);

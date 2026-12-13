@@ -8891,14 +8891,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
       int ocid = ty_object_class(rt);
       int obj_accessor = 0;
       if (ocid >= 0) {
-        char basew[256];
+        char *base = setter_base_of(sym, NULL, 0);
         MethodLookup aml = { .def_class = -1 };
-        int wr = setter_base_name(sym, basew, sizeof basew);
-        if (call_attr_target(c, -1, ocid, wr ? basew : sym, wr ? CT_WRITER : 0, &aml)) {
+        if (call_attr_target(c, -1, ocid, base ? base : sym, base ? CT_WRITER : 0, &aml)) {
           obj_accessor = 1;
           owner_ci = aml.def_class;
-          if (wr) binop = 1;
+          if (base) binop = 1;
         }
+        free(base);
       }
       /* an instance of a builtin's subclass (`class S < String`) captures the
          builtin's own method where its chain defines none of the name: the

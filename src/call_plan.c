@@ -4942,14 +4942,14 @@ static void ct_accessor_met(Compiler *c, int id, int cls, const char *name, Cpla
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n) {
   int cap = 8;
   CplanClassArm *r = sp_xmalloc(sizeof *r * (size_t)cap);
-  char base[256];
-  int wr = setter_base_name(sym, base, sizeof base), framed = mn >= 0 ? elab_plan_enter(c, mn) : 0;
+  char *base = setter_base_of(sym, NULL, 0);
+  int framed = mn >= 0 ? elab_plan_enter(c, mn) : 0;
   *n = 0;
   for (int k = 0; k < c->nclasses; k++) {
     /* (the accessor lists only narrow the classes asked, every class as the
        candidates are: no answer is read off them here) */
     mtab_enter(c);
-    int reader = comp_reader_in_chain(c, k, sym, NULL), writer = !reader && wr && comp_writer_in_chain(c, k, base, NULL), mi;
+    int reader = comp_reader_in_chain(c, k, sym, NULL), writer = !reader && base && comp_writer_in_chain(c, k, base, NULL), mi;
     mtab_leave(c);
     CplanClassArmKind kind = reader ? CP_CARM_READER : CP_CARM_WRITER;
     CplanAccessor acc = { -1, -1, -1 };
@@ -4971,6 +4971,7 @@ CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, in
     }
     r[(*n)++] = (CplanClassArm){ k, mi, kind };
   }
+  free(base);
   if (framed) elab_plan_leave(c);
   return r;
 }
@@ -4978,11 +4979,11 @@ CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, in
    writer's as `x=`; -1 for none) */
 static int ct_accessor_class(Compiler *c, int cls, const char *name) {
   int dc = -1;
-  char base[256];
+  char *base = setter_base_of(name, NULL, 0);
   mtab_enter(c);   /* (entry construction: the accessor lists' own answer) */
-  int found = setter_base_name(name, base, sizeof base) ? comp_writer_in_chain(c, cls, base, &dc)
-                                                         : comp_reader_in_chain(c, cls, name, &dc);
+  int found = base ? comp_writer_in_chain(c, cls, base, &dc) : comp_reader_in_chain(c, cls, name, &dc);
   mtab_leave(c);
+  free(base);
   return found ? dc : -1;
 }
 /* (the Struct or the Data on cls's superclass chain whose member `name`
@@ -9116,6 +9117,16 @@ int ct_main_target(Compiler *c, int id, const char *name) {
   if (p.region < 0 || elab_method_at(c, -1, name, 1, p, &d) != ELAB_YES) return -1;
   return call_target(c, id, -1, name, CT_TOP, NULL);
 }
+/* Both table lookup modes receive the setter spelling. Keep the
+   common short writer allocation-free without imposing a name limit. */
+static int ct_table_attr(Compiler *c, int cls, const char *name, unsigned flags, int *dc) {
+  char local[256];
+  char *base = (flags & CT_WRITER) ? setter_base_of(name, local, sizeof local) : NULL;
+  if (!base) return comp_reader_in_chain(c, cls, name, dc);
+  int found = comp_writer_in_chain(c, cls, base, dc);
+  if (base != local) free(base);
+  return found;
+}
 /* An attribute and an explicit method can both own one name. CRuby's
    attr_accessor defines an ordinary method, so a `def` at an equal-or-more-
    derived class replaces it: the more-derived definition wins, and a same-class
@@ -9125,10 +9136,8 @@ int ct_main_target(Compiler *c, int id, const char *name) {
    the method at all (#3907, #3909, #3910). Where the attribute wins, *attr is
    set, the scope is -1 and *def_class the class that declares it. */
 static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
-  char base[256];
-  int wr = (flags & CT_WRITER) && setter_base_name(name, base, sizeof base);
   int adc = -1, mdc = -1;
-  int has_attr = wr ? comp_writer_in_chain(c, cls, base, &adc) : comp_reader_in_chain(c, cls, name, &adc);
+  int has_attr = ct_table_attr(c, cls, name, flags, &adc);
   int mi = comp_method_in_chain(c, cls, name, &mdc);
   int attr_wins = has_attr;
   if (has_attr && mi >= 0) {
@@ -9161,9 +9170,8 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   if (flags & CT_CMETHOD) return comp_cmethod_in_chain(c, cls, name, def_class);
   if (flags & CT_CAPTURE) return comp_self_method_in_chain(c, cls, name, def_class);
   if (flags & CT_ATTR) {
-    char base[256];
-    int adc = -1, wr = (flags & CT_WRITER) && setter_base_name(name, base, sizeof base);
-    if (wr ? comp_writer_in_chain(c, cls, base, &adc) : comp_reader_in_chain(c, cls, name, &adc)) {
+    int adc = -1;
+    if (ct_table_attr(c, cls, name, flags, &adc)) {
       *attr = 1;
       if (def_class) *def_class = adc;
     }
@@ -9669,16 +9677,18 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
   MtOrigin unasked_from = MTO_AT;   /* (where an unasked answer comes from, --method-table-check) */
-  char setter[300];
+  char setter[300], *long_setter = NULL;
   /* (a writer's name is its attribute's base: the call is the setter) */
   if (flags & CT_WRITER) {
     /* (spelled by hand: snprintf here was a measurable share of the inference passes, asked at every attribute read) */
     size_t nl = strlen(name);
-    if (nl + 2 > sizeof setter) nl = sizeof setter - 2;
-    memcpy(setter, name, nl);
-    setter[nl] = '=';
-    setter[nl + 1] = 0;
-    name = setter;
+    if (nl + 2 > sizeof setter) name = long_setter = setter_name_of(name);
+    else {
+      memcpy(setter, name, nl);
+      setter[nl] = '=';
+      setter[nl + 1] = 0;
+      name = setter;
+    }
   }
   /* (a no-site ask of a reader the call sites share, made while a node's frame is open: its read stays that node's) */
   int open = !((flags & CT_SHARED) && id < 0 && mtab_framed(c));
@@ -9795,6 +9805,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (r >= 0) IMEMO_DEP_SCOPE(r);
   if (open) mtab_leave(c);
   if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, NTI_NONE, cls, flags, name, ml->why, unasked_from);
+  free(long_setter);
   return r;
 }
 /* See call_plan.h. */
@@ -23605,7 +23616,7 @@ typedef struct { int guard, cls, sg, mi, ar; const char *name; int from, face; }
    from: the copies' entry's VerEntry.from where mi is a module's versioned
    copy (mixin_copies_module), 0 where it is none, -1 until asked
    (ver_pre_needed). */
-typedef struct { int cls; unsigned flags; const char *name; int n; int ok, mi, sg, ar, from; } VerPre;
+typedef struct { int cls; unsigned flags; char *name; int n; int ok, mi, sg, ar, from; } VerPre;
 /* The survey's state for one build (ver_entries_build): the entries the
    calls need, an open addressing table over them to tell the asks that
    repeat one (ix holds an index into v, -1 free), and the asks' memo
@@ -23744,7 +23755,9 @@ static VerPre *ver_pre(Compiler *c, VerNeeds *o, int id, const char *nm, int k, 
     VerPre *w = &o->pre[at];
     if (w->cls == k && w->flags == flags && w->n == n && sp_streq(w->name, nm)) return w;
   }
-  VerPre p = { k, flags, nm, n, 0, -1, 0, 0, -1 };
+  /* Chain walks can pass a temporary setter name. Keep the key and
+     any resulting VerNeed valid until the survey builds its entries. */
+  VerPre p = { k, flags, name_dup(nm), n, 0, -1, 0, 0, -1 };
   unsigned fl = flags;
   int nv = elab_chain_versions(c, k, (flags & CT_CMETHOD) != 0, nm, vs, VER_MAX_ARMS);
   /* (or one, for a call its face entry may close: ct_face_for) */
@@ -23798,6 +23811,7 @@ static void ver_need(Compiler *c, int id, const char *nm, int k, unsigned flags,
      copy has its guard entries: ver_entries_build) */
   if (!(flags & CT_TOP)) {
     VerPre *p = ver_pre(c, arg, id, nm, k, flags);
+    nm = p->name;
     face = p->ok ? ct_call_face(c, id, k, p->sg, nm, flags, 0) : VF_NONE;
     asked = p->ok && !ver_pre_needed(c, arg, p, face);
     mi = p->mi; sg = p->sg; ar = p->ar;
@@ -24446,6 +24460,7 @@ void ver_entries_build(Compiler *c) {
     int super = o.v[i].guard == VER_ENTRY_GUARD && o.v[i].from;
     ver_entry_add(c, e >= 0 && !super ? c->scopes[e].name : o.v[i].name, (struct VerEntry){ NULL, o.v[i].guard, o.v[i].cls, o.v[i].sg, o.v[i].ar, e, .finds = finds, .from = o.v[i].from, .behind = behind + 1, .face = o.v[i].face });
   }
+  for (unsigned i = 0; i < o.nbpre; i++) free(o.pre[i].name);
   free(o.v); free(o.ix); free(o.pre); free(o.ga);
   ver_vcall_twins(c);
   ver_entries_index(c);

@@ -1573,10 +1573,8 @@ int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out) {
   if (!call_attr_target(c, -1, cid, name, 0, &ml)) return 0;
   int rdcls = ml.def_class;
   const char *rname = comp_resolve_alias(c, cid, name);
-  char ivn[256];
-  snprintf(ivn, sizeof ivn, "@%s", rname);
   ClassInfo *rci = (rdcls >= 0 && rdcls < c->nclasses) ? &c->classes[rdcls] : &c->classes[cid];
-  int iv = comp_ivar_index(rci, ivn);
+  int iv = comp_attr_ivar_index(rci, rname);
   if (iv < 0) return 0;
   *out = ivar_value_ty(rci, iv);
   return 1;
@@ -1761,9 +1759,9 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       return 1;
     }
     /* attr writer: obj.x= returns the assigned value */
-    char base[256];
-    if (setter_base_name(name, base, sizeof base)) {
-      int wdefc = -1;
+    char local[256];
+    char *base = setter_base_of(name, local, sizeof local);
+    if (base) {
       /* only while the attribute's writer is the one the call reaches: an
          explicit `def x=` at an equal-or-more-derived class wins, as the
          emitter decides (call_target), and its value is the
@@ -1772,16 +1770,16 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          handed back the raw argument (`def x=(v) = super` under
          --int-overflow=promote). */
       MethodLookup wml = { .def_class = -1 };
-      if (argc >= 1 && call_attr_target(c, -1, cid, base, CT_WRITER, &wml)) {
-        wdefc = wml.def_class;
+      int writer = argc >= 1 && call_attr_target(c, -1, cid, base, CT_WRITER, &wml);
+      int wcid = wml.def_class < 0 ? cid : wml.def_class;
+      int wivx = writer ? comp_attr_ivar_index(&c->classes[wcid], base) : -1;
+      if (base != local) free(base);
+      if (writer) {
         TyKind rhsk = infer_type(c, argv[0]);
         /* (a handle local's value is its String face, as an ivar write's is) */
         /* (String handle slot stays TY_STRING) */
         /* codegen boxes a scalar rhs into a poly ivar slot, so the assignment
            expression's C value is that boxed poly -- report poly to match. */
-        char wivn[258]; snprintf(wivn, sizeof wivn, "@%s", base);
-        int wcid = wdefc < 0 ? cid : wdefc;
-        int wivx = comp_ivar_index(&c->classes[wcid], wivn);
         TyKind wivt = wivx >= 0 ? c->classes[wcid].ivar_types[wivx] : TY_UNKNOWN;
         if (wivt == TY_POLY && rhsk != TY_POLY) { *out = TY_POLY; return 1; }
         /* an empty `[]` / `{}` / `Array.new` has no type of its own: the

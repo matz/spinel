@@ -3480,34 +3480,33 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      when the assignment is the last statement of an instance_eval block. */
   if (recv >= 0) {
     TyKind _art = repr_as_ty(c, recv);
-    if (ty_is_object(_art) && name_is_plain_setter(name)) {
-      char _abase[256];
-      if (setter_base_name(name, _abase, sizeof _abase)) {
+    if (ty_is_object(_art)) {
+      char local[256];
+      char *base = setter_base_of(name, local, sizeof local);
+      if (base) {
         int _arc = ty_object_class(_art), _adefc = -1;
-        /* attr writer -> field write, UNLESS an explicit `def x=` overrides it
-           at an equal-or-more-derived class; then fall through to dispatch. */
-        int _awins = attr_writer_field(c, id, _arc, _abase, name, &_adefc);
-        /* (nor where a subclass answers the name and the receiver may be
-           its instance: the call dispatches on its class, as typed) */
+        /* An explicit writer or subclass dispatch takes priority over a field store. */
+        int _awins = attr_writer_field(c, id, _arc, base, name, &_adefc);
         if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
-        if (_awins) {
+        int owner = _adefc < 0 ? _arc : _adefc;
+        int _aiv = _awins ? comp_attr_ivar_index(&c->classes[owner], base) : -1;
+        if (base != local) free(base);
+        if (_aiv >= 0) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
-          char _aivn[258]; snprintf(_aivn, sizeof _aivn, "@%s", _abase);
-          int _aiv = comp_ivar_index(&c->classes[_adefc < 0 ? _arc : _adefc], _aivn);
-          TyKind _aivt = _aiv >= 0 ? c->classes[_adefc < 0 ? _arc : _adefc].ivar_types[_aiv] : TY_UNKNOWN;
-          int _aiv_h = _aiv >= 0 && repr_ivar_is_handle(_aivt);
+          const char *_aivn = c->classes[owner].ivars[_aiv], *_abase = _aivn + 1;
+          TyKind _aivt = c->classes[owner].ivar_types[_aiv];
+          int _aiv_h = repr_ivar_is_handle(_aivt);
           /* materialize the receiver so a frozen instance raises FrozenError
              before the store, even in value position (#3078) */
           int _atmp = ++g_tmp;
           char _aself[32]; snprintf(_aself, sizeof _aself, "_t%d", _atmp);
           /* the slot's assigned mark, after each store below */
           char _amk[300];
-          const char *_am = _aiv >= 0 ? ivar_set_mark(c, _adefc < 0 ? _arc : _adefc, _aivn, _aself, "->",
-                                                      _amk, sizeof _amk) : NULL;
+          const char *_am = ivar_set_mark(c, owner, _aivn, _aself, "->", _amk, sizeof _amk);
           char _amsp[304]; snprintf(_amsp, sizeof _amsp, "%s%s", _am ? _am : "", _am ? " " : "");
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[_arc].c_name, _atmp); emit_expr(c, recv, b); buf_puts(b, "; ");
           emit_frozen_obj_guard(c, _arc, _aself, b);
-          if (argc >= 1 && emit_attr_writer_nilbit(c, id, _adefc < 0 ? _arc : _adefc, _aiv, _atmp, _abase, argv[0], _am, b))
+          if (argc >= 1 && emit_attr_writer_nilbit(c, id, owner, _aiv, _atmp, _abase, argv[0], _am, b))
             return 1;
           /* a typed slot (an --rbs seed pins one) given a boxed value: the
              slot takes it unboxed, and the assignment's value is still the

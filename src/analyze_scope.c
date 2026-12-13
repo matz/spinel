@@ -11585,11 +11585,13 @@ static void ensure_module_attr_defs(Compiler *c, int mod_id) {
     for (int i = 0; i < n; i++) {
       const char *base = w ? mod->writers[i] : mod->readers[i];
       if (!base) continue;
-      char mn[260];
-      snprintf(mn, sizeof mn, "%s%s", base, w ? "=" : "");
+      char *setter = w ? setter_name_of(base) : NULL;
+      const char *mn = w ? setter : base;
       int cm = comp_cmethod_in_class(c, mod_id, mn);
-      if (comp_method_in_class(c, mod_id, mn) >= 0 || (cm >= 0 && c->scopes[cm].is_module_function)) continue;
-      int anode = elab_accessor_node(c, mod_id, mn);
+      int defined = comp_method_in_class(c, mod_id, mn) >= 0 || (cm >= 0 && c->scopes[cm].is_module_function);
+      int anode = defined ? -1 : elab_accessor_node(c, mod_id, mn);
+      free(setter);
+      if (defined) continue;
       int loc = anode >= 0 ? anode : (mod->def_node >= 0 ? mod->def_node : 0);
       int def = attr_as_def(nt, loc, base, w);
       if (def < 0) continue;
@@ -11602,7 +11604,7 @@ static void ensure_module_attr_defs(Compiler *c, int mod_id) {
         if (anode >= 0) {
           int owner = anode < c->node_cap && c->node_cbody[anode] >= 0 ? c->node_cbody[anode] : mod_id;
           if (owner == mod_id) {
-            ElabEntry ee = { .cls = mod_id, .sg = 0, .kind = w ? LR_WRITER : LR_READER, .node = anode, .name = mn };
+            ElabEntry ee = { .cls = mod_id, .sg = 0, .kind = w ? LR_WRITER : LR_READER, .node = anode, .name = nt_str(nt, def, "name") };
             elab_attr_scope(c, &ee, e);
           }
         }

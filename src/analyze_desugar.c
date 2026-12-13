@@ -22866,14 +22866,16 @@ static int anon_fwd_rewrite(Compiler *c, int node, int parent, unsigned anon) {
 /* `def x = @x` (`def x=(value) = (@x = value)` for writer) for base, at
    call's place in the source */
 int attr_as_def(NodeTable *nt, int call, const char *base, int writer) {
-  char mn[256], ivn[256];
-  snprintf(mn, sizeof mn, "%s%s", base, writer ? "=" : "");
-  snprintf(ivn, sizeof ivn, "@%s", base);
   int iv = nt_new_node(nt, writer ? "InstanceVariableWriteNode" : "InstanceVariableReadNode");
   int def = nt_new_node(nt, "DefNode");
   int body = nt_new_node(nt, "StatementsNode");
   if (iv < 0 || def < 0 || body < 0) return -1;
+  size_t len = strlen(base);
+  char *ivn = sp_xmalloc(len + 2);
+  ivn[0] = '@';
+  memcpy(ivn + 1, base, len + 1);
   nt_node_set_str(nt, iv, "name", ivn);
+  free(ivn);
   if (writer) {
     int pr = nt_new_node(nt, "RequiredParameterNode");
     int ps = nt_new_node(nt, "ParametersNode");
@@ -22886,7 +22888,9 @@ int attr_as_def(NodeTable *nt, int call, const char *base, int writer) {
     nt_node_set_ref(nt, def, "parameters", ps);
   }
   nt_node_set_arr(nt, body, "body", &iv, 1);
-  nt_node_set_str(nt, def, "name", mn);
+  char *setter = writer ? setter_name_of(base) : NULL;
+  nt_node_set_str(nt, def, "name", writer ? setter : base);
+  free(setter);
   nt_node_set_ref(nt, def, "body", body);
   static const char *const pos[] = { "node_line", "node_file", "node_col" };
   for (int k = 0; k < 3; k++) {

@@ -24849,12 +24849,13 @@ static void lr_check_name(Compiler *c, ClassInfo *k, int cls, int sg, const char
                                "the record's surface: aliases",
                                "the record's surface: visibility" };
   int now[LR_SF_N] = { 0 }, rec[LR_SF_N] = { 0 }, nl = (int)strlen(name), w = nl > 1 && name[nl - 1] == '=';
-  char base[256];
-  snprintf(base, sizeof base, "%.*s", w ? nl - 1 : nl, name);
   if (cls >= 0) {
+    char *base = w ? name_dup(name) : NULL;
+    if (w) base[nl - 1] = '\0';
     now[LR_SF_READER] = !w && (sg ? comp_is_sg_reader(k, name) : comp_is_own_reader(k, name));
     now[LR_SF_WRITER] = w && (sg ? comp_is_sg_writer(k, base)
                                  : comp_is_writer(k, base) && !(k->is_struct && comp_is_reader(k, base) && !comp_is_own_reader(k, base)));
+    free(base);
     now[LR_SF_UNDEF] = !sg && lr_table_has(k->undefs, NULL, k->nundefs, name);
     int mf = 0;   /* a module_function copy: the table keeps its instance side's privacy as the Scope's flag */
     for (int i = 0; i < c->nscopes && !mf; i++)

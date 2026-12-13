@@ -433,19 +433,43 @@ static inline uint64_t sp_str_hash_compute(const char*s){
   if(hi&&sp_str_is_binary(s))h^=0x9e3779b97f4a7c15ULL;
   return h;
 }
+/* Whether a 0xfd payload keeps its hash in its header. Every mutation of
+   a live payload invalidates it (sp_fd_publish, sp_str_set_len, the
+   setbyte paths, the encoding retags), so a kept hash is the hash of the
+   bytes it sits on. In the threaded build only a frozen owner's payload
+   keeps it: a mutable one is hashed by whichever worker looks it up, and
+   a cache write would race the owner's next mutation. The frozen
+   payloads are the Hash keys, whose grow/delete/rehash probes are the
+   repeated hashes. */
+static inline int sp_str_fd_hash_kept(const char*s){
+#ifdef SP_THREADS
+  return sp_str_fd_owner_frozen(s);
+#else
+  (void)s;return 1;
+#endif
+}
 /* Cold path: compute (and, for a heap/heap-frozen string, cache) the FNV
    hash. Kept out-of-line so sp_str_hash's inline fast path -- a cached-hash
    read -- stays tiny and doesn't bloat every call site's code layout. A
    String that goes on past a NUL is hashed by sp_str_hash_miss_nul, a tail
    call, so this function calls nothing and needs no frame. */
 static SP_NOINLINE uint64_t sp_str_hash_miss_nul(const char*s,unsigned char m){
+  /* Whether the hash may be kept is decided before the walk: frozenness
+     is monotonic, so a payload kept now is immutable for the whole walk,
+     where deciding after it would cache a pre-freeze (or torn) hash on a
+     String frozen under the walk. */
+  int keep=m!=0xf9&&(m!=0xfd||sp_str_fd_hash_kept(s));
   uint64_t h=sp_str_hash_compute(s);
-  if(m==0xfd||m==0xf9)return h;
+  /* A retired view uses the hash word for its mark generation. */
+  if(!keep)return h;
+  if(sp_str_marker_load(s)!=m)return h;  /* retired or adopted under the walk: keep no hash */
   sp_str_hdr*hd=((sp_str_hdr*)(s-1))-1;
-  hd->hash=h?h:1;
-  return hd->hash;
+  uint64_t stored=h?h:1;
+  sp_str_hash_word_store(hd,stored);
+  return stored;
 }
 static SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
+  int keep=m!=0xf9&&(m!=0xfd||sp_str_fd_hash_kept(s));
   uint64_t h;int hi;const char*q=sp_str_hash_walk(s,&h,&hi);
   /* one marker test for the three questions a header answers: whether the
      String goes on past the NUL (an unset length goes to
@@ -456,9 +480,11 @@ static SP_NOINLINE uint64_t sp_str_hash_miss(const char*s,unsigned char m){
     if(SP_UNLIKELY(hd->len>(size_t)(q-s)))return sp_str_hash_miss_nul(s,m);
     if(hi&&(sp_str_hdr_size_load(hd)&SP_STR_SIZE_BINARY))h^=0x9e3779b97f4a7c15ULL;
     /* A retired view uses the hash word for its mark generation. */
-    if(m==0xfd||m==0xf9)return h;
-    hd->hash=h?h:1;
-    return hd->hash;
+    if(!keep)return h;
+    if(sp_str_marker_load(s)!=m)return h;
+    uint64_t stored=h?h:1;
+    sp_str_hash_word_store(hd,stored);
+    return stored;
   }
   return h;
 }
@@ -468,12 +494,17 @@ static inline uint64_t sp_str_hash(const char*s){
      off a NULL faulted instead (#3790). sp_str_eq already answers false
      against NULL, so the probe walks past every occupied slot. */
   if(!s)return 14695981039346656037ULL;
-  unsigned char m=((const unsigned char*)s)[-1];
+  unsigned char m=sp_str_marker_load(s);
   /* (0xfb, a static String with a header -- a one-byte slice of a BINARY
      String -- is never changed in place, so its hash is kept too, #10548) */
-  if(m==0xfe||m==0xf1||m==0xfa||m==0xfb){
-    uint64_t cached=(((sp_str_hdr*)(s-1))-1)->hash;
-    if(cached)return cached;
+  if(m==0xfd||m==0xfe||m==0xf1||m==0xfa||m==0xfb){
+    if(m!=0xfd||sp_str_fd_hash_kept(s)){
+      uint64_t cached=sp_str_hash_word_load(((sp_str_hdr*)(s-1))-1);
+      /* a payload retired under the read (its marker now 0xf9, its hash
+         word the mark generation) answers through the miss path */
+      if(cached&&(m!=0xfd||sp_str_marker_load(s)==0xfd))return cached;
+      if(m==0xfd&&sp_str_marker_load(s)!=0xfd)return sp_str_hash_miss(s,sp_str_marker_load(s));
+    }
   }
   return sp_str_hash_miss(s,m);
 }

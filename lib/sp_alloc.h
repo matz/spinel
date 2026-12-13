@@ -275,6 +275,56 @@ static inline uint32_t sp_str_hdr_size_load(const sp_str_hdr *h) {
   return h->size;
 #endif
 }
+/* A 0xfd payload's size word carries only the two flag bits above, so its
+   low 30 bits hold a write generation: every write of the payload's bytes
+   or encoding tag bumps it (the same places that zero the header hash).
+   The gsub and scan walks compare it across a block call to tell a write
+   from no write, which the hash word no longer can now that a lookup may
+   repopulate it. A retired view (0xf9) keeps its generation bits unused;
+   a 0xfe header's low bits are its allocation size, so only 0xfd payloads
+   are bumped or read. */
+#define SP_STR_SIZE_GEN_MASK 0x3fffffffu
+static inline uint32_t sp_str_fd_gen(const sp_str_hdr *h) {
+  return sp_str_hdr_size_load(h) & SP_STR_SIZE_GEN_MASK;
+}
+/* The header hash word, read and written atomically in the threaded
+   build (a 32-bit target writes it plainly, as the retired-view mark
+   store in sp_gc.c does: its atomic store is a libatomic call the
+   runtime does not link). The marker byte loads with acquire so a
+   retirement published with a release store is observed before the
+   hash word is trusted or written. */
+static inline uint64_t sp_str_hash_word_load(const sp_str_hdr *h) {
+#if defined(SP_THREADS) && UINTPTR_MAX > 0xffffffffu
+  return SP_ATOMIC_LOAD(&h->hash, __ATOMIC_RELAXED);
+#else
+  return h->hash;
+#endif
+}
+static inline void sp_str_hash_word_store(sp_str_hdr *h, uint64_t v) {
+#if defined(SP_THREADS) && UINTPTR_MAX > 0xffffffffu
+  SP_ATOMIC_STORE(&h->hash, v, __ATOMIC_RELAXED);
+#else
+  h->hash = v;
+#endif
+}
+static inline unsigned char sp_str_marker_load(const char *s) {
+#ifdef SP_THREADS
+  return SP_ATOMIC_LOAD(&((const unsigned char *)s)[-1], __ATOMIC_ACQUIRE);
+#else
+  return ((const unsigned char *)s)[-1];
+#endif
+}
+static inline void sp_str_fd_gen_bump(sp_str_hdr *h) {
+#ifdef SP_THREADS
+  uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+  for (;;) {
+    uint32_t nv = (old & ~SP_STR_SIZE_GEN_MASK) | ((old + 1) & SP_STR_SIZE_GEN_MASK);
+    if (SP_ATOMIC_CAS(&h->size, &old, nv, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) return;
+  }
+#else
+  h->size = (h->size & ~SP_STR_SIZE_GEN_MASK) | ((h->size + 1) & SP_STR_SIZE_GEN_MASK);
+#endif
+}
 
 static inline int sp_str_is_binary(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return 0;
@@ -282,7 +332,12 @@ static inline int sp_str_is_binary(const char *s) {
 }
 static inline void sp_str_mark_binary(char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
-  (((sp_str_hdr *)(s - 1)) - 1)->size |= SP_STR_SIZE_BINARY;
+  sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
+  h->size |= SP_STR_SIZE_BINARY;
+  /* the BINARY tag feeds the hash of a non-ASCII String; a retired
+     view (0xf9) keeps its mark generation in the hash word instead */
+  if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
+  if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
 }
 /* For a fixed-width String, read the byte length and the flags from
    one header. The encoding flag tells a character slice which bytes to
@@ -310,7 +365,12 @@ static inline const char *sp_str_as_binary(const char *s) {
 }
 /* The inverse, for force_encoding back to the text side. */
 static inline const char *sp_str_as_text(const char *s) {
-  if (s && sp_str_has_hdr(s)) (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_BINARY;
+  if (s && sp_str_has_hdr(s)) {
+    sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
+    h->size &= ~SP_STR_SIZE_BINARY;
+    if (((const unsigned char *)s)[-1] != 0xf9) sp_str_hash_word_store(h, 0);
+    if (((const unsigned char *)s)[-1] == 0xfd) sp_str_fd_gen_bump(h);
+  }
   return s;
 }
 static inline int sp_str_is_ascii7(const char *s) {
@@ -349,7 +409,8 @@ static inline void sp_str_set_len(char *s, size_t len) {
   if (marker == 0xfe || marker == 0xfd || marker == 0xf1 || marker == 0xfb || marker == 0xfa) {
     sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
     hd->len = (uint32_t)len;
-    hd->hash = 0;  /* length change implies content change: invalidate cached hash */
+    sp_str_hash_word_store(hd, 0);  /* length change implies content change: invalidate cached hash */
+    if (marker == 0xfd) sp_str_fd_gen_bump(hd);
     hd->size &= ~SP_STR_SIZE_ASCII7;   /* ...and the verified-7-bit answer */
   }
 }
@@ -951,7 +1012,13 @@ static inline const char *sp_rs_default(void) { return sp_rs_set ? sp_rs : SPL("
    A Hash keeps a frozen handle's payload as its key (sp_hash_key_str). */
 static inline sp_bool sp_str_fd_owner_frozen(const char *s) {
   void *owner = (void *)(((const sp_str_hdr *)(s - 1)) - 1)->next;
-  return owner && ((sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)))->frozen;
+  if (!owner || !((sp_gc_hdr *)((char *)owner - sizeof(sp_gc_hdr)))->frozen) return FALSE;
+#ifdef SP_THREADS
+  /* pairs with the release fence in sp_String_freeze: a frozen payload's
+     bytes and header are the ones its owner last wrote */
+  SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+#endif
+  return TRUE;
 }
 /* The handle that owns a String's own bytes (marker 0xfd, whose header
    names it), or NULL for any other bytes or a payload nothing owns. */
@@ -1006,11 +1073,27 @@ static inline const char *sp_str_keep(const char *s) {
    it allocates. (one representation: the copy is a frozen handle's payload,
    so the key's handle, sp_String_key_handle, is that one String each time) */
 const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin);
+/* The same frozen key made from a marked Spinel String: the source is
+   rooted across the copy and a verified cached hash is carried to it. */
+const char *sp_hash_key_from_str(const char *s);
 static inline const char *sp_hash_key_str(const char *s) {
   /* Static byte results are unfrozen too; storage that cannot be modified
-     is not itself the frozen String object a Hash key must be. */
-  if (sp_str_is_frozen_val(s)) return s;
-  return sp_hash_key_from_bytes(s, sp_str_byte_len(s), sp_str_is_binary(s));
+     is not itself the frozen String object a Hash key must be. A 0xfd
+     payload a concurrent replace has swapped out of its owner (retired
+     to 0xf9, or a stale inline payload after a grow) also reads frozen
+     through that owner, but its bytes are the pre-replace snapshot while
+     its handle answers the new bytes: copy it, as a mutable key. */
+  if (!s) return s;
+  if (sp_str_is_frozen_val(s)) {
+    unsigned char m = sp_str_marker_load(s);
+    if (m == 0xf9) return sp_hash_key_from_str(s);
+    if (m == 0xfd) {
+      const struct sp_String_s *o = sp_str_fd_owner(s);
+      if (!o || o->data != s) return sp_hash_key_from_str(s);
+    }
+    return s;
+  }
+  return sp_hash_key_from_str(s);
 }
 
 /* ---- relocated from spinel_rt.h: integer add/sub/mul overflow-check

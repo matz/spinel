@@ -49756,6 +49756,43 @@ int def_never_named(Compiler *c, const ANameHash *named, int d) {
   const char *dn = d >= 0 && nt_kind(nt, d) == NK_DefNode ? nt_str(nt, d, "name") : NULL;
   return dn && !nt_int(nt, d, "node_bi", 0) && !anh_has(named, dn) && !pum_callback_name(dn);
 }
+/* The nodes that name nm as pum_collect counts a name (a call, a Symbol
+   or String, an implied call, a super in a def of the name), into *out,
+   which the caller frees; their number. Asked after a program_called_names
+   that answered 1, so no name made at run time reaches a method. */
+int name_mention_nodes(Compiler *c, const char *nm, int **out) {
+  const NodeTable *nt = c->nt;
+  int n = 0, cap = 0, *v = NULL;
+  for (int id = 0; id < nt->count; id++) {
+    const SpNode *nd = &nt->nodes[id];
+    if (!nd->kind) continue;
+    NodeKind k = nt_kind(nt, id);
+    int hit = nd->name_sym && k != NK_DefNode && sp_streq(nt->sym_cstr[nd->name_sym], nm);
+    for (int j = 0; j < nd->ns && !hit; j++) {
+      const char *s = nd->s[j].val;
+      if (!s || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname")) continue;
+      hit = sp_streq(s, nm);
+    }
+    if (!hit && nt_implied_possible(nt, id)) {
+      NtImplied im[16];
+      int ni = nt_implied_calls(nt, id, im, 16);
+      for (int j = 0; j < ni && j < 16 && !hit; j++) hit = im[j].name && sp_streq(im[j].name, nm);
+    }
+    if (!hit && (k == NK_SuperNode || k == NK_ForwardingSuperNode)) {
+      const int *par = comp_parent_map(c);
+      for (int p = par[id]; p >= 0; p = par[p])
+        if (nt_kind(nt, p) == NK_DefNode) { hit = sp_streq(nt_str(nt, p, "name"), nm); break; }
+    }
+    if (!hit) continue;
+    SP_VEC_ENSURE(v, cap, n + 1, 8);
+    v[n++] = id;
+  }
+  *out = v;
+  return n;
+}
+/* Is nm a name builtin code may call on the program's values (to_s,
+   each, <=>), which no node of the program need spell? */
+int pum_name_is_callback(const char *nm) { return pum_callback_name(nm); }
 /* The names the program may call a method by, into *named, which the
    caller frees; 0 when any method may be called (pum_collect). */
 int program_called_names(Compiler *c, ANameHash *named) {

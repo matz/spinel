@@ -1506,6 +1506,10 @@ int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and
 int program_called_names(Compiler *c, ANameHash *named);
 /* Does the program never name def d (named: program_called_names's)? */
 int def_never_named(Compiler *c, const ANameHash *named, int d);
+/* The nodes that name nm as program_called_names counts (the caller
+   frees *out); their number. */
+int name_mention_nodes(Compiler *c, const char *nm, int **out);
+int pum_name_is_callback(const char *nm);   /* a name builtin code may call unspelled */
 int sym_block_values(Compiler *c, int id);
 void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */

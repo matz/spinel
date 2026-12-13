@@ -346,6 +346,25 @@ sp_RbVal fx_api_call(sp_RbVal obj, const char *name, sp_RbVal args) {
   return r;
 }
 
+/* Fluxpinel.constant(mod, name, value): the constant name of the module
+   mod, for the code that the walker runs. The kernel keeps the constant
+   in a C variable of its own, so the walker has the value from this call
+   only. An object is the same object on the two sides. */
+static void fx_api_constant_set(sp_RbVal mod, const char *name, sp_RbVal value) {
+  FxClass *k = fx_class_value(mod);
+  if (!k) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(mod)));
+  fx_const_set(k, sp_sym_intern(name), value);
+}
+
+sp_RbVal fx_api_constant(sp_RbVal mod, const char *name, sp_RbVal value) {
+  SP_GC_ROOT_RBVAL(mod);
+  SP_GC_ROOT_RBVAL(value);
+  SP_GC_ROOT_STR(name);
+  fx_api_check();
+  FX_LOCKED(fx_api_constant_set(mod, name, value));
+  return value;
+}
+
 #else
 
 static void fx_host_init(void) {}

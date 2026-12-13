@@ -2,20 +2,29 @@
 # interpreter runs.
 #
 # The table of the kernel has no row that works for a method with a
-# keyword parameter, and no row for a private method. The binary defines
-# such a method from its source at its start, and its interpreter runs the
-# method on the native object (src/walk.c, the fill of the kernel).
+# keyword parameter, and no row for a private method or for a method of
+# the top level. The binary defines such a method from its source at its
+# start, and its interpreter runs the method on the native object
+# (src/walk.c, the fill of the kernel).
 #
 # `xpin build` asks the new binary for the list (FLUXPINEL_FILLS, with no
 # program) and keeps it. A line has six fields with tabs:
 #
 #   KIND WRITES CLASS NAME FILE LINE
 #
-# KIND is i (an instance method), s (a method of the class) or n (an
-# initialize with a keyword parameter: the interpreter cannot make an
-# object of the class). WRITES is 1 for a method that writes an instance
-# variable: the interpreter cannot write one of a native object, so a call
-# of the method raises NotImplementedError.
+# KIND is one of four letters:
+#
+# - i: an instance method. A method of the top level is one of Object.
+# - s: a method of the class.
+# - n: an initialize with a keyword parameter. The interpreter cannot
+#   make an object of the class.
+# - g: a method of the top level that names a global variable or an
+#   instance variable of the top level. The interpreter has another copy
+#   of such a variable, so it does not define the method.
+#
+# WRITES is 1 for a method that writes an instance variable: the
+# interpreter cannot write one of a native object, so a call of the method
+# raises NotImplementedError.
 
 module Fluxpinel
   module Xpin
@@ -40,7 +49,7 @@ module Fluxpinel
       end
 
       def summary
-        n = @rows.count { |r| r.kind != "n" }
+        n = @rows.count { |r| !%w[n g].include?(r.kind) }
         "#{n} #{n == 1 ? 'method' : 'methods'} of the native part #{n == 1 ? 'runs' : 'run'} in the interpreter"
       end
 
@@ -50,6 +59,9 @@ module Fluxpinel
           at = "(#{r.file}:#{r.line})"
           if r.kind == "n"
             "#{r.cls}.new #{at}: initialize has a keyword parameter, so the interpreter cannot make a #{r.cls}"
+          elsif r.kind == "g"
+            "#{r.name} #{at}: it names a global variable or an instance variable of the top level, " \
+              "so the interpreter does not have the method"
           else
             name = "#{r.cls}#{r.kind == 's' ? '.' : '#'}#{r.name}"
             r.writes ? "#{name} #{at}: it writes an instance variable, so a call raises NotImplementedError" : "#{name} #{at}"

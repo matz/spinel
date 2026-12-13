@@ -1238,7 +1238,8 @@ stops the next one (`lib/fluxpinel/xpin/check.rb`). It makes no binary.
 
 The interpreter of a binary calls a method of a native class through the
 table of `--ext-class` (section 3.6). The table does not serve each
-method: a private method has no row.
+method: a private method has no row. A method of the top level has no
+row either, as the table has the methods of the classes only.
 
 A binary of `xpin build` fills these in. Its interpreter defines each
 such method from the source, and runs it on the native object.
@@ -1267,6 +1268,22 @@ such method from the source, and runs it on the native object.
 - **Two copies of a private method.** Native code calls the native
   copy. A filled method calls the copy of the interpreter. The source is
   the same.
+- **A method of the top level.** A `def` at the top level of a file of
+  the kernel is a C function of the kernel. Fill mode defines it as a
+  private method of Object, as CRuby does.
+  - The interpreter calls its own copy. Native code calls the native
+    copy.
+  - The kernel keeps a global variable and an instance variable of the
+    top level in C variables. The interpreter has another copy of each.
+    Fill mode thus leaves a method that names one, and a call of it in
+    the interpreter raises `NoMethodError`.
+  - A read of a special global that has its value from the runtime
+    (section 3.3.4), such as `$stdout`, is no such name. `$/` is not
+    one of them: the interpreter answers its default value.
+  - A later `def` of a name takes the place of an earlier one. When fill
+    mode leaves the later one, the copy of the earlier one goes too. The
+    list has one row for the name, that of the last `def`.
+  - The list has a method that fill mode leaves, with a note.
 - **The files at run time.** The fill reads the source files, so they
   must be there when the binary runs. A file that is not there is left
   out, and a call of its methods raises `NoMethodError`.
@@ -1444,6 +1461,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - `refusals.rb` reads the places from the output of spinel.
   - `locate.rb` finds the nodes of a place.
   - `rules.rb` lists the rules. A rule is a file of `rules/`.
+  - `consts.rb` adds the statements that give the constants of the
+    program to the interpreter.
   - `stage.rb` holds the files that spinel reads.
   - `Select.run` runs the rounds.
 - **The Integer of the interpreter.** The native part of a binary with
@@ -1473,6 +1492,28 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a `load` with a second argument
   - a `load` with a splat or a block
   - a `load` on more than one line
+- **The constants.** spinel keeps a constant of the program in a C
+  variable, and no table of the kernel names it. The first round with a
+  rewrite thus adds a statement after each assignment of a constant
+  (`consts.rb`). `LIMIT = 10` becomes
+  `LIMIT = 10; ::Fluxpinel.constant(::Object, "LIMIT", LIMIT)`.
+  - The call gives the constant to the interpreter (section 3.6.5).
+    spinel boxes the value as it knows the constant, so nil stays nil.
+    The constant keeps its type in native code.
+  - An object is the same object on the two sides.
+  - The statement follows `NAME = value` and `NAME ||= value`, at the
+    top level or in the body of a class or of a module. In a body, the
+    module of the call is `self`.
+  - Any other assignment stays as it is, such as one under an `if`. The
+    interpreter does not see such a constant, and a read of it there
+    raises `NameError`.
+  - `Mod::NAME = value` stays as it is too. A statement for it would run
+    the text of `Mod` again, which can be a call. It would also read
+    `Mod::NAME` from outside of the module, and that read raises
+    `NameError` for a private constant.
+  - The build does not read the C variable. The name of the variable
+    depends on the other constants of the program. Its type does not
+    tell nil: the variable of `NONE = nil` is an `sp_int` of 0.
 - **No choice.** The binary is the one of a compile with no `--select`,
   and the command tells the reason, in these cases:
   - A place has no rule, or its rule leaves it.
@@ -1486,7 +1527,8 @@ spinel refuses. spinel compiles the rest of the program. With no
 - **The stage.** The choice changes no file of the user. spinel reads the
   program from a directory of the build that has each file at its path
   from the directory of the command (`stage.rb`).
-  - A file with a rewritten place is a copy with the new text.
+  - A file with a rewritten place is a copy with the new text. A file
+    with a statement for a constant is a copy too.
   - A file that requires a copy is a copy too. spinel resolves a
     `require_relative` from the real path of the file that has it, so
     only a copy leads to a copy.
@@ -1530,9 +1572,11 @@ spinel refuses. spinel compiles the rest of the program. With no
   - A backtrace names a copy that is not the main file by its path in
     the directory of the build. spinel has no option that gives a file
     another name.
-  - The interpreter does not see a method that the program defines at
-    its top level. The fill takes the methods of the classes of the
-    kernel only.
+  - The interpreter runs its own copy of a method of the top level. It
+    has no copy of a method that names a global variable or an instance
+    variable of the top level (section 3.3.19).
+  - A constant that is a typed container keeps its kind in the
+    interpreter (section 3.5).
   - The limits of the boundary apply to the code that the interpreter
     runs (sections 3.6.3 and 3.6.6).
 - **`--rewritten DIR`.** The stage is the new directory `DIR`, and the
@@ -1924,6 +1968,9 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.eval(src)` does the same for a String.
 - `Fluxpinel.call(obj, name, args)` calls a method of a value of Fluxpinel. The poly
   dispatch of AOT code does not know the classes of Fluxpinel.
+- `Fluxpinel.constant(mod, name, value)` gives a constant of the module
+  `mod` to Fluxpinel. A constant of the kernel is a C variable, and
+  Fluxpinel reads none of them (section 3.3.22).
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
@@ -1947,8 +1994,9 @@ same program runs there for the answer of a test.
 
 ### 3.6.6 Limits of the exports
 
-- A private method has no row in the table. A binary of `xpin build`
-  fills such a method in from its source (section 3.3.19).
+- A private method has no row in the table, and a method of the top
+  level has none either. A binary of `xpin build` fills such a method in
+  from its source (section 3.3.19).
 - `--ext-class all` makes each public method a root of the program.
   spinel can then refuse a program that it compiles with no flag. Name
   the classes in that case (`KERNEL_EXT_CLASS`).
@@ -2230,7 +2278,8 @@ kernel. It does not see these things of the kernel, which are C variables:
 
 - the locals of the AOT method
 - a global variable that AOT code assigns
-- a constant that is not a class or a module
+- a constant that is not a class or a module, unless AOT code gives it
+  with `Fluxpinel.constant` (section 3.6.5)
 
 A global variable of the string is in the table of Fluxpinel (section
 3.3.4). AOT code does not see it. `eval` with a binding needs the locals,

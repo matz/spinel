@@ -9187,6 +9187,11 @@ void resolve_parents(Compiler *c) {
     }
     if (p >= 0 && p != i) { c->classes[i].parent = p; comp_class_shape_changed(); }
   }
+  /* (a desugar ahead of this may have asked for a class's descendants
+     already, an inference of a splat call's receiver: those lists were
+     made before any parent link, and the class count, which alone renews
+     them, need not move again) */
+  comp_descendants_reset();
   mark_array_subclasses(c);
   /* A class whose chain reaches a native class that may be subclassed
      (native_subclass, #9269): its instances embed that class's struct */

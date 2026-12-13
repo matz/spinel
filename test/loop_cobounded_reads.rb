@@ -254,11 +254,20 @@ end
 class Rebind
   def initialize(a, c) = (@a = a; @c = c)
   def zr(b) = (s = 0; @a.zip(b) { |x, y| @a = @c; s += y }; s)
+  def er = (s = 0; @a.each { |x| @a = @c; s += x }; s)
+  def ey = (s = 0; @a.each { |x| s += yield(x) }; s)
+  def swap = (@a = @c)
 end
 def zip_rebind(a, b, c) = (s = 0; a.zip(b) { |x, y| a = c; s += y }; s)
 def ei_rebind(a, b, c) = (s = 0; a.each_index { |i| a = c; s += b[i] }; s)
 p zip_rebind([1, 2], [10, 20], Array.new(3000, 1)), Rebind.new([1, 2], Array.new(3000, 1)).zr([10, 20])
 p ei_rebind([1, 2], [10, 20], Array.new(3000, 1))
+def each_rebind(a, c) = (s = 0; a.each { |x| a = c; s += x; break if x == 9 }; s)
+def reverse_rebind(a, c) = (s = 0; a.reverse_each { |x| a = c; s += x }; s)
+p each_rebind([1, 2, 9, 4], Array.new(3000, 1)), Rebind.new([1, 2], Array.new(3000, 1)).er
+p reverse_rebind([1, 2], Array.new(3000, 100))
+r = Rebind.new([1, 2], Array.new(3000, 1))
+p r.ey { |x| r.swap; x }
 
 # a row a nested block binds, left stale by an exception out of that block
 def stale_rows(m, d, n)

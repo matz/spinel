@@ -6752,7 +6752,12 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
     if (rnn) buf_printf(&rb, "({ __auto_type _t%d = ", trn);
     emit_expr(c, recv, &rb);
     if (rnn) buf_printf(&rb, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); _t%d; })", trn, name, trn);
-    hoist_loop_recv(c, rt, &rb, b, indent);
+    /* (a variable the block may rebind is read once: the walk is over the
+       object the call was made on) */
+    NodeKind rk = nt_kind(nt, recv);
+    int rvar = rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+               rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode;
+    hoist_loop_recv_as(c, rt, &rb, b, indent, rvar && read_code_rebound_by(c, recv, body));
     /* Detect block param shadowing an outer variable; save/restore to preserve outer value */
     TyKind et = p0 ? ty_array_elem(rt) : TY_UNKNOWN;
     Scope *cs = p0 ? comp_scope_of(c, id) : NULL;

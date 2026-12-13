@@ -37080,7 +37080,7 @@ static int scm_lift_attr_value(Compiler *c, NodeTable *nt, const int *parent, in
    `def self.included/extended/prepended` (or append_features, extend_object, prepend_features) in a module body, or
    `def included/extended/prepended` inside `class << self` (in a module)
    or `class << M`? */
-static int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d) {
+int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d) {
   if (d < 0 || nt_kind(nt, d) != NK_DefNode) return 0;
   const char *dn = nt_str(nt, d, "name");
   if (!dn || (!sp_streq(dn, "included") && !sp_streq(dn, "extended") && !sp_streq(dn, "prepended") && !is_hook_protocol_name(dn))) return 0;

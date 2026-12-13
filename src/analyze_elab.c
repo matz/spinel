@@ -22055,6 +22055,28 @@ static int lr_feat_ext_super_live(Compiler *c, int mod, const char *hook, int dn
   return 0;
 }
 
+/* The two halves of lr_fire_mixin's choice to copy a mixin hook's body
+   into the mixing class, which the scope walk asks too, ahead of any
+   firing, of a hook's own `base.class_eval` block (hook_base_eval_block):
+   the site half, a mixin with no receiver stated in a class or module
+   body, or a class builder's block (the class it names, a constant,
+   the caller checks: lr_fire_mixin fires none for another) */
+int lr_mixin_body_site(const NodeTable *nt, int node, int frame) {
+  if (frame < 0 || nt_ref(nt, node, "receiver") >= 0) return 0;
+  NodeKind fk = nt_kind(nt, frame);
+  return fk == NK_ClassNode || fk == NK_ModuleNode || lr_frame_builder(nt, frame);
+}
+/* ...and the hook half: one required parameter, a def not lowered to a
+   run-time condition's dispatcher, whose body hands its parameter to no
+   call but the forms the copy rewrites (incl_hook_called; acts as
+   incl_hook_acts_on_param answered it, -1 not asked). A live super is the
+   caller's to ask: it depends on the point of the firing. */
+int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts) {
+  return param && !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts);
+}
+/* ...and whether a hook's body hb holds a super, live or not */
+int lr_hook_has_super(const NodeTable *nt, int hb) { return lr_node_has_super(nt, hb); }
+
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22110,8 +22132,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
      `base` while the block runs */
   int is_builder = lr_frame_builder(nt, frame);
   int body_cls_node = -1;
-  int body_splice = !is_main && nt_ref(nt, node, "receiver") < 0 &&
-                    (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || is_builder);
+  int body_splice = !is_main && lr_mixin_body_site(nt, node, frame);
   if (body_splice && !is_builder) {
     body_cls_node = class_def_path(nt, frame);
     if (body_cls_node < 0 || !nt_is_const_ref_kind(nt_kind(nt, body_cls_node))) {
@@ -22161,8 +22182,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       return 0;
     }
   }
-  int splice = feat ? 1 : param && (self_hook || sclass_hook) &&
-               !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts) &&
+  int splice = feat ? 1 : (self_hook || sclass_hook) && lr_hook_body_copies(nt, dn, hb, param, acts) &&
                !(hb >= 0 && lr_node_has_super(nt, hb) && lr_hook_super_live(c, v->mod, v->name, p)) &&
                (body_splice || wrap_splice);
   if (!splice) {

@@ -1951,9 +1951,12 @@ static int method_never_named(Compiler *c, const char *name) {
    the top level's scope, and a whole-program walk read the body's
    runtime-name send as live code: every method then took UNKNOWN Strings
    (the share facts' dyn_all), though the body can never run. */
+int scope_is_detached(const Scope *s) {
+  return s && s->name && sp_streq(s->name, "__spinel_detached") && s->def_node < 0;
+}
 static int detached_scope(Compiler *c) {
   for (int s = 1; s < c->nscopes; s++)
-    if (c->scopes[s].name && sp_streq(c->scopes[s].name, "__spinel_detached") && c->scopes[s].def_node < 0)
+    if (scope_is_detached(&c->scopes[s]))
       return s;
   Scope *ds = comp_scope_new(c, "__spinel_detached", -1);
   { ds->class_id = -1; comp_touch_scope_shape(c, ds->idx); }
@@ -2271,9 +2274,172 @@ static void scope_env_link(Compiler *c, Scope *dm, int host, int blk) {
   c->scopes[host].has_env_child = 1;
 }
 
+/* The leaf name of the module a spliced mixin hook def d belongs to
+   (an_is_spliced_hook_def's forms): `def self.included` in `module M`,
+   `def included` in its `class << self`, or in `class << M` */
+static const char *hook_module_leaf(const NodeTable *nt, const int *par, int d) {
+  int holder = par[d], owner = holder >= 0 ? par[holder] : -1;
+  if (owner >= 0 && nt_kind(nt, owner) == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, owner, "expression");
+    if (ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex))) return nt_str(nt, ex, "name");
+    int sh = par[owner];
+    owner = sh >= 0 ? par[sh] : -1;
+  }
+  int cp = owner >= 0 && nt_kind(nt, owner) == NK_ModuleNode ? class_def_path(nt, owner) : -1;
+  return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) ? nt_str(nt, cp, "name") : NULL;
+}
+/* Does any argument of call k name the module of leaf `leaf` (a constant
+   of that leaf), or is any not a constant at all (it may hold the module)? */
+static int const_may_name(Compiler *c, const char *an, const char *leaf) {
+  /* (a constant aliasing the module names it too, through a chain of them:
+     `AliasM = M`; the constants are not counted yet when the walk asks, so
+     the chain is bounded by a fixed depth, a longer one taken to name it) */
+  for (int d = 0; an && d < 64; d++) {
+    if (sp_streq(an, leaf)) return 1;
+    an = const_alias_source(c, an);
+  }
+  return an != NULL;
+}
+static int call_args_may_name(Compiler *c, int k, const char *leaf) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  const int *av = nt_call_args(nt, k, &ac);
+  for (int i = 0; i < ac; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (!nt_is_const_ref_kind(ak)) return 1;
+    const char *an = nt_str(nt, av[i], "name");
+    if (!an || const_may_name(c, an, leaf)) return 1;
+  }
+  return 0;
+}
+/* May string s (or the interpolated string it is a part of) be text an
+   eval runs: an argument of eval, class_eval, module_eval or
+   instance_eval, or a value written to a variable or a constant, which
+   such a call may read later? A string handed to any other call (a
+   raise's message, a puts) is not. */
+static int string_is_eval_text(const NodeTable *nt, const int *par, int s) {
+  int up = par[s];
+  while (up >= 0 && (nt_kind(nt, up) == NK_InterpolatedStringNode || nt_kind(nt, up) == NK_ArgumentsNode))
+    up = par[up];
+  if (up < 0) return 1;
+  NodeKind uk = nt_kind(nt, up);
+  if (uk == NK_LocalVariableWriteNode || uk == NK_InstanceVariableWriteNode || uk == NK_ClassVariableWriteNode ||
+      uk == NK_GlobalVariableWriteNode || uk == NK_ConstantWriteNode || uk == NK_ConstantPathWriteNode)
+    return 1;
+  const char *cn = uk == NK_CallNode ? nt_str(nt, up, "name") : NULL;
+  return cn && (sp_streq(cn, "eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") ||
+                sp_streq(cn, "instance_eval"));
+}
+/* Is every firing of mixin hook d (parameter param) a copy of its body
+   into the mixing class's body, which lr_fire_mixin makes, and never a
+   call of the hook: so that the hook's own `base.class_eval` block is
+   none of the module's? Asked once per hook, of the program as written,
+   ahead of the walk's firings (each copy a firing splices in has its
+   original in the tree). Every mixin of the module (an include, extend or
+   prepend, as the hook's name says, of a constant of the module's leaf
+   name) must be a statement of a class or module body with no receiver
+   (lr_mixin_body_site), and the hook copies there (lr_hook_body_copies)
+   and holds no super; the module defines the hook once; and nothing else
+   may run it: no call of the hook's name with an argument, no send naming
+   it or a mixin, no mixin of an argument that is no constant, no string
+   naming the module (eval text). Any of those keeps the block as the
+   module's (its defs its instance methods, as before). */
+static int hook_always_copied(Compiler *c, int d, const char *param) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int memo = (int)nt_int(nt, d, "hook_copied_memo", 0);
+  if (memo) return memo == 2;
+  int ok = 0;
+  const int *par = comp_parent_map(c);
+  const char *hn = nt_str(nt, d, "name"), *leaf = hook_module_leaf(nt, par, d);
+  const char *mix = !hn ? NULL : sp_streq(hn, "included") ? "include" : sp_streq(hn, "extended") ? "extend"
+                  : sp_streq(hn, "prepended") ? "prepend" : NULL;
+  int hb = nt_ref(nt, d, "body");
+  if (leaf && mix && !lr_hook_has_super(nt, hb) && lr_hook_body_copies(nt, d, hb, param, -1)) {
+    ok = 1;
+    int defs = 0;
+    NT_FOREACH_KIND(nt, NK_DefNode, k) {
+      const char *kn = nt_str(nt, k, "name");
+      const char *kl = kn && sp_streq(kn, hn) && an_is_spliced_hook_def(nt, par, k) ? hook_module_leaf(nt, par, k) : NULL;
+      if (kl && sp_streq(kl, leaf)) defs++;
+    }
+    if (defs != 1) ok = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, k) {
+      if (!ok) break;
+      const char *kn = nt_str(nt, k, "name");
+      if (!kn) continue;
+      int ac = 0;
+      const int *av = nt_call_args(nt, k, &ac);
+      if (sp_streq(kn, hn)) { if (ac > 0) ok = 0; continue; }
+      if (is_send_family(kn) || is_method_object_maker(kn)) {
+        /* (a send naming the hook or a mixin, or handing the module over; a
+           Method made of one the same, whose call runs it:
+           `Opts.method(:included).call(K)`. A name it computes is no such
+           firing: one that reaches the hook runs it as a call, whose
+           `base.class_eval` on a run-time class is refused, and none
+           reaches Module#include, which a send of a computed name answers
+           with NoMethodError) */
+        for (int i = 0; i < ac && ok; i++) {
+          NodeKind ak = nt_kind(nt, av[i]);
+          const char *sv = ak == NK_SymbolNode ? nt_str(nt, av[i], "value")
+                         : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+          if (sv && (sp_streq(sv, hn) || sp_streq(sv, mix))) ok = 0;
+          else if (nt_is_const_ref_kind(ak) && (!nt_str(nt, av[i], "name") || const_may_name(c, nt_str(nt, av[i], "name"), leaf)))
+            ok = 0;
+        }
+        continue;
+      }
+      if (!sp_streq(kn, mix) || !call_args_may_name(c, k, leaf)) continue;
+      int st = par[k], frame = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+      if (frame < 0 || !lr_mixin_body_site(nt, k, frame) || class_def_builder(nt, frame) >= 0) ok = 0;
+      else {
+        int cp = class_def_path(nt, frame);
+        if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) ok = 0;
+      }
+    }
+    NT_FOREACH_KIND(nt, NK_StringNode, k) {
+      if (!ok) break;
+      const char *sv = nt_str(nt, k, "content");
+      if (!sv) sv = nt_str(nt, k, "unescaped");
+      if (sv && strstr(sv, leaf) && string_is_eval_text(nt, par, k)) ok = 0;
+    }
+  }
+  nt_node_set_int(nt, d, "hook_copied_memo", ok ? 2 : 1);
+  return ok;
+}
+
+/* Is block b the literal block of `base.class_eval do ... end` (or
+   class_exec, module_eval, module_exec), a statement of a mixin hook the
+   load walk splices (an_is_spliced_hook_def) whose one parameter is base?
+   The walk runs a copy of it in each mixing class's body, with that class
+   for base: the hook's own block stands for no class, and its defs are
+   none of the module's methods. */
+static int hook_base_eval_block(Compiler *c, int b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, b) != NK_BlockNode || nt_ref(nt, b, "parameters") >= 0) return 0;
+  const int *par = comp_parent_map(c);
+  int call = par[b];
+  if (call < 0 || class_eval_block(nt, call) != b) return 0;
+  int rv = nt_ref(nt, call, "receiver");
+  int st = par[call], d = st >= 0 ? par[st] : -1;
+  if (rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode || st < 0 || nt_kind(nt, st) != NK_StatementsNode ||
+      d < 0 || !an_is_spliced_hook_def(nt, par, d))
+    return 0;
+  int ps = nt_ref(nt, d, "parameters"), nr = 0;
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  const char *pn = nr == 1 ? nt_str(nt, rq[0], "name") : NULL, *rn = nt_str(nt, rv, "name");
+  return pn && rn && sp_streq(pn, rn) && hook_always_copied(c, d, pn);
+}
+
 static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
   if (id < 0 || id >= c->nt->count) return;
   int scope_idx = w.scope, class_id = w.cls, proc = w.proc, dead = w.dead;
+  /* (the hook's own `base.class_eval` block: its copies in the mixing
+     classes' bodies are the methods; this one, filed under a scope nothing
+     calls, defines none of the module's) */
+  if (hook_base_eval_block(c, id)) {
+    file_detached(c, id, detached_scope(c), 0);
+    return;
+  }
   c->nscope[id] = scope_idx;
   c->node_cbody[id] = w.cbody;
   int refused_builder = nt_int(c->nt, id, "class_new_capture", 0) || elab_builder_kind(c, id) != EB_NONE;

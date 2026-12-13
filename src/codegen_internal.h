@@ -3424,8 +3424,30 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_resume(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
-/* Complex and Rational row emitters (codegen_call_numeric.c) */
+/* Numeric row emitters (codegen_call_numeric.c) */
+int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_div(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcdlcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_to_i(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_fdiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eqq(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
 /* The test of the cells an arm of a version entry runs under (the two tests
    cplan_method_arms gives it, `&&`-joined), a C truth value */

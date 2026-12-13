@@ -18660,6 +18660,7 @@ const char *bop_spec_class(TyKind k) {
    not count */
 static const char *const bop_arity_kw_rows[][2] = {
   {"Rational", "round"}, {"Rational", "floor"}, {"Rational", "ceil"}, {"Rational", "truncate"},  /* half: */
+  {"Integer", "round"}, {"Integer", "floor"}, {"Integer", "ceil"}, {"Integer", "truncate"},      /* half: */
   {"Proc", "parameters"},   /* lambda: */
   {"String", "unpack"},     /* offset: */
   {"String", "lines"}, {"String", "each_line"},  /* chomp: */

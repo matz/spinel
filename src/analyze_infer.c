@@ -4096,7 +4096,7 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int noraise) {
   if (!ty_is_object(at)) return TY_INT;
   for (int k = 0; k < 2; k++) {
     int mi = cplan_implied_target(c, id, arg, ty_object_class(at), names[k], 0, NULL);
-    /* the same admission as conv_bridge_callee's: a method with parameters
+    /* the same admission as cplan_conv_bridge_hook's: a method with parameters
        or one that yields has no bridge row, so it must not type the slot */
     if (mi < 0 || c->scopes[mi].nparams != 0 || c->scopes[mi].yields) continue;
     if (c->scopes[mi].ret == TY_BIGINT) return noraise ? TY_POLY : TY_BIGINT;

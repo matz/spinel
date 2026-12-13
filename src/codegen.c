@@ -1112,32 +1112,6 @@ TyKind yield_site_type(Compiler *c, int node) {
    build. Handles only a conversion method taking no parameters whose static
    return type is the slot's type; anything else keeps the prior behavior.
    Returns 1 when it emitted, 0 to fall through. */
-static int conv_dflt_reads_local(Compiler *c, int node) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(c->nt, node);
-  if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
-  for (int i = 0, _nr = nt_num_refs(c->nt, node); i < _nr; i++)
-    if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
-  for (int i = 0, _na = nt_num_arrs(c->nt, node); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(c->nt, node, i, &_an);
-    for (int j = 0; j < _an; j++)
-      if (conv_dflt_reads_local(c, _ids[j])) return 1;
-  }
-  return 0;
-}
-
-int conv_takes_no_args(Compiler *c, int mi) {
-  Scope *s = &c->scopes[mi];
-  if (s->nparams == 0) return 1;
-  if (s->nrequired || s->rest_idx >= 0 || s->kwrest_idx >= 0 || !s->pdefault || s->def_node < 0) return 0;
-  int pn = nt_ref(c->nt, s->def_node, "parameters"), kn = 0;
-  if (pn >= 0) (void)nt_arr(c->nt, pn, "keywords", &kn);
-  if (kn) return 0;
-  for (int i = 0; i < s->nparams; i++)
-    if (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s->pdefault[i])) return 0;
-  return 1;
-}
-
 /* A conversion method declared with a named `&block` parameter takes it as a
    second C parameter (emit_method_signature's rule: a named block on a method
    that does not yield); the bridges declare it and pass no block, as a bare
@@ -4992,35 +4966,14 @@ static const char *method_unit_group(Compiler *c, Scope *s, char *out, size_t sz
    function per program, pushing each yielded value into the PolyArray its cap
    points at. A yield of several values becomes one boxed array, which is what
    `to_a` answers for a Hash-like each. */
-/* The C arguments a zero-argument call of this #to_a takes after self: an
-   empty rest array for a `*rest` parameter and no block for a `&blk` one --
-   the forwarding shape `delegate :to_a, to: :@m` produces. Answers 0 when the
-   method takes anything that cannot be defaulted here (a required, optional or
-   keyword parameter, a class method), so the caller skips it. */
-static int obj_conv_takes_none(Compiler *c, int mi);
-static int obj_conv_arity_error(Compiler *c, int mi, char *msg, size_t n);
-/* Can the conversion's zero-argument call enter this to_a: an instance method
-   whose parameters a default, a rest or a `**kwrest` fills? */
-static int obj_to_a_qualifies(Compiler *c, int mi) {
-  Scope *s = &c->scopes[mi];
-  return !s->is_cmethod && obj_conv_takes_none(c, mi);
-}
-/* The C arguments after self of that call: each parameter's default or empty
-   rest (emit_args_filled), then no block; a default that runs first goes to pre. */
+/* The C arguments after self of a zero-arg `#to_a` call: each parameter's
+   default or empty rest (emit_args_filled), then no block; a default that
+   runs first goes to pre. */
 static void obj_to_a_call_args(Compiler *c, int mi, Buf *pre, Buf *out) {
   CgPre sv = cg_pre_enter(pre, 0);
   emit_args_filled(c, mi, -1, ", ", out);
   cg_pre_leave(sv);
   if (c->scopes[mi].blk_param) buf_puts(out, ", NULL");
-}
-/* Does class cid's to_a need an argument, so the conversion's call of it is
-   CRuby's ArgumentError (in msg)? */
-static int obj_to_a_needs(Compiler *c, int cid, char *msg, size_t n) {
-  if (c->classes[cid].is_data) return 0;
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
-  return mi >= 0 && obj_conv_arity_error(c, mi, msg, n);
 }
 
 /* See codegen_internal.h. */
@@ -5172,8 +5125,9 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
     { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
     if (mi >= 0 && !iter_scope_emitted(c, mi)) mi = -1;   /* a #to_a nothing reaches is not called */
     Buf tail = {0}, tpre = {0};
-    if (mi >= 0 && obj_to_a_qualifies(c, mi)) obj_to_a_call_args(c, mi, &tpre, &tail);
-    if (mi < 0 || !obj_to_a_qualifies(c, mi)) {
+    int ok = mi >= 0 && cplan_conv_zero_enters(c, mi);
+    if (ok) obj_to_a_call_args(c, mi, &tpre, &tail);
+    if (!ok) {
       /* No #to_a, but the class defines #each -- the ordinary way to write an
          enumerable, forwarding the block on. Drive it with a collector and walk
          what it yielded; without this the lowering walked the object AS A
@@ -15516,120 +15470,14 @@ static int scope_ret_is_void(Compiler *c, int mi) {
    value. Of those, a Time and a Range are boxed as one object id
    (SP_BUILTIN_TIME, SP_BUILTIN_RANGE) and a Symbol as its own tag, which
    the hook keys on; a Rational and a Complex are the guard form
-   (obj_to_json_guarded); the reopenings of the other builtins have no
+   (cplan_to_json_guarded); the reopenings of the other builtins have no
    arm. */
-static int obj_to_json_builtin(Compiler *c, int cid) {
-  const char *n = c->classes[cid].name;
-  return sp_streq(n, "Time") || sp_streq(n, "Range") || sp_streq(n, "Symbol") || sp_streq(n, "Exception");
-}
 static const char *const obj_to_json_guard_cls[][2] = {
   { "Rational", "SP_BUILTIN_RATIONAL" }, { "Complex", "SP_BUILTIN_COMPLEX" },
   /* json/add/regexp */
   { "Regexp", "SP_BUILTIN_REGEX" } };
 #define OBJ_TO_JSON_NGUARD ((int)(sizeof obj_to_json_guard_cls / sizeof obj_to_json_guard_cls[0]))
 
-/* Is method mi, which cid's lookup of #to_json answers, one the dispatch
-   below can call as CRuby's json would call it: -1 for a shape it cannot. */
-/* A #to_json of optional keywords and a keyword rest alone (`def
-   to_json(resolver: nil)`): json's generate passes it the State, one
-   positional argument, and CRuby raises ArgumentError (given 1, expected 0) */
-static int obj_to_json_kwonly(Compiler *c, Scope *m) {
-  if (m->nparams < 1 || m->rest_idx >= 0) return 0;
-  for (int i = 0; i < m->nparams; i++)
-    if (i != m->kwrest_idx && (!callee_has_kwarg(c, m, m->pnames[i]) || !m->pdefault || m->pdefault[i] < 0)) return 0;
-  return 1;
-}
-static int obj_to_json_shape(Compiler *c, int cid, int mi) {
-  Scope *m = &c->scopes[mi];
-  if (m->is_cmethod) return -1;
-  /* A private or protected #to_json is one CRuby never reaches (its
-     generator asks respond_to?), so it serializes the object instead:
-     the reflection arm. */
-  if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
-  /* (an `&block` parameter is one the emitted call does not pass: the
-     reflection arm, as before the no-value arm existed) */
-  if (m->blk_param) return -1;
-  if (!scope_has_callable_symbol(c, mi)) return -1;
-  /* The parameters json's generate fills with its State alone: one
-     positional (`state` or `state = nil`), then a rest (`*a`, the State in
-     it where no positional takes it) and a keyword rest (`**k`, empty), as
-     a `def to_json(*a, **k)`, `def to_json(s = nil, *r)` or a `(...)`
-     forwarder has them (obj_to_json_args) */
-  if (obj_to_json_kwonly(c, m)) return mi;
-  int npos = 0;
-  for (int i = 0; i < m->nparams; i++) {
-    LocalVar *lv = scope_local(m, m->pnames[i]);
-    if (!lv) return -1;
-    if (i == m->rest_idx) { if (lv->type != TY_POLY_ARRAY) return -1; continue; }
-    if (i == m->kwrest_idx) { if (lv->type != TY_SYM_POLY_HASH) return -1; continue; }
-    /* (a declared keyword, or a positional past the first or after the rest:
-       a value json never passes) */
-    if (callee_has_kwarg(c, m, m->pnames[i]) || npos++ || (m->rest_idx >= 0 && i > m->rest_idx)) return -1;
-  }
-  return mi;
-}
-static int obj_to_json_guarded(Compiler *c, const char *cn);
-/* Object's own #to_json -- reopened there, or a module's included into
-   Object -- which CRuby's json calls on every value it does not write
-   itself and whose class has none nearer: a plain class's instance, a
-   Symbol, a Range, a Time. The method takes self boxed (repr_self_boxed).
-   -1 where Object has none the dispatch can call, or where its method is
-   the guard form of a reopened Rational, Complex or Regexp
-   (obj_to_json_guarded): that form's else arm is not Object's own. */
-static int obj_to_json_root(Compiler *c) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  if (oc < 0 || !c->native_obj_reflect) return -1;
-  MethodLookup jml = { .def_class = -1 };
-  int mi = call_target(c, -1, oc, "to_json", CT_METHODS | CT_SHARED, &jml);
-  if (mi < 0 || c->scopes[mi].class_id != oc || !repr_self_boxed(c, mi)) return -1;
-  if (obj_to_json_shape(c, oc, mi) < 0) return -1;
-  for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++)
-    if (obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return -1;
-  return mi;
-}
-static int obj_to_json_method(Compiler *c, int cid, int *defc) {
-  ClassInfo *ci = &c->classes[cid];
-  if (ci->is_native_class) return -1;
-  /* (a reopened builtin has no struct of its own, and its values carry no
-     user class id: only the arms obj_to_json_builtin keys) */
-  int bi = class_is_builtin_reopen(c, cid);
-  if (bi) {
-    if (!obj_to_json_builtin(c, cid)) return -1;
-  }
-  else if (!ci->instantiated) return -1;
-  int dc = cid;
-  /* (the dispatcher's arm for every class: no call's point, the final tables' answer) */
-  MethodLookup jml = { .def_class = -1 };
-  int mi = call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, &jml);
-  /* (a Hash, Array or String subclass with no to_json nearer than Object's: json's generator methods of the
-     builtin come ahead of Object's, and of a module mixed into Object) */
-  const char *broot = bi ? NULL : comp_super_builtin_root(c, cid, NULL);
-  int bslot = broot ? builtin_core_class_slot(broot) : -1;
-  if ((bslot == CORE_HASH || bslot == CORE_ARRAY || bslot == CORE_STRING) &&
-      (mi < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT)))
-    return -1;
-  if (mi < 0) {
-    /* A plain class's chain does not name Object (as iter_each_proc_form
-       and obj_root_display_scope note): with no #to_json along it, its
-       instances take Object's, as CRuby's lookup reaches it. (A reopened
-       builtin's values take it through the dispatch's tag and default arms.) */
-    /* (not a blank-slate class: CRuby's respond_to? finds no Object method
-       below BasicObject, and the generator writes the object's #to_s) */
-    if (bi || class_is_blank_slate(c, cid) || (mi = obj_to_json_root(c)) < 0) return -1;
-    if (defc) *defc = c->scopes[mi].class_id;
-    return mi;
-  }
-  if (jml.def_class >= 0) dc = jml.def_class;
-  if (obj_to_json_shape(c, cid, mi) < 0) return -1;
-  if (defc) *defc = dc;
-  return mi;
-}
-/* Does cid's chain have a #to_json of the program's, whether or not the
-   dispatch below can call it (obj_to_json_method): the dispatcher's arm for
-   every class, asked as obj_to_json_method asks it, with no call's point. */
-static int obj_to_json_in_chain(Compiler *c, int cid) {
-  return call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, NULL) >= 0;
-}
 /* JSON::State, which the hook passes a program's #to_json as json's
    generate passes its State: the class id, or -1 where the program makes
    no State (its constructor is not emitted) or its initialize is another
@@ -15656,7 +15504,7 @@ static int scope_json_text_super(Compiler *c, int id) {
   return 0;
 }
 /* The arguments the dispatch below passes #to_json method mi (of a shape
-   obj_to_json_shape takes), as json's generate passes its State: to the
+   cplan_to_json_hook takes), as json's generate passes its State: to the
    positional parameter, the State for a State or poly one, nil of its type
    otherwise; to a rest, an array of the State where no positional took it
    (sp_json_hook_args), an empty one where one did; to a keyword rest, an
@@ -15693,45 +15541,13 @@ static void obj_to_json_args(Compiler *c, int mi, Buf *pre, Buf *b) {
   }
 }
 
-/* A reopened Rational or Complex is the guard form (mo_guard_class): its
-   defs move into Object's method of the name, each behind
-   `self.is_a?(<cn>)`, and the method takes self boxed. Object's #to_json
-   when its body guards for cn (its else arm raises, or is Object's own:
-   only a guarded class is dispatched to it), -1 for none. */
-static int obj_to_json_guarded(Compiler *c, const char *cn) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  if (oc < 0 || !c->native_obj_reflect) return -1;
-  MethodLookup jml = { .def_class = -1 };
-  int mi = call_target(c, -1, oc, "to_json", CT_METHODS | CT_SHARED, &jml);
-  if (mi < 0) return -1;
-  Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || m->ret != TY_STRING || m->blk_param || !scope_has_callable_symbol(c, mi)) return -1;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx != 0)) return -1;
-  if (m->nparams == 1) {
-    LocalVar *lv = scope_local(m, m->pnames[0]);
-    if (!lv || lv->type != TY_POLY_ARRAY) return -1;
-  }
-  const NodeTable *nt = c->nt;
-  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
-    if (c->nscope[id] != mi || nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments");
-    if (!nm || !sp_streq(nm, "is_a?") || r < 0 || nt_kind(nt, r) != NK_SelfNode || a < 0) continue;
-    int an = 0;
-    const int *av = nt_arr(nt, a, "arguments", &an);
-    if (an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode && nt_str(nt, av[0], "name") &&
-        sp_streq(nt_str(nt, av[0], "name"), cn)) return mi;
-  }
-  return -1;
-}
-
 static int obj_to_json_any(Compiler *c) {
   if (!c->native_obj_reflect) return 0;
   for (int i = 0; i < c->nclasses; i++)
-    if (obj_to_json_method(c, i, NULL) >= 0) return 1;
+    if (cplan_to_json_hook(c, i).mi >= 0) return 1;
   for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++)
-    if (obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return 1;
-  return obj_to_json_root(c) >= 0;
+    if (cplan_to_json_guarded(c, obj_to_json_guard_cls[g][0]) >= 0) return 1;
+  return cplan_to_json_root(c) >= 0;
 }
 
 /* The hook's call of #to_json method mi on `self`, as a statement: a
@@ -15742,7 +15558,7 @@ static int obj_to_json_any(Compiler *c) {
    (sp_json_user_answer: CRuby's TypeError for anything but a String). */
 static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b) {
   Scope *m = &c->scopes[mi];
-  if (obj_to_json_kwonly(c, m)) {
+  if (cplan_to_json_kwonly(c, m)) {
     buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); return NULL;");
     return;
   }
@@ -15763,7 +15579,7 @@ static void emit_obj_to_json_call(Compiler *c, int mi, const char *self, Buf *b)
   if (pre.p) buf_puts(b, " }");
   free(call.p); free(pre.p);
 }
-/* The call of Object's #to_json (obj_to_json_root) on the boxed value v */
+/* The call of Object's #to_json (cplan_to_json_root) on the boxed value v */
 static void emit_obj_to_json_root_call(Compiler *c, int root, Buf *b) {
   emit_obj_to_json_call(c, root, "v", b);
 }
@@ -15804,7 +15620,7 @@ static void emit_obj_to_json_state(Compiler *c, Buf *b) {
 }
 static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   if (!g_gen_obj_to_json) return;
-  int root = obj_to_json_root(c), sym_arm = 0;
+  int root = cplan_to_json_root(c), sym_arm = 0;
   emit_obj_to_json_state(c, b);
   buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v, void *w) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
@@ -15824,7 +15640,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, "  if (v.tag != SP_TAG_OBJ) return NULL;\n");
       /* (a guarded Rational or Complex: Object's method, on the boxed value) */
       for (int g = 0; g < OBJ_TO_JSON_NGUARD; g++) {
-        int gm = obj_to_json_guarded(c, obj_to_json_guard_cls[g][0]);
+        int gm = cplan_to_json_guarded(c, obj_to_json_guard_cls[g][0]);
         if (gm >= 0)
           buf_printf(b, "  if (v.cls_id == %s) return sp_strbuf_read(%s(v%s));\n", obj_to_json_guard_cls[g][1],
                      mc_method(c, &c->scopes[gm]), c->scopes[gm].nparams == 1 ? (obj_to_json_state_cls(c) >= 0 ? ", sp_json_hook_args(w)" : ", sp_PolyArray_new()") : "");
@@ -15833,7 +15649,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
          values, by their builtin or subclass id, ahead of the switch) */
       for (int i = 0; i < c->nclasses; i++) {
         if (!class_is_builtin_reopen(c, i) || !sp_streq(c->classes[i].name, "Exception")) continue;
-        int mi = obj_to_json_method(c, i, NULL);
+        int mi = cplan_to_json_hook(c, i).mi;
         if (mi < 0) continue;
         /* (an exception class of the program's whose own #to_json, or an
            ancestor's below Exception, answers for it takes its case in the
@@ -15841,8 +15657,8 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         buf_puts(b, "  if ((v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))");
         for (int k = 0; k < c->nclasses; k++) {
           if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) || !class_is_exc_subclass(c, k)) continue;
-          int kdef = -1;
-          if (obj_to_json_method(c, k, &kdef) < 0 || kdef == i || kdef < 0) continue;
+          CplanClassHook kh = cplan_to_json_hook(c, k);
+          if (kh.mi < 0 || kh.def_class == i || kh.def_class < 0) continue;
           buf_printf(b, " && v.cls_id != %d", k);
         }
         buf_puts(b, ") { ");
@@ -15857,8 +15673,8 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       const char *bn = c->classes[i].name;
       if ((pass == 0) != (bi && sp_streq(bn, "Symbol"))) continue;
       if (bi && sp_streq(bn, "Exception")) continue;   /* (its arm is ahead of the switch) */
-      int defc = -1;
-      int mi = obj_to_json_method(c, i, &defc);
+      CplanClassHook jh = cplan_to_json_hook(c, i);
+      int mi = jh.mi, defc = jh.def_class;
       if (mi < 0) {
         /* (a class whose chain has a #to_json the dispatch cannot call, or
            CRuby's json would not -- private -- keeps the reflection arm
@@ -15868,13 +15684,13 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
         const char *br = bi ? NULL : comp_super_builtin_root(c, i, NULL);
         int bs = br ? builtin_core_class_slot(br) : -1;
         if (pass == 1 && root >= 0 && !bi && c->classes[i].instantiated &&
-            (obj_to_json_in_chain(c, i) || class_is_blank_slate(c, i) || bs == CORE_HASH || bs == CORE_ARRAY ||
+            (cplan_to_json_in_chain(c, i) || class_is_blank_slate(c, i) || bs == CORE_HASH || bs == CORE_ARRAY ||
              bs == CORE_STRING))
           buf_printf(b, "    case %d: return NULL;\n", i);
         /* (a reopened Symbol's, Time's or Range's #to_json the dispatch cannot
            call, or CRuby's json would not -- private -- stands ahead of
            Object's the same way: the value is written as the walk writes it) */
-        if (bi && root >= 0 && obj_to_json_in_chain(c, i)) {
+        if (bi && root >= 0 && cplan_to_json_in_chain(c, i)) {
           if (pass == 0) { buf_puts(b, "  if (v.tag == SP_TAG_SYM) return NULL;\n"); sym_arm = 1; }
           else if (sp_streq(bn, "Time") || sp_streq(bn, "Range"))
             buf_printf(b, "    case %s: return NULL;\n", sp_streq(bn, "Time") ? "SP_BUILTIN_TIME" : "SP_BUILTIN_RANGE");
@@ -16060,7 +15876,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
               "  switch (sp_cls_answers_id(v)) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (!ci->is_struct || call_target(c, -1, i, "members", CT_CMETHOD | CT_SHARED, NULL) >= 0) continue;
+    if (!cplan_struct_default_cmethod(c, i, "members")) continue;
     buf_printf(b, "    case %d:", i);
     for (int j = 0; j < ci->nmembers; j++)
       buf_printf(b, " sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(\"%s\")));", ci->ivars[j] + 1);
@@ -16072,7 +15888,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
               "  switch (sp_cls_answers_id(v)) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (!ci->is_struct || call_target(c, -1, i, "keyword_init?", CT_CMETHOD | CT_SHARED, NULL) >= 0) continue;
+    if (!cplan_struct_default_cmethod(c, i, "keyword_init?")) continue;
     buf_printf(b, "    case %d: return %s;\n", i,
                ci->kw_init == 1 ? "sp_box_bool(TRUE)" : ci->kw_init == -1 ? "sp_box_bool(FALSE)" : "sp_box_nil()");
   }
@@ -16086,8 +15902,8 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (!ci->is_struct) continue;
-      int m = call_target(c, -1, i, "members", CT_CMETHOD | CT_SHARED, NULL) < 0;
-      int k = !ci->is_data && call_target(c, -1, i, "keyword_init?", CT_CMETHOD | CT_SHARED, NULL) < 0;
+      int m = cplan_struct_default_cmethod(c, i, "members");
+      int k = !ci->is_data && cplan_struct_default_cmethod(c, i, "keyword_init?");
       if (m || k) buf_printf(b, "    case %d: return kw ? %d : %d;\n", i, k, m);
     }
     buf_puts(b, "    default: return 0;\n  }\n}\n");
@@ -16228,40 +16044,6 @@ static void emit_obj_struct_values_dispatch(Compiler *c, Buf *b) {
    instantiated class defining a no-arg to_a with a callable symbol, so a
    container-read Set (or any to_a-bearing object) can be iterated by the
    generic poly machinery (#3234). */
-/* The method that materializes this class's elements: its own #to_a, or the
-   __enum_to_a synthesized for a class that includes Enumerable and defines
-   #each. Without the second, an instance of such a class read out of a
-   container was opaque to the poly machinery, which answered for an empty
-   collection (0 / nil / false) (#3761). */
-static int obj_to_a_method(Compiler *c, int host, int op, int cid, int *defc) {
-  MethodLookup ml_mi = { .def_class = defc ? *defc : -1 };
-  /* (the implied to_a a splat makes, asked at its node; a dispatcher of the whole program asks with no site) */
-  int mi = -1;
-  if (host >= 0) mi = cplan_implied_target(c, host, op, cid, "to_a", 0, &ml_mi);
-  else {
-    mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
-    mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, &ml_mi);
-    mtab_leave(c);
-  }
-  if (defc) *defc = ml_mi.def_class;
-  { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }   /* the emitted clone (#3399) */
-  if (mi >= 0 && obj_to_a_qualifies(c, mi) && scope_has_callable_symbol(c, mi)) return mi;
-  /* A to_a of the class's own that needs an argument is the conversion's
-     ArgumentError (the dispatcher's arm, obj_to_a_needs), as CRuby's: not the
-     enumeration the synthesized helper below would answer instead. */
-  { char msg[512]; if (obj_to_a_needs(c, cid, msg, sizeof msg)) return -1; }
-  /* Not for a Data class: CRuby's Data has no #to_a at all (Struct does), and
-     answering its members here turned that NameError into an array. */
-  if (cid >= 0 && cid < c->nclasses && c->classes[cid].is_data) return -1;
-  MethodLookup ml_ea = { .def_class = defc ? *defc : -1 };
-  /* (the compiler's own synthesized helper: it names no method of the program's, no call's question) */
-  mtab_enter(c);
-  mi = call_target(c, -1, cid, "__enum_to_a", CT_METHODS | CT_SHARED, &ml_ea);
-  mtab_leave(c);
-  if (defc) *defc = ml_ea.def_class;
-  if (mi >= 0 && c->scopes[mi].nparams == 0 && scope_has_callable_symbol(c, mi)) return mi;
-  return -1;
-}
 /* The instance variable behind an attr_reader that answers #to_a
    (`alias to_a children` of `attr_reader :children`), as its index in class
    cid's ivars, or -1. Whatever it holds is the answer: a caller raises
@@ -16280,12 +16062,9 @@ static int obj_to_a_reader(Compiler *c, int cid) {
    Enumerable, which walks #each whatever the class's own #to_a answers.
    V is the boxed receiver. 0 when the class has none to call. */
 int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
-  MethodLookup ml_mi = { .def_class = -1 };
-  /* (the compiler's own synthesized helper, asked for every class a boxed receiver may be: no call's question) */
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, "__enum_to_a", CT_METHODS | CT_SHARED, &ml_mi), defc = ml_mi.def_class;
-  mtab_leave(c);
-  if (mi < 0 || defc < 0 || c->scopes[mi].nparams != 0 || !scope_has_callable_symbol(c, mi)) return 0;
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__enum_to_a");
+  if (h.mi < 0) return 0;
+  int mi = h.mi, defc = h.def_class;
   int vobj = comp_ty_value_obj(c, ty_object(defc));
   char callx[256];
   snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
@@ -16304,7 +16083,8 @@ int obj_to_a_any(Compiler *c, int host, int op) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
     char msg[512];
-    if (obj_to_a_method(c, host, op, i, NULL) >= 0 || obj_to_a_reader(c, i) >= 0 || obj_to_a_needs(c, i, msg, sizeof msg)) return 1;
+    CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
+    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0) return 1;
   }
   return 0;
 }
@@ -16336,14 +16116,14 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
       if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
-      int defc = -1;
-      int mi = obj_to_a_method(c, -1, -1, i, &defc);
+      char msg[512];
+      CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
+      int mi = h.mi, defc = h.def_class;
       if (mi < 0) {
         int j = obj_to_a_reader(c, i);
         if (j < 0) {
           /* a to_a that needs an argument: the call's ArgumentError, as CRuby's */
-          char msg[512];
-          if (obj_to_a_needs(c, i, msg, sizeof msg))
+          if (msg[0])
             buf_printf(b, "    case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
           continue;
         }
@@ -16361,7 +16141,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       /* a value-type class is passed by value, not behind a pointer */
       int vobj = comp_ty_value_obj(c, ty_object(defc));
       Buf targs = {0}, tpre = {0};
-      obj_to_a_call_args(c, mi, &tpre, &targs);   /* qualified in obj_to_a_method */
+      obj_to_a_call_args(c, mi, &tpre, &targs);   /* qualified in cplan_to_a_hook */
       snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
                mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
       if (tpre.len) buf_printf(b, "      %s\n", tpre.p);
@@ -16416,12 +16196,9 @@ static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, siz
   ClassInfo *ci = &c->classes[cid];
   if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
-  MethodLookup ml_mi = { .def_class = -1 };
-  /* (the compiler's own synthesized helper, asked for every class a boxed receiver may be: no call's question) */
-  mtab_enter(c);
-  int mi = call_target(c, -1, cid, "__to_enum_each", CT_METHODS | CT_SHARED, &ml_mi), defc = ml_mi.def_class;
-  mtab_leave(c);
-  if (mi < 0 || defc < 0 || c->scopes[mi].nparams != 0 || !scope_has_callable_symbol(c, mi)) return 0;
+  CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum_each");
+  if (h.mi < 0) return 0;
+  int mi = h.mi, defc = h.def_class;
   TyKind mret = (TyKind)c->scopes[mi].ret;
   if (mret != TY_POLY && mret != TY_ENUMERATOR) return 0;
   int vobj = comp_ty_value_obj(c, ty_object(defc));
@@ -16486,29 +16263,6 @@ static void emit_obj_yields_pair_dispatch(Compiler *c, Buf *b) {
    Kernel#Array asks first, distinct from to_a (enumeration). Only classes that
    define a no-arg to_ary get a case; sp_kernel_array falls to the to_a hook
    and then to wrapping, so an absent dispatch costs nothing (#4187). */
-/* Can the conversion's zero-argument call enter instance method mi: no
-   parameter, or only ones a default or a rest fills (the call's count rule,
-   call_static_arity_error)? */
-static int obj_conv_takes_none(Compiler *c, int mi) {
-  char msg[512];
-  Scope *m = &c->scopes[mi];
-  return !m->is_cmethod && !call_static_arity_error(c, m, 0, NULL, msg, sizeof msg);
-}
-/* The ArgumentError CRuby raises for the conversion's zero-argument call of
-   method mi when it needs an argument, in msg; 0 when it takes none. */
-static int obj_conv_arity_error(Compiler *c, int mi, char *msg, size_t n) {
-  Scope *m = &c->scopes[mi];
-  return !m->is_cmethod && call_static_arity_error(c, m, 0, NULL, msg, n);
-}
-static int obj_to_ary_method(Compiler *c, int cid, int *defc) {
-  MethodLookup ml_mi = { .def_class = defc ? *defc : -1 };
-  int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml_mi);
-  if (defc) *defc = ml_mi.def_class;
-  /* (an undef_method / undef of it leaves the class without one) */
-  if (mi >= 0 && cplan_undefined(c, cid, 0, "to_ary")) return -1;
-  if (mi >= 0 && obj_conv_takes_none(c, mi) && scope_has_callable_symbol(c, mi)) return mi;
-  return -1;
-}
 /* Does an instance of class cls, or of a class below it, answer the to_ary
    that puts asks of its operand op (a callback of the builtin, asked of the
    plan at the puts node site)? Then a typed puts of it prints through the
@@ -16519,23 +16273,17 @@ int class_puts_to_ary(Compiler *c, int site, int op, int cls) {
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
     if (k != cls && !is_descendant(c, k, cls)) continue;
     int mi = cplan_implied_target(c, site, op, k, "to_ary", 0, NULL);
-    if (mi >= 0 && obj_conv_takes_none(c, mi) && scope_has_callable_symbol(c, mi)) return 1;
+    if (mi >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi)) return 1;
   }
   return 0;
-}
-/* Does class cid's to_ary need an argument, so the conversion's call of it is
-   CRuby's ArgumentError (in msg)? */
-static int obj_to_ary_needs(Compiler *c, int cid, char *msg, size_t n) {
-  int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, NULL);
-  if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return 0;
-  return obj_conv_arity_error(c, mi, msg, n);
 }
 static int obj_to_ary_any(Compiler *c) {
   char msg[512];
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
-    if (obj_to_ary_method(c, i, NULL) >= 0 || obj_to_ary_needs(c, i, msg, sizeof msg)) return 1;
+    CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
+    if (h.mi >= 0 || msg[0]) return 1;
   }
   return 0;
 }
@@ -16568,15 +16316,15 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
-    int defc = -1;
-    int mi = obj_to_ary_method(c, i, &defc);
+    char msg[512];
+    CplanClassHook h = cplan_to_ary_hook(c, i, msg, sizeof msg);
+    int mi = h.mi, defc = h.def_class;
     if (mi < 0) {
       /* a to_ary that needs an argument: the call's ArgumentError, as CRuby's;
          the runtime's question whether the class answers to_ary at all (a
          value with no payload, which Array#== asks before it compares, as
          CRuby's respond_to? does) is still yes, as the arm above answers it */
-      char msg[512];
-      if (obj_to_ary_needs(c, i, msg, sizeof msg))
+      if (msg[0])
         buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); sp_raise_cls(\"ArgumentError\", \"%s\"); return sp_box_nil();\n", i, msg);
       continue;
     }
@@ -16596,40 +16344,11 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
    defaults, the rest the keys past them, the keywords (the walk passes
    none) theirs, and a count the method cannot take, or a required keyword,
    is CRuby's ArgumentError. */
-/* (the requireds and optionals of def scope s, which its def's parameter
-   list counts; -1 for none) */
-static int obj_dig_nfixed(Compiler *c, const Scope *s) {
-  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nreq = 0, nopt = 0;
-  if (pn < 0) return -1;
-  nt_arr(c->nt, pn, "requireds", &nreq);
-  nt_arr(c->nt, pn, "optionals", &nopt);
-  return nreq + nopt;
-}
-static int obj_dig_method(Compiler *c, int cid, int *defc) {
-  MethodLookup ml = { .def_class = -1 };
-  mtab_enter(c);   /* (the dispatcher's arm for every class: it serves a value at run time, no call's question) */
-  int mi = call_target(c, -1, cid, "dig", CT_METHODS | CT_SHARED, &ml);
-  mtab_leave(c);
-  if (defc) *defc = ml.def_class;
-  if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi)) return -1;
-  Scope *s = &c->scopes[mi];
-  if (s->is_cmethod || s->yields || s->nparams < 1 || s->npost_rest > 0 || s->def_node < 0) return -1;
-  int nfixed = obj_dig_nfixed(c, s);
-  if (nfixed < 0 || (s->rest_idx >= 0 && s->rest_idx != nfixed)) return -1;
-  int opt = 0;
-  for (int i = 0; i < nfixed + (s->rest_idx >= 0); i++) {
-    LocalVar *lv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
-    if (!lv || lv->type != (i == s->rest_idx ? TY_POLY_ARRAY : TY_POLY)) return -1;
-    if (i < nfixed && s->pdefault && s->pdefault[i] >= 0) opt = 1;
-    else if (i < nfixed && opt) return -1;   /* (a required after an optional) */
-  }
-  return mi;
-}
 static int obj_dig_any(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
-    if (obj_dig_method(c, i, NULL) >= 0) return 1;
+    if (cplan_dig_hook(c, i, NULL).mi >= 0) return 1;
   }
   return 0;
 }
@@ -16652,10 +16371,12 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
-    int defc = -1, mi = obj_dig_method(c, i, &defc);
+    int nfixed = -1;
+    CplanClassHook h = cplan_dig_hook(c, i, &nfixed);
+    int mi = h.mi, defc = h.def_class;
     if (mi < 0) continue;
     Scope *ts = &c->scopes[mi];
-    int rest = ts->rest_idx >= 0, nfixed = obj_dig_nfixed(c, ts), nreq = 0;
+    int rest = ts->rest_idx >= 0, nreq = 0;
     while (nreq < nfixed && !(ts->pdefault && ts->pdefault[nreq] >= 0)) nreq++;
     int vobj = comp_ty_value_obj(c, ty_object(defc));
     char self[160];
@@ -17062,41 +16783,6 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
    so nested containers, strings (quoted), nil and nested objects (via the
    sp_obj_inspect_fn hook recursion) all render like CRuby's
    #<Name:0xADDR @a=1, @b="x">. Mirrors sp_marshal_obj_dump's shape. */
-/* One conversion-bridge switch (see the caller's comment): forward decls for
-   every callee it names, then the cls_id switch. `with_ok` adds the *ok
-   out-flag the sp_int form needs (NULL can carry "no method" for a string). */
-static int conv_bridge_callee(Compiler *c, int i, const char *mname, TyKind want,
-                              int any_shape, int *out_mi) {
-  ClassInfo *ci2 = &c->classes[i];
-  if (is_builtin_reopen(ci2->name) || ci2->is_native_class) return -1;
-  if (any_shape != 1 && comp_ty_value_obj(c, ty_object(i))) return -1;
-  if (comp_class_is_module(c, ci2)) return -1;   /* no instances */
-  int tdef = -1;
-  MethodLookup ml_tmi = { .def_class = tdef };
-  int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml_tmi);
-  tdef = ml_tmi.def_class;
-  /* a method callable with no arguments only: none, or only optional ones
-     whose defaults the bridge can evaluate (conv_takes_no_args), as the
-     typed conversions take it (a `&block` parameter is not in nparams; the
-     bridges pass it as no block, which is what a bare call passes). A method
-     that yields is inlined at its call sites and has no function of its own
-     to call, so the bridge cannot reach it: the class counts as not having
-     the method, which is also what the Kernel#Integer site answered before. */
-  if (tmi < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) ||
-      c->scopes[tmi].yields) return -1;
-  /* the Kernel#Integer / #Float bridge takes the method whatever it answers
-     (`any_shape` 1), and a value-type class's too, called on the boxed copy;
-     the #to_int bridge takes it whatever it answers (2), to judge the answer */
-  /* The answer's static type may be the wanted one or boxed: a boxed answer
-     is unwrapped (and judged) by the bridge row itself, so it is eligible
-     too. Anything else -- a #to_str answering an Integer -- is not a
-     conversion the protocol can use. */
-  if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return -1;
-  *out_mi = tmi;
-  /* a module def is copied into the includer; an ancestor CLASS def is one
-     real function the child casts into */
-  return comp_class_is_module(c, &c->classes[tdef]) ? i : tdef;
-}
 /* Whether the per-class object switches (to_s, inspect, the conversions and
    the Marshal rows) have an arm for class i, and so whether the dispatch is
    written at all. An arm answers an object whose run-time class is i, so only
@@ -17176,16 +16862,16 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   int with_ok = result == TY_INT;
   int shape = result == TY_STRING ? 0 : 2;
   for (int i = 0; i < c->nclasses; i++) {
-    int tmi = -1;
-    int callee = conv_bridge_callee(c, i, mname, want, shape, &tmi);
+    CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape);
+    int tmi = h.mi, callee = h.def_class;
     if (callee != i) continue;   /* an ancestor's own row declares it */
     if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
     emit_bridge_decl(c, tmi, callee, b);
   }
   buf_printf(b, "%s {\n  switch (cls_id) {\n", sig);
   for (int i = 0; i < c->nclasses; i++) {
-    int tmi = -1;
-    int callee = class_has_obj_arm(c, i) ? conv_bridge_callee(c, i, mname, want, shape, &tmi) : -1;
+    CplanClassHook h = class_has_obj_arm(c, i) ? cplan_conv_bridge_hook(c, i, mname, want, shape) : (CplanClassHook){ -1, -1 };
+    int tmi = h.mi, callee = h.def_class;
     if (callee < 0) continue;
     /* a #to_int not statically an Integer, or one that may answer nil:
        its boxed answer is judged by the runtime, which takes an Integer and
@@ -17278,8 +16964,8 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
   else snprintf(out, n, "%s(sp_%s *)p", comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name);
 }
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
-  int tmi = -1;
-  int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
+  CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1);
+  int tmi = h.mi, callee = h.def_class;
   if (callee < 0) return;
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
@@ -17295,8 +16981,8 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     for (int w = 0; w < 10; w++) {
       if (!kconv_row_wanted(c, w)) continue;
-      int tmi = -1;
-      int callee = conv_bridge_callee(c, i, kconv_name(w), TY_UNKNOWN, 1, &tmi);
+      CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1);
+      int tmi = h.mi, callee = h.def_class;
       if (callee != i) continue;   /* an ancestor's own row declares it */
       if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
       emit_bridge_decl(c, tmi, callee, b);
@@ -17313,8 +16999,8 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     /* row 4: #to_f for a Math argument, which rb_to_float converts only
        for a Numeric (the runtime's sp_num_to_f) */
     if (c->uses_kconv && class_is_user_numeric(c, i)) {
-      int tmi = -1;
-      int callee = conv_bridge_callee(c, i, "to_f", TY_UNKNOWN, 1, &tmi);
+      CplanClassHook h = cplan_conv_bridge_hook(c, i, "to_f", TY_UNKNOWN, 1);
+      int tmi = h.mi, callee = h.def_class;
       if (callee >= 0) {
         if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
         Buf call; memset(&call, 0, sizeof call);
@@ -17481,7 +17167,7 @@ static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, con
     buf_printf(b, "(%s ? sp_%sArray_inspect(%s) : \"nil\")", expr, array_kind(t), expr);
   else if (t == TY_POLY_ARRAY) buf_printf(b, "(%s ? sp_PolyArray_inspect(%s) : \"nil\")", expr, expr);
   /* (the program's own Hash#inspect renders it: boxed, sp_poly_inspect's hook) */
-  else if (ty_is_hash(t) && ty_hash_cname(t) && hash_user_inspect_mi(c) >= 0) {
+  else if (ty_is_hash(t) && ty_hash_cname(t) && cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) {
     buf_printf(b, "(%s ? sp_poly_inspect(", expr);
     emit_boxed_text(c, t, expr, b);
     buf_puts(b, ") : \"nil\")");
@@ -17498,7 +17184,7 @@ static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, con
     else buf_printf(b, "%s(%s)", fn, expr);
   }
   /* (the program's own String#inspect renders it: boxed, sp_poly_inspect's hook) */
-  else if (ty_is_string(t) && string_user_inspect_mi(c) >= 0)
+  else if (ty_is_string(t) && cplan_builtin_inspect_hook(c, CORE_STRING) >= 0)
     buf_printf(b, "(%s ? sp_poly_inspect(sp_box_str_new(sp_String_cstr(%s))) : SPL(\"nil\"))", expr, expr);
   else if (ty_is_string(t)) buf_printf(b, "(%s ? sp_str_inspect(sp_String_cstr(%s)) : SPL(\"nil\"))", expr, expr);
   else if (t == TY_BOOL) buf_printf(b, "(%s ? sp_str_frozen_true : sp_str_frozen_false)", expr);
@@ -17523,16 +17209,6 @@ static void emit_inspect_kind_fn(Compiler *c, TyKind t, int k, Buf *b) {
   emit_inspect_ivar_value(c, t, expr, oint_kind(t) ? "(nb && *nb)" : NULL, b);
   buf_puts(b, "; }\n");
   free(ct);
-}
-/* The program's instance_variables_to_inspect for class i, which the
-   default inspect calls (Ruby 4.0), or -1; *def is the class defining it */
-static int inspect_ivars_pick_scope(Compiler *c, int i, int *def) {
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, i, "instance_variables_to_inspect", CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || c->scopes[mi].nparams != 0 || ml.def_class < 0)
-    return -1;
-  *def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
-  return mi;
 }
 /* The rows class i's inspect shows, as a ranked class's order function
    lists them: those its instance_variables_to_inspect names, in the
@@ -17589,8 +17265,8 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   int niv = comp_inst_ivar_count(ci);
   /* the program's instance_variables_to_inspect picks among them: its
      rows go through the ranked walk, by a function that asks it */
-  int pdef = -1, pick = niv > 0 ? inspect_ivars_pick_scope(c, i, &pdef) : -1;
-  if (pick >= 0) { emit_inspect_pick_fn(c, i, pick, pdef, ranked, any1, b); ranked = 1; }
+  CplanClassHook ph = niv > 0 ? cplan_inspect_ivars_hook(c, i) : (CplanClassHook){ -1, -1 };
+  if (ph.mi >= 0) { emit_inspect_pick_fn(c, i, ph.mi, ph.def_class, ranked, any1, b); ranked = 1; }
   if (niv > 0) {
     /* the rows keep the offsets in 16 bits */
     buf_printf(b, "_Static_assert(sizeof(sp_%s) <= 32767, \"sp_%s: too large for the inspect table\");\n",
@@ -17633,7 +17309,7 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   }
   buf_printf(b, "%d, %d, %d, %d, ", niv, any1, ranked, ci->computed_ivar_set ? 1 : 0);
   if (niv > 0) buf_printf(b, "sp_insp_iv_%d, ", i); else buf_puts(b, "NULL, ");
-  if (pick >= 0) buf_printf(b, "sp_insp_pick_%d };\n", i);
+  if (ph.mi >= 0) buf_printf(b, "sp_insp_pick_%d };\n", i);
   else if (ranked) buf_printf(b, "(int (*)(void *, int *))sp_%s_ivar_order };\n", ci->c_name);
   else buf_puts(b, "NULL };\n");
 }
@@ -17742,8 +17418,7 @@ static void emit_blank_slate_rt(Compiler *c, Buf *b) {
         cplan_class_kernel(c, k) != KERN_LACKS) continue;
     buf_printf(b, "  case %d: return !sp_str_in_list(m, (const char *const[]){ ", k);
     for (int u = 0; respond_universal_all[u]; u++)
-      if (call_target(c, -1, k, respond_universal_all[u], 0, NULL) >= 0 ||
-          call_attr_target(c, -1, k, respond_universal_all[u], CT_ATTR, NULL)) {
+      if (cplan_class_answers_universal(c, k, respond_universal_all[u])) {
         buf_puts(b, "\""); emit_c_escaped(b, respond_universal_all[u]); buf_puts(b, "\", ");
       }
     buf_puts(b, "NULL });\n");
@@ -17755,8 +17430,7 @@ static void emit_blank_slate_rt(Compiler *c, Buf *b) {
     } else if (cplan_class_kernel(c, bk) == KERN_LACKS) {
       buf_puts(b, "  case SP_BUILTIN_BASIC_OBJECT: return !sp_str_in_list(m, (const char *const[]){ ");
       for (int u = 0; respond_universal_all[u]; u++)
-        if (call_target(c, -1, bk, respond_universal_all[u], 0, NULL) >= 0 ||
-            call_attr_target(c, -1, bk, respond_universal_all[u], CT_ATTR, NULL)) {
+        if (cplan_class_answers_universal(c, bk, respond_universal_all[u])) {
           buf_puts(b, "\""); emit_c_escaped(b, respond_universal_all[u]); buf_puts(b, "\", ");
         }
       buf_puts(b, "NULL });\n");
@@ -17787,18 +17461,17 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
       buf_printf(b, "    case %d: return sp_box_obj(p, k);\n", k);
       continue;
     }
-    MethodLookup lookup = { .def_class = -1 };
-    int mi = call_target(c, -1, k, "to_str", CT_METHODS | CT_SHARED, &lookup);
-    if (mi < 0) continue;
-    int def = lookup.def_class;
+    int probe_only = 0;
+    CplanClassHook h = cplan_to_str_hook(c, k, &probe_only);
+    if (h.mi < 0) continue;
     /* (a NULL object is a probe: true, the class has a #to_str, which
        String#== asks before it calls the operand's ==; the probe calls
        nothing, so a #to_str this bridge cannot call still answers it) */
-    if (!c->scopes[mi].reachable || c->scopes[mi].yields || def < 0) {
+    if (probe_only) {
       buf_printf(b, "    case %d: if (!p) return sp_box_bool(1); *found = 0; return sp_box_nil();\n", k);
       continue;
     }
-    if (comp_class_is_module(c, &c->classes[def])) def = k;
+    int mi = h.mi, def = h.def_class;
     char self[160];
     snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
     buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); sp_RbVal r = ", k);
@@ -20845,29 +20518,18 @@ static BuiltinDefaultCmp class_default_cmp(Compiler *c, int cid) {
   return builtin_default_cmp(family);
 }
 
-/* Comparable's methods that sp_poly_lacks_cmp answers for */
-static const char *const cmp_lack_ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
-
-/* Does program class k mix in Comparable, define one of its methods, or
-   define method_missing? */
-static int class_opens_cmp(Compiler *c, int k) {
-  if (class_is_comparable(c, k)) return 1;
-  if (call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
-  for (int u = 0; cmp_lack_ops[u]; u++) if (call_target(c, -1, k, cmp_lack_ops[u], CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
-  return 0;
-}
-
 /* May the program give a builtin value a comparison its class lacks
    (sp_poly_lacks_cmp)? A class or module that is a builtin, Object, Kernel
-   or BasicObject opens one (class_opens_cmp), a module the top level
+   or BasicObject opens one (cplan_class_opens_cmp), a module the top level
    includes does, or the top level defines one. */
 static int program_opens_builtin_cmp(Compiler *c) {
+  static const char *const cmp_lack_ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
   for (int i = 0; i < c->ntoplevel_includes; i++)
-    if (c->toplevel_includes[i] >= 0 && class_opens_cmp(c, c->toplevel_includes[i])) return 1;
+    if (c->toplevel_includes[i] >= 0 && cplan_class_opens_cmp(c, c->toplevel_includes[i])) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
-    if (class_opens_cmp(c, k)) return 1;
+    if (cplan_class_opens_cmp(c, k)) return 1;
   }
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
@@ -20886,7 +20548,7 @@ static int emit_cmp_exc_open(Compiler *c, Buf *b) {
     const char *kn = c->classes[k].name;
     if (!kn || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_struct) continue;
     /* (-116: Object, the class has no builtin parent) */
-    if (class_builtin_parent(c, k) == -116 || !class_opens_cmp(c, k)) continue;
+    if (class_builtin_parent(c, k) == -116 || !cplan_class_opens_cmp(c, k)) continue;
     if (!n++) buf_puts(b, "  { static const char *const sp_cmp_exc_names[] = { ");
     const char *rn = class_ruby_name(c, k);
     emit_str_literal(b, rn ? rn : kn);
@@ -20917,14 +20579,6 @@ static void emit_obj_comparable_dispatch(Compiler *c, Buf *b) {
    sort/min/max/clamp) can order user objects. Only object- and poly-typed
    operands are handled; an exotic operand type omits its arm and falls through
    to not-comparable, which the callers raise as an ArgumentError. */
-static int hook_op_scope(Compiler *c, int k, const char *op, int ar, int *defcls) {
-  int ent = cplan_hook_entry(c, k, op, ar);
-  if (ent >= 0) { if (defcls) *defcls = k; return ent; }
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
-  if (defcls) *defcls = ml.def_class;
-  return mi;
-}
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz);
 /* Whether emit_obj_cmp_dispatch emits a case arm for class k. */
@@ -20935,8 +20589,8 @@ static int class_has_obj_cmp_arm(Compiler *c, int k) {
     breopen = 1;
   }
   else if (!c->classes[k].instantiated || class_default_cmp(c, k) == BDC_BUILTIN) return 0;
-  int defcls = -1;
-  int mi = hook_op_scope(c, k, "<=>", 1, &defcls);
+  CplanClassHook h = cplan_op_hook(c, k, "<=>", 1);
+  int mi = h.mi, defcls = h.def_class;
   if (mi < 0) return !breopen && class_is_comparable(c, k);
   if (breopen && defcls != k) return 0;
   if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return 0;
@@ -20971,13 +20625,13 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     }
     else if (!c->classes[k].instantiated ||
              class_default_cmp(c, k) == BDC_BUILTIN) continue;
-    int defcls = -1;
-    int mi = hook_op_scope(c, k, "<=>", 1, &defcls);
+    CplanClassHook h = cplan_op_hook(c, k, "<=>", 1);
+    int mi = h.mi, defcls = h.def_class;
     if (mi < 0) {
       if (!bcase && class_is_comparable(c, k)) {
         int eq = class_default_cmp(c, k) == BDC_EQUAL &&
                  !comp_comparable_answers_first(c, -1, k, "==") &&
-                 hook_op_scope(c, k, "==", 1, NULL) >= 0;
+                 cplan_op_hook(c, k, "==", 1).mi >= 0;
         buf_printf(b, "    case %d: *comparable = %s(a, b); return 0;\n",
                    k, eq ? "sp_poly_rb_equal" : "sp_poly_equal");
       }
@@ -21091,7 +20745,7 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
         int eq_always = (!bcase && class_default_cmp(c, k) == BDC_EQUAL &&
                          !comp_comparable_answers_first(c, -1, k, "==") &&
                          (c->classes[k].is_struct || c->classes[k].is_data || class_is_exc_subclass(c, k) ||
-                          (hook_op_scope(c, k, "==", 1, NULL) >= 0 &&
+                          (cplan_op_hook(c, k, "==", 1).mi >= 0 &&
                            !(has_eq_live = cplan_hook_live_cells(c, k, "==", 1, &eq_live))))) ||
                         (bcase && sp_streq(c->classes[k].name, "Range"));
         if (eq_always)
@@ -21278,7 +20932,9 @@ int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil) {
 
 /* Whether class k answers a user `[]=` the aset table below can call. */
 static int user_aset_scope(Compiler *c, int k, int *defcls) {
-  int mi = hook_op_scope(c, k, "[]=", 2, defcls);
+  CplanClassHook h = cplan_op_hook(c, k, "[]=", 2);
+  if (defcls) *defcls = h.def_class;
+  int mi = h.mi;
   if (mi < 0) return -1;
   Scope *m = &c->scopes[mi];
   if (!m->reachable || scope_is_shadowed(c, mi) || m->is_transplanted_source) return -1;
@@ -21292,18 +20948,8 @@ static int user_aset_scope(Compiler *c, int k, int *defcls) {
   return mi;
 }
 
-/* Whether class k is a plain class of the program with no builtin `[]=` and no
-   method_missing: a boxed store when no user `[]=` is live raises NoMethodError
-   (the builtin store helpers otherwise drop the value). */
-static int user_aset_plain_nomm(Compiler *c, int k) {
-  int self = 0;
-  const char *root = comp_super_builtin_root(c, k, &self);
-  return c->classes[k].instantiated && !c->classes[k].is_struct && !c->classes[k].is_data &&
-         (!root || sp_streq(root, "Object")) &&
-         call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0;
-}
 static int user_aset_absent(Compiler *c, int k) {
-  return user_aset_plain_nomm(c, k) && hook_op_scope(c, k, "[]=", 2, NULL) < 0;
+  return cplan_aset_plain_nomm(c, k) && cplan_op_hook(c, k, "[]=", 2).mi < 0;
 }
 
 /* Whether the program stores with `[]=` or `store` into a receiver whose
@@ -21349,7 +20995,7 @@ static void emit_user_aset_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, "      if (!(");
       emit_cells_answer(c, &aset_live, b);
       buf_printf(b, ")) { %sbreak; }\n",
-                 user_aset_plain_nomm(c, ci) ? "sp_raise_poly_nomethod(\"[]=\", a); " : "");
+                 cplan_aset_plain_nomm(c, ci) ? "sp_raise_poly_nomethod(\"[]=\", a); " : "");
     }
     buf_printf(b, "      if ((%s) && (%s)) {\n", g0[0] ? g0 : "1", g1[0] ? g1 : "1");
     const char *ba = bridge_blk_arg(c, mi);
@@ -21518,8 +21164,8 @@ static void emit_user_eql_dispatch(Compiler *c, Buf *b) {
 }
 /* The emitted method scope for operator `op` on class k in emit_user_op_dispatch, or -1 if no arm is emitted. */
 static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int str_reopen, int *defcls_out) {
-  int defcls = -1;
-  int mi = hook_op_scope(c, k, op, 1, &defcls);
+  CplanClassHook h = cplan_op_hook(c, k, op, 1);
+  int mi = h.mi, defcls = h.def_class;
   if (mi < 0) return -1;
   if (bcase && defcls != k) return -1;   /* the reopening's own */
   Scope *m = &c->scopes[mi];
@@ -21543,12 +21189,12 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
 /* The emitted `<=>` scope behind Comparable's derived `==` arm in emit_user_op_dispatch, or -1 if none. */
 static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, CplanCells *eq_live_out, int *eq_guarded_out) {
   CplanCells eq_live;
-  int eq_has = hook_op_scope(c, k, "==", 1, NULL) >= 0;
+  int eq_has = cplan_op_hook(c, k, "==", 1).mi >= 0;
   int eq_guarded = eq_has && cplan_hook_live_cells(c, k, "==", 1, &eq_live);
   /* (a String subclass keeps String#==, which compares bytes) */
   if ((eq_has && !eq_guarded) || !class_is_comparable(c, k) || c->classes[k].ary_str) return -1;
-  int cmp_defcls = -1;
-  int cmp_mi = hook_op_scope(c, k, "<=>", 1, &cmp_defcls);
+  CplanClassHook ch = cplan_op_hook(c, k, "<=>", 1);
+  int cmp_mi = ch.mi, cmp_defcls = ch.def_class;
   if (cmp_mi < 0 || !c->scopes[cmp_mi].reachable || scope_is_shadowed(c, cmp_mi) ||
       c->scopes[cmp_mi].is_transplanted_source) return -1;
   cmp_mi = scope_unspliced_fn(c, cmp_mi);
@@ -21750,69 +21396,18 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
    IO path's existing box machinery is what handles "answer is an IO"
    already (sp_poly_to_file / tag SP_TAG_FILE). The TY_IO arm stays
    the direct cast: that function still returns sp_File * directly. */
-/* Does class k's #to_io take an arm of sp_user_to_io_dispatch? Then the
-   runtime finds the IO an instance answers (sp_user_to_io_hook). */
-int class_to_io_dispatched(Compiler *c, int host, int op, int k) {
-  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = host >= 0 ? cplan_implied_target(c, host, op, k, "to_io", 0, &ml)
-                     : call_target(c, -1, k, "to_io", CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || ml.def_class < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || m->nparams != 0) return 0;
-  if (m->ret != TY_IO && m->ret != TY_UNKNOWN && m->ret != TY_POLY) return 0;
-  if (scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
-  return 1;
-}
-
-/* Does class k's #succ take an arm of sp_obj_succ_dispatch, the Range walk's
-   step (sp_orange_to_a)? */
-static int class_succ_dispatched(Compiler *c, int k) {
-  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
-  int defcls = -1;
-  MethodLookup ml_mi = { .def_class = defcls };
-  int mi = call_target(c, -1, k, "succ", CT_METHODS | CT_SHARED, &ml_mi);
-  defcls = ml_mi.def_class;
-  if (mi < 0 || defcls < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || m->nparams != 0 || m->rest_idx >= 0) return 0;
-  if (scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
-  return 1;
-}
-/* Range#include?'s classification (sp_obj_succ_dispatch's probes 2 and 3):
-   1 for a Numeric of the program's own, 2 for a class with a to_int, which
-   probe 3 calls, as CRuby's rb_check_to_integer does */
-static int class_range_linear(Compiler *c, int k) {
-  if (!g_obj_range_used) return 0;
-  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
-  for (int j = k; j >= 0; j = c->classes[j].parent) {
-    int sup = class_def_super(c->nt, c->classes[j].def_node);
-    const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
-    if (sn && sp_streq(sn, "Numeric")) return 1;
-  }
-  int defcls = -1;
-  MethodLookup ml_mi = { .def_class = defcls };
-  int mi = call_target(c, -1, k, "to_int", CT_METHODS | CT_SHARED, &ml_mi);
-  defcls = ml_mi.def_class;
-  if (mi < 0 || defcls < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || m->nparams != 0 || m->rest_idx >= 0) return 0;
-  if (scope_is_shadowed(c, mi) || m->is_transplanted_source) return 0;
-  return 2;
-}
-
 static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_obj_succ_dispatch(sp_RbVal v, int probe, sp_bool *ok) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   buf_puts(b, "  *ok = TRUE;\n  if (probe == 2) {\n    switch (v.cls_id) {\n");
-  for (int k = 0; k < c->nclasses; k++)
-    if (class_range_linear(c, k) == 1) buf_printf(b, "    case %d: return sp_box_nil();\n", k);
+  for (int k = 0; g_obj_range_used && k < c->nclasses; k++)
+    if (cplan_range_linear_hook(c, k, NULL) == 1) buf_printf(b, "    case %d: return sp_box_nil();\n", k);
   buf_puts(b, "    default: break;\n    }\n    *ok = FALSE;\n    return sp_box_nil();\n  }\n");
   buf_puts(b, "  if (probe == 3) {\n    switch (v.cls_id) {\n");
-  for (int k = 0; k < c->nclasses; k++) {
-    if (class_range_linear(c, k) != 2) continue;
-    MethodLookup ml_mi = { .def_class = -1 };
-    int mi = call_target(c, -1, k, "to_int", CT_METHODS | CT_SHARED, &ml_mi), defcls = ml_mi.def_class;
+  for (int k = 0; g_obj_range_used && k < c->nclasses; k++) {
+    CplanClassHook h;
+    if (cplan_range_linear_hook(c, k, &h) != 2) continue;
+    int mi = h.mi, defcls = h.def_class;
     Scope *m = &c->scopes[mi];
     int has_blk = m->blk_param && m->blk_param[0];
     char call[256];
@@ -21828,9 +21423,9 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "    default: break;\n    }\n    *ok = FALSE;\n    return sp_box_nil();\n  }\n");
   buf_puts(b, "  switch (v.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    if (!class_succ_dispatched(c, k)) continue;
-    MethodLookup ml_mi = { .def_class = -1 };
-    int mi = call_target(c, -1, k, "succ", CT_METHODS | CT_SHARED, &ml_mi), defcls = ml_mi.def_class;
+    CplanClassHook h = cplan_succ_hook(c, k);
+    if (h.mi < 0) continue;
+    int mi = h.mi, defcls = h.def_class;
     Scope *m = &c->scopes[mi];
     const char *dcn = c->classes[defcls].c_name;
     int has_blk = m->blk_param && m->blk_param[0];
@@ -21850,10 +21445,9 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   buf_puts(b, "  switch (v.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    if (!class_to_io_dispatched(c, -1, -1, k)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int mi = call_target(c, -1, k, "to_io", CT_METHODS | CT_SHARED, &ml);
-    int defcls = ml.def_class;
+    CplanClassHook h = cplan_to_io_hook(c, -1, -1, k);
+    if (h.mi < 0) continue;
+    int mi = h.mi, defcls = h.def_class;
     Scope *m = &c->scopes[mi];
     const char *dcn = c->classes[defcls].c_name;
     /* Non-yielding &block: the prototype includes a sp_Proc * parameter
@@ -21876,21 +21470,6 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
     }
   }
   buf_puts(b, "    default: break;\n  }\n  return NULL;\n}\n");
-}
-
-/* Does class k's write take an arm of sp_user_write_dispatch, the write a
-   bare puts or print reaches through a boxed $stdout (sp_poly_puts_to)?
-   Then mi is its scope and *defcls the class defining it. */
-static int user_write_scope(Compiler *c, int k, int *defcls) {
-  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return -1;
-  MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || ml.def_class < 0) return -1;
-  *defcls = ml.def_class;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || m->nparams < 1 || scope_is_shadowed(c, mi) || m->is_transplanted_source ||
-      c->classes[*defcls].is_value_type) return -1;
-  return mi;
 }
 /* The arguments of one arm's call of write `mi`, the texts argv[0..n): a
    parameter takes its argument converted to its slot (user_dispatch_arg,
@@ -21948,7 +21527,8 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   emit_obj_switch_key(c, tv, b);
   buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
-    int defcls = -1, mi = user_write_scope(c, k, &defcls);
+    CplanClassHook wh = cplan_write_hook(c, k);
+    int mi = wh.mi, defcls = wh.def_class;
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
@@ -21991,8 +21571,8 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
 /* The emitted #coerce scope for class k in emit_user_coerce_dispatch, or -1 if none. */
 static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
   if (!c->classes[k].instantiated || !class_coerce_emittable(c, k)) return -1;
-  int defcls = -1;
-  int mi = hook_op_scope(c, k, "coerce", 1, &defcls);
+  CplanClassHook h = cplan_op_hook(c, k, "coerce", 1);
+  int mi = h.mi, defcls = h.def_class;
   if (mi < 0) return -1;
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
@@ -22068,30 +21648,11 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
    an eql arm, one that fails gets neither and falls through to pointer identity.
    #eql?'s typed-object param must be class k itself (the hook only ever compares
    two keys of the same cls_id), so the arg cast is never to an unrelated struct. */
-/* The ivar class k's hash reader (`attr_reader :hash`) reads, *rdcls the
-   class holding the attr; -1 when hash is no reader, or one whose ivar is
-   neither an Integer nor boxed. */
-static int hash_reader_ivar(Compiler *c, int k, int *rdcls) {
-  MethodLookup rl = { .def_class = -1 };
-  if (call_target(c, -1, k, "hash", CT_METHODS | CT_SHARED, NULL) >= 0 || !call_attr_target(c, -1, k, "hash", CT_ATTR | CT_SHARED, &rl)) return -1;
-  int d = rl.def_class;
-  if (d < 0) return -1;
-  const char *rn = comp_resolve_alias(c, k, "hash");
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
-  int ivx = comp_ivar_index(&c->classes[d], ivn);
-  if (ivx < 0) return -1;
-  TyKind ivt = c->classes[d].ivar_types[ivx];
-  if (ivt != TY_INT && ivt != TY_POLY) return -1;
-  *rdcls = d;
-  return ivx;
-}
-
 static int class_is_hashkey(Compiler *c, int k) {
   if (!c->classes[k].instantiated) return 0;
-  int h_mi = hook_op_scope(c, k, "hash", 0, NULL);
-  int e_mi = hook_op_scope(c, k, "eql?", 1, NULL);
-  int rd = -1;
-  if (e_mi < 0 || (h_mi < 0 && hash_reader_ivar(c, k, &rd) < 0)) return 0;
+  int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
+  int e_mi = cplan_op_hook(c, k, "eql?", 1).mi;
+  if (e_mi < 0 || (h_mi < 0 && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
 
   Scope *h_m = h_mi >= 0 ? &c->scopes[h_mi] : NULL;
   if (h_m && (h_m->nparams > 0 || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
@@ -22111,8 +21672,8 @@ static int class_is_hashkey(Compiler *c, int k) {
 static int class_is_hashonly_key(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   if (!ci->instantiated || ci->is_struct || ci->is_data || ci->is_value_type) return 0;
-  int h_mi = hook_op_scope(c, k, "hash", 0, NULL);
-  if (h_mi < 0 || hook_op_scope(c, k, "eql?", 1, NULL) >= 0) return 0;
+  int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
+  if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];
   return h_m->nparams == 0 && (h_m->ret == TY_INT || h_m->ret == TY_POLY);
 }
@@ -22123,9 +21684,9 @@ static int class_is_hashonly_key(Compiler *c, int k) {
 static int class_is_valuekey(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   return ci->instantiated && (ci->is_struct || ci->is_data) &&
-         hook_op_scope(c, k, "==", 1, NULL) < 0 &&
-         hook_op_scope(c, k, "eql?", 1, NULL) < 0 &&
-         hook_op_scope(c, k, "hash", 0, NULL) < 0;
+         cplan_op_hook(c, k, "==", 1).mi < 0 &&
+         cplan_op_hook(c, k, "eql?", 1).mi < 0 &&
+         cplan_op_hook(c, k, "hash", 0).mi < 0;
 }
 
 /* Whether emit_obj_hashkey_dispatch emits at least one hash or eql? arm for class k. */
@@ -22133,13 +21694,13 @@ static int class_has_obj_hashkey_arm(Compiler *c, int k) {
   if (class_is_valuekey(c, k)) return 1;
   int hk = class_is_hashkey(c, k);
   if (hk || class_is_hashonly_key(c, k)) {
-    int h_mi = hook_op_scope(c, k, "hash", 0, NULL);
+    int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
     if (h_mi < 0) return 1;
     if (c->scopes[h_mi].reachable && !scope_is_shadowed(c, h_mi) &&
         !c->scopes[h_mi].is_transplanted_source && scope_unspliced_fn(c, h_mi) >= 0) return 1;
   }
   if (hk) {
-    int e_mi = hook_op_scope(c, k, "eql?", 1, NULL);
+    int e_mi = cplan_op_hook(c, k, "eql?", 1).mi;
     if (e_mi >= 0 && c->scopes[e_mi].reachable && !scope_is_shadowed(c, e_mi) &&
         !c->scopes[e_mi].is_transplanted_source && scope_unspliced_fn(c, e_mi) >= 0) return 1;
   }
@@ -22210,12 +21771,12 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_int sp_gen_obj_hash(int cls_id, void *p) {\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_is_hashkey(c, k) && !class_is_hashonly_key(c, k)) continue;
-    int defcls = -1;
-    int mi = hook_op_scope(c, k, "hash", 0, &defcls);
+    CplanClassHook hh = cplan_op_hook(c, k, "hash", 0);
+    int mi = hh.mi, defcls = hh.def_class;
     if (mi < 0) {
       /* hash is a reader: its ivar is the hash, an Integer as it is, and
          anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
-      int rd = -1, ivx = hash_reader_ivar(c, k, &rd);
+      int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
       const char *rcn = c->classes[rd].c_name;
       const char *rn = comp_resolve_alias(c, k, "hash");
       char fld[600];
@@ -22270,8 +21831,8 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_) {\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_is_hashkey(c, k)) continue;
-    int defcls = -1;
-    int mi = hook_op_scope(c, k, "eql?", 1, &defcls);
+    CplanClassHook eh = cplan_op_hook(c, k, "eql?", 1);
+    int mi = eh.mi, defcls = eh.def_class;
     if (mi < 0 || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;   /* nothing compares two keys with it */
     /* (the function the call runs, with no block: a yielding one's clone) */
     mi = scope_unspliced_fn(c, mi);
@@ -22326,8 +21887,8 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
 /* The emitted user `==` scope for class k in emit_obj_valeq_dispatch, or -1 if none. */
 static int obj_valeq_user_scope(Compiler *c, int k, int *defcls_out, int *obj_param_out, TyKind *pt_out) {
   if (!c->classes[k].instantiated) return -1;
-  int defcls = -1;
-  int mi = hook_op_scope(c, k, "==", 1, &defcls);
+  CplanClassHook h = cplan_op_hook(c, k, "==", 1);
+  int mi = h.mi, defcls = h.def_class;
   if (mi < 0 || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return -1;
   mi = scope_unspliced_fn(c, mi);
   /* (a `==` that yields or forwards its block has no function of its own: its calls are inlined) */
@@ -22358,7 +21919,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     if (!ci->instantiated || !(ci->is_struct || ci->is_data)) continue;
     /* a user-defined == wins; leave those to their own dispatch (they fall
        through to FALSE here, unchanged) */
-    if (hook_op_scope(c, k, "==", 1, NULL) >= 0) continue;
+    if (cplan_op_hook(c, k, "==", 1).mi >= 0) continue;
     buf_printf(b, "    case %d: { ", k);
     emit_struct_valeq_body(c, ci, b);
     buf_puts(b, " }\n");
@@ -22368,7 +21929,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || !class_is_exc_subclass(c, k)) continue;
-    if (hook_op_scope(c, k, "==", 1, NULL) >= 0) continue;
+    if (cplan_op_hook(c, k, "==", 1).mi >= 0) continue;
     buf_printf(b, "    case %d: return sp_exc_eq((sp_Exception *)a.v.p, (sp_Exception *)b.v.p);\n",
                k);
   }
@@ -22379,7 +21940,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
     /* (a String subclass keeps String#==, which compares bytes) */
     if (ci->ary_str) continue;
     if (!class_is_comparable(c, k) || class_default_cmp(c, k) == BDC_BUILTIN) continue;
-    if (hook_op_scope(c, k, "==", 1, NULL) >= 0 || hook_op_scope(c, k, "<=>", 1, NULL) < 0 || !class_has_obj_cmp_arm(c, k)) continue;
+    if (cplan_op_hook(c, k, "==", 1).mi >= 0 || cplan_op_hook(c, k, "<=>", 1).mi < 0 || !class_has_obj_cmp_arm(c, k)) continue;
     buf_printf(b, "    case %d: { sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0; }\n", k);
   }
   /* A class with a reachable user-defined `==`: dispatch to it so Array#include?
@@ -22430,7 +21991,7 @@ static void emit_obj_valeq_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, " } ");
       if (ci->is_struct || ci->is_data) emit_struct_valeq_body(c, ci, b);
       else if (class_is_exc_subclass(c, k)) buf_puts(b, "return sp_exc_eq((sp_Exception *)a.v.p, (sp_Exception *)b.v.p);");
-      else if (g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN && hook_op_scope(c, k, "<=>", 1, NULL) >= 0 && class_has_obj_cmp_arm(c, k))
+      else if (g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN && cplan_op_hook(c, k, "<=>", 1).mi >= 0 && class_has_obj_cmp_arm(c, k))
         buf_puts(b, "sp_bool _ok = FALSE; sp_int _c = sp_obj_cmp_dispatch(a, b, &_ok); return _ok && _c == 0;");
       else buf_puts(b, "return FALSE;");
     }
@@ -22550,9 +22111,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      hooks this program needs and compiling its regex literals. Emitted, and
      called from main, only when at least one hook applies. */
   /* (the hook sp_tu_init installs is emitted with main, below) */
-  if (array_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
-  if (string_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
-  if (hash_user_inspect_mi(c) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
+  if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
+  if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
+  if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   buf_puts(b, "static void sp_tu_init(void) {\n");
@@ -22613,9 +22174,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   }
   if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
-  if (array_user_inspect_mi(c) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
-  if (string_user_inspect_mi(c) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
-  if (hash_user_inspect_mi(c) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
+  if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
+  if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
+  if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
@@ -26145,28 +25706,6 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
               "  return sp_ext_send_call(recv, name, argc, argv, kw, 1, out) || sp_ext_send_call(recv, name, argc, argv, kw, 0, out);\n}\n");
 }
 
-/* The #message (want_message) or #to_s override a text dispatcher's arm for
-   exception class i calls, with the class that defines it in *dcls, or -1.
-   Only one reachability kept: compute_reachable keeps an exception class's
-   text methods once one of it can exist (cr_collect_program_end), and with
-   them everything they call. A class no code builds has no arm, as its
-   override has no body. */
-int exc_text_method(Compiler *c, int i, int want_message, int *dcls) {
-  /* The runtime hook survey is independent of any call being emitted. */
-  int dmsg = -1, dtos = -1;
-  MethodLookup ml_mi_msg = { .def_class = dmsg };
-  int mi_msg = call_target(c, -1, i, "message", CT_METHODS, &ml_mi_msg);
-  dmsg = ml_mi_msg.def_class;
-  MethodLookup ml_mi_tos = { .def_class = dtos };
-  int mi_tos = call_target(c, -1, i, "to_s", CT_METHODS, &ml_mi_tos);
-  dtos = ml_mi_tos.def_class;
-  if (mi_msg >= 0 && !c->scopes[mi_msg].reachable) mi_msg = -1;
-  if (mi_tos >= 0 && !c->scopes[mi_tos].reachable) mi_tos = -1;
-  if (want_message && mi_msg >= 0) { if (dcls) *dcls = dmsg; return mi_msg; }
-  if (mi_tos >= 0) { if (dcls) *dcls = dtos; return mi_tos; }
-  return -1;
-}
-
 /* Does the text call sp_poly_is_a? Its definition and its prototype are
    not calls. */
 static int calls_poly_is_a(const char *t) {
@@ -28520,47 +28059,6 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
   }
 }
 
-/* The program's own Array#inspect (a reopened Array): its method, or -1.
-   Only one that answers a String and takes nothing, as a class's own
-   inspect is taken (cls_user_display_mi): any other prints as before. */
-int array_user_inspect_mi(Compiler *c) {
-  int ac = comp_core_class(c, CORE_ARRAY);
-  if (ac < 0 || !cplan_builtin_overridden(c, "Array", "inspect")) return -1;
-  /* (the one hook every `inspect` of an Array shares, registered once for the program: no call's question) */
-  mtab_enter(c);
-  int mi = call_target(c, -1, ac, "inspect", CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
-  if (mi < 0) return -1;
-  const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING) return -1;
-  return mi;
-}
-/* The program's own String#inspect (a reopened String), as array_user_inspect_mi is Array's: its method, or -1 */
-int string_user_inspect_mi(Compiler *c) {
-  int sc = comp_core_class(c, CORE_STRING);
-  if (sc < 0 || !cplan_builtin_overridden(c, "String", "inspect")) return -1;
-  /* (the one hook every `inspect` of a String shares, registered once for the program: no call's question) */
-  mtab_enter(c);
-  int mi = call_target(c, -1, sc, "inspect", CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
-  if (mi < 0) return -1;
-  const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING || !s->reachable) return -1;
-  return mi;
-}
-/* The program's own Hash#inspect (a reopened Hash), as array_user_inspect_mi is Array's: its method, or -1 */
-int hash_user_inspect_mi(Compiler *c) {
-  int hc = comp_core_class(c, CORE_HASH);
-  if (hc < 0 || !cplan_builtin_overridden(c, "Hash", "inspect")) return -1;
-  /* (the one hook every `inspect` of a Hash shares, registered once for the program: no call's question) */
-  mtab_enter(c);
-  int mi = call_target(c, -1, hc, "inspect", CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
-  if (mi < 0) return -1;
-  const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING || !s->reachable) return -1;
-  return mi;
-}
 /* Does pp print an instance of class cid by the record layout
    (`#<struct S a=1>`, `#<data D v=1>`) and not by the class's own
    #inspect? It does for a Struct or Data class that has its own #inspect:
@@ -28580,7 +28078,9 @@ int record_pp_skips_inspect(Compiler *c, int site, int cid) {
 int pp_prints_by_rt(Compiler *c) {
   static Compiler *at; static int ncls = -1, val;
   if (at == c && ncls == c->nclasses) return val;
-  at = c; ncls = c->nclasses; val = array_user_inspect_mi(c) >= 0 || hash_user_inspect_mi(c) >= 0;
+  at = c; ncls = c->nclasses;
+  val = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0 ||
+        cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
   if (!val && an_calls_named_first(c, "pp") >= 0)
     for (int i = 0; i < c->nclasses && !val; i++) val = record_pp_skips_inspect(c, -1, i);
   return val;
@@ -28611,15 +28111,15 @@ static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b)
 static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
   /* sp_array_user_inspect: the program's own Array#inspect, for an Array
      printed boxed (sp_poly_inspect) and by p */
-  int ami = array_user_inspect_mi(c);
+  int ami = cplan_builtin_inspect_hook(c, CORE_ARRAY);
   if (ami >= 0) buf_printf(b, "static const char *sp_array_user_inspect(sp_RbVal v){return SP_STR_B(%s(v));}\n", mc_method(c, &c->scopes[ami]));
   /* sp_str_user_inspect: the program's own String#inspect, for a String printed boxed and by p */
-  int smi = string_user_inspect_mi(c);
+  int smi = cplan_builtin_inspect_hook(c, CORE_STRING);
   if (smi >= 0)
     buf_printf(b, "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return SP_STR_B(%s(%s(v)));}\n",
                mc_method(c, &c->scopes[smi]), repr_self_handle(c, smi) ? "sp_poly_as_strbuf" : "sp_rbval_string_bytes");
   /* sp_hash_user_inspect: the program's own Hash#inspect, for a Hash printed boxed and by p */
-  int hmi = hash_user_inspect_mi(c);
+  int hmi = cplan_builtin_inspect_hook(c, CORE_HASH);
   if (hmi >= 0) buf_printf(b, "static const char *sp_hash_user_inspect(sp_RbVal v){return SP_STR_B(%s(v));}\n", mc_method(c, &c->scopes[hmi]));
   static const char *const nms[] = { "to_s", "inspect", "name" };
   for (int q = 0; q < 3; q++) {
@@ -28875,8 +28375,8 @@ static void emit_exc_text_tail(Compiler *c, Buf *b) {
                 "  SP_GC_ROOT(e); const char *cls = e->cls_name;\n");
     for (int i = 0; i < c->nclasses; i++) {
       if (!class_is_exc_subclass(c, i)) continue;
-      int owner = -1;
-      int mi = exc_text_method(c, i, msg, &owner);
+      CplanClassHook h = cplan_exc_text_hook(c, i, msg);
+      int mi = h.mi, owner = h.def_class;
       if (mi < 0 || class_is_exc_reopen(c, owner)) continue;
       const char *cn = c->classes[i].name;
       const char *qn = class_ruby_name(c, i);
@@ -29458,11 +28958,11 @@ static int class_gen_valeq(Compiler *c, int k) {
   ClassInfo *ci = &c->classes[k];
   if (!ci->instantiated) return 0;
   /* Struct/Data auto field-wise == (no user override). */
-  int mi = hook_op_scope(c, k, "==", 1, NULL);
+  int mi = cplan_op_hook(c, k, "==", 1).mi;
   if ((ci->is_struct || ci->is_data) && mi < 0) return 1;
   if (mi < 0 && !ci->is_struct && !ci->is_data && !class_is_exc_subclass(c, k) &&
       g_has_user_cmp && class_is_comparable(c, k) && class_default_cmp(c, k) != BDC_BUILTIN &&
-      hook_op_scope(c, k, "<=>", 1, NULL) >= 0 && class_has_obj_cmp_arm(c, k)) return 1;
+      cplan_op_hook(c, k, "<=>", 1).mi >= 0 && class_has_obj_cmp_arm(c, k)) return 1;
   /* A reachable user == is dispatched so include?/index/uniq
      honor it (#2884). */
   return obj_valeq_user_scope(c, k, NULL, NULL, NULL) >= 0;
@@ -29975,10 +29475,10 @@ char *codegen_program(const NodeTable *nt) {
   }
   for (int k = 0; k < c->nclasses; k++)
     if (class_coerce_arm_scope(c, k, NULL) >= 0) { g_has_user_coerce = 1; break; }
-  for (int k = 0; k < c->nclasses && !g_has_user_to_io; k++) g_has_user_to_io = class_to_io_dispatched(c, -1, -1, k);
+  for (int k = 0; k < c->nclasses && !g_has_user_to_io; k++) g_has_user_to_io = cplan_to_io_hook(c, -1, -1, k).mi >= 0;
   /* (a stream the program assigns may hold an object whose write a bare puts reaches) */
   if (std_stream_assigned(c, "$stdout") || std_stream_assigned(c, "$stderr"))
-    for (int k = 0, dc; k < c->nclasses && !g_has_user_write; k++) g_has_user_write = user_write_scope(c, k, &dc) >= 0;
+    for (int k = 0; k < c->nclasses && !g_has_user_write; k++) g_has_user_write = cplan_write_hook(c, k).mi >= 0;
   g_exc_reinit_hook = exc_has_reopen_initialize(c);
   /* a Range with boxed ends (sp_range_new_box) may turn out a Range of objects */
   for (int i = 0; i < c->nt->count && !g_obj_range_used; i++)
@@ -29986,7 +29486,7 @@ char *codegen_program(const NodeTable *nt) {
         (repr_as_ty(c, i) == TY_OBJ_RANGE ||
          (nt_kind(c->nt, i) == NK_RangeNode && repr_of(c, i).kind == RK_BOXED))) g_obj_range_used = 1;
   for (int k = 0; k < c->nclasses; k++)
-    if (class_succ_dispatched(c, k) || class_range_linear(c, k)) { g_has_user_succ = 1; break; }
+    if (cplan_succ_hook(c, k).mi >= 0 || (g_obj_range_used && cplan_range_linear_hook(c, k, NULL))) { g_has_user_succ = 1; break; }
   for (int k = 0; k < c->nclasses; k++)
     if (class_has_obj_hashkey_arm(c, k)) { g_gen_obj_hashkey = 1; break; }
   for (int k = 0; k < c->nclasses && !g_gen_obj_valeq; k++) g_gen_obj_valeq = class_gen_valeq(c, k);

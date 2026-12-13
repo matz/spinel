@@ -26478,3 +26478,389 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
     return -1;
   return rto.ans;
 }
+
+/* ---- Runtime protocol & hook dispatch contracts (#7100) ---- */
+
+static CplanClassHook hook_target_raw(Compiler *c, int host, int op, int k, const char *name, int allow_reopen) {
+  CplanClassHook none = { -1, -1 };
+  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) return none;
+  if (!allow_reopen && is_builtin_reopen(c->classes[k].name)) return none;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = host >= 0 ? cplan_implied_target(c, host, op, k, name, 0, &ml)
+                     : call_target(c, -1, k, name, CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || ml.def_class < 0) return none;
+  Scope *m = &c->scopes[mi];
+  if (!m->reachable || m->yields || scope_is_shadowed(c, mi) || m->is_transplanted_source) return none;
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
+CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k) {
+  CplanClassHook h = hook_target_raw(c, host, op, k, "to_io", 1);
+  if (h.mi < 0) return h;
+  Scope *m = &c->scopes[h.mi];
+  if (m->nparams != 0) return (CplanClassHook){ -1, -1 };
+  if (m->ret != TY_IO && m->ret != TY_UNKNOWN && m->ret != TY_POLY) return (CplanClassHook){ -1, -1 };
+  return h;
+}
+
+CplanClassHook cplan_succ_hook(Compiler *c, int k) {
+  CplanClassHook h = hook_target_raw(c, -1, -1, k, "succ", 0);
+  if (h.mi < 0) return h;
+  Scope *m = &c->scopes[h.mi];
+  if (m->nparams != 0 || m->rest_idx >= 0) return (CplanClassHook){ -1, -1 };
+  return h;
+}
+
+int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
+  if (out) *out = (CplanClassHook){ -1, -1 };
+  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
+  for (int j = k; j >= 0; j = c->classes[j].parent) {
+    int sup = class_def_super(c->nt, c->classes[j].def_node);
+    const char *sn = sup >= 0 ? nt_str(c->nt, sup, "name") : NULL;
+    if (sn && sp_streq(sn, "Numeric")) return 1;
+  }
+  CplanClassHook h = hook_target_raw(c, -1, -1, k, "to_int", 0);
+  if (h.mi < 0) return 0;
+  Scope *m = &c->scopes[h.mi];
+  if (m->nparams != 0 || m->rest_idx >= 0) return 0;
+  if (out) *out = h;
+  return 2;
+}
+
+CplanClassHook cplan_write_hook(Compiler *c, int k) {
+  CplanClassHook h = hook_target_raw(c, -1, -1, k, "write", 0);
+  if (h.mi < 0) return h;
+  Scope *m = &c->scopes[h.mi];
+  if (m->nparams < 1 || c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
+  return h;
+}
+
+CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
+  int ent = cplan_hook_entry(c, k, op, ar);
+  if (ent >= 0) return (CplanClassHook){ ent, k };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
+int cplan_aset_plain_nomm(Compiler *c, int k) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, k, &self);
+  return c->classes[k].instantiated && !c->classes[k].is_struct && !c->classes[k].is_data &&
+         (!root || sp_streq(root, "Object")) &&
+         call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0;
+}
+
+int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
+  MethodLookup rl = { .def_class = -1 };
+  if (call_target(c, -1, k, "hash", CT_METHODS | CT_SHARED, NULL) >= 0 ||
+      !call_attr_target(c, -1, k, "hash", CT_ATTR | CT_SHARED, &rl))
+    return -1;
+  int d = rl.def_class;
+  if (d < 0) return -1;
+  const char *rn = comp_resolve_alias(c, k, "hash");
+  char ivn[256];
+  snprintf(ivn, sizeof ivn, "@%s", rn);
+  int ivx = comp_ivar_index(&c->classes[d], ivn);
+  if (ivx < 0) return -1;
+  TyKind ivt = c->classes[d].ivar_types[ivx];
+  if (ivt != TY_INT && ivt != TY_POLY) return -1;
+  if (rdcls) *rdcls = d;
+  return ivx;
+}
+
+int cplan_class_opens_cmp(Compiler *c, int k) {
+  static const char *const ops[] = { "<", "<=", ">", ">=", "between?", "clamp", NULL };
+  if (class_is_comparable(c, k)) return 1;
+  if (call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
+  for (int u = 0; ops[u]; u++)
+    if (call_target(c, -1, k, ops[u], CT_METHODS | CT_SHARED, NULL) >= 0) return 1;
+  return 0;
+}
+
+static int conv_dflt_reads_local(Compiler *c, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_LocalVariableReadNode || k == NK_YieldNode) return 1;
+  for (int i = 0, nr = nt_num_refs(c->nt, node); i < nr; i++)
+    if (conv_dflt_reads_local(c, nt_ref_at(c->nt, node, i))) return 1;
+  for (int i = 0, na = nt_num_arrs(c->nt, node); i < na; i++) {
+    int an = 0; const int *ids = nt_arr_at(c->nt, node, i, &an);
+    for (int j = 0; j < an; j++)
+      if (conv_dflt_reads_local(c, ids[j])) return 1;
+  }
+  return 0;
+}
+
+int conv_takes_no_args(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams == 0) return 1;
+  if (s->nrequired || s->rest_idx >= 0 || s->kwrest_idx >= 0 || !s->pdefault || s->def_node < 0) return 0;
+  int pn = nt_ref(c->nt, s->def_node, "parameters"), kn = 0;
+  if (pn >= 0) (void)nt_arr(c->nt, pn, "keywords", &kn);
+  if (kn) return 0;
+  for (int i = 0; i < s->nparams; i++)
+    if (s->pdefault[i] < 0 || fiber_body_uses_self(c, s->pdefault[i]) || conv_dflt_reads_local(c, s->pdefault[i])) return 0;
+  return 1;
+}
+
+CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyKind want, int any_shape) {
+  CplanClassHook none = { -1, -1 };
+  ClassInfo *ci2 = &c->classes[i];
+  if (is_builtin_reopen(ci2->name) || ci2->is_native_class) return none;
+  if (any_shape != 1 && comp_ty_value_obj(c, ty_object(i))) return none;
+  if (comp_class_is_module(c, ci2)) return none;
+  MethodLookup ml = { .def_class = -1 };
+  int tmi = call_target(c, -1, i, mname, CT_METHODS | CT_SHARED, &ml);
+  if (tmi < 0 || ml.def_class < 0 || !c->scopes[tmi].reachable || !conv_takes_no_args(c, tmi) || c->scopes[tmi].yields) return none;
+  if (!any_shape && c->scopes[tmi].ret != want && c->scopes[tmi].ret != TY_POLY) return none;
+  int def = ml.def_class;
+  return (CplanClassHook){ tmi, comp_class_is_module(c, &c->classes[def]) ? i : def };
+}
+
+CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap) {
+  if (err_msg && err_cap) err_msg[0] = '\0';
+  CplanClassHook none = { -1, -1 };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return none;
+  if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi))
+    return (CplanClassHook){ mi, ml.def_class };
+  if (err_msg && err_cap && !c->scopes[mi].is_cmethod)
+    call_static_arity_error(c, &c->scopes[mi], 0, NULL, err_msg, err_cap);
+  return none;
+}
+
+CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name) {
+  CplanClassHook none = { -1, -1 };
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, helper_name, CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0 || ml.def_class < 0 || c->scopes[mi].nparams != 0 || !scope_has_callable_symbol(c, mi))
+    return none;
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
+CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap) {
+  if (err_msg && err_cap) err_msg[0] = '\0';
+  CplanClassHook none = { -1, -1 };
+  if (cid < 0 || cid >= c->nclasses) return none;
+  MethodLookup ml = { .def_class = -1 };
+  int raw_mi;
+  if (host >= 0) raw_mi = cplan_implied_target(c, host, op, cid, "to_a", 0, &ml);
+  else {
+    mtab_enter(c);
+    raw_mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, &ml);
+    mtab_leave(c);
+  }
+  int mi = raw_mi;
+  { int pfi = mi >= 0 ? scope_proc_form_of(c, mi) : -1; if (pfi >= 0) mi = pfi; }
+  if (mi >= 0 && ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && scope_has_callable_symbol(c, mi))
+    return (CplanClassHook){ mi, ml.def_class };
+  if (!c->classes[cid].is_data) {
+    int ar_mi = raw_mi;
+    if (host >= 0) {
+      mtab_enter(c);
+      ar_mi = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL);
+      mtab_leave(c);
+    }
+    char tmp[512];
+    char *dst = (err_msg && err_cap) ? err_msg : tmp;
+    size_t dcap = (err_msg && err_cap) ? err_cap : sizeof tmp;
+    if (ar_mi >= 0 && !c->scopes[ar_mi].is_cmethod && call_static_arity_error(c, &c->scopes[ar_mi], 0, NULL, dst, dcap))
+      return none;
+  }
+  if (c->classes[cid].is_data) return none;
+  return cplan_enum_helper_hook(c, cid, "__enum_to_a");
+}
+
+static int dig_nfixed(Compiler *c, const Scope *s) {
+  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nreq = 0, nopt = 0;
+  if (pn < 0) return -1;
+  nt_arr(c->nt, pn, "requireds", &nreq);
+  nt_arr(c->nt, pn, "optionals", &nopt);
+  return nreq + nopt;
+}
+
+CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed) {
+  CplanClassHook none = { -1, -1 };
+  if (out_nfixed) *out_nfixed = -1;
+  MethodLookup ml = { .def_class = -1 };
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, "dig", CT_METHODS | CT_SHARED, &ml);
+  mtab_leave(c);
+  if (mi < 0 || ml.def_class < 0 || cplan_undefined(c, cid, 0, "dig") || !scope_has_callable_symbol(c, mi))
+    return none;
+  Scope *s = &c->scopes[mi];
+  if (s->is_cmethod || s->yields || s->nparams < 1 || s->npost_rest > 0 || s->def_node < 0) return none;
+  int nfixed = dig_nfixed(c, s);
+  if (nfixed < 0 || (s->rest_idx >= 0 && s->rest_idx != nfixed)) return none;
+  int opt = 0;
+  for (int i = 0; i < nfixed + (s->rest_idx >= 0); i++) {
+    LocalVar *lv = s->pnames[i] ? scope_local(s, s->pnames[i]) : NULL;
+    if (!lv || lv->type != (i == s->rest_idx ? TY_POLY_ARRAY : TY_POLY)) return none;
+    if (i < nfixed && s->pdefault && s->pdefault[i] >= 0) opt = 1;
+    else if (i < nfixed && opt) return none;
+  }
+  if (out_nfixed) *out_nfixed = nfixed;
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
+CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only) {
+  if (probe_only) *probe_only = 0;
+  CplanClassHook none = { -1, -1 };
+  MethodLookup lookup = { .def_class = -1 };
+  int mi = call_target(c, -1, k, "to_str", CT_METHODS | CT_SHARED, &lookup);
+  if (mi < 0) return none;
+  int def = lookup.def_class;
+  if (!c->scopes[mi].reachable || c->scopes[mi].yields || def < 0) {
+    if (probe_only) *probe_only = 1;
+    return (CplanClassHook){ mi, -1 };
+  }
+  if (comp_class_is_module(c, &c->classes[def])) def = k;
+  return (CplanClassHook){ mi, def };
+}
+
+CplanClassHook cplan_inspect_ivars_hook(Compiler *c, int i) {
+  CplanClassHook none = { -1, -1 };
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, i, "instance_variables_to_inspect", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields || c->scopes[mi].nparams != 0 || ml.def_class < 0)
+    return none;
+  int def = comp_class_is_module(c, &c->classes[ml.def_class]) ? i : ml.def_class;
+  return (CplanClassHook){ mi, def };
+}
+
+static int to_json_builtin(Compiler *c, int cid) {
+  const char *n = c->classes[cid].name;
+  return sp_streq(n, "Time") || sp_streq(n, "Range") || sp_streq(n, "Symbol") || sp_streq(n, "Exception");
+}
+
+int cplan_to_json_kwonly(Compiler *c, Scope *m) {
+  if (m->nparams < 1 || m->rest_idx >= 0) return 0;
+  for (int i = 0; i < m->nparams; i++)
+    if (i != m->kwrest_idx && (!callee_has_kwarg(c, m, m->pnames[i]) || !m->pdefault || m->pdefault[i] < 0)) return 0;
+  return 1;
+}
+
+static int to_json_shape(Compiler *c, int cid, int mi) {
+  Scope *m = &c->scopes[mi];
+  if (m->is_cmethod) return -1;
+  if (cplan_method_vis(c, -1, cid, "to_json", 0, NULL) != SP_VIS_PUBLIC) return -1;
+  if (m->blk_param) return -1;
+  if (!scope_has_callable_symbol(c, mi)) return -1;
+  if (cplan_to_json_kwonly(c, m)) return mi;
+  int npos = 0;
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *lv = scope_local(m, m->pnames[i]);
+    if (!lv) return -1;
+    if (i == m->rest_idx) { if (lv->type != TY_POLY_ARRAY) return -1; continue; }
+    if (i == m->kwrest_idx) { if (lv->type != TY_SYM_POLY_HASH) return -1; continue; }
+    if (callee_has_kwarg(c, m, m->pnames[i]) || npos++ || (m->rest_idx >= 0 && i > m->rest_idx)) return -1;
+  }
+  return mi;
+}
+
+int cplan_to_json_guarded(Compiler *c, const char *cn) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !c->native_obj_reflect) return -1;
+  int mi = call_target(c, -1, oc, "to_json", CT_METHODS | CT_SHARED, NULL);
+  if (mi < 0) return -1;
+  Scope *m = &c->scopes[mi];
+  if (m->is_cmethod || m->ret != TY_STRING || m->blk_param || !scope_has_callable_symbol(c, mi)) return -1;
+  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx != 0)) return -1;
+  if (m->nparams == 1) {
+    LocalVar *lv = scope_local(m, m->pnames[0]);
+    if (!lv || lv->type != TY_POLY_ARRAY) return -1;
+  }
+  const NodeTable *nt = c->nt;
+  for (int id = 0; id < nt->count && id < c->node_cap; id++) {
+    if (c->nscope[id] != mi || nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments");
+    if (!nm || !sp_streq(nm, "is_a?") || r < 0 || nt_kind(nt, r) != NK_SelfNode || a < 0) continue;
+    int an = 0;
+    const int *av = nt_arr(nt, a, "arguments", &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode && nt_str(nt, av[0], "name") &&
+        sp_streq(nt_str(nt, av[0], "name"), cn)) return mi;
+  }
+  return -1;
+}
+
+int cplan_to_json_root(Compiler *c) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !c->native_obj_reflect) return -1;
+  int mi = call_target(c, -1, oc, "to_json", CT_METHODS | CT_SHARED, NULL);
+  if (mi < 0 || c->scopes[mi].class_id != oc || !repr_self_boxed(c, mi)) return -1;
+  if (to_json_shape(c, oc, mi) < 0) return -1;
+  if (cplan_to_json_guarded(c, "Rational") >= 0 || cplan_to_json_guarded(c, "Complex") >= 0 ||
+      cplan_to_json_guarded(c, "Regexp") >= 0) return -1;
+  return mi;
+}
+
+CplanClassHook cplan_to_json_hook(Compiler *c, int cid) {
+  CplanClassHook none = { -1, -1 };
+  ClassInfo *ci = &c->classes[cid];
+  if (ci->is_native_class) return none;
+  int bi = class_is_builtin_reopen(c, cid);
+  if (bi) {
+    if (!to_json_builtin(c, cid)) return none;
+  }
+  else if (!ci->instantiated) return none;
+  int dc = cid;
+  MethodLookup jml = { .def_class = -1 };
+  int mi = call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, &jml);
+  const char *broot = bi ? NULL : comp_super_builtin_root(c, cid, NULL);
+  int bslot = broot ? builtin_core_class_slot(broot) : -1;
+  if ((bslot == CORE_HASH || bslot == CORE_ARRAY || bslot == CORE_STRING) &&
+      (mi < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT)))
+    return none;
+  if (mi < 0) {
+    if (bi || class_is_blank_slate(c, cid) || (mi = cplan_to_json_root(c)) < 0) return none;
+    return (CplanClassHook){ mi, c->scopes[mi].class_id };
+  }
+  if (jml.def_class >= 0) dc = jml.def_class;
+  if (to_json_shape(c, cid, mi) < 0) return none;
+  return (CplanClassHook){ mi, dc };
+}
+
+int cplan_to_json_in_chain(Compiler *c, int cid) {
+  return call_target(c, -1, cid, "to_json", CT_METHODS | CT_SHARED, NULL) >= 0;
+}
+
+int cplan_builtin_inspect_hook(Compiler *c, int core_slot) {
+  const char *cls_name = core_class_name(core_slot);
+  int cid = comp_core_class(c, core_slot);
+  if (cid < 0 || !cls_name || !cplan_builtin_overridden(c, cls_name, "inspect")) return -1;
+  mtab_enter(c);
+  int mi = call_target(c, -1, cid, "inspect", CT_METHODS | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0) return -1;
+  const Scope *s = &c->scopes[mi];
+  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING)
+    return -1;
+  if (core_slot != CORE_ARRAY && !s->reachable) return -1;
+  return mi;
+}
+
+CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
+  MethodLookup ml_msg = { .def_class = -1 }, ml_tos = { .def_class = -1 };
+  int mi_msg = call_target(c, -1, i, "message", CT_METHODS, &ml_msg);
+  int mi_tos = call_target(c, -1, i, "to_s", CT_METHODS, &ml_tos);
+  if (mi_msg >= 0 && !c->scopes[mi_msg].reachable) mi_msg = -1;
+  if (mi_tos >= 0 && !c->scopes[mi_tos].reachable) mi_tos = -1;
+  if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, ml_msg.def_class };
+  if (mi_tos >= 0) return (CplanClassHook){ mi_tos, ml_tos.def_class };
+  return (CplanClassHook){ -1, -1 };
+}
+
+int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name) {
+  if (cid < 0 || cid >= c->nclasses || !c->classes[cid].is_struct) return 0;
+  return call_target(c, -1, cid, name, CT_CMETHOD | CT_SHARED, NULL) < 0;
+}
+
+int cplan_class_answers_universal(Compiler *c, int k, const char *name) {
+  return call_target(c, -1, k, name, 0, NULL) >= 0 ||
+         call_attr_target(c, -1, k, name, CT_ATTR, NULL);
+}

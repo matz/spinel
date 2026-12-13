@@ -48,7 +48,7 @@ static int poly_arm_clone_class(Compiler *c, int defcls, int pf) {
    - `default_self` (when non-NULL) is parenthesized for default-parameter ivar
      reads, and `*deref_out` receives "." (by-value struct), "->" (pointer
      struct), or NULL (non-struct, keeping the caller's deref). */
-static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv,
+static void poly_arm_format_self(Compiler *c, int defcls, int mi, int tv,
                                  char *call_self, size_t call_sz,
                                  char *default_self, size_t def_sz,
                                  const char **deref_out) {
@@ -70,9 +70,6 @@ static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv
       deref = "->";
       break;
     case SA_SELF_IO:
-      /* a block-taking IO reopening has no standalone function (as typed) */
-      if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
-        unsupported(c, id, "call");
       snprintf(call_self, call_sz, "((sp_File *)_t%d.v.p)", tv);
       deref = "->";
       break;
@@ -621,7 +618,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     /* a yielding candidate is called through its proc-form clone (#3399) */
     int pfi9 = scope_proc_form_of(c, mi);
     defcls = poly_arm_clone_class(c, defcls, pfi9);
-    poly_arm_format_self(c, id, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
+    poly_arm_format_self(c, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
     buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[pfi9 >= 0 ? pfi9 : mi]), _dself);
     /* a default reading an earlier parameter (Thor's `say(message = "", color =
        nil, force_new_line = (message.to_s !~ ...))`) reads it through a local
@@ -905,7 +902,7 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   char self_arg[320], default_self[340];  /* stack-local: nested inlines each need their own receiver buffer */
   const char *deref = NULL;
   defcls = poly_arm_clone_class(c, defcls, proc);
-  poly_arm_format_self(c, id, defcls, mi, tv, self_arg, sizeof self_arg, default_self, sizeof default_self, &deref);
+  poly_arm_format_self(c, defcls, mi, tv, self_arg, sizeof self_arg, default_self, sizeof default_self, &deref);
   buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[target]), self_arg);
   /* the defaults below read ivars off this receiver, whatever the
      calling scope's own self is; a by-value class is the value form */

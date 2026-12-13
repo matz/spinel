@@ -1945,19 +1945,17 @@ static int ctor_call_args_incompat(Compiler *c, int id, Scope *is) {
    cls: the switch's class value, the method's receiving class. */
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
                              int hoisted, int rt2, const char *cls, Buf *b) {
-  int kmi = cplan_user_new(c, id, ci);
-  if (kmi < 0) return 0;
+  int mi = cplan_user_new(c, id, ci);
+  if (mi < 0) return 0;
   /* (a class the call cannot reach has no arm of its own `new`) */
   if (cls_fact_excludes_class_value(c, nt_ref(c->nt, id, "receiver"), ci) || !dynamic_new_may_reach(c, id, ci)) return 1;
+  /* This switch calls a function instead of splicing a body. For a
+     yielding new the callable signature, including the block slot and
+     result representation, belongs to its live proc form. */
+  int kmi = scope_unspliced_fn(c, mi);
+  if (kmi < 0 || (kmi == mi && !scope_has_callable_symbol(c, mi))) return 1;
   Scope *ks = &c->scopes[kmi];
-  if (!scope_has_callable_symbol(c, kmi)) return 1;   /* no symbol: the default raises */
   if (!hoisted && ctor_call_args_incompat(c, id, ks)) return 1;
-  /* A `self.new` that YIELDS has no proc parameter to hand the block to --
-     it is spliced at its yields, which this arm cannot do. One that keeps a
-     named `&blk` takes it as a trailing C parameter, exactly as a stored-block
-     initialize does (emit_ctor_block_slot), so the arm passes it below. */
-  if (ks->yields)
-    unsupported(c, id, "`new` on a Class value reaching a user `self.new` that yields");
   /* A sole keyword hash reaches the hoisting emitters (it is the Struct
      member form there) as one boxed temp; a method declaring keywords binds
      them from it by name, and its positionals from the rest. */

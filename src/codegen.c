@@ -22088,14 +22088,15 @@ static int exc_has_reopen_initialize(Compiler *c);
 
 /* Emit the per-literal lazy regex-pattern getters and, when g_re_init_needed,
    the sp_tu_init() that installs the symbol/regex/class/global-mark hooks. */
-static int program_has_guarded_exc_mixin(Compiler *c) {
-  if (!c->n_prepend_cells) return 0;
+static int program_has_exc_mod_match(Compiler *c) {
   int has_exc = 0;
   for (int i = 0; i < c->nclasses && !has_exc; i++)
     if (class_is_exc_subclass(c, i)) has_exc = 1;
   if (!has_exc) return 0;
   for (int i = 0; i < c->nclasses; i++)
-    if (module_has_guarded_mixin(c, i)) return 1;
+    if (c->classes[i].cmp_inc_at || c->classes[i].enum_inc_at ||
+        c->classes[i].cmp_prepended || c->classes[i].enum_prepended ||
+        (c->n_prepend_cells && module_has_guarded_mixin(c, i))) return 1;
   return 0;
 }
 static void emit_regex_section(Compiler *c, Buf *b) {
@@ -22320,7 +22321,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "  sp_class_cmp_fn = sp_class_cmp_rv;\n"
                 "  sp_class_kind_of_name_fn = sp_class_kind_of_name;\n"
                 "  sp_class_is_module_fn = sp_class_is_module_val;\n");
-    if (program_has_guarded_exc_mixin(c))
+    if (program_has_exc_mod_match(c))
       buf_puts(b, "  sp_user_exc_mod_match_fn = sp_user_exc_mod_match;\n");
   }
   /* an unoptimised build runs its fibers on 1 MB stacks (see g_opt_level);
@@ -27543,10 +27544,12 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       }
     }
     buf_puts(b, "  return 0;\n}\n");
-    if (program_has_guarded_exc_mixin(c)) {
+    if (program_has_exc_mod_match(c)) {
       buf_puts(b, "static int sp_user_exc_mod_match(const char *cls, const char *target){\n"
                   "  sp_Class _ec = sp_user_exc_class(cls);\n"
-                  "  if (_ec.cls_id < 0) return 0;\n");
+                  "  if (_ec.cls_id < 0) return 0;\n"
+                  "  if(!strcmp(target,\"Comparable\"))return sp_class_le(_ec,((sp_Class){-114}));\n"
+                  "  if(!strcmp(target,\"Enumerable\"))return sp_class_le(_ec,((sp_Class){-115}));\n");
       for (int mi = 0; mi < c->nclasses; mi++) {
         if (!module_has_guarded_mixin(c, mi)) continue;
         const char *mn = class_ruby_name(c, mi);

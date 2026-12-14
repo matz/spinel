@@ -14898,6 +14898,66 @@ static int desugar_class_literal_ctors(Compiler *c) {
   return changed;
 }
 
+/* A bare constant read whose nearest lexical scope holds the name only by a write that may not
+   have run (`Target = Class.new if cond`) and whose outer scope holds it for certain reads the
+   inner constant where it was written and the outer one where it was not:
+   `(defined?(::A::B::Target) ? ::A::B::Target : ::A::Target)`. */
+static int desugar_const_fall_out(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ConstantReadNode) continue;
+    int inner = -1, outer = -1, iw = -1, ow = -1;
+    if (!elab_const_may_fall_out(c, id, &inner, &outer, &iw, &ow)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    const char *ip = inner >= 0 ? class_ruby_name(c, inner) : NULL;
+    const char *op = outer >= 0 ? class_ruby_name(c, outer) : NULL;
+    if (!nm || !ip || (outer >= 0 && !op)) continue;
+    /* (a constant written as nil has no type to share with the outer one) */
+    if (iw >= 0 && nt_ref(nt, iw, "value") >= 0 && nt_kind(nt, nt_ref(nt, iw, "value")) == NK_NilNode) continue;
+    /* (defined? of such a read is "constant" either way: the outer one is there) */
+    int asked = nt_parents(nt)[id];
+    if (asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {
+      nt_node_set_type(nt, asked, "StringNode");
+      nt_node_set_str(nt, asked, "content", "constant");
+      nt_node_set_str(nt, asked, "unescaped", "constant");
+      changed = 1;
+      continue;
+    }
+    char text[1024];
+    snprintf(text, sizeof text, "(defined?(::%s::%s) ? ::%s::%s : ::%s%s%s)", ip, nm, ip, nm, op ? op : "", op ? "::" : "", nm);
+    NodeTable *tmp = sp_parse_snippet(text);
+    if (!tmp) continue;
+    int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+    const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
+    int par = nt_parents(nt)[id], base = nt->count;
+    int imp = tn == 1 && par >= 0 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    nt_free(tmp);
+    if (imp < 0) continue;
+    comp_grow_node_arrays(c);
+    for (int k = base; k < nt->count; k++) c->nscope[k] = c->nscope[id];
+    /* the leaves read the constants the writes made: the entities the record keyed (the deeper path
+       is the inner constant's, the other the outer's) */
+    int icid = nt_const_id(nt, iw), ocid = nt_const_id(nt, ow), idepth = 1;
+    for (const char *q = strstr(ip, "::"); q; q = strstr(q + 2, "::")) idepth++;
+    idepth++;
+    for (int k = base; k < nt->count; k++) {
+      if (nt_kind(nt, k) != NK_ConstantPathNode) continue;
+      const char *ln = nt_str(nt, k, "name");
+      if (!ln || !sp_streq(ln, nm)) continue;
+      int depth = 0;
+      for (int q = k; q >= 0 && nt_kind(nt, q) == NK_ConstantPathNode; q = nt_ref(nt, q, "parent")) depth++;
+      int want = depth == idepth ? icid : ocid;
+      if (want >= 0) nt_const_id_set(nt, k, want);
+    }
+    /* (in place: a parameter's default is held by its node id) */
+    nt_node_set_type(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", nt_kind(nt, imp) == NK_ParenthesesNode ? nt_ref(nt, imp, "body") : imp);
+    changed = 1;
+  }
+  return changed;
+}
+
 static int desugar_include_math(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -55108,6 +55168,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_dynamic_const_get_arms", desugar_dynamic_const_get_arms(c));   /* recv.const_get(var) on any other receiver -> static name dispatch */
     ch |= AN_PASS("desugar_value_const_missing", desugar_value_const_missing(c));   /* v::X a Class value lacks -> K.const_missing(:X) arms */
     ch |= AN_PASS("desugar_reopen_implicit_self", desugar_reopen_implicit_self(c));     /* `last` in `class Range; def m` -> self.last */
+    ch |= AN_PASS("desugar_const_fall_out", desugar_const_fall_out(c));       /* a constant written under a condition: the outer one where it was not */
     ch |= AN_PASS("desugar_include_math", desugar_include_math(c));             /* include Math: sqrt(x) -> Math.sqrt(x) */
     ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
     ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */

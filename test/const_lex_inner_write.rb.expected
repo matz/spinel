@@ -1,0 +1,14 @@
+Outer::Target
+Outer::Taken::Target
+Plain
+Outer::Target
+[1, "inner_s", [1, 2], "inner_f"]
+[1, "inner_s", [1, 2], "inner_f"]
+[:outer_i, "outer_s", [:outer_a], "outer_f"]
+[:outer_i, "outer_s", [:outer_a], "outer_f"]
+nil
+NilClass
+"constant"
+5
+"constant"
+5

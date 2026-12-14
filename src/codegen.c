@@ -6665,12 +6665,16 @@ static void bt_block_table(Buf *b) {
 /* The C call `call` of method s, boxed as its return is: an oint return
    through sp_box_oint / sp_box_ofloat, the rest through emit_boxed_text. */
 void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b) {
-  if (method_ret_is_oint(s)) buf_printf(b, "%s(%s)", oint_box(s->ret), call);
-  else emit_boxed_text_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), call, b);
+  Repr ret = repr_of_ret(c, s);
+  if (ret.kind == RK_OPT) buf_printf(b, "%s(%s)", oint_box(ret.as_ty), call);
+  else emit_boxed_text_h(c, ret.as_ty, ret.handle, call, b);
+}
+static void emit_ret_ctype(Compiler *c, Repr ret, Buf *b) {
+  if (ret.kind == RK_OPT) buf_puts(b, oint_ctype(ret.as_ty));
+  else emit_repr_ctype(c, ret, b);
 }
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b) {
-  if (method_ret_is_oint(s)) buf_puts(b, oint_ctype(s->ret));
-  else emit_ctype_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), b);
+  emit_ret_ctype(c, repr_of_ret(c, s), b);
 }
 /* The dead value a method of scope s answers where control never arrives
    (a raise's tail, the fall-off of a body that always returns). */
@@ -6749,8 +6753,10 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
                     : method_inline_force(c, s) ? "inline SP_ALWAYS_INLINE "
                     : (!method_inline_trimmed(c, s) && method_inline_hint(c, s) ? "inline " : "");
   ScopeAbi abi = repr_scope_abi(c, (int)(s - c->scopes));
-  if (abi.ret_void) { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); buf_puts(b, "void "); }
-  else { buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused); emit_method_ret_ctype(c, s, b); buf_puts(b, " "); }
+  buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused);
+  if (abi.ret_void) buf_puts(b, "void");
+  else emit_ret_ctype(c, abi.ret, b);
+  buf_puts(b, " ");
   const char *cn = mc_method(c, s);
   if (form == ROOT_CONTEXT_BODY) buf_printf(b, "sp_0roots_%s(sp_gc_root_ctx _sp_roots", cn + 3);
   else buf_printf(b, "%s(", cn);
@@ -9394,9 +9400,9 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       snprintf(cm_self9, sizeof cm_self9, "((sp_Class){%d})", s->class_id);
     g_self = cm_self9;
   }
-  g_ret_type = abi.ret_void ? TY_VOID : abi.ret_ty;
-  g_ret_handle = abi.ret_handle;
-  g_ret_oint = abi.ret_oint;
+  g_ret_type = abi.ret_void ? TY_VOID : abi.ret.as_ty;
+  g_ret_handle = abi.ret.handle;
+  g_ret_oint = abi.ret.kind == RK_OPT;
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
   /* real-function funnel mirror: no proc-return frame yet (set below when
      one exists); block bodies spliced by yield-inlines restore from these. */

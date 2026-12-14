@@ -195,13 +195,11 @@ typedef enum {
 typedef struct {
   ScopeSelfKind self_kind;
   const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
-  TyKind ret_ty;             /* repr_method_ret_ty(s) */
+  Repr ret;                  /* Ruby result and settled C return representation */
   unsigned takes_self:1;     /* instance method taking `self` parameter */
   unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
   unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
   unsigned ret_void:1;       /* C function returns `void` */
-  unsigned ret_oint:1;       /* C function returns `sp_oint` / `sp_ofloat` */
-  unsigned ret_handle:1;     /* C function returns `sp_String *` handle */
 } ScopeAbi;
 
 /* Classify the C representation of `self` for instance method `mi` (or -1)

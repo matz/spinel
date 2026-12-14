@@ -7879,6 +7879,12 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) 
   if (rk != NK_LocalVariableReadNode) return -1;
   const char *vn = nt_str(nt, recv, "name");
   if (!vn) return -1;
+  /* (not the node scan below first: most names are never given a Range literal) */
+  int ranged = 0;
+  for (int w = comp_lvw_first(c, vn); w >= 0 && !ranged; w = comp_lvw_next(c, w))
+    ranged = nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), vn) &&
+             nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value"))) == NK_RangeNode;
+  if (!ranged) return -1;
   Scope *sc = comp_scope_of(c, recv);
   int val = -1;
   for (int w = 0; w < nt->count; w++) {

@@ -1692,11 +1692,13 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
                                        const char *pick_name, Buf *b);
 /* The nearest defining class for this handle, or the runtime's miss. */
 static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
-  int n = io->n;
+  int n = io->n, nb = io->nbuiltin_cls;
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
   for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", c->classes[io->arm[i].cls].name);
+  for (int i = 0; i < nb; i++) buf_printf(b, "\"%s\", ", io->builtin_cls[i]);
   buf_puts(b, "NULL}, (const int[]){");
   for (int i = 0; i < n; i++) buf_printf(b, "%s%d", i ? ", " : "", io->arm[i].cls);
+  for (int i = 0; i < nb; i++) buf_printf(b, "%s0x7fffffff", (n + i) ? ", " : "");
   buf_puts(b, "})");
 }
 /* ... for the boxed handle in _t<tv> */
@@ -1743,7 +1745,7 @@ void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
-static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o) {
+static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o, const char *typed_fallback) {
   if (g_n_argov + 1 > MAX_ARG_OVERRIDE) return NULL;
   int mark = io_builtin_view_open(c, id);
   TyKind bt = an_read_builtin_arm(c, id, 0);
@@ -1774,10 +1776,17 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   /* a statement the emission hoisted runs inside the arm, unless it roots
      a temp: that root would outlive the arm's scope */
   int pre = pb->p && pb->len;
-  if (!ok || !nb->p || (pre && strstr(pb->p, "SP_GC_ROOT")) || strncmp(nb->p, "sp_raise", 8) == 0) {
+  int raises = ok && nb->p && strncmp(nb->p, "sp_raise", 8) == 0;
+  if (!ok || !nb->p || (pre && strstr(pb->p, "SP_GC_ROOT")) || (raises && !typed_fallback)) {
     free(nb->p); free(nb); free(pb->p); free(pb); return NULL;
   }
   Buf out; memset(&out, 0, sizeof out);
+  if (raises) {
+    if (pre) buf_printf(&out, "({ %s %s; %s; })", pb->p, nb->p, typed_fallback);
+    else buf_printf(&out, "(%s, %s)", nb->p, typed_fallback);
+    free(nb->p); free(nb); free(pb->p); free(pb);
+    return out.p;
+  }
   if (pre) buf_printf(&out, "({ %s ", pb->p);
   if (cr.kind == RK_BOXED && bt != TY_POLY) emit_boxed_text(c, bt, nb->p, &out);
   else if ((bt != ct || ct_h) && cr.kind != RK_BOXED)
@@ -1882,7 +1891,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
          serves runs the builtin -- the call emitted again with the
          reopenings out of sight and the handle in the temp -- where its
          answer fits the call's slot; otherwise the reopening, as before */
-      char *bi = emit_io_builtin_call(c, id, recv, tv, want_o);
+      char *bi = emit_io_builtin_call(c, id, recv, tv, want_o, vb.p);
       buf_printf(b, "_k%d == %d ? %s : %s", tv, io.arm[i].cls, vb.p, bi ? bi : vb.p);
       free(bi);
     }
@@ -16343,8 +16352,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      exception/catch/break depths to the wrapper's entry state */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _brkexc%d = sp_exc_top, _brkcat%d = sp_catch_top, _brkslot%d = 0;"
-                    " (void)_brkexc%d; (void)_brkcat%d; (void)_brkslot%d;\n",
-             tS, tS, tS, tS, tS, tS);
+                    " sp_proc_home *_brkph%d = sp_proc_ret_head;"
+                    " (void)_brkexc%d; (void)_brkcat%d; (void)_brkslot%d; (void)_brkph%d;\n",
+             tS, tS, tS, tS, tS, tS, tS, tS);
   /* An impure self-returning receiver is evaluated ONCE into a rooted temp,
      substituted for the receiver node below (g_argov), and reused as the
      no-break result -- so `make_arr.each { break }` builds the array once.
@@ -16508,8 +16518,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "_brklbl%d: SP_UNUSED;\n", tS);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_gc_nroots = _t%d;\n", tG);
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d;\n",
-               tS, tS, tS);
+    buf_printf(g_pre, "sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d; sp_proc_ret_head = _brkph%d;\n",
+               tS, tS, tS, tS);
     if (brkic) { emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_inflight_cause = _brkic%d; sp_rescue_sp = _brkicr%d;\n", tS, tS); }
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "_t%d = sp_brk_val[sp_brk_top - 1];\n", tR);
     emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_brk_top--;\n");
@@ -19114,9 +19124,10 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
        which CRuby refuses as a NoMethodError, not a count */
     const char *twin = rt == TY_BOOL ? "FalseClass" : rt == TY_IO ? "IO"
                      : rt == TY_QUEUE ? "SizedQueue" : NULL;
-    if (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
-        (twin && reopened_owns(c, id, twin, name)) ||
-        (is_object_class_name(owner) && toplevel_def(c, id, name))) return 0;
+    if (!(rt == TY_IO && c->io_builtin_node == id) &&
+        (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
+         (twin && reopened_owns(c, id, twin, name)) ||
+         (is_object_class_name(owner) && toplevel_def(c, id, name)))) return 0;
   }
   *given = argc;
   return 1;

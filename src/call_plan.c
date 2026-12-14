@@ -1407,6 +1407,12 @@ static int io_arm_vis(Compiler *c, int id, int k, const char *name, CplanIOUse u
   return vis;
 }
 
+static int io_arms_have_name(Compiler *c, const CplanIOArms *a, const char *cls_name) {
+  for (int i = 0; i < a->n; i++)
+    if (sp_streq(c->classes[a->arm[i].cls].name, cls_name)) return 1;
+  return 0;
+}
+
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
   CplanIOArms a = {0};
   int count;
@@ -1432,10 +1438,39 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
     if (m->yields) a.yields = 1;
     if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
   }
-  /* TY_IO includes non-stream handles such as File::Stat. Even a
-     sole public IO definition must go through the runtime kind pick. */
+  /* A subclass such as File or BasicSocket that defines its own public builtin
+     method must win ahead of a reopened ancestor (e.g. IO#size) unless the
+     subclass itself also defines or undefines the method. */
+  if (a.n) {
+    static const char *const io_subs[] = {
+      "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
+      "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", NULL
+    };
+    int has_sock = sp_feature_required("socket");
+    for (int i = 0; io_subs[i]; i++) {
+      const char *bn = io_subs[i];
+      if (i > 0 && !has_sock) break;
+      if (io_arms_have_name(c, &a, bn)) continue;
+      if (!builtin_owns_public_instance_method(bn, name)) continue;
+      int undef = 0;
+      for (int j = 0; j < count; j++) {
+        if (!sp_streq(c->classes[ks[j]].name, bn)) continue;
+        int u = id >= 0 ? cplan_undef_at(c, id, ks[j], name) : -1;
+        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)))
+          undef = 1;
+        break;
+      }
+      if (undef) continue;
+      int anc = 0;
+      for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
+        anc = io_arms_have_name(c, &a, sup);
+      if (anc) a.builtin_cls[a.nbuiltin_cls++] = bn;
+    }
+  }
+  /* TY_IO includes non-stream handles such as File::Stat, and subclasses
+     such as File can own a nearer builtin method ahead of an IO reopening. */
   if (a.n && (use == IO_TYPED_CALL || use == IO_TARGETS))
-    a.builtin = (!covers_io && builtin_io_method_known(name)) || builtin_stat_method_known(name);
+    a.builtin = (!covers_io && builtin_io_method_known(name)) || a.nbuiltin_cls > 0 || builtin_stat_method_known(name);
   return a;
 }
 

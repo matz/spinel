@@ -1509,7 +1509,9 @@ typedef struct { int cls, mi, vis, fn; } CplanIOArm;
 typedef struct {
   CplanIOArm *arm;
   int n;
-  int builtin;    /* typed fallback for uncovered streams or File::Stat */
+  const char *builtin_cls[10]; /* nearer IO-family builtin owners ahead of ancestor reopenings */
+  int nbuiltin_cls;
+  int builtin;    /* typed fallback for uncovered streams, nearer builtin owners, or File::Stat */
   int block, yields;
 } CplanIOArms;
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);

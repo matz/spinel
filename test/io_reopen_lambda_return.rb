@@ -34,3 +34,13 @@ begin
 rescue LocalJumpError
   p :expired
 end
+
+held = nil
+breaker = ->(&b) { held = proc { return 17 }; b.call; 0 }
+p breaker.call { break 7 }
+GC.start
+begin
+  p held.call
+rescue LocalJumpError
+  p :broken_expired
+end

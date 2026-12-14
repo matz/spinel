@@ -13547,6 +13547,36 @@ sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val
   return val;
 }
 
+/* `q[i] = val` where q is a parameter the body never assigns, so the array
+   is the caller's: a typed array takes the value in place or refuses it
+   with TypeError, as `q << val` does. The promoted copy
+   sp_poly_arr_widen_and_set writes back to q would leave the caller's array
+   without the store, and say nothing. (An Integer is refused by a Float
+   array too: stored there it would read back a Float.) */
+sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val) {
+  if (v.tag == SP_TAG_OBJ &&
+      (v.cls_id == SP_BUILTIN_INT_ARRAY || v.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       v.cls_id == SP_BUILTIN_STR_ARRAY || v.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    if (v.cls_id == SP_BUILTIN_FLT_ARRAY && val.tag == SP_TAG_INT) sp_raise_typed_elem(val, "Float");
+    (void)sp_poly_arr_set_hash(v, idx, val);
+    return v;
+  }
+  return sp_poly_arr_widen_and_set(v, idx, val);
+}
+/* ...and `r[i][k] = val` where r is a rest parameter: its elements are the
+   caller's values, and a promoted copy stored back into the rest, which is
+   the call's own Array, is the same loss. */
+sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val) {
+  sp_RbVal inner = sp_poly_slot_inner(outer, oidx);
+  if (inner.tag == SP_TAG_OBJ &&
+      (inner.cls_id == SP_BUILTIN_INT_ARRAY || inner.cls_id == SP_BUILTIN_FLT_ARRAY ||
+       inner.cls_id == SP_BUILTIN_STR_ARRAY || inner.cls_id == SP_BUILTIN_PTR_ARRAY)) {
+    (void)sp_poly_arr_set_callers(inner, ikey, val);
+    return val;
+  }
+  return sp_poly_slot_set(outer, oidx, ikey, val);
+}
+
 sp_oint sp_poly_str_index_from_val(sp_RbVal recv, sp_RbVal sub, sp_RbVal offset, int from_end) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(sub);
   sp_int len = (sp_int)sp_str_length(sp_rbval_string_bytes(recv));

@@ -11166,6 +11166,8 @@ static sp_RbVal sp_poly_slot_splice_range(sp_RbVal outer, sp_int oidx, sp_Range 
    rooted inside the callee only where an allocation (promotion) happens, after
    every raise condition has been checked. */
 sp_RbVal sp_poly_slot_set(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val);
+sp_RbVal sp_poly_arr_set_callers(sp_RbVal v, sp_int idx, sp_RbVal val);   /* a parameter's array: in place, or TypeError */
+sp_RbVal sp_poly_slot_set_callers(sp_RbVal outer, sp_int oidx, sp_int ikey, sp_RbVal val);
 /* `outer[oidx][key] = val` where the KEY is boxed: the same store-back as
    sp_poly_slot_set, for an index whose static type stayed poly (a destructured
    block parameter, an element read). Without it the write went straight to

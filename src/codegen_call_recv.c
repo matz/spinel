@@ -15757,6 +15757,35 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
    int argument), set *outer and *oidx and return 1. Lets a `[]=`/splice on such a
    receiver write a promoted array back into outer's slot instead of dropping the
    write-back (which would lose a typed->poly promotion for a computed receiver). */
+/* Is local read `node` a parameter its scope never assigns (rest: the rest
+   parameter of the method, or of the block around the read), so the Array
+   it names (rest: each element of it) is the caller's? A store of another
+   kind into a typed array there is refused: the promoted copy written back
+   to the slot would not reach the caller. */
+static int index_store_recv_is_callers(Compiler *c, int node, int rest) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, node, "name");
+  Scope *sc = comp_scope_of(c, node);
+  if (!vn || !sc) return 0;
+  LocalVar *pv = scope_local(sc, vn);
+  if (!pv || !(pv->is_param || pv->is_block_param)) return 0;
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, vn)) return 0;
+  }
+  if (!rest) return !comp_scope_rest_param_is(sc, vn);
+  if (pv->is_param && comp_scope_rest_param_is(sc, vn)) return 1;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int n = par[node]; n >= 0; n = par[n]) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) break;
+    if (k != NK_BlockNode && k != NK_LambdaNode) continue;
+    const char *rn = block_rest_name(c, n);
+    if (rn && sp_streq(rn, vn)) return 1;
+  }
+  return 0;
+}
 static int splice_recv_index_slot(Compiler *c, int recv, int *outer, int *oidx) {
   const NodeTable *nt = c->nt;
   NodeKind rk = nt_kind(nt, recv);
@@ -18031,11 +18060,13 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
       int outer, oidx;
       if (recv_is_lvalue) {
         emit_recv_slot(c, recv, b);
-        buf_puts(b, " = sp_poly_arr_widen_and_set("); emit_expr(c, recv, b);
+        buf_printf(b, " = %s(", index_store_recv_is_callers(c, recv, 0) ? "sp_poly_arr_set_callers" : "sp_poly_arr_widen_and_set");
+        emit_expr(c, recv, b);
         buf_puts(b, ", "); emit_int_expr(c, argv[0], b);
       }
       else if (splice_recv_index_slot(c, recv, &outer, &oidx)) {
-        buf_puts(b, "sp_poly_slot_set("); emit_boxed(c, outer, b); buf_puts(b, ", "); emit_int_expr(c, oidx, b);
+        buf_printf(b, "%s(", index_store_recv_is_callers(c, outer, 1) ? "sp_poly_slot_set_callers" : "sp_poly_slot_set");
+        emit_boxed(c, outer, b); buf_puts(b, ", "); emit_int_expr(c, oidx, b);
         buf_puts(b, ", "); emit_int_expr(c, argv[0], b);
       }
       else {

@@ -1414,8 +1414,11 @@ where it is passed, a block given to a `Method` object's `call`, a block's
 a block nested in the body, an Array that is an element of an element, a
 rest's element read by `dig`, `values_at` or `first(n)` or stored into by
 `[]=`, and a splat of a Hash into a block or of a method's rest into another
-method. Such a store raises `TypeError` as above, and a `[]=` into a rest's
-element is dropped.
+method. Such a store raises `TypeError` as above: `<<` and the other
+appenders, and `[]=` through a parameter the body does not assign or
+through an element of a rest parameter (`|q| q[0] = "x"`, `|*r| r[0][0] =
+"x"`), where a typed array takes a value of its own kind or nil in place
+and refuses any other.
 
 Where it cannot follow a typed argument, the one conversion left is a copy,
 and the mutation would land in the copy where CRuby changes the caller's

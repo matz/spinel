@@ -7911,15 +7911,12 @@ static ANameHash g_sga_any_asked;
 static signed char *g_sga_any_ans; static int g_sga_any_ans_cap;
 static const Compiler *g_sga_c; static const NodeTable *g_sga_nt;   /* the asked names are its strings */
 static unsigned g_sga_gen, g_sga_shape;
-static long g_sga_n = -1; static int g_sga_socket = -1;
+static int g_sga_nclasses = -1, g_sga_feats = -1;
 static void sga_index(Compiler *c) {
-  /* the lists only grow: their total length says whether one did */
-  long n = c->nclasses;
-  for (int k = 0; k < c->nclasses; k++)
-    n += c->classes[k].nsg_readers + c->classes[k].nsg_writers + c->classes[k].naliases;
-  int sock = sp_feature_required("socket");
-  if (g_sga_c == c && g_sga_nt == c->nt && g_sga_gen == comp_table_gen && g_sga_n == n &&
-      g_sga_shape == comp_class_shape_gen() && g_sga_socket == sock) return;
+  int nfeats = sp_features_required_count();
+  if (g_sga_c == c && g_sga_nt == c->nt && g_sga_gen == comp_table_gen &&
+      g_sga_nclasses == c->nclasses && g_sga_shape == comp_class_shape_gen() &&
+      g_sga_feats == nfeats) return;
   anh_free(&g_sga_names); memset(&g_sga_names, 0, sizeof g_sga_names);
   anh_free(&g_sga_aliases); memset(&g_sga_aliases, 0, sizeof g_sga_aliases);
   anh_free(&g_sga_asked); memset(&g_sga_asked, 0, sizeof g_sga_asked);
@@ -7930,8 +7927,8 @@ static void sga_index(Compiler *c) {
     for (int j = 0; j < ci->nsg_writers; j++) if (!anh_has(&g_sga_names, ci->sg_writers[j])) anh_add(&g_sga_names, ci->sg_writers[j]);
     for (int j = 0; j < ci->naliases; j++) if (!anh_has(&g_sga_aliases, ci->alias_new[j])) anh_add(&g_sga_aliases, ci->alias_new[j]);
   }
-  g_sga_c = c; g_sga_nt = c->nt; g_sga_gen = comp_table_gen; g_sga_n = n;
-  g_sga_shape = comp_class_shape_gen(); g_sga_socket = sock;
+  g_sga_c = c; g_sga_nt = c->nt; g_sga_gen = comp_table_gen; g_sga_nclasses = c->nclasses;
+  g_sga_shape = comp_class_shape_gen(); g_sga_feats = nfeats;
 }
 /* May some class have a `class << self` accessor `name` (`x`, or `x=`)?
    0 when no class holds the name, nor an alias that may stand for one. */
@@ -16212,7 +16209,7 @@ void analyze_infer_caches_free(const Compiler *c) {
     free(g_sga_ans); g_sga_ans = NULL; g_sga_ans_cap = 0;
     anh_free(&g_sga_any_asked); memset(&g_sga_any_asked, 0, sizeof g_sga_any_asked);
     free(g_sga_any_ans); g_sga_any_ans = NULL; g_sga_any_ans_cap = 0;
-    g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_n = -1; g_sga_socket = -1;
+    g_sga_c = NULL; g_sga_nt = NULL; g_sga_gen = g_sga_shape = 0; g_sga_nclasses = -1; g_sga_feats = -1;
   }
   if (g_yu_nt == c->nt) {
     free(g_yu_head); free(g_yu_next); free(g_yu_node); free(g_yu_kind);

@@ -2849,7 +2849,7 @@ void comp_class_shape_changed(void) { cmc_shape++; comp_touch_global(); }   /* (
 unsigned comp_class_shape_gen(void) { return cmc_shape; }
 /* (aliased: a class aliases the name, so a lookup of it may hop to another name; shead: the scopes that define it,
    linked by cmc_snext, each with the sides its class answers it on in cmc_sbits. comp_chain_classes reads them.) */
-typedef struct { char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
+typedef struct { const char *name; unsigned hash; unsigned char def_mask, aliased; int sid[6], shead; } CmcSlot;
 typedef struct { int *resp; int n; } CmcResp;
 static CmcSlot *cmc_slots;
 static int *cmc_snext; static unsigned char *cmc_sbits;
@@ -2899,7 +2899,6 @@ static void cmc_put(int sid, int k, int mi, int dc) {
   cmc_pair[h] = (CmcPair){ sid, k, mi, dc };
 }
 static void cmc_clear(void) {
-  for (int i = 0; i < cmc_cap; i++) if (cmc_slots && cmc_slots[i].name) free(cmc_slots[i].name);
   free(cmc_slots); free(cmc_snext); free(cmc_sbits);
   cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
@@ -2928,13 +2927,13 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
   unsigned mask = (unsigned)(cmc_cap - 1);
   unsigned j = h0 & mask;
   while (cmc_slots[j].name) {
-    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) {
+    if (cmc_slots[j].hash == h0 && (cmc_slots[j].name == name || sp_streq(cmc_slots[j].name, name))) {
       cmc_slots[j].def_mask |= mask_bits;
       return (int)j;
     }
     j = (j + 1) & mask;
   }
-  cmc_slots[j].name = sp_xstrdup(name);
+  cmc_slots[j].name = name;
   cmc_slots[j].hash = h0;
   cmc_slots[j].def_mask = mask_bits;
   cmc_slots[j].aliased = 0; cmc_slots[j].shead = -1;
@@ -2947,7 +2946,7 @@ static int cmc_slot_add(const char *name, unsigned char mask_bits) {
    anywhere in the program. Lookups for undefined names then return -2 in O(1)
    without allocating a slot or polluting cmc_pair. */
 static void cmc_def_populate(Compiler *c) {
-  int est = c->nscopes + 64;
+  int est = c->nscopes / 4 + 64;
   int cap = 512;
   while (cap < est * 4) cap *= 2;
   cmc_slots = sp_xcalloc((size_t)cap, sizeof(CmcSlot));
@@ -2972,7 +2971,8 @@ static void cmc_def_populate(Compiler *c) {
       const char *an = ci->alias_new[i];
       if (!an) continue;
       unsigned char bits = ci->alias_sg[i] == 1 ? (1u << 1) : ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 5));
-      cmc_slots[cmc_slot_add(an, bits)].aliased = 1;
+      int j = cmc_slot_add(an, bits);
+      cmc_slots[j].aliased = 1;
     }
     for (int i = 0; i < ci->nreaders; i++)
       if (ci->readers[i]) cmc_slot_add(ci->readers[i], 1u << 3);
@@ -3012,7 +3012,7 @@ static int cmc_slot_idx(Compiler *c, const char *name) {
   unsigned mask = (unsigned)(cmc_cap - 1);
   unsigned j = h0 & mask;
   while (cmc_slots[j].name) {
-    if (cmc_slots[j].hash == h0 && sp_streq(cmc_slots[j].name, name)) {
+    if (cmc_slots[j].hash == h0 && (cmc_slots[j].name == name || sp_streq(cmc_slots[j].name, name))) {
       cmc_pcache[pi].name = name; cmc_pcache[pi].j = (int)j; cmc_pcache[pi].epoch = cmc_epoch;
       return (int)j;
     }
@@ -4514,9 +4514,11 @@ int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   return 0;
 }
 void comp_add_sg_reader(ClassInfo *ci, const char *name) {
+  comp_table_gen++;
   name_add(&ci->sg_readers, &ci->nsg_readers, &ci->csg_readers, name);
 }
 void comp_add_sg_writer(ClassInfo *ci, const char *name) {
+  comp_table_gen++;
   name_add(&ci->sg_writers, &ci->nsg_writers, &ci->csg_writers, name);
 }
 void comp_add_sg_decl(ClassInfo *ci, const char *base, int writer, int node) {

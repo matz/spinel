@@ -3192,7 +3192,7 @@ static int lr_walk_class_by_name(Compiler *c, int leaf, const char *name, int *n
   const ANameHash *h = leaf ? &r->cn_leaf : &r->cn_name;
   int cnt = 0, first = LR_UNKNOWN_CLASS;
   lr_walk_classes(c);
-  for (int i = h->nb ? h->head[sp_strhash(name) % (unsigned)h->nb] : -1; i >= 0; i = h->next[i]) {
+  for (int i = anh_find(h, name); i >= 0; i = h->next[i]) {
     if (!sp_streq(h->key[i], name)) continue;
     int k = r->cn_cls[i];
     const char *rn = class_ruby_name(c, k);

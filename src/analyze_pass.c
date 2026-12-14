@@ -32549,6 +32549,127 @@ void refuse_bigint_values(Compiler *c) {
   }
 }
 
+/* io/nonblock's `io.nonblock(nb) { |x| body }` on an IO: O_NONBLOCK is set
+   as nb says, the block runs with the IO, and the descriptor's flags come
+   back however the block ends, spelled with the package's own enter and
+   leave around the block handed to `then`:
+     (__io = io; __sav = __io.__nonblock_enter(nb)
+      begin __io.then { |x| body } ensure __io.__nonblock_leave(__sav) end)
+   A method of a reopened IO that yields has no form to call, which is what
+   the package's own `nonblock` would be. A program defining its own
+   nonblock keeps its call. */
+int desugar_io_nonblock_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_infer_optimistic || !sp_feature_enabled("io/nonblock")) return 0;
+  int n0 = nt->count, changed = 0;
+  /* (IO's one def of the name is the package's: a second is the program's own, whose call stays) */
+  int ioc = comp_core_class(c, CORE_IO), first_def = -1;
+  if (ioc < 0) return 0;
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id != ioc || s->is_cmethod || s->def_node < 0 || !s->name || !sp_streq(s->name, "nonblock")) continue;
+    if (first_def >= 0 && first_def != s->def_node) return 0;
+    first_def = s->def_node;
+  }
+  if (first_def < 0) return 0;
+  for (int id = an_calls_named_first(c, "nonblock"); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= n0 || nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || nt_safe_nav(nt, id)) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc > 1) continue;
+    if (argc == 1) {
+      NodeKind ak = nt_kind(nt, argv[0]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
+    }
+    if (nt_int(nt, id, "ionb_kept", 0)) continue;   /* the other classes' arm of a dispatch made here */
+    /* an IO takes the form; a value only the run time knows takes it when
+       it is an IO, and keeps its call otherwise (a program class's own
+       nonblock) */
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_IO && !(rt == TY_POLY && blk >= 0)) continue;
+    if (call_target(c, id, ioc, "nonblock", 0, NULL) < 0 || call_target(c, -1, ioc, "__nonblock_enter", 0, NULL) < 0) continue;
+    int kbase = nt->count;
+    int keep = rt == TY_POLY ? nt_clone_subtree(nt, id) : -1;
+    if (rt == TY_POLY && keep < 0) continue;
+    if (blk < 0) {
+      /* no block to run: CRuby's LocalJumpError, once the receiver and the argument are evaluated */
+      int base0 = nt->count;
+      int items[3], ni = 0;
+      items[ni++] = recv;
+      if (argc == 1) items[ni++] = argv[0];
+      int ra[2] = { ast_const_read(nt, "LocalJumpError"), ast_str(nt, "no block given (yield)") };
+      int rz = ast_call_args(nt, -1, "raise", ra, 2);
+      nt_node_set_ref(nt, rz, "block", -1);
+      items[ni++] = rz;
+      int st0 = ast_stmts(nt, items, ni);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", st0);
+      comp_stamp_scope_from(c, base0, id);
+      changed = 1;
+      continue;
+    }
+    Scope *es = comp_scope_of(c, id);
+    if (!es) continue;
+    char ion[64], savn[64];
+    snprintf(ion, sizeof ion, "__ionb_io_%s", comp_node_tag(c, id));
+    snprintf(savn, sizeof savn, "__ionb_sav_%s", comp_node_tag(c, id));
+    scope_local_intern(es, ion); scope_local_intern(es, savn);
+    LocalVar *slv = scope_local(es, savn);
+    if (!slv || !scope_local(es, ion)) continue;
+    lv_set_type(slv, TY_INT);
+    int wio = ast_lvar_write(nt, ion, recv);
+    int nb = argc == 1 ? argv[0] : nt_new_node(nt, "TrueNode");
+    int ea = ast_args(nt, &nb, 1);
+    int enter = ast_call(nt, ast_lvar_read(nt, ion), "__nonblock_enter", ea);
+    nt_node_set_ref(nt, enter, "block", -1);
+    int wsav = ast_lvar_write(nt, savn, enter);
+    int run = ast_call(nt, ast_lvar_read(nt, ion), "then", -1);
+    nt_node_set_ref(nt, run, "block", blk);
+    int sv = ast_lvar_read(nt, savn);
+    int la = ast_args(nt, &sv, 1);
+    int leave = ast_call(nt, ast_lvar_read(nt, ion), "__nonblock_leave", la);
+    nt_node_set_ref(nt, leave, "block", -1);
+    int bst = ast_stmts(nt, &run, 1);
+    int est = ast_stmts(nt, &leave, 1);
+    int ens = nt_new_node(nt, "EnsureNode"); nt_node_set_ref(nt, ens, "statements", est);
+    int beg = nt_new_node(nt, "BeginNode");
+    nt_node_set_ref(nt, beg, "statements", bst);
+    nt_node_set_ref(nt, beg, "rescue_clause", -1);
+    nt_node_set_ref(nt, beg, "else_clause", -1);
+    nt_node_set_ref(nt, beg, "ensure_clause", ens);
+    int ost;
+    if (keep < 0) {
+      int all[3] = { wio, wsav, beg };
+      ost = ast_stmts(nt, all, 3);
+    }
+    else {
+      /* (__io = recv; __io.is_a?(IO) ? (the form) : __io.nonblock(nb) { body }) */
+      int con[2] = { wsav, beg };
+      int cst = ast_stmts(nt, con, 2);
+      nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, ion));
+      nt_node_set_int(nt, keep, "ionb_kept", 1);
+      int kst = ast_stmts(nt, &keep, 1);
+      int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
+      int ioc_read = ast_const_read(nt, "IO");
+      int iaa = ast_args(nt, &ioc_read, 1);
+      int isa = ast_call(nt, ast_lvar_read(nt, ion), "is_a?", iaa);
+      nt_node_set_ref(nt, isa, "block", -1);
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", isa);
+      nt_node_set_ref(nt, ifn, "statements", cst);
+      nt_node_set_ref(nt, ifn, "subsequent", kel);
+      int all[2] = { wio, ifn };
+      ost = ast_stmts(nt, all, 2);
+    }
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ost);
+    comp_stamp_scope_from(c, kbase, id);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* io/console's `io.raw { |x| body }` and `io.noecho { |x| body }`: the mode is
    set, the block runs with the IO, and the terminal's settings come back
    however the block ends -- CRuby's ttymode() -- spelled with the

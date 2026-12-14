@@ -95,7 +95,6 @@ static inline int repr_is_strbuf(Repr r) {
    byte views, so this rule only applies to the destination slot. */
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
-static inline int repr_cvar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);

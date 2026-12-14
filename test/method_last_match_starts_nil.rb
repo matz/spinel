@@ -77,3 +77,15 @@ begin
 rescue
   p $1
 end
+
+# a default lambda of a conversion method reads $~ where it is called
+class ToIntDefault
+  def to_int(cb = -> { $1 })
+    "q" =~ /(q)/
+    p cb.call
+    1
+  end
+end
+"o" =~ /(o)/
+p Integer(ToIntDefault.new)
+p $1

@@ -1,0 +1,6 @@
+"box of item (0)"
+"tag:t"
+Shelf
+"box of gadget (1)"
+Tag: wrong number of arguments (given 2, expected 1)
+Shelf: ArgumentError

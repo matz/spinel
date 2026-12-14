@@ -555,14 +555,12 @@ TyKind an_builtin_answer(Compiler *c, int id) {
 }
 
 /* A typed IO's builtin arm runs without the program's reopening.
-   As in infer_type, arguments see their own reopenings. */
+   The override names the call, so its arguments keep their own reopenings. */
 static TyKind io_builtin_answer(Compiler *c, int id) {
-  int skip = g_io_skip_reopen, node = g_io_skip_node;
-  g_io_skip_reopen = 1;
-  g_io_skip_node = id;
+  int outer = c->io_builtin_node;
+  c->io_builtin_node = id;
   TyKind result = an_builtin_answer(c, id);
-  g_io_skip_reopen = skip;
-  g_io_skip_node = node;
+  c->io_builtin_node = outer;
   return result;
 }
 
@@ -3144,11 +3142,13 @@ int an_object_methods_listable(Compiler *c, int id, int cid, const char *name) {
     if (c->classes[k].parent < 0 && !c->classes[k].is_struct) {
       /* (a class below BasicObject lists its chain, BasicObject's own
          methods and Kernel's where it surely includes Kernel,
-         refl_object_methods_vis; an instance of one has no #methods to
-         answer, and one whose Kernel only the run time decides stays
-         refused) */
-      if (class_def_super(nt, c->classes[k].def_node) >= 0 &&
-          !(is_instance_method_list(name) && an_blank_slate_kernel(c, cid) >= 0)) return 0;
+         refl_object_methods_vis; an instance of one answers #methods and
+         its kin only where it surely includes Kernel, and one whose Kernel
+         only the run time decides stays refused) */
+      if (class_def_super(nt, c->classes[k].def_node) >= 0) {
+        int kern = an_blank_slate_kernel(c, cid);
+        if (!(is_instance_method_list(name) ? kern >= 0 : kern == 1)) return 0;
+      }
     }
   }
   return 1;
@@ -3190,7 +3190,8 @@ int an_object_methods_all_arg(Compiler *c, int cid, int argc, const int *argv) {
    value. */
 const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char *name, int argc,
                                    const int *argv) {
-  if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") && !sp_streq(name, "private_methods")))
+  if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") && !sp_streq(name, "private_methods") &&
+                !sp_streq(name, "protected_methods")))
     return NULL;
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return NULL;
   if (an_object_methods_all_arg(c, -1, argc, argv) != 1) return NULL;
@@ -5264,6 +5265,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
      alone, `URI::HTTP.build` returned an object into another class's nil
      slot (#4930). */
   if (found && !an_builtin_only) {
+    /* A boxed receiver's `new` goes first to emit_call_new_arms (a constructor
+       switch over SP_TAG_CLASS, or an SP_TAG_CLASS ? ctor : instance split when
+       repr_of(id) is boxed), which always yields sp_RbVal. Leaving the type at
+       an instance-`new` return (e.g. TY_STRING when Command#new and Wrapped.new
+       both return String) collides sp_RbVal with const char * and suppresses
+       the SP_TAG_CLASS instance split. */
+    if (is_new_name(name)) { *out = TY_POLY; return 1; }
     int ncc = 0;
     const PolyCand *ccs = comp_cmethod_candidates_at(c, id, name, &ncc);
     for (int ki = 0; ki < ncc; ki++) {
@@ -9138,7 +9146,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
         int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
-        if (oc_mi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
+        if (oc_mi >= 0 && rt == TY_IO && cplan_io_result(c, id, name).mixed) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -11365,7 +11373,8 @@ static int infer_enum_desugar_call(const NodeTable *nt, int id, const char *name
    instance. */
 int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int argc, const int *argv) {
   if (!name || (!sp_streq(name, "methods") && !sp_streq(name, "public_methods") &&
-                !sp_streq(name, "private_methods") && !sp_streq(name, "singleton_methods"))) return 0;
+                !sp_streq(name, "private_methods") && !sp_streq(name, "protected_methods") &&
+                !sp_streq(name, "singleton_methods"))) return 0;
   if (nt_ref(c->nt, id, "block") >= 0 || an_object_methods_all_arg(c, -1, argc, argv) < 0 ||
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
@@ -11406,7 +11415,7 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
                                 const int *argv) {
   if (recv >= 0 && ty_is_object(rt) &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "singleton_methods")) &&
+       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")) &&
       an_object_methods_all_arg(c, ty_object_class(rt), argc, argv) >= 0 &&
       an_object_methods_listable(c, id, ty_object_class(rt), name))
     return 1;
@@ -11418,7 +11427,7 @@ static int infer_methods_listed(Compiler *c, int id, int recv, TyKind rt, const 
   if (an_builtin_only && recv >= 0 && rt == TY_POLY && nt_kind(c->nt, recv) != NK_SelfNode &&
       nt_ref(c->nt, id, "block") < 0 && an_object_methods_all_arg(c, -1, argc, argv) >= 0 &&
       (sp_streq(name, "methods") || sp_streq(name, "public_methods") || sp_streq(name, "private_methods") ||
-       sp_streq(name, "singleton_methods")))
+       sp_streq(name, "protected_methods") || sp_streq(name, "singleton_methods")))
     return 1;
   return an_value_methods_class_at(c, id, recv, rt, name, argc, argv) != NULL;
 }
@@ -12139,14 +12148,15 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     int eci = rt == TY_IO ? io_reopen_class(c, id, name)
             : comp_core_class(c, rt == TY_RANGE || rkind ? CORE_RANGE : rt == TY_TIME ? CORE_TIME : CORE_CLASS);
     int emi = eci >= 0 ? call_target(c, id, eci, name, 0, NULL) : -1;
-    if (emi >= 0 && rt == TY_IO && io_reopen_ret_mixed(c, id, name)) return an_planned_call_ret(c, id, TY_POLY);
-    /* a kind no reopening serves gets the builtin's answer: boxed when the
-       two answer different types */
-    if (emi >= 0 && rt == TY_IO && io_reopen_leaves_builtin(c, id, name)) {
-      TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
-      TyKind bt = io_builtin_answer(c, id);
-      if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
-      return ur;
+    if (emi >= 0 && rt == TY_IO) {
+      CplanIOResult io = cplan_io_result(c, id, name);
+      if (io.mixed) return an_planned_call_ret(c, id, TY_POLY);
+      if (io.leaves_builtin) {
+        TyKind ur = an_user_call(c, id, emi, UC_REOPEN, eci);
+        TyKind bt = io_builtin_answer(c, id);
+        if (bt != TY_UNKNOWN && ur != TY_UNKNOWN && bt != ur) return TY_POLY;
+        return ur;
+      }
     }
     if (emi >= 0) return an_user_call(c, id, emi, UC_REOPEN, eci);
   }
@@ -13655,16 +13665,14 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
       TyKind at = v3 >= 0 ? infer_type(c, v3) : TY_UNKNOWN;
       TyKind rr = rmi2 >= 0 ? (TyKind)c->scopes[rmi2].ret : TY_UNKNOWN;
       if (rml.kind == ML_ATTR) {
-        char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
-        int iv = comp_ivar_index(&c->classes[cid2], ivn);
+        int iv = comp_attr_ivar_index(&c->classes[cid2], attr);
         if (iv >= 0) rr = ivar_value_ty(&c->classes[cid2], iv);
       }
       if (ty_is_unknown_or_void(rr)) return at;
       if (at == TY_UNKNOWN) return rr;
       return ty_unify(rr, at);
     }
-    char ivn2[300]; snprintf(ivn2, sizeof ivn2, "@%s", attr);
-    int ii2 = comp_ivar_index(&c->classes[cid2], ivn2);
+    int ii2 = comp_attr_ivar_index(&c->classes[cid2], attr);
     if (ii2 >= 0) return ivar_value_ty(&c->classes[cid2], ii2);
   }
   int v2 = nt_ref(nt, id, "value");
@@ -15830,12 +15838,6 @@ unsigned an_infer_tree_gen(void) { return g_infer_depth > 0 && infer_memo_usable
 
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
-  if (g_io_skip_reopen && id != g_io_skip_node) {
-    g_io_skip_reopen = 0;
-    TyKind t = infer_type(c, id);
-    g_io_skip_reopen = 1;
-    return t;
-  }
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
      asks what one call would be with this receiver pinned to one concrete
      kind (the face table in types.h). Only that receiver node, only for the

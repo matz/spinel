@@ -2504,7 +2504,7 @@ static const BuiltinOp bop_rows[] = {
      the poly helper, which reads the bytes after the conversions -- a to_int
      may append to the receiver and retire the payload */
   { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice($r, $i0, $i1)", BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOPF_MAY_NIL },
-  { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ sp_String *_t$t = $S; SP_GC_ROOT(_t$t); sp_int _t$u = $i0; sp_int _t$v = $i1; sp_str_byteslice(SP_STR_B(_t$t), _t$u, _t$v); })", 0, 0, BOPF_MAY_NIL },
+  { TY_STRING, "byteslice",       2,   2, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ sp_String *_t$t = $S; SP_GC_ROOT(_t$t); sp_int _t$u = $i0; sp_int _t$v = $i1; sp_str_byteslice(sp_strbuf_read(_t$t), _t$u, _t$v); })", 0, 0, BOPF_MAY_NIL },
   { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "({ sp_Range _t$t = sp_range_ix($e0); sp_str_byteslice_range($r, _t$t.first, _t$t.last, _t$t.excl, _t$t.nobeg, _t$t.noend); })", BOP_K(TY_RANGE) | BOP_K(TY_FLOAT_RANGE), 0, BOPF_MAY_NIL },
   { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice1($r, $i0)", BOP_K(TY_INT) | BOP_K(TY_FLOAT), 0, BOPF_MAY_NIL },
   { TY_STRING, "byteslice",       1,   1, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_str_byteslice_poly(sp_strface_box_h($S), $b0)", 0, 0, BOPF_MAY_NIL },
@@ -3016,7 +3016,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "pop",                   0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_TAKEN_NIL },
   { BOP_ANY_ARRAY, "shift",                 0, 127, BF_ANY,      BOPR_ELEM,     BOPE_NONE, NULL, 0, 0, BOPF_TAKEN_NIL },
   { BOP_ANY_ARRAY, "slice",                 2,   2, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $gsp_int _t$u = $i0; sp_int _t$v = $i1; sp_int _t$w = sp_$AArray_length(_t$t); (_t$v < 0 || _t$u > _t$w || _t$u < -_t$w) ? (sp_$AArray *)0 : sp_$AArray_slice(_t$t, _t$u, _t$v); })", 0, 0, BOPF_MAY_NIL | BOPF_KEEP_ELEMS },  /* nil for a negative length or a start outside [-len, len] */
-  { BOP_ANY_ARRAY, "slice!",                2,   2, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $h; sp_int _t$u = $k0; sp_int _t$v = $k1; sp_$AArray_slice_bang(_t$t, _t$u, sp_ary_slice_len_chk(_t$u, _t$v, _t$t ? _t$t->len : 0)); })", 0, 0, BOPF_MAY_NIL | BOPF_KEEP_ELEMS },  /* the removed subarray */
+  { BOP_ANY_ARRAY, "slice!",                2,   2, BF_ANY,      BOPR_SELF,     BOPE_TEMPLATE, "({ sp_$AArray *_t$t = $h; sp_int _t$u = $k0; sp_int _t$v = $k1; sp_$AArray_slice_bang(_t$t, _t$u, _t$t && _t$t->frozen ? _t$v : sp_ary_slice_len_chk(_t$u, _t$v, _t$t ? _t$t->len : 0)); })", 0, 0, BOPF_MAY_NIL | BOPF_KEEP_ELEMS },  /* the removed subarray */
   { BOP_ANY_ARRAY, "cycle",                 0, 127, BF_REQUIRED, TY_NIL,        BOPE_NONE },  /* the block form returns nil */
   { BOP_ANY_ARRAY, "minmax",                0, 127, BF_ANY,      BOPR_SELF,     BOPE_NONE, NULL, 0, 0, BOPF_ELEM_NIL },  /* [min, max], [nil, nil] when empty */
   { BOP_ANY_ARRAY, "join",                  0, 127, BF_ANY,      TY_STRING,     BOPE_NONE },

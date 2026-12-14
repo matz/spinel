@@ -36,6 +36,8 @@ cd "$ROOT" || exit 2
 # sp_user_write_hook), so its dispatch is one switch for every class, as emit_user_to_io_dispatch's is, and no call
 # names `write`; the widening of its parameters takes the same no-site answer, so the arm the switch emits finds the
 # slots it hands its boxed arguments to.
+# object_cmp_ops_dispatched: whether Object's reopening opens only the comparisons the binop table's Object arms
+# dispatch, a survey of the program's Object asked once per program with no call behind it.
 FUNCS="
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -102,6 +104,7 @@ src/analyze_pass.c:sg_override_ret
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze.c:oa_copy_name
+src/codegen.c:builtin_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_to_ary_entries
@@ -113,6 +116,7 @@ src/analyze_desugar.c:send_split_by_owner
 src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
 src/analyze_desugar.c:dsend_class_names
+src/codegen.c:object_cmp_ops_dispatched
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 bad=0

@@ -127,9 +127,6 @@ TyKind repr_as_ty(const Compiler *c, int node);
 /* Pure static representation of `node`, ignoring dynamic codegen overlay
    globals (instance_eval, class body, safe-nav/IO/poly-dispatch skips). */
 Repr repr_of_static(const Compiler *c, int node);
-/* True when no dynamic codegen overlay affects `node`, so repr_of(c, node)
-   agrees with repr_of_static(c, node). */
-int repr_cg_ctx_is_plain(int node);
 /* Whether an Integer or Float Array expression can hold a nil element at run
    time through any alias of it (NIE_MARKED or NIE_REACH). */
 int repr_elem_nil_reach(const Compiler *c, int node);

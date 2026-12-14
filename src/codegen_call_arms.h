@@ -149,8 +149,8 @@ void class_value_responds_runtime(int tv, Buf *b);
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs);
 extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
-int emit_io_pick(Compiler *c, int id, int tv, const char *name, int public_only, Buf *b);
-void emit_io_pick_public(Compiler *c, int id, const char *qm, const char *pick, Buf *b);
+void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
+void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b);
 void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the

@@ -1,0 +1,18 @@
+2
+50
+10
+2
+nil
+[:hash, [7]]
+[:hash, {3 => 4}]
+20
+100
+10
+nil
+[:array, [21, 31]]
+[:array, [30, 20]]
+[:array, 100]
+["A", "B", "C"]
+[:string, "bANana"]
+key not found: 77
+index 77 outside of array bounds: -2...2

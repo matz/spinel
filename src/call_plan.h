@@ -72,7 +72,8 @@ typedef enum {
   CRF_RECORD_NEW,  /* a record class's own `new` or `[]` called where its def may not have run (emit_new_call_arms, the bare new) */
   CRF_MAIN_CHAIN,  /* a bare call of a name a conditional or may-not-have-run mixin of main or Object defines (reject_main_chain) */
   CRF_DEFINER,     /* a define_method in a method body the plan answers as no version (reject_body_definers) */
-  CRF_POLY_SPLAT   /* a splat into a parameter list that cannot gather it, on a poly receiver (emit_poly_user_arms_n) */
+  CRF_POLY_SPLAT,  /* a splat into a parameter list that cannot gather it, on a poly receiver (emit_poly_user_arms_n) */
+  CRF_CALL_SHAPE   /* an unsupported builtin/reflection call shape decided from the call node and settled types */
 } CplanRefuseFrom;
 
 /* CallPlan.absent: the side a `method(:sym)` that finds no method names in
@@ -1021,6 +1022,9 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh);
    receiver and add members, and nothing here promises a set only grows. */
 enum { CPT_UNKNOWN = -1, CPT_MAX = 64 };
 int cplan_targets(Compiler *c, int id, int *out, int cap);
+/* 1 when the last cplan_targets answered CPT_UNKNOWN for a receiver not yet typed (not held: a later
+   ask may answer) */
+int cplan_targets_unsettled(void);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
    method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE
@@ -1496,6 +1500,19 @@ int cplan_cmethod_may_run_on(Compiler *c, const Scope *encl, int k);
 /* Object fallback behind a class-gated exception accessor, or -1. */
 int cplan_exc_object_method(Compiler *c, int call, const char *name);
 
+/* The runtime picks the nearest defining IO, File or socket class. Keep
+   non-public arms in the pick even for respond_to?. Caller frees arm. */
+typedef enum { IO_TARGETS, IO_RESPONDS, IO_TYPED_CALL, IO_BOXED_CALL } CplanIOUse;
+typedef struct { int cls, mi, vis; } CplanIOArm;
+typedef struct {
+  CplanIOArm *arm;
+  int n;
+  int direct, builtin, block;  /* typed call only */
+} CplanIOArms;
+CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use);
+typedef struct { int mixed, leaves_builtin; } CplanIOResult;
+CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
+
 /* Builtin exception reopenings in declaration order. For super omit its
    own class (skip), otherwise pass -1. The caller frees the returned
    arms, NULL when none. The runtime picks the nearest ancestor. */
@@ -1523,6 +1540,52 @@ CallPlan cplan_refuse(Compiler *c, int id);
 /* Does emit_call_object_arms resolve this extend / define_singleton_method
    call onto a compile-time singleton subclass (sg_activates / sg_resolved)? */
 int cplan_singleton_edit_resolved(Compiler *c, int id);
+
+/* Shared classifiers and reopen predicates used by both cplan_call_shape_why
+   (CP_REFUSE) and the matching emitters so plan and emission cannot drift. */
+typedef enum {
+  CHR_ENC_RUNTIME,
+  CHR_ENC_UTF8,
+  CHR_ENC_BINARY,
+  CHR_ENC_ASCII,
+  CHR_ENC_UNSUP
+} ChrEncKind;
+ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc);
+/* Hash#compare_by_identity target hash kind for `Hash.new(...).compare_by_identity`
+   when the call writes into a holder of another hash variant; sets *fresh_out = 1
+   and returns the holder's hash TyKind in that case, else sets *fresh_out = 0
+   and returns rt. */
+TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out);
+
+typedef enum {
+  RGU_MULTI = 0,       /* multi-operand loop over ops[0..nops-1] */
+  RGU_ARRAY_EXPR,      /* single Array/splatted runtime expr: sp_re_union_array(...) */
+  RGU_BOXED_ARG,       /* single non-splat boxed arg: sp_re_union_boxed(ua) */
+  RGU_LIT_PAT,         /* single regex literal operand: emit_regex_pat_to_buf(ops[0]) */
+  RGU_REGEX_EXPR,      /* single non-boxed runtime Regexp operand: emit_expr(ops[0]) */
+  RGU_BOXED_OP,        /* single boxed operand from unwrapped array/splat */
+  RGU_OTHER_OP         /* single non-String, non-splat operand: sp_re_union_one(boxed) */
+} RegexpUnionKind;
+
+typedef struct {
+  RegexpUnionKind kind;
+  const int *ops;
+  int nops;
+  int ua;              /* unwrapped runtime arg for RGU_ARRAY_EXPR / RGU_BOXED_ARG */
+  int splat;           /* 1 if RGU_ARRAY_EXPR came from a SplatNode */
+} CplanRegexpUnion;
+
+CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv);
+
+/* Reopened-builtin dispatch decisions (Layer 1 -> Layer 2): whether a call
+   takes a program reopening of a primitive / Array / Hash ahead of builtin arms. */
+int reopen_override_block_ok(Compiler *c, int id);
+int reopen_primitive_mi(Compiler *c, int id, int *ci);
+int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out);
+/* Empty `{}`/`[]` literal call taken by an Array/Hash reopening whose return
+   representation fits the call slot and is public; returns method index or -1
+   and writes the literal's boxed TyKind to *lt_out when non-NULL. */
+int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyKind *lt_out);
 
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
@@ -1633,11 +1696,14 @@ typedef enum {
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
   PA_BUILTIN,     /* a builtin value's arm (key PA_KEY_BUILTIN + its PolyFamily) */
-  PA_TRIAL        /* an arm only an emission can decide: the call re-entered as the
+  PA_TRIAL,       /* an arm only an emission can decide: the call re-entered as the
                      builtin it is, kept unless it raises (key PA_KEY_TRIAL + its
                      PolyTrial); the plan offers it, codegen observes the outcome
                      in conv (1 kept, 0 dropped; the generic default's tail: what
                      answered) */
+  PA_NO_SEND      /* a call a literal send or public_send was rewritten to, on a
+                     blank slate without the send: NoMethodError for the send
+                     (mi stays the method the call names) */
 } PolyArmKind;
 
 /* the trial arms */
@@ -1817,6 +1883,11 @@ int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc,
    value's class methods. inst 0 asks the class-method arms alone. */
 int cplan_cand_arm(Compiler *c, int id, const char *name, int mi, int inst);
 PolyPlan cplan_poly_block(Compiler *c, int id);
+/* Does blank-slate class k lack `name` where call id calls it, so the call
+   raises NoMethodError on one of its objects: no Kernel, no method or reader
+   of its own, and no method_missing (*mm, when given, is set where one
+   answers instead)? */
+int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *mm);
 /* A boxed receiver's `each { }` that the run-time dispatch serves because a
    class of the program takes a block for `each`: one arm, PB_ENUM_INLINE,
    when the call splits on the receiver's kind, the builtin kinds walking

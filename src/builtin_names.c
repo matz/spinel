@@ -105,8 +105,7 @@ static const BuiltinClass *builtin_class_by_id(int id);
    are what it lists (ML_INSTANCE: BN_INSTANCE_METHOD_LIST), whether it is the object form the plan also walks for
    singleton-bearing receivers (ML_OBJECT) or the singleton list itself (ML_SINGLETON), and the visibilities it
    shows (method_list_vis_mask, method_defined_vis_mask). The traits, the masks and the name lists the call plan
-   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.
-   protected_methods has no mask yet */
+   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.  */
 enum { ML_CHAIN = 1, ML_INSTANCE = 2, ML_OBJECT = 4, ML_SINGLETON = 8 };
 static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "instance_methods",           ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
@@ -116,7 +115,7 @@ static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "methods",                    ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
   { "public_methods",             ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC },
   { "private_methods",            ML_OBJECT,              1 << SP_VIS_PRIVATE },
-  { "protected_methods",          ML_OBJECT,              0 },
+  { "protected_methods",          ML_OBJECT,              1 << SP_VIS_PROTECTED },
   { "singleton_methods",          ML_SINGLETON,           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
 };
 #define MLIST_N ((int)(sizeof mlist_tbl / sizeof mlist_tbl[0]))
@@ -2823,7 +2822,7 @@ int method_list_vis_mask(const char *n) {
     if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
   return 0;
 }
-/* Any method list of the rows, whatever visibilities it shows (protected_methods, which has no mask yet, too) */
+/* Any method list of the rows, whatever visibilities it shows */
 int is_method_list(const char *n) {
   for (int i = 0; n && i < MLIST_N; i++)
     if (sp_streq(n, mlist_tbl[i].name)) return 1;
@@ -4761,6 +4760,12 @@ static const LowerRow lower_rows[] = {
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
+  /* (str.each_char.each_with_index { } and each_line's are lowered as
+     with_index { } (enum_chain_node), which takes the walk's helper) */
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_byte", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_bytes_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_codepoint", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
@@ -4818,6 +4823,11 @@ static const LowerRow lower_rows[] = {
     "__strw_chars_wi_find_index", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "with_index", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 1, LR_NO_BLOCK | LR_HAS_RECV | LR_PLAIN_ARGS,
     "__strw_chars_wi_take_while", "builtins/enumerator" },
+  /* str.each_char.A(..).m, A each_with_index, with_index, each_slice or
+     each_cons and m an early answer: each_char's block form walked through
+     the adapter, the walk left at the answer (desugar_str_chain_call) */
+  { LR_STR_CHAIN, "each_char", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
+    "__strw_chain_walk", "builtins/enumerator" },
   /* Enumerable's other names for a definition builtins/enumerable.rb has */
   { LR_ENUM_NAME, "collect_concat", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "flat_map", "builtins/enumerable" },
   { LR_ENUM_NAME, "detect", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "find", "builtins/enumerable" },

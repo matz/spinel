@@ -713,6 +713,13 @@ sp_RbVal sp_poly_puts_operand(sp_RbVal v) { return sp_poly_ary_operand(v); }
 
 void sp_poly_puts(sp_RbVal v)
 {
+  /* the program's reopened #to_s of a builtin; puts of an Array prints its elements */
+  if (sp_builtin_display_fn && !(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
+    if (found && us) { sp_puts_line(us); return; }
+  }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
     case SP_TAG_FLT: sp_puts_line(sp_float_to_s(v.v.f)); break;
@@ -832,6 +839,12 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
 
 static const char *sp_poly_to_s_impl(sp_RbVal v, size_t *length)
 {
+  if (sp_builtin_display_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
+    if (found && us) return sp_display_counted_bytes(us, length);
+  }
   switch (v.tag) {
     case SP_TAG_INT: return sp_int_to_s(v.v.i);
     case SP_TAG_FLT: return sp_float_to_s(v.v.f);
@@ -1227,6 +1240,12 @@ const char *sp_pp_inspect(sp_RbVal v) {
 }
 const char *sp_poly_inspect(sp_RbVal v)
 {
+  if (sp_builtin_display_fn) {
+    int found = 0;
+    SP_GC_ROOT_RBVAL(v);
+    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 1, &found));
+    if (found && us) return us;
+  }
   /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
   if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {
     const char *r = sp_str_user_inspect_fn(v);
@@ -2359,17 +2378,37 @@ void sp_poly_hash_merge_into(sp_RbVal dst, sp_RbVal src)
   }
 }
 
+/* A Data's keyword key: a Symbol, a String, or an object whose to_str returns the name (rb_check_id) */
+static const char *sp_kw_key_name_data(sp_RbVal k) {
+  const char *n = sp_kw_key_name(k);
+  return n ? n : sp_poly_check_str(k);
+}
+
 sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsigned char *lit, int is_data)
 {
   SP_GC_ROOT_RBVAL(h);
   char buf[1024]; size_t len = 0; int cnt = 0;
   buf[0] = 0;
   sp_int nk = sp_poly_length(h);
+  /* a Data key that is an object converts through its to_str once: the names it returned, one per key (nil for a
+     Symbol or String key), serve the loops below, and the hash returned names the members by Symbol so the reads
+     of sp_kw_member_val convert nothing */
+  sp_PolyArray *conv = NULL;
+  SP_GC_ROOT(conv);
+  int nconv = 0;
   if (is_data) {
+    conv = sp_PolyArray_new();
     for (sp_int j = 0; j < nk; j++) {
       sp_RbVal k, v;
       sp_poly_hash_pair(h, j, &k, &v);
-      sp_poly_to_name(k);
+      sp_RbVal nm = sp_box_nil();
+      if (!sp_kw_key_name(k)) {
+        const char *cn = sp_poly_check_str(k);
+        if (!cn) sp_poly_to_name(k);
+        nm = sp_box_str_new(cn);
+        nconv++;
+      }
+      sp_PolyArray_push(conv, nm);
     }
     for (int i = 0; i < n; i++) {
       if (lit && lit[i]) continue;
@@ -2377,7 +2416,8 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
       for (sp_int j = 0; j < nk && !f; j++) {
         sp_RbVal k, v;
         sp_poly_hash_pair(h, j, &k, &v);
-        f = sp_kw_key_names(sp_kw_key_name(k), mem[i]);
+        sp_RbVal nm = sp_PolyArray_get(conv, j);
+        f = sp_kw_key_names(nm.tag == SP_TAG_NIL ? sp_kw_key_name(k) : sp_rbval_string_bytes(nm), mem[i]);
       }
       if (f) continue;
       if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", cnt ? ", " : "", mem[i]);
@@ -2387,6 +2427,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
   }
   sp_PolyPolyHash *named = NULL;
   SP_GC_ROOT(named);
+  if (nconv) named = sp_PolyPolyHash_new();
   for (sp_int j = 0; j < nk && !is_data && !named; j++) {
     sp_RbVal k, v;
     sp_poly_hash_pair(h, j, &k, &v);
@@ -2395,7 +2436,10 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
   for (sp_int j = 0; j < nk; j++) {
     sp_RbVal k, v;
     sp_poly_hash_pair(h, j, &k, &v);
-    const char *kn = sp_kw_key_name(k);
+    const char *kn;
+    sp_RbVal nm_conv = is_data ? sp_PolyArray_get(conv, j) : sp_box_nil();
+    if (is_data) kn = nm_conv.tag == SP_TAG_NIL ? sp_kw_key_name(k) : sp_rbval_string_bytes(nm_conv);
+    else kn = sp_kw_key_name(k);
     int at = -1;
     sp_int idx = 0;
     for (int i = 0; kn && i < n && at < 0; i++) if (sp_kw_key_names(kn, mem[i])) at = i;
@@ -2405,7 +2449,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
       continue;
     }
     if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s%s", cnt ? ", " : "",
-                                                  is_data ? sp_poly_inspect(k) : kn ? kn : sp_int_to_s(idx));
+                                                  is_data ? sp_poly_inspect(nm_conv.tag == SP_TAG_NIL ? k : nm_conv) : kn ? kn : sp_int_to_s(idx));
     cnt++;
   }
   /* a Struct's own wording names its keys bare and always plural
@@ -16838,7 +16882,7 @@ sp_RbVal sp_kw_member_val(sp_RbVal h, const char *name) {
   for (sp_int j = 0; j < nk; j++) {
     sp_RbVal k, v;
     sp_poly_hash_pair(h, j, &k, &v);
-    if (sp_kw_key_names(sp_kw_key_name(k), name)) r = v;
+    if (sp_kw_key_names(sp_kw_key_name_data(k), name)) r = v;
   }
   return r;
 }
@@ -19643,6 +19687,18 @@ sp_RbVal sp_Object_ivar_set(sp_Object *o, sp_sym k, sp_RbVal v){
   if(!o->ivars){ sp_SymPolyHash *t=sp_SymPolyHash_new(); sp_gc_wb((void*)o); o->ivars=t; }
   sp_SymPolyHash_set(o->ivars,k,v);
   return v;
+}
+/* Object.new instance's remove_instance_variable: the value removed, FrozenError
+   on a frozen object, NameError for a name it has not set */
+sp_RbVal sp_Object_ivar_remove(sp_Object *o, sp_sym k){
+  SP_GC_ROOT(o);
+  if(o&&sp_gc_is_frozen(o)) sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OBJECT),(&("\xff" "can't modify frozen Object")[1]));
+  if(!o||!o->ivars||!sp_SymPolyHash_has_key(o->ivars,k)){
+    sp_exc_stage_recv(sp_box_obj(o,SP_BUILTIN_OBJECT));   /* NameError#receiver = the object */
+    sp_exc_stage_name(sp_sym_to_s(k));   /* and #name, whole: the message holds it to 127 bytes */
+    sp_raise_cls("NameError", sp_sprintf("instance variable %s not defined", sp_sym_to_s(k)));
+  }
+  return sp_SymPolyHash_delete_value(o->ivars,k);
 }
 sp_PolyArray *sp_Object_ivars(sp_Object *o){
   SP_GC_ROOT(o);

@@ -198,6 +198,7 @@ Compiler *comp_new(const NodeTable *nt) {
   if (!c) return NULL;
   c->nt = nt;
   if (g_method_table_check) c->mtab = mtab_new();
+  c->io_builtin_node = -1;
   c->toplevel_class = -1;
   ty_ref_set(c, &c->argv_type, TY_STR_ARRAY);
   c->node_class_gen = 1;
@@ -1569,7 +1570,13 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
       /* `[*src]` holds src's elements */
       int src = nt_ref(nt, el[k], "expression");
       if (src < 0) continue;
-      TyKind et = ty_array_elem(comp_ntype(c, src));
+      TyKind st = comp_ntype(c, src);
+      if (!ty_is_array(st)) {
+        /* a value other than an Array is held itself (nil, none) */
+        r = vo_walk_node(w, src, depth + 1);
+        continue;
+      }
+      TyKind et = ty_array_elem(st);
       r = (et != TY_INT && et != TY_NIL && et != TY_POLY && et != TY_UNKNOWN) ||
           array_src_holds_non_int(w, c, src, depth + 1);
     }
@@ -1600,6 +1607,24 @@ static int array_src_holds_non_int(VoWalk *w, Compiler *c, int recv, int depth) 
   return 0;
 }
 
+/* Does a `next` the block body `n` owns answer a non-Integer? A `next` in
+   a nested block, method or loop answers that one instead. */
+static int block_next_non_int(VoWalk *w, const NodeTable *nt, int n, int depth) {
+  if (n < 0 || depth > 200) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_callable_kind(k) || nt_is_while_or_until_kind(k) || k == NK_ForNode) return 0;
+  if (k == NK_NextNode) {
+    int an; const int *av = nt_call_args(nt, n, &an);
+    if (an == 0) return 0;  /* nil */
+    if (an > 1 || nt_kind(nt, av[0]) == NK_SplatNode) return 1;  /* an Array */
+    return vo_walk_node(w, av[0], depth + 1);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (block_next_non_int(w, nt, ch, depth + 1)) return 1;
+  return 0;
+}
+
 static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -1619,7 +1644,8 @@ static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
       if (na >= 2 && vo_walk_node(w, args[1], depth + 1)) return VO_STOP_1;
       int blk = nt_ref(nt, node, "block");
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
-      if (body >= 0 && vo_walk_node(w, body, depth + 1)) return VO_STOP_1;
+      if (body >= 0 && (vo_walk_node(w, body, depth + 1) ||
+                        block_next_non_int(w, nt, body, depth + 1))) return VO_STOP_1;
     }
     return VO_STOP_0;
   }

@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_CALL_NIL_TESTED = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_DISPATCH_TEMPS = -22 };
@@ -124,7 +124,7 @@ static int view_bind_v(int node, int oint, const char *fmt, va_list ap) {
     char *end = NULL;
     long tn = strtol(g_argov_text[slot] + 2, &end, 10);
     if (end && *end == '\0' && one_face_is((int)tn, node))
-      n = snprintf(g_argov_text[slot], sizeof g_argov_text[0], "SP_STR_B(_t%ld)", tn);
+      n = snprintf(g_argov_text[slot], sizeof g_argov_text[0], "sp_strbuf_read(_t%ld)", tn);
   }
   if (n < 0 || (size_t)n >= sizeof g_argov_text[0]) {
     fprintf(stderr, "spinel: internal error: a bound node's text is %d bytes, over the %d a slot holds (ARGOV_TEXT_LEN): %.40s...\n",
@@ -492,6 +492,17 @@ const void *view_conversion(Compiler *c, int *node) {
   return NULL;
 }
 
+/* The fallback is a view of one call. A nested arm or a refused probe
+   must restore the enclosing fallback along with its type and bindings. */
+int io_builtin_view_open(Compiler *c, int node) {
+  int mark = view_mark();
+  int tok = view_open_mark(VK_IO_BUILTIN, node, c->io_builtin_node, NULL);
+  view_stack[tok].c = c;
+  c->io_builtin_node = node;
+  view_nodes++;
+  return mark;
+}
+
 int view_push_target(Compiler *c, int node, const char *name) {
   int tok = view_open_mark(VK_TARGET, node, 0, name);
   view_stack[tok].c = c;
@@ -734,7 +745,9 @@ static void view_close(int tok) {
     if (g_argov_node[view_stack[tok].id] == BIND_PARKED(view_stack[tok].saved)) g_argov_node[view_stack[tok].id] = view_stack[tok].saved;
     return;
   }
-  if (view_stack[tok].kind == VK_BINDING) {
+  if (view_stack[tok].kind == VK_IO_BUILTIN) {
+    view_stack[tok].c->io_builtin_node = view_stack[tok].saved;
+  } else if (view_stack[tok].kind == VK_BINDING) {
     BindingView *v = (BindingView *)view_stack[tok].pre;
     binding_view_restore(view_stack[tok].c, v);
     free(v);

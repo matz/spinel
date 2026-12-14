@@ -957,15 +957,42 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int tr = ++g_tmp, ta = ++g_tmp;
       int boxed = repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
-      /* (one representation: an operand of either face is held as it is and compared through its bytes) */
-      buf_printf(b, "({ __auto_type _t%d = (", tr); emit_coerce(c, recv, TY_STRING, CO_HOLD, "a comparison operand", b);
+      /* (hold receiver as sp_String * while evaluating the argument so an
+         argument that grows it in place is reflected when bytes are read) */
+      TyKind rvk = store_value_kind(c, recv);
+      int hold_h = nt_kind(nt, recv) != NK_StringNode && (rvk == TY_STRING || rvk == TY_POLY);
+      buf_printf(b, "({ %s _t%d = (", hold_h ? "sp_String *" : "const char *", tr);
+      emit_coerce_h(c, recv, TY_STRING, hold_h, CO_HOLD, "a comparison operand", b);
       buf_puts(b, "); ");
       if (operand_may_allocate(c, argv[0])) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
-      buf_printf(b, "__auto_type _t%d = (", ta);
+      buf_printf(b, "const char *_t%d = (", ta);
       emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a comparison operand", b);
       buf_printf(b, "); !_t%d || !_t%d ? ((const void *)_t%d == (const void *)_t%d ? sp_oint_of(0) : sp_oint_nil())"
-                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(SP_STR_B(_t%d), SP_STR_B(_t%d))); })", tr, ta, tr, ta, tr, ta);
+                    " : sp_oint_of((sp_int)sp_str_cmp_bytes(%s_t%d%s, _t%d)); })",
+                 tr, ta, tr, ta, hold_h ? "sp_strbuf_read(" : "", tr, hold_h ? ")" : "", ta);
       if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* a boxed receiver against an object of the program's: a String there
+       compares by String#<=>'s inverse rule (sp_str_cmp_obj, as the typed
+       String arm below), anything else by the boxed <=> */
+    if ((lrt == TY_POLY || ty_is_untyped(lrt)) && repr_of(c, recv).kind == RK_BOXED &&
+        ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      /* (a builtin class's <=> the program reopens answers first, as below) */
+      if (lrt == TY_POLY && emit_cmp_reopen_arm(c, id, recv, argv, b)) return 1;
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      /* (a boxed answer keeps a program <=>'s own value, a Bignum, a Float
+         or a Rational: sp_poly_spaceship_v) */
+      if (boxed)
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_box_oint(sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d)) : sp_poly_spaceship_v(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+      else {
+        oint_unwrap_open(c, id, TY_INT, b);
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d) : sp_poly_spaceship(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+        oint_unwrap_close(c, id, b);
+      }
       return 1;
     }
     /* nil <=> nil is 0; nil <=> anything-else is nil (#2383) */
@@ -1075,6 +1102,30 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       else
         buf_printf(b, "sp_oint_of((_t%d > _t%d) - (_t%d < _t%d)); })", ta, tb, ta, tb);
       oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* an Integer or Float against an object of the program's: Integer's own
+       <=> (a program's Object#<=> is not its), which asks the operand's
+       #coerce and answers nil without one, as the boxed comparison does */
+    if ((lrt == TY_INT || lrt == TY_FLOAT || lrt == TY_BIGINT) && ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
+      buf_printf(b, "sp_poly_spaceship(_t%d, _t%d)", ta, tb);
+      if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* Array#<=> against an object of the program's that has no #to_ary: nil
+       (rb_check_array_type), with the operands run */
+    if (ty_is_array(lrt) && ty_is_object(lat) && latr.kind != RK_VOBJ &&
+        !call_answers(c, -1, ty_object_class(lat), "to_ary", 0, NULL) &&
+        cplan_core_method(c, id, CORE_OBJECT, "to_ary") < 0) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (!boxed) oint_unwrap_open(c, id, TY_INT, b);
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, boxed ? "), sp_box_nil())" : "), sp_oint_nil())");
+      if (!boxed) oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Symbol#<=> is defined only between Symbols; a String (or any other
@@ -1554,6 +1605,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         free(selfb.p);
         return 1;
       }
+    }
+    /* Comparable on a class whose `<=>` is the one Object answers (its own
+       default, or one the program writes on Object): the boxed comparison
+       asks it at run time, and its nil raises the Comparable ArgumentError */
+    if (ty_is_object(rt) && !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+        class_is_comparable(c, ty_object_class(rt))) {
+      int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+      buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) %s 0)", ta, tb2, name);
+      return 1;
     }
     /* an object whose class has no such method and no Comparable to supply
        it (a `<=>` alone gives none): CRuby's NoMethodError, raised once the

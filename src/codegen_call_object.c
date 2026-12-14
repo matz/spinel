@@ -353,7 +353,10 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         unsupported_feature(c, id, "Comparable operator on an object whose #<=> returns a non-Integer (protocol requires Integer or nil)");
       /* a String subclass's bounds are the String's own representation, not the class's:
          the boxed comparison reaches its <=> with each argument converted */
-      if (mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str)) {
+      /* (a Comparable class with no `<=>` of its own asks Object's, its
+         default or one the program writes on Object, at run time as well) */
+      int obj_cmp_b = mi_b < 0 && !between_undef && !between_sub && class_is_comparable(c, cid_b);
+      if ((mi_b >= 0 && (user_cmp_needs_check(c, id, recv, cid_b) || c->classes[cid_b].ary_str)) || obj_cmp_b) {
         /* nil-capable `<=>`: checked comparisons (incomparable raises) */
         int ts = hoist_boxed_rooted(c, recv);
         int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
@@ -1624,6 +1627,30 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, "_t%d; })", d);
       return 1;
     }
+    /* clone of a native-bound object: the copy its binding makes, frozen as
+       the receiver is or as `freeze:` says, as CRuby's clone */
+    if (dkw_ok && fdm == FDM_CLONE && ty_is_object(drt) && drr.kind != RK_VOBJ &&
+        c->classes[ty_object_class(drt)].is_native_class && c->classes[ty_object_class(drt)].nsub_root <= 0) {
+      int ncid = ty_object_class(drt);
+      int nm = comp_native_method_find(c, ncid, name, 0, 0);
+      if (nm >= 0 && sp_streq(c->native_methods[nm].ret, "self")) {
+        int to = ++g_tmp, td = ++g_tmp;
+        buf_puts(b, "({ "); emit_ctype(c, drt, b); buf_printf(b, " _t%d = ", to);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
+        /* (nil's clone is nil, and clone(freeze: false) of it CRuby's ArgumentError) */
+        int nil_arm = drr.may_nil && !view_nil_tested(c, recv);
+        if (nil_arm && freeze_mode == 0)
+          buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
+        emit_ctype(c, drt, b);
+        if (nil_arm) buf_printf(b, " _t%d = _t%d ? %s(_t%d) : NULL; ", td, to, c->native_methods[nm].csym, to);
+        else buf_printf(b, " _t%d = %s(_t%d); ", td, c->native_methods[nm].csym, to);
+        if (freeze_mode == 1) buf_printf(b, "sp_gc_freeze(_t%d); ", td);
+        else if (freeze_mode < 0) buf_printf(b, "if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d); ", to, td);
+        buf_printf(b, "_t%d; })", td);
+        return 1;
+      }
+    }
     if (dkw_ok && ty_is_object(drt) && drr.kind != RK_VOBJ) {
       int cid = ty_object_class(drt);
       /* native-bound classes have no generated pool/struct copy; their dup
@@ -1915,10 +1942,8 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         return 1;
       }
       buf_printf(b, "%s(", fdm == FDM_CLONE ? "sp_str_clone_val" : "sp_str_dup");
-      /* (one-String mode: a receiver of either face, `(v || TEXT).dup`) */
-      buf_puts(b, "SP_STR_B(");
       emit_expr(c, recv, b);
-      buf_puts(b, "))");
+      buf_puts(b, ")");
       return 1;
     }
   }
@@ -2510,10 +2535,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           /* an Integer / Float answer is the `&.`'s oint: the inner call's own
              form, or its plain value wrapped (the re-entry sees which) */
           if (oint_kind(ret2)) emit_oint_expr(c, id, ret2, &vb);
-          else if (ret2_h && !sn_box) {
-            if (native_handle_wanted(c, id)) emit_expr(c, id, &vb);
-            else emit_strbuf_handle_of(c, id, &vb);
-          }
+          else if (ret2_h && !sn_box) emit_strbuf_handle_of(c, id, &vb);
           else emit_expr(c, id, &vb);
           if (vw >= 0) view_pop(c, vw);
           g_sn_skip = sv_skip;
@@ -3399,8 +3421,11 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (have && ((ivar_set_kind(c, dcid, ivn) & 1) || poly_ivar_unset_marked(c, dcid, div))) {
       int tro = ++g_tmp;
       char ex[160], tb[256];
-      snprintf(ex, sizeof ex, "_t%d->iv_%s", tro, iv_c(ivn + 1));
-      buf_printf(b, "({ sp_%s *_t%d = ", c->classes[dcid].c_name, tro); emit_expr(c, recv, b);
+      /* (a value-type object is held by value, but its initialize takes self as a pointer) */
+      int vo = comp_ty_value_obj(c, rt);
+      if (vo && nt_kind(nt, recv) == NK_SelfNode && repr_scope_abi(c, comp_scope_of(c, id)->idx).self_kind != SA_SELF_VOBJ) vo = 0;
+      snprintf(ex, sizeof ex, vo ? "_t%d.iv_%s" : "_t%d->iv_%s", tro, iv_c(ivn + 1));
+      buf_printf(b, "({ sp_%s %s_t%d = ", c->classes[dcid].c_name, vo ? "" : "*", tro); emit_expr(c, recv, b);
       buf_printf(b, "; (sp_bool)%s; })", ivar_set_test(c, dcid, ivn, ex, tb, sizeof tb));
       return 1;
     }
@@ -3761,6 +3786,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
   const NodeTable *nt = c->nt;
   uint8_t op = OBJ_NAME_OP(ivc_ops, name);
   if (!op) return 0;
+  refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
   if ((op == IVC_GET || op == IVC_SET) &&
       argc >= 1 && nt_type(nt, argv[0]) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
@@ -3768,11 +3794,6 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     const char *sym = a0k == NK_SymbolNode
                         ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content");
     int is_set = (op == IVC_SET);
-    /* Arity is statically known: get takes just the name, set the name and a
-       value. A wrong count is a clear diagnostic rather than falling through to
-       the misleading by-value-receiver message below. */
-    if (is_set && argc != 2) { unsupported(c, id, "instance_variable_set takes exactly 2 arguments"); return 1; }
-    if (!is_set && argc != 1) { unsupported(c, id, "instance_variable_get takes exactly 1 argument"); return 1; }
     int is_val = repr_of(c, recv).kind == RK_VOBJ;
     NodeKind rk = nt_kind(nt, recv);
     /* (a value object's self where the method takes it by pointer, as its initialize does: the field access a
@@ -3785,7 +3806,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     if (!ivar_name_ok(sym)) {
       buf_puts(b, "(");
       if (recv >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
-      if (is_set) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
+      if (is_set && argc >= 2) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
       emit_ivar_name_error(c, b, sym, argv[0]);
       /* (a set keeps its value's type: `@1` reads as a slot to the analysis) */
       buf_printf(b, ", %s)", ivar_raise_tail(c, id));
@@ -3798,13 +3819,6 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     for (int i = c->classes[cid].is_struct ? c->classes[cid].nmembers : 0; i < c->classes[cid].nivars; i++)
       if (comp_ivar_on(&c->classes[cid], i, IVS_INST) && sp_streq(c->classes[cid].ivars[i], sym)) { mi = i; break; }
     if (mi >= 0) {
-      /* A value object is passed by value, so a field write only sticks when
-         the receiver is an lvalue (a local / ivar / self); a pointer object
-         can be mutated through any reference. */
-      if (is_set && is_val && !recv_lvalue) {
-        unsupported(c, id, "instance_variable_set on a by-value object requires an lvalue receiver");
-        return 1;
-      }
       TyKind mt = c->classes[cid].ivar_types[mi];
       int mt_h = repr_ivar_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
@@ -3949,8 +3963,9 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         buf_puts(b, "; })");
         return 1;
       }
-      unsupported(c, id, "instance_variable_set to an ivar absent from the fixed object layout");
-      return 1;
+      /* refused above by CRF_CALL_SHAPE; never silently degrade to NoMethodError */
+      fprintf(stderr, "spinel: internal error: CRF_CALL_SHAPE missed ivar refusal at node %d\n", id);
+      abort();
     }
     /* unless a computed write may have put the name in the object's table (#8219) */
     if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
@@ -3979,13 +3994,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         return emit_object_ivar_defined_computed(c, recv, cid, argv[0], b);
       break;
     case IVC_SET:
-      if (argc == 2) {
-        if (repr_of(c, recv).kind == RK_VOBJ) {
-          unsupported(c, id, "instance_variable_set with a computed name on a by-value object");
-          return 1;
-        }
-        return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);
-      }
+      if (argc == 2) return emit_object_ivar_set_computed(c, id, recv, cid, argv[0], argv[1], b);
       break;
     }
   }

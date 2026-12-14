@@ -2921,6 +2921,23 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* A send by a computed name, a Method capture, or its fused call.
+   Only an ordinary send can fall back to the runtime dispatch table
+   or to the synthesized method_missing arm. */
+typedef enum { CP_SEND_NORMAL, CP_SEND_CAPTURE, CP_SEND_CAPTURE_CALL } CplanSendKind;
+typedef enum { CP_SEND_NO_TABLE, CP_SEND_TABLE, CP_SEND_TABLE_WITH_MM } CplanSendTable;
+typedef struct {
+  CplanSendKind kind;
+  int table;
+  int arm, name_arg, guard, mi;  /* missing arm, symbol operand, guard and shareable method, or -1 */
+} CplanSendFallback;
+typedef struct { int skip, predicate; const char *cls; } CplanSendRoute;
+CplanSendKind cplan_send_kind(Compiler *c, int id);
+/* block is the operand after resolving forwarding. A literal that
+   arrives through &block still belongs to the inlining site. */
+CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, int block, CplanSendTable table);
+CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm);
+
 /* A send by a run-time name has one answer per class and side, without
    a call site. A null row asks only whether a class outside the table
    could answer, including a guarded method or an attribute. */

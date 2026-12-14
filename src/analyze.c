@@ -11805,6 +11805,25 @@ static void bni_rename_params(NodeTable *nt, const Scope *ms, int d, int upto, c
     }
   free(di);
 }
+/* The locals a placed default d of method ms makes itself (none of its parameters, which ct_default_placeable lets
+   through only where the default writes them), renamed to locals of the call's own scope sc, one set per default (k),
+   so the copy does not write a local of the caller's. */
+static void bni_rename_own_locals(Compiler *c, NodeTable *nt, Scope *sc, const Scope *ms, int id, int d, int k) {
+  int nd = 0, *di = nt_subtree_ids(nt, &d, 1, &nd);
+  for (int q = 0; q < nd; q++) {
+    NodeKind dk = nt_kind(nt, di[q]);
+    if (dk != NK_LocalVariableWriteNode && dk != NK_LocalVariableReadNode) continue;
+    const char *nm = nt_str(nt, di[q], "name");
+    int param = !nm;
+    for (int j = 0; nm && j < ms->nparams && !param; j++) param = ms->pnames[j] && sp_streq(nm, ms->pnames[j]);
+    if (param || strncmp(nm, "__bn", 4) == 0) continue;
+    char tn[256];
+    snprintf(tn, sizeof tn, "__bnl%s_%d_%s", comp_node_tag(c, id), k, nm);
+    if (sc) scope_local_intern(sc, tn);
+    nt_node_set_str(nt, di[q], "name", tn);
+  }
+  free(di);
+}
 static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 /* The defaults a builtin `new`'s forwards leave unfilled (cplan_builtin_new_fills) placed on call id after its positional
    arguments, as CRuby runs them once the call has built its argument list: each a clone of the default. Where a forward
@@ -11849,6 +11868,7 @@ static int bni_place_defaults(Compiler *c, int id, const NewFills *fl, int **pre
     int d = nt_clone_subtree(nt, ms->pdefault[fl->pi[f]]);
     /* (ct_default_placeable lets no other local through) */
     bni_rename_params(nt, ms, d, fl->pi[f], out, npos);
+    bni_rename_own_locals(c, nt, sc, ms, id, d, f);
     out[npos] = hold || empty ? sd_hold(c, nt, sc, id, "bnd", npos, d, pre, &np) : d;
   }
   if (fl->nk) {   /* (the keywords a bare `super` passes that the call does not, after the defaults, ahead of the call's `**`) */
@@ -11863,6 +11883,7 @@ static int bni_place_defaults(Compiler *c, int id, const NewFills *fl, int **pre
       const Scope *ms = &c->scopes[fl->kmi[f]];
       int d = nt_clone_subtree(nt, nt_ref(nt, fl->kp[f], "value")), key = nt_new_node(nt, "SymbolNode");
       bni_rename_params(nt, ms, d, ms->nparams, out, npos);
+      bni_rename_own_locals(c, nt, sc, ms, id, d, fl->n + f);
       nt_node_set_str(nt, key, "value", nt_str(nt, fl->kp[f], "name"));
       el[m] = nt_new_node(nt, "AssocNode");
       nt_node_set_ref(nt, el[m], "key", key);

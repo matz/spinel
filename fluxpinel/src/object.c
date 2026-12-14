@@ -35,6 +35,7 @@ static FxMethod *fx_method_new(FxMethodKind kind, sp_sym name, const pm_def_node
                                    sp_sym ivar, FxClass *owner) {
   FxMethod *m = calloc(1, sizeof *m);
   *m = (FxMethod){ .name = name, .kind = kind, .def = def, .ivar = ivar, .owner = owner };
+  if (kind == FX_M_DEF || kind == FX_M_PROC) m->r2k = calloc(1, 1);
   return m;
 }
 
@@ -2645,6 +2646,23 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   return 1;
 }
 
+/* Whether a method has a rest parameter, and no keyword, keyword rest or
+   post parameter: a def, or a define_method body. */
+static int fx_r2k_eligible(const FxMethod *m) {
+  const pm_parameters_node_t *ps = NULL;
+  if (m->kind == FX_M_DEF && m->def) ps = m->def->parameters;
+  else if (m->kind == FX_M_PROC && m->proc) {
+    const pm_node_t *bp = NULL, *body;
+    const pm_constant_id_list_t *locals;
+    const FxBlock *b = &((FxProc *)m->proc)->b;
+    if (!b->node) return 0;
+    fx_block_parts(b->node, &locals, &bp, &body);
+    if (bp && PM_NODE_TYPE_P(bp, PM_BLOCK_PARAMETERS_NODE)) ps = ((const pm_block_parameters_node_t *)bp)->parameters;
+  }
+  return ps && ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE) && !ps->keywords.size &&
+         !ps->keyword_rest && !ps->posts.size;
+}
+
 /* Sets the visibility of the method name of k, or of the singleton
    method: a method of an ancestor gets a copy in k, and a builtin method
    gets an entry (FX_M_BUILTIN). */
@@ -3241,6 +3259,43 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     else if (k == o) *out = sp_box_bool(!strict);
     else if (below || above) *out = sp_box_bool(name[0] == '<' ? below : above);
     else *out = sp_box_nil();
+    return 1;
+  }
+  /* ruby2_keywords(*names): a method with a rest parameter and no keywords
+     takes the keywords of a call as a flagged Hash at the end of the rest.
+     The flag is that of the definition, which the aliases of the method
+     share. A method of an ancestor, or one that cannot take it, is skipped
+     with a warning, as in CRuby. */
+  if (!strcmp(name, "ruby2_keywords")) {
+    if (argc == 0) fx_arity_error(0, 1, 0, 1);
+    if (k->frozen || (r.tag != SP_TAG_CLASS && sp_poly_frozen(r)))
+      sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen %s: %s", k->is_module ? "Module" : "Class",
+                                             sp_poly_inspect(fx_class_box(k))));
+    int sing = meta || (f && f->singleton_defs == 1);
+    for (int i = 0; i < argc; i++) {
+      sp_sym s = fx_method_name_arg(argv[i], name);
+      FxMethod *m = fx_table_get(sing ? &k->smethods : &k->methods, s);
+      const char *why = NULL;
+      if (!m) {
+        m = sing ? fx_find_smethod(k, s) : fx_find_method(k, s);
+        if (!m)
+          sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", sp_sym_to_s(s),
+                                               k->is_module ? "module" : "class", k->name));
+        why = "can only set in method defining module";
+      } else if (!fx_r2k_eligible(m)) {
+        why = "method accepts keywords or post arguments or method does not accept argument splat";
+      } else if (m->r2k) {
+        *m->r2k = 1;
+        fx_r2k_used = 1;
+      }
+      if (why && fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
+        sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for %s (%s)\n",
+                                                 sp_sym_to_s(s), why));
+        SP_GC_ROOT_RBVAL(msg);
+        fx_send(fx_gvar_get("$stderr"), "write", 1, &msg);
+      }
+    }
+    *out = sp_box_nil();
     return 1;
   }
   if (!strcmp(name, "module_function") && f && k->is_module) {

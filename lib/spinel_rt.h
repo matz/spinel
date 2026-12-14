@@ -8722,6 +8722,16 @@ static SP_UNUSED void sp_File_splat_print(sp_File *f, sp_RbVal a) {
   sp_int n = sp_poly_arr_len(a);
   for (sp_int i = 0; i < n; i++) sp_File_write_poly(f, sp_poly_arr_get(a, i));
 }
+void sp_File_puts_val(sp_File *f, sp_RbVal v);
+/* io.puts(*lines): each element a line of its own, as puts's own operands
+   are; answers the count so an all-empty splat can be the bare `io.puts` */
+static SP_UNUSED sp_int sp_File_splat_puts(sp_File *f, sp_RbVal a) {
+  SP_GC_ROOT(f);
+  SP_GC_ROOT_RBVAL(a);
+  sp_int n = sp_poly_arr_len(a);
+  for (sp_int i = 0; i < n; i++) sp_File_puts_val(f, sp_poly_arr_get(a, i));
+  return n;
+}
 /* a frozen STDOUT raises for an element that writes bytes, as CRuby's does */
 void sp_splat_print(sp_RbVal a);
 static void sp_splat_p(sp_RbVal a) {

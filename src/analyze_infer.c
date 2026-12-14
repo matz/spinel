@@ -2857,6 +2857,15 @@ static int range_lit_int_end_node(Compiler *c, int recv) {
   return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
 }
 int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
+/* ...and one with a Float end, finite or not (1..2.5, 1..-Float::INFINITY):
+   CRuby steps it in Floats from its begin to that end as written */
+int range_lit_steps_floats(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int rnode = nt_paren_single(nt, recv);
+  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) rnode = local_sole_range_shape(c, rnode);
+  int hi = rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode ? nt_ref(nt, rnode, "right") : -1;
+  return hi >= 0 && infer_type(c, hi) == TY_FLOAT;
+}
 /* A literal Range, written as the receiver or held by a local whose only
    assignment it is, with an end not typed yet or typed an object (each end
    a call a later round types, `W.civil(1)..W.civil(5)`): the Integer Range

@@ -16375,6 +16375,8 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
 }
 /* (codegen_internal.h) */
 void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) {
+  /* (a to_ary that yields is spliced where it is called with a block; this call has none, and runs its proc form's function) */
+  { int fn = scope_unspliced_fn(c, mi); if (fn >= 0) mi = fn; }
   TyKind mret = (TyKind)c->scopes[mi].ret;
   Buf cx; memset(&cx, 0, sizeof cx);
   int vobj = comp_ty_value_obj(c, ty_object(defc));

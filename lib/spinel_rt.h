@@ -3980,7 +3980,7 @@ static sp_float sp_poly_to_f(sp_RbVal v) {
   if (v.tag == SP_TAG_BIGINT) return sp_bigint_to_double((sp_Bigint *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL) return sp_rational_to_f(*(sp_Rational *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL) return sp_brat_to_f((sp_BigRational *)v.v.p);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) { sp_Time _tt = *(sp_Time *)v.v.p; return sp_time_ns_to_f(_tt.tv_sec, _tt.tv_nsec); }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) return sp_timev_to_f(*(sp_Time *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) {
     sp_Complex z = *(sp_Complex *)v.v.p;
     if (sp_complex_im_f(z) == 0 && !sp_complex_im_is_f(z)) return sp_complex_re_f(z);
@@ -4715,25 +4715,31 @@ static SP_UNUSED double sp_poly_time_sec_f(sp_RbVal v) {
 /* A seconds field split as CRuby splits it: the whole seconds are the
    answer, and *nsec is the fraction of the exact value truncated to
    nanoseconds, so it stays below 1_000_000_000. */
-SP_UNUSED int64_t sp_time_sec_split_f(double s, int32_t *nsec);
-static SP_UNUSED int64_t sp_time_sec_split_r(sp_Rational r, int32_t *nsec) {
+SP_UNUSED int64_t sp_time_sec_split_f(double s, sp_TimeFrac *nsec);
+/* Time#subsec (Integer 0 on a whole second, else the exact Rational) and
+   Time#to_r: a Time holds what it has below the nanosecond too (sp_Time.rn /
+   rd), so both are exact; terms past an int64 are a Rational's RangeError. */
+static SP_UNUSED sp_RbVal sp_time_subsec_box(const sp_Time *t) {
+  if (t->tv_nsec == 0 && t->rd == 0) return sp_box_int(0);
+  int64_t n, d;
+  if (!sp_timev_subsec_parts(*t, &n, &d)) sp_raise_cls("RangeError", "Time#subsec out of range of a Rational");
+  return sp_box_rational(sp_rational_new((sp_int)n, (sp_int)d));
+}
+static SP_UNUSED sp_Rational sp_time_to_r_v(const sp_Time *t) {
+  int64_t n, d;
+  if (!sp_timev_to_r_parts(*t, &n, &d)) sp_raise_cls("RangeError", "Time#to_r out of range of a Rational");
+  return sp_rational_new_i64(n, d);
+}
+static SP_UNUSED int64_t sp_time_sec_split_r(sp_Rational r, sp_TimeFrac *nsec) {
   int64_t q = (int64_t)r.num / r.den, m = (int64_t)r.num % r.den;
   if (m < 0) { m += r.den; q -= 1; }
-  /* m < den, so m * 10**9 needs 128 bits only for a den past INT64_MAX / 10**9 */
-#if defined(__SIZEOF_INT128__)
-  *nsec = (int32_t)((__int128)m * 1000000000 / r.den);
-#elif INTPTR_MAX <= INT32_MAX
-  *nsec = (int32_t)(m * 1000000000 / r.den);   /* a 32-bit den: the product fits */
-#else
-  if (r.den > INT64_MAX / 1000000000) { (void)sp_time_sec_split_f((double)m / (double)r.den, nsec); return q; }
-  *nsec = (int32_t)(m * 1000000000 / r.den);
-#endif
+  sp_timev_frac_of_rat(m, (int64_t)r.den, nsec);   /* exact, below the nanosecond too */
   return q;
 }
-static SP_UNUSED int64_t sp_poly_time_sec_split(sp_RbVal v, int32_t *nsec) {
+static SP_UNUSED int64_t sp_poly_time_sec_split(sp_RbVal v, sp_TimeFrac *nsec) {
   if (sp_poly_is_rational(v)) return sp_time_sec_split_r(sp_poly_as_rational(v), nsec);
   if (v.tag == SP_TAG_FLT || sp_poly_is_brat(v)) return sp_time_sec_split_f(sp_poly_to_f_with_rational(v), nsec);
-  *nsec = 0;
+  nsec->ns = 0; nsec->rn = nsec->rd = 0;
   return sp_poly_time_field(v, 5);
 }
 /* Time.local / Time.utc (mktime / gm) with their arguments gathered at run
@@ -4742,7 +4748,7 @@ static SP_UNUSED int64_t sp_poly_time_sec_split(sp_RbVal v, int32_t *nsec) {
    are year, month, day, hour, min, sec, usec, and with eight the last two are
    ignored. A String field reads as Integer(str, 10) does. */
 sp_RbVal sp_kernel_Integer_val(sp_RbVal v, sp_int base, int raise);
-static SP_UNUSED int64_t sp_time_list_field(sp_RbVal v, int i, int32_t *nsec) {
+static SP_UNUSED int64_t sp_time_list_field(sp_RbVal v, int i, sp_TimeFrac *nsec) {
   if (sp_rbval_is_string(v))
     return i == 1 ? sp_time_month_arg(sp_rbval_string_bytes(v)) : sp_poly_arg_int_chk(sp_kernel_Integer_val(v, 10, 1));
   if (v.tag == SP_TAG_NIL) return sp_poly_time_field(v, i);
@@ -4750,6 +4756,8 @@ static SP_UNUSED int64_t sp_time_list_field(sp_RbVal v, int i, int32_t *nsec) {
   return sp_poly_arg_int_chk(v);
 }
 sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc);
+sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec);
+sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per);
 static SP_UNUSED sp_int sp_ffi_int_of(sp_RbVal v) { return sp_poly_arg_int_chk(v); }
 /* A boxed value into an ffi :int64 / :uint64 argument takes all 64 bits
    (lib/sp_cold.c): sp_ffi_int_of stops at sp_int's range, 32 bits on a
@@ -11411,8 +11419,7 @@ static sp_RbVal sp_poly_to_r_m(sp_RbVal v) {
   /* Time#to_r is the exact epoch time, the same value the typed receiver
      answers; a Time read out of a container reached here (#3866). */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
-    sp_Time *t = (sp_Time *)v.v.p;
-    return sp_box_rational(sp_rational_new_i64((int64_t)t->tv_sec * 1000000000LL + t->tv_nsec, 1000000000));
+    return sp_box_rational(sp_time_to_r_v((sp_Time *)v.v.p));
   }
   /* String#to_r reads a leading rational and answers (0/1) when there is
      none. sp_poly_to_c_m has carried the matching String arm all along; this
@@ -17467,13 +17474,12 @@ static inline const char *sp_strface_write_through(const char *recv, const char 
   return nb;
 }
 
+sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per);   /* t + sub / per seconds, exactly */
+static SP_UNUSED sp_Time *sp_time_add_sub_unit(const sp_Time *t, sp_RbVal sub, int64_t per) {
+  return sp_time_ref(sp_timev_add_sub_unit(*t, sub, per));
+}
 static SP_UNUSED sp_Time *sp_time_add_r(const sp_Time *t, sp_Rational offset) {
-  int32_t ns;
-  int64_t seconds = sp_time_sec_split_r(offset, &ns);
-  sp_Time result = *t;
-  result.tv_sec += seconds;
-  result.tv_nsec += ns;
-  return sp_time_ref(sp_timev_norm(result));
+  return sp_time_ref(sp_timev_add_rat(*t, (int64_t)offset.num, (int64_t)offset.den, 0));   /* exact, below the nanosecond too */
 }
 
 static SP_UNUSED sp_Time *sp_time_add_boxed(sp_Time *t, sp_RbVal offset) {

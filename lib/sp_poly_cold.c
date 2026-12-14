@@ -7697,7 +7697,7 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
     }
     case SP_BUILTIN_TIME: {
       sp_Time *x = (sp_Time *)a.v.p, *y = (sp_Time *)b.v.p;
-      return x->tv_sec == y->tv_sec && x->tv_nsec == y->tv_nsec;
+      return x->tv_sec == y->tv_sec && x->tv_nsec == y->tv_nsec && x->rn == y->rn && x->rd == y->rd;
     }
     case SP_BUILTIN_TMS: {
       sp_Tms *x = (sp_Tms *)a.v.p, *y = (sp_Tms *)b.v.p;
@@ -10631,6 +10631,52 @@ sp_Time sp_timev_at_sec(sp_RbVal sec) {
   return t;
 }
 
+/* t + sub / per seconds (per: the units in a second), sub a Rational or a
+   Float: exact for a Rational whose terms fit, and for a Float through the
+   Rational it is exactly where that fits; else by the Float */
+sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
+  sp_Rational r = {0, 1};
+  int have = 0;
+  if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * (1000000000 / per));
+  if (sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub) && !sp_poly_is_brat(sub) && sub.tag != SP_TAG_BIGINT)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
+  if (sp_poly_is_rational(sub)) { r = sp_poly_as_rational(sub); have = 1; }
+#if SP_HAVE_INT128 && INTPTR_MAX > INT32_MAX
+  else if (sub.tag == SP_TAG_FLT && isfinite(sub.v.f)) {
+    int e;
+    double m = frexp(sub.v.f, &e);
+    int64_t mi = (int64_t)(m * 9007199254740992.0);
+    e -= 53;
+    while (mi && !(mi & 1)) { mi >>= 1; e++; }
+    if (e <= 0 && -e <= 62) { r.num = (sp_int)mi; r.den = (sp_int)((int64_t)1 << -e); have = 1; }
+    else if (e > 0 && e < 10 && (mi < 0 ? -mi : mi) < ((int64_t)1 << 52)) { r.num = (sp_int)(mi << e); r.den = 1; have = 1; }
+  }
+#endif
+  if (have && r.den > 0 && r.den <= INT64_MAX / per) return sp_timev_add_rat(t, (int64_t)r.num, (int64_t)r.den * per, 0);
+  /* past what the exact terms hold: whole seconds and the rest apart (the
+     rest's bits below the nanosecond are dropped) */
+  double f = sp_poly_to_f_with_rational(sub);
+  if (SP_UNLIKELY(!isfinite(f))) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  double m = fmod(f, (double)per), q = (f - m) / (double)per;
+  if (SP_UNLIKELY(q >= 9223372036854775808.0 || q < -9223372036854775808.0))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  if (SP_UNLIKELY(__builtin_add_overflow(t.tv_sec, (int64_t)q, &t.tv_sec)))
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  return sp_timev_add_nsec(t, (int64_t)floor(m * (double)(1000000000 / per)));
+}
+/* Time.utc / Time.local's seventh argument, a count of microseconds of any
+   real kind: an Integer as it is, a Float or a Rational exactly */
+sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec) {
+  if (usec.tag == SP_TAG_NIL) return sp_time_with_usec(t, 0);
+  /* (a String reads as Integer(str, 10) does) */
+  if (sp_rbval_is_string(usec)) { SP_GC_ROOT(t); usec = sp_kernel_Integer_val(usec, 10, 1); }
+  if (usec.tag == SP_TAG_INT) return sp_time_with_usec(t, usec.v.i);
+  double f = sp_poly_to_f_with_rational(usec);
+  if (!(f >= 0 && f < 1000000)) sp_raise_cls("ArgumentError", "subsecx out of range");
+  sp_Time x = *t;
+  x.lfix = 0; x.tv_nsec = 0; x.rn = x.rd = 0;
+  return sp_time_ref(sp_timev_add_sub_unit(x, usec, 1000000));
+}
 sp_Time sp_timev_at_args(sp_RbVal args) {
   sp_int n = 0;
   if (args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id)) n = sp_poly_length(args);
@@ -10653,7 +10699,8 @@ sp_Time sp_timev_at_args(sp_RbVal args) {
   if (sub.tag != SP_TAG_INT && sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
   if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * mult);
-  return sp_timev_add_nsec(t, (int64_t)(sp_poly_to_f_with_rational(sub) * (double)mult));
+  /* a Rational or a Float count of the unit: exact, as CRuby keeps it */
+  return sp_timev_add_sub_unit(t, sub, 1000000000 / mult);
 }
 
 sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
@@ -11641,14 +11688,14 @@ static sp_Time *sp_time_new_list(sp_int argc, const sp_RbVal *av) {
   if (argc == 0) return sp_time_now();
   if (argc == 1 && sp_rbval_is_string(av[0])) return sp_time_parse(sp_rbval_string_bytes(av[0]));
   int64_t f[6] = {0, 1, 1, 0, 0, 0};
-  int32_t ns = 0;
+  sp_TimeFrac ns = {0, 0, 0};
   for (int i = 0; i < 6 && i < argc; i++) f[i] = sp_time_list_field(av[i], i, &ns);
   int isu = 0, local = argc < 7 || av[6].tag == SP_TAG_NIL;
   int64_t off = local ? 0 : sp_time_zone_val_off(av[6], &isu);
   sp_Time *t = isu ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
               : local ? sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5])
               : sp_time_new_off(f[0], f[1], f[2], f[3], f[4], f[5], off);
-  t->tv_nsec = ns;
+  sp_time_frac_set(t, &ns);
   return t;
 }
 /* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
@@ -12414,7 +12461,7 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
   sp_int n = a->len;
   if (n != 10) sp_arity_check(n, 1, 8, NULL);
   int64_t f[6] = {0, 1, 1, 0, 0, 0};
-  int32_t ns = 0;
+  sp_TimeFrac ns = {0, 0, 0};
   for (int i = 0; i < 6; i++) {
     sp_int k = n == 10 ? 5 - i : i;
     if (k < n) f[i] = sp_time_list_field(a->data[k], i, &ns);
@@ -12422,10 +12469,10 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
   sp_Time *t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
                       : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
   SP_GC_ROOT(t);
-  t->tv_nsec = ns;
+  sp_time_frac_set(t, &ns);
   /* with eight, the seventh is ignored along with the eighth */
   if (n == 7 && a->data[6].tag != SP_TAG_NIL)
-    t = sp_time_with_usec_f(t, sp_poly_to_f_with_rational(a->data[6]));
+    t = sp_time_with_usec_v(t, a->data[6]);
   return t;
 }
 
@@ -13699,8 +13746,7 @@ sp_SymPolyHash *sp_timev_deconstruct_all(sp_Time t) {
   sp_SymPolyHash_set(h, sp_sym_intern("min"), sp_box_int(sp_timev_min(t)));
   sp_SymPolyHash_set(h, sp_sym_intern("sec"), sp_box_int(sp_timev_sec(t)));
   sp_SymPolyHash_set(h, sp_sym_intern("subsec"),
-                     t.tv_nsec == 0 ? sp_box_int(0)
-                                    : sp_box_rational(sp_rational_new((sp_int)t.tv_nsec, 1000000000)));
+                     sp_time_subsec_box(&t));
   sp_SymPolyHash_set(h, sp_sym_intern("dst"), sp_box_bool(sp_timev_isdst(t) != 0));
   sp_SymPolyHash_set(h, sp_sym_intern("zone"), sp_box_str_new(sp_timev_zone(t)));
   return h;
@@ -16107,16 +16153,13 @@ SP_UNUSED sp_bool sp_range_cover_srange(sp_Range a, sp_StrRange b) {
   return a.excl ? b.last != NULL : 1;
 }
 
-SP_UNUSED int64_t sp_time_sec_split_f(double s, int32_t *nsec) {
+SP_UNUSED int64_t sp_time_sec_split_f(double s, sp_TimeFrac *nsec) {
   if (SP_UNLIKELY(!isfinite(s))) sp_raise_cls("FloatDomainError", isnan(s) ? "NaN" : s > 0 ? "Infinity" : "-Infinity");
   double w = floor(s);
   if (SP_UNLIKELY(w >= 9223372036854775808.0 || w < -9223372036854775808.0))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  double f = s - w, n = floor(f * 1e9);
-  /* f * 1e9 rounds, so the floor of the exact product may be one off */
-  if (fma(f, 1e9, -n) < 0) n -= 1;
-  else if (fma(f, 1e9, -(n + 1)) >= 0) n += 1;
-  *nsec = (int32_t)n;
+  /* (s - w is exact: the fraction of a double is a double) */
+  sp_timev_frac_of_f(s - w, nsec);
   return (int64_t)w;
 }
 

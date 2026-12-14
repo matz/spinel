@@ -1604,28 +1604,24 @@ element array through `String#succ`, so an unbounded string range cannot be
 iterated. `#size` is `nil`, as in CRuby, since a string range has no integer
 element count.
 
-#### `Time` sub-second precision is nanoseconds
+#### `Time` below the nanosecond
 
-A `Time` value stores its sub-second as an integer nanosecond count
-(`int32 tv_nsec`), like `struct timespec`. A `Rational` sub-second argument
-that does not fall on a nanosecond boundary is rounded to the nearest
-nanosecond at construction:
+A `Time` holds a second count, a nanosecond count and, beside them, what a
+`Float` or `Rational` argument leaves below the nanosecond as an exact
+fraction of one, so `Time.at(12345.678).to_f` is `12345.678`, `subsec` and
+`to_r` are exact, `inspect` writes the Rational form CRuby does
+(`1970-01-01 00:00:00 1/3 UTC`), and `==`, `<=>`, `hash`, `+`, `-`, `round`,
+`floor`, `ceil`, `%N` with a width and `iso8601(n)` read it. The fraction's
+terms are `int64`s. CRuby's are unbounded, and these differ:
 
-```ruby
-t = Time.utc(2020, 1, 1, 0, 0, 0, Rational(1, 3))  # 1/3 microsecond
-t.subsec    # => (333/1000000000)   (CRuby: (1/3000000))
-p t         # => 2020-01-01 00:00:00.000000333 UTC
-            #    (CRuby: 2020-01-01 00:00:00 1/3000000 UTC)
-```
-
-Everything representable in whole nanoseconds -- every Integer `usec`, and
-any `Rational` whose value lands on a nanosecond -- is exact, and `to_s`,
-`usec`, `nsec` and `strftime("%N")` agree with CRuby. Only sub-nanosecond
-exactness (and, as its consequence, the `Rational`-form `#inspect` display
-CRuby uses for non-decimal sub-seconds) is lost.
-
-A local `Time` also accepts `+=` with a `Rational` offset. Whole
-nanoseconds are retained without converting the offset to a Float.
+- A remainder whose denominator does not fit (a `Float` below about 2**-10
+  in size carries bits past 2**-63 of a nanosecond; two remainders with no
+  common denominator in a word) is dropped: the instant is floored to the
+  nanosecond.
+- `subsec` or `to_r` whose reduced terms do not fit raises `RangeError`
+  (`Time.at(1e-5).subsec`, whose denominator is 2**69).
+- A time parsed from text (`Time.new("... .1234567891")`, `strptime`'s
+  `%N`) keeps nine fraction digits.
 
 #### Unboxed value types: identity IS the value
 
@@ -2356,18 +2352,6 @@ which Spinel deliberately does not carry. `String#grapheme_clusters` and
 byte-level iteration, use the supported `String#chars`, `#each_char`,
 `#codepoints`, or `#bytes`. Characters from an ASCII-8BIT String keep
 that encoding.
-
-#### `Time` sub-nanosecond precision
-
-Spinel's `Time` stores an `int64` second count and an `int32` nanosecond
-fraction (nanosecond resolution). CRuby keeps the exact rational a `Float` or
-`Rational` argument produces, so it carries bits below one nanosecond.
-`#nsec` / `#usec` agree with CRuby (both truncate to the nanosecond), but two
-things differ: `Time.at(f).to_f` does not always round-trip a `Float` (CRuby
-rounds the exact rational to the nearest double; Spinel reconstructs from the
-nanosecond value, so `Time.at(12345.678).to_f` is `12345.677999999`), and
-`#subsec` returns a nanosecond-resolution `Rational` (`Time.at(2.2).subsec` is
-`(1/5)`) rather than the exact binary fraction of the source `Float`.
 
 #### `Time` range
 

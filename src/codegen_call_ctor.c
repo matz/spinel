@@ -456,9 +456,9 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
   int npos = is_new && argc >= 2 && nt_argv_kwh(nt, argv, argc) >= 0 ? argc - 1 : argc;
   if ((is_new ? npos >= 6 : argc == 6) && time_sec_fractional(c, argv[5])) {
     int ts = ++g_tmp;
-    buf_printf(b, "({ int32_t _t%d = 0; SP_TIME_TMP(_t%da) = ", ts, ts);
+    buf_printf(b, "({ sp_TimeFrac _t%d = {0, 0, 0}; SP_TIME_TMP(_t%da) = ", ts, ts);
     emit_time_civil_fields(c, argv, argc, is_utc, is_new, ts, b);
-    buf_printf(b, "; _t%da->tv_nsec = _t%d; _t%da; })", ts, ts, ts);
+    buf_printf(b, "; sp_time_frac_set(_t%da, &_t%d); _t%da; })", ts, ts, ts);
     return 1;
   }
   return emit_time_civil_fields(c, argv, argc, is_utc, is_new, 0, b);
@@ -514,7 +514,7 @@ else if (argc == 7) {
     TyKind ut = utr.as_ty;
     /* a boxed one is any real number, read through the same float helper */
     buf_printf(b, "%s(sp_time_new%s(",
-               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_f" : "sp_time_with_usec",
+               (ut == TY_FLOAT || ut == TY_RATIONAL || utr.kind == RK_BOXED) ? "sp_time_with_usec_v" : "sp_time_with_usec",
                is_utc ? "_utc" : "");
   }
 else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
@@ -537,12 +537,10 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
   }
   if (argc == 7) {
     buf_puts(b, is_new ? ", " : "), ");
-    if (repr_of(c, argv[6]).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_to_f_with_rational("); emit_expr(c, argv[6], b); buf_puts(b, ")");
-    }
-    else if (repr_as_ty(c, argv[6]) == TY_RATIONAL) {
-      buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[6], b); buf_puts(b, ")");
-    }
+    /* a Float, Rational or boxed count of microseconds is taken exactly
+       (sp_time_with_usec_v) */
+    TyKind u6 = repr_as_ty(c, argv[6]);
+    if (repr_of(c, argv[6]).kind == RK_BOXED || u6 == TY_RATIONAL || u6 == TY_FLOAT) emit_boxed(c, argv[6], b);
     else emit_expr(c, argv[6], b);
   }
   buf_puts(b, ")");

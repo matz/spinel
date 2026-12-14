@@ -5957,6 +5957,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 

@@ -19653,6 +19653,48 @@ static int fwd_cmp_normalize(Compiler *c, int call, int t) {
   return fwd_if(nt, either, ast_stmts(nt, &nil, 1), ast_stmts(nt, &other, 1));
 }
 
+/* A blockless map, select, reject (with their aliases) of an Array, a Range or an Enumerator, which answers an
+   Enumerator that walks as the receiver does (Spinel has no blockless form of it), read by the call above it:
+   - `r.map.map { }`, and the same under any Enumerable method that takes a block and passes the items on
+     (`r.select.sort_by { }`): the call without the middle one, `r.map { }`; with_index, with_object, each and
+     the rest that hand the middle call's own block the answer stay as they are;
+   - `e.map.class`, `.size`, `.to_a` of an Enumerator e: the same read of e. */
+int desugar_blockless_enum_chain(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const mids[] = { "map", "collect", "select", "filter", "reject", "flat_map", "collect_concat",
+                                      "filter_map", NULL };
+  static const char *const walks[] = { "map", "collect", "select", "filter", "reject", "flat_map", "collect_concat",
+                                       "filter_map", "sort_by", "group_by", "partition", "min_by", "max_by", "find",
+                                       "detect", "find_all", "take_while", "drop_while", "each_with_object", NULL };
+  static const char *const reads[] = { "class", "size", "to_a", "length", NULL };
+  int *calls = NULL, n = an_calls_named_any(c, mids, nt->count, &calls), changed = 0;
+  for (int q = 0; q < n; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0 ||
+        nt_safe_nav(nt, id)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    const char *mn = nt_str(nt, id, "name");
+    if (recv < 0 || !mn || an_user_defines_or_reads(c, mn)) continue;
+    int p = comp_recv_parent(c, id);
+    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_paren_single(nt, nt_ref(nt, p, "receiver")) != id ||
+        nt_safe_nav(nt, p)) continue;
+    const char *pn = nt_str(nt, p, "name");
+    if (!pn || an_user_defines_or_reads(c, pn)) continue;
+    TyKind rt = infer_type(c, recv);
+    int pblk = nt_ref(nt, p, "block"), hit = 0;
+    if (pblk >= 0 && nt_kind(nt, pblk) == NK_BlockNode && (ty_is_array(rt) || rt == TY_RANGE || rt == TY_ENUMERATOR)) {
+      for (int i = 0; walks[i] && !hit; i++) hit = sp_streq(pn, walks[i]);
+    } else if (pblk < 0 && rt == TY_ENUMERATOR && nt_ref(nt, p, "arguments") < 0) {
+      for (int i = 0; reads[i] && !hit; i++) hit = sp_streq(pn, reads[i]);
+    }
+    if (!hit) continue;
+    nt_node_set_ref(nt, p, "receiver", recv);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

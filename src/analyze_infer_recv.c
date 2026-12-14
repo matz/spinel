@@ -2066,6 +2066,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     const AnPolyRule *ur = an_poly_rule_find(c, AN_POLY_UDR_RULES, name, argc, argv, has_blk);
     if (ur) { *out = ur->ret; return 1; }
   }
+  /* poly.gsub(pattern) / poly.gsub!(pattern) with no block: an Enumerator of
+     the matches, as the typed String receiver's (infer_string_recv_call) */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+      !an_user_defines_or_reads(c, name))
+    { *out = TY_ENUMERATOR; return 1; }
   /* The String value-form mutators on a boxed receiver answer the mutated
      string (NULL for the no-change bang contract), like the typed path. */
   if (recv >= 0 && rt == TY_POLY && !an_user_defines_or_reads(c, name)) {

@@ -47218,6 +47218,7 @@ static void an_phase_desugar_register(Compiler *c) {
   { top->body = nt_ref(c->nt, c->nt->root_id, "statements"); comp_touch_scope(top->idx); }
   prog_file_scopes(c);   /* and each required file's */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
+  AN_STEP_V("rf_stamp", rf_stamp(c));   /* using / refine: the refinements in force at each node, as written */
   for (int r = 0; r < nt_nroots(c->nt); r++) reject_retry_in_ensure(c, nt_root(c->nt, r), 0, 0);
   if (g_exc_abort) reject_exc_abort_constructs(c);
   LowerCtx lc;

@@ -1423,6 +1423,10 @@ typedef struct { TyKind type; int active; } NodeTypeView;
 #define nilnarrow sp_guarded_nilnarrow
 #endif
 
+/* The refinements in force at a place (refine.c): its activators, the
+   `using` statements and `refine` blocks, the latest first. */
+typedef struct RfEnv { int n; int *act; } RfEnv;
+
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
@@ -2389,6 +2393,12 @@ typedef struct {
   unsigned node_repr_ivs_gen;
   unsigned char node_repr_hook;
   int node_repr_cap;
+  /* Refinements (refine.c). rf_on: the program calls `using` or `refine`
+     somewhere, and its nodes carry the environment they stand in ("rf_env",
+     an index into rf_envs plus one). rf_envs[0] is the empty environment. */
+  int rf_on;
+  RfEnv *rf_envs;
+  int nrf_envs, crf_envs;
 } Compiler;
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
    guards (mixin_guarded, guard_behind, mixin_unversioned, mixin_conditional, shadow, is_include_copy, is_extend_copy,

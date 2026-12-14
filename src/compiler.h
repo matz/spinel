@@ -3718,6 +3718,7 @@ void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
 int class_has_subclass(Compiler *c, int ocid);
+int ivar_name_sub_reach(Compiler *c, int k, int base);
 int is_exc_name(const char *n);
 int class_has_exc_name(Compiler *c, int ci);
 int class_is_exc_reopen(Compiler *c, int ci);

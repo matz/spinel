@@ -1587,8 +1587,10 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
    (cplan_boxed_implied_arms), `if (v is one) _tR = its display String; else `.
    R, the temp the arms write (an sp_String * the caller declares), or 0
    where there is no arm; the caller ends the chain with the run-time
-   display. */
-int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b);
+   display. An arm whose method answers no String sets the int temp
+   _t<neutral>, as sp_interp_string does: that part leaves the String's
+   encoding to the others. */
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, int neutral, Buf *b);
 /* Does the display, to_s or inspect, at operand node site of an object held
    as class cid switch on the object's own class (the call plan's display
    arms, cplan_display_arms, where the object carries its class id)? */

@@ -14907,6 +14907,22 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
   };
   int a0 = argc >= 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
   int tr = ++g_tmp;
+  /* a bound reader of one whose bound may be an Integer (an_frange_may_int,
+     an_frange_minmax_poly): boxed, the Integer read back as one */
+  if (argc == 0 && nt_ref(nt, id, "block") < 0 && name) {
+    static const char *const rd[][2] = { { "begin", "sp_frange_begin_box" }, { "end", "sp_frange_end_box" },
+      { "first", "sp_frange_first_box" }, { "last", "sp_frange_last_box" }, { "min", "sp_frange_min_box" },
+      { "max", "sp_frange_max_box" }, { "minmax", "sp_frange_minmax_poly" } };
+    for (size_t i = 0; i < sizeof rd / sizeof rd[0]; i++) {
+      if (!sp_streq(name, rd[i][0])) continue;
+      int mm = i == 6;
+      if (mm ? repr_as_ty(c, id) != TY_POLY_ARRAY || !an_frange_minmax_poly(c, recv)
+             : repr_of(c, id).kind != RK_BOXED || !an_frange_may_int(c, recv)) break;
+      buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+      buf_printf(b, "; %s(_t%d); })", rd[i][1], tr);
+      return 1;
+    }
+  }
   const RecvArm *arm = RECV_ARM_FIND(frange_arms, name, argc);
   if (arm) {
     switch (arm->op) {

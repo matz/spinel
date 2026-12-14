@@ -1581,17 +1581,7 @@ with it. A call on it outside the set the pointer array compiles (`find { }`,
 above, when it takes a block, and on its elements boxed otherwise; a mutator
 outside that set is refused.
 
-#### A `-Float::INFINITY` begin held in a variable reports the end as a `Float`
-
-A range whose **begin** is infinite (`-Float::INFINITY..5`) takes the `Float`
-representation. Written as the receiver, `#end` and `#to_s` read the end off
-the literal and answer as CRuby does; held in a variable, the value has only
-the `Float` end to give:
-
-```ruby
-(-Float::INFINITY..5).end      # => 5             (as CRuby)
-r = (-Float::INFINITY..5); r.end   # => 5.0       (CRuby: 5)
-```
+#### A `String`-bounded range materializes its elements to iterate
 
 A `String`-bounded range (`("a".."e")`) is its own value type, so it keeps its
 class, `#to_s` and `#inspect` whether it is used inline or held in a variable.

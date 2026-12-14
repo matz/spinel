@@ -2875,6 +2875,63 @@ int an_range_may_fend(Compiler *c, int recv) {
   if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) return range_node_builds_fend(c, rn);
   return 1;
 }
+/* A RangeNode that builds a Float Range one of whose bounds is an Integer
+   (-Float::INFINITY..5, 1.5..3) or may be one (a boxed bound): its
+   readers of that side answer the Integer (SP_FRANGE_INT_* bits). */
+static int range_node_frange_int_side(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (comp_ntype(c, n) != TY_FLOAT_RANGE) return 0;
+  for (int k = 0; k < 2; k++) {
+    int e = nt_ref(nt, n, k ? "right" : "left");
+    if (e < 0 || nt_kind(nt, e) == NK_NilNode) continue;
+    TyKind et = comp_ntype(c, e);
+    if (et == TY_INT || et == TY_POLY) return 1;
+  }
+  return 0;
+}
+/* See analyze.h: may the Float Range recv holds have an Integer bound that
+   its typed readers would answer as a Float? Only where the program builds
+   one somewhere and recv is no literal (or a local whose sole value is
+   one), whose bounds' types say it. */
+int an_frange_may_int(Compiler *c, int recv) {
+  static const Compiler *seen;
+  static int seen_count = -1, seen_round = -1, ans;
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return 0;
+  if (!(seen == c && seen_count == nt->count && seen_round == g_infer_round)) {
+    seen = c; seen_count = nt->count; seen_round = g_infer_round;
+    ans = 0;
+    for (int i = 0; i < nt->count && !ans; i++)
+      if (nt_kind(nt, i) == NK_RangeNode && range_node_frange_int_side(c, i)) ans = 1;
+  }
+  if (!ans) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  return !(rn >= 0 && nt_kind(nt, rn) == NK_RangeNode);
+}
+/* See analyze.h: #minmax of the Float Range recv holds may pair an Integer
+   bound: a literal (or a local's sole one) with an Integer bound, or one
+   an_frange_may_int says may have one. */
+int an_frange_minmax_poly(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+    for (int k = 0; k < 2; k++) {
+      int e = nt_ref(nt, rn, k ? "right" : "left");
+      if (e >= 0 && nt_kind(nt, e) != NK_NilNode && (comp_ntype(c, e) == TY_INT || comp_ntype(c, e) == TY_POLY)) return 1;
+    }
+    return 0;
+  }
+  return an_frange_may_int(c, recv);
+}
 /* An endless literal Range with a begin (`(1..)`, `(1.0...)`), written as
    the receiver or held by a local whose only assignment it is. */
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {

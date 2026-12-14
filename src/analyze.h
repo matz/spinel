@@ -1768,6 +1768,8 @@ int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
 int an_rbs_range_may_end_float(Compiler *c);
 int an_rbs_range_result_uncertain(Compiler *c, const Scope *s);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
+int an_frange_minmax_poly(Compiler *c, int recv);   /* its #minmax may pair an Integer bound with a Float */
+int an_frange_may_int(Compiler *c, int recv);   /* the Float Range recv holds may have an Integer bound (-Float::INFINITY..5) no literal shows */
 int an_range_may_fend(Compiler *c, int recv);   /* the Integer Range recv holds may keep a Float end (1..2.5, 1..Float::INFINITY) */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */

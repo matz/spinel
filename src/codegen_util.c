@@ -7404,6 +7404,16 @@ int stmt_may_rebind_local(Compiler *c, int stmt, int read, const char *name) {
   return 0;
 }
 
+/* Append the root to an operand declaration. Report whether the binder
+   can publish an owner for this storage, including embedded references. */
+int emit_operand_root(Compiler *c, TyKind type, int handle, int tmp, Buf *b) {
+  if (!ty_gc_holds_refs(c, type)) return 0;
+  char name[24]; snprintf(name, sizeof name, "_t%d", tmp);
+  buf_puts(b, " ");
+  emit_gc_root_var_refs_h(c, type, handle, name, b);
+  return 1;
+}
+
 void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b) {
   char name[24]; snprintf(name, sizeof name, "_t%d", tmp);
   emit_gc_root_var_h(c, t, handle, name, b);

@@ -585,10 +585,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        Array.new's fill) is that temp: no copy into a second rooted slot */
     int t = -1, n2 = 0, hstr = want_hstr && ob.p;
     char rk[48];
-    if (!ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
-        snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
-        strstr(op.p, rk))
-      { buf_puts(b, *lead ? "" : " "); hstr = want_hstr; }
+    int rooted = !ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
+                 snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
+                 strstr(op.p, rk);
+    if (rooted) buf_puts(b, *lead ? "" : " ");
     else {
       t = ++g_tmp;
       /* (one representation: a String operand beside a later argument that
@@ -604,14 +604,16 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       else
       buf_printf(b, " _t%d = %s;", t, ob.p ? ob.p : ko ? oint_nil(ty[i]) : default_value_from_compiler(c, ty[i]));
       int la = node[i] == r ? recv_alloc : later_alloc;
-      if (la && ty[i] == TY_POLY) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", t);
-      else if (la && comp_ty_value_obj(c, ty[i])) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, ty[i], t, b); }
-      else if (la && needs_root(ty[i])) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
+      rooted = la && emit_operand_root(c, ty[i], hstr, t, b);
       buf_puts(b, *lead ? "\n" : " ");
     }
     free(ob.p); free(op.p);
     if (hstr) ran_first_bind_read(node[i], t);
-    else if (ko) view_bind_temp_o(node[i], t); else view_bind_temp(node[i], t);
+    else if (ko) view_bind_temp_o(node[i], t);
+    else {
+      int slot = view_bind_temp(node[i], t);
+      if (rooted) view_hold(slot);
+    }
     int tok = view_push_head_held(c, node[i]);
     if (*held < 0) *held = tok;
     if (node[i] == r) snprintf(rtext, sizeof rtext, "_t%d", t);

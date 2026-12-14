@@ -5655,60 +5655,31 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
    method_missing, as it did for every such name. Not for a name the
    run-time method table answers (dt), whose entry counts itself, nor one
    that has a case already (seen, or the send family's). */
-static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t, const int *seen, int nseen, int dt, Buf *b) {
-  const NodeTable *nt = c->nt;
-  const char *list = nt_str(nt, id, "dyn_arity_miss");
-  int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (!list || !*list || rnode < 0 || argc < 1) return;
-  int given = argc - 1, pub = sp_streq(nt_str(nt, id, "name"), "public_send");
-  int kwh = nt_argv_kwh(nt, argv + 1, argc - 1) >= 0;
+static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendArity *plan, int rnode,
+                                          int t, const int *seen, int nseen, int dt, Buf *b) {
+  if (!plan->names.n || rnode < 0) return;
   Buf cases = {0}, tests = {0};
-  /* (the questions below name no temp: what they number is put back, and the text is as it was where no case is written) */
   int sv_tmp = g_tmp;
-  for (const char *p = list; *p; ) {
-    const char *e = strchr(p, '\n');
-    size_t len = e ? (size_t)(e - p) : strlen(p);
-    char name[256];
-    if (len >= sizeof name) len = sizeof name - 1;
-    memcpy(name, p, len); name[len] = 0;
-    p = e ? e + 1 : p + len;
-    if (!name[0] || (dt && dsend_table_answers(c, name))) continue;
-    int dup = 0;
-    for (int i = 0; send_family_names[i] && !dup; i++) dup = sp_streq(send_family_names[i], name);
-    if (dup) continue;
+  for (int i = 0; i < plan->names.n; i++) {
+    const char *name = plan->names.v[i];
+    if (dt && dsend_table_answers(c, name)) continue;
+    int n;
+    CplanSendTarget *targets = cplan_send_arity_targets(c, plan, name, &n);
     Buf arms = {0};
-    char base[256];
-    int w = setter_base_name(name, base, sizeof base);
-    for (int k = 0; k < c->nclasses; k++)
-      for (int side = 0; side < 2; side++) {
-        MethodLookup ml = { .def_class = -1 }, ma = { .def_class = -1 };
-        /* (the dispatcher's case for every class that may hold the name: no call's question) */
-        mtab_enter(c);
-        int mi = call_target(c, -1, k, name, side ? CT_CMETHOD | CT_CAPTURE : CT_CAPTURE | CT_NOFACE, &ml);
-        if (!side && mi < 0) (void)call_target(c, -1, k, w ? base : name, CT_ATTR | (w ? CT_WRITER : 0), &ma);
-        mtab_leave(c);
-        /* (public_send meets a private or protected method's visibility ahead of its count: the default's) */
-        if (pub && (mi >= 0 || ma.kind == ML_ATTR)) {
-          int at = -1;
-          if (cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, &at) != SP_VIS_PUBLIC) continue;
-        }
-        char msg[512];
-        if (mi >= 0) {
-          /* (a count the method takes, where a required keyword is one no
-             positional argument supplies: CRuby's missing keyword) */
-          if (!arity_count_error(c, &c->scopes[mi], given, msg, sizeof msg) &&
-              (kwh || !scope_missing_kw_message(c, &c->scopes[mi], msg, sizeof msg)))
-            continue;
-        }
-        else if (ma.kind == ML_ATTR) {
-          if (given == (w ? 1 : 0)) continue;
-          arity_message(msg, sizeof msg, given, w ? 1 : 0, w ? 1 : 0, "");
-        }
-        else continue;
-        buf_printf(&arms, "if (_ck%d == %d) sp_raise_cls(\"ArgumentError\", \"", side, k);
-        emit_c_escaped(&arms, msg);
-        buf_puts(&arms, "\"); ");
+    for (int j = 0; j < n; j++) {
+      CplanSendTarget a = targets[j];
+      char msg[512];
+      if (a.mi >= 0) {
+        Scope *m = &c->scopes[a.mi];
+        if (!arity_count_error(c, m, plan->given, msg, sizeof msg) &&
+            (plan->keywords || !scope_missing_kw_message(c, m, msg, sizeof msg))) continue;
       }
+      else arity_message(msg, sizeof msg, plan->given, a.expected, a.expected, "");
+      buf_printf(&arms, "if (_ck%d == %d) _err%d = \"", a.singleton, a.cls, t);
+      emit_c_escaped(&arms, msg);
+      buf_puts(&arms, "\"; ");
+    }
+    free(targets);
     /* (interned only for a case written: a name's symbol is a number the table spells) */
     int sid = arms.len ? comp_sym_intern(c, name) : -1;
     for (int q = 0; q < nseen && sid >= 0; q++) if (seen[q] == sid) sid = -1;
@@ -5732,7 +5703,15 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, int rnode, int t,
     buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = _t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1, "
                   "_ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ",
                tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
+    /* Evaluate the supplied arguments once, only on the selected
+       rejection. A miss below evaluates its own operands. */
+    buf_printf(b, "const char *_err%d = NULL; ", t);
     buf_puts(b, tests.p);
+    buf_printf(b, "if (_err%d) { ", t);
+    int argc;
+    const int *argv = nt_call_args(c->nt, id, &argc);
+    emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", _err%d); } ", t);
     buf_puts(b, "}\n/* fall through */\n");
     free(pre.p); free(rb.p);
   }
@@ -5819,21 +5798,6 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
 /* how many times a dynamic send is emitted again inside its own outermost
    dispatch, reached through other calls (emit_dynamic_send) */
 #define DSEND_REENTRY_MAX 1024
-
-/* Is the name one of send `id`'s receiver's own methods that took no arm for
-   its count (dyn_arity_miss)? That method, not the builtin, is what the name
-   reaches, and its ArgumentError the answer */
-static int dsend_arity_missed(const NodeTable *nt, int id, const char *name) {
-  const char *list = nt_str(nt, id, "dyn_arity_miss");
-  size_t n = strlen(name);
-  for (const char *p = list; p && *p; ) {
-    const char *e = strchr(p, '\n');
-    size_t len = e ? (size_t)(e - p) : strlen(p);
-    if (len == n && !strncmp(p, name, n)) return 1;
-    p = e ? e + 1 : p + len;
-  }
-  return 0;
-}
 
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
@@ -5987,6 +5951,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
      method_missing. Where an arm of the name answers some classes (a
      program's `def self.remove_const`), any other Class value is guarded
      ahead of the switch, as the arm would raise NoMethodError for it. */
+  CplanSendArity arity = mo ? (CplanSendArity){0} : cplan_send_arity(c, id);
   int dflt_label = 0, fin_n = 0, fin_sid[8], fin_any[8];
   const char *fin_name[8];
   Buf fin_cls = {0, 0, 0};
@@ -6009,7 +5974,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       if (po && fin_writers[i].priv) continue;
       int any_recv = sp_streq(nm, "eval") || sp_streq(nm, "instance_eval");
       if (!mod_ok && !any_recv) continue;
-      if (dsend_arity_missed(nt, id, nm)) continue;
+      if (sp_namelist_has(&arity.names, nm)) continue;
       if (!splat && argc - 1 < fin_writers[i].min) continue;
       int sid = comp_sym_intern(c, nm), armed = 0;
       for (int k = 0; k < narm && !armed; k++) {
@@ -6145,7 +6110,9 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     seen = sp_xrealloc(seen, sizeof(int) * (size_t)(nseen + nmm_left + 1));
     for (int k = 0; k < nmm_left; k++) seen[nseen + k] = comp_sym_intern(c, nt_str(nt, mm_left[k], "dyn_name"));
   }
-  if (!mo) emit_dynamic_send_arity_cases(c, id, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"), t, seen, nmm_left ? nseen + nmm_left : nseen, dt, b);
+  emit_dynamic_send_arity_cases(c, id, &arity, recv_held || !dsr ? recv : nt_ref(nt, arms[0], "receiver"),
+                                t, seen, nseen + nmm_left, dt, b);
+  cplan_send_arity_free(&arity);
   if (!nmm_left) {
     buf_puts(b, "default: ");
     if (dflt_label) buf_printf(b, "_sp_dflt%d: ; ", t);

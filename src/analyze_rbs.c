@@ -2910,6 +2910,8 @@ void check_seed_contradictions(Compiler *c) {
      argument, or a call whose target cannot be resolved statically leaves the
      mapping in doubt, and a false error breaks a working build. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    /* a respond_to? probe (`recv.m(recv)`) is analysis-only and never emitted */
+    if (nt_int(nt, id, "rt_probe", 0)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */

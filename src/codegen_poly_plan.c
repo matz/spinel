@@ -1069,7 +1069,7 @@ void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUser
   for (int i = 0; i < n; i++) {
     int k = arms[i].key;
     if (cls_fact_excludes(c, recv, k)) continue;
-    if (g_poly_user_arm_skip && g_poly_user_arm_skip[k]) continue;
+    if (U->skip_cls && U->skip_cls[k]) continue;
     at = arm_text_next(at, &nat, &cat, k);
     emit_poly_user_arm_n_plan(c, id, name, U, &arms[i], &at[nat - 1].t);
   }

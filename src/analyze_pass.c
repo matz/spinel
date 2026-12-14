@@ -19236,6 +19236,11 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
     NodeKind ak = nt_kind(nt, argv[k]);
     TyKind t = ak != NK_SplatNode && ak != NK_BlockArgumentNode && ak != NK_KeywordHashNode
                ? infer_type(c, argv[k]) : TY_UNKNOWN;
+    /* (a splat's elements: boxed unless its operand is a typed array) */
+    if (ak == NK_SplatNode) {
+      TyKind arr = infer_type(c, nt_ref(nt, argv[k], "expression"));
+      t = ty_is_array(arr) && ty_array_elem(arr) != TY_NIL ? ty_array_elem(arr) : TY_POLY;
+    }
     boxed = ak == NK_KeywordHashNode || t == TY_POLY;
     if (t != TY_UNKNOWN) typed = 1;
   }
@@ -19282,6 +19287,24 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
       if (a < 0 && (L.kw.spread || L.kw.computed) && m->pnames[i] &&
           callee_param_is_declared_kwarg(c, m, m->pnames[i]))
         at = TY_POLY;
+      /* an element a splat spreads, or a value of the run time's gather:
+         each source that may land here, as a direct call's binding takes
+         them (bind_args_params). Left out, `call(*args)` over a rest of
+         Integers kept a parameter a direct call typed Float, and the
+         Integers arrived converted. */
+      if (a < 0 && at == TY_UNKNOWN && L.from[i] != ARG_BY_NAME && i != m->rest_idx) {
+        int nsrc = L.gather ? L.pos_argc + (L.gather_kwh ? 1 : 0) : L.from[i] == ARG_ELEM ? 1 : 0;
+        for (int s = 0; s < nsrc; s++) {
+          int src = !L.gather ? argv[L.splat] : s < L.pos_argc ? argv[s] : L.kwh;
+          if (L.gather && (nt_kind(nt, src) == NK_BlockArgumentNode ||
+                           !gather_reaches(c, m, argv, L.pos_argc, L.gather_kwh, s, i))) continue;
+          TyKind st = bound_source_type(c, src, p);
+          if (st == TY_UNKNOWN || (st != TY_POLY && (bam_is_wrapper(c, tmi) || ty_unify(p->type, st) == p->type)))
+            continue;
+          changed |= slot_take(c, p, st, src);
+          if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
+        }
+      }
       if (at == TY_UNKNOWN) continue;
       /* A typed argument of another kind than the parameter holds is a
          value the method takes, as from a call naming it: the parameter

@@ -626,7 +626,7 @@ const char *sp_str_slice_re(mrb_regexp_pattern *pat, const char *s, const char *
    (sp_str_byte_to_char); counted as UTF-8, "\xc3\xa9" was one character
    and rindex, index(re, start) and MatchData#begin answered early. */
 static sp_int sp_re_char_index(const char *s, size_t byteoff) {
-  if (sp_str_is_binary(s)) return (sp_int)byteoff;
+  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return (sp_int)byteoff;
   return sp_str_count_chars(s, byteoff);
 }
 /* Find the rightmost match of `pat` in `str[0..bl)` whose attempt starts at or

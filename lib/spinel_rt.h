@@ -1099,11 +1099,16 @@ static inline sp_int sp_str_setbyte(const char *s, sp_int i, sp_int v) {
   if (!s) sp_nil_recv("setbyte");
   unsigned char m = ((const unsigned char *)s)[-1];
   if (m == 0xfe || m == 0xfd) {
-    sp_str_hash_word_store(((sp_str_hdr *)(s - 1)) - 1, 0);  /* invalidate cached key hash */
-    if (m == 0xfd) sp_str_fd_gen_bump(((sp_str_hdr *)(s - 1)) - 1);
-    (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_ASCII7;  /* and the 7-bit answer */
-    sp_str_lcache_drop(s);
+    sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
     ((char *)s)[i] = (char)v;
+    sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
+    if (m == 0xfd) {
+      sp_str_fd_publish_flags(h, 0);
+    } else {
+      sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);  /* and the 7-bit answer */
+      sp_str_fe_mut_bump();
+    }
+    sp_str_lcache_drop_only(s);
     return v;
   }
   sp_raise_frozen_str(s);

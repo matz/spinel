@@ -16525,9 +16525,29 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   return why;
 }
 
+/* The two limits a method only a send of a computed name can call
+   (an_scope_send_only) does not refuse the program for: a mixin into an
+   object, or into a Class a variable holds. The method's parameter has no
+   type there, and no call the program writes runs the statement; one such
+   send that does reach it raises NotImplementedError where it runs
+   (emit_late_mixin_limit). */
+static int late_mixin_limit(Compiler *c, int id, const char *why) {
+  if (strncmp(why, "Object#extend is not supported", 30) && strncmp(why, "include / prepend on a Class held in a variable", 46))
+    return 0;
+  int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
+  /* (a scope nothing calls holds a body the walk took out of the tree: it never runs) */
+  return sc > 0 && (scope_is_detached(&c->scopes[sc]) || an_scope_send_only(c, sc));
+}
+const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
+  int lx, stop;
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode) return NULL;
+  const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
+  return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
+}
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap) {
   int lx;
   const char *why = feature_limit(c, id, stop, &lx, buf, cap);
+  if (why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why)) return NULL;
   return why && limit_exempt(c, id, lx) ? NULL : why;
 }
 

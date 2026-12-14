@@ -27129,6 +27129,74 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n) {
   return v;
 }
 
+/* Is method scope mi one that only a send of a computed name can call: no
+   call spells its name or an alias of it (an_scope_call_candidates), no
+   Symbol or String literal spells it (a send or a method object by a
+   literal name, an alias, a visibility word), no def of the name holds a
+   super, and the runtime does not call it by its name? Each of those is
+   read from an index built once for the node table: the literals and the
+   supers by their kinds. A mixin's hook counts as one the runtime does not
+   call: the load record splices its body or writes a call of its name. */
+static struct { const NodeTable *nt; int count; unsigned long edits; ANameHash lit, sup; unsigned char *memo; int cap; } so_idx;
+int an_scope_send_only(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  if (mi <= 0 || mi >= c->nscopes) return 0;
+  if (so_idx.nt != nt || so_idx.count != nt->count || so_idx.edits != nt->edits || mi >= so_idx.cap) {
+    anh_free(&so_idx.lit); anh_free(&so_idx.sup); free(so_idx.memo);
+    memset(&so_idx, 0, sizeof so_idx);
+    so_idx.nt = nt; so_idx.count = nt->count; so_idx.edits = nt->edits;
+    so_idx.cap = c->nscopes + 64;
+    so_idx.memo = sp_xcalloc((size_t)so_idx.cap, 1);
+    const int *pm = comp_parent_map(c);
+    static const NodeKind lk[] = { NK_SymbolNode, NK_StringNode };
+    for (int q = 0; q < 2; q++)
+      for (int n = comp_kind_first(c, lk[q]); n >= 0; n = comp_kind_next(c, n)) {
+        const char *v = lk[q] == NK_SymbolNode ? (nt_str(nt, n, "value") ? nt_str(nt, n, "value") : nt_str(nt, n, "unescaped"))
+                                               : nt_str(nt, n, "content");
+        /* (the name an arm of a computed respond_to? asks after is one
+           of every name the program has, not one it spells) */
+        int la = pm ? pm[n] : -1, lc = la >= 0 && nt_kind(nt, la) == NK_ArgumentsNode ? pm[la] : -1;
+        if (lc >= 0 && nt_kind(nt, lc) == NK_CallNode && nt_int(nt, lc, "dyn_arm", 0)) continue;
+        if (v && !anh_has(&so_idx.lit, v)) anh_add(&so_idx.lit, v);
+      }
+    static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int q = 0; q < 2; q++)
+      for (int n = comp_kind_first(c, sk[q]); n >= 0; n = comp_kind_next(c, n)) {
+        int sc = n < c->node_cap ? c->nscope[n] : -1;
+        const char *sn = sc > 0 && sc < c->nscopes ? c->scopes[sc].name : NULL;
+        if (sn && !anh_has(&so_idx.sup, sn)) anh_add(&so_idx.sup, sn);
+      }
+  }
+  if (so_idx.memo[mi]) return so_idx.memo[mi] - 1;
+  Scope *s = &c->scopes[mi];
+  /* (a copy a mixin makes under a hidden name is called by the name the
+     program gave the method) */
+  const char *nm = s->shadow && s->shadow_user ? s->shadow_user : s->name;
+  int only = nm && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode && !s->is_proc_form &&
+             !anh_has(&so_idx.lit, nm) && !anh_has(&so_idx.sup, nm);
+  if (only && an_protocol_method_name(nm) &&
+      !(sp_streq(nm, "included") || sp_streq(nm, "extended") || sp_streq(nm, "prepended"))) only = 0;
+  if (only && sp_streq(nm, "initialize")) only = 0;
+  for (int pass = 0; pass < 2 && only; pass++) {
+    /* (an arm a computed send was lowered to, one per name it may take,
+       is that send's call and not one the program wrote) */
+    Scope as = *s;
+    if (pass) { if (nm == s->name) break; as.name = (char *)nm; }
+    int n = 0;
+    int *v = an_scope_call_candidates(c, &as, &n);
+    const int *par = comp_parent_map(c);
+    for (int i = 0; i < n && only; i++) {
+      int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
+      const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
+      for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
+      if (!arm) only = 0;
+    }
+    free(v);
+  }
+  so_idx.memo[mi] = (unsigned char)(only + 1);
+  return only;
+}
+
 const char *proc_param_name(Compiler *c, int create, int idx);
 
 /* The names a program reaches by a name it computes or a block that rebinds

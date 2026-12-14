@@ -22745,11 +22745,19 @@ static int rbs_internal_name(Compiler *c, int si) {
     if (strncmp(name, pre[i], strlen(pre[i])) == 0) return comp_scope_is_prelude(c, si);
   return 0;
 }
+/* Can RBS write the method name, bare or quoted? A quoted name runs to the
+   next backquote, with no escape, and cannot lead with a space or a colon,
+   so a define_method's `é`x`, ` sp` or `:c` has no spelling. */
+static int rbs_name_writable(const char *name) {
+  return sp_streq(name, "`") || (!strchr(name, '`') && name[0] != ' ' && name[0] != ':');
+}
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`). */
+   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), and one whose name RBS
+   cannot write. */
 static int rbs_left_out(Compiler *c, int si) {
-  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name);
+  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name) ||
+         !rbs_name_writable(c->scopes[si].name);
 }
 /* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
    identifier in ASCII letters only, so such a method name is written quoted,

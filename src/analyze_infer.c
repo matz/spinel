@@ -13732,6 +13732,12 @@ TyKind builtin_value_kind(const char *n) {
   if (sp_streq(n, "Thread"))  return TY_THREAD;
   if (sp_streq(n, "Fiber"))   return TY_FIBER;
   if (sp_streq(n, "Random"))  return TY_RANDOM;
+  /* the thread primitives, spelled with or without the Thread:: of CRuby's
+     own names (a Monitor is a Mutex only where the monitor feature is on) */
+  if (sp_streq(n, "Mutex") || sp_streq(n, "Thread::Mutex")) return TY_MUTEX;
+  if (sp_streq(n, "ConditionVariable") || sp_streq(n, "Thread::ConditionVariable")) return TY_CONDVAR;
+  if (sp_streq(n, "Queue") || sp_streq(n, "Thread::Queue") || sp_streq(n, "SizedQueue") ||
+      sp_streq(n, "Thread::SizedQueue")) return TY_QUEUE;
   if (io_family_name(n))      return TY_IO;   /* File, IO, the sockets: one handle type */
   if (sp_streq(n, "Class"))   return TY_CLASS;
   if (is_builtin_exception_name(n)) return TY_EXCEPTION;

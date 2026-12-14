@@ -2762,6 +2762,90 @@ static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned ch
 /* One file's top level (statements `top`): its `module Kernel` reopenings'
    defs hoisted, their names added to names[*nn], with priv[] set for a private one that is no module function,
    which the Kernel module itself does not answer; the number hoisted. */
+/* A visibility word with literal names whose value a statement of a Kernel
+   body reads (`x = private(:m)`, `[(private :m)]`): the reopening reads the
+   words that are statements, so the word goes ahead of its statement as one,
+   and its place takes the value it answers (its name, an Array of its names).
+   Only along a path that runs it in turn (a write, parentheses, an Array, a
+   call's receiver or arguments), after nothing that calls. path holds the
+   nodes from the statement down; 1 where one is taken. */
+static int kr_vis_value_word(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "receiver") >= 0 || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || !visibility_of_name(nm)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  if (an < 1) return 0;
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 0;
+  return 1;
+}
+static int kr_vis_value_find(const NodeTable *nt, int n, int *parent) {
+  NodeKind k = nt_kind(nt, n);
+  int kids[64], nk = 0;
+  switch (k) {
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+  case NK_ConstantWriteNode:
+    kids[nk++] = nt_ref(nt, n, "value"); break;
+  case NK_ParenthesesNode:
+    kids[nk++] = nt_ref(nt, n, "body"); break;
+  case NK_StatementsNode: case NK_ArrayNode: case NK_ArgumentsNode: {
+    int en = 0; const int *ev = nt_arr(nt, n, k == NK_ArrayNode ? "elements" : k == NK_ArgumentsNode ? "arguments" : "body", &en);
+    for (int i = 0; i < en && nk < 64; i++) kids[nk++] = ev[i];
+    break;
+  }
+  case NK_CallNode:
+    if (nt_ref(nt, n, "block") >= 0) return -1;
+    kids[nk++] = nt_ref(nt, n, "receiver");
+    kids[nk++] = nt_ref(nt, n, "arguments");
+    break;
+  default:
+    return -1;
+  }
+  for (int i = 0; i < nk; i++) {
+    int ch = kids[i];
+    if (ch < 0) continue;
+    if (kr_vis_value_word(nt, ch)) { *parent = n; return ch; }
+    int f = kr_vis_value_find(nt, ch, parent);
+    if (f >= 0) return f;
+    /* (a call ahead of it runs first) */
+    if (nt_subtree_has_kind(nt, ch, NK_CallNode)) return -1;
+  }
+  return -1;
+}
+static int kr_vis_values(NodeTable *nt, int body) {
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int changed = 0;
+  for (;;) {
+    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+    int at = -1, word = -1, parent = -1;
+    for (int k = 0; k < bn && word < 0; k++) {
+      if (kr_vis_value_word(nt, bb[k])) continue;
+      word = kr_vis_value_find(nt, bb[k], &parent);
+      if (word >= 0) at = k;
+    }
+    if (word < 0) return changed;
+    int an = 0; const int *av0 = nt_call_args(nt, word, &an);
+    int args[64]; if (an > 64) return changed;
+    memcpy(args, av0, sizeof(int) * (size_t)an);
+    int val;
+    if (an == 1) val = nt_clone_subtree(nt, args[0]);
+    else {
+      val = nt_new_node(nt, "ArrayNode");
+      int els[64];
+      for (int i = 0; i < an; i++) els[i] = nt_clone_subtree(nt, args[i]);
+      if (val >= 0) nt_node_set_arr(nt, val, "elements", els, an);
+    }
+    if (val < 0) return changed;
+    nt_node_set_int(nt, val, "node_line", nt_int(nt, word, "node_line", 0));
+    nt_node_set_int(nt, val, "node_file", nt_int(nt, word, "node_file", 0));
+    nt_replace_child(nt, parent, word, val);
+    bb = nt_arr(nt, body, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), w = 0;
+    for (int k = 0; k < bn; k++) { if (k == at) nb[w++] = word; nb[w++] = bb[k]; }
+    nt_node_set_arr(nt, body, "body", nb, w);
+    free(nb);
+    changed = 1;
+  }
+}
 static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const char **names, unsigned char *priv, int *nn) {
   if (top < 0) return 0;
   int tn = 0; const int *tb0 = nt_arr(nt, top, "body", &tn);
@@ -2773,6 +2857,7 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
     const char *mn = key_name(c, cp);
     if (!mn || !sp_streq(mn, "Kernel")) continue;
+    if (kr_vis_values(nt, nt_ref(nt, st, "body"))) tb0 = nt_arr(nt, top, "body", &tn);
     int body = nt_ref(nt, st, "body");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int k = 0; k < bn; k++)
@@ -3032,7 +3117,11 @@ int desugar_kernel_reopen(Compiler *c) {
   const char *names[KR_MAX]; unsigned char priv[KR_MAX]; int nn = 0;
   for (int r = 0; r < nt_nroots(nt); r++)   /* each file's top level */
     hoisted += kernel_reopen_top(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, priv, &nn);
-  if (!hoisted) return 0;
+  if (!hoisted) {
+    /* (a word's value taken out of its statement: kr_vis_values) */
+    if (nt->count > n0) { comp_grow_node_arrays(c); return 1; }
+    return 0;
+  }
   for (int r = 0; r < nt_nroots(nt); r++)
     kernel_reopen_mirror_nested(c, nt, nt_ref(nt, nt_root(nt, r), "statements"), names, nn, 1);
   /* Kernel.silence_warnings { }: Object's copy on the Kernel module, whatever its visibility; not a private

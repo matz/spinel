@@ -29274,7 +29274,7 @@ int infer_block_params(Compiler *c) {
           int mi = cplan_implied_target(c, whens[k], wconds[j], ty_object_class(wt), "===", 0, NULL);
           Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
           /* the one shape the case emitter calls (emit_when_user_eq) */
-          LocalVar *plv = ms && ms->nparams == 1 && ms->rest_idx < 0 && ms->kwrest_idx < 0 && !ms->blk_param
+          LocalVar *plv = ms && ms->nparams == 1 && ms->rest_idx < 0 && ms->kwrest_idx < 0 && !ms->yields
                         ? scope_local(ms, ms->pnames[0]) : NULL;
           if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
             changed = 1;

@@ -17,3 +17,11 @@
 :k
 :miss
 :k
+:int
+:ary
+:obj
+:box
+:cls
+:int
+:box
+:cls

@@ -2688,9 +2688,19 @@ static const char *array_lift_fn(TyKind t) {
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int lt = ++g_tmp;
   char ln[24]; snprintf(ln, sizeof ln, "_t%d", lt);
+  /* the new Array is held in a temp rooted from the prelude: the value is
+     an argument of a call that may allocate before it stores it (a
+     constructor allocates its object before initialize roots its
+     parameters; a push may grow the Array first) */
+  int tr = g_pre ? ++g_tmp : -1;
+  if (tr >= 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+  }
   buf_printf(b, "({ %s%s = ", t == TY_INT_ARRAY ? "sp_IntArray *" : t == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *", ln);
   emit_expr(c, node, b);
   buf_puts(b, "; ");
+  if (tr >= 0) buf_printf(b, "_t%d = ", tr);
   emit_array_lifted_text(t, ln, b);
   buf_puts(b, "; })");
 }

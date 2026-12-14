@@ -17002,6 +17002,9 @@ int elab_class_mixins_before(Compiler *c, int cls, int id) {
   for (int i = 0; i < n; i++) {
     const LrClass *kc = lr_class(r, seen[i]);
     for (int j = 0; kc && j < kc->nmix; j++) {
+      /* (an extend or a singleton prepend gives the class object's methods, not the constants its ancestry holds:
+         `Model.extend Finder` is a mixin of Model that stays out of the lookup of Finder's const_get) */
+      if (elab_mix_on_singleton(kc->mix[j].kind)) continue;
       if (!lr_settled(c, kc->mix[j].node, from)) return 0;
       int m = lr_mixin_class(c, &kc->mix[j]), have = 0;
       if (m < LR_MAIN) { if (!lr_builtin_mod_id(m)) return 0; continue; }

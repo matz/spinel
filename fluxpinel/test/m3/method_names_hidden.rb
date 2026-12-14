@@ -177,3 +177,43 @@ class Angle
   include Math
   p try { alias_method :root, :sqrt }, try { public :hypot }, try { alias_method :zz, :nope }
 end
+
+# a private method of a builtin class is a name; a method of a builtin
+# module itself is not a method of a class that includes the module
+class Seeded < Random
+  p try { alias_method :dump, :marshal_dump }, try { undef_method :marshal_load }
+  p try { alias_method :zz, :nope }
+end
+class Collected
+  include GC
+  p try { alias_method :x, :compact }
+end
+
+# a private builtin method of a nearer module hides a protected method in
+# singleton_methods, and the methods of an extended builtin module are in
+# the list
+module Far
+  protected
+  def sqrt; end
+end
+far = Object.new
+far.extend(Far)
+p far.singleton_methods.include?(:sqrt)
+far.extend(Math)
+p far.singleton_methods.include?(:sqrt)
+class FarBase
+  class << self
+    protected
+    def sqrt; end
+  end
+end
+class FarSub < FarBase
+  extend Math
+end
+p FarBase.singleton_methods.include?(:sqrt), FarSub.singleton_methods.include?(:sqrt)
+ranked = Object.new
+ranked.extend(Comparable)
+p ranked.singleton_methods.include?(:clamp), ranked.singleton_methods(false).include?(:clamp)
+class Stack2 < Array; end
+p Stack2.singleton_methods.include?(:try_convert), Stack2.singleton_methods(false)
+p Angle.private_instance_methods.include?(:sqrt), Angle.new.private_methods.include?(:hypot)

@@ -1002,9 +1002,9 @@ static void fx_table_names(sp_PolyArray *a, const FxMethodTable *t, int mask) {
   }
 }
 
-/* The builtin methods of the class or module c of CRuby: the public ones
-   from the table of responds.c, the private ones of Kernel and of
-   BasicObject. */
+/* The builtin methods of the class or module c of CRuby, from the table
+   of responds.c. The private ones of Kernel and of BasicObject are from
+   the lists here, which have the names that Fluxpinel answers. */
 static void fx_builtin_names(sp_PolyArray *a, const FxClass *c, int mask) {
   /* the names of the other visibility are in the list as hidden names:
      a builtin method hides a method of a later ancestor too */
@@ -1015,6 +1015,7 @@ static void fx_builtin_names(sp_PolyArray *a, const FxClass *c, int mask) {
   const char *const *names = !strcmp(c->name, "Kernel") ? fx_kernel_private_names
                              : !strcmp(c->name, "BasicObject") ? fx_basic_private_names : NULL;
   for (int i = 0; names && names[i]; i++) fx_names_push(a, sp_sym_intern(names[i]));
+  if (!names) fx_rs_private_names(a, c->name);
   if (!((mask >> FX_VIS_PRIVATE) & 1)) fx_names_hide_from(a, from);
 }
 
@@ -2637,22 +2638,10 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   /* a builtin ancestor: the table of the public methods of CRuby tells,
      but after a require of a feature and for a class with no row */
   if (fx_feature_loaded || fx_rs_defined(k, name, 1) != 0) return 0;
-  /* the private methods, which the table does not have: those of Module,
-     and the functions of a builtin module (Math), which are private
-     methods of a class that includes the module */
-  static const char *const module_private[] = {
-    "append_features", "const_added", "extend_object", "extended", "included", "method_added", "method_removed",
-    "method_undefined", "module_function", "prepend_features", "prepended", "private", "protected", "public",
-    "refine", "remove_const", "ruby2_keywords", "using", NULL
-  };
-  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
-    const FxClass *c = e->mod;
-    if (c->cls_id >= 0) continue;
-    if (c->is_module && fx_rs_module_function(c->name, name)) return 0;
-    if (!strcmp(c->name, "Module"))
-      for (int i = 0; module_private[i]; i++)
-        if (!strcmp(name, module_private[i])) return 0;
-  }
+  /* the private methods of the builtin ancestors (Module#included,
+     Random#marshal_dump, and sqrt for a class that includes Math) */
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < 0 && fx_rs_private(e->mod->name, name)) return 0;
   return 1;
 }
 
@@ -2875,7 +2864,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
        all, the entry with the methods of the singleton class alone, which
        is after the modules that the class prepends. */
     for (const FxEntry *e = !k ? NULL : all ? k->chain : k->chain->origin; e; e = all ? e->next : NULL)
-      if (!e->bare) fx_table_names(a, &e->mod->methods, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+      if (!e->bare) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     *out = fx_names_done(a);
     return 1;
   }
@@ -3292,7 +3281,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (const FxClass *c = k; c; c = all && c->cls_id >= FX_CLS_BASE ? c->super : NULL) {
       const FxEntry *first = fx_meta_of((FxClass *)c)->chain;
       for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL)
-        if (!e->bare) fx_table_names(a, fx_entry_table(e), 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+        if (!e->bare) fx_entry_names(a, e, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     }
     *out = fx_names_done(a);
     return 1;

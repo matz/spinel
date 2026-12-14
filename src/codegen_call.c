@@ -8629,12 +8629,18 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* Proc#arity: read the arity field off the boxed proc. */
   if (sp_streq(name, "arity") && argc == 0) {
     int tv = ++g_tmp;
+    /* a program's own `arity` elsewhere types the call from the poly
+       dispatch's union, as for the Time readers above: Integer? or untyped */
+    TyKind want = repr_as_ty(c, id);
+    const char *wrap = want == TY_POLY ? ty_box_fn(TY_INT) : repr_opt_producer(c, id) ? "sp_oint_of" : NULL;
+    if (wrap) buf_printf(b, "%s(", wrap);
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC"
                   " ? ((sp_Proc *)_t%d.v.p)->arity"
                   " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD ? ((sp_BoundMethod *)_t%d.v.p)->arity"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"arity\", _t%d)), 0); })",
                tv, tv, tv, tv, tv, tv, tv);
+    if (wrap) buf_puts(b, ")");
     return 1;
   }
   /* the same reads for a Proc carried in a poly slot -- one read out of an

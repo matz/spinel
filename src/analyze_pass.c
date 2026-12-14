@@ -1390,6 +1390,9 @@ static int infer_case_pattern_locals(Compiler *c) {
           TyKind mg = ty_unify(lv->type, et);
           if (mg != lv->type) lv_set_type(lv, mg);   /* reset slot: the sweep reports */
         }
+        /* `**rest` binds a Hash: a name another arm binds an Array (`*rest`)
+           holds either, so it is boxed */
+        changed |= pm_seed_locals_poly(c, ms, nt_ref(nt, pat, "rest"));
       }
       else if (pk == NK_FindPatternNode) {
         /* in [*head, a, b, *tail] -- the two splats bind to arrays of the

@@ -311,6 +311,7 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      coerced to its name; that was an older Hash.new{} model (#4531). */
   if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
+      !(hash_kt == TY_STRING && ty_is_object(arg_kt) && comp_ary_is_str(c, ty_object_class(arg_kt))) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);

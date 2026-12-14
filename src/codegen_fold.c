@@ -336,7 +336,7 @@ void emit_method_call(Compiler *c, int id, Buf *b) {
   if (g) {
     Buf call = {0};
     emit_method_call_plain(c, id, &call, &pl);
-    int is_void = pl.mi >= 0 && c->scopes[pl.mi].ret == TY_VOID;
+    int is_void = pl.mi >= 0 && method_is_void(&c->scopes[pl.mi]);
     buf_puts(b, "("); emit_vis_cell_eq(c, g, SP_VIS_PRIVATE, b);
     buf_printf(b, is_void ? " ? (void)(%s) : " : " ? %s : ", ref_priv.p);
     emit_vis_cell_eq(c, g, SP_VIS_PROTECTED, b);

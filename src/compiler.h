@@ -594,6 +594,9 @@ typedef struct {
      (method_is_void). It is set whether or not the super's value is read,
      a superset that costs only a returned value nothing reads */
   unsigned char init_value;
+  /* nothing reads the method's value (an_unread_returns): compiled as a
+     void C function whatever its body answers (method_is_void) */
+  unsigned char ret_unread;
   enum { ENTRY_NONE, ENTRY_DISPATCH, ENTRY_TABLE, ENTRY_NAMED } entry;
   int version_n, main_n;
   unsigned char cand_bound; /* a call on a poly receiver bound its arguments

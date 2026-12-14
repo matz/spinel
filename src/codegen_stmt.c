@@ -13599,6 +13599,11 @@ static int emit_return_values(Compiler *c, const int *a, int n, const char *open
   for (int k = 0; k < n; k++) { buf_printf(b, " sp_PolyArray_push(_t%d, ", ta); emit_boxed(c, a[k], b); buf_puts(b, ");"); }
   return ta;
 }
+/* a `return a, b` whose values nothing takes (a void function's, a
+   top-level one's): each operand, in order, for its effect */
+static void emit_return_values_for_effect(Compiler *c, const int *a, int n, Buf *b) {
+  for (int k = 0; k < n; k++) { buf_puts(b, "(void)("); emit_boxed(c, a[k], b); buf_puts(b, "); "); }
+}
 
 /* Inside a begin..ensure body: defer the return until ensure runs. The value
    waits in the innermost region's _retvN, and the region's tail hands it on,
@@ -13698,7 +13703,7 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
   if (g_proc_toplevel_return && !in_inline) {
     emit_indent(b, indent);
     buf_puts(b, "{ ");
-    for (int k = 0; k < n; k++) { buf_puts(b, "(void)("); emit_boxed(c, a[k], b); buf_puts(b, "); "); }
+    emit_return_values_for_effect(c, a, n, b);
     buf_puts(b, "sp_unwind_kind = SP_UNWIND_EXIT; sp_unwind_exc_top = 0; sp_unwind_resume(); }\n");
     return;
   }
@@ -13818,8 +13823,9 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
   /* A valueless return -- a void function's, or a nil-valued proc's, whose
      type has no C value either -- has no temp to compute into. It evaluates
      its value for effect while the frames are still live, then leaves as a
-     bare `return` does. */
-  int valueless = n == 1 && (ty_is_nil_or_void(g_ret_type));
+     bare `return` does. So does a void function's `return a, b`: it
+     evaluates each operand in order and builds no Array. */
+  int valueless = (n == 1 && ty_is_nil_or_void(g_ret_type)) || (n > 1 && g_ret_type == TY_VOID);
   if (ret_has_frames && n >= 1 && !valueless) {
     if (n > 1) {
       int ta = emit_return_values(c, a, n, "{ ", b);
@@ -13853,8 +13859,11 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
     return;
   }
   if (ret_has_frames && valueless) {
-    int vn = nt_paren_single(c->nt, a[0]);
-    if (!node_is_pure_literal(c->nt, vn)) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vn, b); buf_puts(b, "); "); }
+    if (n > 1) emit_return_values_for_effect(c, a, n, b);
+    else {
+      int vn = nt_paren_single(c->nt, a[0]);
+      if (!node_is_pure_literal(c->nt, vn)) { buf_puts(b, "(void)("); emit_expr_for_effect(c, vn, b); buf_puts(b, "); "); }
+    }
     n = 0;
   }
   emit_frame_unwind(b, 0, NULL);
@@ -13862,7 +13871,11 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
      (Proc#===) nil, as the body's end does: a call inside the body had left
      its own answer there (#8199) */
   if (n == 0 && g_in_proc_body) buf_puts(b, "_sp_proc_poly_ret = sp_box_nil(); ");
-  if (n > 1) {
+  if (n > 1 && g_ret_type == TY_VOID) {
+    emit_return_values_for_effect(c, a, n, b);
+    buf_puts(b, "return;\n");
+  }
+  else if (n > 1) {
     int ta = emit_return_values(c, a, n, "{ ", b);
     /* a method answering other values too returns the Array boxed */
     buf_printf(b, g_ret_type == TY_POLY ? " return sp_box_poly_array(_t%d); }\n" : " return _t%d; }\n", ta);

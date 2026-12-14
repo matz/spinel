@@ -2058,6 +2058,8 @@ TyKind repr_method_ret_ty(const Scope *sc) {
      its last Ruby expression is a String. A super whose caller consumes
      the value has already marked its target init_value. */
   if (!sc->init_value && scope_is_initialize(sc)) return TY_VOID;
+  /* (and so is a method whose value no route reads, an_unread_returns) */
+  if (sc->ret_unread) return TY_VOID;
   return sc->ret;
 }
 

@@ -10239,8 +10239,16 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp, send = kind == DEDIT_VIS && is_send_family(nt_str(nt, id, "name"));
   Repr rr = repr_of(c, id);
   buf_printf(b, "({ sp_Class _dk%d = %s; ", t, self_cls);
+  /* (a visibility word answers its argument: held boxed, and its name read from the box) */
+  int vis_arg = kind == DEDIT_VIS && !send && an == 1 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
   /* (each name into its temp first, in the order the arguments run) */
   for (int i = 0; i < an; i++) {
+    if (vis_arg) {
+      buf_printf(b, "sp_RbVal _dv%d = ", t);
+      emit_boxed(c, av[i], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d); const char *_dn%d_%d = sp_sym_to_s_frozen(sp_thread_local_key(_dv%d)); ", t, t, i, t);
+      continue;
+    }
     buf_printf(b, "const char *_dn%d_%d = ", t, i);
     dedit_emit_name_arg(c, av[i], b);
     buf_puts(b, "; ");
@@ -10258,7 +10266,14 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
     if (kind == DEDIT_VIS) buf_printf(b, "sp_dedit_vis(_dk%d, \"%s\", _dn%d_%d); ", t, nt_str(nt, id, "name"), t, i);
     else buf_printf(b, "%s(_dk%d, _dn%d_%d); ", kind == DEDIT_REMOVE ? "sp_dedit_remove" : "sp_dedit_undef", t, t, i);
   }
-  if (kind != DEDIT_SDEF) buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
+  /* undef_method and remove_method answer the class, a visibility word its argument */
+  if (vis_arg) buf_printf(b, "_dv%d; })", t);
+  else if ((kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) && rr.as_ty == TY_CLASS)
+  {
+    if (rr.kind == RK_BOXED) buf_printf(b, "%s(_dk%d); })", ty_box_fn(TY_CLASS), t);
+    else buf_printf(b, "_dk%d; })", t);
+  }
+  else if (kind != DEDIT_SDEF) buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
   /* (the undef the code reaches: its names are checked once the code is written, dedit_refuse_unsupported) */
   int seen = 0;
   for (int i = 0; i < g_de.nundefs && !seen; i++) seen = g_de.undefs[i] == id;

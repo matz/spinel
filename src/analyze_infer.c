@@ -11776,6 +11776,29 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (da == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, dv[0]))) return TY_SYMBOL;
     }
   }
+  /* `undef_method(name)` / `remove_method(name)` in a class method on self
+     with a name the run gives answers the class, and `private(name)` (public,
+     protected) its argument, as CRuby's do (emit_dedit_undef) */
+  {
+    const char *dn = nt_str(nt, id, "name");
+    int dr = nt_ref(nt, id, "receiver");
+    int edit = dn && (is_undef_method_name(dn) || is_remove_method_name(dn));
+    int vis = dn && !edit && visibility_of_name(dn) > BVIS_MODULE_FUNCTION;
+    if ((edit || vis) && (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) && nt_ref(nt, id, "block") < 0) {
+      int da; const int *dv = nt_call_args(nt, id, &da);
+      int lit = 1;
+      for (int i = 0; dv && i < da; i++) {
+        NodeKind k = nt_kind(nt, dv[i]);
+        if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
+        if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
+      }
+      const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
+      if (ds && ds->is_cmethod && ds->class_id >= 0) {
+        if (edit) return TY_CLASS;
+        if (da == 1) return TY_POLY;
+      }
+    }
+  }
   /* `e.each { }` over an Enumerator, walked through its marked `to_a` hop:
      it answers the generator's body value or the collection the Enumerator
      was made from, not the hop's array. */

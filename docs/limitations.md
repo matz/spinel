@@ -856,7 +856,7 @@ ahead-of-time model:
   program names the method to `method`, `instance_method`, `alias_method`,
   `remove_method`, `define_method` or `try`, or to `respond_to?` and its kin
   on a receiver that is not a plain variable, constant or self, or lists an
-  object's methods (`methods`); the call returns nil, not the class.
+  object's methods (`methods`). The call answers the class, as CRuby's does.
   `remove_method(name)` of the same shape (a module's method an `extend`
   copies in too) removes the class's own method of the name: a call of it
   reaches the method behind it, with the arguments it was given, or raises
@@ -867,7 +867,7 @@ ahead-of-time model:
   method behind it that is not an instance method of a class whose objects
   are references (a builtin's, a module's), takes other C types, another
   visibility, optional, keyword or block arguments, or yields, or where the
-  program has a `method_removed`; the call returns nil, not the class.
+  program has a `method_removed`. The call answers the class.
   `private(name)`, `public(name)` or `protected(name)` of the same shape, or a
   `send(visibility, name)` whose visibility is a value each of whose sources
   spells one of the three (a literal, a local, a method's answer), sets the
@@ -883,7 +883,9 @@ ahead-of-time model:
   class body makes afterwards carries the visibility, a def afterwards
   makes the method anew, and `public_method` and the listers of methods
   answer as the run left them; a call the edit closes on an object whose
-  class has a `method_missing` goes to it. The call returns nil.
+  class has a `method_missing` goes to it. The call with one name answers
+  that name, as CRuby's does; with several names, and the `send` form, it
+  answers nil, where CRuby answers the Array of them or the name.
   `alias_method(new_name, old_name)` of the same shape with names the run
   gives is the method it was where both are one variable
   (`alias_method m, m`), refused where the program has a `remove_method`,

@@ -53,7 +53,8 @@ static void emit_cv_ctor_arm(Compiler *c, int id, int ci, const char *argc_txt, 
   if (hash ? kd != TY_POLY_POLY_HASH : !array_new_copies(kd))
     unsupported(c, id, "a class value builds an Array or Hash subclass whose kind its arguments do not fit");
   char blk[24] = "NULL";
-  if (g_ctor_blk_tmp >= 0) snprintf(blk, sizeof blk, "_t%d", g_ctor_blk_tmp);
+  int block = ctor_blk_tmp_of(id);
+  if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
   buf_printf(b, "case %d: ", ci);
   buf_puts(b, "{ sp_RbVal _b = ");
   if (aref) buf_printf(b, "sp_builtin_class_aref('%c', %s, %s); ", hash ? 'H' : 'A', argc_txt, argv_txt);
@@ -99,7 +100,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   if (cplan_cv_ctor(c, id) != CVC_AREF || repr_of(c, id).kind != RK_BOXED) return 0;
   int kt = ++g_tmp, rt2 = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
-  int sv_cbt = hoist_ctor_block(c, id, b);
+  CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   Buf av; memset(&av, 0, sizeof av);
   buf_puts(&av, argc ? "(sp_RbVal[]){" : "NULL");
   int *atmp = sp_xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
@@ -126,7 +127,7 @@ static int emit_class_value_aref(Compiler *c, int id, Buf *b, int recv, int argc
   }
   buf_printf(b, "default: sp_raise_nomethod(sp_sprintf(\"undefined method '[]' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break; } _t%d; })",
              kt, rt2);
-  g_ctor_blk_tmp = sv_cbt;
+  ctor_block_leave(sv_cbt);
   free(av.p); free(atmp);
   return 1;
 }
@@ -3965,7 +3966,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     }
     int *atmp = sp_xcalloc((size_t)argc, sizeof(int));
     buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
-    int sv_cbt = hoist_ctor_block(c, id, b);
+    CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
     for (int a = 0; a < argc; a++) {
       atmp[a] = ++g_tmp;
       buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
@@ -3998,10 +3999,10 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
        #4417 presented: no crash, no diagnostic, a nil that only misbehaves
        later. */
     ctor_arity_emit(&aerr, b);
-    emit_builtin_new_arms(c, argc, atmp, rt2, kt, 0, b);
+    emit_builtin_new_arms(c, id, argc, atmp, rt2, kt, 0, b);
     buf_printf(b, "} _t%d; })", rt2);
     bind_switch_rt_id(c, &sid, b);
-    g_ctor_blk_tmp = sv_cbt;
+    ctor_block_leave(sv_cbt);
     free(atmp);
     c->args_in_call = recv;
     return 1;
@@ -4020,7 +4021,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       argc == 0) {
     int kt = ++g_tmp, rt2 = ++g_tmp;
     buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_printf(b, "; ");
-    int sv_cbt = hoist_ctor_block(c, id, b);
+    CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
     SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, 0, &sid, b);
     const char *rtid = sid.text;
     /* (the value an arm's object and a `self.new`'s receiving class are) */
@@ -4130,10 +4131,10 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       free(ab9.p); free(apre.p);
     }
     ctor_arity_emit(&aerr, b);
-    emit_builtin_new_arms(c, 0, NULL, rt2, kt, 0, b);
+    emit_builtin_new_arms(c, id, 0, NULL, rt2, kt, 0, b);
     buf_printf(b, "} _t%d; })", rt2);
     bind_switch_rt_id(c, &sid, b);
-    g_ctor_blk_tmp = sv_cbt;
+    ctor_block_leave(sv_cbt);
     return 1;
   }
 
@@ -4187,7 +4188,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     int kt = ++g_tmp, rt2 = ++g_tmp;
     int *atmp = argc ? sp_xcalloc(argc, sizeof(int)) : NULL;
     buf_printf(b, "({ sp_RbVal _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");
-    int sv_cbt = hoist_ctor_block(c, id, b);
+    CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
     for (int a = 0; a < argc; a++) {
       atmp[a] = ++g_tmp;
       buf_printf(b, "sp_RbVal _t%d = ", atmp[a]); emit_boxed(c, argv[a], b);
@@ -4306,10 +4307,10 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       emit_ctor_dyn_arm_body(c, id, ci, initm, np, argc, argv, atmp, rt2, rtid, 0, gen_ctor, b);
     }
     ctor_arity_emit(&aerr, b);
-    emit_builtin_new_arms(c, argc, atmp, rt2, kt, 1, b);
+    emit_builtin_new_arms(c, id, argc, atmp, rt2, kt, 1, b);
     buf_printf(b, "} _t%d; })", rt2);
     bind_switch_rt_id(c, &sid, b);
-    g_ctor_blk_tmp = sv_cbt;
+    ctor_block_leave(sv_cbt);
     free(atmp);
     c->args_in_call = recv;
     return 1;

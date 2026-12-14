@@ -1532,7 +1532,7 @@ CgEmitState g_cg = {
     .stmt_prev = -1,
     .ivar_nil_guarded_id = -1,
     .hash_cap_inner = -1,
-    .ctor_blk_tmp = -1,
+    .ctor_block = { -1, -1 },
   },
   .self = {
     .self = "self",

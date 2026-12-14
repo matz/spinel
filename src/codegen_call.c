@@ -154,6 +154,7 @@ static int ctor_new_on_cycle(Compiler *c, int id, int ci, int initm) {
    into a new proc (sp_method_to_proc, sp_poly_to_block), and `&-> { }` makes
    one. An anonymous `&` and `&nil` pass the enclosing proc or none. */
 int ctor_block_fresh(Compiler *c, int id) {
+  if (ctor_blk_tmp_of(id) >= 0) return 0;
   int blk = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));
   NodeKind bk = nt_kind(c->nt, blk);
   if (bk == NK_BlockNode) return 1;
@@ -192,9 +193,9 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
      at, or a `&` the call turns into a proc or makes one with
      (ctor_block_fresh), is a new proc nothing else holds, and the
      constructor allocates the object before the clone roots its block: it
-     is held in a rooted temp across the call, as hoist_ctor_block holds
+     is held in a rooted temp across the call, as ctor_block_enter holds
      one. */
-  int held = g_ctor_blk_tmp < 0 && ctor_block_fresh(c, id);
+  int held = ctor_block_fresh(c, id);
   int t = held ? ++g_tmp : -1;
   if (held) {
     buf_printf(b, "({ sp_Proc *_t%d = ", t);
@@ -297,7 +298,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   }
 
   /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound;
-     or the one the call's own dispatch already took it into (hoist_ctor_block), which the arms share: taken again,
+     or the one the call's own dispatch already took it into (ctor_block_enter), which the arms share: taken again,
      the block expression ran twice */
   char proc_ref[32] = "";
   int proc_hoisted = proc_blk >= 0 ? ctor_blk_tmp_of(id) : -1;

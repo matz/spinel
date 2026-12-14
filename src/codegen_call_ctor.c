@@ -1485,13 +1485,16 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
 /* The block a constructor call hands its initialize's `&blk`: a literal
    block as a proc, a forwarded `&h` resolved against the site it was
    inlined into (resolve_forwarded_block), a proc value, or NULL. The
-   dispatches below hoist it once as _t<g_ctor_blk_tmp>. Each spelling of
+   dispatches below hoist it once per call. Each spelling of
    `new` wrote its own subset of this: the Class-value dispatches passed NULL
    whatever the call carried, and bare `new(&h)` in a class method left the
    slot out, so the C did not compile. */
 void emit_ctor_block_value(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_ctor_blk_tmp >= 0) { buf_printf(b, "_t%d", g_ctor_blk_tmp); return; }
+  /* A nested new in an argument or default can see its enclosing
+     dispatch's temp. Only the call that hoisted it may reuse it. */
+  int held = ctor_blk_tmp_of(id);
+  if (held >= 0) { buf_printf(b, "_t%d", held); return; }
   int blk0 = id >= 0 ? nt_ref(nt, id, "block") : -1, blk = resolve_forwarded_block(c, blk0);
   /* (a `&blk` the inlined body forwards, its caller having passed a proc: `build(k, &pr)` with
      `def build(k, &blk) = k.new(&blk)`. Resolved, it names no block, and the constructor was handed NULL) */
@@ -1565,7 +1568,7 @@ static int ctor_init_uses_block(Compiler *c, int initm) {
 
 /* Hoist the call's block into a rooted temp at the head of a dispatch's
    statement expression, so each arm passes the one proc. Returns the
-   previous g_ctor_blk_tmp for the caller to restore. Only a dispatch with
+   previous binding for the caller to restore. Only a dispatch with
    an arm that takes the proc makes one: an arm splicing the block into a
    yielding initialize runs it with the new object as self, a body the
    caller's self need not be able to compile. The builtin arms (`Array.new(n)
@@ -1585,27 +1588,9 @@ static int ctor_recv_may_be_builtin(Compiler *c, int id) {
   const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
   return !cs || cs->all || cs->bc;
 }
-/* The call each hoisted block temp was made for (hoist_ctor_block): g_ctor_blk_tmp is restored by number alone, and
-   while a dispatch's arguments are written it is the enclosing dispatch's. The latest record of a temp's number is
-   the current one (a function's temps start over). */
-static int (*g_ctor_blk_owner)[2];
-static int g_n_ctor_blk_owner, g_cap_ctor_blk_owner;
-static void ctor_blk_owner_note(int t, int id) {
-  SP_VEC_ENSURE(g_ctor_blk_owner, g_cap_ctor_blk_owner, g_n_ctor_blk_owner + 1, 64);
-  g_ctor_blk_owner[g_n_ctor_blk_owner][0] = t;
-  g_ctor_blk_owner[g_n_ctor_blk_owner++][1] = id;
-}
-/* The temp call id's own dispatch hoisted its block into, or -1 */
-int ctor_blk_tmp_of(int id) {
-  int t = g_ctor_blk_tmp;
-  if (t < 0) return -1;
-  for (int i = g_n_ctor_blk_owner - 1; i >= 0; i--)
-    if (g_ctor_blk_owner[i][0] == t) return g_ctor_blk_owner[i][1] == id ? t : -1;
-  return -1;
-}
-int hoist_ctor_block(Compiler *c, int id, Buf *b) {
-  int sv = g_ctor_blk_tmp;
-  g_ctor_blk_tmp = -1;
+CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b) {
+  CgCtorBlock sv = g_cg.fn.ctor_block;
+  g_cg.fn.ctor_block = (CgCtorBlock){id, -1};
   if (nt_ref(c->nt, id, "block") < 0) return sv;
   int takes = 0;
   for (int k = 0; k < c->nclasses && !takes; k++) {
@@ -1618,8 +1603,7 @@ int hoist_ctor_block(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", t, pb.p ? pb.p : "NULL", t);
   free(pb.p);
-  g_ctor_blk_tmp = t;
-  ctor_blk_owner_note(t, id);
+  g_cg.fn.ctor_block.tmp = t;
   return sv;
 }
 
@@ -1706,8 +1690,8 @@ void emit_ctor_block_slot(Compiler *c, int id, int initm, const char *lead, Buf 
   /* A proc made at the call is held by nothing until initialize roots its
      `&blk`, and sp_X_new allocates the object first: it goes into a temp
      declared and rooted in the enclosing frame, assigned in place, as a
-     dispatch's hoist_ctor_block holds it. */
-  if (g_ctor_blk_tmp < 0 && g_pre && ctor_block_fresh(c, id)) {
+     dispatch's ctor_block_enter holds it. */
+  if (g_pre && ctor_block_fresh(c, id)) {
     Buf pb; memset(&pb, 0, sizeof pb);
     emit_ctor_block_value(c, id, &pb);
     int t = ++g_tmp;
@@ -2119,14 +2103,15 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
    SizedQueue, Mutex, ConditionVariable) through sp_class_value_new_fallback,
    which raises NoMethodError for any other.
    Each arm runs `pre` and then passes `argc_txt` boxed arguments at
-   `argv_txt`; the block is the hoisted g_ctor_blk_tmp. */
-static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char *argc_txt,
+   `argv_txt`; the block is the proc hoisted for this call. */
+static void emit_builtin_new_arms_text(Compiler *c, int id, const char *pre, const char *argc_txt,
                                        const char *argv_txt, int rt2, int kt, int boxed, Buf *b) {
   static const struct { const char *name; char kind; } bnew[] = {
     { "String", 'S' }, { "Array", 'A' }, { "Hash", 'H' }, { "Object", 'O' },
   };
   char blk[24] = "NULL";
-  if (g_ctor_blk_tmp >= 0) snprintf(blk, sizeof blk, "_t%d", g_ctor_blk_tmp);
+  int block = ctor_blk_tmp_of(id);
+  if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
   for (size_t k = 0; k < sizeof bnew / sizeof bnew[0]; k++) {
     buf_printf(b, "case %d: ", builtin_class_id(bnew[k].name));
     /* a reopened builtin (`class String ... end`) names the class by its
@@ -2155,9 +2140,9 @@ static void emit_builtin_new_arms_text(Compiler *c, const char *pre, const char 
   }
   /* (the call's block goes along, for Proc.new and Enumerator.new; a call
      with none keeps the blockless form) */
-  const char *fb = g_ctor_blk_tmp >= 0 ? "sp_class_value_new_fallback_blk" : "sp_class_value_new_fallback";
+  const char *fb = block >= 0 ? "sp_class_value_new_fallback_blk" : "sp_class_value_new_fallback";
   char fblk[32] = "";
-  if (g_ctor_blk_tmp >= 0) snprintf(fblk, sizeof fblk, ", %s", blk);
+  if (block >= 0) snprintf(fblk, sizeof fblk, ", %s", blk);
   if (boxed)
     buf_printf(b, "default: { %s_t%d = %s(_t%d, _t%d.tag == SP_TAG_CLASS ? "
                   "sp_class_to_s(sp_unbox_class(_t%d)) : NULL, %s, %s%s); } ",
@@ -2319,7 +2304,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
 }
 
 /* The same, for arguments hoisted into the boxed temps `atmp`. */
-void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed,
+void emit_builtin_new_arms(Compiler *c, int id, int argc, const int *atmp, int rt2, int kt, int boxed,
                                   Buf *b) {
   Buf ab; memset(&ab, 0, sizeof ab);
   if (argc == 0) buf_puts(&ab, "NULL");
@@ -2329,7 +2314,7 @@ void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int 
     buf_puts(&ab, "}");
   }
   char nb[24]; snprintf(nb, sizeof nb, "%d", argc);
-  emit_builtin_new_arms_text(c, "", nb, ab.p, rt2, kt, boxed, b);
+  emit_builtin_new_arms_text(c, id, "", nb, ab.p, rt2, kt, boxed, b);
   free(ab.p);
 }
 
@@ -2520,7 +2505,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
   buf_printf(b, "({ %s _t%d = ", boxed ? "sp_RbVal" : "sp_Class", kt); emit_expr(c, recv, b);
   buf_puts(b, "; ");
-  int sv_cbt = hoist_ctor_block(c, id, b);
+  CgCtorBlock sv_cbt = ctor_block_enter(c, id, b);
   SwitchRtId sid; emit_class_value_new_switch(c, recv, rt2, kt, boxed, &sid, b);
   const char *rtid = sid.text;
   /* the operand of a sole `*splat`, or the SplatNode itself for an anonymous
@@ -2831,7 +2816,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     char an[32], av[32];
     snprintf(an, sizeof an, "_t%d->len", tsa);
     snprintf(av, sizeof av, "_t%d->data", tsa);
-    emit_builtin_new_arms_text(c, pre.p, an, av, rt2, kt, boxed, b);
+    emit_builtin_new_arms_text(c, id, pre.p, an, av, rt2, kt, boxed, b);
     buf_printf(b, "} _t%d; })", rt2);
     free(spre.p); free(sv.p); free(pre.p);
   }
@@ -2846,7 +2831,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
       buf_printf(b, "_t%d[%d] = ", ta, a); emit_boxed(c, argv[a], b); buf_puts(b, "; ");
     }
     char blk[24] = "NULL";
-    if (g_ctor_blk_tmp >= 0) snprintf(blk, sizeof blk, "_t%d", g_ctor_blk_tmp);
+    int block = ctor_blk_tmp_of(id);
+    if (block >= 0) snprintf(blk, sizeof blk, "_t%d", block);
     if (boxed)
       buf_printf(b, "_t%d = sp_class_value_new_fallback_kw(_t%d, _t%d.tag == SP_TAG_CLASS ? "
                     "sp_class_to_s(sp_unbox_class(_t%d)) : NULL, %d, _t%d, %s); } } _t%d; })",
@@ -2876,7 +2862,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     char an[16], av[24];
     snprintf(an, sizeof an, "%d", argc);
     if (argc) snprintf(av, sizeof av, "_t%d", ta); else snprintf(av, sizeof av, "NULL");
-    emit_builtin_new_arms_text(c, head.p ? head.p : "", an, av, rt2, kt, boxed, b);
+    emit_builtin_new_arms_text(c, id, head.p ? head.p : "", an, av, rt2, kt, boxed, b);
     buf_printf(b, "} _t%d; })", rt2);
     free(pre.p); free(vals.p); free(head.p);
   }
@@ -2885,7 +2871,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   else
     buf_printf(b, "default: sp_raise_nomethod(sp_nomethod_msg(\"new\", sp_box_class(_t%d))); } _t%d; })", kt, rt2);
   bind_switch_rt_id(c, &sid, b);
-  g_ctor_blk_tmp = sv_cbt;
+  ctor_block_leave(sv_cbt);
 }
 
 /* The type of the member slot `@name` of class `k`, TY_POLY when untyped. */

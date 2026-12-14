@@ -127,7 +127,7 @@ typedef struct FxClass {
   FxMethodTable methods;          /* instance methods */
   FxMethodTable smethods;         /* singleton methods (class methods) */
   struct FxEntry *chain;          /* the first entry of the class: the ancestors
-                                       (fx_ancestors) and the method lookup */
+                                       (fx_anc_first) and the method lookup */
   struct FxEntry **uses;          /* a module: its entries in the lists of the
                                        classes and modules that have it, for an
                                        include or a prepend into it afterwards */
@@ -775,13 +775,10 @@ static int fx_rs_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_own_names(sp_PolyArray *a, const char *cls);
 static void fx_rs_singleton_names(sp_PolyArray *a, const char *cls);
 static void fx_names_push(sp_PolyArray *a, sp_sym s);   /* object.c */
-/* A function with an array for the ancestors of a class (128 pointers) is
-   not inline. clang puts such an array in the frame of each caller, with
-   no limit as gcc has one: the functions of a call of the program
-   (fx_eval, fx_call, fx_send_v) then take three times the stack for each
-   level of a recursion. */
-#define FX_ANC_FN SP_NOINLINE
-static int fx_ancestors(const FxClass *c, const FxClass **out, int cap);
+/* The ancestors of a class, one entry for each: the first one of c, and
+   the one after e (object.c). The count of the ancestors has no limit. */
+static const FxEntry *fx_anc_first(const FxClass *c);
+static const FxEntry *fx_anc_next(const FxEntry *e);
 static sp_RbVal fx_global_names(void);   /* global.c */
 
 /* global.c */

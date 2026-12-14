@@ -173,7 +173,7 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
 /* Whether an undef hides name from recv: the lookup found no method of
    the program, and a class on the way has the undef entry, so the builtin
    method of the name must not answer either. */
-static FX_ANC_FN int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
+static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
   if (singleton) {
     for (const FxClass *c = k; c; c = c->super) {
@@ -182,10 +182,8 @@ static FX_ANC_FN int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
     }
     return 0;
   }
-  const FxClass *anc[128];
-  int n = fx_ancestors(k, anc, 128);
-  for (int i = 0; i < n; i++) {
-    const FxMethod *m = fx_table_get(&anc[i]->methods, name);
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    const FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF;
   }
   return 0;
@@ -260,6 +258,18 @@ static FxEntry *fx_entry_up(const FxEntry *e) {
   if (e->next) return e->next;
   return e->holder->super ? e->holder->super->chain : NULL;
 }
+
+/* The ancestors of a class, in method lookup order: the entries of the
+   class, then those of its superclass. An include and a prepend put the
+   entries in their order (fx_entries_add). A bare entry is not an
+   ancestor. fx_anc_first gives the first ancestor of c and fx_anc_next
+   the one after e; e->mod is the class or module. */
+static const FxEntry *fx_anc_from(const FxEntry *e) {
+  while (e && e->origin != e) e = fx_entry_up(e);
+  return e;
+}
+static const FxEntry *fx_anc_first(const FxClass *c) { return fx_anc_from(c->chain); }
+static const FxEntry *fx_anc_next(const FxEntry *e) { return fx_anc_from(fx_entry_up(e)); }
 
 /* Whether e is a copy: an entry of a module in the list of a class that
    has it, or the origin of a class. The first entry of a class or of a
@@ -964,16 +974,21 @@ static void fx_builtin_names(sp_PolyArray *a, const FxClass *c, int mask) {
   for (int i = 0; names && names[i]; i++) fx_names_push(a, sp_sym_intern(names[i]));
 }
 
+/* Adds the names of the methods of c itself with a visibility of mask:
+   those of the program, and for a builtin class those of CRuby. */
+static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
+  fx_table_names(a, &c->methods, mask);
+  if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
+}
+
 /* Kernel#methods and its kin on r. With all, the methods of the ancestors;
    else those of the singleton class alone (methods), or of the singleton
    class and the class of r (the others), as CRuby lists them. A class
    value lists its singleton methods, with all those of its superclasses,
    of the modules they extend, and the methods of Class or Module. */
-static FX_ANC_FN sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all) {
+static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  const FxClass *anc[128];
-  int n;
   FxClass *k = fx_class_value(r);
   if (k) {
     for (const FxClass *c = k; c; c = all ? c->super : NULL) {
@@ -987,20 +1002,14 @@ static FX_ANC_FN sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask
        (but for methods(false)) the own methods of Class or Module */
     FxClass *meta = fx_builtin(k->is_module ? "Module" : "Class");
     if (!all && !strcmp(name, "methods")) return sp_box_poly_array(a);
-    n = all ? fx_ancestors(meta, anc, 128) : 0;
-    if (!all) anc[n++] = meta;
+    if (all) for (const FxEntry *e = fx_anc_first(meta); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
+    else fx_class_names(a, meta, mask);
+  } else if (all) {
+    for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
   } else {
-    n = fx_ancestors(fx_lookup_class(r), anc, 128);
-    if (!all) {
-      FxClass *sg = fx_singleton_of(r, 0);
-      n = 0;
-      if (sg) anc[n++] = sg;
-      if (strcmp(name, "methods")) anc[n++] = fx_class_of(r);
-    }
-  }
-  for (int i = 0; i < n; i++) {
-    fx_table_names(a, &anc[i]->methods, mask);
-    if (anc[i]->cls_id < FX_CLS_BASE) fx_builtin_names(a, anc[i], mask);
+    FxClass *sg = fx_singleton_of(r, 0);
+    if (sg) fx_class_names(a, sg, mask);
+    if (strcmp(name, "methods")) fx_class_names(a, fx_class_of(r), mask);
   }
   /* the private methods of the main object of CRuby */
   static const char *const mainp[] = { "define_method", "include", "private", "public", "ruby2_keywords", "using",
@@ -1010,25 +1019,12 @@ static FX_ANC_FN sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask
   return sp_box_poly_array(a);
 }
 
-/* The ancestors of c, in method lookup order: the entries of c, then
-   those of its superclass. An include and a prepend put the entries in
-   their order (fx_entries_add). A bare entry is not an ancestor. Answers
-   the count. */
-static FX_ANC_FN int fx_ancestors(const FxClass *c, const FxClass **out, int cap) {
-  int n = 0;
-  for (const FxEntry *e = c->chain; e && n < cap; e = fx_entry_up(e))
-    if (e->origin == e) out[n++] = e->mod;
-  return n;
-}
-
 /* Whether the method m comes before the class c in the ancestors of c: a
    method of c, or of a module that c prepends. */
-static FX_ANC_FN int fx_method_before(const FxClass *c, const FxMethod *m) {
+static int fx_method_before(const FxClass *c, const FxMethod *m) {
   if (m->owner == c) return 1;
-  const FxClass *anc[128];
-  int n = fx_ancestors(c, anc, 128);
-  for (int i = 0; i < n && anc[i] != c; i++)
-    if (anc[i] == m->owner) return 1;
+  for (const FxEntry *e = fx_anc_first(c); e && e->mod != c; e = fx_anc_next(e))
+    if (e->mod == m->owner) return 1;
   return 0;
 }
 
@@ -1170,7 +1166,7 @@ static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntr
   return NULL;
 }
 
-static FX_ANC_FN int fx_is_a(sp_RbVal v, const FxClass *k) {
+static int fx_is_a(sp_RbVal v, const FxClass *k) {
   /* the singleton class of v, when it has one, for the modules it extends:
      that of a class value has Class or Module after it. The entries
      themselves, so the count of the ancestors has no limit. */
@@ -1307,14 +1303,12 @@ static FxConst *fx_const_find(const FxClass *c, sp_sym name, int load) {
 
 /* The class variable of c or of its ancestors, the nearest one first;
    *owner is the class that holds it. */
-static FX_ANC_FN FxConst *fx_cvar_find(const FxClass *c, sp_sym name, FxClass **owner) {
-  const FxClass *anc[128];
-  int n = fx_ancestors(c, anc, 128);
-  for (int i = 0; i < n; i++)
-    for (int j = 0; j < anc[i]->ncvars; j++)
-      if (anc[i]->cvars[j].name == name) {
-        if (owner) *owner = (FxClass *)anc[i];
-        return &anc[i]->cvars[j];
+static FxConst *fx_cvar_find(const FxClass *c, sp_sym name, FxClass **owner) {
+  for (const FxEntry *e = fx_anc_first(c); e; e = fx_anc_next(e))
+    for (int j = 0; j < e->mod->ncvars; j++)
+      if (e->mod->cvars[j].name == name) {
+        if (owner) *owner = e->mod;
+        return &e->mod->cvars[j];
       }
   return NULL;
 }
@@ -1386,15 +1380,12 @@ static void fx_cvar_set(FxClass *c, sp_sym name, sp_RbVal v) {
 }
 
 /* class_variables: the names of c, then of its ancestors (inherit) */
-static FX_ANC_FN sp_RbVal fx_cvar_names(const FxClass *c, int inherit) {
+static sp_RbVal fx_cvar_names(const FxClass *c, int inherit) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  const FxClass *anc[128];
-  int n = inherit ? fx_ancestors(c, anc, 128) : 1;
-  if (!inherit) anc[0] = c;
-  for (int i = 0; i < n; i++)
-    for (int j = 0; j < anc[i]->ncvars; j++) {
-      sp_RbVal s = sp_box_sym(anc[i]->cvars[j].name);
+  for (const FxEntry *e = inherit ? fx_anc_first(c) : c->chain->origin; e; e = inherit ? fx_anc_next(e) : NULL)
+    for (int j = 0; j < e->mod->ncvars; j++) {
+      sp_RbVal s = sp_box_sym(e->mod->cvars[j].name);
       int seen = 0;
       for (sp_int k = 0; k < a->len; k++) seen |= a->data[k].v.i == s.v.i;
       if (!seen) sp_PolyArray_push(a, s);
@@ -1405,11 +1396,9 @@ static FX_ANC_FN sp_RbVal fx_cvar_names(const FxClass *c, int inherit) {
 /* A constant of scope or its ancestors, then a builtin class. With top,
    the lookup goes on to Object and its ancestors. With load, an autoload
    constant loads its file; without, it counts as defined (defined?). */
-static FX_ANC_FN int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top, int load) {
-  const FxClass *anc[128];
-  int n = fx_ancestors(scope, anc, 128);
-  for (int i = 0; i < n && (top || anc[i] != L.object); i++) {
-    FxConst *k = fx_const_find(anc[i], name, load);
+static int fx_const_in(const FxClass *scope, sp_sym name, sp_RbVal *out, int top, int load) {
+  for (const FxEntry *e = fx_anc_first(scope); e && (top || e->mod != L.object); e = fx_anc_next(e)) {
+    FxConst *k = fx_const_find(e->mod, name, load);
     if (k) { *out = k->value; return 1; }
   }
   if (top && (scope == L.object || scope->is_module)) {
@@ -2259,20 +2248,18 @@ static sp_RbVal fx_hook_coerce(const char *op, sp_RbVal num, sp_RbVal obj, sp_bo
 
 /* Runtime readers such as sp_strface_b_box ask about a builtin ancestor.
    The kernel's class table cannot interpret the walker's class ids. */
-static FX_ANC_FN int fx_hook_class_kind_of_name(int cls_id, const char *name) {
+static int fx_hook_class_kind_of_name(int cls_id, const char *name) {
   if (fx_kernel_cls(cls_id) && fx_kernel_hooks.class_kind_of_name)
     return fx_kernel_hooks.class_kind_of_name(cls_id, name);
   int found = 0;
   FX_HOOKED({
     const FxClass *k = fx_class_by_id(cls_id);
-    const FxClass *anc[128];
-    int n = k ? fx_ancestors(k, anc, 128) : 0;
     /* A constant can be rebound to a module with the same name. Only
        the builtin itself justifies a runtime reader using its layout. */
     sp_int builtin = fx_builtin_id(name);
-    for (int i = 0; i < n; i++) {
-      if (anc[i] == k) continue;
-      if (builtin ? anc[i]->cls_id == builtin : !strcmp(anc[i]->name, name)) { found = 1; break; }
+    for (const FxEntry *e = k ? fx_anc_first(k) : NULL; e; e = fx_anc_next(e)) {
+      if (e->mod == k) continue;
+      if (builtin ? e->mod->cls_id == builtin : !strcmp(e->mod->name, name)) { found = 1; break; }
     }
   });
   return found;
@@ -2571,12 +2558,10 @@ static void fx_attr(FxClass *k, int reader, int writer, int singleton, int vis, 
 
 /* Whether an ancestor of k is a builtin class or module other than
    Object, Kernel and BasicObject (Comparable, Exception, ...). */
-static FX_ANC_FN int fx_builtin_ancestor(const FxClass *k) {
-  const FxClass *anc[128];
-  int n = fx_ancestors(k, anc, 128);
-  for (int i = 0; i < n; i++)
-    if (anc[i]->cls_id < 0 && anc[i] != L.object && strcmp(anc[i]->name, "Kernel") &&
-        strcmp(anc[i]->name, "BasicObject"))
+static int fx_builtin_ancestor(const FxClass *k) {
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < 0 && e->mod != L.object && strcmp(e->mod->name, "Kernel") &&
+        strcmp(e->mod->name, "BasicObject"))
       return 1;
   return 0;
 }
@@ -2695,26 +2680,19 @@ static int fx_method_defined(FxClass *k, int mask, sp_sym name, int inherit) {
    (fx_builtin_names). With inherit, those of the ancestors too, as
    Kernel#methods lists them. A native class of a package keeps its
    methods in C, which the tables do not know. */
-static FX_ANC_FN sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
+static sp_RbVal fx_instance_methods(FxClass *k, int mask, int inherit) {
   if (k->native) fx_gap(sp_sprintf("%s.instance_methods of a native class", k->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  const FxClass *anc[128];
-  int n = inherit ? fx_ancestors(k, anc, 128) : 0;
-  if (!inherit) anc[n++] = k;
-  for (int i = 0; i < n; i++) {
-    fx_table_names(a, &anc[i]->methods, mask);
-    if (anc[i]->cls_id < FX_CLS_BASE) fx_builtin_names(a, anc[i], mask);
-  }
+  if (inherit) for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
+  else fx_class_names(a, k, mask);
   return sp_box_poly_array(a);
 }
 
 /* Whether k is o or has o among its ancestors. */
 static int fx_class_inherits(const FxClass *k, const FxClass *o) {
   if (k == o) return 1;
-  const FxClass *anc[128];
-  int n = fx_ancestors(k, anc, 128);
-  for (int i = 0; i < n; i++) if (anc[i] == o) return 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) if (e->mod == o) return 1;
   return 0;
 }
 
@@ -2885,11 +2863,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     }
     /* the entries of the singleton class, then those of Class or Module */
     if (argc == 0 && !strcmp(name, "ancestors")) {
-      const FxClass *anc[128];
-      int n = fx_ancestors(k, anc, 128);
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
-      for (int i = 0; i < n; i++) sp_PolyArray_push(a, fx_class_box(anc[i]));
+      for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) sp_PolyArray_push(a, fx_class_box(e->mod));
       *out = sp_box_poly_array(a);
       return 1;
     }
@@ -3060,11 +3036,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     return 1;
   }
   if (argc == 0 && !strcmp(name, "ancestors")) {
-    const FxClass *anc[128];
-    int n = fx_ancestors(k, anc, 128);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (int i = 0; i < n; i++) sp_PolyArray_push(a, fx_class_box(anc[i]));
+    for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) sp_PolyArray_push(a, fx_class_box(e->mod));
     *out = sp_box_poly_array(a);
     return 1;
   }
@@ -3074,10 +3048,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (!m || !m->is_module)
       sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Module)",
                                            m ? "Class" : sp_poly_class_name(argv[0])));
-    const FxClass *anc[128];
-    int n = fx_ancestors(k, anc, 128), in = 0;
-    for (int i = 0; i < n; i++) if (anc[i] == m && m != k) in = 1;
-    *out = sp_box_bool(in);
+    *out = sp_box_bool(m != k && fx_class_inherits(k, m));
     return 1;
   }
   if (!strcmp(name, "attr_accessor") || !strcmp(name, "attr_reader") || !strcmp(name, "attr_writer") ||
@@ -3152,13 +3123,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     FxClass *o = fx_class_value(argv[0]);
     if (!o && name[2] == '>') { *out = sp_box_nil(); return 1; }
     if (!o) sp_raise_cls("TypeError", "compared with non class/module");
-    const FxClass *anc[128];
-    int below = 0, above = 0;
     /* a prepended module comes before the class in its ancestors */
-    int n = fx_ancestors(k, anc, 128);
-    for (int i = 0; i < n; i++) if (anc[i] == o && o != k) below = 1;
-    n = fx_ancestors(o, anc, 128);
-    for (int i = 0; i < n; i++) if (anc[i] == k && o != k) above = 1;
+    int below = o != k && fx_class_inherits(k, o), above = o != k && fx_class_inherits(o, k);
     int strict = name[1] == 0;
     if (name[2] == '>') *out = k == o ? sp_box_int(0) : below ? sp_box_int(-1) : above ? sp_box_int(1) : sp_box_nil();
     else if (k == o) *out = sp_box_bool(!strict);
@@ -3297,11 +3263,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_source_location")) {
     sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    const FxClass *anc[128];
-    int n = inherit ? fx_ancestors(kc, anc, 128) : 1;
-    if (!inherit) anc[0] = kc;
-    const FxConst *found = NULL;
-    for (int i = 0; i < n && !found; i++) found = fx_const_find((FxClass *)anc[i], s, 0);
+    const FxConst *found = inherit ? NULL : fx_const_find(kc, s, 0);
+    for (const FxEntry *e = inherit ? fx_anc_first(kc) : NULL; e && !found; e = fx_anc_next(e))
+      found = fx_const_find(e->mod, s, 0);
     sp_RbVal v;
     if (!found && !(inherit ? fx_const_scoped_peek(kc, s, &v) : 0)) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
@@ -3319,29 +3283,24 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     int inherit = argc == 0 || sp_poly_truthy(argv[0]);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    const FxClass *anc[128];
-    int n = inherit ? fx_ancestors(kc, anc, 128) : 1;
-    if (!inherit) anc[0] = kc;
     /* the walk ends before the ancestors of Object, which are Object and
-       the modules ahead of it (a prepend), unless Object is the receiver */
-    int stop = n;
-    if (kc != L.object && inherit) {
-      const FxClass *oanc[128];
-      int m = fx_ancestors(L.object, oanc, 128);
-      if (m <= n && anc[n - m] == oanc[0]) stop = n - m;
-    }
-    for (int i = 0; i < stop; i++) {
-      for (int j = 0; j < anc[i]->nconsts; j++) {
-        if (anc[i]->consts[j].loading) continue;
-        fx_names_push(a, anc[i]->consts[j].name);
+       the modules ahead of it (a prepend): the entries of the list of
+       Object, unless Object is the receiver */
+    int stop = inherit && kc != L.object;
+    for (const FxEntry *e = inherit ? fx_anc_first(kc) : kc->chain->origin; e && !(stop && e->holder == L.object);
+         e = inherit ? fx_anc_next(e) : NULL) {
+      const FxClass *c = e->mod;
+      for (int j = 0; j < c->nconsts; j++) {
+        if (c->consts[j].loading) continue;
+        fx_names_push(a, c->consts[j].name);
       }
       /* the builtin classes and modules, which Object answers by name
          (fx_builtin) and keeps in no table */
-      if (anc[i] == L.object) fx_builtin_const_names(a);
+      if (c == L.object) fx_builtin_const_names(a);
       /* the classes of the kernel under a class or module of the kernel */
-      else if (fx_kernel_cls(anc[i]->cls_id)) fx_kernel_const_names(anc[i], a);
+      else if (fx_kernel_cls(c->cls_id)) fx_kernel_const_names(c, a);
       /* the classes of Errno, which fx_builtin makes at their first use */
-      if (anc[i]->cls_id < 0 && anc[i]->is_module && !strcmp(anc[i]->name, "Errno")) fx_rs_errno_names_push(a);
+      if (c->cls_id < 0 && c->is_module && !strcmp(c->name, "Errno")) fx_rs_errno_names_push(a);
     }
     *out = sp_box_poly_array(a);
     return 1;

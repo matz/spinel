@@ -146,7 +146,7 @@ static const FxClass *fx_rs_builtin_of(const FxClass *c) {
    of CRuby, for method_defined?: of k itself when k is builtin and not
    inherit, else of the builtin modules that k includes and of its nearest
    builtin class. -1 when the table cannot tell (k has no row). */
-static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
+static int fx_rs_defined(const FxClass *k, const char *mn, int inherit) {
   /* a builtin class of the runtime has a negative id; a class of the
      kernel (0 and up) or of the walker (FX_CLS_BASE and up) has methods of
      its own, which the caller looks up first, and a builtin superclass */
@@ -156,10 +156,8 @@ static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit
     return inherit ? fx_rs_instance(k->name, mn) : fx_rs_has(row->inst, row->feat_inst, mn);
   }
   if (!inherit) return 0;
-  const FxClass *anc[128];
-  int n = fx_ancestors(k, anc, 128);
-  for (int i = 0; i < n; i++)
-    if (anc[i]->cls_id < FX_CLS_BASE && anc[i]->is_module && fx_rs_instance(anc[i]->name, mn)) return 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(k);
   if (!b) return 0;
   return fx_rs_row(b->name) ? fx_rs_instance(b->name, mn) : -1;
@@ -167,7 +165,7 @@ static FX_ANC_FN int fx_rs_defined(const FxClass *k, const char *mn, int inherit
 
 /* Whether r has the public method mn as a builtin method of CRuby. A
    method of the program is not here: fx_respond_to looks it up first. */
-static FX_ANC_FN int fx_rs_responds(sp_RbVal r, const char *mn) {
+static int fx_rs_responds(sp_RbVal r, const char *mn) {
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
     if (!k) return 0;
@@ -180,10 +178,8 @@ static FX_ANC_FN int fx_rs_responds(sp_RbVal r, const char *mn) {
   /* a value of a class of the program (an object, or an exception): the
      builtin modules that its class includes, then the nearest builtin
      superclass */
-  const FxClass *anc[128];
-  int n = fx_ancestors(fx_class_of(r), anc, 128);
-  for (int i = 0; i < n; i++)
-    if (anc[i]->cls_id < FX_CLS_BASE && anc[i]->is_module && fx_rs_instance(anc[i]->name, mn)) return 1;
+  for (const FxEntry *e = fx_anc_first(fx_class_of(r)); e; e = fx_anc_next(e))
+    if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(fx_class_of(r));
   return b && fx_rs_instance(b->name, mn);
 }

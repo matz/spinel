@@ -719,8 +719,8 @@ work that each call does again on each run:
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
-- **Lookup.** `fx_find_method` builds the list of the ancestors
-  (`fx_ancestors`) and searches each method table. The record of a call
+- **Lookup.** `fx_find_method` goes over the entries of the ancestors
+  and searches each method table. The record of a call
   node keeps the last answer for an object of the program (measure 3).
   One global cache keeps the answer for each (class, Symbol), a miss
   included. A change of a method table or of the ancestors increments one

@@ -407,7 +407,7 @@ static inline void sp_str_mark_binary(char *s) {
 static inline uint32_t sp_str_fixed_width_flags(const char *s, size_t *out) {
   if (s && sp_str_has_hdr(s)) {
     const sp_str_hdr *h = ((const sp_str_hdr *)(s - 1)) - 1;
-    uint32_t flags = sp_str_hdr_size_load(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
+    uint32_t flags = sp_str_hdr_size_load_acq(h) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_ASCII7);
     if (flags && h->len != SP_STR_LEN_UNSET) {
       *out = h->len;
       return flags;
@@ -442,15 +442,28 @@ static inline int sp_str_is_ascii7(const char *s) {
 static inline void sp_str_mark_ascii7(const char *s) {
   if (!s || !sp_str_has_hdr(s)) return;
   sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
-  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
+  unsigned char mk = sp_str_marker_load(s);
   /* a frozen literal's header is read-only (fzl_emit_defs): a 7-bit one has
      the bit from the start. Non-ASCII literals are left unmarked. The test, the
      marker and the link sp_String_of_literal reads, also passes over a
      frozen slab String whose stale link is odd: that one is walked again. */
-  if (((const unsigned char *)s)[-1] == 0xf1 && ((uintptr_t)h->next & 1)) return;
+  if (mk == 0xf1 && ((uintptr_t)h->next & 1)) return;
 #ifdef SP_THREADS
+  if (mk == 0xfd) {
+    uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+    for (;;) {
+      /* An externally writable 0xfd payload can be mutated directly via
+         RSTRING_PTR without clearing ASCII7. */
+      if (old & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+      if (SP_ATOMIC_CAS(&h->size, &old, old | SP_STR_SIZE_ASCII7, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+    }
+  }
+  if (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) return;
   SP_ATOMIC_FETCH_OR(&h->size, SP_STR_SIZE_ASCII7, __ATOMIC_RELAXED);
 #else
+  uint32_t sz = sp_str_hdr_size_load(h);
+  if (sz & SP_STR_SIZE_ASCII7) return;
+  if (mk == 0xfd && (sz & SP_STR_SIZE_EXT_WRITABLE)) return;
   h->size |= SP_STR_SIZE_ASCII7;
 #endif
 }

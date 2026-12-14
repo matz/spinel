@@ -75,12 +75,71 @@ static const char *sp_hdr_char(unsigned char c, int binary) {
   return sp_hdr_char_cache[binary ? 1 : 0][c].d;
 }
 #endif
+/* Pre-scan header snapshot for lazy ASCII7 / lcache commits under SP_THREADS.
+   On weak memory models (ARM64), an acquire fence after the payload scan
+   orders all byte loads before the post-scan CAS or epoch validation. */
+typedef struct {
+  unsigned char mk;
+  int ext_w;
+  uint32_t hdr_sz;
+  uint32_t hdr_tag;
+  uintptr_t mut_ep;
+} sp_str_scan_snap;
+
+static inline sp_str_scan_snap sp_str_scan_begin(const char *s) {
+  sp_str_scan_snap sn = { 0, 0, 0, 0, 0 };
+  if (!s) return sn;
+  sn.mk = sp_str_marker_load(s);
+#ifdef SP_THREADS
+  if (sn.mk == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    sn.hdr_sz = sz;
+    sn.ext_w = (sz & SP_STR_SIZE_EXT_WRITABLE) != 0;
+    sn.hdr_tag = sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK);
+  } else if (sn.mk == 0xfe) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    sn.mut_ep = SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE);
+    sn.hdr_tag = sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY;
+  }
+#endif
+  return sn;
+}
+
+static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_snap *sn, size_t scanned_bl) {
+  if (!s || !sp_str_has_hdr(s)) return;
+#ifdef SP_THREADS
+  if (sn->mk == 0xfd) {
+    if (sn->ext_w) return;
+    SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+    if (sp_str_marker_load(s) != 0xfd) return;
+    sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
+    size_t cur_len = SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED);
+    if (cur_len == SP_STR_LEN_UNSET || cur_len != scanned_bl) return;
+    uint32_t expected = sn->hdr_sz;
+    if (expected & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+    SP_ATOMIC_CAS(&hd->size, &expected, expected | SP_STR_SIZE_ASCII7, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    return;
+  }
+  /* 0xfe's mutation epoch lives outside hd->size, so no single-word CAS can
+     atomically validate it; rely on allocation-time stamping and TLS lcache.
+     0xf9 is a retired view. */
+  if (sn->mk == 0xfe || sn->mk == 0xf9) return;
+  sp_str_mark_ascii7(s);
+#else
+  (void)sn;
+  (void)scanned_bl;
+  sp_str_mark_ascii7(s);
+#endif
+}
+
 /* Check whether s[0..bl) is all 7-bit ASCII, hitting the O(1) header bit
    first and caching the proof on writable heap strings. */
 static inline int sp_str_check_ascii(const char *s, size_t bl) {
   if (sp_str_is_ascii7(s)) return 1;
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
   if (!sp_bytes_all_ascii(s, bl)) return 0;
-  sp_str_mark_ascii7(s);
+  sp_str_scan_commit_ascii7(s, &sn, bl);
   return 1;
 }
 /* Integer#chr: a 1-byte string, no allocation. spinel does not let a program
@@ -965,7 +1024,9 @@ static inline int sp_str_lcache_entry_valid(const struct sp_str_lcache_entry *e,
   if (e->marker == 0xfd) {
     if (sp_str_marker_load(s) != 0xfd) return 0;
     const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
-    return (sp_str_hdr_size_load_acq(hd) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) == e->hdr_tag;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    if (sz & SP_STR_SIZE_EXT_WRITABLE) return 0;
+    return (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) == e->hdr_tag;
   }
   if (e->marker == 0xfe) {
     if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != e->mut_epoch) return 0;
@@ -1007,45 +1068,37 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
       return e->char_len;
     }
   }
-#ifdef SP_THREADS
-  unsigned char mk = sp_str_marker_load(s);
-  uint32_t hdr_tag = 0;
-  uintptr_t mut_ep = 0;
-  if (mk == 0xfd) {
-    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
-    hdr_tag = sp_str_hdr_size_load_acq(hd) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK);
-  } else if (mk == 0xfe) {
-    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
-    mut_ep = SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE);
-    hdr_tag = sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY;
-  }
-#endif
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
+  if (sn.mk == 0xf9 || sn.ext_w) cacheable = 0;
   size_t bl = sp_str_byte_len(s);
   int ascii, valid;
   sp_int n = sp_str_count_units(s, bl, valid_out != NULL, &ascii, &valid);
   if (valid_out) *valid_out = valid;
   if (!valid) return n;
   if (ascii) {
-#ifdef SP_THREADS
-    int still_same = 1;
-    if (mk == 0xfd) {
-      const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
-      still_same = sp_str_marker_load(s) == 0xfd &&
-                   (sp_str_hdr_size_load_acq(hd) & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) == hdr_tag;
-    } else if (mk == 0xfe) {
-      still_same = SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) == mut_ep &&
-                   sp_str_marker_load(s) == 0xfe;
-    }
-    if (still_same) sp_str_mark_ascii7(s);
-#else
-    sp_str_mark_ascii7(s);
-#endif
+    sp_str_scan_commit_ascii7(s, &sn, bl);
     /* Once SP_STR_SIZE_ASCII7 is stamped on the header, sp_str_fixed_width
        answers in O(1) without needing a TLS lcache slot, keeping lcache
        available for non-ASCII UTF-8 strings. */
     if (sp_str_is_ascii7(s)) return n;
   }
   if (!cacheable) return n;
+#ifdef SP_THREADS
+  SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+  if (sn.mk == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    if (sp_str_marker_load(s) != 0xfd || (sz & SP_STR_SIZE_EXT_WRITABLE) ||
+        (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) != sn.hdr_tag ||
+        SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED) != bl) return n;
+  } else if (sn.mk == 0xfe) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != sn.mut_ep ||
+        sp_str_marker_load(s) != 0xfe ||
+        (sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY) != sn.hdr_tag ||
+        hd->len != bl) return n;
+  }
+#endif
   /* Evict the cheapest entry to recompute, not the oldest: a scan over one long
      subject allocates a stream of short strings, and measuring those pushed the
      subject out of its bucket over and over -- each miss another walk of the
@@ -1060,9 +1113,9 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   sp_str_lcache[victim].byte_len = bl;
   sp_str_lcache[victim].char_len = n;
 #ifdef SP_THREADS
-  sp_str_lcache[victim].mut_epoch = mut_ep;
-  sp_str_lcache[victim].hdr_tag = hdr_tag;
-  sp_str_lcache[victim].marker = mk;
+  sp_str_lcache[victim].mut_epoch = sn.mut_ep;
+  sp_str_lcache[victim].hdr_tag = sn.hdr_tag;
+  sp_str_lcache[victim].marker = sn.mk;
 #endif
   return n;
 }
@@ -1150,13 +1203,14 @@ size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
      payload no longer terminates the walk prematurely. For an external
      0xff literal sp_str_byte_len falls back to strlen which legitimately
      stops at NUL, matching the prior behaviour. */
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
   size_t blen = sp_str_byte_len(s);
   /* For unmeasured header-bearing strings of modest size (typical HTTP/SQL/
      JSON buffers), prove ASCII7 once with an 8-byte SWAR pass so subsequent
      byte_offset/length/slice calls hit sp_str_fixed_width in O(1). */
   if (sp_str_has_hdr(s) && (blen <= 4096 || (size_t)char_idx >= blen / 2)) {
     if (sp_bytes_all_ascii(s, blen)) {
-      sp_str_mark_ascii7(s);
+      sp_str_scan_commit_ascii7(s, &sn, blen);
       size_t off = (size_t)char_idx;
       return off > blen ? blen : off;
     }
@@ -1182,7 +1236,7 @@ size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
       char_idx--;
     }
   }
-  if (all_ascii && p == end) sp_str_mark_ascii7(s);
+  if (all_ascii && p == end) sp_str_scan_commit_ascii7(s, &sn, blen);
   return (size_t)(p - s);
 }
 uint32_t*sp_utf8_decode_all(const char*s,size_t*out_n){size_t cap=8,n=0;uint32_t*cps=(uint32_t*)malloc(cap*sizeof(uint32_t));if(!cps){*out_n=0;return NULL;}const char*p=s;const char*end=s?s+sp_str_byte_len(s):s;/* byte-exact: a NUL is a code point (#4527) */while(s&&p<end){if(n>=cap){size_t nc=cap*2;uint32_t*nx=(uint32_t*)realloc(cps,nc*sizeof(uint32_t));if(!nx){free(cps);*out_n=0;return NULL;}cps=nx;cap=nc;}uint32_t cp;p+=sp_utf8_decode(p,&cp);cps[n++]=cp;}*out_n=n;return cps;}

@@ -795,22 +795,23 @@ VALUE rb_str_resize(VALUE v,long len) {
 static inline void cext_mark_str_ext_writable(sp_String *s) {
     sp_str_hdr *h=(sp_str_hdr *)sp_fd_base(s->data);
 #ifdef SP_THREADS
-    SP_ATOMIC_FETCH_OR(&h->size,SP_STR_SIZE_EXT_WRITABLE,__ATOMIC_RELAXED);
+    SP_ATOMIC_FETCH_OR(&h->size,SP_STR_SIZE_EXT_WRITABLE,__ATOMIC_RELEASE);
 #else
     h->size|=SP_STR_SIZE_EXT_WRITABLE;
 #endif
 }
 void rb_str_modify(VALUE v) {
     sp_String *s=writable_string(v);
-    sp_fd_publish(s);
     cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
 }
 void rb_str_modify_expand(VALUE v,long expand) {
     if(expand<0)rb_raise(rb_eArgError,"negative expanding string size");
     sp_String *s=writable_string(v);
     if(expand>INT64_MAX/2-64-s->len)rb_raise(rb_eArgError,"string size too big");
-    string_room(s,s->len+expand);sp_fd_publish(s);
+    string_room(s,s->len+expand);
     cext_mark_str_ext_writable(s);
+    sp_fd_publish(s);
 }
 void rb_str_set_len(VALUE v,long len) {
     sp_String *s=writable_string(v);

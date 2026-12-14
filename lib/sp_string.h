@@ -76,7 +76,16 @@ static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;
 }
 static inline void sp_fd_mark_ascii7(sp_String *s){
-  sp_str_hdr_size_or((sp_str_hdr *)sp_fd_base(s->data), SP_STR_SIZE_ASCII7);
+  sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  uint32_t old = SP_ATOMIC_LOAD(&h->size, __ATOMIC_RELAXED);
+  for (;;) {
+    if (old & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+    if (SP_ATOMIC_CAS(&h->size, &old, old | SP_STR_SIZE_ASCII7, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return;
+  }
+#else
+  if (!(h->size & SP_STR_SIZE_EXT_WRITABLE)) h->size |= SP_STR_SIZE_ASCII7;
+#endif
 }
 static inline void sp_fd_sync_binary(sp_String *s){
   if (SP_UNLIKELY((int)s->binary != sp_str_is_binary(s->data))) {
@@ -107,7 +116,7 @@ static inline int sp_fd_grow(sp_String *s, int64_t need){
   if (SP_EXPECT(sp_fd_is_inline(s), 0)) return sp_fd_grow_inline(s, need);
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
   int64_t new_cap = (need * 2) + 16;
-  sp_str_lcache_drop(s->data);
+  sp_str_lcache_drop_only(s->data);
   char *old = sp_fd_base(s->data);
   char *raw = (char *)malloc(SP_FD_OVH + new_cap);
   if (!raw) return 0;
@@ -474,7 +483,7 @@ static inline sp_String*sp_String_force_encoding(sp_String*s,int mode){
   sp_str_hdr*h=(sp_str_hdr*)sp_fd_base(s->data);
   if(mode)sp_str_hdr_size_or(h,SP_STR_SIZE_BINARY);else sp_str_hdr_size_and(h,~SP_STR_SIZE_BINARY);
   sp_str_hash_word_store(h,0);  /* the BINARY tag feeds the hash of a non-ASCII String; no generation bump: CRuby's gsub does not raise for a force_encoding in its block */
-  sp_str_lcache_drop(s->data);
+  sp_str_lcache_drop_only(s->data);
   if(a7)sp_fd_mark_ascii7(s);
   return s;
 }

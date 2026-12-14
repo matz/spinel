@@ -46,8 +46,12 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    every mutation goes through sp_fd_publish, which drops the entry -- without
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
-  unsigned char m = ((const unsigned char *)s)[-1];
-  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
+  unsigned char m = sp_str_marker_load(s);
+  if (m == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    return !(sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_EXT_WRITABLE);
+  }
+  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfb || m == 0xfa;
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */

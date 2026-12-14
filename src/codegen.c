@@ -30185,7 +30185,7 @@ char *codegen_program(const NodeTable *nt) {
   const char *psym_out = g_opt_profile_symbol_map;
   if (psym_out) {
     char *json = build_symbol_map_json(c);
-    write_text_file(psym_out, json);
+    if (!write_text_file(psym_out, json)) exit(1);
     free(json);
   }
   /* --warn-widen, before the analysis-only modes return: the slots are
@@ -30200,7 +30200,7 @@ char *codegen_program(const NodeTable *nt) {
   const char *sym_out = g_opt_emit_symbol_map;
   if (sym_out) {
     char *json = build_symbol_map_json(c);
-    write_text_file(sym_out, json);
+    if (!write_text_file(sym_out, json)) exit(1);
     free(json);
     comp_free(c);
     return sp_xstrdup("");
@@ -31103,7 +31103,7 @@ char *codegen_program(const NodeTable *nt) {
      for a reduction). */
   if (types_out) {
     char *json = build_types_json(c);
-    write_text_file(types_out, json);
+    if (!write_text_file(types_out, json)) exit(1);
     free(json);
     if (!g_opt_emit_types_keep_c) { free(b.p); b.p = NULL; }
   }
@@ -31119,7 +31119,7 @@ char *codegen_program(const NodeTable *nt) {
     exit(1);
   }
   if (rbs_text) {
-    write_text_file(rbs_out, rbs_text);
+    if (!write_text_file(rbs_out, rbs_text)) exit(1);
     free(rbs_text);
     free(b.p);
     comp_free(c);

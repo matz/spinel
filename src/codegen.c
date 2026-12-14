@@ -21388,10 +21388,10 @@ static int class_takes_object_spaceship(Compiler *c, int k) {
 static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uops,
                                const char *bcase, const char *bself, int str_reopen, int prim) {
   for (int u = 0; uops[u]; u++) {
-    if (str_reopen && !sp_streq(uops[u], "<<")) continue;
+    if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
     if (prim && !sp_streq(uops[u], "==")) continue;
     int defcls = -1;
-    int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, &defcls);
+    int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), &defcls);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
     const char *dcn = c->classes[defcls].c_name;
@@ -21483,9 +21483,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     else if (!c->classes[k].instantiated) continue;
     int any = 0;
     for (int u = 0; uops[u] && !any; u++) {
-      if (str_reopen && !sp_streq(uops[u], "<<")) continue;
+      if (str_reopen && !sp_streq(uops[u], "<<") && !sp_streq(uops[u], "==")) continue;
       if (prim && !sp_streq(uops[u], "==")) continue;
-      if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen, NULL) >= 0) any = 1;
+      if (user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), NULL) >= 0) any = 1;
     }
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
     /* a comparison the class has none of its own of reaches Object's */
@@ -29412,7 +29412,8 @@ int prim_reopened_eq(Compiler *c, TyKind rt, int id) {
     if (!kn || !is_builtin_reopen(kn)) continue;
     int prim = sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||
                sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass");
-    int hit = rt == TY_POLY ? prim : want ? sp_streq(kn, want) : (rt == TY_BOOL && (sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")));
+    int strc = is_string_class_name(kn);
+    int hit = rt == TY_POLY ? (prim || strc) : rt == TY_STRING ? strc : want ? sp_streq(kn, want) : (rt == TY_BOOL && (sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")));
     if (hit && user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0 && (id < 0 || call_target(c, id, k, "!=", 0, NULL) < 0)) { found = 1; break; }
   }
   mtab_leave(c);
@@ -29423,7 +29424,7 @@ static int class_has_user_binop(Compiler *c, int k) {
      its operators reach boxed values through the table too */
   const char *kn = c->classes[k].name;
   if (kn && is_builtin_reopen(kn) && is_string_class_name(kn))
-    return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0;
+    return user_op_arm_scope(c, k, "<<", 1, 1, NULL) >= 0 || user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
   /* (a primitive's reopened == is reached by sp_poly_eq_value under its SP_PRIM_CID) */
   if (kn && is_builtin_reopen(kn) &&
       (sp_streq(kn, "Integer") || sp_streq(kn, "Float") || sp_streq(kn, "Symbol") || sp_streq(kn, "NilClass") ||

@@ -1751,6 +1751,8 @@ int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int roo
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
 /* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
 int hold_and_bind_pre(Compiler *c, int node, int root);
+/* Parameter dependencies or observable effects require ordered bindings. */
+int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
 int emit_splat_gather(Compiler *c, Scope *m, const int *argv, const ArgLayout *L);
 /* Does parameter i take the argument written at index i ahead of the first
    splat, however long the splats run? */

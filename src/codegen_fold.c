@@ -12921,9 +12921,9 @@ static int fwd_slot_base(Compiler *c, Scope *encl) {
    defaults a call fills are the layout's ARG_DEFAULT ones and the keywords
    with a default that its keyword hash does not name (a dispatch arm passes
    none, so every keyword with a default is filled); the `**kwrest` is not
-   one. The direct call (emit_args_filled_argv) and the dispatch arm
-   (emit_arm_args_text) both ask it. */
-static int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
+   one. Direct calls and dispatch arms share this decision. */
+int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L) {
+  if (default_refs_earlier_param(c, m)) return 1;
   int filled = 0, effect = 0;
   for (int i = 0; i < m->nparams; i++) {
     int kwd = L->from[i] == ARG_BY_NAME && i != m->kwrest_idx && m->pdefault && m->pdefault[i] >= 0 &&
@@ -13104,7 +13104,7 @@ void emit_args_filled_argv(Compiler *c, int callee_idx, const int *argv, int arg
      runs code, takes the same path for the order alone
      (call_defaults_ordered). */
   if ((splat_idx < 0 || splat_all) &&
-      m->nparams <= 64 && (default_refs_earlier_param(c, m) || call_defaults_ordered(c, m, &L))) {
+      m->nparams <= 64 && call_defaults_ordered(c, m, &L)) {
     int uid = ++g_tmp;
     int ren_base = g_nren;
     char tmpnames[64][64];
@@ -13735,7 +13735,7 @@ static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const 
     snprintf(what, sizeof what, "a dispatch arm cannot bind its arguments to `%s`", m->name ? m->name : "?");
     unsupported(c, m->def_node, what);
   }
-  int pd_uid = default_refs_earlier_param(c, m) || call_defaults_ordered(c, m, &L) ? ++g_tmp : 0, pd_base = g_nren;
+  int pd_uid = call_defaults_ordered(c, m, &L) ? ++g_tmp : 0, pd_base = g_nren;
   CgPre sv_pre = cg_pre_enter(pre, 0);
   ArmDflt sv_arm = arm_dflt_enter(armself, m);
   /* the arguments a rest takes are boxed in rooted temps, which

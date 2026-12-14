@@ -28632,9 +28632,9 @@ static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
   const char *sv_cs = g_ctor_self, *sv_csd = g_ctor_self_deref;
   g_ctor_self = "e"; g_ctor_self_deref = "->";
   CgPre sv_pre = cg_pre_enter(&pre, 0);
-  int pd_uid = default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
   ArgLayout L;
   arg_layout(c, is, NULL, n, -1, 0, &L);
+  int pd_uid = call_defaults_ordered(c, is, &L) ? ++g_tmp : 0, pd_base = g_nren;
   for (int j = 0; j < is->nparams; j++) {
     Buf ub = {0};
     buf_puts(&ab, ", ");

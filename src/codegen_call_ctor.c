@@ -2025,11 +2025,11 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
        reads it bound to a local of the arm, as an initialize arm's does
        (ctor_arm_arg): spelled inline, it read the method's own `lv_a` at the
        call site, where nothing declares it */
-    int pd_uid = default_refs_earlier_param(c, ks) ? ++g_tmp : 0, pd_base = g_nren;
-    Buf *sv_pre = g_pre;
-    if (pd_uid) g_pre = &apre;
     ArgLayout L;
     arg_layout(c, ks, NULL, pos_argc, -1, 0, &L);
+    int pd_uid = call_defaults_ordered(c, ks, &L) ? ++g_tmp : 0, pd_base = g_nren;
+    Buf *sv_pre = g_pre;
+    g_pre = &apre;
     for (int a = 0; a < ks->nparams; a++) {
       buf_puts(&cb, a ? ", " : lead);
       LocalVar *pp = ks->pnames && ks->pnames[a] ? scope_local(ks, ks->pnames[a]) : NULL;
@@ -2273,12 +2273,11 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     if (ctor_arity_error(c, ci, initm, argc, am, sizeof am)) { ctor_arity_add(&aerr, ci, am); continue; }
     if ((is->yields && ctor_init_proc_form(c, ci) < 0) || ctor_needs_self_defaults(c, initm, argc)) continue;
     if (!ctor_arm_takes(c, is, argc)) continue;
-    int pd_uid = default_refs_earlier_param(c, is) ? ++g_tmp : 0, pd_base = g_nren;
-    Buf pdpre = {0}, ab = {0};
-    Buf *sv_pre = g_pre;
-    if (pd_uid) g_pre = &pdpre;
     ArgLayout L;
     arg_layout(c, is, NULL, argc, -1, 0, &L);
+    int pd_uid = call_defaults_ordered(c, is, &L) ? ++g_tmp : 0, pd_base = g_nren;
+    Buf pdpre = {0}, ab = {0};
+    Buf *sv_pre = cg_pre_capture(&pdpre);
     for (int j = 0; j < is->nparams; j++) {
       if (j) buf_puts(&ab, ", ");
       Buf ub; memset(&ub, 0, sizeof ub);
@@ -2288,7 +2287,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     }
     arg_layout_free(&L);
     g_nren = pd_base;
-    g_pre = sv_pre;
+    cg_pre_restore(sv_pre);
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
     emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
     free(pdpre.p); free(ab.p);

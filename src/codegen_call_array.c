@@ -3246,8 +3246,12 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     if (keep) { ran_first_bind_read(n, t); return g_n_argov - 1; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
-       `m.to_s` answered m) */
-    return view_bind(n, "sp_strbuf_read_own(_t%d)", t);
+       `m.to_s` answered m). The copy is rooted from here: the call may make
+       another (`a + b` of two instances) or allocate before it reads it. */
+    int tc = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tc, tc);
+    return view_bind(n, "(_t%d = sp_strbuf_read_own(_t%d))", tc, t);
   }
   /* a Range subclass instance's Range: boxed under its kind's id, which the
      instance says (sp_box_obj), so the call is a boxed Range's */

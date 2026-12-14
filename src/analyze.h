@@ -1302,6 +1302,7 @@ int elab_header_core_owner(const Compiler *c, int node);
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
 const char *key_name(const Compiler *c, int n);
+const char *const_path_builtin_name(const Compiler *c, int n);   /* analyze_util.c: the builtin a constant path names whole, or NULL */
 /* Does the program define `===` on Class or Module, which every `K === v`
    with K a class calls (analyze_desugar.c)? */
 int class_case_eq_defined(Compiler *c, int pred);

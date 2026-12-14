@@ -5035,7 +5035,9 @@ const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const c
   if (rc == c->scopes[mi].class_id && rc == comp_core_class(c, CORE_CLASS_REOPEN) && class_reopen_own_cmethod(c, mi))
     rc = builtin_class_id("Class");
   Buf tok; memset(&tok, 0, sizeof tok);
-  if (recv_val && cplan_rt_family(c, rc)) buf_puts(&tok, recv_val);
+  /* (-2: a builtin its class value carries by name alone, `Errno` or `Errno::ENOENT`: recv_val is that value) */
+  if (recv_cls == -2 && recv_val) buf_puts(&tok, recv_val);
+  else if (recv_val && cplan_rt_family(c, rc)) buf_puts(&tok, recv_val);
   else buf_printf(&tok, "((sp_Class){%d, NULL})", rc);
   buf_puts(b, tok.p);
   free(g_cls_tok.p);

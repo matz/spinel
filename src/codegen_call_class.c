@@ -3631,9 +3631,11 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     /* (a class body's self is its class, as the constant would be) */
     int bci = rk == NK_SelfNode ? class_body_self_ci(c, recv) : -1;
     const char *rname = bci >= 0 ? c->classes[bci].name : key_name(c, recv);
+    /* (a path naming a builtin whole: `Errno::ENOENT`) */
+    if (bci < 0 && const_path_builtin_name(c, recv)) rname = const_path_builtin_name(c, recv);
     if (nt_is_const_ref_kind(rk) || bci >= 0) {
       int ci = bci >= 0 ? bci : const_node_class_index(c, recv);
-      int defcls = -1, mi = -1;
+      int defcls = -1, mi = -1, named = 0;
       /* the target is the call's plan (call_plan.c): the constant's class
          method, or a method the program adds to Class (its owner, not the
          constant's class, is then the plan's) */
@@ -3642,7 +3644,7 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         mi = pl.mi;
         defcls = c->scopes[mi].class_id;
         if (g_plan_check) cplan_served("cmethod-on-constant");
-        if (pl.owner_ci != ci) ci = builtin_class_id(rname);
+        if (pl.owner_ci != ci) { ci = builtin_class_id(rname); named = ci == 0; }
       }
       if (mi >= 0) {
         nd_callee(c, id, mi, defcls, 0);
@@ -3652,7 +3654,12 @@ int emit_call_const_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         /* (a constant of a site's family may hold a class made at run
            time: its value is the receiving class) */
         Buf rv; memset(&rv, 0, sizeof rv);
-        if (bci < 0 && cplan_rt_family(c, ci)) emit_expr(c, recv, &rv);
+        /* (a builtin with no id of its own, on a method the program adds to Class or Module: its named value) */
+        if (named && rname && (builtin_class_known(rname) || const_path_builtin_name(c, recv))) {
+          emit_builtin_class_value(c, rname, &rv);
+          ci = -2;
+        }
+        else if (bci < 0 && cplan_rt_family(c, ci)) emit_expr(c, recv, &rv);
         const char *lead1 = emit_cmethod_self_cls_arg(c, mi, ci, rv.p, b);
         free(rv.p);
         emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), lead1, b);

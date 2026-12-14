@@ -1861,6 +1861,41 @@ int builtin_class_id(const char *name) {
   const BuiltinClass *r = builtin_row(name);
   return r ? r->id : 0;
 }
+/* Is name a builtin class or module of the table: one with an id, or one
+   its class value carries by name alone (Errno::ENOENT)? */
+int builtin_class_known(const char *name) {
+  return name && builtin_row(name) != NULL;
+}
+/* The builtin a constant path names whole (`Errno::ENOENT`, `File::Stat`,
+   whose leaves name no builtin): the table's own name, NULL for a path that
+   is none or a node that is no path. */
+const char *const_path_builtin_name(const Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_ConstantPathNode) return NULL;
+  const char *leaf = nt_str(nt, n, "name");
+  char q[256]; size_t o = leaf ? strlen(leaf) : 0;
+  if (!leaf || o >= sizeof q) return NULL;
+  memcpy(q, leaf, o + 1);
+  int any = 0;
+  for (int par = nt_ref(nt, n, "parent"); par >= 0; par = nt_ref(nt, par, "parent")) {
+    NodeKind pk = nt_kind(nt, par);
+    const char *pn = nt_str(nt, par, "name");
+    if (!pn || !nt_is_const_ref_kind(pk)) return NULL;
+    size_t pl = strlen(pn);
+    if (o + pl + 2 >= sizeof q) return NULL;
+    memmove(q + pl + 2, q, o + 1); memcpy(q, pn, pl); q[pl] = ':'; q[pl + 1] = ':';
+    o += pl + 2; any = 1;
+    if (pk == NK_ConstantReadNode) break;
+  }
+  const BuiltinClass *r = any ? builtin_row(q) : NULL;
+  if (r) return r->name;
+  if (!any || !is_builtin_exception_name(q)) return NULL;
+  /* (an Errno class the table has no row for: named by the exception names) */
+  static char **interned; static int ninterned, cap;
+  for (int i = 0; i < ninterned; i++) if (sp_streq(interned[i], q)) return interned[i];
+  SP_VEC_ENSURE(interned, cap, ninterned + 1, 16);
+  return interned[ninterned++] = sp_xstrdup(q);
+}
 /* The cls_id a builtin's class value carries in the program (the id of the
    constant naming it), -1 for a name the table gives none. */
 int builtin_class_val_id(const char *name) {

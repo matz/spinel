@@ -808,17 +808,16 @@ int  g_indent = 0;
 /* Node whose Class-tag dispatch is emitting its non-Class arm, so the
    re-entered emission takes the ordinary path instead of rebuilding it. */
 /* True if evaluating the subtree at `id` may allocate (and so may trigger
-   a GC): any call but one that cannot collect, container literal, lambda, string, symbol or regexp
+   a GC): any call, container literal, lambda, string, symbol or regexp
    interpolation, or a read of the last match qualifies -- `$~` builds its
    MatchData, $` and $' their String; $& and $+ are reads, counted with
-   them. */
+   them. Operand ordering also uses this walk: even a call that cannot
+   collect can raise before the next operand runs. */
 static NtWalkAction subtree_allocates_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
+  (void)ud;
   if (!nt_type(nt, id)) return NT_WALK_SKIP;
   NodeKind k = nt_kind(nt, id);
-  /* a call that cannot collect, with its receiver and arguments: a field
-     read or write, a scalar operator, a method that cannot (codegen.c) */
-  if (k == NK_CallNode && call_cannot_collect((Compiler *)ud, id)) return NT_WALK_SKIP;
   if (k == NK_CallNode || k == NK_ArrayNode ||
       nt_is_hash_kind(k) ||
       k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ||

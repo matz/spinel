@@ -23665,6 +23665,38 @@ static char *build_rbs_text(Compiler *c) {
       ty_to_rbs_into(c, cls->cvar_types[k], &b);
       buf_puts(&b, "\n");
     }
+    /* the attrs its own `class << self` declares (sg_decl: `x`, `x=`), as
+       `attr_accessor self.x:`, typed by the class-level ivar where that is
+       their slot (sg_civ) and untyped where a slot of their own is */
+    for (int k = 0; k < cls->nsg_decl; k++) {
+      const char *dn = cls->sg_decl[k];
+      size_t dl = dn ? strlen(dn) : 0;
+      if (!dl || dl >= 255 || rbs_name_non_ascii(dn)) continue;
+      int w = dn[dl - 1] == '=';
+      char an[256], other[256];
+      snprintf(an, sizeof an, "%.*s", (int)(dl - w), dn);
+      snprintf(other, sizeof other, w ? "%s" : "%s=", an);
+      int both = 0, own = 0;
+      for (int j = 0; j < cls->nsg_decl && !both; j++) both = sp_streq(cls->sg_decl[j], other);
+      if (w && both) continue;
+      for (int si = 1; si < c->nscopes && !own; si++) {
+        const Scope *s = &c->scopes[si];
+        own = s->class_id == ci && s->is_cmethod && s->name && (sp_streq(s->name, an) || sp_streq(s->name, other) || sp_streq(s->name, dn));
+      }
+      /* (a side a --rbs file declares is that file's) */
+      char wn[257];
+      snprintf(wn, sizeof wn, "%s=", an);
+      int rd = (!w || both) && !rbs_seeded(rn, "cmeth", an), wr = (w || both) && !rbs_seeded(rn, "cmeth", wn);
+      if (own || (!rd && !wr)) continue;
+      buf_printf(&b, "  %s self.%s: ", rd && wr ? "attr_accessor" : wr ? "attr_writer" : "attr_reader", an);
+      TyKind at = TY_POLY;
+      char ivn[258];
+      snprintf(ivn, sizeof ivn, "@%s", an);
+      int ivi = comp_is_sg_civ(cls, an) ? comp_ivar_index(cls, ivn) : -1;
+      if (ivi >= 0 && cls->ivar_types[ivi] != TY_UNKNOWN) at = cls->ivar_types[ivi];
+      ty_to_rbs_into(c, at, &b);
+      buf_puts(&b, "\n");
+    }
     rbs_class_methods(c, &b, ci, 0, done, obj_ci);
     if (ci == obj_ci) rbs_top_methods(c, &b, done, obj_ci);
     rbs_class_methods(c, &b, ci, 1, done, obj_ci);

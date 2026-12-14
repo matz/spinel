@@ -3227,9 +3227,43 @@ static int class_path_constants(Compiler *c, int ci, const char **out, const cha
   return n;
 }
 
+/* Does a body of class `ci` make its constant `nm` private
+   (`private_constant :nm`, and no `public_constant` of the name beside
+   it)? Module#constants leaves such a name out. As for a path read, the
+   declaration is taken as made wherever the listing stands. */
+static int class_const_listed_private(Compiler *c, int ci, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int priv = 0;
+  if (!c->node_cbody || !nm) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || nt_ref(nt, id, "receiver") >= 0 || id >= c->node_cap || c->node_cbody[id] != ci) continue;
+    int is_priv = sp_streq(cn, "private_constant");
+    if (!is_priv && !sp_streq(cn, "public_constant")) continue;
+    int an = 0;
+    const int *av = call_args(nt, id, &an);
+    for (int i = 0; av && i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      const char *s = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") : ak == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (!s || !sp_streq(s, nm)) continue;
+      if (!is_priv) return 0;
+      priv = 1;
+    }
+  }
+  return priv;
+}
+
 static int class_own_constants(Compiler *c, int ci, const char **out, const char **shown, int max, int n) {
+  int n0 = n;
   n = class_body_constants(c, ci, out, shown, max, n);
-  return n < max ? class_path_constants(c, ci, out, shown, max, n) : n;
+  if (n < max) n = class_path_constants(c, ci, out, shown, max, n);
+  /* a private constant is not listed */
+  int w = n0;
+  for (int k = n0; k < n; k++) {
+    if (class_const_listed_private(c, ci, shown[k] ? shown[k] : out[k])) continue;
+    out[w] = out[k]; shown[w] = shown[k]; w++;
+  }
+  return w;
 }
 
 /* The user-class indices `ci` names in its body via `include` / `prepend`

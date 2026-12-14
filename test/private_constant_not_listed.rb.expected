@@ -1,0 +1,14 @@
+[:A, :C]
+[:A, :C]
+[:A, :C, :D]
+[:X]
+[:X]
+3
+[:A, :C]
+false
+nil
+NameError
+true
+true
+Set[1, 2]
+true

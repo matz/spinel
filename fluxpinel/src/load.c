@@ -939,6 +939,17 @@ static sp_RbVal fx_require_lib(const char *name) {
    run Ruby runs this Fluxpinel. The definition runs as a source of its own,
    "(rbconfig)", with the path as a string literal; CONFIG stays as it is. */
 static void fx_autoload_ran(const char *path) {
+  /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
+     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read */
+  if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
+    sp_RbVal os;
+    FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
+    if (k) {
+      fx_autoload_set(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
+      fx_autoload_set(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+    }
+    return;
+  }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
   sp_RbVal mod;
   if (!fx_const_lookup(L.object, sp_sym_intern("RbConfig"), &mod) || !fx_class_value(mod)) return;

@@ -14419,6 +14419,10 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
+  /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
+  case BSUP_EXC_INIT:
+    if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
   case BSUP_CORE_HOOK: return TY_NIL;
   case BSUP_NATIVE: {

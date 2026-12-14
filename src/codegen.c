@@ -13493,7 +13493,7 @@ static int exc_ivar_classes(Compiler *c) {
 /* The initialize a `super` from the initialize of exception class ci reaches
    among those reopenings: a reopening continues at the builtin above it, a
    class of the program at the builtin it descends from, inclusive. */
-static int exc_super_reopen_initialize(Compiler *c, int ci) {
+int exc_super_reopen_initialize(Compiler *c, int ci) {
   int reopen = class_is_exc_reopen(c, ci);
   return exc_reopen_initialize_above(c, reopen ? c->classes[ci].name : exc_builtin_parent(c, ci), !reopen, ci);
 }
@@ -19758,7 +19758,40 @@ static int emit_super_class_builtin(Compiler *c, int id, Scope *s, BsuperArm bar
 void emit_super(Compiler *c, int id, Buf *b) {
   int read = !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && repr_native_call_handle(c, id);
   if (read) buf_puts(b, "sp_strbuf_read(");
+  /* Exception#initialize answers the exception: the store of the message
+     runs, and the value is self (super_builtin_type) */
+  Scope *s = comp_scope_of(c, id);
+  int self_val = s && s->class_id >= 0 && s->name && (BsuperArm)cplan_user(c, id).bsuper == BSUP_EXC_INIT &&
+                 exc_super_reopen_initialize(c, s->class_id) < 0;
+  /* (not where its value goes nowhere: a statement ahead of the last, or the
+     last of the initialize's body) */
+  if (self_val) {
+    const int *par = comp_parent_map(c);
+    int pr = par && id < c->nt->count ? par[id] : -1;
+    if (pr >= 0 && nt_kind(c->nt, pr) == NK_StatementsNode) {
+      int sn = 0; const int *sb = nt_arr(c->nt, pr, "body", &sn);
+      if (sn && sb[sn - 1] != id) self_val = 0;
+    }
+    /* (the initialize's own value, which new drops) */
+    for (int n = id, p = pr; self_val && p >= 0; n = p, p = par[p]) {
+      NodeKind pk = nt_kind(c->nt, p);
+      if (pk == NK_DefNode) { if (is_initialize_name(nt_str(c->nt, p, "name"))) self_val = 0; break; }
+      if (pk == NK_ParenthesesNode || pk == NK_ElseNode || pk == NK_BeginNode) continue;
+      if ((pk == NK_IfNode || pk == NK_UnlessNode) && nt_ref(c->nt, p, "predicate") != n) continue;
+      if (pk != NK_StatementsNode) break;
+      int sn = 0; const int *sb = nt_arr(c->nt, p, "body", &sn);
+      if (!sn || sb[sn - 1] != n) break;
+    }
+  }
+  if (self_val) buf_puts(b, "({ (void)(");
   emit_super_value(c, id, b);
+  if (self_val) {
+    buf_puts(b, "); ");
+    TyKind st = repr_as_ty(c, id);
+    if (st == TY_POLY) emit_boxed_text(c, ty_object(s->class_id), g_self, b);
+    else buf_puts(b, g_self);
+    buf_puts(b, "; })");
+  }
   if (read) buf_puts(b, ")");
 }
 static void emit_super_value(Compiler *c, int id, Buf *b) {

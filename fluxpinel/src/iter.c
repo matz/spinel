@@ -1909,7 +1909,8 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
-  if (mv->m) return mv->m->owner;
+  /* a class method of a class: the singleton class of the class */
+  if (mv->m) return mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
   if (mv->klass) return mv->klass;
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */

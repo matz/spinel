@@ -1847,7 +1847,7 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
      repr_layout's bitfield stores (it dropped the handle of every String
      slot, whose reads then went out as the bare sp_String *) */
   repr_layout(&r, lv->type);
-  r.handle = repr_slot_is_handle(c, lv);
+  r.handle = repr_storage_is_handle(r.as_ty);
   ReprKind k = repr_slot_kind(c, lv);
   if (k == RK_OPT) r.may_nil = 1;
   /* a `||=` can read the slot before any write: nil until then */

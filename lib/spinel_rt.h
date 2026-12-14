@@ -13953,6 +13953,10 @@ static void sp_proc_return(sp_int id, sp_RbVal v) {
   sp_exc_stage_val(v);   /* LocalJumpError#exit_value carries the returned value (#3024) */
   sp_raise_cls("LocalJumpError", "unexpected return");
 }
+/* A lambda's home leaves the chain by any exit of its C function: a `return`,
+   `next` or `break` (SP_CLEANUP on a pointer to the node); the landing pops
+   it itself. */
+static inline void sp_proc_home_leave(sp_proc_home **h) { sp_proc_ret_head = (*h)->prev; }
 /* GC: mark the current fiber's chain of in-flight return values (suspended fibers
    are handled by sp_exc_ctx_mark). Each node's val is sp_box_nil() until a return
    is delivered, so this is cheap and safe when no return is in flight. */

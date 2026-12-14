@@ -9141,6 +9141,49 @@ static void wrap_root_context(Compiler *c, Scope *s, Buf *b, size_t sig_off, siz
   free(args.p); free(inner.p);
 }
 
+/* Open a proc-return home in the C function being emitted (a method, or a
+   lambda whose body creates a returning proc): push a node onto the
+   per-fiber proc-return chain (CRuby tag-chain style). The node lives on
+   this function's C stack, its fresh id is captured by the returning procs
+   the function creates, and every exit unlinks it. val starts nil so a GC
+   before any return marks nothing. Returns the extra restore text (the
+   in-flight exception) for emit_proc_home_landing. */
+static const char *emit_proc_home_push(Buf *b) {
+  buf_puts(b, "    sp_proc_home _h;\n");
+  buf_puts(b, "    _h.val = sp_box_nil(); _h.id = sp_proc_home_next();\n");
+  /* ...and the walk path's depth, so a non-local return out of a container
+     walk (a user #inspect that returns through a proc) drops the frames the
+     longjmp jumps over; the exception and catch stacks record theirs inside
+     the runtime calls that open their arms, but this node is built here. */
+  buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
+  buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
+  buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
+  /* a proc's return out of an ensure body drops the exception that body
+     had in flight: the landing gives back the one in flight at the call */
+  const char *hic = g_uses_ensure ? " sp_inflight_cause = _hic; sp_rescue_sp = _hicr;" : "";
+  if (*hic) buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
+  return hic;
+}
+/* The setjmp a proc's return lands on, up to what the landing returns, which
+   the caller writes and closes. The longjmp-home delivery also restores
+   sp_catch_top: a return out of a catch block inside the home (or a callee)
+   must not leak its catch slot. */
+static void emit_proc_home_landing(Buf *b, const char *hic) {
+  buf_printf(b, "    if (setjmp(_h.jb)) { sp_proc_ret_head = _h.prev; sp_catch_top = _h.catch_top; sp_brk_top = _h.brk_top;%s return", hic);
+}
+
+/* A lambda's home (lambda_creates_returning_proc), opened where its body
+   starts: the landing answers the delivered value through the poly slot,
+   the lambda's own returns funnel to _pr_done as a method's do, and since a
+   `next` or `break` leaves through the slot instead, the node is unlinked
+   on any exit. The body closes at _pr_done. */
+static void emit_lambda_home_enter(Buf *b) {
+  emit_proc_home_landing(b, emit_proc_home_push(b));
+  buf_puts(b, " (_sp_proc_poly_ret = _h.val, 0); }\n    sp_proc_home *_hp SP_CLEANUP(sp_proc_home_leave) = &_h;\n    {\n");
+  g_method_pr_label = g_fn_pr_label = "_pr_done"; g_method_pr_var = g_fn_pr_var = "_sp_proc_poly_ret";
+  g_method_pr_exc_depth = g_method_pr_ensure_depth = 0;
+}
+
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);
 static void emit_env_decl(Compiler *c, const Scope *dm);
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
@@ -9395,36 +9438,20 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      longjmp path SP_GC_SAVE's cleanup restores the GC roots when the catch
      returns. */
   if (pr_frame) {
-    /* Push a home node onto the per-fiber proc-return chain (CRuby tag-chain
-       style): the node lives on this method's C stack, its fresh id is captured
-       by the returning procs it creates, and every exit (setjmp catch + _pr_done)
-       unlinks it. val starts nil so a GC before any return marks nothing. */
-    buf_puts(b, "    sp_proc_home _h;\n");
-    buf_puts(b, "    _h.val = sp_box_nil(); _h.id = sp_proc_home_next();\n");
-    /* ...and the walk path's depth, so a non-local return out of a container
-       walk (a user #inspect that returns through a proc) drops the frames the
-       longjmp jumps over; the exception and catch stacks record theirs inside
-       the runtime calls that open their arms, but this node is built here. */
-    buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
-    buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
-    buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
-    /* a proc's return out of an ensure body drops the exception that body
-       had in flight: the landing gives back the one in flight at the call */
-    const char *hic = g_uses_ensure ? " sp_inflight_cause = _hic; sp_rescue_sp = _hicr;" : "";
-    if (*hic) buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
+    const char *hic = emit_proc_home_push(b);
     if (!is_void) {
       buf_puts(b, "    "); emit_method_ret_ctype(c, s, b); buf_puts(b, " _prret = ");
       buf_puts(b, method_ret_zero(c, s));
       buf_puts(b, ";\n");
-      /* the longjmp-home delivery also restores sp_catch_top: a return out of a
-         catch block inside the home (or a callee) must not leak its catch slot. */
-      buf_printf(b, "    if (setjmp(_h.jb)) { sp_proc_ret_head = _h.prev; sp_catch_top = _h.catch_top; sp_brk_top = _h.brk_top;%s return ", hic);
+      emit_proc_home_landing(b, hic);
+      buf_puts(b, " ");
       if (method_ret_is_oint(s)) buf_printf(b, "%s(_h.val)", oint_unbox(s->ret));
       else emit_unbox_text_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), "_h.val", b);
       buf_puts(b, "; }\n");
     }
     else {
-      buf_printf(b, "    if (setjmp(_h.jb)) { sp_proc_ret_head = _h.prev; sp_catch_top = _h.catch_top; sp_brk_top = _h.brk_top;%s return; }\n", hic);
+      emit_proc_home_landing(b, hic);
+      buf_puts(b, "; }\n");
     }
     buf_puts(b, "    {\n");
     g_method_pr_label = "_pr_done"; g_method_pr_var = is_void ? NULL : "_prret";
@@ -10114,6 +10141,21 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
   if (!is_proc && !is_proc_new) return 0;
   if (nt_ref(c->nt, create, "block") < 0) return 0;
   return vp_first_jump(c->nt, proc_body_node(c, create), rj) >= 0;
+}
+
+/* A lambda body (`id` below it) creates a returning proc whose `return`
+   leaves the lambda: one written in it, or in a block or proc in it, but not
+   in a nested lambda or def, which takes its own. The lambda then owns a
+   proc-return frame, as a method does. */
+static int lambda_creates_returning_proc(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k == NK_NONE || k == NK_DefNode || k == NK_LambdaNode) return 0;
+  if (k == NK_CallNode && nt_ref(c->nt, id, "block") >= 0 && is_lambda_create(c, id)) return 0;
+  if (proc_does_nonlocal_return(c, id)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, id); nt_child_next(c->nt, &ci, &ch); )
+    if (lambda_creates_returning_proc(c, ch)) return 1;
+  return 0;
 }
 
 /* True if scope `si` (a method) lexically creates a returning proc, so the
@@ -12259,6 +12301,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      lifted), the method's frame is reached through that proc's home. */
   int in_home_proc = g_method_pr_label == NULL && g_proc_return_home != NULL && !sp_streq(g_proc_return_home, "-1");
   int ret_proc = (g_method_pr_label != NULL || in_home_proc) && proc_does_nonlocal_return(c, create);
+  /* A lambda whose body creates such a proc is that proc's home (CRuby: its
+     `return` leaves the lambda), with a frame of its own; its value arrives boxed */
+  int pr_lambda = is_lambda && lambda_creates_returning_proc(c, body);
   /* A non-lambda EXPLICIT proc (`proc {}` / `Proc.new {}`) whose body
      top-level-breaks raises LocalJumpError "break from proc-closure" when
      called -- CRuby 4 delivers a break only for a block-converted proc, never
@@ -12341,7 +12386,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      unused (`return 0`). optcarrot emits no first-class proc calls, so this is
      perf-neutral there; a hot .call boxes/unboxes a tagged scalar (no alloc),
      exactly as CRuby does. */
-  if (!ty_is_nil_or_void(ret)) ret = TY_POLY;
+  if (!ty_is_nil_or_void(ret) || pr_lambda) ret = TY_POLY;
   /* The proc fn returns sp_int (the ABI); heap-pointer values (strings,
      arrays, hashes, objects) are laundered through (sp_int)(uintptr_t).
      TY_POLY and float values are stored in _sp_proc_poly_ret (file-static
@@ -13101,6 +13146,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
   }
   free(dlocals.v);
+  if (pr_lambda) emit_lambda_home_enter(pb);
   /* (a `x.n += 1` still written as one is a store with no value, kept where
      nothing reads the block's answer, cow_statement_dropped) */
   int last_n = 0;
@@ -13182,6 +13228,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     emit_stmts_tail(c, body, pb, 1);
     buf_puts(pb, "  return 0;\n");
   }
+  if (pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
   buf_puts(&g_procs, proc_body_buf.p ? proc_body_buf.p : "");

@@ -43631,6 +43631,16 @@ static void super_spread_by_length(Compiler *c, int id, const int *range) {
     if (kn && sp_streq(kn, nm)) nt_node_set_int(nt, k, "stands_written", 1);
   }
 }
+/* A lowered super's call of Enumerable's method: the copy's site, under the name the copy has (detect is find) */
+static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
+  const LowerRow *al = lower_row_named(LR_ENUM_NAME, mn);
+  if (al && builtin_enum_name_index(al->target) >= 0) {
+    nt_node_set_str(nt, n, "orig_name", mn);
+    nt_node_set_str(nt, n, "name", al->target);
+  }
+  nt_node_set_int(nt, n, "enum_super", 1);
+}
+
 /* Each `super` the call plan finds no method of the program's for, whose
    builtin owner has a call path from a program object's self
    (CallPlan.bpath), is the builtin's own call on self: its name, with
@@ -43708,6 +43718,14 @@ static void lower_builtin_supers(Compiler *c) {
     /* (a spread whose length the run gives into a builtin of bounded counts, whose splat call the call layer does
        not take, is a switch on that length over the counts the plan gives, cplan_super_gathered) */
     int range[2], spread = (path == BSP_OBJECT || path == BSP_ARRAY || path == BSP_PREPENDED) && (sh & SAS_SPLAT) && cplan_super_gathered(c, id, &range[0], &range[1]);
+    /* (Enumerable's methods carry no owner counts: the site's copy gives them) */
+    if (!spread && path == BSP_PREPENDED && ecopy >= 0 && ((sh & SAS_SPLAT) || bare)) {
+      int cpn = nt_ref(nt, ecopy, "parameters"), crn = 0, con = 0;
+      if (cpn >= 0) { nt_arr(nt, cpn, "requireds", &crn); nt_arr(nt, cpn, "optionals", &con); }
+      if (cpn < 0 || (nt_ref(nt, cpn, "rest") < 0 && nt_ref(nt, cpn, "keywords") < 0)) {
+        range[0] = crn - 1; range[1] = crn - 1 + con; spread = 1;   /* (self is the copy's first parameter) */
+      }
+    }
     /* (an Object method that reads no block is handed none: the block a bare super passes reaches no one, and
        passing it would make the method a yielding one, spliced at each call. A super from a module prepended to Array, Hash
    or String hands the method's block on; one prepended to another builtin, whose reopened yielding methods are
@@ -43725,17 +43743,38 @@ static void lower_builtin_supers(Compiler *c) {
     }
     int m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */
-    for (int n = id; enum_super && n < m0; n = n == id ? pre : n + 1) {
+    for (int n = id; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < m0; n = n == id ? pre : n + 1) {
       if (n >= nt->count) break;
       if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
         if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
-        nt_node_set_int(nt, n, "enum_super", 1);
+        mark_enum_super(nt, n, mn);
       }
     }
     /* (a module prepended into a builtin keeps its splat as it was: the length dispatch's poly arm for a boxed self
        calls the prepended method itself, which loses builtin_only: a stack overflow for Hash#fetch) */
+    /* (the two arms of a split on block_given?, each spread on its own) */
+    if (spread && nt_kind(nt, id) != NK_CallNode && path == BSP_PREPENDED) {
+      int m1 = nt->count;
+      for (int n = pre; n < m0 && n < m1; n++)
+        if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n))
+          super_spread_by_length(c, n, range);
+      for (int n = m1; ecopy >= 0 && n < nt->count; n++)
+        if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+          nt_node_set_int(nt, n, "enum_copy", ecopy);
+          mark_enum_super(nt, n, mn);
+        }
+    }
     if (nt_kind(nt, id) == NK_CallNode) {
-      if (spread) super_spread_by_length(c, id, range);
+      if (spread) {
+        super_spread_by_length(c, id, range);
+        /* (the arms it made are the site's too) */
+        for (int n = m0; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < nt->count; n++) {
+          if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+            if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
+            mark_enum_super(nt, n, mn);
+          }
+        }
+      }
       else if (path != BSP_PREPENDED) expand_static_splat_args(c, id, id + 1);
       arysub_keep_builtin_only(c, m0, mn);
     }

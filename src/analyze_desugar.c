@@ -27074,6 +27074,11 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
       }
       cn0 = alias->target;
     }
+    /* (a super's name is the alias's own: the lowered call is renamed with the others) */
+    if (super_site) {
+      const LowerRow *sal = lower_row_named(LR_ENUM_NAME, cn0);
+      if (sal && builtin_enum_name_index(sal->target) >= 0) cn0 = sal->target;
+    }
     int bi = builtin_enum_name_index(cn0);
     if (bi < 0 || !enum_site_has_gdef(x, bi)) RET(1);
     if (enum_site_gdef_int(x, bi, "enum_self_only") && !nt_ignore_visibility(nt, id)) RET(1);
@@ -27457,7 +27462,8 @@ int desugar_builtins(Compiler *c) {
              nt_kind(nt, d) != NK_SingletonClassNode)
         d = par[d];
       const char *dn = d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-      if (!dn || builtin_enum_name_index(dn) < 0) continue;
+      const LowerRow *dal = dn ? lower_row_named(LR_ENUM_NAME, dn) : NULL;
+      if (!dn || (builtin_enum_name_index(dn) < 0 && !(dal && builtin_enum_name_index(dal->target) >= 0))) continue;
       nt_node_set_str(nt, id, "enum_super_name", dn);
       EnumSiteCtx x = { nt, n0, in_generic, gdef, bdef, nbdef, nbuiltin, 0 };
       if (!enum_site_one(c, &x, id, &nb, &nbn, &cap)) break;
@@ -30150,7 +30156,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     /* inside a builtin's own definition (__enum_m) the receiver is the one
        the call outside was already sent to the copy for */
     int in_copy = nt_int(nt, id, "enum_in_copy", -1) >= 0;
-    if (rt == TY_POLY) {
+    /* (a super lowered onto the builtin is past the program's methods of the name: no arm for them) */
+    if (rt == TY_POLY && !nt_int(nt, id, "enum_super", 0)) {
       for (int k = 0; k < c->nclasses; k++) {
         /* Enumerable itself answers through the copy: it holds a program's
            own method of the name (index_by), and an Array is_a? it too. A

@@ -19669,6 +19669,15 @@ int desugar_value_callable_forwards(Compiler *c) {
     int ex = nt_ref(nt, blk, "expression");
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
+    /* a callable that is nil (`&pr` where every value pr takes is nil): the call without a block, which on
+       a boxed receiver answers the Enumerator where the forward answered an Array of nils */
+    if (ex >= 0 && (nt_kind(nt, ex) == NK_LocalVariableReadNode ||
+                    nt_kind(nt, ex) == NK_NilNode) &&
+        infer_type(c, ex) == TY_NIL && nt_ref(nt, id, "receiver") >= 0) {
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+      continue;
+    }
     /* An anonymous `&` (`def each(&) = @items.each(&)`) forwards the method's
        own block, which the inline path splices at every caller: the method
        is marked yielding, and the builtin loop that consumes the forward

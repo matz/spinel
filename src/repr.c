@@ -617,6 +617,16 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int fn; const int *fa = nt_call_args(nt, node, &fn);
       if (fa && fn == 2 && (nt_kind(nt, fa[1]) == NK_NilNode || node_is_oint_ctx(c, fa[1], ctx))) return 1;
     }
+    /* (a sum is never nil but for the seed above: a nil element raises,
+       and no elements answer the seed or 0. On the safe-navigation
+       emitter's re-entry the `&.`'s nil is the guard's, which wraps the
+       plain sum) */
+    if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
+    /* (...nor is a blockless one of a Range, a value no guard stands before) */
+    if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
+      int sn; const int *sav = nt_call_args(nt, node, &sn);
+      if (!(sav && sn == 1 && nullable_int_value(c, sav[0]))) return 0;
+    }
     /* an element read that can miss, a fold or a search over a container
        that can hold nil: the analysis's answer, for a container receiver */
     if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) &&

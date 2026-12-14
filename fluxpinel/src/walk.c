@@ -822,6 +822,10 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       return out;
     /* a function of Kernel (puts, format, ...) under an alias */
     if (!blk && fx_kernel(name, argc, argv, &out)) return out;
+    /* require and load of a path, which need no call node */
+    if (!blk && (!strcmp(name, "require") || !strcmp(name, "load")) &&
+        fx_load_call(NULL, self, 1, name, argc, argv, &out))
+      return out;
     fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
   }
   /* the generation of the lookup that found m: fx_poll can run another

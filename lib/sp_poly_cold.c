@@ -20570,14 +20570,15 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       }
       return sp_box_poly_array(out);
     }
-    case SP_PENUM_SELECT: case SP_PENUM_REJECT: {
+    case SP_PENUM_FIND_ALL: case SP_PENUM_SELECT: case SP_PENUM_REJECT: {
+      int keep_true = op != SP_PENUM_REJECT;
       /* Hash#select / #reject answer a Hash, not the pair array every other
-         name here answers. */
-      if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
+         name here answers (find_all included). */
+      if (op != SP_PENUM_FIND_ALL && recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {
         sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
         for (sp_int i = 0; i < n; i++) {
           sp_RbVal e = src->data[i];
-          if (sp_poly_truthy(sp_penum_call1(blk, e)) != (op == SP_PENUM_SELECT)) continue;
+          if (sp_poly_truthy(sp_penum_call1(blk, e)) != keep_true) continue;
           sp_PolyPolyHash_set(h, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1));
         }
         return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
@@ -20588,8 +20589,8 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
       for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
         sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
         int t = sp_poly_truthy(sp_penum_call1(blk, e));
-        if (t == (op == SP_PENUM_SELECT))
-          sp_PolyArray_push(out, live && op == SP_PENUM_SELECT ? SP_PENUM_AT(i) : e);
+        if (t == keep_true)
+          sp_PolyArray_push(out, live && keep_true ? SP_PENUM_AT(i) : e);
       }
       return sp_box_poly_array(out);
     }

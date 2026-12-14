@@ -2073,6 +2073,10 @@ int is_range_end_reader(const char *n) {
   return sp_streq(n, "end") || sp_streq(n, "last");
 }
 
+int is_range_end_value(const char *n) {
+  return is_range_end_reader(n) || sp_streq(n, "max");
+}
+
 int is_match_family(const char *n) {
   return bn_has(n, BN_MATCH_FAMILY);
 }

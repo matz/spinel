@@ -35,11 +35,61 @@ struct RbsState {
   int n_inline_pins;
   int inline_rbs_bad;
   int seed_bad;
+  int range_float_end;
+  unsigned char *range_end_reads;  /* by scope, built after inference */
 };
 
 static struct RbsState *rbs_state(Compiler *c) {
   if (!c->rbs) c->rbs = (struct RbsState *)sp_xcalloc(1, sizeof(*c->rbs));
   return c->rbs;
+}
+
+/* TY_RANGE describes Integer iteration. A Float end survives in Ruby,
+   even when inference cannot see the literal at a reader. Collect the
+   program-wide possibility and affected scopes together so signature
+   emission never has to rescan all calls for each method. */
+static struct RbsState *rbs_range_facts(Compiler *c) {
+  struct RbsState *rs = rbs_state(c);
+  if (rs->range_end_reads) return rs;
+  const NodeTable *nt = c->nt;
+  rs->range_end_reads = sp_xcalloc((size_t)c->nscopes, 1);
+  NT_FOREACH_KIND(nt, NK_RangeNode, id) {
+    int hi = nt_ref(nt, id, "right");
+    if (hi >= 0 && comp_ntype(c, id) == TY_RANGE && comp_ntype(c, hi) == TY_FLOAT) {
+      rs->range_float_end = 1;
+      break;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    if (!name) continue;
+    int argc;
+    if (is_new_name(name) && comp_ntype(c, id) == TY_RANGE) {
+      const int *av = nt_call_args(nt, id, &argc);
+      if (argc >= 2) {
+        TyKind hi = comp_ntype(c, av[1]);
+        if (hi == TY_FLOAT || hi == TY_POLY) rs->range_float_end = 1;
+      }
+    }
+    /* A direct Float answer is already precise. minmax exposes the
+       endpoint in a pair, whereas last(n) and max(n) select elements. */
+    if (!is_range_end_value(name) && !is_minmax_pair(name)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    nt_call_args(nt, id, &argc);
+    if (argc || recv < 0 || comp_ntype(c, recv) != TY_RANGE || comp_ntype(c, id) == TY_FLOAT) continue;
+    const Scope *owner = comp_scope_of(c, id);
+    if (owner) rs->range_end_reads[owner->idx] = 1;
+  }
+  return rs;
+}
+
+int an_rbs_range_may_end_float(Compiler *c) {
+  return rbs_range_facts(c)->range_float_end;
+}
+
+int an_rbs_range_result_uncertain(Compiler *c, const Scope *s) {
+  const struct RbsState *rs = rbs_range_facts(c);
+  return rs->range_float_end && rs->range_end_reads[s->idx];
 }
 
 /* ---- --rbs advisory type seeds ----
@@ -3136,6 +3186,7 @@ void analyze_rbs_reset(Compiler *c) {
     free(rs->inline_pins[i].params);
   }
   free(rs->inline_pins);
+  free(rs->range_end_reads);
   free(rs);
   c->rbs = NULL;
 }

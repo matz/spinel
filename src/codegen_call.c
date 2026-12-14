@@ -3985,9 +3985,28 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
    each into a temporary in turn: a reading that raises (a String that does
    not parse, a non-finite Float) raises for the first operand before the
    second, as CRuby reads them. As two arguments of one C call, the order
-   was the C compiler's: gcc on x86-64 read the second first. */
-static void emit_rat_kernel_div(Compiler *c, const int *argv, Buf *b) {
+   was the C compiler's: gcc on x86-64 read the second first.
+   Where --int-overflow=promote holds the call boxed (an_rat_boxed), each
+   operand is read boxed, a String's text past sp_int as the big Rational,
+   and a quotient past sp_int is the big Rational (sp_rat_quo_v), where an
+   sp_Rational raised RangeError. */
+static void emit_rat_kernel_div(Compiler *c, int id, const int *argv, Buf *b) {
   int t = ++g_tmp;
+  if (g_promote_mode && an_rat_boxed(id)) {
+    for (int k = 0; k < 2; k++) {
+      buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
+      if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
+        buf_puts(b, "sp_box_rational(sp_complex_to_r("); emit_expr(c, argv[k], b); buf_puts(b, "))");
+      }
+      else if (repr_as_ty(c, argv[k]) == TY_STRING) {
+        buf_puts(b, "sp_str_to_r_strict_v("); emit_str_expr(c, argv[k], b); buf_puts(b, ")");
+      }
+      else { buf_puts(b, "sp_box_rational("); emit_rat_kernel_arg(c, argv[k], b); buf_puts(b, ")"); }
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_q%c%d); ", k ? 'b' : 'a', t);
+    }
+    buf_printf(b, "sp_rat_quo_v(_qa%d, _qb%d); })", t, t);
+    return;
+  }
   for (int k = 0; k < 2; k++) {
     buf_printf(b, k ? "sp_Rational _rb%d = " : "({ sp_Rational _ra%d = ", t);
     if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
@@ -7224,7 +7243,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     }
     if (str_arg && repr_as_ty(c, argv[0]) != TY_NIL && repr_as_ty(c, argv[1]) != TY_NIL &&
         repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil
@@ -7260,7 +7279,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         if (!exact)
           unsupported_feature(c, id, "Rational(a, b) with a Complex argument that may have an imaginary part (the answer is a Complex)");
       }
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* Rational(Float) is the exact value of the double (5/2 for 2.5), not the
@@ -7322,7 +7341,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       /* (the two converted in order, the first before the second, which a
          call's arguments do not promise: an object's conversion runs its own
          code, and a non-finite Float raises before the other is read) */
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* A bignum operand cannot ride the sp_int pair: the (sp_int) cast below

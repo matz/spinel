@@ -5501,6 +5501,13 @@ int fzl_text_id(const char *t) {
   if (strcmp(q, ".d)") != 0) return -1;
   return fzl_find_name(p, (size_t)(q - p));
 }
+/* `sp_String_append_bin(sref, t)`, with a frozen literal's length and 7-bit
+   bit written in as constants (sp_String_append_lit) */
+void emit_str_append_text(Buf *b, const char *sref, const char *t) {
+  int id = fzl_text_id(t);
+  if (id >= 0) buf_printf(b, "sp_String_append_lit(%s, %s, %zu, %d)", sref, t, g_fzl[id].raw_len, g_fzl[id].ascii7);
+  else buf_printf(b, "sp_String_append_bin(%s, %s)", sref, t);
+}
 /* The name fzl_text_id's literal goes by after `_fzl_` */
 const char *fzl_id_name(int id) {
   return id >= 0 && id < g_fzl_n ? g_fzl[id].name : "";

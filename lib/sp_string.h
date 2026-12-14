@@ -276,6 +276,17 @@ static inline void sp_String_append_bin(sp_String*s,const char*t){
   sp_fd_append_len(s,t,(int64_t)tl);
   if(keep_a7)sp_fd_mark_ascii7(s);
 }
+/* sp_String_append_bin of a frozen literal (fzl_emit_defs): its byte length
+   and 7-bit bit, which its const header holds, are the compiler's constants */
+static inline void sp_String_append_lit(sp_String*s,const char*t,size_t tl,int t_a7){
+  if (SP_UNLIKELY(!s)) sp_nil_recv("<<");
+  if(sp_String_is_immutable(s)){sp_raise_frozen_str(s->data);return;}
+  if(tl==0){sp_fd_sync_binary(s);return;}
+  if(!t_a7)sp_String_append_enc(s,t,tl);
+  int keep_a7=(s->len==0||sp_fd_is_ascii7(s))&&t_a7;
+  sp_fd_append_len(s,t,(int64_t)tl);
+  if(keep_a7)sp_fd_mark_ascii7(s);
+}
 /* concat(a, b, ...) with the arguments already taken (CRuby's
    rb_str_concat_multi: every argument is a value before the first change, so
    `s.concat(s, s)` appends the String as it was, and an argument an earlier

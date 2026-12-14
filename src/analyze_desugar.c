@@ -53559,3 +53559,149 @@ int desugar_builtin_class_eval(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+
+/* A top-level `K.class_eval do ... end` on a class or module K of the
+   program, declared at the top level ahead of it, whose block runs other
+   statements than definitions (`$g = 1`, `attr_accessor :n`, a call) ->
+   `class K; class_eval do ... end; end`: the block runs where the call
+   stands, with self K, as a class_eval on the body's own class does in
+   that body (class_eval_reopen_class). Only where the two read alike: the
+   block takes no parameter, reads no local from outside it, and holds no
+   constant or class variable write, no class or module, no `yield`,
+   `return` or `super` outside a def, and no constant read of a name some
+   class or module body defines (which the body would look up in K first,
+   where the block looks it up from the top level). */
+typedef struct { const char **names; int nn; const char **top; int ntop; int bad; } CebScan;
+static NtWalkAction ceb_scan(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  CebScan *s = ud;
+  NodeKind k = nt_kind(nt, id);
+  switch (k) {
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+  case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode:
+  case NK_ClassVariableReadNode: case NK_ClassVariableWriteNode: case NK_ClassVariableOrWriteNode:
+  case NK_ClassVariableAndWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableTargetNode:
+    s->bad = 1;
+    return NT_WALK_STOP;
+  case NK_ConstantReadNode: {
+    const char *cn = nt_str(nt, id, "name");
+    for (int i = 0; cn && i < s->nn; i++)
+      if (sp_streq(cn, s->names[i])) { s->bad = 1; return NT_WALK_STOP; }
+    /* (a name defined nowhere: NameError's message names the scope the
+       lookup started in) */
+    int known = cn && (builtin_class_id(cn) || is_builtin_module_name(cn));
+    for (int i = 0; cn && !known && i < s->ntop; i++) known = sp_streq(cn, s->top[i]);
+    if (!known) { s->bad = 1; return NT_WALK_STOP; }
+    return NT_WALK_CONTINUE;
+  }
+  default:
+    return NT_WALK_CONTINUE;
+  }
+}
+typedef struct { int bad; } CebJump;
+static NtWalkAction ceb_jump(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return NT_WALK_SKIP;
+  if (k == NK_ReturnNode || k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    ((CebJump *)ud)->bad = 1;
+    return NT_WALK_STOP;
+  }
+  return NT_WALK_CONTINUE;
+}
+int desugar_class_eval_block_stmts(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  const int *par = NULL;
+  const char **names = NULL, **top = NULL;
+  int nn = -1, ntop = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ProgramNode) continue;
+    int stmts = nt_ref(nt, id, "statements"), bn = 0;
+    const int *bb0 = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
+    if (!bn) continue;
+    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), any = 0;
+    memcpy(bb, bb0, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], an = 0;
+      if (nt_kind(nt, st) != NK_CallNode || nt_safe_nav(nt, st) || !is_class_eval_family(nt_str(nt, st, "name"))) continue;
+      int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block");
+      (void)nt_call_args(nt, st, &an);
+      if (an || recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode || !nt_str(nt, recv, "name")) continue;
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an_block_captures(nt, blk, 0)) continue;
+      const char *kn = nt_str(nt, recv, "name");
+      int is_mod = -1;
+      for (int j = 0; j < i; j++) {
+        NodeKind jk = nt_kind(nt, bb[j]);
+        int cp = nt_is_class_or_mod_kind(jk) ? nt_ref(nt, bb[j], "constant_path") : -1;
+        if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), kn)) is_mod = jk == NK_ModuleNode;
+      }
+      if (is_mod < 0) continue;
+      int body = nt_ref(nt, blk, "body"), sn = 0;
+      const int *sb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+      if (!sn) continue;
+      /* (a block of definitions alone is the reopening class_eval_reopen_class takes already) */
+      int defs_only = 1;
+      for (int k = 0; k < sn && defs_only; k++) {
+        NodeKind sk = nt_kind(nt, sb[k]);
+        defs_only = sk == NK_DefNode || (sk == NK_CallNode && nt_ref(nt, sb[k], "receiver") < 0 && nt_ref(nt, sb[k], "block") >= 0 &&
+                                         is_define_method_name(nt_str(nt, sb[k], "name")));
+      }
+      if (defs_only) continue;
+      /* (one with no definition or declaration in it is a value body, which
+         desugar_class_eval_value runs as a lambda on K) */
+      int decl = 0;
+      for (int k = 0; k < sn && !decl; k++) {
+        NodeKind sk = nt_kind(nt, sb[k]);
+        const char *dn = sk == NK_CallNode && nt_ref(nt, sb[k], "receiver") < 0 ? nt_str(nt, sb[k], "name") : NULL;
+        decl = sk == NK_DefNode || sk == NK_AliasMethodNode || sk == NK_UndefNode ||
+               (dn && (visibility_of_name(dn) || is_alias_method_name(dn) || is_define_method_name(dn) ||
+                       sp_streq(dn, "attr_reader") || sp_streq(dn, "attr_writer") || sp_streq(dn, "attr_accessor") ||
+                       sp_streq(dn, "attr") || sp_streq(dn, "include") || sp_streq(dn, "prepend") || sp_streq(dn, "extend")));
+      }
+      if (!decl || an_user_defines_method(c, nt_str(nt, st, "name"))) continue;
+      if (nn < 0) {
+        /* the constants a class or module body defines */
+        par = comp_parent_map(c);
+        nn = 0;
+        names = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
+        top = sp_xmalloc(sizeof(char *) * (size_t)(n0 > 0 ? n0 : 1));
+        for (int q = 0; par && q < n0; q++) {
+          NodeKind qk = nt_kind(nt, q);
+          const char *qn = NULL;
+          if (qk == NK_ConstantWriteNode || qk == NK_ConstantOrWriteNode) qn = nt_str(nt, q, "name");
+          else if (nt_is_class_or_mod_kind(qk)) {
+            int cp = nt_ref(nt, q, "constant_path");
+            qn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+          }
+          if (!qn) continue;
+          int nested = 0;
+          for (int p = par[q]; p >= 0 && !nested; p = par[p]) nested = nt_is_class_or_mod_kind(nt_kind(nt, p));
+          if (nested) names[nn++] = qn;
+          else top[ntop++] = qn;
+        }
+      }
+      CebScan sc = { names, nn, top, ntop, 0 };
+      nt_walk_preorder(nt, body, ceb_scan, &sc);
+      CebJump jp = { 0 };
+      if (!sc.bad) nt_walk_preorder(nt, body, ceb_jump, &jp);
+      if (sc.bad || jp.bad) continue;
+      int inner = nt_new_node(nt, "StatementsNode");
+      if (inner < 0) continue;
+      int rn = bce_reopening(nt, st, recv, is_mod, inner);
+      if (rn < 0) continue;
+      nt_node_set_ref(nt, st, "receiver", -1);
+      nt_node_set_arr(nt, inner, "body", &st, 1);
+      bb[i] = rn;
+      any = 1;
+    }
+    if (any) { nt_node_set_arr(nt, stmts, "body", bb, bn); changed = 1; }
+    free(bb);
+  }
+  free(names);
+  free(top);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}

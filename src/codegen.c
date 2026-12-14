@@ -22455,7 +22455,9 @@ static int rbs_class_path_ok(const char *rn);
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
-    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
+    /* an anonymous Struct has no name, and build_rbs_text declares no
+       class for it: its internal StructAnon_<n> is no type */
+    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name && !c->classes[cid].is_anon_struct) {
       const char *rn = class_ruby_name(c, cid);
       buf_puts(b, rbs_class_path_ok(rn) ? rn : "untyped");
     }

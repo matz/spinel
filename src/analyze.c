@@ -27057,6 +27057,14 @@ static void store_vals_add(StoreVals *sv, int node) {
   SP_VEC_ENSURE(sv->v, sv->cap, sv->n + 1, 16);
   sv->v[sv->n++] = node;
 }
+/* Can a call of this name store into its receiver (array_call_store_values
+   answers 0 for every other)? */
+static int array_call_store_name(const char *wcn) {
+  if (!wcn) return 0;
+  int add = array_unseen_add_kind(wcn);
+  return is_push_unshift(wcn) || add == ARRAY_ADD_PREPEND || add == ARRAY_ADD_INSERT ||
+         is_index_assign(wcn) || is_store_alias(wcn) || is_fill_name(wcn);
+}
 /* The values Array call w (`<<`, push, unshift, `[]=`, prepend and insert,
    a store with a block, fill) stores into its receiver, into sv; answers
    how many. insert's first argument is the index. */
@@ -27135,8 +27143,11 @@ static int strbuf_container_store_values(Compiler *c, int w, const char *contn, 
   return sv->n;
 }
 /* The nodes that can store into a local named `name`, ascending: its
-   writes, and the calls on a read of it (strbuf_container_store_values
-   answers 0 for every other node). Rebuilt when the node table changes. */
+   writes, and the calls of a storing name on a read of it
+   (strbuf_container_store_values answers 0 for every other node: a local
+   read by every arm of an expanded dynamic send, `args.size` and `args[0]`
+   in each, chained thousands of calls that store nothing). Rebuilt when the
+   node table changes. */
 static ANameHash g_cst_names;
 static int *g_cst_first, *g_cst_next, g_cst_cap = 0, g_cst_cnt = -1;
 static const NodeTable *g_cst_nt;
@@ -27176,7 +27187,9 @@ static void cst_ready(Compiler *c) {
       if (wk == NK_LocalVariableWriteNode) nm = nt_str(nt, w, "name");
       else if (wk == NK_CallNode) {
         int r = nt_ref(nt, w, "receiver");
-        if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode) { nm = nt_str(nt, r, "name"); sn = r; }
+        if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && array_call_store_name(nt_str(nt, w, "name"))) {
+          nm = nt_str(nt, r, "name"); sn = r;
+        }
       }
       if (!nm) continue;
       g_cst_next[w] = -1;

@@ -22993,6 +22993,52 @@ static int ret_slot_widened(const Scope *s) {
   return ty_degraded(s->ret) && repr_method_ret_ty(s) != TY_VOID;
 }
 
+/* The parameters of the block s yields to, `(Integer, String)`: each
+   position's type joined over s's yields. `(*untyped)` where they differ in
+   count, splat or pass keywords, or where s also takes the block as &blk
+   (whose calls are not yields). */
+static void rbs_block_params_into(Compiler *c, Buf *b, Scope *s) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(s - c->scopes), arity = -1;
+  TyKind pt[16];
+  if (!s->blk_param) {
+    NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
+      if (c->nscope[nid] != si) continue;
+      int ya = nt_ref(nt, nid, "arguments"), yn = 0;
+      const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn) : NULL;
+      if (yn > 16 || (arity >= 0 && yn != arity)) { arity = -2; break; }
+      for (int i = 0; i < yn; i++) {
+        NodeKind ak = nt_kind(nt, yav[i]);
+        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode ||
+            ak == NK_ForwardingArgumentsNode) { arity = -2; break; }
+        TyKind t = infer_type(c, yav[i]);
+        if (t == TY_VOID) t = TY_NIL;
+        pt[i] = arity < 0 ? t : ty_unify(pt[i], t);
+      }
+      if (arity == -2) break;
+      arity = yn;
+    }
+  }
+  if (arity < 0) { buf_puts(b, "(*untyped)"); return; }
+  buf_puts(b, "(");
+  for (int i = 0; i < arity; i++) {
+    if (i > 0) buf_puts(b, ", ");
+    ty_to_rbs_into(c, pt[i] == TY_UNKNOWN ? TY_POLY : pt[i], b);
+  }
+  buf_puts(b, ")");
+}
+/* Is s's tail its block's value: a yield, or a call of its &block (in the
+   block arm of an `if block_given?`), which each call site splices with its
+   own block (method_call_ret)? */
+static int rbs_ret_is_block_value(Compiler *c, Scope *s) {
+  int mi = (int)(s - c->scopes);
+  int last = scope_body_last(c, mi);
+  int tl = block_given_tail_then_last(c, last);
+  if (tl >= 0) last = tl;
+  return last >= 0 && (nt_kind(c->nt, last) == NK_YieldNode || is_blk_param_call(c, last, mi) ||
+                       ie_forwards_block_tail(c, last));
+}
+
 /* Emit one `  <defprefix>: (params) -> ret` RBS line for scope `s`, with a
    degrade comment when any param/return widened to untyped. */
 /* A method's type as RBS, `(Integer, Integer) -> Array[Integer]`. Answers
@@ -23089,6 +23135,12 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
   else if (ty_is_unknown_or_void(s->ret)) {
     buf_puts(b, "void");
   }
+  /* a method whose tail is its block's value answers each call site's block
+     value; ret holds the first site's, so where the sites differ the method
+     answers any of them */
+  else if (rbs_ret_is_block_value(c, s) && yield_value_diverges(c, (int)(s - c->scopes))) {
+    buf_puts(b, "untyped");
+  }
   else {
     size_t at = b->len;
     if (two) buf_puts(b, "(");
@@ -23143,8 +23195,21 @@ static int rbs_method_type_join_into(Compiler *c, Buf *b, Scope *s, Scope *const
     degraded |= rbs_slot_join_into(c, b, s, i, like, nlike);
   }
   buf_puts(b, ")");
-  /* the block's types are per call site, not one slot */
-  if (s->yields || s->blk_param) buf_puts(b, " ?{ (*untyped) -> untyped }");
+  /* the block's value is per call site, not one slot; its parameters are
+     what s yields, joined with like's (untyped where they differ) */
+  if (s->yields || s->blk_param) {
+    buf_puts(b, " ?{ ");
+    size_t from = b->len;
+    rbs_block_params_into(c, b, s);
+    for (int k = 0; k < nlike; k++) {
+      Buf o; memset(&o, 0, sizeof o);
+      rbs_block_params_into(c, &o, like[k]);
+      int same = o.p && sp_streq(o.p, b->p + from);
+      free(o.p);
+      if (!same) { b->len = from; b->p[from] = '\0'; buf_puts(b, "(*untyped)"); break; }
+    }
+    buf_puts(b, " -> untyped }");
+  }
   buf_puts(b, " -> ");
   degraded |= rbs_slot_join_into(c, b, s, -1, like, nlike);
   return degraded;

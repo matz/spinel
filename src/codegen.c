@@ -3650,6 +3650,22 @@ static int node_performs_match(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
+  /* in a program that reads them, a String's searches set them for a
+     pattern that is a Regexp only at run time (an element of a mixed
+     array), and byteindex, byterindex and slice! for any Regexp */
+  if (g_reads_match_regs) {
+    static const char *const snames[] = {
+      "=~", "!~", "match", "[]", "slice", "slice!", "index", "rindex",
+      "byteindex", "byterindex", "partition", "rpartition", "start_with?", NULL };
+    int sh = 0;
+    for (int k = 0; snames[k] && !sh; k++) if (sp_streq(nm, snames[k])) sh = 1;
+    int sr = nt_ref(nt, id, "receiver"), sa = nt_ref(nt, id, "arguments");
+    int sn = 0; const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
+    if (sh && sr >= 0 && sn > 0 && sv) {
+      TyKind rt = repr_as_ty(c, sr), pt = repr_as_ty(c, sv[0]);
+      if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_POLY || pt == TY_REGEX)) return 1;
+    }
+  }
   int hit = 0;
   for (int k = 0; mnames[k] && !hit; k++) if (sp_streq(nm, mnames[k])) hit = 1;
   if (!hit) return 0;

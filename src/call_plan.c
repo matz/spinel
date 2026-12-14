@@ -52,6 +52,7 @@ struct CplanMemo {
   AccessorSite **accessors;
   int accessor_cap;
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
+  unsigned long ty_epoch, last_settled_ty;
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
      ntype and edits match the node (G481) */
@@ -104,6 +105,18 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
   if (!c->cplan_memo) c->cplan_memo = sp_xcalloc(1, sizeof *c->cplan_memo);
   return c->cplan_memo;
 }
+/* Strictly monotonic epoch advancing whenever comp_settled_ty_edits() changes,
+   so temporary view_push/view_pop edits do not invalidate plain-context plans
+   and non-monotonic settled-edit transitions can never reuse stale stamps. */
+static unsigned long cplan_settled_ty_epoch(Compiler *c) {
+  struct CplanMemo *m = cplan_memo(c);
+  unsigned long se = comp_settled_ty_edits();
+  if (m->ty_epoch == 0 || m->last_settled_ty != se) {
+    m->last_settled_ty = se;
+    m->ty_epoch++;
+  }
+  return m->ty_epoch;
+}
 /* (the per-scope and per-name lists of CplanMemo.root_*, dropped when the facts they read move) */
 static void root_memo_clear(struct CplanMemo *m) {
   for (int i = 0; i < m->nroot_sc; i++)
@@ -124,7 +137,7 @@ static void *cplan_keep(Compiler *c, void *p) {
   return m->kept[m->nkept++] = p;
 }
 /* t's entry for node id: plan p, resolved under name nm */
-static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char *nm) {
+static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char *nm, unsigned long epoch) {
   if (id >= t->cap) {
     int ncap = t->cap ? t->cap : 1024;
     while (ncap <= id) ncap *= 2;
@@ -145,16 +158,16 @@ static void cplan_table_put(struct CplanTable *t, int id, CallPlan p, const char
     t->name[e] = NULL;
   }
   t->plan[e] = p;
-  t->edits[e] = comp_ty_edits;
+  t->edits[e] = epoch;
   free(t->name[e]);
   t->name[e] = nm ? sp_xstrdup(nm) : NULL;
 }
 /* t's plan for node id read under name nm, or NULL; a later put may move
    it, so the caller copies it out */
-static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, int *renamed) {
+static const CallPlan *cplan_table_get(const struct CplanTable *t, int id, const char *nm, unsigned long epoch, int *renamed) {
   if (id >= t->cap || !t->at[id]) return NULL;
   int e = t->at[id] - 1;
-  if (t->edits[e] != comp_ty_edits) return NULL;
+  if (t->edits[e] != epoch) return NULL;
   const char *mn = t->name[e];
   if (mn ? nm && sp_streq(mn, nm) : !nm) return &t->plan[e];
   *renamed = 1;
@@ -15010,7 +15023,7 @@ CallPlan cplan_user(Compiler *c, int id) {
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
   int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
-  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, &renamed) : NULL;
+  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->user, id, nm, cplan_settled_ty_epoch(c), &renamed) : NULL;
   if (k) return cplan_dep(*k);
   if (renamed) plain = 0;
 #ifndef NDEBUG
@@ -15022,7 +15035,7 @@ CallPlan cplan_user(Compiler *c, int id) {
 #endif
   /* (the memo asked after resolving: a resolution asks other calls'
      plans, which make and grow it) */
-  if (plain) cplan_table_put(&cplan_memo(c)->user, id, res, nm);
+  if (plain) cplan_table_put(&cplan_memo(c)->user, id, res, nm, cplan_settled_ty_epoch(c));
   return cplan_dep(res);
 }
 
@@ -18924,13 +18937,13 @@ CallPlan cplan_refuse(Compiler *c, int id) {
   if (id < 0 || id >= c->node_cap) { cplan_set(&res, -1, -1, UC_NONE, CP_NONE); return res; }
   int plain = cplan_plain_ctx() && c->io_builtin_node != id, renamed = 0;
   const char *nm = nt_str(c->nt, id, "name");
-  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, &renamed) : NULL;
+  const CallPlan *k = plain && c->cplan_memo ? cplan_table_get(&c->cplan_memo->refuse, id, nm, cplan_settled_ty_epoch(c), &renamed) : NULL;
   if (k) return *k;
   if (renamed) plain = 0;
   char msg[2400];
   cplan_refuse_resolve(c, id, &res, msg, sizeof msg);
   if (res.msg) res.msg = cplan_keep(c, sp_xstrdup(res.msg));
-  if (plain) cplan_table_put(&cplan_memo(c)->refuse, id, res, nm);
+  if (plain) cplan_table_put(&cplan_memo(c)->refuse, id, res, nm, cplan_settled_ty_epoch(c));
   return res;
 }
 
@@ -19762,7 +19775,7 @@ static void cpoly_resolve(Compiler *c, int id, PolyPlan *p, int full) {
      a StringIO method that answers an Encoding or nil read its arm as an
      unbox into a slot of no type, where the emission boxed */
   p->ret = repr_poly_result_slot(is_scalar_ret(p->ntype) ? p->ntype : TY_POLY);
-  p->edits = comp_ty_edits;
+  p->edits = 0;
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
   int argc = 0;
@@ -19876,7 +19889,7 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
   int slot = full ? 1 : 0;
   const struct CplanMemo *k = c->cplan_memo;
   if (plain && k && id < k->poly[slot].cap && k->poly[slot].name[id] && nm && sp_streq(k->poly[slot].name[id], nm) &&
-      k->poly[slot].p[id].ntype == comp_ntype(c, id) && k->poly[slot].p[id].edits == comp_ty_edits)
+      k->poly[slot].p[id].ntype == comp_ntype(c, id) && k->poly[slot].p[id].edits == cplan_settled_ty_epoch(c))
     return k->poly[slot].p[id];
 #ifndef NDEBUG
   int tmp0 = g_tmp;
@@ -19901,6 +19914,7 @@ static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
     memset(m->poly[slot].name + m->poly[slot].cap, 0, (size_t)(ncap - m->poly[slot].cap) * sizeof *m->poly[slot].name);
     m->poly[slot].cap = ncap;
   }
+  r.edits = cplan_settled_ty_epoch(c);
   m->poly[slot].p[id] = r;
   free(m->poly[slot].name[id]);
   m->poly[slot].name[id] = nm ? sp_xstrdup(nm) : NULL;

@@ -1405,7 +1405,7 @@ static int repr_cache_eligible(const Compiler *c, int node) {
 }
 
 static inline unsigned repr_cache_epoch(Compiler *c) {
-  unsigned long ty_edits = comp_ty_edits - comp_view_ty_edits;
+  unsigned long ty_edits = comp_settled_ty_edits();
   unsigned ivs_gen = ivs_flush_gen(c);
   unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
   if (c->node_repr_epoch == 0 ||

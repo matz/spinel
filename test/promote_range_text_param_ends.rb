@@ -29,3 +29,20 @@ def each_of(lo, hi)
   out
 end
 p each_of(3, 6), each_of("aa", "ad")
+
+# the ends a method of the program answers
+def pick(c) = c ? "a" : 1
+def top(c) = c ? "e" : 5
+def sym(c) = c ? :a : 2
+class Q
+  def lo(c) = c ? "x" : 3
+end
+[true, false].each do |c|
+  r = (pick(c)..top(c))
+  p r, r.to_a.size
+  lo = pick(c); hi = top(c)
+  p (lo..hi).include?(c ? "c" : 3)
+  q = Q.new
+  p (q.lo(c)..(c ? "z" : 9)).first(2)
+  p (sym(c)..(c ? :c : 4)).to_a
+end

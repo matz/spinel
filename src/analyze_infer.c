@@ -14156,6 +14156,17 @@ static int range_end_fact_names_text(const ClsSet *s) {
   return 0;
 }
 static int range_end_asking;
+/* ...and the answer of a method the program defines (`lo..hi` with
+   `lo = pick(c)`, where pick answers a String on one path): the facts of a
+   call are its methods' answers. A name a builtin may answer too is not
+   asked, as its facts are every receiver's method of the name. */
+static int range_end_prog_call_text(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || !an_prog_names_method(nm) || builtin_method_known_any(nm)) return 0;
+  return range_end_fact_names_text(cls_fact_node(c, node));
+}
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
   const ClsSet *s = cls_fact_node(c, node);
@@ -14165,6 +14176,7 @@ static int range_end_no_number(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (vp_one(nt, node, VPS_NONE | VP_PARENS_ONLY, &node) != VP1_NODE) return 0;   /* `((t)..x)` */
   if (nt_kind(nt, node) == NK_InstanceVariableReadNode) return range_end_fact_names_text(cls_fact_node(c, node));
+  if (range_end_prog_call_text(c, node)) return 1;
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, node, "name");
   Scope *sc = comp_scope_of(c, node);
@@ -14182,6 +14194,7 @@ static int range_end_no_number(Compiler *c, int node) {
        is not asked further: its type, and the answer of the method it calls,
        ask this Range's, which asks it again) */
     if (val < 0 || range_end_within(nt, node, val)) continue;
+    if (range_end_prog_call_text(c, val)) return 1;
     /* an element of a container of boxed values (`lo = a[i]`), or a value
        typed a Float or a String (`lo = 0.5; lo = 1 if c`): the Integer
        representation holds neither */

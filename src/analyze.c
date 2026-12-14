@@ -8873,9 +8873,11 @@ static int desugar_builtin_super_method(Compiler *c) {
    `def __bam_N(*__bam_r) = format(*__bam_r)`, the capture's symbol retargeted at it. kcls >= 0: a class method's
    `method(:const_get)`, whose call names that class; kern: the call is Kernel's own function, whatever the program
    defines in front of it. 0 where an earlier pass made it already. */
+enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
   char kwname[48];
+  int ctor = kern == BAM_KERN_CTOR;
   snprintf(kwname, sizeof kwname, "__bam_%s", comp_node_tag(c, id));
   if (call_target(c, -1, -1, kwname, CT_TOP | CT_SHARED, NULL) >= 0) return 0;
   /* the wrapper takes what the call sites pass (bam_call_argc above),
@@ -8905,14 +8907,23 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
   int kout = is_print_display_name(ksym) || kvar;
   if (kout)
     knf = BAM_VARIADIC;
+  /* (a class's `new` hands initialize whatever a call gives: any count, keywords and a block) */
+  if (ctor) knf = BAM_VARIADIC;
+  int ckw = ctor;
   int kparams, kargs;
   /* `&__bam_b` always, as the Method's own wrapper takes it: a call
      lane the sites do not name (a boxed read) carries a block too */
-  bam_wrapper_params(nt, NULL, knf, 1, &kparams, &kargs);
+  bam_wrapper_params_kw(nt, NULL, knf, 1, ckw, &kparams, &kargs);
   int kcall = ast_call(nt, -1, ksym, kargs);
   /* (a class method's capture of Module's const_get is the builtin's, whatever the class defines afterwards; a Kernel
      function's wrapper calls Kernel's own, not a singleton method of the program's on Kernel) */
-  if (kcls >= 0 || kern) {
+  if (ctor) {
+    /* `K.new(*__bam_r, **__bam_k)`: the construction a written `K.new` makes */
+    int krecv = ast_const_read(nt, c->classes[kcls].name);
+    comp_node_set_class(c, krecv, kcls);
+    nt_node_set_ref(nt, kcall, "receiver", krecv);
+  }
+  else if (kcls >= 0 || kern) {
     nt_mark_builtin_call(nt, kcall);
     int krecv = ast_const_read(nt, kcls >= 0 ? c->classes[kcls].name : "Kernel");
     if (kcls >= 0) comp_node_set_class(c, krecv, kcls);
@@ -8947,8 +8958,9 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
   nt_node_set_int(nt, kdef, "bam_kind", BAM_KIND_KERNEL);
   /* its #owner, Kernel's (a class's const_get is Module's, which the
      facts do not list) */
-  const char *kown = kcls < 0 ? builtin_function_owner(ksym) : NULL;
+  const char *kown = ctor ? "Class" : kcls < 0 ? builtin_function_owner(ksym) : NULL;
   if (kown) nt_node_set_str(nt, kdef, "bam_owner", kown);
+  if (ctor) nt_node_set_int(nt, kdef, "bam_ctor", kcls + 1);   /* the class whose `new` it is */
   Scope *kws = comp_scope_new(c, kwname, kdef);
   elab_names_add(c, kwname);   /* the Method's Symbol names it below: a call of the Method runs it */
   { kws->class_id = -1; comp_touch_scope_shape(c, kws->idx); }
@@ -9126,6 +9138,81 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
   return 1;
 }
 
+/* K.method(:new), K a constant naming a class of the program that no `new` of the program's answers for: the
+   Method of Class#new on K. Its construction is made at each call site, so the Method binds a wrapper that is
+   one such site, `def __bam_N(*__bam_r, **__bam_k, &__bam_b) = K.new(*__bam_r, **__bam_k, &__bam_b)`, as a
+   Kernel function's Method binds its wrapper; the capture drops the constant, which only reads. */
+static int bam_class_new_takes(Compiler *c, int id, int kc, const char *sym) {
+  if (kc < 0 || kc >= c->nclasses) return 0;
+  const ClassInfo *ci = &c->classes[kc];
+  if (!ci->name || comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->is_native_class || ci->is_builtin_const) return 0;
+  /* (a class below Array, Hash, String or another builtin with a `new` of its own is built by that builtin's
+     construction, which the wrapper's splat does not reach: left to the plan's refusal) */
+  if (!ci->is_struct && !class_inherits_builtin_exception(c, kc) &&
+      class_builtin_parent(c, kc) != builtin_class_at(CORE_OBJECT)->id) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  return call_target(c, id, kc, sym, CT_CMETHOD | CT_CAPTURE, &ml) < 0 && !ml.unsure;
+}
+static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!is_new_name(sym) || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "dyn_of", -1) >= 0) return 0;
+  int an = 0; nt_call_args(nt, id, &an);
+  if (an != 1) return 0;
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    int kc = const_node_class_index(c, recv);
+    if (!bam_class_new_takes(c, id, kc, sym)) return 0;
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_subtree_blank(nt, recv);
+    return bam_make_kernel_wrapper(c, id, sym, kc, BAM_KERN_CTOR);
+  }
+  /* `method(:new)` in a class method, on self or bare: self is the class or one below it, the Method that
+     class's: `self.equal?(Sub) ? Sub.method(:new) : K.method(:new)`, each a capture as above */
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  int si = c->nscope[id];
+  if (si < 0 || si >= c->nscopes || !c->scopes[si].is_cmethod || c->scopes[si].class_id < 0) return 0;
+  int kc = c->scopes[si].class_id, nd = 0;
+  const int *ds0 = comp_descendants(c, kc, &nd);
+  if (nd > 16 || !bam_class_new_takes(c, id, kc, sym)) return 0;
+  int ds[16];
+  for (int i = 0; i < nd; i++) { ds[i] = ds0[i]; if (!bam_class_new_takes(c, id, ds[i], sym)) return 0; }
+  int base = nt->count, caps[17], ncap = 0, cls[17];
+  int m = -1;
+  for (int i = nd; i >= 0; i--) {   /* (the class's own last: the chain's else) */
+    int k = i == nd ? kc : ds[i];
+    int cap = nt_clone_subtree(nt, id);
+    if (cap < 0) return 0;
+    int kr = te_const(nt, c->classes[k].name);
+    comp_node_set_class(c, kr, k);
+    nt_node_set_ref(nt, cap, "receiver", kr);
+    caps[ncap] = cap; cls[ncap++] = k;
+    if (m < 0) { m = cap; continue; }
+    int tr = te_const(nt, c->classes[k].name);
+    comp_node_set_class(c, tr, k);
+    int self = nt_new_node(nt, "SelfNode");
+    int test = te_call(nt, self, "equal?", te_args1(nt, tr), -1);
+    nt_mark_builtin_call(nt, test);
+    int el = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, el, "statements", te_stmts1(nt, m));
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", test);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    m = ifn;
+  }
+  if (recv >= 0) nt_subtree_blank(nt, recv);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, m));
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
+  for (int i = 0; i < ncap; i++) {
+    int r = nt_ref(nt, caps[i], "receiver");
+    nt_node_set_ref(nt, caps[i], "receiver", -1);
+    nt_subtree_blank(nt, r);
+    bam_make_kernel_wrapper(c, caps[i], sym, cls[i], BAM_KERN_CTOR);
+  }
+  return 1;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -9169,6 +9256,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
          The wrapper's param types from the Method's call sites like any def. */
       const char *ksym = method_sym_arg(c, id);
       if (!ksym || !ksym[0] || ksym[0] == '_') continue;
+      if (bam_class_new(c, id, -1, ksym)) { changed = 1; continue; }
       int kknown = bam_kernel_fn_known(ksym);
       /* in a class method, self is the class: `method(:const_get)` binds
          Module#const_get to it, which regexp_parser hands on as a block
@@ -9202,6 +9290,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     }
     const char *sym = method_sym_arg(c, id);
     if (!sym || !sym[0] || sym[0] == '_') continue;   /* already rewritten / internal */
+    if (!imcap && bam_class_new(c, id, recv, sym)) { changed = 1; continue; }
     /* the builtin's method behind a program method (desugar_builtin_super_method) */
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */

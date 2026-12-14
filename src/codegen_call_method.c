@@ -154,11 +154,18 @@ static void method_params_parse(const char *p, MethodParam **v, int *n, int *cap
    the wrapper's own list, until a run-time version of the method tells. A
    method_missing Method (cplan_missing_guard) answers one anonymous rest,
    [[:rest]]. */
+/* The class whose `new` wrapper mi stands for (bam_class_new: Class#new on a class of the program), -1 for any
+   other scope */
+static int bam_ctor_class(Compiler *c, int mi) {
+  int dn = mi >= 0 && mi < c->nscopes ? c->scopes[mi].def_node : -1;
+  return dn >= 0 ? (int)nt_int(c->nt, dn, "bam_ctor", 0) - 1 : -1;
+}
 static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
   MethodParam *v = NULL;
   int n = 0, cap = 0, dn = mi >= 0 ? c->scopes[mi].def_node : -1, rd = cplan_bam_reopen_target(c, mi);
   const char *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL, *own = NULL, *bp = NULL;
-  if (mi >= 0 && cplan_missing_guard(c, mi) >= 0) {
+  /* (a method_missing Method's, and Class#new's on a class of the program: bam_class_new's wrapper) */
+  if (mi >= 0 && (cplan_missing_guard(c, mi) >= 0 || bam_ctor_class(c, mi) >= 0)) {
     method_param_add_n(&v, &n, &cap, "rest", NULL, 0);
     *out = v;
     return n;
@@ -330,6 +337,17 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
      `String#concat`), and the builtin's list
      as CRuby writes a C method's (`_`, `*`), not the wrapper's own */
   const char *bsym = bam_builtin_sym(c, mi, NULL), *bown = NULL;
+  /* Class#new on a class of the program (bam_class_new's wrapper): the
+     class's singleton class with Class after it, `#<Class:K>(Class)#new(*)` */
+  int ctor = bam_ctor_class(c, mi);
+  if (ctor >= 0) {
+    Buf d; memset(&d, 0, sizeof d);
+    if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
+    else buf_printf(&d, "#<Method: #<Class:%s>(Class)#new(*)>", method_desc_class_name(c, ctor));
+    emit_str_literal(b, d.p);
+    free(d.p);
+    return;
+  }
   if (bsym && m->def_node >= 0 && !nt_int(c->nt, m->def_node, "bam_accessor", 0) && cplan_bam_reopen_target(c, mi) == -1 &&
       (bam_owner(c, mi, &bown), bown)) {
     const char *rcn = NULL;
@@ -653,6 +671,8 @@ static int bm_reopen_skip(void *ud, const char *cls) {
    wrapper's address cannot say that two Methods are one method: this does. */
 static const char *method_builtin_ident(Compiler *c, int mn, int mi, int unbound, char *buf, size_t n) {
   const char *bn, *sym = mi >= 0 ? bam_builtin_sym(c, mi, NULL) : NULL;
+  /* (Class#new on a class of the program, bam_class_new's wrapper: one method, whichever class's Method it is) */
+  if (bam_ctor_class(c, mi) >= 0) { snprintf(buf, n, "Class#new"); return buf; }
   if (!sym || cplan_method_owner(c, mn, mi, unbound, &(int){0}, &bn) >= 0 || !bn) return NULL;
   snprintf(buf, n, "%s#%s", bn, builtin_method_canonical(bn, sym));
   return buf;
@@ -681,7 +701,7 @@ static void node_source_pos(const NodeTable *nt, int dn, const char **file, int 
 static int method_source_pos(Compiler *c, int mi, const char **file, int *line) {
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
-  if (nt_int(nt, dn, "bam_native", 0)) return 0;
+  if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0)) return 0;
   if (bam_builtin_sym(c, mi, NULL)) {
     int src = (int)nt_int(nt, dn, "bam_src", -1);
     /* (a method_missing Method's is nil, as CRuby's) */
@@ -3691,6 +3711,10 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        Method finds its own written name in (sp_bm_set_group) */
     int grp = held || ident != NULL;
     int set_cls = self_rooted && !held && self_box_ty != TY_UNKNOWN;
+    /* (Class#new's Method keeps the class it was taken from, its receiver: the capture's own constant is gone,
+       bam_class_new) */
+    int ctor_cls = bam_ctor_class(c, mi);
+    if (ctor_cls >= 0) buf_puts(b, "sp_bm_set_self_class(");
     emit_bm_self_keep_open(c, recv, set_cls, b);
     if (grp) buf_puts(b, "sp_bm_set_group(");
     if (held) buf_puts(b, "sp_bm_set_held(");
@@ -3981,6 +4005,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", (sp_int)%uu)", builtin_name_group_hash(ident && hash ? hash + 1 : disp));
     }
     emit_bm_self_keep_close(c, recv, set_cls, self_box_ty, self_tmp, b);
+    if (ctor_cls >= 0) buf_printf(b, ", ((sp_Class){%d, NULL}))", ctor_cls);
     if (mmq >= 0 && (self_rooted || recv < 0)) buf_puts(b, ")");
     if (self_rooted) buf_puts(b, "; })");
     if (ivk >= 0) buf_puts(b, "; })");

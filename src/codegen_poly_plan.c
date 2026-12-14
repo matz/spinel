@@ -1827,7 +1827,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     if (ret == TY_POLY) {
       buf_printf(b, "sp_poly_is_array_kind(_t%d.cls_id)", tv);
       if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
-      buf_printf(b, " ? _t%d : sp_box_poly_array(sp_poly_to_a_arr(_t%d))", tv, tv);
+      buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
     }
     else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
     buf_puts(b, "; }\nelse ");

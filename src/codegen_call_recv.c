@@ -20742,7 +20742,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           int tv = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_bsub_cls_of(_t%d) >= 0 && sp_poly_is_array_kind(_t%d.cls_id) ? "
-                        "sp_box_poly_array(sp_poly_to_a_arr(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
+                        "sp_box_poly_array(sp_enum_items_from(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
           return 1;
         }
         buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);

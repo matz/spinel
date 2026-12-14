@@ -29445,11 +29445,14 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
   const PdnEnt *pe = pdn_lookup(c, cn);
   /* only the methods the dispatch has arms for: a class the receiver's
      class fact rules out is no target (cplan_target_armed), as inference
-     leaves it out of the call's type (comp_poly_candidates_at) */
+     leaves it out of the call's type (comp_poly_candidates_at), and a
+     class method only where the receiver can hold its class or module
+     (cplan_target_reachable): `def self.arity` of a module is no arm of
+     `listener.arity` on a Proc or a Method */
   for (int k = 0; k < pe->nsc; k++) {
     int si = pe->sc[k];
     if ((nil_rides ? method_answers_nil(&c->scopes[si]) : c->scopes[si].ret_nullable_int) &&
-        cplan_target_armed(c, v, si)) return 1;
+        cplan_target_armed(c, v, si) && cplan_target_reachable(c, v, si)) return 1;
   }
   /* ...and the method the plan binds on each candidate class where it is
      not the table's (cplan_cand_target): a version entry, under a name of

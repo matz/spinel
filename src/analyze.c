@@ -34376,6 +34376,13 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         has = comp_ivar_index(&c->classes[k], nt_str(nt, v, "name")) >= 0;
       if (!has) return 1;
     }
+    /* a class method's read is the class object's own ivar, nil until its
+       first write: what an initialize assigns is the instances' ivar of
+       the name, which shares the slot's type but not its value */
+    if (iv >= 0 && s && s->is_cmethod && ie_class_of(c, v) < 0 && cid != c->toplevel_class &&
+        comp_ivar_on(ci, iv, IVS_CLASS) && comp_ivar_on(ci, iv, IVS_INST) && ty_is_int_or_float(ci->ivar_types[iv]) &&
+        !nn_ivar_read_nonnil(c, v))
+      return 1;
     /* a boxed ivar (a promote-widened member) can hold nil too; a read
        after a use that raised on its nil cannot be (nn_ivar_read_nonnil) */
     return iv >= 0 && (ci->ivar_nullable_int[iv] || ci->ivar_types[iv] == TY_POLY) && !nn_ivar_read_nonnil(c, v);

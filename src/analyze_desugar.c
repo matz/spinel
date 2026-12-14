@@ -12189,6 +12189,16 @@ static void dsend_note_arity_miss(Buf *b, const char *name) {
    is one the send can reach only where the record lets it. An answer for
    a body the fixpoint has not reached yet proves nothing absent, and the
    arm is not remade, so it counts as a definition. */
+/* Is class d below self's class k: a class with no superclass written has parent -1 and is Object's subclass. */
+static int dsend_class_below(Compiler *c, int d, int k) {
+  if (d == k) return 0;
+  if (is_descendant(c, d, k)) return 1;
+  if (k != comp_core_class(c, CORE_OBJECT) || c->classes[d].unreferenced || c->classes[d].is_singleton_of) return 0;
+  int x = d;
+  while (c->classes[x].parent >= 0) x = c->classes[x].parent;
+  const char *xn = c->classes[x].name;
+  return !(xn && sp_streq(xn, "BasicObject"));
+}
 static int dsend_self_answers(Compiler *c, int id, int cls, const char *name, unsigned flags) {
   MethodLookup ml; memset(&ml, 0, sizeof ml);
   return call_target(c, id, cls, name, flags, &ml) >= 0 || ml.unsure;
@@ -12204,8 +12214,19 @@ static int dsend_self_may_define(Compiler *c, int id, const char *name) {
      here self's class reaches Kernel's function) */
   if (sc->is_cmethod) return 0;
   for (int d = 0; d < c->nclasses; d++)
-    if (d != k && is_descendant(c, d, k) && dsend_self_answers(c, id, d, name, side | CT_OWN)) return 1;
+    if (dsend_class_below(c, d, k) && dsend_self_answers(c, id, d, name, side | CT_OWN)) return 1;
   return 0;
+}
+/* Does a send on self of Kernel's private function name, with nrest arguments, reach Kernel's function: self's own
+   chain and the top level do not define the name (a subclass's def, or another class's of other arities, is the guard's, not self's) */
+static int self_chain_misses(Compiler *c, int id, const char *name) {
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc ? sc->class_id : -1;
+  return k < 0 || k >= c->nclasses || !dsend_self_answers(c, id, k, name, sc->is_cmethod ? CT_CMETHOD : 0);
+}
+static int dsend_self_reaches_kernel(Compiler *c, int id, int recv, const char *name, int nrest) {
+  return recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && (is_kernel_module_function(name) || kernel_private_method(name)) &&
+         !kernel_fn_too_few(name, nrest) && !dsend_self_answers(c, id, -1, name, CT_TOP) && self_chain_misses(c, id, name);
 }
 /* Where only subclasses of self's class define name (self's own chain and
    the top level do not), whether self's run-time class reaches one of
@@ -12224,7 +12245,7 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
   if (dsend_self_answers(c, id, -1, name, CT_TOP) || dsend_self_answers(c, id, k, name, 0)) return -1;
   int guard = -1;
   for (int d = 0; d < c->nclasses; d++) {
-    if (d == k || !is_descendant(c, d, k) || !dsend_self_answers(c, id, d, name, CT_OWN)) continue;
+    if (!dsend_class_below(c, d, k) || !dsend_self_answers(c, id, d, name, CT_OWN)) continue;
     const char *dn = c->classes[d].name;
     int kp = dn ? mm_path_node(nt, id, dn) : -1;
     int test = kp >= 0 ? fwd_new_call(nt, recv, "is_a?", kp) : -1;
@@ -13193,13 +13214,15 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         int lo = 0, hi = -1;
         int brow = builtin_recv_arity_span(use[k], &lo, &hi);
         int bfits = brow && nrest >= lo && (hi < 0 || nrest <= hi);
-        if (k >= nprog ? brow && !bfits : !bfits && dsend_defined_arity_excludes(c, use[k], nrest)) {
+        if (k >= nprog ? brow && !bfits : !bfits && dsend_defined_arity_excludes(c, use[k], nrest) && !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, use[k], nrest))) {
           if (k < nprog) dsend_note_arity_miss(&amiss, use[k]);
           continue;
         }
       }
       else if (splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name &&
-          dsend_defined_arity_excludes(c, use[k], nrest)) { dsend_note_arity_miss(&amiss, use[k]); continue; }
+          dsend_defined_arity_excludes(c, use[k], nrest) && !(!sp_streq(nm, "public_send") && dsend_self_reaches_kernel(c, id, recv, use[k], nrest))) {
+        dsend_note_arity_miss(&amiss, use[k]); continue;
+      }
       /* (a public_send reaches no Kernel function on self, which the arm
          below would make the bare call: Kernel's are private. Its arm
          raises the NoMethodError CRuby's does, emit_dynamic_send_arm) */
@@ -13240,6 +13263,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           if (na >= 0) nt_node_set_ref(nt, kc, "arguments", na);
           if (sblk >= 0) nt_node_set_ref(nt, kc, "block", sblk);
           nt_node_set_int(nt, kc, "kernel_recv", 1);
+          nt_node_set_int(nt, kc, "dyn_arm", 1);
           nt_mark_builtin_call(nt, kc);
           nt_node_set_str(nt, kc, "send_blind", "1");
           nt_node_set_ref(nt, call, "dsend_kernel_guard", kg);

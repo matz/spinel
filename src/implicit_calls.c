@@ -177,6 +177,12 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
         if (qc ? sp_streq(qc, "Queue") : !ic_plain_receiver(c, id)) ic_push(s, "to_int", id, BCR_ARG, 0, NULL);
       }
     }
+    /* The socket extension converts direction, level and option names. */
+    if ((s->roles & BCR_ARG) && (sp_streq(name, "shutdown") || sp_streq(name, "getsockopt") ||
+                                 sp_streq(name, "setsockopt")) && !ic_plain_receiver(c, id)) {
+      ic_push(s, "to_str", id, BCR_ARG, 0, NULL);
+      ic_push(s, "to_int", id, BCR_ARG, 0, NULL);
+    }
     const BopCallback *any = NULL;
     int nany = bop_name_callbacks(name, &any);   /* the union over every receiver: no callback in it, none in a class's */
     if (nany == 0) return s->n;

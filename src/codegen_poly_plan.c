@@ -3971,13 +3971,17 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     if (argc == 3 && kwh < 0 && splat_a < 0) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_SETSOCKOPT, -1, TY_UNKNOWN, PC_SAME);
       int tl = ++g_tmp;
-      buf_printf(b, " case SP_BUILTIN_IO: { sp_int _t%d = ", tl);
+      buf_puts(b, " case SP_BUILTIN_IO: { ");
+      if (atmp_ty[0] == TY_POLY || atmp_ty[1] == TY_POLY || ty_is_object(atmp_ty[0]) || ty_is_object(atmp_ty[1]))
+        buf_printf(b, "SP_IO_OPEN((sp_File *)_t%d.v.p); ", tv);
+      buf_printf(b, "sp_int _t%d = ", tl);
       plan_sockopt_name(c, atmp_ty[0], T->atmp_h && T->atmp_h[0], atmp[0], "sp_sock_level_arg(", b);
-      buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, ", tv, tl);
+      int opt = ++g_tmp;
+      buf_printf(b, "; sp_int _t%d = ", opt);
       char conv[48];
       snprintf(conv, sizeof conv, "sp_sock_optname_arg(_t%d, ", tl);
       plan_sockopt_name(c, atmp_ty[1], T->atmp_h && T->atmp_h[1], atmp[1], conv, b);
-      buf_puts(b, ", ");
+      buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, _t%d, ", tv, tl, opt);
       plan_sockopt_name(c, atmp_ty[2], T->atmp_h && T->atmp_h[2], atmp[2], "sp_sock_optval(", b);
       buf_printf(b, "); _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, "sp_box_int(0)");

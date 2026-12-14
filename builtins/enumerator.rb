@@ -10,9 +10,11 @@
 # caller's block leaves the helper with the break value, as it leaves the
 # method in Ruby. Spliced only into a program that can make an Enumerator.
 
+# (map's block and filter_map's take the values of a step as each yields
+# them, where the others take one value, a step of several packed)
 def __enumw_map(recv)
   acc = []
-  recv.each { |x| acc << yield(x) }
+  recv.each { |*x| acc << yield(*x) }
   acc
 end
 
@@ -30,8 +32,8 @@ end
 
 def __enumw_filter_map(recv)
   acc = []
-  recv.each do |x|
-    v = yield(x)
+  recv.each do |*x|
+    v = yield(*x)
     acc << v if v
   end
   acc

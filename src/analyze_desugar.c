@@ -28741,6 +28741,118 @@ int nested_row_iter_call(Compiler *c, int id) {
    `break` leaves the helper with its value, as it leaves the method in Ruby.
    Only a block that can break is moved: without one the walk runs to the
    end either way, and the typed emitters are the faster path. */
+/* The LR_ENUM_WALK row call `id` has the shape of but for its block's
+   break: the name, the count of plain arguments and a literal block. (The
+   rows that ask the receiver's own call, with_index's, stay the breaking
+   block's.) NULL where none. */
+static const LowerRow *enum_walk_row_unbroken(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block");
+  if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, id, "receiver") < 0) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return NULL;
+  const LowerRow *r;
+  for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
+    if (r->family != LR_ENUM_WALK || r->recv != LR_RECV_SOME || r->recv_calls || !sp_streq(r->name, nm)) continue;
+    if ((r->argc_min >= 0 && an < r->argc_min) || (r->argc_max >= 0 && an > r->argc_max)) continue;
+    return r;
+  }
+  return NULL;
+}
+/* Is the value at `n` one that may be other than a generator's Enumerator
+   (the origin walk's node test; 1 absorbs)? A generator is
+   `Enumerator.new { |y| .. }`, and beside it the Enumerators with no end to
+   read to: an Array's argless `cycle`, a blockless `loop`, and a call on an
+   endless Range (`(1..).each_slice(2)`). A local is what its writes hold, a
+   method's parameter what its callers pass, a call of a method of the
+   program's what it answers; anything else is not known to be one. */
+static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth);
+static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, n)) {
+  case NK_ParenthesesNode: case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode:
+  case NK_ElseNode: case NK_BeginNode: case NK_OrNode: case NK_ReturnNode:
+    return VO_CONT;
+  case NK_LocalVariableReadNode: {
+    Scope *sc = comp_scope_of(c, n);
+    const char *vn = nt_str(nt, n, "name");
+    if (!sc || !vn) return VO_STOP_1;
+    int si = (int)(sc - c->scopes);
+    LocalVar *lv = scope_local(sc, vn);
+    if (lv && lv->is_block_param) return VO_STOP_1;
+    if (comp_lvw_first_valued(c, si, vn) >= 0) return VO_CONT;
+    if (!lv || !lv->is_param || lv->is_block_param || si == 0 || !sc->name) return VO_STOP_1;
+    for (int k = 0; k < sc->nparams; k++)
+      if (sc->pnames[k] && sp_streq(sc->pnames[k], vn)) return enum_gen_param(w, c, sc, k, depth) ? VO_STOP_1 : VO_STOP_0;
+    return VO_STOP_1;
+  }
+  case NK_CallNode: {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver"), blk = nt_ref(nt, n, "block");
+    if (!nm) return VO_STOP_1;
+    if (sp_streq(nm, "new") && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, n, "arguments") < 0 &&
+        r >= 0 && const_recv_core_class(c, r) == CORE_ENUMERATOR) return VO_STOP_0;
+    if (blk < 0 && r < 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "loop") &&
+        call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
+    if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
+      return VO_STOP_0;
+    if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm)) && infer_type(c, r) == TY_RANGE) {
+      int rg = nt_paren_single(nt, r);
+      if (nt_kind(nt, rg) == NK_RangeNode && nt_ref(nt, rg, "right") < 0) return VO_STOP_0;
+    }
+    /* a method of the program's: what it answers (VO_FOLLOW_CALLS) */
+    int tg[CPT_MAX];
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode || ty_is_object(infer_type(c, r))) && blk < 0 &&
+        cplan_targets(c, n, tg, CPT_MAX) > 0) return VO_CONT;
+    return VO_STOP_1;
+  }
+  default:
+    return VO_STOP_1;
+  }
+}
+/* enum_not_generator_node's answer for parameter pi of method sc: over the
+   argument each call of the method's name passes there */
+static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int depth) {
+  const NodeTable *nt = c->nt;
+  if ((sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return 1;
+  if (sc->pdefault && sc->pdefault[pi] >= 0) return 1;
+  VoFrame fr;
+  VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_param((int)(sc - c->scopes), pi), depth, &fr);
+  if (pr != VOR_EXPLORE) return (int)pr;
+  int res = 0, seen = 0;
+  for (int id = an_calls_named_first(c, sc->name); id >= 0 && !res; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) || pi >= an) { res = 1; break; }
+    seen = 1;
+    res = vo_walk_node(w, av[pi], depth + 1);
+  }
+  /* (a method no call names is reached some other way: a send, a Method) */
+  if (!seen) res = 1;
+  return vo_pred_leave(vo_walk_memo(w), &fr, res);
+}
+/* Is the Enumerator `recv` a generator's, or one with no end, wherever it
+   comes from? Those are walked one step at a time by a block that does not
+   break too. Any other keeps the emitters that read it first: a
+   container's own steps (`a.each_slice(2)`, `5.times`) come out the same
+   either way, with their element types kept, and so do the Enumerators
+   whose block form is not a walk of their steps (a blockless take_while's,
+   a to_enum of a method of several values). */
+static int enum_walk_steps_code(Compiler *c, int recv) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY | VO_LOCAL_BAIL_OP | VO_FOLLOW_CALLS,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = enum_not_generator_node,
+    .on_vp_special = NULL
+  };
+  return !vo_walk_run(c, &cfg, recv, c);
+}
+
 int desugar_enum_walk_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (the graph loads each helper by its name: none of the family's is there in a program with no call of the shape) */
@@ -28753,7 +28865,14 @@ int desugar_enum_walk_calls(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     /* the shape, a block that can break included (LR_ENUM_WALK's rows) */
     const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
-    if (!r) continue;
+    int stepped = 0;
+    if (!r) {
+      /* ...and the same shape with a block that does not break, on an
+         Enumerator that may run code for each step (enum_walk_steps_code) */
+      r = enum_walk_row_unbroken(nt, id);
+      if (!r) continue;
+      stepped = 1;
+    }
 
     const char *hn = r->target;
     int recv = nt_ref(nt, id, "receiver");
@@ -28761,6 +28880,11 @@ int desugar_enum_walk_calls(Compiler *c) {
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     if (nt_safe_nav(nt, id)) continue;
     if (infer_type(c, recv) != TY_ENUMERATOR) continue;
+    /* (not a Symbol's proc made a block, whose call takes a step's values
+       its own way, nor a name the program gives Enumerator itself) */
+    if (stepped && (nt_str(nt, nt_ref(nt, id, "block"), "sym_proc") ||
+                    comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, nt_str(nt, id, "name")) >= 0 ||
+                    !enum_walk_steps_code(c, recv))) continue;
     if (call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) < 0) continue;
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
     if (!na) return changed;
@@ -33837,6 +33961,13 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
        rounds may yet be an Enumerator over such a method too) */
     if (g_infer_optimistic && ty_is_array(rt) && s.rest >= 0 && s.P + s.O + s.Q == 0 &&
         nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) continue;
+    /* (the streaming map's own walk, `recv.each { |*x| .. yield(*x) }` in
+       builtins/enumerator.rb, reads each step's values at run time, whatever
+       its receiver is typed in this round) */
+    if (s.rest >= 0 && s.P + s.O + s.Q == 0 && is_each_name(nm)) {
+      const Scope *hs = comp_scope_of(c, id);
+      if (hs && hs->name && !strncmp(hs->name, "__enumw_", 8)) continue;
+    }
     /* (and so does its own method of the name in a reopened Hash or Array,
        or in another builtin's class: the block is that method's proc) */
     { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
@@ -34502,7 +34633,10 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
   /* the builtins' own walks (builtins/, `each { |x| yield x }`) hand the
      packed item on as the one value their block takes */
   const char *sn = comp_scope_of(c, id)->name;
-  if (sn && strncmp(sn, "__enum", 6) == 0) return;
+  /* (but the streaming map's `|*x|` asks for a step's values, which its
+     caller's block takes as each yielded them) */
+  if (sn && strncmp(sn, "__enum", 6) == 0 &&
+      !(strncmp(sn, "__enumw_", 8) == 0 && nt_kind(nt, blk) == NK_BlockNode && block_lone_rest(c, blk))) return;
   int args = nt_ref(nt, id, "arguments");
   int argc = 0; if (args >= 0) nt_arr(nt, args, "arguments", &argc);
   if (argc) return;

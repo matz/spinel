@@ -19349,6 +19349,16 @@ static int fwd_filter_arm(const NodeTable *nt, int id) {
          fwd_inplace_filter(nt_str(nt, id, "name"));
 }
 
+/* recv reads an instance variable or a parameter of its method: a slot a
+   later call may widen */
+static int fwd_recv_may_widen(Compiler *c, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) return 1;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
+  return lv && lv->is_param;
+}
+
 /* cond && !recv.is_a?(K) for each of the n classes K of ks */
 static int fwd_and_not_classes(Compiler *c, int cond, int recv, const int *ks, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -19789,6 +19799,13 @@ int desugar_value_callable_forwards(Compiler *c) {
        call on its Array or Hash */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &sk) && sk != TY_UNKNOWN) rt = sk; }
+    /* A filter a Hash has too (fwd_inplace_filter) on a parameter or an
+       instance variable typed as an Array while the guesses are held: a
+       later site may hand it a Hash, whose block takes a key and a value,
+       and a forward made now for one value is not made again when the
+       receiver widens. It waits for the second stage. */
+    if (g_infer_optimistic && ty_is_array(rt) && fwd_inplace_filter(name) && fwd_recv_may_widen(c, recv))
+      continue;
     if (rt == TY_POLY && ((!anon && recv_may_reach_program_method(c, id, rt, name)) || fwd_inplace_filter(name)) &&
         fwd_poly_split_on_array(c, id, recv, name)) {
       changed = 1;

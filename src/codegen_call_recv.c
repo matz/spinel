@@ -20144,20 +20144,25 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
      conversions live in the argc == 0 block below, which this form would skip.
      Receiver then argument are bound in that order to keep CRuby's evaluation
      order (both are evaluated before the call raises). */
+  /* promote mode boxes the call where no class of the program answers it: a
+     Bignum past sp_int (sp_str_to_i_promote) */
+  int promo = g_promote_mode && repr_of(c, id).kind == RK_BOXED && !an_user_defines_or_reads(c, name);
   if (recv >= 0 && rt == TY_POLY && argc == 1 && sp_streq(name, "to_i") &&
-      repr_of(c, id).kind != RK_BOXED) {
+      (repr_of(c, id).kind != RK_BOXED || promo)) {
     int tr = ++g_tmp, tb = ++g_tmp;
     char bv[48];
     /* (in its oint form where the consumer takes one: rexml's
        `ref[0] == "x" ? ref[1..].to_i(16) : ref.to_i` on a boxed ref) */
-    oint_lift_open(c, id, TY_INT, b);
+    if (!promo) oint_lift_open(c, id, TY_INT, b);
     buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
     if (base_arg_may_gc(c, argv[0])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tr);
     emit_base_arg(c, argv[0], tb, bv, sizeof bv, b);
-    buf_printf(b, "; sp_rbval_is_string(_t%d) ? sp_str_to_i_base(sp_rbval_string_bytes(_t%d), %s)"
-                  " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0); })",
+    buf_printf(b, promo ? "; sp_rbval_is_string(_t%d) ? sp_str_to_i_promote(sp_rbval_string_bytes(_t%d), %s, 0)"
+                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), sp_box_nil()); })"
+                        : "; sp_rbval_is_string(_t%d) ? sp_str_to_i_base(sp_rbval_string_bytes(_t%d), %s)"
+                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0); })",
                tr, tr, bv);
-    oint_lift_close(c, id, b);
+    if (!promo) oint_lift_close(c, id, b);
     { *out = 1; return 1; }
   }
 

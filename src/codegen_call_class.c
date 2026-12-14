@@ -5124,12 +5124,10 @@ static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const
   return 1;
 }
 
-/* The boxed value of class variable slot `ref` (index cvi of class ccid,
-   type ct): an Integer or Float slot that holds its nil (cvar_is_oint) is
-   boxed with that nil */
-static void emit_cvar_boxed(Compiler *c, int ccid, int cvi, TyKind ct, const char *ref, Buf *b) {
-  if (cvar_is_oint(c, ccid, cvi)) buf_printf(b, "%s(%s)", oint_box(ct), ref);
-  else emit_boxed_text_h(c, ct, repr_cvar_is_handle(ct), ref, b);
+/* Reflection reads the stored value, including a numeric slot's nil. */
+static void emit_cvar_boxed(Compiler *c, const Repr *slot, const char *ref, Buf *b) {
+  if (slot->kind == RK_OPT) buf_printf(b, "%s(%s)", oint_box(slot->as_ty), ref);
+  else emit_boxed_text_h(c, slot->as_ty, slot->handle, ref, b);
 }
 /* Is `owner` among class `cid`'s ancestors: a superclass, or a module
    included along the chain? */
@@ -5185,14 +5183,14 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     if (cvi >= 0) {
-      TyKind ct = c->classes[ccid].cvar_types[cvi];
-      int ct_h = repr_cvar_is_handle(ct);
+      Repr slot = repr_of_cvar(c, ccid, cvi);
+      TyKind ct = slot.as_ty;
       /* a variable not set yet raises, as an undeclared one does */
       if (is_cvar_get_name(name)) {
         buf_printf(b, "((%s__set ? (void)0 : ", ref);
         emit_cvar_name_error(c, rcid, cvn, b);
         buf_puts(b, "), ");
-        emit_cvar_boxed(c, ccid, cvi, ct, ref, b);
+        emit_cvar_boxed(c, &slot, ref, b);
         buf_puts(b, ")");
         return 1;
       }
@@ -5209,7 +5207,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_puts(b, "), ");
         emit_str_literal(b, msg);
         buf_printf(b, ")); sp_RbVal _t%d = ", tv);
-        emit_cvar_boxed(c, ccid, cvi, ct, ref, b);
+        emit_cvar_boxed(c, &slot, ref, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s__set = 0; _t%d; })", tv, ref, tv);
         return 1;
       }
@@ -5223,13 +5221,13 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "%s = ", ref);
         if (ct == TY_POLY) emit_boxed(c, argv[1], b);
         /* (a slot that holds a String's handle takes the String's) */
-        else if (ct_h) emit_strbuf_handle_of(c, argv[1], b);
+        else if (slot.handle) emit_strbuf_handle_of(c, argv[1], b);
         /* (an Integer or Float slot that holds its nil takes the value's oint) */
-        else if (cvar_is_oint(c, ccid, cvi)) emit_oint_expr(c, argv[1], ct, b);
+        else if (slot.kind == RK_OPT) emit_oint_expr(c, argv[1], ct, b);
         else emit_expr(c, argv[1], b);
         buf_puts(b, ", ");
         emit_cvar_set_flag(c, ccid, cvn, 1, b);
-        emit_cvar_boxed(c, ccid, cvi, ct, ref, b); buf_puts(b, ")");
+        emit_cvar_boxed(c, &slot, ref, b); buf_puts(b, ")");
         return 1;
       }
     }

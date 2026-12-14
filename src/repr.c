@@ -2039,7 +2039,7 @@ Repr repr_of_cvar(const Compiler *c, int cid, int idx) {
   r.as_ty = r.ty;
   r.narrowed = r.elem = r.key = r.val = TY_UNKNOWN;
   repr_layout(&r, r.ty);
-  r.handle = repr_cvar_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
+  r.handle = r.as_ty == TY_STRING;   /* (after the layout: see repr_of_slot) */
   r.kind = (unsigned char)repr_cvar_kind(c, cid, idx);
   if (r.kind == RK_OPT) r.may_nil = 1;
   if (repr_may_nil(r.as_ty, 1)) r.may_nil = 1;

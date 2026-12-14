@@ -881,12 +881,157 @@ static int incremental_write_dir(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* The precompiled runtime header. Parsing spinel_rt.h is most of what cc
+   does for a small program (hello world: 75 of clang's 150 ms), so `make`
+   and `make install` precompile it (--write-pch) for the flags a build
+   passes in front of the source, into <lib>/pch/<hash of those flags>/,
+   with the flags themselves beside it in `flags`. The generated C opens
+   with at most one of the defines below before `#include "spinel_rt.h"`
+   (codegen.c), and each is a header of its own. */
+static const char *const pch_variants[][2] = {
+  { "plain", NULL },
+  { "nopoly", "SP_TU_NO_POLY_RENDER" },
+  { "novalues", "SP_TU_NO_POLY_VALUES" },
+};
+#define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
+
+/* Which of pch_variants the C's preamble is, or -1: it defines more. */
+static int pch_variant_of(const char *csrc) {
+  static const char inc[] = "#include \"spinel_rt.h\"\n";
+  int v = 0;
+  for (const char *p = strchr(csrc, '\n'); p; p = strchr(p, '\n')) {
+    p++;
+    if (!strncmp(p, inc, sizeof inc - 1)) return v;
+    int k = 1;
+    for (; !v && k < PCH_VARIANTS; k++) {
+      char def[64];
+      snprintf(def, sizeof def, "#define %s 1\n", pch_variants[k][1]);
+      if (!strncmp(p, def, strlen(def))) break;
+    }
+    if (v || k == PCH_VARIANTS) return -1;
+    v = k;
+  }
+  return -1;
+}
+
+static void pch_dir(const char *lib_dir, const char *flags, size_t n, char *out, size_t outsz) {
+  uint64_t h = 1469598103934665603ULL;
+  for (size_t i = 0; i < n; i++) { h ^= (unsigned char)flags[i]; h *= 1099511628211ULL; }
+  snprintf(out, outsz, "%s%cpch%c%016llx", lib_dir, PATH_SEP, PATH_SEP, (unsigned long long)h);
+}
+
+/* --write-pch: each variant's header, precompiled with the flags in front of
+   the source (cmd up to src_at), then the flags. */
+static int pch_write(const char *cmd, size_t src_at, const char *lib_dir) {
+  char dir[4096], path[4300], tmp[4300];
+  pch_dir(lib_dir, cmd, src_at, dir, sizeof dir);
+  snprintf(path, sizeof path, "%s%cpch", lib_dir, PATH_SEP);
+  mkdir(path, 0777);
+  mkdir(dir, 0777);
+  for (int v = 0; v < PCH_VARIANTS; v++) {
+    snprintf(path, sizeof path, "%s%c%s", dir, PATH_SEP, pch_variants[v][0]);
+    mkdir(path, 0777);
+    snprintf(path, sizeof path, "%s%c%s%cspinel_rt.h.gch", dir, PATH_SEP, pch_variants[v][0], PATH_SEP);
+    snprintf(tmp, sizeof tmp, "%s.%d", path, proc_id());
+    Str c = {0};
+    s_reserve(&c, src_at);
+    memcpy(c.p, cmd, src_at); c.len = src_at; c.p[c.len] = '\0';
+    if (pch_variants[v][1]) { s_add(&c, "-D"); s_add(&c, pch_variants[v][1]); s_add(&c, "=1 "); }
+    s_add(&c, "-x c-header ");
+    char hdr[4300];
+    snprintf(hdr, sizeof hdr, "%s%cspinel_rt.h", lib_dir, PATH_SEP);
+    s_add_arg(&c, hdr);
+    s_add(&c, "-o ");
+    s_add_arg(&c, tmp);
+    int rc = system(c.p);
+    free(c.p);
+    if (rc != 0 || rename(tmp, path) != 0) { remove(tmp); return 1; }
+  }
+  snprintf(path, sizeof path, "%s%cflags", dir, PATH_SEP);
+  snprintf(tmp, sizeof tmp, "%s.%d", path, proc_id());
+  FILE *f = fopen(tmp, "wb");
+  if (!f) return 1;
+  int ok = fwrite(cmd, 1, src_at, f) == src_at;
+  if (fclose(f) != 0 || !ok || rename(tmp, path) != 0) { remove(tmp); return 1; }
+  return 0;
+}
+
+/* cmd with the precompiled header of `variant` in front of the source, or
+   NULL: none was written for exactly these flags. gcc takes it from a
+   directory searched before lib/ and passes over one it cannot use; clang
+   is handed the file. */
+static char *pch_command(const char *cmd, size_t src_at, const char *lib_dir, int variant, const char *cc_cmd) {
+#if defined(_WIN32)
+  (void)cmd; (void)src_at; (void)lib_dir; (void)variant; (void)cc_cmd;
+  return NULL;
+#else
+  if (variant < 0) return NULL;
+  char dir[4096], path[4300];
+  pch_dir(lib_dir, cmd, src_at, dir, sizeof dir);
+  snprintf(path, sizeof path, "%s%cflags", dir, PATH_SEP);
+  struct stat st;
+  if (stat(path, &st) != 0 || (size_t)st.st_size != src_at) return NULL;
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  char *flags = sp_xmalloc(src_at + 1);
+  int same = fread(flags, 1, src_at, f) == src_at && !memcmp(flags, cmd, src_at);
+  fclose(f);
+  free(flags);
+  snprintf(path, sizeof path, "%s%c%s%cspinel_rt.h.gch", dir, PATH_SEP, pch_variants[variant][0], PATH_SEP);
+  if (!same || !file_exists(path)) return NULL;
+  size_t cl = strlen(cc_cmd) + 1;   /* cmd opens with "<cc_cmd> " */
+  Str c = {0};
+  s_reserve(&c, cl);
+  memcpy(c.p, cmd, cl); c.len = cl; c.p[c.len] = '\0';
+  if (cc_is_clang(cc_cmd)) { s_add(&c, "-include-pch "); s_add_arg(&c, path); }
+  else {
+    char inc[4300];
+    snprintf(inc, sizeof inc, "-I%s%c%s", dir, PATH_SEP, pch_variants[variant][0]);
+    s_add_arg(&c, inc);
+  }
+  s_add(&c, cmd + cl);
+  return c.p;
+#endif
+}
+
+/* The single unit, with the precompiled header when there is one. clang
+   fails the compile on a header it cannot use (one changed since it was
+   precompiled, or a compiler update); the compile without it is then the
+   answer, and only a successful attempt's diagnostics are shown. */
+static int cc_single_unit(const char *cmd, const char *pch_cmd) {
+#if !defined(_WIN32)
+  if (pch_cmd) {
+    char errp[4096];
+    make_temp_path(errp, sizeof errp, "pch", 0, ".err");
+    Str c = {0};
+    s_add(&c, pch_cmd);
+    s_add(&c, "2>");
+    s_add_arg(&c, errp);
+    int rc = system(c.p);
+    free(c.p);
+    if (rc == 0) {
+      FILE *f = fopen(errp, "rb");
+      if (f) {
+        char buf[4096]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) fwrite(buf, 1, n, stderr);
+        fclose(f);
+      }
+    }
+    remove(errp);
+    if (rc == 0) return 0;
+  }
+#else
+  (void)pch_cmd;
+#endif
+  return system(cmd);
+}
+
 /* The native step: the single unit, the --jobs split of a large one, or
    with --incremental the unit cache (unit_cache.c). A split or an
    incremental build that fails leaves the single unit to run, unless its
    STRICT variable says the failure is the answer (for tests of the split
    itself). main's cc status. */
-static int cc_native_build(const char *cmd, size_t src_at, size_t src_end, const char *c_path,
+static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, size_t src_end, const char *c_path,
                            int cc_jobs, int target_wasi, int want_g, const char *cc_cmd) {
   int cc_rc = -1;
   if (inc_flags.on) {
@@ -912,7 +1057,7 @@ static int cc_native_build(const char *cmd, size_t src_at, size_t src_end, const
   if (cc_jobs > 1)
     cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs);
   if (cc_rc != 0 && !(cc_jobs > 1 && getenv("SPINEL_SPLIT_STRICT")))
-    cc_rc = system(cmd);   /* the single unit, or the fallback */
+    cc_rc = cc_single_unit(cmd, pch_cmd);   /* the single unit, or the fallback */
   return cc_rc;
 }
 
@@ -1117,6 +1262,7 @@ typedef struct {
   const char *rbs_dir;
   int c_only, stdout_mode, run_mode, dump_ast;
   int print_build;   /* --print-build: emit the build ingredients, run nothing */
+  int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
   int debug, line_map, want_g, profile, warn_widen, check_stores;
@@ -1280,6 +1426,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
        option that chose it is accepted and ignored */
     else if (sp_streq(a, "--string-repr=handle")) { i++; }
     else if (sp_streq(a, "--print-build")) { o->print_build = 1; i++; }
+    else if (sp_streq(a, "--write-pch"))   { o->write_pch = 1; i++; }
     else if (sp_streq(a, "-E"))            { o->run_mode = 1; i++; }
     else if (sp_streq(a, "--emit-rbs"))    { o->emit_rbs = 1; i++; }
     else if (sp_streq(a, "--emit-types"))  { o->emit_types = 1; i++; }
@@ -1976,6 +2123,7 @@ static int build_and_link(const CliOpts *o, const char *argv0, const char *ov_de
      large-frame brake -- ask for the warning back (#3913). */
   int fiber_frame_guard = strstr(csrc, "/* SPINEL_FIBER_FRAME_GUARD */") != NULL;
   int uses_crypt = strstr(csrc, "sp_str_crypt(") != NULL;  /* String#crypt: link -lcrypt */
+  int pch_variant = pch_variant_of(csrc);
   int uses_cext, gc_none;
   const char *rt_lib = runtime_archive(csrc, uses_threads, o->target_wasi, o->exc_abort ? (o->want_g ? 2 : 1) : 0, &uses_cext, &gc_none);
   free(csrc);
@@ -2080,6 +2228,12 @@ ready_to_link:;
     return 0;
   }
   free(bi.p);
+  if (o->write_pch) {
+    int rc = pch_write(cmd.p, cc_src_at, lib_dir);
+    free(cmd.p);
+    if (c_is_temp) remove(c_path);
+    return rc;
+  }
   int cc_rc = -1;
   /* -c --incremental: the unit set is the output; nothing is compiled */
   if (o->c_only && inc_flags.on) {
@@ -2091,8 +2245,10 @@ ready_to_link:;
      back to the system before cc runs beside this process. */
   cc_release_freed_memory();
   double tm_ccall = sp_timing_now();
-  cc_rc = cc_native_build(cmd.p, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
+  char *pch_cmd = o->target_wasi || cc_newlib ? NULL : pch_command(cmd.p, cc_src_at, lib_dir, pch_variant, o->cc_cmd);
+  cc_rc = cc_native_build(cmd.p, pch_cmd, cc_src_at, cc_src_end, c_path, o->cc_jobs, o->target_wasi, o->want_g, o->cc_cmd);
   sp_timing_end(tm_ccall, "cc_total", "");
+  free(pch_cmd);
   free(cmd.p);
   if (cc_rc != 0) {
     /* Keep the generated C and say where: cc's diagnostic points into that

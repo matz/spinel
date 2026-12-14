@@ -1529,6 +1529,14 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
+   names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
+   (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,
+   an enum_for, an inject, a to_proc, an alias_method or a delegator), an alias's or a block-pass's runs one; a String
+   at such a site is a computed name. A Symbol held as data (a Hash key, `p :name`), an attribute declaration's, a
+   visibility call's or a define_method's names a method it does not run. A Symbol or a String a pass made, which
+   the program's text does not spell, may run its method. NULL: yes. */
+int an_name_run_spelled(Compiler *c, const char *nm);
 /* Kernel itself as call id's constant receiver (analyze_util.c) */
 int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_default);
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);

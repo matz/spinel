@@ -322,7 +322,7 @@ static const struct { const char *nm; int how; } an_by_name[] = {
   { "include", AN_MIX }, { "prepend", AN_MIX }, { "extend", AN_MIX },
   { "append_features", AN_MIX_HOOK }, { "prepend_features", AN_MIX_HOOK }, { "extend_object", AN_MIX_HOOK },
   { "load", AN_WORD }, { "autoload", AN_WORD }, { "ERB", AN_WORD }, { NULL, 0 } };
-static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names;
+static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_run_names, g_string_names;
 static int g_written_by_value, g_meta_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
   if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
@@ -335,6 +335,10 @@ static int an_by_name_how(const char *nm) {
 /* Is `n` a name the text spells: a Symbol literal that is none of the words? */
 static int an_name_spelled(const NodeTable *nt, int n) {
   return nt_kind(nt, n) == NK_SymbolNode && !an_by_name_how(nt_str(nt, n, "value"));
+}
+/* Notes the name Symbol n spells as one a by-name site may run (an_name_run_spelled). */
+static void an_run_name_add(const NodeTable *nt, int n) {
+  if (n >= 0 && nt_kind(nt, n) == NK_SymbolNode) an_written_add(&g_run_names, nt_str(nt, n, "value"));
 }
 static int an_mixes(const char *nm) {
   int how = an_by_name_how(nm);
@@ -392,6 +396,8 @@ static void an_note_written_names(Compiler *c) {
       case NK_AliasMethodNode:
         if (nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode || !an_name_spelled(nt, nt_ref(nt, id, "old_name")))
           by_value = 1;
+        an_run_name_add(nt, nt_ref(nt, id, "new_name"));
+        an_run_name_add(nt, nt_ref(nt, id, "old_name"));
         break;
       case NK_UndefNode: {
         int n = 0;
@@ -402,6 +408,7 @@ static void an_note_written_names(Compiler *c) {
       case NK_StringNode: {
         const char *sv = nt_str(nt, id, "content");
         if (sv && is_definition_hook_name(sv)) c->writes_hook_name = 1;
+        an_written_add(&g_string_names, sv);
         break;
       }
       case NK_SymbolNode: {
@@ -429,6 +436,7 @@ static void an_note_written_names(Compiler *c) {
         NodeKind ek = nt_kind(nt, e);
         if (ek == NK_LocalVariableReadNode) passes++;
         else if (e >= 0 && ek != NK_LambdaNode && !an_name_spelled(nt, e)) by_value = 1;
+        an_run_name_add(nt, e);
         break;
       }
       case NK_BlockNode: {
@@ -455,6 +463,11 @@ static void an_note_written_names(Compiler *c) {
         int lit_blk = nt_kind(nt, blk) == NK_BlockNode;
         int by_value_before = by_value;
         by_value = 0;
+        /* (a word that defines, removes or hides the methods it names runs none of them) */
+        if (how != AN_GIVES && how != AN_GIVES_ALL && how != AN_VIS) {
+          an_run_name_add(nt, nt_ref(nt, id, "receiver"));
+          for (int i = 0; i < an; i++) an_run_name_add(nt, av[i]);
+        }
         switch (how) {
           case AN_SITE:
           case AN_MIX_HOOK:
@@ -518,6 +531,32 @@ int an_prog_never_gives(const char *nm, int defs) {
    hide a method by a name it computes? */
 int an_prog_names_method(const char *nm) {
   return g_meta_by_value || anh_has(&g_symbol_names, nm);
+}
+/* The names the Symbols and Strings a pass made spell, the program's text
+   not (a Method's capture retargeted at the wrapper it binds, `:__bam_N`):
+   one may stand where its name runs, and is not read ahead of the passes.
+   Gathered once per table and strings (NodeTable.version: a node added, a
+   name rewritten). */
+static struct { const NodeTable *nt; int count; unsigned version; ANameHash h; } g_made_spells;
+static int an_made_spelling(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (g_made_spells.nt != nt || g_made_spells.count != nt->count || g_made_spells.version != nt->version) {
+    anh_free(&g_made_spells.h); memset(&g_made_spells.h, 0, sizeof g_made_spells.h);
+    g_made_spells.nt = nt; g_made_spells.count = nt->count; g_made_spells.version = nt->version;
+    NT_FOREACH_KIND(nt, NK_SymbolNode, k) {
+      const char *v = nt_str(nt, k, "value");
+      if (v && !anh_has(&g_symbol_names, v) && !anh_has(&g_made_spells.h, v)) anh_add(&g_made_spells.h, v);
+    }
+    NT_FOREACH_KIND(nt, NK_StringNode, k) {
+      const char *v = nt_str(nt, k, "content");
+      if (v && !anh_has(&g_string_names, v) && !anh_has(&g_made_spells.h, v)) anh_add(&g_made_spells.h, v);
+    }
+  }
+  return anh_has(&g_made_spells.h, nm);
+}
+/* See analyze.h */
+int an_name_run_spelled(Compiler *c, const char *nm) {
+  return !nm || c->names_by_value || elab_runs_unseen(c) || anh_has(&g_run_names, nm) || an_made_spelling(c, nm);
 }
 /* Does the program define, rename, remove or hide a method by a name it
    computes? */
@@ -20518,7 +20557,9 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
   /* (a Symbol that names an attribute an attr_reader / attr_writer /
      attr_accessor declares defines the reader, it reads nothing: counted
      as a read of the name, `attr_reader :amount` kept a class method
-     `Fn.amount` read, and the Array its tail walked boxed, #10700) */
+     `Fn.amount` read, and the Array its tail walked boxed, #10700; nor does
+     one no by-name site runs, an_name_run_spelled: `p :add` and a Hash key
+     `add:` kept `add` read, and the declared Array its tail pushed to boxed) */
   NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
     if (id >= nc) break;
     const char *mn = nt_str(nt, id, "value");
@@ -20526,7 +20567,7 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
     int call = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode && par[pa] >= 0 ? par[pa] : -1;
     const char *cn = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
     if (cn && nt_ref(nt, call, "receiver") < 0 && (is_attr_decl_reader(cn) || is_attr_decl_writer(cn))) mn = NULL;
-    if (mn && !anh_has(&read, mn)) anh_add(&read, mn);
+    if (mn && !anh_has(&read, mn) && an_name_run_spelled(c, mn)) anh_add(&read, mn);
   }
   { const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int ki = 0; ki < 2; ki++)
@@ -20595,6 +20636,229 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
     if (tail[s] >= 0 && !tail_read[tail[s]]) flags[tail[s]] |= OA_WD_YES;
   anh_free(&read);
   free(named); free(m_read); free(tail_read); free(is_tail); free(tail);
+}
+
+/* Where node n's value goes, for an_unread_returns: UR_DROP where it is
+   thrown away, a def node where it is that def's answer (the body's value,
+   or a `return`'s), UR_READ anywhere else. Climbs only through the nodes
+   the C emits as statements whatever their value: a statement, a branch of
+   an `if` / `unless` / `case`, a `begin` with no rescue, a loop body, the
+   def's body and the program's. A value Ruby throws away but the C still holds
+   counts as read: a block's (the proc's answer slot, under an `each` too),
+   a parenthesized expression's, a rescue's (an_value_dropped says what
+   Ruby discards, not what the C does). */
+enum { UR_READ = -2, UR_DROP = -1 };
+static int ur_value_goes(Compiler *c, const int *par, int n) {
+  const NodeTable *nt = c->nt;
+  int jump = 0;   /* (climbing from a `return`: its value is the def's wherever it stands) */
+  { int a = par[n], r = a >= 0 ? par[a] : -1, na = 0;
+    if (a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode && r >= 0 && nt_kind(nt, r) == NK_ReturnNode &&
+        nt_arr(nt, a, "arguments", &na) && na == 1)
+      n = r, jump = 1; }
+  for (int p = par[n]; p >= 0; n = p, p = par[n]) {
+    switch (nt_kind(nt, p)) {
+      case NK_StatementsNode: {
+        int nb = 0; const int *b = nt_arr(nt, p, "body", &nb);
+        if (!jump && (nb < 1 || b[nb - 1] != n)) return UR_DROP;
+        break;
+      }
+      case NK_IfNode: case NK_UnlessNode: case NK_WhileNode: case NK_UntilNode:
+        if (nt_ref(nt, p, "predicate") == n) return UR_READ;
+        if (!jump && (nt_kind(nt, p) == NK_WhileNode || nt_kind(nt, p) == NK_UntilNode)) return UR_DROP;
+        break;
+      case NK_ElseNode: break;
+      /* (a `case`'s branch: its subject, `when` values and patterns are read) */
+      case NK_WhenNode: case NK_InNode:
+        if (nt_ref(nt, p, "statements") != n) return UR_READ;
+        break;
+      case NK_CaseNode: case NK_CaseMatchNode:
+        if (nt_ref(nt, p, "else_clause") != n && nt_kind(nt, n) != NK_WhenNode && nt_kind(nt, n) != NK_InNode)
+          return UR_READ;
+        break;
+      case NK_BeginNode:
+        if (nt_ref(nt, p, "statements") != n || nt_ref(nt, p, "rescue_clause") >= 0 ||
+            nt_ref(nt, p, "else_clause") >= 0 || nt_ref(nt, p, "ensure_clause") >= 0)
+          return UR_READ;
+        break;
+      case NK_DefNode: return nt_ref(nt, p, "body") == n ? p : UR_READ;
+      case NK_ProgramNode: return jump ? UR_READ : UR_DROP;
+      default: return UR_READ;
+    }
+  }
+  return UR_READ;
+}
+/* The name of the method a `super` at node sup reads: its def's, NULL
+   where a block that may run under another self or as another method
+   (is_block_self_call: define_method, a class_eval, an instance_eval, a
+   class builder) or a lambda stands between. */
+static const char *ur_super_name(Compiler *c, const int *par, int sup) {
+  const NodeTable *nt = c->nt;
+  for (int q = par[sup]; q >= 0; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) return nt_str(nt, q, "name");
+    if (k == NK_BlockNode) {
+      int bc = par[q], rv = bc >= 0 && nt_kind(nt, bc) == NK_CallNode ? nt_ref(nt, bc, "receiver") : -1;
+      const char *bn = bc >= 0 && nt_kind(nt, bc) == NK_CallNode ? nt_str(nt, bc, "name") : NULL;
+      const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL;
+      if (!bn || is_block_self_call(rn, bn)) return NULL;
+    }
+    else if (k == NK_LambdaNode || nt_is_scope_owner_kind(k)) return NULL;
+  }
+  return NULL;
+}
+/* May an_unread_returns make method s void: a def the program wrote in its
+   own files (not the prelude's, nor one a pass made, which code the passes
+   write may enter with no call of its name: a Method of a builtin's
+   adapter, the `__mm name` wrapper a Method of a method_missing name
+   captures), under the name it gave it, that no version entry, guard or
+   hidden copy stands in for? (The versions of a name, Scope.versioned,
+   keep the name.) And one only the program's own calls enter: not a
+   method of a core class or of a class under one, nor an instance method
+   of a module, which a core class may mix in (the C dispatch over a
+   builtin value calls it with no call node: a nullable Integer's
+   `x.word` runs NilClass#word), nor one named as a core method, which a
+   builtin may call on any object (`format("%f", v)` calls v.to_f, `puts`
+   to a $stdout of the program's calls its write). */
+static int ur_voidable(Compiler *c, const Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (!s->name || s->def_node < 0 || nt_kind(nt, s->def_node) != NK_DefNode) return 0;
+  char how = 0; int a = 0, k = 0; unsigned pass = 0;
+  if (nt_int(nt, s->def_node, "node_bi", 0) || !an_written_call(c, s->def_node) ||
+      nt_origin(nt, s->def_node, &how, &a, &pass, &k) >= 0)
+    return 0;
+  if (core_method_name_any(s->name)) return 0;
+  const ClassInfo *ci = s->class_id >= 0 && s->class_id < c->nclasses ? &c->classes[s->class_id] : NULL;
+  if (ci && ((ci->name && builtin_class_id(ci->name) != 0) || class_builtin_parent(c, s->class_id) != -116 ||
+             (!s->is_cmethod && comp_class_is_module(c, ci))))
+    return 0;
+  /* (a proc form, a lowered yield and an extension's entry are entered
+     unseen: oa_entered_unseen) */
+  return !s->unwritten && s->shadow == SHADOW_NONE && s->entry == ENTRY_NONE && !s->mixin_guarded &&
+         !scope_is_initialize(s);
+}
+/* Reads the names of the methods CRuby calls with no call node of the
+   program's (implicit_calls.h): a syntax row's (an interpolation's to_s, an
+   uncaught exception's message) or a builtin's callback (sort's <=>, the
+   write of an IO a puts is handed), on an operand that may hold one of the
+   program's objects. Answers 1 where a builtin call may call anything. */
+static int ur_read_implied(Compiler *c, ANameHash *read) {
+  const NodeTable *nt = c->nt;
+  IcCall buf[64], *calls = buf;
+  for (int id = 0; id < nt->count; id++) {
+    int k = ic_node_calls(c, id, buf, 64);
+    if (k == 0 || (nt_kind(nt, id) == NK_CallNode && ic_runs_program_method(c, id))) continue;
+    if (k == IC_ANY) return 1;
+    if (k > 64) {
+      calls = sp_xmalloc(sizeof *calls * (size_t)k);
+      ic_node_calls(c, id, calls, k);
+    }
+    for (int i = 0; i < k; i++) {
+      if (calls[i].name && !anh_has(read, calls[i].name) && ic_operand_may_hold(c, &calls[i])) anh_add(read, calls[i].name);
+    }
+    if (calls != buf) { free(calls); calls = buf; }
+  }
+  return 0;
+}
+/* (def node, name): a call or super of that name is the def's answer */
+typedef struct { int def; const char *nm; } UrTail;
+static int ur_tail_cmp(const void *a, const void *b) {
+  int x = ((const UrTail *)a)->def, y = ((const UrTail *)b)->def;
+  return x < y ? -1 : x > y;
+}
+/* Marks each method whose value nothing reads (Scope.ret_unread), so that it
+   is a void C function (repr_method_ret_ty) and a body that ends in a
+   conditional, an early `return` or a block call needs no trailing `nil`
+   or `0` to keep its return from boxing. On the settled types, after every
+   pass that makes calls. A method is read by name, as oa_walk_disc reads
+   it, whatever the receiver: by a call or a `super` whose value is not
+   thrown away where the C throws it away too (ur_value_goes: a statement,
+   not a block's answer), unless that value is only the answer of
+   another method, which is read in its turn; by the getter of `x.m ||= v`;
+   by a Symbol a by-name site may run (an_name_run_spelled); or by the
+   runtime, which enters some methods with no call node (an extension's
+   entry, a protocol name such as to_s or each, an operator, a setter, a
+   callback of a builtin, ur_read_implied). A program that names methods by
+   computed names or loads a C extension reads every method. A
+   method this cannot make void (ur_voidable) keeps its value, so it counts
+   as read, and so does every method of a name it answers to. */
+static void an_unread_returns(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* (ur_read_implied reads the implied calls of the reach compute_reachable
+     settled last, c->ic: none, and nothing is known of them) */
+  if (c->names_by_value || elab_runs_unseen(c) || c->n_cext_extensions || !c->ic) return;
+  const int *par = comp_parent_map(c);
+  if (!par || c->nscopes <= 1) return;
+  ANameHash read; memset(&read, 0, sizeof read);
+  UrTail *tl = NULL; int ntl = 0, ctl = 0, all = ur_read_implied(c, &read);
+  #define UR_READ_NAME(nm) do { const char *_n = (nm); if (_n && !anh_has(&read, _n)) anh_add(&read, _n); } while (0)
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    /* (a `&.` call's C is its nil-or-value wherever it stands) */
+    int to = nt_safe_nav(nt, id) ? UR_READ : ur_value_goes(c, par, id);
+    if (to == UR_DROP) continue;
+    if (to == UR_READ) { UR_READ_NAME(nm); continue; }
+    SP_VEC_ENSURE(tl, ctl, ntl + 1, 64);
+    tl[ntl++] = (UrTail){ to, nm };
+  }
+  { const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+    for (int ki = 0; ki < 2 && !all; ki++)
+      NT_FOREACH_KIND(nt, sk[ki], id) {
+        if (all) break;
+        const char *nm = ur_super_name(c, par, id);
+        if (!nm) { all = 1; break; }
+        int to = ur_value_goes(c, par, id);
+        if (to == UR_DROP) continue;
+        if (to == UR_READ) { UR_READ_NAME(nm); continue; }
+        SP_VEC_ENSURE(tl, ctl, ntl + 1, 64);
+        tl[ntl++] = (UrTail){ to, nm };
+      } }
+  { const NodeKind cwk[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
+    for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) UR_READ_NAME(nt_str(nt, id, "name")); }
+  if (all) { anh_free(&read); free(tl); return; }
+  if (ntl > 1) qsort(tl, (size_t)ntl, sizeof *tl, ur_tail_cmp);
+  /* each name a method answers to: its own, its def's, the one a hidden copy stands for */
+  int ns = c->nscopes;
+  OaNamed *named = (OaNamed *)sp_xmalloc(sizeof(OaNamed) * (size_t)ns * 3);
+  int nnamed = 0;
+  for (int s = 1; s < ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->def_node < 0) continue;
+    named[nnamed++] = (OaNamed){ sc->name, s };
+    const char *dn = nt_str(nt, sc->def_node, "name");
+    if (dn && !sp_streq(dn, sc->name)) named[nnamed++] = (OaNamed){ dn, s };
+    if (sc->shadow_user && !sp_streq(sc->shadow_user, sc->name)) named[nnamed++] = (OaNamed){ sc->shadow_user, s };
+  }
+  qsort(named, (size_t)nnamed, sizeof *named, oa_named_cmp);
+  char *m_read = (char *)sp_xcalloc((size_t)ns, 1);
+  /* read: every name s answers to is read, and the calls its answer is */
+  #define UR_READ_METHOD(s) do { int _s = (s); if (!m_read[_s]) { m_read[_s] = 1; const Scope *_sc = &c->scopes[_s]; \
+      UR_READ_NAME(_sc->name); UR_READ_NAME(nt_str(nt, _sc->def_node, "name")); UR_READ_NAME(_sc->shadow_user); \
+      int _lo = 0, _hi = ntl; \
+      while (_lo < _hi) { int _m = (_lo + _hi) / 2; if (tl[_m].def < _sc->def_node) _lo = _m + 1; else _hi = _m; } \
+      for (int _j = _lo; _j < ntl && tl[_j].def == _sc->def_node; _j++) UR_READ_NAME(tl[_j].nm); } } while (0)
+  for (int s = 1; s < ns; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || sc->def_node < 0) continue;
+    /* (an initialize answers nothing, method_is_void, unless a super reads
+       it, Scope.init_value: the calls it ends in are not read through it) */
+    int quiet_init = scope_is_initialize(sc) && !sc->init_value;
+    if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
+        (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
+        (!quiet_init && (!ur_voidable(c, sc) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
+      UR_READ_METHOD(s);
+  }
+  for (int i = 0; i < read.n; i++) {
+    int lo = 0, hi = nnamed;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(named[mid].nm, read.key[i]) < 0) lo = mid + 1; else hi = mid; }
+    for (int j = lo; j < nnamed && sp_streq(named[j].nm, read.key[i]); j++) UR_READ_METHOD(named[j].s);
+  }
+  #undef UR_READ_METHOD
+  #undef UR_READ_NAME
+  for (int s = 1; s < ns; s++)
+    if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !m_read[s]) c->scopes[s].ret_unread = 1;
+  anh_free(&read);
+  free(named); free(m_read); free(tl);
 }
 
 /* A table an `Array[Array[Integer]]` / `Array[Array[Float]]` seed decided
@@ -21715,7 +21979,7 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
 /* Every name a call, a Symbol or a String spells, gathered on the first ask
    of a round. A send, a Method or the like whose name is not a literal may
    reach any method, and then every name counts as spelled. */
-typedef struct { ANameHash h, lit; int built, any, lit_built; } OaSpelled;
+typedef struct { ANameHash h; int built, any; } OaSpelled;
 static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
   const NodeTable *nt = c->nt;
   if (!nm->built) {
@@ -21774,13 +22038,7 @@ static int oa_name_only_dropped_calls(Compiler *c, const int *par, OaSpelled *na
                                       int ci, int cm) {
   const NodeTable *nt = c->nt;
   oa_name_spelled(c, named, name);
-  if (named->any) return 0;
-  if (!named->lit_built) {
-    NT_FOREACH_KIND(nt, NK_SymbolNode, k) { const char *v = nt_str(nt, k, "value"); if (v && !anh_has(&named->lit, v)) anh_add(&named->lit, v); }
-    NT_FOREACH_KIND(nt, NK_StringNode, k) { const char *v = nt_str(nt, k, "content"); if (v && !anh_has(&named->lit, v)) anh_add(&named->lit, v); }
-    named->lit_built = 1;
-  }
-  if (anh_has(&named->lit, name)) return 0;
+  if (named->any || an_name_run_spelled(c, name)) return 0;
   NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
   for (int j = 0; j < 2; j++) {
     int ns = 0; const int *ss = nt_nodes_of_kind(nt, sk[j], &ns);
@@ -21918,12 +22176,14 @@ static void oa_build_slot_syms(Compiler *c, const OAS *sl, int n, ANameHash *out
     }
   }
 }
-static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameHash *spelled, char **attr_sym_out) {
+static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameHash *spelled, ANameHash *supered,
+                               char **attr_sym_out) {
   const NodeTable *nt = c->nt;
   ANameHash slot_syms;
   oa_build_slot_syms(c, sl, n, &slot_syms);
   char *attr_sym = slot_syms.n ? oa_defining_symbols(c, nc) : NULL;
   memset(spelled, 0, sizeof *spelled);
+  memset(supered, 0, sizeof *supered);
   if (slot_syms.n) {
     NT_FOREACH_KIND(nt, NK_SymbolNode, id) {
       const char *mn = nt_str(nt, id, "value");
@@ -21937,6 +22197,7 @@ static void oa_collect_spelled(Compiler *c, const OAS *sl, int n, int nc, ANameH
         const char *mn = ssc ? ssc->name : NULL;
         if (!mn || !anh_has(&slot_syms, mn)) continue;
         if (!anh_has(spelled, mn)) anh_add(spelled, mn);
+        if (!anh_has(supered, mn)) anh_add(supered, mn);
       }
   }
   anh_free(&slot_syms);
@@ -22840,10 +23101,13 @@ static int narrow_object_arrays(Compiler *c) {
          can be entered by a path that still expects the boxed value: a symbol
          anywhere names it for `send`/`method`/`define_method`/`&:m`, and
          `super` reaches it with no call node at all. Retyping its C return
-         under either would hand back something the caller cannot read. */
+         under either would hand back something the caller cannot read. A
+         method's return is entered so only by a Symbol a by-name site may
+         run (an_name_run_spelled): ffi's `{ int64: ..., double: ... }` type
+         table kept the Arrays boxed that `int64` and `double` push to. */
   char *attr_sym = NULL;
-  ANameHash spelled;
-  oa_collect_spelled(c, sl, n, nc, &spelled, &attr_sym);
+  ANameHash spelled, supered;
+  oa_collect_spelled(c, sl, n, nc, &spelled, &supered, &attr_sym);
   if (spelled.n)
     for (int i = 0; i < n; i++) {
       if (sl[i].ici >= 0) {
@@ -22860,10 +23124,10 @@ static int narrow_object_arrays(Compiler *c) {
         if (anh_has(&spelled, sl[i].lv->name)) sl[i].alive = 0;
         continue;
       }
-      if (!sl[i].lv && c->scopes[sl[i].sidx].name &&
-          anh_has(&spelled, c->scopes[sl[i].sidx].name)) sl[i].alive = 0;
+      const char *mn = !sl[i].lv ? c->scopes[sl[i].sidx].name : NULL;
+      if (mn && anh_has(&spelled, mn) && (anh_has(&supered, mn) || an_name_run_spelled(c, mn))) sl[i].alive = 0;
     }
-  anh_free(&spelled);
+  anh_free(&spelled); anh_free(&supered);
   /* a constant reached by a name the program computes or spells as a
      String: `const_get("X")` keeps X boxed, `const_get(name)` every one */
   if (has_const_slot) {
@@ -23172,7 +23436,7 @@ static int narrow_object_arrays(Compiler *c) {
   free(oa_ans);
   free(pend);
   oa_byname_free(&oa_bn);
-  anh_free(&oa_named.h); anh_free(&oa_named.lit);
+  anh_free(&oa_named.h);
   anh_free(&oa_call_names);
   anh_free(&oa_cmethod_names);
   anh_free(&ivnames);
@@ -54147,6 +54411,8 @@ void analyze_program(Compiler *c) {
   if (getenv("SP_FIXPOINT_LOG"))
     fprintf(stderr, "[fp] rounds=%d%s\n", g_fixpoint_rounds,
             g_fixpoint_capped ? " (CAP -- did not converge)" : "");
+  /* the methods whose value nothing reads, on the settled types and calls: void C functions */
+  AN_PHASE("unread_returns", an_unread_returns(c));
   /* Build the bounded argument lists of generic builtin entries before
      computing the operand and representation facts for their calls. */
   AN_PHASE("builtin_entries", an_prepare_builtin_entries(c));

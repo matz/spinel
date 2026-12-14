@@ -5384,8 +5384,13 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
   g_pre = sv_apre;
   buf_puts(&cb, ")");
   if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
-  buf_printf(b, "_t%d = ", tr);
-  if (onil && !method_ret_is_oint(os))
+  /* a void function (nothing reads the call's value, an_unread_returns)
+     runs for its effect, the slot left at its default, as the switch's
+     class arms do */
+  int void_os = method_is_void(os);
+  if (!void_os) buf_printf(b, "_t%d = ", tr);
+  if (void_os) buf_puts(b, cb.p ? cb.p : "");
+  else if (onil && !method_ret_is_oint(os))
     buf_printf(b, "%s(%s)", slot == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb.p ? cb.p : "");
   else if (onil) buf_puts(b, cb.p ? cb.p : "");
   else if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, os, cb.p ? cb.p : "", b);

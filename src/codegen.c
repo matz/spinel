@@ -6821,34 +6821,48 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
   emit_method_signature(c, s, b);
   buf_puts(b, " {\n");
   ClassInfo *ci = &c->classes[s->class_id];
-  const char *cn = ci->name;
+  /* These bodies bypass the ordinary method prologue. A field allocation
+     or the next field name can collect self or the previous dump result. */
+  if (s->cs_synth == CG_CS_INIT || s->cs_synth == CG_CS_DUMP) {
+    buf_puts(b, "  SP_GC_SAVE(); ");
+    emit_gc_root_var(c, ty_object(s->class_id), "self", b);
+    if (s->cs_synth == CG_CS_DUMP) {
+      buf_puts(b, " ");
+      emit_gc_root_var_h(c, TY_STRING, 1, "lv_buf", b);
+    }
+    buf_puts(b, "\n");
+  }
   if (s->cs_synth == CG_CS_INIT) {
     for (int i = 0; i < ci->ncs; i++) {
       const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
       buf_printf(b, "  self->iv_%s = ", iv_c(nm));
-      if (sp_streq(k, "str")) emit_str_literal(b, "");
+      if (sp_streq(k, "str")) buf_puts(b, "sp_String_new(\"\")");
       else if (sp_streq(k, "sa")) buf_puts(b, "sp_StrArray_new()");
       else if (sp_streq(k, "ia")) buf_puts(b, "sp_IntArray_new()");
-      else buf_puts(b, "0");
+      else {
+        int iv = comp_attr_ivar_index(ci, nm);
+        int boxed = iv >= 0 && repr_of_ivar(c, s->class_id, iv).kind == RK_BOXED;
+        buf_puts(b, boxed ? "sp_box_int(0)" : "0");
+      }
       buf_puts(b, ";\n");
     }
-    buf_puts(b, "  return 0;\n}\n");
   }
   else if (s->cs_synth == CG_CS_DUMP) {
-    int defcls = -1;
-    if (comp_method_in_chain(c, s->class_id, "ir_emit_int", &defcls) < 0) {
-      buf_puts(b, "  return lv_buf;\n}\n");
-      return;
-    }
-    const char *ecn = c->classes[defcls].c_name;
     for (int i = 0; i < ci->ncs; i++) {
-      const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_printf(b, "  lv_buf = sp_%s_ir_emit_%s(self, lv_buf, ", ecn, k);
+      char hook[32], ivn[256];
+      snprintf(hook, sizeof hook, "ir_emit_%s", ci->cs_kinds[i]);
+      int mi = cplan_hook_target(c, -1, s->class_id, hook, NULL);
+      if (mi < 0) continue;
+      Scope *emit = &c->scopes[mi];
+      const char *nm = ci->cs_names[i];
+      snprintf(ivn, sizeof ivn, "@%s", nm);
+      buf_printf(b, "  lv_buf = %s((sp_%s *)self, lv_buf, sp_strface_h_bytes(",
+                 mc_method(c, emit), c->classes[emit->class_id].c_name);
       emit_str_literal(b, ivn);
-      buf_printf(b, ", self->iv_%s);\n", iv_c(nm));
+      buf_printf(b, "), self->iv_%s);\n", iv_c(nm));
     }
     buf_puts(b, "  return lv_buf;\n}\n");
+    return;
   }
   else {
     const char *want = s->cs_synth == CG_CS_SET_INT ? "int" :
@@ -6858,13 +6872,13 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
       if (!sp_streq(ci->cs_kinds[i], want)) continue;
       const char *nm = ci->cs_names[i];
       char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_puts(b, "  if (sp_str_eq(lv_name, ");
+      buf_puts(b, "  if (sp_str_eq(sp_strbuf_read(lv_name), ");
       emit_str_literal(b, ivn);
       buf_printf(b, ")) { self->iv_%s = lv_val; }\n", iv_c(nm));
     }
-    buf_puts(b, "  return 0;\n}\n");
   }
-  (void)cn;
+  /* Initialization and setters answer zero, boxed after Integer promotion. */
+  buf_printf(b, "  return %s;\n}\n", repr_of_ret(c, s).kind == RK_BOXED ? "sp_box_int(0)" : "0");
 }
 
 /* Emit a method stub whose body raises NotImplementedError with `msg`. */

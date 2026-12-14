@@ -50533,6 +50533,12 @@ static int pum_collect(Compiler *c, ANameHash *named, ANameHash *defined, int *a
         if (im[j].name && !anh_has(named, im[j].name)) anh_add(named, im[j].name);
     }
   }
+  /* A synthesized dump calls its field emitters without a CallNode.
+     Keep them until reachability can see the compiler_state declarations. */
+  if (anh_has(named, "dump_compiler_state_ir")) {
+    static const char *const emitters[] = {"ir_emit_int", "ir_emit_str", "ir_emit_sa", "ir_emit_ia"};
+    for (int i = 0; i < 4; i++) if (!anh_has(named, emitters[i])) anh_add(named, emitters[i]);
+  }
   /* a super names the method of its def's name, in an ancestor */
   const int *par = comp_parent_map(c);
   static const NodeKind SUPERS[] = { NK_SuperNode, NK_ForwardingSuperNode };

@@ -52584,6 +52584,8 @@ static void an_phase_value_types(Compiler *c) {
      stored, passed, or captured). See reference_legacy_value_type_logic. */
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
+    /* Synthesized compiler_state setters mutate self outside the AST. */
+    if (ci->ncs) continue;
     if (ci->is_struct || ci->cext_extension) continue;
     if (ci->def_node < 0) continue;                /* synthetic / Toplevel */
     if (!ci->name || i == c->toplevel_class) continue;

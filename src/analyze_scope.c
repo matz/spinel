@@ -1259,10 +1259,16 @@ static void cs_synth_method(Compiler *c, int class_id, int def_node, const char 
     if (lv) lv_set_type(lv, ptypes[i]);
   }
 }
-static void collect_compiler_state(Compiler *c, int id, int class_id) {
+static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
-  const char *kind = cs_macro_kind(nt_str(nt, id, "name"));
-  if (!kind || class_id < 0) return;
+  const char *name = nt_str(nt, id, "name");
+  const char *kind = cs_macro_kind(name);
+  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 ||
+      an_user_method_kinds(c, name)) return 0;
+  int an; const int *argv = nt_call_args(nt, id, &an);
+  if (!an) return 0;
+  for (int a = 0; a < an; a++)
+    if (nt_kind(nt, argv[a]) != NK_SymbolNode) return 0;
   ClassInfo *ci = &c->classes[class_id];
   /* synthesize the 6 methods once (on the first compiler_state_* decl) */
   { const char *p0[] = {"buf"}; TyKind t0[] = {TY_STRING};
@@ -1277,10 +1283,7 @@ static void collect_compiler_state(Compiler *c, int id, int class_id) {
     cs_synth_method(c, class_id, id, "compiler_state_set_sa", CS_SET_SA, TY_INT, p2sa, t2sa, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_ia", CS_SET_IA, TY_INT, p2ia, t2ia, 2);
   }
-  int an; const int *argv = nt_call_args(nt, id, &an);
   for (int a = 0; a < an; a++) {
-    NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak != NK_SymbolNode) continue;
     const char *fname = nt_str(nt, argv[a], "value");
     if (!fname) continue;
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", fname);
@@ -1295,6 +1298,9 @@ static void collect_compiler_state(Compiler *c, int id, int class_id) {
     ci->cs_kinds[ci->ncs] = sp_xstrdup(kind);
     ci->ncs++;
   }
+  /* The declaration was consumed here. It has no run-time send. */
+  nt_subtree_blank((NodeTable *)nt, id);
+  return 1;
 }
 
 /* The define_method call of `[...].each { |v| define_method(...) { } }`, else -1. */
@@ -2732,8 +2738,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
     if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
        init/dump/set methods (the metaprogramming is native, not define_method). */
-    if (class_id >= 0 && cs_macro_kind(nt_str(c->nt, id, "name"))) {
-      collect_compiler_state(c, id, class_id);
+    if (w.slot && !dead && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
       return;
     }

@@ -2492,6 +2492,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
 void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
+uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 int fzl_text_id(const char *t);
 void emit_str_append_text(Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);

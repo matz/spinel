@@ -1556,14 +1556,8 @@ const char *sp_PolyPolyHash_repl_bytes(sp_PolyPolyHash *h, const char *m, size_t
   }
   sp_RbVal val = h->default_v;
   if (h->len > 0 && h->occ) {
-    uint64_t hk = 14695981039346656037ULL;
-    int hi = 0;
-    for (size_t i = 0; i < mlen; i++) {
-      unsigned char c = (unsigned char)m[i];
-      hi |= (c >= 0x80);
-      hk ^= c;
-      hk *= 1099511628211ULL;
-    }
+    int hi;
+    uint64_t hk = sp_str_hash_n(m, mlen, &hi);
     if (hi && m_bin) hk ^= 0x9e3779b97f4a7c15ULL;
     if (!hk) hk = 1;
     sp_int hs = sp_hash_slot((sp_int)hk);

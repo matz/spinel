@@ -9799,15 +9799,9 @@ static inline int sp_bytes_non_ascii(const char *p, size_t n) {
   return 0;
 }
 
-static inline uint64_t sp_bytes_fnv1a(const char *m, size_t mlen, int m_bin, int *saw_high) {
-  uint64_t hk = 14695981039346656037ULL;
-  int hi = 0;
-  for (size_t i = 0; i < mlen; i++) {
-    unsigned char c = (unsigned char)m[i];
-    hi |= (c >= 0x80);
-    hk ^= c;
-    hk *= 1099511628211ULL;
-  }
+static inline uint64_t sp_bytes_str_hash(const char *m, size_t mlen, int m_bin, int *saw_high) {
+  int hi;
+  uint64_t hk = sp_str_hash_n(m, mlen, &hi);
   if (hi && m_bin) hk ^= 0x9e3779b97f4a7c15ULL;
   if (!hk) hk = 1;
   *saw_high = hi;
@@ -9819,7 +9813,7 @@ static inline const char *re_gsub_str_hash_lookup(sp_StrStrHash *h, const char *
   sp_strelem res = h->default_v;
   if (h->len > 0 && h->keys) {
     int hi = 0;
-    uint64_t hk = sp_bytes_fnv1a(m, mlen, m_bin, &hi);
+    uint64_t hk = sp_bytes_str_hash(m, mlen, m_bin, &hi);
     sp_int idx = (sp_int)(hk & (uint64_t)h->mask);
     while (h->keys[idx]) {
       const char *sk = h->keys[idx];

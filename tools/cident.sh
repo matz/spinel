@@ -185,8 +185,8 @@ if [ ! -f "$REFDIR/.done" ]; then
   [ -f "$OC" ] && mkdir -p "$WT/build" && cp "$OC" "$WT/$OC"
   emit "$WT/bin/spinel" "$WT" "$REFDIR" "$ONLY"
   # The reference tree's path has this tree's length, so renaming it makes
-  # the bytes equal. A frozen literal's header also holds the FNV-1a hash of
-  # its bytes (fzl_str_hash, #11516). Where that hash is the one of the bytes
+  # the bytes equal. A frozen literal's header also holds the String hash of
+  # its bytes (fzl_raw_hash, sp_str_hash_n, #11516). Where that hash is the one of the bytes
   # as written, the literal gets the hash of its renamed bytes; any other
   # hash is left as written. Only here are both byte strings at hand: once
   # renamed, the reference no longer holds the bytes its hash was taken of.
@@ -201,13 +201,16 @@ if [ ! -f "$REFDIR/.done" ]; then
         while ($e =~ /\G(?:\\([0-3][0-7]{2})|\\(.)|([^\\]+))/gs) {
           if (defined $1) { $o .= chr oct $1 } elsif (defined $2) { return undef unless exists $ce{$2}; $o .= $ce{$2} } else { $o .= $3 } }
         $o }
-      sub fnv { my ($hi, $lo) = (0xcbf29ce4, 0x84222325);
-        for my $b (unpack "C*", shift) { $lo ^= $b; my $l = $lo * 0x1b3;
-          ($hi, $lo) = (($hi * 0x1b3 + ($l >> 32) + ($lo << 8)) & 0xffffffff, $l & 0xffffffff) }
-        my $v = ($hi << 32) | $lo; $v ? $v : 1 }
+      sub sh { use integer; my $s = shift; my $n = length $s; my $h = -3750763034362895579 ^ $n;
+        my $st = sub { $h = ((($h << 5) | (($h >> 59) & 31)) ^ $_[0]) * 0x517cc1b727220a95 };
+        if ($n >= 8) { for (my $i = 0; $i + 8 < $n; $i += 8) { $st->(unpack "q<", substr $s, $i, 8) } $st->(unpack "q<", substr $s, $n - 8, 8) }
+        elsif ($n >= 4) { $st->(unpack("L<", substr $s, 0, 4) | unpack("L<", substr $s, $n - 4, 4) << 32) }
+        elsif ($n) { $st->(ord(substr $s, 0, 1) << 16 | ord(substr $s, $n >> 1, 1) << 8 | ord(substr $s, $n - 1, 1)) }
+        $h ^= ($h >> 32) & 0xffffffff; $h *= -7046029254386353131; $h ^= ($h >> 29) & 0x7ffffffff;
+        $h ? $h : 1 }
       if (index($_, $wt) >= 0) {
         s#, (\d+), 0x([0-9a-f]+)ULL \}, 0xf1, "((?:[^"\\]|\\.)*)" \};# my ($n, $h, $e) = ($1, $2, $3); my $d = dec($e);
-          if (defined $d && sprintf("%x", fnv($d)) eq $h) { (my $r = $e) =~ s/\Q$wt\E/$rt/g; $h = sprintf("%x", fnv(dec($r))) }
+          if (defined $d && sprintf("%x", sh($d)) eq $h) { (my $r = $e) =~ s/\Q$wt\E/$rt/g; $h = sprintf("%x", sh(dec($r))) }
           ", $n, 0x${h}ULL }, 0xf1, \"$e\" };" #ge;
         s/\Q$wt\E/$rt/g }' < "$c" > "$c.tmp" && mv "$c.tmp" "$c" || {
       echo "cident: cannot rename the reference tree in $c" >&2

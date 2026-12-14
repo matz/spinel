@@ -2135,9 +2135,9 @@ static int emit_promote_rat_exact(Compiler *c, int id, Buf *b) {
   }
   return 0;
 }
-void emit_expr(Compiler *c, int id, Buf *b) {
-  if (b == g_pre && g_pre) { emit_into_pre_line(c, emit_expr, id); return; }
-  if (emit_const_class_call_wrap(c, id, b, emit_expr)) return;
+static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
+  if (b == g_pre && g_pre) { emit_into_pre_line(c, want_o ? emit_expr_oint : emit_expr, id); return; }
+  if (emit_const_class_call_wrap(c, id, b, want_o ? emit_expr_oint : emit_expr)) return;
   /* a respond_to? or its kin where a run-time undef may take the name */
   if (emit_dedit_observer(c, id, b)) return;
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
@@ -2146,7 +2146,7 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   if (id == g_nsub_cast.node) {
     g_nsub_cast.node = -1;
     buf_printf(b, "((%s *)(", g_nsub_cast.type);
-    emit_expr(c, id, b);
+    emit_expr_mode(c, id, want_o, b);
     buf_puts(b, "))");
     g_nsub_cast.node = id;
     return;
@@ -2163,18 +2163,17 @@ void emit_expr(Compiler *c, int id, Buf *b) {
     int save = g_rat_box_node;
     g_rat_box_node = id;
     buf_puts(b, "sp_promote_rat_box(");
-    emit_expr(c, id, b);
+    emit_expr_mode(c, id, want_o, b);
     buf_puts(b, ")");
     g_rat_box_node = save;
     return;
   }
   if (g_repr_check) repr_check_ask(c, id);
   g_expr_depth++;
-  /* nil out of band: emit_oint_expr asked for the bare sp_oint of this one
-     node (g_oint.want, consumed here before any child is emitted). Without
-     that, an oint producer is read as a plain scalar through sp_oint_arg
-     (TypeError for nil), and a leaf read of an oint slot as its `.v`. */
-  int want_o = g_oint.want; g_oint.want = 0;
+  /* nil out of band: emit_expr_oint passes want_o = 1 so an oint producer is
+     left bare (and a leaf read of an oint slot keeps its sp_oint/sp_ofloat).
+     With want_o = 0, an oint producer unwraps through sp_oint_arg (TypeError
+     for nil) and a leaf read of an oint slot yields its `.v`. */
   Repr opr = repr_of(c, id);
   TyKind ot = opr.as_ty;
   /* a node bound to a hoisted temp (view_bind) is that plain temp */
@@ -2245,6 +2244,8 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   g_oint_read = 0;
   g_expr_depth--;
 }
+void emit_expr(Compiler *c, int id, Buf *b) { emit_expr_mode(c, id, 0, b); }
+void emit_expr_oint(Compiler *c, int id, Buf *b) { emit_expr_mode(c, id, 1, b); }
 
 /* Node `node` emitted where its value is thrown away: inside `((void)(...))`,
    on the left of a comma whose right is the value the position answers, or
@@ -7679,13 +7680,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         else { buf_puts(b, default_value_from_compiler(c, yt)); buf_puts(b, ")"); } }
       return;
     }
-    g_oint.yield_want = oint_kind(repr_as_ty(c, id)) && repr_opt_producer(c, id);
-    emit_block_invoke_h(c, id, b, 0, 1, repr_as_ty(c, id), native_handle_wanted(c, id));
+    TyKind yt = repr_as_ty(c, id);
+    emit_block_invoke_h(c, id, b, 0, 1, yt, native_handle_wanted(c, id), oint_kind(yt) && repr_opt_producer(c, id));
     return;
   }
   if (is_block_call(c, id)) {           /* block.call used for its value */
-    g_oint.yield_want = oint_kind(repr_as_ty(c, id)) && repr_opt_producer(c, id);
-    emit_block_invoke_h(c, id, b, 0, 1, repr_as_ty(c, id), native_handle_wanted(c, id));
+    TyKind yt = repr_as_ty(c, id);
+    emit_block_invoke_h(c, id, b, 0, 1, yt, native_handle_wanted(c, id), oint_kind(yt) && repr_opt_producer(c, id));
     return;
   }
   /* `blk.nil?` / `!blk` on an inlined method's own block parameter: the

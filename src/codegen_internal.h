@@ -1574,6 +1574,14 @@ typedef enum { DISPLAY_TO_S, DISPLAY_INSPECT, DISPLAY_INTERP_PART } DisplayUse;
 /* A held interpolation part returns one when the emitted value is a
    String handle. Generated record text and immediate displays yield bytes. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b);
+/* The arms of the display (to_s) of the boxed value in C variable v, rooted,
+   at interpolation part site: for each class whose to_s the plan answers
+   there by another method than the run-time display calls
+   (cplan_boxed_implied_arms), `if (v is one) _tR = its display String; else `.
+   R, the temp the arms write (an sp_String * the caller declares), or 0
+   where there is no arm; the caller ends the chain with the run-time
+   display. */
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b);
 /* Does the display, to_s or inspect, at operand node site of an object held
    as class cid switch on the object's own class (the call plan's display
    arms, cplan_display_arms, where the object carries its class id)? */
@@ -2553,6 +2561,9 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
    (codegen.c) */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
+int comp_deconstruct_callable(Compiler *c, int mi);
+int comp_deconstruct_keys_callable(Compiler *c, int mi);
+void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
 /* A method scope is shadowed (and must not be emitted) when a later

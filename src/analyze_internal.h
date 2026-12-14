@@ -1294,6 +1294,20 @@ LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define
 LowerFn desugar_define_method_proc_arg_at, desugar_define_method_keywords_at;
 LowerFn desugar_block_implicit_rest_at, desugar_block_implicit_rest_left;
 LowerFn desugar_noarg_display_wrappers_at, desugar_noarg_display_wrappers_left;   /* analyze.c */
+/* The `__noarg` sibling desugar_noarg_display_wrappers made for the display
+   of method mi under name (to_s or inspect; mi's def, or the def an alias
+   of that name runs, links it): class cls's version of it (a module's def:
+   the copy cls has; *dc, when given, the class it belongs to), else the
+   sibling's own scope; -1 for none (analyze.c) */
+int noarg_display_wrapper(Compiler *c, int cls, int mi, const char *name, int *dc);
+/* Link each def with parameters a singleton class holds (register_singleton_defs
+   moved it there: `def o.m`, a `class << o` body) and no sibling of its own
+   links to the `__noarg` sibling its name has in the class above (the
+   parent's chain, once resolve_parents and the mixins made it): the desugar
+   makes siblings in class and module bodies only, and the class's sibling
+   calls the name on the object, which dispatches to the singleton's version
+   with its defaults (analyze.c) */
+void noarg_link_singleton_defs(Compiler *c);
 LowerFn desugar_bind_attr_helpers_at, desugar_bind_attr_helpers_left;
 LowerGate desugar_bind_attr_helpers_gate;
 LowerFn desugar_bind_member_helpers_at, desugar_bind_member_helpers_left;

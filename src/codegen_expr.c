@@ -380,7 +380,17 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_printf(&conv, "({ sp_RbVal _t%d = ", tvp);
         EMIT_IV();
         held_string = 1;
-        buf_printf(&conv, "; sp_interp_string(_t%d, &_t%d); })", tvp, neutral);
+        /* (a class whose to_s the plan answers here by another method than the run-time display calls takes an arm
+           of its own) */
+        char vname[24];
+        snprintf(vname, sizeof vname, "_t%d", tvp);
+        Buf arms; memset(&arms, 0, sizeof arms);
+        int tps = emit_boxed_display_arms(c, expr, vname, &arms);
+        if (tps)
+          buf_printf(&conv, "; SP_GC_ROOT_RBVAL(_t%d); sp_String *_t%d; %s_t%d = sp_interp_string(_t%d, &_t%d); _t%d; })",
+                     tvp, tps, arms.p, tps, tvp, neutral, tps);
+        else buf_printf(&conv, "; sp_interp_string(_t%d, &_t%d); })", tvp, neutral);
+        free(arms.p);
       }
       else if (t == TY_EXCEPTION) {
         /* an exception interpolates as its to_s, the same helper e.to_s

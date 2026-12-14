@@ -30327,6 +30327,12 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
   if (mi < 0 || cplan_sg_slot_call(c, id, k, nm, mi)) return;
   snprintf(mark, sizeof mark, "\x01%d", mi);
   cr_add_name(m->out, m->n, m->cap, mark);
+  /* (an implied display of a version that takes parameters runs the version's own `__noarg` sibling,
+     cplan_display_target) */
+  int w = (flags & CT_IMPLIED) && c->scopes[mi].nparams > 0 ? noarg_display_wrapper(c, k, mi, nm, NULL) : -1;
+  if (w < 0) return;
+  snprintf(mark, sizeof mark, "\x01%d", w);
+  cr_add_name(m->out, m->n, m->cap, mark);
 }
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
    (a Method maker's target) */

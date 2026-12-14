@@ -1310,6 +1310,15 @@ static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
   const int *bd = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &bn);
   return bn > 0 && nt_is_jump(nt, bd[bn - 1]) ? bd[bn - 1] : -1;
 }
+/* The pattern pat stands for: `in PATTERN if GUARD` (or `unless GUARD`)
+   parses as an If/UnlessNode wrapping the real pattern, the wrapper an `in`
+   clause's pattern; any other pattern stands for itself */
+static inline int nt_unguarded_pattern(const NodeTable *nt, int pat) {
+  if (!nt_is_cond_kind(nt_kind(nt, pat)) || nt_ref(nt, pat, "predicate") < 0) return pat;
+  int st = nt_ref(nt, pat, "statements"), n = 0;
+  const int *body = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  return n >= 1 ? body[0] : pat;
+}
 /* ---- an argument list's shape ----
    Prism sets ArgumentsNodeFlags on an ArgumentsNode (CONTAINS_SPLAT,
    CONTAINS_MULTIPLE_SPLATS, CONTAINS_KEYWORDS, CONTAINS_KEYWORD_SPLAT,

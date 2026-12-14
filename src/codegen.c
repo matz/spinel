@@ -13645,12 +13645,16 @@ const char *obj_str_cname(Compiler *c, int site, int cid, int want_inspect) {
 /* That C function's whole name: the resolved method's (for an alias,
    `alias inspect readable_inspect`, the target's), or the generated
    struct/data method's. */
-const char *obj_str_fn(Compiler *c, int site, int cid, int want_inspect) {
-  int mi = cid < 0 || cid >= c->nclasses ? -1 : display_method_scope(c, site, cid, want_inspect, NULL);
+static const char *obj_str_fn_of(Compiler *c, int cid, int mi, int want_inspect) {
   if (mi >= 0) return mc_method(c, &c->scopes[mi]);
   /* the generated one, in mc_method's ring */
   return mc_ring_setf(c, "sp_%s_%s", cid < 0 || cid >= c->nclasses ? "" : c->classes[cid].c_name,
                       want_inspect ? "inspect" : "to_s");
+}
+/* (at site, display_method_scope) */
+const char *obj_str_fn(Compiler *c, int site, int cid, int want_inspect) {
+  return obj_str_fn_of(c, cid, cid < 0 || cid >= c->nclasses ? -1 : display_method_scope(c, site, cid, want_inspect, NULL),
+                       want_inspect);
 }
 
 /* Does the display at site of an object held as class cid switch on the
@@ -13665,6 +13669,8 @@ int obj_display_varies(Compiler *c, int site, int cid, int want_inspect) {
 }
 
 static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b);
+static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayUse use, const char *recv, int armed,
+                               Buf *b);
 /* A display consumer reads the result of the method selected at this site.
    The receiver stays rooted across that call and its non-String fallback. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b) {
@@ -13713,8 +13719,13 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
    the first class of the arm's group: an object of any of them, boxed by
    its own class id where the display falls back to the default text. */
 static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b) {
+  int owner = cid, mi = display_method_scope(c, site, cid, use == DISPLAY_INSPECT, &owner);
+  return emit_obj_display_of(c, cid, mi, owner, use, recv, armed, b);
+}
+/* emit_obj_display_direct's display of method mi, defined in class owner (-1 for the generated one) */
+static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayUse use, const char *recv, int armed,
+                               Buf *b) {
   int inspect = use == DISPLAY_INSPECT;
-  int owner = cid, mi = display_method_scope(c, site, cid, inspect, &owner);
   /* Every String-returning user method and generated Struct/Data renderer
      returns sp_String *. */
   int handle = mi >= 0 ? repr_method_ret_is_handle(&c->scopes[mi]) : 1;
@@ -13733,14 +13744,15 @@ static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse us
   }
 
   Buf call = {0};
-  buf_printf(&call, "%s(", obj_str_fn(c, site, cid, inspect));
+  const char *blk = mi >= 0 ? bridge_blk_arg(c, mi) : "";
+  buf_printf(&call, "%s(", obj_str_fn_of(c, cid, mi, inspect));
   if (mi >= 0 && display_self_boxed(c, owner, cid)) {
     emit_boxed_text(c, self_ty, self, &call);
-    buf_printf(&call, "%s)", obj_str_blockarg(c, site, cid, inspect));
+    buf_printf(&call, "%s)", blk);
   }
   else {
     if (mi >= 0 && owner != cid) buf_printf(&call, "(sp_%s *)", c->classes[owner].c_name);
-    buf_printf(&call, "%s%s)", self, obj_str_blockarg(c, site, cid, inspect));
+    buf_printf(&call, "%s%s)", self, blk);
   }
   {
     int v = ++g_tmp;
@@ -13764,7 +13776,8 @@ static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse us
       }
       if (retain) buf_puts(b, "sp_String_new_fresh(");
       buf_puts(b, "sp_obj_to_s_fallback(");
-      if (armed) buf_printf(b, "sp_box_nullable_obj_dyn((void *)%s, 0)", self);
+      /* (an exception carries its class name, not an id: it boxes as its type does) */
+      if (armed && !class_is_exc_subclass(c, cid)) buf_printf(b, "sp_box_nullable_obj_dyn((void *)%s, 0)", self);
       else emit_boxed_text(c, self_ty, self, b);
       buf_puts(b, retain ? "))" : ")");
     }
@@ -13774,6 +13787,29 @@ static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse us
   if (!value_self && !armed) buf_puts(b, retain ? " : NULL" : inspect ? " : SPL(\"nil\")" : " : sp_str_empty");
   buf_puts(b, "; })");
   return retain;
+}
+
+/* See codegen_internal.h. */
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b) {
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  int n = cplan_boxed_implied_arms(c, ic_operand_host(c, site), site, "to_s", ks, mis, c->nclasses + 1), r = 0;
+  for (int i = 0; i < n; i++) {
+    int k = ks[i];
+    const ClassInfo *ci = &c->classes[k];
+    /* (the arm calls the display of the method the plan answers, its `__noarg` sibling for one that takes parameters:
+       one that still takes some, or yields, keeps the run-time display, as the typed switch's default arm does) */
+    int owner = c->scopes[mis[i]].class_id, mi = cplan_display_method(c, k, mis[i], 0, &owner);
+    if (!ci->instantiated || ci->is_native_class || comp_class_is_module(c, ci) || comp_ty_value_obj(c, ty_object(k)) ||
+        mi < 0 || c->scopes[mi].yields || c->scopes[mi].nparams > 0) continue;
+    char self[160];
+    snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", ci->c_name, v);
+    if (!r) r = ++g_tmp;
+    buf_printf(b, "if (%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p) _t%d = ", v, v, k, v, r);
+    emit_obj_display_of(c, k, mi, owner, DISPLAY_INTERP_PART, self, 1, b);
+    buf_puts(b, "; else ");
+  }
+  free(ks); free(mis);
+  return r;
 }
 
 /* Return the builtin exception parent name for user exc subclass ci,
@@ -15678,17 +15714,23 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
 static int obj_deconstruct_keys_method(Compiler *c, int ci, int *defc) {
   int dc = -1;
   int mi = comp_deconstruct_keys_method(c, -1, ci, &dc);
-  if (mi < 0) return -1;
+  if (mi < 0 || !comp_deconstruct_keys_callable(c, mi)) return -1;
+  if (defc) *defc = dc;
+  return mi;
+}
+/* Can a boxed value's #deconstruct_keys call method mi: an instance method
+   this TU emits that answers a Hash, of no parameter or of one the keys
+   (an Array, or nil) fit. */
+int comp_deconstruct_keys_callable(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || !ty_is_hash(m->ret) || !m->reachable) return -1;
-  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return -1;
+  if (m->is_cmethod || !ty_is_hash(m->ret) || !m->reachable) return 0;
+  if (m->nparams > 1 || (m->nparams == 1 && m->rest_idx == 0)) return 0;
   if (m->nparams == 1) {
     LocalVar *plv = scope_local(m, m->pnames[0]);
     if (!plv || (plv->type != TY_POLY_ARRAY && plv->type != TY_POLY &&
-                 plv->type != TY_UNKNOWN)) return -1;
+                 plv->type != TY_UNKNOWN)) return 0;
   }
-  if (defc) *defc = dc;
-  return mi;
+  return 1;
 }
 
 /* Class#subclasses' entry for the program's class k, pushed onto the
@@ -15942,9 +15984,9 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
                (plv && plv->type == TY_POLY_ARRAY) ? "sp_PolyArray_new()" : "sp_box_nil()");
     }
     char callb[256];
-    snprintf(callb, sizeof callb, "%s(%s(sp_%s *)v.v.p%s)",
+    snprintf(callb, sizeof callb, "%s(%s(sp_%s *)v.v.p%s%s)",
              mc_method(c, m), vobj ? "*" : "",
-             c->classes[defc].c_name, argb);
+             c->classes[defc].c_name, argb, bridge_blk_arg(c, mi));
     buf_printf(b, "    case %d: return ", i);
     Buf bx; memset(&bx, 0, sizeof bx);
     emit_boxed_ret_call(c, m, callb, &bx);
@@ -16453,11 +16495,22 @@ static int user_deconstruct_scope(Compiler *c, int i, int *defcls) {
   ClassInfo *ci = &c->classes[i];
   if (!ci->instantiated || ci->is_native_class || ci->is_data) return -1;
   int mi = comp_deconstruct_method(c, -1, i, defcls);
-  if (mi < 0) return -1;
-  Scope *m = &c->scopes[mi];
-  if (!m->reachable || m->yields || m->nparams != 0 || scope_is_shadowed(c, mi) ||
-      m->is_transplanted_source) return -1;
-  return mi;
+  return mi >= 0 && comp_deconstruct_callable(c, mi) ? mi : -1;
+}
+/* Can a boxed value's #deconstruct call method mi: one whose function the
+   program has (scope_is_emitted: not one that yields), of no parameter. */
+int comp_deconstruct_callable(Compiler *c, int mi) {
+  const Scope *m = &c->scopes[mi];
+  return scope_is_emitted(c, mi) && m->nparams == 0 && !m->is_transplanted_source;
+}
+/* The boxed answer of #deconstruct method mi, defined in class dcls, called
+   on the object boxed in v (and no block, for a `&b` parameter) */
+void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b) {
+  Buf call; memset(&call, 0, sizeof call);
+  buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s)", mc_method(c, &c->scopes[mi]),
+             comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
+  emit_boxed_text_h(c, c->scopes[mi].ret, repr_method_ret_is_handle(&c->scopes[mi]), call.p, b);
+  free(call.p);
 }
 static int obj_deconstruct_any(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
@@ -16478,12 +16531,8 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
        Pt read out of a mixed array) */
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
     if (dmi >= 0) {
-      const char *dcn = c->classes[dcls].c_name;
-      char call[256];
-      snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p)",
-               mc_method(c, &c->scopes[dmi]), c->classes[dcls].is_value_type ? "*" : "", dcn);
       buf_printf(b, "    case %d: return ", i);
-      emit_boxed_text_h(c, c->scopes[dmi].ret, repr_method_ret_is_handle(&c->scopes[dmi]), call, b);
+      emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
       buf_puts(b, ";\n");
       continue;
     }

@@ -1055,6 +1055,12 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    (may be NULL) set where the record proves the method undefined there
    (MLW_RECORD): CRuby's call of it raises NoMethodError. */
 int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef);
+/* The scope the display (inspect when set) of an instance of class cls runs
+   where the plan answers method mi for its to_s (inspect): mi, or for one
+   that takes parameters its `__noarg` sibling (the table's method's for an
+   entry, whose parameters the display has none to pass). *defcls holds
+   mi's defining class on entry, the answer's on return. -1 for none. */
+int cplan_display_method(Compiler *c, int cls, int mi, int inspect, int *defcls);
 /* One arm of the display switch on an object held as a class others
    inherit from (cplan_display_arms): the classes with one group number
    share an arm, the display of method mi (CDA_METHOD), the generated
@@ -1073,6 +1079,16 @@ typedef struct { int cls, mi, def_class, kind, group; } CplanDisplayArm;
    direct display of cls is every object's), else the arm count, with *out
    an array the caller frees. */
 int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out);
+/* The classes a box may hold (comp_poly_candidates) whose implied call
+   `name`, made by node id on operand op (a row of tools/implied_calls.yml),
+   runs there another method than the program-wide one a run-time
+   dispatcher calls for them (the table's): the version the window proves,
+   or the entry over the versions (cplan_implied_target's ML_METHOD,
+   ML_ENTRY). Into out[0..cap), with that method into mis[0..cap); the
+   count. The lowering calls it in an arm of the class ahead of the
+   dispatcher, so a site's own arms are bounded by the classes whose
+   answer there is not the program's one. */
+int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap);
 /* The classes an object held as class cls at operand node site may be: cls
    first, then the classes below it, less those no reached code names
    (unreferenced: no object of theirs exists) and those the site's class

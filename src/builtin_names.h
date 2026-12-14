@@ -1037,6 +1037,7 @@ int is_checked_gvar_name(const char *n);   /* a global whose write CRuby checks 
    calls each), what a Struct's to_a and deconstruct read (its members; CRuby
    calls nothing), so it answers for each, to_a and deconstruct. */
 int synth_stands_for(const char *name, int i, const char **proto);
+int is_noarg_display_name(const char *n);   /* to_s inspect: a def of one with all-optional parameters gets a `__noarg` sibling */
 int is_method_list_call(const char *n);    /* attr attr_reader attr_writer attr_accessor remove_method undef_method: every argument names a method */
 /* The builtin classes whose `allocate` raises TypeError "allocator undefined for K" in CRuby: the predicate, and the i-th name (NULL past the end) for a
    caller that emits one compare each. */

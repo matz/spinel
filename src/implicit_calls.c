@@ -214,12 +214,25 @@ int ic_node_calls_name(Compiler *c, int id, const char *name, int class_side) {
   return n == IC_ANY ? ic_core_callback(name, class_side) : n > 0;
 }
 
+/* A node whose === rows test a pattern it holds: an `in` clause, a pattern of patterns, a `=>` or `in` test */
+static int ic_pattern_host_kind(NodeKind k) {
+  switch (k) {
+  case NK_InNode: case NK_ArrayPatternNode: case NK_FindPatternNode: case NK_HashPatternNode: case NK_AlternationPatternNode:
+  case NK_CapturePatternNode: case NK_MatchPredicateNode: case NK_MatchRequiredNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
 int ic_operand_host(Compiler *c, int op) {
   const NodeTable *nt = c->nt;
   const int *par = op >= 0 ? comp_parent_map(c) : NULL;
   for (int up = par ? par[op] : -1; up >= 0; up = par[up]) {
     NodeKind k = nt_kind(nt, up);
-    if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode || k == NK_WhenNode) return up;
+    if (k == NK_CallNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode || k == NK_WhenNode ||
+        k == NK_EmbeddedStatementsNode || k == NK_EmbeddedVariableNode || ic_pattern_host_kind(k)) return up;
+    /* (`in K if g`: the guard's wrapper of the clause's pattern K) */
+    if (nt_is_cond_kind(k) && par[up] >= 0 && nt_kind(nt, par[up]) == NK_InNode && nt_unguarded_pattern(nt, up) == op) continue;
     if (k != NK_ArgumentsNode && k != NK_ParenthesesNode && k != NK_StatementsNode && k != NK_KeywordHashNode && k != NK_AssocNode) break;
   }
   return op;

@@ -44964,14 +44964,26 @@ static void noarg_alias_names(const NodeTable *nt, int s, const char **nw, const
     }
   }
 }
+/* The key of the link from a def to the `__noarg` sibling made for its display under name dn: a node int, 1 + the
+   sibling's DefNode, on the def (and on the alias statement that displays it under dn) */
+static void noarg_link_key(const char *dn, char *key, size_t n) {
+  int w = snprintf(key, n, "noarg %s", dn);
+  assert(w >= 0 && (size_t)w < n);   /* (dn is a display name, is_noarg_display_name) */
+}
+/* The name of the `__noarg` sibling made for the display under name dn */
+static void noarg_sibling_name(const char *dn, char *sn, size_t n) {
+  int w = snprintf(sn, n, "__noarg %s", dn);
+  assert(w >= 0 && (size_t)w < n);
+}
 /* Is the statement d a `def inspect(..)` / `def to_s(..)` that takes no
    argument it must be given, and has parameters to default? An
    `alias to_s m` (or `alias_method :to_s, :m`) of such a `def m(..)` earlier
    in the same body is one too: the display calls the aliased method by its
-   new name. Answers "to_s" or "inspect", or NULL. */
-static const char *noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d) {
+   new name. Answers "to_s" or "inspect", or NULL; *src, when given, the
+   def the display runs (the aliased one for an alias). */
+static const char *noarg_display_def(const NodeTable *nt, const LowerCtx *lc, int d, int *src) {
   const char *dn = NULL;
-  int pn = -1, at = lower_stmt_at(nt, lc, d), bn = 0;
+  int pn = -1, at = lower_stmt_at(nt, lc, d), bn = 0, sd = d;
   const int *bb = nt_arr(nt, lc->body, "body", &bn);
   if (nt_kind(nt, d) == NK_DefNode) {
     if (nt_ref(nt, d, "receiver") >= 0) return NULL;
@@ -44988,23 +45000,58 @@ static const char *noarg_display_def(const NodeTable *nt, const LowerCtx *lc, in
           nt_str(nt, bb[k], "name") && sp_streq(nt_str(nt, bb[k], "name"), od)) {
         pn = nt_ref(nt, bb[k], "parameters");
         if (pn < 0) return NULL;
+        sd = bb[k];
       }
   }
-  if (!(dn && (sp_streq(dn, "inspect") || sp_streq(dn, "to_s")) && pn >= 0 && def_params_all_optional(nt, pn))) return NULL;
-  /* the sibling already follows it: this def has been through */
-  if (at + 1 < bn && nt_kind(nt, bb[at + 1]) == NK_DefNode && nt_ref(nt, bb[at + 1], "receiver") < 0) {
-    const char *sn = nt_str(nt, bb[at + 1], "name");
-    if (sn && !strncmp(sn, "__noarg ", 8) && sp_streq(sn + 8, dn)) return NULL;
-  }
+  if (!(is_noarg_display_name(dn) && pn >= 0 && def_params_all_optional(nt, pn))) return NULL;
+  /* the statement links its sibling already: it has been through */
+  char key[32];
+  noarg_link_key(dn, key, sizeof key);
+  if (nt_int(nt, d, key, 0)) return NULL;
+  if (src) *src = sd;
   return sp_streq(dn, "to_s") ? "to_s" : "inspect";
 }
+/* See analyze_internal.h. */
+int noarg_display_wrapper(Compiler *c, int cls, int mi, const char *name, int *dc) {
+  const NodeTable *nt = c->nt;
+  int d = mi >= 0 && is_noarg_display_name(name) ? c->scopes[mi].def_node : -1;
+  char key[32];
+  if (d < 0) return -1;
+  noarg_link_key(name, key, sizeof key);
+  int sib = (int)nt_int(nt, d, key, 0) - 1;
+  const char *sn = sib >= 0 ? nt_str(nt, sib, "name") : NULL;
+  if (!sn) return -1;
+  /* (cls's own version of it: a module's def runs as the copy the class that mixes it in has) */
+  int w = cls >= 0 ? comp_method_version(c, cls, sn, 0, sib, dc) : -1;
+  if (w < 0 && (w = elab_def_scope_of(c, sib)) > 0 && dc) *dc = c->scopes[w].class_id;
+  return w > 0 ? w : -1;
+}
+/* See analyze_internal.h. */
+void noarg_link_singleton_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  mtab_enter(c);   /* (construction: the link names the sibling the class's table holds) */
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    int cls = s->class_id, def = s->def_node;
+    const char *dn = def >= 0 && nt_kind(nt, def) == NK_DefNode ? nt_str(nt, def, "name") : NULL;
+    if (!is_noarg_display_name(dn) || s->is_cmethod || s->nparams == 0 || cls < 0 || !c->classes[cls].is_singleton_of ||
+        c->classes[cls].parent < 0) continue;
+    char key[32], sn[32];
+    noarg_link_key(dn, key, sizeof key);
+    if (nt_int(nt, def, key, 0)) continue;
+    noarg_sibling_name(dn, sn, sizeof sn);
+    int w = comp_method_in_chain(c, c->classes[cls].parent, sn, NULL);
+    if (w >= 0 && c->scopes[w].def_node >= 0) nt_node_set_int(nt, def, key, c->scopes[w].def_node + 1);
+  }
+  mtab_leave(c);
+}
 int desugar_noarg_display_wrappers_left(Compiler *c, LowerCtx *lc, int id) {
-  return noarg_display_def(c->nt, lc, id) != NULL;
+  return noarg_display_def(c->nt, lc, id, NULL) != NULL;
 }
 int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int d = id;
-  const char *dn = noarg_display_def(nt, lc, d);
+  int d = id, src = -1;
+  const char *dn = noarg_display_def(nt, lc, d, &src);
   if (!dn) return 0;
   int to_s = sp_streq(dn, "to_s");
   long long line = nt_int(nt, d, "node_line", 0), file = nt_int(nt, d, "node_file", 0);
@@ -45017,7 +45064,9 @@ int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(nt, call, "arguments", -1);
   nt_node_set_ref(nt, call, "block", -1);
   nt_node_set_arr(nt, st, "body", &call, 1);
-  nt_node_set_str(nt, def, "name", to_s ? "__noarg to_s" : "__noarg inspect");
+  char sn[32];
+  noarg_sibling_name(dn, sn, sizeof sn);
+  nt_node_set_str(nt, def, "name", sn);
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", -1);
   nt_node_set_ref(nt, def, "body", st);
@@ -45026,7 +45075,12 @@ int desugar_noarg_display_wrappers_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_int(nt, ln[j], "node_line", line);
     nt_node_set_int(nt, ln[j], "node_file", file);
   }
-  /* the sibling follows the def */
+  /* the def the display runs and the statement that makes it link the sibling (noarg_display_wrapper), which follows
+     the statement */
+  char key[32];
+  noarg_link_key(dn, key, sizeof key);
+  nt_node_set_int(nt, src, key, def + 1);
+  nt_node_set_int(nt, d, key, def + 1);
   int at = lower_stmt_at(nt, lc, id), bn = 0;
   const int *bb = nt_arr(nt, lc->body, "body", &bn);
   int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
@@ -46839,6 +46893,7 @@ static void an_phase_class_structure(Compiler *c) {
   register_builtin_bare_new(c);
   AN_STEP_V("register_prepends", register_prepends(c));
   refuse_cond_core_mixins(c);   /* ...once the classes' chains are known */
+  noarg_link_singleton_defs(c);   /* def o.to_s(a = 1) -> its class's `__noarg to_s` */
   /* (the classes, their attrs and mixins are registered: a read of an ivar
      nothing sets becomes the nil it always answers) */
   AN_STEP_V("rewrite_never_set_ivar_reads", rewrite_never_set_ivar_reads(c));

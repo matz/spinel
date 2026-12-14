@@ -60,7 +60,7 @@
 #define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
-typedef struct { int cls; const char *name; int el; } CFEntry;
+typedef struct { int cls; unsigned hash; const char *name; int el; } CFEntry;
 typedef struct {
   const char *name;
   int *mi; int n;
@@ -1084,7 +1084,10 @@ static int cf_lv_in(CF *f, int si, const char *nm) {
   return f->lv_el[si][idx];
 }
 
-static unsigned cf_ent_hash(int cls, const char *name) { return sp_strhash(name) * 31u + (unsigned)(cls + 1000); }
+static unsigned cf_ent_hash(int cls, const char *name) {
+  unsigned h = sp_strhash(name) * 0x9E3779B1u ^ ((unsigned)cls * 0x85EBCA6Bu);
+  return h ^ (h >> 16);
+}
 /* the element of the (key, name) slot: an ivar by class family, a class's
    own ivar (key -(k+2)), the main object's (-1), a class variable (-2), a
    global (-3), a constant (-4) */
@@ -1093,31 +1096,38 @@ static int cf_entry(CF *f, int cls, const char *name) {
   if (f->ent_n * 2 >= f->ent_cap) {
     int ncap = f->ent_cap ? f->ent_cap * 2 : 256;
     CFEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
+    unsigned nmask = (unsigned)(ncap - 1);
     for (int k = 0; k < f->ent_cap; k++) {
       if (!f->ent[k].name) continue;
-      unsigned j = cf_ent_hash(f->ent[k].cls, f->ent[k].name) & (unsigned)(ncap - 1);
-      while (nv[j].name) j = (j + 1) & (unsigned)(ncap - 1);
+      unsigned j = f->ent[k].hash & nmask;
+      while (nv[j].name) j = (j + 1) & nmask;
       nv[j] = f->ent[k];
     }
     free(f->ent); f->ent = nv; f->ent_cap = ncap;
   }
-  unsigned j = cf_ent_hash(cls, name) & (unsigned)(f->ent_cap - 1);
+  unsigned h = cf_ent_hash(cls, name);
+  unsigned mask = (unsigned)(f->ent_cap - 1);
+  unsigned j = h & mask;
   while (f->ent[j].name) {
-    if (f->ent[j].cls == cls && sp_streq(f->ent[j].name, name)) return f->ent[j].el;
-    j = (j + 1) & (unsigned)(f->ent_cap - 1);
+    if (f->ent[j].hash == h && f->ent[j].cls == cls &&
+        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return f->ent[j].el;
+    j = (j + 1) & mask;
   }
   char *own = sp_xstrdup(name);
-  f->ent[j].cls = cls; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
+  f->ent[j].cls = cls; f->ent[j].hash = h; f->ent[j].name = own; f->ent[j].el = cf_new_el(f);
   f->ent_n++;
   return f->ent[j].el;
 }
 /* is there a (key, name) slot already? */
 static int cf_entry_has(CF *f, int cls, const char *name) {
   if (!name || !f->ent_cap) return 0;
-  unsigned j = cf_ent_hash(cls, name) & (unsigned)(f->ent_cap - 1);
+  unsigned h = cf_ent_hash(cls, name);
+  unsigned mask = (unsigned)(f->ent_cap - 1);
+  unsigned j = h & mask;
   while (f->ent[j].name) {
-    if (f->ent[j].cls == cls && sp_streq(f->ent[j].name, name)) return 1;
-    j = (j + 1) & (unsigned)(f->ent_cap - 1);
+    if (f->ent[j].hash == h && f->ent[j].cls == cls &&
+        (f->ent[j].name == name || sp_streq(f->ent[j].name, name))) return 1;
+    j = (j + 1) & mask;
   }
   return 0;
 }
@@ -6989,8 +6999,8 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   f.pool[CF_ALL].all = 1;
   for (int i = 0; i < 2; i++) { cf_words_own(&f.pool[i]); f.pool_hash[i] = cf_set_hash(&f.pool[i]); }
   f.npool = 2;
-  /* the elements: the nodes first */
-  f.cel = nt->count + 1024;
+  /* the elements: the nodes first, sized for scope/class slots to avoid early reallocs */
+  f.cel = nt->count + c->nscopes * (2 + CF_YARGS) + c->nclasses * 2 + 4096;
   f.uf = sp_xmalloc(sizeof *f.uf * (size_t)f.cel);
   f.set = sp_xmalloc(sizeof *f.set * (size_t)f.cel);
   for (int i = 0; i < nt->count; i++) { f.uf[i] = i; f.set[i] = CF_EMPTY; }
@@ -7289,14 +7299,40 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
      that lets them in follows, and the two alternate until a round of each
      changes nothing. */
   f.phase = 0;
+#ifndef SP_EMIT_TRACE
+  int *dyn_nodes = NULL, ndyn = 0, cdyn = 0;
+#endif
   for (int round = 0; round < CF_ROUNDS; round++) {
     f.changed = 0; f.pending = 0;
     f.round = round;
-    for (int v = nt->count - 1; v >= 0; v--) if (!f.dead[cf_scope_of(&f, v)]) cf_node(&f, v);
-    /* a method's value: its body's tail */
-    for (int mi = 1; mi < c->nscopes; mi++) {
-      Scope *s = &c->scopes[mi];
-      if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+#ifndef SP_EMIT_TRACE
+    if (f.directed && round > 0) {
+      for (int i = 0; i < ndyn; i++) cf_node(&f, dyn_nodes[i]);
+    }
+    else if (f.directed) {
+      for (int v = nt->count - 1; v >= 0; v--) {
+        if (f.dead[cf_scope_of(&f, v)]) continue;
+        NodeKind vk = nt_kind(nt, v);
+        if (vk == NK_CallNode || vk == NK_CallOrWriteNode || vk == NK_CallAndWriteNode ||
+            vk == NK_IndexOrWriteNode || vk == NK_IndexAndWriteNode || vk == NK_IndexOperatorWriteNode ||
+            vk == NK_LocalVariableOperatorWriteNode || vk == NK_InstanceVariableOperatorWriteNode ||
+            vk == NK_MultiWriteNode || vk == NK_SuperNode || vk == NK_ForwardingSuperNode ||
+            (vk == NK_SelfNode && (cf_in_exec_block(&f, v) || nt_int(nt, v, "ie_rself", 0))))
+          cf_push_int(&dyn_nodes, &ndyn, &cdyn, v);
+        cf_node(&f, v);
+      }
+    }
+    else
+#endif
+    {
+      for (int v = nt->count - 1; v >= 0; v--) if (!f.dead[cf_scope_of(&f, v)]) cf_node(&f, v);
+    }
+    /* a method's value: its body's tail (static directed edge, once on round 0) */
+    if (!f.directed || round == 0) {
+      for (int mi = 1; mi < c->nscopes; mi++) {
+        Scope *s = &c->scopes[mi];
+        if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+      }
     }
     if (f.nproto_pend && cf_proto_wake(&f)) f.changed = 1;
     if (f.ndsend_pend && cf_dsend_wake(&f)) f.changed = 1;
@@ -7304,6 +7340,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     if (f.phase == 1 || f.pending == 0) break;
     f.phase = 1;
   }
+#ifndef SP_EMIT_TRACE
+  free(dyn_nodes);
+#endif
   {
     /* the node facts */
     free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool);

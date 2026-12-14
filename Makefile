@@ -826,12 +826,12 @@ build/sp_cold.o: lib/sp_cold.c $(RT_HDRS)
 
 SP_RT_LIB = lib/libspinel_rt.a
 
-# spinel_rt.h precompiled for the flags of spinel's default and --debug
-# builds (main.c pch_command). A build with other flags, or where this
-# fails, compiles the header as text.
+# spinel_rt.h precompiled for the flags of spinel's default build (main.c
+# pch_command). A build with other flags (--debug among them), or where
+# this fails, compiles the header as text.
 lib/pch/.written: $(SPINEL) $(SP_RT_LIB) $(RT_HDRS)
 	@rm -rf lib/pch
-	@$(SPINEL) --write-pch -e '' && $(SPINEL) --write-pch --debug -e '' && touch $@ || rm -rf lib/pch
+	@$(SPINEL) --write-pch -e '' && touch $@ || rm -rf lib/pch
 
 RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_dsend
 
@@ -4470,9 +4470,10 @@ install: all bin/spin
 	@# other user (errno 13 on the .o). Everything here is read by whoever
 	@# compiles, as the install -m 644 above already says for the runtime.
 	chmod -R a+rX $(SPNLDIR)/packages $(SPNLDIR)/builtins
-	@# spinel_rt.h precompiled again for the installed paths (lib/pch/.written)
+	@# no precompiled header in an installation (it would take 30 to 150 MB
+	@# there): an installed spinel compiles spinel_rt.h as text. One that an
+	@# earlier install left goes.
 	@rm -rf $(SPNLDIR)/lib/pch
-	@$(SPNLDIR)/spinel --write-pch -e '' && $(SPNLDIR)/spinel --write-pch --debug -e '' || rm -rf $(SPNLDIR)/lib/pch
 	install -d $(PREFIX)/bin
 	ln -sf $(SPNLDIR)/spinel $(PREFIX)/bin/spinel
 	ln -sf $(SPNLDIR)/spin   $(PREFIX)/bin/spin

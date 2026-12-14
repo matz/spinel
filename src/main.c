@@ -884,8 +884,8 @@ static int incremental_write_dir(const char *cmd, size_t src_at, size_t src_end,
 
 /* The precompiled runtime header. Parsing spinel_rt.h is most of what cc
    does for a small program (hello world: 75 of clang's 150 ms), so `make`
-   and `make install` precompile it (--write-pch) for the flags a build
-   passes in front of the source, into <lib>/pch/<hash of those flags>/,
+   precompiles it (--write-pch) for the flags a default build passes in
+   front of the source (not for --debug, and not in an installation), into <lib>/pch/<hash of those flags>/,
    with the flags themselves beside it in `flags`. The generated C opens
    with at most one of the defines below before `#include "spinel_rt.h"`
    (codegen.c), and each is a header of its own. */

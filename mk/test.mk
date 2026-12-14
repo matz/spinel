@@ -1,11 +1,12 @@
 # ---- Test ----
 
 TESTS := $(wildcard test/*.rb)
-# Build-incompatible: regexp_unicode_casefold and regexp_unicode_ctype pin
-# what the Unicode case and type tables answer, and either RE_NO_UNICODE_*
-# switch is the ASCII build that leaves both out.
+# Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
+# string_succ_non_ascii_alnum pin what the Unicode case and type tables
+# answer, and either RE_NO_UNICODE_* switch is the ASCII build that leaves
+# both out.
 ifneq (,$(findstring RE_NO_UNICODE_,$(RE_CASE_FLAGS)))
-TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb,$(TESTS))
+TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where

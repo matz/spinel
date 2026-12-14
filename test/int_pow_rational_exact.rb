@@ -1,3 +1,4 @@
+# spinel: int64
 # Integer ** Rational: an exponent with denominator 1 gives the exact
 # Rational, any other a Float, and a negative base's fractional power a Complex.
 p 2 ** Rational(2), (2 ** Rational(2)).class

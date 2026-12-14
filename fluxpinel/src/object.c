@@ -227,6 +227,15 @@ static const char *fx_name_dup(const char *s) {
   return m + 1;
 }
 
+static FxEntry *fx_entry_new(FxClass *mod, FxClass *holder) {
+  FxEntry *e = calloc(1, sizeof *e);
+  e->mod = mod;
+  e->holder = holder;
+  e->origin = e;
+  e->born = fx_methods_gen;
+  return e;
+}
+
 static FxClass *fx_class_alloc(sp_int cls_id, const char *name, int is_module,
                                    FxClass *super, FxClass *lexical) {
   FxClass *c = calloc(1, sizeof *c);
@@ -236,7 +245,152 @@ static FxClass *fx_class_alloc(sp_int cls_id, const char *name, int is_module,
   c->is_module = is_module;
   c->super = super;
   c->lexical = lexical;
+  c->chain = fx_entry_new(c, c);
   return c;
+}
+
+/* The entry after e in the ancestors: the next one of its holder, then the
+   first one of the superclass of the holder. */
+static FxEntry *fx_entry_up(const FxEntry *e) {
+  if (e->next) return e->next;
+  return e->holder->super ? e->holder->super->chain : NULL;
+}
+
+/* Whether e is a copy: an entry of a module in the list of a class that
+   has it, or the origin of a class. The first entry of a class or of a
+   module is the class or the module itself. */
+static int fx_entry_copy(const FxEntry *e) {
+  return e != e->mod->chain;
+}
+
+static void fx_entry_use(FxClass *m, FxEntry *e) {
+  if (m->nuses == m->uses_cap) {
+    m->uses_cap = m->uses_cap ? m->uses_cap * 2 : 4;
+    m->uses = realloc(m->uses, sizeof *m->uses * (size_t)m->uses_cap);
+  }
+  m->uses[m->nuses++] = e;
+}
+
+/* Whether the entries of the module have the class or module of klass with
+   its methods: the include or the prepend would make a cycle. */
+static int fx_entry_cyclic(const FxEntry *klass, const FxClass *module) {
+  for (const FxEntry *x = module->chain; x; x = x->next)
+    if (x->mod == klass->mod && !x->bare) return 1;
+  return 0;
+}
+
+/* The entries of the module go into the list of klass, after the entry c:
+   a copy of each one, in their order. klass is a class or a module, or a
+   copy of a module in another list (an include into the module after the
+   list took it). The rule is that of CRuby (do_include_modules_at of
+   class.c), so the order of the ancestors is the same:
+
+   - With search_super (an include), a module that is in the ancestors of
+     klass already has no second copy. When its copy is in the list of
+     klass and after c, the next copy goes after it, which keeps the
+     order of the module.
+   - Without (a prepend), the check is on the entries before the origin
+     of klass alone: a module that klass includes can be prepended too.
+
+   Answers -1 for a cycle, when check_cyclic asks. */
+static int fx_entries_add(FxEntry *klass, FxEntry *c, FxClass *module, int search_super, int check_cyclic) {
+  FxEntry *klass_origin = klass->origin;
+  if (check_cyclic && fx_entry_cyclic(klass, module)) return -1;
+  /* the bare copies whose origin is not copied yet, each with the entry of
+     the module that is its origin */
+  int nbare = 0, nheads = 0;
+  for (const FxEntry *x = module->chain; x; x = x->next) nbare += x->bare;
+  FxEntry *heads[nbare + 1];
+  const FxEntry *origins[nbare + 1];
+  for (const FxEntry *x = module->chain; x; x = x->next) {
+    int c_seen = klass == c, superclass_seen = 0, skip = 0;
+    if (klass_origin != c || search_super) {
+      for (FxEntry *p = fx_entry_up(klass); p; p = fx_entry_up(p)) {
+        if (klass_origin == p && !search_super) break;
+        if (c == p) c_seen = 1;
+        if (fx_entry_copy(p)) {
+          if (p->mod == x->mod && p->bare == x->bare) {
+            if (!superclass_seen && c_seen) c = p;   /* the next copy goes after this one */
+            skip = 1;
+            break;
+          }
+        } else if (!p->mod->is_module) {
+          superclass_seen = 1;
+        }
+      }
+    }
+    if (skip) continue;
+    FxEntry *n = fx_entry_new(x->mod, c->holder);
+    n->bare = x->bare;
+    n->next = c->next;
+    c->next = n;
+    c = n;
+    if (x != x->origin) {
+      heads[nheads] = n;
+      origins[nheads++] = x->origin;
+    } else if (nheads && origins[nheads - 1] == x) {
+      heads[--nheads]->origin = n;
+      n->is_origin = 1;
+    }
+    fx_entry_use(x->mod, n);
+  }
+  return 1;
+}
+
+/* k includes the module m. A module k is in the lists of the classes that
+   have it: each of its entries there takes m too, unless m is in the
+   ancestors after that entry already. The newest entry is first, as in
+   CRuby: an entry in the list of a superclass takes m before the one of a
+   subclass looks for m after itself. */
+static void fx_include_module(FxClass *k, FxClass *m) {
+  if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic include detected");
+  fx_methods_gen++;   /* the new entries are after each lookup so far */
+  fx_entries_add(k->chain, k->chain->origin, m, 1, 0);
+  for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
+    FxEntry *u = k->uses[i];
+    int have = 0;
+    for (const FxEntry *w = u; w; w = fx_entry_up(w)) have |= fx_entry_copy(w) && w->mod == m;
+    if (!have) fx_entries_add(u, u->origin, m, 1, 1);
+  }
+}
+
+/* The class or module k gets an entry for its methods after its first
+   entry, which becomes bare: the modules that k prepends go between the
+   two. Answers 1 when k had none. */
+static int fx_entry_ensure_origin(FxClass *k) {
+  FxEntry *head = k->chain;
+  if (head->origin != head) return 0;
+  FxEntry *o = fx_entry_new(k, k);
+  o->is_origin = 1;
+  o->next = head->next;
+  head->next = o;
+  head->origin = o;
+  head->bare = 1;
+  return 1;
+}
+
+/* k prepends the module m. Each entry of a module k in another list takes
+   m too, before the methods of k there: an entry from before the first
+   prepend gets an origin of its own first. */
+static void fx_prepend_module(FxClass *k, FxClass *m) {
+  if (fx_entry_cyclic(k->chain, m)) sp_raise_cls("ArgumentError", "cyclic prepend detected");
+  fx_methods_gen++;   /* the new entries are after each lookup so far */
+  int had_no_origin = fx_entry_ensure_origin(k);
+  fx_entries_add(k->chain, k->chain, m, 0, 0);
+  for (int i = (k->is_module ? k->nuses : 0) - 1; i >= 0; i--) {
+    FxEntry *u = k->uses[i];
+    if (u->is_origin) continue;
+    if (had_no_origin && !u->bare) {
+      FxEntry *o = fx_entry_new(k, u->holder);
+      o->is_origin = 1;
+      o->next = u->next;
+      u->next = o;
+      u->origin = o;
+      u->bare = 1;
+      fx_entry_use(k, o);
+    }
+    fx_entries_add(u, u, m, 0, 1);
+  }
 }
 
 /* The builtin hierarchy that Fluxpinel knows: superclass and mixins. A builtin
@@ -375,8 +529,7 @@ static FxClass *fx_builtin(const char *name) {
        modules) */
     const char *wait = strncmp(name, "IO::", 4) ? NULL : strstr(name, "Wait");
     sp_RbVal mod;
-    if (wait && fx_const_scoped(fx_builtin("IO"), sp_sym_intern(wait), &mod))
-      fx_push_class(&c->includes, &c->nincludes, &c->includes_cap, fx_class_value(mod));
+    if (wait && fx_const_scoped(fx_builtin("IO"), sp_sym_intern(wait), &mod)) fx_include_module(c, fx_class_value(mod));
     return c;
   }
   /* a module that spinel's codegen answers by name (process.c, marshal.c),
@@ -415,7 +568,7 @@ static FxClass *fx_builtin(const char *name) {
   FxClass *c = fx_class_alloc(id, fx_builtin_class_names[-100 - id], is_module, NULL, NULL);
   fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
   if (super) c->super = fx_builtin(super);
-  if (mixin) fx_push_class(&c->includes, &c->nincludes, &c->includes_cap, fx_builtin(mixin));
+  if (mixin) fx_include_module(c, fx_builtin(mixin));
   return c;
 }
 
@@ -835,31 +988,14 @@ static FX_ANC_FN sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask
   return sp_box_poly_array(a);
 }
 
-/* m and its mixins, into the ancestors out: the modules that m prepends
-   (the last prepended first), m, then the modules that m includes (the
-   last included first), each with its own mixins. A module that is there
-   already, or among the ancestors of the superclass (above, na of them),
-   is not added. */
-static void fx_ancestors_add(const FxClass *m, const FxClass **out, int *n, int cap, int depth,
-                             const FxClass *const *above, int na) {
-  for (int i = 0; i < *n; i++) if (out[i] == m) return;
-  for (int i = 0; i < na; i++) if (above[i] == m) return;
-  if (depth > 64) return;
-  for (int i = m->nprepends - 1; i >= 0; i--) fx_ancestors_add(m->prepends[i], out, n, cap, depth + 1, above, na);
-  for (int i = 0; i < *n; i++) if (out[i] == m) return;
-  if (*n < cap) out[(*n)++] = m;
-  for (int i = m->nincludes - 1; i >= 0; i--) fx_ancestors_add(m->includes[i], out, n, cap, depth + 1, above, na);
-}
-
-/* The ancestors of c, in method lookup order: c with its mixins, then the
-   ancestors of the superclass. A module that the superclass has already
-   comes at its place there, as CRuby skips it at the include. Answers the
-   count. */
+/* The ancestors of c, in method lookup order: the entries of c, then
+   those of its superclass. An include and a prepend put the entries in
+   their order (fx_entries_add). A bare entry is not an ancestor. Answers
+   the count. */
 static FX_ANC_FN int fx_ancestors(const FxClass *c, const FxClass **out, int cap) {
-  const FxClass *above[128];
-  int na = c->super ? fx_ancestors(c->super, above, 128) : 0, n = 0;
-  fx_ancestors_add(c, out, &n, cap, 0, above, na);
-  for (int i = 0; i < na && n < cap; i++) out[n++] = above[i];
+  int n = 0;
+  for (const FxEntry *e = c->chain; e && n < cap; e = fx_entry_up(e))
+    if (e->origin == e) out[n++] = e->mod;
   return n;
 }
 
@@ -915,13 +1051,14 @@ static int fx_builtin_module_has(const FxClass *k, sp_sym name) {
   return k->is_module && k->cls_id < 0 && strcmp(k->name, "Kernel") && fx_rs_instance(k->name, sp_sym_to_s(name));
 }
 
+/* The walk of the entries themselves: a lookup has no limit on the count
+   of the ancestors. */
 static SP_NOINLINE FxMethod *fx_find_method_slow(const FxClass *c, sp_sym name) {
-  const FxClass *anc[128];
-  int n = fx_ancestors(c, anc, 128);
-  for (int i = 0; i < n; i++) {
-    FxMethod *m = fx_table_get(&anc[i]->methods, name);
+  for (const FxEntry *e = c->chain; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    FxMethod *m = fx_table_get(&e->mod->methods, name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
-    if (fx_builtin_module_has(anc[i], name)) return NULL;
+    if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -961,21 +1098,53 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
   return NULL;
 }
 
-/* The method that super calls from m, for a receiver of class c. From a
-   method of a refinement, super starts at the refined class itself. */
-static FX_ANC_FN FxMethod *fx_find_super(const FxClass *c, const FxMethod *m) {
-  const FxClass *anc[128];
+/* The method that super calls from m, for a receiver of class c. The
+   search goes on after the entry of the method in the ancestors:
+
+   - at is that entry, when a super found m there.
+   - A call found m at the first entry of its owner. An include or a
+     prepend since then can have put a newer entry of the owner before
+     it, so an entry that is newer than the call (gen) does not count.
+   - An alias is in the table of a class or a module with the owner of its
+     first method. The alias was made with the ancestors of that class,
+     so the entry of the owner is after the first entry of the class: a
+     module that the class prepends, the class itself, or a later one.
+     With an at of another class than the owner, the search starts at
+     that first entry.
+
+   A module that is in the ancestors two times thus has its method called
+   two times, each time with the next entries after it. From a method of a
+   refinement, super starts at the refined class itself. *found is the
+   entry of the answer. */
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                   const FxEntry **found) {
   const FxClass *from = m->owner->refined ? m->owner->refined : m->owner;
-  int n = fx_ancestors(c, anc, 128), i = 0;
-  while (i < n && anc[i] != from) i++;
-  if (!m->owner->refined) i++;
+  const FxEntry *e = at ? at : c->chain;
+  if (at && at->mod != from && at->is_origin) {
+    /* the entry before the prepended modules, whose origin is at */
+    for (const FxEntry *h = c->chain; h; h = fx_entry_up(h))
+      if (h->origin == at && h != at) { e = h; break; }
+  }
+  while (e && (e->mod != from || e->born > gen)) e = fx_entry_up(e);
+  /* an owner that is not after the entry of the alias: the first entry of
+     the owner, as for a call */
+  if (!e && at && at->mod != from)
+    for (e = c->chain; e && (e->mod != from || e->born > gen);) e = fx_entry_up(e);
+  if (!e) return NULL;
+  /* the methods of a class that prepends a module are at its origin */
+  e = e->origin;
+  if (!m->owner->refined) e = fx_entry_up(e);
   /* under the name the method was written with: an alias and a copy of
      define_method go on to the original name, as in CRuby */
   sp_sym name = m->orig ? m->orig : m->name;
-  for (; i < n; i++) {
-    FxMethod *s = fx_table_get(&anc[i]->methods, name);
-    if (s) return s->kind == FX_M_UNDEF ? NULL : s;
-    if (fx_builtin_module_has(anc[i], name)) return NULL;
+  for (; e; e = fx_entry_up(e)) {
+    if (e->bare) continue;
+    FxMethod *s = fx_table_get(&e->mod->methods, name);
+    if (s) {
+      *found = e;
+      return s->kind == FX_M_UNDEF ? NULL : s;
+    }
+    if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -2612,8 +2781,13 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     const FxClass *k = fx_singleton_of(r, 0);
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    for (int e = -1; k && e < (all ? k->nincludes : 0); e++) {
-      const FxMethodTable *t = e < 0 ? &k->methods : &k->includes[e]->methods;
+    /* the methods of the singleton class, then those of the modules that
+       the object extends: the entries of the singleton class. Without
+       all, the entry with the methods of the singleton class alone, which
+       is after the modules that the class prepends. */
+    for (const FxEntry *e = !k ? NULL : all ? k->chain : k->chain->origin; e; e = all ? e->next : NULL) {
+      if (e->bare) continue;
+      const FxMethodTable *t = &e->mod->methods;
       for (int i = 0; i < t->n; i++) {
         if (t->items[i]->vis != FX_VIS_PUBLIC || t->items[i]->kind == FX_M_UNDEF) continue;
         sp_RbVal s = sp_box_sym(t->items[i]->name);
@@ -2638,11 +2812,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
-      const FxClass *anc[128];
-      int na = fx_ancestors(k, anc, 128), have = 0;
-      for (int j = 0; j < na; j++) have |= anc[j] == m;
-      if (!have) fx_push_class(&k->includes, &k->nincludes, &k->includes_cap, m);
-      fx_methods_gen++;
+      fx_include_module(k, m);
       FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
     }
@@ -2911,13 +3081,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       SP_GC_ROOT_RBVAL(r);
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
-      /* a module among the ancestors already stays where it is */
-      const FxClass *anc[128];
-      int na = name[0] == 'i' ? fx_ancestors(k, anc, 128) : 0, have = 0;
-      for (int j = 0; j < na; j++) have |= anc[j] == m;
-      if (name[0] == 'i') {
-        if (!have) fx_push_class(&k->includes, &k->nincludes, &k->includes_cap, m);
-      } else if (name[0] == 'p') fx_push_class(&k->prepends, &k->nprepends, &k->prepends_cap, m);
+      /* a module among the ancestors already stays where it is
+         (fx_entries_add) */
+      if (name[0] == 'i') fx_include_module(k, m);
+      else if (name[0] == 'p') fx_prepend_module(k, m);
       else fx_push_class(&k->extends, &k->nextends, &k->extends_cap, m);
       /* a module in a builtin class reopens it, as a def does */
       if (name[0] != 'e' && k->cls_id < 0 && k != L.object) fx_reopened_builtins++;

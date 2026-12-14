@@ -9243,7 +9243,7 @@ static int g_dedit_inner = -1;
 /* See codegen_call_arms.h. The receiver and the name, where either is no
    plain read, are held in temps (dedit_hold) the call reads after the log
    has answered. */
-int emit_dedit_observer(Compiler *c, int id, Buf *b) {
+int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *)) {
   if (id == g_dedit_inner || nt_kind(c->nt, id) != NK_CallNode || !dedit_on(c) || id >= g_de.nread) return 0;
   /* a bound argument already ran: its temp holds the observer's answer */
   for (int i = g_n_argov - 1; i >= 0; i--)
@@ -9301,7 +9301,7 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b) {
     if (cell >= 0) buf_printf(b, "if (sp_dedit_c[%d] && %s) ", cell, gb.p);
     else buf_printf(b, "if (sp_dedit_n && %s) ", gb.p);
     buf_printf(b, "sp_dedit_public_ask(%s, %s); ", cb.p, nb.p);
-    emit_expr(c, id, b);
+    emit(c, id, b);
     buf_puts(b, "; })");
   }
   else {

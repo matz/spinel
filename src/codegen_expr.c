@@ -2139,7 +2139,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   if (b == g_pre && g_pre) { emit_into_pre_line(c, want_o ? emit_expr_oint : emit_expr, id); return; }
   if (emit_const_class_call_wrap(c, id, b, want_o ? emit_expr_oint : emit_expr)) return;
   /* a respond_to? or its kin where a run-time undef may take the name */
-  if (emit_dedit_observer(c, id, b)) return;
+  if (emit_dedit_observer(c, id, b, want_o ? emit_expr_oint : emit_expr)) return;
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */

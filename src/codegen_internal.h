@@ -3558,6 +3558,7 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b);
    backtrace): label the raising builtin method's, or NULL for the frame the
    code at id runs in; 0 where none is kept (codegen_call_exception.c) */
 int emit_raise_site(Compiler *c, int id, const char *label, Buf *b);
+int emit_source_site(Compiler *c, int id, const char *label, Buf *b);
 void emit_key_not_found_open(Compiler *c, int id, Buf *b);   /* Hash#fetch's KeyError, with its frame */
 void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b);   /* Integer#/, #%, #div, #modulo, #divmod (sp_idiv / sp_imod), with their frame */
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);

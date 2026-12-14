@@ -7495,30 +7495,34 @@ void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b) {
   }
 }
 
-/* A compound literal is not a GC root. Evaluate and root each operand
-   before the next one's setup or value can allocate; only the held values
-   go into the array passed to the builtin. The caller owns the scope. With
-   `tmps`, each operand's temp goes there, and one the nil arm's head ran is
-   read from the head's temp (head_held_read), or boxed from it with no root
-   of its own (head_held_box); without, the temps are first + i. An operand
-   the operand-order rewrite ran into a rooted temp (ran_first_read) is held
-   there: its copy takes no root of its own. */
+/* Keep each operand alive before the next operand's setup can allocate.
+   A caller using contiguous temps needs a copy even for a held read.
+   A caller accepting individual temps can use the owner's slot directly. */
 int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
-                         const char *ctype, const char *root,
-                         void (*emit)(Compiler *, int, Buf *), int *tmps, Buf *b) {
+                         RootArgForm form, int *tmps, Buf *b) {
+  TyKind storage = form == ROOT_ARG_BOXED ? TY_POLY : TY_STRING;
+  void (*emit)(Compiler *, int, Buf *) = form == ROOT_ARG_BOXED ? emit_boxed :
+                                        form == ROOT_ARG_PATH ? emit_path_expr : emit_str_expr;
   int first = g_tmp + 1;
   g_tmp += argc;
   for (int i = 0; i < argc; i++) {
+    int node = argv[i], t = first + i;
     Buf pre = {0}, val = {0};
-    emit_split_pre(c, argv[i], emit, &pre, &val);
+    emit_split_pre(c, node, emit, &pre, &val);
     if (pre.len) buf_puts(b, pre.p);
-    int held = tmps ? head_held_read(c, argv[i], val.p) : -1;
-    if (tmps) tmps[i] = held >= 0 ? held : first + i;
-    if (held < 0 && (ran_first_read(c, argv[i], val.p) >= 0 ||
-                     (tmps && emit == emit_boxed && head_held_box(c, argv[i]))))
-      buf_printf(b, "%s _t%d = %s; ", ctype, first + i, val.p);
-    else if (held < 0)
-      buf_printf(b, "%s _t%d = %s; %s(_t%d); ", ctype, first + i, val.p, root, first + i);
+    const char *owner = view_held_text(node);
+    int same = owner && val.p && sp_streq(owner, val.p);
+    int reuse = tmps && same ? ran_first_temp_of(node) : -1;
+    if (tmps) tmps[i] = reuse >= 0 ? reuse : t;
+    if (reuse < 0) {
+      emit_ctype(c, storage, b);
+      buf_printf(b, " _t%d = %s; ", t, val.p);
+      /* A conversion may allocate even when its input is held. */
+      if (!same && !(owner && form == ROOT_ARG_BOXED && head_held_box(c, node))) {
+        emit_gc_root_tmp(c, storage, t, b);
+        buf_puts(b, " ");
+      }
+    }
     free(pre.p); free(val.p);
   }
   return first;
@@ -7530,7 +7534,7 @@ void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
   int tr = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tr, recv, tr);
   int *ta = sp_xcalloc((size_t)argc + 1, sizeof *ta);
-  emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, ta, b);
+  emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, ta, b);
   buf_printf(b, "%s(_t%d, %d, (sp_RbVal[]){", fn, tr, argc);
   for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", ta[i]);
   if (!argc) buf_puts(b, "sp_box_nil()");

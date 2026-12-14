@@ -8861,7 +8861,7 @@ int emit_op_str_set_n(Compiler *c, const BopCtx *x, Buf *b) {
   }
   int tr = ++g_tmp;
   buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, x->rtext, tr);
-  int first = emit_rooted_arg_list(c, argv, argc, "const char *", "SP_GC_ROOT_STR", emit_str_expr, NULL, b);
+  int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_STRING, NULL, b);
   buf_printf(b, "sp_str_%s_n(_t%d, (const char *[]){", x->name, tr);
   for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", first + a);
   buf_printf(b, "}, %d); })", argc);
@@ -20685,14 +20685,19 @@ static void emit_poly_clamp2(Compiler *c, int recv, int lo, int hi, Buf *b) {
   emit_boxed(c, hi, b); buf_puts(b, "); })");
 }
 
-/* Hold a poly-call operand in a fresh or reused temp and report whether that
-   temp carries a sp_String * handle (as opposed to const char * bytes). */
-static int hold_poly_operand_h(Compiler *c, int node, int *out_h, Buf *b) {
-  int tf = ++g_tmp;
-  Repr ar = repr_of(c, node);
-  int t = hold_operand(c, node, ar.as_ty, 0, tf, 1, " ", b);
-  *out_h = ar.as_ty == TY_STRING && (one_face_is(t, node) || view_held_handle(node));
-  return t;
+/* Slice evaluates both operands before binding either of them. Preserve
+   the owner of a boxed key when it is passed on to the Hash arm. */
+typedef struct { int tmp, handle, rooted; } SliceOperand;
+
+static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
+  int fresh = ++g_tmp;
+  TyKind type = repr_as_ty(c, node);
+  int t = hold_operand(c, node, type, 0, fresh, 1, " ", b);
+  int handle = type == TY_STRING && (one_face_is(t, node) || view_held_handle(node));
+  /* hold_operand roots a fresh boxed slot. A reused slot keeps its
+     original binding's ownership. */
+  int rooted = type == TY_POLY && (t == fresh || view_held(node));
+  return (SliceOperand){ t, handle, rooted };
 }
 
 /* Pre-face boxed receiver arms: reflection, Hash/String/Array slice, Integer
@@ -20822,9 +20827,12 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
            them before the call, and the raise for a receiver with no slice
            names them as NoMethodError#args */
         int vmark = g_n_argov, held = !has_splat && argc <= 2;
-        int tav[2] = {0, 0}, tav_h[2] = {0, 0};
-        for (int i = 0; held && i < argc; i++) tav[i] = hold_poly_operand_h(c, argv[i], &tav_h[i], b);
-        for (int i = 0; held && i < argc; i++) view_bind_temp(argv[i], tav[i]);
+        SliceOperand args[2];
+        for (int i = 0; held && i < argc; i++) args[i] = hold_slice_operand(c, argv[i], b);
+        for (int i = 0; held && i < argc; i++) {
+          int slot = view_bind_temp(argv[i], args[i].tmp);
+          if (args[i].rooted) view_hold(slot);
+        }
         int tkeys = -1;
         if (has_splat) {
           /* A splat contributes all of its elements, so the key list has a length
@@ -20901,9 +20909,9 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           }
           buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg_args(\"slice\", _t%d, %d, (sp_RbVal[]){", tsv, argc);
           for (int i = 0; i < argc; i++) {
-            char tn[24]; snprintf(tn, sizeof tn, "_t%d", tav[i]);
+            char tn[24]; snprintf(tn, sizeof tn, "_t%d", args[i].tmp);
             if (i) buf_puts(b, ", ");
-            emit_boxed_text_h(c, repr_of(c, argv[i]).as_ty, tav_h[i], tn, b);
+            emit_boxed_text_h(c, repr_of(c, argv[i]).as_ty, args[i].handle, tn, b);
           }
           buf_puts(b, "})), sp_box_nil())");
         }

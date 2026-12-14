@@ -153,9 +153,7 @@ static void emit_file_join_args(Compiler *c, const int *argv, int argc, int boxe
   }
   buf_puts(b, "({ ");
   int first = emit_rooted_arg_list(c, argv, argc,
-                                 boxed ? "sp_RbVal" : "const char *",
-                                 boxed ? "SP_GC_ROOT_RBVAL" : "SP_GC_ROOT_STR",
-                                 boxed ? emit_boxed : emit_path_expr, NULL, b);
+                                    boxed ? ROOT_ARG_BOXED : ROOT_ARG_PATH, NULL, b);
   buf_printf(b, "%s((%s[]){", boxed ? "sp_file_join_vals" : "sp_file_join",
              boxed ? "sp_RbVal" : "const char *");
   for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", first + i);
@@ -190,7 +188,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
   }
   if (si < 0 && fi < 0 && !many) return 0;
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, nodes, n, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+  int first = emit_rooted_arg_list(c, nodes, n, ROOT_ARG_BOXED, NULL, b);
   buf_printf(b, "sp_dir_glob_keywords(_t%d", first);
   int slot[3] = { bi, fi, si };
   for (int k = 0; k < 3; k++) {
@@ -206,7 +204,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
    Hold the values in Ruby's order before reversing the slots. */
 static void emit_file_realdirpath2(Compiler *c, const int *argv, Buf *b) {
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, argv, 2, "const char *", "SP_GC_ROOT_STR", emit_path_expr, NULL, b);
+  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_PATH, NULL, b);
   buf_printf(b, "sp_file_realdirpath(sp_file_join((const char *[]){_t%d, _t%d}, 2)); })",
              first + 1, first);
 }
@@ -1015,7 +1013,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
             !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
           buf_puts(b, "({ ");
-          int first = emit_rooted_arg_list(c, argv, 2, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+          int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
           buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
           return 1;
         }
@@ -1755,7 +1753,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       case PROCOP_RLIMIT: {
         refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         buf_puts(b, "({ ");
-        int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+        int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
         if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
         else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
         return 1;

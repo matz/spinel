@@ -407,6 +407,7 @@ static int value_kind_misses(Compiler *c, int node, TyKind ek) {
   int num = ty_is_numeric(ek);
   if (num && (ty_is_int_or_float(t) || (t == TY_BIGINT && ek != TY_INT))) return 0;
   if (ek == TY_STRING && (ty_is_string(t))) return 0;
+  if (ek == TY_STRING && ty_is_object(t) && comp_ary_is_str(c, ty_object_class(t))) return 0;  /* a String subclass instance */
   if (!num && ek != TY_STRING) return 0;
   if (ty_is_object(t)) {
     /* a Comparable includer with <=> has the == the module supplies (the
@@ -2509,7 +2510,11 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     if (cboxed) { buf_printf(b, " sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b); buf_puts(b, ";"); }
     else if (cscalar) { buf_printf(b, " %s _t%d = ", oint_ctype(ty_array_elem(rt)), tv); emit_elem_needle(c, rt, argv[0], b); buf_puts(b, ";"); }
     else { emit_ctype(c, ty_array_elem(rt), b);
-           buf_printf(b, " _t%d = ", tv); emit_expr(c, argv[0], b); buf_puts(b, ";"); }
+           buf_printf(b, " _t%d = ", tv);
+           /* (a String subclass instance, its bytes) */
+           if (rt == TY_STR_ARRAY && ty_is_object(cat) && comp_ary_is_str(c, ty_object_class(cat))) emit_str_expr(c, argv[0], b);
+           else emit_expr(c, argv[0], b);
+           buf_puts(b, ";"); }
     buf_printf(b, " sp_int _t%d = 0;", tc);
     if (cboxed) {
       char idx[24], arr[24];
@@ -3569,7 +3574,8 @@ else {
   int elem_mismatch = 0;
   /* ... except nil, in an array that can hold it */
   int nil_needle = argc == 1 && a0 == TY_NIL && elem_nil_sentinel(c, recv, rt);
-  if (argc == 1 && rt == TY_STR_ARRAY && a0 != TY_STRING && a0 != TY_NIL && a0 != TY_UNKNOWN && a0 != TY_POLY) elem_mismatch = 1;
+  if (argc == 1 && rt == TY_STR_ARRAY && a0 != TY_STRING && a0 != TY_NIL && a0 != TY_UNKNOWN && a0 != TY_POLY &&
+      !(ty_is_object(a0) && comp_ary_is_str(c, ty_object_class(a0)))) elem_mismatch = 1;   /* (a String subclass instance is a String) */
   if (argc == 1 && (ty_is_num_array(rt)) && !nil_needle &&
       a0 != TY_INT && a0 != TY_FLOAT && a0 != TY_UNKNOWN && a0 != TY_POLY) elem_mismatch = 1;
   /* ... except a number of another kind that == can still find: a Rational
@@ -10763,7 +10769,8 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (rt == TY_STRING && is_casecmp_family(name) && argc == 1 &&
       nt_kind(nt, argv[0]) != NK_SplatNode) {
-    if (str_cmp_conv_shape(c, argv[0])) {
+    TyKind ct0 = repr_as_ty(c, argv[0]);
+    if (str_cmp_conv_shape(c, argv[0]) || (ty_is_object(ct0) && comp_ary_is_str(c, ty_object_class(ct0)))) {
       emit_string_casecmp(c, recv, argv[0], is_casecmp_predicate(name), b);
       *out = 1;
       return 1;
@@ -17351,6 +17358,8 @@ int face_arg_misfit(Compiler *c, unsigned kind, int arg) {
   TyKind at = repr_as_ty(c, arg);
   if (ty_is_untyped(at)) return 0;
   if (kind == PF_STRING && (at == TY_STRING || at == TY_INT || at == TY_BIGINT)) return 0;  /* a codepoint concatenates too */
+  /* a String subclass instance is its String */
+  if (kind == PF_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) return 0;
   if (kind == PF_ARRAY && (ty_is_array(at) || at == TY_POLY_ARRAY)) return 0;
   /* an object whose to_ary may answer an Array: the arm converts it */
   if (kind == PF_ARRAY && ty_is_object(at) && !obj_to_ary_misfit(c, at)) return 0;

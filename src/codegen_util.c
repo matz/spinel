@@ -5866,6 +5866,8 @@ int hash_key_misses(Compiler *c, int key, TyKind kt) {
   if (actual == TY_UNKNOWN) actual = store_value_kind(c, key);
   if (kt == TY_POLY || actual == kt || ty_is_untyped(actual)) return 0;
   if (hash_bigint_key(c, key, kt)) return 0;
+  /* a String subclass instance is a String key */
+  if (kt == TY_STRING && ty_is_object(actual) && comp_ary_is_str(c, ty_object_class(actual))) return 0;
   return actual == TY_NIL || actual == TY_BOOL || actual == TY_INT ||
          actual == TY_BIGINT || actual == TY_FLOAT || actual == TY_SYMBOL ||
          actual == TY_STRING || actual == TY_REGEX ||
@@ -6004,7 +6006,9 @@ static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b) {
     return;
   }
   /* Borrow the String's current bytes. The Hash owns any key it keeps. */
-  emit_expr(c, key, b);
+  TyKind at = repr_as_ty(c, key);
+  if (kt == TY_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) emit_str_expr(c, key, b);
+  else emit_expr(c, key, b);
 }
 /* 1 when `kwh` is a keyword list made only of `**` spreads (`m(**a, **b)`).
    Such a list may be empty at run time, and an empty spread passes no

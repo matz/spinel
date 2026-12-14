@@ -7360,6 +7360,8 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
          emitter takes the same shape test, so both agree. */
       if (ty_is_object(at0) && class_has_to_str_shape(c, id, argv[0], ty_object_class(at0)))
         { *out = TY_POLY; return 1; }
+      /* a String subclass instance is compared as the String it is */
+      if (ty_is_object(at0) && comp_ary_is_str(c, ty_object_class(at0))) { *out = TY_POLY; return 1; }
       { *out = TY_NIL; return 1; }
     }
     if (sp_streq(name, "unpack1") && (argc == 1 || argc == 2)) { *out = an_unpack1_lit_type(nt, argv[0]); return 1; }

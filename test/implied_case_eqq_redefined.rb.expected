@@ -25,3 +25,27 @@
 :int
 :box
 :cls
+:hit
+:box
+:ks
+:ki
+:hit
+:box
+:ks
+:ki
+[true, true]
+[false, false]
+[false, false]
+[true, true]
+[false, false]
+[false, false]
+[true, true, false]
+[false, false, true]
+[true, true, false]
+[false, false, true]
+:lit
+:buf
+:sub
+:in
+[true, true, true, true]
+[false, false, false, false]

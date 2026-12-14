@@ -6110,6 +6110,93 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* `recv === arg` with the class carried as a value, held in _cl<clt>: a class with its own class method `===`
+   answers with it, any other with Module#=== (sp_poly_is_a) */
+/* Has some class of the program its own class method `===` (class_own_cmethod_eqq)? */
+static int some_class_own_cmethod_eqq(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0) return 1;
+  return 0;
+}
+
+/* `<class value> === subject` where a class has its own class method `===`: a switch on the class value clv (the
+   node recv) whose arm for each such class calls the method with sref (of type at, oref its sp_oint when it may
+   be nil), into `_r<r>`, and dflt for the other classes. pre comes before the switch. 0 (nothing written): no
+   class's method takes the subject. */
+static int emit_class_value_eqq_switch(Compiler *c, int recv, const char *clv, const char *sref, const char *oref,
+                                       TyKind at, int bx, const char *pre, int r, const char *dflt, Buf *b) {
+  int sw = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    Buf t; memset(&t, 0, sizeof t);
+    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, sref, oref, at, -1, bx, clv, &t) && t.p) {
+      if (!sw) {
+        buf_printf(b, "%s%s _r%d; switch (", pre, bx ? "sp_RbVal" : "sp_bool", r);
+        emit_class_value_key(c, recv, clv, b); buf_puts(b, ") { ");
+        sw = 1;
+      }
+      buf_printf(b, "case %d: _r%d = %s; break; ", k, r, t.p);
+    }
+    free(t.p);
+  }
+  if (sw) buf_printf(b, "default: _r%d = %s; } _r%d; ", r, dflt, r);
+  return sw;
+}
+
+/* `when <class value>` (cond) against the subject subj of type pt (oint_subj its sp_oint when it may be nil),
+   tested as `if` tests the answer of the class's own class method `===` where it has one, and by dflt_fn (the
+   membership the when site tests, given the box) otherwise. 0 (nothing written): no class has such a method. */
+int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj, const char *oint_subj, Buf *b) {
+  if (!some_class_own_cmethod_eqq(c)) return 0;
+  int o = ++g_tmp, clt = ++g_tmp;
+  char clv[24], bref[24], pre[48], dflt[96];
+  snprintf(clv, sizeof clv, "_cl%d", clt);
+  snprintf(bref, sizeof bref, "_t%d", o);
+  buf_printf(b, "({ sp_Class %s = ", clv); emit_expr(c, cond, b);
+  buf_printf(b, "; sp_RbVal %s = ", bref);
+  if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oint_subj);
+  else if (pt == TY_POLY) buf_puts(b, subj);
+  else emit_boxed_text(c, pt, subj, b);
+  snprintf(pre, sizeof pre, "; SP_GC_ROOT_RBVAL(%s); ", bref);
+  snprintf(dflt, sizeof dflt, "sp_poly_is_a_dyn(%s, sp_box_class(%s), 0)", bref, clv);
+  if (!emit_class_value_eqq_switch(c, cond, clv, pt == TY_POLY ? bref : subj, oint_subj, pt, 0, pre, o, dflt, b))
+    buf_printf(b, "; %s; ", dflt);
+  buf_puts(b, "})");
+  return 1;
+}
+
+static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b) {
+  int o = ++g_tmp;
+  /* A class with its own class method `===` answers with it. The
+     value is passed as is when the method's parameter has its type,
+     boxed when the parameter is boxed. (A class whose method takes
+     another type is left to is_a?.) The answer is boxed when one of
+     those methods answers more than true or false. */
+  TyKind at = repr_as_ty(c, arg);
+  int own = some_class_own_cmethod_eqq(c), bx = class_eqq_answers_value(c);
+  int opt_arg = own && oint_kind(at) && repr_has_opt(c, arg);
+  char oref[24];
+  buf_printf(b, "({ sp_Class _cl%d = ", clt); emit_expr(c, recv, b);
+  if (opt_arg) {
+    snprintf(oref, sizeof oref, "_o%d", o);
+    buf_printf(b, "; %s _o%d = ", oint_ctype(at), o); emit_oint_expr(c, arg, at, b);
+    buf_printf(b, "; %s _a%d = _o%d.v; sp_RbVal _t%d = %s(_o%d)", c_type_name(at), o, o, o, oint_box(at), o);
+  }
+  else if (own && at != TY_POLY && at != TY_UNKNOWN && at != TY_NIL && !needs_root(at) && c_type_name(at)) {
+    buf_printf(b, "; %s _a%d = ", c_type_name(at), o); emit_expr(c, arg, b);
+    char aref[24]; snprintf(aref, sizeof aref, "_a%d", o);
+    buf_printf(b, "; sp_RbVal _t%d = ", o); emit_boxed_text(c, at, aref, b);
+  }
+  else { at = TY_POLY; buf_printf(b, "; sp_RbVal _t%d = ", o); emit_boxed(c, arg, b); }
+  char sref[24]; snprintf(sref, sizeof sref, at == TY_POLY ? "_t%d" : "_a%d", o);
+  char clv[24]; snprintf(clv, sizeof clv, "_cl%d", clt);
+  char pre[48], dflt[96];
+  snprintf(pre, sizeof pre, "; SP_GC_ROOT_RBVAL(_t%d); ", o);
+  snprintf(dflt, sizeof dflt, bx ? "sp_box_bool(sp_poly_is_a(_t%d, _cl%d))" : "sp_poly_is_a(_t%d, _cl%d)", o, clt);
+  if (!(own && emit_class_value_eqq_switch(c, recv, clv, sref, opt_arg ? oref : NULL, at, bx, pre, o, dflt, b)))
+    buf_printf(b, "; %s; ", dflt);
+  buf_puts(b, "})");
+}
+
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   /* SomeClass.superclass -> the parent class as sp_Class value */
   if (recv >= 0 && argc == 0 && sp_streq(name, "superclass") &&
@@ -6672,40 +6759,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
          gate, which took `arr.grep(Integer)` down with it the moment the
          literal became a parameter. */
       if (!rcn2) {
-        int o = ++g_tmp;
-        /* A class with its own class method `===` answers with it. The
-           value is passed as is when the method's parameter has its type,
-           boxed when the parameter is boxed. (A class whose method takes
-           another type is left to is_a?.) The answer is boxed when one of
-           those methods answers more than true or false. */
-        TyKind at = repr_as_ty(c, argv[0]);
-        int own = 0, bx = class_eqq_answers_value(c);
-        for (int k = 0; k < c->nclasses && !own; k++) own = class_own_cmethod_eqq(c, -1, -1, k) >= 0;
-        buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-        if (own && at != TY_POLY && at != TY_UNKNOWN && at != TY_NIL && !needs_root(at) && c_type_name(at)) {
-          buf_printf(b, "; %s _a%d = ", c_type_name(at), o); emit_expr(c, argv[0], b);
-          char aref[24]; snprintf(aref, sizeof aref, "_a%d", o);
-          buf_printf(b, "; sp_RbVal _t%d = ", o); emit_boxed_text(c, at, aref, b);
-        }
-        else { at = TY_POLY; buf_printf(b, "; sp_RbVal _t%d = ", o); emit_boxed(c, argv[0], b); }
-        int sw = 0;
-        char sref[24]; snprintf(sref, sizeof sref, at == TY_POLY ? "_t%d" : "_a%d", o);
-        char clv[24]; snprintf(clv, sizeof clv, "_cl%d", _clt);
-        for (int k = 0; k < c->nclasses && own; k++) {
-          Buf t; memset(&t, 0, sizeof t);
-          if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, sref, at, -1, bx, clv, &t) && t.p) {
-            if (!sw) {
-              buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s _r%d; switch (", o, bx ? "sp_RbVal" : "sp_bool", o);
-              emit_class_value_key(c, recv, clv, b); buf_puts(b, ") { ");
-              sw = 1;
-            }
-            buf_printf(b, "case %d: _r%d = %s; break; ", k, o, t.p);
-          }
-          free(t.p);
-        }
-        if (sw) buf_printf(b, bx ? "default: _r%d = sp_box_bool(sp_poly_is_a(_t%d, _cl%d)); } _r%d; })"
-                                 : "default: _r%d = sp_poly_is_a(_t%d, _cl%d); } _r%d; })", o, o, _clt, o);
-        else buf_printf(b, bx ? "; sp_box_bool(sp_poly_is_a(_t%d, _cl%d)); })" : "; sp_poly_is_a(_t%d, _cl%d); })", o, _clt);
+        emit_class_value_eqq(c, recv, argv[0], _clt, b);
         return 1;
       }
     }

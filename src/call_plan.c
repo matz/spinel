@@ -5373,6 +5373,13 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   return tm;
 }
 /* See call_plan.h. */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml) {
+  MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
+  int mi = cplan_implied_target(c, site, op, cls, "===", 0, m);
+  if (mi < 0 && m->why != MLW_RECORD) mi = cplan_implied_target(c, site, op, cls, "==", 0, m);
+  return mi;
+}
+/* See call_plan.h. */
 int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef) {
   int host = ic_operand_host(c, site);
   MethodLookup ml = { .def_class = cls };

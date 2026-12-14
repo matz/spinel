@@ -1046,6 +1046,12 @@ int cplan_targets_unsettled(void);
 /* A flag of cplan_implied_target's side alone (call_target does not read it): see there */
 enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
+/* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
+   pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (the answer's
+   name tells which). -1 for none; *ml's why MLW_RECORD where the record proves `===` undefined at the site: the
+   call raises. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml may be
+   NULL */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a
    dispatcher or a survey of the program's classes) runs for an instance of

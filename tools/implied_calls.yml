@@ -155,6 +155,9 @@ nodes:
   FindPatternNode:         {calls: [{name: deconstruct, operand: matched, side: inst, planned: true, args: 0},
                                     {name: "===", operand: constant, side: both, planned: true, args: 1},
                                     {name: "===", operand: requireds.*, side: both, planned: true, args: 1}]}
+  # a pinned value is compared as a value pattern is, `value === subject`
+  PinnedVariableNode:      {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1}]}
+  PinnedExpressionNode:    {calls: [{name: "===", operand: expression, side: both, planned: true, args: 1}]}
   HashPatternNode:         {calls: [{name: deconstruct_keys, operand: matched, side: inst, planned: true, args: 1},
                                     {name: "===", operand: constant, side: both, planned: true, args: 1},
                                     {name: "===", operand: elements.*.value, side: both, planned: true, args: 1}]}
@@ -290,6 +293,8 @@ not_value:
   - InstanceVariableTargetNode
   - LocalVariableTargetNode
   - MultiTargetNode
+  - PinnedExpressionNode
+  - PinnedVariableNode
 
 # Node kinds that imply no call.
 super:
@@ -359,8 +364,6 @@ none:
   - OrNode
   - ParametersNode
   - ParenthesesNode
-  - PinnedExpressionNode
-  - PinnedVariableNode
   - PostExecutionNode
   - PreExecutionNode
   - RationalNode

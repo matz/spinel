@@ -90,6 +90,8 @@
   { NK_MultiTargetNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
   { NK_MultiWriteNode, NTS_INST, NTC_NONLITERAL, NTA_SKIP, NTO_PATH, 1, "to_ary", NULL, { { "value", 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
   { NK_NumberedParametersNode, NTS_INST, NTC_MULTI_TARGET, NTA_SKIP, NTO_YIELDED, 0, "to_ary", NULL, { { NULL, 0, 0, 0 } }, .planned = 1, .conv = 1, .args = 1 },
+  { NK_PinnedExpressionNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
+  { NK_PinnedVariableNode, NTS_INST | NTS_CLASS, NTC_NONE, NTA_SKIP, NTO_PATH, 1, "===", NULL, { { "expression", 0, 0, 0 } }, .planned = 1, .args = 2 },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "message", NULL, { { NULL, 0, 0, 0 } } },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "detailed_message", NULL, { { NULL, 0, 0, 0 } } },
   { NK_ProgramNode, NTS_INST, NTC_NONE, NTA_SKIP, NTO_NONE, 0, "to_s", NULL, { { NULL, 0, 0, 0 } } },
@@ -134,6 +136,8 @@
   case NK_InstanceVariableTargetNode:
   case NK_LocalVariableTargetNode:
   case NK_MultiTargetNode:
+  case NK_PinnedExpressionNode:
+  case NK_PinnedVariableNode:
 #elif NTI_PART == 4
   case NK_ForwardingSuperNode:
   case NK_SuperNode:
@@ -192,6 +196,8 @@
   case NK_MultiTargetNode:
   case NK_MultiWriteNode:
   case NK_NumberedParametersNode:
+  case NK_PinnedExpressionNode:
+  case NK_PinnedVariableNode:
   case NK_ProgramNode:
   case NK_RangeNode:
   case NK_RescueNode:

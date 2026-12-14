@@ -1084,8 +1084,10 @@ int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
-/* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg) */
-int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+/* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
+   oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
+int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj, const char *oint_subj, Buf *b);
 /* Does the boxed operator hook's arm for user method scope `mi` (an `==`,
    emit_user_op_dispatch) call it with every value a subject of type `pt`
    holds? 0 when the hook has no arm for it or its argument guard turns

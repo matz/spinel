@@ -2090,6 +2090,10 @@ int is_range_or_time_class(const char *n) {
   return sp_streq(n, "Time") || sp_streq(n, "Range");
 }
 
+int is_range_class_name(const char *n) {
+  return sp_streq(n, "Range");
+}
+
 int is_object_base_name(const char *n) {
   return sp_streq(n, "Object") || sp_streq(n, "BasicObject");
 }

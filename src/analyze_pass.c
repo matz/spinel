@@ -28083,6 +28083,20 @@ static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
   return changed;
 }
 
+/* The parameter of the === an object `when` condition cond (of the when node wn) calls with the one value, in the
+   shape the case emitter calls (eqq_takes_one, emit_when_user_eq), or NULL: the planned version's, or for a
+   yielding one its proc-form clone's, which the emitter calls with no block (none made yet: NULL) */
+LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
+  TyKind wt = infer_type(c, cond);
+  if (!ty_is_object(wt)) return NULL;
+  /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
+     subject in that form or steps aside) */
+  int mi = cplan_implied_target(c, wn, cond, ty_object_class(wt), "===", 0, NULL);
+  if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
+  if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+}
+
 int infer_block_params(Compiler *c) {
   nn_inference_round(c);
   const NodeTable *nt = c->nt;
@@ -28457,16 +28471,10 @@ int infer_block_params(Compiler *c) {
           changed = 1;
         /* an object whose class defines === takes the subject as that
            method's argument, as a call would */
-        if (ty_is_object(wt)) {
-          TyKind st = infer_type(c, pred);
-          int mi = cplan_implied_target(c, whens[k], wconds[j], ty_object_class(wt), "===", 0, NULL);
-          Scope *ms = mi >= 0 ? &c->scopes[mi] : NULL;
-          /* the one shape the case emitter calls (emit_when_user_eq) */
-          LocalVar *plv = ms && ms->nparams == 1 && ms->rest_idx < 0 && ms->kwrest_idx < 0 && !ms->yields
-                        ? scope_local(ms, ms->pnames[0]) : NULL;
-          if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
-            changed = 1;
-        }
+        LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
+        TyKind st = plv ? infer_type(c, pred) : TY_UNKNOWN;
+        if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
+          changed = 1;
       }
     }
   }

@@ -2840,6 +2840,41 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   return sp_box_sym(name);
 }
 
+/* The singleton class that extend of obj changes: that of a class is its
+   metaclass. */
+static FxClass *fx_extend_target(sp_RbVal obj) {
+  FxClass *c = fx_class_value(obj);
+  if (c) return fx_meta_of(c);
+  /* nil, true and false extend their own classes; an Integer, a Float and a
+     Symbol have no singleton class */
+  if (obj.tag == SP_TAG_NIL || obj.tag == SP_TAG_BOOL) return fx_class_of(obj);
+  if (obj.tag != SP_TAG_OBJ || !obj.v.p) sp_raise_cls("TypeError", "can't define singleton");
+  return fx_singleton_of(obj, 1);
+}
+
+/* The inclusion of m into the singleton class of obj; for nil, true and false
+   a module in their builtin class reopens it. */
+static void fx_extend_include(sp_RbVal obj, FxClass *m) {
+  FxClass *t = fx_extend_target(obj);
+  fx_include_module(t, m);
+  if (obj.tag == SP_TAG_NIL || obj.tag == SP_TAG_BOOL) {
+    fx_reopened_builtins++;
+    fx_fast_dirty = 1;
+  }
+}
+
+/* obj.extend(m): the extend_object of the module, as the program defines
+   it (a super reaches the builtin one), else the inclusion into the
+   singleton class of obj. */
+static void fx_extend_object(sp_RbVal obj, sp_RbVal modv) {
+  SP_GC_ROOT_RBVAL(obj);
+  SP_GC_ROOT_RBVAL(modv);
+  FxClass *m = fx_class_value(modv);
+  FxMethod *feat = fx_find_smethod(m, sp_sym_intern("extend_object"));
+  if (feat) fx_invoke(feat, modv, 1, &obj);
+  else fx_extend_include(obj, m);
+}
+
 /* The methods of a heap value about its singleton class: singleton_class,
    singleton_methods, define_singleton_method and extend. Answers 1 and
    sets *out when it handles the call. */
@@ -2881,7 +2916,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
-      fx_include_module(k, m);
+      fx_extend_object(r, argv[i]);
       FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
     }
@@ -3157,6 +3192,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
                                  argc, argv, blk);
     return 1;
   }
+  /* the builtin extend_object of a module: the inclusion into the singleton
+     class of the argument */
+  if (argc == 1 && k->is_module && !strcmp(name, "extend_object")) {
+    fx_extend_include(argv[0], k);
+    *out = argv[0];
+    return 1;
+  }
   if (!strcmp(name, "include") || !strcmp(name, "extend") || !strcmp(name, "prepend")) {
     for (int i = argc - 1; i >= 0; i--) {
       SP_GC_ROOT_RBVAL(r);
@@ -3167,7 +3209,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       /* an extend, and an include or a prepend through the singleton
          class: the entries of the singleton class */
       FxClass *into = meta || name[0] == 'e' ? fx_meta_of(k) : k;
-      if (name[0] == 'p') fx_prepend_module(into, m);
+      if (name[0] == 'e' && !meta_include) fx_extend_object(r, argv[i]);
+      else if (name[0] == 'p') fx_prepend_module(into, m);
       else fx_include_module(into, m);
       /* a module in a builtin class reopens it, as a def does */
       if (name[0] != 'e' && k->cls_id < 0 && k != L.object) fx_reopened_builtins++;

@@ -1753,8 +1753,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       case PROCOP_RLIMIT: {
-        if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
-          unsupported(c, id, "Process.getrlimit or Process.setrlimit with a splat, keyword or block argument");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         buf_puts(b, "({ ");
         int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
         if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
@@ -1766,8 +1765,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            evaluated first; then, as CRuby goes, a platform with no fork raises
            NotImplementedError, the count is checked, and the flags are checked
            noclose first */
-        if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
-          unsupported(c, id, "Process.daemon with a splat, keyword or block argument");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         int t = ++g_tmp;
         buf_puts(b, "({ ");
         for (int k = 0; k < 2 || k < argc; k++) {

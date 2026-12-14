@@ -124,8 +124,8 @@ void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *
 int holder_ivar_named(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
 int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
 /* The ivar holder for bare attribute name `base` (without leading `@`) in
-   class cid on `side`. out->name is set to the interned `@base` on hit. */
-int holder_ivar_attr(const Compiler *c, int cid, const char *base, int side, HolderRef *out);
+   class cid, on either side. out->name is set to the interned `@base` on hit. */
+int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out);
 /* The global holder for bare name `name` (without `$`, already resolved
    through comp_resolve_gvar if needed). Returns 1 when the global exists,
    0 otherwise. out may be NULL for an existence check. */

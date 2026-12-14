@@ -567,13 +567,16 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     /* a private one too when the second argument is true (_a) */
     Buf ab;
     memset(&ab, 0, sizeof ab);
-    emit_io_pick(c, -1, tv, ms->name, 0, &ab);
+    CplanIOArms io = cplan_io_arms(c, -1, ms->name, IO_RESPONDS);
+    if (!io.n) continue;
+    emit_io_pick(c, tv, &io, &ab);
     int pt = ++g_tmp;
     char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
     buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && !strcmp(_n%d, \"", tv, tv, tv);
     emit_c_escaped(b, ms->name);
     buf_printf(b, "\") && ({ int %s = %s; %s != 0x7fffffff && (_a%d || ", pn, ab.p, pn, tv);
-    emit_io_pick_public(c, -1, ms->name, pn, b);
+    emit_io_pick_public(&io, pn, b);
+    free(io.arm);
     buf_puts(b, "); }))");
     free(ab.p);
   }
@@ -3463,7 +3466,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         int owner = _adefc < 0 ? _arc : _adefc;
         HolderRef _ah;
-        int _aiv = _awins && holder_ivar_attr(c, owner, base, IVS_INST | IVS_CLASS, &_ah) ? _ah.idx : -1;
+        int _aiv = _awins && holder_ivar_attr(c, owner, base, &_ah) ? _ah.idx : -1;
         if (base != local) free(base);
         if (_aiv >= 0) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
@@ -5737,6 +5740,18 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
          index alone like every program class's value: the qualified Ruby
          name (a native_struct may declare "IO::Buffer" over a leaf-keyed
          class) renders from the index. */
+      /* ...unless the program subclasses it (native_subclass, #9269): the
+         object may be an instance of the subclass, whose id is the struct's
+         first field, the object header's cls_id */
+      int _nsub = 0;
+      for (int k = 0; _cidx >= 0 && k < c->nclasses && !_nsub; k++) _nsub = c->classes[k].nsub_root == _cidx + 1;
+      if (_nsub) {
+        int _tn = ++g_tmp;
+        int _nilc = nt_kind(c->nt, recv) == NK_SelfNode ? _cidx : cv_builtin_class_id(c, "NilClass");
+        buf_printf(b, "({ void *_t%d = (void *)(", _tn); emit_expr(c, recv, b);
+        buf_printf(b, "); ((sp_Class){_t%d ? *(sp_int *)_t%d : %d}); })", _tn, _tn, _nilc);
+        return 1;
+      }
       if (_cidx >= 0 && c->classes[_cidx].is_native_class) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_printf(b, "), ((sp_Class){(sp_int)%d}))", _cidx);
@@ -7850,6 +7865,10 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   else if (method_ret_is_oint(&c->scopes[mi]) && want_repr.kind == RK_OPT) buf_puts(b, call.p);
   else if (method_ret_is_oint(&c->scopes[mi]) && want_repr.kind == RK_BOXED) emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_arg((TyKind)c->scopes[mi].ret), call.p);
+  /* a plain Integer or Float where the slot holds its nil beside it (an
+     Object `<=>` on a class without one, which the inference lets be nil) */
+  else if (want_repr.kind == RK_OPT && oint_kind(want3) && repr_method_ret_ty(&c->scopes[mi]) == want3)
+    buf_printf(b, "%s(%s)", oint_of(want3), call.p);
   else emit_coerce_text_h(c, id, repr_method_ret_ty(&c->scopes[mi]), repr_method_ret_is_handle(&c->scopes[mi]),
                           want_repr.kind == RK_BOXED ? TY_POLY : want3, want_repr.kind == RK_BOXED ? 0 : want3_h,
                           CO_HOLD, call.p, "an Object method result", b);
@@ -7978,7 +7997,12 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            is not what `klass.class_eval { ... }` runs, so the call is left
            to the class-value paths, and refused where none has it */
         if (!planned && rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) return 0;
-        int oc_mi3 = planned ? pl.mi : cplan_core_method(c, id, CORE_OBJECT, name);
+        /* (unplanned, not a name the receiver's builtin class or one ahead
+           of Object answers: Integer's own <=> takes `1 <=> obj`, as the
+           plan's cplan_root_reopen reads the lookup) */
+        const char *bcn = builtin_class_of_type(rt);
+        int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT));
+        int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
       }

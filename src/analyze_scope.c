@@ -2295,8 +2295,7 @@ static const char *hook_module_leaf(const NodeTable *nt, const int *par, int d) 
   int cp = owner >= 0 && nt_kind(nt, owner) == NK_ModuleNode ? class_def_path(nt, owner) : -1;
   return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) ? nt_str(nt, cp, "name") : NULL;
 }
-/* Does any argument of call k name the module of leaf `leaf` (a constant
-   of that leaf), or is any not a constant at all (it may hold the module)? */
+/* May constant `an` name the module of leaf `leaf`? */
 static int const_may_name(Compiler *c, const char *an, const char *leaf) {
   /* (a constant aliasing the module names it too, through a chain of them:
      `AliasM = M`; the constants are not counted yet when the walk asks, so
@@ -2307,12 +2306,18 @@ static int const_may_name(Compiler *c, const char *an, const char *leaf) {
   }
   return an != NULL;
 }
+/* Does any argument of call k name the module of leaf `leaf` (a constant
+   that may, const_may_name), or is any but a splat not a constant at all
+   (it may hold the module)? */
 static int call_args_may_name(Compiler *c, int k, const char *leaf) {
   const NodeTable *nt = c->nt;
   int ac = 0;
   const int *av = nt_call_args(nt, k, &ac);
   for (int i = 0; i < ac; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
+    /* (a splat runs no mixin of a module: an include of one is refused, the
+       mixin being resolved at compile time) */
+    if (ak == NK_SplatNode) continue;
     if (!nt_is_const_ref_kind(ak)) return 1;
     const char *an = nt_str(nt, av[i], "name");
     if (!an || const_may_name(c, an, leaf)) return 1;
@@ -9395,8 +9400,9 @@ void resolve_parents(Compiler *c) {
     }
   }
   /* An initialize of such a class that never calls super leaves the native
-     object unset, which CRuby's first use answers with IOError
-     ("uninitialized stream"); here it would be an empty one */
+     object unset, which CRuby's first use answers with an error (StringIO's
+     IOError "uninitialized stream", StringScanner's ArgumentError
+     "uninitialized StringScanner object"); here it would be an empty one */
   for (int i = 0; i < c->nclasses; i++) {
     if (c->classes[i].nsub_root <= 0) continue;
     int im = call_target(c, -1, i, "initialize", CT_OWN, NULL);
@@ -9418,7 +9424,7 @@ void resolve_parents(Compiler *c) {
     if (has_super) continue;
     char msg[400];
     snprintf(msg, sizeof msg, "%s#initialize does not call super: the %s it is would be left unset, where CRuby "
-             "raises IOError (uninitialized stream) on its first use; call super in initialize",
+             "raises an error on its first use; call super in initialize",
              c->classes[i].name, c->classes[c->classes[i].nsub_root - 1].name);
     unsupported_feature(c, dn, msg);
   }

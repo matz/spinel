@@ -200,7 +200,7 @@ void pa_observe_at(int id, int kind, int key, int mi, TyKind vty, int conv) {
 
 static const char *pa_kind_name(int k) {
   static const char *const nm[] = { "user", "proc-form", "reader", "native", "arity", "visibility", "synth-enum",
-                                    "struct-set", "builtin", "trial" };
+                                    "struct-set", "builtin", "trial", "no-send" };
   return k >= 0 && k < (int)(sizeof nm / sizeof nm[0]) ? nm[k] : "?";
 }
 
@@ -510,7 +510,7 @@ static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int 
   char fld[600];
   snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
   HolderRef h;
-  int ivx = holder_ivar_attr(c, rdcls, rn3, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+  int ivx = holder_ivar_attr(c, rdcls, rn3, &h) ? h.idx : -1;
   TyKind ivt = ivx >= 0 ? h.r.as_ty : TY_INT;
   buf_printf(b, " case %d: %s_t%d = ", k, pre ? pre : "", tr);
   int pconv = PC_SAME;

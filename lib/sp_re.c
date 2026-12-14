@@ -137,7 +137,9 @@ static int sp_re_switch_held(void) { return sp_re_last_str != NULL; }
    returns. The registers here are per-worker globals, so a method that matches
    saves them on entry and puts them back on the way out; the emitter gives
    such a method one of these frames (#3629). */
-static SP_TLS uint64_t sp_re_frame_seq = 0;
+/* Process-wide, not per worker: a proc made on one worker and called on
+   another must not take an unrelated frame there for its home. */
+static uint64_t sp_re_frame_seq = 0;
 /* Copy the registers into a frame: every string slot is rooted by the
    frame's push (tag 2, so the collector reads whatever the slot holds when
    it runs), which lets a proc's frame write its changes back into the
@@ -200,7 +202,7 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->exc_depth = sp_exc_top;
   f->catch_depth = sp_catch_top;
   f->prev = (sp_re_frame *)sp_re_frame_top;
-  f->serial = ++sp_re_frame_seq;
+  f->serial = __atomic_add_fetch(&sp_re_frame_seq, 1, __ATOMIC_RELAXED);
   f->kind = 0;
   f->lex = NULL;
   sp_re_frame_top = f;

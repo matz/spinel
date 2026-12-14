@@ -395,12 +395,14 @@ build/csrc/%.o: src/%.c $(SPINEL_HDRS) | build/csrc
 # for the toolchain key its probe records are stored under.
 # A source archive from `make dist` carries no .git: it records the revision
 # and release it was cut from in .spinel-dist, and a build from it reads them
-# there so its `spinel --version` names the build it is.
+# there so its `spinel --version` names the build it is. The file wins over git:
+# an archive unpacked inside another repository must not take that
+# repository's revision.
 build/csrc/spinel_rev.h: FORCE | build/csrc
-	@r=$$(git rev-parse --short HEAD 2>/dev/null); \
-	d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
-	       --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); \
-	if [ -z "$$r" ] && [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); fi; \
+	@if [ -f .spinel-dist ]; then r=$$(sed -n 1p .spinel-dist); d=$$(sed -n 2p .spinel-dist); \
+	else r=$$(git rev-parse --short HEAD 2>/dev/null); \
+	  d=$$(git describe --tags --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9]' \
+	         --match '[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9]*' 2>/dev/null); fi; \
 	[ -n "$$r" ] || r=unknown; \
 	case "$$d" in \
 	  "") d=unreleased ;; \
@@ -1871,6 +1873,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^ +sp_PolyArray \* lv_t1 = NULL;$$' "$$tmp/trm.c" && grep -qE '^ +sp_PtrArray \* lv_t10 = NULL;$$' "$$tmp/trm.c" || { echo "infer-test: FAIL (a table whose walked row a method stores another kind into narrowed, or one whose rows go to no such method stayed boxed)"; ok=0; }; \
 	$(SPINEL) test/table_printed_narrows.rb -c --no-line-map -o "$$tmp/tpn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_printed_narrows: -c)"; ok=0; }; \
 	[ "$$(grep -oE '^ +sp_[A-Za-z]+Array \* lv_([xyfbezw]|errs|pts) = NULL;' "$$tmp/tpn.c" | tr '\n' ' ' | tr -s ' ')" = " sp_PtrArray * lv_x = NULL; sp_PtrArray * lv_y = NULL; sp_PtrArray * lv_f = NULL; sp_PtrArray * lv_b = NULL; sp_PtrArray * lv_e = NULL; sp_PolyArray * lv_z = NULL; sp_PolyArray * lv_w = NULL; sp_PolyArray * lv_errs = NULL; sp_PolyArray * lv_pts = NULL; " ] && grep -qE '^static inline sp_PtrArray \* sp_bump\(sp_PtrArray \* lv_t\);$$' "$$tmp/tpn.c" && awk '/^struct sp_Grid_s \{/,/^\}/' "$$tmp/tpn.c" | grep -q 'sp_PtrArray \* iv_rows;' || { echo "infer-test: FAIL (a table handed to a printer stayed boxed, or one whose p value is used or an Array of objects narrowed)"; ok=0; }; \
+	$(SPINEL) test/flat_map_concat_int_rows_narrow.rb -c --no-line-map -o "$$tmp/fmc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (flat_map_concat_int_rows_narrow: -c)"; ok=0; }; \
+	[ "$$(grep -oE '^ +sp_[A-Za-z]+Array \* lv_(pal|rng|np|cat|cat2|self_cat|mixed|strs) = NULL;' "$$tmp/fmc.c" | tr '\n' ' ' | tr -s ' ')" = " sp_PtrArray * lv_pal = NULL; sp_PtrArray * lv_rng = NULL; sp_PtrArray * lv_np = NULL; sp_PtrArray * lv_cat = NULL; sp_PtrArray * lv_cat2 = NULL; sp_PtrArray * lv_self_cat = NULL; sp_PolyArray * lv_mixed = NULL; sp_PolyArray * lv_strs = NULL; " ] || { echo "infer-test: FAIL (a table of Integer rows built by flat_map or concat stayed boxed, or one with other rows narrowed)"; ok=0; }; \
 	$(SPINEL) test/late_ivar_widen_keeps_shared_param.rb -c --no-line-map -o "$$tmp/lrp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (late_ivar_widen_keeps_shared_param: -c)"; ok=0; }; \
 	grep -qE '^ +sp_FloatArray \* lv_x = NULL;$$' "$$tmp/lrp.c" && grep -qE 'sp_F_total\(sp_F \*self, sp_FloatArray \* lv_a\);$$' "$$tmp/lrp.c" || { echo "infer-test: FAIL (a parameter an ivar widened after the fixpoint and a caller's typed local are both bound into, or that local, was made the general Array or boxed)"; ok=0; }; \
 	$(SPINEL) test/table_printed_user_puts.rb -c --no-line-map -o "$$tmp/tpu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (table_printed_user_puts: -c)"; ok=0; }; \

@@ -77,14 +77,9 @@ int holder_cvar_owner(const Compiler *c, int node, const char *nm, int body) {
   return k >= 0 ? comp_cvar_owner(c, k, nm) : -1;
 }
 
-static int holder_ivar_named_impl(const Compiler *c, int cid, const char *name, int side, int bare, HolderRef *out) {
+static int holder_ivar_at(const Compiler *c, int cid, const char *name, int mask, int idx, int bare, HolderRef *out) {
   int valid_cid = cid >= 0 && cid < c->nclasses;
-  int mask = side & (IVS_INST | IVS_CLASS);
-  ClassInfo *ci = valid_cid && name && mask ? &((Compiler *)c)->classes[cid] : NULL;
-  int idx = !ci ? -1
-          : mask == (IVS_INST | IVS_CLASS) ? comp_ivar_index(ci, name)
-          : mask == IVS_CLASS ? comp_class_ivar_index(ci, name)
-          : comp_inst_ivar_index(ci, name);
+  const ClassInfo *ci = valid_cid ? &c->classes[cid] : NULL;
   if (!out) return idx >= 0;
   memset(out, 0, sizeof *out);
   out->kind = HK_IVAR;
@@ -98,6 +93,17 @@ static int holder_ivar_named_impl(const Compiler *c, int cid, const char *name, 
   return idx >= 0;
 }
 
+static int holder_ivar_named_impl(const Compiler *c, int cid, const char *name, int side, int bare, HolderRef *out) {
+  int valid_cid = cid >= 0 && cid < c->nclasses;
+  int mask = side & (IVS_INST | IVS_CLASS);
+  ClassInfo *ci = valid_cid && name && mask ? &((Compiler *)c)->classes[cid] : NULL;
+  int idx = !ci ? -1
+          : mask == (IVS_INST | IVS_CLASS) ? comp_ivar_index(ci, name)
+          : mask == IVS_CLASS ? comp_class_ivar_index(ci, name)
+          : comp_inst_ivar_index(ci, name);
+  return holder_ivar_at(c, cid, name, mask, idx, bare, out);
+}
+
 int holder_ivar_named(const Compiler *c, int cid, const char *name, int side, HolderRef *out) {
   return holder_ivar_named_impl(c, cid, name, side, 0, out);
 }
@@ -106,17 +112,10 @@ int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, Hol
   return holder_ivar_named_impl(c, cid, name, side, 1, out);
 }
 
-int holder_ivar_attr(const Compiler *c, int cid, const char *base, int side, HolderRef *out) {
-  if (!base) return holder_ivar_named_impl(c, cid, NULL, side, 0, out);
-  char local[258];
-  size_t len = strlen(base);
-  char *ivar = len + 2 <= sizeof local ? local : sp_xmalloc(len + 2);
-  ivar[0] = '@';
-  memcpy(ivar + 1, base, len + 1);
-  int ok = holder_ivar_named_impl(c, cid, ivar, side, 0, out);
-  if (out) out->name = ok ? c->classes[cid].ivars[out->idx] : NULL;
-  if (ivar != local) free(ivar);
-  return ok;
+int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out) {
+  ClassInfo *ci = base && cid >= 0 && cid < c->nclasses ? &c->classes[cid] : NULL;
+  int idx = ci ? comp_attr_ivar_index(ci, base) : -1;
+  return holder_ivar_at(c, cid, idx >= 0 ? ci->ivars[idx] : NULL, IVS_INST | IVS_CLASS, idx, 0, out);
 }
 
 void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *out) {

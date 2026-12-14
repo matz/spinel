@@ -1843,6 +1843,41 @@ static void emit_concat_hold(Compiler *c, int node, TyKind type, int boxed, int 
    argument effects upstream. Capture each operand before later callbacks
    and append only when all conversions succeed. bulk admits the single
    Integer block append; it does not change capture policy. */
+/* concat on a narrowed pointer array (an Array of Integer or Float rows,
+   narrow_object_arrays): each operand is a table of the same kind, its row
+   pointers appended in order. Every operand runs first, then a frozen
+   receiver raises; an operand that is the receiver is copied before the
+   first append. 0 when the call is not that. */
+int emit_ptr_array_concat(Compiler *c, int id, int recv, const char *name, const int *argv, int argc, Buf *b) {
+  if (!name || !sp_streq(name, "concat") || argc < 1 || nt_ref(c->nt, id, "block") >= 0) return 0;
+  Repr rr = repr_of(c, recv);
+  if (!ty_is_ptr_array(rr.as_ty) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
+  for (int a = 0; a < argc; a++)
+    if (repr_of(c, argv[a]).as_ty != rr.as_ty) return 0;
+  int t = ++g_tmp, base = g_tmp + 1;
+  g_tmp += argc;
+  buf_printf(b, "({ sp_PtrArray *_t%d = ", t);
+  emit_recv_rooted(c, recv, t, "SP_GC_ROOT", b);
+  for (int a = 0; a < argc; a++) {
+    buf_printf(b, " sp_PtrArray *_t%d = ", base + a); emit_expr(c, argv[a], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d);", base + a);
+  }
+  if (rr.may_nil) buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"concat\");", t);
+  buf_printf(b, " if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_PTR_ARRAY);", t, t);
+  for (int a = 0; a < argc; a++) {
+    int u = base + a;
+    if (repr_of(c, argv[a]).may_nil)
+      buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Array\");", u);
+    buf_printf(b, " if (_t%d == _t%d) _t%d = sp_PtrArray_dup(_t%d);", u, t, u, u);
+  }
+  for (int a = 0; a < argc; a++) {
+    int u = base + a, i = ++g_tmp;
+    buf_printf(b, " for (sp_int _t%d = 0, _n%d = _t%d->len; _t%d < _n%d; _t%d++) sp_PtrArray_push(_t%d, _t%d->data[_t%d]);",
+               i, i, u, i, i, i, t, u, i);
+  }
+  buf_printf(b, " _t%d; })", t);
+  return 1;
+}
 int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const int *argv, int argc, int bulk, Buf *b) {
   int boxed_recv = rt == TY_POLY;
   int fresh = an_push_widens_fresh(c, id);
@@ -2102,9 +2137,7 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_array_slice_groups(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  TyKind spat = repr_as_ty(c, argv[0]);
-  if (spat == TY_PROC)
-    unsupported(c, x->id, "slice_before/slice_after with a Proc pattern; use the block form");
+  refuse_from_plan(c, x->id, CRF_CALL_SHAPE, "refuse-call-shape");
   buf_printf(b, "sp_Enumerator_new_from_items(sp_poly_slice_groups(");
   emit_boxed(c, x->recv, b); buf_puts(b, ", ");
   emit_boxed(c, argv[0], b);
@@ -2306,6 +2339,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   /* `arr << x` / push / append in value position: mutate, then yield the array
      (statement position is handled earlier by emit_array_mutate_stmt). */
   if (recv >= 0 && emit_array_splat_mutator(c, id, b)) return 1;
+  if (recv >= 0 && emit_ptr_array_concat(c, id, recv, name, argv, argc, b)) return 1;
   if (recv >= 0 && is_push_alias(name) &&
       argc >= 1 && ty_is_array(repr_as_ty(c, recv))) {
     Repr arr = repr_of(c, recv);

@@ -1,0 +1,27 @@
+2
+false
+[NameError, "instance variable @x not defined"]
+[NameError, "instance variable @zz not defined"]
+7
+[:@b]
+"s"
+"s"
+nil
+[]
+true
+9
+[FrozenError, "can't modify frozen H"]
+1
+[:@b]
+[NameError, "instance variable @a not defined"]
+[NameError, "instance variable @zz not defined"]
+[NameError, "'zz' is not allowed as an instance variable name"]
+[FrozenError, "can't modify frozen Object"]
+[:@b]
+true
+false
+true
+:@zz
+129
+true
+true

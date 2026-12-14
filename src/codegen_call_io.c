@@ -2410,7 +2410,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       case IO_EACH_UNIT:
         if (nt_ref(nt, id, "block") >= 0) {
           int blk2 = nt_ref(nt, id, "block");
-          if (nt_kind(nt, blk2) == NK_BlockArgumentNode) unsupported(c, id, "&-argument form here");
+          refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
           const char *bp2 = block_param_name(c, blk2, 0);
           const char *bpn2 = bp2 ? rename_local(bp2) : NULL;
           int bdy2 = nt_ref(nt, blk2, "body");
@@ -2446,7 +2446,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       case IO_EACH_LINE:
         if (nt_ref(nt, id, "block") >= 0) {
           int blk = nt_ref(nt, id, "block");
-          if (nt_kind(nt, blk) == NK_BlockArgumentNode) unsupported(c, id, "&-argument form here");
+          refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
           const char *bp = block_param_name(c, blk, 0);
           const char *bpn = bp ? rename_local(bp) : NULL;
           int bdy = nt_ref(nt, blk, "body");

@@ -49,6 +49,16 @@ static int emit_splat_io(Compiler *c, int arg, const char *fn, Buf *b, int inden
   return 0;
 }
 
+/* The constant read at the root of call chain arg (`K.a.b`), where it
+   names no class and has no type: a constant defined nowhere the program
+   was compiled with, whose read raises NameError. -1 for any other. */
+static int unresolved_const_root(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  int r = arg;
+  for (int d = 0; r >= 0 && nt_kind(nt, r) == NK_CallNode && d < 64; d++) r = nt_ref(nt, r, "receiver");
+  if (r == arg || r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r))) return -1;
+  return repr_as_ty(c, r) == TY_UNKNOWN && const_node_class_index(c, r) < 0 ? r : -1;
+}
 void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
   /* a splat argument expands each element as its own argument */
   if (emit_splat_io(c, arg, "sp_splat_puts(", b, indent)) return;
@@ -320,13 +330,11 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* unresolved constant: emit the expression which will raise NameError */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
-  else if (t == TY_UNKNOWN && nt_kind(c->nt, arg) == NK_CallNode &&
-           ({ int _r = nt_ref(c->nt, arg, "receiver");
-              _r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, _r)) && repr_as_ty(c, _r) == TY_UNKNOWN &&
-              const_node_class_index(c, _r) < 0; })) {
-    /* a call on an unresolved constant (`Parser::Missing.m`): the
-       receiver's read raises NameError before the call, as CRuby's does */
-    buf_puts(b, "(void)("); emit_expr_for_effect(c, nt_ref(c->nt, arg, "receiver"), b); buf_puts(b, "); putchar('\\n');\n");
+  else if (t == TY_UNKNOWN && unresolved_const_root(c, arg) >= 0) {
+    /* a call on an unresolved constant (`Parser::Missing.m`, `Plugin.m.upcase`,
+       a class only a file the program was not compiled with defines): the
+       constant's read raises NameError before the call, as CRuby's does */
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, "); putchar('\\n');\n");
   }
   else if (t == TY_ENUMERATOR) {
     /* an Enumerator's to_s is Object's (class name and address) */
@@ -456,6 +464,11 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
         (nt_arr(c->nt, arg, "elements", &en), en == 0)) {
       buf_printf(b, "fputs(\"%s\", stdout);\n",
                  ak == NK_ArrayNode ? "[]" : "{}");
+      return;
+    }
+    if (t == TY_UNKNOWN && unresolved_const_root(c, arg) >= 0) {
+      /* (a call on an unresolved constant: its read raises NameError) */
+      buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, ");\n");
       return;
     }
     if (!diagnose_eval_call(c, arg) && !diagnose_unsupported_call(c, arg))
@@ -22266,9 +22279,8 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     TyKind rt = repr_of(c, recv).as_ty;
     if (!ty_is_object(rt)) { unsupported(c, id, is_or ? "call-or-write (non-object)" : "call-and-write (non-object)"); return; }
     int class_id = ty_object_class(rt);
-    char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
     HolderRef h;
-    int iidx = holder_ivar_named(c, class_id, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+    int iidx = holder_ivar_attr(c, class_id, attr, &h) ? h.idx : -1;
     TyKind ivt = h.r.as_ty;
     int tr = ++g_tmp;
     emit_indent(b, indent);
@@ -22285,7 +22297,7 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
     char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
     char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
     char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-    const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, ivn, tn, "->", mk, sizeof mk) : NULL;
+    const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
     buf_puts(b, "(void)"); emit_attr_orw_value(c, class_id, iidx, tn, apfx, ivt, lhs, v, is_or, m, b); buf_puts(b, "; }\n");
     return;
   }

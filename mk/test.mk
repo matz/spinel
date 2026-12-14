@@ -1221,6 +1221,18 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	    echo "cli-opts-test: FAIL (quoted --cc '-g' should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
 	  fi; \
 	done; \
+	$(SPINEL) --cc="$$tmp/ccwrap" --write-pch -e '' >"$$tmp/pch.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (--write-pch failed)"; sed -n 1,3p "$$tmp/pch.out"; ok=0; }; \
+	pchd=$$(dirname "$$(grep -lF -- "$$tmp/ccwrap" lib/pch/*/flags 2>/dev/null | head -1)"); \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin" >"$$tmp/pch.out" 2>&1 && \
+	  [ "$$("$$tmp/pchbin")" = "hello" ] && grep -qF -- "$$pchd" "$$tmp/ccwrap.args" || \
+	  { echo "cli-opts-test: FAIL (a build whose flags have a PCH in lib/pch did not compile against it)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	for g in "$$pchd"/*/spinel_rt.h.gch; do echo broken > "$$g"; done; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin2" 2>"$$tmp/pch.err" >/dev/null && \
+	  [ "$$("$$tmp/pchbin2")" = "hello" ] && ! grep -qvF -- ' -> ' "$$tmp/pch.err" || \
+	  { echo "cli-opts-test: FAIL (a build did not fall back quietly from a PCH the compiler refuses)"; sed -n 1,3p "$$tmp/pch.err"; ok=0; }; \
+	case "$$pchd" in lib/pch/?*) rm -r "$$pchd";; esac; \
 	printf 'module F; ffi_cflags "-g"; end\nputs "hello"\n' > "$$tmp/ffig.rb"; \
 	: > "$$tmp/ccwrap.args"; \
 	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/ffig.rb" -o "$$tmp/unstrip_ffi" >"$$tmp/rel.out" 2>&1 || \

@@ -1983,6 +1983,21 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
 extern int g_prot_declared;
+/* Both halves of ||= and &&= bind at the write's load point. Inference
+   needs the targets before the caller's visibility can be decided. */
+typedef struct {
+  int reader, writer;
+  MethodLookup read, write;
+} CplanAttrPair;
+CplanAttrPair cplan_attr_pair(Compiler *c, int id, int cls, const char *attr);
+typedef struct {
+  CplanAttrPair pair;
+  int read_vis, write_vis;
+  int read_guard, write_guard;  /* protected owner to test against self, or -1 */
+  int missing_reader;
+} CplanCondWrite;
+int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
+
 /* Is OWNER, a protected method's class, a proper descendant of call id's caller (a method of an instance, an explicit
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */

@@ -1683,6 +1683,20 @@ static void emit_orw_vis_raise(Compiler *c, int vis, const char *nm, int cid, Ty
   free(head.p);
 }
 
+/* Check self only when this half is actually called. Both checks use
+   the already evaluated receiver as NoMethodError#receiver. */
+static void emit_orw_visibility_guard(Compiler *c, int id, int owner, int cid, TyKind rt,
+                                     int tr, const char *attr, int writer, Buf *b) {
+  Buf cond = {0};
+  char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
+  if (protected_self_cond(c, id, owner, cid, &cond)) buf_printf(b, "if (%s) ", cond.p);
+  char *wn = writer ? setter_name_of(attr) : NULL;
+  emit_orw_vis_raise(c, SP_VIS_PROTECTED, writer ? wn : attr, cid, rt, rv, b);
+  buf_puts(b, "; ");
+  free(wn);
+  free(cond.p);
+}
+
 int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -1692,73 +1706,12 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   TyKind rt = repr_as_ty(c, recv);
   if (!ty_is_object(rt)) return 0;
   int cid = ty_object_class(rt);
-  /* (each half as the version live at this write, as the two calls it
-     stands for would bind: the node is asked, not the table's last) */
-  MethodLookup rml = { .def_class = -1 }, wml = { .def_class = -1 };
-  int rmi = call_target(c, id, cid, attr, 0, &rml);
-  int wmi = call_target(c, id, cid, attr, CT_WRITER, &wml);
-  int rdc = rml.def_class, wdc = wml.def_class;
-  /* The pair calls each half directly, past the visibility check an
-     ordinary call makes, so on an explicit receiver a half the caller may
-     not call raises NoMethodError in its place, as CRuby does: the reader
-     before anything else, the writer only when the assignment runs. Two
-     attr halves go the field-store way unless one of them must raise. */
-  char *wn = setter_name_of(attr);
-  int may_private = nt_ignore_visibility(nt, id);
-  int rvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, attr);
-  int wvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, wn);
-  /* A protected half whose owner is below the caller's class is open when self is an instance of the owner, which
-     the run time tells (cplan_protected_self_below): the pair is written twice, closed (the half raises) under the
-     test and open after it. */
-  static int orw_open_id = -1;
-  if (!may_private && orw_open_id != id && g_prot_declared != id) {
-    int sv_pd1 = g_prot_declared; g_prot_declared = id;
-    int rdv = method_vis_for_caller(c, id, cid, attr), wdv = method_vis_for_caller(c, id, cid, wn);
-    g_prot_declared = sv_pd1;
-    const char *half = rdv != rvis ? attr : wdv != wvis ? wn : NULL;
-    int owner = -1;
-    Buf cond = {0};
-    if (half && cplan_method_vis(c, id, cid, half, 0, &owner) == SP_VIS_PROTECTED &&
-        protected_self_cond(c, id, owner, cid, &cond)) {
-      Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
-      Buf *sv_pre = g_pre;
-      int sv_pd2 = g_prot_declared; g_prot_declared = id;
-      g_pre = &cpre;
-      int okc = emit_call_or_write_via_methods(c, id, is_or, &closed);
-      g_prot_declared = sv_pd2;
-      orw_open_id = id;
-      g_pre = &opre;
-      int oko = emit_call_or_write_via_methods(c, id, is_or, &open);
-      orw_open_id = -1;
-      g_pre = sv_pre;
-      if (okc && oko) {
-        emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
-        free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
-        free(wn);
-        return 1;
-      }
-      /* (two attr halves: the open form is the field store its caller writes. The closed form goes ahead of the
-         statement, under the test.) */
-      if (okc && !oko) {
-        emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (%s) {\n", cond.p);
-        if (cpre.p) buf_puts(g_pre, cpre.p);
-        emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "(void)%s;\n", closed.p ? closed.p : "0");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-        free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
-        free(wn);
-        return 0;
-      }
-      free(closed.p); free(cpre.p); free(open.p); free(opre.p);
-      rvis = rdv; wvis = wdv;
-    }
-    else if (half) { rvis = rdv; wvis = wdv; }
-    free(cond.p);
-  }
-  free(wn);
-  /* No reader at all -- no method, no attribute, no method_missing to
-     answer it -- is the reader call's NoMethodError, raised before the
-     value runs. The field-store way below has no ivar to store into. */
-  if (rmi < 0 && rml.kind != ML_ATTR && call_target(c, id, cid, METHOD_MISSING_NAME, CT_REACH, NULL) < 0) {
+  CplanCondWrite plan;
+  if (!cplan_cond_write(c, id, cid, attr, &plan)) return 0;
+  int rmi = plan.pair.reader, wmi = plan.pair.writer;
+  int rdc = plan.pair.read.def_class, wdc = plan.pair.write.def_class;
+  int rvis = plan.read_vis, wvis = plan.write_vis;
+  if (plan.missing_reader) {
     TyKind want = repr_as_ty(c, id);
     if (ty_is_unknown_or_void(want)) want = TY_POLY;
     int trv = ++g_tmp; char rv[32]; snprintf(rv, sizeof rv, "_t%d", trv);
@@ -1771,16 +1724,10 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
                                                                     : default_value_from_compiler(c, want));
     return 1;
   }
-  if (rmi < 0 && wmi < 0 &&
-      rvis == SP_VIS_PUBLIC && wvis == SP_VIS_PUBLIC) return 0;
   /* a method half takes the class that defines it, an ancestor of the
      receiver's (MethodAttr#block_params= on an AnyMethod) */
   const char *rcn = c->classes[rmi >= 0 && rdc >= 0 ? rdc : cid].c_name;
   const char *wcn = c->classes[wmi >= 0 && wdc >= 0 ? wdc : cid].c_name;
-  /* Both halves have to exist for the pair to run; a missing one is
-     NoMethodError in CRuby, which the ordinary call path reports. */
-  if ((rmi < 0 && rml.kind != ML_ATTR) || (wmi < 0 && wml.kind != ML_ATTR)) return 0;
-
   TyKind want = repr_as_ty(c, id);
   if (ty_is_unknown_or_void(want)) want = TY_POLY;
   if (rvis != SP_VIS_PUBLIC) {
@@ -1837,6 +1784,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      `nil.v ||= 1` does; the reader and the writer take a NULL self */
   if (!recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
   if (!comp_ty_value_obj(c, rt)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
+  if (plan.read_guard >= 0) emit_orw_visibility_guard(c, id, plan.read_guard, cid, rt, tr, attr, 0, b);
   /* the reader, once */
   if (ro) buf_puts(b, oint_ctype(rdt)); else emit_ctype_h(c, rdt, rdt_h, b);
   buf_printf(b, " _t%d = ", tv);
@@ -1937,6 +1885,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     free(vval.p); }
   if (vt == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tw);
   else if (vt_h || (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt))) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
+  if (plan.write_guard >= 0) emit_orw_visibility_guard(c, id, plan.write_guard, cid, rt, tr, attr, 1, b);
   /* an attr writer is the ivar's store, `@x = v`: a frozen receiver refuses it */
   if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
     char fobj[64]; snprintf(fobj, sizeof fobj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);

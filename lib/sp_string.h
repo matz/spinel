@@ -102,7 +102,7 @@ SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
    may still be held (a root, a Hash key, a box), and the mark reads the
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
-void sp_fd_retire(char *base);
+void sp_fd_retire(char *base, size_t bytes);
 static inline int sp_fd_grow(sp_String *s, int64_t need){
   if (need < s->cap) return 1;
   if (SP_EXPECT(sp_fd_is_inline(s), 0)) return sp_fd_grow_inline(s, need);
@@ -115,10 +115,13 @@ static inline int sp_fd_grow(sp_String *s, int64_t need){
   char *data = sp_fd_setup(raw);
   /* the whole old room, as sp_fd_grow_inline copies it */
   memcpy(data, s->data, (size_t)s->cap + 1);
-  h->size -= s->cap + SP_FD_OVH;
+  /* (the header and the live count move by the difference, as
+     sp_gc_payload_resize moves them: the old room was counted when it was
+     made, and the retired block is in no object's size from here) */
+  int64_t old_cap = s->cap;
   s->cap = new_cap; s->data = data; sp_fd_own(s);
-  h->size += s->cap + SP_FD_OVH; sp_gc_bytes_add(s->cap + SP_FD_OVH);
-  sp_fd_retire(old);
+  h->size += new_cap - old_cap; sp_gc_bytes_add((size_t)(new_cap - old_cap));
+  sp_fd_retire(old, (size_t)old_cap + SP_FD_OVH);
   return 1;
 }
 void sp_String_fin(void *p);

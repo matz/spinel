@@ -1272,12 +1272,49 @@ static FxConst *fx_const_add(FxClass *c, sp_sym name, sp_RbVal v) {
   return &c->consts[c->nconsts++];
 }
 
+/* The name of the anonymous class n that the constant name of c holds: a
+   provisional "c::name" while c is anonymous, else permanent. With reset
+   (set_temporary_name(nil) on c), n is anonymous again. */
+static void fx_name_under(FxClass *c, sp_sym name, FxClass *n, int reset) {
+  if (reset) {
+    n->name = fx_name_dup(sp_sprintf("#<%s:0x%016llx>", n->is_module ? "Module" : "Class", (unsigned long long)(uintptr_t)n));
+    n->tmpname = 0;
+  } else if (c->anon) {
+    n->name = fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name)));
+    n->tmpname = 1;
+  } else {
+    n->anon = 0;
+    n->tmpname = 0;
+    n->name = c == L.object ? sp_sym_to_s(name) : fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name)));
+  }
+}
+
+/* The names of the anonymous classes in the constants of c, after the name
+   of c changed. The walk renames a class once, from the last constant that
+   holds it. */
+static void fx_name_walk(FxClass *c, int walk) {
+  c->name_walk = walk;
+  for (int i = c->nconsts - 1; i >= 0; i--) {
+    FxClass *n = fx_class_value(c->consts[i].value);
+    if (!n || !n->anon || n->name_walk == walk) continue;
+    fx_name_under(c, c->consts[i].name, n, c->anon && !c->tmpname);
+    fx_name_walk(n, walk);
+  }
+}
+
+static void fx_name_nested(FxClass *c) {
+  static int walks;
+  fx_name_walk(c, ++walks);
+}
+
 static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
   /* an anonymous class takes the name of the first constant that holds it */
   FxClass *anon = fx_class_value(v);
-  if (anon && anon->anon) {
-    anon->anon = 0;
-    anon->name = c == L.object ? sp_sym_to_s(name) : fx_name_dup(sp_sprintf("%s::%s", c->name, sp_sym_to_s(name)));
+  /* a temporary name stays until the module of the constant is named */
+  if (anon && anon->anon && anon != c && !(c->anon && anon->tmpname)) {
+    fx_name_under(c, name, anon, 0);
+    /* a provisional name leaves the names under the value as they are */
+    if (!c->anon) fx_name_nested(anon);
   }
   FxConst *k = fx_const_own(c, name);
   if (k) {

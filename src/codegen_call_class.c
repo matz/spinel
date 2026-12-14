@@ -6043,33 +6043,40 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
   for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
   return 0;
 }
-/* Is `id` reached from `root` as root runs, without entering a definition or
-   the body of a lambda or proc literal, which runs only when it is called? */
-static int cm_reached_as_run(const NodeTable *nt, int root, int id) {
+/* Where `id` stands under `root`: 0 not there (a copy's node, an include's or
+   an extend's, stands elsewhere), 1 reached as root runs, 2 in the body of a
+   lambda or proc literal, which runs only when it is called (a definition
+   below root is not entered). in: inside such a body already. */
+static int cm_place(const NodeTable *nt, int root, int id, int in) {
   if (root < 0) return 0;
-  if (root == id) return 1;
+  if (root == id) return in ? 2 : 1;
   NodeKind k = nt_kind(nt, root);
-  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
-  int skip = -1;
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int lit = k == NK_LambdaNode ? root : -1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, root, "name");
     int r = nt_ref(nt, root, "receiver");
     if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
                (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
                 sp_streq(nt_str(nt, r, "name"), "Proc"))))
-      skip = nt_ref(nt, root, "block");
+      lit = nt_ref(nt, root, "block");
   }
   int nr = nt_num_refs(nt, root);
   for (int i = 0; i < nr; i++) {
     int x = nt_ref_at(nt, root, i);
-    if (x != skip && cm_reached_as_run(nt, x, id)) return 1;
+    int p = cm_place(nt, x, id, in || (lit >= 0 && (x == lit || root == lit)));
+    if (p) return p;
   }
   int na = nt_num_arrs(nt, root);
   for (int i = 0; i < na; i++) {
     int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
-    for (int j = 0; j < n; j++) if (cm_reached_as_run(nt, ids[j], id)) return 1;
+    for (int j = 0; j < n; j++) { int p = cm_place(nt, ids[j], id, in || root == lit); if (p) return p; }
   }
   return 0;
+}
+/* Is `id` in a lambda or proc literal of `root`'s, not reached as root runs? */
+static int cm_in_proc_literal(const NodeTable *nt, int root, int id) {
+  return cm_place(nt, root, id, 0) == 2;
 }
 /* May a proc value run with another self: handed to a definer or an
    instance_exec as a value (`define_method(:m, pr)`, `instance_exec(&pr)`)
@@ -6115,7 +6122,7 @@ static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls
      which runs only when it is called: the method's own run does not reach
      it, and a computed send can run the method. Unless a proc value can
      run with another self, which may answer the name) */
-  if (!below && (cm_reached_as_run(nt, nt_ref(nt, s->def_node, "body"), id) || proc_value_may_rebind_self(c))) return -1;
+  if (!below && (!cm_in_proc_literal(nt, nt_ref(nt, s->def_node, "body"), id) || proc_value_may_rebind_self(c))) return -1;
   if (cmethod_takes_self_cls(c, s)) snprintf(self_cls, cap, "%s", cmethod_cls_token(c, s));
   else snprintf(self_cls, cap, "((sp_Class){%d})", s->class_id);
   return s->class_id;
@@ -6160,7 +6167,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
      there refused a program for code it may never run, a method only a
      computed send reaches) */
   Scope *ks = comp_scope_of(c, id);
-  int in_proc = sk >= 0 && ks && ks->def_node >= 0 && !cm_reached_as_run(nt, nt_ref(nt, ks->def_node, "body"), id);
+  int in_proc = sk >= 0 && ks && ks->def_node >= 0 && cm_in_proc_literal(nt, nt_ref(nt, ks->def_node, "body"), id);
   if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name, in_proc)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;

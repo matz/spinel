@@ -1864,7 +1864,7 @@ static unsigned char sp_zd_zlib_flg(int level, int wbits) {
    its buffer freed; NULL, with the error message set, when it could not be
    grown. */
 static const char *sp_zlib_out_str_from(sp_zlib_out *o, size_t off) {
-  if (o->err) { free(o->p); sp_zlib_err = "out of memory"; return NULL; }
+  if (o->err) { free(o->p); o->p = NULL; sp_zlib_err = "out of memory"; return NULL; }
   size_t n = o->len - off;
   char *r = sp_str_alloc_raw(n + 1);
   if (n) memcpy(r, o->p + off, n);
@@ -2273,14 +2273,6 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
       sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
     }
   }
-  if (lv != d->level) {
-    if (d->level == 0 && d->s) {
-      sp_zd_reset(d->s);   /* what level 0 wrote is not matched into */
-      sp_zd_set_level(d->s, lv);
-    }
-    else if (d->s) sp_zd_set_level(d->s, lv);
-    d->level = lv;
-  }
   const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o);
   if (!r) {   /* the flushed block is lost: the stream cannot go on */
     if (o.err) free(o.p);
@@ -2290,6 +2282,15 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
   }
   if (sp_str_byte_len(r)) sp_zlib_obuf_put(&b, sp_str_byte_len(r), 0);
   d->ob = b;
+  /* the new level only once the old one's output is safe */
+  if (lv != d->level) {
+    if (d->level == 0 && d->s) {
+      sp_zd_reset(d->s);   /* what level 0 wrote is not matched into */
+      sp_zd_set_level(d->s, lv);
+    }
+    else if (d->s) sp_zd_set_level(d->s, lv);
+    d->level = lv;
+  }
   return r;
 }
 

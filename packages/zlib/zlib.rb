@@ -507,6 +507,7 @@ module Zlib
       @crc = 0
       @dict_adler = nil
       @pending = String.new
+      @pending_at = 0
     end
 
     # A copy deflates on from where this one is, as deflateCopy leaves it.
@@ -533,6 +534,7 @@ module Zlib
       @crc = 0
       @dict_adler = nil
       @pending = String.new
+      @pending_at = 0
       nil
     end
 
@@ -650,6 +652,7 @@ module Zlib
       ready
       Native.deflater_end(@z)
       @pending = String.new   # CRuby's buffer goes with the stream
+      @pending_at = 0
       @closed = true
       nil
     end
@@ -692,6 +695,7 @@ module Zlib
     # over and drops.
     def take(out)
       Native.deflater_detach(@z)
+      unhold
       return out if @pending.empty?
       s = @pending
       @pending = String.new
@@ -699,16 +703,27 @@ module Zlib
       s
     end
 
+    # The held output from the offset on, as a string of its own.
+    def unhold
+      return if @pending_at == 0
+      @pending = @pending.byteslice(@pending_at, @pending.bytesize - @pending_at)
+      @pending_at = 0
+    end
+
     # With a block, CRuby hands its buffer to the block each time it fills
     # (16384 bytes), and the rest once the stream is finished; until then it
     # keeps it.
+    # The pieces are read at an offset into the held output (@pending_at),
+    # moved past each before the block runs, so a block that breaks is not
+    # handed it again and no piece copies what follows it.
     def hand(out)
       @pending << out
-      while @pending.bytesize >= 16384
-        chunk = @pending.byteslice(0, 16384)
-        @pending = @pending.byteslice(16384, @pending.bytesize - 16384)   # before the block, which may break
+      while @pending.bytesize - @pending_at >= 16384
+        chunk = @pending.byteslice(@pending_at, 16384)
+        @pending_at += 16384
         yield chunk
       end
+      unhold
       if @finished
         yield take(String.new)
       end
@@ -1247,8 +1262,8 @@ module Zlib
            xfl, Zlib::OS_CODE].pack("C*")
       h << @orig_name.b << "\0" if @orig_name
       h << @comment.b << "\0" if @comment
+      Native.deflater_detach(@z)   # a header made again after a failure starts the buffer again
       Native.deflater_appended(@z, h.bytesize)
-      @header = true
       h
     end
 
@@ -1262,10 +1277,13 @@ module Zlib
 
     # What CRuby's buffer holds goes to the IO in one write, and the buffer
     # is dropped.
+    # The header counts as written only once the IO took it: a failure
+    # before that (the native call, the IO) makes it again next time.
     def __write_out(out)
       Native.deflater_detach(@z)
       return if out.empty?
       @io.write(out)
+      @header = true
       @io.flush if @sync && @io.respond_to?(:flush)
     end
 

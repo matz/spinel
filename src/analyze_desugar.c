@@ -12280,6 +12280,29 @@ static int dsend_kernel_short_guard(Compiler *c, int id, int recv, const char *n
 }
 int object_private_method_name(const char *qm);
 int elab_class_includes_kernel(Compiler *c, int cls);
+/* Does every method a call of `name` may reach take no keywords? No
+   builtin of the name takes any (nor counts one it takes as a positional,
+   raise's cause:), no method of the program's of the name has a keyword,
+   a `**` or a `...` (`kwdefs`, the names of those, made on the first
+   ask), and it is no `new`, which runs an initialize. Such a method is
+   handed a `**` operand as one more positional, where it is not empty. */
+static int dsend_name_kwless(Compiler *c, const char *name, ANameHash *kwdefs, int *kwdefs_made) {
+  const NodeTable *nt = c->nt;
+  if (!name || is_new_name(name) || sp_streq(name, "initialize") || sp_streq(name, "method_missing") ||
+      builtin_name_takes_keywords(name) || builtin_name_kw_taken(name, 64)) return 0;
+  if (!*kwdefs_made) {
+    *kwdefs_made = 1;
+    for (int si = 0; si < c->nscopes; si++) {
+      const Scope *s = &c->scopes[si];
+      if (!s->name) continue;
+      int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+      if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+      if (s->kwrest_idx >= 0 || kn > 0 || (pn >= 0 && nt_ref(nt, pn, "keyword_rest") >= 0))
+        if (!anh_has(kwdefs, s->name)) anh_add(kwdefs, s->name);
+    }
+  }
+  return !anh_has(kwdefs, name);
+}
 static int desugar_dynamic_send_inner(Compiler *c);
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
@@ -12667,6 +12690,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
   int ncand = 0, ndef = 0;
   char **cand = dsend_candidates_ex(c, &ncand, &ndef);
   char **picked = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
+  ANameHash kwdefs = {0}; int kwdefs_made = 0;   /* dsend_name_kwless */
   char **lits = (char **)sp_xmalloc(sizeof(char *) * (size_t)(ncand > 0 ? ncand : 1));
   const char *held[16]; int nheld = -1;   /* dsend_poly_builtin_classes, asked once */
   for (int id = 0; id < n0; id++) {
@@ -13159,6 +13183,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) rest_variadic = 1;
     }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nuse + 1)); int narm = 0;   /* (and the method_missing arm) */
+    /* (the list an arm of a name that takes no keywords is handed where
+       the `**` operand would ride as one more positional, which
+       kwsplat_hold_kwless_list held: dsend_kwless_fallback) */
+    const char *kwl = nt_str(nt, id, "dsend_kwless_args");
     /* the program's names no definition of which takes this count: no arm,
        but their case raises the ArgumentError of the receiver's method
        (emit_dynamic_send), as a call of that count does */
@@ -13266,6 +13294,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          unreachable and the send raises. Mark them as owned. */
       nt_node_set_int(nt, call, "dyn_arm", 1);
       nt_node_set_str(nt, call, "dyn_name", use[k]);
+      if (kwl && dsend_name_kwless(c, use[k], &kwdefs, &kwdefs_made)) {
+        char qn[128];
+        snprintf(qn, sizeof qn, "%s", kwl);   /* (copied: the table may move its strings) */
+        nt_node_set_str(nt, call, "dsend_kwless_args", qn);
+        kwl = nt_str(nt, id, "dsend_kwless_args");
+      }
       enum_send_copy_take(nt, call);
       if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
       if (computed && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
@@ -13416,6 +13450,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
   }
   free(picked);
   free(lits);
+  anh_free(&kwdefs);
   for (int k = 0; k < ncand; k++) free(cand[k]);
   free(cand);
   return changed;
@@ -28921,7 +28956,15 @@ int desugar_builtin_splat_forward(Compiler *c) {
     if (boxed && nheld < 0) nheld = dsend_poly_builtin_classes(c, held, 16);
     boxed = boxed && spl_boxed_counts(c, id, recv, nm, held, nheld, &lo, &hi, bcls, &nbcls);
     int mm_kw = kwn && nt_int(nt, id, "fwd_mm_builtin", 0);
-    if (!mm_kw && ((!cls && !tnew && !boxed) || (kwn && !boxed))) continue;
+    if (!mm_kw && ((!cls && !tnew && !boxed) || (kwn && !boxed))) {
+      /* (a dynamic send's arm of a name no method of which takes keywords:
+         the list its send held, spread as any splat call's) */
+      if (kwn && !g_infer_optimistic && dsend_kwless_fallback(c, id)) {
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+      }
+      continue;
+    }
     int bounded = cls || tnew || boxed;
     if (tnew) { lo = 0; hi = 7; hi_exp = "0..7"; }
     else if (cls && !boxed && !builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp) && !(hi < 0 && lo_exp) &&

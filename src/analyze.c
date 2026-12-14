@@ -40047,6 +40047,31 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   expand_static_splat_args(c, base, nt->count);
   return 1;
 }
+/* A dynamic send's arm `t.m(*args, **kw, &block)` that no lowering takes
+   with its `**` operand (desugar_builtin_splat_forward), of a name no
+   method of which takes keywords (desugar_dynamic_send's dsend_kwless_args):
+   it takes the list kwsplat_hold_kwless_list held instead, `kw.empty? ?
+   args : [*args, {**kw}]`, where it had passed the operand as one more
+   positional, empty or not. Answers whether it did. */
+int dsend_kwless_fallback(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *qn0 = nt_str(nt, id, "dsend_kwless_args");
+  int an = nt_ref(nt, id, "arguments"), argc = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
+  if (!qn0 || !qn0[0] || argc != 2 || nt_kind(nt, av[0]) != NK_SplatNode || nt_kind(nt, av[1]) != NK_KeywordHashNode) return 0;
+  char qn[128];
+  snprintf(qn, sizeof qn, "%s", qn0);
+  nt_node_set_str(nt, id, "dsend_kwless_args", "");
+  int rd = nt_new_node(nt, "LocalVariableReadNode"), sp = rd >= 0 ? nt_new_node(nt, "SplatNode") : -1;
+  if (sp < 0) return 0;
+  nt_node_set_str(nt, rd, "name", qn);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_node_set_ref(nt, sp, "expression", rd);
+  comp_stamp_nodes_from(c, rd, id);
+  /* (the send's operands are every arm's: this arm's list lets go of them) */
+  nt_node_set_arr(nt, an, "arguments", &sp, 1);
+  return 1;
+}
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -40181,6 +40206,11 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
          without, one the call never yields to, as an operator's) */
       int idx_op = sp_streq(cnm, "[]") || sp_streq(cnm, "[]=");
       n = sblk >= 0 && !is_binary_operator(cnm) && !idx_op && !fwd_sblk ? -1 : splat_builtin_arity(cnm);
+      /* (a dynamic send's arm read to the arity would pass its `**`
+         operand as one more positional, empty or not: one of a name that
+         takes no keywords spreads its send's held list instead,
+         dsend_kwless_fallback, and is looked at again) */
+      if (n >= 0 && dsend_kwless_fallback(c, id)) { id--; continue; }
       /* slice has no arity to expand to on purpose (see the table). Leave the
          splat as it stands rather than refusing the program: Hash#slice's
          emitter iterates it, which is what the call means. */
@@ -40367,6 +40397,59 @@ static int kwsplit_own_param(const NodeTable *nt, const int *par, int npar, int 
   const char *rn = nt_str(nt, r, "name");
   if (anon) return !rn || !rn[0];
   return nm && rn && sp_streq(nm, rn);
+}
+/* `t.__send__(m, *args, **kw, &block)` of a name the run time gives, args
+   and kw the method's own rest and `**` parameters (a delegator's
+   method_missing): split, each copy would become a dispatch over every
+   name the program spells, built twice. The call stays whole, its `**` operand the
+   parameter a method with keywords binds as it is, empty or not; ahead of
+   it the list a method that takes no keywords is handed is held,
+   `kw.empty? ? args : [*args, {**kw}]`, which an arm of such a name takes
+   where its `**` would ride as one more positional (dsend_kwless_args,
+   desugar_dynamic_send and expand_static_splat_args). Nothing runs between
+   the reads, so the hold reads what the call does. `sl` is the statement
+   list the call stands in, -1 where its value is used. */
+static void kwsplat_hold_kwless_list(Compiler *c, NodeTable *nt, int id, int sx, int kv, int sl,
+                                     long long line, long long file, long long col) {
+  int pre[2], npre = 0;
+  int as = nt_new_node(nt, "AssocSplatNode");
+  nt_node_set_ref(nt, as, "value", nt_clone_subtree(nt, kv));
+  int h = nt_new_node(nt, "HashNode");
+  nt_node_set_arr(nt, h, "elements", &as, 1);
+  int sp = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, sp, "expression", nt_clone_subtree(nt, sx));
+  int el2[2] = { sp, h };
+  int test = sd_bcall(nt, "empty?", nt_clone_subtree(nt, kv), NULL, 0);
+  int q = sd_hold(c, nt, NULL, id, "kwq", -1, sd_if(nt, test, nt_clone_subtree(nt, sx), ast_array(nt, el2, 2)), pre, &npre);
+  char qn[128];
+  snprintf(qn, sizeof qn, "%s", nt_str(nt, q, "name"));
+  nt_subtree_blank(nt, q);
+  int call = id;
+  if (sl < 0) {
+    call = nt_new_node(nt, "CallNode");
+    if (call < 0) return;
+    elab_swap_nodes(c, id, call);
+    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_pass_flag_set(nt, call, NT_PF_NODE_IN_PLACE);
+  }
+  nt_node_set_str(nt, call, "dsend_kwless_args", qn);
+  nt_node_set_int(nt, call, "kwsplit", 1);
+  if (sl >= 0) {
+    int m = 0, k = 0;
+    const int *st = nt_arr(nt, sl, "body", &m);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(m + 1));
+    for (int i = 0; i < m; i++) {
+      if (st[i] == id) nb[k++] = pre[0];
+      nb[k++] = st[i];
+    }
+    nt_node_set_arr(nt, sl, "body", nb, k);
+    free(nb);
+    return;
+  }
+  pre[npre++] = call;
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, pre, npre));
+  if (line > 0) { nt_node_set_int(nt, id, "node_line", line); nt_node_set_int(nt, id, "node_file", file); }
+  if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
 }
 /* A `**`-only call to a builtin that takes no keywords: CRuby passes nothing
    for an empty `**` operand and one new Hash for a non-empty one, whatever
@@ -40560,6 +40643,19 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        stands there. A statement stays where it is, and is replaced in its
        list by the statements that run the branches. */
     int stmt = id < n0 && spar[id] > 0, call = id;
+    if (lvar_splat && !safe && ne == 1 && ndyn == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, args[0])) &&
+        (recv < 0 || splat_leaf_node(nt, recv)) && splat_leaf_node(nt, args[0])) {
+      int sx = -1, kv = nt_ref(nt, el[0], "value");
+      for (int i = 0; i < n - 1; i++)
+        if (nt_kind(nt, args[i]) == NK_SplatNode &&
+            kwsplit_own_param(nt, par, n0, args[i], nt_ref(nt, args[i], "expression"), "rest", NK_RestParameterNode))
+          sx = nt_ref(nt, args[i], "expression");
+      if (sx >= 0 && kv >= 0 && nt_kind(nt, el[0]) == NK_AssocSplatNode &&
+          kwsplit_own_param(nt, par, n0, el[0], kv, "keyword_rest", NK_KeywordRestParameterNode)) {
+        kwsplat_hold_kwless_list(c, nt, id, sx, kv, stmt ? spar[id] - 1 : -1, line, file, col);
+        continue;
+      }
+    }
     if (!stmt) {
       call = nt_new_node(nt, "CallNode");
       if (call < 0) continue;

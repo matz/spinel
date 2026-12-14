@@ -2275,8 +2275,10 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_String_append_n(_t%d, _t%d + _t%d + _t%d, (size_t)(_t%d - _t%d - _t%d)); break;\n", tout, ts, tpos, tme, tslen, tpos, tme);
   }
   else {
-    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d == _t%d) { if (_t%d + _t%d < _t%d) sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d + _t%d, 1)); _t%d += _t%d + 1; }\n",
-               tme, tms, tpos, tme, tslen, tout, ts, tpos, tme, tpos, tme);
+    /* an empty match keeps the character after it and steps past the
+       whole of it: one byte at a time split a multibyte character */
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "if (_t%d == _t%d) { sp_int _cl = _t%d + _t%d < _t%d && !sp_str_is_binary(_t%d) ? sp_utf8_advance(_t%d + _t%d + _t%d) : 1; if (_t%d + _t%d < _t%d) sp_String_append_bin(_t%d, sp_str_substr(_t%d, _t%d + _t%d, _cl)); _t%d += _t%d + _cl; }\n",
+               tme, tms, tpos, tme, tslen, ts, ts, tpos, tme, tpos, tme, tslen, tout, ts, tpos, tme, tpos, tme);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else { _t%d += _t%d; }\n", tpos, tme);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

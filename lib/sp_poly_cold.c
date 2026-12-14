@@ -8976,7 +8976,8 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
       st = sp_re_caps[0]; en = sp_re_caps[1];
     }
     else {
-      const char *h = plen <= len - pos ? (const char *)memmem(s + pos, (size_t)(len - pos), ps, (size_t)plen) : NULL;
+      /* (an empty pattern matches where the search starts; memmem's answer for one differs by libc) */
+      const char *h = plen == 0 ? s + pos : plen <= len - pos ? (const char *)memmem(s + pos, (size_t)(len - pos), ps, (size_t)plen) : NULL;
       if (!h) break;
       st = (sp_int)(h - s); en = st + plen;
       sp_re_set_lit_match(s, st, en);
@@ -8997,7 +8998,16 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
                  sp_str_hash_word_load(((sp_str_hdr *)(cur2 - 1)) - 1) != hv0)
         sp_raise_cls("RuntimeError", "string modified");
     }
-    if (en == st) { if (st < len) sp_String_append_n(out, s + st, 1); pos = en + 1; }
+    /* (an empty match steps over one character, one byte of a binary String, as CRuby's does) */
+    if (en == st) {
+      sp_int cn = 1;
+      if (st < len) {
+        if (!sp_str_is_binary(s)) cn = (sp_int)sp_utf8_advance(s + st);
+        if (cn > len - st) cn = len - st;
+        sp_String_append_n(out, s + st, (size_t)cn);
+      }
+      pos = en + cn;
+    }
     else pos = en;
   }
   if (pos < len) sp_String_append_n(out, s + pos, (size_t)(len - pos));

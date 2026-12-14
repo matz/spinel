@@ -493,6 +493,64 @@ static int reader_layout_class(Compiler *c, int def, const char *rn) {
   }
   return best;
 }
+static int emit_poly_reader_val(Compiler *c, int k, int defcls, const char *name,
+                                TyKind ret, int so, int tv, int tr, Buf *b, TyKind *out_ivt) {
+  const char *rn3 = comp_resolve_alias(c, k, name);
+  int rdcls = reader_layout_class(c, defcls, rn3);
+  char fld[600];
+  snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
+  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
+  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  if (out_ivt) *out_ivt = ivt;
+  buf_printf(b, "_t%d = ", tr);
+  int pconv = PC_SAME;
+  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
+    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
+    buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
+    pconv = PC_BOX_OR_NIL;
+  }
+  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
+    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
+    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
+    buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
+    pconv = PC_BOX_OR_NIL;
+  }
+  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
+  else if (ret != TY_POLY && ivt == TY_POLY) {
+    plan_put_boxed(c, so, is_scalar_ret(ret) ? ret : TY_INT, fld, b);
+    pconv = PC_UNBOX;
+  }
+  else if (ivt == TY_STRING && ret == TY_STRING) {
+    str_read_handle(b, fld);
+    pconv = PC_COPY;
+  }
+  else plan_put_value(c, so, ret, ivt, fld, b);
+  return pconv;
+}
+
+static void emit_poly_reader_arity_expr(Compiler *c, const PolyUserArgs *U, Buf *b) {
+  int fixed_pos = 0;
+  for (int i = 0; i < U->pos_argc; i++)
+    if (nt_kind(c->nt, U->argv[i]) != NK_SplatNode) fixed_pos++;
+  if (U->splat_a >= 0 && (U->kwall >= 0 || U->kwh >= 0)) {
+    buf_printf(b, "({ int64_t _np = %d", fixed_pos);
+    for (int i = 0; i < U->pos_argc; i++)
+      if (nt_kind(c->nt, U->argv[i]) == NK_SplatNode)
+        buf_printf(b, " + (_t%d ? (int64_t)_t%d->len : 0)", U->atmp[i], U->atmp[i]);
+    if (U->kwall >= 0) buf_printf(b, "; _np > 0 ? _np : (_t%d->len > 0 ? 1 : 0); })", U->kwall);
+    else buf_puts(b, "; _np > 0 ? _np : 1; })");
+    return;
+  }
+  buf_printf(b, "%d", fixed_pos);
+  for (int i = 0; i < U->pos_argc; i++)
+    if (nt_kind(c->nt, U->argv[i]) == NK_SplatNode)
+      buf_printf(b, " + (_t%d ? (int64_t)_t%d->len : 0)", U->atmp[i], U->atmp[i]);
+  if (U->kwall >= 0) buf_printf(b, " + (_t%d->len > 0 ? 1 : 0)", U->kwall);
+  else if (U->kwh >= 0) buf_puts(b, " + 1");
+}
+
 static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr,
                                 int blk_tmp0, int so, const PolyArm *a, Buf *b) {
   int k = a->key, mi = a->mi;
@@ -667,54 +725,9 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     if (g_plan_check) pa_observe(pf9 ? PA_PROC_FORM : PA_USER, k, mi, cret9, pconv);
     return;
   }
-  /* a reader: the ivar of the class that holds the attr, read through the
-     struct of the topmost ancestor that lays the field out the same way
-     (reader_layout_class), so the arms of the subclasses that inherit it
-     are one text and share one case (arm_texts_flush) */
-  const char *rn3 = comp_resolve_alias(c, k, name);
-  int rdcls = reader_layout_class(c, a->def, rn3);
-  char fld[600];
-  snprintf(fld, sizeof fld, "((sp_%s *)_t%d.v.p)->iv_%s", c->classes[rdcls].c_name, tv, iv_c(rn3));
-  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn3);
-  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
-  buf_printf(b, " case %d: _t%d = ", k, tr);
-  int pconv = PC_SAME;
-  /* an Integer / Float ivar with a nil bit boxes as nil where its bit is
-     set (#3288); a plain one boxes its value */
-  if (ret == TY_POLY && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
-    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
-    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
-    buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, ivt == TY_INT ? "sp_box_int" : "sp_box_float", fld);
-    pconv = PC_BOX_OR_NIL;
-  }
-  /* an oint slot takes the field with its bit: nil where the bit is set */
-  else if (so && oint_kind(ivt) && ivx >= 0 && ivar_has_nilbit(c, rdcls, ivx)) {
-    char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)_t%d.v.p)->", c->classes[rdcls].c_name, tv);
-    char bit[400]; ivar_nilbit_test(c, rdcls, ivx, objp, bit, sizeof bit);
-    buf_printf(b, "(%s ? %s : %s(%s))", bit, oint_nil(ret), oint_of(ret), fld);
-    pconv = PC_BOX_OR_NIL;
-  }
-  else if (ret == TY_POLY && ivt != TY_POLY) { emit_boxed_text_h(c, ivt, repr_ivar_is_handle(ivt), fld, b); pconv = PC_BOX; }
-  /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
-     this class's ivar widened to poly: coerce down. */
-  else if (ret != TY_POLY && ivt == TY_POLY) {
-    plan_put_boxed(c, so, is_scalar_ret(ret) ? ret : TY_INT, fld, b);
-    pconv = PC_UNBOX;
-  }
-  /* shared-mutable ivar read into a plain string slot: the safe
-     copy, not the raw handle pointer (#3227) */
-  else if (ivt == TY_STRING && ret == TY_STRING) {
-    /* (always published. A consumer that picks the
-       handle up clears the channel before the call, so a publication no one
-       picks up is harmless; asked here, repr_call_returns_handle reads the
-       call under the pickup's own view, which has dropped the box mark, and
-       answered no, so the pickup wrapped the bytes in a new handle and the
-       field's String lost its identity: `{ host: req.host }` held a copy) */
-    str_read_handle(b, fld);
-    pconv = PC_COPY;
-  }
-  else plan_put_value(c, so, ret, ivt, fld, b);
+  TyKind ivt = TY_INT;
+  buf_printf(b, " case %d: ", k);
+  int pconv = emit_poly_reader_val(c, k, a->def, name, ret, so, tv, tr, b, &ivt);
   buf_puts(b, "; break;");
   if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
 }
@@ -1000,8 +1013,42 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   if (a->kind == PA_STRUCT_SET) { emit_poly_struct_set(c, id, U, k, b); return; }
   { int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) { emit_poly_native_arm_n(c, id, name, U, k, nk, b); return; } }
+  if (a->kind == PA_READER) {
+    TyKind ivt = TY_INT;
+    int so = plan_slot_oint(c, id, U->ret);
+    buf_printf(b, " case %d: ", k);
+    if (U->splat_a < 0 && U->kwall >= 0) {
+      buf_printf(b, "if (_t%d->len > 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"); ", U->kwall);
+      int pconv = emit_poly_reader_val(c, k, a->def, name, U->ret, so, U->tv, U->tr, b, &ivt);
+      buf_puts(b, "; break;");
+      if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
+      return;
+    }
+    buf_puts(b, "{ int64_t _ng = ");
+    emit_poly_reader_arity_expr(c, U, b);
+    buf_puts(b, "; if (_ng != 0) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %lld, expected 0)\", (long long)_ng)); ");
+    int pconv = emit_poly_reader_val(c, k, a->def, name, U->ret, so, U->tv, U->tr, b, &ivt);
+    buf_puts(b, "; } break;");
+    if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
+    return;
+  }
   int mi = a->mi;
   if (a->kind == PA_ARITY) {
+    if (mi < 0) {
+      buf_printf(b, " case %d: ", k);
+      if (U->splat_a < 0 && U->kwall < 0) {
+        char arm_exp[128];
+        snprintf(arm_exp, sizeof arm_exp, "wrong number of arguments (given %d, expected 0)", U->pos_argc + (U->kwh >= 0 ? 1 : 0));
+        emit_poly_arity_raise(b, arm_exp);
+      } else {
+        buf_puts(b, "{ int64_t _ng = ");
+        emit_poly_reader_arity_expr(c, U, b);
+        buf_puts(b, "; sp_raise_cls(\"ArgumentError\", sp_sprintf(\"wrong number of arguments (given %lld, expected 0)\", (long long)_ng)); }");
+      }
+      buf_puts(b, " break;");
+      if (g_plan_check) pa_observe(PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
+      return;
+    }
     char arm_exp[600];
     poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);
     buf_printf(b, " case %d: ", k); emit_poly_arity_raise(b, arm_exp); buf_puts(b, " break;");
@@ -2955,7 +3002,12 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        it, `r.where(cond: 1)` reaching `def where(condition)` looked like an
        arity mismatch, every arm was dropped, and the call lowered to the
        unresolved-method raise (#4030). */
-    if (mi < 0) continue;
+    if (mi < 0) {
+      if ((c->classes[k].instantiated || class_is_prim_reopen(c, k)) &&
+          call_attr_target(c, id, k, name, CT_ATTR, NULL))
+        ncand++;
+      continue;
+    }
     { char exp0[600];
       if (poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, -1, exp0, sizeof exp0)) ncand++; }
   }

@@ -1,0 +1,13 @@
+42
+42
+42
+3
+3
+3
+kw: wrong number of arguments (given 1, expected 0)
+splat: wrong number of arguments (given 2, expected 0)
+static_kw: wrong number of arguments (given 1, expected 0)
+static_pos: wrong number of arguments (given 1, expected 0)
+nil
+7
+9

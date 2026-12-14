@@ -18079,6 +18079,25 @@ int cplan_struct_aset(Compiler *c, int cid, const char *name, int argc) {
          !call_answers(c, -1, cid, name, 0, NULL);
 }
 
+static int cpoly_add_reader_arm(Compiler *c, int id, int k, const char *name, TyKind ret,
+                                PolyPlan *p, int *cap, int *slot_oint) {
+  MethodLookup rml = { .def_class = -1 };
+  if (!call_attr_target(c, id, k, name, CT_ATTR, &rml)) return 0;
+  int rdcls = rml.def_class;
+  const char *rn = comp_resolve_alias(c, k, name);
+  char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
+  int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
+  TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
+  int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
+  if (*slot_oint < 0) *slot_oint = is_scalar_ret(ret) && oint_kind(ret) && repr_opt_producer(c, id);
+  int conv = nilbit && (ret == TY_POLY || *slot_oint) ? PC_BOX_OR_NIL
+           : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
+           : cpoly_conv(ret, ivt);
+  cpoly_add(p, cap, PA_READER, k, -1, ivt, conv);
+  p->arm[p->n - 1].def = (short)rdcls;
+  return 1;
+}
+
 /* The user-class arms of a zero-argument poly dispatch, in emission order.
    The plan supplies each class's method, reader, native binding or refusal. */
 static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p) {
@@ -18167,26 +18186,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
       p->arm[p->n - 1].def = (short)defcls;
       continue;
     }
-    MethodLookup rml = { .def_class = -1 };
-    if (call_attr_target(c, id, k, name, CT_ATTR, &rml)) {
-      int rdcls = rml.def_class;
-      const char *rn = comp_resolve_alias(c, k, name);
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
-      int ivx = comp_ivar_index(&c->classes[rdcls], ivn);
-      TyKind ivt = ivx >= 0 ? c->classes[rdcls].ivar_types[ivx] : TY_INT;
-      /* an Integer or Float ivar with a nil bit goes with its nil into a
-         boxed result or a result slot that holds one (an sp_oint), as the
-         arm emitter writes it; one without a nil bit holds no nil, and
-         a boxed result takes its plain box */
-      int nilbit = ivx >= 0 && oint_kind(ivt) && ivar_has_nilbit(c, rdcls, ivx);
-      /* (the call's result slot, one for every arm: asked once) */
-      if (slot_oint < 0) slot_oint = is_scalar_ret(ret) && oint_kind(ret) && repr_opt_producer(c, id);
-      int conv = nilbit && (ret == TY_POLY || slot_oint) ? PC_BOX_OR_NIL
-               : ivt == TY_STRING && ret == TY_STRING && cpoly_conv(ret, ivt) == PC_SAME ? PC_COPY
-               : cpoly_conv(ret, ivt);
-      cpoly_add(p, &cap, PA_READER, k, -1, ivt, conv);
-      p->arm[p->n - 1].def = (short)rdcls;
-    }
+    cpoly_add_reader_arm(c, id, k, name, ret, p, &cap, &slot_oint);
   }
   free(ks);
 }
@@ -18462,7 +18462,7 @@ int cplan_poly_arg_is_handle(Compiler *c, int id) {
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
   const NodeTable *nt = c->nt;
-  int cap = 0;
+  int cap = 0, slot_oint = -1;
   int has_splat_arg = nt_argv_has_splat(nt, argv, argc);
   int kwh = -1, pos_argc = argc, kw_ds = 0, kw_strkey = 0;
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
@@ -18556,7 +18556,19 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
-    if (mi < 0) continue;
+    if (mi < 0) {
+      if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
+      int fixed_pos = 0;
+      for (int a = 0; a < pos_argc; a++)
+        if (nt_kind(nt, argv[a]) != NK_SplatNode) fixed_pos++;
+      if (fixed_pos > 0 || (kwh >= 0 && !kw_ds)) {
+        if (call_attr_target(c, id, k, name, CT_ATTR, NULL))
+          cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
+      } else {
+        cpoly_add_reader_arm(c, id, k, name, ret, p, &cap, &slot_oint);
+      }
+      continue;
+    }
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;

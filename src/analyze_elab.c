@@ -254,6 +254,14 @@ struct LoadRecord {
   /* ...lr_stored_code_defines' answer + 1 by its `direct`, and its cycle's
      state, as anon_at, anon_busy and anon_guess are lr_anon_defines' */
   unsigned char sc_at[3], sc_busy, sc_guess;
+  /* lr_held_code_defines' answer + 1 by its `direct`, its ask under way
+     and its guess, as sc_at, sc_busy and sc_guess are
+     lr_stored_code_defines' */
+  unsigned char hc_at[3], hc_busy, hc_guess;
+  /* the names the program's to_enum and enum_for calls give, read once
+     (hc_targets: 0 not yet, 1 read, 2 one may name anything, as
+     lr_held_targets reads it) */
+  const char **hc_names; int nhc_names, chc_names; unsigned char hc_targets;
   /* ...and the defs lr_body_defines is asking (dask, ndask), each with its
      key, the guess an ask of it while it is asked answers (g), the lowest
      def on the stack its answer rests on such a guess of (low), and the
@@ -1842,7 +1850,7 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   if (d.target) d.target = sp_xstrdup(d.target);
   x->v = lr_grow(x->v, &x->cap, x->n, sizeof *x->v);
   x->v[x->n++] = d;
-  if ((r->anon_busy || r->sc_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines' and lr_body_defines' journal) */
+  if ((r->anon_busy || r->sc_busy || r->hc_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines', lr_held_code_defines' and lr_body_defines' journal) */
     r->anon_jr = lr_grow(r->anon_jr, &r->canon_jr, r->nanon_jr, sizeof *r->anon_jr);
     r->anon_jr[r->nanon_jr].a = a; r->anon_jr[r->nanon_jr].b = b; r->anon_jr[r->nanon_jr].name = name;
     r->nanon_jr++;
@@ -6477,6 +6485,7 @@ static void lr_journal_drop(LoadRecord *r, int jr0) {
   r->nanon_jr = jr0;
   memset(r->anon_at, 0, sizeof r->anon_at);
   memset(r->sc_at, 0, sizeof r->sc_at);
+  memset(r->hc_at, 0, sizeof r->hc_at);
   r->callbacks = 0;
 }
 static int lr_anon_defines(Compiler *c, int direct, int depth) {
@@ -6500,8 +6509,8 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
   }
   /* (an answer a def's guess, or stored code's, may hold up stays
      journaled for it) */
-  if (!r->ndask && !r->sc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask && !r->sc_busy) r->anon_at[d] = (unsigned char)(o + 1);
+  if (!r->ndask && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->sc_busy && !r->hc_busy) r->anon_at[d] = (unsigned char)(o + 1);
   return o;
 }
 
@@ -6638,7 +6647,7 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
     lr_journal_drop(r, jr0);
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
-  if (!r->ndask && !r->anon_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->hc_busy) r->nanon_jr = jr0;
   if (!r->watch && !r->ndask && !r->anon_busy) r->sc_at[d] = (unsigned char)(o + 1);
   return o;
 }
@@ -6659,6 +6668,98 @@ static int lr_name_runs_stored_block(const char *name) {
 
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key);
 static int lr_alias_copies_program(Compiler *c, int an, const char *made, const char *old);
+static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth);
+
+/* What may a builtin method that runs code the program handed a builtin
+   object before (lr_name_runs_stored_block) run? The stored code
+   (lr_stored_code_defines: the blocks, lambdas, block arguments, Methods
+   and Procs of the program); an Enumerable method of a program object,
+   the program's each; an Enumerator a to_enum or enum_for made, the
+   method of the name it was given (each without one): the program's
+   methods of it (a `new` its initialize too), or the builtin's, which may
+   write for a writer. Anything where one may name anything
+   (lr_held_targets: a name the record cannot read; a builtin that
+   defines, makes code or sends; an alias of to_enum or enum_for, or of a
+   name the source does not spell; a def of one; a Symbol of one). A call it reads may ask it again (`attr_reader
+   :each`, a stored block that calls `x.size`): that cycle is asked as
+   lr_stored_code_defines' is, a guess first, and the answer is kept as
+   that one's is */
+static void lr_held_targets(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  r->hc_targets = 2;
+  /* (an Enumerator made where no call of these names reads: an alias of
+     to_enum or enum_for, or of a name the source does not spell; a def of
+     one, whose super may pass any name; a Symbol of one, which a block
+     argument, a to_proc or a send may run) */
+  int k0 = 0;
+  const int *alv = nt_nodes_of_kind(nt, NK_AliasMethodNode, &k0);
+  for (int i = 0; i < k0; i++) {
+    const char *old = lr_alias_old(nt, alv[i]);
+    if (!old || sp_streq(old, "to_enum") || sp_streq(old, "enum_for")) return;
+  }
+  const int *dv = nt_nodes_of_kind(nt, NK_DefNode, &k0);
+  for (int i = 0; i < k0; i++) {
+    const char *dn = nt_str(nt, dv[i], "name");
+    if (dn && (sp_streq(dn, "to_enum") || sp_streq(dn, "enum_for"))) return;
+  }
+  const int *sv = nt_nodes_of_kind(nt, NK_SymbolNode, &k0);
+  for (int i = 0; i < k0; i++) {
+    const char *sn = nt_str(nt, sv[i], "value");
+    if (sn && (sp_streq(sn, "to_enum") || sp_streq(sn, "enum_for"))) return;
+  }
+  int cn = 0;
+  const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
+  for (int i = 0; i < cn; i++) {
+    int used = 0, an = 0;
+    const char *m = call_sent_name(nt, cv[i], &used);
+    if (m && is_alias_method_name(m)) {
+      const char *old = lr_alias_old(nt, cv[i]);
+      if (!old || sp_streq(old, "to_enum") || sp_streq(old, "enum_for")) return;
+      continue;
+    }
+    if (!m || !(sp_streq(m, "to_enum") || sp_streq(m, "enum_for"))) continue;
+    const int *av = call_args(nt, cv[i], &an);
+    const char *t = an > used ? vis_arg_name(nt, av[used]) : "each";
+    if (!t || !*t || lr_name_makes_code(t) || is_load_effect_call(t)) return;
+    int k = 0;
+    while (k < r->nhc_names && !sp_streq(r->hc_names[k], t)) k++;
+    if (k < r->nhc_names) continue;
+    SP_VEC_ENSURE(r->hc_names, r->chc_names, r->nhc_names + 1, 8);
+    r->hc_names[r->nhc_names++] = t;
+  }
+  r->hc_targets = 1;
+}
+static int lr_held_code_defines(Compiler *c, int direct, int depth) {
+  LoadRecord *r = c->lrec;
+  int d = direct == LR_DEFINES_TREE ? 2 : direct != 0;
+  if (r->hc_busy) return r->hc_guess;   /* (the cycle: see above) */
+  if (r->hc_at[d] && !r->watch) return r->hc_at[d] - 1;
+  if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
+  if (!r->hc_targets) lr_held_targets(c);
+  if (r->hc_targets == 2) return LR_OPAQUE_DEFINES;
+  int jr0 = r->nanon_jr, o = 0;
+  for (int guess = 0;; guess = o) {
+    r->hc_busy = 1;
+    r->hc_guess = (unsigned char)guess;
+    o = lr_stored_code_defines(c, direct, depth);
+    if (o != LR_OPAQUE_DEFINES && lr_named(c, "each")) o = lr_most(o, lr_callee_defines(c, "each", direct, depth + 1));
+    for (int i = 0; i < r->nhc_names && o != LR_OPAQUE_DEFINES; i++) {
+      const char *t = r->hc_names[i];
+      if (lr_named(c, t)) o = lr_most(o, lr_callee_defines(c, t, direct, depth + 1));
+      /* (a `new` target runs the class's initialize too) */
+      if (o != LR_OPAQUE_DEFINES && sp_streq(t, "new") && lr_named(c, "initialize")) o = lr_most(o, lr_callee_defines(c, "initialize", direct, depth + 1));
+      else if (t[strlen(t) - 1] == '=' || sp_streq(t, "instance_variable_set")) o = lr_most(o, LR_OPAQUE_WRITES);
+    }
+    r->hc_busy = 0;
+    if (o == guess) break;
+    lr_journal_drop(r, jr0);
+    if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
+  }
+  if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
+  if (!r->watch && !r->ndask && !r->anon_busy && !r->sc_busy) r->hc_at[d] = (unsigned char)(o + 1);
+  return o;
+}
 
 /* Is def node `def`, at point p, one the walk has not reached (no point
    yet, or one past the frontier) at the top of the load: a statement of a
@@ -6727,10 +6828,12 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
        itself: what that method makes, it makes by a form the names take as
        well. But a builtin of the called name may run a block the program
        stored, and a receiver the record does not know may be one: such a
-       name made by an attr form or an alias may define, as it did before
-       those were read. The closure grows from the called name by its
-       aliases only, so the first round asks it) */
-    if (k == 0 && (na || nl) && lr_name_runs_stored_block(name)) return LR_OPAQUE_DEFINES;
+       name made by an attr form or an alias may define what that code may
+       (lr_held_code_defines). The closure grows from the called name by
+       its aliases only, so the first round asks it) */
+    if (k == 0 && (na || nl) && lr_name_runs_stored_block(name) &&
+        (o = lr_most(o, lr_held_code_defines(c, direct, depth))) == LR_OPAQUE_DEFINES)
+      return o;
     if (na && nm[strlen(nm) - 1] == '=') o = lr_most(o, LR_OPAQUE_WRITES);
     for (int i = 0; i < nl; i++) {
       if (lr_dropped(c->nt, al[i].node)) continue;
@@ -7704,7 +7807,7 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
   /* (once no def is asked, no answer stored rests on a guess: a memo
      answer read under a cycle's guess may hold up a def that met no def
      still asked, so the journal is kept for the root until then) */
-  if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
+  if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
   return o;
 }
 
@@ -7734,7 +7837,7 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
      lr_journal_drop) */
-  if (!r->watch && !r->anon_busy && !r->sc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
+  if (!r->watch && !r->anon_busy && !r->sc_busy && !r->hc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
   return o;
 }
 
@@ -24998,7 +25101,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nrefl_capt; i++) free(r->refl_capt[i]);
   for (int i = 0; i < r->nrefl_maker; i++) free(r->refl_maker[i]);
   free(r->refl_cell); free(r->refl_capt); free(r->refl_maker);
-  free(r->names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
+  free(r->names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);

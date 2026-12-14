@@ -187,7 +187,7 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") < 0)
       { *out = TY_FLOAT; return 1; }
     if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
-        (nt_ref(nt, rnA, "right") < 0 ||
+        (nt_ref(nt, rnA, "right") < 0 || nt_kind(nt, nt_ref(nt, rnA, "right")) == NK_NilNode ||
          infer_end_is_float_inf(c, nt_ref(nt, rnA, "right"))) &&
         nt_ref(nt, rnA, "left") >= 0) {
       if ((is_size_or_count(name)) && argc == 0 &&

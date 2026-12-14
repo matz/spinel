@@ -1984,9 +1984,13 @@ const char *sp_zlib_deflate(const char *src, sp_int level, sp_int window_bits) {
    (2048 to 16384 at a time); with a block given, up to 16384, where the
    block takes it. A Ruby call that hands its output back (deflate, flush,
    finish, flush_next_out) drops the buffer; << and params keep adding to
-   it. Level 0 is not libz's (its stored blocks follow the buffer too):
-   the input waits here and goes out as stored blocks at a flush, or in
-   whole 65535-byte blocks as it comes. */
+   it. Where libz returns with the buffer full and more to write, the rest
+   stays its pending output (owed here) and the next call hands it over:
+   after #params, and at each hand-over to a block, where the run stops
+   with the input it had not read (held_in) until the block is done.
+   Level 0 is not libz's (its stored blocks follow the buffer too): the
+   input waits here and goes out as stored blocks at a flush, or in whole
+   65535-byte blocks as it comes. */
 
 typedef struct { size_t len, cap, avail; int live; } sp_zlib_obuf;
 

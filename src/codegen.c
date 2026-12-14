@@ -3660,6 +3660,22 @@ static int node_performs_match(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm) return 0;
+  /* in a program that reads them, a String's searches set them for a
+     pattern that is a Regexp only at run time (an element of a mixed
+     array), and byteindex, byterindex and slice! for any Regexp */
+  if (g_reads_match_regs) {
+    static const char *const snames[] = {
+      "=~", "!~", "match", "[]", "slice", "slice!", "index", "rindex",
+      "byteindex", "byterindex", "partition", "rpartition", "start_with?", NULL };
+    int sh = 0;
+    for (int k = 0; snames[k] && !sh; k++) if (sp_streq(nm, snames[k])) sh = 1;
+    int sr = nt_ref(nt, id, "receiver"), sa = nt_ref(nt, id, "arguments");
+    int sn = 0; const int *sv = sa >= 0 ? nt_arr(nt, sa, "arguments", &sn) : NULL;
+    if (sh && sr >= 0 && sn > 0 && sv) {
+      TyKind rt = repr_as_ty(c, sr), pt = repr_as_ty(c, sv[0]);
+      if ((rt == TY_STRING || rt == TY_POLY) && (pt == TY_POLY || pt == TY_REGEX)) return 1;
+    }
+  }
   int hit = 0;
   for (int k = 0; mnames[k] && !hit; k++) if (sp_streq(nm, mnames[k])) hit = 1;
   if (!hit) return 0;
@@ -22837,7 +22853,9 @@ static int rbs_reads_range_end(Compiler *c, const Scope *s) {
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
-    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
+    /* an anonymous Struct has no name, and build_rbs_text declares no
+       class for it: its internal StructAnon_<n> is no type */
+    if (cid >= 0 && cid < c->nclasses && c->classes[cid].name && !c->classes[cid].is_anon_struct) {
       const char *rn = class_ruby_name(c, cid);
       buf_puts(b, rbs_class_path_ok(rn) ? rn : "untyped");
     }
@@ -25401,8 +25419,7 @@ static void reject_range_reopen_nonint(Compiler *c) {
     /* (a Range of Strings or Floats runs it with self boxed; one of Times or objects has no boxed route yet, nor
        has a name CRuby's Range answers itself or through an ancestor, which the typed Range's own emitters still
        take. One the inference typed only after its fixpoint, too late for the latch, is refused as before) */
-    if (g_range_self_boxed && (rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && !builtin_method_known("Range", name) &&
-        core_method_vis("Range", name, 1, NULL) == 0) continue;
+    if (g_range_self_boxed && (rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) continue;
     unsupported_feature(c, id, rk == TY_STR_RANGE
       ? "a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
       : rk == TY_TIME_RANGE

@@ -21490,9 +21490,10 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     }
     /* ... and a Range-keyed read is a slice, which the element read
        took as an Integer index and raised TypeError for (#9932): the
-       same slot keeps the poly path */
+       same slot keeps the poly path; an ArithmeticSequence's read is a
+       slice too */
     else if (name && is_element_at_alias(name) && argc == 1 &&
-             an_range_index(c, argv[0]))
+             (an_range_index(c, argv[0]) || infer_type(c, argv[0]) == TY_ENUMERATOR))
       sl[S].alive = 0;
     else if (name && sp_streq(name, "[]=") && argc == 2) {
       /* a range-keyed []= is a splice, which the obj-array representation
@@ -35951,7 +35952,8 @@ static void wnh_collect_store_cand(Compiler *c, int id, int is_call, NodeKind sk
   /* (an op-write stores the operator's answer, a value of the Hash's kind) */
   int kv = av[0], vv = is_call ? av[1] : sk == NK_IndexOperatorWriteNode ? -1 : nt_ref(nt, id, "value");
   TyKind kt = ty_hash_key(ht), vt = ty_hash_val(ht);
-  int kn = (ty_is_int_or_float(kt)) && (nullable_int_value(c, kv) || comp_ntype(c, kv) == TY_POLY);
+  int kn = ((ty_is_int_or_float(kt)) && (nullable_int_value(c, kv) || comp_ntype(c, kv) == TY_POLY)) ||
+           (kt == TY_STRING && nil_fact_written(c, kv));
   int vn = vv >= 0 && (ty_is_int_or_float(vt)) && (nullable_int_value(c, vv) || comp_ntype(c, vv) == TY_POLY);
   if (!kn && !vn) return;
   TyKind want = wnh_widened_kind(ht, kn, vn);
@@ -35982,6 +35984,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       int k = nt_ref(nt, els[j], "key"), v = nt_ref(nt, els[j], "value");
       /* (a boxed key or value -- a promote-widened local -- can be nil too) */
       if ((ty_is_int_or_float(kt)) && (nullable_int_value(c, k) || comp_ntype(c, k) == TY_POLY)) kn = 1;
+      if (kt == TY_STRING && nil_fact_written(c, k)) kn = 1;
       if ((ty_is_int_or_float(vt)) && (nullable_int_value(c, v) || comp_ntype(c, v) == TY_POLY)) vn = 1;
     }
     if (!kn && !vn) continue;
@@ -43724,15 +43727,19 @@ static void lower_builtin_supers(Compiler *c) {
     int pre = nt->count;
     int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
                                  : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
-                                    (path == BSP_OBJECT && !object_method_reads_block(mn)));
+                                    (path == BSP_OBJECT && !(elems && sp_streq(mn, "sum")) && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
-    if (elems && nt_kind(nt, id) == NK_CallNode) {
-      int toa = an_interpose_recv_call(c, id, "to_a", -1);
-      if (toa >= 0) nt_mark_builtin_call(nt, toa);
-      nt_node_set_str(nt, id, "name", "include?");
-    }
     int m0 = nt->count;
+    /* (the call, or for sum, which takes the method's block, each arm of its split on block_given?) */
+    for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {
+      if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn)) continue;
+      if (n != id && (!sp_streq(mn, "sum") || !cplan_builtin_call(c, n))) continue;
+      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      if (toa >= 0) nt_mark_builtin_call(nt, toa);
+      if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
+    }
+    m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */
     for (int n = id; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < m0; n = n == id ? pre : n + 1) {
       if (n >= nt->count) break;
@@ -48515,12 +48522,10 @@ static int an_latch_range_self_boxed(Compiler *c) {
     if (rv < 0 || !name) continue;
     /* (the name first: few calls spell a method of the reopening) */
     if (!srange_reopen_defines(c, id, name)) continue;
-    Scope *sc = comp_scope_of(c, id);
-    if (sc && !sc->reachable) continue;
+    /* (whatever its scope: a method only a send runs is not marked reachable until after the fixpoint) */
     TyKind rk = infer_type(c, rv);
     /* (a name CRuby's Range answers itself or through an ancestor stays with the typed Range's own emitters) */
-    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && !builtin_method_known("Range", name) &&
-        core_method_vis("Range", name, 1, NULL) == 0) { typed = 1; break; }
+    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) { typed = 1; break; }
     if (rk == TY_POLY && !cplan_builtin_call(c, id)) boxed = 1;
   }
   if (!typed && boxed)
@@ -49865,6 +49870,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
   AN_STEP_V("infer_write_types", infer_write_types(c));
   /* recompute returns: a method returning such a param is now poly */
   for (int iter = 0; iter < 8; iter++) if (!infer_return_types(c)) break;
+  /* ...and a global or constant written from such a return or local: `C = m`
+     where m returns `["a", h]` with h an empty `{}` the backstop above typed
+     joined the String Array of the fixpoint, which the returned general
+     Array cannot be stored in. */
+  infer_global_const_types(c);
 
   /* Post-fixpoint body-usage inference: type any param still TY_UNKNOWN
      from how it is used inside the method body (hash subscript patterns,

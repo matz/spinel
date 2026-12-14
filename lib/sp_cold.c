@@ -7176,13 +7176,18 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
   {
     unsigned char m = ((const unsigned char *)s)[-1];
     if (m == 0xfe || m == 0xfd) {
-      sp_str_hash_word_store(((sp_str_hdr *)(s - 1)) - 1, 0);  /* invalidate cached key hash */
-      if (m == 0xfd) sp_str_fd_gen_bump(((sp_str_hdr *)(s - 1)) - 1);
-      (((sp_str_hdr *)(s - 1)) - 1)->size &= ~SP_STR_SIZE_ASCII7;  /* and the 7-bit answer */
-      /* and the character count: an invalid byte changes it, and the
-         count is what tells valid UTF-8 (sp_str_check_valid) */
-      sp_str_lcache_drop(s);
+      sp_str_hdr *h = ((sp_str_hdr *)(s - 1)) - 1;
       ((char *)s)[i] = (char)(v & 0xff);
+      sp_str_hash_word_store(h, 0);  /* invalidate cached key hash */
+      /* clear the 7-bit answer and invalidate cached char count/validity
+         (an invalid byte changes both) */
+      if (m == 0xfd) {
+        sp_str_fd_publish_flags(h, 0);
+      } else {
+        sp_str_hdr_size_and(h, ~SP_STR_SIZE_ASCII7);
+        sp_str_fe_mut_bump();
+      }
+      sp_str_lcache_drop_only(s);
       return s;
     }
   }

@@ -2433,6 +2433,11 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       (sp_streq(uname, "include?") || sp_streq(uname, "member?")) && cplan_super_argc(c, id, s) == 1 &&
       !(cplan_super_args_shape(c, id, s) & SAS_SPLAT) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_ELEMENTS;
+  /* a reopened Range's sum: the builtin's is Enumerable's but for a Range of Integers with no block, whose total
+     is the same, the Array's over to_a too, with the method's block */
+  if (self && !st->is_prepend_copy && slot == CORE_RANGE && sp_streq(uname, "sum") && cplan_super_argc(c, id, s) <= 1 &&
+      !(cplan_super_args_shape(c, id, s) & (SAS_SPLAT | SAS_KW)) && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_ELEMENTS;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
 }
@@ -3303,6 +3308,12 @@ static int cplan_arms_have_fns(Compiler *c, int e, int cap);
 /* A bound Method already carries its target. Its arguments are bound by
    the Method adapter, not by the generic call-target argument walk.
    Metadata readers also need the captured target and dispatch kind. */
+/* See call_plan.h. */
+int cplan_method_family(Compiler *c, int mn) {
+  int *fc = NULL, *fm = NULL, n = mn >= 0 ? method_obj_self_family(c, mn, &fc, &fm) : 0;
+  free(fc); free(fm);
+  return n > 0;
+}
 CallPlan cplan_method_call(Compiler *c, int id) {
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
@@ -3330,6 +3341,12 @@ CallPlan cplan_method_call(Compiler *c, int id) {
   int ck_recv = ck >= 0 ? nt_ref(c->nt, ck, "receiver") : -1;
   p.closed = ck >= 0 && (mi >= 0 || (nt_int(c->nt, ck, "public_capture", 0) && ck_recv >= 0 && comp_ntype(c, ck_recv) == TY_POLY))
            ? (unsigned char)cplan_capture_closed(c, ck, mi, &p.closed_cls) : 0;
+  /* A Method a capture made that may bind a subclass's method
+     (method_obj_self_family) is called through the Method it is, as each
+     target takes its own parameters; its readers go by that Method too
+     (cplan_method_family). The capture itself keeps its static target,
+     the arm every other class takes, and is no version entry. */
+  if (!capture && mi >= 0 && mn >= 0 && p.dispatch == CP_DIRECT && cplan_method_family(c, mn)) p.dispatch = CP_SWITCH;
   p.method_node = mn;
   p.method_call = 1;
   return p;
@@ -4756,7 +4773,10 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
       if (k < 0 || (hh >= 0 && k != hh)) { ok = 0; break; }
       hh = k;
     }
-    if (ok && hh >= 0 && hh != rcls && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
+    /* (a superclass: a module's methods are rcls's own copies, typed self and all) */
+    int up = 0;
+    for (int x = c->classes[rcls].parent; x >= 0 && !up; x = c->classes[x].parent) up = x == hh;
+    if (ok && up && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
       bh = hh;
   }
   m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh, removed };
@@ -9822,6 +9842,15 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   else if (p.region >= 0 && !elab_in_unplaced_block(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
   if (framed) elab_plan_leave(c);
   return own || (o == ELAB_NO && d && d->kind == LR_REMOVE);
+}
+/* See call_plan.h. */
+int cplan_range_boxed_runs(Compiler *c, int id, const char *name, TyKind rk) {
+  if (!builtin_method_known("Range", name) && core_method_vis("Range", name, 1, NULL) == 0) return 1;
+  if (rk != TY_STR_RANGE || !sp_streq(name, "sum")) return 0;
+  int rci = comp_core_class(c, CORE_RANGE);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = rci >= 0 ? call_target(c, id, rci, name, 0, &ml) : -1;
+  return mi >= 0 && ml.def_class == rci && !c->scopes[mi].is_prepend_copy && !c->scopes[mi].is_include_copy;
 }
 /* See call_plan.h. */
 int cplan_object_include_method(Compiler *c, const char *name) {
@@ -20688,9 +20717,15 @@ PolyPlan cplan_poly_face(Compiler *c, int id) {
    NULL is nil, a builtin's or a user object's (repr_of says which object
    is held as a pointer; a by-value one has no nil), whose arguments then
    run ahead of the nil test (emit_nil_target_head) */
+/* (a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a Random:
+   their runtime calls read the handle with no NULL test, so a nil slot
+   crashed or answered from nothing, a Random's seed 0) */
+int cplan_nil_thread_kind(TyKind t) {
+  return t == TY_QUEUE || t == TY_MUTEX || t == TY_CONDVAR || t == TY_THREAD || t == TY_FIBER || t == TY_RANDOM;
+}
 static int cplan_nil_family(TyKind t) {
   return t == TY_STRING || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) ||
-         t == TY_IO || ty_is_object(t) || t == TY_METHOD;
+         t == TY_IO || ty_is_object(t) || t == TY_METHOD || cplan_nil_thread_kind(t);
 }
 
 /* Is self at node id an Object, so that Object's protected method is open
@@ -21281,6 +21316,16 @@ static int cplan_nil_runs_other(Compiler *c, int call, TyKind rt, const char *na
   int nmi = cplan_nil_closed_method(c, call, name, NULL);
   if (nmi < 0) nmi = pmi;
   if (nmi < 0) return 0;
+  /* (a handle's class (cplan_nil_thread_kind) is the program's only where
+     it reopens it: otherwise the call runs the runtime's method, never
+     nil's) */
+  if (cplan_nil_thread_kind(rt)) {
+    const char *hn = rt == TY_QUEUE ? "Queue" : rt == TY_MUTEX ? "Mutex" : rt == TY_CONDVAR ? "ConditionVariable"
+                   : rt == TY_THREAD ? "Thread" : rt == TY_FIBER ? "Fiber" : "Random";
+    int hk = comp_builtin_class_named(c, hn);
+    int own = hk >= 0 ? call_target(c, call, hk, name, 0, NULL) : -1;
+    return own != nmi && (own >= 0 || nilcls);
+  }
   int k = rt == TY_STRING ? comp_core_class(c, CORE_STRING)
         : ty_is_array(rt) ? comp_core_class(c, CORE_ARRAY)
         : ty_is_hash(rt) ? comp_core_class(c, CORE_HASH)
@@ -21337,8 +21382,19 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
    (`@stops[1]` answered nil, `@stops.first(2)` crashed), and a String
    mutator's frozen check read it as a frozen String (FrozenError, "can't
    modify frozen String: nil"), where CRuby raises NoMethodError; it is
-   tested as a local's is. */
-static int cplan_nil_ivar_tested(Compiler *c, int r, TyKind rt, const char *nm) {
+   tested as a local's is. And a handle's (cplan_nil_thread_kind) that a
+   write of the program may leave nil, where the program gives NilClass a
+   method of the name: ivar_nil_recv_guard leaves the call to that method,
+   and the runtime's call read the NULL handle (a Random's seed answered
+   0) where CRuby runs it. */
+static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const char *nm) {
+  if (cplan_nil_thread_kind(rt)) {
+    int ncid = comp_core_class(c, CORE_NILCLASS);
+    Scope *s = comp_scope_of(c, r);
+    const char *ivn = nt_str(c->nt, r, "name");
+    return ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0 && s && s->class_id >= 0 && ivn &&
+           ivar_any_write_may_nil(c, s->class_id, ivn);
+  }
   return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
          nil_fact_why(c, r) == NFW_IVAR;
 }
@@ -21478,7 +21534,7 @@ int cplan_nil(Compiler *c, int id) {
              cplan_nil_arg_converts(c, id);
   /* (and see cplan_nil_ivar_tested) */
   NodeKind rk = nt_kind(nt, r);
-  int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, r, rt, nm);
+  int ivar_tested = rk == NK_InstanceVariableReadNode && cplan_nil_ivar_tested(c, id, r, rt, nm);
   if ((rk == NK_InstanceVariableReadNode && !conv && !ivar_tested) || rk == NK_ClassVariableReadNode) return CN_NONE;
   /* a local or a global is tested in its slot, where a mutator writes
      back: a slot that holds the pointer, or a shared String's handle; one

@@ -2408,6 +2408,8 @@ int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 #define g_ivar_nil_guarded_id (g_cg.fn.ivar_nil_guarded_id)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
+/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
+int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);
@@ -2500,6 +2502,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
    object for that content, whose definition fzl_emit_defs writes. */
 void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 int fzl_text_id(const char *t);
+void emit_str_append_text(Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);
 void fzl_emit_defs(const char *t, Buf *out);
 /* Emit a Ruby string literal. len is the true byte count (may exceed strlen

@@ -56,6 +56,11 @@ extern int g_range_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);
+/* Does the reopening's method of `name`, which call id finds on Range, run a Range of kind rk (Strings or Floats)
+   with self boxed: a name CRuby's Range has no method of, or, for a Range of Strings, `sum` defined in Range itself
+   (not through a module), whose super is the Array's over to_a (BSP_ELEMENTS)? Another name CRuby's Range answers
+   stays with the typed Range's own emitters, as `sum` on a Range of Floats does (its builtin row is in front). */
+int cplan_range_boxed_runs(Compiler *c, int id, const char *name, TyKind rk);
 
 /* which decision refuses it, in the order codegen meets them: the prepasses
    before any emission, then the emitters' own */
@@ -285,6 +290,10 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
+/* Does the capture `mn` (a `method(:sym)` call) bind, on some subclass's
+   instance, another method than its static target (method_obj_self_family)?
+   A Method it makes then has no one target where it is used. */
+int cplan_method_family(Compiler *c, int mn);
 CallPlan cplan_method_call(Compiler *c, int id);
 /* The Method a capture (`k.method(:a)`) makes where it finds no method of
    the name and k's class answers respond_to_missing?: the method
@@ -2154,6 +2163,9 @@ typedef enum {
 } CplanNil;
 const char *cplan_call_name(const NodeTable *nt, int id);
 int cplan_nil(Compiler *c, int id);
+/* Is t a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a Random,
+   whose nil slot a call tests? */
+int cplan_nil_thread_kind(TyKind t);
 int cplan_nil_answer_served(Compiler *c, int id);   /* codegen_call.c: nil's answer has the call's type */
 /* The program's method call `call` runs for a nil receiver: NilClass's,
    else Object's (-1 for none, or one only Kernel, BasicObject or the top

@@ -25129,7 +25129,8 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           g_pre = sv_pre;
           if (op.p && op.p[0]) { emit_indent(b, indent + held); buf_drain_to(&op, b); buf_puts(b, "\n"); }
           emit_indent(b, indent + held);
-          buf_printf(b, "sp_String_append_bin(%s, %s);\n", srefC.p, ab.p ? ab.p : "sp_str_empty");
+          emit_str_append_text(b, srefC.p, ab.p ? ab.p : "sp_str_empty");
+          buf_puts(b, ";\n");
           free(rt.p); free(ab.p); }
       }
       free(srefC.p);
@@ -25197,7 +25198,9 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
           g_pre = sv_pre;
           if (op.p && op.p[0]) { emit_indent(b, indent + 1); buf_drain_to(&op, b); buf_puts(b, "\n"); }
           emit_indent(b, indent + 1);
-          buf_printf(b, "sp_String_append_bin(_t%d, %s);\n", tbC, ab.p ? ab.p : "sp_str_empty");
+          { char rf[24]; snprintf(rf, sizeof rf, "_t%d", tbC);
+            emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); }
+          buf_puts(b, ";\n");
           free(ab.p);
         }
         emit_indent(b, indent); buf_puts(b, "}\n");

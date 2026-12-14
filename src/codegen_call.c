@@ -3985,9 +3985,28 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
    each into a temporary in turn: a reading that raises (a String that does
    not parse, a non-finite Float) raises for the first operand before the
    second, as CRuby reads them. As two arguments of one C call, the order
-   was the C compiler's: gcc on x86-64 read the second first. */
-static void emit_rat_kernel_div(Compiler *c, const int *argv, Buf *b) {
+   was the C compiler's: gcc on x86-64 read the second first.
+   Where --int-overflow=promote holds the call boxed (an_rat_boxed), each
+   operand is read boxed, a String's text past sp_int as the big Rational,
+   and a quotient past sp_int is the big Rational (sp_rat_quo_v), where an
+   sp_Rational raised RangeError. */
+static void emit_rat_kernel_div(Compiler *c, int id, const int *argv, Buf *b) {
   int t = ++g_tmp;
+  if (g_promote_mode && an_rat_boxed(id)) {
+    for (int k = 0; k < 2; k++) {
+      buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
+      if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
+        buf_puts(b, "sp_box_rational(sp_complex_to_r("); emit_expr(c, argv[k], b); buf_puts(b, "))");
+      }
+      else if (repr_as_ty(c, argv[k]) == TY_STRING) {
+        buf_puts(b, "sp_str_to_r_strict_v("); emit_str_expr(c, argv[k], b); buf_puts(b, ")");
+      }
+      else { buf_puts(b, "sp_box_rational("); emit_rat_kernel_arg(c, argv[k], b); buf_puts(b, ")"); }
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_q%c%d); ", k ? 'b' : 'a', t);
+    }
+    buf_printf(b, "sp_rat_quo_v(_qa%d, _qb%d); })", t, t);
+    return;
+  }
   for (int k = 0; k < 2; k++) {
     buf_printf(b, k ? "sp_Rational _rb%d = " : "({ sp_Rational _ra%d = ", t);
     if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
@@ -5541,7 +5560,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
     at = TY_NIL;
   }
-  if (mo && method_obj_target_mi(c, arm) < 0) return;
+  /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family) */
+  if (mo && method_obj_target_mi(c, arm) < 0) {
+    int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, arm, &fc, &fm);
+    free(fc); free(fm);
+    if (!nf) return;
+  }
   /* An arm whose argument contradicts the callee's --rbs seed raises when
      the name selects it; the typed call would reinterpret the value
      (check_seed_contradictions, #6672). */
@@ -7219,7 +7243,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
     }
     if (str_arg && repr_as_ty(c, argv[0]) != TY_NIL && repr_as_ty(c, argv[1]) != TY_NIL &&
         repr_as_ty(c, argv[0]) != TY_COMPLEX && repr_as_ty(c, argv[1]) != TY_COMPLEX) {
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* Neither component has a rational reading when it is statically nil
@@ -7255,7 +7279,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
         if (!exact)
           unsupported_feature(c, id, "Rational(a, b) with a Complex argument that may have an imaginary part (the answer is a Complex)");
       }
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* Rational(Float) is the exact value of the double (5/2 for 2.5), not the
@@ -7317,7 +7341,7 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       /* (the two converted in order, the first before the second, which a
          call's arguments do not promise: an object's conversion runs its own
          code, and a non-finite Float raises before the other is read) */
-      emit_rat_kernel_div(c, argv, b);
+      emit_rat_kernel_div(c, id, argv, b);
       return 1;
     }
     /* A bignum operand cannot ride the sp_int pair: the (sp_int) cast below
@@ -8760,9 +8784,11 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                tv2, tv2, tv2, tv2, tv2);
     if (sp_streq(name, "concat")) {
       for (int j = 0; j < argc; j++) {
-        buf_printf(b, "sp_String_append_bin(_m%d, ", tv2);
-        emit_str_expr(c, argv[j], b);
-        buf_puts(b, "); ");
+        char rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+        snprintf(rf, sizeof rf, "_m%d", tv2);
+        emit_str_expr(c, argv[j], &ab);
+        emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p);
+        buf_puts(b, "; ");
       }
     }
     else if (sp_streq(name, "prepend")) {

@@ -31,6 +31,7 @@ static inline int sp_utf8_advance(const char*p){int cn=sp_utf8_char_len((unsigne
 static inline int sp_utf8_valid_len(const unsigned char*p,size_t avail){unsigned c=p[0];int n=(c>=0xC2&&c<=0xDF)?2:(c>=0xE0&&c<=0xEF)?3:(c>=0xF0&&c<=0xF4)?4:0;if(!n||avail<(size_t)n)return 0;for(int i=1;i<n;i++)if((p[i]&0xC0)!=0x80)return 0;if(n==3&&((c==0xE0&&p[1]<0xA0)||(c==0xED&&p[1]>=0xA0)))return 0;if(n==4&&((c==0xF0&&p[1]<0x90)||(c==0xF4&&p[1]>=0x90)))return 0;return n;}
 /* At a known byte position inside the payload, malformed bytes take one unit. */
 static inline size_t sp_utf8_unit_len(const char *p, size_t available) {
+  if ((unsigned char)p[0] < 0x80) return 1;
   int width = sp_utf8_valid_len((const unsigned char *)p, available);
   return width > 0 ? (size_t)width : 1;
 }
@@ -45,15 +46,12 @@ static inline int sp_utf8_encode(uint32_t cp,char*out){if(cp<0x80){out[0]=(char)
    every mutation goes through sp_fd_publish, which drops the entry -- without
    it a scan loop over a built-up string rewalked the whole buffer per index. */
 static inline int sp_str_cacheable(const char *s) {
-  unsigned char m = ((const unsigned char *)s)[-1];
-#ifdef SP_THREADS
-  /* sp_str_lcache is per-worker TLS and sp_str_lcache_drop only clears the
-     mutating worker's slots, so mutable strings (0xfd, 0xfe) cannot safely
-     live in sp_str_lcache under SP_THREADS. */
-  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
-#else
-  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfd || m == 0xfb || m == 0xfa;
-#endif
+  unsigned char m = sp_str_marker_load(s);
+  if (m == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    return !(sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_EXT_WRITABLE);
+  }
+  return m == 0xfe || m == 0xff || m == 0xf1 || m == 0xfb || m == 0xfa;
 }
 /* 8-byte SWAR check: 1 iff every byte in s[0..n) is 7-bit ASCII (< 0x80).
    Uses memcpy into uint64_t for strict-aliasing and alignment safety. */

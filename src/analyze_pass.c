@@ -11188,6 +11188,7 @@ static void cl_kept_shadow(Compiler *c, const ClKept *e, ContainerLiterals *out,
   m->shadowing++; m->walking++;
   step(c, &fresh, depth, arg);
   m->shadowing--; m->walking--;
+  if (fresh.or_writes) fresh.typed = 1;   /* (as container_kept keeps such an answer) */
   int same = fresh.count == was.count && fresh.typed == was.typed;
   for (int q = 0; same && q < was.count; q++) same = fresh.items[q] == was.items[q];
   if (cl_stamp_eq(&cl_memo(c)->at, &at)) m->shadow_hits++;

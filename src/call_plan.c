@@ -2433,6 +2433,11 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       (sp_streq(uname, "include?") || sp_streq(uname, "member?")) && cplan_super_argc(c, id, s) == 1 &&
       !(cplan_super_args_shape(c, id, s) & SAS_SPLAT) && cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_ELEMENTS;
+  /* a reopened Range's sum: the builtin's is Enumerable's but for a Range of Integers with no block, whose total
+     is the same, the Array's over to_a too, with the method's block */
+  if (self && !st->is_prepend_copy && slot == CORE_RANGE && sp_streq(uname, "sum") && cplan_super_argc(c, id, s) <= 1 &&
+      !(cplan_super_args_shape(c, id, s) & (SAS_SPLAT | SAS_KW)) && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_ELEMENTS;
   /* (Array's initialize and initialize_copy are rewrite_array_subclass_super's) */
   return comp_ary_root(c, st->class_id) >= 0 && !is_initialize_family(uname) && comp_arysub_builtin_name(c, id, st->class_id, uname) ? BSP_ARRAY : BSP_NONE;
 }
@@ -9837,6 +9842,15 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   else if (p.region >= 0 && !elab_in_unplaced_block(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
   if (framed) elab_plan_leave(c);
   return own || (o == ELAB_NO && d && d->kind == LR_REMOVE);
+}
+/* See call_plan.h. */
+int cplan_range_boxed_runs(Compiler *c, int id, const char *name, TyKind rk) {
+  if (!builtin_method_known("Range", name) && core_method_vis("Range", name, 1, NULL) == 0) return 1;
+  if (rk != TY_STR_RANGE || !sp_streq(name, "sum")) return 0;
+  int rci = comp_core_class(c, CORE_RANGE);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = rci >= 0 ? call_target(c, id, rci, name, 0, &ml) : -1;
+  return mi >= 0 && ml.def_class == rci && !c->scopes[mi].is_prepend_copy && !c->scopes[mi].is_include_copy;
 }
 /* See call_plan.h. */
 int cplan_object_include_method(Compiler *c, const char *name) {

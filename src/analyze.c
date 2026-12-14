@@ -43727,15 +43727,19 @@ static void lower_builtin_supers(Compiler *c) {
     int pre = nt->count;
     int own_blk_only = prep_init ? (sp_streq(rname, "Time") || sp_streq(rname, "String"))
                                  : ((path == BSP_PREPENDED && !(rname && (sp_streq(rname, "Array") || sp_streq(rname, "Hash") || (sp_streq(rname, "String") && !blocks_read_match)))) ||
-                                    (path == BSP_OBJECT && !object_method_reads_block(mn)));
+                                    (path == BSP_OBJECT && !(elems && sp_streq(mn, "sum")) && !object_method_reads_block(mn)));
     lower_super_call(c, id, s, mn, prep_init ? 1 : 0, args, blk, kfn, own_blk_only);
     c->scopes[st->idx].super_lowered = 1;
-    if (elems && nt_kind(nt, id) == NK_CallNode) {
-      int toa = an_interpose_recv_call(c, id, "to_a", -1);
-      if (toa >= 0) nt_mark_builtin_call(nt, toa);
-      nt_node_set_str(nt, id, "name", "include?");
-    }
     int m0 = nt->count;
+    /* (the call, or for sum, which takes the method's block, each arm of its split on block_given?) */
+    for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {
+      if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn)) continue;
+      if (n != id && (!sp_streq(mn, "sum") || !cplan_builtin_call(c, n))) continue;
+      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      if (toa >= 0) nt_mark_builtin_call(nt, toa);
+      if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
+    }
+    m0 = nt->count;
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */
     for (int n = id; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < m0; n = n == id ? pre : n + 1) {
       if (n >= nt->count) break;
@@ -48518,12 +48522,10 @@ static int an_latch_range_self_boxed(Compiler *c) {
     if (rv < 0 || !name) continue;
     /* (the name first: few calls spell a method of the reopening) */
     if (!srange_reopen_defines(c, id, name)) continue;
-    Scope *sc = comp_scope_of(c, id);
-    if (sc && !sc->reachable) continue;
+    /* (whatever its scope: a method only a send runs is not marked reachable until after the fixpoint) */
     TyKind rk = infer_type(c, rv);
     /* (a name CRuby's Range answers itself or through an ancestor stays with the typed Range's own emitters) */
-    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && !builtin_method_known("Range", name) &&
-        core_method_vis("Range", name, 1, NULL) == 0) { typed = 1; break; }
+    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) { typed = 1; break; }
     if (rk == TY_POLY && !cplan_builtin_call(c, id)) boxed = 1;
   }
   if (!typed && boxed)

@@ -8092,6 +8092,30 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
   return 0;
 }
 
+/* Refuse an Array[Integer] / [String] / [Float] argument `provided` that
+   parameter `idx` of `m`, a general Array, would take as a copy the method
+   mutates (see the binding in emit_arg_or_default_fill). */
+void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at) {
+  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
+  int direct = 0;
+  if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
+      (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
+      ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
+       (p && p->push_widened))) {
+    char msg[512];
+    snprintf(msg, sizeof msg,
+             "an Array[%s] is passed to `%s`'s parameter `%s`, which the method %s: the "
+             "parameter is a general Array and the argument would be copied into it, so the "
+             "mutation would not reach the caller's array. Give the parameter the argument's kind "
+             "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
+             at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float",
+             m->name ? m->name : "?", m->pnames[idx],
+             direct ? "mutates" : "hands on to where it is mutated",
+             at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
+    unsupported_feature(c, provided, msg);
+  }
+}
+
 static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 
 /* A write to a shared-mutable-string local, `buf = +"abc"`, where the value
@@ -8637,23 +8661,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
              nobody else holds, so its copy is the only one there is. A
              parameter the binding widened (push_widened) is mutated all the
              same, perhaps after the method hands it back as its value. */
-          int direct = 0;
-          if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-              (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
-              ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
-               (p && p->push_widened))) {
-            char msg[512];
-            snprintf(msg, sizeof msg,
-                     "an Array[%s] is passed to `%s`'s parameter `%s`, which the method %s: the "
-                     "parameter is a general Array and the argument would be copied into it, so the "
-                     "mutation would not reach the caller's array. Give the parameter the argument's kind "
-                     "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
-                     at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float",
-                     m->name ? m->name : "?", m->pnames[idx],
-                     direct ? "mutates" : "hands on to where it is mutated",
-                     at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
-            unsupported_feature(c, provided, msg);
-          }
+          refuse_copied_array_arg(c, m, idx, provided, at);
           const char *cv = at == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
                          : at == TY_STR_ARRAY ? "sp_PolyArray_from_str_array"
                          : "sp_PolyArray_from_float_array";

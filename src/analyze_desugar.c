@@ -35465,6 +35465,15 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
    alias_of_builtin naming the builtin's, so a call on a receiver known to
    be of the primitive still names the builtin's directly
    (desugar_builtin_alias_calls). 1 when *repl stands in s's place. */
+/* A builtin class whose reopening's alias of its own method becomes the
+   forwarder (prim_alias_rewrite_stmt): the primitives, and Hash and Array,
+   whose values reach a reopening's methods by the same dispatch on class */
+static int alias_fwd_builtin(const char *cls) {
+  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array"};
+  for (size_t i = 0; cls && i < sizeof names / sizeof names[0]; i++)
+    if (sp_streq(cls, names[i])) return 1;
+  return 0;
+}
 static int prim_alias_rewrite_stmt(NodeTable *nt, const char *cls, int s, int n0, int *repl) {
   const char *nw = NULL, *od = NULL;
   alias_pair_names(nt, s, &nw, &od);
@@ -35540,8 +35549,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   const char *cls = class_def_key(c, m);
   if (!cls) return 0;
   /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
-  int prim = class_def_super(nt, m) < 0 && (sp_streq(cls, "Symbol") || sp_streq(cls, "String") ||
-                                            sp_streq(cls, "Integer") || sp_streq(cls, "Float"));
+  int prim = class_def_super(nt, m) < 0 && alias_fwd_builtin(cls);
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;
@@ -35597,7 +35605,7 @@ int desugar_builtin_alias_calls(Compiler *c) {
       /* (a reopened primitive's, prim_alias_rewrite_stmt) */
       else {
         const char *bcn = builtin_class_of_type(rt);
-        if (bcn && (sp_streq(bcn, "Symbol") || sp_streq(bcn, "String") || sp_streq(bcn, "Integer") || sp_streq(bcn, "Float")))
+        if (alias_fwd_builtin(bcn))
           k = comp_builtin_class_named(c, bcn);
       }
     }
@@ -35609,10 +35617,7 @@ int desugar_builtin_alias_calls(Compiler *c) {
     /* a reopened primitive's call with a splat or a block argument stays
        with the forwarder, which takes any count, where the builtin's call
        may take only a count known here */
-    if (c->classes[k].name &&
-        (sp_streq(c->classes[k].name, "Symbol") || sp_streq(c->classes[k].name, "String") ||
-         sp_streq(c->classes[k].name, "Integer") || sp_streq(c->classes[k].name, "Float")) &&
-        prim_alias_call_passes_on(nt, id)) continue;
+    if (alias_fwd_builtin(c->classes[k].name) && prim_alias_call_passes_on(nt, id)) continue;
     int mi = call_target(c, id, k, nm, 0, NULL);
     if (mi < 0 || c->scopes[mi].def_node < 0) continue;
     const char *od = nt_str(nt, c->scopes[mi].def_node, "alias_of_builtin");

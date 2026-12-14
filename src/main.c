@@ -575,7 +575,8 @@ static void usage(void) {
     "              the runtime linked is the one built without its bookkeeping\n"
     "              (lib/libspinel_rt_nogc.a)\n"
     "  -e STR      Inline Ruby source (repeatable; joined with newlines)\n"
-    "  --rbs DIR   Seed analyzer with RBS signatures from DIR (advisory)\n"
+    "  --rbs DIR   Seed analyzer with RBS signatures from DIR (advisory;\n"
+    "              repeatable; DIR may also be one .rbs file)\n"
     "  --no-inline-rbs  Ignore inline RBS comments (`#: ...`, `# @rbs ...`)\n"
     "              in the program (default: apply them; docs/inline-rbs.md)\n"
     "  --strict-rbs  Refuse at compile time any call site, assignment, return, or\n"
@@ -1114,7 +1115,8 @@ typedef struct {
   int exc_abort;
   const char *int_overflow;
   int no_bigint;
-  const char *rbs_dir;
+  const char **rbs_dirs;   /* every --rbs, in order */
+  int n_rbs_dirs;
   int c_only, stdout_mode, run_mode, dump_ast;
   int print_build;   /* --print-build: emit the build ingredients, run nothing */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
@@ -1171,6 +1173,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
      packages carry more than 64 objects linked without the last of them
      (and without the allocator flag spin appends after them). */
   o->link_extra = sp_xmalloc(sizeof(const char *) * (size_t)(argc > 0 ? argc : 1));
+  o->rbs_dirs = sp_xmalloc(sizeof(const char *) * (size_t)(argc > 0 ? argc : 1));
   o->cc_cmd = SPINEL_DEFAULT_CC;
   o->opt_level = "2";
   o->int_overflow = "raise";
@@ -1203,8 +1206,8 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
       else { fprintf(stderr, "spinel: unknown --exceptions %s (abort or unwind)\n", a + 13); *exit_code = 1; return 1; }
       i++;
     }
-    else if (!strncmp(a, "--rbs=", 6))    { o->rbs_dir = a + 6; i++; }
-    else if (sp_streq(a, "--rbs"))         { if (++i < argc) o->rbs_dir = argv[i]; i++; }
+    else if (!strncmp(a, "--rbs=", 6))    { o->rbs_dirs[o->n_rbs_dirs++] = a + 6; i++; }
+    else if (sp_streq(a, "--rbs"))         { if (++i < argc) o->rbs_dirs[o->n_rbs_dirs++] = argv[i]; i++; }
     else if (sp_streq(a, "--no-inline-rbs")) { sp_inline_rbs_enabled = 0; i++; }
     else if (sp_streq(a, "--strict-rbs"))  { g_opt_strict_rbs = 1; i++; }
     else if (sp_streq(a, "--disable=frozen-string-literal") ||
@@ -1348,9 +1351,14 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
    and hand them to the analyzer through g_opt_rbs_seed. An empty result is a
    silent no-op; a missing extractor is warned about, since --rbs was asked for
    explicitly and the seeds would otherwise vanish without a trace (#1792), and
-   a file the extractor cannot parse stops the build (#11323). */
-static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
-  if (!rbs_dir || !*rbs_dir) return 0;
+   a file the extractor cannot parse stops the build (#11323). Every --rbs
+   goes to one extractor run, which is how spin names a project's sidecars
+   one by one when the tree also holds an --emit-rbs dump. */
+static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs_dirs) {
+  if (n_rbs_dirs == 0) return 0;
+  Str names; memset(&names, 0, sizeof names);
+  for (int ri = 0; ri < n_rbs_dirs; ri++) { if (ri) s_add(&names, " "); s_add(&names, rbs_dirs[ri]); }
+  const char *rbs_dir = names.p;
   char dir[4096], extractor[4096], seed_path[4096];
   exe_dir(argv0, dir, sizeof dir);
   snprintf(extractor, sizeof extractor, "%s%cspinel_rbs_extract%s", dir, PATH_SEP, EXE_SUFFIX);
@@ -1358,19 +1366,20 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
     fprintf(stderr, "spinel: warning: --rbs %s requested but spinel_rbs_extract "
             "was not found beside the compiler; .rbs type seeds are unavailable "
             "(rebuild with `make deps`, or reinstall a toolchain that ships it)\n", rbs_dir);
+    free(names.p);
     return 0;
   }
   make_temp_path(seed_path, sizeof seed_path, "seed", 0, ".txt");
   /* DIR goes to the extractor as an argument, so a `$`, backtick or
      `"` in it is part of the path */
   extern char **environ;
-  char *args[4];
+  char **args = sp_xmalloc(sizeof(char *) * (size_t)(n_rbs_dirs + 3));
   int na = 0;
   args[na++] = extractor;
   /* each seed preceded by its .rbs position, which a disagreement with
      an inline RBS annotation names */
   if (sp_inline_rbs_enabled) args[na++] = "--positions";
-  args[na++] = (char *)rbs_dir;
+  for (int ri = 0; ri < n_rbs_dirs; ri++) args[na++] = (char *)rbs_dirs[ri];
   args[na] = NULL;
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
@@ -1384,6 +1393,7 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
     if (w == pid && WIFEXITED(status)) rc = WEXITSTATUS(status);
   }
   posix_spawn_file_actions_destroy(&fa);
+  free(args);
   /* a signature file that did not parse (or could not be read) loses
      every signature in it, the ones that would stop the build among
      them: the build stops instead of going on without them (#11323) */
@@ -1391,6 +1401,7 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
     remove(seed_path);
     fprintf(stderr, "spinel: --rbs %s: a signature file above did not parse or could not be read, "
             "so its signatures would be lost; fix it or move it out of %s\n", rbs_dir, rbs_dir);
+    free(names.p);
     return 1;
   }
   if (file_exists(seed_path)) {
@@ -1400,6 +1411,7 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
   else {
     remove(seed_path);
   }
+  free(names.p);
   return 0;
 }
 
@@ -2220,7 +2232,7 @@ int main(int argc, char **argv) {
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
-  if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;
+  if (extract_rbs_seeds(argv[0], o.rbs_dirs, o.n_rbs_dirs)) return 1;
 
   char emit_out[4096];
   if (configure_emit_opts(&o, basename, emit_out, sizeof emit_out)) return 1;

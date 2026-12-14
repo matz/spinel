@@ -75,7 +75,7 @@ module OpenSSL
     end
 
     # The argument count of #digest and #hexdigest, checked as CRuby does.
-    def self.arity(given)
+    def self.check_count(given)
       raise ArgumentError, "wrong number of arguments (given #{given}, expected 0..1)" if given > 1
     end
 
@@ -163,7 +163,7 @@ module OpenSSL
     # object's state. A splat tells the two apart: a default that marks the
     # omission is compiled to a sentinel Symbol, which a caller can pass.
     def digest(*args)
-      Digest.arity(args.size)
+      Digest.check_count(args.size)
       return Digest.finish(@name, @state) if args.empty?
       reset
       Digest.raw(@name, args[0])
@@ -176,7 +176,7 @@ module OpenSSL
     # Neither form goes through #digest, as CRuby's does not: a subclass's
     # own leaves #hexdigest (and #to_s) alone.
     def hexdigest(*args)
-      Digest.arity(args.size)
+      Digest.check_count(args.size)
       if args.empty?
         value = Digest.finish(@name, @state)
       else

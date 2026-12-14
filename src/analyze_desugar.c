@@ -18922,14 +18922,31 @@ int desugar_raise_own_exception(Compiler *c) {
     /* (a class value's `cause:` must be a value reading it runs nothing:
        the arms read it after k.exception runs) */
     if (!constant && (g_infer_optimistic || (kw && npos < 3 && !raise_kw_cause_stable(c, av[ac - 1])))) continue;
+    int obj_exc = 0;
     if (!constant) {
       TyKind kt = infer_type(c, av[0]);
-      if (kt != TY_CLASS && kt != TY_POLY) continue;
+      /* an object of a class of the program's that is no exception and has an
+         `exception` method of its own: CRuby raises what `obj.exception(m)`
+         answers (the TypeError is for an object without one) */
+      if (ty_is_object(kt) && !class_is_exc_subclass(c, ty_object_class(kt)) &&
+          call_target(c, id, ty_object_class(kt), "exception", 0, NULL) >= 0) obj_exc = 1;
+      else if (kt != TY_CLASS && kt != TY_POLY) continue;
     }
     /* (asked once per name and pass: the scan reads every scope) */
     int fi = nm[0] == 'f';
     if (owned[fi] < 0) owned[fi] = raise_name_program_defined(c, nm);
     if (owned[fi]) continue;
+    if (obj_exc) {
+      int base = nt->count;
+      int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);
+      nt_copy_loc(nt, ex, id);
+      nt_set_ignore_visibility(nt, ex, 1);
+      int moved[2] = { ex, kw ? av[ac - 1] : -1 };
+      nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
+      comp_stamp_nodes_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     if (!constant) {
       if (raise_value_own_exception(c, id, npos)) changed = 1;
       continue;

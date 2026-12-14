@@ -615,7 +615,11 @@ as the positional Hash CRuby hands it. Three forms differ:
   where CRuby's builds it.
 - A class with a `self.new` of its own has no `exception`, since `new` is what the
   call is built with: the program is refused.
-- `raise K` and `raise K, msg` build `K` without calling a program's `self.exception`.
+- `raise obj` on an object that is no exception calls the object's own
+  `exception` where the object's class is known at the raise; one held boxed
+  raises the TypeError of an object without the method, and an `exception`
+  that answers no exception raises that TypeError with the class's wording
+  (`exception class/object expected`, CRuby's `exception object expected`).
 
 ### Sockets
 

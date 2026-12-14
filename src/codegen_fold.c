@@ -14619,6 +14619,10 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
      its oint here, checked once every argument has run (below) */
   int pmi = pm ? (int)(pm - c->scopes) : -1;
   char strict_pend[16] = {0};
+  /* a call that cannot collect, its arguments with it, runs nothing that
+     could take a bound argument while its temp holds it */
+  int nc_bound = g_nd_call_id >= 0 && argsNode >= 0 && argsNode == nt_ref(nt, g_nd_call_id, "arguments") &&
+                 call_cannot_collect(c, g_nd_call_id);
   for (int k = 0; k < np; k++) {
     atmp[k] = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab);
@@ -14813,7 +14817,7 @@ else {
            each of four intersect calls. */
         int held = (att == TY_POLY || needs_root(att)) &&
                    provided >= 0 && repr_as_ty(c, provided) == att && !att_h &&
-                   (read_of_fixed_param(c, provided) || read_unbound_in_stmt(c, provided));
+                   (nc_bound || read_of_fixed_param(c, provided) || read_unbound_in_stmt(c, provided));
         if (held) {}
         else if (att == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", atmp[k]); }
         else if (comp_ty_value_obj(c, att)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, att, atmp[k], g_pre); buf_puts(g_pre, "\n"); }

@@ -519,6 +519,217 @@ int poll_chunk_loop(Compiler *c, int id) {
   if (nt_loop_post(nt, id) || poll_has_loop(nt, pred) || poll_has_loop(nt, body)) return 0;
   return poll_pure_node(c, pred, 0, 1) && (body < 0 || poll_pure_node(c, body, 0, 1));
 }
+/* ---- methods that cannot collect ----
+   A method whose body only reads and writes Integers, Floats, booleans and
+   pointers to the program's objects (locals, instance variables, attribute
+   readers and writers), computes on the scalars and calls such methods
+   allocates nothing and has no safe point: no collection can run while it
+   runs. A caller need not root a temp across a call of it (subtree_allocates),
+   and its own roots guard nothing (gc_roots_take_back). It may still raise --
+   on nil, an overflow, a zero division -- and a raise does allocate, but it
+   leaves the method and the caller's expression for good, as the raise of a
+   checked unwrap does.
+
+   A method that polls is not one: a poll runs a collection asked of it
+   (sp_gc_poll_run). So it holds no loop, and if it is on a call cycle, only a
+   pure one (poll_pure_method), which does not poll. A program with threads
+   (each poll a safe point where another thread may collect), finalizers
+   (whose poll at each method's entry runs Ruby code), promoted Integers
+   (whose arithmetic allocates) or a visibility changed by a name known when
+   it runs (whose check at a call builds the ancestors) has none. */
+static unsigned char *g_nc_cand;
+static int g_nc_n = -1;
+static char **g_nc_names;
+static int g_nc_nnames = -1;
+static int nc_node(Compiler *c, int n);
+/* A slot of a kind no move into or out of allocates or runs code: a scalar,
+   or a pointer to one of the program's objects (NULL for nil) */
+static int nc_slot_ty(Compiler *c, TyKind t) {
+  return poll_scalar_ty(t) || (ty_is_object(t) && !comp_ty_value_obj(c, t));
+}
+/* A value of node n of such a kind, or nil. (Its representation is not
+   asked: an Integer or Float that holds its nil beside it is unwrapped with
+   a raise and boxed with none, and asked this early the answer is kept for
+   the emission, which may hold the value otherwise.) */
+static int nc_val(Compiler *c, int n) {
+  TyKind t = comp_ntype_settled(c, n);
+  if (repr_as_ty(c, n) != t) return 0;
+  if (t == TY_NIL) return 1;
+  if (!nc_slot_ty(c, t)) return 0;
+  /* a read narrowed past its slot's type is held in the slot's form */
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  if (nt_kind(nt, n) == NK_LocalVariableReadNode) {
+    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    return lv && !lv->is_cell && lv->type == t;
+  }
+  if (nt_kind(nt, n) == NK_InstanceVariableReadNode) {
+    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
+    if (!sc || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
+    ClassInfo *ci = &c->classes[sc->class_id];
+    int iv = comp_ivar_index(ci, nm);
+    return iv >= 0 && ci->ivar_types[iv] == t;
+  }
+  return 1;
+}
+/* Does a value of type vt go into a slot of type st as it is? */
+static int nc_same_slot(Compiler *c, TyKind st, TyKind vt) {
+  return nc_slot_ty(c, st) && (vt == st || (vt == TY_NIL && ty_is_object(st)));
+}
+static int nc_kids(Compiler *c, int n) {
+  int ch;
+  for (NtChildIter ci = nt_children(c->nt, n); nt_child_next(c->nt, &ci, &ch); ) if (ch >= 0 && !nc_node(c, ch)) return 0;
+  return 1;
+}
+static int nc_op(const char *nm) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "!", "-@", NULL };
+  for (int i = 0; ops[i]; i++) if (sp_streq(nm, ops[i])) return 1;
+  return 0;
+}
+/* Call n, its receiver and its arguments */
+static int nc_call(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || nt_ref(nt, n, "block") >= 0 || nt_safe_nav(nt, n)) return 0;
+  int recv = nt_ref(nt, n, "receiver"), args = nt_ref(nt, n, "arguments");
+  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  for (int i = 0; i < an; i++)
+    if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i])) || !nc_node(c, av[i]) || !nc_val(c, av[i])) return 0;
+  int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+  if (!self_recv && (!nc_node(c, recv) || !nc_val(c, recv))) return 0;
+  TyKind nty = comp_ntype_settled(c, n), rt = recv >= 0 ? comp_ntype_settled(c, recv) : TY_VOID;
+  if (!nc_val(c, n) && !ty_is_nil_or_void(nty)) return 0;
+  int tg[CPT_MAX];
+  int nt_ = cplan_targets(c, n, tg, CPT_MAX);
+  if (nt_ < 0) return 0;
+  /* a builtin operator on scalars, or a nil test of an object */
+  if (nt_ == 0 && !self_recv && !an_user_defines_method(c, nm) &&
+      !(sp_streq(nm, "!=") && an_user_defines_method(c, "=="))) {
+    TyKind at = an == 1 ? comp_ntype_settled(c, av[0]) : TY_VOID;
+    if ((rt == TY_INT || rt == TY_FLOAT) && nc_op(nm) && an <= 1 && (an == 0 || at == TY_INT || at == TY_FLOAT))
+      return 1;
+    if (rt == TY_BOOL && ((an == 0 && sp_streq(nm, "!")) ||
+                          (an == 1 && at == TY_BOOL && (sp_streq(nm, "==") || sp_streq(nm, "!=")))))
+      return 1;
+    if (ty_is_object(rt) && an == 0 && (sp_streq(nm, "nil?") || sp_streq(nm, "!"))) return 1;
+  }
+  /* an attribute reader or writer of the receiver's class: a field */
+  int cnt; poll_names_of(c, nm, &cnt);
+  if (nt_ == 0 && cnt == 0 && !self_recv && ty_is_object(rt)) {
+    int cid = ty_object_class(rt);
+    if (cid < 0 || cid >= c->nclasses) return 0;
+    ClassInfo *ci = &c->classes[cid];
+    if (an == 0 && comp_is_reader(ci, nm)) return 1;
+    char base[256], ivn[260];
+    if (an == 1 && setter_base_name(nm, base, sizeof base) && comp_is_writer(ci, base)) {
+      snprintf(ivn, sizeof ivn, "@%s", base);
+      int iv = comp_ivar_index(ci, ivn);
+      return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, av[0]));
+    }
+    return 0;
+  }
+  /* methods of the program that cannot collect, each given the arguments
+     in its parameters' own slots */
+  if (nt_ == 0 || an_user_defines_method(c, "method_missing")) return 0;
+  if (!self_recv && !ty_is_object(rt)) return 0;
+  for (int k = 0; k < nt_; k++) {
+    int t = tg[k];
+    if (t < 0 || t >= g_nc_n || !g_nc_cand[t]) return 0;
+    Scope *s = &c->scopes[t];
+    if (s->nparams != an) return 0;
+    for (int i = 0; i < an; i++) {
+      LocalVar *p = scope_local(s, s->pnames[i]);
+      if (!p || !nc_same_slot(c, p->type, comp_ntype_settled(c, av[i]))) return 0;
+    }
+  }
+  return 1;
+}
+static int nc_node(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  switch (nt_kind(nt, n)) {
+  case NK_IntegerNode: return !nt_str(nt, n, "bigval");
+  case NK_FloatNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode: case NK_SelfNode:
+  case NK_LocalVariableReadNode:
+    return 1;
+  case NK_InstanceVariableReadNode:
+    return nc_val(c, n);
+  case NK_LocalVariableWriteNode: {
+    Scope *sc = comp_scope_of(c, n);
+    const char *nm = nt_str(nt, n, "name");
+    LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
+    int v = nt_ref(nt, n, "value");
+    if (!lv || lv->is_cell || v < 0) return 0;
+    return nc_same_slot(c, lv->type, comp_ntype_settled(c, v)) && nc_node(c, v) && nc_val(c, v);
+  }
+  case NK_InstanceVariableWriteNode: {
+    Scope *sc = comp_scope_of(c, n);
+    const char *nm = nt_str(nt, n, "name");
+    int v = nt_ref(nt, n, "value");
+    if (!sc || !nm || v < 0 || sc->class_id < 0 || sc->class_id >= c->nclasses) return 0;
+    ClassInfo *ci = &c->classes[sc->class_id];
+    int iv = comp_ivar_index(ci, nm);
+    return iv >= 0 && nc_same_slot(c, ci->ivar_types[iv], comp_ntype_settled(c, v)) && nc_node(c, v) && nc_val(c, v);
+  }
+  case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+  case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode:
+    return nc_kids(c, n);
+  case NK_CallNode:
+    return nc_call(c, n);
+  default:
+    return 0;
+  }
+}
+static int nc_shape(Compiler *c, int si) {
+  Scope *s = &c->scopes[si];
+  if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param || s->is_cmethod) return 0;
+  if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams || s->ps_nkw || s->fwd_target1) return 0;
+  if (s->env_host || s->is_ext_entry || s->entry != ENTRY_NONE || s->super_of || s->alias_of || s->is_lowered_yield) return 0;
+  if (s->mixin_guarded || s->guard_behind || s->mixin_conditional) return 0;
+  if (sp_streq(s->name, "initialize") || sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") ||
+      sp_streq(s->name, "message") || sp_streq(s->name, "method_missing")) return 0;
+  if (!method_is_void(s) && !nc_slot_ty(c, s->ret) && s->ret != TY_NIL) return 0;
+  if (scope_has_begin(c, si) || poll_has_loop(c->nt, s->body)) return 0;
+  ScopeAbi abi = repr_scope_abi(c, si);
+  if (abi.takes_self_cls) return 0;
+  if (abi.takes_self) {
+    if (s->class_id < 0 || s->class_id >= c->nclasses) return 0;
+    const ClassInfo *ci = &c->classes[s->class_id];
+    if (ci->is_value_type || ci->is_struct || ci->is_native_class || ci->is_singleton_of || abi.self_kind != SA_SELF_PTR) return 0;
+  }
+  for (int i = 0; i < s->nparams; i++) {
+    LocalVar *p = scope_local(s, s->pnames[i]);
+    if (!p || p->is_cell || !nc_slot_ty(c, p->type)) return 0;
+  }
+  /* the poll at the entry of a method on a call cycle */
+  if (sig_polls() && poll_scope_on_cycle(c, si) && !poll_pure_method(c, si)) return 0;
+  return 1;
+}
+/* Can method si never collect (above)? */
+int scope_cannot_collect(Compiler *c, int si) {
+  if (g_promote_mode || g_uses_threads || g_uses_finalizers || dedit_on(c)) return 0;
+  if (g_nc_n != c->nscopes) {
+    /* types under a view are one emission's: decide over the analysis's */
+    if (view_depth() > 0) return 0;
+    int ns = c->nscopes;
+    free(g_nc_cand); g_nc_cand = sp_xcalloc((size_t)ns + 1, 1); g_nc_n = ns;
+    for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
+    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1;
+    for (int t = 0; t < ns; t++) g_nc_cand[t] = (unsigned char)nc_shape(c, t);
+    for (int changed = 1; changed; ) {
+      changed = 0;
+      for (int t = 0; t < ns; t++)
+        if (g_nc_cand[t] && !nc_node(c, c->scopes[t].body)) { g_nc_cand[t] = 0; changed = 1; }
+    }
+  }
+  return si >= 0 && si < g_nc_n && g_nc_cand[si];
+}
+/* Can call n (its receiver and arguments with it) never collect? */
+int call_cannot_collect(Compiler *c, int n) {
+  (void)scope_cannot_collect(c, -1);
+  if (g_nc_n != c->nscopes || g_promote_mode || g_uses_threads || g_uses_finalizers) return 0;
+  return nc_call(c, n);
+}
 /* Is a statement an Integer or Float counting iterator whose block is pure
    (`(a..b).each { |i| s += i % 7 }`, `n.times`, `a.upto(b)`, `a.downto(b)`,
    `a.step(b, k)`, `(a..b).step(k)`)? Each is emitted as a C for loop over
@@ -6957,7 +7168,25 @@ int g_no_write_barrier = 0;
    below): there nothing may collect at all, so the boxed-value helpers are
    out too -- on a user object sp_poly_to_i, sp_unbox_ofloat and
    sp_poly_length call its #to_int, #to_f or #each, which may allocate. */
-static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int strict) {
+/* The C names of the methods that cannot collect (scope_cannot_collect),
+   sorted, for the scan below (g_nc_names, g_nc_nnames) */
+static int nc_name_cmp(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
+static int gc_calls_nc_method(Compiler *c, const char *id, size_t n) {
+  if (g_nc_nnames < 0) {
+    if (!scope_cannot_collect(c, -1) && g_nc_n != c->nscopes) return 0;
+    g_nc_names = sp_xcalloc((size_t)g_nc_n + 1, sizeof *g_nc_names);
+    g_nc_nnames = 0;
+    for (int t = 0; t < g_nc_n; t++)
+      if (g_nc_cand[t] && !mc_version_unkept(&c->scopes[t])) g_nc_names[g_nc_nnames++] = strdup(mc_method(c, &c->scopes[t]));
+    qsort(g_nc_names, (size_t)g_nc_nnames, sizeof *g_nc_names, nc_name_cmp);
+  }
+  char key[600];
+  if (n >= sizeof key) return 0;
+  memcpy(key, id, n); key[n] = '\0';
+  const char *k = key;
+  return bsearch(&k, g_nc_names, (size_t)g_nc_nnames, sizeof *g_nc_names, nc_name_cmp) != NULL;
+}
+static int gc_elide_call_ok(Compiler *c, const char *id, size_t n, const char *lvname, int strict) {
   static const char *const KW[] = { "if", "while", "for", "switch", "return",
                                     "sizeof", "do", "else", NULL };
   static const char *const SAFE[] = {
@@ -6990,10 +7219,15 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int st
     "sp_IntArray_length", "sp_PolyArray_length",
     /* the write barrier touches the remembered set and nothing else: it cannot
        allocate, and it cannot reach Ruby code */
-    "sp_gc_wb", "SP_WBO", NULL };
+    "sp_gc_wb", "SP_WBO",
+    /* a branch hint; and a call on nil, a raise that leaves the local's live
+       range for good */
+    "SP_UNLIKELY", "SP_LIKELY", "sp_nil_recv_raise", NULL };
   for (int i = 0; KW[i]; i++) if (strlen(KW[i]) == n && !strncmp(id, KW[i], n)) return 1;
   if (strict && ((n > 8 && !strncmp(id, "sp_poly_", 8)) || (n > 9 && !strncmp(id, "sp_unbox_", 9)))) return 0;
   for (int i = 0; SAFE[i]; i++) if (strlen(SAFE[i]) == n && !strncmp(id, SAFE[i], n)) return 1;
+  /* a method of the program that cannot collect */
+  if (n > 3 && !strncmp(id, "sp_", 3) && gc_calls_nc_method(c, id, n)) return 1;
   /* the poly index reads: safe only on the local this root protects, whose
      values are arrays or nil and so cannot reach the allocating arms */
   static const char *const RD[] = { "sp_poly_arr_get_hash", "sp_poly_arr_get",
@@ -7010,13 +7244,13 @@ static int gc_elide_call_ok(const char *id, size_t n, const char *lvname, int st
 }
 
 /* The region [from, to) calls nothing that could collect or re-enter. */
-static int gc_region_inert(const char *from, const char *to, const char *lvname, int strict) {
+static int gc_region_inert(Compiler *c, const char *from, const char *to, const char *lvname, int strict) {
   for (const char *p = from; p < to; p++) {
     if (*p != '(') continue;
     const char *e = p;
     while (e > from && (isalnum((unsigned char)e[-1]) || e[-1] == '_')) e--;
     if (e == p) continue;                       /* `(` after an operator */
-    if (!gc_elide_call_ok(e, (size_t)(p - e), lvname, strict)) return 0;
+    if (!gc_elide_call_ok(c, e, (size_t)(p - e), lvname, strict)) return 0;
   }
   return 1;
 }
@@ -7119,7 +7353,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
     const char *body = at + rl;
     const char *last = NULL;
     for (const char *q = strstr(body, lvname); q; q = strstr(q + 1, lvname)) last = q;
-    if (last && !gc_region_inert(body, last, lvname, 0)) continue;
+    if (last && !gc_region_inert(c, body, last, lvname, 0)) continue;
     if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
     buf_erase(b, (size_t)(at - b->p), rl);
   }
@@ -7161,7 +7395,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
       size_t rl = strlen(rootline);
       const char *body = at + rl;
       const char *end = b->p + b->len;
-      if (!gc_region_inert(body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
+      if (!gc_region_inert(c, body, end, lvname, 1) || gc_region_calls_through(body, end)) continue;
       if (g_decide_on && !decide_fn("root-elide", decide_method_site(c, s), scope_local_wname(c, s->idx, lv))) continue;
       buf_erase(b, ra[k].off, rl);
     }
@@ -7184,7 +7418,7 @@ static void gc_roots_take_back(Compiler *c, Scope *s, Buf *b, size_t fn_off) {
       const char *body = q + strlen(rootline);
       const char *lastq = NULL;
       for (const char *r = strstr(body, tname); r; r = strstr(r + 1, tname)) lastq = r;
-      if (lastq && !gc_region_inert(body, lastq, tname, 0)) continue;
+      if (lastq && !gc_region_inert(c, body, lastq, tname, 0)) continue;
       /* a temp has no name of its own to key: the temps read out of one
          container ivar in one method share a decision */
       if (!decide_fn("root-elide", decide_method_site(c, s), ivar)) continue;

@@ -1400,6 +1400,10 @@ static inline const char *sig_poll_stmt(void) {
 int poll_scope_on_cycle(Compiler *c, int si);
 int poll_is_method_name(Compiler *c, const char *nm);
 int poll_pure_method(Compiler *c, int si);
+/* Can method si, or call n with its operands, never run a collection: no
+   allocation and no safe point on the way (codegen.c)? */
+int scope_cannot_collect(Compiler *c, int si);
+int call_cannot_collect(Compiler *c, int n);
 int poll_pure_loop(Compiler *c, int id);
 int poll_chunk_loop(Compiler *c, int id);
 int poll_pred_quiet(Compiler *c, int pred);

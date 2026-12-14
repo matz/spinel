@@ -19623,7 +19623,8 @@ static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTab
                 buf_printf(b, "sp_%s *_t%d = %s; ", c->classes[rc].c_name, tw, rv.p ? rv.p : "NULL");
                 free(rv.p);
                 if (!c->classes[rc].is_value_type &&
-                    (operand_may_allocate(c, argv[0]) || (rslot && (rslot->flags & OPF_ACROSS)) ||
+                    (operand_may_allocate(c, argv[0]) ||
+                     (rslot && (rslot->flags & OPF_ACROSS) && subtree_may_allocate(c, argv[0])) ||
                      !op_order_visited(c, id))) {
                   emit_gc_root_tmp(c, rt, tw, b);
                   buf_puts(b, " ");

@@ -137,19 +137,24 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          methods answer the endpoint the caller wrote: `(-Float::INFINITY..5).max`
          is the Integer 5 (#3837). */
       if (argc == 0) {
-        int rnode = recv;
-        for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-          int pb2 = nt_ref(nt, rnode, "body");
-          int pn2 = 0; const int *ps2 = pb2 >= 0 ? nt_arr(nt, pb2, "body", &pn2) : NULL;
-          rnode = (pn2 == 1 && ps2) ? ps2[0] : -1;
+        int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
+        /* (the literal written as the receiver or held by a local whose
+           only write it is: `q = 0.5..3; q.end` is 3 too) */
+        int rnode = nt_paren_single(nt, recv);
+        if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
+          int sl = local_sole_range_shape(c, rnode);
+          if (sl >= 0) rnode = sl;
         }
         if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode) {
-          int side = (sp_streq(name, "begin") || sp_streq(name, "first") ||
-                      sp_streq(name, "min")) ? nt_ref(nt, rnode, "left") : nt_ref(nt, rnode, "right");
-          if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
+          int side = nt_ref(nt, rnode, at_end ? "right" : "left");
+          *out = side >= 0 && infer_type(c, side) == TY_INT ? TY_INT : TY_FLOAT;
+          return 1;
         }
+        /* any other Float range may be such a literal: its end is boxed
+           when one in the program has an Integer end */
+        *out = at_end && frange_lit_int_end_any(c) ? TY_POLY : TY_FLOAT;
+        return 1;
       }
-      if (argc == 0) { *out = TY_FLOAT; return 1; }
       /* min(n)/max(n) and first(n)/last(n) enumerate (and raise): their
          rows state the boxed answer; any other name or count, and a block
          form of min and max, has no row and answers boxed as well */

@@ -1741,6 +1741,7 @@ int hash_enum_redispatch(Compiler *c, int id);
 int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
+int frange_lit_int_end_any(Compiler *c);           /* some Float Range literal (0.5..3) has an Integer end */
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */

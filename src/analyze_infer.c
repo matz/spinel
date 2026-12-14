@@ -2805,6 +2805,21 @@ static int infer_endpoint_is_infinite(Compiler *c, int ep) {
   return 0;
 }
 
+/* Whether any Float Range literal in the program has an Integer end
+   (`0.5..3`): only such a literal records the Integer in the range
+   (SP_FRANGE_INT_END) without the run-time bit, so a Float range read where
+   its literal cannot be traced (an ivar, a reassigned local) may hold one.
+   (An Integer begin makes the literal an Integer Range instead.) */
+int frange_lit_int_end_any(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_RangeNode, rn) {
+    int ep = nt_ref(nt, rn, "right");
+    if (ep < 0 || nt_kind(nt, ep) == NK_NilNode || infer_type(c, ep) != TY_INT) continue;
+    if (infer_type(c, rn) == TY_FLOAT_RANGE) return 1;
+  }
+  return 0;
+}
+
 /* The right endpoint of a literal Range receiver when it was written as a
    finite Float over an Integer begin (1..5.5): that Range keeps the integer
    representation (CRuby iterates it), but its END readers answer the Float the

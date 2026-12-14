@@ -20006,7 +20006,9 @@ static int lr_feat_bare(const char *nm) {
   static const char *const fn[] = { "puts", "p", "print", "pp", "warn", "raise", "fail", "format", "sprintf", "printf",
     "rand", "srand", "sleep", "loop", "lambda", "proc", "catch", "throw", "Integer", "Float", "String", "Array",
     "Hash", "Rational", "Complex", "abort", "exit", NULL };
-  static const char *const on_self[] = { "name", "to_s", "inspect", "instance_variables", "const_get", "const_defined?", "const_set", "constants",
+  static const char *const on_self[] = { "name", "to_s", "inspect", "instance_variables",
+    "instance_variable_get", "instance_variable_set", "instance_variable_defined?",
+    "const_get", "const_defined?", "const_set", "constants",
     "ancestors", "include?", "included_modules", "instance_methods", "public_instance_methods", "instance_method",
     "method_defined?", "public_method_defined?", "private_method_defined?", "respond_to?", "class", "object_id",
     "frozen?", "hash", "equal?", "is_a?", "kind_of?", "instance_of?", "nil?", NULL };
@@ -20066,7 +20068,7 @@ static int lr_feat_hist_own(void *ud, int cls, int sg) {
 /* Is `name` on class/module value `cls` (or a core class/module ancestor)
    guaranteed to resolve to builtin dispatch at `p` (neither overridden,
    undefined, nor visibility-changed)? */
-static int lr_feat_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p) {
+int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p) {
   LoadRecord *r = c->lrec;
   if (!r || !name) return 0;
   const LrDef *d = NULL;
@@ -20096,10 +20098,7 @@ static int lr_feat_builtin_method(Compiler *c, int cls, const char *name, LoadPo
 static int lr_feat_ivar_call_overridden(Compiler *c, int node) {
   const char *cn = nt_str(c->nt, node, "name");
   if (!cn) return 1;
-  if (an_defines_for_class_value(c, cn)) return 1;
-  if (c->lrec && (lr_defines(c->lrec, cn) || !lr_feat_builtin_method(c, c->lrec->feat.mod, cn, c->lrec->feat.p)))
-    return 1;
-  return 0;
+  return !c->lrec || !elab_class_builtin_method(c, c->lrec->feat.mod, cn, c->lrec->feat.p);
 }
 /* Is node `defined?(@x)` or builtin `instance_variable_defined?(:@x)` on self? *iv: the ivar */
 static int lr_feat_blk_guard(Compiler *c, int node, const char **iv) {
@@ -20419,7 +20418,7 @@ static int lr_feat_blk_call_ok(Compiler *c, int node, const char *param, int *li
     if (k < 0) return 0;
     rcls = k;
   }
-  if (rcls < -1 || !lr_feat_builtin_method(c, rcls, cn, c->lrec->feat.p)) return 0;
+  if (rcls < -1 || !elab_class_builtin_method(c, rcls, cn, c->lrec->feat.p)) return 0;
   return lr_feat_blk(c, iv, lit) == 1;
 }
 /* The modules a module is to bring with it (ActiveSupport::Concern's
@@ -20814,9 +20813,9 @@ static int lr_feat_dep_base(Compiler *c, int cls, const char *iv, LoadPoint p, i
     if (o != PROG_BEFORE || m->cond || !m->applied || !ms || !ms->whole ||
         ms->may || ms->partial || ms->fmay || ms->fpartial || ms->kept || ms->rep >= 0 ||
         lr_feat_in_rescue_mod(nt, par, m->node) ||
-        !lr_feat_builtin_method(c, cls, "extend", mp) ||
+        !elab_class_builtin_method(c, cls, "extend", mp) ||
         elab_method_at(c, ext, "extended", 1, mp, &ed) != ELAB_YES || !ed || ed->node != ext_def ||
-        !lr_feat_builtin_method(c, cls, "instance_variable_set", mp))
+        !elab_class_builtin_method(c, cls, "instance_variable_set", mp))
       return 0;
     if (!yes) {
       yes = 1;
@@ -21226,7 +21225,7 @@ static void lr_feat_commit_deps(Compiler *c, int clone, int cls, int mod, int mi
     int get_call = -1, front = 0;
     if (!prior_stmt && lr_feat_dep_append(nt, st[i], param, &iv, &get_call, &front)) {
       const char *op = front ? "unshift" : "<<";
-      if (lr_feat_builtin_method(c, cls, "instance_variable_get", p) &&
+      if (elab_class_builtin_method(c, cls, "instance_variable_get", p) &&
           lr_feat_builtin_array_method(c, op, p)) {
         lr_feat_dep_note(r, cls, mod, mix_node, st[i], iv, front, 0);
         nt_node_set_int(nt, get_call, "feat_dep_recorded", 1);
@@ -21435,10 +21434,10 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   if (!name || !eval_name) return 0;
   /* the helper's own calls must resolve to the builtins on the body class's
      singleton chain */
-  if (!lr_feat_builtin_method(c, cls, "const_defined?", p) ||
-      !lr_feat_builtin_method(c, cls, "const_get", p) ||
-      !lr_feat_builtin_method(c, cls, "const_set", p) ||
-      !lr_feat_builtin_method(c, cls, eval_name, p))
+  if (!elab_class_builtin_method(c, cls, "const_defined?", p) ||
+      !elab_class_builtin_method(c, cls, "const_get", p) ||
+      !elab_class_builtin_method(c, cls, "const_set", p) ||
+      !elab_class_builtin_method(c, cls, eval_name, p))
     return 0;
   /* the constant in the class's own table: absent, or a module of its own.
      A superclass's or mixed-in module's constant is not in the class's own
@@ -21458,7 +21457,7 @@ static int lr_cmod_stmt(ElabWalk *w, int node, int k) {
   if (o == ELAB_YES) {
     if (!cd || cd->node < 0 || nt_kind(nt, cd->node) != NK_ModuleNode) return 0;
     int mod_cls = elab_header_class(c, cd->node, NULL, NULL);
-    if (mod_cls < 0 || !lr_feat_builtin_method(c, mod_cls, eval_name, p)) return 0;
+    if (mod_cls < 0 || !elab_class_builtin_method(c, mod_cls, eval_name, p)) return 0;
   }
   else if (o != ELAB_NO) return 0;
   int body = nt_ref(nt, blk, "body");
@@ -21493,13 +21492,13 @@ static int lr_feat_blk_live(Compiler *c, int s, int *known) {
   else if (lr_feat_blk_guard(c, pr, &iv)) st = lr_feat_blk(c, iv, NULL);
   else if (r && r->feat.param && !r->feat.anc_dirty &&
            (nm = lr_feat_lit_call(nt, pr, "instance_variable_defined?", r->feat.param)) &&
-           lr_feat_builtin_method(c, r->feat.cls, "instance_variable_defined?", r->feat.p)) {
+           elab_class_builtin_method(c, r->feat.cls, "instance_variable_defined?", r->feat.p)) {
     const LrStmt *ns = r->feat.note >= 0 ? lr_stmt_of(r, r->feat.note) : NULL;
     if (ns && ns->rep < 0 && !ns->kept)
       st = lr_feat_dep_base(c, r->feat.cls, nm, r->feat.p, r->feat.note, NULL);
   }
   else if (r && !r->feat.const_dirty && (nm = lr_feat_lit_call(nt, pr, "const_defined?", NULL)) &&
-           lr_feat_builtin_method(c, r->feat.mod, "const_defined?", r->feat.p)) {
+           elab_class_builtin_method(c, r->feat.mod, "const_defined?", r->feat.p)) {
     const LrStmt *ns = r->feat.note >= 0 ? lr_stmt_of(r, r->feat.note) : NULL;
     if (ns && ns->rep < 0 && !ns->kept)
       st = lr_feat_const(c, r->feat.mod, nm, r->feat.p, &kc);
@@ -21515,7 +21514,7 @@ static int lr_feat_blk_live(Compiler *c, int s, int *known) {
         sp_streq(nt_str(nt, rc, "name"), r->feat.param) &&
         ac == 1 && nt_kind(nt, av[0]) == NK_SelfNode && r->feat.p.seq > 0 &&
         ns && ns->rep < 0 && !ns->kept &&
-        lr_feat_builtin_method(c, r->feat.cls, "<", r->feat.p)) {
+        elab_class_builtin_method(c, r->feat.cls, "<", r->feat.p)) {
       LoadPoint before = { r->feat.p.region, r->feat.p.seq - 1, -1 };
       int o = elab_mixed_at(c, r->feat.cls, 0, r->feat.mod, before);
       st = o == ELAB_YES ? 1 : o == ELAB_NO ? 2 : 0;
@@ -21834,7 +21833,7 @@ static void lr_feat_blk_fold(Compiler *c, int list) {
     if (!known && r && lr_feat_dep_each(nt, st[i], r->feat.param, &div, &inner)) {
       const char *mn = nt_str(nt, inner, "name");
       int *deps = NULL;
-      int dn = lr_feat_builtin_method(c, r->feat.cls, mn, r->feat.p)
+      int dn = elab_class_builtin_method(c, r->feat.cls, mn, r->feat.p)
                ? lr_feat_deps(c, r->feat.mod, div, r->feat.p, &deps) : -1;
       for (int j = 0; j < dn; j++) {
         int call = nt_clone_subtree(nt, inner), an = call >= 0 ? nt_ref(nt, call, "arguments") : -1;
@@ -21854,7 +21853,7 @@ static void lr_feat_blk_fold(Compiler *c, int list) {
     }
     /* (`base.extend const_get(:X)`: the constant) */
     if (!known && r && !r->feat.const_dirty && (cg = lr_feat_const_mixin(nt, st[i], &cnm)) >= 0 &&
-        lr_feat_builtin_method(c, r->feat.mod, "const_get", r->feat.p)) {
+        elab_class_builtin_method(c, r->feat.mod, "const_get", r->feat.p)) {
       const LrStmt *ns = r->feat.note >= 0 ? lr_stmt_of(r, r->feat.note) : NULL;
       if (ns && ns->rep < 0 && !ns->kept && lr_feat_const(c, r->feat.mod, cnm, r->feat.p, &kc) == 1) {
         int an = nt_ref(nt, st[i], "arguments");
@@ -21936,9 +21935,6 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
   if (node < 0) return 0;
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
-  /* (an overridden self `instance_variable_*` call is not rewritten as the builtin) */
-  if (!ret && !own && k == NK_CallNode && incl_self_ivar_call(nt, node) && lr_feat_ivar_call_overridden(c, node))
-    return 1;
   /* (a receiverless call where self is the module: one the walk places) */
   if (!ret && !own && k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && lr_feat_bare(nt_str(nt, node, "name")) < 0 &&
       !incl_self_ivar_call(nt, node) &&
@@ -21992,7 +21988,7 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   int inner = -1, kc = -1;
   if (c->lrec && lr_feat_dep_each(nt, s, param, &div, &inner)) {
     const char *mn = nt_str(nt, inner, "name");
-    if (!lr_feat_builtin_method(c, c->lrec->feat.cls, mn, c->lrec->feat.p)) return 0;
+    if (!elab_class_builtin_method(c, c->lrec->feat.cls, mn, c->lrec->feat.p)) return 0;
     int *deps = NULL, dn = lr_feat_deps(c, c->lrec->feat.mod, div, c->lrec->feat.p, &deps);
     if (dn < 0) { free(deps); return 0; }
     if (dn > 0) {
@@ -22013,7 +22009,7 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
   int prev_const_dirty = c->lrec ? c->lrec->feat.const_dirty : 1;
   if (c->lrec) c->lrec->feat.const_dirty = 1;
   if (c->lrec && !prev_const_dirty && k == NK_CallNode && lr_feat_const_mixin(nt, s, &cnm) >= 0 &&
-      lr_feat_builtin_method(c, c->lrec->feat.mod, "const_get", c->lrec->feat.p)) {
+      elab_class_builtin_method(c, c->lrec->feat.mod, "const_get", c->lrec->feat.p)) {
     const LrStmt *ns = c->lrec->feat.note >= 0 ? lr_stmt_of(c->lrec, c->lrec->feat.note) : NULL;
     if (ns && ns->rep < 0 && !ns->kept && lr_feat_const(c, c->lrec->feat.mod, cnm, c->lrec->feat.p, &kc) == 1)
       return !lr_feat_jump(c, nt_ref(nt, s, "receiver"), param, 0);

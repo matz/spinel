@@ -1277,6 +1277,9 @@ ClassSuperArm class_super_arm(const char *n) {
   static const struct { const char *name; ClassSuperArm arm; } tbl[] = {
     { "subclasses", CSA_SUBCLASSES }, { "superclass", CSA_SUPERCLASS },
     { "ancestors", CSA_ANCESTORS }, { "include?", CSA_INCLUDE_P },
+    { "instance_variable_get", CSA_IVAR_GET },
+    { "instance_variable_set", CSA_IVAR_SET },
+    { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)

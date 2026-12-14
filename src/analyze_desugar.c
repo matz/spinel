@@ -37922,6 +37922,7 @@ static void incl_mod_ivar(Compiler *c, NodeTable *nt, int node, const InclSubst 
   nt_node_set_ref(nt, node, "receiver", recv);
   nt_node_set_ref(nt, node, "arguments", args);
   nt_node_set_ref(nt, node, "block", -1);
+  nt_mark_builtin_call(nt, node);
 }
 
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod) {
@@ -37948,7 +37949,8 @@ void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int s
         (is_eval_exec_family(cm) || sp_streq(cm, "define_method") ||
          sp_streq(cm, "define_singleton_method"))) blk_self_mod = 0;
     if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && self_mod && cm &&
-        elab_has_singleton_method(c, is->mod_cls, cm, is->p))
+        (elab_has_singleton_method(c, is->mod_cls, cm, is->p) ||
+         (incl_self_ivar_call(nt, node) && !elab_class_builtin_method(c, is->mod_cls, cm, is->p))))
       incl_call_on_mod(c, nt, node, is);
     else if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !incl_param_introspect(cm) &&
              nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), is->param)) {
@@ -44928,13 +44930,14 @@ int desugar_body_self_ivar_access_at(Compiler *c, LowerCtx *lc, int id) {
    the accessor's call (desugar_const_ivar_access). 0: left as it is. parent
    is every node's parent, asked for (*need set, 0 answered) only where the
    receiver is a class value and it is NULL. */
-static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *need) {
+static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *parent, int *need) {
   if (need) *need = 0;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   int setter = nm && sp_streq(nm, "instance_variable_set");
   int has = nm && sp_streq(nm, "instance_variable_defined?");
   if (!setter && !has && !(nm && sp_streq(nm, "instance_variable_get"))) return 0;
+  if (!nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY) && an_defines_for_class_value(c, nm)) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0) return 0;
@@ -44973,6 +44976,7 @@ static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *ne
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
   nt_node_set_str(nt, id, "name", mname);
+  nt_clear_builtin_call(nt, id);
   if (setter) {
     int v = av[1];
     int na = fwd_new_node_like(nt, id, "ArgumentsNode");
@@ -45142,8 +45146,8 @@ int desugar_const_ivar_access(Compiler *c) {
    written in the program is. */
 int desugar_const_ivar_call_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int need = 0, did = civ_const_access_at(nt, id, NULL, &need);
-  if (need) did = civ_const_access_at(nt, id, lower_parents(c, lc), NULL);
+  int need = 0, did = civ_const_access_at(c, nt, id, NULL, &need);
+  if (need) did = civ_const_access_at(c, nt, id, lower_parents(c, lc), NULL);
   return did;
 }
 
@@ -45184,8 +45188,7 @@ void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst 
     return;
   }
   int kind = incl_self_ivar_call(nt, node) - 1, skip = -1;
-  if (kind >= 0 && !an_defines_for_class_value(c, nt_str(nt, node, "name")) &&
-      !elab_has_singleton_method(c, is->mod_cls, nt_str(nt, node, "name"), is->p)) {
+  if (kind >= 0 && elab_class_builtin_method(c, is->mod_cls, nt_str(nt, node, "name"), is->p)) {
     int ac = 0;
     const int *av = nt_call_args(nt, node, &ac);
     char iv[256], mname[256];

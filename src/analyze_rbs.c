@@ -1075,11 +1075,11 @@ static int sd_call(Compiler *c, int id) {
     int bv = sd_tm(c, blk);
     { int bb = nt_ref(nt, blk, "body"); if (bb >= 0) mask |= sd_breaks(c, bb); }
     /* the block's value is the call's where the method is no def of the
-       program with a body the pass reads (then, catch, Array.new, fetch,
+       program with a body the pass reads, or is one that yields (then, catch, Array.new, fetch,
        sum, ...), except for the builtins whose result is not it */
-    int own = 0;
-    for (int si = an_scopes_named_first(c, callee); si >= 1 && !own; si = an_scopes_named_next(c, callee, si))
-      if (c->scopes[si].def_node >= 0) own = 1;
+    int own = 0, yd = 0;
+    for (int si = an_scopes_named_first(c, callee); si >= 1; si = an_scopes_named_next(c, callee, si))
+      if (c->scopes[si].def_node >= 0) { if (c->scopes[si].yields) yd = 1; else own = 1; }
     static const char *const noflow[] = {
       "each", "each_with_index", "each_pair", "each_key", "each_value", "each_char", "each_line", "each_byte",
       "times", "upto", "downto", "step", "tap", "loop", "any?", "all?", "none?", "one?", "count", "find_index",
@@ -1087,7 +1087,7 @@ static int sd_call(Compiler *c, int id) {
       "define_method", "define_singleton_method", "at_exit", "lambda", "proc", NULL };
     int nf = 0;
     for (int i = 0; noflow[i] && !nf; i++) nf = sp_streq(callee, noflow[i]);
-    if (!own && !nf) mask |= bv;
+    if (yd || (!own && !nf)) mask |= bv;
   }
   /* the object an each_with_object or an inject with a start value answers */
   if (argc >= 1 && (sp_streq(callee, "each_with_object") || sp_streq(callee, "inject") || sp_streq(callee, "reduce"))) mask |= am_each[0];

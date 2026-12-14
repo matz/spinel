@@ -931,4 +931,7 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h);
 
+/* array.c */
+static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
+
 #endif

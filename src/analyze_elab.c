@@ -22513,6 +22513,29 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame) {
 }
 
 enum { LR_HOOK_DEPTH_MAX = 64 };
+
+void elab_tag_feature_parent(NodeTable *nt, int id, int parent) {
+  if (id < 0 || parent < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (is_mixin_call(cn) || is_class_eval_text_name(cn)))
+      nt_node_set_int(nt, id, "feature_parent", parent);
+  }
+  int skip = -1;
+  if (k == NK_DefNode) skip = nt_ref(nt, id, "body");
+  else if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+        (is_define_method_name(cn) || is_define_singleton_method_name(cn)))
+      skip = blk;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip) elab_tag_feature_parent(nt, ch, parent);
+}
+
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22633,7 +22656,17 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);
     return 0;
   }
-  if (hb < 0) return feat;   /* an empty hook: nothing to run (a feature hook's: and no mixin) */
+  int parent = nt_int(nt, node, "feature_parent", -1);
+  if (feat) {
+    for (int a = parent; a >= 0; a = nt_int(nt, a, "feature_parent", -1))
+      if (nt_int(nt, a, "feature_def", -1) == dn && nt_int(nt, a, "feature_target", -1) == v->cls &&
+          nt_int(nt, a, "feature_module", -1) == v->mod)
+        unsupported_feature(c, node, "recursive mixin feature hook");
+  }
+  if (hb < 0) {
+    if (feat) nt_node_set_int(nt, node, "feature_def", dn);
+    return feat;   /* an empty hook: nothing to run (a feature hook's: and no mixin) */
+  }
   int wrap_path = -1;
   if (wrap_splice) {
     wrap_path = main_inc ? lr_object_const_node(nt, node) : lr_class_const_node(c, node, v->cls);
@@ -22700,12 +22733,15 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (feat) {
     lr_feat_supers(nt, clone, node, 1);
     lr_feat_blk_put(c, clone);
+    nt_node_set_int(nt, node, "feature_def", dn);
     if (hparent >= 0) elab_tag_mixin_hook_frame(nt, clone, hparent);
   }
   else {
     int hf = lr_mix_hook_push(r, hparent, dn, v->mod);
     elab_tag_mixin_hook_frame(nt, clone, hf);
   }
+  if (feat || r->feat.spliced || parent >= 0)
+    elab_tag_feature_parent(nt, clone, (feat || r->feat.spliced) ? node : parent);
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
   int *ids = NULL, n = 0, cap = 0, hn = 0;
@@ -22864,7 +22900,13 @@ int elab_fire_after(Compiler *c, int list, int j) {
       }
     r->hgen++;
     lr_chain_invalidate(r, feat_cls, elab_mix_on_singleton(feat_kind));
+    int parent = nt_int(nt, node, "feature_parent", -1);
+    int def = nt_int(nt, node, "feature_def", -1);
     nt_node_reset_keep_loc(nt, node, "NilNode");
+    nt_node_set_int(nt, node, "feature_parent", parent);
+    nt_node_set_int(nt, node, "feature_def", def);
+    nt_node_set_int(nt, node, "feature_target", feat_cls);
+    nt_node_set_int(nt, node, "feature_module", feat_mod);
     r->feat.spliced = 0;
   }
   /* the mixins' hooks first (a mixin statement adds no method), then the

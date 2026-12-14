@@ -2774,6 +2774,22 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook
 == test/reject/recursive_mixin_extended_hook.rb [promote] rc=1
 spinel: test/reject/recursive_mixin_extended_hook.rb:4: recursive mixin hook
+== test/reject/recursive_mixin_feature_hook.rb [default] rc=1
+spinel: test/reject/recursive_mixin_feature_hook.rb:6: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_feature_hook.rb:6: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_block.rb [default] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_block.rb:18: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_block.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_block.rb:18: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_class_eval.rb [default] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_class_eval.rb:4: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_class_eval.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_class_eval.rb:4: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_included.rb [default] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_included.rb:7: recursive mixin feature hook
+== test/reject/recursive_mixin_feature_hook_included.rb [promote] rc=1
+spinel: test/reject/recursive_mixin_feature_hook_included.rb:7: recursive mixin feature hook
 == test/reject/recursive_mixin_hook_class_eval.rb [default] rc=1
 spinel: test/reject/recursive_mixin_hook_class_eval.rb:4: recursive mixin hook
 == test/reject/recursive_mixin_hook_class_eval.rb [promote] rc=1

@@ -8257,6 +8257,17 @@ int is_descendant(Compiler *c, int k, int anc) {
   return 0;
 }
 
+/* 1 iff class k is a class under `base` whose instances an inherited
+   method of `base` can hold: a computed instance_variable_set / _get /
+   _defined? there reaches the fields k declares beyond the base layout.
+   An exception class keys by its own id and a by-value or Data class has
+   no reference to write through, so neither takes part. */
+int ivar_name_sub_reach(Compiler *c, int k, int base) {
+  if (k == base || base < 0 || k < 0 || !c->classes[k].instantiated || !is_descendant(c, k, base)) return 0;
+  if (class_is_exc_subclass(c, base) || c->classes[base].is_value_type || c->classes[k].is_value_type) return 0;
+  return !c->classes[k].is_data;
+}
+
 /* 1 iff some class inherits from `ocid`. A class with subclasses is only the
    STATIC type at a boxing site: an inherited method boxing `self`, or a base
    -typed slot holding a subclass instance, would stamp the base's id and the

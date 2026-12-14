@@ -19208,6 +19208,23 @@ void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char 
   buf_puts(b, "}");
 }
 
+/* The object `obj` (a pointer's text) of static class cid may be an
+   instance of a class under it, whose fields beyond cid's a computed name
+   reaches (ivar_name_sub_reach): open a switch on the class the object
+   carries, `n` cases of which the caller writes with ivar_sub_case. Answers
+   whether it opened one; the caller closes it with ivar_sub_default and the
+   static class's own form. */
+static int ivar_sub_switch(Compiler *c, int cid, const char *obj, Buf *b) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = ivar_name_sub_reach(c, k, cid);
+  if (any) buf_printf(b, "switch (%s->cls_id) {", obj);
+  return any;
+}
+static void ivar_sub_case(Compiler *c, int k, const char *obj, char *ko, size_t kn, Buf *b) {
+  buf_printf(b, " case %d: ", k);
+  snprintf(ko, kn, "((sp_%s *)%s)", c->classes[k].c_name, obj);
+}
+
 /* `o.instance_variable_defined?(name)` with a computed name on a receiver
    of the known class cid (a pointer object) */
 int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, Buf *b) {
@@ -19218,8 +19235,21 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   emit_ivar_name_check(syv, b);
-  buf_printf(b, "sp_bool %s = FALSE; ", out);
+buf_printf(b, "sp_bool %s = FALSE; ", out);
+if (ivar_sub_switch(c, cid, obj, b)) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ivar_name_sub_reach(c, k, cid)) continue;
+    char ko[200], kp[210];
+    ivar_sub_case(c, k, obj, ko, sizeof ko, b);
+    snprintf(kp, sizeof kp, "%s->", ko);
+    emit_ivar_defined_by_name(c, k, kp, ko, syv, out, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " default: ");
   emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
+  buf_puts(b, " break; }");
+}
+else emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
   buf_printf(b, " %s; })", out);
   return 1;
 }
@@ -19309,8 +19339,23 @@ int emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int rec
   emit_ivar_name_check(syv, b);
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   Buf bx; memset(&bx, 0, sizeof bx);
-  if (!objp && repr_of(c, recv).kind != RK_VOBJ) { char pv[24]; snprintf(pv, sizeof pv, "_t%d", tv); emit_boxed_text(c, ty_object(cid), pv, &bx); }
+char pv[24]; snprintf(pv, sizeof pv, "_t%d", tv);
+int ptr = !objp && repr_of(c, recv).kind != RK_VOBJ;
+if (ptr) emit_boxed_text(c, ty_object(cid), pv, &bx);
+if (ptr && ivar_sub_switch(c, cid, pv, b)) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ivar_name_sub_reach(c, k, cid)) continue;
+    char ko[200], kp[210];
+    ivar_sub_case(c, k, pv, ko, sizeof ko, b);
+    snprintf(kp, sizeof kp, "%s->", ko);
+    emit_ivar_get_by_name(c, k, kp, syv, out, bx.p, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " default: ");
   emit_ivar_get_by_name(c, cid, op, syv, out, bx.p, b);
+  buf_puts(b, " break; }");
+}
+else emit_ivar_get_by_name(c, cid, op, syv, out, bx.p, b);
   free(bx.p);
   buf_puts(b, " ");
   emit_ivar_reflect_answer(c, id, out, b);
@@ -19408,8 +19453,20 @@ int emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int ar
   if (c->classes[cid].is_data)
     buf_printf(b, "sp_raise_frozen_obj(%s, (&(\"\\xff\" \"can't modify frozen %s\")[1]));", bx.p,
                class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name);
-  else emit_ivar_set_by_name(c, cid, obj, syv, ivn, bx.p, b);
-  free(bx.p);
+else if (ivar_sub_switch(c, cid, obj, b)) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ivar_name_sub_reach(c, k, cid)) continue;
+    char ko[200];
+    ivar_sub_case(c, k, obj, ko, sizeof ko, b);
+    emit_ivar_set_by_name(c, k, ko, syv, ivn, bx.p, b);
+    buf_puts(b, " break;");
+  }
+  buf_puts(b, " default: ");
+  emit_ivar_set_by_name(c, cid, obj, syv, ivn, bx.p, b);
+  buf_puts(b, " break; }");
+}
+else emit_ivar_set_by_name(c, cid, obj, syv, ivn, bx.p, b);
+free(bx.p);
   buf_puts(b, " ");
   emit_ivar_reflect_answer(c, id, ivn, b);
   return 1;

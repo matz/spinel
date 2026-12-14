@@ -440,6 +440,12 @@ static int const_path_scope(Compiler *c, int seg, int *missing) {
   *missing = 1;
   return -1;
 }
+/* See compiler.h. */
+int class_lacks_const(Compiler *c, int k, const char *nm) {
+  int sub = -1;
+  if (k < 0 || k >= c->nclasses || !nm || c->classes[k].is_builtin_const) return 0;
+  return !class_may_have_const(c, k, nm, &sub, 0) && !program_places_const_dynamically(c, nm);
+}
 /* `P::...::NAME` where some segment names a class or module of the program
    that holds no such constant: the path names nothing, though each segment
    resolves by its own name (JSON::Coder, with only Cache::Coder defined). */

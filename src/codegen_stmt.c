@@ -14009,6 +14009,16 @@ static int rescue_segment_unheld(Compiler *c, int seg) {
   const char *nm = nt_str(c->nt, seg, "name");
   return nm && const_path_misses_member(c, seg) && !class_reaches_runtime_exc(c, pk, nm);
 }
+/* Does the runtime raise an exception whose class is named `full`, or one
+   under it (`IO::Buffer::AccessError`, `Errno::EXXX`)? By the namespaces
+   its exception classes live in. */
+static int rescue_runtime_exc_name(const char *full) {
+  static const char *const ns[] = { "Errno::", "IO::", "Encoding::", "Socket::", "OpenSSL::", "Zlib::", "JSON::",
+                                    "StringScanner::", "Timeout::", "Ractor::", "Process::", "SQLite3::", "Math::",
+                                    "Psych::", "YAML::", "Digest::", "Racc::", "Ripper::", "Etc::", NULL };
+  for (int i = 0; ns[i]; i++) if (!strncmp(full, ns[i], strlen(ns[i]))) return 1;
+  return 0;
+}
 /* A rescue operand that names a constant defined nowhere (`rescue
    Missing::Thing`): CRuby evaluates it when an exception reaches the
    clause and raises NameError there, the exception being handled its
@@ -14037,6 +14047,39 @@ static int rescue_operand_undefined(Compiler *c, int op) {
     if ((i > 0 && const_read_raises(c, segs[i])) ||
         (i < ns - 1 && segs[i] == fail && rescue_segment_unheld(c, segs[i])))
       return segs[i];
+  /* the last name under a builtin class or module (`Comparable::Missing`),
+     where the path's own read raises (const_read_raises, the emitted read's
+     own answer): the clause raises as that read does,
+     but for a name the runtime raises an exception under (its classes are
+     matched by name, and not every one has a read here) */
+  if (ns >= 2 && !elab_const_names_open(c)) {
+    int par = nt_ref(nt, op, "parent"), pk = const_node_class_index(c, par);
+    char full[512];
+    const_path_written(nt, op, full, sizeof full);
+    const char *leaf = nt_str(nt, op, "name"), *pn = nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    int builtin = pk >= 0 ? c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension
+                          : pn && (is_builtin_class_name(pn) || is_builtin_module_const_name(pn)) && !comp_const(c, pn);
+    /* (and under a class or module of the program's, where the read finds no such name: `Inner::Missing` written
+       in a module beside another module's Inner that holds one) */
+    int own = pk >= 0 && !c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension;
+    /* (a module that includes Errno or Math reaches their exception classes, which no read here answers) */
+    if (own && leaf && (sp_streq(leaf, "DomainError") || (leaf[0] == 'E' && leaf[1] >= 'A' && leaf[1] <= 'Z'))) own = 0;
+    if ((builtin || own) && leaf && !is_exc_name(full) && !rescue_runtime_exc_name(full) &&
+        const_read_raises(c, op))
+      return op;
+    /* (a builtin exception's name under a builtin class or module that is
+       not Object: `Thread::ClosedQueueError`, whose read by the last name
+       answers the top-level class) */
+    if (builtin && leaf && pn && !sp_streq(pn, "Object") && is_exc_name(leaf) && !is_exc_name(full) &&
+        !comp_const(c, leaf) && const_node_match_class_or_named(c, op) < 0)
+      return op;
+    /* under a constant that holds a module or a Struct class of the
+       program's (`Al = Outer`, `S = Struct.new(:a)`), which the record's
+       path does not follow: the class table's answer, as
+       rescue_segment_unheld takes it */
+    if (own && pn && comp_const(c, pn) && class_lacks_const(c, pk, leaf) && !class_reaches_runtime_exc(c, pk, leaf))
+      return op;
+  }
   return -1;
 }
 /* The NameError of the constant rescue_operand_undefined answered, an

@@ -2731,6 +2731,11 @@ int socket_table_path(Compiler *c, int v);
 /* a constant path whose leaf is no member of the class or module its parent
    names (analyze_util.c) */
 int const_path_misses_member(Compiler *c, int id);
+/* Is NAME sure to be no constant that program class or module k holds, nor
+   one of those above it, with no write the analysis cannot place that may
+   define it? What const_path_misses_member asks of each segment, for a
+   scope reached another way (a constant that holds the module). */
+int class_lacks_const(Compiler *c, int k, const char *nm);
 int const_path_reaches_leaf_const(Compiler *c, int id);   /* the constant the leaf-keyed table holds */
 int const_node_match_class(Compiler *c, int node);   /* the class a raise or rescue operand matches by (analyze_util.c) */
 const char *const_node_match_class_name(Compiler *c, int node);   /* ...by name: a builtin class an alias holds too */

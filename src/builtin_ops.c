@@ -504,6 +504,8 @@ static const BuiltinOp bop_rows[] = {
   /* JSON::ParserError#line / #column: an Integer, nil where none was recorded */
   { TY_EXCEPTION, "line", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_line_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "column", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_parse_column_acc($r)", 0, 0, 0 },
+  /* LoadError#path / SyntaxError#path: a String, nil where none was recorded */
+  { TY_EXCEPTION, "path", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_path_acc($r)", 0, 0, 0 },
   { TY_EXCEPTION, "result", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_result($r)", 0, 0, 0 },
   /* Encoding::UndefinedConversionError and Encoding::InvalidByteSequenceError readers */
   { TY_EXCEPTION, "source_encoding_name", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_exc_enc_src_name_acc($r)", 0, 0, 0 },

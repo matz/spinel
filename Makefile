@@ -241,27 +241,39 @@ all: regexp $(SPINEL) $(RBS_EXTRACT_TARGET) tools $(BUNDLED_NATIVE_OBJS) $(BUNDL
 # ---- Dependencies ----
 deps: vendor/prism/include/prism/diagnostic.h vendor/rbs/include/rbs/parser.h
 
+# Where the two gems are fetched from. A rubygems.org mirror (one that serves
+# /gems/NAME-VERSION.gem) can stand in: make deps GEMS_URL=https://mirror.example
+GEMS_URL ?= https://rubygems.org
+
 # Download the pre-built Prism gem from rubygems.org and extract its C
 # sources (the .gem ships the generated headers -- no rake/bundler needed).
 vendor/prism/include/prism/diagnostic.h:
 	@mkdir -p vendor/prism
-	@echo "Fetching prism v$(PRISM_VERSION) from rubygems.org..."
+	@echo "Fetching prism v$(PRISM_VERSION) from $(GEMS_URL)..."
 	@tmpdir=$$(mktemp -d); \
-	 curl -sL -o $$tmpdir/prism-$(PRISM_VERSION).gem https://rubygems.org/gems/prism-$(PRISM_VERSION).gem && \
-	 tar -xf $$tmpdir/prism-$(PRISM_VERSION).gem -C $$tmpdir data.tar.gz; \
-	 tar -xzf $$tmpdir/data.tar.gz -C vendor/prism; \
-	 rm -rf $$tmpdir
+	 if curl -fsSL -o $$tmpdir/prism-$(PRISM_VERSION).gem $(GEMS_URL)/gems/prism-$(PRISM_VERSION).gem && \
+	    tar -xf $$tmpdir/prism-$(PRISM_VERSION).gem -C $$tmpdir data.tar.gz && \
+	    tar -xzf $$tmpdir/data.tar.gz -C vendor/prism; then rm -rf $$tmpdir; \
+	 else rm -rf $$tmpdir; \
+	   echo "Error: could not fetch or unpack $(GEMS_URL)/gems/prism-$(PRISM_VERSION).gem."; \
+	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
+	   echo "  (include/ and src/ of prism v$(PRISM_VERSION)) in vendor/prism."; \
+	   exit 1; fi
 	@test -f $@ && echo "prism v$(PRISM_VERSION) ready at vendor/prism"
 
 # Same shape: download the rbs gem and extract its bundled C parser.
 vendor/rbs/include/rbs/parser.h:
 	@mkdir -p vendor/rbs
-	@echo "Fetching rbs v$(RBS_VERSION) from rubygems.org..."
+	@echo "Fetching rbs v$(RBS_VERSION) from $(GEMS_URL)..."
 	@tmpdir=$$(mktemp -d); \
-	 curl -sL -o $$tmpdir/rbs-$(RBS_VERSION).gem https://rubygems.org/gems/rbs-$(RBS_VERSION).gem && \
-	 tar -xf $$tmpdir/rbs-$(RBS_VERSION).gem -C $$tmpdir data.tar.gz; \
-	 tar -xzf $$tmpdir/data.tar.gz -C vendor/rbs; \
-	 rm -rf $$tmpdir
+	 if curl -fsSL -o $$tmpdir/rbs-$(RBS_VERSION).gem $(GEMS_URL)/gems/rbs-$(RBS_VERSION).gem && \
+	    tar -xf $$tmpdir/rbs-$(RBS_VERSION).gem -C $$tmpdir data.tar.gz && \
+	    tar -xzf $$tmpdir/data.tar.gz -C vendor/rbs; then rm -rf $$tmpdir; \
+	 else rm -rf $$tmpdir; \
+	   echo "Error: could not fetch or unpack $(GEMS_URL)/gems/rbs-$(RBS_VERSION).gem."; \
+	   echo "  Set GEMS_URL to a rubygems.org mirror, or put the gem's C sources"; \
+	   echo "  (include/ and src/ of rbs v$(RBS_VERSION)) in vendor/rbs."; \
+	   exit 1; fi
 	@test -f $@ && echo "rbs v$(RBS_VERSION) ready at vendor/rbs"
 
 # A source archive that builds with no network: the tree at HEAD as git sees

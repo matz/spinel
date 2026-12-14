@@ -2238,10 +2238,15 @@ static char *sp_str_filter_bytes(const char *s, size_t bl, const uint8_t drop[25
   if (a7 || out_len == 0) sp_str_mark_ascii7(r);
   return r;
 }
+/* Did the last tr / tr_s find a character of its set in the receiver? tr!
+   and tr_s! answer self then, even where every one maps to itself (CRuby's
+   tr_trans `modify`), which the result's bytes cannot tell. */
+SP_TLS int sp_str_tr_hit;
 /* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
 const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr");
+  sp_str_tr_hit = 0;
   if (!from || !to) return sp_str_one_answer(s);
   /* a BINARY replacement with high bytes makes the result BINARY, its bytes
      written as they are, where the receiver is 7-bit (CRuby's rb_enc_check;
@@ -2274,7 +2279,9 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
     char *r = sp_str_alloc(bl);
-    for (size_t i = 0; i < bl; i++) r[i] = (char)map[(unsigned char)s[i]];
+    int any = 0;
+    for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
+    sp_str_tr_hit = any;
     if (bin) sp_str_mark_binary(r);
     if (!bin || bl == 0) sp_str_mark_ascii7(r);
     return r;
@@ -2282,7 +2289,9 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    return sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    sp_str_tr_hit = sp_str_byte_len(r) != bl;
+    return r;
   }
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
@@ -2309,6 +2318,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   }
   size_t n = 0;
   const char *p = s, *pe = s + bl;
+  int any = 0;
   while (p < pe) {
     uint32_t cp;
     int cn = bin ? (cp = (unsigned char)*p, 1) : sp_utf8_decode(p, &cp);
@@ -2331,6 +2341,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
       in_set = negate ? (mi == fn) : (mi < fn);
       if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
     }
+    any |= in_set;
     if (in_set && tn > 0) {
       if (bin) buf[n++] = (char)rep;
       else n += (size_t)sp_utf8_encode(rep, buf + n);
@@ -2342,6 +2353,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   }
   buf[n] = 0;
   sp_tr_hi_map_free(&hi_map);
+  sp_str_tr_hit = any;
   if (fcps != fstack) free(fcps);
   if (tcps != tstack) free(tcps);
   char *r = sp_str_alloc(n);
@@ -2354,6 +2366,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
 const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr_s");
+  sp_str_tr_hit = 0;
   if (!from || !to) return sp_str_one_answer(s);
   int bin = sp_str_is_binary(s);
   size_t fbl = sp_str_byte_len(from);
@@ -2380,6 +2393,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
     if (tcps != tstack) free(tcps);
     char *r;
     size_t out_n;
+    int any = 0;
     if (bl <= 1024) {
       char sb[1024];
       size_t n = 0;
@@ -2388,6 +2402,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       for (size_t i = 0; i < bl; i++) {
         unsigned char b = (unsigned char)s[i];
         if (hit[b]) {
+          any = 1;
           unsigned char em = map[b];
           if (last_was_tr && (int)em == last_emit) continue;
           sb[n++] = (char)em;
@@ -2409,6 +2424,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       for (size_t i = 0; i < bl; i++) {
         unsigned char b = (unsigned char)s[i];
         if (hit[b]) {
+          any = 1;
           unsigned char em = map[b];
           if (last_was_tr && (int)em == last_emit) continue;
           out_len++;
@@ -2440,6 +2456,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
         }
       }
     }
+    sp_str_tr_hit = any;
     if (bin) sp_str_mark_binary(r);
     if (!bin || out_n == 0) sp_str_mark_ascii7(r);
     return r;
@@ -2447,7 +2464,9 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    return sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    sp_str_tr_hit = sp_str_byte_len(r) != bl;
+    return r;
   }
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
@@ -2474,6 +2493,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   }
   size_t n = 0;
   const char *p = s, *pe = s + bl;
+  int any = 0;
   uint32_t last_emit = 0;
   int has_last = 0, last_was_translated = 0;
   while (p < pe) {
@@ -2498,6 +2518,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       in_set = negate ? (mi == fn) : (mi < fn);
       if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
     }
+    any |= in_set;
     uint32_t emit_cp;
     int translated = 0;
     if (in_set) {
@@ -2525,6 +2546,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   }
   buf[n] = 0;
   sp_tr_hi_map_free(&hi_map);
+  sp_str_tr_hit = any;
   if (fcps != fstack) free(fcps);
   if (tcps != tstack) free(tcps);
   char *r = sp_str_alloc(n);

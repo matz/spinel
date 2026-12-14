@@ -709,15 +709,47 @@ static void fx_fill_kernel(void) {
    before them, as in CRuby, so a library can read it. One run takes it. */
 static void (*fx_before_main)(void);
 
+static sp_RbVal fx_run_source_in(const FxSource *s, int main, sp_RbVal self, FxClass *cref);
+
+/* The source s run under the wrap module: self is a copy of main that the
+   module extends, and the module is the scope of its constants and defs. */
+static sp_RbVal fx_run_wrapped(const FxSource *s, FxClass *wrap) {
+  sp_RbVal wself = fx_new_object(L.object);
+  SP_GC_ROOT_RBVAL(wself);
+  /* (a clone of main has main's instance variables) */
+  const FxObject *m = (const FxObject *)L.main.v.p;
+  if (m->iv) {
+    sp_PolyArray *iv = sp_PolyArray_dup(m->iv);
+    sp_gc_wb(wself.v.p);
+    ((FxObject *)wself.v.p)->iv = iv;
+    if (m->iv_order) {
+      sp_IntArray *ord = sp_IntArray_dup(m->iv_order);
+      sp_gc_wb(wself.v.p);
+      ((FxObject *)wself.v.p)->iv_order = ord;
+    }
+  }
+  FxClass *sc = fx_singleton_of(wself, 1);
+  sc->wrapof = wrap;
+  fx_include_module(sc, wrap);
+  return fx_run_source_in(s, 0, wself, wrap);
+}
+
 static sp_RbVal fx_run_source_as(const FxSource *s, int main) {
+  return fx_run_source_in(s, main, L.main, L.object);
+}
+
+/* The source s with self and the cref of its top level: the main object and
+   Object, or the clone of main and the module of a load with a wrap. */
+static sp_RbVal fx_run_source_in(const FxSource *s, int main, sp_RbVal self, FxClass *cref) {
   static int toplevel;
 #ifdef FX_KERNEL_SOURCES
   if (main) fx_fill_kernel();
 #endif
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
-  FX_FRAME(top, &prog->locals, L.main, L.object);
+  FX_FRAME(top, &prog->locals, self, cref);
   top.vis = FX_VIS_PRIVATE;   /* a top-level def is a private method of Object */
+  if (cref != L.object) top.nest = fx_nest(cref, NULL);   /* a wrapped load: the wrap is the scope */
   /* a backtrace names the top level of a file that a require or a load
      runs "<top (required)>" (levels of a FX_TR_TOP entry, fx_bt_label) */
   if (!main) fx_frame_tag(&top, FX_TR_TOP, NULL, NULL, NULL, 0, 1);
@@ -1535,7 +1567,29 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
   /* load(path): the file runs at each call, from the path as given, which
-     is relative to the current directory. A true wrap is not modeled. */
+     is relative to the current directory. */
+  if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
+    if (!fx_is_string(argv[0]))
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
+                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
+    const char *path = sp_poly_recv_s(argv[0], name);
+    SP_GC_ROOT_STR(path);
+    size_t len;
+    char *buf = fx_read_file(path, &len);
+    if (!buf) sp_raise_load_error(path);
+    char *real = fx_real_path(path);
+    FxSource *s;
+    const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
+    if (err) sp_raise_cls("SyntaxError", err);
+    s->file = 1;
+    /* the wrap is the module given, else a module of its own; self is a copy
+       of main that the wrap extends, so a def of the file is callable there */
+    FxClass *wrap = fx_class_value(argv[1]);
+    if (!wrap || !wrap->is_module) wrap = fx_class_anon(1, NULL, NULL);
+    fx_run_wrapped(s, wrap);
+    *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
+    return 1;
+  }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
     if (!fx_is_string(argv[0]))
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
@@ -1550,7 +1604,10 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
     if (err) sp_raise_cls("SyntaxError", err);
     s->file = 1;
-    fx_run_source(s);
+    /* a load inside a wrapped load keeps the wrap and its self */
+    FxClass *inner = fx_wrap_of(self);
+    if (inner) fx_run_source_in(s, 0, self, inner);
+    else fx_run_source(s);
     *out = L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
     return 1;
   }

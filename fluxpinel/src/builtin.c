@@ -1971,6 +1971,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
         fx_load_call(NULL, recv, 1, name, argc, argv, &out))
       return out;
   }
+  /* Kernel.send(:require, path) and Kernel.send(:load, path) */
+  if (!check && !blk && (!strcmp(name, "require") || !strcmp(name, "load")) && fx_is_kernel(recv) &&
+      fx_load_call(NULL, recv, 1, name, argc, argv, &out))
+    return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
   fx_prelude_gap(name, argc, argv);
   if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;

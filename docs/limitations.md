@@ -1029,6 +1029,16 @@ ahead-of-time model:
   that ends another thread reaches main the same way, and so does a
   `Thread#kill` of the main thread, which is an `exit` in the thread that
   asks, as CRuby's is. Raises queued on main are raised each in turn.
+  When other threads queue several raises on a thread, the ones after the
+  first can arrive at an earlier point than in CRuby: at the thread's next
+  safe point or `Thread.pass` as well, where CRuby keeps them until the
+  thread's next blocking call or `Thread.handle_interrupt` boundary. Their
+  order, and one raise at a time, are the same. A raise that
+  `Thread.handle_interrupt` holds with `:never` arrives when an `:immediate`
+  block inside it is entered, before the block's body runs, where CRuby
+  raises it at the first check in or after the body. A region that must not
+  be interrupted is wrapped in `Thread.handle_interrupt`, as CRuby's
+  documentation advises.
 - **An `--incremental` build is slower code than a release build.** It is a
   development-build mode: the program is compiled as many units, so methods
   are not inlined across units, and short methods lose the inline hint they

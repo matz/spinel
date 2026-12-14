@@ -3490,6 +3490,12 @@ static int lr_kin_barred(const char *name, int sg) {
   return lr_kin_name(name, sg) && !sp_streq(name, RESPOND_TO_MISSING_NAME) && !is_initialize_name(name);
 }
 static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int cls, int sg);
+/* ...and of a definer call in a method of a module classes only extend (lr_body_extend_targets): a version on each
+   of the xn classes in t */
+static int lr_body_ext_version(Compiler *c, const int *par, int n, int d, const int *t, int xn, int sg) {
+  for (int i = 0; i < xn; i++) if (!lr_body_def_version(c, par, n, d, t[i], sg)) return 0;
+  return xn > 0;
+}
 enum { LR_RUN_METHOD = 1, LR_RUN_CLASS = 2 };
 static int lr_in_body_run(Compiler *c, int node);
 static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, LrKind kind, int bvis, int may, const char *target) {
@@ -6046,6 +6052,7 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
    runs (a section's word or a visibility word around it, lr_body_def_vis; initialize and its kin), and on the instance
    side where the program gives an object a singleton method or module (LrBodyNames.osg: the class the analysis
    makes of that object reads its class's methods from the start) */
+static int lr_body_extend_targets(Compiler *c, const int *par, int n, int id, int *out, int cap, int *mod);
 static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
   int cls, sg, kind = lr_body_call(c, node);
   int kw_undef = nt_kind(c->nt, node) == NK_UndefNode, kw_alias = nt_kind(c->nt, node) == NK_AliasMethodNode;
@@ -6054,10 +6061,15 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
   lr_call_side(c, par, n, node, -1, &cls, &sg);
   int cm = lr_body_cmethod(c->nt, par, n, node);
   int rv = nt_ref(c->nt, node, "receiver");
-  int self_cm = lr_body_self_cm_ok(c->nt, x, cm, rv);
+  int self_cm = lr_body_self_cm_ok(c->nt, x, cm, rv), xn = 0;
+  if (cls < 0 && !kw && kind != LR_ALIAS) {   /* (in a method of a module classes only extend: each of them, lr_body_extend_targets) */
+    int *t = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), mod;
+    if ((xn = lr_body_extend_targets(c, par, n, node, t, c->nclasses + 1, &mod))) cls = t[0], sg = is_define_singleton_method_name(nt_str(c->nt, node, "name"));
+    free(t);
+  }
   if (cls < 0 || lr_chain_open(c, cls) || comp_class_is_module(c, &c->classes[cls]) ||
       (!kw && an_user_method_reaches(c, nt_str(c->nt, node, "name"), 1)) ||
-      (!kw_undef && !self_cm && lr_body_self_unsure(c, x, cm, cls)) ||
+      (!kw_undef && !self_cm && !xn && lr_body_self_unsure(c, x, cm, cls)) ||
       (!kw_undef && lr_body_dsm_unsure(c, x, node)) ||
       (kind == LR_ALIAS ? lr_body_def_word(c, par, n, node) != 0 : !rm_or_un && lr_body_def_vis(c, par, n, node, sg) != BVIS_PUBLIC) ||
       (!sg && x->osg))
@@ -6374,8 +6386,16 @@ static int lr_body_holds(Compiler *c, int def) {
   LoadRecord *r = c->lrec;
   const int *par = lr_par(c, 1);   /* (the walk's: the tree's) */
   int cls, sg;
-  return def < r->n && r->at[def] >= 0 && (r->bits[def] & LR_LATE) && lr_body_around(c->nt, par, r->n, def) >= 0 &&
-         lr_body_target(c, par, r->n, def, 1, &cls, &sg) && lr_body_def_version(c, par, r->n, def, cls, sg);
+  if (!(def < r->n && r->at[def] >= 0 && (r->bits[def] & LR_LATE) && lr_body_around(c->nt, par, r->n, def) >= 0)) return 0;
+  if (lr_body_target(c, par, r->n, def, 1, &cls, &sg)) return lr_body_def_version(c, par, r->n, def, cls, sg);
+  /* (a definer call in a method of a module classes only extend: lr_body_versions records it on each of them) */
+  int call = lr_body_call(c, def), mod;
+  if (call < 0 || call == LR_ALIAS) return 0;
+  int *t = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  int xn = lr_body_extend_targets(c, par, r->n, def, t, c->nclasses + 1, &mod);
+  int v = xn && lr_body_ext_version(c, par, r->n, def, t, xn, is_define_singleton_method_name(nt_str(c->nt, def, "name")));
+  free(t);
+  return v;
 }
 /* ...kept once true or once recorded */
 static int lr_body_held(Compiler *c, int def) {
@@ -9097,6 +9117,43 @@ static int lr_body_self_targets(Compiler *c, const int *par, int n, int id, int 
   }
   return ntgt;
 }
+static void lr_mixed_by(Compiler *c);
+/* The classes a definer call id with no receiver but self, directly in the body of a module's instance method,
+   acts on where the module is only ever extended: every class side that extends it, as the record holds its
+   own mixins (lr_mixed_by), and each non-open descendant of one, whose class method the copy is too; 0 where
+   self there may be anything else (the module is included or prepended, extended onto a module, an object or a
+   receiver the record cannot name, or its singleton holds the method: module_function, extend self). In out,
+   each once; *mod the module. */
+static int lr_body_extend_targets(Compiler *c, const int *par, int n, int id, int *out, int cap, int *mod) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  int rv = nt_ref(nt, id, "receiver"), def = lr_body_around(nt, par, n, id), fs;
+  if ((rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) || def < 0 || nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) return 0;
+  int e = r->at[id];
+  if (e < 0) return 0;
+  int pend = lr_bform_pending(r), m = lr_body_frame(c, par, n, def, e, 0, &fs, NULL);
+  if (fs != LR_FS_NONE || m < 0 || m >= c->nclasses || !comp_class_is_module(c, &c->classes[m])) { lr_bform_miss(r, pend); return 0; }
+  LrClass *mk = lr_class(r, m);
+  const char *dn = nt_str(nt, def, "name");
+  if (!mk || mk->unheld || !dn || lr_hist(r, m, 1, dn, 0)) return 0;
+  lr_mixed_by(c);
+  if (r->mby_unknown || m + 2 > r->ncls + 1) return 0;
+  int ntgt = 0;
+  for (int i = r->mby_at[m + 1]; i < r->mby_at[m + 2]; i++) {
+    int p = r->mby[i], k = p / 2 - 1;
+    if (!(p & 1) || k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || lr_chain_open(c, k)) return 0;
+    for (int j = 0; j < c->nclasses && ntgt < cap; j++) {
+      if (comp_class_is_module(c, &c->classes[j]) || lr_chain_open(c, j)) continue;
+      int under = j == k;
+      for (int a = lr_super(c, j), d = 0; !under && a >= 0 && d < lr_chain_bound(c); a = lr_super(c, a), d++) under = a == k;
+      int seen = 0;
+      for (int t = 0; t < ntgt && !seen; t++) seen = out[t] == j;
+      if (under && !seen) out[ntgt++] = j;
+    }
+  }
+  *mod = m;
+  return ntgt;
+}
 typedef struct { int id, body, cls, sg, vis, fixed; unsigned char multi; const char *nm, *target; } LrBodyAl;
 typedef struct { int cls, sg, mod, ref; LrMixKind kind; } LrBodyMix;
 static int lr_body_alias_target_fixed(Compiler *c, int cls, int sg, int body, int sub_cls, const char *target,
@@ -9113,20 +9170,29 @@ static void lr_body_versions(Compiler *c) {
   for (int id = 0; id < r->n; id++) {
     int word = lr_body_word(nt, id), call = lr_body_call(c, id), body, cls, sg;
     char b[ELAB_FORM_NAME_CAP];
-    if ((nt_kind(nt, id) != NK_DefNode && !word && call < 0) || !lr_body_version_of(c, par, id, &body, &cls, &sg)) continue;
+    if (nt_kind(nt, id) != NK_DefNode && !word && call < 0) continue;
+    int xmod = -1, xn = 0;
+    if (!lr_body_version_of(c, par, id, &body, &cls, &sg)) {
+      /* (a definer call in a method of a module classes only extend: on each of them, lr_body_extend_targets) */
+      if (call < 0 || call == LR_ALIAS || !(r->bits[id] & LR_LATE)) continue;
+      sg = is_define_singleton_method_name(nt_str(nt, id, "name"));
+      body = lr_body_around(nt, par, r->n, id);
+      if (!(xn = lr_body_extend_targets(c, par, r->n, id, tgts, c->nclasses + 1, &xmod)) || !lr_body_ext_version(c, par, r->n, id, tgts, xn, sg)) continue;
+      cls = tgts[0];
+    }
     if (call == LR_ALIAS) continue;   /* (recorded after body mixins and unplaced vis words: lr_body_aliases) */
     const char *nm = call >= 0 ? elab_call_form_name(nt, id, 0, b, sizeof b, NULL) : word ? lr_word_name(nt, id, 0, 1) : nt_str(nt, id, "name");
-    int ntgt = (!word || (id < r->nbown && r->bown[id] == 3))
+    int ntgt = xn ? xn : (!word || (id < r->nbown && r->bown[id] == 3))
       ? lr_body_self_targets(c, par, r->n, id, cls, tgts, c->nclasses + 1, kids)
       : (tgts[0] = cls, 1);
-    int multi = ntgt > 1;
+    int multi = ntgt > 1 || xn;
     ElabRec x = { c, r, .unplaced = 1, .body = body };
     /* (a definer call: each name it defines, public, as in a method body; a define_singleton_method's on the
        class side) */
     if (call >= 0) {
       int cond = multi || !lr_runs_with_body(nt, par, r->n, id, body);
       for (int t = 0; t < ntgt; t++) {
-        x.multi = (unsigned char)(multi ? (t ? 2 : 1) : 0);
+        x.multi = (unsigned char)(xn ? 2 : multi ? (t ? 2 : 1) : 0);
         int tc = tgts[t], have = 0;
         const LrHist *h = lr_hist(r, tc, sg, nm, 0);
         for (int j = 0; h && j < h->n && !have; j++) have = h->v[j].node == id;
@@ -10681,14 +10747,37 @@ int elab_body_call_per_class(Compiler *c, int call) {
   return call < r->nbown && r->bown[call] == 2;
 }
 /* See analyze.h */
+/* The classes definer call `call` in a method body acts on, as lr_body_versions records it: those self may be
+   (lr_body_self_targets), or, in a method of a module classes only extend, each extending class
+   (lr_body_extend_targets); in tgts, the number, with *sg its side. 0 where the record holds none. */
+static int lr_body_call_classes(Compiler *c, const int *par, int n, int call, int *tgts, int *sg) {
+  int cls = -1, mod;
+  if (lr_body_target(c, par, n, call, 0, &cls, sg)) return lr_body_self_targets(c, par, n, call, cls, tgts, c->nclasses + 1, NULL);
+  if (lr_body_call(c, call) == LR_ALIAS) return 0;
+  *sg = is_define_singleton_method_name(nt_str(c->nt, call, "name"));
+  return lr_body_extend_targets(c, par, n, call, tgts, c->nclasses + 1, &mod);
+}
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg) {
   LoadRecord *r = elab_fresh(c);
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
   char b[ELAB_FORM_NAME_CAP];
   const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
-  const LrHist *h = nm && lr_body_target(c, par, r->n, call, 0, cls, sg) ? lr_hist(r, *cls, *sg, nm, 0) : NULL;
-  for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) return h->v[j].body;
-  return -1;
+  if (!nm) return -1;
+  if (lr_body_target(c, par, r->n, call, 0, cls, sg)) {
+    const LrHist *h = lr_hist(r, *cls, *sg, nm, 0);
+    for (int j = 0; h && j < h->n; j++) if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) return h->v[j].body;
+    return -1;
+  }
+  /* (in a method of a module classes only extend: the first extending class that holds the call's version) */
+  int *t = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2)), body = -1;
+  int nc = lr_body_call_classes(c, par, r->n, call, t, sg);
+  for (int i = 0; i < nc && body < 0; i++) {
+    const LrHist *h = lr_hist(r, t[i], *sg, nm, 0);
+    for (int j = 0; h && j < h->n && body < 0; j++)
+      if (h->v[j].node == call && h->v[j].body && !h->v[j].absent) body = h->v[j].body, *cls = t[i];
+  }
+  free(t);
+  return body;
 }
 /* See analyze.h */
 int elab_body_mixin_guarded(Compiler *c, int call) {
@@ -10707,12 +10796,13 @@ int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg) {
   LoadRecord *r = elab_fresh(c);
   const int *par = r->recorded && call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 0) : NULL;
   char b[ELAB_FORM_NAME_CAP];
-  int cls = -1, s = 0;
+  int s = 0;
   const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
-  if (!nm || !lr_body_target(c, par, r->n, call, 0, &cls, &s)) return 0;
-  if (sg) *sg = s;
+  if (!nm) return 0;
   int *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
-  int nc = lr_body_self_targets(c, par, r->n, call, cls, cand, c->nclasses + 1, NULL);
+  int nc = lr_body_call_classes(c, par, r->n, call, cand, &s);
+  if (nc <= 0) { free(cand); return 0; }
+  if (sg) *sg = s;
   int nt = 0;
   for (int t = 0; t < nc && nt < cap; t++) {
     const LrHist *h = lr_hist(r, cand[t], s, nm, 0);

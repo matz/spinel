@@ -40,3 +40,15 @@ block: 3 calls 46195 bytes crc eb6d5e2a [16384, 16384, 13427]
 dup: 3356:f778e774 0:0 896:1eccf5e9 885:fd02f7b3
 gzipwriter sync=true: 9929:9673d552
 gzipwriter sync=false: 9496:569e0861
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+true
+""
+[16384]
+false

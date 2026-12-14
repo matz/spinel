@@ -1967,6 +1967,9 @@ typedef struct sp_zlib_deflater_s {
   int last_flush;             /* libz's: -2 before the first call */
   int started;                /* the first call was made (the header went out) */
   int finished;
+  int closed;                 /* Zlib::Deflate#close freed the encoder */
+  int broken;                 /* output was lost to an allocation after the
+                                 input was taken: the stream cannot go on */
   unsigned char *raw;         /* level 0: the input not written yet */
   size_t raw_len, raw_cap;
   size_t held;                /* the malloc'd bytes, as counted to the GC */
@@ -2013,6 +2016,16 @@ sp_zlib_deflater *sp_zlib_deflater_new(sp_int cls_id, sp_int level, sp_int windo
 
 static sp_zlib_deflater *sp_zlib_deflater_of(sp_RbVal v) {
   return v.tag != SP_TAG_NIL ? (sp_zlib_deflater *)v.v.p : NULL;
+}
+
+/* The deflater behind `v` when it can take a call; otherwise NULL, with
+   the StreamError code set (closed, or broken by a lost output). */
+static sp_zlib_deflater *sp_zlib_deflater_usable(sp_RbVal v) {
+  sp_zlib_deflater *d = sp_zlib_deflater_of(v);
+  if (d && !d->closed && !d->broken) return d;
+  sp_zlib_code = -2;
+  sp_zlib_err = "stream error";
+  return NULL;
 }
 
 /* CRuby growing its buffer once it is full: a first one of 1024 bytes;
@@ -2066,6 +2079,7 @@ static void sp_zlib_deflater_marker(sp_zlib_deflater *d, const sp_zlib_obuf *b, 
     sp_zlib_bw_flush(&d->w);
     static const unsigned char sync[4] = { 0x00, 0x00, 0xff, 0xff };   /* LEN 0, NLEN */
     sp_zlib_out_write(d->w.o, sync, 4);
+    if (d->w.o->err) return;   /* the output is lost; the caller reports it */
     if (flush == SP_ZD_FULL_FLUSH && d->s) {
       sp_zd_clear_hash(d->s);
       if (d->s->lookahead == 0) { d->s->strstart = 0; d->s->block_start = 0; d->s->insert = 0; }
@@ -2148,13 +2162,17 @@ static const char *sp_zlib_deflater_out(sp_zlib_deflater *d, sp_zlib_out *o) {
    call has a block (CRuby's buffer then grows to 16384 and is handed
    over). NULL with sp_zlib_last_code set on an error: -5 (BufError) for a
    flush with nothing to flush or input after the end, -2 (StreamError) for
-   a flush after the end, -4 when memory runs out. */
+   a flush after the end, -4 when memory runs out. Memory running out
+   before the input is taken leaves the stream as it was, to be tried
+   again; once it is taken, the output it made is lost, so the stream is
+   broken and every later call is a StreamError rather than a stream with
+   a hole in it. */
 const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, const char *prefix, sp_int block) {SP_GC_ROOT_STR(src); SP_GC_ROOT_STR(prefix);
   sp_zlib_err = NULL;
   sp_zlib_code = 0;
-  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
+  sp_zlib_deflater *d = sp_zlib_deflater_usable(dv);
   size_t n = src ? sp_str_byte_len(src) : 0;
-  if (!d) { sp_zlib_code = -2; sp_zlib_err = "stream error"; return NULL; }
+  if (!d) return NULL;
   int f = (int)flush;
   if (d->finished && f != SP_ZD_FINISH) { sp_zlib_code = -2; sp_zlib_err = "stream error"; return NULL; }
   /* libz's ranking of flushes: one no stronger than the last, with no new
@@ -2176,18 +2194,29 @@ const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, con
   if (b.avail == 0) sp_zlib_obuf_grow(&b, block != 0);
   size_t plen = prefix ? sp_str_byte_len(prefix) : 0;
   if (plen) sp_zlib_out_write(&o, (const unsigned char *)prefix, plen);
+  int was_started = d->started;
   d->started = 1;
   if (!d->finished) {
+    /* a pass fails only making the encoder or holding level-0 input,
+       before it takes any of `src` */
     int st = sp_zlib_deflater_pass(d, (const unsigned char *)src, n, f);
     if (st < 0) {
       free(o.p); d->w.o = NULL;
+      d->last_flush = old;
+      d->started = was_started;
       sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
     }
     if (st == SP_ZD_FINISH_DONE) d->finished = 1;
     if (st == SP_ZD_BLOCK_DONE && f != SP_ZD_BLOCK) sp_zlib_deflater_marker(d, &b, f, block != 0);
   }
-  const char *r = sp_zlib_deflater_out(d, &o);
-  if (r) sp_zlib_obuf_put(&b, sp_str_byte_len(r), block != 0);
+  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o);
+  if (!r) {
+    if (o.err) free(o.p);
+    d->w.o = NULL;
+    d->broken = 1;
+    sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
+  }
+  sp_zlib_obuf_put(&b, sp_str_byte_len(r), block != 0);
   d->ob = b;
   return r;
 }
@@ -2222,8 +2251,8 @@ sp_int sp_zlib_deflater_appended(sp_RbVal dv, sp_int len) {
 const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
   sp_zlib_err = NULL;
   sp_zlib_code = 0;
-  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
-  if (!d) { sp_zlib_code = -2; sp_zlib_err = "stream error"; return NULL; }
+  sp_zlib_deflater *d = sp_zlib_deflater_usable(dv);
+  if (!d) return NULL;
   int lv = sp_zd_level((int)level);
 #define SP_ZD_FUNC(x) ((x) == 0 ? 0 : (x) <= 3 ? 1 : 2)
   int change = SP_ZD_FUNC(lv) != SP_ZD_FUNC(d->level);
@@ -2235,10 +2264,12 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
   d->w.o = &o;
   sp_zlib_obuf b = d->ob;
   if (change && d->last_flush != -2) {
+    int old = d->last_flush;
     d->last_flush = SP_ZD_BLOCK;
     if (b.avail == 0) sp_zlib_obuf_grow(&b, 0);
-    if (sp_zlib_deflater_pass(d, NULL, 0, SP_ZD_BLOCK) < 0) {
+    if (sp_zlib_deflater_pass(d, NULL, 0, SP_ZD_BLOCK) < 0) {   /* nothing taken yet */
       free(o.p); d->w.o = NULL;
+      d->last_flush = old;
       sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
     }
   }
@@ -2250,8 +2281,14 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
     else if (d->s) sp_zd_set_level(d->s, lv);
     d->level = lv;
   }
-  const char *r = sp_zlib_deflater_out(d, &o);
-  if (r && sp_str_byte_len(r)) sp_zlib_obuf_put(&b, sp_str_byte_len(r), 0);
+  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o);
+  if (!r) {   /* the flushed block is lost: the stream cannot go on */
+    if (o.err) free(o.p);
+    d->w.o = NULL;
+    d->broken = 1;
+    sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
+  }
+  if (sp_str_byte_len(r)) sp_zlib_obuf_put(&b, sp_str_byte_len(r), 0);
   d->ob = b;
   return r;
 }
@@ -2263,7 +2300,7 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
    for a zlib stream. */
 sp_int sp_zlib_deflater_dictionary(sp_RbVal dv, const char *dict, sp_int wrapped) {SP_GC_ROOT_STR(dict);
   sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
-  if (!d || d->finished) return -2;
+  if (!d || d->closed || d->broken || d->finished) return -2;
   if (wrapped && d->started) return -2;
   if (d->level == 0) return d->raw_len ? -2 : 0;   /* stored blocks match nothing */
   if (sp_zlib_deflater_encoder(d) < 0) return -4;
@@ -2308,6 +2345,7 @@ sp_int sp_zlib_deflater_reset(sp_RbVal dv) {
   if (d->s) sp_zd_reset(d->s);
   d->raw_len = 0;
   d->w.buf = 0; d->w.cnt = 0;
+  d->broken = 0;   /* a new stream: nothing of the lost one is owed */
   d->last_flush = -2;
   d->started = 0;
   d->finished = 0;
@@ -2318,7 +2356,7 @@ sp_int sp_zlib_deflater_reset(sp_RbVal dv) {
 /* Zlib::Deflate#close: the memory goes now rather than with the object. */
 sp_int sp_zlib_deflater_end(sp_RbVal dv) {
   sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
-  if (d) sp_zlib_deflater_release(d);
+  if (d) { sp_zlib_deflater_release(d); d->closed = 1; }
   return 0;
 }
 
@@ -2326,7 +2364,7 @@ sp_int sp_zlib_deflater_end(sp_RbVal dv) {
    `from`'s state. -4 when memory runs out. */
 sp_int sp_zlib_deflater_copy(sp_RbVal tov, sp_RbVal fromv) {
   sp_zlib_deflater *to = sp_zlib_deflater_of(tov), *from = sp_zlib_deflater_of(fromv);
-  if (!to || !from) return -2;
+  if (!to || !from || from->closed || from->broken) return -2;
   sp_zlib_deflater_release(to);
   sp_int cls_id = to->cls_id;
   *to = *from;

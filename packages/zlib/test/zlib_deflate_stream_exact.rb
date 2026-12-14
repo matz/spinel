@@ -147,3 +147,22 @@ puts "dup: #{sig.call([a, b, d.deflate(text.byteslice(30_000, 5000), Zlib::FINIS
   puts "gzipwriter sync=#{sync}: #{sig.call([io.string])}"
   raise "round trip" unless Zlib.gunzip(io.string) == text.byteslice(0, 60_000)
 end
+
+# after #close every call but #closed? and #flush_next_out is refused, as
+# CRuby's, and what the stream held is gone
+d = Zlib::Deflate.new
+d << "x" * 1000
+d.close
+[-> { d.deflate("x") }, -> { d << "x" }, -> { d.flush }, -> { d.finish }, -> { d.params(1, 0) },
+ -> { d.set_dictionary("a") }, -> { d.adler }, -> { d.close }].each do |f|
+  f.call
+rescue Zlib::Error => e
+  p [e.class, e.message]
+end
+p d.closed?, d.flush_next_out
+
+# a block that breaks has taken its piece: it is not handed over again
+d = Zlib::Deflate.new
+got = []
+d.deflate(mixed, Zlib::FINISH) { |c| got << c; break }
+p got.map(&:bytesize), d.flush_next_out.byteslice(0, 16384) == got[0]

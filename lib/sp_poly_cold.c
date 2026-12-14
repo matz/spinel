@@ -8223,11 +8223,12 @@ sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
         if (beg < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
       }
       if (end < 0) end += olen;
-      if (!excl) end++;
-      sp_int len = end - beg;
-      if (len < 0) len = 0;
-      for (sp_int j = beg; j < beg + len; j++)
-        sp_PolyArray_push(out, j < olen ? all->data[j] : sp_box_nil());
+      if (!excl && end < INTPTR_MAX) end++;
+      sp_int len = end <= beg ? 0 : (sp_int)((uintptr_t)end - (uintptr_t)beg);
+      for (sp_int j = 0; j < len; j++) {
+        sp_int idx_j = (sp_int)((uintptr_t)beg + (uintptr_t)j);
+        sp_PolyArray_push(out, idx_j < olen ? all->data[idx_j] : sp_box_nil());
+      }
       continue;
     }
     sp_int ix = sp_poly_arg_int_chk(k), at = ix < 0 ? ix + olen : ix;
@@ -9414,6 +9415,7 @@ sp_bool sp_range_cover_rng(sp_Range a, sp_Range b) {
     return b.first >= a.first && (b.last - b.excl) <= (a.last - a.excl);
   if (a.nobeg == 0 && (b.nobeg || b.first < a.first)) return 0;
   sp_float ae = sp_range_end_num(a), be = sp_range_end_num(b);
+  if (ae != ae || be != be) return 0;
   int aex = sp_range_excl_end(a), bex = sp_range_excl_end(b);
   /* b's end against a's, exactly where one is an Integer (#7505) */
   int c = (!b.fe && a.fe) ? sp_int_flt_cmp(b.last, a.fend)
@@ -11944,6 +11946,7 @@ sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
   /* a Float end: exclusive cannot clamp, and clamping to it answers the Float */
   if (SP_UNLIKELY(r.fe)) {
     if (r.fe == 2) sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
+    if (r.fend != r.fend) sp_raise_cls("ArgumentError", "comparison of Integer with NaN failed");
     if ((sp_float)v > r.fend) sp_range_fend_unsupported("Integer#clamp");
   }
   if (!r.fe && r.excl && r.noend == 0)
@@ -14839,7 +14842,10 @@ sp_RbVal sp_float_clamp_range(double x, sp_Range r) {
                  r.nobeg == 0 ? sp_int_to_s(r.first) : r.fe ? sp_float_to_s(r.fend) : sp_int_to_s(r.last)));
   /* x against the Integer bounds exactly (#7505) */
   if (r.nobeg == 0 && sp_int_flt_cmp(r.first, x) == 1) return sp_box_int(r.first);
-  if (r.fe) return x > r.fend ? sp_box_float(r.fend) : sp_box_float(x);
+  if (r.fe) {
+    if (r.fend != r.fend) sp_raise_cls("ArgumentError", "comparison of Float with NaN failed");
+    return x > r.fend ? sp_box_float(r.fend) : sp_box_float(x);
+  }
   if (r.noend == 0 && sp_int_flt_cmp(r.last, x) < 0) return sp_box_int(r.last);
   return sp_box_float(x);
 }

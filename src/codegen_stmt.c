@@ -12840,28 +12840,25 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     emit_indent(b, indent + 1);
     buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tr);
     emit_indent(b, indent + 1);
-    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d);\n", ts, tr);
+    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = sp_range_walk_lim(_t%d, _t%d);\n",
+               ts, tr, te, tr, ts);
     emit_indent(b, indent + 1);
-    buf_printf(b, "if (!sp_range_none(_t%d, _t%d)) {\n", tr, ts);
-    emit_indent(b, indent + 2);
-    buf_printf(b, "sp_int _t%d = sp_range_walk_lim(_t%d, _t%d);\n", te, tr, ts);
-    emit_indent(b, indent + 2);
-    { char v[32], f[40], s[32], l[32];
+    { char v[32], f[40], s[32], l[32], ne[48];
       snprintf(v, sizeof v, "_t%d", tc); snprintf(f, sizeof f, "_t%d.first", tr);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-      emit_range_walk_head(b, indent + 2, v, 1, f, s, l); }
+      snprintf(ne, sizeof ne, "!sp_range_none(_t%d, _t%d)", tr, ts);
+      emit_range_walk_head(b, indent + 1, v, 1, f, s, l, ne); }
     char el[32]; snprintf(el, sizeof el, "_t%d", tc);
-    if (multi) emit_for_multi_scalar(c, idx, TY_INT, el, b, indent + 3);
+    if (multi) emit_for_multi_scalar(c, idx, TY_INT, el, b, indent + 2);
     else {
       LocalVar *rlv = scope_local(comp_scope_of(c, idx), rename_local(vn));
-      emit_indent(b, indent + 3);
+      emit_indent(b, indent + 2);
       emit_local_ref(c, idx, vn, b); buf_puts(b, " = ");
       if (rlv && rlv->type == TY_POLY) emit_boxed_text(c, TY_INT, el, b);
       else buf_puts(b, el);
       buf_puts(b, ";\n");
     }
-    emit_for_body(c, body, b, indent + 3, result);
-    emit_indent(b, indent + 2); buf_puts(b, "}\n");
+    emit_for_body(c, body, b, indent + 2, result);
     emit_indent(b, indent + 1); buf_puts(b, "}\n");
     emit_indent(b, indent); buf_puts(b, "}\n");
     return;

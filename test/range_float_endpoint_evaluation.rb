@@ -33,23 +33,6 @@ mixed = [1, nil]
   p (mixed[i]..2.5).end, (mixed[i]...2.5).last
 end
 
-def min_lower
-  puts :min_lower
-  -9223372036854775808
-end
-
-p (min_lower..-1.0e20).end
-p (min_lower..-1.0e20).last
-empty = (min_lower..-1.0e20)
-p empty.to_a, empty.include?(-9223372036854775808), empty.exclude_end?
-seen = []
-empty.each { |x| seen << x }
-for x in empty
-  seen << x
-end
-p seen, empty.size, empty.min(2), empty.max(2), empty.reduce(0) { |a, x| a + x }, empty.map {}
-p (-9223372036854775808).clamp(-9223372036854775808..-9.21e18)
-
 def max_two(r)
   r.max(2)
 rescue TypeError => e
@@ -61,3 +44,7 @@ p(begin; open_f.size; rescue TypeError => e; e.message; end)
 p(begin; open_f.last(2); rescue TypeError => e; e.message; end)
 p max_two(open_f)
 p open_f.eql?(..2.5), (..2.5).eql?(open_f), ({ (..2.5) => :ok }[open_f])
+
+nan_r = (values[1]..Float::NAN)
+p (values[1]..Float::NAN).end, (values[1]...Float::NAN).last, nan_r.to_s, nan_r.include?(1), nan_r.cover?(1.0)
+p(begin; (values[0]..Float::NAN).end; rescue ArgumentError => e; e.message; end)

@@ -54,6 +54,11 @@ static inline sp_oint sp_range_end_o(sp_Range r){return r.noend?sp_oint_nil():sp
    an endless range does. */
 sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x);
 static inline sp_Range sp_range_new_fend_o(sp_oint f, sp_float e, sp_int x) {
+  if (f.nil && e != e) {
+    sp_Range r = sp_range_new(SP_RANGE_NO_BEGIN, SP_RANGE_NO_BEGIN, 1);
+    r.fend = e; r.fe = x ? 2 : 1; r.nobeg = 1;
+    return r;
+  }
   sp_Range r = sp_range_new_fend(f.nil ? SP_RANGE_NO_BEGIN : f.v, e, x);
   r.nobeg = f.nil;
   return r;
@@ -68,8 +73,7 @@ static inline void sp_range_int_only(sp_Range r, const char *m){if(r.fe)sp_range
    where the walk bounds floor it and fold the exclusivity in. */
 static inline sp_Range sp_range_ix(sp_Range r){
   if(!r.fe)return r;
-  sp_float t=r.fend!=r.fend?0.0:r.fend>9.2e18?9.2e18:r.fend<-9.2e18?-9.2e18:r.fend;
-  sp_Range x=sp_range_new(r.first,(sp_int)t,r.fe==2);
+  sp_Range x=sp_range_new(r.first,sp_float_arg_i(r.fend),r.fe==2);
   x.nobeg=r.nobeg;
   return x;
 }

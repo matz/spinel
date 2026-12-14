@@ -4961,6 +4961,25 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   }
 }
 
+/* The program modules an `extend` of module `mod_ci` puts in front of the object's class, nearest first, appended to
+   out[0..*n): the modules it prepends (the latest first, each with its own), itself, then the modules it includes
+   (the latest first, each with its own), each once. Read from the load record: this pass runs ahead of
+   register_includes, which fills included_mods. */
+static void sg_module_ancestry(Compiler *c, int mod_ci, int **out, int *n, int *cap, int depth) {
+  if (mod_ci < 0 || mod_ci >= c->nclasses || depth > c->nclasses) return;
+  for (int i = 0; i < *n; i++)
+    if ((*out)[i] == mod_ci) return;
+  int nm = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_PREPEND && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+  SP_VEC_ENSURE(*out, *cap, *n + 1, 8);
+  (*out)[(*n)++] = mod_ci;
+  mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_INCLUDE && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+}
+
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
    that subclass's index. Codegen emits the runtime activation there (the object
    carries its parent's cls_id until then, #4084) and cannot re-derive which
@@ -5440,10 +5459,17 @@ void register_singleton_defs(Compiler *c) {
       /* `extend(A, B)` leaves A nearest the object (CRuby inserts the list so
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
+      /* A module the extended one includes or prepends gets a link of its own too, behind it or in front of it as
+         in CRuby's ancestry, so a `super` from one reaches the next. */
       int newci = -1;
       for (int j = an - 1; j >= 0; j--) {
-        newci = sg_chain_link(c, &m, wnode, parent_ci);
-        sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
+        int *anc = NULL, na = 0, acap = 0;
+        sg_module_ancestry(c, const_node_class_index(c, args[j]), &anc, &na, &acap, 0);
+        for (int i = na - 1; i >= 0; i--) {
+          newci = sg_chain_link(c, &m, wnode, parent_ci);
+          sg_transplant_module(c, anc[i], newci);
+        }
+        free(anc);
       }
       sg_mark_activation(nt, id, newci);
       continue;

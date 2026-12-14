@@ -9181,7 +9181,7 @@ static void emit_lambda_home_enter(Buf *b) {
   emit_proc_home_landing(b, emit_proc_home_push(b));
   buf_puts(b, " (_sp_proc_poly_ret = _h.val, 0); }\n    sp_proc_home *_hp SP_CLEANUP(sp_proc_home_leave) = &_h;\n    {\n");
   g_method_pr_label = g_fn_pr_label = "_pr_done"; g_method_pr_var = g_fn_pr_var = "_sp_proc_poly_ret";
-  g_method_pr_exc_depth = g_method_pr_ensure_depth = 0;
+  g_method_pr_exc_depth = g_method_pr_ensure_depth = g_method_pr_rescue_depth = 0;
 }
 
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);

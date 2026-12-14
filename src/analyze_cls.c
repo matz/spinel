@@ -7860,15 +7860,16 @@ static int cfj_reach_name(const char *n) {
 /* Does call v reach an object a join may hold? A method lookup on a
    constant naming a class or module hands on that module, no instance
    (a constant that may hold a value, reassigned or an alias, still
-   counts: an_const_read_is_value) */
+   counts: an_const_read_is_value; so does a builtin class's name, which
+   that helper answers without asking whether it was reassigned) */
 static int cfj_call_reaches(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   const char *n = nt_str(nt, v, "name");
   if (!cfj_reach_name(n)) return 0;
   if (sp_streq(n, "method") || sp_streq(n, "public_method") || sp_streq(n, "singleton_method")) {
     int r = nt_ref(nt, v, "receiver");
-    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0 &&
-        !an_const_read_is_value(c, r)) return 0;
+    const char *ck = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? const_key_at(c, r) : NULL;
+    if (ck && !is_builtin_class_name(ck) && const_node_class_index(c, r) >= 0 && !an_const_read_is_value(c, r)) return 0;
   }
   return 1;
 }

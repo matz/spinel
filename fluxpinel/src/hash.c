@@ -371,33 +371,46 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
      entry, so the entries before a break stay changed. */
   if (argc == 0 && tvb) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    for (sp_int i = 0; i < m->len; i++) {
-      sp_RbVal k = m->keys[m->order[i]];
-      SP_GC_ROOT_RBVAL(k);
-      y = fx_y1(blk, m->vals[m->order[i]]);
+    /* The walk reads a copy of the keys: the block can delete a key. It
+       skips a key that is gone, and it does not read its own result. */
+    sp_PolyArray *ks = sp_PolyArray_new();
+    SP_GC_ROOT(ks);
+    for (sp_int i = 0; i < m->len; i++) sp_PolyArray_push(ks, m->keys[m->order[i]]);
+    for (sp_int i = 0; i < ks->len; i++) {
+      if (!sp_PolyPolyHash_has_key(m, ks->data[i])) continue;
+      y = fx_y1(blk, sp_PolyPolyHash_get(m, ks->data[i]));
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      sp_PolyPolyHash_set(m, k, y);
+      /* the block can freeze the receiver */
+      sp_PolyPolyHash_set(fx_hash_mut(r, name), ks->data[i], y);
     }
     *out = r;
     return 1;
   }
   if (argc == 0 && tkb) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    /* The walk reads a copy of the entries. An old key that is already a
-       new key of an earlier entry stays. */
-    sp_PolyPolyHash *old = sp_PolyPolyHash_new();
-    SP_GC_ROOT(old);
+    /* The walk reads a copy of the entries, in two Arrays: a Hash that
+       compares by identity can have two keys with the same content. An old
+       key that is already a new key of an earlier entry stays. */
+    sp_PolyArray *ks = sp_PolyArray_new();
+    SP_GC_ROOT(ks);
+    sp_PolyArray *vs = sp_PolyArray_new();
+    SP_GC_ROOT(vs);
     sp_PolyPolyHash *fresh = sp_PolyPolyHash_new();
     SP_GC_ROOT(fresh);
-    for (sp_int i = 0; i < m->len; i++) sp_PolyPolyHash_set(old, m->keys[m->order[i]], m->vals[m->order[i]]);
-    for (sp_int i = 0; i < old->len; i++) {
-      sp_RbVal k = old->keys[old->order[i]];
-      y = fx_y1(blk, k);
+    for (sp_int i = 0; i < m->len; i++) {
+      sp_PolyArray_push(ks, m->keys[m->order[i]]);
+      sp_PolyArray_push(vs, m->vals[m->order[i]]);
+    }
+    sp_RbVal nk = sp_box_nil();
+    SP_GC_ROOT_RBVAL(nk);
+    for (sp_int i = 0; i < ks->len; i++) {
+      nk = fx_y1(blk, ks->data[i]);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      SP_GC_ROOT_RBVAL(y);
-      if (!sp_PolyPolyHash_has_key(fresh, k)) sp_PolyPolyHash_delete(m, k);
-      sp_PolyPolyHash_set(m, y, old->vals[old->order[i]]);
-      sp_PolyPolyHash_set(fresh, y, sp_box_nil());
+      if (!sp_PolyPolyHash_has_key(fresh, ks->data[i])) sp_PolyPolyHash_delete(m, ks->data[i]);
+      /* the block can freeze the receiver: CRuby deletes the old key, then
+         refuses the new one */
+      sp_PolyPolyHash_set(fx_hash_mut(r, name), nk, vs->data[i]);
+      sp_PolyPolyHash_set(fresh, nk, sp_box_nil());
     }
     *out = r;
     return 1;

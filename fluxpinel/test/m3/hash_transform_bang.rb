@@ -42,6 +42,49 @@ rescue => x
   p x.class
 end
 
+# A block that freezes the receiver: the write after it raises.
+z = {a: 1}
+begin
+  z.transform_values! { z.freeze; 2 }
+rescue => x
+  p x.class
+end
+p z
+y = {a: 1, b: 2}
+begin
+  y.transform_keys! { |n| y.freeze; n.to_s }
+rescue => x
+  p x.class
+end
+p y
+
+# A block that deletes a key: each entry goes to the block one time, and
+# an entry that is gone does not.
+w = {a: 1, b: 2, c: 3}
+seen = []
+r = w.transform_values! { |v| seen << v; w.delete(:a) if v == 1; v * 10 }
+p seen, r.sort
+w = {a: 1, b: 2, c: 3}
+p w.transform_values! { |v| w.delete(:c) if v == 1; v * 10 }
+w = {a: 1, b: 2, c: 3}
+seen = []
+w.transform_keys! { |n| seen << n; w.delete(:b) if n == :a; n.to_s }
+p seen, w
+
+# A Hash that compares by identity keeps two keys with the same content.
+i = {}.compare_by_identity
+ka = +"x"
+kb = +"x"
+i[ka] = 1
+i[kb] = 2
+n = 0
+p i.transform_keys! { |_| n += 1; :z }, n, i.compare_by_identity?
+i = {}.compare_by_identity
+i[+"x"] = 1
+i[+"x"] = 2
+n = 0
+p i.transform_keys! { |s| n += 1; s + n.to_s }, n
+
 # The default value stays.
 d = Hash.new(7)
 d[:x] = 1

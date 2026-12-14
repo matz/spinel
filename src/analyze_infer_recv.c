@@ -177,6 +177,16 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* endless literal range: size is the Float infinity; take/first with a
      count materialize just the counted prefix (nothing else can) */
+  /* An Integer Range that may keep a Float end (an_range_may_fend), other
+     than a literal the arm below reads: its end readers answer an Integer
+     or the Float, its size and count an Integer or Infinity, boxed. */
+  if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max") ||
+       sp_streq(name, "minmax") || sp_streq(name, "size") || sp_streq(name, "count")) &&
+      range_lit_float_end(c, recv) < 0 && an_range_may_fend(c, recv) &&
+      /* (an endless literal's size and count are the Infinity read below) */
+      !(is_size_or_count(name) && range_lit_endless_each(c, recv)))
+    { *out = sp_streq(name, "minmax") ? TY_POLY_ARRAY : TY_POLY; return 1; }
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&

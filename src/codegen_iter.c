@@ -8763,7 +8763,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
     /* a Rational step walks the boxed sequence from the begin */
     if (rt == TY_RANGE && an_range_step_rat(c, id, 0)) {
       emit_indent(b, indent); buf_puts(b, "{ ");
-      int tc = emit_range_rat_step_for(c, recv, sargv[0], 0, b);
+      int tc = emit_range_rat_step_for(c, recv, sargc ? sargv[0] : -1, 0, b);
       buf_puts(b, " {\n");
       if (p0) { char cs[32]; snprintf(cs, sizeof cs, "_t%d", tc); emit_iter_param_assign(c, block, p0_orig, p0, TY_POLY, cs, b, indent + 1); }
       { char rs_es[32]; snprintf(rs_es, sizeof rs_es, "_t%d", tc);

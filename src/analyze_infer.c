@@ -2836,6 +2836,45 @@ int range_lit_float_end(Compiler *c, int recv) {
 }
 
 
+/* A RangeNode that builds an Integer Range keeping a Float end (fe): an
+   Integer begin with a Float end, Float::INFINITY included (1..2.5,
+   1..Float::INFINITY, 1..x with x a Float). Read off the types the last
+   round stored, so a reader's type asks no inference of its own. */
+static int range_node_builds_fend(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
+  if (lo < 0 || hi < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
+  if (comp_ntype(c, lo) != TY_INT) return 0;
+  /* (a boxed end may hold a Float: sp_range_new_pend keeps it) */
+  TyKind ht = comp_ntype(c, hi);
+  return ht == TY_FLOAT || ht == TY_POLY || infer_end_is_float_inf(c, hi);
+}
+/* Does the program build such a Range anywhere? Kept per round. */
+static int an_prog_range_fend(Compiler *c) {
+  static const Compiler *seen;
+  static int seen_count = -1, seen_round = -1, ans;
+  const NodeTable *nt = c->nt;
+  if (seen == c && seen_count == nt->count && seen_round == g_infer_round) return ans;
+  seen = c; seen_count = nt->count; seen_round = g_infer_round;
+  ans = 0;
+  for (int i = 0; i < nt->count && !ans; i++)
+    if (nt_kind(nt, i) == NK_RangeNode && range_node_builds_fend(c, i)) ans = 1;
+  return ans;
+}
+/* See analyze.h: may the Integer Range recv holds carry a Float end? Only
+   where the program builds one somewhere; a literal receiver (or a local
+   whose sole value is one) says itself. */
+int an_range_may_fend(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || !an_prog_range_fend(c)) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) return range_node_builds_fend(c, rn);
+  return 1;
+}
 /* An endless literal Range with a begin (`(1..)`, `(1.0...)`), written as
    the receiver or held by a local whose only assignment it is. */
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {
@@ -7158,6 +7197,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       /* a float-bounded range yields a float member (or nil); an int range an
          int member. The bound types are on the receiver's RangeNode. */
       int brn = nt_paren_single(nt, recv);
+      /* (a local whose sole value is (1..2.5): the emitter bisects its doubles) */
+      if (range_lit_float_end(c, recv) >= 0) { *out = TY_FLOAT; return 1; }
       if (brn >= 0 && nt_kind(nt, brn) == NK_RangeNode) {
         int bl = nt_ref(nt, brn, "left"), br = nt_ref(nt, brn, "right");
         /* both bounds must be real NUMERIC nodes (the float-bisection branch
@@ -15796,6 +15837,16 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
 int an_range_step_rat(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
+  /* an Integer step (or none) over a Range that may keep a Float end walks
+     boxed too: over the Float end CRuby yields Floats */
+  { int rv = nt_ref(nt, id, "receiver");
+    if (sc <= 1 && rv >= 0 && (sc == 0 || (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) == TY_INT) &&
+        an_range_may_fend(c, rv) && !range_lit_endless(c, rv)) {
+      int rg = comp_core_class(c, CORE_RANGE);
+      int mi = rg >= 0 ? comp_method_in_chain(c, rg, "step", NULL) : -1;
+      if (!(mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+            !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0))) return 1;
+    } }
   if (sc != 1) return 0;
   if (!an_rat_operand(c, sv[0], infer) &&
       (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_POLY) return 0;

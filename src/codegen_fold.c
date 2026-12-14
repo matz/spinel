@@ -3632,19 +3632,31 @@ void emit_boxed_step_head(Buf *b, int tc, int tl, int ts, const char *excl, cons
    array does, rather than pushing until memory runs out. */
 int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Buf *b) {
   int tr = ++g_tmp, tc = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp;
+  /* (a Range that may keep a Float end walks to it as a Float walk: the
+     begin a Float, the limit the end as written) */
+  int fe = an_range_may_fend(c, recv);
   buf_printf(b, "sp_Range _t%d = ", tr); emit_expr(c, recv, b);
-  buf_printf(b, "; sp_range_int_only(_t%d, \"Range#step\");", tr);
+  if (fe) buf_puts(b, ";");
+  else buf_printf(b, "; sp_range_int_only(_t%d, \"Range#step\");", tr);
   buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"ArgumentError\","
                 " \"#step for non-numeric beginless ranges is meaningless\");", tr);
-  buf_printf(b, " sp_RbVal _t%d = ", ts); emit_boxed(c, step, b);
+  buf_printf(b, " sp_RbVal _t%d = ", ts);
+  if (step >= 0) emit_boxed(c, step, b);
+  else buf_puts(b, "sp_box_int(1)");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", ts);
   /* a step of no known kind may hold no number at all */
-  if (repr_as_ty(c, step) == TY_POLY && !an_rat_value(c, step))
+  if (step >= 0 && repr_as_ty(c, step) == TY_POLY && !an_rat_value(c, step))
     buf_printf(b, " sp_range_step_num_chk(_t%d);", ts);
-  buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.last);", tl, tr);
-  buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ", tc, tr, tc);
+  if (fe) {
+    buf_printf(b, " sp_RbVal _t%d = _t%d.fe ? sp_box_float(_t%d.fend) : sp_box_int(_t%d.last);", tl, tr, tr, tr);
+    buf_printf(b, " sp_RbVal _t%d = _t%d.fe ? sp_box_float((sp_float)_t%d.first) : sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ",
+               tc, tr, tr, tr, tc);
+  } else {
+    buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.last);", tl, tr);
+    buf_printf(b, " sp_RbVal _t%d = sp_box_int(_t%d.first); SP_GC_ROOT_RBVAL(_t%d); ", tc, tr, tc);
+  }
   char excl[32], open[32], guard[320];
-  snprintf(excl, sizeof excl, "_t%d.excl", tr);
+  snprintf(excl, sizeof excl, fe ? "sp_range_excl_end(_t%d)" : "_t%d.excl", tr);
   snprintf(open, sizeof open, "_t%d.noend", tr);
   snprintf(guard, sizeof guard,
            "if (_t%d.noend || sp_poly_cmp_ck(sp_poly_div(sp_poly_sub(_t%d, _t%d), _t%d), sp_box_int(1LL << 30)) >= 0)"

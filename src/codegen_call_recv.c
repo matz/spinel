@@ -14733,10 +14733,10 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
      is then the literal 1, and the call stays as written */
   int bare = argc < 1;
   /* a Rational step collects the boxed walk's values */
-  if (!bare && repr_as_ty(c, recv) == TY_RANGE && an_range_step_rat(c, id, 0)) {
+  if (repr_as_ty(c, recv) == TY_RANGE && an_range_step_rat(c, id, 0)) {
     int ta = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ta, ta);
-    int tc = emit_range_rat_step_for(c, recv, argv[0], 1, b);
+    int tc = emit_range_rat_step_for(c, recv, bare ? -1 : argv[0], 1, b);
     buf_printf(b, " sp_PolyArray_push(_t%d, _t%d); _t%d; })", ta, tc, ta);
     return TY_POLY_ARRAY;
   }
@@ -15244,7 +15244,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
              -- CRuby raises RangeError rather than reading the infinity sentinel
              stored in the endpoint (#3065) */
           if (argc == 0) {
-            int endless9 = (hi9 < 0 || lazy_endpoint_is_infinite(c, hi9));
+            /* (Float::INFINITY is no endless end: its max is that Float) */
+            int endless9 = (hi9 < 0 || (lazy_endpoint_is_infinite(c, hi9) && nt_kind(nt, hi9) != NK_ConstantPathNode));
             if (endless9 && lo9 >= 0 && arm->op == RNG_MAX) {
               buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the maximum of endless range\"); (sp_int)0; })");
               return 1;
@@ -15438,6 +15439,14 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_Range _t%d = ", t);
         buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
+        /* a Range that may keep a Float end (an_range_may_fend): its end
+           readers boxed, the Float end as written or the Integer one */
+        if (argc == 0 && block < 0 && repr_of(c, id).kind == RK_BOXED && an_range_may_fend(c, recv) &&
+            (arm->op == RNG_END || arm->op == RNG_LAST || arm->op == RNG_MAX)) {
+          buf_printf(b, "%s(_t%d)", arm->op == RNG_END ? "sp_range_end_box" : arm->op == RNG_LAST ? "sp_range_last_box"
+                                    : "sp_range_max_box", t);
+          return 1;
+        }
         if (nt_int(nt, id, "to_set", 0)) {
           buf_printf(b, "(_t%d.noend ? (sp_raise_cls(\"RangeError\", \"cannot convert endless"
                         " range to a set\"), (sp_IntArray *)0) : sp_range_to_ia(_t%d))", t, t);

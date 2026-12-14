@@ -24686,6 +24686,17 @@ static int str_mut_arg_first(Compiler *c, int arg, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", t);
   return t;
 }
+/* Open the mutator's block with the original receiver rooted. Even an
+   implicit to_str can rebind its slot and collect the old String. */
+static int begin_str_mutator(Compiler *c, const char *receiver, Buf *b, int indent) {
+  int t = ++g_tmp;
+  emit_indent(b, indent);
+  buf_printf(b, "{ sp_String *_t%d = %s; ", t, receiver);
+  emit_gc_root_tmp_h(c, TY_STRING, 1, t, b);
+  buf_puts(b, " ");
+  return t;
+}
+
 /* emit_array_mutate_stmt_body's String mutators done by reassigning the
    receiver: replace, prepend, concat, delete_prefix! /
    delete_suffix! (answers 1 emitted, 0 declined, -1 to go on) */
@@ -24709,30 +24720,27 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
          replace takes the argument's encoding with its bytes */
       Buf srefR2; memset(&srefR2, 0, sizeof srefR2);
       if (strbuf_slot_text(c, recv, &srefR2)) {
-        int tbR = ++g_tmp;
-        emit_indent(b, indent);
+        int tbR = begin_str_mutator(c, srefR2.p, b, indent);
+        free(srefR2.p);
         if (sp_streq(name, "replace")) {
           /* the argument, then the freeze, then a nil argument's TypeError,
              as CRuby checks them: a nil one was taken as nothing to do */
           int taR = ++g_tmp;
           if (ty_is_string(yield_site_type(c, argv[0])) || ty_is_object(repr_as_ty(c, argv[0]))) {
-            buf_printf(b, "{ sp_String *_t%d = %s; const char *_t%d = ", tbR, srefR2.p, taR);
+            buf_printf(b, "const char *_t%d = ", taR);
             emit_str_expr(c, argv[0], b);
             buf_printf(b, "; if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
                           "sp_String_set_bin_enc(_t%d, sp_str_arg_not_nil(_t%d)); }\n", tbR, tbR, tbR, taR);
           } else {
-            buf_printf(b, "{ sp_String *_t%d = %s; sp_RbVal _t%d = ", tbR, srefR2.p, taR);
+            buf_printf(b, "sp_RbVal _t%d = ", taR);
             emit_boxed(c, argv[0], b);
             buf_puts(b, "; ");
             emit_gc_root_tmp(c, TY_POLY, taR, b);
             buf_printf(b, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data); "
                           "sp_String_set_bin_enc(_t%d, sp_poly_arg_str_chk(_t%d)); }\n", tbR, tbR, tbR, taR);
           }
-          free(srefR2.p);
           return 1;
         }
-        buf_printf(b, "{ sp_String *_t%d = %s; ", tbR, srefR2.p);
-        free(srefR2.p);
         int taP = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_prepend_concat(", tbR);
         if (taP >= 0) buf_printf(b, "_t%d", taP); else emit_str_expr(c, argv[0], b);
@@ -24770,9 +24778,7 @@ static int str_mutate_reassign_arms(Compiler *c, Buf *b, int indent, const NodeT
       Buf srefD; memset(&srefD, 0, sizeof srefD);
       if (strbuf_slot_text(c, recv, &srefD)) {
         const char *base3 = sp_streq(name, "delete_prefix!") ? "delete_prefix" : "delete_suffix";
-        int tbD = ++g_tmp;
-        emit_indent(b, indent);
-        buf_printf(b, "{ sp_String *_t%d = %s; ", tbD, srefD.p);
+        int tbD = begin_str_mutator(c, srefD.p, b, indent);
         free(srefD.p);
         int taD = str_mut_arg_first(c, argv[0], b);
         buf_printf(b, "sp_String_set_bin(_t%d, sp_str_%s(sp_String_cstr(_t%d), ", tbD, base3, tbD);
@@ -24854,9 +24860,8 @@ static int strbuf_recv_hold(Compiler *c, int recv, const char *name, int argc, c
     else hold = read_rebound_by(c, recv, argv[a]) || (call && subtree_may_reassign_state(c, argv[a]));
   }
   if (!hold) return 0;
-  int t = ++g_tmp;
-  emit_indent(b, indent);
-  buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", t, sref->p, t);
+  int t = begin_str_mutator(c, sref->p, b, indent);
+  buf_puts(b, "\n");
   sref->len = 0;
   if (sref->p) sref->p[0] = 0;
   buf_printf(sref, "_t%d", t);

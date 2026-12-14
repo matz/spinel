@@ -201,8 +201,27 @@ static void sp_re_load_from(const sp_re_frame *f) {
 struct sp_re_home_box {
   uint64_t serial;   /* the frame's (sp_re_frame.serial) */
   int returned;      /* its frame has popped; f holds what it left */
+#ifdef SP_THREADS
+  char lock;         /* threads that call its procs at once copy f in turn */
+#endif
   sp_re_frame f;
 };
+/* Held only over a copy of f and its write barrier, neither of which
+   allocates or switches */
+static inline void sp_re_box_lock(sp_re_home_box *h) {
+#ifdef SP_THREADS
+  while (__atomic_test_and_set(&h->lock, __ATOMIC_ACQUIRE)) ;
+#else
+  (void)h;
+#endif
+}
+static inline void sp_re_box_unlock(sp_re_home_box *h) {
+#ifdef SP_THREADS
+  __atomic_clear(&h->lock, __ATOMIC_RELEASE);
+#else
+  (void)h;
+#endif
+}
 static void sp_re_home_box_scan(void *p) {
   sp_re_home_box *h = (sp_re_home_box *)p;
   for (int i = 0; i < 10; i++) if (h->f.captures[i]) sp_mark_string(h->f.captures[i]);
@@ -250,9 +269,11 @@ void sp_re_frame_pop(sp_re_frame *f) {
      box's, for the procs made in it that run after */
   sp_re_home_box *h = f->kind == 0 ? f->box : f->kind == 3 ? f->box : NULL;
   if (h) {
+    sp_re_box_lock(h);
     sp_gc_wb((void *)h);
     sp_re_save_into(&h->f);
     h->returned = 1;
+    sp_re_box_unlock(h);
   }
   sp_re_frame_top = f->prev;
   sp_re_load_from(f);
@@ -279,19 +300,26 @@ void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *hb) {
   f->kind = 2;
   sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
   if (sp_re_eff(x) == home) return;   /* called where it was made */
-  /* a home that has returned: the proc runs in the registers it left */
-  if (hb && hb->returned) {
+  /* the frame pushed on top of home holds home's registers, home being live
+     or a proc of it running after it returned */
+  while (x && sp_re_eff(x->prev) != home) x = x->prev;
+  if (!x) {
+    /* a home that has returned: the proc runs in the registers it left;
+       none when home is another fiber's, and the proc runs in the caller's */
+    if (!hb) return;
+    sp_re_box_lock(hb);
+    int returned = hb->returned;
+    sp_re_box_unlock(hb);
+    if (!returned) return;
     sp_re_frame_push(f);
     f->kind = 3;
     f->home = home;
     f->box = hb;
+    sp_re_box_lock(hb);
     sp_re_load_from(&hb->f);
+    sp_re_box_unlock(hb);
     return;
   }
-  /* the frame pushed on top of home holds home's registers; none when home
-     is another fiber's, and the proc runs in the caller's */
-  while (x && sp_re_eff(x->prev) != home) x = x->prev;
-  if (!x) return;
   sp_re_frame_push(f);
   f->kind = 1;
   f->home = home;

@@ -65,3 +65,22 @@ p $1
 procs = (1..200).map { |i| counter(i.to_s) }
 GC.start
 p procs.map(&:call).last(3)
+
+# a proc of a returned home called while a sibling runs for that home: the
+# sibling's registers, live in the frame it called through, not the saved
+def helper(pr)
+  "h" =~ /(h)/
+  v = pr.call
+  [v, $1]
+end
+def siblings
+  "m" =~ /(m)/
+  reader = -> { $1 }
+  writer = -> { "y" =~ /(y)/; $1 }
+  [reader, -> { "x" =~ /(x)/; [helper(reader), $1] }, -> { "x" =~ /(x)/; [helper(writer), $1] }]
+end
+reader, via_reader, via_writer = siblings
+p via_reader.call
+p reader.call
+p via_writer.call
+p reader.call

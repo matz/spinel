@@ -71,6 +71,22 @@ seen = []
 w.transform_keys! { |n| seen << n; w.delete(:b) if n == :a; n.to_s }
 p seen, w
 
+# A block that changes the content of a key: the entry stays an entry.
+mk = [2]
+w = {a: 1, mk => 2, c: 3}
+seen = []
+w.transform_values! do |v|
+  seen << v
+  mk << 9 if v == 1
+  mk.pop if v == 3
+  v * 10
+end
+p seen, w.values
+mk = [2]
+w = {a: 1, mk => 2, c: 3}
+w.transform_values! { |v| mk << 9 if v == 1; v * 10 }
+p w.values, w
+
 # A Hash that compares by identity keeps two keys with the same content.
 i = {}.compare_by_identity
 ka = +"x"

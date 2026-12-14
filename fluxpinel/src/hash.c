@@ -24,6 +24,11 @@ static sp_RbVal fx_hash_box(sp_PolyPolyHash *h) {
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+/* Whether the slot s of h still has the very key k. */
+static int fx_hash_in_slot(const sp_PolyPolyHash *h, sp_int s, sp_RbVal k) {
+  return s < h->cap && h->occ[s] && h->keys[s].tag == k.tag && h->keys[s].v.i == k.v.i;
+}
+
 /* The default proc of Hash.new { |h, k| }: it calls the FxProc in self. */
 static sp_RbVal fx_hash_dproc(sp_PolyPolyHash *h, sp_RbVal k, void *self) {
   sp_RbVal argv[2] = { fx_hash_box(h), k };
@@ -371,17 +376,33 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
      entry, so the entries before a break stay changed. */
   if (argc == 0 && tvb) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
-    /* The walk reads a copy of the keys: the block can delete a key. It
-       skips a key that is gone, and it does not read its own result. */
+    /* The walk reads a copy of the keys and of their slots: the block can
+       delete a key. It skips a key that is gone, and it does not read its
+       own result. A key in its slot needs no lookup, so a key whose
+       content the block changed is still an entry. */
     sp_PolyArray *ks = sp_PolyArray_new();
     SP_GC_ROOT(ks);
-    for (sp_int i = 0; i < m->len; i++) sp_PolyArray_push(ks, m->keys[m->order[i]]);
+    sp_IntArray *ss = sp_IntArray_new();
+    SP_GC_ROOT(ss);
+    for (sp_int i = 0; i < m->len; i++) {
+      sp_PolyArray_push(ks, m->keys[m->order[i]]);
+      sp_IntArray_push(ss, m->order[i]);
+    }
     for (sp_int i = 0; i < ks->len; i++) {
-      if (!sp_PolyPolyHash_has_key(m, ks->data[i])) continue;
-      y = fx_y1(blk, sp_PolyPolyHash_get(m, ks->data[i]));
+      sp_RbVal k = ks->data[i];
+      sp_int s = ss->data[i];
+      int in = fx_hash_in_slot(m, s, k);
+      if (!in && !sp_PolyPolyHash_has_key(m, k)) continue;
+      y = fx_y1(blk, in ? m->vals[s] : sp_PolyPolyHash_get(m, k));
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       /* the block can freeze the receiver */
-      sp_PolyPolyHash_set(fx_hash_mut(r, name), ks->data[i], y);
+      fx_hash_mut(r, name);
+      if (fx_hash_in_slot(m, s, k)) {
+        sp_gc_wb(m);
+        m->vals[s] = y;
+      } else {
+        sp_PolyPolyHash_set(m, k, y);
+      }
     }
     *out = r;
     return 1;

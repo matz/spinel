@@ -515,6 +515,7 @@ static inline int lv_set_proc_ret(LocalVar *lv, int t) {
 
 enum { RBS_CONT_HASH = 1, RBS_CONT_ARRAY = 2 };   /* Scope.ret_rbs_cont: the class a container return seed checks */
 enum { SHADOW_NONE = 0, SHADOW_INC, SHADOW_PREP };   /* Scope.shadow: the kind of hidden copy */
+enum { CS_INIT = 1, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };   /* Scope.cs_synth */
 typedef struct {
   char *name;       /* method name; NULL for the top-level scope */
   int idx;          /* its index in Compiler.scopes: the owner its slots' writes move */
@@ -736,9 +737,8 @@ typedef struct {
   const char **env_names;
   int nenv_names;
 
-  /* Synthesized compiler_state method (no AST body): codegen emits a
-     hand-built body looping over the owning class's compiler_state entries.
-     0=not synthesized, else CS_SYNTH_* (see codegen). */
+  /* A compiler_state initializer or setter with no AST body. The dump
+     is an ordinary method with a generated body (cs_synth == 0). */
   int cs_synth;
 
   char **pnames;    /* parameter names, in order (requireds then optionals) */

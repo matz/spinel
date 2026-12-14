@@ -1240,8 +1240,6 @@ static TyKind cs_field_type(const char *kind) {
   if (sp_streq(kind, "ia"))  return TY_INT_ARRAY;
   return TY_INT;
 }
-/* CS_SYNTH_* markers; mirrored in codegen. */
-enum { CS_INIT = 1, CS_DUMP, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };
 static void cs_synth_method(Compiler *c, int class_id, int def_node, const char *name,
                             int cs_synth, TyKind ret, const char **pnames,
                             const TyKind *ptypes, int nparams) {
@@ -1264,20 +1262,19 @@ static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const char *name = nt_str(nt, id, "name");
   const char *kind = cs_macro_kind(name);
   if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 ||
-      an_user_method_kinds(c, name)) return 0;
+      elab_method_at(c, class_id, name, 1, elab_point_of(c, id), NULL) != ELAB_NO ||
+      elab_name_body_held(c, name, class_id)) return 0;
   int an; const int *argv = nt_call_args(nt, id, &an);
   if (!an) return 0;
   for (int a = 0; a < an; a++)
     if (nt_kind(nt, argv[a]) != NK_SymbolNode) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  /* synthesize the 6 methods once (on the first compiler_state_* decl) */
-  { const char *p0[] = {"buf"}; TyKind t0[] = {TY_STRING};
-    const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
+  /* The dump needs the full set of fields and methods (synth_state_dumps). */
+  { const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
     const char *p2s[] = {"name", "val"}; TyKind t2s[] = {TY_STRING, TY_STRING};
     const char *p2sa[] = {"name", "val"}; TyKind t2sa[] = {TY_STRING, TY_STR_ARRAY};
     const char *p2ia[] = {"name", "val"}; TyKind t2ia[] = {TY_STRING, TY_INT_ARRAY};
     cs_synth_method(c, class_id, id, "init_compiler_state", CS_INIT, TY_INT, NULL, NULL, 0);
-    cs_synth_method(c, class_id, id, "dump_compiler_state_ir", CS_DUMP, TY_STRING, p0, t0, 1);
     cs_synth_method(c, class_id, id, "compiler_state_set_int", CS_SET_INT, TY_INT, p2i, t2i, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_str", CS_SET_STR, TY_INT, p2s, t2s, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_sa", CS_SET_SA, TY_INT, p2sa, t2sa, 2);

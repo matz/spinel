@@ -8664,7 +8664,24 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
             const char *conv2 = pt == TY_STR_POLY_HASH  ? "sp_poly_as_str_poly_hash"
                               : pt == TY_SYM_POLY_HASH  ? "sp_poly_as_sym_poly_hash"
                               : pt == TY_POLY_POLY_HASH ? "sp_poly_as_poly_poly_hash" : NULL;
+            /* ...and so does a scalar-valued one: an empty `{}` a version
+               entry boxed as a PolyPolyHash was cast to a StrStrHash, and
+               an Integer in the box was read as a Hash pointer. An RBS-seeded
+               parameter asserts the box is a Hash first, as the typed-array
+               arm does */
+            const char *conv3 = pt == TY_STR_STR_HASH ? "sp_poly_as_str_str_hash"
+                              : pt == TY_STR_INT_HASH ? "sp_poly_as_str_int_hash"
+                              : pt == TY_INT_INT_HASH ? "sp_poly_as_int_int_hash"
+                              : pt == TY_INT_STR_HASH ? "sp_poly_as_int_str_hash" : NULL;
             if (conv2) buf_printf(out, "%s(_t%d)", conv2, ht);
+            else if (conv3 && p && p->rbs_seeded) {
+              char tn[32]; snprintf(tn, sizeof tn, "_t%d", ht);
+              Buf ck = {0};
+              emit_rbs_checked_text(c, pt, m->pnames[idx], tn, &ck);
+              buf_printf(out, "%s(%s)", conv3, ck.p ? ck.p : tn);
+              free(ck.p);
+            }
+            else if (conv3) buf_printf(out, "%s(_t%d)", conv3, ht);
             else       buf_printf(out, "(sp_%sHash *)_t%d.v.p", hn, ht);
             return;
           }

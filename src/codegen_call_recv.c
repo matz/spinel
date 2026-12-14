@@ -6568,7 +6568,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                tself, rb.p ? rb.p : "sp_box_nil()", tself);
     free(rb.p);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(_t%d, \"each_index\"); SP_GC_ROOT(_t%d);\n",
+    /* (an Array's alone: a Hash's pairs are not its receiver) */
+    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(_t%d, \"each_index\", 0); SP_GC_ROOT(_t%d);\n",
                trecv, tself, trecv);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
@@ -6625,9 +6626,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       buf_printf(&rb, "_t%d", tbox);
     }
     emit_indent(g_pre, g_indent);
-    /* nil has to_a but not these: it raises, naming the method */
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv_arr(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+    /* nil has to_a but not these: it raises, naming the method; and the
+       combination family is Array's alone, which nothing else answers */
+    if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
+        sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(%s, \"%s\", 0); SP_GC_ROOT(_t%d);\n",
+                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+    else
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv_arr(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
+                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
     free(rb.p);
     view_bind_temp(recv, ta);
     int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);

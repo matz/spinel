@@ -20,6 +20,7 @@
 #define SPINEL_CALL_PLAN_H
 
 #include "compiler.h"
+#include "sp_strlist.h"
 
 typedef enum {
   CP_NONE,      /* no user method */
@@ -2945,6 +2946,20 @@ typedef struct {
   int kind, mi, vis, guarded, writer;
 } CplanSendRow;
 int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row);
+
+/* A computed send's names excluded by arity. The constant guards and
+   the ArgumentError arms must agree on which names these are. */
+typedef struct {
+  char *storage;
+  SpNameList names;  /* borrowed slices of storage */
+  int given, keywords, public_only;
+} CplanSendArity;
+CplanSendArity cplan_send_arity(Compiler *c, int id);
+void cplan_send_arity_free(CplanSendArity *p);
+/* For a method, mi names the scope whose count and keywords apply.
+   For an accessor, mi is -1 and expected is its fixed count. Caller frees. */
+typedef struct { int cls, singleton, mi, expected; } CplanSendTarget;
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)

@@ -22864,9 +22864,12 @@ static int send_row_removed(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
-int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row) {
+/* The site's arity cases and the optional runtime table must choose
+   the same Ruby definition. Only the table needs a callable proc form.
+   A nearer attribute beats a def. The def wins a tie. */
+static int send_definition(Compiler *c, int cls, const char *name, int singleton, MethodLookup *out, int *w) {
+  mtab_enter(c);   /* one final-table survey, independent of any send site */
   MethodLookup ml = { .def_class = -1 }, attr = { .def_class = -1 };
-  mtab_enter(c);   /* one survey of the final tables, independent of any send site */
   int mi = call_target(c, -1, cls, name, CT_CAPTURE | (singleton ? CT_CMETHOD : CT_NOFACE), &ml);
   int writer = 0;
   if (!singleton) {
@@ -22881,22 +22884,38 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
     call_target(c, -1, cls, writer ? ivar + 1 : name, CT_ATTR | (writer ? CT_WRITER : 0), &attr);
     free(ivar);
   }
+  if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
+      (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
+    ml = attr;
+    mi = -1;
+  }
+  mtab_leave(c);
+  *out = ml;
+  *w = writer;
+  return mi;
+}
+
+int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row) {
+  MethodLookup ml;
+  int writer;
+  int mi = send_definition(c, cls, name, singleton, &ml, &writer);
+  mtab_enter(c);
   int guarded = !singleton && cplan_guarded_presence(c, cls, name, 0, NULL);
-  int answers = mi >= 0 || ml.kind == ML_ATTR || attr.kind == ML_ATTR || guarded;
+  /* A captured builtin needs the site's builtin lowering. A table
+     with no user function for its alias would report a missing name. */
+  int builtin = 0;
+  if (singleton) comp_resolve_cm_alias_ex(c, cls, name, &builtin);
+  else comp_resolve_alias_ex(c, cls, name, NULL, &builtin);
+  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin;
   if (!row) { mtab_leave(c); return answers; }
   int vis = cplan_method_vis(c, -1, cls, name, singleton ? CPV_CMETHOD : 0, NULL);
   int undef = !singleton && cplan_undefined(c, cls, 0, name);
   mtab_leave(c);
 
   *row = (CplanSendRow){ .mi = -1, .vis = vis, .guarded = guarded };
-  /* A nearer attribute beats a def. The def wins a tie. */
-  if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
-      (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
-    ml = attr;
-    mi = -1;
-  }
   if (!singleton && send_row_removed(c, cls, name)) row->kind = CP_SEND_SITE;
   else if (undef && !guarded) row->kind = CP_SEND_NONE;
+  else if (builtin) row->kind = CP_SEND_SITE;
   else if (ml.kind == ML_ATTR) {
     row->kind = CP_SEND_ATTR;
     row->writer = writer;
@@ -22907,6 +22926,60 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
     row->mi = cplan_arm_fn(c, mi);
   } else row->kind = CP_SEND_SITE;
   return answers;
+}
+
+/* Decode the desugar's excluded names once, without imposing a C
+   identifier length limit on a Ruby method or its setter base. */
+CplanSendArity cplan_send_arity(Compiler *c, int id) {
+  CplanSendArity p = {0};
+  const NodeTable *nt = c->nt;
+  const char *list = nt_str(nt, id, "dyn_arity_miss");
+  if (!list || !*list) return p;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc < 1) return p;
+  p.given = argc - 1;
+  p.keywords = nt_argv_kwh(nt, av + 1, p.given) >= 0;
+  p.public_only = is_public_send(nt_str(nt, id, "name"));
+  p.storage = sp_xstrdup(list);
+  for (char *name = p.storage; name && *name; ) {
+    char *end = strchr(name, '\n');
+    if (end) *end++ = 0;
+    sp_namelist_push(&p.names, name, 8);
+    name = end;
+  }
+  return p;
+}
+
+void cplan_send_arity_free(CplanSendArity *p) {
+  sp_namelist_free(&p->names);
+  free(p->storage);
+}
+
+/* This is the dispatcher's table survey, not a binding at the send
+   site. A public_send that cannot see the method takes the ordinary
+   missing path before arity is checked. */
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n) {
+  CplanSendTarget *out = NULL;
+  *n = 0;
+  if (is_send_family(name)) return NULL;
+  int cap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    for (int side = 0; side < 2; side++) {
+      MethodLookup ml;
+      int writer;
+      int mi = send_definition(c, k, name, side, &ml, &writer);
+      if (mi < 0 && (ml.kind != ML_ATTR || p->given == writer)) continue;
+      if (p->public_only && cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, NULL) != SP_VIS_PUBLIC)
+        continue;
+      if (*n == cap) {
+        cap = cap ? cap * 2 : 8;
+        out = sp_xrealloc(out, (size_t)cap * sizeof(*out));
+      }
+      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer };
+    }
+  }
+  return out;
 }
 
 /* Does module `em` reach `mod` through any chain of included or prepended

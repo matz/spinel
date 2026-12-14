@@ -309,6 +309,7 @@ typedef struct {
                        retracted when that parameter stops being a general Array */
   int widen_from_scope;
   unsigned char widen_blocked; /* (params) retracted once: the reverse binding does not widen it again */
+  unsigned char range_float_end; /* a TY_RANGE reaching this slot may retain a Float end */
   unsigned char range_held; /* a value that may be a Range was written into it
                        (slot_set, value_may_be_range): a boxed index read
                        from it may be a Range at run time */
@@ -2619,6 +2620,7 @@ LocalVar *scope_local(Scope *s, const char *name);
    degrades. slot_set is the same with the merged type already decided. */
 int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node);
 int value_may_be_range(Compiler *c, int node);
+int range_may_end_float(Compiler *c, int node);
 /* ... or by its own sources, followed by form: a local written such a
    value, and an element read out of an Array that holds one (a literal
    with a Range beside other kinds, `[1..2, "s"][i]`, a local written one,

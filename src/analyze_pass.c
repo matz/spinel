@@ -1269,6 +1269,13 @@ int case_in_lambda_param(Compiler *c, int lam) {
   return reqs[0];
 }
 
+static int slot_note_range_float_end(Compiler *c, LocalVar *lv, TyKind t, int node) {
+  if (t != TY_RANGE || lv->range_float_end || !range_may_end_float(c, node)) return 0;
+  lv->range_float_end = 1;
+  comp_touch_scope(lv->owner);
+  return 1;
+}
+
 /* Both callers run this INSIDE infer_write_types, after its per-round reset of
    every non-param local to UNKNOWN -- so the sites here that type such a local
    must not report `changed` either, for the same reason and with the same
@@ -1322,10 +1329,12 @@ static int infer_case_pattern_locals(Compiler *c) {
       int lprm = case_in_lambda_param(c, pat);
       if (lprm >= 0) {
         LocalVar *plv = scope_local(comp_scope_of(c, pat), nt_str(nt, lprm, "name"));
-        if (plv && !ty_is_nil_void_or_unknown(scrutinee_t) &&
-            plv->type != scrutinee_t && !lv_is_handle_of(c, plv, scrutinee_t)) {
-          lv_set_type(plv, scrutinee_t);
-          changed = 1;
+        if (plv && !ty_is_nil_void_or_unknown(scrutinee_t)) {
+          if (plv->type != scrutinee_t && !lv_is_handle_of(c, plv, scrutinee_t)) {
+            lv_set_type(plv, scrutinee_t);
+            changed = 1;
+          }
+          changed |= slot_note_range_float_end(c, plv, scrutinee_t, pred);
         }
         continue;
       }
@@ -1438,8 +1447,9 @@ static int infer_case_pattern_locals(Compiler *c) {
         const char *lnm = nt_str(nt, bind_lv_node, "name");
         LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
         if (lv && !lv->is_param && !lv->is_block_param) {
-          TyKind mg = ty_unify(lv->type, scrutinee_t);
-          if (mg != lv->type) lv_set_type(lv, mg);
+          unsigned char rfe0 = lv->range_float_end;
+          slot_take(c, lv, scrutinee_t, pred);
+          if (lv->range_float_end != rfe0) changed = 1;
         }
       }
       /* Handle ArrayPatternNode requireds and rest splat */
@@ -4131,8 +4141,9 @@ static int masgn_local_take(Compiler *c, LocalVar *lv, TyKind t, int node) {
     lv->body_write = ty_unify(lv->body_write, t);
     return slot_take(c, lv, t, node);
   }
-  lv_set_type(lv, ty_unify(lv->type, t));
-  return 0;
+  unsigned char rfe0 = lv->range_float_end;
+  slot_take(c, lv, t, node);
+  return lv->range_float_end != rfe0;
 }
 
 /* An attribute target `o.x` nested in a `(a, b)` takes the element, boxed:
@@ -8450,15 +8461,17 @@ typedef struct { LocalVar **lv; TyKind *derived; int n, cap; } PinShadow;
    row as poly, and `r = c ? rows[0] : rows[1]` or `r = rows[1] || []` boxed
    r. The slot is held at its pin for the writes after its own, and its own
    joins take the type they derive, not the pin. */
-static void pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, int node) {
+static int pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, int node) {
   int k = 0;
   while (k < ps->n && ps->lv[k] != lv) k++;
   if (k < ps->n) lv_set_type(lv, ps->derived[k]);
+  unsigned char rfe0 = lv->range_float_end;
   slot_take(c, lv, t, node);
+  int rfe = lv->range_float_end != rfe0;
   TyKind d = lv->type;
   int held = lv->oa_pin != TY_UNKNOWN && lv_put_pin_back(lv);
   if (k == ps->n) {
-    if (!held) return;
+    if (!held) return rfe;
     if (ps->n == ps->cap) {
       ps->cap = ps->cap ? 2 * ps->cap : 16;
       ps->lv = sp_xrealloc(ps->lv, sizeof *ps->lv * (size_t)ps->cap);
@@ -8468,6 +8481,7 @@ static void pin_shadow_take(Compiler *c, PinShadow *ps, LocalVar *lv, TyKind t, 
     ps->lv[ps->n++] = lv;
   }
   ps->derived[k] = d;
+  return rfe;
 }
 
 /* The joins are over, infer_write_reads_widened's too, which read a pinned
@@ -8487,15 +8501,15 @@ static int iwt_local_take(Compiler *c, PinShadow *pins, LocalVar *lv, TyKind new
     return 0;
   }
   TyKind old = lv->type;
-  pin_shadow_take(c, pins, lv, newt, val_node);
-  if (!lv->rbs_seeded) return 0;
+  int rfe = pin_shadow_take(c, pins, lv, newt, val_node);
+  if (!lv->rbs_seeded) return rfe;
   /* A pinned poly array (poly_array_pin, a C extension's array producer
      among them) joins a typed array's write as the plain poly scalar, and
      lv_keep_decisions puts the pin back as the pass ends: the slot is where
      it was, and reporting the join as a change ran the fixpoint to its cap. */
   TyKind kept = lv->poly_array_pin && (ty_is_untyped(lv->type) || ty_is_array(lv->type))
               ? TY_POLY_ARRAY : lv->type;
-  return kept != old;
+  return rfe || kept != old;
 }
 
 static void pin_shadow_lift(PinShadow *ps) {
@@ -8805,8 +8819,9 @@ static int class_value_fill_evidence(Compiler *c) {
   }
   return changed;
 }
-static void iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) {
+static int iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) {
   const NodeTable *nt = c->nt;
+  int changed = 0;
   int body = nt_ref(nt, paren, "body"), bn = 0;
   const int *bv = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int i = 0; bv && i < bn; i++) {
@@ -8815,10 +8830,11 @@ static void iwt_paren_temps(Compiler *c, PinShadow *pins, int paren, int depth) 
     LocalVar *tlv = tnm ? scope_local(comp_scope_of(c, bv[i]), tnm) : NULL;
     int tv = nt_ref(nt, bv[i], "value");
     if (!tlv || tlv->is_param || tlv->is_block_param || tlv->rbs_seeded || tv < 0) continue;
-    if (depth < 8 && nt_kind(nt, tv) == NK_ParenthesesNode) iwt_paren_temps(c, pins, tv, depth + 1);
+    if (depth < 8 && nt_kind(nt, tv) == NK_ParenthesesNode) changed |= iwt_paren_temps(c, pins, tv, depth + 1);
     TyKind tt = infer_type(c, tv);
-    if (tt != TY_UNKNOWN) pin_shadow_take(c, pins, tlv, tt == TY_NIL ? TY_POLY : tt, tv);
+    if (tt != TY_UNKNOWN) changed |= pin_shadow_take(c, pins, tlv, tt == TY_NIL ? TY_POLY : tt, tv);
   }
+  return changed;
 }
 int infer_write_types(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -9017,11 +9033,11 @@ int infer_write_types(Compiler *c) {
       LocalVar *plv = pnm ? scope_local(comp_scope_of(c, id), pnm) : NULL;
       if (plv && !plv->is_param && !plv->is_block_param) {
         /* (inner temps first: typed outer first, a temp nested in a temp's value was read still reset, #14103) */
-        iwt_paren_temps(c, &pins, val_id, 0);
+        changed |= iwt_paren_temps(c, &pins, val_id, 0);
         TyKind pt = infer_type(c, val_id);
-        pin_shadow_take(c, &pins, plv, pt == TY_NIL ? TY_POLY : pt, val_id);
+        changed |= pin_shadow_take(c, &pins, plv, pt == TY_NIL ? TY_POLY : pt, val_id);
         /* and the temps, which read `x` before this widened it */
-        iwt_paren_temps(c, &pins, val_id, 0);
+        changed |= iwt_paren_temps(c, &pins, val_id, 0);
       }
       continue;
     }
@@ -9036,7 +9052,7 @@ int infer_write_types(Compiler *c) {
       LocalVar *slv = snm ? scope_local(comp_scope_of(c, id), snm) : NULL;
       if (slv && !slv->is_param && !slv->is_block_param) {
         TyKind st = infer_type(c, val_id);
-        pin_shadow_take(c, &pins, slv, st == TY_NIL ? TY_POLY : st, val_id);
+        changed |= pin_shadow_take(c, &pins, slv, st == TY_NIL ? TY_POLY : st, val_id);
       }
       continue;
     }
@@ -9057,9 +9073,9 @@ int infer_write_types(Compiler *c) {
     if (!lv || lv->is_param || lv->is_block_param) continue;
     TyKind newt = infer_type(c, val_id);
     if (newt == TY_NIL) newt = TY_POLY;
-    /* see the note at the multi-write arm below: no `changed` for a plain
-       local this pass reset. */
-    pin_shadow_take(c, &pins, lv, newt, val_id);
+    /* see the note at the multi-write arm below: no type `changed` for a plain
+       local this pass reset, only a newly set monotonic range_float_end flag. */
+    changed |= pin_shadow_take(c, &pins, lv, newt, val_id);
   }
 
   changed |= infer_write_multi_assign_pinned(c, nt, NULL);
@@ -9126,7 +9142,10 @@ int infer_write_types(Compiler *c) {
         const char *pnm = nt_str(nt, reqs[0], "name");
         Scope *lsc = pnm ? comp_scope_of(c, conds[j]) : NULL;
         LocalVar *plv = lsc ? scope_local(lsc, pnm) : NULL;
-        if (plv && plv->type != cpt && !lv_is_handle_of(c, plv, cpt)) { lv_set_type(plv, cpt); changed = 1; }
+        if (plv) {
+          if (plv->type != cpt && !lv_is_handle_of(c, plv, cpt)) { lv_set_type(plv, cpt); changed = 1; }
+          changed |= slot_note_range_float_end(c, plv, cpt, cpred);
+        }
       }
     }
   }
@@ -9309,7 +9328,9 @@ typedef struct { int changed; LocalVar **boxed; int nboxed, cboxed; } Rejoin;
 /* Joins write `id` (a local write, or a multiple assignment's target) of
    `lv`, whose value `vnode` now reads `v`, into the slot. */
 static void rejoin_one(Compiler *c, Rejoin *rj, int id, LocalVar *lv, TyKind v, int vnode) {
-  if (v == TY_UNKNOWN || v == c->lw_joined[id]) return;
+  if (v == TY_UNKNOWN) return;
+  if (slot_note_range_float_end(c, lv, v, vnode)) rj->changed = 1;
+  if (v == c->lw_joined[id]) return;
   TyKind was = lv->type;
   TyKind m = lw_join(was, v);
   c->lw_joined[id] = v;

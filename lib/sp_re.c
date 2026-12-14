@@ -1420,10 +1420,11 @@ sp_oint sp_re_index_from_opt(mrb_regexp_pattern *pat, const char *str, sp_int st
   if (!str) return sp_oint_nil();
   sp_int cl = sp_str_length(str);
   if (start < 0) start += cl;
-  if (start < 0 || start > cl) return sp_oint_nil();
+  if (start < 0 || start > cl) { if (sp_re_track_last) sp_re_clear_last_match(); return sp_oint_nil(); }
   size_t boff = sp_utf8_byte_offset(str, start);
   int caps[64];
   int n = spinel_re_exec(pat, str, (int64_t)sp_str_byte_len(str), (sp_int)boff, caps, 64, sp_str_is_binary(str));
+  if (sp_re_track_last) sp_re_set_last_match(pat, str, caps, n);
   if (n <= 0 || caps[0] < 0) return sp_oint_nil();
   return sp_oint_of(sp_re_char_index(str, (size_t)caps[0]));
 }

@@ -1864,15 +1864,10 @@ fold (`"ab" "c"`) is the object the plain `"abc"` is, and a literal in a
 loop yields one object on every pass. An interpolated string (`"#{x}"`) is
 built anew each time, in CRuby too.
 
-What still differs is the run-time intern table behind `String#-@` /
-`dedup`. CRuby puts every frozen literal in it when the code is loaded, so
-`-("ab" + "c")` returns the literal `"abc"` itself. Spinel's table holds
-only what `-@` / `dedup` has been called on: two run-time strings dedup to
-one object, and `-"abc"` returns the literal when the literal is the first
-of its content to be deduped, but a run-time string deduped before that is
-not the literal (`(-("ab" + "c")).equal?("abc")` is `false`), and the
-literal's own `-@` then returns that earlier object. `str.dup.freeze` is
-never deduplicated, in CRuby either.
+`String#-@` / `dedup` answer the literal of the same content where the
+program has one, whichever is deduped first (`(-("ab" + "c")).equal?("abc")`
+is `true`), and two run-time strings dedup to one object. `str.dup.freeze`
+is never deduplicated, in CRuby either.
 
 **Aliased in-place mutation is observed.** A mutable string (from
 `String.new`, `+"lit"`, interpolation, or `dup`) that is both aliased and mutated in
@@ -1945,8 +1940,7 @@ precision as well) carry the NUL and its tail, as do `IO#write`,
 `#syswrite`, `#print`, `#puts` and `#pwrite`. For `write`, `syswrite` and `pwrite`,
 the String returned by an operand's `to_s` supplies its full byte count.
 `pwrite` converts the operand before the offset and reads the String
-after both conversions, so it sees any mutation made during `to_int`. `inspect` renders `\x00` where CRuby
-prints `\u0000`. `test/embedded_nul_method_partition.rb` pins which
+after both conversions, so it sees any mutation made during `to_int`. `test/embedded_nul_method_partition.rb` pins which
 method is which, and `test/format_interp_binary.rb` the formatting.
 
 Float directives (`%f`, `%e`, `%E`, `%g`, `%G`, `%a`, `%A`) in `format`,
@@ -2318,9 +2312,9 @@ object, as in CRuby (see the identity note under the frozen-string-literal
 section): `"x".equal?("x")` is `true`, and re-evaluating a literal (one in
 a loop) yields the same object. Everything else about identity is
 truthful: `s.freeze.equal?(s)` is `true` (freeze marks in place), aliasing
-compares equal, `-str` dedups interned content to one object (but not
-always to the literal of that content, as noted there), and
-distinct-valued strings compare `false`.
+compares equal, `-str` dedups interned content to one object (the literal
+of that content where the program has one), and distinct-valued strings
+compare `false`.
 
 #### `defined?`
 

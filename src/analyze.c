@@ -16190,8 +16190,11 @@ static int se_plain_block_params(const NodeTable *nt, int blk) {
    one, so the consumer's block becomes the block of the scan itself:
      .each { body }  ->  str.scan(re) { body }
      .map { body }   ->  (__sm_N = []; str.scan(re) { __sm_N << begin body end }; __sm_N)
-   Only for a block of plain parameters whose body leaves it by none of
-   next, break or redo (a `next v` would push nothing). 1 when rewritten. */
+   Only for a block of plain parameters. The each form keeps its next and
+   break: the scan stands where the each stood, so a next ends the same
+   step and a break answers the same call. A redo stays out, as scan's own
+   block refuses it; the map form takes none of them (a `next v` would push
+   nothing). 1 when rewritten. */
 static int desugar_scan_enum_consumer(Compiler *c, int te) {
   NodeTable *nt = (NodeTable *)c->nt;
   int par = -1;
@@ -16204,7 +16207,7 @@ static int desugar_scan_enum_consumer(Compiler *c, int te) {
   int blk = nt_ref(nt, par, "block");
   if (pa || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !se_plain_block_params(nt, blk)) return 0;
   int body = nt_ref(nt, blk, "body");
-  if (vp_first_jump(nt, body, VJ_LOOP) >= 0) return 0;
+  if (vp_first_jump(nt, body, is_map ? VJ_LOOP : VJ_REDO) >= 0) return 0;
   int recv = nt_ref(nt, te, "receiver");
   int ac = 0; const int *av = nt_call_args(nt, te, &ac);
   if (recv < 0 || ac != 2) return 0;

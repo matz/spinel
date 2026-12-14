@@ -33100,6 +33100,17 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     resolved = 1;
   }
   if (!resolved && recv >= 0 &&
+      (rt == TY_TIME || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE)) {
+    int k = comp_builtin_class_named(c, rt == TY_TIME ? "Time" : "Range");
+    if (k >= 0 && call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0 && cplan_builtin_ancestor_def_ran(c, id, k, qm)) {
+      CplanPresence tpr;
+      cplan_table_presence(c, k, 0, qm, &tpr);
+      if (tpr.vis == SP_VIS_PUBLIC) resolved = yes = 1;
+      else if (foldable) { resolved = 1; yes = include_all; }
+      else return rto;
+    }
+  }
+  if (!resolved && recv >= 0 &&
       (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE)) return rto;
   if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) return rto;
   if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1) {

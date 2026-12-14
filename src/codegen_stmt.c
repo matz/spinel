@@ -13177,7 +13177,9 @@ static int emit_hash_tail_conversion(Compiler *c, int node, Buf *b) {
    void user methods alone. Builtin calls, native calls, and calls with a
    value-returning target return 0 when an unrelated class defines a void
    method of the same name. */
-int call_names_only_void_methods(Compiler *c, int node) {
+/* (unread: each method must also be void because nothing reads its value,
+   Scope.ret_unread, not only by its face) */
+static int call_names_only_void_methods_of(Compiler *c, int node, int unread) {
   const char *nm = nt_str(c->nt, node, "name");
   if (!nm || sp_streq(nm, "initialize")) return 0;
   /* An attribute or index assignment evaluates to its right-hand value when
@@ -13188,7 +13190,7 @@ int call_names_only_void_methods(Compiler *c, int node) {
   if (pl.dispatch == CP_DIRECT) {
     if (pl.vis_cell) return 0;
     const Scope *sc = &c->scopes[pl.mi];
-    return sc->def_node >= 0 && !sc->yields && method_is_void(sc);
+    return sc->def_node >= 0 && !sc->yields && method_is_void(sc) && (!unread || sc->ret_unread);
   }
   /* A boxed or dynamic-class dispatch returns an sp_RbVal; treat it as void
      when repr_as_ty is TY_UNKNOWN and each target in cplan_targets is void. */
@@ -13208,12 +13210,32 @@ int call_names_only_void_methods(Compiler *c, int node) {
   if (n <= 0) return 0;
   for (int i = 0; i < n; i++) {
     const Scope *sc = &c->scopes[tg[i]];
-    if (sc->def_node < 0 || sc->yields || !method_is_void(sc)) return 0;
+    if (sc->def_node < 0 || sc->yields || !method_is_void(sc) || (unread && !sc->ret_unread)) return 0;
   }
+  return 1;
+}
+int call_names_only_void_methods(Compiler *c, int node) { return call_names_only_void_methods_of(c, node, 0); }
+/* A tail call of methods alone that are void because nothing reads their
+   value (Scope.ret_unread, an_unread_returns) where the C still holds the
+   tail's value: a block's last call, in the answer slot of the proc it runs
+   as, which Ruby throws away. Emits it run for its effect, the slot taking
+   its nil, and answers 1; 0 for any other node. (A method void by its face
+   alone, `def proc(*) = nil`, may stand in the plan for a call the C makes
+   of the builtin; a call typed no type is emit_tail_value's.) */
+static int emit_tail_void_call(Compiler *c, int node, Buf *b) {
+  if (nt_kind(c->nt, node) != NK_CallNode || repr_of(c, node).as_ty == TY_UNKNOWN ||
+      !call_names_only_void_methods_of(c, node, 1))
+    return 0;
+  TyKind slot = g_result_var && g_result_ty != TY_UNKNOWN ? g_result_ty : g_ret_type;
+  buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
+  if (g_result_var ? g_result_poly : slot == TY_POLY) buf_puts(b, "sp_box_nil()");
+  else emit_ret_nil(c, slot, b);
+  buf_puts(b, ")");
   return 1;
 }
 void emit_tail_value(Compiler *c, int node, Buf *b) {
   if (emit_const_class_call_wrap(c, node, b, emit_tail_value)) return;
+  if (emit_tail_void_call(c, node, b)) return;
   /* A poly tail slot (a poly return, or a poly result var -- e.g. an inlined
      method's result temp) takes the value as-is: do not rewrite a poly
      `sp_box_nil()` into the scalar emit_ret_nil(g_ret_type) form below. */
@@ -23615,6 +23637,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
      method written `return i if match; ...; nil` (find_index) fell through
      this generic value path and answered 0 instead of nil for "not found"
      on a typed receiver. Mirrors the local-write carve-out above. */
+  if (emit_tail_void_call(c, id, b)) { buf_puts(b, ";\n"); return; }
   if (!want_poly && k == NK_NilNode &&
       (ty_is_int_or_float(tail_slot_ty))) {
     if (!(g_result_var ? g_result_oint : g_ret_oint))

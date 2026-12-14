@@ -1044,6 +1044,14 @@ int an_block_in_collector_arm(Compiler *c, int id) {
          nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
 }
 
+/* Does Ruby throw away every value the literal block of call id answers:
+   its call drops them (cplan_block_value_ignored: each, times, a method
+   whose yields drop them) and the block does not also run as the proc a
+   collector's Enumerator reads (an_block_in_collector_arm)? */
+int an_block_value_dropped(Compiler *c, int id) {
+  return id >= 0 && cplan_block_value_ignored(c, id) && !an_block_in_collector_arm(c, id);
+}
+
 /* The block of a call whose target hands the block on to a poly receiver, or
    to a method that keeps it. The target is yield-inlined, so the block is
    spliced into its body -- and lands on the dispatch or the keeper's call

@@ -3272,9 +3272,10 @@ int an_program_builds_methods(Compiler *c) {
   return memo;
 }
 
-/* Does code the program may run name NameError or NoMethodError at all? A
-   boxed value's #name is then a Symbol or nil for one of them, beside a
-   class's String. A method no call reaches, once reachability counts the
+/* Does code the program may run name NameError or NoMethodError at all, or
+   hold an exception it rescued (`rescue => e`, `$!`), which may be one of
+   them? A boxed value's #name is then a Symbol or nil for one of them, beside
+   a class's String. A method no call reaches, once reachability counts the
    methods a send reaches (Compiler.reach_passes: past the send desugars),
    runs none: a guard entry nothing calls holds its no-method arm's
    NoMethodError, which no run raises. The answer is asked anew where the
@@ -3288,16 +3289,40 @@ static unsigned an_reach_print(const Compiler *c) {
     if (c->scopes[s].reachable) h = (h ^ (unsigned)(s + 1)) * 16777619u;
   return h;
 }
+/* May this rescue clause catch a NameError no code names? One with no class
+   list, or one that lists StandardError, Exception or anything but a
+   constant; a clause of other classes catches a NameError only through a
+   class or module the program ties to NameError by name. */
+static int an_rescue_may_hold_name_error(Compiler *c, int rescue) {
+  int n = 0;
+  const int *ex = nt_arr(c->nt, rescue, "exceptions", &n);
+  if (n == 0) return 1;
+  for (int i = 0; i < n; i++) {
+    if (!nt_is_const_ref_kind(nt_kind(c->nt, ex[i]))) return 1;
+    const char *nm = key_name(c, ex[i]);
+    if (!nm || sp_streq(nm, "StandardError") || sp_streq(nm, "Exception")) return 1;
+    /* (a constant that is no class may hold either of those) */
+    if (!is_builtin_exception_name(nm) && const_node_class_index(c, ex[i]) < 0) return 1;
+  }
+  return 0;
+}
 int an_program_names_name_error(Compiler *c) {
   unsigned print = c->reach_passes ? an_reach_print(c) : 0;
   if (c->names_name_error && c->names_name_error_at == c->reach_passes && c->names_name_error_reach == print)
     return c->names_name_error == 2;
   int memo = 0;
   for (int id = 0; id < c->nt->count && !memo; id++) {
-    if (!nt_is_const_ref_kind(nt_kind(c->nt, id))) continue;
+    int k = nt_kind(c->nt, id);
+    /* a rescue that binds what it caught, and `$!`, hold one the runtime
+       raised (a call of a missing method) with neither class named */
+    int binds = (k == NK_RescueNode && nt_ref(c->nt, id, "reference") >= 0 && an_rescue_may_hold_name_error(c, id)) ||
+                (k == NK_GlobalVariableReadNode && nt_str(c->nt, id, "name") &&
+                 sp_streq(nt_str(c->nt, id, "name"), "$!"));
+    if (!binds && !nt_is_const_ref_kind(k)) continue;
     int si = c->reach_passes && id < c->node_cap ? c->nscope[id] : 0;
     const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
     if (sc && sc->def_node >= 0 && sc->name && !sc->reachable && !sc->is_proc_form) continue;
+    if (binds) { memo = 1; break; }
     const char *n = key_name(c, id);
     if (n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError"))) memo = 1;
   }

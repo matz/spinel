@@ -1672,11 +1672,11 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       case PIO_PATH:
         if (boxed_path) {
           char fp[48];
-          snprintf(fp, sizeof fp, "sp_File_path(_t%d)", tio2);
+          snprintf(fp, sizeof fp, "sp_IO_path(_t%d)", tio2);
           emit_boxed_text(c, TY_STRING, fp, b);
           buf_puts(b, "; })");
         }
-        else buf_printf(b, "sp_File_path(_t%d); })", tio2);
+        else buf_printf(b, "sp_IO_path(_t%d); })", tio2);
         break;
       case PIO_READLINES:
         if (argc > 0 && !io_line_args_spread(nt, argv, argc)) {

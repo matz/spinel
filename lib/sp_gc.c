@@ -401,6 +401,7 @@ static pthread_mutex_t sp_gc_mk_lock = PTHREAD_MUTEX_INITIALIZER;
 static sp_gc_mk_chunk *sp_gc_mk_work = NULL, *sp_gc_mk_free = NULL;
 static int sp_gc_mk_nwork = 0;    /* chunks on the work list (read without the lock to avoid taking it for nothing) */
 static int sp_gc_mk_busy = 0;     /* markers holding work */
+static int sp_gc_mk_idle = 0;     /* markers currently waiting in the idle loop */
 static void sp_gc_mark_spill_n(int out) {
   int i = 0, added = 0;
   int bot = sp_gc_mark_bot;
@@ -438,11 +439,13 @@ static void sp_gc_mark_spill(void) {
   }
 }
 static int sp_gc_mk_markers = 1;   /* seats the scheduler hands out, plus the collector */
-void sp_gc_mark_par_markers(int n) { sp_gc_mk_markers = n; }
-/* Before the helpers are woken: spill excess roots out as chunks while keeping
-   one local share on the collector's stack so the collector starts scanning
-   immediately without taking sp_gc_mk_lock to reclaim its own first chunk. */
+void sp_gc_mark_par_markers(int n) { sp_gc_mk_markers = n > 0 ? n : 1; }
+/* Before the helpers are woken: mark the collector busy while it still holds
+   its local share so an early helper cannot see busy==0 and exit, and spill
+   excess roots out as chunks so helpers find work immediately. */
 void sp_gc_mark_par_begin(void) {
+  SP_ATOMIC_STORE(&sp_gc_mk_busy, 1, __ATOMIC_RELEASE);
+  SP_ATOMIC_STORE(&sp_gc_mk_idle, 0, __ATOMIC_RELAXED);
   int n = sp_gc_mark_top - sp_gc_mark_bot;
   if (n <= 1) return;
   int keep = n / sp_gc_mk_markers;
@@ -450,8 +453,19 @@ void sp_gc_mark_par_begin(void) {
   if (keep > SP_GC_MK_CHUNK) keep = SP_GC_MK_CHUNK;
   if (n > keep) sp_gc_mark_spill_n(n - keep);
 }
+static void sp_gc_mark_stack_reserve(int need) {
+  if (sp_gc_mark_stack && sp_gc_mark_cap >= need) return;
+  int nc = sp_gc_mark_cap > 0 ? sp_gc_mark_cap : (SP_GC_MARK_STACK_MAX > 0 ? SP_GC_MARK_STACK_MAX : 1);
+  while (nc < need) nc = nc < (1 << 28) ? nc * 2 : need;
+  void **ns = (void **)realloc(sp_gc_mark_stack, sizeof(void *) * (size_t)nc);
+  if (!ns) sp_oom_die();
+  sp_gc_mark_stack = ns;
+  sp_gc_mark_cap = nc;
+}
 static int sp_gc_mark_take(void) {
   if (SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) == 0) return 0;
+  if (SP_UNLIKELY(sp_gc_mark_top + SP_GC_MK_CHUNK > sp_gc_mark_cap))
+    sp_gc_mark_stack_reserve(sp_gc_mark_top + SP_GC_MK_CHUNK);
   pthread_mutex_lock(&sp_gc_mk_lock);
   sp_gc_mk_chunk *c = sp_gc_mk_work;
   if (!c) { pthread_mutex_unlock(&sp_gc_mk_lock); return 0; }
@@ -468,8 +482,9 @@ static int sp_gc_mark_take(void) {
 /* One marker's drain, run by the collector and by every helper. Returns when
    the whole mark is done: no chunk to take and nobody holding work. */
 void sp_gc_mark_par_run(void) {
-  if (!sp_gc_mark_stack) { sp_gc_mark_stack = (void **)malloc(sizeof(void *) * SP_GC_MARK_STACK_MAX); if (!sp_gc_mark_stack) sp_oom_die(); sp_gc_mark_cap = SP_GC_MARK_STACK_MAX; sp_gc_mark_bot = sp_gc_mark_top = 0; }
-  SP_ATOMIC_FETCH_ADD(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
+  if (!sp_gc_mark_stack) sp_gc_mark_bot = sp_gc_mark_top = 0;
+  sp_gc_mark_stack_reserve(SP_GC_MK_CHUNK);
+  if (!sp_gc_mk_is_collector) SP_ATOMIC_FETCH_ADD(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
   for (;;) {
     while (sp_gc_mark_top > sp_gc_mark_bot) {
       /* share while there is little on the list and a lot here, or when
@@ -477,7 +492,7 @@ void sp_gc_mark_par_run(void) {
       int avail = sp_gc_mark_top - sp_gc_mark_bot;
       int nwork = SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED);
       if ((avail > 2 * SP_GC_MK_CHUNK && nwork < sp_gc_mk_markers) ||
-          (avail >= 4 && nwork == 0 && SP_ATOMIC_LOAD(&sp_gc_mk_busy, __ATOMIC_RELAXED) < sp_gc_mk_markers)) {
+          (avail >= 4 && nwork == 0 && SP_ATOMIC_LOAD(&sp_gc_mk_idle, __ATOMIC_RELAXED) > 0)) {
         int out = avail / 2;
         int cap = sp_gc_mk_markers * SP_GC_MK_CHUNK;
         if (out > cap) out = cap;
@@ -495,12 +510,19 @@ void sp_gc_mark_par_run(void) {
     sp_gc_mark_bot = sp_gc_mark_top = 0;
     if (sp_gc_mark_take()) continue;
     SP_ATOMIC_FETCH_SUB(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
+    SP_ATOMIC_FETCH_ADD(&sp_gc_mk_idle, 1, __ATOMIC_RELAXED);
     double i0 = (sp_gc_ph_on && sp_gc_mk_is_collector) ? sp_gc_stat_now() : 0;
     for (;;) {
       if (SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_ACQUIRE) > 0) break;
-      if (SP_ATOMIC_LOAD(&sp_gc_mk_busy, __ATOMIC_ACQUIRE) == 0) { if (i0) sp_gc_ph_mk_idle += sp_gc_stat_now() - i0; sp_gc_mkl_fold(); return; }
+      if (SP_ATOMIC_LOAD(&sp_gc_mk_busy, __ATOMIC_ACQUIRE) == 0) {
+        SP_ATOMIC_FETCH_SUB(&sp_gc_mk_idle, 1, __ATOMIC_RELAXED);
+        if (i0) sp_gc_ph_mk_idle += sp_gc_stat_now() - i0;
+        sp_gc_mkl_fold();
+        return;
+      }
       SP_GC_CPU_RELAX();
     }
+    SP_ATOMIC_FETCH_SUB(&sp_gc_mk_idle, 1, __ATOMIC_RELAXED);
     if (i0) sp_gc_ph_mk_idle += sp_gc_stat_now() - i0;
     SP_ATOMIC_FETCH_ADD(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
   }

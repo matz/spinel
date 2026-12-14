@@ -19023,6 +19023,12 @@ static int lr_cref_step(const Compiler *c, int g, int hc, int *switched) {
 /* What constant `name` read in node's lexical scopes resolves to at p, as
    CRuby resolves it there: each lexical scope's own constants, innermost
    first, then the ancestors of the innermost (Object's last) */
+/* Does history h hold a write made in region `region` (a file's own)? */
+static int lr_hist_in_region(Compiler *c, const LrHist *h, int region) {
+  for (int i = 0; h && i < h->n; i++)
+    if (!h->v[i].body && !h->v[i].unplaced && !h->v[i].absent && elab_point_of(c, h->v[i].node).region == region) return 1;
+  return 0;
+}
 static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, const LrDef **out, int key) {
   LoadRecord *r = elab_fresh(c);
   int e = node >= 0 && node < r->n ? r->at[node] : -1, late = p.region < 0, first = LR_MAIN;
@@ -19045,6 +19051,11 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
     if (ci < 0) return ELAB_UNKNOWN;
     if (first == LR_MAIN && !singleton) first = ci;
     int o = lr_owner_last(c, key, lr_const_owner(ci), name, p, late, out);
+    /* a read in a method body of a file that no load before it places (a
+       file a method requires) stands in the file's own region: a write of
+       the name this scope has in that region may run before the method
+       does, so the lookup does not go on to an outer scope's */
+    if (o == ELAB_NO && late && r->st[e].region > 0 && lr_hist_in_region(c, lr_hist(r, key, lr_const_owner(ci), name, 0), r->st[e].region)) o = ELAB_UNKNOWN;
     if (o != ELAB_NO) return o;
   }
   /* then the innermost scope's ancestors, and Object's for a module too:

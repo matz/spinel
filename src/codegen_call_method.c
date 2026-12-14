@@ -2912,10 +2912,6 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (call_args_need_spread(nt, argv, argc)) {
         char kwp[24];
         int ta = emit_spread_args_kw(c, argv, argc, kwp, sizeof kwp);
-        /* (a method a define_method in a method body made of a Proc value
-           takes its keywords in its rest, dmp_runtime_proc: a trailing
-           Hash there is the Proc's keywords, as the runtime path takes them) */
-        if (nt_int(nt, id, "dmp_kw_open", 0)) snprintf(kwp, sizeof kwp, "0");
         buf_puts(b, blk_tmp[0] ? "((void)sp_proc_call_spread_blk(" : "((void)sp_proc_call_spread(");
         if (proc_nil_raises) buf_puts(b, "sp_proc_recv(");
         emit_expr(c, recv, b);

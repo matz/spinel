@@ -23940,7 +23940,7 @@ static int dmp_def_param(NodeTable *nt, int def, int v) {
    locals, as any such definer's is):
 
      __spinel_dmp_T = <proc>
-     define_method(:m) { |*a, &b| __ie_bind(__spinel_dmp_T, self).call(*a, &b) }
+     define_method(:m) { |*a, **k, &b| __ie_bind(__spinel_dmp_T, self).call(*a, **k, &b) }
 
    A name a local gives (an `each` over literal names, which the walk
    unrolls, collect_dm_each_unroll) keys the global, a Hash, by the name:
@@ -23990,10 +23990,9 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
              "proc { |*__dmp_a, **__dmp_k, &__dmp_b| __ie_bind(%s[__dmp_n], self).call(*__dmp_a, **__dmp_k, &__dmp_b) }\n",
              g, g, g);
   else if (in_def)
-    /* (a block that takes keywords is no method body's, define_method_keywords: they ride the rest) */
     snprintf(text, sizeof text,
              "%s = nil\n"
-             "proc { |*__dmp_a, &__dmp_b| __ie_bind(%s, self).call(*__dmp_a, &__dmp_b) }\n", g, g);
+             "proc { |*__dmp_a, **__dmp_k, &__dmp_b| __ie_bind(%s, self).call(*__dmp_a, **__dmp_k, &__dmp_b) }\n", g, g);
   else
     snprintf(text, sizeof text,
              "%s = nil\n"
@@ -24035,7 +24034,6 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
     int ib = pbn == 1 ? nt_ref(nt, pbs[0], "receiver") : -1;
     int ian = 0; const int *iav = ib >= 0 ? nt_call_args(nt, ib, &ian) : NULL;
     if (ian != 2 || nt_kind(nt, iav[0]) != NK_LocalVariableReadNode || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
-    nt_node_set_int(nt, pbs[0], "dmp_kw_open", 1);
   }
   comp_grow_node_arrays(c);
   for (int k = 0; k < npre; k++) nt_node_set_int(nt, pre[k], "dmp_write", 1);

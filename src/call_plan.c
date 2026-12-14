@@ -24394,13 +24394,14 @@ static int ver_refuse_builtin_finds(Compiler *c, const VerNamed *w, int last) {
   if (vis < 0) return -1;
   return vis == SP_VIS_PUBLIC ? VER_FINDS_PUBLIC : vis == SP_VIS_PROTECTED ? VER_FINDS_PROTECTED : VER_FINDS_PRIVATE;
 }
-/* Does define_method call `dm` take keyword parameters, which its scope
-   does not bind (the call sites bind keywords from a DefNode's)? */
+/* Does define_method call `dm` take named keyword parameters, which its
+   scope does not bind (the call sites bind keywords from a DefNode's)? A
+   `**k` alone it binds, the keywords the call passes as one Hash */
 static int ver_dm_keywords(const NodeTable *nt, int dm) {
   int b = nt_kind(nt, dm) == NK_CallNode ? nt_ref(nt, dm, "block") : -1, bp = b >= 0 ? nt_ref(nt, b, "parameters") : -1, n = 0;
   int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
   if (pn >= 0) nt_arr(nt, pn, "keywords", &n);
-  return pn >= 0 && (n || nt_ref(nt, pn, "keyword_rest") >= 0);
+  return pn >= 0 && n;
 }
 /* Does node n stand in a class, module or singleton class body with a
    rescue clause, whose statements no code runs (outside a method body)? */

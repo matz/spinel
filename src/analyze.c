@@ -54356,20 +54356,21 @@ static void an_phase_reconcile_check(Compiler *c) {
 
   /* A global the program only ever mentions holding nil -- `$log = nil` and
      nothing else, which settles at TY_NIL (gvar_nil_write_type), or a read of
-     one never assigned at all, which settles at no type -- has no slot type,
+     one never assigned at all, which settles at no type, or one assigned
+     only a value that never comes (`$g = raise("x")`) -- has no slot type,
      so the reference does not compile. Ruby's answer for both is nil, which
      the boxed form holds. Done after the fixpoint so a global that any write
      gives a real type keeps it. */
   { int promoted = 0;
     for (int i = 0; i < c->ngvars; i++)
-      if (c->gvars[i].type == TY_UNKNOWN || c->gvars[i].type == TY_NIL) { lv_set_type(&c->gvars[i], TY_POLY); promoted = 1; }
+      if (c->gvars[i].type == TY_UNKNOWN || c->gvars[i].type == TY_NIL || c->gvars[i].type == TY_VOID) { lv_set_type(&c->gvars[i], TY_POLY); promoted = 1; }
     /* Stamp the reads too: a node's type is cached from the round that typed
        it, and every round so far saw this global as having no type, or nil. */
     if (promoted) {
       NodeTable *ntg = (NodeTable *)c->nt;
       for (int id = 0; id < ntg->count && id < c->node_cap; id++) {
         if (nt_kind(ntg, id) != NK_GlobalVariableReadNode) continue;
-        if (comp_ntype(c, id) != TY_UNKNOWN && comp_ntype(c, id) != TY_NIL) continue;
+        if (comp_ntype(c, id) != TY_UNKNOWN && comp_ntype(c, id) != TY_NIL && comp_ntype(c, id) != TY_VOID) continue;
         const char *nm = nt_str(ntg, id, "name");
         const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
         LocalVar *g = rn ? comp_gvar(c, rn) : NULL;

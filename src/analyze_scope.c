@@ -924,11 +924,14 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
   if (rnp < 1) return 0;
   const char *bv = nt_str(nt, reqs[0], "name");
   if (!bv) return 0;
-  /* block body must be a single define_method call */
+  /* block body must be a single define_method call (after the writes that
+     keep a Proc value it runs, dmp_runtime_proc, which the loop runs) */
   int body = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1) return 0;
-  int dc = bb[0];
+  int b0 = 0;
+  while (b0 < bn - 1 && nt_int(nt, bb[b0], "dmp_write", 0)) b0++;
+  if (bn - b0 != 1) return 0;
+  int dc = bb[b0];
   if (nt_kind(nt, dc) != NK_CallNode) return 0;
   const char *dcn = nt_str(nt, dc, "name");
   if (!dcn || !sp_streq(dcn, "define_method") || nt_ref(nt, dc, "receiver") >= 0) return 0;

@@ -2371,6 +2371,7 @@ typedef struct {
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;
+    int ie_bind_lambda;   /* a define_method of a Proc value runs it as a lambda (__ie_bind) */
     int yvt_unify_all;
     int yvt_poly_join;   /* yield_value_type: a site on a boxed receiver joins its unknown block, as poly */
     int yvt_mi[32];

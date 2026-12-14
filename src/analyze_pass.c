@@ -22364,6 +22364,10 @@ int type_block_rest_params(Compiler *c) {
     Scope *bs = comp_scope_of(c, id);
     if (!bs) continue;
     LocalVar *lv = scope_local_intern(bs, rn);
+    /* (the block of a define_method whose scope is the method's: its rest
+       is the method's parameter, which the calls' bindings type) */
+    if (lv->is_param && bs->def_node >= 0 && nt_kind(nt, bs->def_node) == NK_CallNode &&
+        nt_ref(nt, bs->def_node, "block") == id && ty_is_array(lv->type)) continue;
     lv->is_block_param = 1;
     if (lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); changed = 1; }
   }
@@ -31213,6 +31217,20 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
       cplan_cbody_direct(c, id)) {
     cr_add_targets(c, id, 0, out, n, cap);
     names[0] = NULL;
+  }
+  /* A call on the self a runtime-bound proc runs with may reach any
+     class's method; one written variable-like binds an entry's twin
+     (ver_vcall_twins), which no mark by name reaches */
+  if (k0 == NK_CallNode && nm) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && nt_int(nt, r, "ie_rself", 0))
+      for (int k = 0; k < c->nclasses; k++) {
+        int mi = c->classes[k].instantiated ? call_target(c, id, k, nm, 0, NULL) : -1;
+        if (mi < 0 || c->scopes[mi].entry != ENTRY_DISPATCH) continue;
+        char mark[24];
+        snprintf(mark, sizeof mark, "\x01%d", mi);
+        cr_add_name(out, n, cap, mark);
+      }
   }
   char argc_name[300];
   if (g_cr_typed && k0 == NK_CallNode && names[0] && (names[0] == nm || names[0] == inst_name) && !nt_int(nt, id, "dyn_arm", 0)) {

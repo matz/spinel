@@ -23880,6 +23880,181 @@ int method_body_next_to_return(NodeTable *nt, int id) {
   return owned_next_walk(nt, id, 0, 1);
 }
 
+/* May value `v` (statement i's argument in body) be no Proc: a Method or
+   UnboundMethod a maker answers, a Symbol, nil, or a body local one of
+   whose writes is such? */
+static int dmp_value_may_be_method(NodeTable *nt, int body, int i, int v) {
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_NilNode || k == NK_SymbolNode) return 1;
+  if (k == NK_CallNode) {
+    const char *sn = nt_str(nt, v, "name");
+    return sn && (sp_streq(sn, "method") || sp_streq(sn, "instance_method") || sp_streq(sn, "public_method") ||
+                  sp_streq(sn, "public_instance_method") || sp_streq(sn, "singleton_method") ||
+                  sp_streq(sn, "to_proc") || sp_streq(sn, "unbind") || sp_streq(sn, "bind"));
+  }
+  if (k != NK_LocalVariableReadNode) return 0;
+  if (nt_int(nt, v, "depth", 0) != 0) return 1;
+  const char *ln = nt_str(nt, v, "name");
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  int seen = 0;
+  for (int j = 0; j < i && j < bn && ln; j++) {
+    int w = bv[j];
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, w, "name"), ln)) continue;
+    int wv = nt_ref(nt, w, "value");
+    if (wv < 0 || nt_kind(nt, wv) == NK_LocalVariableReadNode || dmp_value_may_be_method(nt, body, j, wv)) return 1;
+    seen++;
+  }
+  /* (a local written elsewhere than as a statement of the body: a parameter, a block's, a branch's) */
+  return !seen || dmp_local_writes(nt, body, 0, ln) != seen;
+}
+
+/* Is v a read of a parameter of method def (its block's included)? */
+static int dmp_def_param(NodeTable *nt, int def, int v) {
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode || nt_int(nt, v, "depth", 0) != 0) return 0;
+  const char *ln = nt_str(nt, v, "name");
+  int ps = nt_ref(nt, def, "parameters");
+  if (!ln || ps < 0) return 0;
+  static const char *const lists[] = { "requireds", "optionals", "keywords", "posts" };
+  for (int l = 0; l < 4; l++) {
+    int n = 0; const int *pv = nt_arr(nt, ps, lists[l], &n);
+    for (int k = 0; k < n; k++) if (nt_str(nt, pv[k], "name") && sp_streq(nt_str(nt, pv[k], "name"), ln)) return 1;
+  }
+  int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
+  return (r >= 0 && nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), ln)) ||
+         (kr >= 0 && nt_str(nt, kr, "name") && sp_streq(nt_str(nt, kr, "name"), ln)) ||
+         (b >= 0 && nt_str(nt, b, "name") && sp_streq(nt_str(nt, b, "name"), ln));
+}
+
+/* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
+   define_singleton_method's) in a class or module body, where <proc> is a
+   value only the run holds (a call's result, a constant, an ivar): the
+   value is kept in a global of the call's own, and the method's body runs
+   it with the method's receiver as its self and the method's arguments and
+   block as its own, as CRuby's method does:
+
+     $__spinel_dmp_T = <proc>
+     define_method(:m) { |*a, **k, &b| __ie_bind($__spinel_dmp_T, self).call(*a, **k, &b) }
+
+   In a method body the value is a local of the method's, which the block
+   captures, so each run defines its own (a block that reads the method's
+   locals, as any such definer's is):
+
+     __spinel_dmp_T = <proc>
+     define_method(:m) { |*a, &b| __ie_bind(__spinel_dmp_T, self).call(*a, &b) }
+
+   A name a local gives (an `each` over literal names, which the walk
+   unrolls, collect_dm_each_unroll) keys the global, a Hash, by the name:
+
+     ($__spinel_dmp_T ||= {})[n] = <proc>
+     define_method(n) { |*a, **k, &b| __ie_bind($__spinel_dmp_T[n], self).call(*a, **k, &b) }
+
+   __ie_bind binds the self the Proc's body reads at run time (the literals
+   such a body may come from read their self at run time, ie_untraced_site)
+   and runs it as a lambda (sp_ie_bind_lambda). A Method or UnboundMethod
+   maker's value is left to the routes that take it. Only a statement of
+   the body (bare or under a visibility word); 0 when nothing was done. */
+static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int id, const char *cn, int src, int blk) {
+  (void)cn;
+  int body = lc->body;
+  /* (in a method body the value is a local of the method's, which the
+     block captures: each run of the method defines its own) */
+  int in_def = lc->owner >= 0 && nt_kind(nt, lc->owner) == NK_DefNode;
+  /* (not a method of a class a block builds, `Class.new { def self.step(&b) = define_method(:m, &b) }`:
+     its runs define on classes the record does not hold, which a block that
+     reads the method's locals is refused for; the call is left to register
+     nothing, as it did) */
+  if (in_def) {
+    const int *par = comp_parent_map(c);
+    for (int q = par[lc->owner]; q >= 0; q = par[q]) {
+      if (nt_kind(nt, q) == NK_BlockNode) return 0;
+      /* (the class desugar_class_new_blocks made of the block) */
+      int cp = nt_kind(nt, q) == NK_ClassNode ? nt_ref(nt, q, "constant_path") : -1;
+      const char *qn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (qn && !strncmp(qn, "SpinelAnonClass", 15)) return 0;
+    }
+  }
+  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  if (bv[i] != id && dm_stmt_call(nt, bv[i]) != id) return 0;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an < 1) return 0;
+  NodeKind nk = nt_kind(nt, av[0]);
+  int keyed = nk == NK_LocalVariableReadNode && !in_def;
+  if (nk != NK_SymbolNode && nk != NK_StringNode && !keyed && !(in_def && nk == NK_LocalVariableReadNode)) return 0;
+  if (!(in_def && dmp_def_param(nt, lc->owner, src)) && dmp_value_may_be_method(nt, body, i, src)) return 0;
+  char g[96];
+  snprintf(g, sizeof g, in_def ? "__spinel_dmp_%s" : "$__spinel_dmp_%s", comp_node_tag(c, id));
+  char text[700];
+  if (keyed)
+    snprintf(text, sizeof text,
+             "%s ||= {}\n%s[__dmp_n] = nil\n"
+             "proc { |*__dmp_a, **__dmp_k, &__dmp_b| __ie_bind(%s[__dmp_n], self).call(*__dmp_a, **__dmp_k, &__dmp_b) }\n",
+             g, g, g);
+  else if (in_def)
+    /* (a block that takes keywords is no method body's, define_method_keywords: they ride the rest) */
+    snprintf(text, sizeof text,
+             "%s = nil\n"
+             "proc { |*__dmp_a, &__dmp_b| __ie_bind(%s, self).call(*__dmp_a, &__dmp_b) }\n", g, g);
+  else
+    snprintf(text, sizeof text,
+             "%s = nil\n"
+             "proc { |*__dmp_a, **__dmp_k, &__dmp_b| __ie_bind(%s, self).call(*__dmp_a, **__dmp_k, &__dmp_b) }\n", g, g);
+  SnipFrame sf = { NULL, 0, 1, NULL, nt_int(nt, id, "node_line", 1), (int)nt_int(nt, id, "node_file", -1) };
+  NodeTable *tmp = sp_parse_snippet_in(text, &sf);
+  if (!tmp) return 0;
+  int st = nt_ref(tmp, tmp->root_id, "statements");
+  int ns = 0; const int *ss = st >= 0 ? nt_arr(tmp, st, "body", &ns) : NULL;
+  if (ns != 2 + keyed) { nt_free(tmp); return 0; }
+  int pre[2] = { -1, -1 }, npre = 1 + keyed;
+  for (int k = 0; k < npre; k++) pre[k] = comp_import_subtree(c, tmp, ss[k]);
+  int pc = comp_import_subtree(c, tmp, ss[npre]);
+  nt_free(tmp);
+  if (pre[0] < 0 || (keyed && pre[1] < 0) || pc < 0) return 0;
+  int pblk = nt_ref(nt, pc, "block");
+  if (pblk < 0) return 0;
+  /* the stored value, and the key the name gives where it is keyed */
+  int w = pre[npre - 1];
+  if (keyed) {
+    int wn = 0; const int *wv = nt_call_args(nt, w, &wn);
+    if (wn != 2) return 0;
+    int wa[2] = { nt_clone_subtree(nt, av[0]), src };
+    nt_node_set_arr(nt, nt_ref(nt, w, "arguments"), "arguments", wa, 2);
+    (void)wv;
+    int pb = nt_ref(nt, pblk, "body");
+    int pbn = 0; const int *pbs = pb >= 0 ? nt_arr(nt, pb, "body", &pbn) : NULL;
+    int ib = pbn == 1 ? nt_ref(nt, pbs[0], "receiver") : -1;
+    int ian = 0; const int *iav = ib >= 0 ? nt_call_args(nt, ib, &ian) : NULL;
+    if (ian != 2 || nt_kind(nt, iav[0]) != NK_CallNode) return 0;
+    int key = nt_clone_subtree(nt, av[0]);
+    nt_node_set_arr(nt, nt_ref(nt, iav[0], "arguments"), "arguments", &key, 1);
+  }
+  else nt_node_set_ref(nt, w, "value", src);
+  if (in_def) {
+    /* (the local's read in the block is one scope out) */
+    int pb = nt_ref(nt, pblk, "body");
+    int pbn = 0; const int *pbs = pb >= 0 ? nt_arr(nt, pb, "body", &pbn) : NULL;
+    int ib = pbn == 1 ? nt_ref(nt, pbs[0], "receiver") : -1;
+    int ian = 0; const int *iav = ib >= 0 ? nt_call_args(nt, ib, &ian) : NULL;
+    if (ian != 2 || nt_kind(nt, iav[0]) != NK_LocalVariableReadNode || nt_kind(nt, w) != NK_LocalVariableWriteNode) return 0;
+    nt_node_set_int(nt, pbs[0], "dmp_kw_open", 1);
+  }
+  comp_grow_node_arrays(c);
+  for (int k = 0; k < npre; k++) nt_node_set_int(nt, pre[k], "dmp_write", 1);
+  c->an.ie_bind_lambda = 1;
+  int args = nt_ref(nt, id, "arguments");
+  nt_node_set_arr(nt, args, "arguments", av, 1);
+  if (blk >= 0) nt_node_reset(nt, blk, "NilNode");
+  nt_node_set_ref(nt, id, "block", pblk);
+  nt_node_reset(nt, pc, "NilNode");
+  bv = nt_arr(nt, body, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + npre));
+  memcpy(nb, bv, sizeof(int) * (size_t)i);
+  for (int k = 0; k < npre; k++) nb[i + k] = pre[k];
+  memcpy(nb + i + npre, bv + i, sizeof(int) * (size_t)(bn - i));
+  nt_node_set_arr(nt, body, "body", nb, bn + npre);
+  free(nb);
+  return 1;
+}
+
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` in a class,
    module or `class << self` body, where <proc> is a Proc literal or a body
    local assigned one once, earlier in the body -> `define_method(:m) { }`
@@ -23887,6 +24062,63 @@ int method_body_next_to_return(NodeTable *nt, int id) {
    a copy. */
 int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* `[...].each { |n| define_method(n, <proc>) }`: the block's one
+     statement, as a body's (the walk unrolls the loop over its literal
+     names, collect_dm_each_unroll) */
+  if (nt_kind(nt, stmt) == NK_CallNode && nt_str(nt, stmt, "name") && sp_streq(nt_str(nt, stmt, "name"), "each") &&
+      nt_ref(nt, stmt, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, stmt, "receiver")) == NK_ArrayNode &&
+      nt_ref(nt, stmt, "block") >= 0 && nt_kind(nt, nt_ref(nt, stmt, "block")) == NK_BlockNode) {
+    int eb = nt_ref(nt, nt_ref(nt, stmt, "block"), "body");
+    int en = 0; const int *es = eb >= 0 && nt_kind(nt, eb) == NK_StatementsNode ? nt_arr(nt, eb, "body", &en) : NULL;
+    if (en != 1) return 0;
+    LowerCtx in = *lc;
+    in.body = eb;
+    return desugar_define_method_proc_arg_at(c, &in, es[0]);
+  }
+  /* the statements of a branch of the body (`if c; define_method(:m, pr); end`) */
+  { NodeKind sk = nt_kind(nt, stmt);
+    if (sk == NK_IfNode || sk == NK_UnlessNode || sk == NK_ElseNode || sk == NK_BeginNode) {
+      int any = 0;
+      for (int part = 0; part < 2; part++) {
+        int sb = part == 0 ? nt_ref(nt, stmt, "statements")
+                           : nt_ref(nt, stmt, sk == NK_IfNode ? "subsequent" : "else_clause");
+        if (sb < 0) continue;
+        if (part == 1) { any |= desugar_define_method_proc_arg_at(c, lc, sb); continue; }
+        if (nt_kind(nt, sb) != NK_StatementsNode) continue;
+        LowerCtx in = *lc;
+        in.body = sb;
+        int n = 0;
+        nt_arr(nt, sb, "body", &n);
+        for (int k = 0; k < n; k++) {
+          const int *ds = nt_arr(nt, sb, "body", &n);
+          int n0 = n;
+          if (desugar_define_method_proc_arg_at(c, &in, ds[k])) { any = 1; nt_arr(nt, sb, "body", &n); k += n - n0; }
+        }
+      }
+      return any;
+    }
+  }
+  /* a method of the body whose statements define a method of a Proc value
+     (`def self.mk(&b) = define_method(:m, &b)`): each such statement, or
+     one of a branch's, the method the owner (dmp_runtime_proc) */
+  if (nt_kind(nt, stmt) == NK_DefNode && lc->owner != stmt) {
+    int db = nt_ref(nt, stmt, "body");
+    if (db < 0 || nt_kind(nt, db) != NK_StatementsNode) return 0;
+    LowerCtx in = *lc;
+    in.owner = stmt; in.body = db;
+    int any = 0, n = 0;
+    nt_arr(nt, db, "body", &n);
+    for (int k = 0; k < n; k++) {
+      const int *ds = nt_arr(nt, db, "body", &n);
+      int s0 = ds[k], n0 = n;
+      int dc = dm_stmt_call(nt, s0);
+      NodeKind sk0 = nt_kind(nt, s0);
+      int branch = sk0 == NK_IfNode || sk0 == NK_UnlessNode || sk0 == NK_BeginNode;
+      if (!branch && (dc < 0 || !nt_str(nt, dc, "name") || !is_define_method_name(nt_str(nt, dc, "name")))) continue;
+      if (desugar_define_method_proc_arg_at(c, &in, s0)) { any = 1; nt_arr(nt, db, "body", &n); k += n - n0; }
+    }
+    return any;
+  }
   int body = lc->body;
   int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
   int i = lower_stmt_at(nt, lc, stmt);
@@ -23904,7 +24136,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   else if (an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode)
     src = nt_ref(nt, blk, "expression");
   if (src < 0) return 0;
-  if (bv[i] == id) {
+  int in_def = nt_kind(nt, lc->owner) == NK_DefNode;
+  if (bv[i] == id && !in_def) {
     int copy = dmo_copy_module_def(nt, id, cn, src, blk), bound = 0;
     if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
@@ -23926,7 +24159,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       return 1;
     }
   }
-  if (dmp_instance_method_alias(nt, id, cn, src, blk)) {
+  if (!in_def && dmp_instance_method_alias(nt, id, cn, src, blk)) {
     if (bv[i] == id) return 1;
     /* `private define_method(:m, ...)` -> `alias_method(:m, :x); private :m` */
     int vis = bv[i];
@@ -23960,7 +24193,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
       break;
     }
   }
-  if (lit < 0) return 0;
+  if (lit < 0) return dmp_runtime_proc(c, nt, lc, i, id, cn, src, blk);
   /* a Symbol's proc's method takes its receiver as the first argument
      (method_is_sym_proc) */
   if (nt_int(nt, from, "stp_arity", 0)) nt_node_set_int(nt, id, "sym_proc_method", 1);

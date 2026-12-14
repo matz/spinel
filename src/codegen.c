@@ -12683,6 +12683,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
      return, which ends the script rather than just leaving the proc (#3663) */
   g_proc_toplevel_return = (!is_lambda && !is_block_node && !ret_proc &&
                             comp_scope_of(c, create) == &c->scopes[0]);
+  /* a define_method of a Proc value runs a non-lambda literal as a lambda
+     (sp_ie_bind_lambda): the body asks, as it enters, whether this run is one */
+  g_proc_as_lambda = !is_lambda && c->an.ie_bind_lambda;
   /* the body's inlines push their renames from slot 0, over the enclosing
      method's live entries: park them, not just the count (#3943) */
   RenPark ren_sv = ren_park(0);
@@ -12746,6 +12749,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   if (ncap == 0 && !cap_self && !self_boxed && !ie_fb && !cap_cls && !ret_proc) buf_puts(pb, "    (void)_cap;\n");
   buf_puts(pb, "    (void)args;\n");
   buf_puts(pb, "    (void)argc;\n");
+  if (g_proc_as_lambda) buf_printf(pb, "    sp_bool _sp_as_lambda = sp_ie_lambda_take((void *)_proc_%s); (void)_sp_as_lambda;\n", pid);
   /* `&b`: the block the call that entered this body was given, on the
      _sp_proc_blk side-channel; nil (NULL) when none was (#2648). Read
      before anything below can enter another proc -- a default, a keyword's
@@ -12827,6 +12831,12 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     int lreq = arity + nposts + num_extra;
     emit_lambda_arity_check(c, create, lreq, proc_has_rest(c, create) ? -1 : lreq + nopts, pb);
   }
+  else if (g_proc_as_lambda) {
+    int lreq = arity + nposts + num_extra;
+    buf_puts(pb, "    if (_sp_as_lambda) {\n");
+    emit_lambda_arity_check(c, create, lreq, proc_has_rest(c, create) ? -1 : lreq + nopts, pb);
+    buf_puts(pb, "    }\n");
+  }
   /* A non-lambda proc uses the same auto-splat rule as a yield's block.
      Destructure its single Array argument into both the scalar slots
      and the boxed channel before binding the parameters. */
@@ -12844,8 +12854,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
       if (bpn >= 0 && (!ks || !vs)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
       int nk = ks ? cplan_boxed_to_ary_classes(c, bpn, NTI_YIELDED, ks, vs, c->nclasses + 1) : 0;
       if (nk > 0) {
-        char guard[64];
-        snprintf(guard, sizeof guard, "argc == 1%s%s && ", has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "");
+        char guard[96];
+        snprintf(guard, sizeof guard, "argc == 1%s%s%s && ", has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "",
+                 g_proc_as_lambda ? " && !_sp_as_lambda" : "");
         emit_boxed_to_ary_arms(c, ks, vs, nk, guard, "_sp_proc_poly_args[0]", 0, pb, 2);
       }
       free(ks);
@@ -12854,8 +12865,9 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
        to a GC buffer and its boxed elements past the channel to the call's
        wide store, as sp_proc_call_spread_wide publishes a wide call */
     buf_puts(pb, "    sp_int _sp_as_buf[16]; sp_int *_sp_as_wide = NULL; SP_GC_ROOT(_sp_as_wide);\n");
-    buf_printf(pb, "    if (argc == 1%s%s && _sp_proc_poly_args[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(_sp_proc_poly_args[0].cls_id)) {\n",
-               has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "");
+    buf_printf(pb, "    if (argc == 1%s%s%s && _sp_proc_poly_args[0].tag == SP_TAG_OBJ && sp_poly_is_array_kind(_sp_proc_poly_args[0].cls_id)) {\n",
+               has_kwp ? " && !_sp_haskw" : "", as_gate ? " && _sp_kwpos != 3" : "",
+               g_proc_as_lambda ? " && !_sp_as_lambda" : "");
     buf_puts(pb, "      sp_RbVal _sp_as_a = _sp_proc_poly_args[0];\n");
     buf_puts(pb, "      SP_GC_ROOT_RBVAL(_sp_as_a);\n");
     buf_puts(pb, "      sp_int _sp_as_n = sp_poly_length(_sp_as_a); sp_int *_sp_as_s = _sp_as_buf;\n");

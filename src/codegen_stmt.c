@@ -13722,6 +13722,26 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
      call sits in. */
   int in_inline = g_method_pr_label != NULL;
 
+  /* A body a define_method may run as a lambda: there `return` leaves the
+     body alone, as a lambda's does */
+  if (g_proc_as_lambda && !in_inline && (g_proc_toplevel_return || g_proc_return_home)) {
+    int sv_top = g_proc_toplevel_return;
+    const char *sv_home = g_proc_return_home;
+    emit_indent(b, indent);
+    buf_puts(b, "if (_sp_as_lambda) {\n");
+    g_proc_toplevel_return = 0; g_proc_return_home = NULL;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_toplevel_return = sv_top; g_proc_return_home = sv_home;
+    emit_indent(b, indent);
+    buf_puts(b, "}\n");
+    emit_indent(b, indent);
+    buf_puts(b, "else\n");
+    int sv_lam = g_proc_as_lambda; g_proc_as_lambda = 0;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_as_lambda = sv_lam;
+    return;
+  }
+
   /* A non-lambda proc written at top level: `return` is a TOP-LEVEL return,
      which ends the script (#3663). */
   if (g_proc_toplevel_return && !in_inline) {

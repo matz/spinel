@@ -8418,6 +8418,7 @@ static sp_int sp_range_first_from(sp_Range r) {
   return r.nobeg ? 0 : r.first;
 }
 sp_RbVal sp_poly_arr_range(sp_RbVal recv, sp_Range r);
+sp_RbVal sp_poly_arr_aseq(sp_RbVal recv, sp_RbVal idx);
 /* Array#replace(other): replace recv's contents with other's, returning recv.
    recv keeps the same boxed pointer (the underlying array is mutated in place),
    so a nullable-array slot typed poly stays valid. A nil/non-array recv is a

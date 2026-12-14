@@ -3905,6 +3905,17 @@ static void emit_fill_stores(Buf *b, const char *fk, const char *fsfx, int t, in
   buf_printf(b, "(_t%d, _t%d, _t%d); _t%d; })", t, ti, tv, t);
 }
 
+/* a[(1..).step(2)]: an ArithmeticSequence picks every step-th element of
+   its span (sp_poly_arr_aseq), an Array of the receiver's kind or nil; an
+   Enumerator of another kind is the TypeError there */
+static void emit_array_aseq_index(Compiler *c, int recv, int arg, TyKind rt, Buf *b) {
+  Buf vb; memset(&vb, 0, sizeof vb);
+  buf_puts(&vb, "sp_poly_index_poly("); emit_boxed(c, recv, &vb); buf_puts(&vb, ", ");
+  emit_boxed(c, arg, &vb); buf_puts(&vb, ")");
+  emit_unbox_text(c, rt, vb.p, b);
+  free(vb.p);
+}
+
 static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind res, int *out) {
   if (!(recv >= 0 && ty_is_array(rt))) return 0;
   if (emit_scalar_array_conversion(c, id, recv, rt, name, argc, b)) { *out = 1; return 1; }
@@ -4960,6 +4971,8 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
      cannot: the operand nodes, a block, the call's own type, or a kind the
      family does not share. */
   if (emit_builtin_op(c, id, recv, rt, name, b)) { *out = 1; return 1; }
+  if ((sp_streq(name, "[]") || sp_streq(name, "slice")) && argc == 1 && a0 == TY_ENUMERATOR)
+    { emit_array_aseq_index(c, recv, argv[0], rt, b); *out = 1; return 1; }
   { int r; if (emit_kind_array_call(c, id, b, nt, name, recv, argc, argv, rt, a0, k, &r)) { *out = r; return 1; } }
   { int r; if (emit_poly_array_call(c, id, b, nt, name, recv, argc, argv, rt, a0, res, &r)) { *out = r; return 1; } }
   return 0;

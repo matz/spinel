@@ -5011,6 +5011,10 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
   /* ...nor a String's or a Symbol's: the index arms below read it as 0 */
   if (idx.tag == SP_TAG_NIL && (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
     sp_raise_cls("TypeError", "no implicit conversion from nil to integer");
+  /* an ArithmeticSequence selects every step-th element of its span */
+  if (idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_ENUMERATOR && idx.v.p &&
+      ((sp_Enumerator *)idx.v.p)->is_aseq && recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))
+    return sp_poly_arr_aseq(recv, idx);
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id) && idx.tag != SP_TAG_BIGINT &&
       !(idx.tag == SP_TAG_OBJ && idx.cls_id == SP_BUILTIN_RANGE)) {
     if (idx.tag == SP_TAG_FLT) sp_float_arg_check(idx.v.f);
@@ -12639,6 +12643,45 @@ sp_RbVal sp_poly_arr_range(sp_RbVal recv, sp_Range r) {
   if (len < 0) len = 0;
   if (len > alen - first) len = alen - first;
   return sp_poly_slice(recv, first, len);
+}
+
+/* Array#[] with an ArithmeticSequence (`a[(1..).step(2)]`), as CRuby reads
+   it (rb_arithmetic_sequence_beg_len_step, rb_ary_subseq_step): a negative
+   step walks the span back from its end, and a step past 1 whose span
+   leaves the array is the RangeError where a step of 1 or -1 is nil */
+sp_RbVal sp_poly_arr_aseq(sp_RbVal recv, sp_RbVal idx) {
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(idx);
+  sp_Enumerator *e = (sp_Enumerator *)idx.v.p;
+  sp_int alen = sp_poly_arr_len(recv);
+  sp_RbVal bv = sp_aseq_begin(e), ev = sp_aseq_end(e), sv = sp_aseq_step(e);
+  SP_GC_ROOT_RBVAL(bv); SP_GC_ROOT_RBVAL(ev);
+  int excl = sp_aseq_exclude_end(e);
+  sp_int step = sv.tag == SP_TAG_NIL ? 1 : sp_poly_arg_int_chk(sv);
+  if (step < 0) {
+    if (excl && ev.tag != SP_TAG_NIL) { ev = sp_box_int(sp_poly_arg_int_chk(ev) + 1); excl = 0; }
+    sp_RbVal t = bv; bv = ev; ev = t;
+  }
+  int strict = step < -1 || step > 1;
+  sp_int beg = bv.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(bv);
+  sp_int end = ev.tag == SP_TAG_NIL ? -1 : sp_poly_arg_int_chk(ev);
+  if (ev.tag == SP_TAG_NIL) excl = 0;
+  int out = 0;
+  if (beg < 0) { beg += alen; out = beg < 0; }
+  if (end < 0) end += alen;
+  if (!excl) end++;
+  if (!out && !strict) { if (beg > alen) out = 1; else if (end > alen) end = alen; }
+  sp_int len = end - beg < 0 ? 0 : end - beg;
+  if (strict && (out || beg > alen || len > alen))
+    sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx)));
+  if (out) return sp_box_nil();
+  if (alen < beg + len) len = alen - beg;
+  if (len == 0) return sp_poly_slice(recv, beg, 0);
+  if (step == 0) sp_raise_cls("ArgumentError", "slice step cannot be zero");
+  sp_int ustep = step < 0 ? -step : step, n = (len + ustep - 1) / ustep;
+  sp_RbVal r = sp_poly_slice(recv, beg, n); SP_GC_ROOT_RBVAL(r);
+  sp_int j = beg + (step > 0 ? 0 : len - 1);
+  for (sp_int i = 0; i < n; i++, j += step) sp_poly_arr_set(r, i, sp_poly_arr_get(recv, j));
+  return r;
 }
 
 void sp_eqlset_grow(sp_EqlSet *s) {

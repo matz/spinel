@@ -166,6 +166,10 @@ static const char *kconv_blk_arg(const Compiler *c, int mi) {
   const Scope *s = &c->scopes[mi];
   return s->blk_param && s->blk_param[0] && !s->yields ? ", NULL" : "";
 }
+/* Is conversion method mi a def under a run-time condition (cond_conv_read), which the run-time hook asks the flag of? */
+static int kconv_cond_made(const Compiler *c, int mi) {
+  return c->scopes[mi].def_node >= 0 && nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) >= 0;
+}
 static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, const char *m2, int want_array, Buf *b) {
   int host = ic_operand_host(c, arg);
   MethodLookup ml;
@@ -174,7 +178,7 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
   /* a method with a parameter is called by the runtime's hook, which fills its
      defaults or raises; the shortcut would call it with none */
-  if (c->scopes[mi].nparams != 0) return 0;
+  if (c->scopes[mi].nparams != 0 || kconv_cond_made(c, mi)) return 0;
   TyKind rt = (TyKind)c->scopes[mi].ret;
   /* Kernel#Array takes the method's answer only when it is typed an Array: any
      other goes through sp_kernel_array, which raises for an answer that is none */
@@ -645,7 +649,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          for an answer that is no Array and tries to_a for nil; and a method
          with a parameter is called by the runtime's hook, which fills its
          defaults or raises CRuby's ArgumentError for one it cannot fill */
-      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0) {
+      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0 || kconv_cond_made(c, ami)) {
         buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }

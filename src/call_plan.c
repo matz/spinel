@@ -7345,10 +7345,17 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
   else if (n == ELAB_SPAN_ANY && ct_implied_any_entry(c, id, cls, name, sg, cf, m, &vi)) {}
   /* (a conversion that may run before the name's first version and after it: the entry whose else arm answers
      what the conversion does with no method, VF_IMPLIED, which the explicit call the lowering makes binds too
-     (implied_conv); none made, the table's. Conversions are called on instances) */
-  else if (!sg && some == 1 && nt_implied_conversion(name)) {
+     (implied_conv); none made, the table's. A window the record cannot tell, the version under a run-time
+     condition (`class K; def to_ary = [1]; end if cond`, whose objects exist only where it ran), is the lone
+     version call_target proves. Conversions are called on instances) */
+  else if (!sg && (some == 1 || n == ELAB_SPAN_ANY) && nt_implied_conversion(name)) {
     int mi = call_target(c, id, cls, name, CT_IMPLIED, m);
-    if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
+    /* (the lone version, but not of a dispatcher the lowering made of a def under a condition: its else arm raises
+       where the branch did not run) */
+    int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+    int disp = dn >= 0 && (nt_int(c->nt, dn, "cond_dispatch", 0) || nt_int(c->nt, dn, "cond_lone_disp", 0) ||
+                           nt_int(c->nt, dn, "cond_conv_shared", 0));
+    if ((m->kind == ML_ENTRY || (n == ELAB_SPAN_ANY && m->kind == ML_METHOD && !disp)) && mi >= 0) vi = mi;
     else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
   }
   else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) &&
@@ -8415,7 +8422,9 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
     if (n == ELAB_SPAN_ANY) {
-      none |= body || (late && elab_span_may_lack(c, rcls, name, sg, &w));
+      /* (an implied conversion's window the record cannot tell, a version under a run-time condition: an object may have
+         no method of the name yet, which the conversion's entry answers, VF_IMPLIED) */
+      none |= body || (late && (elab_span_may_lack(c, rcls, name, sg, &w) || ((flags & CT_IMPLIED) && nt_implied_conversion(name))));
       met = 1;   /* (a window whose versions the record cannot order meets one) */
     }
     if (n == 1 && ds[0]) vi = ct_def_version(c, rcls, name, sg, d = ds[0], &dc);

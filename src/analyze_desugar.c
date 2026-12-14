@@ -27624,6 +27624,11 @@ static int settled_local_is_a(Compiler *c, const Scope *s, const LocalVar *lv, T
       !(t == TY_BOOL && (sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass"))) &&
       ty_matches_class(c, t, kn, mod, exact) == 0 && ty_matches_class(c, TY_NIL, kn, mod, exact) == 0)
     return 0;
+  /* a String parameter holds a String or nil: the arm of `msg.call if Proc === msg` on a class neither is an
+     instance of is decided, so `msg.call` is not typed against a String */
+  if (t == TY_STRING && s && s->ts_source && lv->is_param && ty_matches_class(c, t, kn, mod, exact) == 0 &&
+      ty_matches_class(c, TY_NIL, kn, mod, exact) == 0)
+    return 0;
   /* a Class or Module value is no instance of a builtin value class (an
      Integer, a Float, a String, a Symbol, an Array, a Hash, nil's class):
      the arm of `other.is_a?(Integer)` a Class argument cannot take is

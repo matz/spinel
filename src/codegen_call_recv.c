@@ -16199,23 +16199,18 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           }
           break;
         case RNG_MAX:
+          if (repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_max_box(_t%d)", t); break; }
           /* largest enumerated element (direction-aware), nil when empty */
           oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_max_v(_t%d)", t); oint_close(c, id, b);
           break;
         case RNG_END:
+          if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_end_box(_t%d)", t); break; }
           if (argc == 0 && repr_as_ty(c, id) == TY_FLOAT) {
             /* `x..Float::INFINITY`: the literal named the bound the int range can
                only record as "unbounded" -- answer the Float itself (#3670) */
             buf_puts(b, repr_opt_producer(c, id) ? "sp_ofloat_of(HUGE_VAL)" : "HUGE_VAL"); (void)t;   /* never nil */
-          } else if (({ int _rr = nt_paren_single(c->nt, recv);
-                        int _re = _rr >= 0 && nt_kind(nt, _rr) == NK_RangeNode ? nt_ref(nt, _rr, "right") : -2;
-                        _rr >= 0 && nt_kind(nt, _rr) == NK_RangeNode && (_re < 0 || nt_kind(nt, _re) == NK_NilNode); })) {
-            /* an ENDLESS literal range: #end is nil (#2413) */
-            buf_puts(b, "sp_box_nil()"); (void)t;
           } else if (argc == 0) {
-            /* #end is nil for ANY endless range, however it was spelled: `1..nil`
-               and a range held in a variable say so in their noend flag, where
-               the literal-shape arm above sees no syntax to key on (#3670) */
+            /* #end of an endless range is nil, including `1..nil` (#3670). */
             oint_open(c, id, TY_INT, b);
             buf_printf(b, "(_t%d.noend && !_t%d.fe ? sp_oint_nil() : sp_oint_of(sp_range_end_i(_t%d)))", t, t, t);
             oint_close(c, id, b);
@@ -16224,7 +16219,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
           }
           break;
         case RNG_LAST:
-          /* #last enumerates, so an endless range has none (#3668) */
+          if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_last_box(_t%d)", t); break; }
+          /* #last raises on an endless range (#3668). */
           if (argc == 0) {
             oint_lift_open(c, id, TY_INT, b);
             buf_printf(b, "sp_range_last_i(_t%d)", t);

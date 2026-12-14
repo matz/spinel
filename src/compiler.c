@@ -1387,6 +1387,13 @@ void slot_rule(Compiler *c, LocalVar *lv, TyKind t, int node, const char *reason
 int slot_set(Compiler *c, LocalVar *lv, TyKind merged, TyKind t, int node) {
   int held = 0;
   if (!lv->range_held && !c->range_unheld && (t == TY_RANGE || comp_ty_is_rangesub(c, t) || value_may_be_range(c, node))) { lv->range_held = 1; held = 1; }
+  /* Integer walks with different endpoint types share TY_RANGE. A new
+     endpoint possibility changes the readers even if the slot type stays. */
+  if (t == TY_RANGE && !lv->range_float_end && range_may_end_float(c, node)) {
+    lv->range_float_end = 1;
+    comp_touch_scope(lv->owner);
+    held = 1;
+  }
   if (merged == lv->type) {
     if (!ty_degraded(merged) && merged != TY_UNKNOWN && node >= 0) lv->last_src = node;
     return held;
@@ -1407,18 +1414,49 @@ int slot_take(Compiler *c, LocalVar *lv, TyKind t, int node) {
   return slot_set(c, lv, ty_unify(lv->type, t), t, node);
 }
 
-/* Check whether local or parameter `nm` in scope `s` may be a Range.
-   A proc-form clone is called through dispatch arms while bind_call_params
-   records range_held on its source scope, so check `pf_source` as well. */
+/* A proc-form clone is called through dispatch arms while bind_call_params
+   records the argument facts on its source scope. */
+static LocalVar *range_param_source(Compiler *c, Scope *s, LocalVar *lv) {
+  if (!lv->is_param || !s->is_proc_form || s->pf_source <= 0 || s->pf_source > c->nscopes) return NULL;
+  return scope_local(&c->scopes[s->pf_source - 1], lv->name);
+}
+
+/* The iteration type says nothing about a Range's original upper bound.
+   Follow value positions and the slot facts recorded by the fixpoint.
+   An opaque Range producer needs a reader that can return either kind. */
+static int range_float_end_leaf(const VpLeaf *leaf, void *ud) {
+  if (leaf->kind != VPK_EXPR) return leaf->kind == VPK_GAVE_UP;
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  int id = leaf->node;
+  if (nt_kind(nt, id) == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, id);
+    const char *name = nt_str(nt, id, "name");
+    LocalVar *lv = s && name ? scope_local(s, name) : NULL;
+    if (!lv || lv->range_float_end) return 1;
+    LocalVar *src = range_param_source(c, s, lv);
+    return src && src->range_float_end;
+  }
+  /* desugar_class_literal_ctors already lowers Range.new. A user
+     constructor can return a Range unrelated to its arguments. */
+  if (nt_kind(nt, id) != NK_RangeNode) return 1;
+  int hi = nt_ref(nt, id, "right");
+  if (hi < 0 || nt_kind(nt, hi) == NK_NilNode || nt_kind(nt, hi) == NK_IntegerNode) return 0;
+  TyKind t = comp_ntype(c, hi);
+  return t == TY_FLOAT || t == TY_POLY || t == TY_UNKNOWN;
+}
+
+int range_may_end_float(Compiler *c, int node) {
+  return node < 0 || for_each_value_position(c->nt, node, VPS_ALL | VP_WRITES, range_float_end_leaf, c);
+}
+
+/* Check whether local or parameter `nm` in scope `s` may be a Range. */
 static int local_slot_range_held(Compiler *c, Scope *s, const char *nm) {
   LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
   if (!lv) return 0;
   if (lv->range_held) return 1;
-  if (lv->is_param && s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) {
-    LocalVar *olv = scope_local(&c->scopes[s->pf_source - 1], nm);
-    if (olv && olv->range_held) return 1;
-  }
-  return 0;
+  LocalVar *src = range_param_source(c, s, lv);
+  return src && src->range_held;
 }
 
 /* Is node a read of a local or parameter that a Range was written into? */

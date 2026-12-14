@@ -171,8 +171,7 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
-      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max")) &&
-      range_lit_float_end(c, recv) >= 0)
+      is_range_end_value(name) && range_lit_float_end(c, recv) >= 0)
     { *out = TY_FLOAT; return 1; }
   if (rt == TY_RANGE && recv >= 0) {
     int rnA = nt_paren_single(nt, recv);

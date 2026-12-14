@@ -13601,9 +13601,7 @@ sp_RbVal sp_poly_last(sp_RbVal v) {
      exclusivity-adjusted element instead. */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE) {
     sp_Range *rg = (sp_Range *)v.v.p;
-    if (rg->fe) return sp_box_float(rg->fend);   /* (1..2.5).last is 2.5 */
-    if (rg->noend) sp_raise_cls("RangeError", "cannot get the last element of endless range");
-    if (rg->step == 0 || rg->step == 1) return sp_box_int(rg->last);
+    if (rg->fe || rg->noend || rg->step == 0 || rg->step == 1) return sp_range_last_box(*rg);
     sp_IntArray *ia = sp_range_to_ia(*rg);
     SP_GC_ROOT(ia);
     return ia->len ? sp_box_int(ia->data[ia->start + ia->len - 1]) : sp_box_nil();

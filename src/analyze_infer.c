@@ -7081,6 +7081,11 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     if (sp_streq(name, "end") && argc == 0 && ({ int _rn = nt_paren_single(nt, recv);
         int _e = _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode ? nt_ref(nt, _rn, "right") : -2;
         _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode && (_e < 0 || nt_kind(nt, _e) == NK_NilNode); })) { *out = TY_POLY; return 1; }
+    /* The receiver walks by Integers even when its end can be a Float.
+       A counted reader selects elements and retains its array result. */
+    if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_range_end_value(name) &&
+        range_may_end_float(c, recv))
+      { *out = TY_POLY; return 1; }
     /* step { } in value position returns the receiver range (#2415) */
     if (sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_RANGE; return 1; }
     if (sp_streq(name, "include?") || sp_streq(name, "member?") ||

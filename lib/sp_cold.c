@@ -5516,9 +5516,11 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   sp_Fiber *f = sp_Fiber_new(e->gen);
   /* its block reads and writes the `$~` of the frame it was made in, not a
      fiber's own: the registers of the fiber the Enumerator was made in,
-     whichever fiber runs #next */
-  f->re_shared = 1;
-  if (e->re_home) {
+     whichever fiber of that thread runs #next. Another thread's #next runs
+     it in the registers of the fiber that resumes it: that thread's slot
+     and the maker's would be one, which two workers switch at once. */
+  f->re_shared = 2;
+  if (e->re_home && e->re_thread == sp_thread_cur_id()) {
     sp_gc_wb(f);
     f->re_owner = e->re_home;
   }
@@ -5876,6 +5878,7 @@ sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVa
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = NULL; e->cursor = 0; e->gen = gen; e->gen_cap = cap; e->fib = NULL; e->peeked = FALSE; e->size = size; e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
   e->re_home = sp_fiber_re_home();
+  e->re_thread = sp_thread_cur_id();
   return e;
 }
 /* Blockless Dir.foreach and Dir.each_child: each run reads its own entries,

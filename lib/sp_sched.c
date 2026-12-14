@@ -3871,6 +3871,9 @@ sp_Fiber *sp_thread_main_fiber(void) { return g_current ? g_current->fiber : NUL
 /* The current thread as a fiber owner. An id is never reused, so a fiber
    can't be taken over by a later thread at the same address. */
 unsigned sp_thread_owner_id(void) { return g_current ? g_current->id + 1 : 0; }
+/* The current thread's id, the main thread's (0) also before the first
+   Thread, when g_current is not set yet */
+unsigned sp_thread_cur_id(void) { return g_current ? g_current->id : 0; }
 
 sp_bool sp_Thread_alive(sp_thread *t) { return SP_TH_STATE(t) != SP_TH_DEAD; }
 

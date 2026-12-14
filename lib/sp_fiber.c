@@ -1395,8 +1395,9 @@ static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->
 sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
 static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
   sp_Fiber*ef=sp_fiber_re_eff(from);
-  /* (one bound to no fiber yet runs in the one that entered it) */
-  if(enter&&to->re_shared&&!to->re_owner&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
+  /* (the trap thread's runs in the one that entered it; an Enumerator's
+     bound to no fiber yet, in the first one that enters it) */
+  if(enter&&to->re_shared&&(to->re_shared==1||!to->re_owner)&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
   sp_Fiber*et=sp_fiber_re_eff(to);
   if(ef==et)return;
   if(!ef->re_slot)ef->re_slot=sp_re_slot_new();

@@ -61,10 +61,12 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
   unsigned long long uid;           /* never reused, as an address may be once the Fiber is collected: a Mutex's owner Fiber is this (0: none made) */
   struct sp_imask *imask;           /* the Thread.handle_interrupt masks it runs inside, innermost first (NULL: none) */
   /* `$~`: a fiber has its own (CRuby), kept here while another runs
-     (sp_re_slot_new; NULL: it has none yet). An Enumerator's fiber or a
-     Thread's shares the registers of the fiber that entered it, re_owner:
-     an Enumerator's block reads and writes its home frame's, and the
-     scheduler keeps a Thread's (sp_sched.c). */
+     (sp_re_slot_new; NULL: it has none yet). One that shares (re_shared)
+     runs in the registers of another, re_owner: the trap thread's (1) in
+     those of the fiber that enters it, each time; an Enumerator's (2) in
+     those of the fiber it was made in, its block's home frame's, when the
+     same thread runs it, else in those of the fiber that first enters it,
+     as two threads do not share one slot. */
   void *re_slot;
   struct sp_Fiber *re_owner;
   unsigned char re_shared;
@@ -109,6 +111,7 @@ static inline unsigned long long sp_fiber_current_uid(void) { return sp_fiber_cu
 sp_RbVal sp_Fiber_resume(sp_Fiber *f, sp_RbVal val);
 sp_RbVal sp_Fiber_yield(sp_RbVal val);
 unsigned sp_thread_owner_id(void);   /* lib/sp_sched.c */
+unsigned sp_thread_cur_id(void);     /* lib/sp_sched.c */
 sp_Fiber *sp_thread_main_fiber(void);   /* lib/sp_sched.c */
 sp_Fiber *sp_thread_inject_home(void);   /* lib/sp_sched.c: where a #raise of the running thread waits */
 /* The fiber a green thread switches back to: the one that ran it on this

@@ -1138,7 +1138,7 @@ enum {
   LW_ALIAS_METHOD_VALUES, LW_BODY_INHERITED_ALIAS, LW_REASSIGNED_BLOCK_PARAMS, LW_BODY_SINGLETON_CLASS_META, LW_CLASS_BODY_VALUES,
   LW_BODY_SELF_IVAR_ACCESS, LW_CONST_IVAR_CALL, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE,
   LW_SAFE_NAV_ATTR_WRITE, LW_CONST_ATTR_OP_ASSIGN, LW_STORED_ENUM_EACH,
-  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG,
+  LW_SINGLETON_CLASS_DEFINE_METHOD, LW_EMPTY_HASH_COMPARE_BY_IDENTITY, LW_DEFINE_METHOD_PROC_ARG, LW_DEFINE_METHOD_PROC_ARG_EVAL,
   LW_DEFINE_METHOD_CAPTURES, LW_DEFINE_METHOD_KEYWORDS, LW_NAME_ANON_BLOCK_KWREST,
   LW_SYM_TO_PROC_CALL, LW_SYM_TO_PROC_LAMBDA, LW_ENUM_CHAIN_SHAPES, LW_BUILTIN_KWSPLAT, LW_RIGHTWARD_PATTERN, LW_MATCH_PREDICATE,
   LW_SORT_BY_WITH_INDEX, LW_FORWARDING_TO_REST_CALLEE, LW_ANON_BLOCK_PARAM, LW_BLOCK_IMPLICIT_REST,
@@ -1299,7 +1299,7 @@ LowerFn desugar_literal_undef_method_at, desugar_literal_undef_method_left;
 LowerFn desugar_alias_method_values_at, desugar_alias_method_values_left;
 LowerFn desugar_class_body_values_at, desugar_class_body_values_left;
 LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left;
-LowerFn desugar_define_method_proc_arg_at, desugar_define_method_keywords_at;
+LowerFn desugar_define_method_proc_arg_at, desugar_define_method_proc_arg_eval_at, desugar_define_method_keywords_at;
 LowerFn desugar_block_implicit_rest_at, desugar_block_implicit_rest_left;
 LowerFn desugar_noarg_display_wrappers_at, desugar_noarg_display_wrappers_left;   /* analyze.c */
 /* The `__noarg` sibling desugar_noarg_display_wrappers made for the display

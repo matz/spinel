@@ -25325,6 +25325,57 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
   return 1;
 }
 
+/* Does subtree n, `level` blocks into a define_method block, read or write
+   a local from outside the block? */
+static int dmpe_outer_local(const NodeTable *nt, int n, int level) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || nt_is_class_mod_def_kind(k)) return 0;
+  if (nt_is_lvar_kind(k) && nt_int(nt, n, "depth", 0) > level) return 1;
+  int inner = level + (nt_is_block_kind(k) ? 1 : 0);
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (dmpe_outer_local(nt, _ch, inner)) return 1; }
+  return 0;
+}
+
+/* `K.class_eval do .. end` (module_eval, class_exec, none with block
+   parameters or arguments) outside any method or other block: the block's
+   statements, as a class body's (its self is K, which the walk reads off
+   the call). A define_method there with a Proc value, and one whose block
+   takes keywords, a rest, posts or a block (desugar_define_method_keywords,
+   where the block reads no local from outside it, which a def could not) */
+int desugar_define_method_proc_arg_eval_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int blk = nt_ref(nt, id, "block");
+  if (!nm || !is_class_eval_family(nm) || nt_ref(nt, id, "arguments") >= 0 || blk < 0 ||
+      nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) return 0;
+  int eb = nt_ref(nt, blk, "body");
+  if (eb < 0 || nt_kind(nt, eb) != NK_StatementsNode) return 0;
+  const int *par = comp_parent_map(c);
+  for (int q = par[id]; q >= 0; q = par[q]) {
+    NodeKind qk = nt_kind(nt, q);
+    if (qk == NK_DefNode || nt_is_block_kind(qk)) return 0;
+  }
+  LowerCtx in = *lc;
+  in.owner = id; in.body = eb;
+  int any = 0, n = 0;
+  nt_arr(nt, eb, "body", &n);
+  for (int k = 0; k < n; k++) {
+    const int *ds = nt_arr(nt, eb, "body", &n);
+    int n0 = n;
+    if (desugar_define_method_proc_arg_at(c, &in, ds[k])) { any = 1; nt_arr(nt, eb, "body", &n); k += n - n0; }
+  }
+  nt_arr(nt, eb, "body", &n);
+  for (int k = 0; k < n; k++) {
+    const int *ds = nt_arr(nt, eb, "body", &n);
+    int dc = dm_stmt_call(nt, ds[k]);
+    int db = dc >= 0 ? nt_ref(nt, dc, "block") : -1;
+    if (db < 0 || nt_kind(nt, db) != NK_BlockNode || dmpe_outer_local(nt, db, 0)) continue;
+    if (desugar_define_method_keywords_at(c, &in, ds[k])) { any = 1; nt_arr(nt, eb, "body", &n); }
+  }
+  return any;
+}
+
 /* `class D; x = 5; define_method(:f) { x } end`: a local of a class,
    module, class builder's block or top-level body that a define_method
    block reads or writes becomes a global private to that body, in the body

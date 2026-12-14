@@ -205,6 +205,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_empty_hash_compare_by_identity_at, desugar_empty_hash_compare_by_identity_left, "`{}.compare_by_identity`" },
   [LW_DEFINE_METHOD_PROC_ARG] = { "desugar_define_method_proc_arg", LF_STMT | LF_FRAMES, { NK_SingletonClassNode },
     desugar_define_method_proc_arg_at, NULL, "`define_method(:m, proc)` in a body" },
+  [LW_DEFINE_METHOD_PROC_ARG_EVAL] = { "desugar_define_method_proc_arg_eval", 0, { NK_CallNode },
+    desugar_define_method_proc_arg_eval_at, NULL, "`define_method(:m, proc)` in a `K.class_eval` block" },
   [LW_DEFINE_METHOD_CAPTURES] = { "desugar_define_method_captures", LF_FRAMES, { NK_ProgramNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode },
     desugar_define_method_captures_at, NULL, "a body local a define_method block captures" },
   [LW_DEFINE_METHOD_KEYWORDS] = { "desugar_define_method_keywords", LF_STMT | LF_FRAMES, { NK_SingletonClassNode },

@@ -22026,6 +22026,9 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
            (the record writes the names' cells at the call) */
         else if (rblk >= 0) {
           int wn = 0; const int *ws = nt_arr(nt, nt_ref(nt, rblk, "body"), "body", &wn);
+          /* (a define_method's Proc value is stored where the block runs) */
+          for (int k = 0; k < wn; k++)
+            if (nt_int(nt, ws[k], "dmp_write", 0)) emit_stmt(c, ws[k], b, indent);
           for (int k = 0; k < wn; k++) {
             if (nt_kind(nt, ws[k]) != NK_CallNode || nt_ref(nt, ws[k], "arguments") < 0) continue;
             Buf eb; memset(&eb, 0, sizeof eb);

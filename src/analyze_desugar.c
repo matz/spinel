@@ -19186,14 +19186,7 @@ static int fwd_local_may_nil_d(Compiler *c, int cx, int depth, int other) {
   LocalVar *lv = scope_local(ms, cn);
   if (!lv || lv->is_param || lv->is_block_param) return 1;
   if (other) return 0;   /* (a read ahead of every write answers nil) */
-  int *par = du_parent_map(nt);
-  if (!par) return 0;
-  DUPos dp = { sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1)), sp_xcalloc((size_t)nt->count + 1, 1) };
-  for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
-  int unset = du_read_maybe_unset(c, par, &dp, cx, cn);
-  free(par); free(dp.pos); free(dp.done);
-  du_memo_free();
-  return unset;
+  return du_read_maybe_unset(c, cx, cn);
 }
 static int fwd_local_may_nil(Compiler *c, int cx) { return fwd_local_may_nil_d(c, cx, 0, 0); }
 /* Does a block or a lambda of local read cx's scope write it: of its method,

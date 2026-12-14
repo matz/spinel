@@ -1603,9 +1603,210 @@ int cplan_kernel_diverges(Compiler *c, int id, int iec, int emc) {
 int cplan_kernel_raise(Compiler *c, int id, int iec, int emc) {
   return cplan_kernel_diverges(c, id, iec, emc) && is_raise_alias(nt_str(c->nt, kernel_value_call(c->nt, id), "name"));
 }
+/* Can the name node `nm_node` of a definer call, read in scope cs, spell `name`? An interpolated String or Symbol whose
+   literal parts do not, or a local whose every write is one such (not a parameter), cannot. */
+static int cplan_definer_name_may_be(Compiler *c, int nm_node, const Scope *cs, const char *name, int depth) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, nm_node);
+  if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) return md_interp_can_be(nt, nm_node, name);
+  if (k != NK_LocalVariableReadNode || depth > 0 || !cs || cs->def_node < 0) return 1;
+  const char *ln = nt_str(nt, nm_node, "name");
+  if (!ln) return 1;
+  int pn = nt_ref(nt, cs->def_node, "parameters");
+  if (pn >= 0) {
+    static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+    for (int l = 0; l < 4; l++) {
+      int n = 0; const int *ids = nt_arr(nt, pn, lists[l], &n);
+      for (int i = 0; i < n; i++) {
+        const char *pnm = nt_str(nt, ids[i], "name");
+        if (pnm && sp_streq(pnm, ln)) return 1;
+      }
+    }
+    if (nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) {
+      static const char *const refs[] = { "rest", "keyword_rest", "block" };
+      for (int r = 0; r < 3; r++) {
+        int id = nt_ref(nt, pn, refs[r]);
+        const char *pnm = id >= 0 ? nt_str(nt, id, "name") : NULL;
+        if (pnm && sp_streq(pnm, ln)) return 1;
+      }
+    }
+  }
+  int writes = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != cs) continue;
+    int v = nt_ref(nt, w, "value");
+    if (v < 0 || (nt_kind(nt, v) != NK_InterpolatedStringNode && nt_kind(nt, v) != NK_InterpolatedSymbolNode) ||
+        md_interp_can_be(nt, v, name)) return 1;
+    writes++;
+  }
+  /* (any other write form of the local: unread, so unknown) */
+  static const NodeKind other[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode,
+                                    NK_MultiWriteNode };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, other[q], w) {
+      const char *wn = q < 3 ? nt_str(nt, w, "name") : NULL;
+      if (q == 3 || (wn && sp_streq(wn, ln))) { if (comp_scope_of(c, w) == cs) return 1; }
+    }
+  return writes == 0;
+}
+/* Is local `rv`, read in scope cs, written only as `class << self; self; end`: the singleton class of cs's own self? */
+static int cplan_sclass_self_local(Compiler *c, int rv, const Scope *cs) {
+  const NodeTable *nt = c->nt;
+  const char *ln = nt_str(nt, rv, "name");
+  int writes = 0;
+  if (!ln || cs->def_node < 0) return 0;
+  int pn = nt_ref(nt, cs->def_node, "parameters");
+  if (pn >= 0) {
+    static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+    for (int l = 0; l < 4; l++) {
+      int n = 0; const int *ids = nt_arr(nt, pn, lists[l], &n);
+      for (int i = 0; i < n; i++) { const char *pnm = nt_str(nt, ids[i], "name"); if (pnm && sp_streq(pnm, ln)) return 0; }
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != cs) continue;
+    int v = nt_ref(nt, w, "value");
+    /* (`class << self; self; end` reads as `(class << self; ...; end; self.singleton_class)`: the last statement) */
+    while (v >= 0 && (nt_kind(nt, v) == NK_ParenthesesNode || nt_kind(nt, v) == NK_StatementsNode)) {
+      int b = nt_kind(nt, v) == NK_ParenthesesNode ? nt_ref(nt, v, "body") : -1, bn = 0;
+      const int *bb = nt_kind(nt, v) == NK_StatementsNode ? nt_arr(nt, v, "body", &bn) : NULL;
+      v = b >= 0 ? b : (bb && bn >= 1 ? bb[bn - 1] : -1);
+    }
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "singleton_class")) {
+      int rr = nt_ref(nt, v, "receiver");
+      if (rr >= 0 && nt_kind(nt, rr) != NK_SelfNode) return 0;
+    } else if (v < 0 || nt_kind(nt, v) != NK_SingletonClassNode || nt_ref(nt, v, "expression") < 0 ||
+               nt_kind(nt, nt_ref(nt, v, "expression")) != NK_SelfNode) return 0;
+    writes++;
+  }
+  static const NodeKind other[] = { NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode, NK_MultiWriteNode };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, other[q], w) if (comp_scope_of(c, w) == cs) return 0;
+  return writes > 0;
+}
+/* May a define_method, define_singleton_method, alias_method or attr_* call define `name` on class owner, a class below
+   it, or a class that includes it (when owner is a module) or is below one that does? A call the compiler refuses
+   (a non-literal define_method or attr_* name, a `&` of a non-literal) defines nothing in a program that compiles.
+   Else the name it defines: a literal one that is `name`, or a run-time one that may be (an interpolation whose literal
+   parts cannot spell `name` is not); a receiver on a variable is untraced, so may be any class. */
+static int cplan_definer_may_hit(Compiler *c, int owner, const char *name) {
+  static const char *const mk[] = { "define_method", "define_singleton_method", "alias_method", "attr", "attr_reader",
+                                    "attr_writer", "attr_accessor" };
+  const NodeTable *nt = c->nt;
+  for (int q = 0; q < 7; q++)
+    for (int id = an_calls_named_first(c, mk[q]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_int(nt, id, "attr_name", 0) || nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "define_method_name", 0)) continue;
+      const Scope *cs = comp_scope_of(c, id);
+      int cn = 0; const int *ca = nt_call_args(nt, id, &cn);
+      int hit = 0;
+      for (int i = 0; i < cn && (q < 3 ? i < 1 : 1) && !hit; i++) {
+        const char *l = an_literal_name(nt, ca[i]);
+        hit = l ? sp_streq(l, name) : cplan_definer_name_may_be(c, ca[i], cs, name, 0);
+      }
+      if (!hit) continue;
+      int rv = nt_ref(nt, id, "receiver"), k = -1;
+      if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) k = cs ? cs->class_id : -1;
+      else if (nt_is_const_ref_kind(nt_kind(nt, rv))) k = const_node_class_index(c, rv);
+      else if (nt_kind(nt, rv) == NK_LocalVariableReadNode && cs && cplan_sclass_self_local(c, rv, cs)) k = cs->class_id;
+      if (k < 0 || k >= c->nclasses) return 1;
+      for (int cur = k, d = 0; cur >= 0 && cur < c->nclasses && d < 64; d++) {
+        if (cur == owner || class_includes_module(c, cur, owner)) return 1;
+        if (c->classes[cur].parent == cur) break;
+        cur = c->classes[cur].parent;
+      }
+    }
+  return 0;
+}
+/* Does the program hold more than one def of `nm` (any receiver)? */
+static int cplan_name_defined_twice(const NodeTable *nt, const char *nm) {
+  static const NodeTable *g_nt; static int g_cnt, g_ver, g_edits;
+  static ANameHash seen, multi;
+  if (g_nt != nt || g_cnt != nt->count || g_ver != nt->version || g_edits != nt->edits - nt->int_edits) {
+    anh_free(&seen); anh_free(&multi);
+    memset(&seen, 0, sizeof seen); memset(&multi, 0, sizeof multi);
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (!dn) continue;
+      if (anh_has(&seen, dn)) { if (!anh_has(&multi, dn)) anh_add(&multi, dn); }
+      else anh_add(&seen, dn);
+    }
+    g_nt = nt; g_cnt = nt->count; g_ver = nt->version; g_edits = nt->edits - nt->int_edits;
+  }
+  return anh_has(&multi, nm);
+}
+/* Does the call at `site` raise for the literal it passes? A method of the program that opens with `raise ... unless p`
+   (`unless p` ... `raise`, or `if !p`), called with a false or nil literal for the required parameter p, never answers
+   the value its other paths give (minitest's `assert(false, msg)`). */
+static int cplan_call_raises_for_literal(Compiler *c, int site) {
+  const NodeTable *nt = c->nt;
+  while (site >= 0 && nt_kind(nt, site) == NK_StatementsNode) {
+    int bn = 0; const int *bb = nt_arr(nt, site, "body", &bn);
+    if (bn < 1 || !bb) return 0;
+    site = bb[bn - 1];
+  }
+  if (site < 0 || nt_kind(nt, site) != NK_CallNode) return 0;
+  if (nt_ref(nt, site, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, site, "receiver")) != NK_SelfNode) return 0;
+  int mi = cplan_user_in(c, site, -1, CPX_BOUND).mi;
+  if (mi < 0) return 0;
+  const Scope *sc = &c->scopes[mi];
+  if (sc->def_node < 0 || sc->body < 0 || !sc->name) return 0;
+  /* (no other method may answer the name: the program has one def of it, and no define_method, define_singleton_method,
+     alias_method or attr_* spells it; the name is bound, so a method_missing is not asked) */
+  if (cplan_name_defined_twice(nt, sc->name) || cplan_definer_may_hit(c, sc->class_id, sc->name)) return 0;
+  int pn = nt_ref(nt, sc->def_node, "parameters");
+  int rn = 0; const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  int ac = 0; const int *av = nt_call_args(nt, site, &ac);
+  if (!reqs || !av) return 0;
+  int stm[32], nst = 0, stack[32], sp = 0;
+  stack[sp++] = sc->body;
+  while (sp > 0 && nst < 32) {
+    int n = stack[--sp];
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
+      for (int i = bn - 1; i >= 0 && sp < 31; i--) stack[sp++] = bb[i];
+    } else if (k == NK_ParenthesesNode) {
+      int b = nt_ref(nt, n, "body");
+      if (b >= 0) stack[sp++] = b;
+    } else stm[nst++] = n;
+  }
+  for (int i = 0; i < nst; i++) {
+    int st = stm[i], neg = 0, pr;
+    NodeKind k = nt_kind(nt, st);
+    if (k != NK_UnlessNode && k != NK_IfNode) {
+      if (nt_subtree_has_kind(nt, st, NK_ReturnNode)) return 0;
+      continue;
+    }
+    pr = nt_ref(nt, st, "predicate");
+    if (k == NK_IfNode && pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "name") && sp_streq(nt_str(nt, pr, "name"), "!") &&
+        nt_ref(nt, pr, "receiver") >= 0) { neg = 1; pr = nt_ref(nt, pr, "receiver"); }
+    else if (k == NK_UnlessNode) neg = 1;
+    if (!neg || pr < 0 || nt_kind(nt, pr) != NK_LocalVariableReadNode) {
+      if (nt_subtree_has_kind(nt, st, NK_ReturnNode)) return 0;
+      continue;
+    }
+    const char *pnm = nt_str(nt, pr, "name");
+    int arg = -1;
+    for (int j = 0; j < rn && j < ac; j++)
+      if (nt_str(nt, reqs[j], "name") && pnm && sp_streq(nt_str(nt, reqs[j], "name"), pnm)) { arg = av[j]; break; }
+    if (arg < 0 || (nt_kind(nt, arg) != NK_FalseNode && nt_kind(nt, arg) != NK_NilNode)) return 0;
+    int th = nt_ref(nt, st, "statements");
+    while (th >= 0 && (nt_kind(nt, th) == NK_StatementsNode)) {
+      int bn = 0; const int *bb = nt_arr(nt, th, "body", &bn);
+      if (bn < 1 || !bb) return 0;
+      th = bb[bn - 1];
+    }
+    return th >= 0 && cplan_kernel_diverges(c, th, -1, -1);
+  }
+  return 0;
+}
+
 /* See call_plan.h. */
 int cplan_diverges(Compiler *c, int id, int iec, int emc) {
   if (cplan_kernel_diverges(c, id, iec, emc)) return 1;
+  if (cplan_call_raises_for_literal(c, kernel_value_call(c->nt, id))) return 1;
   int v = kernel_value_call(c->nt, id);
   return v >= 0 && cplan_bare_raises_at(c, v, iec >= 0 ? iec : ie_class_of(c, v));
 }

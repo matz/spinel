@@ -7298,7 +7298,6 @@ static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
   nt_node_set_ref(nt, walk, "parameters", bparams);
   nt_node_set_ref(nt, walk, "body", te_stmts1(nt, tf_walk_step(nt, &w, bval)));
   int st[7], ns = 0;
-  st[ns++] = te_lvwrite(nt, w.h, recv);
   /* (a frozen receiver raises before the block runs: clear raises
      FrozenError as the bang form does, and runs only then) */
   int fz = nt_new_node(nt, "IfNode");
@@ -7319,15 +7318,27 @@ static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
     nt_node_set_ref(nt, ifr, "subsequent", elr);
     st[ns++] = ifr;
   }
-  /* the calls on the receiver are Hash's own, as CRuby's bang forms use
-     no method a subclass defines (as the splice marks its two) */
+  /* the walk's own calls (on the receiver and its keys, values and
+     records) are the builtin ones, as CRuby's bang forms use no method a
+     subclass defines or a reopened class redefines (as the splice marks
+     its two); the block's calls keep their dispatch */
+  const char *own[5] = { w.h, w.n, w.o, w.v, w.r };
   for (int j = base0; j < nt->count; j++) {
     int r = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
-    if (rn && sp_streq(rn, w.h)) nt_mark_builtin_call(nt, j);
+    for (int o = 0; rn && o < 5; o++)
+      if (sp_streq(rn, own[o])) { nt_mark_builtin_call(nt, j); break; }
+  }
+  int top[2] = { te_lvwrite(nt, w.h, recv), ast_stmts(nt, st, ns) };
+  /* (recv&.transform_values! { } answers nil for a nil receiver) */
+  if (nt_safe_nav(nt, id)) {
+    int sn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, sn, "predicate", te_lvread(nt, w.h));
+    nt_node_set_ref(nt, sn, "statements", top[1]);
+    top[1] = te_stmts1(nt, sn);
   }
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", ast_stmts(nt, st, ns));
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, (int[3]){ top[0], ast_paren(nt, top[1]) }, 2));
   comp_grow_node_arrays(c);
   if (late) {
     comp_stamp_nodes_from(c, base0, id);

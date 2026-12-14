@@ -23,3 +23,6 @@ p n
 m = { 1 => :a, 2 => :b }
 p(m.transform_keys! { |x| next x * 10 if x == 1; break 0 if x > 5; x }.equal?(m))
 p m
+# ... and through &. a nil receiver answers nil
+z = [nil, { 1 => 1, 2 => 2 }]
+z.each { |e| p(e&.transform_keys! { |x| break :stop if x == 2; x * 10 }, e) }

@@ -11,3 +11,7 @@ true
 {a: 7, b: 2}
 true
 {10 => :a, 2 => :b}
+nil
+nil
+:stop
+{2 => 2, 10 => 1}

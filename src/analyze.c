@@ -21490,9 +21490,10 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
     }
     /* ... and a Range-keyed read is a slice, which the element read
        took as an Integer index and raised TypeError for (#9932): the
-       same slot keeps the poly path */
+       same slot keeps the poly path; an ArithmeticSequence's read is a
+       slice too */
     else if (name && is_element_at_alias(name) && argc == 1 &&
-             an_range_index(c, argv[0]))
+             (an_range_index(c, argv[0]) || infer_type(c, argv[0]) == TY_ENUMERATOR))
       sl[S].alive = 0;
     else if (name && sp_streq(name, "[]=") && argc == 2) {
       /* a range-keyed []= is a splice, which the obj-array representation

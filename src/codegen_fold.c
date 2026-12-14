@@ -2050,16 +2050,16 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      it for a block form whose block runs a sub! or gsub! of its own: that
      one clears the flag between this match and the answer. A C local does. */
   int tsm = g_sub_bang_id == id ? ++g_tmp : 0;
-  /* poly values reaching here are strings, like the blockless poly gsub/sub
-     arm in codegen_call_recv.c -- unbox through sp_poly_to_s to get the same
-     `const char *` the typed String receiver emits directly. */
+  /* a poly value is unboxed through sp_poly_recv_s to the same `const char *`
+     the typed String receiver emits directly; one that is no String is
+     CRuby's NoMethodError, where its #to_s rendering was substituted */
   Buf rb; memset(&rb, 0, sizeof rb);
   int trv = (polypat || dynre || strpat) ? ++g_tmp : 0;
   if (trv) {
     if (recv_r.kind == RK_BOXED) {
-      buf_puts(&rb, "sp_strface_h_bytes(sp_poly_to_s(");
+      buf_puts(&rb, "sp_strface_h_bytes(sp_poly_recv_s(");
       emit_expr(c, recv, &rb);
-      buf_puts(&rb, "))");
+      buf_printf(&rb, ", \"%s\"))", name);
     }
     else emit_strbuf_handle_of(c, recv, &rb);
     emit_indent(g_pre, g_indent);
@@ -2068,9 +2068,9 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     free(rb.p); rb.p = NULL;
   }
   else {
-    if (recv_r.kind == RK_BOXED) buf_puts(&rb, "sp_poly_to_s(");
+    if (recv_r.kind == RK_BOXED) buf_puts(&rb, "sp_poly_recv_s(");
     emit_expr(c, recv, &rb);
-    if (recv_r.kind == RK_BOXED) buf_puts(&rb, ")");
+    if (recv_r.kind == RK_BOXED) buf_printf(&rb, ", \"%s\")", name);
   }
   int tnd = 0, tnl = 0, tre = 0;
   if (polypat) {

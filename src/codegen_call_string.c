@@ -456,8 +456,9 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
      held in a value: a Regexp, a String, or either one boxed (a splat's
      element read back out of a mixed array). gsub!'s each block is the edit,
      which a stored one gets as the block form (desugar_stored_enum_each).
-     The #inspect names the pattern, as CRuby's does. */
-  if (recv >= 0 && rt == TY_STRING && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
+     The #inspect names the pattern, as CRuby's does. A boxed receiver is
+     the String it holds, NoMethodError for any other value. */
+  if (recv >= 0 && (rt == TY_STRING || rt == TY_POLY) && argc == 1 && (sp_streq(name, "gsub") || sp_streq(name, "gsub!")) &&
       nt_ref(nt, id, "block") < 0 && repr_as_ty(c, id) == TY_ENUMERATOR) {
     int gre = re_lit_index(c, argv[0]);
     Repr pr = repr_of(c, argv[0]);
@@ -465,7 +466,13 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     if (gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
     int tsg = ++g_tmp, tpat = ++g_tmp, ten = ++g_tmp;
     buf_printf(b, "({ const char *_t%d = ", tsg);
-    emit_expr(c, recv, b);
+    if (rt == TY_POLY) {
+      /* (gsub! refuses a frozen String at the call, as CRuby's does) */
+      buf_puts(b, name[4] == '!' ? "sp_poly_recv_s_mut(" : "sp_poly_recv_s(");
+      emit_expr(c, recv, b);
+      buf_printf(b, ", \"%s\")", name);
+    }
+    else emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
     emit_boxed(c, argv[0], b);
     /* The Enumerator is held in a rooted temporary: the label sp_sprintf

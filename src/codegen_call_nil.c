@@ -87,6 +87,90 @@ static int ivar_only_memo_written(Compiler *c, const char *ivn) {
   return anh_has(&memo, ivn);
 }
 
+/* May a write of the program leave ivar ivn of class cid nil (a write in
+   its class, a superclass or a subclass, or an instance_variable_set,
+   whose receiver may be any object): a plain write of nil or of a value that may be nil by its nil fact
+   (a parameter a caller passes nil, a boxed value), an &&= or ||= of one,
+   a multiple assignment's target, an attribute writer, or an
+   instance_variable_set naming ivn or computing its name? A slot every
+   write of which stores a handle (`@q = Queue.new`) is never nil. Asked
+   per name, once for each version of the tree. */
+static int ivar_value_may_nil(Compiler *c, int v) {
+  return v < 0 || nt_kind(c->nt, v) == NK_NilNode || nil_fact_why(c, v) != NFW_NONE ||
+         repr_of(c, v).kind == RK_BOXED;
+}
+/* Are classes a and b one hierarchy: one of them, or one below the other? */
+static int ivar_same_hierarchy(Compiler *c, int a, int b) {
+  if (a == b) return 1;
+  if (a < 0 || b < 0) return 0;
+  int n; const int *d = comp_descendants(c, a, &n);
+  for (int i = 0; i < n; i++) if (d[i] == b) return 1;
+  d = comp_descendants(c, b, &n);
+  for (int i = 0; i < n; i++) if (d[i] == a) return 1;
+  return 0;
+}
+static int ivar_any_write_may_nil_scan(Compiler *c, int cid, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind wk[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableAndWriteNode,
+                                 NK_InstanceVariableOrWriteNode, NK_InstanceVariableTargetNode };
+  for (int i = 0; i < 4; i++)
+    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, ivn)) continue;
+      /* (a write in another class's hierarchy is another slot) */
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || !ivar_same_hierarchy(c, ws->class_id, cid)) continue;
+      if (wk[i] == NK_InstanceVariableTargetNode || ivar_value_may_nil(c, nt_ref(nt, w, "value"))) return 1;
+    }
+  for (int k = 0; k < c->nclasses; k++)
+    if (ivar_same_hierarchy(c, k, cid) && call_attr_target(c, -1, k, ivn + 1, CT_WRITER, NULL)) return 1;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "instance_variable_set")) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                      ak == NK_StringNode ? nt_str(nt, av[0], "unescaped") : NULL;
+    if (!lit || sp_streq(lit, ivn)) return 1;
+  }
+  return 0;
+}
+static struct { const NodeTable *nt; unsigned version; int count; int n; const char *name[64]; int cid[64]; char ans[64]; } ivar_wmn_memo;
+int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  if (ivar_wmn_memo.nt != nt || ivar_wmn_memo.version != nt->version || ivar_wmn_memo.count != nt->count) {
+    ivar_wmn_memo.nt = nt; ivar_wmn_memo.version = nt->version; ivar_wmn_memo.count = nt->count; ivar_wmn_memo.n = 0;
+  }
+  for (int i = 0; i < ivar_wmn_memo.n; i++)
+    if (ivar_wmn_memo.cid[i] == cid && sp_streq(ivar_wmn_memo.name[i], ivn)) return ivar_wmn_memo.ans[i];
+  int r = ivar_any_write_may_nil_scan(c, cid, ivn);
+  if (ivar_wmn_memo.n < 64) {
+    ivar_wmn_memo.name[ivar_wmn_memo.n] = ivn; ivar_wmn_memo.cid[ivar_wmn_memo.n] = cid;
+    ivar_wmn_memo.ans[ivar_wmn_memo.n++] = (char)r;
+  }
+  return r;
+}
+/* Is call id the right side of `@x.nil? || @x.m` or `@x && @x.m` on its
+   own receiver ivar: tested just before, with no call between? */
+static int ivar_call_just_tested(Compiler *c, int id, const char *ivn) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par && id < nt->count ? par[id] : -1;
+  /* (up the chain the call is the receiver of, `@f.resume == :done`: nothing
+     runs between the test and the call) */
+  while (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) { id = p; p = par[p]; }
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if ((pk != NK_OrNode && pk != NK_AndNode) || nt_ref(nt, p, "right") != id) return 0;
+  int l = nt_paren_single(nt, nt_ref(nt, p, "left"));
+  if (pk == NK_AndNode)
+    return nt_kind(nt, l) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, l, "name"), ivn);
+  if (nt_kind(nt, l) != NK_CallNode || !sp_streq(nt_str(nt, l, "name"), "nil?")) return 0;
+  int lr = nt_ref(nt, l, "receiver");
+  return lr >= 0 && nt_kind(nt, lr) == NK_InstanceVariableReadNode && sp_streq(nt_str(nt, lr, "name"), ivn);
+}
+
 /* A call on an Array, Hash or String ivar that the program only ever fills by
    memoization (`def c = (@c ||= {})`): the slot is nil (NULL) until the
    memoizing read runs, and the typed emission stores through or reads the
@@ -117,7 +201,11 @@ int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
     if (!call_answers(c, id, ocid, nm, 0, NULL))
       return 0;
   }
-  else if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_STRING) return 0;
+  /* (and a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a
+     Random, whose runtime calls read the handle untested: `@q = nil` ahead
+     of `@q = Queue.new` crashed on `@q.size` where CRuby raises
+     NoMethodError; and an IO, whose nil read as a closed stream) */
+  else if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_STRING && rt != TY_IO && !cplan_nil_thread_kind(rt)) return 0;
   /* a method the program adds to NilClass answers for the nil slot */
   int ncid = comp_core_class(c, CORE_NILCLASS);
   if (ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0) return 0;
@@ -134,7 +222,14 @@ int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out) {
      of the read, as a local's call is tested, #9347): the call on one of
      those is CRuby's NoMethodError, where it answered a default or crashed.
      optcarrot gains 17 tests, each a compare after a load it makes anyway */
-  if (!g_debug && !(rr.may_nil && cplan_nil_written(nil_fact_why(c, recv)))) {
+  /* (a handle kind's slot that a write of the program may leave nil is
+     tested, ivar_any_write_may_nil: its call is a runtime one that reads
+     the handle, beside which the test costs nothing. One whose every write
+     stores a handle keeps the policy above, and so does a call just after
+     its slot's own nil test, `@f.nil? || @f.resume`) */
+  int handle_nil = (rt == TY_IO || cplan_nil_thread_kind(rt)) && cid >= 0 && ivn &&
+                   ivar_any_write_may_nil(c, cid, ivn) && !ivar_call_just_tested(c, id, ivn);
+  if (!g_debug && !handle_nil && !(rr.may_nil && cplan_nil_written(nil_fact_why(c, recv)))) {
     if (!ivar_only_memo_written(c, ivn)) return 0;
     /* an attribute writer fills it from outside */
     if (call_attr_target(c, -1, cid, ivn + 1, CT_WRITER, NULL)) return 0;
@@ -351,8 +446,8 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
   NodeKind rk = nt_kind(nt, r);
   int a = nt_ref(nt, id, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  /* a user object, Array or Hash in a local (or a parameter) an argument or
-     the block reassigns (`l.m((l = nil; x))`): the receiver Ruby read first
+  /* a user object, Array, Hash, IO or thread handle (cplan_nil_thread_kind)
+     in a local (or a parameter) an argument or the block reassigns (`l.m((l = nil; x))`): the receiver Ruby read first
      is held, where the slot would be tested after the write. A String is
      tested in its slot, where a mutator writes back. */
   int rebound = 0;
@@ -363,7 +458,7 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
      would be stale) */
   if (rk == NK_LocalVariableReadNode &&
       (ty_is_object(rty) || ty_is_array(rty) || ty_is_obj_array(rty) || ty_is_hash(rty) ||
-       rty == TY_IO || (rty == TY_POLY))) {
+       rty == TY_IO || cplan_nil_thread_kind(rty) || (rty == TY_POLY))) {
     const char *ln = nt_str(nt, r, "name");
     int blk = nt_ref(nt, id, "block");
     for (int i = 0; ln && i < an && !rebound; i++) rebound = subtree_writes_var(c, av[i], ln, VW_LOCAL);
@@ -1017,6 +1112,11 @@ int cplan_nil_program_served(Compiler *c, int id) {
      the name) has no type of its own, and is rendered boxed as the raise
      is: nil's answer goes boxed beside it */
   if (want.as_ty == TY_UNKNOWN) return 1;
+  /* (an Integer method of the program's is held boxed under
+     --int-overflow=promote, its Integer-or-Bignum: unboxed into the call's
+     Integer, as a Queue's size beside NilClass#size) */
+  if (g_promote_mode && want.kind == RK_SCALAR && want.as_ty == TY_INT &&
+      repr_method_ret_ty(&c->scopes[mi]) == TY_POLY) return 1;
   return nil_method_result_fits(&c->scopes[mi], want);
 }
 
@@ -1101,6 +1201,9 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(&nv, "((void)(%s), %s)", nb.p ? nb.p : "0",
                nil_method_zero(c, id, want));
   else if (nilcls && want.kind == RK_BOXED) emit_boxed_ret_call(c, s, nb.p ? nb.p : "0", &nv);
+  /* (promote's boxed Integer, unboxed into the call's: cplan_nil_program_served) */
+  else if (nilcls && want.kind == RK_SCALAR && want.as_ty == TY_INT && repr_method_ret_ty(s) == TY_POLY)
+    buf_printf(&nv, "sp_poly_arg_int_chk(%s)", nb.p ? nb.p : "sp_box_nil()");
   else buf_puts(&nv, nb.p ? nb.p : "0");
   Buf rb; memset(&rb, 0, sizeof rb);
   nil_target_recv_text(c, r, rtext, &rb);

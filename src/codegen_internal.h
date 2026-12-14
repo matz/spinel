@@ -2395,6 +2395,8 @@ int cvar_removed_somewhere(Compiler *c, const char *nm);
 void emit_cvar_undeclared_raise(Compiler *c, int id, const HolderRef *h, Buf *b);   /* NameError for a read of an undeclared class variable, valued as the read's dead tail */
 #define g_ivar_nil_guarded_id (g_cg.fn.ivar_nil_guarded_id)
 int ivar_nil_recv_guard(Compiler *c, int id, int *recv_out);
+/* May a write of the program leave class cid's ivar ivn nil (a nil, a value that may be nil, instance_variable_set)? */
+int ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn);
 /* the same for any receiver the call guards: an ivar as above, or a param or
    local that can hold nil (codegen_call.c) */
 int nil_recv_guard(Compiler *c, int id, int *recv_out);

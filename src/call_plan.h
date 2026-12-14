@@ -2137,6 +2137,9 @@ typedef enum {
 } CplanNil;
 const char *cplan_call_name(const NodeTable *nt, int id);
 int cplan_nil(Compiler *c, int id);
+/* Is t a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a Random,
+   whose nil slot a call tests? */
+int cplan_nil_thread_kind(TyKind t);
 int cplan_nil_answer_served(Compiler *c, int id);   /* codegen_call.c: nil's answer has the call's type */
 /* The program's method call `call` runs for a nil receiver: NilClass's,
    else Object's (-1 for none, or one only Kernel, BasicObject or the top

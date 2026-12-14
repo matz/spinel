@@ -1469,11 +1469,11 @@ void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
 void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b);
-static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), how, what, b);
-}
 static inline void emit_coerce_storage(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, slot, slot == TY_STRING, how, what, b);
+  emit_coerce_h(c, node, slot, repr_storage_is_handle(slot), how, what, b);
+}
+static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
+  emit_coerce_storage(c, node, lv ? lv->type : TY_UNKNOWN, how, what, b);
 }
 void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
 void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
@@ -2441,7 +2441,7 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
 void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
 static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, t == TY_STRING, b);
+  emit_ctype_h(c, t, repr_storage_is_handle(t), b);
 }
 static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
   emit_ctype_h(c, r.as_ty, r.handle, b);

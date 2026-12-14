@@ -91,12 +91,9 @@ typedef enum {
 static inline int repr_is_strbuf(Repr r) {
   return r.kind == RK_PTR && (r.handle || r.strbuf_src != RS_NONE);
 }
-/* Whether a LocalVar slot (local, param, gvar, const) is stored in C as an
-   sp_String * handle: every TY_STRING slot holds a handle uniformly. */
-static inline int repr_slot_is_handle(const Compiler *c, const LocalVar *lv) {
-  (void)c;
-  return lv && lv->type == TY_STRING;
-}
+/* Typed storage keeps a String handle. Expression results can still be
+   byte views, so this rule only applies to the destination slot. */
+static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
 static inline int repr_cvar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */

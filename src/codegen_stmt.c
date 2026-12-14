@@ -1788,6 +1788,24 @@ static int strbuf_text_is_box_nil(const char *s) {
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
     if (n == 12 && memcmp(s, "sp_box_nil()", 12) == 0) return 1;
   }
+  /* a conditional `(c) ? (a) : (b)` whose two arms are nil, as the missing-method split of a call that raises in
+     both arms writes it */
+  { int depth = 0, in_str = 0; size_t q = 0, co = 0;
+    for (size_t i = 0; i < n; i++) {
+      char ch = s[i];
+      if (in_str) { if (ch == '\\' && i + 1 < n) { i++; continue; } if (ch == in_str) in_str = 0; continue; }
+      if (ch == '"' || ch == '\'') { in_str = ch; continue; }
+      if (ch == '(' || ch == '{' || ch == '[') depth++;
+      else if (ch == ')' || ch == '}' || ch == ']') depth--;
+      else if (depth == 0 && ch == '?' && !q) q = i;
+      else if (depth == 0 && ch == ':' && q && !co) co = i;
+    }
+    if (q && co && !in_str) {
+      char *arm1 = strndup(s + q + 1, co - q - 1), *arm2 = strndup(s + co + 1, n - co - 1);
+      int both = arm1 && arm2 && strbuf_text_is_box_nil(arm1) && strbuf_text_is_box_nil(arm2);
+      free(arm1); free(arm2);
+      if (both) return 1;
+    } }
   static const char csfx[] = ", sp_box_nil()";
   if (n >= sizeof csfx - 1 && memcmp(s + n - (sizeof csfx - 1), csfx, sizeof csfx - 1) == 0) {
     int depth = 0, in_str = 0;

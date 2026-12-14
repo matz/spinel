@@ -2826,6 +2826,13 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
     if ((is_text_conversion(name)) && argc == 0) {
+      /* (nil.to_s is "" where nil.inspect is "nil": a nil slot of a Random) */
+      if (sp_streq(name, "to_s") && repr_of(c, recv).may_nil) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
+        buf_printf(b, "; _t%d ? sp_Random_inspect(_t%d) : sp_str_frozen_empty; })", tv, tv);
+        return 1;
+      }
       buf_puts(b, "sp_Random_inspect("); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }

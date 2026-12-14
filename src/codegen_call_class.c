@@ -969,6 +969,10 @@ static const char *builtin_const_defined_text(Compiler *c, int recv, int cls, co
     snprintf(buf, size, "sp_process_rlim_defined(%d)", sp_streq(nm, "RLIM_SAVED_MAX") ? 1 : 2);
     return buf;
   }
+  if (sp_streq(rn, "Process") && process_clock_const(nm)) {
+    snprintf(buf, size, "sp_process_clock_defined(\"%s\")", nm + 6);
+    return buf;
+  }
   char q[256];
   snprintf(q, sizeof q, "%s::%s", rn, nm);
   int yes = builtin_class_id(q) != 0 || is_builtin_class_name(q) || is_builtin_module_name(q);
@@ -1123,7 +1127,9 @@ static int emit_runtime_builtin_const(Compiler *c, const char *owner, const char
     if (sp_streq(row->name, "Process") && process_rlimit_const(name))
       buf_printf(&owners, " && sp_process_rlimit_defined(\"%s\")", name + 7);
     if (sp_streq(row->name, "Process") && (sp_streq(name, "RLIM_SAVED_MAX") || sp_streq(name, "RLIM_SAVED_CUR")))
-      buf_printf(&owners, " && sp_process_rlim_defined(%d)", sp_streq(name, "RLIM_SAVED_MAX"));
+      buf_printf(&owners, " && sp_process_rlim_defined(%d)", sp_streq(name, "RLIM_SAVED_MAX") ? 1 : 2);
+    if (sp_streq(row->name, "Process") && process_clock_const(name))
+      buf_printf(&owners, " && sp_process_clock_defined(\"%s\")", name + 6);
     buf_puts(&owners, ")");
   }
   if (!owners.p) return 0;

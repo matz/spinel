@@ -1294,6 +1294,20 @@ LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define
 LowerFn desugar_define_method_proc_arg_at, desugar_define_method_keywords_at;
 LowerFn desugar_block_implicit_rest_at, desugar_block_implicit_rest_left;
 LowerFn desugar_noarg_display_wrappers_at, desugar_noarg_display_wrappers_left;   /* analyze.c */
+/* The `__noarg` sibling desugar_noarg_display_wrappers made for the display
+   of method mi under name (to_s or inspect; mi's def, or the def an alias
+   of that name runs, links it): class cls's version of it (a module's def:
+   the copy cls has; *dc, when given, the class it belongs to), else the
+   sibling's own scope; -1 for none (analyze.c) */
+int noarg_display_wrapper(Compiler *c, int cls, int mi, const char *name, int *dc);
+/* Link each def with parameters a singleton class holds (register_singleton_defs
+   moved it there: `def o.m`, a `class << o` body) and no sibling of its own
+   links to the `__noarg` sibling its name has in the class above (the
+   parent's chain, once resolve_parents and the mixins made it): the desugar
+   makes siblings in class and module bodies only, and the class's sibling
+   calls the name on the object, which dispatches to the singleton's version
+   with its defaults (analyze.c) */
+void noarg_link_singleton_defs(Compiler *c);
 LowerFn desugar_bind_attr_helpers_at, desugar_bind_attr_helpers_left;
 LowerGate desugar_bind_attr_helpers_gate;
 LowerFn desugar_bind_member_helpers_at, desugar_bind_member_helpers_left;
@@ -1392,6 +1406,7 @@ void check_block_rest_support(Compiler *c);
 int desugar_dynamic_send(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 void expand_static_splat_args(Compiler *c, int from, int count);
+int dsend_kwless_fallback(Compiler *c, int id);   /* an arm of a send's held kwless list (kwsplat_hold_kwless_list) */
 void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local the reads of an assigned *rest move to */
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one positional count every call of a `...` forwarder passes, -1 when they differ or pass a splat or keywords, -2 for no call */
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi);   /* the counts the calls of a `...` forwarder pass, *lo..*hi (*lo > *hi for none); with kw_one literal keywords are one Hash; 0 for a splat, a `...`, keywords without kw_one, or a `**` */
@@ -1506,6 +1521,7 @@ int desugar_program_name_op_write(Compiler *c);
 int desugar_gets_sets_lastline(Compiler *c);
 int desugar_lastline_frame_local(Compiler *c);
 int desugar_argv_global(Compiler *c);
+int desugar_match_nil_to_s(Compiler *c);
 int desugar_match_last_line(Compiler *c);
 int desugar_print_last_line(Compiler *c);
 int desugar_conv_keywords(Compiler *c);

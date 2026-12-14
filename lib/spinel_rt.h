@@ -1947,6 +1947,7 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
    which answer NULL for any other class */
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
+extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 /* the program's own Array#inspect, for an Array printed boxed (sp_poly_inspect),
    NULL where it has none */
 extern const char *(*sp_array_user_inspect_fn)(sp_RbVal);
@@ -2828,6 +2829,13 @@ static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s) {
   else if (scale < 0) bd = sp_bigint_mul(bd, sp_bigint_pow(ten, -scale));
   if (neg) bn = sp_bigint_sub(sp_bigint_new_int(0), bn);
   return SP_BRAT_BOX(bn, bd);
+}
+/* String#to_r: the lenient reader's value, or, where it leaves sp_int, the
+   text it read (sp_str_to_r_ex) through the strict reader's Bignums above */
+static SP_UNUSED sp_RbVal sp_str_to_r_v(const char *s) {
+  char *big = NULL;
+  sp_Rational r = sp_str_to_r_ex(s, &big);
+  return big ? sp_str_to_r_strict_v(big) : sp_box_rational(r);
 }
 #else
 # define SP_POLY_RAT_OP(op, k, a, b) sp_box_rational(sp_rational_##op(sp_poly_as_rational(a), sp_poly_as_rational(b)))
@@ -5900,6 +5908,15 @@ static SP_UNUSED sp_int sp_poly_isqrt(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) sp_poly_flo_domain_ck(v.v.f);
   return sp_int_sqrt_arg(v);
 }
+/* The boxed answer, which holds the Bignum root of a Bignum
+   (--int-overflow=promote's) */
+static SP_UNUSED sp_RbVal sp_poly_isqrt_v(sp_RbVal v) {
+  if (v.tag != SP_TAG_BIGINT || !v.v.p) return sp_box_int(sp_poly_isqrt(v));
+  if (sp_bigint_sign((sp_Bigint *)v.v.p) < 0)
+    sp_raise_cls("Math::DomainError", "Numerical argument is out of domain - \"isqrt\"");
+  SP_GC_ROOT_RBVAL(v);
+  return sp_box_bigint(sp_bigint_isqrt((sp_Bigint *)v.v.p));
+}
 static sp_RbVal sp_poly_int_gcd(sp_RbVal v, sp_RbVal o) {
   if (v.tag != SP_TAG_INT && v.tag != SP_TAG_BIGINT) sp_raise_poly_nomethod("gcd", v);
   if (v.tag == SP_TAG_INT && o.tag == SP_TAG_INT) {
@@ -8722,6 +8739,16 @@ static SP_UNUSED void sp_File_splat_print(sp_File *f, sp_RbVal a) {
   sp_int n = sp_poly_arr_len(a);
   for (sp_int i = 0; i < n; i++) sp_File_write_poly(f, sp_poly_arr_get(a, i));
 }
+void sp_File_puts_val(sp_File *f, sp_RbVal v);
+/* io.puts(*lines): each element a line of its own, as puts's own operands
+   are; answers the count so an all-empty splat can be the bare `io.puts` */
+static SP_UNUSED sp_int sp_File_splat_puts(sp_File *f, sp_RbVal a) {
+  SP_GC_ROOT(f);
+  SP_GC_ROOT_RBVAL(a);
+  sp_int n = sp_poly_arr_len(a);
+  for (sp_int i = 0; i < n; i++) sp_File_puts_val(f, sp_poly_arr_get(a, i));
+  return n;
+}
 /* a frozen STDOUT raises for an element that writes bytes, as CRuby's does */
 void sp_splat_print(sp_RbVal a);
 static void sp_splat_p(sp_RbVal a) {
@@ -11357,7 +11384,11 @@ static sp_RbVal sp_poly_to_r_m(sp_RbVal v) {
      poly, and `v&.to_r` is exactly that shape. */
   if (sp_rbval_is_string(v)) {
     const char *bytes = sp_rbval_string_bytes(v);
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+    return sp_str_to_r_v(bytes ? bytes : sp_str_empty);
+#else
     return sp_box_rational(sp_str_to_r(bytes ? bytes : sp_str_empty));
+#endif
   }
   /* a Complex is its Complex#to_r, as the typed receiver answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_box_rational(sp_complex_to_r(*(sp_Complex *)v.v.p));
@@ -12072,13 +12103,15 @@ static sp_bool sp_poly_fiber_alive(sp_RbVal v) {
    spinel can trace (#4619). CRuby answers the receiver. */
 sp_thread *sp_Thread_kill(sp_thread *t);
 sp_Fiber  *sp_Fiber_kill(sp_Fiber *f);
-/* Thread#kill, #exit and #terminate, Thread.exit and Thread.kill: the main
-   thread ending itself ends the program as `exit` does, a SystemExit of
-   status 0 its ensure clauses and at_exit hooks run for, as in CRuby; any
-   other thread is ended by the scheduler */
+/* Thread#kill, #exit and #terminate, Thread.exit and Thread.kill: a kill
+   of the main thread, by itself or by another thread, ends the program as
+   `exit` does in the thread that asks, a SystemExit of status 0 the ensure
+   clauses and at_exit hooks run for, as in CRuby (rb_thread_kill calls
+   rb_exit there; raised in another thread it reaches main as any exit in
+   a thread does); any other thread is ended by the scheduler */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status);
 static SP_UNUSED sp_thread *sp_Thread_kill_m(sp_thread *t) {
-  if (t && t == sp_Thread_main() && sp_Thread_current() == t) sp_exit_raise(0);
+  if (t && t == sp_Thread_main()) sp_exit_raise(0);
   return sp_Thread_kill(t);
 }
 static sp_RbVal sp_poly_thread_kill(sp_RbVal v) {
@@ -16369,8 +16402,8 @@ static sp_RbVal sp_str_oct_promote(const char *s) {
 /* Integer("...") on a String: strict, or nil-answering for the
    `exception: false` form. `base` 0 is the bare form. */
 static sp_RbVal sp_obj_conv_str_Integer(const char *s, sp_int base, int raise) {
-  if (raise) return sp_box_int(base ? sp_str_to_i_strict_base(s, base) : sp_str_to_i_strict(s));
-  return sp_box_oint(sp_str_to_i_lenient_base(s, base));
+  /* the answer is boxed, so a value past sp_int is the Bignum CRuby's is */
+  return sp_str_to_i_promote(s, base, raise ? 1 : 2);
 }
 sp_RbVal sp_obj_Integer_val(sp_RbVal v, sp_int base, int raise);
 sp_RbVal sp_obj_Float_val(sp_RbVal v, int raise);

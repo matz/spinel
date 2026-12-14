@@ -2210,13 +2210,13 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         Repr aktr = repr_of(c, argv[k]);
         TyKind akt = aktr.as_ty;
         abin[k] = (akt == TY_STRING);
-        if (is_puts && (ty_is_array(akt) || akt == TY_POLY_ARRAY || aktr.kind == RK_BOXED ||
-                        nt_kind(nt, argv[k]) == NK_ArrayNode)) {
-          aarr[k] = 1;
+        if (nt_kind(nt, argv[k]) == NK_SplatNode) {
+          aarr[k] = 2;
           emit_boxed(c, argv[k], &abs[k]);
         }
-        else if (!is_puts && nt_kind(nt, argv[k]) == NK_SplatNode) {
-          aarr[k] = 2;
+        else if (is_puts && (ty_is_array(akt) || akt == TY_POLY_ARRAY || aktr.kind == RK_BOXED ||
+                        nt_kind(nt, argv[k]) == NK_ArrayNode)) {
+          aarr[k] = 1;
           emit_boxed(c, argv[k], &abs[k]);
         }
         else if (is_puts && ty_is_object(akt) && class_puts_to_ary(c, id, argv[k], ty_object_class(akt))) {
@@ -2230,9 +2230,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       if (argc > 0 || is_puts || g_uses_ors) {
         emit_indent(g_pre, g_indent);
         buf_puts(g_pre, "({ ");
+        /* puts with only splats writes the bare newline when they are all empty */
+        int all_splat = is_puts && argc > 0, tsn = 0;
+        for (int k = 0; k < argc; k++) if (aarr[k] != 2) all_splat = 0;
+        if (all_splat) buf_printf(g_pre, "sp_int _t%d = 0; ", tsn = ++g_tmp);
         for (int k = 0; k < argc; k++) {
           const char *at = abs[k].p ? abs[k].p : "\"\"";
-          if (is_puts && aarr[k])
+          if (is_puts && aarr[k] == 2) {
+            if (all_splat) buf_printf(g_pre, "_t%d += ", tsn);
+            buf_printf(g_pre, "sp_File_splat_puts(%s, %s); ", r, at);
+          }
+          else if (is_puts && aarr[k])
             buf_printf(g_pre, "sp_File_puts_val(%s, %s); ", r, at);
           else if (is_puts) {
             if (abin[k]) buf_printf(g_pre, "sp_File_puts_bin(%s, %s); ", r, at);
@@ -2247,6 +2255,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
           free(abs[k].p);
         }
         if (is_puts && argc == 0) buf_printf(g_pre, "sp_File_write(%s, \"\\n\"); ", r);
+        if (all_splat) buf_printf(g_pre, "if (!_t%d) sp_File_write(%s, \"\\n\"); ", tsn, r);
         if (!is_puts && g_uses_ors) buf_printf(g_pre, "sp_File_print_ors(%s); ", r);
         buf_puts(g_pre, "});\n");
       }

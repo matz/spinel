@@ -123,6 +123,20 @@ static void nti_emit(NtiSink *s, int operand) {
   s->n++;
 }
 
+/* The node whose value an operand node of host is: a statement list (an
+   interpolation's `#{...}`) stands for its last statement, the value the
+   call is made on and the node its readers ask at; -1 for an empty one,
+   nil, on which no method of the program's is called. An `in` clause's
+   guarded pattern stands for the pattern the guard wraps
+   (nt_unguarded_pattern), the one its === tests. */
+static int nti_value_node(const NodeTable *nt, int host, int node) {
+  if (nt_kind(nt, host) == NK_InNode) return nt_unguarded_pattern(nt, node);
+  if (nt_kind(nt, node) != NK_StatementsNode) return node;
+  int n = 0;
+  const int *body = nt_arr(nt, node, "body", &n);
+  return n > 0 ? body[n - 1] : -1;
+}
+
 /* The nodes step i of row r reaches from `cur`: a node that is a value, and a
    literal only when the row allows one, is an operand. A missing field at the
    last step is the row's `absent`; a guard that does not hold, a missing
@@ -152,7 +166,8 @@ static void nti_walk(const NodeTable *nt, int cur, int i, NtiSink *s) {
       int node = list[k];
       if (node < 0 || (st->kind && !(last && st->chain) && nt_kind(nt, node) != (NodeKind)st->kind)) continue;
       if (!last) nti_walk(nt, node, i + 1, s);
-      else if (!nti_not_value_kind(nt_kind(nt, node)) && (r->cond != NTC_NONLITERAL || !nti_literal(nt, node)))
+      else if ((node = nti_value_node(nt, cur, node)) >= 0 && !nti_not_value_kind(nt_kind(nt, node)) &&
+               (r->cond != NTC_NONLITERAL || !nti_literal(nt, node)))
         nti_emit(s, node);
     }
     if (!(last && st->chain) || single < 0 || nt_kind(nt, single) != (NodeKind)st->kind) return;

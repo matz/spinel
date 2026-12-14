@@ -436,14 +436,20 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int args, const int *argv, i
      them all. A `**h` read under them named the callee's own `h` if it had
      one, a renamed local nothing declares here. */
   RenPark park0 = ren_park(saved_nren);
+  /* a frame that follows the arguments and precedes the defaults */
+  int frame_blk = g_bind_frame_blk;
+  g_bind_frame_blk = -3;
   /* A `**hash` inside the keyword-hash arg (`m(**h)`) carries no literal keys,
      so keyword params bind from a runtime lookup on the materialized hash, the
      same way emit_dispatch/emit_args_filled do -- without this each keyword
      param fell through to a fabricated default. */
   int kw_merged = kwh_merged(c, m, kwh);
   int argov_saved = g_n_argov;
+  int ran_first = 1;
   if (L->kw.args_first || kwh_runs_ahead(c, m, kwh)) emit_args_run(c, argv, argc);
-  else emit_args_before_binding(c, m, argv, argc, g_pre);
+  else ran_first = emit_args_before_binding(c, m, argv, argc, g_pre);
+  if (frame_blk != -3 && !ran_first) emit_args_before(c, argv, argc, NULL, 0, g_pre);
+  if (frame_blk != -3) emit_inline_match_frame(c, m, tag, b, din, frame_blk);
   TyKind ds_type = TY_UNKNOWN;
   int ds_tmp = emit_ds_hash_materialize(c, m, kwh, &ds_type);
   /* The count and the keys, by the rule the ordinary call path follows. The
@@ -1007,7 +1013,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   /* declare method locals under renamed names */
-  emit_inlined_locals(c, &c->scopes[mi], tag, b, din, fwd_yield_proc ? -2 : block);
+  /* the registers the arguments write are the caller's: the frame that
+     restores the caller's own is pushed after they are evaluated */
+  int args_match = 0;
+  for (int i = 0; i < argc && !args_match; i++) args_match = subtree_performs_match(c, argv[i]);
+  emit_inlined_locals_x(c, &c->scopes[mi], tag, b, din, fwd_yield_proc ? -2 : block, args_match);
+  if (args_match) g_bind_frame_blk = fwd_yield_proc ? -2 : block;
 
   char dflt_cm_self[32];
   const char *dflt_self = recv_self_deref ? selfbuf : NULL, *dflt_deref = recv_self_deref;

@@ -2179,10 +2179,18 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
   buf_puts(b, "; "); emit_poly_iter_obj_reject(c, x->id, ta, name, b);
   emit_poly_iter_obj_normalize(c, x->id, ta, b);
   buf_printf(b, "sp_poly_iter_check(_t%d, \"%s\"); ", ta, name);
-  buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d); sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
+  /* the walk of emit_poly_quantifier_walk (sp_poly_iter_walk) */
+  { int tw = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = sp_poly_iter_walk(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tw, ta, tw);
+    ta = tw; }
+  /* (and its stop where the answer is settled) */
+  char go[64];
+  if (qa->kind == QK_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
+  else snprintf(go, sizeof go, "_t%d < %d", tcnt, qa->str_limit);
+  buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
+                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
                 " if (sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)) _t%d++; ",
-             tn, ta, tcnt, ti, ti, tn, ti, ta, ti, tc2, tcnt);
+             tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tc2, tcnt);
   if (qa->kind == QK_ALL) buf_printf(b, "_t%d == _t%d; })", tcnt, tn);
   else buf_printf(b, "_t%d %s; })", tcnt, qa->cmp_op);
   return 1;
@@ -3246,8 +3254,12 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     if (keep) { ran_first_bind_read(n, t); return g_n_argov - 1; }
     /* (one representation: the read face is the payload itself, which a
        String slot takes back to the instance; the copy is made here, or
-       `m.to_s` answered m) */
-    return view_bind(n, "sp_strbuf_read_own(_t%d)", t);
+       `m.to_s` answered m). The copy is rooted from here: the call may make
+       another (`a + b` of two instances) or allocate before it reads it. */
+    int tc = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "const char *_t%d = NULL; SP_GC_ROOT_STR(_t%d);\n", tc, tc);
+    return view_bind(n, "(_t%d = sp_strbuf_read_own(_t%d))", tc, t);
   }
   /* a Range subclass instance's Range: boxed under its kind's id, which the
      instance says (sp_box_obj), so the call is a boxed Range's */

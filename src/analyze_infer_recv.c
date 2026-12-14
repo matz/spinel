@@ -187,7 +187,7 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") < 0)
       { *out = TY_FLOAT; return 1; }
     if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
-        (nt_ref(nt, rnA, "right") < 0 ||
+        (nt_ref(nt, rnA, "right") < 0 || nt_kind(nt, nt_ref(nt, rnA, "right")) == NK_NilNode ||
          infer_end_is_float_inf(c, nt_ref(nt, rnA, "right"))) &&
         nt_ref(nt, rnA, "left") >= 0) {
       if ((is_size_or_count(name)) && argc == 0 &&
@@ -2046,6 +2046,9 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (ncc == 0) { *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : TY_POLY; return 1; }
     }
     if (argc == 1 && is_casecmp_family(name)) { *out = TY_POLY; return 1; }
+    /* promote mode: a String's #to_i, #hex or #oct past sp_int is a Bignum,
+       as on a String receiver (infer_string_recv_call) */
+    if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
     static const AnPolyRule AN_POLY_UDR_RULES[] = {
       { "ancestors",        0, 0,          0, TY_POLY_ARRAY },
       { "included_modules", 0, 0,          0, TY_POLY_ARRAY },

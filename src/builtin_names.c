@@ -5145,6 +5145,9 @@ int is_hook_protocol_name(const char *n) {
 /* $!: the exception being handled, nil outside a rescue. */
 int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); }
 
+int is_noarg_display_name(const char *n) {
+  return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect"));
+}
 int is_port_gvar_name(const char *n) {
   return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr") || sp_streq(n, "$>"));
 }

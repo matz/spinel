@@ -380,7 +380,17 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_printf(&conv, "({ sp_RbVal _t%d = ", tvp);
         EMIT_IV();
         held_string = 1;
-        buf_printf(&conv, "; sp_interp_string(_t%d, &_t%d); })", tvp, neutral);
+        /* (a class whose to_s the plan answers here by another method than the run-time display calls takes an arm
+           of its own) */
+        char vname[24];
+        snprintf(vname, sizeof vname, "_t%d", tvp);
+        Buf arms; memset(&arms, 0, sizeof arms);
+        int tps = emit_boxed_display_arms(c, expr, vname, &arms);
+        if (tps)
+          buf_printf(&conv, "; SP_GC_ROOT_RBVAL(_t%d); sp_String *_t%d; %s_t%d = sp_interp_string(_t%d, &_t%d); _t%d; })",
+                     tvp, tps, arms.p, tps, tvp, neutral, tps);
+        else buf_printf(&conv, "; sp_interp_string(_t%d, &_t%d); })", tvp, neutral);
+        free(arms.p);
       }
       else if (t == TY_EXCEPTION) {
         /* an exception interpolates as its to_s, the same helper e.to_s
@@ -523,6 +533,12 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
            which interpolates as the empty string. */
         buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_ADDRINFO))");
+      }
+      else if (t == TY_MATCHDATA) {
+        /* MatchData#to_s is the whole match; the handle arm below would show
+           its inspect. NULL is nil, which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_MATCHDATA))");
       }
       else if (t == TY_ENUMERATOR) {
         /* an arithmetic sequence's to_s is Object's, not its inspect */
@@ -1204,6 +1220,14 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
       emit_coerce_text_h(c, un, repr_of(c, un).as_ty, 0, res, 0, CO_HOLD, ab.p, "a ternary arm's value", b);
+    /* a boxed nil standing for a value that is never read (the raise ran in
+       the arm's prelude) in a typed result: the slot's own nil, where
+       the boxed one does not convert to a C scalar */
+    else if (ab.p && sp_streq(ab.p, "sp_box_nil()") && !ty_is_untyped(res) && res != TY_POLY && res != TY_VOID &&
+             !(res_o && oint_kind(res)) && (res == TY_INT || res == TY_FLOAT || res == TY_BOOL)) {
+      const char *nv = nil_value(res);
+      buf_puts(b, nv ? nv : default_value_from_compiler(c, res));
+    }
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
   }
@@ -6922,8 +6946,21 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
      body's own typing reads self as the defining class: the standalone
      function takes `sp_Parent *self`. A value use of self (a temp, a local,
      an argument) is a Parent slot, so spell the upcast C needs (#6769). */
-  if (g_emitting_class_id >= 0 && g_self_deref && sp_streq(g_self_deref, "->"))
+  if (g_emitting_class_id >= 0 && g_self_deref && sp_streq(g_self_deref, "->")) {
+    /* a method of Object (or another class whose self is boxed) emitted for
+       a class below it, the node typed boxed: self there is the class's
+       pointer, boxed where the node is a boxed value */
+    const Scope *hs = comp_scope_of(c, id);
+    const ClassInfo *ec = &c->classes[g_emitting_class_id];
+    if (hs && hs->class_id >= 0 && hs->class_id != g_emitting_class_id && !hs->is_cmethod &&
+        repr_self_boxed(c, (int)(hs - c->scopes)) && !comp_class_is_module(c, ec) &&
+        !is_builtin_reopen(ec->name) && !is_object_root(ec->name) &&
+        repr_of(c, id).kind == RK_BOXED && comp_ntype(c, id) == TY_POLY) {
+      emit_boxed_text(c, ty_object(g_emitting_class_id), g_self, b);
+      return;
+    }
     emit_obj_upcast_prefix(c, repr_as_ty(c, id), ty_object(g_emitting_class_id), b);
+  }
   buf_puts(b, g_self); return;   /* self is the object reference (pointer) */
 }
 

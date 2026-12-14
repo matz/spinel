@@ -3526,7 +3526,7 @@ IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *
   if (nr > cap) out = sp_xmalloc(sizeof *out * (size_t)nr);
   for (int i = 0; i < nr; i++)
     if (rows[i].planned && rows[i].operand != NTI_NONE)
-      out[n++] = (IcCall){ .name = rows[i].name, .operand = rows[i].operand, .target = rows[i].target };
+      out[n++] = (IcCall){ .name = rows[i].name, .operand = rows[i].operand, .target = rows[i].target, .side = rows[i].side };
   if (rows != rb) free(rows);
   *count = n;
   return out;
@@ -5162,15 +5162,18 @@ void cplan_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAcc
   }
 }
 /* Does node id make the implied call `name` on operand op (a node, or an
-   NTI_ word): a planned row of tools/implied_calls.yml says so
+   NTI_ word) on the side sides (NTS_INST an instance, NTS_CLASS a class
+   object): a planned row of tools/implied_calls.yml says so
    (nt_implied_calls), the rows the load record reads and the survey makes
    the entries of (call_node_implied_names) */
-static int ct_implied_row(Compiler *c, int id, const char *name, int op) {
-  NtImplied rows[16];
-  int n = nt_implied_calls(c->nt, id, rows, 16);
-  for (int i = 0; i < n && i < 16; i++)
-    if (rows[i].planned && rows[i].operand == op && sp_streq(rows[i].name, name)) return 1;
-  return 0;
+static int ct_implied_row(Compiler *c, int id, const char *name, int op, unsigned sides) {
+  IcCall buf[16];
+  int n = 0, hit = 0;
+  IcCall *calls = call_node_implied_names(c, id, buf, 16, &n);   /* (every row: a `when` may list more than 16) */
+  for (int i = 0; i < n && !hit; i++)
+    hit = calls[i].operand == op && (calls[i].side & sides) && sp_streq(calls[i].name, name);
+  if (calls != buf) free(calls);
+  return hit;
 }
 /* The method the implied call `name` node id makes on operand op (a row:
    a multiple assignment's to_ary of its value, ct_implied_row) runs on an
@@ -5204,7 +5207,7 @@ static int ct_implied_row(Compiler *c, int id, const char *name, int op) {
    call of `name`, which binds through the table, so that call is not the
    version proved. An undef the record cannot place before id leaves the
    table's method, ML_TABLE, as cplan_hook_target does. ml may be NULL. */
-static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodLookup *m);
+static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg, MethodLookup *m);
 static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr);
 /* Does an undef of `name` on cls's chain take the method away at call site: the
    record places the undef before site's point, unconditionally (elab_method_at
@@ -5338,7 +5341,8 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   /* (a call no planned row makes, a builtin's callback or a row not planned
      yet, is not asked of the record: the table's method, as call_target
      answers a call whose node does not make it) */
-  int vi = -1, planned = !table_only && !side && site >= 0 && ct_implied_row(c, site, name, op);
+  int sg = side == CT_CMETHOD, vi = -1;
+  int planned = !table_only && (!side || sg) && site >= 0 && ct_implied_row(c, site, name, op, sg ? NTS_CLASS : NTS_INST);
   /* (an undef or a removal on the chain, for a planned row: a conversion with an answer for no method makes none
      where it is in force, which its window's entry answers, VF_IMPLIED; another call raises where it is in force
      before the site, and runs the version the window holds elsewhere; one the record does not place leaves no
@@ -5352,7 +5356,7 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
     return -1;
   }
   if (!planned) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNASKED, .def_class = -1 };
-  else vi = ct_implied_at(c, site, cls, name, m);
+  else vi = ct_implied_at(c, site, cls, name, sg, m);
   if (vi >= 0 && m->def_class < 0) m->def_class = c->scopes[vi].class_id;
   if (m->kind != ML_TABLE) return vi;
   /* (no proof: the table's method, so the reader reads no table of its own) */
@@ -5372,13 +5376,27 @@ int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcl
   MethodLookup ml = { .def_class = cls };
   int mi = cplan_implied_target(c, host, site, cls, inspect ? "inspect" : "to_s", 0, &ml), d = ml.def_class;
   if (undef) *undef = ml.kind == ML_NONE && ml.why == MLW_RECORD;
-  if (mi >= 0 && c->scopes[mi].nparams > 0) {
-    MethodLookup ml_w = { .def_class = cls };
-    int w = cplan_implied_target(c, host, site, cls, inspect ? "__noarg inspect" : "__noarg to_s", 0, &ml_w);
-    if (w >= 0) { mi = w; d = ml_w.def_class; }
-  }
+  mi = cplan_display_method(c, cls, mi, inspect, &d);
   if (defcls) *defcls = d;
   return mi;
+}
+/* See call_plan.h. */
+int cplan_display_method(Compiler *c, int cls, int mi, int inspect, int *defcls) {
+  if (mi < 0 || c->scopes[mi].nparams == 0) return mi;
+  const char *name = inspect ? "inspect" : "to_s";
+  /* (the entry over versions that take parameters: the table's method's sibling, the last definition's, as before
+     the row was planned) */
+  if (c->scopes[mi].entry != ENTRY_NONE) {
+    int td = -1;
+    mtab_enter(c);
+    mi = ct_table(c, cls, name, CT_METHODS, &td, NULL);
+    mtab_leave(c);
+    if (defcls) *defcls = td;
+  }
+  int wd = -1, w = mi >= 0 ? noarg_display_wrapper(c, cls, mi, name, &wd) : -1;
+  if (w < 0) return mi;
+  if (defcls && wd >= 0) *defcls = wd;
+  return w;
 }
 /* See call_plan.h. */
 int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out) {
@@ -5426,6 +5444,18 @@ int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplay
   return n;
 }
 /* See call_plan.h. */
+int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap) {
+  int n = 0, np = 0;
+  const PolyCand *pc = comp_poly_candidates(c, name, &np);
+  for (int i = 0; i < np && n < cap; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int vi = cplan_implied_target(c, id, op, pc[i].cls, name, 0, &ml);
+    if (vi < 0 || vi == pc[i].mi || (ml.kind != ML_METHOD && ml.kind != ML_ENTRY)) continue;
+    out[n] = pc[i].cls;
+    mis[n++] = vi;
+  }
+  return n;
+}
 /* The class a singleton class (is_singleton_of) was made from, through a
    singleton's own singleton (extend after def o.m); k for any other */
 static int held_family_root(Compiler *c, int k) {
@@ -5717,7 +5747,7 @@ int cplan_hook_target(Compiler *c, int id, int ci, const char *name, MethodLooku
   }
   else if (nv == 1 && !body && !meets_none) vi = tm;
   else if (unplaced) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = dc };
-  else vi = ct_implied_at(c, id, ci, name, m);
+  else vi = ct_implied_at(c, id, ci, name, 0, m);
   if (!absent && (vi < 0 || m->kind != ML_METHOD)) {
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
     vi = tm;
@@ -5912,7 +5942,6 @@ int cplan_new_arm_class(Compiler *c, int recv, int ci) {
   return !is_builtin_reopen(k->name) && !k->is_native_class && !cls_fact_excludes_class_value(c, recv, ci) &&
          !new_recv_excludes_class(c, recv, ci);
 }
-/* The window step of cplan_implied_target, for a call node id makes */
 /* ct_implied_at's answer where the record has none (n: its span): on a
    singleton class of an object, whose window the record cannot place
    (ELAB_SPAN_ANY), and for a Struct's synthesized method, of which the
@@ -5930,43 +5959,74 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
   *vi = mi;
   return 1;
 }
-static int ct_implied_at(Compiler *c, int id, int cls, const char *name, MethodLookup *m) {
+/* ct_implied_at's entry where the record cannot order the versions the call's window meets (ELAB_SPAN_ANY: a class
+   body in a loop or a block reopens the class), as the explicit call of the name takes it (call_target, its flags
+   cf): only where no call of the name may run before its first version (the late bit, 2) and no method body makes
+   one, so that a version is live at every state of the call; into *vi and *m, 1 where taken */
+static int ct_implied_any_entry(Compiler *c, int id, int cls, const char *name, int sg, unsigned cf, MethodLookup *m, int *vi) {
+  int first = 0, body = 0, late = 0;
+  if (cls < 0 || c->classes[cls].is_singleton_of || (ver_chain_count(c, cls, sg, name, &first, &body, &late), body || late == 2)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, cls, name, cf, &ml);
+  if (ml.kind != ML_ENTRY || mi < 0) return 0;
+  *m = ml;
+  *vi = mi;
+  return 1;
+}
+/* ct_implied_at's entry for a call that may run before the name's first version, another than a conversion: after
+   it too, or before it at every state (its window holds none): the entry made over cls's versions at the call's count
+   (the run-time operator hook's, cplan_hook_entry), where its else arm runs the method the lookup finds past them
+   (Object#===: cplan_entry_finds), not NoMethodError (a pattern's deconstruct does not match there); -1 for none, the
+   table's */
+static int ct_late_entry(Compiler *c, int id, int cls, const char *name) {
+  int e = ct_entry_of(c, VER_ENTRY_CHAIN, cls, 0, name, ver_call_arity(c, id, cls, 0, name, -1));
+  int f = e >= 0 ? cplan_entry_finds(c, e) : -1;
+  return f >= 0 && f != VER_FINDS_NONE ? e : -1;
+}
+/* The window step of cplan_implied_target, for a call node id makes on an instance of cls, or with sg on the class
+   object cls itself (its class method) */
+static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg, MethodLookup *m) {
   const LrDef *ds[VER_MAX_ARMS];
-  int some = 0, framed = elab_plan_enter(c, id), vi = -1, n = ct_every_span(c, id, cls, name, 0, ds, VER_MAX_ARMS, &some);
+  unsigned cf = CT_IMPLIED | (sg ? CT_CMETHOD : 0);
+  int some = 0, framed = elab_plan_enter(c, id), vi = -1, n = ct_every_span(c, id, cls, name, sg, ds, VER_MAX_ARMS, &some);
   if (n == 1) {
     /* (the lowering makes an explicit call of the name, which binds as
        call_target answers it: the two must meet the same version) */
-    vi = ct_window_def(c, cls, name, 0, 1, ds[0]);
-    int why = vi < 0 ? MLW_UNMAPPED : call_target(c, id, cls, name, CT_IMPLIED, NULL) != vi ? MLW_DISAGREE : 0;
+    vi = ct_window_def(c, cls, name, sg, 1, ds[0]);
+    int why = vi < 0 ? MLW_UNMAPPED : call_target(c, id, cls, name, cf, NULL) != vi ? MLW_DISAGREE : 0;
     *m = why ? (MethodLookup){ .kind = ML_TABLE, .why = (unsigned char)why, .def_class = -1 } : (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
     if (why) vi = -1;
   }
   else if (n >= 2) {
     /* (an entry has no arm for a version a method body makes) */
     int first = 0, body = 0, late = 0;
-    ver_chain_count(c, cls, 0, name, &first, &body, &late);
-    int mi = body ? -1 : call_target(c, id, cls, name, CT_IMPLIED, m);
+    ver_chain_count(c, cls, sg, name, &first, &body, &late);
+    int mi = body ? -1 : call_target(c, id, cls, name, cf, m);
     if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
     else if (body || (m->kind != ML_TABLE && m->kind != ML_NONE)) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = -1 };
   }
+  else if (n == ELAB_SPAN_ANY && ct_implied_any_entry(c, id, cls, name, sg, cf, m, &vi)) {}
   /* (a conversion that may run before the name's first version and after it: the entry whose else arm answers
      what the conversion does with no method, VF_IMPLIED, which the explicit call the lowering makes binds too
-     (implied_conv); none made, the table's) */
-  else if (some == 1 && nt_implied_conversion(name)) {
+     (implied_conv); none made, the table's. Conversions are called on instances) */
+  else if (!sg && some == 1 && nt_implied_conversion(name)) {
     int mi = call_target(c, id, cls, name, CT_IMPLIED, m);
     if (m->kind == ML_ENTRY && mi >= 0) vi = mi;
     else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
   }
+  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) &&
+           (vi = ct_late_entry(c, id, cls, name)) >= 0)
+    *m = (MethodLookup){ .kind = ML_ENTRY, .n = 2, .def_class = cls };
   /* (what the analysis makes after the record, which holds no history of
      it and cannot place a window: an object's singleton class (`def
      obj.to_ary`), or a Struct's method made for a member (its to_ary). The
      explicit call the lowering makes binds as call_target answers it, so a
      method it proves there is the version) */
-  else if (ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
+  else if (!sg && ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
   /* (a conversion whose window holds none at every state, before the first version or after an undef or a
      removal: the record proves it finds no method, and makes none; not where a method_missing of the program's
      answers it, which the conversion calls then) */
-  else if (some == 2 && nt_implied_conversion(name) && cplan_mm_method(c, id, cls, 0) < 0)
+  else if (!sg && some == 2 && nt_implied_conversion(name) && cplan_mm_method(c, id, cls, 0) < 0)
     *m = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
   else {
     vi = -1;
@@ -11207,21 +11267,22 @@ void ct_version_classes(Compiler *c, int id, const char *nm, CtClassFn fn, void 
   int r = nt_ref(c->nt, id, "receiver");
   ct_landing_classes(c, id, (CtLanding){ r >= 0 ? CTL_VALUE : CTL_SELF, r, -1 }, nm, fn, arg);
 }
-/* (an implied call is asked of an instance's class, the side
-   cplan_implied_target answers, with CT_IMPLIED: the node does not name
-   the method it calls) */
-typedef struct { CtClassFn fn; void *arg; } CtImpliedAsk;
+/* (an implied call is asked with CT_IMPLIED, the node not naming the method it calls, on the sides
+   cplan_implied_target answers: an instance's class, and a class object's own method (CT_CMETHOD) where the row
+   calls it on a class, NTS_CLASS, as a `when K` calls K.===) */
+typedef struct { CtClassFn fn; void *arg; unsigned char side; } CtImpliedAsk;
 static void ct_implied_ask(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const CtImpliedAsk *a = arg;
-  if (k >= 0 && !(flags & (CT_CMETHOD | CT_TOP))) a->fn(c, id, nm, k, flags | CT_IMPLIED, a->arg);
+  if (k < 0 || (flags & CT_TOP) || !(a->side & (flags & CT_CMETHOD ? NTS_CLASS : NTS_INST))) return;
+  a->fn(c, id, nm, k, flags | CT_IMPLIED, a->arg);
 }
 void ct_implied_classes(Compiler *c, int id, int (*versioned)(Compiler *, const char *), CtClassFn fn, void *arg) {
   IcCall buf[16];
   int n = 0;
   IcCall *calls = call_node_implied_names(c, id, buf, 16, &n);
-  CtImpliedAsk a = { fn, arg };
+  CtImpliedAsk a = { fn, arg, 0 };
   for (int i = 0; i < n; i++)
-    if (versioned(c, calls[i].name))
+    if (versioned(c, calls[i].name) && (a.side = calls[i].side))
       ct_landing_classes(c, id, (CtLanding){ calls[i].operand >= 0 ? CTL_VALUE : calls[i].operand == NTI_SELF ? CTL_SELF : CTL_ANY,
                                              calls[i].operand, calls[i].target ? builtin_core_class_slot(calls[i].target) : -1 },
                          calls[i].name, ct_implied_ask, &a);
@@ -21531,14 +21592,24 @@ static int ver_same_source(const NodeTable *nt, int a, int b) {
     if (nt_int(nt, a, at[i], -1) != nt_int(nt, b, at[i], -2)) return 0;
   return 1;
 }
-/* (an arm's call of a method_missing ahead of which desugar_method_missing_why set the reason is the arm's
-   statement still: the call, with its marks, behind the set) */
+/* Look through the reason wrapper installed by desugar_method_missing_why.
+   Version selection needs the last call even when operands were held.
+   Sharing an arm may only replace the reason and the call itself. */
+static int mm_reason_call(const NodeTable *nt, int node, int *held) {
+  int s = nt_kind(nt, node) == NK_ParenthesesNode ? nt_ref(nt, node, "body") : node;
+  int m = 0;
+  const int *in = nt_kind(nt, s) == NK_StatementsNode ? nt_arr(nt, s, "body", &m) : NULL;
+  if (!m || !nt_int(nt, in[m - 1], "mm_why_put", 0)) return -1;
+  if (held) *held = m != 2;
+  return in[m - 1];
+}
+
 static int ver_first_stmt(const NodeTable *nt, int stmts) {
-  int n = 0, m = 0;
+  int n = 0;
   const int *b = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
-  int s = n && nt_kind(nt, b[0]) == NK_ParenthesesNode ? nt_ref(nt, b[0], "body") : -1;
-  const int *in = s >= 0 ? nt_arr(nt, s, "body", &m) : NULL;
-  return m && nt_int(nt, in[m - 1], "mm_why_put", 0) ? in[m - 1] : n ? b[0] : -1;
+  if (!n) return -1;
+  int mm = nt_kind(nt, b[0]) == NK_ParenthesesNode ? mm_reason_call(nt, b[0], NULL) : -1;
+  return mm >= 0 ? mm : b[0];
 }
 /* (in the order of the nodes, for ct_pin_of: an entry's nodes come after
    every earlier entry's, so a pin moves past its own entry's at most) */
@@ -22792,6 +22863,76 @@ static int cplan_guarded_presence_side(Compiler *c, int id, int cls, int sg, con
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   return cplan_guarded_presence_side(c, -1, cls, 0, name, own, out);
 }
+CplanSendKind cplan_send_kind(Compiler *c, int id) {
+  if (is_method_ref_name(nt_str(c->nt, id, "name"))) return CP_SEND_CAPTURE;
+  /* A fused method(name).call still raises the capture's NameError
+     unless a hook or alias participates in the lookup. */
+  if (nt_int(c->nt, id, "method_call", 0) && !an_user_defines_method(c, "respond_to_missing?") &&
+      !an_aliases_name(c, "method_missing", NULL)) return CP_SEND_CAPTURE_CALL;
+  return CP_SEND_NORMAL;
+}
+
+CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, int block, CplanSendTable table) {
+  CplanSendFallback p = { .kind = kind, .arm = -1, .name_arg = -1, .guard = -1, .mi = -1 };
+  if (kind != CP_SEND_NORMAL) return p;
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  /* Keep the site's arm for a splatted name, an inlined literal block,
+     or a public_send whose hook must see a visibility failure. */
+  p.table = table != CP_SEND_NO_TABLE && recv >= 0 && !nt_int(nt, id, "dsend_splat_name", 0) &&
+            nt_kind(nt, block) != NK_BlockNode &&
+            !(table == CP_SEND_TABLE_WITH_MM && is_public_send(nt_str(nt, id, "name")));
+  if (p.table) return p;
+  int n;
+  const int *arms = nt_arr(nt, id, "dyn_send_arms", &n);
+  for (int i = 0; i < n; i++) {
+    int arm = arms[i];
+    if (!nt_int(nt, arm, "dsend_mm", 0)) continue;
+    int argc;
+    const int *av = nt_call_args(nt, arm, &argc);
+    p.arm = arm;
+    p.guard = nt_ref(nt, arm, "dsend_mm_guard");
+    if (argc) p.name_arg = av[0];
+    if (recv >= 0 && p.guard < 0) p.mi = cplan_user(c, arm).mi;
+    break;
+  }
+  return p;
+}
+
+CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm) {
+  const NodeTable *nt = c->nt;
+  CplanSendRoute a = { .predicate = -1 };
+  const char *name = nt_str(nt, arm, "dyn_name");
+  if (is_method_missing_method(name)) return a;
+  if (p->kind == CP_SEND_CAPTURE_CALL) {
+    int mi = cplan_user(c, arm).mi;
+    a.skip = mi >= 0 && is_method_missing_method(c->scopes[mi].name);
+    return a;
+  }
+  /* Share the default only for a split made by desugar_missing_method_calls
+     whose true branch calls that very hook for an ordinary miss, and whose
+     else branch has no target. Keep the instance_of? guard on the group. */
+  if (p->mi < 0 || !name || nt_kind(nt, arm) != NK_IfNode) return a;
+  int pr = nt_ref(nt, arm, "predicate"), ts = nt_ref(nt, arm, "statements"), el = nt_ref(nt, arm, "subsequent");
+  if (ts < 0 || el < 0 || nt_kind(nt, pr) != NK_CallNode || !is_instance_of_query(nt_str(nt, pr, "name"))) return a;
+  int pn, tn, en;
+  const int *pv = nt_call_args(nt, pr, &pn);
+  if (pn != 1 || !nt_is_const_ref_kind(nt_kind(nt, pv[0])) || !nt_str(nt, pv[0], "name")) return a;
+  const int *tv = nt_arr(nt, ts, "body", &tn);
+  if (tn != 1) return a;
+  int held, mm = mm_reason_call(nt, tv[0], &held);
+  if (mm < 0 || held || nt_kind(nt, mm) != NK_CallNode || !is_method_missing_method(nt_str(nt, mm, "name")) ||
+      nt_int(nt, mm, "mm_why", 0) != 1 || cplan_user(c, mm).mi != p->mi) return a;
+  int es = nt_ref(nt, el, "statements");
+  if (es < 0) return a;
+  const int *ev = nt_arr(nt, es, "body", &en);
+  if (en != 1 || nt_kind(nt, ev[0]) != NK_CallNode || cplan_user(c, ev[0]).mi >= 0 ||
+      !ty_is_unknown_or_void(repr_as_ty(c, ev[0]))) return a;
+  a.predicate = pr;
+  a.cls = nt_str(nt, pv[0], "name");
+  return a;
+}
+
 /* The table has no point in the program at which to settle a
    remove_method. Leave those names to the site's version lookup. */
 static int send_row_removed(Compiler *c, int cls, const char *name) {
@@ -22803,9 +22944,12 @@ static int send_row_removed(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
-int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row) {
+/* The site's arity cases and the optional runtime table must choose
+   the same Ruby definition. Only the table needs a callable proc form.
+   A nearer attribute beats a def. The def wins a tie. */
+static int send_definition(Compiler *c, int cls, const char *name, int singleton, MethodLookup *out, int *w) {
+  mtab_enter(c);   /* one final-table survey, independent of any send site */
   MethodLookup ml = { .def_class = -1 }, attr = { .def_class = -1 };
-  mtab_enter(c);   /* one survey of the final tables, independent of any send site */
   int mi = call_target(c, -1, cls, name, CT_CAPTURE | (singleton ? CT_CMETHOD : CT_NOFACE), &ml);
   int writer = 0;
   if (!singleton) {
@@ -22820,22 +22964,38 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
     call_target(c, -1, cls, writer ? ivar + 1 : name, CT_ATTR | (writer ? CT_WRITER : 0), &attr);
     free(ivar);
   }
+  if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
+      (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
+    ml = attr;
+    mi = -1;
+  }
+  mtab_leave(c);
+  *out = ml;
+  *w = writer;
+  return mi;
+}
+
+int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row) {
+  MethodLookup ml;
+  int writer;
+  int mi = send_definition(c, cls, name, singleton, &ml, &writer);
+  mtab_enter(c);
   int guarded = !singleton && cplan_guarded_presence(c, cls, name, 0, NULL);
-  int answers = mi >= 0 || ml.kind == ML_ATTR || attr.kind == ML_ATTR || guarded;
+  /* A captured builtin needs the site's builtin lowering. A table
+     with no user function for its alias would report a missing name. */
+  int builtin = 0;
+  if (singleton) comp_resolve_cm_alias_ex(c, cls, name, &builtin);
+  else comp_resolve_alias_ex(c, cls, name, NULL, &builtin);
+  int answers = mi >= 0 || ml.kind == ML_ATTR || guarded || builtin;
   if (!row) { mtab_leave(c); return answers; }
   int vis = cplan_method_vis(c, -1, cls, name, singleton ? CPV_CMETHOD : 0, NULL);
   int undef = !singleton && cplan_undefined(c, cls, 0, name);
   mtab_leave(c);
 
   *row = (CplanSendRow){ .mi = -1, .vis = vis, .guarded = guarded };
-  /* A nearer attribute beats a def. The def wins a tie. */
-  if (attr.kind == ML_ATTR && attr.def_class >= 0 &&
-      (mi < 0 || (attr.def_class != ml.def_class && ml.def_class >= 0 && is_descendant(c, attr.def_class, ml.def_class)))) {
-    ml = attr;
-    mi = -1;
-  }
   if (!singleton && send_row_removed(c, cls, name)) row->kind = CP_SEND_SITE;
   else if (undef && !guarded) row->kind = CP_SEND_NONE;
+  else if (builtin) row->kind = CP_SEND_SITE;
   else if (ml.kind == ML_ATTR) {
     row->kind = CP_SEND_ATTR;
     row->writer = writer;
@@ -22846,6 +23006,60 @@ int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanS
     row->mi = cplan_arm_fn(c, mi);
   } else row->kind = CP_SEND_SITE;
   return answers;
+}
+
+/* Decode the desugar's excluded names once, without imposing a C
+   identifier length limit on a Ruby method or its setter base. */
+CplanSendArity cplan_send_arity(Compiler *c, int id) {
+  CplanSendArity p = {0};
+  const NodeTable *nt = c->nt;
+  const char *list = nt_str(nt, id, "dyn_arity_miss");
+  if (!list || !*list) return p;
+  int argc;
+  const int *av = nt_call_args(nt, id, &argc);
+  if (argc < 1) return p;
+  p.given = argc - 1;
+  p.keywords = nt_argv_kwh(nt, av + 1, p.given) >= 0;
+  p.public_only = is_public_send(nt_str(nt, id, "name"));
+  p.storage = sp_xstrdup(list);
+  for (char *name = p.storage; name && *name; ) {
+    char *end = strchr(name, '\n');
+    if (end) *end++ = 0;
+    sp_namelist_push(&p.names, name, 8);
+    name = end;
+  }
+  return p;
+}
+
+void cplan_send_arity_free(CplanSendArity *p) {
+  sp_namelist_free(&p->names);
+  free(p->storage);
+}
+
+/* This is the dispatcher's table survey, not a binding at the send
+   site. A public_send that cannot see the method takes the ordinary
+   missing path before arity is checked. */
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n) {
+  CplanSendTarget *out = NULL;
+  *n = 0;
+  if (is_send_family(name)) return NULL;
+  int cap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    for (int side = 0; side < 2; side++) {
+      MethodLookup ml;
+      int writer;
+      int mi = send_definition(c, k, name, side, &ml, &writer);
+      if (mi < 0 && (ml.kind != ML_ATTR || p->given == writer)) continue;
+      if (p->public_only && cplan_method_vis(c, -1, k, name, side ? CPV_CMETHOD : 0, NULL) != SP_VIS_PUBLIC)
+        continue;
+      if (*n == cap) {
+        cap = cap ? cap * 2 : 8;
+        out = sp_xrealloc(out, (size_t)cap * sizeof(*out));
+      }
+      out[(*n)++] = (CplanSendTarget){ k, side, mi, writer };
+    }
+  }
+  return out;
 }
 
 /* Does module `em` reach `mod` through any chain of included or prepended

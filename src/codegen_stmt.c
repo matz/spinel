@@ -1788,6 +1788,24 @@ static int strbuf_text_is_box_nil(const char *s) {
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
     if (n == 12 && memcmp(s, "sp_box_nil()", 12) == 0) return 1;
   }
+  /* a conditional `(c) ? (a) : (b)` whose two arms are nil, as the missing-method split of a call that raises in
+     both arms writes it */
+  { int depth = 0, in_str = 0; size_t q = 0, co = 0;
+    for (size_t i = 0; i < n; i++) {
+      char ch = s[i];
+      if (in_str) { if (ch == '\\' && i + 1 < n) { i++; continue; } if (ch == in_str) in_str = 0; continue; }
+      if (ch == '"' || ch == '\'') { in_str = ch; continue; }
+      if (ch == '(' || ch == '{' || ch == '[') depth++;
+      else if (ch == ')' || ch == '}' || ch == ']') depth--;
+      else if (depth == 0 && ch == '?' && !q) q = i;
+      else if (depth == 0 && ch == ':' && q && !co) co = i;
+    }
+    if (q && co && !in_str) {
+      char *arm1 = strndup(s + q + 1, co - q - 1), *arm2 = strndup(s + co + 1, n - co - 1);
+      int both = arm1 && arm2 && strbuf_text_is_box_nil(arm1) && strbuf_text_is_box_nil(arm2);
+      free(arm1); free(arm2);
+      if (both) return 1;
+    } }
   static const char csfx[] = ", sp_box_nil()";
   if (n >= sizeof csfx - 1 && memcmp(s + n - (sizeof csfx - 1), csfx, sizeof csfx - 1) == 0) {
     int depth = 0, in_str = 0;
@@ -4541,34 +4559,41 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
 
 static int emit_pm_subcond_expr(Compiler *c, int spat, const char *elem, Buf *b);
 
-/* The boxed value `v` as an array pattern reads it: a user object (a Struct,
+/* The boxed value `v` as array pattern pat reads it: a user object (a Struct,
    a Data, a class with its own #deconstruct) as what its #deconstruct
    answers, a MatchData as its captures (a no-match one is nil, and no array),
    anything else as itself. A statement-expression, so it stays inside a
    condition. may_md is 0 for a box the arm builds itself from a typed Array
    (sp_box_poly_array of a poly array), which holds an Array and nothing
    else; 1 for a box that is a slot, a call's answer or an element read from
-   a container. */
-static void pm_deconstructed(const char *v, int may_md, Buf *b) {
+   a container. A class whose #deconstruct the plan answers at pat by
+   another method than the program's dispatcher calls (a version, or the
+   entry over its versions: cplan_boxed_implied_arms) calls it in an arm of
+   its own ahead of the dispatcher. */
+static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Buf *b) {
   int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = %s; ", t, v);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct", ks, mis, c->nclasses + 1);
+  char tv[24]; snprintf(tv, sizeof tv, "_t%d", t);
+  for (int i = 0; i < n; i++) {
+    const ClassInfo *k = &c->classes[ks[i]];
+    if (!k->instantiated || k->is_native_class || !comp_deconstruct_callable(c, mis[i])) continue;
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = ", t, t, ks[i], t, t);
+    emit_obj_deconstruct_call(c, mis[i], c->scopes[mis[i]].class_id, tv, b);
+    buf_puts(b, "; else ");
+  }
+  free(ks); free(mis);
   if (may_md)
-    buf_printf(b, "({ sp_RbVal _t%d = %s;"
-                  " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && _t%d.v.p)"
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && _t%d.v.p)"
                   " _t%d = sp_box_poly_array(sp_MatchData_captures((sp_MatchData *)_t%d.v.p));"
-                  " else if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
-                  " && !sp_poly_is_array_kind(_t%d.cls_id)"
-                  " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
-                  " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
-                  " : sp_obj_to_a_fn(_t%d); _t%d; })",
-               t, v, t, t, t, t, t, t, t, t, t, t, t, t);
-  else
-    buf_printf(b, "({ sp_RbVal _t%d = %s;"
-                  " if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
-                  " && !sp_poly_is_array_kind(_t%d.cls_id)"
-                  " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
-                  " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
-                  " : sp_obj_to_a_fn(_t%d); _t%d; })",
-               t, v, t, t, t, t, t, t, t);
+                  " else ", t, t, t, t, t);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
+                " && !sp_poly_is_array_kind(_t%d.cls_id)"
+                " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
+                " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
+                " : sp_obj_to_a_fn(_t%d); _t%d; })",
+             t, t, t, t, t, t, t);
 }
 
 /* Recursive match condition for a (possibly nested) array pattern over the
@@ -4607,7 +4632,7 @@ static void emit_pm_array_cond(Compiler *c, int pat, const char *arr, int check_
   int kn = check_const ? nt_ref(nt, pat, "constant") : -1;
   int has_k = kn >= 0 && emit_pm_subcond_expr(c, kn, arr, &kb) && kb.p;
   Buf dbuf; memset(&dbuf, 0, sizeof dbuf);
-  pm_deconstructed(arr, may_md, &dbuf);
+  pm_deconstructed(c, pat, arr, may_md, &dbuf);
   int tda = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _t%d = %s; ", tda, dbuf.p ? dbuf.p : arr);
   free(dbuf.p);
@@ -4654,6 +4679,47 @@ static int hash_pat_closed(const NodeTable *nt, int pat) {
   return en == 0;
 }
 
+static void emit_pm_deconstruct_keys_call_arg(Compiler *c, int mi, int pat, Buf *b);
+static int pm_keys_fit(Compiler *c, int mi, int pat);
+/* The boxed value `v` as hash pattern pat reads it: what sp_poly_pat_keyed
+   answers (a MatchData's named captures, a Time's keys, the program's
+   dispatcher for a user object's #deconstruct_keys), except that a class
+   whose #deconstruct_keys the plan answers at pat by another method (a
+   version, or the entry over its versions: cplan_boxed_implied_arms) calls
+   it in an arm of its own, with the pattern's keys as the typed call
+   passes them. */
+static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  int n = cplan_boxed_implied_arms(c, pat, NTI_MATCHED, "deconstruct_keys", ks, mis, c->nclasses + 1), t = -1;
+  for (int i = 0; i < n; i++) {
+    const ClassInfo *k = &c->classes[ks[i]];
+    /* (a version that yields has no function of its own, scope_is_emitted, and one that takes no nil keys
+       none to call with: the dispatcher's answer) */
+    if (!k->instantiated || k->is_native_class || comp_class_is_module(c, k) || !comp_deconstruct_keys_callable(c, mis[i]) ||
+        !scope_is_emitted(c, mis[i]) || !pm_keys_fit(c, mis[i], pat)) continue;
+    if (t < 0) {
+      t = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", t, v, t);
+    }
+    const Scope *m = &c->scopes[mis[i]];
+    int dc = m->class_id;
+    Buf call; memset(&call, 0, sizeof call);
+    buf_printf(&call, "%s(%s(sp_%s *)_t%d.v.p", mc_method(c, m), comp_ty_value_obj(c, ty_object(dc)) ? "*" : "", c->classes[dc].c_name, t);
+    if (m->nparams == 1) {
+      buf_puts(&call, ", ");
+      emit_pm_deconstruct_keys_call_arg(c, mis[i], pat, &call);
+    }
+    buf_printf(&call, "%s)", bridge_blk_arg(c, mis[i]));
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = ", t, t, ks[i], t, t);
+    emit_boxed_ret_call(c, (Scope *)m, call.p, b);
+    buf_puts(b, "; else ");
+    free(call.p);
+  }
+  free(ks); free(mis);
+  if (t < 0) buf_printf(b, "sp_poly_pat_keyed(%s)", v);
+  else buf_printf(b, "_t%d = sp_poly_pat_keyed(_t%d); _t%d; })", t, t, t);
+}
+
 /* Hash-pattern match condition over a BOXED value (any hash variant),
    expression form: the value is a hash, every listed key is present, and
    each value sub-pattern matches. Used for nested hash patterns (a hash
@@ -4669,7 +4735,8 @@ static void emit_pm_hash_cond_poly(Compiler *c, int pat, const char *hexpr, Buf 
   int hc_const = nt_ref(nt, pat, "constant");
   char subj0[24]; snprintf(subj0, sizeof subj0, "_t%d", th0);
   buf_printf(b, "({ sp_RbVal _t%d = %s; sp_RbVal _t%d = ", th0, hexpr, th);
-  buf_printf(b, "sp_poly_pat_keyed(_t%d);", th0);
+  pm_keyed(c, pat, subj0, b);
+  buf_puts(b, ";");
   buf_printf(b, " sp_bool _t%d = 0; (void)_t%d; "
                 "int _t%d = (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id));",
              tf, tf, tok, th, th);
@@ -5219,15 +5286,21 @@ static void emit_obj_deconstruct_close(Compiler *c, TyKind pt, TyKind rt, Buf *b
 
 static int g_pm_hash_sink_indent = 0;
 
+/* Does hash pattern pat hand #deconstruct_keys nil, as one that can take
+   everything (`**rest`) does, in place of the Array of its keys? */
+static int pm_keys_nil(const NodeTable *nt, int pat) {
+  return pat < 0 || nt_ref(nt, pat, "rest") >= 0 || !nt_arr(nt, pat, "elements", NULL);
+}
+
 /* The `keys` argument a hash pattern hands #deconstruct_keys: an Array of the
    keys it names, or nil when the pattern can take everything (`**rest`). Every
    match passed nil, so an implementation that builds only what was asked for
-   could not tell the two cases apart (#4046). */
-static void emit_pm_deconstruct_keys_arg(Compiler *c, int pat, Buf *b) {
+   could not tell the two cases apart (#4046). Boxed, or as the `sp_PolyArray *`
+   an Array parameter takes (nil its NULL). */
+static void emit_pm_deconstruct_keys_arg(Compiler *c, int pat, int boxed, Buf *b) {
   const NodeTable *nt = c->nt;
-  int en = 0; const int *elms = pat >= 0 ? nt_arr(nt, pat, "elements", &en) : NULL;
-  int rest = pat >= 0 ? nt_ref(nt, pat, "rest") : -1;
-  if (rest >= 0 || !elms) { buf_puts(b, "sp_box_nil()"); return; }
+  if (pm_keys_nil(nt, pat)) { buf_puts(b, boxed ? "sp_box_nil()" : "NULL"); return; }
+  int en = 0; const int *elms = nt_arr(nt, pat, "elements", &en);
   int tk = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tk, tk);
   for (int i = 0; i < en; i++) {
@@ -5237,19 +5310,38 @@ static void emit_pm_deconstruct_keys_arg(Compiler *c, int pat, Buf *b) {
     if (!kn) continue;
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym((sp_sym)%d));", tk, comp_sym_intern(c, kn));
   }
-  buf_printf(b, " sp_box_poly_array(_t%d); })", tk);
+  buf_printf(b, boxed ? " sp_box_poly_array(_t%d); })" : " _t%d; })", tk);
+}
+
+/* #deconstruct_keys `mi`'s Array parameter (not a rest), or NULL for any other */
+static LocalVar *pm_keys_array_param(Compiler *c, int mi) {
+  Scope *m = &c->scopes[mi];
+  LocalVar *p0 = m->nparams > 0 && m->rest_idx != 0 && m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  return p0 && p0->type == TY_POLY_ARRAY ? p0 : NULL;
+}
+/* Can #deconstruct_keys `mi` take the keys hash pattern pat hands it: any
+   parameter but an Array one no call passes nil (repr_of_slot), for a
+   pattern that hands nil. */
+static int pm_keys_fit(Compiler *c, int mi, int pat) {
+  LocalVar *p0 = pm_keys_array_param(c, mi);
+  return !p0 || !pm_keys_nil(c->nt, pat) || repr_of_slot(c, p0).may_nil;
 }
 
 /* The argument a hash pattern passes to the program's #deconstruct_keys
-   `mi`: the keys, or, for `def deconstruct_keys(*)`, an Array holding them
-   as the rest's one element (its parameter is that Array). */
+   `mi`: the keys, as its parameter takes them (an Array parameter
+   unboxed; one that takes no nil keeps the boxed nil, pm_keys_fit), or, for
+   `def deconstruct_keys(*)`, an Array holding them as the rest's one
+   element (its parameter is that Array). */
 static void emit_pm_deconstruct_keys_call_arg(Compiler *c, int mi, int pat, Buf *b) {
   Scope *m = &c->scopes[mi];
   LocalVar *p0 = m->nparams > 0 && m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
-  if (m->rest_idx != 0 || !p0 || p0->type != TY_POLY_ARRAY) { emit_pm_deconstruct_keys_arg(c, pat, b); return; }
+  if (m->rest_idx != 0 || !p0 || p0->type != TY_POLY_ARRAY) {
+    emit_pm_deconstruct_keys_arg(c, pat, !pm_keys_array_param(c, mi) || !pm_keys_fit(c, mi, pat), b);
+    return;
+  }
   int ra = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, ", ra, ra, ra);
-  emit_pm_deconstruct_keys_arg(c, pat, b);
+  emit_pm_deconstruct_keys_arg(c, pat, 1, b);
   buf_printf(b, "); _t%d; })", ra);
 }
 
@@ -5825,8 +5917,10 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         emit_pm_deconstruct_keys_call_arg(c, dm, pat, &kab);
         buf_printf(ds, " _t%d = ", dt);
         emit_obj_deconstruct_open(c, pt, drt, t, ds);
-        if (isv) buf_printf(ds, "sp_%s_deconstruct_keys(_t%d, %s)", dcn, t, kab.p ? kab.p : "sp_box_nil()");
-        else     buf_printf(ds, "sp_%s_deconstruct_keys((sp_%s *)_t%d, %s)", dcn, dcn, t, kab.p ? kab.p : "sp_box_nil()");
+        /* (the method the plan answers at the pattern: a version, or the entry over them) */
+        const char *dfn = mc_method(c, &c->scopes[dm]);
+        if (isv) buf_printf(ds, "%s(_t%d, %s)", dfn, t, kab.p ? kab.p : "sp_box_nil()");
+        else     buf_printf(ds, "%s((sp_%s *)_t%d, %s)", dfn, dcn, t, kab.p ? kab.p : "sp_box_nil()");
         emit_obj_deconstruct_close(c, pt, drt, ds);
         buf_puts(ds, ";\n");
         free(kab.p);
@@ -6158,7 +6252,7 @@ static void emit_pm_bind_poly(Compiler *c, int pat, const char *arr0, int may_md
      did: a user object has no [] of its own to index */
   int td = ++g_tmp;
   Buf db; memset(&db, 0, sizeof db);
-  pm_deconstructed(arr0, may_md, &db);
+  pm_deconstructed(c, pat, arr0, may_md, &db);
   emit_indent(b, indent);
   buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", td, db.p ? db.p : arr0, td);
   free(db.p);
@@ -6227,7 +6321,9 @@ static void emit_pm_bind_hash_poly(Compiler *c, int pat, const char *hexpr, int 
      left untouched by the runtime guard (#3161/#3180). */
   int thd = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "sp_RbVal _t%d = sp_poly_pat_keyed(%s);\n", thd, hexpr);
+  buf_printf(b, "sp_RbVal _t%d = ", thd);
+  pm_keyed(c, pat, hexpr, b);
+  buf_puts(b, ";\n");
   char hbuf[24]; snprintf(hbuf, sizeof hbuf, "_t%d", thd);
   hexpr = hbuf;
   for (int i = 0; i < en; i++) {
@@ -6607,7 +6703,9 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
   if (is_hash) {
     int th = ++g_tmp;
     emit_indent(b, ind);
-    buf_printf(b, "sp_RbVal _t%d = sp_poly_pat_keyed(%s); SP_GC_ROOT_RBVAL(_t%d);\n", th, v, th);
+    buf_printf(b, "sp_RbVal _t%d = ", th);
+    pm_keyed(c, pat, v, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);\n", th);
     snprintf(cond, sizeof cond, "_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)", th, th);
     snprintf(msg, sizeof msg, "sp_pm_inspect_msg(\"%%s does not respond to #deconstruct_keys\", %s)", v);
     emit_pm_diag_fail(d, cond, msg, NULL, ind, b);
@@ -6658,7 +6756,7 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
   }
   else {
     Buf db; memset(&db, 0, sizeof db);
-    pm_deconstructed(v, 1, &db);
+    pm_deconstructed(c, pat, v, 1, &db);
     int ta = ++g_tmp;
     emit_indent(b, ind);
     buf_printf(b, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", ta, db.p, ta);
@@ -6804,21 +6902,15 @@ static void emit_pm_nomatch_raise(Compiler *c, int pred, int pat, int guarded, i
   free(sb.p);
 }
 
-/* `in PATTERN if GUARD` (or `unless GUARD`) is parsed as an If/UnlessNode
-   wrapping the real pattern: the pattern, with the guard and its sense out */
+/* An `in` clause's pattern (nt_unguarded_pattern), with its guard and the
+   guard's sense out when it has one */
 static int pm_unwrap_guard(const NodeTable *nt, int pat, int *guard, int *negate) {
-  NodeKind pk = nt_kind(nt, pat);
-  if (nt_is_cond_kind(pk)) {
-    int istmts = nt_ref(nt, pat, "statements");
-    int in = 0; const int *ib = istmts >= 0 ? nt_arr(nt, istmts, "body", &in) : NULL;
-    int gp = nt_ref(nt, pat, "predicate");
-    if (in >= 1 && gp >= 0) {
-      *guard = gp;
-      *negate = pk == NK_UnlessNode;
-      return ib[0];
-    }
+  int in = nt_unguarded_pattern(nt, pat);
+  if (in != pat) {
+    *guard = nt_ref(nt, pat, "predicate");
+    *negate = nt_kind(nt, pat) == NK_UnlessNode;
   }
-  return pat;
+  return in;
 }
 
 static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind pt, int subj, Buf *b);
@@ -7088,8 +7180,9 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         /* a method that may answer nil beside its Hash answers boxed
            (repr_of_ret): the Hash is read out of the box */
         Buf dkc; memset(&dkc, 0, sizeof dkc);
-        if (isv) buf_printf(&dkc, "sp_%s_deconstruct_keys(_t%d, %s)", dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
-        else     buf_printf(&dkc, "sp_%s_deconstruct_keys((sp_%s *)_t%d, %s)", dcn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        const char *dfn = mc_method(c, &c->scopes[dm]);   /* (the plan's answer, as the array arm calls) */
+        if (isv) buf_printf(&dkc, "%s(_t%d, %s)", dfn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        else     buf_printf(&dkc, "%s((sp_%s *)_t%d, %s)", dfn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
         if (not_hash)
           buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
                      dkc.p, c_type_name(drt));
@@ -8162,10 +8255,6 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     if (!when_boxed_arm_class(c, cond, k)) continue;
     MethodLookup wml = { .def_class = -1 };
     int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml), wdef = wml.def_class;
-    if (wml.kind == ML_TABLE) {
-      int ent = cplan_hook_entry(c, k, "===", 1);
-      if (ent >= 0 && c->scopes[ent].reachable) { weq = ent; wdef = k; }
-    }
     if (weq < 0 || wdef < 0) continue;
     Scope *ws = &c->scopes[weq];
     LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
@@ -8307,10 +8396,6 @@ static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_ni
     if (when_boxed_arm_class(c, cond, k)) {
       MethodLookup wml = { .def_class = -1 };
       int weq = cplan_implied_target(c, ic_operand_host(c, cond), cond, k, "===", 0, &wml);
-      if (wml.kind == ML_TABLE) {
-        int ent = cplan_hook_entry(c, k, "===", 1);
-        if (ent >= 0 && c->scopes[ent].reachable) { weq = ent; wml.def_class = k; }
-      }
       if (weq >= 0 && wml.def_class >= 0 && !when_boxed_eqq_passable(c, &c->scopes[weq], pt)) return 0;
       continue;
     }
@@ -13942,6 +14027,16 @@ static int rescue_segment_unheld(Compiler *c, int seg) {
   const char *nm = nt_str(c->nt, seg, "name");
   return nm && const_path_misses_member(c, seg) && !class_reaches_runtime_exc(c, pk, nm);
 }
+/* Does the runtime raise an exception whose class is named `full`, or one
+   under it (`IO::Buffer::AccessError`, `Errno::EXXX`)? By the namespaces
+   its exception classes live in. */
+static int rescue_runtime_exc_name(const char *full) {
+  static const char *const ns[] = { "Errno::", "IO::", "Encoding::", "Socket::", "OpenSSL::", "Zlib::", "JSON::",
+                                    "StringScanner::", "Timeout::", "Ractor::", "Process::", "SQLite3::", "Math::",
+                                    "Psych::", "YAML::", "Digest::", "Racc::", "Ripper::", "Etc::", NULL };
+  for (int i = 0; ns[i]; i++) if (!strncmp(full, ns[i], strlen(ns[i]))) return 1;
+  return 0;
+}
 /* A rescue operand that names a constant defined nowhere (`rescue
    Missing::Thing`): CRuby evaluates it when an exception reaches the
    clause and raises NameError there, the exception being handled its
@@ -13970,6 +14065,39 @@ static int rescue_operand_undefined(Compiler *c, int op) {
     if ((i > 0 && const_read_raises(c, segs[i])) ||
         (i < ns - 1 && segs[i] == fail && rescue_segment_unheld(c, segs[i])))
       return segs[i];
+  /* the last name under a builtin class or module (`Comparable::Missing`),
+     where the path's own read raises (const_read_raises, the emitted read's
+     own answer): the clause raises as that read does,
+     but for a name the runtime raises an exception under (its classes are
+     matched by name, and not every one has a read here) */
+  if (ns >= 2 && !elab_const_names_open(c)) {
+    int par = nt_ref(nt, op, "parent"), pk = const_node_class_index(c, par);
+    char full[512];
+    const_path_written(nt, op, full, sizeof full);
+    const char *leaf = nt_str(nt, op, "name"), *pn = nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    int builtin = pk >= 0 ? c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension
+                          : pn && (is_builtin_class_name(pn) || is_builtin_module_const_name(pn)) && !comp_const(c, pn);
+    /* (and under a class or module of the program's, where the read finds no such name: `Inner::Missing` written
+       in a module beside another module's Inner that holds one) */
+    int own = pk >= 0 && !c->classes[pk].is_builtin_const && !c->classes[pk].is_native_class && !c->classes[pk].cext_extension;
+    /* (a module that includes Errno or Math reaches their exception classes, which no read here answers) */
+    if (own && leaf && (sp_streq(leaf, "DomainError") || (leaf[0] == 'E' && leaf[1] >= 'A' && leaf[1] <= 'Z'))) own = 0;
+    if ((builtin || own) && leaf && !is_exc_name(full) && !rescue_runtime_exc_name(full) &&
+        const_read_raises(c, op))
+      return op;
+    /* (a builtin exception's name under a builtin class or module that is
+       not Object: `Thread::ClosedQueueError`, whose read by the last name
+       answers the top-level class) */
+    if (builtin && leaf && pn && !sp_streq(pn, "Object") && is_exc_name(leaf) && !is_exc_name(full) &&
+        !comp_const(c, leaf) && const_node_match_class_or_named(c, op) < 0)
+      return op;
+    /* under a constant that holds a module or a Struct class of the
+       program's (`Al = Outer`, `S = Struct.new(:a)`), which the record's
+       path does not follow: the class table's answer, as
+       rescue_segment_unheld takes it */
+    if (own && pn && comp_const(c, pn) && class_lacks_const(c, pk, leaf) && !class_reaches_runtime_exc(c, pk, leaf))
+      return op;
+  }
   return -1;
 }
 /* The NameError of the constant rescue_operand_undefined answered, an

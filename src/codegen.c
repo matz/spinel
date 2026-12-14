@@ -22631,39 +22631,25 @@ static int ret_slot_widened(const Scope *s) {
    whether any slot widened to untyped. */
 static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
 static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable);
-static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
+/* Append the type of s's parameter i (its return, everything after `->`,
+   when i < 0), without the parameter's `?`, `*` or name. Answers whether
+   the slot widened to untyped. */
+static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
   int degraded = 0, nullable = 0;
-  buf_puts(b, "(");
-  int j = 0;
-  for (int i = 0; i < s->nparams; i++) {
+  if (i >= 0) {
     LocalVar *p = scope_local(s, s->pnames[i]);
     TyKind pt = (p && p->type != TY_UNKNOWN) ? p->type : TY_POLY;
     if (ty_degraded(pt)) degraded = 1;
-    if (j > 0) buf_puts(b, ", ");
     /* RBS types a rest by its element and a keyword rest by its value */
-    if (i == s->rest_idx) {
-      buf_puts(b, "*");
-      pt = ty_is_array(pt) ? ty_array_elem(pt) : TY_POLY;
-    }
-    else if (i == s->kwrest_idx) {
-      buf_puts(b, "**");
-      pt = ty_is_hash(pt) ? ty_hash_val(pt) : TY_POLY;
-    }
-    else {
-      if (s->pdefault && s->pdefault[i] >= 0) buf_puts(b, "?");
-      if (callee_param_is_declared_kwarg(c, s, s->pnames[i])) buf_printf(b, "%s: ", s->pnames[i]);
-    }
+    if (i == s->rest_idx) pt = ty_is_array(pt) ? ty_array_elem(pt) : TY_POLY;
+    else if (i == s->kwrest_idx) pt = ty_is_hash(pt) ? ty_hash_val(pt) : TY_POLY;
     ty_to_rbs_into(c, pt, b);
     /* a slot that may hold nil, as --emit-types' "nullable" says (a rest's
        is the Array's, not its element's) */
     if (p && i != s->rest_idx && i != s->kwrest_idx &&
         types_json_nullable(c, -1, pt, p, &nullable) && nullable) buf_puts(b, "?");
-    j++;
+    return degraded;
   }
-  buf_puts(b, ")");
-  /* the block's types are per call site, not one slot */
-  if (s->yields || s->blk_param) buf_puts(b, " ?{ (*untyped) -> untyped }");
-  buf_puts(b, " -> ");
   /* a yielding method called without a block answers another value
      (ret_noblock: the Enumerator of `return to_enum unless block_given?`,
      or of a builtin iterator given the method's own block), which the
@@ -22695,6 +22681,44 @@ static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
     }
   }
   return degraded;
+}
+/* Append slot i of s, or untyped where a scope of like (the other bodies
+   one def runs as) types it otherwise. */
+static int rbs_slot_join_into(Compiler *c, Buf *b, Scope *s, int i, Scope *const *like, int nlike) {
+  size_t from = b->len;
+  int degraded = rbs_slot_into(c, b, s, i);
+  for (int k = 0; k < nlike; k++) {
+    Buf o; memset(&o, 0, sizeof o);
+    degraded |= rbs_slot_into(c, &o, like[k], i);
+    int same = o.p && sp_streq(o.p, b->p + from);
+    free(o.p);
+    if (!same) { b->len = from; b->p[from] = '\0'; buf_puts(b, "untyped"); return 0; }
+  }
+  return degraded;
+}
+/* The method type of s joined with like's, slot by slot. */
+static int rbs_method_type_join_into(Compiler *c, Buf *b, Scope *s, Scope *const *like, int nlike) {
+  int degraded = 0;
+  buf_puts(b, "(");
+  for (int i = 0; i < s->nparams; i++) {
+    if (i > 0) buf_puts(b, ", ");
+    if (i == s->rest_idx) buf_puts(b, "*");
+    else if (i == s->kwrest_idx) buf_puts(b, "**");
+    else {
+      if (s->pdefault && s->pdefault[i] >= 0) buf_puts(b, "?");
+      if (callee_param_is_declared_kwarg(c, s, s->pnames[i])) buf_printf(b, "%s: ", s->pnames[i]);
+    }
+    degraded |= rbs_slot_join_into(c, b, s, i, like, nlike);
+  }
+  buf_puts(b, ")");
+  /* the block's types are per call site, not one slot */
+  if (s->yields || s->blk_param) buf_puts(b, " ?{ (*untyped) -> untyped }");
+  buf_puts(b, " -> ");
+  degraded |= rbs_slot_join_into(c, b, s, -1, like, nlike);
+  return degraded;
+}
+static int rbs_method_type_into(Compiler *c, Buf *b, Scope *s) {
+  return rbs_method_type_join_into(c, b, s, NULL, 0);
 }
 /* Is rn a constant path RBS can spell (`A::Item`): each segment a capital
    letter and then letters, digits or underscores? A class the compiler makes
@@ -22786,6 +22810,29 @@ static int rbs_line_has_overload(const char *line, const char *ty) {
         (!q[n] || strncmp(q + n, " | ", 3) == 0)) return 1;
   return 0;
 }
+/* The type of s as it runs. A module's instance method runs as the copies
+   the classes it is mixed into hold (a Scope of each, sharing the def node),
+   which a call on an includer reaches: its own body, typed alone, runs only
+   as a module_function, so the module declares what holds for each copy,
+   untyped where they type a slot apart. A module's own copy (a module
+   including another) is typed alone too and is left out. */
+static int rbs_runs_type_into(Compiler *c, Buf *b, Scope *s) {
+  if (s->is_cmethod || s->class_id < 0 || s->def_node < 0 || !comp_class_is_module(c, &c->classes[s->class_id]))
+    return rbs_method_type_into(c, b, s);
+  Scope **runs = sp_xcalloc((size_t)c->nscopes + 1, sizeof *runs);
+  int n = 0;
+  if (s->is_module_function) runs[n++] = s;
+  for (int sj = 1; sj < c->nscopes; sj++) {
+    Scope *t = &c->scopes[sj];
+    if (t == s || t->def_node != s->def_node || t->is_proc_form ||
+        (!t->is_include_copy && !t->is_extend_copy && !t->is_prepend_copy && !t->origin_module_ci) ||
+        (!t->is_cmethod && t->class_id >= 0 && comp_class_is_module(c, &c->classes[t->class_id]))) continue;
+    runs[n++] = t;
+  }
+  int degraded = n ? rbs_method_type_join_into(c, b, runs[0], runs + 1, n - 1) : rbs_method_type_into(c, b, s);
+  free(runs);
+  return degraded;
+}
 /* One `def` line for scope s and every other version of the same method (a
    def the program runs again: the same class, side and name), joined as
    RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
@@ -22795,14 +22842,14 @@ static int rbs_line_has_overload(const char *line, const char *ty) {
 static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done, int obj_ci) {
   buf_printf(b, "  %s: ", defprefix);
   size_t from = b->len;
-  int degraded = rbs_method_type_into(c, b, s);
+  int degraded = rbs_runs_type_into(c, b, s);
   int own = s->class_id < 0 ? obj_ci : s->class_id;
   for (int sj = 1; done && sj < c->nscopes; sj++) {
     Scope *t = &c->scopes[sj];
     if (done[sj] || (t->class_id < 0 ? obj_ci : t->class_id) != own || !!t->is_cmethod != !!s->is_cmethod ||
         !t->name || !sp_streq(t->name, s->name) || t->shadow == SHADOW_PREP) continue;
     Buf one; memset(&one, 0, sizeof one);
-    int d = rbs_method_type_into(c, &one, t);
+    int d = rbs_runs_type_into(c, &one, t);
     done[sj] = 1;
     /* a version of the same shape as one this line already has adds
        nothing; another method's line of that shape is no reason to drop it */

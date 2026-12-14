@@ -5254,6 +5254,9 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
        when the transform would change it, and is otherwise left alone */
     int sb_same_ok = (sb_fl & PF_SAME_OK) != 0;
     int sb_sub = sbi >= 0 && (sp_streq(sb_bang, "gsub!") || sp_streq(sb_bang, "sub!"));
+    /* tr!/tr_s! answer self when a character of the set was found, though
+       it maps to itself: the runtime's sp_str_tr_hit says */
+    int sb_tr = sbi >= 0 && (sp_streq(sb_bang, "tr!") || sp_streq(sb_bang, "tr_s!"));
     /* gsub!(pattern) with no replacement and no block answers an
        Enumerator, which its own arm builds: the value form below answers
        the String, and with a pattern the plain form refuses it went into
@@ -5353,6 +5356,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           char smB[40] = "";
           if (tsmB) snprintf(smB, sizeof smB, " || _t%d", tsmB);
           else if (subm) snprintf(smB, sizeof smB, " || sp_re_sub_matched");
+          else if (sb_tr) snprintf(smB, sizeof smB, " || sp_str_tr_hit");
           if (bind_recv) {
             view_unbind(g_n_argov - 1);
             for (int k = nC - 1; k >= 0; k--) view_pop(c, vC + k);
@@ -5427,6 +5431,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
       char sm[40] = "";
       if (tsm) snprintf(sm, sizeof sm, " && !_t%d", tsm);
       else if (subm2) snprintf(sm, sizeof sm, " && !sp_re_sub_matched");
+      else if (sb_tr) snprintf(sm, sizeof sm, " && !sp_str_tr_hit");
       if (nbind >= 0) view_unbind(nbind);
       if (hbind >= 0) view_unbind(hbind);
       nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
@@ -17558,7 +17563,8 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   int tchg = 0;
   if (nil_nc) {
     tchg = ++g_tmp;
-    buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d); ", tchg, tob, tnb);
+    buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb,
+               (sp_streq(bang, "tr!") || sp_streq(bang, "tr_s!")) ? " || sp_str_tr_hit" : "");
   }
   /* A shared handle absorbs the new contents; a plain string box cannot,
      so an lvalue receiver takes the value back the way the typed path

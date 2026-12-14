@@ -23340,8 +23340,8 @@ static int dm_interp_name_may_be_dm(const NodeTable *nt, int call);
    in one walk of the table and extended over the nodes added since (the table only grows; the rewrite adds
    a def per site), so a program with many such calls is walked once. */
 static const char *const dmo_bindable[] = { "p", "format", "frozen?", "itself", "instance_variable_get",
-  "instance_variable_set", "is_a?", "class", "object_id", NULL };
-#define DMO_NBIND 9
+  "instance_variable_set", "is_a?", "class", "object_id", "respond_to?", NULL };
+#define DMO_NBIND 10
 typedef struct {
   int own_dm;                   /* a define_method of the program's own: a def, a literal, an interpolated name or class_eval text */
   int defs[DMO_NBIND];          /* defs of the name */
@@ -23454,7 +23454,11 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
      (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the
      call when the program has a define_method of its own, which the call may run; ... and a class_eval or
      module_eval text that may define x counts as a def of it */
-  if (f->own_dm || f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]) return -1;
+  /* (respond_to?, which no builtin class overrides, bound through bind_call is Kernel's answer whatever the
+     program defines: the program's own respond_to? and its spellings of the name do not run), unless the new
+     method is itself respond_to?, which every respond_to? call of the program then reaches */
+  int own_rto = sp_streq(x, "respond_to?") && !sp_streq(m, "respond_to?");
+  if (f->own_dm || (!own_rto && (f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]))) return -1;
   char text[1024];
   /* (each call's arguments are passed on as an Array: a `...` def is refused for calls of the method with
      different positional counts, and none of these names takes a block) */

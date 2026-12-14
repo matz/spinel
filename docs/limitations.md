@@ -2383,10 +2383,13 @@ nanosecond value, so `Time.at(12345.678).to_f` is `12345.677999999`), and
 #### `Time` range
 
 The `int64` second count holds instants up to about 2.9e11 years from the
-epoch, and CRuby uses a Bignum second count past it. `#to_i` covers the
-whole `int64` range; `#year`, `#to_s` and `#strftime` return year 1900 after
-year 2147485547 and before year -2147481748, since `struct tm`'s `tm_year`
-is an `int`. `Time.at` with an `Integer` second count past `sp_int` (the
+epoch, and CRuby uses a Bignum second count past it. `#to_i`, `#year`,
+`#to_s`, `#inspect`, `#strftime` and the other civil readers cover the whole
+`int64` range; the week-based directives (`%G`, `%g`, `%U`, `%W`, `%V`) of
+a year past a C `int` (after 2147485547, before -2147481748) are not right.
+A local Time past the C library's years takes the offset its zone has at
+the same place in a year between 2000 and 2400, or for one before them the
+zone's first offset, as CRuby does. `Time.at` with an `Integer` second count past `sp_int` (the
 machine word: `int64` on a 64-bit target, 32 bits on a 32-bit target) raises
 `RangeError` (`bignum too big to convert into 'long'`), `Time.at` with a
 `Float` raises `RangeError` when the second count falls outside `int64`

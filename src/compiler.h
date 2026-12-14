@@ -231,6 +231,8 @@ typedef struct {
   int nil_default_boxed; /* (params) a Time, Complex, Rational or Tms
                        parameter boxed for its `= nil` default: it holds no
                        Integer, so a Range of it stays boxed in promote mode */
+  int rbs_box;      /* (params) a seed's Array or String (1, 3) taken boxed because a subclass value
+                       can reach it: the entry checks the value is one of that builtin or a subclass */
   int rbs_seeded;   /* param type pinned from an --rbs advisory seed: the
                        fixpoint must not widen it (see apply_rbs_seeds) */
   TyKind rbs_decl_type; /* original type declared by an --rbs / inline RBS

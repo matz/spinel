@@ -23510,6 +23510,17 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
   }
 }
 
+/* Can RBS spell the ivar name: `@` and then ASCII letters, digits and
+   underscores not led by a digit? A Struct member (`Struct.new(:ok?)`) or
+   an instance_variable_set (`:"@1"`) can name one `@ok?` or `@1`, which RBS
+   cannot write, bare or quoted. */
+static int rbs_ivar_name_ok(const char *iv) {
+  if (!iv || iv[0] != '@') return 0;
+  const char *p = iv + 1;
+  if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p == '_')) return 0;
+  while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_') p++;
+  return !*p;
+}
 /* Append every top-level def as an RBS line of Object's. */
 static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
   for (int si = 1; si < c->nscopes; si++) {
@@ -23626,7 +23637,7 @@ static char *build_rbs_text(Compiler *c) {
        both */
     for (int k = 0; own && k < cls->nivars; k++) {
       const char *iv = cls->ivars[k];
-      if (!iv || !*iv || rbs_name_non_ascii(iv)) continue;
+      if (!rbs_ivar_name_ok(iv)) continue;
       for (int side = IVS_INST; side <= IVS_CLASS; side++) {
         if (!comp_ivar_on(cls, k, side) || rbs_seeded(rn, side == IVS_CLASS ? "civar" : "ivar", iv)) continue;
         buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);

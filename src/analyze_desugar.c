@@ -1185,6 +1185,49 @@ int desugar_main_singleton_calls(Compiler *c) {
   return ntodo > 0;
 }
 
+/* `method(:y)` / `method(:y=)` with no receiver, in an instance method of a
+   class whose `y` is an attribute and no def: the capture is self's, as
+   `self.method(:y)` is. The receiverless capture binds a def's function,
+   which an attribute has none of, and the Method it made answered
+   NoMethodError for Object when called. */
+int desugar_bare_attr_method_obj(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  static const char *const calls_of[] = { "method", "public_method", NULL };
+  int *calls = NULL, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) continue;
+    int args = nt_ref(nt, id, "arguments"), argc = 0;
+    const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_SymbolNode) continue;
+    const char *sym = nt_str(nt, argv[0], "value");
+    Scope *ss = comp_scope_of(c, id);
+    if (!sym || !ss || ss->class_id < 0 || ss->is_cmethod) continue;
+    if (call_target(c, id, ss->class_id, sym, CT_METHODS, NULL) >= 0) continue;
+    MethodLookup ml = { .def_class = -1 };
+    size_t sl = strlen(sym);
+    if (sl > 1 && sym[sl - 1] == '=') {
+      /* (a writer is asked by its attribute's name) */
+      char *base = sp_xstrdup(sym);
+      base[sl - 1] = 0;
+      int wr = call_attr_target(c, -1, ss->class_id, base, CT_WRITER, &ml);
+      free(base);
+      if (!wr) continue;
+    }
+    else if (!call_attr_target(c, -1, ss->class_id, sym, 0, &ml)) continue;
+    int sn = nt_new_node(nt, "SelfNode");
+    if (sn < 0) continue;
+    comp_grow_node_arrays(c);
+    c->nscope[sn] = c->nscope[id];
+    c->node_cbody[sn] = c->node_cbody[id];
+    nt_set_self_receiver(nt, id, sn);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 /* (in class or module body `body`, does call id's name find a method of the
    class's own side first: its class methods, or Class's or Module's?) */
 static int cbody_class_side_answers(Compiler *c, int id, int body, const char *nm) {

@@ -22908,6 +22908,17 @@ static char *build_symbol_map_json(Compiler *c) {
 static int rbs_class_path_ok(const char *rn);
 
 static const char *rbs_class_name(Compiler *c, int ci);
+/* Does the program call a or b to a value of kind t? A kind holds a second
+   class's values beside its own: a File::Stat (File.stat, IO#stat) is the
+   TY_IO of the handles, an UnboundMethod (instance_method, unbind) the
+   TY_METHOD of a Method. */
+static int rbs_program_makes(Compiler *c, TyKind t, const char *a, const char *b) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    const char *nm = nt_str(c->nt, id, "name");
+    if ((sp_streq(nm, a) || sp_streq(nm, b)) && comp_ntype(c, id) == t) return 1;
+  }
+  return 0;
+}
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
@@ -22965,11 +22976,12 @@ static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
     case TY_ADDRINFO:              buf_puts(b, "Addrinfo"); break;
     case TY_SOCKOPT:               buf_puts(b, "Socket::Option"); break;
     case TY_TMS:                   buf_puts(b, "Process::Tms"); break;
-    case TY_METHOD:                buf_puts(b, "Method"); break;
-    case TY_IO:                    buf_puts(b, "IO"); break;
+    case TY_METHOD:                buf_puts(b, rbs_program_makes(c, t, "instance_method", "unbind") ? "(Method | UnboundMethod)" : "Method"); break;
+    case TY_IO:                    buf_puts(b, rbs_program_makes(c, t, "stat", "lstat") ? "(IO | File::Stat)" : "IO"); break;
     /* ARGF is a constant, which RBS types by the class the core declares it as */
     case TY_ARGF:                  buf_puts(b, "RBS::Unnamed::ARGFClass"); break;
-    case TY_CLASS:                 buf_puts(b, "Class"); break;
+    /* a module's value as well as a class's: Module covers both */
+    case TY_CLASS:                 buf_puts(b, "Module"); break;
     default:                       buf_puts(b, "untyped"); break;
   }
 }
@@ -22987,6 +22999,19 @@ static int ret_slot_widened(const Scope *s) {
    whether any slot widened to untyped. */
 static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
 static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable);
+int method_value_leaves(Compiler *c, int mi, int *out, int cap);
+/* Is every value s answers a `File.open` or `File.new` without a block,
+   so a File and not any IO? */
+static int rbs_ret_is_file(Compiler *c, Scope *s) {
+  int lv[16];
+  int n = s->ret == TY_IO ? method_value_leaves(c, (int)(s - c->scopes), lv, 16) : 0;
+  for (int i = 0; i < n; i++) {
+    int recv = nt_kind(c->nt, lv[i]) == NK_CallNode ? nt_ref(c->nt, lv[i], "receiver") : -1;
+    if (recv < 0 || const_recv_core_class(c, recv) != CORE_FILE ||
+        !is_open_constructor(nt_str(c->nt, lv[i], "name")) || nt_ref(c->nt, lv[i], "block") >= 0) return 0;
+  }
+  return n > 0;
+}
 /* Append the type of s's parameter i (its return, everything after `->`,
    when i < 0), without the parameter's `?`, `*` or name. Answers whether
    the slot widened to untyped. */
@@ -23025,7 +23050,8 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
   else {
     size_t at = b->len;
     if (two) buf_puts(b, "(");
-    ty_to_rbs_into(c, s->ret, b);
+    if (rbs_ret_is_file(c, s)) buf_puts(b, "File");
+    else ty_to_rbs_into(c, s->ret, b);
     /* a value that may be nil (`a.index(x)`), as --emit-types'
        "return_nullable" says */
     if (types_json_return_nullable(c, s, &nullable) && nullable) buf_puts(b, "?");

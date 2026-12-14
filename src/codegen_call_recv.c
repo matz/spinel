@@ -15571,16 +15571,8 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       return 1;
     }
     case FR_END: {
-      TyKind as_ty = repr_as_ty(c, id);
-      int as_int2 = as_ty == TY_INT;
+      int as_int2 = repr_as_ty(c, id) == TY_INT;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
-      /* an end whose kind only the range knows: boxed as the literal wrote it */
-      if (as_ty == TY_POLY) {
-        if (arm->flag)
-          buf_printf(b, "; (_t%d.omitted & SP_FRANGE_NO_END) ? sp_box_nil() : sp_frange_box_bound(_t%d, sp_ofloat_of(_t%d.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END); })", tr, tr, tr, tr);
-        else buf_printf(b, "; sp_frange_poly_last(_t%d); })", tr);
-        return 1;
-      }
       /* an omitted end: #end is nil and #last the RangeError, as CRuby */
       if (as_int2 && repr_opt_producer(c, id)) buf_printf(b, "; sp_oint_of((sp_int)_t%d.last); })", tr);
       else if (as_int2) buf_printf(b, "; (sp_int)_t%d.last; })", tr);
@@ -15600,11 +15592,9 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
     case FR_MAX: {
       /* the endpoint the caller wrote: an Integer end answers an Integer,
          whatever the other endpoint made of the range's kind (#3837) */
-      TyKind as_ty = repr_as_ty(c, id);
-      int as_int = as_ty == TY_INT;
+      int as_int = repr_as_ty(c, id) == TY_INT;
       buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
       buf_puts(b, "; ");
-      if (as_ty == TY_POLY) { buf_printf(b, "sp_frange_poly_max(_t%d); })", tr); return 1; }
       /* an Integer end: its nil (an empty range) kept where the consumer takes the oint */
       if (as_int && repr_opt_producer(c, id))
         buf_printf(b, "sp_ofloat _m%d = sp_frange_max_v(_t%d); _m%d.nil ? sp_oint_nil() : sp_oint_of((sp_int)_m%d.v); })", tr, tr, tr, tr);

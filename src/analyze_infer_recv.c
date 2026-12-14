@@ -139,15 +139,12 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
         int rnode = nt_paren_single(nt, recv);
-        /* an end any other Float range holds may be such an Integer only
-           when some literal in the program has one: the literal a local
-           holds as its only write tells, else the end is boxed
-           (`q = 0.5..3; q.end` is 3 too) */
-        if (at_end && nt_kind(nt, rnode) != NK_RangeNode && frange_lit_int_end_any(c)) {
-          rnode = local_sole_range_shape(c, rnode);
-          if (rnode < 0) { *out = TY_POLY; return 1; }
+        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3 */
+        if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
+          int sl = local_sole_range_shape(c, rnode);
+          if (sl >= 0) rnode = sl;
         }
-        if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode) {
+        if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
           if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
         }

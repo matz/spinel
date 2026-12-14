@@ -5742,6 +5742,18 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
          index alone like every program class's value: the qualified Ruby
          name (a native_struct may declare "IO::Buffer" over a leaf-keyed
          class) renders from the index. */
+      /* ...unless the program subclasses it (native_subclass, #9269): the
+         object may be an instance of the subclass, whose id is the struct's
+         first field, the object header's cls_id */
+      int _nsub = 0;
+      for (int k = 0; _cidx >= 0 && k < c->nclasses && !_nsub; k++) _nsub = c->classes[k].nsub_root == _cidx + 1;
+      if (_nsub) {
+        int _tn = ++g_tmp;
+        int _nilc = nt_kind(c->nt, recv) == NK_SelfNode ? _cidx : cv_builtin_class_id(c, "NilClass");
+        buf_printf(b, "({ void *_t%d = (void *)(", _tn); emit_expr(c, recv, b);
+        buf_printf(b, "); ((sp_Class){_t%d ? *(sp_int *)_t%d : %d}); })", _tn, _tn, _nilc);
+        return 1;
+      }
       if (_cidx >= 0 && c->classes[_cidx].is_native_class) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
         buf_printf(b, "), ((sp_Class){(sp_int)%d}))", _cidx);
@@ -7855,6 +7867,10 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   else if (method_ret_is_oint(&c->scopes[mi]) && want_repr.kind == RK_OPT) buf_puts(b, call.p);
   else if (method_ret_is_oint(&c->scopes[mi]) && want_repr.kind == RK_BOXED) emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_arg((TyKind)c->scopes[mi].ret), call.p);
+  /* a plain Integer or Float where the slot holds its nil beside it (an
+     Object `<=>` on a class without one, which the inference lets be nil) */
+  else if (want_repr.kind == RK_OPT && oint_kind(want3) && repr_method_ret_ty(&c->scopes[mi]) == want3)
+    buf_printf(b, "%s(%s)", oint_of(want3), call.p);
   else emit_coerce_text_h(c, id, repr_method_ret_ty(&c->scopes[mi]), repr_method_ret_is_handle(&c->scopes[mi]),
                           want_repr.kind == RK_BOXED ? TY_POLY : want3, want_repr.kind == RK_BOXED ? 0 : want3_h,
                           CO_HOLD, call.p, "an Object method result", b);
@@ -7983,7 +7999,12 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            is not what `klass.class_eval { ... }` runs, so the call is left
            to the class-value paths, and refused where none has it */
         if (!planned && rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) return 0;
-        int oc_mi3 = planned ? pl.mi : cplan_core_method(c, id, CORE_OBJECT, name);
+        /* (unplanned, not a name the receiver's builtin class or one ahead
+           of Object answers: Integer's own <=> takes `1 <=> obj`, as the
+           plan's cplan_root_reopen reads the lookup) */
+        const char *bcn = builtin_class_of_type(rt);
+        int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT));
+        int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
       }

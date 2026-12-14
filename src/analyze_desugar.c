@@ -8370,6 +8370,9 @@ int desugar_public_send_recv(Compiler *c) {
     /* (the literal that named the method is the call's name now, no longer a symbol the program holds:
        bare_gets_scan) */
     nt_node_set_int(nt, argv[0], "send_named", 1);
+    /* (and whether that literal was a String: a blank slate's NoMethodError
+       passes the name on in #args as it was written, "peak" or :peak) */
+    nt_node_set_int(nt, id, "sent_name_str", a0k == NK_StringNode);
     /* `a.send(:detect)` took find's copy (desugar_builtins): the call is
        find's, called by the name it was written with, as a written detect */
     { const LowerRow *al = nt_int(nt, id, "enum_copy", -1) >= 0 ? lower_row_named(LR_ENUM_NAME, namebuf) : NULL;
@@ -8388,6 +8391,11 @@ int desugar_public_send_recv(Compiler *c) {
        that permission, since nothing else distinguishes it from the
        ordinary call it now looks like (#4070 follow-up). */
     if (is_snd) nt_node_set_str(nt, id, "send_blind", "1");
+    /* (the method that made the call, which a blank slate lacks: on a boxed
+       receiver the call's blank-slate guard raises for it, not for the
+       method it names now; __send__ is BasicObject's own; of a send of a
+       send, the outer one, which runs first) */
+    if (!sp_streq(nm, "__send__") && !nt_str(nt, id, "sent_by")) nt_node_set_str(nt, id, "sent_by", nm);
     comp_stamp_scope_from(c, base, id);
     expand_static_splat_args(c, id, id + 1);
     /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load

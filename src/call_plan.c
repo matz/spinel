@@ -2388,7 +2388,8 @@ static int cplan_object_self_path(Compiler *c, int cls, int behind, const char *
   const char *root = cls >= 0 ? comp_super_builtin_root(c, cls, &self) : NULL;
   int slot = root ? builtin_core_class_slot(root) : -1;
   return !self && (slot == CORE_OBJECT || slot == CORE_BASIC_OBJECT) && !comp_class_is_module(c, &c->classes[cls]) &&
-         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT) &&
+         (!class_is_blank_slate(c, cls) || builtin_core_class_slot(bowner) == CORE_BASIC_OBJECT ||
+          (builtin_core_class_slot(bowner) == CORE_KERNEL && an_blank_slate_kernel(c, cls) == 1)) &&
          object_public_method_name(uname) && (!object_self_call_unanswered(uname) || (behind && is_method_ref_name(uname))) &&
          !comp_chain_core_answers(c, cls, uname) && (!is_send_family(uname) || behind);
 }
@@ -8628,6 +8629,15 @@ static void pres_list_class_cb(Compiler *c, int id, const char *qm, int k, unsig
      a builtin of the class's chain answers the name, Kernel#to_s, or the rows cannot tell: the program's absence
      proves nothing of it) */
   else if (pk == PR_ABSENT && pr.table && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
+    presence_arm(c, ctx->out, k, NULL, PRA_NO);
+  /* (...and where the call takes an entry whose cells the reader cannot list, the chain holding a mixin of a module
+     the record cannot resolve (elab_chain_versions -1): an included hook's `base.class_eval` block, which the load
+     copies into the includer's body, with `include(*mods) if ...` after its guarded def. Where the call runs at its
+     point alone, the record's answer there is the answer: none live, no) */
+  else if (pk == PR_CELLS && pr.table && !(ctx->side & CT_CMETHOD) && is_method_defined_query(nt_str(c->nt, id, "name")) &&
+           ct_runs_at_point_only(c, id) &&
+           elab_method_at(c, k, qm, 0, elab_point_of(c, id), NULL) == ELAB_NO &&
            cplan_builtin_method_vis(c, id, k, NULL, qm, 1, 0) == 0)
     presence_arm(c, ctx->out, k, NULL, PRA_NO);
 }
@@ -19847,8 +19857,13 @@ PolyPlan cplan_poly_block(Compiler *c, int id) {
   int cand[CPB_MAX_CANDS];
   int nc = poly_block_dispatch_cands(c, id, cand, CPB_MAX_CANDS);
   const char *name = nt_str(c->nt, id, "name");
+  /* (a call a literal send or public_send was rewritten to: a blank slate
+     without the send raises for it rather than run the method) */
+  const char *sent = nt_str(c->nt, id, "sent_by");
   for (int i = 0; i < nc; i++) {
-    cpoly_add(&bp, &cap, PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL), TY_UNKNOWN, PC_VOID);
+    int no_send = sent && *sent && cplan_blank_slate_lacks(c, id, cand[i], sent, NULL);
+    cpoly_add(&bp, &cap, no_send ? PA_NO_SEND : PA_USER, cand[i], call_target(c, id, cand[i], name, 0, NULL),
+              TY_UNKNOWN, PC_VOID);
     if (c->classes[cand[i]].is_native_class) bp.native_block = 1;
   }
   if (nc == 0) return cpoly_keep(c, bp);
@@ -19917,6 +19932,16 @@ int cplan_has_method_missing(Compiler *c, int id, int ci, int cmethod) {
     if (ci < 0 && !self_is_main(c, id)) return 0;
   }
   return cplan_mm_method(c, id, ci, cmethod) >= 0;
+}
+
+/* See call_plan.h. */
+int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *mm) {
+  if (mm) *mm = 0;
+  if (k < 0 || k >= c->nclasses || !class_is_blank_slate(c, k) || comp_class_is_module(c, &c->classes[k]) ||
+      cplan_class_kernel(c, k) != KERN_LACKS) return 0;
+  if (call_target(c, id, k, name, 0, NULL) >= 0 || call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
+  if (cplan_has_method_missing(c, id, k, 0)) { if (mm) *mm = 1; return 0; }
+  return 1;
 }
 
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {

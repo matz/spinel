@@ -1704,11 +1704,14 @@ typedef enum {
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
   PA_BUILTIN,     /* a builtin value's arm (key PA_KEY_BUILTIN + its PolyFamily) */
-  PA_TRIAL        /* an arm only an emission can decide: the call re-entered as the
+  PA_TRIAL,       /* an arm only an emission can decide: the call re-entered as the
                      builtin it is, kept unless it raises (key PA_KEY_TRIAL + its
                      PolyTrial); the plan offers it, codegen observes the outcome
                      in conv (1 kept, 0 dropped; the generic default's tail: what
                      answered) */
+  PA_NO_SEND      /* a call a literal send or public_send was rewritten to, on a
+                     blank slate without the send: NoMethodError for the send
+                     (mi stays the method the call names) */
 } PolyArmKind;
 
 /* the trial arms */
@@ -1888,6 +1891,11 @@ int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc,
    value's class methods. inst 0 asks the class-method arms alone. */
 int cplan_cand_arm(Compiler *c, int id, const char *name, int mi, int inst);
 PolyPlan cplan_poly_block(Compiler *c, int id);
+/* Does blank-slate class k lack `name` where call id calls it, so the call
+   raises NoMethodError on one of its objects: no Kernel, no method or reader
+   of its own, and no method_missing (*mm, when given, is set where one
+   answers instead)? */
+int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *mm);
 /* A boxed receiver's `each { }` that the run-time dispatch serves because a
    class of the program takes a block for `each`: one arm, PB_ENUM_INLINE,
    when the call splits on the receiver's kind, the builtin kinds walking

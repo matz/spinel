@@ -1,0 +1,35 @@
+11
+true
+LineScanner
+StringScanner
+true
+"world"
+"hello\n"
+true
+true
+5
+7
+8
+13
+7
+5
+1
+1
+[StringScanner, 1, "b"]
+[LineScanner, 1, "d\n"]
+3
+Counted
+3
+7
+" def"
+3
+5
+true
+7
+false
+Counted
+1
+2
+#<Counted 3/7 "abc" @ " def">
+#<Counted 0/1 @ "q">
+#<Utils::StringScanner fin>

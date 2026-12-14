@@ -14100,6 +14100,28 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          by a cast */
       int bnm = ncid != cid ? comp_native_method_find(c, ncid, name, argc, 0) : -1;
       int back = bnm >= 0 && sp_streq(c->native_methods[bnm].ret, "self"), done;
+      /* ...but a copy (dup, clone) answers a new native object, smaller than
+         the subclass's: the copy is an instance of the subclass, its
+         instance variables the receiver's and its native part the one the
+         binding made. Not where the native object holds what its finalizer
+         frees, which two objects would then share. */
+      int nroot = c->classes[cid].nsub_root - 1;
+      if (back && is_object_copy(name) && argc == 0 && nroot >= 0 && !c->classes[nroot].native_free) {
+        int ts = ++g_tmp, tn = ++g_tmp, td = ++g_tmp;
+        const char *cs = c->classes[ncid].c_struct, *cn = c->classes[cid].c_name;
+        g_nsub_cast = sv_nc;   /* (the receiver as its own type, the subclass) */
+        buf_printf(b, "({ sp_%s *_t%d = ", cn, ts);
+        emit_expr(c, recv, b);
+        buf_printf(b, "; SP_GC_ROOT(_t%d); %s *_t%d = %s((%s *)_t%d); SP_GC_ROOT(_t%d);"
+                      " sp_%s *_t%d = (sp_%s *)sp_gc_alloc(sizeof(sp_%s), NULL, sp_%s__gc_scan);"
+                      " *_t%d = *_t%d; _t%d->nbase = *_t%d; _t%d->cls_id = _t%d->cls_id;",
+                   ts, cs, tn, c->native_methods[bnm].csym, cs, ts, tn,
+                   cn, td, cn, cn, cn, td, ts, td, tn, td, ts);
+        /* (clone keeps the frozen state, as CRuby's) */
+        if (sp_streq(name, "clone")) buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_gc_freeze(_t%d);", ts, td);
+        buf_printf(b, " _t%d; })", td);
+        return 1;
+      }
       if (back) {
         Buf cb = {0};
         done = emit_native_binding_call(c, id, ncid, name, recv, argc, argv, &cb);
@@ -14246,9 +14268,8 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          handle alone the override was skipped (`[self.h]` answered the
          field), and as its copy the String lost its identity. */
       if (!comp_ty_value_obj(c, rt)) {
-        char hivn[300]; snprintf(hivn, sizeof hivn, "@%s", rn2);
         int hk = rdc >= 0 ? rdc : cid;
-        int hiv = comp_ivar_index(&c->classes[hk], hivn);
+        int hiv = comp_attr_ivar_index(&c->classes[hk], rn2);
         Repr hrp = repr_of(c, id);
         int want_handle = native_handle_wanted(c, id);
         int hboxed = !want_handle && hrp.as_ty == TY_POLY;
@@ -14288,8 +14309,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
            consumer wants the oint, as below, or the call answers a box
            (its default arm boxes the nil) */
         int ovk = rdc >= 0 ? rdc : cid;
-        char ovivn[300]; snprintf(ovivn, sizeof ovivn, "@%s", rn2);
-        int oviv = comp_ivar_index(&c->classes[ovk], ovivn);
+        int oviv = comp_attr_ivar_index(&c->classes[ovk], rn2);
         int ov_oint = oviv >= 0 && oint_kind(ovty) && (repr_opt_producer(c, id) || repr_as_ty(c, id) == TY_POLY) &&
                       ivar_has_nilbit(c, ovk, oviv);
         if (ov_oint) {
@@ -14312,8 +14332,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       /* a shared-mutable string slot reads out as a GC COPY of the current
          contents (the raw sp_String* handle must not leak into a plain
          string context); a demand-marked read hands out the handle (#3227) */
-      char ivfull[300]; snprintf(ivfull, sizeof ivfull, "@%s", rn2);
-      int rdiv = comp_ivar_index(&c->classes[rdc >= 0 ? rdc : cid], ivfull);
+      int rdiv = comp_attr_ivar_index(&c->classes[rdc >= 0 ? rdc : cid], rn2);
       if (rdiv >= 0 &&
           repr_of_ivar(c, rdc >= 0 ? rdc : cid, rdiv).handle) {
         int tvR = ++g_tmp;
@@ -19040,8 +19059,8 @@ static void emit_ivar_name_error_call(Compiler *c, int id, int recv, const int *
    objects keep a table of computed names removes a name it does not declare
    from that (sp_bivar_remove_obj); any other has no such ivar: CRuby's
    NameError. A builtin value answers from the runtime's map, or FrozenError
-   (sp_bivar_remove). A class value and a bare Object keep their ivars
-   elsewhere: NoMethodError, as before the arm. */
+   (sp_bivar_remove). A bare Object removes from its own table (sp_Object_ivar_remove); a class
+   value keeps its ivars elsewhere: NoMethodError, as before the arm. */
 static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const char *sym, Buf *b) {
   int tv = ++g_tmp;
   /* (a name is a valid ivar name here: no character a C string needs escaped, any length) */
@@ -19083,7 +19102,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     }
     buf_puts(b, "; break;");
   }
-  buf_printf(b, " case SP_BUILTIN_OBJECT: %s; break;", nomethod);
+  buf_printf(b, " case SP_BUILTIN_OBJECT: _ivf%d = 1; _ivr%d = sp_Object_ivar_remove((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, tv, tv, sym);
   if (c->bivar_table) buf_printf(b, " default: if (_t%d.cls_id < 0) %s break;", tv, bst);
   buf_puts(b, " }");
   /* a class value: its class-level slots are elsewhere; an immediate, a String,

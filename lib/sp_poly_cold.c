@@ -19688,6 +19688,18 @@ sp_RbVal sp_Object_ivar_set(sp_Object *o, sp_sym k, sp_RbVal v){
   sp_SymPolyHash_set(o->ivars,k,v);
   return v;
 }
+/* Object.new instance's remove_instance_variable: the value removed, FrozenError
+   on a frozen object, NameError for a name it has not set */
+sp_RbVal sp_Object_ivar_remove(sp_Object *o, sp_sym k){
+  SP_GC_ROOT(o);
+  if(o&&sp_gc_is_frozen(o)) sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OBJECT),(&("\xff" "can't modify frozen Object")[1]));
+  if(!o||!o->ivars||!sp_SymPolyHash_has_key(o->ivars,k)){
+    sp_exc_stage_recv(sp_box_obj(o,SP_BUILTIN_OBJECT));   /* NameError#receiver = the object */
+    sp_exc_stage_name(sp_sym_to_s(k));   /* and #name, whole: the message holds it to 127 bytes */
+    sp_raise_cls("NameError", sp_sprintf("instance variable %s not defined", sp_sym_to_s(k)));
+  }
+  return sp_SymPolyHash_delete_value(o->ivars,k);
+}
 sp_PolyArray *sp_Object_ivars(sp_Object *o){
   SP_GC_ROOT(o);
   sp_int n = (o && o->ivars) ? o->ivars->len : 0;

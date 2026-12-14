@@ -390,7 +390,11 @@ void sp_re_switch_in(sp_re_switch *s) {
    the root stack, which is the fiber's own and does not follow a switch: the
    collector reaches the strings through the fiber (sp_re_slot_mark). */
 typedef struct { sp_re_frame f; int sub_matched; } sp_re_slot;
-void *sp_re_slot_new(void) { return calloc(1, sizeof(sp_re_slot)); }
+void *sp_re_slot_new(void) {
+  void *p = calloc(1, sizeof(sp_re_slot));
+  if (!p) sp_oom_die();
+  return p;
+}
 void sp_re_slot_free(void *p) { free(p); }
 void sp_re_slot_save(void *p) {
   sp_re_slot *s = (sp_re_slot *)p;

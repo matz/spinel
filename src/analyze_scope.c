@@ -731,6 +731,7 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
     int body = nt_ref(nt, node, "statements");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn != 1) return NULL;
+    if (nt_kind(nt, bb[0]) == NK_IntegerNode) return dm_lit_str(c, bb[0]);   /* (`"#{n}#{0}"`, an unrolled loop's index) */
     return dm_eval_name(c, bb[0], bv, lit);
   }
   if (ty_k == NK_InterpolatedStringNode || ty_k == NK_InterpolatedSymbolNode) {

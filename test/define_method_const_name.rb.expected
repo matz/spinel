@@ -1,0 +1,31 @@
+0
+"hello!"
+2
+3
+4
+5
+6
+7
+"k1"
+"k2"
+0
+10
+:la
+:lb
+true
+true
+3
+4
+5
+8
+0
+1
+"xx"
+"yyy"
+"sfx"
+["k1", "k2"]
+"late e1"
+"late e2"
+99
+[:deep, :height, :height=, :hello, :hello_world, :j_p, :j_q, :k1_i, :k1_sfx, :k2_i, :k2_sfx, :la, :la?, :lb, :lb?, :libkey, :own, :pf, :pre_hello_3, :sfx_again, :width, :width=, :world, :x0, :y1]
+[:e1, :e2, :eone]

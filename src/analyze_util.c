@@ -7926,7 +7926,10 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) 
   }
   return val;
 }
-int local_sole_range_node(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 1, 0); }
+int range_lit_node(Compiler *c, int recv) {
+  int node = nt_paren_single(c->nt, recv);
+  return nt_kind(c->nt, node) == NK_RangeNode ? node : local_sole_range_node_x(c, node, 1, 0);
+}
 /* ...whatever its endpoints, for a caller that reads only its shape */
 int local_sole_range_shape(Compiler *c, int recv) { return local_sole_range_node_x(c, recv, 0, 0); }
 /* ...passing over same-name locals of scopes that cannot reach it */

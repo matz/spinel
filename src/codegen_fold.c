@@ -1356,9 +1356,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ((repr_as_ty(c, recv) == TY_RANGE &&
                      (range_float_begin(c, recv) || range_lit_float_end(c, recv) >= 0)) ||
                     repr_as_ty(c, recv) == TY_FLOAT_RANGE)) {
-    int rn9 = nt_paren_single(c->nt, recv);
-    if (rn9 >= 0 && nt_type(nt, rn9) && nt_kind(nt, rn9) != NK_RangeNode)
-      rn9 = local_sole_range_node(c, rn9);
+    int rn9 = range_lit_node(c, recv);
     int rleft = rn9 >= 0 ? nt_ref(nt, rn9, "left") : -1;
     int rright = rn9 >= 0 ? nt_ref(nt, rn9, "right") : -1;
     TyKind blt9 = rleft >= 0 ? repr_as_ty(c, rleft) : TY_NIL;

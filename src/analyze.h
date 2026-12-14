@@ -1748,6 +1748,10 @@ int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
 int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
+/* A literal or a local whose sole value is a literal with reusable
+   endpoints. The receiver itself may still have effects. */
+int range_lit_node(Compiler *c, int recv);
+int range_lit_beginless(Compiler *c, int recv);
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */

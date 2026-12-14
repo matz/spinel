@@ -6052,13 +6052,8 @@ int str_append_chain(Compiler *c, int recv, int **chain, int *base) {
    fine); the int-backed sp_Range would otherwise silently truncate. */
 int range_float_begin(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  int rn = nt_paren_single(c->nt, recv);
+  int rn = range_lit_node(c, recv);
   if (rn < 0) return 0;
-  NodeKind rk = nt_kind(nt, rn);
-  if (rk != NK_RangeNode) {
-    rn = local_sole_range_node(c, rn);
-    if (rn < 0) return 0;
-  }
   int lo = nt_ref(nt, rn, "left");
   return lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT;
 }

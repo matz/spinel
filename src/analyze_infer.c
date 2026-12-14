@@ -2811,21 +2811,15 @@ static int infer_endpoint_is_infinite(Compiler *c, int ep) {
    caller wrote, which the sp_int fields cannot hold (#3896). */
 int range_lit_float_end(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  int rnode = recv;
-  for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-    int pb = nt_ref(nt, rnode, "body");
-    int pn = 0; const int *ps = pb >= 0 ? nt_arr(nt, pb, "body", &pn) : NULL;
-    rnode = (pn == 1 && ps) ? ps[0] : -1;
-  }
-  /* a local holding only such a literal reads the same (sole assignment) */
-  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
-    int sl = local_sole_range_node(c, rnode);
-    if (sl >= 0) rnode = sl;
-  }
-  if (rnode < 0 || nt_kind(nt, rnode) != NK_RangeNode) return -1;
+  int rnode = range_lit_node(c, recv);
+  if (rnode < 0) return -1;
   int lo = nt_ref(nt, rnode, "left"), hi = nt_ref(nt, rnode, "right");
   if (lo < 0 || hi < 0) return -1;
-  if (infer_type(c, lo) != TY_INT) return -1;
+  /* A boxed begin (including a promoted Integer) is checked when
+     constructing the Range. A successful construction keeps the Float
+     end just as it does with an unboxed Integer begin. */
+  TyKind lt = infer_type(c, lo);
+  if (lt != TY_INT && lt != TY_POLY) return -1;
   if (infer_type(c, hi) != TY_FLOAT || infer_endpoint_is_infinite(c, hi)) return -1;
   return hi;
 }
@@ -2835,22 +2829,14 @@ int range_lit_float_end(Compiler *c, int recv) {
    the receiver or held by a local whose only assignment it is. */
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
-  int rnode = recv;
-  for (int g = 0; g < 8 && rnode >= 0 && nt_kind(nt, rnode) == NK_ParenthesesNode; g++) {
-    int pb = nt_ref(nt, rnode, "body");
-    int pn = 0; const int *ps = pb >= 0 ? nt_arr(nt, pb, "body", &pn) : NULL;
-    rnode = (pn == 1 && ps) ? ps[0] : -1;
-  }
-  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) {
-    int sl = local_sole_range_node(c, rnode);
-    if (sl >= 0) rnode = sl;
-  }
-  if (rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode && nt_ref(nt, rnode, "left") >= 0 &&
-      inf && infer_end_is_float_inf(c, nt_ref(nt, rnode, "right")) &&
-      infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT)
-    return 1;
-  return rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode &&
-         nt_ref(nt, rnode, "left") >= 0 && nt_ref(nt, rnode, "right") < 0;
+  int rnode = range_lit_node(c, recv);
+  if (rnode < 0 || nt_ref(nt, rnode, "left") < 0) return 0;
+  int hi = nt_ref(nt, rnode, "right");
+  return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
+}
+int range_lit_beginless(Compiler *c, int recv) {
+  int node = range_lit_node(c, recv);
+  return node >= 0 && nt_ref(c->nt, node, "left") < 0 && nt_ref(c->nt, node, "right") >= 0;
 }
 int range_lit_endless(Compiler *c, int recv) { return range_lit_endless_x(c, recv, 0); }
 /* the same for Range#each, which walks an Integer begin up to Float::INFINITY
@@ -7052,12 +7038,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     }
     /* String-endpoint range accessors read/return strings, not ints (#2467) */
     {
-      int rn = nt_paren_single(nt, recv);
-      if (rn >= 0 && nt_type(nt, rn) && nt_kind(nt, rn) != NK_RangeNode) {
-        int sl = local_sole_range_node(c, rn);
-        if (sl >= 0) rn = sl;
-      }
-      if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+      int rn = range_lit_node(c, recv);
+      if (rn >= 0) {
         int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
         if (lo >= 0 && hi >= 0 &&
             infer_type(c, lo) == TY_STRING && infer_type(c, hi) == TY_STRING) {

@@ -15726,7 +15726,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         if (fe >= 0 && arm->op != RNG_MAX) {
           /* a bound reader's consumer may take the oint form (node_is_oint) */
           oint_lift_open(c, id, TY_FLOAT, b);
-          emit_float_expr(c, fe, b);
+          /* Construct the receiver once, including effects of its begin. */
+          buf_puts(b, "sp_range_end_num("); emit_expr(c, recv, b); buf_puts(b, ")");
           oint_lift_close(c, id, b);
           return 1;
         }
@@ -15744,13 +15745,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
          materialize, so walk up from the bounded end the way `each` does. A
          search that never succeeds does not terminate in CRuby either (#3863). */
       if (arm->op == RNG_FIND && block >= 0 && nt_kind(nt, block) == NK_BlockNode) {
-        int rn8 = nt_paren_single(c->nt, recv);
-        if (rn8 >= 0 && nt_type(nt, rn8) && nt_kind(nt, rn8) != NK_RangeNode) {
-          int sl8 = local_sole_range_node(c, rn8);
-          if (sl8 >= 0) rn8 = sl8;
-        }
-        int endless = rn8 >= 0 && nt_kind(nt, rn8) == NK_RangeNode &&
-                      nt_ref(nt, rn8, "right") < 0 && nt_ref(nt, rn8, "left") >= 0;
+        int endless = range_lit_endless(c, recv);
         const char *bp8 = block_param_name(c, block, 0);
         int body8 = nt_ref(nt, block, "body");
         int bn8 = 0; const int *bb8 = body8 >= 0 ? nt_arr(nt, body8, "body", &bn8) : NULL;
@@ -15795,13 +15790,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
          bounded end the way CRuby does -- a `break` in the block is what ends
          it (#3914). */
       if (arm->op == RNG_REV_EACH && block >= 0 && nt_kind(nt, block) == NK_BlockNode) {
-        int rn7 = nt_paren_single(c->nt, recv);
-        if (rn7 >= 0 && nt_type(nt, rn7) && nt_kind(nt, rn7) != NK_RangeNode) {
-          int sl7 = local_sole_range_node(c, rn7);
-          if (sl7 >= 0) rn7 = sl7;
-        }
-        int beginless = rn7 >= 0 && nt_kind(nt, rn7) == NK_RangeNode &&
-                        nt_ref(nt, rn7, "left") < 0 && nt_ref(nt, rn7, "right") >= 0;
+        int beginless = range_lit_beginless(c, recv);
         const char *bp7 = block_param_name(c, block, 0);
         int body7 = nt_ref(nt, block, "body");
         int bn7 = 0; if (body7 >= 0) nt_arr(nt, body7, "body", &bn7);
@@ -15833,15 +15822,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       /* endless literal: size is infinite; take/first(n) count from the start
          (an endless range cannot materialize) */
       {
-        int rn9 = nt_paren_single(c->nt, recv);
-        /* a local holding only such a literal counts too (sole-assignment);
-           the arms below never evaluate the receiver, so skipping the local
-           read loses no side effect */
-        if (rn9 >= 0 && nt_type(nt, rn9) && nt_kind(nt, rn9) != NK_RangeNode) {
-          int sl9 = local_sole_range_node(c, rn9);
-          if (sl9 >= 0) rn9 = sl9;
-        }
-        if (rn9 >= 0 && nt_kind(nt, rn9) == NK_RangeNode) {
+        int rn9 = range_lit_node(c, recv);
+        if (rn9 >= 0) {
           int lo9 = nt_ref(nt, rn9, "left"), hi9 = nt_ref(nt, rn9, "right");
           if (lo9 < 0 && arm->op == RNG_SIZE && argc == 0) {
             /* beginless: CRuby cannot iterate from nil */
@@ -15997,13 +15979,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       /* to_s / inspect render the range itself ("1..3"); a string-endpoint
          literal renders statically (int-backed sp_Range cannot). */
       if (arm->op == RNG_TEXT && block < 0) {
-        int rq = nt_paren_single(c->nt, recv);
-        if (rq >= 0 && nt_type(nt, rq) && nt_kind(nt, rq) != NK_RangeNode) {
-          int sl = local_sole_range_node(c, rq);
-          if (sl >= 0) rq = sl;
-        }
-        int lo_q = rq >= 0 && nt_kind(nt, rq) == NK_RangeNode
-                     ? nt_ref(nt, rq, "left") : -1;
+        int rq = range_lit_node(c, recv);
+        int lo_q = rq >= 0 ? nt_ref(nt, rq, "left") : -1;
         int hi_q = lo_q >= 0 ? nt_ref(nt, rq, "right") : -1;
         int str_ends = lo_q >= 0 && hi_q >= 0 &&
                        repr_as_ty(c, lo_q) == TY_STRING && repr_as_ty(c, hi_q) == TY_STRING;
@@ -16068,9 +16045,8 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "({ sp_Range _t%d = ", trr); emit_expr(c, recv, b);
         buf_printf(b, "; sp_int _t%d = ", tnn); emit_int_expr(c, argv[0], b);
         buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tnn);
-        int rq = nt_paren_single(c->nt, recv);
-        if (nt_kind(nt, rq) != NK_RangeNode) rq = local_sole_range_node(c, rq);
-        if (!want_min && nt_kind(nt, rq) == NK_RangeNode && repr_as_ty(c, nt_ref(nt, rq, "right")) == TY_FLOAT)
+        int rq = range_lit_node(c, recv);
+        if (!want_min && rq >= 0 && repr_as_ty(c, nt_ref(nt, rq, "right")) == TY_FLOAT)
           buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", trr);
         if (want_min)
           buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"RangeError\","

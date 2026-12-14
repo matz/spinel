@@ -20,6 +20,7 @@
 #   RUBYSPEC_GATE=1       skip the CRuby oracle (gate runs re-check examples
 #                         already known oracle-clean; CRuby need not be present)
 #   RUBYSPEC_JOBS=<n>     parallelism (default: nproc-2, min 1)
+#   RUBYSPEC_OPT=-O0      override Spinel's default -O2 for these examples
 #   GATE_CACHE=0          compile and run every example: by default an example
 #                         whose generated C, source and build inputs are those
 #                         of an earlier PASS reuses that PASS (the result
@@ -31,6 +32,10 @@ OUT="${2:-$DIR/results.tsv}"
 SPINEL="${SPINEL:-bin/spinel}"
 ONLY="${RUBYSPEC_ONLY:-}"
 GATE="${RUBYSPEC_GATE:-}"
+case "${RUBYSPEC_OPT:-}" in
+  ''|-O[0123gs]) ;;
+  *) echo "rubyspec: invalid RUBYSPEC_OPT: $RUBYSPEC_OPT" >&2; exit 2 ;;
+esac
 JOBS="${RUBYSPEC_JOBS:-}"
 if [ -z "$JOBS" ]; then
   JOBS=$(( $(nproc 2>/dev/null || echo 4) - 2 )); [ "$JOBS" -lt 1 ] && JOBS=1
@@ -65,7 +70,7 @@ if [ "${GATE_CACHE:-1}" != 0 ]; then
   # next gate another fingerprint and every example ran again.
   RC_FP=$(cd "$RC_ROOT" && RC_CC=cc "$RC" fp lib/libspinel_rt.a lib/libspinel_rt_mt.a \
     $(ls packages/*/*.o 2>/dev/null | grep -v '_pic\.o$') \
-    src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE")
+    src/main.c src/csplit.c -- "rubyspec $RC_HARNESS $GATE${RUBYSPEC_OPT:+ $RUBYSPEC_OPT}")
   if [ -n "$RC_FP" ] && [[ $("$SPINEL" --help 2>&1) == *'SPINEL_SKIP_BUILD_IF='* ]]; then
     CACHE_HIT="$CACHE_SCRIPT"
   fi
@@ -76,13 +81,16 @@ fi
 build_one() {
   local f="$1" bin="$2"
   local -x RUBYSPEC_CACHE_SLOT="$bin"
+  local -a compile=("$SPINEL" "$f")
+  # Older drivers only accept the separated spelling.
+  if [ -n "${RUBYSPEC_OPT:-}" ]; then compile+=(-O "${RUBYSPEC_OPT#-O}"); fi
   if [ -n "$RC_FP" ] && [ -z "$CACHE_HIT" ]; then
     local hit=0
-    if "$SPINEL" "$f" -c -o "$bin.c" >/dev/null 2>&1 && sh "$CACHE_SCRIPT" "$f" "$bin.c"; then hit=1; fi
+    if "${compile[@]}" -c -o "$bin.c" >/dev/null 2>&1 && sh "$CACHE_SCRIPT" "$f" "$bin.c"; then hit=1; fi
     rm -f "$bin.c"
     [ "$hit" = 0 ] || return 0
   fi
-  SPINEL_SKIP_BUILD_IF="$CACHE_HIT" "$SPINEL" "$f" -o "$bin"
+  SPINEL_SKIP_BUILD_IF="$CACHE_HIT" "${compile[@]}" -o "$bin"
 }
 
 # classify_one FILE: write the example's TSV row to $TDIR/rows/<bn>.

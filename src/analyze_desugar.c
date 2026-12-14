@@ -8809,6 +8809,14 @@ int mark_step_values_use(Compiler *c) {
   return 0;
 }
 
+/* A step argument's type that is never a number: no Integer, Float,
+   Bignum, Rational or Complex can be in a value of it */
+static int aseq_step_never_number(TyKind t) {
+  return t == TY_STRING || t == TY_SYMBOL || t == TY_BOOL || t == TY_STR_RANGE ||
+         t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY ||
+         ty_is_object(t);
+}
+
 /* Is call `id` a blockless Integer#step, Float#step or Range#step that
    answers an Enumerator::ArithmeticSequence: a number or an Integer or
    Float Range as the receiver, numbers (or a nil limit) as the arguments,
@@ -8834,6 +8842,12 @@ int an_step_answers_aseq(Compiler *c, int id) {
     if (at == TY_INT || at == TY_FLOAT || at == TY_BIGINT) continue;
     /* (a nil limit is the endless walk, a nil step the default one) */
     if (!range && nt_kind(nt, argv[i]) == NK_NilNode) continue;
+    /* a step that is no number at all (a String, a Symbol): CRuby's call
+       answers a plain Enumerator, whose walk raises the TypeError, so the
+       sequence is built and its walk raises (sp_aseq_new). So is a Range's
+       nil step, which is no default there */
+    if (i == argc - 1 && (range || argc == 2) &&
+        (aseq_step_never_number(at) || (range && nt_kind(nt, argv[i]) == NK_NilNode))) continue;
     return 0;
   }
   return 1;

@@ -1893,18 +1893,16 @@ subclass instance is stored as it is, as in CRuby). Strings never
 mutated in place, or mutated but never aliased, keep the plain value
 representation (no cost).
 
-#### A non-numeric stride to `Range#step` is rejected at the call
+#### `Range#step` with a step held as a boxed value
 
 A blockless `(1..10).step(2)`, `(1..10) % 2` or `1.step(5)` answers an
 `Enumerator::ArithmeticSequence`, as in CRuby, endless and very long ranges
-included. What still differs is *when* a bad stride is rejected. CRuby
-defers the check to the point the sequence is enumerated, so
-`(1..10).step("x")` returns an Enumerator, `.size` answers `nil`, and the
-`TypeError` arrives only on `to_a` / `each` / `first`. Spinel raises the same
-`TypeError`, with CRuby's message, at the call itself.
-
-An endless String range yields a fresh String at each step. `peek` and
-the following `next` return the same item.
+included, and a step that is no number (`(1..10).step("x")`, a Range's
+`step(nil)`) answers CRuby's plain Enumerator, whose walk raises the
+`TypeError`. A step the compiler holds as a boxed value (read out of an Array
+of mixed values) is walked at the call instead: a number answers an Array of
+the values, where CRuby answers an ArithmeticSequence, and anything else
+raises the `TypeError` there, where CRuby's Enumerator raises it when walked.
 
 #### Conditional prepends on String
 

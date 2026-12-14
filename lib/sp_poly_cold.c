@@ -6447,6 +6447,22 @@ static sp_RbVal sp_aseq_size_of(sp_ArithSeq *q) {
   return len;
 }
 
+/* the walk of a sequence whose step is no number: the begin plus the step,
+   which raises CRuby's TypeError (`String can't be coerced into Integer`) */
+static sp_EnumRunStep sp_aseq_pull_bad_step(sp_EnumDirect *d, sp_RbVal feed, sp_RbVal *out) {
+  sp_ArithSeq *q = (sp_ArithSeq *)d;
+  (void)feed; (void)out;
+  sp_RbVal s = q->step;
+  /* (nil, true and false are named by their inspect, as CRuby's coercion names them) */
+  const char *sn = s.tag == SP_TAG_NIL || s.tag == SP_TAG_BOOL ? sp_poly_inspect(s) : sp_poly_class_name(s);
+  /* Numeric#step first asks the step's sign */
+  if (!(q->form & SP_ASEQ_RANGE))
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of %s with 0 failed", sp_poly_class_name(s)));
+  sp_RbVal b = q->beg.tag == SP_TAG_NIL ? sp_box_int(0) : q->beg;
+  sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", sn, b.tag == SP_TAG_FLT ? "Float" : "Integer"));
+  return SP_ENUM_RUN_DONE;
+}
+
 sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(a0); SP_GC_ROOT_RBVAL(a1);
   sp_ArithSeq *q = (sp_ArithSeq *)sp_gc_alloc(sizeof *q, NULL, sp_aseq_scan);
@@ -6462,6 +6478,25 @@ sp_Enumerator *sp_aseq_new(sp_RbVal recv, sp_RbVal a0, sp_RbVal a1, int form) {
   else {
     q->beg = recv; q->end = a0; q->excl = FALSE;
     q->step = a1.tag == SP_TAG_NIL ? sp_box_int(1) : a1;
+  }
+  /* a step that is no number (a String, a Symbol, a Range's nil): CRuby's call answers a
+     plain Enumerator, `#<Enumerator: 1..10:step("x")>` whose size is nil,
+     and its walk raises the TypeError adding the step to the begin does */
+  if ((sp_aseq_real_p(q->beg) || ((form & SP_ASEQ_RANGE) && q->beg.tag == SP_TAG_NIL)) &&
+      (sp_aseq_real_p(q->end) || q->end.tag == SP_TAG_NIL) && !sp_aseq_real_p(q->step)) {
+    q->direct.pull = sp_aseq_pull_bad_step;
+    sp_Enumerator *e = sp_Enumerator_new_direct(&q->direct, sp_box_nil());
+    SP_GC_ROOT(e);
+    e->has_src = TRUE;
+    e->source = recv;
+    const char *args = SPL(""); SP_GC_ROOT_STR(args);
+    sp_RbVal pos[2] = { a0, a1 };
+    int npos = form & SP_ASEQ_NPOS;
+    for (int i = 0; i < npos; i++)
+      args = sp_sprintf("%s%s%s", args, i ? ", " : "", sp_poly_inspect(pos[i]));
+    const char *m = (form & SP_ASEQ_PCT) ? "%" : "step";
+    e->meth = npos ? sp_sprintf("%s(%s)", m, args) : m;
+    return e;
   }
   /* the walk is over numbers: the callers hand it nothing else (a number or
      an Integer or Float Range, stepped by numbers) */

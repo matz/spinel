@@ -1247,25 +1247,27 @@ static int idx_opw_node_is_cheap(const NodeTable *nt, int node) {
 /* Emit a read of recv[key] for the receiver shapes emit_index_op_write
    handles, yielding the slot's static type (which the new infer rule reports
    as the op-write expression's type, so the two always agree). */
-static void emit_index_get(Compiler *c, int recv, int key, Buf *b) {
+static void emit_index_get(Compiler *c, int recv, int key, const IowState *iow, Buf *b) {
+  const char *rref = iow ? iow->recv_ref : NULL;
+  const char *kref = iow ? iow->key_ref : NULL;
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
   if (ty_is_hash(rt) && ty_hash_cname(rt)) {
     buf_printf(b, "sp_%sHash_get(", ty_hash_cname(rt));
-    if (g_iow_recv_ref) buf_puts(b, g_iow_recv_ref); else emit_expr(c, recv, b);
+    if (rref) buf_puts(b, rref); else emit_expr(c, recv, b);
     buf_puts(b, ", ");
     /* a key held boxed (hash_opw_okey) was an Integer for the store to take it */
-    if (g_iow_key_ref && hash_opw_okey(c, key, rt)) buf_printf(b, "sp_poly_hkey_i(%s)", g_iow_key_ref);
-    else if (g_iow_key_ref) buf_puts(b, g_iow_key_ref); else emit_hash_key(c, key, rr.key, b);
+    if (kref && hash_opw_okey(c, key, rt)) buf_printf(b, "sp_poly_hkey_i(%s)", kref);
+    else if (kref) buf_puts(b, kref); else emit_hash_key(c, key, rr.key, b);
     buf_puts(b, ")");
     return;
   }
   if (ty_is_array(rt)) {
     const char *k = rr.elem == TY_POLY ? "Poly" : array_kind(rt);
     buf_printf(b, "sp_%sArray_get(", k ? k : "Poly");
-    if (g_iow_recv_ref) buf_puts(b, g_iow_recv_ref); else emit_expr(c, recv, b);
+    if (rref) buf_puts(b, rref); else emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    if (g_iow_key_ref) buf_puts(b, g_iow_key_ref); else emit_int_expr(c, key, b);
+    if (kref) buf_puts(b, kref); else emit_int_expr(c, key, b);
     buf_puts(b, ")");
     return;
   }
@@ -1282,9 +1284,9 @@ static void emit_index_get(Compiler *c, int recv, int key, Buf *b) {
                                                                   : "sp_poly_arr_get_hash")
                                    : "sp_poly_index_poly";
   buf_printf(b, "%s(", fn);
-  if (g_iow_recv_ref) buf_puts(b, g_iow_recv_ref); else emit_expr(c, recv, b);
+  if (rref) buf_puts(b, rref); else emit_expr(c, recv, b);
   buf_puts(b, ", ");
-  if (g_iow_key_ref) buf_puts(b, g_iow_key_ref);
+  if (kref) buf_puts(b, kref);
   else if (kt == TY_SYMBOL || kt == TY_STRING) emit_expr(c, key, b);
   else if (kt == TY_INT) emit_int_expr(c, key, b);
   else emit_boxed(c, key, b);
@@ -8039,12 +8041,13 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       int cheap = idx_opw_node_is_cheap(nt, ir) && idx_opw_node_is_cheap(nt, iav[0]) &&
                   !(ov >= 0 && subtree_has_side_effect(c, ov));
       /* a boxed receiver's store answers the stored value into a temp of its
-         own (emit_index_opw_value_into): a String's slot read back after the
-         splice is one character of it */
+         own (iow.val_dst): a String's slot read back after the splice is one
+         character of it */
       int tv = repr_of(c, ir).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED ? ++g_tmp : 0;
       char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
       if (g_pre) {
-        int hoisted = cheap ? 0 : emit_index_opw_hoist(c, id, g_pre, g_indent);
+        IowState iow = {0};
+        int hoisted = cheap ? 0 : emit_index_opw_hoist(c, id, g_pre, g_indent, &iow);
         if (cheap || hoisted) {
           /* The mutation cannot be emitted straight into g_pre: an RHS that
              wants a prelude of its own (a user method call hoists its receiver
@@ -8059,18 +8062,17 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
           if (tv) {
             emit_indent(g_pre, g_indent);
             buf_printf(g_pre, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", tvn, tvn);
-            emit_index_opw_value_into(tvn);
+            iow.val_dst = tvn;
           }
           g_pre = &pre;
-          emit_index_op_write(c, id, &stmt, g_indent);
+          emit_index_op_write(c, id, &stmt, g_indent, &iow);
           g_pre = sv_pre;
           buf_drain_to(&pre, sv_pre);
           buf_drain_to(&stmt, sv_pre);
           /* the read-back runs after the mutation, so its own prelude (if any)
              belongs at the end of g_pre -- where it now lands naturally. */
-          if (tv && emit_index_opw_value_taken()) buf_puts(b, tvn);
-          else emit_index_get(c, ir, iav[0], b);
-          if (hoisted) emit_index_opw_unhoist();
+          if (tv && iow.val_taken) buf_puts(b, tvn);
+          else emit_index_get(c, ir, iav[0], &iow, b);
           return;
         }
       }
@@ -8082,22 +8084,22 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         Buf pre = {0}, stmt = {0};
         int sv_ind = g_indent;
         g_pre = &pre; g_indent = 0;
-        int hoisted = cheap ? 0 : emit_index_opw_hoist(c, id, &pre, 0);
+        IowState iow = {0};
+        int hoisted = cheap ? 0 : emit_index_opw_hoist(c, id, &pre, 0, &iow);
         if (cheap || hoisted) {
           if (tv) {
             buf_printf(&stmt, "sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s);\n", tvn, tvn);
-            emit_index_opw_value_into(tvn);
+            iow.val_dst = tvn;
           }
-          emit_index_op_write(c, id, &stmt, 0);
+          emit_index_op_write(c, id, &stmt, 0, &iow);
           g_pre = NULL; g_indent = sv_ind;
           buf_puts(b, "({ ");
           if (pre.p) buf_puts(b, pre.p);
           if (stmt.p) buf_puts(b, stmt.p);
-          if (tv && emit_index_opw_value_taken()) buf_puts(b, tvn);
-          else emit_index_get(c, ir, iav[0], b);
+          if (tv && iow.val_taken) buf_puts(b, tvn);
+          else emit_index_get(c, ir, iav[0], &iow, b);
           buf_puts(b, "; })");
           free(pre.p); free(stmt.p);
-          if (hoisted) emit_index_opw_unhoist();
           return;
         }
         g_pre = NULL; g_indent = sv_ind;

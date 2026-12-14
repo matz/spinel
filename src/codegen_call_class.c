@@ -3849,9 +3849,7 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
   g_ctor_self = sv_cs; g_ctor_self_deref = sv_csd;
   free(selftxt);
   emit_ctor_block_slot(c, id, initm, np > 0 ? ", " : "", &ab);
-  g_arm_member_fills = afill.p;
-  emit_ctor_arm_case(c, id, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, b);
-  g_arm_member_fills = NULL;
+  emit_ctor_arm_case(c, id, ci, initm, rt2, self_t, pdpre.p, ab.p ? ab.p : "", is || kw_ctor ? -1 : argc, rtid, afill.p, b);
   free(pdpre.p); free(ab.p); free(afill.p);
 }
 

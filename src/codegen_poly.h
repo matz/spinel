@@ -58,6 +58,7 @@ typedef struct {
   const unsigned char *atmp_h;
   const PolyKw *kw;
   const struct PolyPlan_s *plan;   /* the dispatch's plan (cplan_poly_arms) */
+  const unsigned char *skip_cls;   /* classes (by id, 1 = skip) handled by another switch arm */
 } PolyUserArgs;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b);
 void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L, const PolyArgs *A, const char *selfd, const char *lead, Buf *pre, Buf *cb);

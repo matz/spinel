@@ -506,8 +506,6 @@ typedef struct {
   const char   *retry_label;
   const char   *hoist_len_var;
   const char   *hoist_len_recv;
-  const char   *iow_recv_ref;
-  const char   *iow_key_ref;
   const char   *orw_store_guard;
   int           raise_cz;
   const unsigned char *poly_new_only;
@@ -520,14 +518,10 @@ typedef struct {
   int           yblk_celled;
   int           stmt_cur;
   int           stmt_prev;
-  int           writer_arms_attr_only;
-  int           writer_arms_empty_lit;
-  const unsigned char *poly_user_arm_skip;
   int           open_defaults;
   int           ivar_nil_guarded_id;
   int           hash_cap_inner;
   int           value_discarded;
-  const char   *arm_member_fills;
   const char   *native_into;
   CgCtorBlock   ctor_block;
 } CgFnState;
@@ -707,8 +701,6 @@ static inline void cg_ie_leave(CgIeGuard s) {
 #define g_retry_label                      (g_cg.fn.retry_label)
 #define g_hoist_len_var                    (g_cg.fn.hoist_len_var)
 #define g_hoist_len_recv                   (g_cg.fn.hoist_len_recv)
-#define g_iow_recv_ref                     (g_cg.fn.iow_recv_ref)
-#define g_iow_key_ref                      (g_cg.fn.iow_key_ref)
 
 /* hide the renames from base up and put them back (codegen_util.c) */
 typedef struct { int base, top; RenCopy k; } RenHide;
@@ -1629,41 +1621,40 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    (masgn_el_fresh_array), which an arm whose parameter or field is the
    general Array takes lifted to one; such an arm sets the boxed temp
    _t<back_tv> (-1 for none) to what it stored. */
-#define g_writer_arms_attr_only (g_cg.fn.writer_arms_attr_only)
-/* While set (the node plus one), the value is that empty `[]` / `{}` or
-   bare Array.new / Hash.new (an_bare_empty_container): each attr arm whose
-   field is a typed container builds it at the field's kind, stores it, and
-   sets the boxed src temp _t<src_tv> to it, so the value is the container
-   that arm stored */
-#define g_writer_arms_empty_lit (g_cg.fn.writer_arms_empty_lit)
 /* Does class k's writer `base=` resolve to an attr writer, the field write
-   emit_boxed_writer_arms gives it an arm for (codegen_stmt.c)? */
+   emit_boxed_writer_arms_h gives it an arm for (codegen_stmt.c)? */
 int boxed_writer_attr_wins(Compiler *c, int k, const char *base);
 /* Does a dispatch over the classes of the writer `name` (a computed send's
    `x=` with one value) give the classes with an attr writer `base=` their
-   field-write arms (emit_boxed_writer_arms)? base is written to wbase. The
+   field-write arms (emit_boxed_writer_arms_h)? base is written to wbase. The
    switch's user arms (and the plan's) leave out the classes where
    boxed_writer_attr_wins. ret is the call's result type, val_ty the
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, char *wbase, size_t cap);
-/* The classes (by id, 1 = skip) emit_poly_user_arms_n emits no user arm
-   for while set: another arm of the same switch takes them. */
-#define g_poly_user_arm_skip (g_cg.fn.poly_user_arm_skip)
+/* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new
+   (an_bare_empty_container): each attr arm whose field is a typed container
+   builds it at the field's kind, stores it, and sets _t<src_tv> to it. */
 void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
                               const char *objp, const char *src, TyKind at, int at_h, int vnode,
-                              int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
-void emit_boxed_writer_arms(Compiler *c, const char *base, const char *nm,
-                            const char *objp, const char *src, TyKind at, int vnode,
-                            int box_tv, int src_tv, int native_answer, int fresh, int back_tv, Buf *b);
+                              int box_tv, int src_tv, int native_answer, int fresh, int back_tv,
+                              int attr_only, int empty_lit, Buf *b);
 /* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);
 /* `s[k] op= v`, `s[k] ||= v` or `s[k] &&= v` on a String receiver as an
    expression (its value the stored or kept slot), 0 for any other */
 int  emit_index_string_write_expr(Compiler *c, int id, Buf *b);
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
+/* Hoisted receiver/key temps and value-capture destination for an
+   IndexOperatorWriteNode in value position. */
+typedef struct {
+  char recv_buf[32], key_buf[32];
+  const char *recv_ref, *key_ref;
+  const char *val_dst;
+  int val_taken;
+} IowState;
+void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow);
 void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
@@ -3759,8 +3750,6 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const struct CplanToAry 
 /* The boxed answer of to_ary method mi, of class defc's, called on the
    program object the sp_RbVal v holds (sp_obj_to_ary's arm): into b. */
 void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b);
-void emit_index_op_write(Compiler *c, int id, Buf *b, int indent);
-void emit_index_and_or_write(Compiler *c, int id, Buf *b, int indent, int is_or);
 int scope_has_return(Compiler *c, int scope_idx);
 int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr);
 int emit_inline_call(Compiler *c, int id, Buf *b, int indent);
@@ -4048,10 +4037,7 @@ void emit_super(Compiler *c, int id, Buf *b);
 /* IndexOperatorWriteNode in value position: evaluate the receiver and key
    once into prelude temps so the write and the read-back that follows share
    them (#3417). Returns 0 when nothing was hoisted. */
-int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent);
-void emit_index_opw_unhoist(void);
-void emit_index_opw_value_into(const char *tmp);
-int emit_index_opw_value_taken(void);
+int emit_index_opw_hoist(Compiler *c, int id, Buf *pre, int indent, IowState *iow);
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_util.c) ----
    No bit pattern of an sp_int or an sp_float means nil. A nullable Integer
@@ -4108,7 +4094,6 @@ int block_jump_may_be_nil(Compiler *c, int body, unsigned kind);
 int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 typedef struct { int node; const char *type; } CgNsubCast;
 extern CgNsubCast g_nsub_cast;
-#define g_arm_member_fills (g_cg.fn.arm_member_fills)
 void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *argv, Buf *b);
 void emit_native_super_keeps_handle(Compiler *c, int id, Buf *b); /* the handle form of a keeps binding a super reaches (#9258) */
 #define g_native_into (g_cg.fn.native_into)

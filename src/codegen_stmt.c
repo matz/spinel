@@ -8037,6 +8037,18 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
   return 1;
 }
 
+/* A staged case subject is in expression form. Pass it to a matcher's
+   parameter in the slot's form, including String handles and nil bits.
+   Callers have already checked that the parameter matches or is boxed. */
+static void emit_case_subject_arg(Compiler *c, LocalVar *param, TyKind type,
+                                  const char *subject, Buf *b) {
+  Repr slot = repr_of_slot(c, param);
+  if (slot.as_ty == TY_POLY && type != TY_POLY) emit_boxed_text(c, type, subject, b);
+  else if (slot.handle) buf_printf(b, "sp_strface_h_bytes(%s)", subject);
+  else if (slot.kind == RK_OPT) buf_printf(b, "%s(%s)", oint_of(type), subject);
+  else buf_puts(b, subject);
+}
+
 /* `when <obj>`: call an object's own === (or ==) with the boxed case subject
    when it takes one plain boxed parameter and returns a boolean or boxed
    value. The arm and subject stay rooted across the call. A nil arm matches
@@ -8065,19 +8077,7 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int wdef = wml.def_class;
   Scope *ws = &c->scopes[weq];
   LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
-  /* a parameter the case subject alone typed (infer_block_params) takes it
-     as it is */
-  Repr wpr = wp ? repr_of_slot(c, wp) : (Repr){ .as_ty = TY_UNKNOWN };
-  TyKind wp_st = wpr.as_ty;
-  int raw = wp && wp_st == pt && !wpr.handle && pt != TY_POLY;
-  /* (one representation: a String subject goes to a String parameter of
-     the other face through sp_strface_h_bytes / sp_strbuf_read) */
-  const char *face = NULL;
-  if (wp && !raw && (ty_is_string(pt)) &&
-      (ty_is_string(wp_st))) {
-    face = wpr.handle ? "sp_strface_h_bytes" : "sp_strbuf_read";
-    raw = 1;
-  }
+  int raw = wp && wp->type == pt && pt != TY_POLY;
   /* an answer that is an object or nil (`x.size > 2 ? x : nil`) is true
      when it is not nil */
   int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
@@ -8095,9 +8095,12 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   if (via_eq) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p == (void *)_t%d) || ", ts, ts, ta);
   buf_puts(b, ws->ret == TY_POLY ? "sp_poly_truthy(" : ret_ptr ? "(NULL != " : "(");
   buf_puts(b, mc_method(c, ws));
-  if (face) buf_printf(b, "(_t%d, %s(_t%d))) : _t%d.tag == SP_TAG_NIL; })", ta, face, t, ts);
-  else if (raw) buf_printf(b, "(_t%d, _t%d)) : _t%d.tag == SP_TAG_NIL; })", ta, t, ts);
-  else buf_printf(b, "(_t%d, _t%d)) : _t%d.tag == SP_TAG_NIL; })", ta, ts, ts);
+  buf_printf(b, "(_t%d, ", ta);
+  if (raw) {
+    char subject[24]; snprintf(subject, sizeof subject, "_t%d", t);
+    emit_case_subject_arg(c, wp, pt, subject, b);
+  } else buf_printf(b, "_t%d", ts);
+  buf_printf(b, ")) : _t%d.tag == SP_TAG_NIL; })", ts);
   return 1;
 }
 
@@ -8258,7 +8261,6 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     if (weq < 0 || wdef < 0) continue;
     Scope *ws = &c->scopes[weq];
     LocalVar *wp = ws->nparams == 1 ? scope_local(ws, ws->pnames[0]) : NULL;
-    int raw = wp && wp->type == pt && pt != TY_POLY;
     int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
     if (!when_boxed_eqq_passable(c, ws, pt)) {
       unsupported_feature(c, cond, "a `when` pattern held boxed whose class's #=== takes or answers "
@@ -8282,14 +8284,8 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
       else buf_printf(b, "(*(sp_Range *)_t%d.v.p, ", tpw);
     }
     else buf_printf(b, "((sp_%s *)_t%d.v.p, ", c->classes[wdef].c_name, tpw);
-    /* (a String subject goes to a parameter that is the shared handle through
-       sp_strface_h_bytes, as emit_when_user_eq passes it) */
-    if (raw && ty_is_string(pt) && repr_of_slot(c, wp).handle) buf_printf(b, "sp_strface_h_bytes(_t%d)", t);
-    /* (...and an Integer or Float one to a parameter that holds its nil
-       beside the value, `(Integer?) -> bool`, in that slot's form) */
-    else if (raw && slot_is_oint(wp)) buf_printf(b, "%s(_t%d)", oint_of(pt), t);
-    else if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
-    else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_text(c, pt, sref, b); }
+    char subject[24]; snprintf(subject, sizeof subject, "_t%d", t);
+    emit_case_subject_arg(c, wp, pt, subject, b);
     buf_puts(b, ")) : ");
   }
 }
@@ -8312,8 +8308,7 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int
   Buf cl; memset(&cl, 0, sizeof cl);
   buf_printf(&cl, "%s(", mc_method(c, ws));
   buf_puts(&cl, emit_cmethod_self_cls_arg(c, mi, ci, cls, &cl));
-  if (raw || pt == TY_POLY) buf_puts(&cl, subj);
-  else emit_boxed_text(c, pt, subj, &cl);
+  emit_case_subject_arg(c, wp, pt, subj, &cl);
   /* (the optional parameters take their plain defaults) */
   for (int i = 1; i < ws->nparams; i++) { buf_puts(&cl, ", "); emit_arg_or_default(c, ws, i, -1, &cl); }
   buf_puts(&cl, ")");

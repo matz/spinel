@@ -2736,6 +2736,10 @@ void check_seed_contradictions(Compiler *c) {
     }
     TyKind val = infer_type(c, v);
     if (slot == TY_STR_POLY_HASH && val == TY_STR_STR_HASH) continue;
+    /* a typed Array nothing else holds (`Array.new(2, 0.0)`) is stored as
+       the general Array it is converted into, as an inferred one is: the
+       copy is the only Array there is */
+    if (slot == TY_POLY_ARRAY && ty_is_prim_array(val) && is_fresh_array(c, v)) continue;
     if (!seed_contradicts(c, slot, val, 0)) continue;
     int ln  = (int)nt_int(nt, id, "node_line", 0);
     int fid = (int)nt_int(nt, id, "node_file", 0);

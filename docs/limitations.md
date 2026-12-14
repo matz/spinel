@@ -1101,23 +1101,6 @@ A class method that calls `define_method` with its parameter as the name
 (`def loosen(name) = define_method(name) { ... }` in a module String extends)
 is refused the same way.
 
-#### Two DISTINCT self-containing Sets compare equal
-
-A container walk that meets an object it is already inside stops there and
-calls the pair equal, which is what makes `a = []; a << a; a == a` terminate
-at all. For Arrays, Hashes, Structs and plain objects that agrees with CRuby.
-For two *distinct* Sets that each contain themselves it does not: Spinel
-answers `true` where CRuby answers `false`, and everything reaching `==` or
-`eql?` follows -- `include?`, `subset?`, `superset?`, `intersect?` answer
-true, `disjoint?` false, `<=>` 0 rather than nil, and a Hash keyed by one
-finds the other, as do `Array#uniq`, `Array#-` and `Array#include?`.
-
-CRuby's Set is a hash table, and an element's hash is stored when it is added
--- while that Set is still empty -- so its later membership probe misses.
-Spinel's Set is Array-backed with a linear `eql?` scan and has no stored
-per-element hash to miss with. The same Set compared with itself, and every
-non-recursive Set, agree with CRuby.
-
 #### `Set::RecursionGuard`
 
 The Set package reaches the runtime's recursion path through bindings in a

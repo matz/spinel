@@ -16681,12 +16681,18 @@ static int pred_asks_defined_cmethod(Compiler *c, int p, int k, const char *name
    ask is K.respond_to?(:name) (desugar_defined_method_call), which says yes for no class method the program's
    tables lack, so a call there that no class method answers is unreached, and its NoMethodError arm stands for
    CRuby's skip, whatever a run-time definer elsewhere might make (Rails' `defined?(Rails.root) ? ... : ...`
-   in a program without railties) */
+   in a program without railties). A program's own respond_to? or respond_to_missing? for K (its class method,
+   or Object's) may answer the ask yes where no method is, so the call stays refused there. */
 static int const_call_under_own_defined(Compiler *c, int id, int k) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   const char *name = nt_str(nt, id, "name");
   if (!par || !name) return 0;
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 ||
+      call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, NULL) >= 0 ||
+      (obj >= 0 && (call_target(c, id, obj, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0 ||
+                    call_target(c, id, obj, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0))) return 0;
   for (int cur = id, depth = 0; cur >= 0 && depth < 256; depth++) {
     int p = par[cur];
     if (p < 0) return 0;

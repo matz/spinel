@@ -1122,7 +1122,11 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	$(SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
 
+# Avoid scanning the corpus for builds and the gate driver. Its gate-legs
+# sub-make and any mixed invocation with a test goal still load all tests.
+ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full,$(MAKECMDGOALS)),)
 include mk/test.mk
+endif
 include mk/integration.mk
 
 # ---- Developer gates ----

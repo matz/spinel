@@ -1,0 +1,6 @@
+A::E::Base
+A::E::Base
+A::E::Esc::Plain
+A::E::Esc::Base
+"A::E::Esc::Base"
+"superclass must be an instance of Class (given an instance of Module)"

@@ -36166,11 +36166,45 @@ static int cn_class_before(const NodeTable *nt, const char *ns, const char *leaf
    with any qualifier of its path). A module of the same leaf name in another
    namespace is not it. The answer "class" is given only where the class
    header the call becomes binds that class too: the class is defined before
-   the call, no namespace the call sits in is
-   opened by a compact `class A::B` header, and the innermost one has no
-   include, prepend or defined superclass to hold the name ahead of it. In
-   any other case the name counts as a module when a module of that name
-   exists. */
+   the call, and the innermost namespace has no include, prepend or defined
+   superclass to hold the name ahead of it. Where a namespace the call sits
+   in is opened by a compact `module A::B` header, the walk out through each
+   `::` of the key reaches namespaces Ruby's lookup does not (A there), so
+   the class is answered only where the lookup through the namespaces the
+   call is actually written in (cn_cref_def) finds the same one. A path from
+   the top (`::A::B`) is looked up there alone. In any other case the name
+   counts as a module when a module of that name exists. */
+/* The class or module named `nm` opened in namespace `ns` (a key, `A::B::`,
+   "" for the top level): 1 and *is_module, or 0 when there is none. */
+static int cn_def_in_ns(const NodeTable *nt, const char *nm, const char *ns, int *is_module) {
+  char key[512];
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    int mod = class_def_is_module(nt, d);
+    const char *cn = (mod || class_def_is_class(nt, d)) ? class_def_name(nt, d) : NULL;
+    if (!cn || !sp_streq(cn, nm)) continue;
+    key[0] = '\0';
+    fwd_ns_key(nt, d, key, sizeof key);
+    if (sp_streq(key, ns)) { *is_module = mod; return 1; }
+  }
+  return 0;
+}
+/* Ruby's lexical lookup of constant `k` (name `nm`, qualifier `qual`)
+   written in the call `id`: each class or module body the call sits in,
+   innermost first, as the key its header opens, then the top level. The
+   namespace it is found in goes to out. */
+static int cn_cref_def(const NodeTable *nt, const int *parent, int id, const char *nm, const char *qual,
+                       char *out, size_t cap, int *is_module) {
+  char cand[1024];
+  for (int ch = id, p = parent[id]; ; ch = p, p = parent[p]) {
+    if (p >= 0 && (!nt_is_class_or_mod_kind(nt_kind(nt, p)) || nt_ref(nt, p, "body") != ch)) continue;
+    char own[512] = "";
+    if (p >= 0) xs_module_key(nt, p, own, sizeof own);
+    snprintf(cand, sizeof cand, "%s%s", own, qual);
+    if (cn_def_in_ns(nt, nm, cand, is_module)) { snprintf(out, cap, "%s", cand); return 1; }
+    if (p < 0) return 0;
+  }
+}
 static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k) {
   NodeKind kk = nt_kind(nt, k);
   const char *nm = nt_is_const_ref_kind(kk) ? nt_str(nt, k, "name") : NULL;
@@ -36198,9 +36232,22 @@ static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k
     }
     if (nt_kind(nt, nt_ref(nt, p, "constant_path")) == NK_ConstantPathNode) compact = 1;
   }
+  char qual[512] = "";
+  fwd_path_key(nt, k, qual, sizeof qual);
+  if (qual[0] == ':') {
+    /* `::A::B`: the top level's A::B, wherever it is written */
+    if (!cn_def_in_ns(nt, nm, qual + 2, &is_module) || is_module) return 1;
+    return !cn_class_before(nt, qual + 2, nm, id);
+  }
   if (!fwd_resolve_const(nt, ctx, k, NULL, FWD_MODULES | FWD_EXACT, found, sizeof found, &is_module) || is_module)
     return 1;
-  return compact || cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
+  if (compact) {
+    char cref[512];
+    int cref_mod = 0;
+    if (!cn_cref_def(nt, parent, id, nm, qual, cref, sizeof cref, &cref_mod) || cref_mod || !sp_streq(cref, found))
+      return 1;
+  }
+  return cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
 }
 
 /* `Class.new(M)` with M a module: CRuby raises this TypeError as the call

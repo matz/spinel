@@ -40,7 +40,7 @@
  * untyped function types.
  *
  * Usage:
- *   spinel_rbs_extract [--positions] DIR [DIR ...]
+ *   spinel_rbs_extract [--positions] [--decls] DIR [DIR ...]
  *
  * Walks each DIR recursively for *.rbs files, writes seed lines to
  * stdout (with --positions, each preceded by `src FILE:LINE`). The `spinel` wrapper captures stdout to a tmpfile and
@@ -65,6 +65,11 @@
  * the .rbs file, so the analyzer can name it when an inline RBS annotation
  * in the program says something else (docs/inline-rbs.md). */
 static int g_positions = 0;
+/* --decls: each member's name is also written as `decl KIND NAME` (meth,
+ * cmeth, ivar, civar), whatever its type, and each file starts with
+ * `decl file PATH`: what --emit-rbs leaves out so that its file and the
+ * one that declares the member can be read together. */
+static int g_decls = 0;
 static const char *g_cur_path = NULL;
 static size_t *g_cur_newlines = NULL;
 static size_t g_cur_newlines_len = 0;
@@ -374,6 +379,29 @@ static void emit_attr_member(rbs_parser_t *p, rbs_ast_symbol_t *name, rbs_node_t
     emit_attr(p, name, type, enclosing_scope, out);
 }
 
+/* --decls: one `decl KIND NAME` line. */
+static void emit_decl(rbs_parser_t *p, const char *kind, rbs_ast_symbol_t *name, FILE *out) {
+    if (!g_decls) return;
+    sbuf_t n;
+    sbuf_init(&n);
+    name_of_symbol(p, name, &n);
+    fprintf(out, "decl %s %s\n", kind, n.buf);
+    sbuf_free(&n);
+}
+
+/* --decls: the methods an attribute declares, `x` and/or `x=`. */
+static void emit_attr_decls(rbs_parser_t *p, rbs_ast_symbol_t *name, enum rbs_attribute_kind kind,
+                            bool reader, bool writer, FILE *out) {
+    if (!g_decls) return;
+    sbuf_t n;
+    sbuf_init(&n);
+    name_of_symbol(p, name, &n);
+    const char *k = kind == RBS_ATTRIBUTE_KIND_SINGLETON ? "cmeth" : "meth";
+    if (reader) fprintf(out, "decl %s %s\n", k, n.buf);
+    if (writer) fprintf(out, "decl %s %s=\n", k, n.buf);
+    sbuf_free(&n);
+}
+
 /* ---- traverse class/module body ---------------------------- */
 
 /* `qualified_scope` is this declaration's full path (used as the
@@ -407,21 +435,26 @@ static void traverse_members(rbs_parser_t *p, rbs_node_list_t *members,
                 rbs_ast_members_method_definition_t *m = (rbs_ast_members_method_definition_t *) n;
                 g_self_type = is_class && m->kind == RBS_METHOD_DEFINITION_KIND_INSTANCE ? qualified_scope : NULL;
                 emit_method(p, m, qualified_scope, lookup_scope, out);
+                if (method_kind_has(m, 'i')) emit_decl(p, "meth", m->name, out);
+                if (method_kind_has(m, 'c')) emit_decl(p, "cmeth", m->name, out);
                 break;
             }
             case RBS_AST_MEMBERS_ATTR_ACCESSOR: {
                 rbs_ast_members_attr_accessor_t *a = (rbs_ast_members_attr_accessor_t *) n;
                 emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, true, true, out);
                 break;
             }
             case RBS_AST_MEMBERS_ATTR_READER: {
                 rbs_ast_members_attr_reader_t *a = (rbs_ast_members_attr_reader_t *) n;
                 emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, true, false, out);
                 break;
             }
             case RBS_AST_MEMBERS_ATTR_WRITER: {
                 rbs_ast_members_attr_writer_t *a = (rbs_ast_members_attr_writer_t *) n;
                 emit_attr_member(p, a->name, a->type, a->kind, a->ivar_name, lookup_scope, out);
+                emit_attr_decls(p, a->name, a->kind, false, true, out);
                 break;
             }
             case RBS_AST_MEMBERS_INSTANCE_VARIABLE: {
@@ -434,11 +467,22 @@ static void traverse_members(rbs_parser_t *p, rbs_node_list_t *members,
                  * matches the attr_* shape (single `@`). */
                 rbs_ast_members_instance_variable_t *iv = (rbs_ast_members_instance_variable_t *) n;
                 emit_attr(p, iv->name, iv->type, lookup_scope, out);
+                emit_decl(p, "ivar", iv->name, out);
+                break;
+            }
+            case RBS_AST_MEMBERS_CLASS_INSTANCE_VARIABLE: {
+                rbs_ast_members_class_instance_variable_t *iv = (rbs_ast_members_class_instance_variable_t *) n;
+                emit_decl(p, "civar", iv->name, out);
+                break;
+            }
+            case RBS_AST_MEMBERS_ALIAS: {
+                rbs_ast_members_alias_t *a = (rbs_ast_members_alias_t *) n;
+                emit_decl(p, a->kind == RBS_ALIAS_KIND_SINGLETON ? "cmeth" : "meth", a->new_name, out);
                 break;
             }
             default:
                 /* Skip: include / extend / prepend / public / private
-                 * / alias / class_variable. */
+                 * / class_variable. */
                 break;
         }
         cur = cur->next;
@@ -673,6 +717,7 @@ static void process_file_phase(const char *path, FILE *out, process_phase_t phas
     }
     g_cur_path = path;
     if (g_positions && phase == PHASE_EMIT) index_positions(src, len);
+    if (g_decls && phase == PHASE_EMIT) fprintf(out, "decl file %s\n", path);
     if (phase == PHASE_COLLECT_NAMES) {
         rbs_node_list_node_t *pre = sig->declarations->head;
         while (pre != NULL) {
@@ -778,13 +823,15 @@ static void walk_phase(const char *path, FILE *out, process_phase_t phase) {
 static void walk(const char *path, FILE *out) { walk_phase(path, out, PHASE_EMIT); }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "--positions") == 0) {
-        g_positions = 1;
+    for (;;) {
+        if (argc > 1 && strcmp(argv[1], "--positions") == 0) g_positions = 1;
+        else if (argc > 1 && strcmp(argv[1], "--decls") == 0) g_decls = 1;
+        else break;
         argv++;
         argc--;
     }
     if (argc < 2) {
-        fprintf(stderr, "Usage: spinel_rbs_extract [--positions] DIR [DIR ...]\n");
+        fprintf(stderr, "Usage: spinel_rbs_extract [--positions] [--decls] DIR [DIR ...]\n");
         return 1;
     }
     /* Two-pass walk: first phase collects every Class / Module's

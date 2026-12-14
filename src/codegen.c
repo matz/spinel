@@ -22890,6 +22890,48 @@ static void rbs_def_prefix(Buf *b, int cmeth, const char *name) {
   const char *q = rbs_name_bare(name) ? "" : "`";
   buf_printf(b, "def %s%s%s%s", cmeth ? "self." : "", q, name, q);
 }
+/* The members the --rbs files declare (the extractor's `decl` lines, which
+   it writes under --emit-rbs), one `\nCLASS KIND NAME` line each: the
+   emitted file leaves them out, since an RBS member declared in two files
+   is a duplicate (DuplicatedMethodDefinitionError), so the generated file
+   and the hand-written one can sit in one --rbs directory. The file being
+   written is no declaration of the program's: a run that reads the one an
+   earlier run wrote keeps every member it had. NULL without --rbs. */
+static char *g_rbs_seeded;
+static char *rbs_seeded_read(void) {
+  FILE *f = g_opt_rbs_seed && *g_opt_rbs_seed ? fopen(g_opt_rbs_seed, "rb") : NULL;
+  if (!f) return NULL;
+  char *out_real = realpath(g_opt_emit_rbs, NULL);
+  Buf b; memset(&b, 0, sizeof b);
+  buf_puts(&b, "\n");
+  char line[2048], cls[600] = "";
+  int skip = 0;
+  while (fgets(line, sizeof line, f)) {
+    line[strcspn(line, "\r\n")] = '\0';
+    if (strncmp(line, "class ", 6) == 0) { snprintf(cls, sizeof cls, "%s", line + 6); continue; }
+    if (strncmp(line, "decl ", 5) != 0) continue;
+    if (strncmp(line + 5, "file ", 5) == 0) {
+      char *r = out_real ? realpath(line + 10, NULL) : NULL;
+      skip = r && strcmp(r, out_real) == 0;
+      free(r);
+      continue;
+    }
+    if (!skip) buf_printf(&b, "%s %s\n", cls, line + 5);
+  }
+  fclose(f);
+  free(out_real);
+  return b.p;
+}
+/* Does a --rbs file declare member `name` of kind (meth, cmeth, ivar, civar)
+   in the class at Ruby path cls? */
+static int rbs_seeded(const char *cls, const char *kind, const char *name) {
+  if (!g_rbs_seeded) return 0;
+  Buf k; memset(&k, 0, sizeof k);
+  buf_printf(&k, "\n%s %s %s\n", cls, kind, name);
+  int hit = strstr(g_rbs_seeded, k.p) != NULL;
+  free(k.p);
+  return hit;
+}
 /* Is ty one of the ` | `-separated overloads in line? */
 static int rbs_line_has_overload(const char *line, const char *ty) {
   size_t n = strlen(ty);
@@ -22931,7 +22973,8 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
     if (s->class_id != ci || !!s->is_cmethod != !!cmeth || done[si]) continue;
-    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, si)) continue;
+    if (!s->name || !*s->name || s->shadow == SHADOW_PREP || rbs_left_out(c, si) ||
+        rbs_seeded(class_ruby_name(c, ci), cmeth ? "cmeth" : "meth", s->name)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
     rbs_def_prefix(&pre, cmeth, s->name);
@@ -22944,7 +22987,7 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
 static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
   for (int si = 1; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si) && !done[si]) {
+    if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si) && !done[si] && !rbs_seeded("Object", "meth", s->name)) {
       done[si] = 1;
       Buf pre; memset(&pre, 0, sizeof pre);
       rbs_def_prefix(&pre, 0, s->name);
@@ -22962,6 +23005,7 @@ static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
 static char *build_rbs_text(Compiler *c) {
   Buf b; memset(&b, 0, sizeof b);
   char *done = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  g_rbs_seeded = rbs_seeded_read();
   int obj_ci = -1;
   for (int ci = 0; ci < c->nclasses && obj_ci < 0; ci++)
     if (c->classes[ci].name && sp_streq(c->classes[ci].name, "Object") && singleton_visible_ci(c, ci) == ci) obj_ci = ci;
@@ -22969,7 +23013,7 @@ static char *build_rbs_text(Compiler *c) {
     int has_top = 0;
     for (int si = 1; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
-      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si)) { has_top = 1; break; }
+      if (s->class_id < 0 && s->name && *s->name && !rbs_left_out(c, si) && !rbs_seeded("Object", "meth", s->name)) { has_top = 1; break; }
     }
     if (has_top) {
       buf_puts(&b, "class Object\n");
@@ -23039,7 +23083,7 @@ static char *build_rbs_text(Compiler *c) {
       const char *iv = cls->ivars[k];
       if (!iv || !*iv || rbs_name_non_ascii(iv)) continue;
       for (int side = IVS_INST; side <= IVS_CLASS; side++) {
-        if (!comp_ivar_on(cls, k, side)) continue;
+        if (!comp_ivar_on(cls, k, side) || rbs_seeded(rn, side == IVS_CLASS ? "civar" : "ivar", iv)) continue;
         buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);
         ty_to_rbs_into(c, cls->ivar_types[k], &b);
         buf_puts(&b, "\n");
@@ -23060,8 +23104,10 @@ static char *build_rbs_text(Compiler *c) {
         const Scope *s = &c->scopes[si];
         own = s->class_id == ci && !s->is_cmethod && s->name && (sp_streq(s->name, an) || sp_streq(s->name, wn));
       }
-      if (own) continue;
-      buf_printf(&b, "  %s %s: ", both ? "attr_accessor" : w ? "attr_writer" : "attr_reader", an);
+      /* (a side a --rbs file declares is that file's) */
+      int rd = (!w || both) && !rbs_seeded(rn, "meth", an), wr = (w || both) && !rbs_seeded(rn, "meth", wn);
+      if (own || (!rd && !wr)) continue;
+      buf_printf(&b, "  %s %s: ", rd && wr ? "attr_accessor" : wr ? "attr_writer" : "attr_reader", an);
       TyKind at = TY_UNKNOWN;
       for (int v = 0; v < cls->nivars; v++)
         if (cls->ivars[v] && cls->ivars[v][0] == '@' && sp_streq(cls->ivars[v] + 1, an) && comp_ivar_on(cls, v, IVS_INST))
@@ -23075,6 +23121,8 @@ static char *build_rbs_text(Compiler *c) {
     buf_puts(&b, "end\n\n");
   }
   free(done);
+  free(g_rbs_seeded);
+  g_rbs_seeded = NULL;
   return b.p ? b.p : sp_xstrdup("");
 }
 

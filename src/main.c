@@ -1348,8 +1348,10 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
    and hand them to the analyzer through g_opt_rbs_seed. An empty result is a
    silent no-op; a missing extractor is warned about, since --rbs was asked for
    explicitly and the seeds would otherwise vanish without a trace (#1792), and
-   a file the extractor cannot parse stops the build (#11323). */
-static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
+   a file the extractor cannot parse stops the build (#11323). Under
+   --emit-rbs the extractor also lists every member the files declare
+   (--decls), which the emitted file leaves out. */
+static int extract_rbs_seeds(const char *argv0, const char *rbs_dir, int emit_rbs) {
   if (!rbs_dir || !*rbs_dir) return 0;
   char dir[4096], extractor[4096], seed_path[4096];
   exe_dir(argv0, dir, sizeof dir);
@@ -1364,9 +1366,10 @@ static int extract_rbs_seeds(const char *argv0, const char *rbs_dir) {
   /* DIR goes to the extractor as an argument, so a `$`, backtick or
      `"` in it is part of the path */
   extern char **environ;
-  char *args[4];
+  char *args[5];
   int na = 0;
   args[na++] = extractor;
+  if (emit_rbs) args[na++] = "--decls";
   /* each seed preceded by its .rbs position, which a disagreement with
      an inline RBS annotation names */
   if (sp_inline_rbs_enabled) args[na++] = "--positions";
@@ -2220,7 +2223,7 @@ int main(int argc, char **argv) {
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
-  if (extract_rbs_seeds(argv[0], o.rbs_dir)) return 1;
+  if (extract_rbs_seeds(argv[0], o.rbs_dir, o.emit_rbs)) return 1;
 
   char emit_out[4096];
   if (configure_emit_opts(&o, basename, emit_out, sizeof emit_out)) return 1;

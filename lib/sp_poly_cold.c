@@ -643,6 +643,7 @@ void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
 const char *(*sp_class_name_fn)(sp_Class);
 const char *(*sp_class_display_fn)(sp_Class);
 sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
+sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
 const char *(*sp_array_user_inspect_fn)(sp_RbVal);
 const char *(*sp_str_user_inspect_fn)(sp_RbVal);
@@ -3837,8 +3838,18 @@ const char *sp_poly_arg_str_chk_slow(sp_RbVal v) {
     sp_raise_cls("TypeError", "no implicit conversion of Float into String");
   if (v.tag == SP_TAG_SYM)
     sp_raise_cls("TypeError", "no implicit conversion of Symbol into String");
-  /* The remaining builtin objects have no #to_str. */
-  if (v.tag == SP_TAG_OBJ && v.cls_id < 0)
+  /* A class with a singleton to_str converts through it; the rest of the builtin objects have none. */
+  if (v.tag == SP_TAG_CLASS && v.cls_id != SP_CLASS_BY_NAME && sp_class_user_to_str_fn) {
+    int found;
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal r = sp_class_user_to_str_fn((sp_Class){v.v.i, NULL}, &found);
+    if (found) {
+      const char *bytes = sp_strface_b_box(r);
+      if (bytes) return bytes;
+      (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
+    }
+  }
+  if ((v.tag == SP_TAG_OBJ && v.cls_id < 0) || v.tag == SP_TAG_CLASS)
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                          sp_poly_class_name(v)));
   return sp_poly_arg_str_slow(v);

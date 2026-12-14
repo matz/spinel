@@ -1947,6 +1947,7 @@ static inline const char *sp_class_val_display(sp_RbVal v) {
    which answer NULL for any other class */
 extern sp_RbVal (*sp_class_user_to_s_fn)(sp_Class, int *);
 extern sp_RbVal (*sp_class_user_inspect_fn)(sp_Class, int *);
+extern sp_RbVal (*sp_class_user_to_str_fn)(sp_Class, int *);
 /* the program's own Array#inspect, for an Array printed boxed (sp_poly_inspect),
    NULL where it has none */
 extern const char *(*sp_array_user_inspect_fn)(sp_RbVal);

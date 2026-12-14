@@ -11910,9 +11910,14 @@ sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v) {
   sp_int n = s->len, j = i < 0 ? i + n : i;
   if (SP_LIKELY(((const unsigned char *)d)[-1] == 0xfd && j >= 0 && j < n)) {
     sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(d);
-    if (!((h->size & SP_STR_SIZE_ASCII7) && (unsigned char)v < 0x80)) sp_str_lcache_drop(d);
-    sp_str_hash_word_store(h, 0); sp_str_fd_gen_bump(h);
     d[j] = (char)(v & 0xff);
+    sp_str_hash_word_store(h, 0);
+    if ((sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) && (unsigned char)v < 0x80) {
+      sp_str_fd_gen_bump(h);
+    } else {
+      sp_str_fd_publish_flags(h, 0);
+      sp_str_lcache_drop_only(d);
+    }
     return v;
   }
   const char *q = sp_str_setbyte_cow(d, i, v);

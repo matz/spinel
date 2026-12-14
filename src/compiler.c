@@ -7843,7 +7843,7 @@ const char *poly_enum_op_for(const char *name) {
     {"each","SP_PENUM_EACH"}, {"each_with_index","SP_PENUM_EACH_WITH_INDEX"},
     {"map","SP_PENUM_MAP"}, {"collect","SP_PENUM_MAP"},
     {"select","SP_PENUM_SELECT"}, {"filter","SP_PENUM_SELECT"},
-    {"find_all","SP_PENUM_SELECT"}, {"reject","SP_PENUM_REJECT"},
+    {"find_all","SP_PENUM_FIND_ALL"}, {"reject","SP_PENUM_REJECT"},
     {"find","SP_PENUM_FIND"}, {"detect","SP_PENUM_FIND"},
     {"find_index","SP_PENUM_FIND_INDEX"},
     {"sort_by","SP_PENUM_SORT_BY"},

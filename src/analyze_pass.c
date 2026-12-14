@@ -10412,17 +10412,18 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
   return from;
 }
 
-/* The arguments the callers of method si hand its parameter pi
-   (container_literals, the parameter case), in call order. The walk took
-   every call of the method's name, asked its targets and the argument its
-   layout passes there, at every ask for the parameter in every round; on a
-   Rails application most of its time. A call's targets are held until
-   cplan_targets_drop, and its argument holds while the node table and the
-   scopes do, so the list a walk met holds as long. It is extended only as
-   far as a walk reaches (`next`, the call to read next, or -1 at the end),
-   so each call is first asked when it was before. An inference that records
-   what it reads walks the calls itself. */
-typedef struct { int si, pi, next, n, cap; int *call, *arg; } ClpEntry;
+/* The calls that reach method si (container_literals, the parameter case), in
+   call order. The walk took every call of the method's name, asked its targets
+   and the argument its layout passes there, at every ask for each parameter in
+   every round; on a Rails application most of its time. Keyed by scope si (not
+   per parameter pi) so multi-parameter methods scan each call name once and
+   reuse cla_layout_arg per parameter. A call's targets are held until
+   cplan_targets_drop, and its layout holds while the node table and the scopes
+   do, so the list a walk met holds as long. It is extended only as far as a
+   walk reaches (`next`, the call to read next, or -1 at the end), so each call
+   is first asked when it was before. An inference that records what it reads
+   walks the calls itself. */
+typedef struct { int si, next, n, cap; int *call; } ClpEntry;
 static ClpEntry *clp_tab; static int clp_cap, clp_n;
 static const NodeTable *clp_nt; static unsigned clp_ver, clp_gen, clp_drops; static int clp_count, clp_nscopes;
 static unsigned clp_epoch;   /* bumped by each reset: a walk's entry is gone past one */
@@ -10431,20 +10432,20 @@ static int clp_holds(Compiler *c) {
   return clp_nt == nt && clp_ver == nt->version && clp_count == nt->count && clp_gen == comp_scope_index_gen() &&
          clp_nscopes == c->nscopes && clp_drops == cplan_targets_drops();
 }
-static ClpEntry *clp_find(int si, int pi) {
-  unsigned h = ((unsigned)si * 2654435761u ^ (unsigned)pi * 97u) & (unsigned)(clp_cap - 1);
+static ClpEntry *clp_find(int si) {
+  unsigned h = ((unsigned)si * 2654435761u) & (unsigned)(clp_cap - 1);
   while (clp_tab[h].cap) {
-    if (clp_tab[h].si == si && clp_tab[h].pi == pi) return &clp_tab[h];
+    if (clp_tab[h].si == si) return &clp_tab[h];
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   return NULL;
 }
 /* the name of the calls that hand a method's parameters: `new` for an initialize */
 static const char *clp_call_name(const Scope *sc) { return sp_streq(sc->name, "initialize") ? "new" : sc->name; }
-static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
+static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
   const NodeTable *nt = c->nt;
   if (!clp_holds(c)) {
-    for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].arg); }
+    for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
     if (clp_tab) memset(clp_tab, 0, sizeof *clp_tab * (size_t)clp_cap);
     clp_n = 0; clp_epoch++;
     clp_nt = nt; clp_ver = nt->version; clp_count = nt->count; clp_gen = comp_scope_index_gen();
@@ -10455,54 +10456,43 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc, int pi) {
     ClpEntry *nv = sp_xcalloc((size_t)ncap, sizeof *nv);
     for (int i = 0; i < clp_cap; i++) {
       if (!clp_tab[i].cap) continue;
-      unsigned h = ((unsigned)clp_tab[i].si * 2654435761u ^ (unsigned)clp_tab[i].pi * 97u) & (unsigned)(ncap - 1);
+      unsigned h = ((unsigned)clp_tab[i].si * 2654435761u) & (unsigned)(ncap - 1);
       while (nv[h].cap) h = (h + 1) & (unsigned)(ncap - 1);
       nv[h] = clp_tab[i];
     }
     free(clp_tab); clp_tab = nv; clp_cap = ncap;
   }
-  unsigned h = ((unsigned)si * 2654435761u ^ (unsigned)pi * 97u) & (unsigned)(clp_cap - 1);
+  unsigned h = ((unsigned)si * 2654435761u) & (unsigned)(clp_cap - 1);
   while (clp_tab[h].cap) {
-    if (clp_tab[h].si == si && clp_tab[h].pi == pi) return &clp_tab[h];
+    if (clp_tab[h].si == si) return &clp_tab[h];
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   ClpEntry *e = &clp_tab[h];
-  e->si = si; e->pi = pi; e->n = 0; e->cap = 4;
+  e->si = si; e->n = 0; e->cap = 4;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
-  e->arg = sp_xmalloc(sizeof(int) * (size_t)e->cap);
   e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
   return e;
 }
-/* Reads the next call of entry (si, pi): appends the argument it hands, if
-   it reaches the method. 0 when the asks moved what the entries hold (a
-   reset since epoch ep, or a change clp_holds sees): the call is then
-   unread. */
-static int clp_extend(Compiler *c, int si, Scope *sc, int pi, unsigned ep) {
-  const NodeTable *nt = c->nt;
-  ClpEntry *e = clp_find(si, pi);
+/* Reads the next call of entry si: appends the call if it reaches the method.
+   0 when the asks moved what the entries hold (a reset since epoch ep, or a
+   change clp_holds sees): the call is then unread. */
+static int clp_extend(Compiler *c, int si, unsigned ep) {
+  ClpEntry *e = clp_find(si);
   int call = e->next;
   int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
   if (nt_ < 0 && cplan_targets_unsettled()) return 0;
   for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
-  int from = -1, an = 0;
-  const int *av = NULL;
-  if (hit) {
-    int a = nt_ref(nt, call, "arguments");
-    av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    from = cla_layout_arg(c, call, si, sc, av, an, pi);
-  }
   if (clp_epoch != ep || !clp_holds(c)) return 0;
-  e = clp_find(si, pi);   /* (an ask may have grown the table) */
+  e = clp_find(si);   /* (an ask may have grown the table) */
   if (e->next != call) return 1;   /* (a walk the asks made read it) */
   e->next = an_calls_named_next(call);
-  if (from < 0 || from >= an) return 1;
+  if (!hit) return 1;
   if (e->n == e->cap) {
     e->cap *= 2;
     e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
-    e->arg = sp_xrealloc(e->arg, sizeof(int) * (size_t)e->cap);
   }
-  e->call[e->n] = call; e->arg[e->n++] = av[from];
+  e->call[e->n++] = call;
   return 1;
 }
 
@@ -10674,20 +10664,23 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
        change the walk goes on from the call it was at */
     int resume = -2;   /* (the call to go on from; -2: from the first) */
     if (pi >= 0 && !imemo_dep_on) {
-      ClpEntry *e = clp_entry(c, si, sc, pi);
+      ClpEntry *e = clp_entry(c, si, sc);
       unsigned ep = clp_epoch;
       for (int q = 0; resume == -2; q++) {
         while (q == e->n && e->next >= 0) {
           int was = e->next;
-          if (!clp_extend(c, si, sc, pi, ep)) { resume = was; break; }
-          e = clp_find(si, pi);
+          if (!clp_extend(c, si, ep)) { resume = was; break; }
+          e = clp_find(si);
         }
         if (resume != -2 || q == e->n) break;
         int call = e->call[q];
         if (cplan_entries_typed(c, call)) out->typed = 1;
-        container_hand_on(c, e->arg[q], NULL, NULL, out, depth);
+        int an = 0;
+        const int *av = nt_call_args(nt, call, &an);
+        int from = cla_layout_arg(c, call, si, sc, av, an, pi);
+        if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);
         if (clp_epoch != ep || !clp_holds(c)) resume = an_calls_named_next(call);
-        else e = clp_find(si, pi);   /* (the walk may have grown the table) */
+        else e = clp_find(si);   /* (the walk may have grown the table) */
       }
       if (resume == -2) return;
     }
@@ -32385,7 +32378,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(cla_tab); cla_tab = NULL;
   cla_cap = cla_n = 0; cla_nt = NULL; cla_ver = cla_gen = 0; cla_count = cla_nscopes = 0;
 
-  for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].arg); }
+  for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
   free(clp_tab); clp_tab = NULL;
   clp_cap = clp_n = 0; clp_nt = NULL; clp_ver = clp_gen = clp_drops = 0; clp_count = clp_nscopes = 0;
 

@@ -1927,6 +1927,7 @@ int proc_post_count(Compiler *c, int create);
 int proc_opt_count(Compiler *c, int create);
 int proc_has_rest(Compiler *c, int create);
 void emit_hash_pairs_expr(Compiler *c, int recv, TyKind rt, const char *hn, Buf *b);
+void emit_hash_pairs_head_expr(Compiler *c, int recv, TyKind rt, const char *hn, const char *lim, Buf *b);
 void emit_hash_val_box_text(Compiler *c, TyKind rt, const char *h, const char *k, Buf *b);
 void emit_hash_entry_copy(TyKind rt, int vn, int to, int from, int tk, Buf *b);
 void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b);

@@ -2151,7 +2151,7 @@ p Bar.new(nil).has?               # nil
 ```
 
 The flag cannot follow an ivar that a writer reached by name
-(`send(:x=, v)`) or a bitwise op-write through a writer (`o.x |= v`) assigns, or that a class whose ivars
+(`send(:x=, v)`) assigns, or that a class whose ivars
 the compiler writes itself holds; nor any ivar once an `instance_variable_set` call with a computed
 name can reach a method of the program's own with that name (which may write anything). Such an
 ivar, and one whose reads reach it only through a boxed value the analysis cannot bound, is

@@ -48,3 +48,11 @@ p open_f.eql?(..2.5), (..2.5).eql?(open_f), ({ (..2.5) => :ok }[open_f])
 nan_r = (values[1]..Float::NAN)
 p (values[1]..Float::NAN).end, (values[1]...Float::NAN).last, nan_r.to_s, nan_r.include?(1), nan_r.cover?(1.0)
 p(begin; (values[0]..Float::NAN).end; rescue ArgumentError => e; e.message; end)
+
+frozen_ary = [[1], 0][0]
+frozen_ary.freeze
+typed_frozen = [1]
+typed_frozen.freeze
+big_float_key = (0..1.0e20)
+p(begin; frozen_ary[big_float_key] = [2]; rescue FrozenError => e; e.class; end)
+p(begin; typed_frozen[big_float_key] = [2]; rescue FrozenError => e; e.class; end)

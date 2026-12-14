@@ -14878,11 +14878,12 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
 static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
                                int start_node, int len_node, int range_node, Buf *b) {
   if (range_node >= 0) {
-    buf_printf(b, "sp_Range _t%d = sp_range_ix(", tg); emit_expr(c, range_node, b); buf_puts(b, ")");
+    buf_printf(b, "sp_Range _t%d = ", tg); emit_expr(c, range_node, b);
     buf_printf(b, "; sp_int _al%d = _t%d->len;", tg, ta);
     /* frozen precedes any range validation (CRuby's modify-check order),
        and a range beginning before -len is a RangeError, not IndexError */
     buf_printf(b, " if(_t%d->frozen)sp_raise_frozen_array_at(_t%d, %s);", ta, ta, array_frozen_cls(rt));
+    buf_printf(b, " _t%d = sp_range_ix(_t%d);", tg, tg);
     buf_printf(b, " if(!_t%d.nobeg&&_t%d.first<-_al%d)"
                   "sp_raise_cls(\"RangeError\",sp_sprintf(\"%%s out of range\",sp_range_str(_t%d)));",
                tg, tg, tg, tg);

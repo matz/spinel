@@ -32,3 +32,5 @@ NaN
 false
 false
 "bad value for range"
+FrozenError
+FrozenError

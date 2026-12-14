@@ -5315,48 +5315,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_sysexit_new(c, id, -1, argc, argv, b);
         { *out = 1; return 1; }
       }
-      /* trailing `key:`/`receiver:` keywords (KeyError.new(msg, key:,
-         receiver:), NameError.new(msg, receiver:)): carry them for the
-         introspection accessors (#2753, #2754). NoMatchingPatternKeyError
-         takes key: and matchee:, kept where the receiver is. */
-      int pm_key = sp_streq(cn, "NoMatchingPatternKeyError");
-      if (nt_argv_kwh(nt, argv, argc) >= 0) {
-        int kn2 = 0;
-        const int *kel2 = nt_arr(nt, argv[argc - 1], "elements", &kn2);
-        int key_v = -1, recv_v = -1, other = 0;
-        for (int ke = 0; ke < kn2; ke++) {
-          NodeKind kk = nt_kind(nt, kel2[ke]);
-          int kk2 = (kk == NK_AssocNode) ? nt_ref(nt, kel2[ke], "key") : -1;
-          const char *knm = (kk2 >= 0 && nt_kind(nt, kk2) == NK_SymbolNode)
-                              ? nt_str(nt, kk2, "value") : NULL;
-          if (knm && sp_streq(knm, "key")) key_v = nt_ref(nt, kel2[ke], "value");
-          else if (knm && sp_streq(knm, pm_key ? "matchee" : "receiver")) recv_v = nt_ref(nt, kel2[ke], "value");
-          else other = 1;
-        }
-        if (!other && key_v < 0 && recv_v >= 0 && is_name_error_class(cn)) {
-          emit_name_error_new_kw(c, cn, argc, argv, recv_v, b);
-          { *out = 1; return 1; }
-        }
-        if (!other && (key_v >= 0 || recv_v >= 0)) {
-          int te3 = ++g_tmp;
-          buf_printf(b, "({ sp_Exception *_t%d = sp_exc_new(\"%s\", ", te3, cn);
-          emit_exc_msg_arg(c, argc >= 2 ? argv[0] : -1, b);
-          buf_printf(b, "); SP_GC_ROOT(_t%d);", te3);
-          if (key_v >= 0) {
-            buf_printf(b, " _t%d->xkey = ", te3);
-            emit_boxed(c, key_v, b); buf_puts(b, ";");
-          }
-          else if (sp_streq(cn, "KeyError") || pm_key) buf_printf(b, " _t%d->has_key = 0;", te3);
-          if (recv_v < 0) buf_printf(b, " _t%d->has_recv = 0;", te3);
-          if (recv_v >= 0) {
-            buf_printf(b, " _t%d->xrecv = ", te3);
-            emit_boxed(c, recv_v, b);
-            buf_printf(b, "; _t%d->has_recv = 1;", te3);
-          }
-          buf_printf(b, " _t%d; })", te3);
-          { *out = 1; return 1; }
-        }
-      }
+      if (emit_exc_new_kw(c, cn, argc, argv, b)) { *out = 1; return 1; }
       /* NameError.new(msg, name) / NoMethodError.new(msg, name): carry the
          missing name for the #name accessor (rooted across the alloc). */
       if (argc >= 2 && is_name_error_class(cn)) {
@@ -5394,6 +5353,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          a non-String coerces via to_s (#2741). Built this way it recorded
          neither a key nor a receiver, and the accessors for those raise
          rather than answering nil (#3030). */
+      int pm_key = sp_streq(cn, "NoMatchingPatternKeyError");
       int clr_recv = is_exc_receiver_kw_class(cn) || pm_key;
       int clr_key = sp_streq(cn, "KeyError") || pm_key;
       int tex = clr_recv || clr_key ? ++g_tmp : 0;

@@ -3,7 +3,7 @@
 # refuses keeps its bytes (the header with the first), and the next call
 # writes them ahead of its own, so the member stays whole. A refused finish
 # is finished again without a second footer, and a finish whose write was
-# taken but whose IO flush failed adds nothing when tried again. (CRuby
+# taken but whose IO flush failed only flushes when tried again. (CRuby
 # drops a refused batch: its member then has no header, a hole or two
 # footers, which is why this is not a CRuby program.)
 require "zlib"
@@ -122,4 +122,4 @@ rescue IOError => e
 end
 size = io.data.bytesize
 gz.finish
-p Zlib.gunzip(io.data), io.data.bytesize == size
+p Zlib.gunzip(io.data), io.data.bytesize == size, io.flushes

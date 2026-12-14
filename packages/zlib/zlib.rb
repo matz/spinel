@@ -154,11 +154,23 @@ module Zlib
     raise Error, msg
   end
 
-  # A flush mode as CRuby takes it: a C int, so a larger one is a RangeError
-  def __flush_mode(mode)
-    raise RangeError, "integer #{mode} too big to convert to 'int'" if mode > 2147483647
-    raise RangeError, "integer #{mode} too small to convert to 'int'" if mode < -2147483648
-    mode
+  # A flush mode as CRuby takes it (FIXNUMARG): nil for the method's
+  # default, else converted to a C int -- to_int, a Float truncated -- so a
+  # larger one is a RangeError and a String a TypeError.
+  def __flush_mode(mode, ifnil)
+    return ifnil if mode.nil?
+    m = if mode.is_a?(Integer)
+          mode
+        elsif mode.is_a?(Float)
+          mode.to_i
+        elsif mode.respond_to?(:to_int)
+          mode.to_int
+        else
+          raise TypeError, "no implicit conversion of #{mode.class} into Integer"
+        end
+    raise RangeError, "integer #{m} too big to convert to 'int'" if m > 2147483647
+    raise RangeError, "integer #{m} too small to convert to 'int'" if m < -2147483648
+    m
   end
 
   def __check_code(rc)
@@ -554,7 +566,7 @@ module Zlib
     # the stream; the call answers nil. So do #flush and #finish.
     def deflate(str = nil, mode = Zlib::NO_FLUSH)
       ready
-      Zlib.__flush_mode(mode)
+      mode = Zlib.__flush_mode(mode, Zlib::NO_FLUSH)
       if str.nil?
         s = String.new
         mode = Zlib::FINISH
@@ -572,7 +584,7 @@ module Zlib
     # a flush is a StreamError, as is #deflate.
     def flush(mode = Zlib::SYNC_FLUSH)
       ready
-      Zlib.__flush_mode(mode)
+      mode = Zlib.__flush_mode(mode, Zlib::SYNC_FLUSH)
       go = mode != Zlib::NO_FLUSH
       return take(go ? run(String.new, mode, false) : String.new) unless block_given?
       hand(go, String.new, mode) { |c| yield c }
@@ -1156,6 +1168,7 @@ module Zlib
       @finished = false
       @ended = false     # the member's last block and footer are made
       @unsent = String.new
+      @flush_owed = false
       @sync = false
     end
 
@@ -1258,12 +1271,19 @@ module Zlib
     # refuses (or a native call that fails) keeps it, header and all, and
     # the next call writes it ahead of its own, so the member stays whole.
     # (CRuby drops it, and its member has a hole or no header.)
+    # With sync on, the IO is flushed after the write it took; a flush that
+    # failed is owed (@flush_owed) and done first next time, the bytes not
+    # sent again.
     def __write_out
       Native.deflater_detach(@z)
-      return if @unsent.empty?
-      @io.write(@unsent)
-      @unsent = String.new
-      @io.flush if @sync && @io.respond_to?(:flush)
+      unless @unsent.empty?
+        @io.write(@unsent)
+        @unsent = String.new
+        @flush_owed = @sync && @io.respond_to?(:flush)
+      end
+      return unless @flush_owed
+      @io.flush
+      @flush_owed = false
     end
 
     # With sync on, the write is deflated with SYNC_FLUSH, as CRuby's.
@@ -1287,7 +1307,7 @@ module Zlib
     # byte: a reader of the IO can inflate it before the end.
     def flush(mode = Zlib::SYNC_FLUSH)
       __open_check
-      Zlib.__flush_mode(mode)
+      mode = Zlib.__flush_mode(mode, Zlib::SYNC_FLUSH)
       @unsent << __header
       __run(@unsent, String.new, mode) unless mode == Zlib::NO_FLUSH
       __write_out

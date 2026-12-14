@@ -250,3 +250,14 @@ p d.finish.bytesize, d.finished?
   all = got.join + d.flush_next_out + d.finish
   p [got.map(&:bytesize), Zlib.inflate(all).bytesize]
 end
+
+# a flush mode converts as a C int: to_int, a Float truncated, nil for the
+# method's default; a String is a TypeError
+class FlushTwo
+  def to_int
+    2
+  end
+end
+d = Zlib::Deflate.new
+p d.deflate("abc", FlushTwo.new), d.deflate("de", nil), d.flush(nil), d.deflate("f", 2.7)
+p((d.deflate("g", "2") rescue $!.class))

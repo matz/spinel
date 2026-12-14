@@ -19636,6 +19636,25 @@ static int bind_exc_reopen_params(Compiler *c, int id, const char *name) {
   return changed;
 }
 
+/* Type or widen a Struct/Data class's members for a dynamic splat `new`
+   (a sole `*splat`, or a forwarded `(pos, *rest, **kw)` call whose class
+   facts positively identify named record classes). */
+static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, const ClsSet *fwd_rec) {
+  ClassInfo *sk = &c->classes[k];
+  if (!sk->is_struct) return 0;
+  if (nargs == 1) {
+    int changed = 0;
+    for (int a = 0; a < sk->nmembers; a++) {
+      if (class_ivar_pinned(sk, sk->ivars[a])) continue;
+      TyKind m = ty_unify(sk->ivar_types[a], TY_POLY);
+      if (m != sk->ivar_types[a]) { ivar_set_type(sk, a, m); changed = 1; }
+    }
+    return changed;
+  }
+  if (fwd_rec && cls_fact_names_record_class(c, fwd_rec, id, k))
+    return struct_new_types_members_at(c, id, k, 1);
+  return 0;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -20160,6 +20179,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (rt0 == TY_CLASS || rt0 == TY_POLY) {
           int first_splat = 0;
           while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
+          const ClsSet *fwd_rec = boxed_rec_aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
           for (int k = 0; k < c->nclasses; k++) {
             if (boxed_rec_aref && (!cplan_aref_builds(c, id, k) || !dynamic_new_may_reach(c, id, k))) continue;
             int imi = cplan_new_arm_initialize(c, id, k);
@@ -20176,14 +20196,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
               }
               continue;
             }
-            /* a Struct's members, which a sole splat spreads into */
-            ClassInfo *sk = &c->classes[k];
-            if (!sk->is_struct || nargs != 1) continue;
-            for (int a = 0; a < sk->nmembers; a++) {
-              if (class_ivar_pinned(sk, sk->ivars[a])) continue;
-              TyKind m = ty_unify(sk->ivar_types[a], TY_POLY);
-              if (m != sk->ivar_types[a]) { ivar_set_type(sk, a, m); changed = 1; }
-            }
+            /* a Struct's members, which a sole splat or forwarded call sets */
+            changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
           }
           splat_new = 1;
         }

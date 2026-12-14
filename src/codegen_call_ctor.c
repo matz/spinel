@@ -2519,6 +2519,9 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
     }
   }
   int spl = sole_splat >= 0 ? sole_splat : kw_splat;
+  int fwd_rest = -1;
+  const ClsSet *record_classes = forwarded_record_new_classes(c, recv, argv, argc, &fwd_rest);
+  if (record_classes && !splat_operand_ok(c, fwd_rest)) record_classes = NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
     if (only && !only[ci]) continue;
@@ -2564,7 +2567,10 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
        yielding one is spliced into its arm, as at a static site. */
     if (c->classes[ci].is_struct && initm >= 0 && c->scopes[initm].yields && emit_ctor_splice_arm(c, id, ci, rt2, rtid, b)) continue;
     if (c->classes[ci].is_struct && (initm < 0 || c->scopes[initm].yields)) {
-      if (!struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat)) continue;
+      int ok = struct_kw_splat_ok(c, id, ci, initm, argc, argv, sole_splat, kw_splat);
+      if (!ok && initm < 0 && record_classes && cls_fact_names_record_class(c, record_classes, id, ci))
+        ok = 1;
+      if (!ok) continue;
       Buf apre = {0}, val = {0};
       Buf *sv_pre = g_pre; g_pre = &apre;
       emit_struct_new_call(c, id, ci, argc, argv, &val);

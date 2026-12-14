@@ -8618,6 +8618,30 @@ int cls_fact_unbounded(Compiler *c, int node) {
   return 1;
 }
 
+const ClsSet *forwarded_record_new_classes(Compiler *c, int recv, const int *argv, int argc, int *rest_out) {
+  const NodeTable *nt = c->nt;
+  if (argc != 3 || !argv) return NULL;
+  if (nt_kind(nt, argv[0]) == NK_SplatNode ||
+      nt_kind(nt, argv[1]) != NK_SplatNode ||
+      nt_kind(nt, argv[2]) != NK_KeywordHashNode ||
+      !nt_kwh_splats_only(nt, argv[2]))
+    return NULL;
+  int rest = nt_ref(nt, argv[1], "expression");
+  if (rest < 0) return NULL;
+  const ClsSet *rc = cls_fact_node(c, recv);
+  if (!rc || rc->all || rc->bc) return NULL;
+  if (rest_out) *rest_out = rest;
+  return rc;
+}
+
+int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci) {
+  if (!rc || rc->all || rc->bc || ci < 0 || ci >= c->nclasses || ci >= c->cls_fact_ncls) return 0;
+  ClassInfo *k = &c->classes[ci];
+  return k->is_struct && !k->is_anon_struct &&
+         cls_set_has(rc, ci + c->cls_fact_ncls) &&
+         dynamic_new_may_reach(c, id, ci);
+}
+
 void analyze_cls_caches_free(const Compiler *c) {
   if (!c) return;
   if (cfb_c == c) { free(cfb); cfb = NULL; cfb_c = NULL; cfb_n = 0; }

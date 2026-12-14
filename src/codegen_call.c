@@ -20918,6 +20918,13 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     else {
       buf_puts(b, "sp_Enumerator_new_indices(");
       if (is_enum) { buf_puts(b, "sp_box_poly_array(sp_Enumerator_to_a("); emit_expr(c, recv, b); buf_puts(b, "))"); }
+      else if (!ty_is_array(repr_as_ty(c, recv))) {
+        /* a boxed one that is no Array (a Hash, a String): CRuby's
+           NoMethodError, where the indices of its pairs were answered */
+        int t = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
+        buf_printf(b, "; if (!sp_poly_face_array_ok(_t%d)) sp_raise_nomethod(sp_nomethod_msg(\"each_index\", _t%d)); _t%d; })", t, t, t);
+      }
       else emit_boxed(c, recv, b);
       buf_puts(b, ")");
     }

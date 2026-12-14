@@ -5722,8 +5722,9 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
       Buf *as = g_pm_hash_sink ? g_pm_hash_sink : g_pre;
       int ai = g_pm_hash_sink ? g_pm_hash_sink_indent : g_indent;
       Buf dc; memset(&dc, 0, sizeof dc);
-      if (aisv) buf_printf(&dc, "%s(_t%d)", mc_method(c, &c->scopes[am]), t);
-      else      buf_printf(&dc, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[am]), acn, t);
+      const char *ablk = bridge_blk_arg(c, am);
+      if (aisv) buf_printf(&dc, "%s(_t%d%s)", mc_method(c, &c->scopes[am]), t, ablk);
+      else      buf_printf(&dc, "%s((sp_%s *)_t%d%s)", mc_method(c, &c->scopes[am]), acn, t, ablk);
       /* an answer that may be no Array (nil beside one, boxed by
          repr_of_ret, or none at all) is checked where the pattern asks it:
          CRuby's TypeError for anything but an Array */
@@ -5919,8 +5920,9 @@ static int emit_pm_cond_value(Compiler *c, int pat, int t, TyKind pt, int subj, 
         emit_obj_deconstruct_open(c, pt, drt, t, ds);
         /* (the method the plan answers at the pattern: a version, or the entry over them) */
         const char *dfn = mc_method(c, &c->scopes[dm]);
-        if (isv) buf_printf(ds, "%s(_t%d, %s)", dfn, t, kab.p ? kab.p : "sp_box_nil()");
-        else     buf_printf(ds, "%s((sp_%s *)_t%d, %s)", dfn, dcn, t, kab.p ? kab.p : "sp_box_nil()");
+        const char *dblk = bridge_blk_arg(c, dm);
+        if (isv) buf_printf(ds, "%s(_t%d, %s%s)", dfn, t, kab.p ? kab.p : "sp_box_nil()", dblk);
+        else     buf_printf(ds, "%s((sp_%s *)_t%d, %s%s)", dfn, dcn, t, kab.p ? kab.p : "sp_box_nil()", dblk);
         emit_obj_deconstruct_close(c, pt, drt, ds);
         buf_puts(ds, ";\n");
         free(kab.p);
@@ -7104,8 +7106,9 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
         buf_printf(b, "_t%d = ", arm_t);
         if (array_cache < 0) emit_obj_deconstruct_open(c, pt, rrt, t, b);
         Buf dc; memset(&dc, 0, sizeof dc);
-        if (isv) buf_printf(&dc, "%s(_t%d)", mc_method(c, &c->scopes[dm]), t);
-        else     buf_printf(&dc, "%s((sp_%s *)_t%d)", mc_method(c, &c->scopes[dm]), dcn, t);
+        const char *dblk = bridge_blk_arg(c, dm);
+        if (isv) buf_printf(&dc, "%s(_t%d%s)", mc_method(c, &c->scopes[dm]), t, dblk);
+        else     buf_printf(&dc, "%s((sp_%s *)_t%d%s)", mc_method(c, &c->scopes[dm]), dcn, t, dblk);
         if (!dchk) buf_puts(b, dc.p);
         else {
           buf_puts(b, "sp_pm_deconstruct_arr(");
@@ -7181,8 +7184,9 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
            (repr_of_ret): the Hash is read out of the box */
         Buf dkc; memset(&dkc, 0, sizeof dkc);
         const char *dfn = mc_method(c, &c->scopes[dm]);   /* (the plan's answer, as the array arm calls) */
-        if (isv) buf_printf(&dkc, "%s(_t%d, %s)", dfn, t, kab2.p ? kab2.p : "sp_box_nil()");
-        else     buf_printf(&dkc, "%s((sp_%s *)_t%d, %s)", dfn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()");
+        const char *dblk = bridge_blk_arg(c, dm);
+        if (isv) buf_printf(&dkc, "%s(_t%d, %s%s)", dfn, t, kab2.p ? kab2.p : "sp_box_nil()", dblk);
+        else     buf_printf(&dkc, "%s((sp_%s *)_t%d, %s%s)", dfn, dcn, t, kab2.p ? kab2.p : "sp_box_nil()", dblk);
         if (not_hash)
           buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
                      dkc.p, c_type_name(drt));
@@ -8029,7 +8033,7 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
     buf_puts(b, ", ");
     if (pty != pt) emit_boxed_text(c, pt, stmp, b);
     else buf_puts(b, stmp);
-    buf_puts(b, "))");
+    buf_printf(b, "%s))", bridge_blk_arg(c, emi));
   }
   else {
     buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
@@ -8081,7 +8085,7 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   /* an answer that is an object or nil (`x.size > 2 ? x : nil`) is true
      when it is not nil */
   int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
-  if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 || ws->blk_param ||
+  if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 || ws->yields ||
       (ws->ret != TY_BOOL && ws->ret != TY_POLY && !ret_ptr)) return 0;
   const char *dcn = c->classes[wdef].c_name;
   int ta = ++g_tmp;
@@ -8094,10 +8098,11 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d ? ", ts, ta);
   if (via_eq) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.v.p == (void *)_t%d) || ", ts, ts, ta);
   buf_puts(b, ws->ret == TY_POLY ? "sp_poly_truthy(" : ret_ptr ? "(NULL != " : "(");
+  const char *wblk = bridge_blk_arg(c, weq);
   buf_puts(b, mc_method(c, ws));
-  if (face) buf_printf(b, "(_t%d, %s(_t%d))) : _t%d.tag == SP_TAG_NIL; })", ta, face, t, ts);
-  else if (raw) buf_printf(b, "(_t%d, _t%d)) : _t%d.tag == SP_TAG_NIL; })", ta, t, ts);
-  else buf_printf(b, "(_t%d, _t%d)) : _t%d.tag == SP_TAG_NIL; })", ta, ts, ts);
+  if (face) buf_printf(b, "(_t%d, %s(_t%d)%s)) : _t%d.tag == SP_TAG_NIL; })", ta, face, t, wblk, ts);
+  else if (raw) buf_printf(b, "(_t%d, _t%d%s)) : _t%d.tag == SP_TAG_NIL; })", ta, t, wblk, ts);
+  else buf_printf(b, "(_t%d, _t%d%s)) : _t%d.tag == SP_TAG_NIL; })", ta, ts, wblk, ts);
   return 1;
 }
 
@@ -8138,7 +8143,7 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
     { char sref[32]; snprintf(sref, sizeof sref, "_t%d", t);
       if (pty != pt && pt != TY_UNKNOWN) emit_boxed_text(c, pt, sref, b);
       else buf_puts(b, sref); }
-    buf_puts(b, "))");
+    buf_printf(b, "%s))", bridge_blk_arg(c, emi));
     if (ident) buf_puts(b, "; })");
   }
   else {
@@ -8232,7 +8237,7 @@ static int when_boxed_eqq_passable(Compiler *c, const Scope *ws, TyKind pt) {
   LocalVar *wp = ws->nparams == 1 ? scope_local((Scope *)ws, ws->pnames[0]) : NULL;
   int raw = wp && wp->type == pt && pt != TY_POLY;
   int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
-  return wp && (wp->type == TY_POLY || raw) && ws->rest_idx < 0 && ws->kwrest_idx < 0 && !ws->blk_param &&
+  return wp && (wp->type == TY_POLY || raw) && ws->rest_idx < 0 && ws->kwrest_idx < 0 && !ws->yields &&
          (ws->ret == TY_BOOL || ws->ret == TY_POLY || ret_ptr);
 }
 /* Can the pattern of `when cond` be an object of class k? A boxed one may be
@@ -8290,7 +8295,7 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
     else if (raw && slot_is_oint(wp)) buf_printf(b, "%s(_t%d)", oint_of(pt), t);
     else if (raw || pt == TY_POLY) buf_printf(b, "_t%d", t);
     else { char sref[24]; snprintf(sref, sizeof sref, "_t%d", t); emit_boxed_text(c, pt, sref, b); }
-    buf_puts(b, ")) : ");
+    buf_printf(b, "%s)) : ", bridge_blk_arg(c, weq));
   }
 }
 
@@ -8305,7 +8310,7 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int
   LocalVar *wp = ws->nparams >= 1 ? scope_local(ws, ws->pnames[0]) : NULL;
   int raw = wp && wp->type == pt && pt != TY_POLY;
   int ret_ptr = needs_root(ws->ret) && !comp_ty_value_obj(c, ws->ret);
-  if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 || ws->blk_param ||
+  if (!wp || (wp->type != TY_POLY && !raw) || ws->rest_idx >= 0 || ws->kwrest_idx >= 0 ||
       ws->yields || ws->ret == TY_UNKNOWN) {
     return 0;
   }
@@ -8316,7 +8321,7 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, TyKind pt, int
   else emit_boxed_text(c, pt, subj, &cl);
   /* (the optional parameters take their plain defaults) */
   for (int i = 1; i < ws->nparams; i++) { buf_puts(&cl, ", "); emit_arg_or_default(c, ws, i, -1, &cl); }
-  buf_puts(&cl, ")");
+  buf_printf(&cl, "%s)", bridge_blk_arg(c, mi));
   const char *call = cl.p ? cl.p : "";
   /* boxed: the answer itself, as a boxed value */
   int nil_ret = ty_is_nil_or_void(ws->ret);
@@ -9178,7 +9183,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
                 if (wpt2 == TY_POLY) { Buf bx; memset(&bx, 0, sizeof bx);
                   emit_boxed_text(c, pt, sref, &bx); buf_puts(b, bx.p ? bx.p : sref); free(bx.p); }
                 else buf_puts(b, sref); }
-              buf_puts(b, ")");
+              buf_printf(b, "%s)", bridge_blk_arg(c, weq));
             }
             else emit_case_obj_eq(c, conds[j], t, pt, b);
           }

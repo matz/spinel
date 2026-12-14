@@ -61,7 +61,7 @@ MAX_STEPS = 3
 RENAMED_NAME = %w[CallOperatorWriteNode CallOrWriteNode CallAndWriteNode].freeze
 
 Step = Struct.new(:field, :kind, :list, :chain)
-Row = Struct.new(:kind, :name, :name_field, :operand, :steps, :side, :cond, :absent, :planned, :conv, :text)
+Row = Struct.new(:kind, :name, :name_field, :operand, :steps, :side, :cond, :absent, :planned, :conv, :text, :args)
 # The builtin classes a conversion may name (lib/sp_builtin_classes.h)
 BUILTIN_CLASSES = File.join(ROOT, "lib", "sp_builtin_classes.h")
 
@@ -140,7 +140,7 @@ def load_rows(errors)
 end
 
 def make_row(kind, c, where, errors)
-  extra = c.keys - %w[name name_field operand side when absent planned]
+  extra = c.keys - %w[name name_field operand side when absent planned args]
   errors << "#{where}: unknown keys #{extra.join(", ")}" unless extra.empty?
   errors << "#{where}: needs exactly one of `name` and `name_field`" unless c.key?("name") ^ c.key?("name_field")
   errors << "#{where}: unknown side #{c["side"].inspect}" unless SIDES.key?(c["side"])
@@ -149,6 +149,7 @@ def make_row(kind, c, where, errors)
   errors << "#{where}: `planned` is true or absent" unless [nil, true].include?(c["planned"])
   # (the plan binds a call made on an operand; none has no class to ask)
   errors << "#{where}: a `planned` row needs an operand" if c["planned"] && c["operand"].to_s == "none"
+  errors << "#{where}: `args` is a planned row's count, 0 to 9" unless c["args"].nil? || (c["planned"] && (0..9).cover?(c["args"]))
   operand = c["operand"].to_s
   steps = []
   if WORDS.key?(operand)
@@ -157,7 +158,7 @@ def make_row(kind, c, where, errors)
     steps = parse_steps(operand, errors, where)
     errors << "#{where}: no operand" if steps.empty?
   end
-  Row.new(kind, c["name"], c["name_field"], operand, steps, c["side"], c["when"], c["absent"], c["planned"], nil, where)
+  Row.new(kind, c["name"], c["name_field"], operand, steps, c["side"], c["when"], c["absent"], c["planned"], nil, where, c["args"])
 end
 
 # ---- the check against the kinds and Prism ----
@@ -239,7 +240,8 @@ def generate(rows, literal, not_value, sup, conv)
   out << "     1  one row per call, sorted by node kind:\n"
   out << "        { kind, side, condition, absent, operand word, steps, name, name field, { steps } },\n"
   out << "        and .planned = 1 on a row whose reader asks the call plan (temporary, see the yml),\n"
-  out << "        .conv on a row of a conversion's name: its index in part 6, plus 1\n"
+  out << "        .conv on a row of a conversion's name: its index in part 6, plus 1,\n"
+  out << "        .args on a row that says its call's argument count: the count, plus 1\n"
   out << "     2  a case label for each kind that holds a scalar literal\n"
   out << "     3  a case label for each kind that is a pattern or a target, not a value\n"
 out << "     4  a case label for each kind that is a super: the builtin of its def's name\n"
@@ -252,7 +254,7 @@ out << "     5  a case label for each kind that has rows\n"
     word = WORDS[r.operand] || "NTO_PATH"
     out << "  { NK_#{r.kind}, #{SIDES.fetch(r.side)}, #{CONDS.fetch(r.cond)}, #{ABSENTS.fetch(r.absent)}, #{word}, #{steps.size}, " \
            "#{c_string(r.name)}, #{c_string(r.name_field)}, { #{steps.empty? ? "{ NULL, 0, 0, 0 }" : steps.join(", ")} }" \
-           "#{r.planned ? ", .planned = 1" : ""}#{r.conv ? ", .conv = #{r.conv}" : ""} },\n"
+           "#{r.planned ? ", .planned = 1" : ""}#{r.conv ? ", .conv = #{r.conv}" : ""}#{r.args ? ", .args = #{r.args + 1}" : ""} },\n"
   end
   out << "#elif NTI_PART == 2\n"
   literal.sort_by { |k| order.fetch(k, 0) }.each { |k| out << "  case NK_#{k}:\n" }

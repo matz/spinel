@@ -97,3 +97,27 @@ class Kq
 end
 p(case 1; when nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, mq then :hit; else :miss; end)
 p(case 2; in Kq if flag then :k; else :no; end)
+
+# versions of === and self.=== taking a block parameter
+class Bm
+  def ===(x, &b) = x == 1 || x == [1, 2] || x.equal?(self)
+end
+class Bk
+  def self.===(x, &b) = x == 1
+end
+bm = Bm.new
+bmb = [bm, 0][0]
+p(case 1; when bm then :int; else :no; end,
+  case [1, 2]; when bm then :ary; else :no; end,
+  case bm; when bm then :obj; else :no; end,
+  case 1; when bmb then :box; else :no; end,
+  case 1; when Bk then :cls; else :no; end)
+class Bm
+  def ===(x) = x == 2
+end
+class Bk
+  def self.===(x) = x == 2
+end
+p(case 2; when bm then :int; else :no; end,
+  case 2; when bmb then :box; else :no; end,
+  case 2; when Bk then :cls; else :no; end)

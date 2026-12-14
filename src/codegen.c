@@ -23157,6 +23157,11 @@ static int rbs_left_out(Compiler *c, int si) {
     if (s->pnames[i] && !rbs_name_utf8(s->pnames[i]) && callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 1;
   return 0;
 }
+/* A name of an alias --emit-rbs leaves out, as rbs_left_out leaves out a
+   method of the name: one the compiler made, or one not UTF-8. */
+static int rbs_name_left_out(Compiler *c, const char *name) {
+  return strncmp(name, "__spinel_", 9) == 0 || name_is_synth_method(c, name) || !rbs_name_utf8(name);
+}
 /* Per file of the load graph, 1 when it is the program's own: the entry, and
    a file a file of the program's loads, unless `require` found it in lib/,
    builtins/ or a package (nt_file_tier; a `-I` root's file is the
@@ -23304,6 +23309,10 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
         !rbs_node_of_program(c, s->def_node)) continue;
     done[si] = 1;
     Buf pre; memset(&pre, 0, sizeof pre);
+    /* RBS spells private but not protected; initialize is private
+       already, and its line stays `def initialize` */
+    int vis = cmeth ? comp_cmethod_vis_declared(c, ci, s->name, NULL) : comp_method_vis(&c->classes[ci], s->name);
+    if (vis == SP_VIS_PRIVATE && !scope_is_initialize(s)) buf_puts(&pre, "private ");
     rbs_def_prefix(&pre, cmeth, s->name);
     rbs_method_line(c, b, pre.p ? pre.p : "def ?", s, done, obj_ci);
     free(pre.p);
@@ -23446,9 +23455,33 @@ static char *build_rbs_text(Compiler *c) {
       ty_to_rbs_into(c, at, &b);
       buf_puts(&b, "\n");
     }
+    /* its class variables */
+    for (int k = 0; k < cls->ncvars; k++) {
+      const char *cv = cls->cvars[k];
+      if (!cv || !*cv || rbs_name_non_ascii(cv)) continue;
+      buf_printf(&b, "  %s: ", cv);
+      ty_to_rbs_into(c, cls->cvar_types[k], &b);
+      buf_puts(&b, "\n");
+    }
     rbs_class_methods(c, &b, ci, 0, done, obj_ci);
     if (ci == obj_ci) rbs_top_methods(c, &b, done, obj_ci);
     rbs_class_methods(c, &b, ci, 1, done, obj_ci);
+    /* its aliases (`alias label name`, `alias_method`): the last of a name
+       stands, and a name the class also defs is that def's line */
+    for (int k = 0; k < cls->naliases; k++) {
+      const char *an = cls->alias_new[k], *ao = cls->alias_old[k];
+      int sg = cls->alias_sg[k], later = 0;
+      if (!an || !*an || !ao || !*ao || rbs_name_left_out(c, an) || rbs_name_left_out(c, ao)) continue;
+      for (int j = k + 1; j < cls->naliases && !later; j++)
+        later = !!cls->alias_sg[j] == !!sg && sp_streq(cls->alias_new[j], an);
+      for (int si = 1; si < c->nscopes && !later; si++) {
+        const Scope *s = &c->scopes[si];
+        later = s->class_id == ci && !!s->is_cmethod == !!sg && s->name && sp_streq(s->name, an);
+      }
+      if (later) continue;
+      const char *qn = rbs_name_non_ascii(an) ? "`" : "", *qo = rbs_name_non_ascii(ao) ? "`" : "";
+      buf_printf(&b, "  alias %s%s%s%s %s%s%s%s\n", sg ? "self." : "", qn, an, qn, sg ? "self." : "", qo, ao, qo);
+    }
     buf_puts(&b, "end\n\n");
   }
   free(done);

@@ -4700,6 +4700,14 @@ int boxed_stat_reader(const char *name) {
   return sp_streq(name, "mtime") || sp_streq(name, "atime") || sp_streq(name, "ftype");
 }
 
+/* File::Stat shares the TY_IO carrier with streams, but does not
+   inherit their methods. Include readers with dedicated boxed arms. */
+int builtin_stat_method_known(const char *m) {
+  return boxed_stat_name(m) || boxed_stat_reader(m) || boxed_stat_pred(m) >= 0 ||
+         sp_streq(m, "size") || sp_streq(m, "zero?") ||
+         sp_streq(m, "ctime") || sp_streq(m, "birthtime");
+}
+
 /* The lowerings onto a library's method (builtin_names.h, LowerRow): one
    row per shape, in the order each family's desugar asked its names. */
 static const char *const lr_walk_sources[] = { "each", "cycle", "new", NULL };

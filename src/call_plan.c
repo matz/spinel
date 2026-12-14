@@ -1400,7 +1400,7 @@ static int io_arm_vis(Compiler *c, int id, int k, const char *name, CplanIOUse u
       cplan_visibility_class(c, id, -1) < 0) return SP_VIS_PUBLIC;
   int owner = -1;
   int vis = cplan_method_vis(c, id, k, name, 0, &owner);
-  if (vis == SP_VIS_PROTECTED && (use == IO_TYPED_CALL || !stamped) && owner >= 0) {
+  if (vis == SP_VIS_PROTECTED && !stamped && owner >= 0) {
     Scope *cs = comp_scope_of(c, id);
     if (cs && !cs->is_cmethod && io_family_descends(c, cs->class_id, owner)) return SP_VIS_PUBLIC;
   }
@@ -1418,6 +1418,7 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   int calls = 0, no = id >= 0 ? call_node_names(c, id, own) : 0;
   for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
   unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
+  int covers_io = 0;
   for (int i = 0; i < count; i++) {
     int k = ks[i];
     MethodLookup ml = { .def_class = -1 };
@@ -1427,13 +1428,14 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
     const Scope *m = &c->scopes[mi];
     int fn = scope_unspliced_fn(c, mi);
     a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn };
-    if (sp_streq(c->classes[k].name, "IO")) a.covers_io = 1;
+    if (sp_streq(c->classes[k].name, "IO")) covers_io = 1;
     if (m->yields) a.yields = 1;
     if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
   }
   /* TY_IO includes non-stream handles such as File::Stat. Even a
      sole public IO definition must go through the runtime kind pick. */
-  if (use == IO_TYPED_CALL && !a.covers_io) a.builtin = builtin_io_method_known(name);
+  if (a.n && (use == IO_TYPED_CALL || use == IO_TARGETS))
+    a.builtin = (!covers_io && builtin_io_method_known(name)) || builtin_stat_method_known(name);
   return a;
 }
 
@@ -1460,9 +1462,11 @@ CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name) {
    one survey, without retaining the arms across inference rounds. */
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
   CplanIOArms a = cplan_io_arms(c, id, name, IO_TARGETS);
-  CplanIOResult r = { .leaves_builtin = a.n > 0 && !a.covers_io };
+  CplanIOResult r = { .leaves_builtin = a.builtin };
   for (int i = 0; i < a.n; i++) {
     int fn = a.arm[i].fn, first = a.arm[0].fn;
+    /* The callable can widen independently of the Ruby method. */
+    if (fn >= 0) IMEMO_DEP_SCOPE(fn);
     if (fn >= 0 && first >= 0 && c->scopes[fn].ret != c->scopes[first].ret) r.mixed = 1;
   }
   free(a.arm);

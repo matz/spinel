@@ -13661,6 +13661,19 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out) {
     if (bi == 0 && (ty_is_array(rt) || rt == TY_POLY)) return 1;
     return 0;
   }
+  /* (a Hash's pair iterators bind |k, v|: v is a value, as each's is) */
+  if (bi == 1) {
+    static const char *const pair_iters[] = {
+      "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject",
+      "find", "detect", "sort_by", "min_by", "max_by", "group_by", "partition", "find_all",
+      "any?", "all?", "none?", "count", "sum", NULL
+    };
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_POLY;
+    if (!ty_is_hash(rt) && rt != TY_POLY) return 0;
+    for (int i = 0; pair_iters[i]; i++)
+      if (sp_streq(cn, pair_iters[i])) return 1;
+    return 0;
+  }
   if (bi != 0) return 0;
   static const char *const iters[] = {
     "each_with_index", "each_with_object", "reverse_each", "each_entry",
@@ -13731,6 +13744,17 @@ static int widen_hash_elems_of_lits(Compiler *c, const ContainerLiterals *lits, 
     const int *ev = nt_arr(nt, lits->items[q], "elements", &en);
     for (int e = 0; e < en; e++) {
       if (lk == NK_HashNode) {
+        /* (a `**h` entry: h's literals, the deleted key's entry among them) */
+        if (nt_kind(nt, ev[e]) == NK_AssocSplatNode) {
+          int ex = nt_ref(nt, ev[e], "value");
+          if (ex >= 0) {
+            ContainerLiterals sub = { .builders = 1, .or_writes = 1 };
+            container_literals(c, ex, &sub, 0);
+            ch |= widen_hash_elems_of_lits(c, &sub, rk, hk, hv, depth + 1);
+            free_container_literals(&sub);
+          }
+          continue;
+        }
         if (nt_kind(nt, ev[e]) != NK_AssocNode) continue;
         int key = nt_ref(nt, ev[e], "key");
         const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;

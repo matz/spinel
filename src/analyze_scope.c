@@ -17882,6 +17882,9 @@ static void bc_check(Bc *b, int id, int in_defined) {
     if (ln) nt_node_set_int(wnt, id, "node_line", ln);
     if (fl) nt_node_set_int(wnt, id, "node_file", fl);
     nt_node_set_ref(wnt, id, "body", st);
+    /* (what it was, for a Class.new whose superclass it is: the call
+       never runs, desugar_class_new_blocks) */
+    nt_node_set_int(wnt, id, "const_miss_raise", 1);
     return;
   }
   /* the program's own definitions of the name, for the message */

@@ -37559,6 +37559,28 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     int an = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
     int super_node = (!is_module && ac >= 1) ? av[0] : -1;
+    /* A superclass the lookup from where the call stands does not find
+       (`Class.new(Base)` in `module A::E` with only an A::Base) is the
+       NameError its read raises, before the call runs: the call, and a
+       constant write holding it, are that raise */
+    if (super_node >= 0 && nt_kind(nt, super_node) == NK_ParenthesesNode &&
+        nt_int(nt, super_node, "const_miss_raise", 0)) {
+      int par = parent[id];
+      int pw = par >= 0 && (nt_kind(nt, par) == NK_ConstantWriteNode || nt_kind(nt, par) == NK_ConstantPathWriteNode) &&
+               nt_ref(nt, par, "value") == id;
+      int at = pw ? par : id, raise_body = nt_ref(nt, super_node, "body");
+      cn_neutralize(nt, blk);
+      nt_node_set_ref(nt, super_node, "body", -1);
+      if (pw) cn_neutralize(nt, id);
+      else cn_neutralize(nt, nt_ref(nt, id, "arguments"));
+      long long ln = nt_int(nt, at, "node_line", 0), fl = nt_int(nt, at, "node_file", 0);
+      nt_node_reset(nt, at, "ParenthesesNode");
+      if (ln) nt_node_set_int(nt, at, "node_line", ln);
+      if (fl) nt_node_set_int(nt, at, "node_file", fl);
+      nt_node_set_ref(nt, at, "body", raise_body);
+      changed = 1;
+      continue;
+    }
     int refused = builder_refused_kind(nt, id);
     if (refused && blk < 0 && ct_in_walk_loop_block(nt, parent, id)) continue;
     if (refused) {

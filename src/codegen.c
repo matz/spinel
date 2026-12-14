@@ -23334,12 +23334,13 @@ static int rbs_name_writable(const char *name) {
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
    `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), one whose name or a
-   keyword's is not UTF-8, which an RBS file cannot hold, and one whose name
-   RBS cannot write. */
+   keyword's is not UTF-8, which an RBS file cannot hold, one whose name RBS
+   cannot write, and a Struct's iterator (scope_is_struct_synth), which the
+   class inherits from Struct. */
 static int rbs_left_out(Compiler *c, int si) {
   Scope *s = &c->scopes[si];
   if (rbs_internal_name(c, si) || name_is_synth_method(c, s->name) || !rbs_name_utf8(s->name) ||
-      !rbs_name_writable(s->name)) return 1;
+      !rbs_name_writable(s->name) || scope_is_struct_synth(c, si)) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (s->pnames[i] && !rbs_name_utf8(s->pnames[i]) && callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 1;
   return 0;
@@ -23588,6 +23589,36 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
   }
 }
 
+/* The `def self.new` line of Struct.new or Data.define class `ci`: its
+   members by position or by keyword (keyword_init: true only the keywords,
+   false only the positions), each optional for a Struct and required for a
+   Data. Without it the RBS class's `new` took no argument. None where the
+   class defs its own initialize or new, whose line stands instead. */
+static void rbs_struct_new(Compiler *c, Buf *b, int ci) {
+  const ClassInfo *cls = &c->classes[ci];
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id == ci && s->name && !scope_is_struct_synth(c, si) &&
+        sp_streq(s->name, s->is_cmethod ? "new" : "initialize")) return;
+  }
+  const char *opt = cls->is_data ? "" : "?";
+  int pos = cls->is_data || cls->kw_init != 1, kw = cls->is_data || cls->kw_init != -1;
+  for (int k = 0; k < cls->nmembers && kw; k++) kw = !rbs_name_non_ascii(cls->ivars[k] + 1);
+  buf_puts(b, "  def self.new: ");
+  for (int form = 0; form < 2; form++) {
+    if (!(form ? kw : pos)) continue;
+    if (form && pos) buf_puts(b, " | ");
+    buf_puts(b, "(");
+    for (int k = 0; k < cls->nmembers; k++) {
+      buf_printf(b, "%s%s%s%s", k ? ", " : "", opt, form ? cls->ivars[k] + 1 : "", form ? ": " : "");
+      ty_to_rbs_into(c, cls->ivar_types[k], b);
+    }
+    buf_puts(b, ") -> instance");
+    if (!cls->nmembers) break;
+  }
+  buf_puts(b, "\n");
+}
+
 /* Can RBS spell the ivar name: `@` and then ASCII letters, digits and
    underscores not led by a digit? A Struct member (`Struct.new(:ok?)`) or
    an instance_variable_set (`:"@1"`) can name one `@ok?` or `@1`, which RBS
@@ -23795,6 +23826,7 @@ static char *build_rbs_text(Compiler *c) {
       buf_puts(&b, "\n");
     }
     rbs_class_methods(c, &b, ci, 0, done, obj_ci);
+    if (cls->is_struct && cls->parent < 0) rbs_struct_new(c, &b, ci);
     if (ci == obj_ci) rbs_top_methods(c, &b, done, obj_ci);
     rbs_class_methods(c, &b, ci, 1, done, obj_ci);
     /* its aliases (`alias label name`, `alias_method`): the last of a name

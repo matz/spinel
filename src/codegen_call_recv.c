@@ -8732,6 +8732,52 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b) {
   emit_str_expr_nilable(c, node, b);
 }
 
+/* Does the String pattern slot raise for every value of this separator
+   (a class that is neither a String, nil nor a Regexp)? */
+static int str_pattern_always_wrong(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
+  if (t == TY_BOOL) return 1;
+  const char *cn = conv_wrong_cls_name(t);
+  return cn && !ty_is_string(t);
+}
+
+/* String#split(sep, limit) with a separator that is not a Regexp. A limit
+   of 1 answers the receiver whole (an empty one gives []) before the
+   separator is looked at, so a separator of the wrong class raises only
+   for another limit. Both arguments run first, in order. */
+void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) {
+  TyKind t = repr_as_ty(c, sep);
+  if (!str_pattern_always_wrong(c, sep) && !ty_is_untyped(t)) {
+    buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, sep, b);
+    buf_puts(b, ", "); emit_int_expr(c, lim, b); buf_puts(b, ")");
+    return;
+  }
+  int tp = ++g_tmp, tl = ++g_tmp;
+  if (ty_is_untyped(t)) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, sep, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = ", tp, tl); emit_int_expr(c, lim, b);
+    buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1)"
+                  " : sp_str_split_limit(%s, sp_poly_arg_str_or_null(_t%d), _t%d); })",
+               tl, r, r, tp, tl);
+    return;
+  }
+  if (t == TY_BOOL) {
+    buf_printf(b, "({ int _t%d = (", tp); emit_expr(c, sep, b);
+    buf_printf(b, "); sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
+    buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_raise_cls(\"TypeError\", _t%d"
+                  " ? \"wrong argument type true (expected Regexp)\""
+                  " : \"wrong argument type false (expected Regexp)\"), (sp_StrArray *)0); })",
+               tl, r, tp);
+    return;
+  }
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, sep, b);
+  buf_printf(b, "); sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
+  buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_raise_cls(\"TypeError\","
+                " \"wrong argument type %s (expected Regexp)\"), (sp_StrArray *)0); })",
+             tl, r, conv_wrong_cls_name(t));
+}
+
 static int emit_scalar_call_arms(Compiler *c, int id, Buf *b);
 /* The arms evaluate a scalar receiver into text before they look at the
    method name, and its prelude (`Foo.new` hoisted into a temp for
@@ -9113,7 +9159,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else { buf_printf(b, "sp_str_split_drop_trailing(%s, ", r); emit_str_pattern_expr(c, argv[0], b); buf_puts(b, ")"); }
   }
   else if (sp_streq(name, "split") && argc == 2) {
-    buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    emit_str_split_limit(c, r, argv[0], argv[1], b);
   }
   /* clamp(range) with the Range known at run time only: its ends, read
      there (sp_poly_clamp_range_box); the arm below took the value for the Range
@@ -10672,8 +10718,16 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
   if (sp_streq(name, "split") || is_partition_family(name))
     bind = view_bind(argv[0], sp_streq(name, "split") ? "sp_poly_pattern_chk(_t%d, 1)" : "sp_poly_pattern_chk(_t%d, 0)", tp);
   else bind = view_bind_temp(argv[0], tp);
+  /* split's limit of 1 answers the receiver before the separator is
+     checked (the limit is a temp or a literal here) */
+  int lim1 = sp_streq(name, "split") && argc == 2;
+  if (lim1) {
+    buf_puts(&eb, "("); emit_int_expr(c, argv[1], &eb);
+    buf_printf(&eb, ") == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (", rs);
+  }
   g_poly_pattern_open = 1;
   ok = ok && str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
+  if (lim1) buf_puts(&eb, ")");
   /* only ever entered closed, so closing is restoring */
   g_poly_pattern_open = 0;
   view_unbind(bind);

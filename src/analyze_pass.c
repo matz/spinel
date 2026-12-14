@@ -10930,6 +10930,7 @@ static void container_destructure_rows(Compiler *c, int r, int di, ContainerLite
   container_destructure_list(c, &rows, di, out, depth);
   free_container_literals(&rows);
 }
+static int iter_pair_param_hash(Compiler *c, Scope *sc, const char *nm);
 /* A local written as a target of a multiple assignment (`b, w = pair`,
    or desugared `|(b, w), i|`): slot `di` of the RHS value. */
 static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiterals *out, int depth) {
@@ -10948,6 +10949,19 @@ static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiter
     int en = 0; const int *ev = nt_arr(nt, val, "elements", &en);
     if (di < en) container_literals(c, ev[di], out, depth + 1);
     return;
+  }
+  /* (the value slot of the pair a Hash's iterator binds, taken apart by `k, v = pair`) */
+  if (di == 1 && nt_kind(nt, val) == NK_LocalVariableReadNode) {
+    const char *pn = nt_str(nt, val, "name");
+    Scope *psc = pn ? comp_scope_of(c, val) : NULL;
+    LocalVar *plv = psc ? scope_local(psc, pn) : NULL;
+    if (plv && plv->is_block_param) {
+      int r = iter_pair_param_hash(c, psc, pn);
+      if (r >= 0) {
+        container_elem_literals(c, r, out, depth + 1);
+        return;
+      }
+    }
   }
   ContainerLiterals rows = cl_sub_open(out, 1, 0);
   container_literals(c, val, &rows, depth + 1);
@@ -11346,7 +11360,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
   }
   if (k == NK_CallNode) {
     int r = nt_ref(nt, n, "receiver"), a = nt_ref(nt, n, "arguments"), an = 0;
-    if (a >= 0) nt_arr(nt, a, "arguments", &an);
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (out->builders && container_row_builder(c, n, nm, r, out)) {
       add_container_literal(out, n, nt->count);
       return;
@@ -11385,6 +11399,17 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
       }
     }
     if (!elem_read || nt_ref(nt, n, "block") >= 0) return;
+    /* (`pair[1]` of the pair a Hash's iterator binds is a value of the Hash) */
+    if (r >= 0 && an == 1 && av && sp_streq(nm, "[]") && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+        nt_kind(nt, av[0]) == NK_IntegerNode && nt_int(nt, av[0], "value", -1) == 1) {
+      const char *pn = nt_str(nt, r, "name");
+      Scope *psc = pn ? comp_scope_of(c, r) : NULL;
+      int hr = psc ? iter_pair_param_hash(c, psc, pn) : -1;
+      if (hr >= 0) {
+        container_elem_literals(c, hr, out, depth);
+        return;
+      }
+    }
     if (r >= 0) container_elem_literals(c, r, out, depth);
     else if (out->or_writes) {
       ContainerLiterals outer = cl_sub_open(out, 1, 0);
@@ -13715,6 +13740,11 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out) {
     const int *av = nt_call_args(nt, call, &an);
     if (an >= 1) { r = av[0]; cn = ibuf; }
   }
+  /* (a Hash's reverse_each iterates its pairs as `h.to_a.reverse_each`) */
+  if (cn && r >= 0 && sp_streq(cn, "reverse_each") && nt_kind(nt, r) == NK_CallNode &&
+      sp_streq(nt_str(nt, r, "name"), "to_a") && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 &&
+      nt_ref(nt, r, "receiver") >= 0 && ty_is_hash(infer_type(c, nt_ref(nt, r, "receiver"))))
+    r = nt_ref(nt, r, "receiver");
   *recv_out = r;
   if (!cn) return 0;
   if (bi == 0 && is_tap_name(cn)) return 2;
@@ -13730,7 +13760,7 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out) {
     static const char *const pair_iters[] = {
       "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject",
       "find", "detect", "sort_by", "min_by", "max_by", "group_by", "partition", "find_all",
-      "any?", "all?", "none?", "count", "sum", NULL
+      "any?", "all?", "none?", "count", "sum", "reverse_each", NULL
     };
     TyKind rt = r >= 0 ? infer_type(c, r) : TY_POLY;
     if (!ty_is_hash(rt) && rt != TY_POLY) return 0;
@@ -13747,6 +13777,17 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out) {
   for (int i = 0; iters[i]; i++)
     if (sp_streq(cn, iters[i])) return 1;
   return 0;
+}
+/* The Hash whose pair a block parameter nm binds (its iterator's first, as each_with_object's, whose
+   `k, v = pair` take apart), or -1 */
+static int iter_pair_param_hash(Compiler *c, Scope *sc, const char *nm) {
+  int si = (int)(sc - c->scopes);
+  for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || bp_ix.idx[e] != 0 || !sp_streq(bp_ix.name[e], nm)) continue;
+    int r = -1;
+    if (iter_param_hash_mode(c, bp_ix.call[e], 0, &r) == 1 && r >= 0 && ty_is_hash(infer_type(c, r))) return r;
+  }
+  return -1;
 }
 static void container_block_param_iter_literals(Compiler *c, Scope *sc, const char *nm, ContainerLiterals *out, int depth) {
   if (depth > 6) return;
@@ -13884,6 +13925,20 @@ static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKin
       else container_reopen_self_literals(c, comp_scope_of(c, pairs[2 * i]), &lits, 0);
     }
     ch |= widen_hash_elems_of_lits(c, &lits, NULL, hk, hv, depth);
+    /* (an Array of pairs `|k, v|` takes apart binds v to the pair's second) */
+    if (pairs[2 * i + 1] == 1)
+      for (int q = 0; q < lits.count; q++) {
+        if (nt_kind(nt, lits.items[q]) != NK_ArrayNode) continue;
+        int en = 0;
+        const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
+        for (int e = 0; e < en; e++) {
+          if (nt_kind(nt, ev[e]) != NK_ArrayNode) continue;
+          int pn = 0;
+          const int *pv = nt_arr(nt, ev[e], "elements", &pn);
+          if (pn >= 2 && nt_kind(nt, pv[0]) != NK_SplatNode && nt_kind(nt, pv[1]) != NK_SplatNode)
+            ch |= widen_boxed_store_hash_sources(c, pv[1], hk, hv, depth + 1);
+        }
+      }
     free_container_literals(&lits);
   }
   free(pairs);

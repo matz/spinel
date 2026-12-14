@@ -14419,7 +14419,9 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   int dt = ec >= 0 ? ec : (df ? 0 : comp_defined_guard_true(c, dpred));
   if (df || dt) {
     int take_then = is_unless ? df : dt;
-    return take_then ? (then_b >= 0 ? infer_type(c, then_b) : TY_NIL) : (else_b >= 0 ? infer_type(c, else_b) : TY_NIL);
+    /* (the live arm alone is the value: an empty `[]` / `{}` there is the
+       container, as a lone arm beside a diverging one is) */
+    return take_then ? (then_b >= 0 ? an_lone_arm_ty(c, then_b) : TY_NIL) : (else_b >= 0 ? an_lone_arm_ty(c, else_b) : TY_NIL);
   }
   int tdiv = branch_diverges(c, then_b);
   int ediv = branch_diverges(c, else_b);

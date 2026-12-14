@@ -5821,13 +5821,13 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
          narrower than the arm the analysis has already gone wrong, so the C
          type error that raises is the honest answer, not a silent value. */
       int fbox = fres == TY_POLY && repr_of(c, lb[ln - 1]).kind != RK_BOXED;
-      /* ...and an empty `[]`, which has no element kind of its own, takes
-         the result's array kind as the unfolded pair gives it: emitted raw
+      /* ...and an empty `[]` (or `{}`), which has no element kind of its own, takes
+         the result's array (or hash) kind as the unfolded pair gives it: emitted raw
          it was the default Integer array, stored into a poly array slot (or
          the Float or String array the analysis gives it beside such an arm) */
       int fempty = 0;
-      if (ty_is_array(fres) && node_is_empty_container(c, lb[ln - 1]))
-        fempty = an_empty_container_kind(c, lb[ln - 1]) == 1;
+      if ((ty_is_array(fres) || ty_is_hash(fres)) && node_is_empty_container(c, lb[ln - 1]))
+        fempty = an_empty_container_kind(c, lb[ln - 1]) == (ty_is_array(fres) ? 1 : 2);
       /* ...and an Integer / Float slot that holds its nil (an sp_oint, as the
          analysis gives `x.is_a?(Integer) ? x : raise` while the dead arm is
          still counted) takes the arm in its oint form, as the unfolded pair

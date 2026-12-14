@@ -256,7 +256,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b);
    program's code */
 int dedit_on(Compiler *c);
 void emit_dedit_entry(Compiler *c, const Scope *s, const char *self, int spliced, Buf *b);
-int emit_dedit_observer(Compiler *c, int id, Buf *b);
+int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *));
 /* ...a call from outside a visibility edit may close, which checks the log ahead of the call (0 where call id is
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int dedit_site_pending(Compiler *c, int id);

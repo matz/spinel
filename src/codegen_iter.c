@@ -2700,14 +2700,14 @@ static int block_site_tail_untyped(Compiler *c) {
    statement expression whose value is the block's, read into a slot of
    type want_ty. */
 void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
-                         TyKind want_ty, int want_h) {
+                         TyKind want_ty, int want_h, int want_oint) {
   /* want_ty: the consumer's slot type for the block's value (the YieldNode's
      unified type). A poly slot must receive sp_RbVal even when THIS block's
      tail is concrete (a yield-result union of an rbs-seeded Hash and a class
      instance reached the boxed slot without a box, #3278). */
   int want_poly = as_expr && want_ty == TY_POLY;
   /* the yield's value is wanted as an oint (an Integer / Float that can be nil) */
-  int ywo = g_oint.yield_want && as_expr && oint_kind(want_ty); g_oint.yield_want = 0;
+  int ywo = want_oint && as_expr && oint_kind(want_ty);
   const NodeTable *nt = c->nt;
   int blk = g_block_id;
   int bbody = nt_ref(nt, blk, "body");
@@ -3341,7 +3341,7 @@ void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr,
 
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
                        TyKind want_ty) {
-  emit_block_invoke_h(c, site, b, indent, as_expr, want_ty, 0);
+  emit_block_invoke_h(c, site, b, indent, as_expr, want_ty, 0, 0);
 }
 
 /* Inline a yielding method call in expression position: ({ ...; value; }).
@@ -4289,7 +4289,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
     if (ty_is_nil_void_or_unknown(rett)) rett = TY_POLY;
     tres = ++g_tmp;
     /* a number the block can answer nil for (a `next`, a nil tail): the
-       slot is its oint, the substrate stores that form (g_oint.bv_dest_oint) */
+       slot is its oint, the substrate stores that form (BvDest.oint) */
     tres_o = oint_kind(rett) && repr_opt_producer(c, id);
     emit_indent(g_pre, g_indent);
     if (tres_o) buf_puts(g_pre, oint_ctype(rett)); else emit_ctype_h(c, rett, rett_h, g_pre);
@@ -4360,11 +4360,13 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
        the arms and the tail on the tail's kind (#4747). */
     Repr tailr = repr_of(c, bb[bn - 1]);
     TyKind tailt = tailr.as_ty;
-    g_oint.bv_dest_ty = hres ? TY_STRING
-                 : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN;
-    g_oint.bv_dest_handle = hres;
-    if (tres_o) g_oint.bv_dest_oint = 1;
-    emit_block_value_into(c, block, destbuf, rett == TY_POLY, din);
+    BvDest bv = {
+      .ty = hres ? TY_STRING
+          : (rett == TY_POLY_ARRAY && tailr.elem != TY_POLY && array_to_poly_fn(tailt)) ? rett : TY_UNKNOWN,
+      .handle = hres,
+      .oint = tres_o,
+    };
+    emit_block_value_into(c, block, destbuf, rett == TY_POLY, bv, din);
   }
   else {
     /* tap discards the block's value, but a `next` still leaves the block --
@@ -8357,7 +8359,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         CgPre sv_pre = cg_pre_enter(b, li + 1);
         int sv_es = g_cg.loop.enum_item_empty_tmp;
         g_cg.loop.enum_item_empty_tmp = enum_empty_tmp;
-        emit_block_value_into(c, block, dst, 1, li + 1);
+        emit_block_value_into(c, block, dst, 1, BV_DEST_DEFAULT, li + 1);
         g_cg.loop.enum_item_empty_tmp = sv_es;
         cg_pre_leave(sv_pre);
       }

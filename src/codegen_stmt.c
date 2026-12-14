@@ -13119,7 +13119,7 @@ static void emit_string_return_value(Compiler *c, int node, Buf *b) {
   int inline_yield = nt_kind(c->nt, node) == NK_YieldNode && g_block_id >= 0 &&
                      !g_current_scope_is_lowered && !g_yield_proc_ref;
   if (!arg_ran_first(node, 0) && (inline_yield || is_block_call(c, node))) {
-    emit_block_invoke_h(c, node, b, 0, 1, TY_STRING, 1);
+    emit_block_invoke_h(c, node, b, 0, 1, TY_STRING, 1, 0);
   }
   /* A yield uses the current block's returned object. Its node's
      settled type can describe a different call site's block. */

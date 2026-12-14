@@ -5766,7 +5766,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int vtmp = ++g_tmp;
         char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
         emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
-        emit_block_value_into(c, hblk, dst, 1, 1);
+        emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
         emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
         bn = 0;
       }

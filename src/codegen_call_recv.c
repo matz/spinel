@@ -6763,8 +6763,8 @@ static int emit_blk_value_via_next(Compiler *c, int blk, TyKind vt, int want_h, 
      caller takes it (emit_bv_root) */
   if (emit_bv_root_h(c, nt_ref(c->nt, blk, "body"), vt, vt_h, t, b)) buf_puts(b, "\n");
   CgPre sv_pre = cg_pre_enter(b, g_indent);
-  if (vt != TY_POLY) { g_oint.bv_dest_ty = vt; g_oint.bv_dest_handle = vt_h; }
-  emit_block_value_into(c, blk, dest, vt == TY_POLY, 0);
+  BvDest bv = vt != TY_POLY ? (BvDest){ .ty = vt, .handle = vt_h } : BV_DEST_DEFAULT;
+  emit_block_value_into(c, blk, dest, vt == TY_POLY, bv, 0);
   cg_pre_leave(sv_pre);
   buf_printf(b, vt_h && !want_h ? " sp_strbuf_read(%s); })" : " %s; })", dest);
   return 1;

@@ -1425,6 +1425,7 @@ const char *rename_local(const char *nm);
 
 
 void emit_expr(Compiler *c, int id, Buf *b);
+void emit_expr_oint(Compiler *c, int id, Buf *b);
 void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 /* Can evaluating `node` run none of the program's own code (codegen_call.c)?
    It may allocate, but writes no variable and calls no method of the
@@ -2655,8 +2656,17 @@ int lazy_alias_write_suppressible(Compiler *c, int write);  /* lazy-alias write 
 int lazy_alias_src_hoist(Compiler *c, int write);           /* ...the source it evaluates once, or -1 */
 int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
 int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m, int argc, const int *argv, Buf *b);
+/* Target slot shape for emit_block_value_into: ty == TY_UNKNOWN defaults to
+   the block tail's type; handle / oint select the String-handle or
+   sp_oint / sp_ofloat representation when want_poly is 0. */
+typedef struct {
+  TyKind ty;
+  int handle;
+  int oint;
+} BvDest;
+#define BV_DEST_DEFAULT ((BvDest){ .ty = TY_UNKNOWN })
 void emit_block_value_into(Compiler *c, int block, const char *dest,
-                           int want_poly, int indent);
+                           int want_poly, BvDest bv, int indent);
 int emit_block_cond_next(Compiler *c, int block, int indent, Buf *out);
 int iter_step_needs_frame(Compiler *c, int block);
 int emit_iter_step_stmts(Compiler *c, int body, Buf *b, int indent, const char *sep);
@@ -3758,7 +3768,7 @@ int is_block_call(Compiler *c, int id);
 int yield_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
-void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h);
+void emit_block_invoke_h(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty, int want_h, int want_oint);
 void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, TyKind want_ty);
 typedef struct BiRen {
   int cs_nren, bi_nren, cnt, parked, ie_exec;
@@ -4083,7 +4093,6 @@ int ivar_read_slot_is_oint(Compiler *c, int node);
 void emit_int_lit(Buf *b, long long v);
 /* a value emitted only for its effects: a nil read there is no unwrap (codegen_util.c) */
 #define g_value_discarded (g_cg.fn.value_discarded)
-/* the caller declared emit_block_value_into's `dest` as its oint (codegen_fold.c) */
 /* can a `next` (kind VJ_NEXT) or a `break` (VJ_BREAK) that leaves this
    block body hand the slot a nil: a bare one, one of nil, a value that can be
    nil (codegen_call.c) */
@@ -4126,16 +4135,6 @@ static inline void oint_lift_close(Compiler *c, int id, Buf *b) { if (repr_opt_p
 void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b);
 void emit_float_operand_in(Compiler *c, int node, const char *lcls, Buf *b);
 void emit_float_pair_in_order(Compiler *c, const char *r, int r_oint, const char *name, int arg, const char *lcls, int tx, int tn, Buf *b);
-/* set by emit_oint_expr for the one node it is about to emit: emit_expr
-   consumes it (leaves the oint producer bare) before any child is emitted */
-typedef struct {
-  int want;
-  int yield_want;
-  int bv_dest_oint;
-  TyKind bv_dest_ty;
-  int bv_dest_handle;
-} CgOintState;
-extern CgOintState g_oint;
 /* an element read whose oint is unwrapped at once emits the checked plain
    read (codegen_util.c emit_scalar_operand_op, emit_expr's sp_oint_arg) */
 /* a boxed field whose writes may store nil starts with the unset mark

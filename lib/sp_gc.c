@@ -390,7 +390,12 @@ static double sp_gc_stat_now(void);
    stack is full spills half of it onto a shared chunk list, and one whose
    stack is empty takes a chunk from it. The drain is over when the list is
    empty and no marker holds work. */
-#define SP_GC_MK_CHUNK 16
+#define SP_GC_MK_CHUNK 64
+/* Serial prefix before waking parallel mark helpers: a small minor GC finishes
+   in a few microseconds without waking parked workers or taking atomic CAS
+   claims, while a larger heap expands its initial roots into chunks so helpers
+   find work immediately instead of spinning. */
+#define SP_GC_PAR_MARK_PREFIX 64
 typedef struct sp_gc_mk_chunk { struct sp_gc_mk_chunk *next; int n; void *obj[SP_GC_MK_CHUNK]; } sp_gc_mk_chunk;
 static pthread_mutex_t sp_gc_mk_lock = PTHREAD_MUTEX_INITIALIZER;
 static sp_gc_mk_chunk *sp_gc_mk_work = NULL, *sp_gc_mk_free = NULL;
@@ -432,13 +437,19 @@ static void sp_gc_mark_spill(void) {
     sp_gc_mark_bot = 0; sp_gc_mark_top = rem;
   }
 }
-/* Before the helpers are woken: everything the root walk pushed goes out
-   as chunks, so there is work for them the moment they arrive. A stack that
-   only spilled when full (64K entries) never did on a live set of 30K
-   objects, and eight helpers spun while the collector marked alone. */
-void sp_gc_mark_par_begin(void) { int n = sp_gc_mark_top - sp_gc_mark_bot; if (n > 0) sp_gc_mark_spill_n(n); }
 static int sp_gc_mk_markers = 1;   /* seats the scheduler hands out, plus the collector */
 void sp_gc_mark_par_markers(int n) { sp_gc_mk_markers = n; }
+/* Before the helpers are woken: spill excess roots out as chunks while keeping
+   one local share on the collector's stack so the collector starts scanning
+   immediately without taking sp_gc_mk_lock to reclaim its own first chunk. */
+void sp_gc_mark_par_begin(void) {
+  int n = sp_gc_mark_top - sp_gc_mark_bot;
+  if (n <= 1) return;
+  int keep = n / sp_gc_mk_markers;
+  if (keep < 1) keep = 1;
+  if (keep > SP_GC_MK_CHUNK) keep = SP_GC_MK_CHUNK;
+  if (n > keep) sp_gc_mark_spill_n(n - keep);
+}
 static int sp_gc_mark_take(void) {
   if (SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) == 0) return 0;
   pthread_mutex_lock(&sp_gc_mk_lock);
@@ -461,17 +472,23 @@ void sp_gc_mark_par_run(void) {
   SP_ATOMIC_FETCH_ADD(&sp_gc_mk_busy, 1, __ATOMIC_ACQ_REL);
   for (;;) {
     while (sp_gc_mark_top > sp_gc_mark_bot) {
-      /* share while there is little on the list and a lot here: a marker
-         that hoards a deep stack leaves the others spinning */
+      /* share while there is little on the list and a lot here, or when
+         another marker is already idle with no chunks left to take */
       int avail = sp_gc_mark_top - sp_gc_mark_bot;
-      if (avail > 2 * SP_GC_MK_CHUNK && SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED) < sp_gc_mk_markers) {
+      int nwork = SP_ATOMIC_LOAD(&sp_gc_mk_nwork, __ATOMIC_RELAXED);
+      if ((avail > 2 * SP_GC_MK_CHUNK && nwork < sp_gc_mk_markers) ||
+          (avail >= 4 && nwork == 0 && SP_ATOMIC_LOAD(&sp_gc_mk_busy, __ATOMIC_RELAXED) < sp_gc_mk_markers)) {
         int out = avail / 2;
         int cap = sp_gc_mk_markers * SP_GC_MK_CHUNK;
         if (out > cap) out = cap;
         if (out > 0) sp_gc_mark_spill_n(out);
       }
       void *obj = sp_gc_mark_stack[--sp_gc_mark_top];
-      if (sp_gc_mark_top == sp_gc_mark_bot) sp_gc_mark_bot = sp_gc_mark_top = 0;
+      if (sp_gc_mark_top > sp_gc_mark_bot) {
+        SP_PREFETCH((const char *)sp_gc_mark_stack[sp_gc_mark_top - 1] - sizeof(sp_gc_hdr));
+      } else {
+        sp_gc_mark_bot = sp_gc_mark_top = 0;
+      }
       sp_gc_hdr *h = (sp_gc_hdr *)((char *)obj - sizeof(sp_gc_hdr));
       if (h->scan) h->scan(obj);
     }
@@ -504,8 +521,29 @@ void sp_gc_hdr_flags_check(void) {
    scheduler lends it. The verifiers and probes read state the helpers do not
    keep, so they drain serially. */
 static void sp_gc_mark_drain_all(void) {
+  if (sp_gc_mark_top <= sp_gc_mark_bot) {
+    sp_gc_mark_bot = sp_gc_mark_top = 0;
+    return;
+  }
 #ifdef SP_THREADS
   if (sp_gc_par_mark_hook && sp_gc_par_mark_on && !sp_gc_verify && !SP_GC_VERIFY_GEN && !sp_gc_verify_probe_on && !sp_gc_young_probe_on && !sp_gc_age_on) {
+    /* Drain a small serial prefix before paying for condvar wakeups, atomic
+       CAS mark claims, and chunk-lock coordination. Tiny minor GCs finish
+       here; large heaps expand roots into chunks before waking helpers. */
+    for (int budget = SP_GC_PAR_MARK_PREFIX; budget > 0 && sp_gc_mark_top > sp_gc_mark_bot; budget--) {
+      void *obj = sp_gc_mark_stack[--sp_gc_mark_top];
+      if (sp_gc_mark_top > sp_gc_mark_bot) {
+        SP_PREFETCH((const char *)sp_gc_mark_stack[sp_gc_mark_top - 1] - sizeof(sp_gc_hdr));
+      } else {
+        sp_gc_mark_bot = sp_gc_mark_top = 0;
+      }
+      sp_gc_hdr *h = (sp_gc_hdr *)((char *)obj - sizeof(sp_gc_hdr));
+      if (h->scan) h->scan(obj);
+    }
+    if (sp_gc_mark_top <= sp_gc_mark_bot) {
+      sp_gc_mark_bot = sp_gc_mark_top = 0;
+      return;
+    }
     sp_gc_par_mark = 1; sp_gc_mk_is_collector = 1;
     sp_gc_par_mark_hook();   /* lends helpers, runs sp_gc_mark_par_run itself, joins them */
     sp_gc_mkl_fold();        /* the collector's share, while par_mark still says which it is */
@@ -637,7 +675,8 @@ static void sp_gc_mkl_fold(void){
 
 void sp_gc_mark_drain(void){
   while(sp_gc_mark_top>sp_gc_mark_bot){void*obj=sp_gc_mark_stack[--sp_gc_mark_top];
-    if(sp_gc_mark_top==sp_gc_mark_bot)sp_gc_mark_bot=sp_gc_mark_top=0;
+    if(sp_gc_mark_top>sp_gc_mark_bot)SP_PREFETCH((const char*)sp_gc_mark_stack[sp_gc_mark_top-1]-sizeof(sp_gc_hdr));
+    else sp_gc_mark_bot=sp_gc_mark_top=0;
     sp_gc_hdr*h=(sp_gc_hdr*)((char*)obj-sizeof(sp_gc_hdr));
     /* Name the object being scanned, not the root group it came from: a bad
        reference found here is a field of THIS object, and the group label on
@@ -680,6 +719,21 @@ else{void*obj=*e;if(obj)sp_gc_mark(obj);}}
   if(sp_gc_mark_cext_hook)sp_gc_mark_cext_hook();
 #endif
   SP_GC_MK_PH(sp_gc_ph_mk_globals);
+  if(sp_gc_minor){
+    /* Walk remembered + pinned old holders before the single drain so a minor
+       cycle does not wake and join parallel mark helpers twice. */
+    for(int ri=0;ri<sp_gc_nremembered;ri++){
+      sp_gc_hdr *rh=(sp_gc_hdr*)sp_gc_remembered[ri]-1;
+      if(vd){sp_gc_dbg_phase="remembered";sp_gc_dbg_ctx=sp_gc_remembered[ri];}
+      if(rh->scan) rh->scan(sp_gc_remembered[ri]);
+    }
+    for(int pi=0;pi<sp_gc_npinned;pi++){
+      sp_gc_hdr *ph=(sp_gc_hdr*)sp_gc_pinned[pi]-1;
+      if(vd){sp_gc_dbg_phase="pinned";sp_gc_dbg_ctx=sp_gc_pinned[pi];}
+      if(ph->scan) ph->scan(sp_gc_pinned[pi]);
+    }
+    if(vd){sp_gc_dbg_phase="minor-drain";sp_gc_dbg_ctx=NULL;}
+  }
   sp_gc_mark_drain_all();
   sp_gc_mkl_fold();
   SP_GC_MK_PH(sp_gc_ph_mk_scan);
@@ -1644,32 +1698,6 @@ void sp_gc_collect(void){
      single thread's) goes here, before anything is freed. */
   sp_str_lcache_clear();
   sp_gc_mark_all();
-  if(sp_gc_minor){
-    /* the remembered set is the rest of the root set for a minor: each entry is
-       an old object holding a reference the walk above did not follow. The
-       minor stays in force through this walk and the drain: every survivor of
-       a minor is promoted by its sweep, so an old object never holds a young
-       one except through a recorded store, and walking INTO old objects here
-       only re-marks what the cycle cannot free. Clearing the flag first made
-       the drain do exactly that: 27% (gcbench) to 48% (threaded render) of a
-       minor's marked objects were old, and its time followed the count. */
-    for(int ri=0;ri<sp_gc_nremembered;ri++){
-      sp_gc_hdr *rh=(sp_gc_hdr*)sp_gc_remembered[ri]-1;
-      if(sp_gc_verify){sp_gc_dbg_phase="remembered";sp_gc_dbg_ctx=sp_gc_remembered[ri];}
-      if(rh->scan) rh->scan(sp_gc_remembered[ri]);
-    }
-    /* and the sticky half: holders whose stores the barrier never sees, so
-       there is no cycle in which they are "already recorded" */
-    for(int pi=0;pi<sp_gc_npinned;pi++){
-      sp_gc_hdr *ph=(sp_gc_hdr*)sp_gc_pinned[pi]-1;
-      if(sp_gc_verify){sp_gc_dbg_phase="pinned";sp_gc_dbg_ctx=sp_gc_pinned[pi];}
-      if(ph->scan) ph->scan(sp_gc_pinned[pi]);
-    }
-    if(sp_gc_verify){sp_gc_dbg_phase="minor-drain";sp_gc_dbg_ctx=NULL;}
-    sp_gc_mark_drain_all();
-    sp_gc_mkl_fold();
-    if(sp_gc_verify){sp_gc_dbg_phase="?";sp_gc_dbg_ctx=NULL;}
-  }
   /* the ivar tables of the builtin values the cycle keeps (sp_ivt_mark) */
   if (sp_ivt_n) sp_ivt_mark(full, sp_ivt_drain);
   sp_gc_minor = 0;

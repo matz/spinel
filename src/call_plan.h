@@ -1329,6 +1329,27 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt);
    facts bound, not every class's method of the name; and for a send on one,
    the top-level method it falls back to (send_fallback). */
 int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
+/* May call node `call` run user method mi, a method of its name, so that
+   mi's return may be the call's value? 0 only where the receiver's class
+   facts (cls_fact_node) prove it cannot -- for a receiverless call, the
+   selves the tree lists for it (cplan_bare_selves) -- every class the
+   receiver or self may be, or every class value, is unrelated to mi's
+   class (neither above nor below it) or on the other side (an instance
+   for a class method, a class value for an instance method), and no arm
+   of the call's boxed dispatch names mi (cplan_emitted_targets). 1 for
+   anything the facts do not bound: a top-level def, a module's method, a
+   reopened builtin's, a receiver whose facts are not bounded, a self the
+   tree cannot list. A deny-only
+   bound, for a reader that takes the methods of the call's name and
+   drops those it proves unreached (an_unread_returns); not a list of the
+   call's targets, which cplan_targets gives as inference bound the call
+   and which may miss a method a dispatch path runs. The deny also needs
+   cls_fact_excludes (cls_fact_excludes_class_value for a class method) to
+   rule out mi's class and each class above or below it. Elsewhere the
+   facts only order a dispatch's arms (a class outside them keeps a cold
+   arm); a deny here rests on that widening to related classes and on the
+   arms the dispatch emits. */
+int cplan_value_may_reach(Compiler *c, int call, int mi);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose
@@ -1361,11 +1382,6 @@ int cplan_target_reachable(Compiler *c, int call, int mi);
    one its dispatch arms: does a class the receiver's class fact keeps reach
    it (comp_poly_candidates_at)? */
 int cplan_target_armed(Compiler *c, int call, int mi);
-/* Does call `call` reach a user method: one of the methods cplan_targets
-   lists that it can reach (cplan_target_reachable, cplan_target_armed), or,
-   for a receiverless call in a module's method an include copied away, one
-   its includers answer to the name? Not asked to list them. */
-int cplan_has_targets(Compiler *c, int call);
 /* What a builtin class's `new` call id (Array.new, Hash.new, Fiber.new) reduces
    to where a program initialize stands ahead of the builtin's own, a prepend's or
    the reopening's (CRuby's chain order, ct_behind_builtin_init): BNF_OWN the

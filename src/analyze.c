@@ -20762,28 +20762,93 @@ static int ur_read_implied(Compiler *c, ANameHash *read) {
   }
   return 0;
 }
-/* (def node, name): a call or super of that name is the def's answer */
-typedef struct { int def; const char *nm; } UrTail;
+/* (def node, node, name): a call or super, node, of that name is the def's
+   answer */
+typedef struct { int def, id; const char *nm; } UrTail;
 static int ur_tail_cmp(const void *a, const void *b) {
   int x = ((const UrTail *)a)->def, y = ((const UrTail *)b)->def;
   return x < y ? -1 : x > y;
+}
+/* an_unread_returns' reads: the names read, the methods read, and those
+   whose own reads (the calls they answer with) are still to follow */
+typedef struct {
+  Compiler *c;
+  ANameHash names;
+  const OaNamed *named; int nnamed;   /* each name a method answers to, sorted */
+  const UrTail *tl; int ntl;          /* the tails, sorted by def */
+  char *m_read;
+  int *todo; int ntodo, ctodo;
+} UrReads;
+static void ur_read_method(UrReads *r, int s) {
+  if (r->m_read[s]) return;
+  r->m_read[s] = 1;
+  SP_VEC_ENSURE(r->todo, r->ctodo, r->ntodo + 1, 64);
+  r->todo[r->ntodo++] = s;
+}
+/* every method of the name nm, whatever its class: a read the call plan
+   cannot bind */
+static void ur_read_name(UrReads *r, const char *nm) {
+  if (!nm || anh_has(&r->names, nm)) return;
+  anh_add(&r->names, nm);
+  int lo = 0, hi = r->nnamed;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
+  for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) ur_read_method(r, r->named[j].s);
+}
+/* The methods whose value the call or super `id` is: every method of its
+   name (nm) but, for a call, those its receiver's class facts prove it
+   cannot run (cplan_value_may_reach), so `outputs = Decision.emit(...)`
+   reads Decision.emit and not Columns#emit */
+static void ur_read_call(UrReads *r, int id, const char *nm) {
+  if (!nm || anh_has(&r->names, nm)) return;
+  if (nt_kind(r->c->nt, id) != NK_CallNode) { ur_read_name(r, nm); return; }
+  int lo = 0, hi = r->nnamed;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
+  for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) {
+    int s = r->named[j].s;
+    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s)) ur_read_method(r, s);
+  }
+}
+/* A read method s: the methods its C stands for, the ones sharing its def
+   (an alias's, a copy's) or its names in its class (a version's dispatcher,
+   the versions it enters), the one a hidden copy stands for, by name, and
+   the calls s answers with. */
+static void ur_follow(UrReads *r, int s) {
+  Compiler *c = r->c;
+  const NodeTable *nt = c->nt;
+  const Scope *sc = &c->scopes[s];
+  const char *nms[2] = { sc->name, nt_str(nt, sc->def_node, "name") };
+  for (int k = 0; k < 2; k++) {
+    if (!nms[k] || (k == 1 && nms[0] && sp_streq(nms[0], nms[1]))) continue;
+    int lo = 0, hi = r->nnamed;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nms[k]) < 0) lo = mid + 1; else hi = mid; }
+    for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nms[k]); j++) {
+      const Scope *o = &c->scopes[r->named[j].s];
+      if (o->def_node == sc->def_node || (o->class_id == sc->class_id && o->is_cmethod == sc->is_cmethod))
+        ur_read_method(r, r->named[j].s);
+    }
+  }
+  ur_read_name(r, sc->shadow_user);
+  int lo = 0, hi = r->ntl;
+  while (lo < hi) { int m = (lo + hi) / 2; if (r->tl[m].def < sc->def_node) lo = m + 1; else hi = m; }
+  for (int j = lo; j < r->ntl && r->tl[j].def == sc->def_node; j++) ur_read_call(r, r->tl[j].id, r->tl[j].nm);
 }
 /* Marks each method whose value nothing reads (Scope.ret_unread), so that it
    is a void C function (repr_method_ret_ty) and a body that ends in a
    conditional, an early `return` or a block call needs no trailing `nil`
    or `0` to keep its return from boxing. On the settled types, after every
-   pass that makes calls. A method is read by name, as oa_walk_disc reads
-   it, whatever the receiver: by a call or a `super` whose value is not
+   pass that makes calls. A method is read by a call whose value is not
    thrown away where the C throws it away too (ur_value_goes: a statement,
-   not a block's answer), unless that value is only the answer of
-   another method, which is read in its turn; by the getter of `x.m ||= v`;
-   by a Symbol a by-name site may run (an_name_run_spelled); or by the
-   runtime, which enters some methods with no call node (an extension's
-   entry, a protocol name such as to_s or each, an operator, a setter, a
-   callback of a builtin, ur_read_implied). A program that names methods by
-   computed names or loads a C extension reads every method. A
-   method this cannot make void (ur_voidable) keeps its value, so it counts
-   as read, and so does every method of a name it answers to. */
+   not a block's answer): every method of its name, as oa_walk_disc reads
+   it, but those its receiver's class facts prove it cannot run
+   (cplan_value_may_reach). A call that is only the answer of another
+   method is read when that method is. A method is read by name, whatever
+   the receiver, by a `super`; by the getter of `x.m ||= v`; by a Symbol a
+   by-name site may run (an_name_run_spelled); or by the runtime, which
+   enters some methods with no call node (an extension's entry, a protocol
+   name such as to_s or each, an operator, a setter, a callback of a
+   builtin, ur_read_implied). A program that names methods by computed
+   names or loads a C extension reads every method. A method this cannot
+   make void (ur_voidable) keeps its value, so it counts as read. */
 static void an_unread_returns(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (ur_read_implied reads the implied calls of the reach compute_reachable
@@ -20791,18 +20856,21 @@ static void an_unread_returns(Compiler *c) {
   if (c->names_by_value || elab_runs_unseen(c) || c->n_cext_extensions || !c->ic) return;
   const int *par = comp_parent_map(c);
   if (!par || c->nscopes <= 1) return;
-  ANameHash read; memset(&read, 0, sizeof read);
-  UrTail *tl = NULL; int ntl = 0, ctl = 0, all = ur_read_implied(c, &read);
-  #define UR_READ_NAME(nm) do { const char *_n = (nm); if (_n && !anh_has(&read, _n)) anh_add(&read, _n); } while (0)
+  UrReads r; memset(&r, 0, sizeof r);
+  r.c = c;
+  ANameHash implied; memset(&implied, 0, sizeof implied);
+  int all = ur_read_implied(c, &implied);
+  UrTail *tl = NULL; int ntl = 0, ctl = 0;
+  int *rc = NULL; int nrc = 0, crc = 0;   /* the calls whose value is kept */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     /* (a `&.` call's C is its nil-or-value wherever it stands) */
     int to = nt_safe_nav(nt, id) ? UR_READ : ur_value_goes(c, par, id);
     if (to == UR_DROP) continue;
-    if (to == UR_READ) { UR_READ_NAME(nm); continue; }
+    if (to == UR_READ) { SP_VEC_ENSURE(rc, crc, nrc + 1, 64); rc[nrc++] = id; continue; }
     SP_VEC_ENSURE(tl, ctl, ntl + 1, 64);
-    tl[ntl++] = (UrTail){ to, nm };
+    tl[ntl++] = (UrTail){ to, id, nm };
   }
   { const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
     for (int ki = 0; ki < 2 && !all; ki++)
@@ -20812,13 +20880,11 @@ static void an_unread_returns(Compiler *c) {
         if (!nm) { all = 1; break; }
         int to = ur_value_goes(c, par, id);
         if (to == UR_DROP) continue;
-        if (to == UR_READ) { UR_READ_NAME(nm); continue; }
+        if (to == UR_READ) { SP_VEC_ENSURE(rc, crc, nrc + 1, 64); rc[nrc++] = id; continue; }
         SP_VEC_ENSURE(tl, ctl, ntl + 1, 64);
-        tl[ntl++] = (UrTail){ to, nm };
+        tl[ntl++] = (UrTail){ to, id, nm };
       } }
-  { const NodeKind cwk[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
-    for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) UR_READ_NAME(nt_str(nt, id, "name")); }
-  if (all) { anh_free(&read); free(tl); return; }
+  if (all) { anh_free(&implied); free(tl); free(rc); return; }
   if (ntl > 1) qsort(tl, (size_t)ntl, sizeof *tl, ur_tail_cmp);
   /* each name a method answers to: its own, its def's, the one a hidden copy stands for */
   int ns = c->nscopes;
@@ -20833,13 +20899,15 @@ static void an_unread_returns(Compiler *c) {
     if (sc->shadow_user && !sp_streq(sc->shadow_user, sc->name)) named[nnamed++] = (OaNamed){ sc->shadow_user, s };
   }
   qsort(named, (size_t)nnamed, sizeof *named, oa_named_cmp);
-  char *m_read = (char *)sp_xcalloc((size_t)ns, 1);
-  /* read: every name s answers to is read, and the calls its answer is */
-  #define UR_READ_METHOD(s) do { int _s = (s); if (!m_read[_s]) { m_read[_s] = 1; const Scope *_sc = &c->scopes[_s]; \
-      UR_READ_NAME(_sc->name); UR_READ_NAME(nt_str(nt, _sc->def_node, "name")); UR_READ_NAME(_sc->shadow_user); \
-      int _lo = 0, _hi = ntl; \
-      while (_lo < _hi) { int _m = (_lo + _hi) / 2; if (tl[_m].def < _sc->def_node) _lo = _m + 1; else _hi = _m; } \
-      for (int _j = _lo; _j < ntl && tl[_j].def == _sc->def_node; _j++) UR_READ_NAME(tl[_j].nm); } } while (0)
+  r.named = named; r.nnamed = nnamed; r.tl = tl; r.ntl = ntl;
+  r.m_read = (char *)sp_xcalloc((size_t)ns, 1);
+  /* the names the runtime reads: every method of each */
+  for (int i = 0; i < implied.n; i++) ur_read_name(&r, implied.key[i]);
+  anh_free(&implied);
+  { const NodeKind cwk[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
+    for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) ur_read_name(&r, nt_str(nt, id, "name")); }
+  for (int i = 0; i < nrc; i++)
+    ur_read_call(&r, rc[i], nt_kind(nt, rc[i]) == NK_CallNode ? nt_str(nt, rc[i], "name") : ur_super_name(c, par, rc[i]));
   for (int s = 1; s < ns; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || sc->def_node < 0) continue;
@@ -20849,19 +20917,13 @@ static void an_unread_returns(Compiler *c) {
     if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
         (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
         (!quiet_init && (!ur_voidable(c, sc) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
-      UR_READ_METHOD(s);
+      ur_read_method(&r, s);
   }
-  for (int i = 0; i < read.n; i++) {
-    int lo = 0, hi = nnamed;
-    while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(named[mid].nm, read.key[i]) < 0) lo = mid + 1; else hi = mid; }
-    for (int j = lo; j < nnamed && sp_streq(named[j].nm, read.key[i]); j++) UR_READ_METHOD(named[j].s);
-  }
-  #undef UR_READ_METHOD
-  #undef UR_READ_NAME
+  while (r.ntodo > 0) ur_follow(&r, r.todo[--r.ntodo]);
   for (int s = 1; s < ns; s++)
-    if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !m_read[s]) c->scopes[s].ret_unread = 1;
-  anh_free(&read);
-  free(named); free(m_read); free(tl);
+    if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !r.m_read[s]) c->scopes[s].ret_unread = 1;
+  anh_free(&r.names);
+  free(named); free(r.m_read); free(r.todo); free(tl); free(rc);
 }
 
 /* A table an `Array[Array[Integer]]` / `Array[Array[Float]]` seed decided
@@ -54402,11 +54464,14 @@ void analyze_program(Compiler *c) {
        program here re-derived locals the late passes had settled, and a
        String-and-Integer Hash local of another method came back as an
        Integer-valued one, #10937) */
-    if (widened)
+    if (widened) {
       for (int id = 0; id < c->nt->count; id++) {
         int s = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
         if (s >= 0 && s < c->nscopes && wid[s]) infer_type(c, id);
       }
+      /* (the call-target answers read those parameters' old types) */
+      cplan_targets_drop();
+    }
     free(wid);
   }
   if (g_dump_implicit) { ic_dump(c, stdout); exit(0); }   /* the methods CRuby calls that the program does not name, and the defs kept */

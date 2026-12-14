@@ -15583,29 +15583,6 @@ static int cplan_copied_self_targets(Compiler *c, int call, int *out, int cap) {
   }
   return n;
 }
-/* See call_plan.h. */
-int cplan_has_targets(Compiler *c, int call) {
-  const CallPlan p = cplan_user_fresh(c, call);
-  if (p.dispatch == CP_REFUSE) return 0;
-  /* (a module's self call that names no method of the module reaches the
-     includers' methods its copies call, cplan_copied_self_targets: a `puts`
-     they define is no Kernel#puts) */
-  if (p.mi < 0) {
-    int tg[CPT_MAX];
-    return cplan_copied_self_targets(c, call, tg, CPT_MAX) != 0;
-  }
-  /* (a boxed receiver's plan lists only the methods its arms reach:
-     cplan_target_reachable, cplan_target_armed; none may be left) */
-  if (p.via != UC_POLY) return 1;
-  int tg[CPT_MAX], n = cplan_targets(c, call, tg, CPT_MAX);
-  if (n == CPT_UNKNOWN) return 1;
-  if (n == 0) return cplan_copied_self_targets(c, call, tg, CPT_MAX) != 0;
-  for (int i = 0; i < n; i++)
-    if (cplan_target_reachable(c, call, tg[i]) && cplan_target_armed_plan(c, &p, call, tg[i])) return 1;
-  return 0;
-}
-
-
 /* A super, bare or not, in a program `new` that reaches the builtin
    Class#new (no program `new` above the method): the initialize methods it
    runs, those of the method's class and its subclasses, which self is one
@@ -15712,7 +15689,10 @@ int cplan_name_bound_names(const char *name, const char *names[2]) {
    on a boxed receiver also names its send_fallback, the top-level method
    it runs for a receiver whose class does not define the name
    (emit_send_blind), which neither list holds. */
-int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) {
+/* cplan_emitted_targets' answer, where a call on a boxed receiver does not
+   name its arms from the call's entries (entries set: the methods its
+   arguments bind to) or from its targets (the methods it returns from). */
+static int ct_emitted(Compiler *c, int id, int entries, int *out, int cap) {
   const CallPlan p = cplan_user_fresh(c, id);
   int fb = p.send_fallback, n = 0;
   if (fb >= 0) {
@@ -15720,7 +15700,7 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) {
     out[n++] = fb;
   }
   if (p.via != UC_POLY || p.mi < 0 || p.dispatch == CP_REFUSE) {
-    int m = cplan_entries(c, id, out + n, cap - n);
+    int m = entries ? cplan_entries(c, id, out + n, cap - n) : cplan_targets(c, id, out + n, cap - n);
     if (m == CPT_UNKNOWN) return m;
     for (int i = n; i < n + m; i++)
       if (out[i] == fb) { out[i] = out[n + m - 1]; m--; break; }
@@ -15735,6 +15715,66 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) {
     out[n++] = mi;
   }
   return n;
+}
+int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) { return ct_emitted(c, id, 1, out, cap); }
+
+/* Is mi an arm call's boxed dispatch has, for a class past the facts
+   (cplan_value_may_reach)? 1 where the arms cannot be listed. */
+static int ct_value_armed(Compiler *c, int call, int mi) {
+  int tg[CPT_MAX], n = ct_emitted(c, call, 0, tg, CPT_MAX);
+  if (n == CPT_UNKNOWN) return 1;
+  for (int i = 0; i < n; i++)
+    if (tg[i] == mi) return 1;
+  return 0;
+}
+/* (does a self or a value of class ci, an instance or the class itself
+   (cv), reach mi of class k on side cm: of a class above or below its
+   own, a singleton's or a subclass's?) */
+static int ct_value_side_reaches(Compiler *c, int cv, int ci, int cm, int k) {
+  return cv == cm && (ci == k || is_descendant(c, ci, k) || is_descendant(c, k, ci));
+}
+/* See call_plan.h. */
+int cplan_value_may_reach(Compiler *c, int call, int mi) {
+  if (mi <= 0 || mi >= c->nscopes || call < 0 || nt_kind(c->nt, call) != NK_CallNode) return 1;
+  int r = nt_ref(c->nt, call, "receiver"), k = c->scopes[mi].class_id, ncls = c->cls_fact_ncls;
+  /* (a top-level def, a module's method, which an include or an extend
+     puts on any class, a reopened builtin's, which a builtin value or one
+     the facts do not track (nil) reaches, a class no set names) */
+  if (k < 0 || k >= ncls || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) ||
+      class_is_builtin_or_standin(c, k))
+    return 1;
+  int cm = c->scopes[mi].is_cmethod != 0;
+  if (r < 0) {
+    /* (a receiverless call runs on the selves the tree lists for it,
+       cplan_bare_selves: a class method's class and those below it, an
+       instance method's instances; none listed, a block's whose self the
+       record cannot place, main's, and a class the facts do not bound keep
+       mi) */
+    int sv[CPT_MAX], n = cls_fact_bounded(c, k) ? cplan_bare_selves(c, call, sv, CPT_MAX) : -1;
+    if (n <= 0) return 1;
+    for (int i = 0; i < n; i++) {
+      int cls = bare_self_class_side(sv[i]), cv = cls >= 0, ci = cv ? cls : sv[i];
+      if (ci < 0 || ci >= c->nclasses || ct_value_side_reaches(c, cv, ci, cm, k)) return 1;
+    }
+    return ct_value_armed(c, call, mi);
+  }
+  const ClsSet *cs = cls_fact_node(c, r);
+  /* (a builtin part of the facts, a builtin value or Class object, reaches
+     only builtins' methods and a reopened builtin's, taken above) */
+  if (!cs || cs->all) return 1;
+  for (int m = cls_set_next(cs, -1); m >= 0; m = cls_set_next(cs, m)) {
+    int cv = m >= ncls, ci = cv ? m - ncls : m;
+    if (ci >= c->nclasses || ct_value_side_reaches(c, cv, ci, cm, k)) return 1;
+  }
+  /* (and only where the facts' own test rules out mi's class and each class
+     above or below it, on the call's side: a class the facts do not bound,
+     a receiver no value reaches (#9514), a Class object a builtin may hand
+     back (#10303) are kept there) */
+  for (int j = 0; j < c->nclasses; j++)
+    if ((j == k || is_descendant(c, j, k) || is_descendant(c, k, j)) &&
+        !(cm ? cls_fact_excludes_class_value(c, r, j) : cls_fact_excludes(c, r, j)))
+      return 1;
+  return ct_value_armed(c, call, mi);
 }
 
 /* A boxed receiver whose own targets include a class method. The receiver

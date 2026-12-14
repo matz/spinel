@@ -1080,6 +1080,7 @@ int desugar_super_method_missing(Compiler *c);
 int desugar_missing_cmethod_calls(Compiler *c);
 int desugar_missing_method_calls(Compiler *c);
 int desugar_missing_cvalue_calls(Compiler *c);
+int desugar_nilable_object_nil_methods(Compiler *c);
 int desugar_method_missing_why(Compiler *c);
 int desugar_self_kernel_call(Compiler *c);
 int desugar_bare_main_split(Compiler *c);

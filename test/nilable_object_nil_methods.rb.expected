@@ -1,0 +1,134 @@
+plain 0
+true
+true
+true
+[]
+nil
+false
+[]
+{}
+0
+0.0
+(0/1)
+(0+0i)
+(0/1)
+nil
+0
+nil
+true
+true
+false
+true
+false
+nil
+nil
+false
+NilClass
+true
+false
+plain 1
+false
+true
+false
+[:@n]
+1
+true
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+nil
+nil
+false
+false
+NoMethodError
+NoMethodError
+NoMethodError
+#<Plain>
+#<Plain>
+true
+Plain
+false
+true
+loud 0
+""
+"nil"
+nil
+nil
+false
+true
+[]
+{}
+true
+nil
+#<Enumerator: nil:then>
+true
+true
+NilClass
+true
+[]
+nil
+"nil"
+""
+nil
+0
+nil
+true
+true
+true
+true
+nil
+NilClass
+loud 1
+42
+:insp
+:mine
+:mine_too
+true
+false
+1
+:h
+:yes
+:frozen
+:thenned
+:io
+:kind
+:klass
+false
+:ivs
+:ivg
+:sent
+:psent
+:match
+7
+7
+:eq
+:eql
+:equal
+:nilp
+:me
+Symbol
+["", nil, true, {}]
+[42, :mine, :yes, :h]
+["", nil, "", true, []]
+[42, :mine, 42, :yes, 1]
+""
+42
+nil
+7
+[:recv, :arg, :recv, :arg]
+frozen
+nil
+42
+["", nil]
+[7, :mine]
+["", nil]
+[7, :mine]
+""
+nil
+7
+:mine

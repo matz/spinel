@@ -43262,6 +43262,234 @@ static int mm_value_may_be_nil(Compiler *c, int n) {
   };
   return vo_walk_run(c, &cfg, n, c);
 }
+/* A method NilClass has, called on a value typed as one class of the
+   program's that may also be nil (mm_value_may_be_nil): nil's answer is
+   NilClass's own, whatever the class's method of the name answers and
+   whatever type it has, so the call splits on the receiver:
+     (__r = recv; nil == __r ? nil.m(args) : __r.m(args))
+   Left as it was where the emission already puts nil's answer beside the
+   call (a class method of the name with nil's type: emit_nil_answer_call),
+   and where Object's method takes a nil receiver as nil itself. */
+static int nil_split_always(const char *nm) {
+  /* (Object's or no method of the class: the typed emission reads the object) */
+  static const char *const names[] = {
+    "frozen?", "object_id", "__id__", "methods", "public_methods", "instance_variables", "instance_variable_get",
+    "instance_variable_set", "instance_variable_defined?", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c",
+    "rationalize", "=~", "!~", "<=>", "equal?", "eql?", "&", "|", "^", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+static int nil_split_own(const char *nm) {
+  /* (a method of the class's own: it would run for nil) */
+  static const char *const names[] = {
+    "nil?", "to_s", "inspect", "==", "!=", "!", "===", "class", "is_a?", "kind_of?", "instance_of?",
+    "respond_to?", "freeze", "hash", "dup", "clone", "itself", "send", "public_send", "__send__", "tap", "then",
+    "yield_self", "display", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+/* does the emission serve nil's answer for the class's own method of the
+   name, by the call's type (cplan_nil_answer_served)? */
+static int nil_split_served(Compiler *c, int id, const char *nm, int argc, const int *argv) {
+  const NodeTable *nt = c->nt;
+  TyKind t = infer_type(c, id);
+  if ((is_to_s_name(nm) || is_inspect_name(nm)) && argc == 0) return t == TY_STRING;
+  if ((is_to_i_name(nm) || is_hash_name(nm)) && argc == 0) return t == TY_INT;
+  if (is_to_f_name(nm) && argc == 0) return t == TY_FLOAT;
+  if (sp_streq(nm, "to_a") && argc == 0) return t == TY_POLY_ARRAY || ty_is_array(t);
+  if (sp_streq(nm, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0) return ty_is_hash(t);
+  if (t != TY_BOOL) return 0;
+  if ((sp_streq(nm, "nil?") || sp_streq(nm, "!") || sp_streq(nm, "frozen?")) && argc == 0) return 1;
+  if (is_kind_query(nm) && argc == 1) return nt_kind(nt, argv[0]) == NK_ConstantReadNode;
+  return is_eq_or_eqq_name(nm) && argc == 1;
+}
+/* May the receiver be nil by what the code says (mm_value_may_be_nil), or
+   as a parameter some call hands nil or whose default is nil, or as an ivar
+   (read directly or through its reader) some write of its class gives such
+   a value? */
+static int nil_split_same_hierarchy(Compiler *c, int a, int b) {
+  if (a == b) return 1;
+  if (a < 0 || b < 0) return 0;
+  int n; const int *d = comp_descendants(c, a, &n);
+  for (int i = 0; i < n; i++) if (d[i] == b) return 1;
+  d = comp_descendants(c, b, &n);
+  for (int i = 0; i < n; i++) if (d[i] == a) return 1;
+  return 0;
+}
+static int nil_split_may_nil(Compiler *c, int n, int depth);
+static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int depth) {
+  const NodeTable *nt = c->nt;
+  if (cid < 0 || !ivn || depth > 2) return 0;
+  int in_init = 0;
+  for (int w = comp_kind_first(c, NK_InstanceVariableWriteNode); w >= 0; w = comp_kind_next(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, ivn)) continue;
+    Scope *ws = comp_scope_of(c, w);
+    if (!ws || !nil_split_same_hierarchy(c, ws->class_id, cid)) continue;
+    if (nil_split_may_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    in_init |= ws->name && sp_streq(ws->name, "initialize");
+  }
+  /* (no initialize writes it: nil until a setter or another method has run) */
+  return !in_init;
+}
+/* Does a call of method s hand its k-th parameter a value that may be nil
+   (the parameters' own marks come after the fixpoint: mark_nullable_params_of_call)?
+   A plain positional argument list only; `K.new(a)` for an initialize. */
+static int nil_split_param_handed_nil(Compiler *c, Scope *s, int k, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!s->name || s->def_node < 0 || depth > 2) return 0;
+  int init = sp_streq(s->name, "initialize");
+  for (int id = an_calls_named_first(c, init ? "new" : s->name); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    int arg = -1, plain = 1;
+    for (int i = 0; i < argc && i <= k; i++) {
+      NodeKind ak = nt_kind(nt, argv[i]);
+      plain &= ak != NK_SplatNode && ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode;
+    }
+    if (plain && k < argc) arg = argv[k];
+    else if (argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && s->pnames[k]) {
+      /* a keyword parameter: the pair written with its name */
+      int en = 0; const int *ev = nt_arr(nt, argv[argc - 1], "elements", &en);
+      for (int i = 0; i < en && arg < 0; i++) {
+        if (nt_kind(nt, ev[i]) != NK_AssocNode) continue;
+        int key = nt_ref(nt, ev[i], "key");
+        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+        if (kn && sp_streq(kn, s->pnames[k])) arg = nt_ref(nt, ev[i], "value");
+      }
+    }
+    if (arg < 0) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (init) {
+      TyKind nt_ = r >= 0 ? infer_type(c, id) : TY_UNKNOWN;
+      int kc = ty_is_object(nt_) ? ty_object_class(nt_) : -1;
+      if (kc < 0 || !nil_split_same_hierarchy(c, kc, s->class_id)) continue;
+    }
+    else {
+      TyKind rt = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? infer_type(c, r) : TY_UNKNOWN;
+      int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
+      int mi = cls == -2 ? -1 : cls < 0 ? call_target(c, id, -1, s->name, CT_TOP, NULL) : call_target(c, id, cls, s->name, 0, NULL);
+      if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node != s->def_node) continue;
+      if (mi < 0 && cls != -2) {
+        /* (a self call inside a class: the class's own method) */
+        Scope *cs = comp_scope_of(c, id);
+        if (!cs || !nil_split_same_hierarchy(c, cs->class_id, s->class_id)) continue;
+      }
+    }
+    if (nil_split_may_nil(c, arg, depth + 1)) return 1;
+  }
+  return 0;
+}
+static int nil_split_may_nil(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_NilNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, n);
+    const char *vn = nt_str(nt, n, "name");
+    LocalVar *lv = s && vn ? scope_local(s, vn) : NULL;
+    if (lv && lv->is_param) {
+      if (lv->obj_nilable) return 1;
+      for (int i = 0; i < s->nparams; i++) {
+        if (!s->pnames[i] || !sp_streq(s->pnames[i], vn)) continue;
+        if (s->pdefault && s->pdefault[i] >= 0 && nt_kind(nt, s->pdefault[i]) == NK_NilNode) return 1;
+        if (nil_split_param_handed_nil(c, s, i, depth)) return 1;
+      }
+    }
+    /* (a local some write of its scope gives a value that may be nil: a copy of such a parameter) */
+    for (int w = lv && depth <= 2 ? comp_kind_first(c, NK_LocalVariableWriteNode) : -1; w >= 0; w = comp_kind_next(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
+      int wv = nt_ref(nt, w, "value");
+      if (wv >= 0 && nt_kind(nt, wv) != NK_CallNode && nil_split_may_nil(c, wv, depth + 1)) return 1;
+    }
+  }
+  if (k == NK_InstanceVariableReadNode) {
+    Scope *s = comp_scope_of(c, n);
+    if (s && nil_split_ivar_may_nil(c, s->class_id, nt_str(nt, n, "name"), depth)) return 1;
+  }
+  int cargc = 0;
+  if (k == NK_CallNode) (void)nt_call_args(nt, n, &cargc);
+  if (k == NK_CallNode && cargc == 0 && nt_ref(nt, n, "block") < 0) {
+    /* an attr_reader's call: its ivar */
+    const char *cn = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    Scope *s = comp_scope_of(c, n);
+    TyKind rt = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? infer_type(c, r) : TY_UNKNOWN;
+    int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? (s ? s->class_id : -1) : ty_is_object(rt) ? ty_object_class(rt) : -1;
+    MethodLookup ml = { .def_class = -1 };
+    if (cn && cls >= 0 && call_attr_target(c, n, cls, cn, 0, &ml)) {
+      char ivn[128];
+      snprintf(ivn, sizeof ivn, "@%s", cn);
+      if (nil_split_ivar_may_nil(c, cls, ivn, depth)) return 1;
+    }
+  }
+  return mm_value_may_be_nil(c, n);
+}
+int desugar_nilable_object_nil_methods(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_infer_optimistic) return 0;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || recv < 0) continue;
+    int always = nil_split_always(nm);
+    if (!always && !nil_split_own(nm)) continue;
+    if (nt_int(nt, id, "nil_split_kept", 0)) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    if (rk == NK_SelfNode || rk == NK_NilNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt)) continue;
+    int k = ty_object_class(rt);
+    if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    int splat = 0;
+    for (int i = 0; i < argc; i++) {
+      NodeKind ak = nt_kind(nt, argv[i]);
+      splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
+    }
+    if (splat) continue;
+    int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
+    if (!own && !always) continue;
+    if (own && nil_split_served(c, id, nm, argc, argv)) continue;
+    if (!nil_split_may_nil(c, recv, 0)) continue;
+    Scope *es = comp_scope_of(c, id);
+    if (!es) continue;
+    char rn[64];
+    snprintf(rn, sizeof rn, "__nilr_%s", comp_node_tag(c, id));
+    scope_local_intern(es, rn);
+    if (!scope_local(es, rn)) continue;
+    int base = nt->count;
+    int nilc = nt_clone_subtree(nt, id);
+    int keep = nt_clone_subtree(nt, id);
+    if (nilc < 0 || keep < 0) continue;
+    int wr = ast_lvar_write(nt, rn, recv);
+    nt_node_set_ref(nt, nilc, "receiver", nt_new_node(nt, "NilNode"));
+    nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, rn));
+    nt_node_set_int(nt, keep, "nil_split_kept", 1);
+    int rd = ast_lvar_read(nt, rn);
+    int pa = ast_args(nt, &rd, 1);
+    int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "==", pa);
+    nt_node_set_ref(nt, pred, "block", -1);
+    int tst = ast_stmts(nt, &nilc, 1);
+    int kst = ast_stmts(nt, &keep, 1);
+    int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", pred);
+    nt_node_set_ref(nt, ifn, "statements", tst);
+    nt_node_set_ref(nt, ifn, "subsequent", kel);
+    int all[2] = { wr, ifn };
+    int ost = ast_stmts(nt, all, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ost);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;

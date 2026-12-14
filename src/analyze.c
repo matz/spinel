@@ -50164,7 +50164,9 @@ static int an_lower_yielders(Compiler *c) {
        empty `[]` memo) never reached it, and the C returned it through the
        Enumerator of a blockless arm or the TY_INT slot above. A method
        whose value comes out of a yield keeps its boxed carrier. */
-    if (ret_untyped && !m->lowered_carries_block_value && !m->lowered_ret_open)
+    /* (a Hash value is typed before the lowering by the block's value the splice gave: its yield's answer is boxed
+       once the method is one function, which widens the Hash the body builds past the type the return holds) */
+    if ((ret_untyped || ty_is_hash(m->ret)) && !m->lowered_carries_block_value && !m->lowered_ret_open)
       m->lowered_ret_open = 1;
     if (!m->blk_param) m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, m->blk_param);

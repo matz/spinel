@@ -15261,6 +15261,8 @@ static sp_Enumerator *sp_int_step_enum(sp_Range rng, sp_int recv, const char *op
    the call with its arguments (`n` of `lims`): #<Enumerator: "a":upto("c")>,
    #<Enumerator: "a":upto("c", true)> */
 sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *op, const sp_RbVal *lims, int n);
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step);   /* a blockless Range#step over Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step);
 /* A blockless Integer#upto / #downto (a Bignum's too) or String#upto on a
    boxed receiver, where a program class's own method of the name took the
    dispatch: the Enumerator the no-user-class path makes (#<Enumerator:

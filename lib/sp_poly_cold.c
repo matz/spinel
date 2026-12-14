@@ -14490,6 +14490,46 @@ sp_Enumerator *sp_enum_step_labeled(sp_Enumerator *e, sp_RbVal src, const char *
   return e;
 }
 
+/* A blockless Range#step over Times: the Enumerator CRuby answers
+   (#<Enumerator: t1..t2:step(5)>, of no size), walking as far as it is read,
+   so an endless Range's is pulled a Time at a time. */
+typedef struct { sp_RbVal rng, step; } sp_trange_step_cap;
+static void sp_trange_step_cap_scan(void *p) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)p;
+  sp_mark_rbval(cap->rng); sp_mark_rbval(cap->step);
+}
+static void sp_trange_step_gen(sp_Fiber *f) {
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)f->user_data;
+  const sp_TimeRange *r = (const sp_TimeRange *)cap->rng.v.p;
+  sp_Time *t = r->first;
+  SP_GC_ROOT(t);
+  /* a step that is no number is refused when the walk starts, as Time#+ refuses it */
+  sp_RbVal st = cap->step;
+  if (!(st.tag == SP_TAG_INT || st.tag == SP_TAG_FLT || st.tag == SP_TAG_BIGINT || sp_poly_is_rational(st)))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(st)));
+  double secs = sp_poly_to_f_with_rational(st);
+  while (sp_trange_step_on(r, t, secs)) {
+    sp_Fiber_yield(sp_box_time(t));
+    t = sp_trange_step_next(r, t, secs);
+  }
+  f->yielded_value = cap->rng;   /* the walk answers the Range */
+}
+sp_Enumerator *sp_trange_step_enum(sp_TimeRange *r, sp_RbVal step) {
+  SP_GC_ROOT(r); SP_GC_ROOT_RBVAL(step);
+  sp_trange_step_check(r);
+  sp_trange_step_cap *cap = (sp_trange_step_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_trange_step_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = sp_box_trange(r);
+  cap->step = step;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_trange_step_gen, cap, sp_box_nil());
+  return sp_enum_size_nil(sp_enum_step_labeled(e, cap->rng, "step", &step, 1));
+}
+
+/* ...on a boxed Range of Times */
+sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
+  return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
+}
+
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));

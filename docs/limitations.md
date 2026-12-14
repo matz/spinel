@@ -1200,10 +1200,9 @@ another Range of Times), `==`, `eql?`, `hash`, `min`, `max`, `to_s`,
 iterate it (`each`, `to_a`, `size`, `count`) raises CRuby's TypeError, as
 CRuby does. `overlap?` answers as CRuby's. `step(n)` walks n seconds at a
 time: with a block it runs until the end (an endless Range until the block
-breaks); without one it answers an Array of the Times, where CRuby answers an
-Enumerator (so its `size` and `inspect` differ), and an endless one raises
-NotImplementedError. A boxed Range of Times does not take `step` with a
-block.
+breaks); without one it answers CRuby's Enumerator, typed or boxed, which
+walks as far as it is read (an endless one too). A boxed Range of Times does
+not take `step` with a block.
 
 A Range of objects (`d1..d2` over Dates, or any class that defines `<=>`)
 walks its members by the class's `succ` while `<=>` keeps them within the

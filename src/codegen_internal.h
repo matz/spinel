@@ -4178,6 +4178,7 @@ __attribute__((noreturn)) void refuse_nil_store(Compiler *c, int node, TyKind t,
 int node_may_be_nil(Compiler *c, int node);
 int call_names_only_void_methods(Compiler *c, int node);   /* codegen_stmt.c */
 int call_misses_self_method(Compiler *c, int id);   /* codegen_call.c: a self-call NoMethodError raises */
+int call_misses_enum_each(Compiler *c, int id);     /* codegen_call.c: a self-call in an Enumerable class with no each */
 /* Self of program class cid, held as selfptr, boxed: a user exception as
    the sp_Exception it is, another object with the class its header carries
    (codegen_fold.c) */

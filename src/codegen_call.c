@@ -22503,6 +22503,60 @@ int call_misses_self_method(Compiler *c, int id) {
          g_emitting_class_id >= 0 && call_target(c, id, g_emitting_class_id, name, 0, NULL) < 0 &&
          an_user_defines_method(c, name);
 }
+/* A self-call of `each`, or of one of Enumerable's own methods that runs
+   each, in a method of a class that mixes Enumerable in, where neither the
+   class nor a subclass has an `each`: CRuby's NoMethodError for `each` at
+   run time (its arm in emit_unresolved_call). A method the program adds to
+   Enumerable is copied to every class that includes it and is compiled
+   when a call of its name may run on the class, whether or not one does.
+   Not where the class or a subclass has the called name or a
+   method_missing. The class walk runs only for such a call that no route
+   took. */
+int call_misses_enum_each(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !g_gate_raise) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), ci = g_emitting_class_id, ar;
+  if (!name || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || ci < 0 || ci >= c->nclasses) return 0;
+  if (!sp_streq(name, "each")) {
+    /* with a block, all but those that return an Enumerator; without one,
+       those that never return an Enumerator */
+    static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
+    static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
+      "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
+    if (!builtin_enumerable_arity(name, &ar)) return 0;
+    if (nt_ref(nt, id, "block") >= 0 ? str_in(name, lazy) : !str_in(name, eager)) return 0;
+    /* (an argument CRuby reads before each runs changes the result:
+       `first(0)` is [], `first(-1)` and `each_slice(0) { }` an
+       ArgumentError; left to the refusal, but for the methods that hand
+       the argument on) */
+    static const char *const hands_on[] = { "include?", "member?", "count", "sum", "each_with_object", "inject", "reduce",
+      "find", "detect", NULL };
+    int ac = 0; call_args(nt, id, &ac);
+    if (ac > 1 || (ac == 1 && !str_in(name, hands_on))) return 0;
+  }
+  const ClassInfo *k = &c->classes[ci];
+  if (k->is_native_class || is_builtin_reopen(k->name) || ci == c->toplevel_class || comp_ary_root(c, ci) >= 0) return 0;
+  Scope *ms = comp_scope_of(c, id);
+  /* (the class's own method or its copy of a module's, or the module's
+     method spliced for an instance of the class) */
+  if (!ms || ms->is_cmethod || ms->class_id < 0) return 0;
+  if (ms->class_id != ci && class_def_is_class(nt, c->classes[ms->class_id].def_node)) return 0;
+  if (!comp_enum_reaches(c, ci)) return 0;
+  /* (a subclass's instance runs the method too; the load record proves the
+     three names absent, an attr form, an alias or a define_method among
+     its entries) */
+  static const char *const takes[] = { "each", "method_missing", NULL };
+  LoadPoint lp = elab_point_of(c, id);
+  for (int j = 0; j < c->nclasses; j++) {
+    if (j != ci && !is_descendant(c, j, ci)) continue;
+    for (int t = -1; t < 0 || takes[t]; t++) {
+      const char *nm = t < 0 ? name : takes[t];
+      if (call_target(c, id, j, nm, 0, NULL) >= 0 || elab_method_at(c, j, nm, 0, lp, NULL) != ELAB_NO) return 0;
+    }
+  }
+  return 1;
+}
 /* A call no route of the compiler took, to a method CRuby answers
    (cplan_unrouted: its tables give the receiver's class this name, with the
    visibility and count the call has): the NoMethodError or NameError the
@@ -22825,6 +22879,26 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
      for some other runtime type, or a plain typo -- the diagnosis is still the
      one CRuby gives for a bare identifier, so the vcall flag the node still
      carries keeps that wording rather than falling to the method-call form. */
+  /* (ahead of the bare name's NameError: `first` with no receiver runs each) */
+  if (call_misses_enum_each(c, id)) {
+    /* (the message has the class of self as it runs, which may be a subclass) */
+    int ts = ++g_tmp;
+    Scope *es = comp_scope_of(c, id);
+    buf_printf(b, "({ sp_RbVal _t%d = ", ts);
+    /* (a module's method spliced for the instance: self is the splice's) */
+    if (es && es->class_id != g_emitting_class_id && g_self) emit_obj_self_box(c, g_emitting_class_id, g_self, b);
+    else emit_call_self_boxed(c, id, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ts);
+    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
+    /* (the `&expr` runs and converts before the method is looked up) */
+    int eblk = nt_ref(nt, id, "block");
+    int efe = eblk >= 0 && nt_kind(nt, eblk) == NK_BlockArgumentNode ? nt_ref(nt, eblk, "expression") : -1;
+    const char *ebcn;
+    if (efe >= 0 && (!order_operand_inert(c, id, efe, 0) || cplan_block_arg(c, id, &ebcn) != CB_BINDS))
+      emit_block_arg_operand(c, id, efe, b);
+    buf_printf(b, "sp_raise_cls(\"NoMethodError\", sp_nomethod_msg(\"each\", _t%d)); %s; })", ts, raise_slot_value(c, id, repr_as_ty(c, id)));
+    return 1;
+  }
   if ((recv < 0 || (nt_kind(nt, recv) == NK_SelfNode)) && !hash_self &&
       nt_vcall(nt, id) && nt_ref(nt, id, "block") < 0 &&
       g_gate_raise) {

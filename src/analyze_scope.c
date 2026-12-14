@@ -15529,6 +15529,15 @@ static int pivs_local_push_ok(Compiler *c, int u, char *set, int depth) {
     }
     if (!pivs_value(c, av[1], set, depth + 1)) return 0;
   }
+  /* Builtin removals shrink the container and skip adding elements. */
+  else if ((sp_streq(un, "delete") || sp_streq(un, "delete_at") || sp_streq(un, "pop") || sp_streq(un, "shift")) &&
+           nt_ref(nt, u, "block") < 0) {
+    if (cplan_builtin_call(c, u)) return 1;
+    MtabMark mk = mtab_push(c, u);
+    int builtin = cplan_core_method(c, u, CORE_HASH, un) < 0 && cplan_core_method(c, u, CORE_ARRAY, un) < 0;
+    mtab_pop(c, mk);
+    return builtin;
+  }
   /* (a Hash's other stores: `store`, `update`, a default) */
   else if (array_mutator_name(un) || sp_streq(un, "store") || sp_streq(un, "update") ||
            sp_streq(un, "default=") || sp_streq(un, "default_proc=") ||
@@ -16046,6 +16055,11 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
            sp_streq(un, "max")) && ac == 0) || ((sp_streq(un, "fetch") || sp_streq(un, "at")) && ac == 1))
         return (sp_streq(un, "fetch") && nt_ref(nt, v, "block") >= 0)
                  ? 0 : pivs_elems(c, r, set, depth + 1);
+      if ((sp_streq(un, "delete") || sp_streq(un, "delete_at")) && ac == 1 &&
+          !(sp_streq(un, "delete") && nt_ref(nt, v, "block") >= 0) &&
+          (cplan_builtin_call(c, v) ||
+           (cplan_core_method(c, v, CORE_HASH, un) < 0 && cplan_core_method(c, v, CORE_ARRAY, un) < 0)))
+        return pivs_elems(c, r, set, depth + 1);
       /* fetch with a default: an element, or the default itself */
       if (sp_streq(un, "fetch") && ac == 2 && nt_ref(nt, v, "block") < 0) {
         const int *fa = nt_arr(nt, a, "arguments", &ac);
@@ -17043,7 +17057,8 @@ int infer_ivar_types(Compiler *c) {
       NodeKind k = nt_kind(nt, id);
       int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
                   k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode);
+                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+                  nt_is_super_kind(k));
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
@@ -17283,6 +17298,42 @@ int infer_ivar_types(Compiler *c) {
           if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
         }
       }
+    }
+    else if (nt_is_super_kind(ty_k)) {
+      Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
+      const Scope *st = comp_super_site(c, ss);
+      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+      if (!un || !sp_streq(un, "instance_variable_set")) continue;
+      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
+      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+      TyKind vt = TY_POLY;
+      if (ty_k == NK_SuperNode) {
+        int sargs = nt_ref(nt, id, "arguments"), san = 0;
+        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+        if (san == 2 && sav) vt = infer_type(c, sav[1]);
+      }
+      else if (ss->nparams >= 2 && ss->pnames[1]) {
+        LocalVar *lv = scope_local(ss, ss->pnames[1]);
+        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+      }
+      if (vt == TY_UNKNOWN) vt = TY_POLY;
+      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+        ClassInfo *ck = &c->classes[k];
+        for (int iv = 0; iv < ck->nivars; iv++) {
+          const char *fn = ck->ivars[iv];
+          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
+          else if (!class_ivar_pinned(ck, fn)) {
+            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
+          }
+        }
+      }
+      continue;
     }
     else if (ty_k == NK_CallNode) {
       if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {
@@ -17868,6 +17919,9 @@ static void bc_check(Bc *b, int id, int in_defined) {
     if (ln) nt_node_set_int(wnt, id, "node_line", ln);
     if (fl) nt_node_set_int(wnt, id, "node_file", fl);
     nt_node_set_ref(wnt, id, "body", st);
+    /* (what it was, for a Class.new whose superclass it is: the call
+       never runs, desugar_class_new_blocks) */
+    nt_node_set_int(wnt, id, "const_miss_raise", 1);
     return;
   }
   /* the program's own definitions of the name, for the message */

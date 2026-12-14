@@ -1391,12 +1391,11 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
        between two turns may allocate. A temporary receiver (`array.join.
        each_char { }`) has no other holder at that point, so the temp is a
        root, the way the array iterators root their hoisted receiver. */
-    /* One representation: the iterator answers its receiver, which for a
-       variable the block can rebind (an ivar, a class variable, a global)
-       is read as a copy of its bytes (sp_strbuf_read_own): the handle
-       is held ahead of the loop and its payload's view answered, which
-       is the String itself where it is stored (`[@s.each_char { }]`
-       stored the copy) */
+    /* One representation: the iterator answers its receiver, whose handle
+       is held ahead of the loop (a block can rebind the variable: an ivar,
+       a class variable, a global) and its payload's view answered, which
+       is the String itself where it is stored. each_char walks a copy of
+       the bytes (sp_strbuf_read_own); each_byte reads the handle's */
     int th_ech = 0;
     Buf hb_ech; memset(&hb_ech, 0, sizeof hb_ech);
     int tr_line = 0, ts_line = 0, tc_line = 0, n_line = 0;
@@ -1406,7 +1405,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       th_ech = ++g_tmp;
       buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
       if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
-      buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
+      if (!is_byte && !is_cp) buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
     }
     free(hb_ech.p);
     /* Save outer variable before loop to restore it afterward */
@@ -1425,25 +1424,31 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
         else buf_printf(b, "lv_%s = sp_strbuf_read(_t%d); ", p0, line);
       }
     }
-    /* codepoints yields each character's codepoint, not each byte: the String
-       walked to its byte length as #chars walks it (sp_str_codepoints_all) */
-    else if (is_cp) {
-      int tc = ++g_tmp;
-      buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_all(_t%d); SP_GC_ROOT(_t%d); ", tc, ts, tc);
-      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_IntArray_length(_t%d); _t%d++) { ", ti, ti, tc, ti);
-      if (p0) {
-        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int(sp_IntArray_get(_t%d, _t%d)); ", p0, tc, ti);
-        /* (a slot that holds its nil takes the Integer as its oint) */
-        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(sp_IntArray_get(_t%d, _t%d)); ", p0, tc, ti);
-        else buf_printf(b, "lv_%s = sp_IntArray_get(_t%d, _t%d); ", p0, tc, ti);
+    /* each_byte reads the String's current bytes on every turn, as CRuby's
+       rb_str_enumerate_bytes does: bytes the block appends are yielded too,
+       and emptying the String ends the loop. each_codepoint walks a
+       single-byte String (binary, or 7-bit at the call) the same way, and
+       any other String's codepoints as they were at the call
+       (sp_str_codepoints_walk answers NULL for the byte walk) */
+    else if (is_byte || is_cp) {
+      int tc = 0;
+      char bound[160], elem[160];
+      if (is_cp) {
+        tc = ++g_tmp;
+        buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_walk(_t%d); SP_GC_ROOT(_t%d); ", tc, th_ech, tc);
+        snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", tc, tc, th_ech);
+        snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
       }
-    }
-    else if (is_byte) {
-      buf_printf(b, "for (sp_int _t%d = 0; _t%d < (sp_int)sp_str_byte_len(_t%d); _t%d++) { ", ti, ti, ts, ti);
+      else {
+        snprintf(bound, sizeof bound, "(sp_int)sp_str_byte_len(sp_String_cstr(_t%d))", th_ech);
+        snprintf(elem, sizeof elem, "(sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d]", th_ech, ti);
+      }
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < %s; _t%d++) { ", ti, ti, bound, ti);
       if (p0) {
-        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int((unsigned char)_t%d[_t%d]); ", p0, ts, ti);
-        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of((unsigned char)_t%d[_t%d]); ", p0, ts, ti);
-        else buf_printf(b, "lv_%s = (unsigned char)_t%d[_t%d]; ", p0, ts, ti);
+        if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_int(%s); ", p0, elem);
+        /* (a slot that holds its nil takes the Integer as its oint) */
+        else if (clv_ech && slot_is_oint(clv_ech)) buf_printf(b, "lv_%s = sp_oint_of(%s); ", p0, elem);
+        else buf_printf(b, "lv_%s = %s; ", p0, elem);
       }
     }
     else {
@@ -2334,7 +2339,40 @@ static int emit_str_operand_list(Compiler *c, const BopCtx *x, const char *fn, c
   return 1;
 }
 
+/* out.append_as_bytes(src.byteslice(start, len)) on a typed String, src a
+   typed String and start and len Integers: the bytes are appended from src
+   in place (sp_strbuf_append_byteslice), where the slice was a copy made
+   for the one append. The operands run in the call's order: out, src,
+   start, len. The bounds run no code of the program's, so src's bytes are
+   the same when the append reads them; `src&.byteslice` takes the
+   operand-list path, where a nil src makes the argument nil. */
+static int emit_append_byteslice(Compiler *c, const BopCtx *x, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc;
+  const int *argv = call_args(nt, x->id, &argc);
+  if (argc != 1 || x->op->recv == BOP_BOXED_FALLBACK || nt_ref(nt, x->id, "block") >= 0) return 0;
+  int sl = argv[0];
+  if (nt_kind(nt, sl) != NK_CallNode || !sp_streq(nt_str(nt, sl, "name"), "byteslice") ||
+      nt_ref(nt, sl, "block") >= 0 || nt_safe_nav(nt, sl) || user_defines_or_reads(c, "byteslice")) return 0;
+  int src = nt_ref(nt, sl, "receiver"), sn;
+  const int *sv = call_args(nt, sl, &sn);
+  if (src < 0 || sn != 2 || !ty_is_string(comp_ntype(c, src)) || repr_of(c, src).kind == RK_BOXED) return 0;
+  for (int i = 0; i < 2; i++)
+    if (comp_ntype(c, sv[i]) != TY_INT || repr_of(c, sv[i]).kind == RK_BOXED || repr_opt_producer(c, sv[i]) ||
+        subtree_has_side_effect(c, sv[i])) return 0;
+  int chk, t = str_mut_open(c, x, &chk, b), ts = ++g_tmp, to = ++g_tmp, tl = ++g_tmp;
+  buf_printf(b, " const char *_t%d = ", ts); emit_str_expr(c, src, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, to); emit_expr(c, sv[0], b);
+  buf_printf(b, "; sp_int _t%d = ", tl); emit_expr(c, sv[1], b);
+  buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"byteslice\");", ts);
+  str_mut_nil_check(x, t, chk, b);
+  buf_printf(b, " sp_strbuf_append_byteslice(_t%d, _t%d, _t%d, _t%d);", t, ts, to, tl);
+  str_mut_self_answer(c, x, t, b);
+  return 1;
+}
+
 int emit_op_string_append_as_bytes(Compiler *c, const BopCtx *x, Buf *b) {
+  if (emit_append_byteslice(c, x, b)) return 1;
   return emit_str_operand_list(c, x, "sp_strbuf_append_as_bytes", "", b);
 }
 

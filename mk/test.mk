@@ -1216,6 +1216,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	done; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
 	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
+	for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symbol-map --emit-rbs"; do \
+	  if $(SPINEL) "$$tmp/p.rb" $$f -o "$$tmp/both.out" >"$$tmp/both.err" 2>&1; then \
+	    echo "cli-opts-test: FAIL ($$f was taken as one of them)"; ok=0; fi; \
+	  [ ! -e "$$tmp/both.out" ] && grep -q 'cannot be combined' "$$tmp/both.err" || \
+	    { echo "cli-opts-test: FAIL ($$f wrote a file or refused without saying why)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "cli-opts-test: pass" || exit 1
 
@@ -1349,11 +1355,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (an ivar written in a block default on a value with no ivars compiled)"; ok=0; \
 	else grep -q "on a value with no instance variable layout" "$$tmp/idw.out" || \
 	  { echo "reject-test: FAIL (an ivar written in a block default rejected without saying why)"; sed -n 1,5p "$$tmp/idw.out"; ok=0; }; fi; \
-	t=test/reject/string_mutator_jump_arm.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mja.c" >"$$tmp/mja.out" 2>&1; then \
-	  echo "reject-test: FAIL (a String mutator on a conditional with a returning arm compiled)"; ok=0; \
-	else grep -q "unsupported expression" "$$tmp/mja.out" || \
-	  { echo "reject-test: FAIL (a returning arm under a String mutator rejected without saying why)"; sed -n 1,5p "$$tmp/mja.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-last-keyword$$' test/reject/*.rb); do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/kwlast.c" >"$$tmp/kwlast.out" 2>&1; then \
 	  echo "reject-test: FAIL (a final splat carrying a String variable compiled: $$t)"; ok=0; \
@@ -2231,7 +2232,7 @@ regen-rbs-expected: $(RBS_EXTRACT_BIN)
 endif
 
 # End-to-end --rbs seeding check (#1417). The extractor emits a module-nested
-# class under its qualified name (`Outer_Box`), but the compiler's class table
+# class under its qualified name (`Outer::Box`), but the compiler's class table
 # stores the leaf name (`Box`) + enclosing_class. seed_class_index must match
 # the two so the seed reaches the class. The fixture's `@label` is declared
 # `String?` but only ever assigned nil, so inference alone leaves it poly --

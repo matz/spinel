@@ -5513,6 +5513,9 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   if (!e || !e->gen) return NULL;
   SP_GC_ROOT(e);
   sp_Fiber *f = sp_Fiber_new(e->gen);
+  /* its block reads and writes the `$~` of the frame it was made in, not a
+     fiber's own: the registers of the fiber that runs #next */
+  f->re_shared = 1;
   if (e->gen_cap) {
     sp_gc_wb(f);
     f->user_data = e->gen_cap;

@@ -1532,7 +1532,7 @@ CgEmitState g_cg = {
     .stmt_prev = -1,
     .ivar_nil_guarded_id = -1,
     .hash_cap_inner = -1,
-    .ctor_blk_tmp = -1,
+    .ctor_block = { -1, -1 },
   },
   .self = {
     .self = "self",
@@ -2896,12 +2896,13 @@ int civ_defined_probed(Compiler *c, const char *nm) {
   static int seen_count = -1;
   static char **names;
   static int nnames;
+  static int any_dynamic;
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
   if (seen_nt != nt || seen_count != nt->count) {
     for (int i = 0; i < nnames; i++) free(names[i]);
     free(names);
-    names = NULL; nnames = 0;
+    names = NULL; nnames = 0; any_dynamic = 0;
     int cap = 0;
     for (int d = 0; d < nt->count; d++) {
       NodeKind dk = nt_kind(nt, d);
@@ -2914,6 +2915,15 @@ int civ_defined_probed(Compiler *c, const char *nm) {
         int ac; const int *av = nt_call_args(nt, d, &ac);
         NodeKind ak = av && ac == 1 ? nt_kind(nt, av[0]) : NK_NONE;
         vn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+        if (!vn) any_dynamic = 1;
+      }
+      else if (nt_is_super_kind(dk)) {
+        Scope *sc = comp_scope_of(c, d);
+        if (sc && sc->is_cmethod && sc->class_id >= 0 && sc->name) {
+          const Scope *st = comp_super_site(c, sc);
+          const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+          if (un && sp_streq(un, "instance_variable_defined?")) any_dynamic = 1;
+        }
       }
       if (!vn) continue;
       int dup = 0;
@@ -2924,6 +2934,7 @@ int civ_defined_probed(Compiler *c, const char *nm) {
     }
     seen_nt = nt; seen_count = nt->count;
   }
+  if (any_dynamic) return 1;
   for (int i = 0; i < nnames; i++) if (sp_streq(names[i], nm)) return 1;
   return 0;
 }

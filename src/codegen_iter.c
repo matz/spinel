@@ -3548,8 +3548,18 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
        receiver is declared (the inlined value's own goes to the caller's prelude, outside the switch) */
     int sv_gid = g_prot_guard_id;
     if (result >= 0 && emit_protected_self_closed_ahead(c, id, &sw, indent + 1)) g_prot_guard_id = id;
+    /* what the inlined call puts ahead of itself (its arguments, the
+       count check of this arm's method) is this arm's: ahead of the
+       switch it ran for every class, raising the ArgumentError of a
+       method another arm's receiver never reaches */
+    Buf ab = {0}, ap = {0};
+    CgPre sv_arm_pre = cg_pre_enter(&ap, indent + 1);
+    int armed = emit_inline_call_x(c, id, &ab, indent + 1, result >= 0);
+    cg_pre_leave(sv_arm_pre);
+    if (ap.len) buf_puts(&sw, ap.p);
     if (result >= 0) buf_printf(&sw, "_t%d = ", result);
-    int armed = emit_inline_call_x(c, id, &sw, indent + 1, result >= 0);
+    if (ab.len) buf_puts(&sw, ab.p);
+    free(ap.p); free(ab.p);
     g_prot_guard_id = sv_gid;
     if (result >= 0) { buf_puts(&sw, ";\n"); view_pop(c, rv); }
     int empty = !armed || sw.len == before;
@@ -5794,10 +5804,10 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         buf_printf(b, ", %s, ", rb.p ? rb.p : "");
       }
       else {
-        buf_printf(b, "sp_str_split_limit(%s, ", rb.p ? rb.p : ""); emit_str_pattern_expr(c, sp_argv[0], b);
-        buf_puts(b, ", ");
+        emit_str_split_limit(c, rb.p ? rb.p : "", sp_argv[0], sp_argv[1], b);
+        buf_puts(b, ";\n");
       }
-      emit_int_expr(c, sp_argv[1], b); buf_puts(b, ");\n");
+      if (reli >= 0 || repr_as_ty(c, sp_argv[0]) == TY_REGEX) { emit_int_expr(c, sp_argv[1], b); buf_puts(b, ");\n"); }
     }
     free(rb.p);
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", tm);

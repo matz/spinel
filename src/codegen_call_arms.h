@@ -322,11 +322,10 @@ void ctor_arm_arg(Compiler *c, Scope *is, int j, const char *val, int pd_uid, Bu
 int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *argv);
 int ctor_arm_takes(Compiler *c, Scope *is, int argc);
 void emit_ctor_arm_data_kwrest(Compiler *c, const ClassInfo *d, Scope *is, int argc, const int *atmp, Buf *pdpre, Buf *out);
-const char *ctor_blk_lead(const Buf *b);
 int ctor_block_arm_refused(Compiler *c, int id, int ci);
 void ctor_block_refused_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
 int ctor_block_splices(Compiler *c, int id);
-void emit_builtin_new_arms(Compiler *c, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
+void emit_builtin_new_arms(Compiler *c, int id, int argc, const int *atmp, int rt2, int kt, int boxed, Buf *b);
 int emit_class_new_call(Compiler *c, int id, Buf *b);
 void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b);
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b);
@@ -389,9 +388,11 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
-int hoist_ctor_block(Compiler *c, int id, Buf *b);
-/* The temp call id's own dispatch hoisted its block into (hoist_ctor_block), or -1 */
-int ctor_blk_tmp_of(int id);
+CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);
+static inline void ctor_block_leave(CgCtorBlock saved) { g_cg.fn.ctor_block = saved; }
+static inline int ctor_blk_tmp_of(int id) {
+  return g_cg.fn.ctor_block.call == id ? g_cg.fn.ctor_block.tmp : -1;
+}
 int struct_nil_fills(const ClassInfo *k);
 int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, const char **shown,
                             int max);
@@ -433,7 +434,6 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
 int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kwh, int *nunk_out, int *late_out, Buf *b);
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
-void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv_text, const char *box_fn, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
 /* `fmt % args` where the format is a String made where it is written (an
    interpolation, a call's result) and the arguments allocate: nothing holds
@@ -476,7 +476,7 @@ void emit_math_arg(Compiler *c, int node, Buf *out);
 int json_to_json_is_builtin(Compiler *c, int id, int recv);
 int node_is_stringio(Compiler *c, int node);
 void emit_exc_exception(Compiler *c, int recv, int arg, Buf *b);
-int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *argv, int recv_v, Buf *b);
+int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b);
 int emit_raise_nomethod_new(Compiler *c, int call, Buf *b);
 int disp_nomethod_out_of_line(Compiler *c, int call);   /* (codegen.c's value scan asks it too) */
 const char *exc_gated_acc_fn(const char *name);
@@ -531,8 +531,6 @@ const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);
 int bind_user_owner(Compiler *c, int target);   /* the class of the program an instance method of it binds objects of, or -1 */
-int held_methods_emitted(Compiler *c, const CplanHeldMethod *targets, int n);   /* the held methods with a C function */
-int scope_unemitted(Compiler *c, int mi);   /* method mi's C function is left out of the program (!scope_is_emitted) */
 int builtin_method_arity(const char *cls, const char *m, int *out);
 const char *builtin_method_params(const char *owner, const char *m, int *in_c);
 int builtin_method_known(const char *cls, const char *m);

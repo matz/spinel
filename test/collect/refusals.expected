@@ -1558,6 +1558,24 @@ spinel: 1 refusal, nothing written
 == test/reject/computed_ivar_set_poly_user_method.rb [promote] rc=1
 spinel: test/reject/computed_ivar_set_poly_user_method.rb:13: Object#instance_variable_set with a non-literal name on a receiver that may be an instance of a class defining its own instance_variable_set is not supported (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_literal_send.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_literal_send.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_literal_send.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_literal_send.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_method_object.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_method_object.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_method_object.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_method_object.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_named_call.rb [default] rc=1
+spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/computed_send_mixin_def_named_call.rb [promote] rc=1
+spinel: test/reject/computed_send_mixin_def_named_call.rb:8: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/cond_def_module_function_split.rb [default] rc=1
 spinel: unsupported call: node N (CallNode `m#__cond1`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
@@ -2074,6 +2092,14 @@ spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in th
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [promote] rc=1
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
+== test/reject/feature_hook_class_eval_self_include.rb [default] rc=1
+spinel: test/reject/feature_hook_class_eval_self_include.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/feature_hook_class_eval_self_include.rb [promote] rc=1
+spinel: test/reject/feature_hook_class_eval_self_include.rb:6: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/feature_hook_included_self_include.rb [default] rc=1
+spinel: test/reject/feature_hook_included_self_include.rb:5: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
+== test/reject/feature_hook_included_self_include.rb [promote] rc=1
+spinel: test/reject/feature_hook_included_self_include.rb:5: a mixin hook that mixes its module into a class it defines again, which may not end (CRuby raises SystemStackError when it does not end)
 == test/reject/ffi_lib_runtime_candidate.rb [default] rc=1
 spinel: test/reject/ffi_lib_runtime_candidate.rb:8: `ffi_lib` expects a compile-time string (a literal, adjacent literals, String#+, __dir__, or File.expand_path of those), or an Array of them
 == test/reject/ffi_lib_runtime_candidate.rb [promote] rc=1
@@ -3184,12 +3210,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/string_minus_receiver_call.rb:11: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/string_minus_receiver_call.rb [promote] rc=0
-== test/reject/string_mutator_jump_arm.rb [default] rc=1
-spinel: test/reject/string_mutator_jump_arm.rb:7: unsupported expression: node N (ReturnNode)
-spinel: 1 refusal, nothing written
-== test/reject/string_mutator_jump_arm.rb [promote] rc=1
-spinel: test/reject/string_mutator_jump_arm.rb:7: unsupported expression: node N (ReturnNode)
-spinel: 1 refusal, nothing written
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [default] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written

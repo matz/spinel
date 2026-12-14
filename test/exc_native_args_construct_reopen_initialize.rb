@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # A builtin exception whose own initialize reads more than the message (NameError's name,
 # NoMethodError's args, KeyError's and FrozenError's key:/receiver:, SystemExit's status) is
 # built natively in Spinel. CRuby's initialize of those reads its arguments and calls super

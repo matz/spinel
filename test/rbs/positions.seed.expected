@@ -4,5 +4,5 @@ meth both int string
 cmeth both int string
 meth first int -
 meth second string -
-class Outer_Inner
+class Outer::Inner
 meth nested string -

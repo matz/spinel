@@ -8732,6 +8732,52 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b) {
   emit_str_expr_nilable(c, node, b);
 }
 
+/* Does the String pattern slot raise for every value of this separator
+   (a class that is neither a String, nil nor a Regexp)? */
+static int str_pattern_always_wrong(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
+  if (t == TY_BOOL) return 1;
+  const char *cn = conv_wrong_cls_name(t);
+  return cn && !ty_is_string(t);
+}
+
+/* String#split(sep, limit) with a separator that is not a Regexp. A limit
+   of 1 answers the receiver whole (an empty one gives []) before the
+   separator is looked at, so a separator of the wrong class raises only
+   for another limit. Both arguments run first, in order. */
+void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b) {
+  TyKind t = repr_as_ty(c, sep);
+  if (!str_pattern_always_wrong(c, sep) && !ty_is_untyped(t)) {
+    buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, sep, b);
+    buf_puts(b, ", "); emit_int_expr(c, lim, b); buf_puts(b, ")");
+    return;
+  }
+  int tp = ++g_tmp, tl = ++g_tmp;
+  if (ty_is_untyped(t)) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, sep, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = ", tp, tl); emit_int_expr(c, lim, b);
+    buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1)"
+                  " : sp_str_split_limit(%s, sp_poly_arg_str_or_null(_t%d), _t%d); })",
+               tl, r, r, tp, tl);
+    return;
+  }
+  if (t == TY_BOOL) {
+    buf_printf(b, "({ int _t%d = (", tp); emit_expr(c, sep, b);
+    buf_printf(b, "); sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
+    buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_raise_cls(\"TypeError\", _t%d"
+                  " ? \"wrong argument type true (expected Regexp)\""
+                  " : \"wrong argument type false (expected Regexp)\"), (sp_StrArray *)0); })",
+               tl, r, tp);
+    return;
+  }
+  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, sep, b);
+  buf_printf(b, "); sp_int _t%d = ", tl); emit_int_expr(c, lim, b);
+  buf_printf(b, "; _t%d == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (sp_raise_cls(\"TypeError\","
+                " \"wrong argument type %s (expected Regexp)\"), (sp_StrArray *)0); })",
+             tl, r, conv_wrong_cls_name(t));
+}
+
 static int emit_scalar_call_arms(Compiler *c, int id, Buf *b);
 /* The arms evaluate a scalar receiver into text before they look at the
    method name, and its prelude (`Foo.new` hoisted into a temp for
@@ -9113,7 +9159,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     else { buf_printf(b, "sp_str_split_drop_trailing(%s, ", r); emit_str_pattern_expr(c, argv[0], b); buf_puts(b, ")"); }
   }
   else if (sp_streq(name, "split") && argc == 2) {
-    buf_printf(b, "sp_str_split_limit(%s, ", r); emit_str_pattern_expr(c, argv[0], b); buf_puts(b, ", "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+    emit_str_split_limit(c, r, argv[0], argv[1], b);
   }
   /* clamp(range) with the Range known at run time only: its ends, read
      there (sp_poly_clamp_range_box); the arm below took the value for the Range
@@ -10672,8 +10718,16 @@ static int str_arms_poly_pattern(Compiler *c, int id, Buf *b, const NodeTable *n
   if (sp_streq(name, "split") || is_partition_family(name))
     bind = view_bind(argv[0], sp_streq(name, "split") ? "sp_poly_pattern_chk(_t%d, 1)" : "sp_poly_pattern_chk(_t%d, 0)", tp);
   else bind = view_bind_temp(argv[0], tp);
+  /* split's limit of 1 answers the receiver before the separator is
+     checked (the limit is a temp or a literal here) */
+  int lim1 = sp_streq(name, "split") && argc == 2;
+  if (lim1) {
+    buf_puts(&eb, "("); emit_int_expr(c, argv[1], &eb);
+    buf_printf(&eb, ") == 1 ? sp_str_split_limit(%s, SPL(\",\"), 1) : (", rs);
+  }
   g_poly_pattern_open = 1;
   ok = ok && str_arms_text(c, id, &eb, nt, name, recv, argc, argv, rs);
+  if (lim1) buf_puts(&eb, ")");
   /* only ever entered closed, so closing is restoring */
   g_poly_pattern_open = 0;
   view_unbind(bind);
@@ -10773,6 +10827,21 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
+  /* start_with? / end_with? with a splat among the candidates (left
+     whole where the count is the run time's, as under `&.`): the
+     candidates are gathered in order and tried one by one, each a String
+     (or, for start_with?, a Regexp) */
+  if (rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
+      nt_argv_has_splat(nt, argv, argc)) {
+    int tr = ++g_tmp, ta = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+    emit_gather_call_args(c, argv, argc, ta, b);
+    buf_printf(b, " sp_poly_str_affix(sp_box_str_new(_t%d), %d, _t%d->len, _t%d->data); })",
+               tr, sp_streq(name, "start_with?"), ta, ta);
+    free(rs.p);
+    *out = 1;
+    return 1;
+  }
   /* A Float receiver that can be nil answers a Float's methods only where
      NilClass has the name:
      to_s/inspect/nil?/to_i/to_f and the identity family. The rest raise
@@ -18871,9 +18940,11 @@ static int civ_has_flags(Compiler *c, const char *sym) {
    A boxed receiver only needs those of a class value that can escape. */
 static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, const char *dflt, int chain, Buf *b) {
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-  /* (defined? without the map: the slots' flags alone, civ_has_flags) */
+  /* (defined? without the map: the slots' flags alone, civ_has_flags; or an
+     explicit FALSE fallback for computed super on class/sg_ slots) */
   int flags = op == 'd' && !c->bivar_table && civ_has_flags(c, sym);
-  if (!c->bivar_table && op != 'g' && !flags) return;
+  int def_plain = op == 'd' && !c->bivar_table && !flags && dflt && sp_streq(dflt, "FALSE");
+  if (!c->bivar_table && op != 'g' && !flags && !def_plain) return;
   int any = 0;
   for (int k = 0; k < c->nclasses; k++) {
     char slot[300]; TyKind t; int t_h = 0;
@@ -18929,6 +19000,59 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
   else if (op == 'd') buf_printf(b, " default: _ivd%d = %s; break; } ", tv, dflt);
   else if (c->bivar_table) buf_printf(b, " default: %s; break; } ", dflt);
   else buf_puts(b, " default: break; } ");
+}
+
+/* Emit one name branch for emit_class_ivar_by_name when some class has a slot for `nm`. */
+static void emit_class_ivar_by_name_one(Compiler *c, int tv, const char *syv, char op, const char *bst,
+                                        const char *nm, ANameHash *seen, int *any, Buf *b) {
+  if (!nm || !ivar_name_ok(nm) || anh_has(seen, nm)) return;
+  int has = 0;
+  for (int k = 0; !has && k < c->nclasses; k++) {
+    char slot[300]; TyKind t;
+    has = class_ivar_slot(c, k, nm, slot, sizeof slot, &t, NULL);
+  }
+  if (!has) return;
+  anh_add(seen, nm);
+  buf_printf(b, "%sif (%s == sp_sym_intern(\"%s\")) { ", *any ? "else " : "", syv, nm);
+  const char *dflt = op == 'd' && !c->bivar_table ? "FALSE" : bst;
+  emit_class_ivar_arm(c, tv, nm, op, dflt, 0, b);
+  buf_puts(b, "} ");
+  *any = 1;
+}
+/* Class-level ivar reflection by computed sp_sym `syv` on boxed class value
+   `_t<tv>`: op 'g' reads into `_ivg<tv>`, 's' stores `_ivs<tv>`, 'd' writes
+   `_ivd<tv>`. `bst` is the bivar fallback (statement for 'g'/'s', boolean
+   expression for 'd'). */
+void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, const char *bst, Buf *b) {
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  int any = 0;
+  for (int k = 0; (op != 's' || c->bivar_table) && k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    for (int j = 0; j < ci->nivars; j++)
+      emit_class_ivar_by_name_one(c, tv, syv, op, bst, ci->ivars[j], &seen, &any, b);
+    for (int r = 0; r < 2; r++) {
+      int ns = r ? ci->nsg_writers : ci->nsg_readers;
+      char **ss = r ? ci->sg_writers : ci->sg_readers;
+      for (int j = 0; j < ns; j++) {
+        char iv[256];
+        snprintf(iv, sizeof iv, "@%s", ss[j]);
+        emit_class_ivar_by_name_one(c, tv, syv, op, bst, iv, &seen, &any, b);
+      }
+    }
+  }
+  anh_free(&seen);
+  if (op == 'd') {
+    if (any && c->bivar_table) buf_printf(b, "else { _ivd%d = %s; } ", tv, bst);
+    else if (!any && c->bivar_table) buf_printf(b, "_ivd%d = %s; ", tv, bst);
+  }
+  else if (op == 's') {
+    if (any) buf_printf(b, "else { %s; } ", bst);
+    else buf_printf(b, "%s; ", bst);
+  }
+  else {
+    if (any && c->bivar_table) buf_printf(b, "else { %s; } ", bst);
+    else if (!any && c->bivar_table) buf_printf(b, "%s; ", bst);
+  }
 }
 
 /* instance_variable_get of computed name `syv` (an sp_sym) on boxed class
@@ -19268,6 +19392,17 @@ static int civ_cmethod_defined(Compiler *c, const char *name) {
   comp_cmethod_candidates(c, name, &n);
   return n > 0;
 }
+/* Does class-value ivar call id on recv reach a program override (singleton,
+   Module/Class reopen, or Object/Kernel/BasicObject reopen) rather than the
+   builtin? */
+static int civ_class_call_overridden(Compiler *c, int id, int recv, const char *name) {
+  if (cplan_builtin_call(c, id)) return 0;
+  if (root_reopen_defines(c, id, name) || cplan_kernel_def(c, name) ||
+      class_reopen_cmethod(c, id, -1, name) >= 0) return 1;
+  int ci = class_recv_static_ci(c, recv);
+  if (ci >= 0) return call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0 || cplan_cmethod_undef_at(c, id, ci, name);
+  return civ_cmethod_defined(c, name);
+}
 /* does an instantiated class of the program define its own
    instance_variable_get (or _set)? Its instances take the program's
    method, which the by-name read cannot call: a boxed receiver that may be
@@ -19542,7 +19677,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
   int civ_set = is_ivar_set_name(name), civ_has = sp_streq(name, "instance_variable_defined?");
   if (recv >= 0 && rt == TY_CLASS && (civ_set || civ_has) && argc == (civ_set ? 2 : 1) && nt_ref(nt, id, "block") < 0 &&
       (civ_set ? c->bivar_table : c->bivar_table || civ_has_flags(c, nt_kind(nt, argv[0]) == NK_SymbolNode ? nt_str(nt, argv[0], "value") : nt_str(nt, argv[0], "content"))) &&
-      !civ_cmethod_defined(c, name) &&
+      !civ_class_call_overridden(c, id, recv, name) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
     const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
     /* a name that is no instance variable name (`:"@a-b"`): CRuby's
@@ -19584,6 +19719,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
   /* A class value reads the same static ivar slots as the boxed class arm. */
   if (recv >= 0 && rt == TY_CLASS && is_ivar_access(name) && !is_ivar_set_name(name) &&
       argc == 1 && nt_ref(nt, id, "block") < 0 &&
+      !civ_class_call_overridden(c, id, recv, name) &&
       (nt_kind(nt, argv[0]) == NK_SymbolNode || nt_kind(nt, argv[0]) == NK_StringNode)) {
     const char *sym = nt_str(nt, argv[0], nt_kind(nt, argv[0]) == NK_SymbolNode ? "value" : "content");
     if (sym && sym[0] == '@') {
@@ -20742,7 +20878,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
           int tv = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_bsub_cls_of(_t%d) >= 0 && sp_poly_is_array_kind(_t%d.cls_id) ? "
-                        "sp_box_poly_array(sp_poly_to_a_arr(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
+                        "sp_box_poly_array(sp_enum_items_from(_t%d)) : sp_poly_to_a_self(\"to_a\", _t%d); })", tv, tv, tv, tv, tv);
           return 1;
         }
         buf_printf(b, "sp_poly_to_a_self(\"%s\", ", name);

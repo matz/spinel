@@ -60,6 +60,14 @@ struct sp_fiber_inj{struct sp_fiber_inj*next;const char*cls;const char*msg;void*
 typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size_t stack_size;int state;int transferred;sp_RbVal yielded_value;sp_RbVal resumed_value;void(*body)(struct sp_Fiber*);void*user_data;int saved_exc_top;int saved_catch_top;void*exc_ctx;int raised;const char*raised_cls;const char*raised_msg;void*raised_obj;int inject;int inject_defer;const char*inj_cls;const char*inj_msg;void*inj_obj;struct sp_fiber_inj*inj_qh;struct sp_fiber_inj*inj_qt;/* raises waiting behind the one in the slot, first in first out (sp_fiber_set_raise_inject_behind_exit) */void*storage;void*attrs;/* per-fiber attributes (Fiber.attr_accessor): a table of the fiber's own, never copied into a new fiber as `storage` is */void***saved_roots;int saved_nroots;int saved_roots_cap;struct sp_Fiber*resumer;/* the fiber suspended inside #resume of this one, until it returns: the chain from the running fiber back to the root is what the collector roots; every other suspended fiber lives by reference (#4525) */const char*birth_file;sp_int birth_line;int pass_argc;unsigned char pass_kw;/* the last of those values is the call's keywords (`resume(1, k: 2)`), which a block taking keywords binds by name */unsigned owner;/* id + 1 of the thread that made it (#6110); 0: no owner */struct sp_Fiber*return_to;/* where it goes if it ends after a transfer: the innermost fiber still inside a resume (NULL: the thread's main fiber) */unsigned char thread_main;/* a Thread's own fiber (its main fiber) */unsigned char blocking;/* Fiber.new(blocking: true), or inside Fiber.blocking { } */unsigned char stack_released;/* its stack went back to the cache when its thread ended (sp_fiber_release_stack) *//* how many values the first resume passed (-1: not known), so |a| can tell resume(1, 2) from resume([1, 2]) *//* the Fiber.new site, for #inspect */
   unsigned long long uid;           /* never reused, as an address may be once the Fiber is collected: a Mutex's owner Fiber is this (0: none made) */
   struct sp_imask *imask;           /* the Thread.handle_interrupt masks it runs inside, innermost first (NULL: none) */
+  /* `$~`: a fiber has its own (CRuby), kept here while another runs
+     (sp_re_slot_new; NULL: it has none yet). An Enumerator's fiber or a
+     Thread's shares the registers of the fiber that entered it, re_owner:
+     an Enumerator's block reads and writes its home frame's, and the
+     scheduler keeps a Thread's (sp_sched.c). */
+  void *re_slot;
+  struct sp_Fiber *re_owner;
+  unsigned char re_shared;
 #ifdef SP_TSAN
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */

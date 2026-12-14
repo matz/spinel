@@ -48,7 +48,7 @@ static int poly_arm_clone_class(Compiler *c, int defcls, int pf) {
    - `default_self` (when non-NULL) is parenthesized for default-parameter ivar
      reads, and `*deref_out` receives "." (by-value struct), "->" (pointer
      struct), or NULL (non-struct, keeping the caller's deref). */
-static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv,
+static void poly_arm_format_self(Compiler *c, int defcls, int mi, int tv,
                                  char *call_self, size_t call_sz,
                                  char *default_self, size_t def_sz,
                                  const char **deref_out) {
@@ -70,9 +70,6 @@ static void poly_arm_format_self(Compiler *c, int id, int defcls, int mi, int tv
       deref = "->";
       break;
     case SA_SELF_IO:
-      /* a block-taking IO reopening has no standalone function (as typed) */
-      if (c->scopes[mi].yields || (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]))
-        unsupported(c, id, "call");
       snprintf(call_self, call_sz, "((sp_File *)_t%d.v.p)", tv);
       deref = "->";
       break;
@@ -621,7 +618,7 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     /* a yielding candidate is called through its proc-form clone (#3399) */
     int pfi9 = scope_proc_form_of(c, mi);
     defcls = poly_arm_clone_class(c, defcls, pfi9);
-    poly_arm_format_self(c, id, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
+    poly_arm_format_self(c, defcls, mi, tv, _dself, sizeof _dself, selfpbuf, sizeof selfpbuf, &_dderef);
     buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[pfi9 >= 0 ? pfi9 : mi]), _dself);
     /* a default reading an earlier parameter (Thor's `say(message = "", color =
        nil, force_new_line = (message.to_s !~ ...))`) reads it through a local
@@ -905,7 +902,7 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   char self_arg[320], default_self[340];  /* stack-local: nested inlines each need their own receiver buffer */
   const char *deref = NULL;
   defcls = poly_arm_clone_class(c, defcls, proc);
-  poly_arm_format_self(c, id, defcls, mi, tv, self_arg, sizeof self_arg, default_self, sizeof default_self, &deref);
+  poly_arm_format_self(c, defcls, mi, tv, self_arg, sizeof self_arg, default_self, sizeof default_self, &deref);
   buf_printf(&cb, "%s(%s", mc_method(c, &c->scopes[target]), self_arg);
   /* the defaults below read ivars off this receiver, whatever the
      calling scope's own self is; a by-value class is the value form */
@@ -1830,7 +1827,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     if (ret == TY_POLY) {
       buf_printf(b, "sp_poly_is_array_kind(_t%d.cls_id)", tv);
       if (program_has_arysub(c)) buf_printf(b, " && sp_bsub_cls_of(_t%d) < 0", tv);
-      buf_printf(b, " ? _t%d : sp_box_poly_array(sp_poly_to_a_arr(_t%d))", tv, tv);
+      buf_printf(b, " ? _t%d : sp_box_poly_array(sp_enum_items_from(_t%d))", tv, tv);
     }
     else buf_printf(b, "sp_poly_to_a_arr(_t%d)", tv);
     buf_puts(b, "; }\nelse ");
@@ -3974,13 +3971,17 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     if (argc == 3 && kwh < 0 && splat_a < 0) {
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_IO_SETSOCKOPT, -1, TY_UNKNOWN, PC_SAME);
       int tl = ++g_tmp;
-      buf_printf(b, " case SP_BUILTIN_IO: { sp_int _t%d = ", tl);
+      buf_puts(b, " case SP_BUILTIN_IO: { ");
+      if (atmp_ty[0] == TY_POLY || atmp_ty[1] == TY_POLY || ty_is_object(atmp_ty[0]) || ty_is_object(atmp_ty[1]))
+        buf_printf(b, "SP_IO_OPEN((sp_File *)_t%d.v.p); ", tv);
+      buf_printf(b, "sp_int _t%d = ", tl);
       plan_sockopt_name(c, atmp_ty[0], T->atmp_h && T->atmp_h[0], atmp[0], "sp_sock_level_arg(", b);
-      buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, ", tv, tl);
+      int opt = ++g_tmp;
+      buf_printf(b, "; sp_int _t%d = ", opt);
       char conv[48];
       snprintf(conv, sizeof conv, "sp_sock_optname_arg(_t%d, ", tl);
       plan_sockopt_name(c, atmp_ty[1], T->atmp_h && T->atmp_h[1], atmp[1], conv, b);
-      buf_puts(b, ", ");
+      buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, _t%d, ", tv, tl, opt);
       plan_sockopt_name(c, atmp_ty[2], T->atmp_h && T->atmp_h[2], atmp[2], "sp_sock_optval(", b);
       buf_printf(b, "); _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, "sp_box_int(0)");

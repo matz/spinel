@@ -14204,7 +14204,8 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
          equal names, with the rodata layout (so the optimizer) deciding. A
          class or module name carries no NUL, and _rcls_N is never NULL, so
          strcmp is the right comparison here anyway. */
-      if (is_exc_cls)
+      if (is_exc_cls || (!qbuf[0] && uci < 0 &&
+                         (is_comparable_module_name(ename) || is_enumerable_module_name(ename))))
         buf_printf(b, "sp_exc_cls_matches(_rcls_%d, \"%s\")", rc, ename);
       else if (qbuf[0])
         buf_printf(b, "(strcmp(_rcls_%d, \"%s\") == 0 || strcmp(_rcls_%d, \"%s\") == 0)",
@@ -19305,6 +19306,13 @@ static int emit_alias_absent(Compiler *c, int id, Buf *b, int indent) {
 static int emit_call_stmt(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, NodeKind ty_k) {
   refuse_prepass_at_emit(c, id);
   if (ty_k != NK_CallNode) return 0;
+  {   /* (a mixin a limit refuses, in a method only a computed send calls: its raise) */
+    Buf lb; memset(&lb, 0, sizeof lb);
+    int late = emit_late_mixin_limit(c, id, &lb);
+    if (late) { emit_indent(b, indent); buf_printf(b, "(void)%s;\n", lb.p); }
+    free(lb.p);
+    if (late) return 1;
+  }
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef) */
   if (dedit_edit_call(c, id) >= DEDIT_VIS) {
     Buf eb; memset(&eb, 0, sizeof eb);
@@ -24528,7 +24536,8 @@ static void emit_str_frozen_check(Compiler *c, int recv, Buf *b) {
    that temp, or -1 with nothing emitted: the argument is rendered in the
    call. */
 static int str_mut_arg_first(Compiler *c, int arg, Buf *b) {
-  if (!order_runs_code(c, arg)) return -1;
+  TyKind type = yield_site_type(c, arg);
+  if (!order_runs_code(c, arg) && type != TY_POLY && !ty_is_object(type)) return -1;
   int t = ++g_tmp;
   buf_printf(b, "const char *_t%d = ", t);
   emit_str_expr(c, arg, b);

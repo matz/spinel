@@ -66,6 +66,9 @@ typedef struct {
                                  (an alias of one); 0 for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); 0 for a method of its own name */
+  unsigned char single;       /* a class method of owner: its entry in the ancestors
+                                 is that of the singleton class of owner. An alias
+                                 keeps the answer of the method it copies. */
 } FxMethod;
 
 typedef struct {
@@ -81,6 +84,30 @@ typedef struct {
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
 } FxConst;
+
+/* One place in the ancestors of a class or a module. The entries of a
+   class are a list: the class, the modules that it prepends, the class
+   again as the entry with its methods (its origin, there only once it
+   prepends a module), and the modules that it includes. The list of a
+   class goes on with that of its superclass (fx_entry_up).
+
+   An include or a prepend puts the entries of the module in the list at
+   that time, and an entry then keeps its place, as an iclass of CRuby
+   does. So a module can be in the ancestors two times, and a super goes
+   on from the entry where its method was found. */
+typedef struct FxEntry {
+  struct FxClass *mod;      /* the class or module that the entry stands for */
+  struct FxEntry *next;     /* the next entry of the same holder; NULL at the end */
+  struct FxEntry *origin;   /* the entry with the methods of mod: the entry
+                                 itself, or the one after the modules that mod
+                                 prepends */
+  struct FxClass *holder;   /* the class or module whose list has the entry */
+  unsigned born;              /* fx_methods_gen when the entry was made: a frame
+                                 of an older lookup did not see it (fx_find_super) */
+  unsigned char bare;         /* the entry before the prepended modules of mod: it
+                                 has no method and is not among the ancestors */
+  unsigned char is_origin;    /* an entry that the origin of another one names */
+} FxEntry;
 
 /* A class or a module. A builtin class (Integer, Object, ...) gets one
    too, on first use, so that a program can reopen it and so that constant
@@ -99,12 +126,12 @@ typedef struct FxClass {
   int nnests, nests_cap;
   FxMethodTable methods;          /* instance methods */
   FxMethodTable smethods;         /* singleton methods (class methods) */
-  struct FxClass **includes;      /* in include order */
-  int nincludes, includes_cap;
-  struct FxClass **prepends;      /* in prepend order */
-  int nprepends, prepends_cap;
-  struct FxClass **extends;       /* modules extended into the singleton */
-  int nextends, extends_cap;
+  struct FxEntry *chain;          /* the first entry of the class: the ancestors
+                                       (fx_ancestors) and the method lookup */
+  struct FxEntry **uses;          /* a module: its entries in the lists of the
+                                       classes and modules that have it, for an
+                                       include or a prepend into it afterwards */
+  int nuses, uses_cap;
   FxConst *consts;
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
@@ -239,6 +266,11 @@ typedef struct FxFrame {
   FxClass *definee;         /* the def target when it is not cref: the class of
                                  class_eval or instance_eval; NULL for cref */
   const FxMethod *method;   /* the running method, for super; NULL outside one */
+  const FxEntry *entry;     /* the entry of the ancestors where a super found
+                                 the method; NULL for a method of a call, whose
+                                 entry is the first one of its owner that was
+                                 there at the call (gen) */
+  unsigned gen;               /* fx_methods_gen at the call of the method */
   int singleton_defs;         /* 1: inside class << self; 2: after module_function;
                                  3: instance_eval of an object, whose singleton
                                  methods Fluxpinel does not model; 4: instance_eval
@@ -738,6 +770,7 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_own_names(sp_PolyArray *a, const char *cls);
 static void fx_rs_singleton_names(sp_PolyArray *a, const char *cls);
@@ -810,7 +843,8 @@ static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
-static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m);
+static FxMethod *fx_find_super(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
+                                   const FxEntry **found);
 static sp_RbVal fx_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv);
 static sp_RbVal fx_invoke_b(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);

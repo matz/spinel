@@ -465,6 +465,10 @@ typedef struct {
   const char *ctor_self_deref;
 } CgSelfState;
 
+/* A class-value constructor dispatch owns one rooted block. Its call
+   and temporary travel together across nested dispatches and rollback. */
+typedef struct { int call, tmp; } CgCtorBlock;
+
 typedef struct {
   TyKind        ret_type;
   int           ret_handle;
@@ -526,7 +530,7 @@ typedef struct {
   int           value_discarded;
   const char   *arm_member_fills;
   const char   *native_into;
-  int           ctor_blk_tmp;
+  CgCtorBlock   ctor_block;
 } CgFnState;
 
 typedef struct {
@@ -1506,6 +1510,7 @@ void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
 int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b);
 struct CplanExcArm;
 int emit_exc_reopen_pick_head(Compiler *c, const struct CplanExcArm *xr, int xn, const char *cls_expr, Buf *b);
+void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *super_from, int box, int read_bytes, Buf *b);
 int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
@@ -1746,6 +1751,8 @@ int hold_operand_pre(Compiler *c, int node, TyKind ty, int boxed, int t, int roo
 int hold_operand_pre_repr(Compiler *c, int node, Repr r, int t, int root);
 /* hold_operand_pre_repr and bind the temp to `node` (view_bind_temp_o for RK_OPT). */
 int hold_and_bind_pre(Compiler *c, int node, int root);
+/* Parameter dependencies or observable effects require ordered bindings. */
+int call_defaults_ordered(Compiler *c, Scope *m, const ArgLayout *L);
 int emit_splat_gather(Compiler *c, Scope *m, const int *argv, const ArgLayout *L);
 /* Does parameter i take the argument written at index i ahead of the first
    splat, however long the splats run? */
@@ -1832,6 +1839,7 @@ TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
 void emit_conv_dflt_args(Compiler *c, int mi, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
+void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_text_unsettled(Compiler *c, TyKind t, const char *expr, Buf *b);
 void emit_boxed_text_h(Compiler *c, TyKind t, int handle, const char *expr, Buf *b);
@@ -2464,6 +2472,7 @@ void emit_poly_sum_seed(Compiler *c, int recv, int seed, Buf *b);
 void emit_c_escaped_n(Buf *b, const char *s, size_t len);
 int emit_str_eq_lit_tmp(Compiler *c, int t, int lit, Buf *b);
 void emit_c_escaped(Buf *b, const char *s);
+int emit_late_mixin_limit(Compiler *c, int id, Buf *b);
 /* s as the text of a C string literal, escaped as emit_c_escaped escapes it:
    s itself when it needs no escape (see codegen_util.c) */
 const char *c_lit_text(const char *s);
@@ -2560,7 +2569,6 @@ int read_unbound_in_stmt(Compiler *c, int node);
 int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
 int  proc_form_live(Compiler *c, int s);
-int  scope_is_emitted(Compiler *c, int s);   /* does the method pass emit scope s (codegen.c) */
 int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
 /* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
    of String, Array or Hash of the program defines the operator, which the
@@ -3642,6 +3650,7 @@ void emit_ivar_reflect_answer(Compiler *c, int id, const char *ivn, Buf *b);
 void emit_ivar_set_by_name(Compiler *c, int k, const char *obj, const char *syv, const char *val, const char *boxv, Buf *b);
 void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char *obj, const char *syv,
                                const char *out, Buf *b);
+void emit_class_ivar_by_name(Compiler *c, int tv, const char *syv, char op, const char *bst, Buf *b);
 /* the body of an attr reader's (w 0) or writer's thunk of class ci for ivar
    ("@x"), after a signature line naming self and argv (codegen.c) */
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks);
@@ -4207,7 +4216,6 @@ const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
-#define g_ctor_blk_tmp (g_cg.fn.ctor_blk_tmp)
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 #define g_face_oint_id  (g_face_oint.id)

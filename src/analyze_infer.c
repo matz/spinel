@@ -3638,15 +3638,13 @@ static int an_to_a_result_mutated(Compiler *c, int id) {
    Array.wrap's `object.to_ary || [object]` hands that object back to its caller. (A receiver of another kind, a lazy
    chain held in a local, has its own emitter.) */
 static int an_to_a_result_returned(Compiler *c, int id) {
-  int sc = id < c->nt->count ? c->nscope[id] : -1, leaves[64], recv = nt_ref(c->nt, id, "receiver");
+  int sc = id < c->nt->count ? c->nscope[id] : -1, recv = nt_ref(c->nt, id, "receiver");
   if (sc < 0 || sc >= c->nscopes || c->scopes[sc].def_node < 0) return 0;
   if (recv < 0 || nt_kind(c->nt, recv) != NK_LocalVariableReadNode || comp_scope_of(c, recv) != &c->scopes[sc]) return 0;
   const char *rn = nt_str(c->nt, recv, "name");
   LocalVar *lv = rn ? scope_local(&c->scopes[sc], rn) : NULL;
   if (!lv || !lv->is_param) return 0;
-  int n = method_value_leaves_or_nil(c, sc, leaves, 64);
-  for (int i = 0; i < n; i++) if (leaves[i] == id) return 1;
-  return 0;
+  return method_returns_node(c, sc, id);
 }
 /* The answer the poly-receiver section reaches, filtered through the question
    above. Every concrete type that section returns becomes the C type of the ONE
@@ -8288,7 +8286,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
       int ci = class_recv_static_ci(c, recv);
-      if (ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0)
+      if ((ci < 0 || call_target(c, id, ci, name, CT_CMETHOD, NULL) < 0) &&
+          !root_reopen_defines(c, id, name) && !cplan_kernel_def(c, name))
         { *out = TY_POLY; return 1; }
     }
   }
@@ -13232,7 +13231,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
   unsigned char grp = 0;
-  if (comp_const_path_on_math(c, par_id)) grp = SC_MATH;
+  if (comp_const_path_on_math(c, par_id) || (par_id < 0 && par_nm && sp_streq(par_nm, "Math"))) grp = SC_MATH;
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
   else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;
@@ -13656,10 +13655,9 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
        neither need be the backing ivar's type (`def v=(x); @v = x * 10; end`
        stores an Integer while the expression answers what was assigned).
        Unify the two arms, the way the emitter does (#4148). */
-    MethodLookup rml = { .def_class = -1 }, wml = { .def_class = -1 };
-    /* (each half as the version live at this write: the node is asked) */
-    int rmi2 = call_target(c, id, cid2, attr, 0, &rml);
-    int wmi2 = call_target(c, id, cid2, attr, CT_WRITER, &wml);
+    CplanAttrPair pair = cplan_attr_pair(c, id, cid2, attr);
+    MethodLookup rml = pair.read;
+    int rmi2 = pair.reader, wmi2 = pair.writer;
     if (rmi2 >= 0 || wmi2 >= 0) {
       int v3 = nt_ref(nt, id, "value");
       TyKind at = v3 >= 0 ? infer_type(c, v3) : TY_UNKNOWN;
@@ -14340,12 +14338,15 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     switch (class_super_arm(uname)) {
     case CSA_SUPERCLASS: return TY_CLASS;
     case CSA_SUBCLASSES: case CSA_ANCESTORS: return TY_POLY_ARRAY;
-    case CSA_INCLUDE_P: return TY_BOOL;
+    case CSA_INCLUDE_P: case CSA_IVAR_DEFINED_P: return TY_BOOL;
+    case CSA_IVAR_GET: case CSA_IVAR_SET: return TY_POLY;
     default: return TY_UNKNOWN;
     }
   case BSUP_RESPOND_TO: case BSUP_IS_A: case BSUP_INSTANCE_OF: case BSUP_SAME: case BSUP_FALSE: case BSUP_FROZEN:
-  case BSUP_INCLUDE_P:
+  case BSUP_INCLUDE_P: case BSUP_IVAR_DEFINED_P:
     return TY_BOOL;
+  case BSUP_IVAR_GET: case BSUP_IVAR_SET:
+    return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
@@ -14422,7 +14423,9 @@ static TyKind infer_if_unless(Compiler *c, int id, NodeKind nk) {
   int dt = ec >= 0 ? ec : (df ? 0 : comp_defined_guard_true(c, dpred));
   if (df || dt) {
     int take_then = is_unless ? df : dt;
-    return take_then ? (then_b >= 0 ? infer_type(c, then_b) : TY_NIL) : (else_b >= 0 ? infer_type(c, else_b) : TY_NIL);
+    /* (the live arm alone is the value: an empty `[]` / `{}` there is the
+       container, as a lone arm beside a diverging one is) */
+    return take_then ? (then_b >= 0 ? an_lone_arm_ty(c, then_b) : TY_NIL) : (else_b >= 0 ? an_lone_arm_ty(c, else_b) : TY_NIL);
   }
   int tdiv = branch_diverges(c, then_b);
   int ediv = branch_diverges(c, else_b);

@@ -2180,6 +2180,11 @@ int main(int argc, char **argv) {
     fprintf(stderr, "spinel: -E (run) cannot be combined with -o/-c/-S\n");
     return 2;
   }
+  /* each emit mode writes its own file to the one -o path */
+  if (o.emit_rbs + o.emit_types + o.emit_symbol_map > 1) {
+    fprintf(stderr, "spinel: --emit-rbs, --emit-types and --emit-symbol-map cannot be combined\n");
+    return 2;
+  }
   if (incremental_begin(o.stdout_mode, o.print_build, o.emit_rbs, o.emit_types, o.emit_symbol_map)) return 1;
 
   const char *ov_define = NULL;

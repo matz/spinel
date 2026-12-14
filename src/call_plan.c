@@ -1906,6 +1906,8 @@ static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *un
       cplan_super_reaches_comparable(c, -1, s, uname))
     return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
+  ClassSuperArm csa = class_super_arm(uname);
+  if (csa == CSA_IVAR_GET || csa == CSA_IVAR_SET || csa == CSA_IVAR_DEFINED_P) return "Object";
   int copy = s->origin_module_ci || s->is_extend_copy || s->is_prepend_copy || s->is_include_copy || s->is_cmethod_copy;
   int on_classes = copy && s->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
   return !on_classes && comp_class_is_module(c, &c->classes[s->class_id]) ? "Module" : "Class";
@@ -2021,6 +2023,9 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   ClassSuperArm csa = class_super_arm(uname);
   const char *own = cplan_count_owner(c, s, uname, NULL), *exp;
   if (csa == CSA_NONE || s->class_id < 0) csa = CSA_NONE;
+  else if ((csa == CSA_IVAR_GET || csa == CSA_IVAR_SET || csa == CSA_IVAR_DEFINED_P) &&
+           (root_reopen_defines(c, id, uname) || cplan_kernel_def(c, uname)))
+    csa = CSA_NONE;
   else if (cplan_super_count_fails(c, id, s, uname, own, &exp) >= 0) return BSUP_ARITY;
   else if (!cplan_super_arm_takes(c, id, s, uname, own, unread)) csa = CSA_NONE;
   switch (csa) {
@@ -2028,6 +2033,9 @@ static BsuperArm cplan_super_class_arm(Compiler *c, int id, const Scope *s, cons
   case CSA_ANCESTORS: return BSUP_ANCESTORS;
   case CSA_SUPERCLASS: return BSUP_SUPERCLASS;
   case CSA_INCLUDE_P: return BSUP_INCLUDE_P;
+  case CSA_IVAR_GET: return BSUP_IVAR_GET;
+  case CSA_IVAR_SET: return BSUP_IVAR_SET;
+  case CSA_IVAR_DEFINED_P: return BSUP_IVAR_DEFINED_P;
   default: break;
   }
   int bt_arg;
@@ -12126,8 +12134,15 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
     cm_self_name(c, -1, self_text, cap);
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
-  if (an_scopes_named_first(c, name) < 0) return CM_NONE;
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);
+  if (ci >= 0 && ci < c->nclasses && !cplan_builtin_call(c, id) &&
+      cplan_cmethod_undef_at(c, id, ci, name) &&
+      cplan_cmethod_target(c, id, ci, "method_missing", 0) < 0 &&
+      !cplan_object_method_named(c, "method_missing")) {
+    if (anon) *anon = cm_self_name(c, ci, self_text, cap) ? -1 : ci;
+    return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
+  }
+  if (an_scopes_named_first(c, name) < 0) return CM_NONE;
   if (ci < -1 || ci >= c->nclasses || (cr && ci < 0)) return CM_NONE;
   /* a method the tables answer for self, which the record proves is not
      defined where the call runs: a class's class methods, main's (and a
@@ -12570,10 +12585,18 @@ CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const ch
   return (CplanInstanceArm){ CP_IM_METHOD, mi, own };
 }
 
+/* A held method needs an addressable function. Use the same rule for
+   captures, prototypes and bodies, including live proc-form clones. */
+int scope_is_emitted(Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return !(prog_is_top_scope(c, sc) || sc->yields || (!sc->reachable && (!sc->is_proc_form || !proc_form_live(c, s))) ||
+           scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));
+}
+
 static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *seen, int mi, int capture) {
   if (mi < 0 || seen[mi]) return;
   const Scope *s = &c->scopes[mi];
-  if (s->class_id < 0 || s->is_cmethod || s->entry) return;
+  if (s->class_id < 0 || s->is_cmethod || s->entry || !scope_is_emitted(c, mi)) return;
   seen[mi] = 1;
   if (m->nheld == m->cheld) {
     m->cheld = m->cheld ? 2 * m->cheld : 8;
@@ -16510,9 +16533,29 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   return why;
 }
 
+/* The two limits a method only a send of a computed name can call
+   (an_scope_send_only) does not refuse the program for: a mixin into an
+   object, or into a Class a variable holds. The method's parameter has no
+   type there, and no call the program writes runs the statement; one such
+   send that does reach it raises NotImplementedError where it runs
+   (emit_late_mixin_limit). */
+static int late_mixin_limit(Compiler *c, int id, const char *why) {
+  if (strncmp(why, "Object#extend is not supported", 30) && strncmp(why, "include / prepend on a Class held in a variable", 46))
+    return 0;
+  int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
+  /* (a scope nothing calls holds a body the walk took out of the tree: it never runs) */
+  return sc > 0 && (scope_is_detached(&c->scopes[sc]) || an_scope_send_only(c, sc));
+}
+const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap) {
+  int lx, stop;
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode) return NULL;
+  const char *why = feature_limit(c, id, &stop, &lx, buf, cap);
+  return why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why) ? why : NULL;
+}
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap) {
   int lx;
   const char *why = feature_limit(c, id, stop, &lx, buf, cap);
+  if (why && !limit_exempt(c, id, lx) && late_mixin_limit(c, id, why)) return NULL;
   return why && limit_exempt(c, id, lx) ? NULL : why;
 }
 
@@ -26660,21 +26703,21 @@ static int scalar_copy_self_class(Compiler *c, const Scope *s) {
    caller whose self is an instance of the declaring class. */
 int g_prot_declared = -1;   /* a call node whose protected method method_vis_for_caller answers by its declared visibility (a runtime test of
                                self follows); the calls in its receiver and arguments are answered as any other */
-/* A compound write on an accessor (`r.a ||= v`, `&&=`, `op=`, or the reader and writer calls an op-assign is
-   lowered to, cow_attr) is open by the test of self only where both halves are protected in one class: another
-   pairing (two owners, a public half) is as it was, the call refused by the declared visibility. 1 for any
-   other call. */
+/* A lowered op= still needs one test for the pair. Conditional writes
+   have separate guards at the reader and the (possibly skipped) writer. */
 static int cplan_protected_pair_open(Compiler *c, int id, int rcv) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
-  const char *attr = k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallOperatorWriteNode ?
-                     nt_str(nt, id, "name") : k == NK_CallNode ? nt_str(nt, id, "cow_attr") : NULL;
+  const char *attr = k == NK_CallOperatorWriteNode ? nt_str(nt, id, "name")
+                   : k == NK_CallNode ? nt_str(nt, id, "cow_attr") : NULL;
   if (!attr) return 1;
   if (rcv < 0 || rcv >= c->nclasses) return 0;
-  char wn[300]; snprintf(wn, sizeof wn, "%s=", attr);
+  char *wn = setter_name_of(attr);
   int ro = -1, wo = -1;
-  return cplan_method_vis(c, id, rcv, attr, 0, &ro) == SP_VIS_PROTECTED &&
-         cplan_method_vis(c, id, rcv, wn, 0, &wo) == SP_VIS_PROTECTED && ro >= 0 && ro == wo;
+  int same = cplan_method_vis(c, id, rcv, attr, 0, &ro) == SP_VIS_PROTECTED &&
+             cplan_method_vis(c, id, rcv, wn, 0, &wo) == SP_VIS_PROTECTED && ro >= 0 && ro == wo;
+  free(wn);
+  return same;
 }
 /* Is node id in the body of a thread, a fiber or a signal handler (is_async_code_entry) that does not read self
    (fiber_body_uses_self)? The body is lifted to a function of its own, which holds self only where it reads it. */
@@ -26712,7 +26755,7 @@ int cplan_protected_self_below(Compiler *c, int id, int owner, int rcv) {
          !cplan_has_method_missing(c, id, owner, 0) && !cplan_has_method_missing(c, id, caller, 0) &&
          !(rcv >= 0 && rcv < c->nclasses && rcv != owner && cplan_has_method_missing(c, id, rcv, 0));
 }
-int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
+static int caller_vis(Compiler *c, int id, int vcid, const char *vnm, int *guard) {
   int owner = -1;
   int vis = cplan_method_vis(c, id, vcid, vnm, 0, &owner);
   /* A self receiver is the caller, including inside a rebound block. */
@@ -26741,7 +26784,10 @@ int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
       vis = SP_VIS_PUBLIC;
     /* an owner below the caller's class: self may be an instance of it, which the run time tells
        (emit_protected_self_guard, and emit_poly_vis_precheck's arm) */
-    else if (g_prot_declared != id && !singleton && cplan_protected_self_below(c, id, owner, vcid)) vis = SP_VIS_PUBLIC;
+    else if (g_prot_declared != id && !singleton && cplan_protected_self_below(c, id, owner, vcid)) {
+      if (guard) *guard = owner;
+      vis = SP_VIS_PUBLIC;
+    }
     /* a call in a module's own method (or a block in it): self there is an
        instance of a class that includes the module, so the module's
        protected method is callable on a receiver whose class includes it
@@ -26755,6 +26801,38 @@ int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
   }
   return vis;
 }
+
+int method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm) {
+  return caller_vis(c, id, vcid, vnm, NULL);
+}
+
+CplanAttrPair cplan_attr_pair(Compiler *c, int id, int cls, const char *attr) {
+  CplanAttrPair p = { .read.def_class = -1, .write.def_class = -1 };
+  p.reader = call_target(c, id, cls, attr, 0, &p.read);
+  p.writer = call_target(c, id, cls, attr, CT_WRITER, &p.write);
+  return p;
+}
+
+/* Return zero for the ordinary field path. The reader runs first. The
+   writer's access check belongs after the RHS, only on the assigning arm. */
+int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan) {
+  CplanAttrPair p = cplan_attr_pair(c, id, cls, attr);
+  *plan = (CplanCondWrite){ .pair = p, .read_guard = -1, .write_guard = -1 };
+  if (p.reader < 0 && p.read.kind != ML_ATTR) {
+    plan->missing_reader = call_target(c, id, cls, METHOD_MISSING_NAME, CT_REACH, NULL) < 0;
+    return plan->missing_reader;
+  }
+  if (p.writer < 0 && p.write.kind != ML_ATTR) return 0;
+  if (!nt_ignore_visibility(c->nt, id)) {
+    char *wn = setter_name_of(attr);
+    plan->read_vis = caller_vis(c, id, cls, attr, &plan->read_guard);
+    plan->write_vis = caller_vis(c, id, cls, wn, &plan->write_guard);
+    free(wn);
+  }
+  return p.reader >= 0 || p.writer >= 0 || plan->read_vis != SP_VIS_PUBLIC ||
+         plan->write_vis != SP_VIS_PUBLIC || plan->read_guard >= 0 || plan->write_guard >= 0;
+}
+
 
 /* The class index a builtin-typed receiver's OWN class reopening declares
    name's visibility at, when the program reopened it with an explicit

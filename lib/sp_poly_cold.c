@@ -116,6 +116,31 @@ void sp_strbuf_append_as_bytes(sp_String *s, sp_int argc, const sp_RbVal *args) 
   sp_fd_publish(s);
 }
 
+/* s.append_as_bytes(src.byteslice(start, len)) without the slice: the bytes
+   byteslice would answer are copied from src, which may be s's own. A span
+   byteslice answers nil for is append_as_bytes's TypeError, after s's
+   frozen check, as the two calls raise. */
+void sp_strbuf_append_byteslice(sp_String *s, const char *src, sp_int start, sp_int len) {
+  SP_GC_ROOT_STR(src);
+  sp_int bl = (sp_int)sp_str_byte_len(src);
+  if (start < 0) start += bl;
+  int nil = start < 0 || start > bl || len < 0;
+  sp_strbuf_check_modifiable(s, "append_as_bytes");
+  if (nil) sp_raise_cls("TypeError", "wrong argument type NilClass (expected String or Integer)");
+  if (len > bl - start) len = bl - start;
+  if (len <= 0) return;
+  int64_t size = s->len;
+  if (len > UINT32_MAX - size) sp_raise_cls("ArgumentError", "string size too big");
+  size += len;
+  int own = src == s->data;
+  if ((uint64_t)size > (SIZE_MAX - SP_FD_OVH - 16) / 2 || !sp_fd_grow(s, size))
+    sp_raise_cls("NoMemoryError", "failed to allocate memory");
+  memmove(s->data + s->len, (own ? s->data : src) + start, (size_t)len);
+  s->data[size] = 0;
+  s->len = size;
+  sp_fd_publish(s);
+}
+
 /* CRuby's encoding check ahead of a String operand of concat_list joining
    s: a text with bytes past 127 meeting one in the other encoding raises
    Encoding::CompatibilityError (sp_str_enc_step); otherwise the append

@@ -23340,8 +23340,8 @@ static int dm_interp_name_may_be_dm(const NodeTable *nt, int call);
    in one walk of the table and extended over the nodes added since (the table only grows; the rewrite adds
    a def per site), so a program with many such calls is walked once. */
 static const char *const dmo_bindable[] = { "p", "format", "frozen?", "itself", "instance_variable_get",
-  "instance_variable_set", "is_a?", "class", "object_id", NULL };
-#define DMO_NBIND 9
+  "instance_variable_set", "is_a?", "class", "object_id", "respond_to?", NULL };
+#define DMO_NBIND 10
 typedef struct {
   int own_dm;                   /* a define_method of the program's own: a def, a literal, an interpolated name or class_eval text */
   int defs[DMO_NBIND];          /* defs of the name */
@@ -23454,7 +23454,11 @@ static int dmo_bind_builtin_def(Compiler *c, NodeTable *nt, int call, const char
      (or x=), less the arguments of the Kernel/Object.instance_method(:x) calls this rewrites; ... and so is the
      call when the program has a define_method of its own, which the call may run; ... and a class_eval or
      module_eval text that may define x counts as a def of it */
-  if (f->own_dm || f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]) return -1;
+  /* (respond_to?, which no builtin class overrides, bound through bind_call is Kernel's answer whatever the
+     program defines: the program's own respond_to? and its spellings of the name do not run), unless the new
+     method is itself respond_to?, which every respond_to? call of the program then reaches */
+  int own_rto = sp_streq(x, "respond_to?") && !sp_streq(m, "respond_to?");
+  if (f->own_dm || (!own_rto && (f->defs[k] || f->texts[k] || f->spelled[k] > f->asked[k]))) return -1;
   char text[1024];
   /* (each call's arguments are passed on as an Array: a `...` def is refused for calls of the method with
      different positional counts, and none of these names takes a block) */
@@ -25094,6 +25098,7 @@ int disp_def_build(NodeTable *nt, int like, const char *name, int sg, int ar, in
                    const DispArm *arm, int narm, int els) {
   char pn[32];
   int def = fwd_new_node_like(nt, like, "DefNode");
+  nt_node_set_int(nt, def, "disp_made", 1);   /* (the compiler's def: no slot of it is the program's, each_widened_slot) */
   int chain = narm ? nt_new_node(nt, "ElseNode") : els;   /* (no arm: the else arm is the body) */
   if (narm) nt_node_set_ref(nt, chain, "statements", cdef_stmts(nt, els));
   for (int k = narm - 1; k >= 0; k--) {
@@ -25848,6 +25853,7 @@ int desugar_conditional_defs(Compiler *c) {
       cdef_method_name(nt, nt_ref(nt, g[k].def, "body"), base);
       int wk = fwd_new_node_like(nt, g[k].def, "GlobalVariableWriteNode");
       nt_node_set_str(nt, wk, "name", sel);
+      nt_node_set_int(nt, wk, "disp_made", 1);   /* (the compiler's write, at the def's position: no record of the program's) */
       nt_node_set_ref(nt, wk, "value", nt_new_int(nt, k + 1));
       cdef_insert_after(nt, g[k].st, g[k].def, wk);
       /* an alias of the name binds the arm it follows, where that arm is
@@ -36162,11 +36168,45 @@ static int cn_class_before(const NodeTable *nt, const char *ns, const char *leaf
    with any qualifier of its path). A module of the same leaf name in another
    namespace is not it. The answer "class" is given only where the class
    header the call becomes binds that class too: the class is defined before
-   the call, no namespace the call sits in is
-   opened by a compact `class A::B` header, and the innermost one has no
-   include, prepend or defined superclass to hold the name ahead of it. In
-   any other case the name counts as a module when a module of that name
-   exists. */
+   the call, and the innermost namespace has no include, prepend or defined
+   superclass to hold the name ahead of it. Where a namespace the call sits
+   in is opened by a compact `module A::B` header, the walk out through each
+   `::` of the key reaches namespaces Ruby's lookup does not (A there), so
+   the class is answered only where the lookup through the namespaces the
+   call is actually written in (cn_cref_def) finds the same one. A path from
+   the top (`::A::B`) is looked up there alone. In any other case the name
+   counts as a module when a module of that name exists. */
+/* The class or module named `nm` opened in namespace `ns` (a key, `A::B::`,
+   "" for the top level): 1 and *is_module, or 0 when there is none. */
+static int cn_def_in_ns(const NodeTable *nt, const char *nm, const char *ns, int *is_module) {
+  char key[512];
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    int mod = class_def_is_module(nt, d);
+    const char *cn = (mod || class_def_is_class(nt, d)) ? class_def_name(nt, d) : NULL;
+    if (!cn || !sp_streq(cn, nm)) continue;
+    key[0] = '\0';
+    fwd_ns_key(nt, d, key, sizeof key);
+    if (sp_streq(key, ns)) { *is_module = mod; return 1; }
+  }
+  return 0;
+}
+/* Ruby's lexical lookup of constant `k` (name `nm`, qualifier `qual`)
+   written in the call `id`: each class or module body the call sits in,
+   innermost first, as the key its header opens, then the top level. The
+   namespace it is found in goes to out. */
+static int cn_cref_def(const NodeTable *nt, const int *parent, int id, const char *nm, const char *qual,
+                       char *out, size_t cap, int *is_module) {
+  char cand[1024];
+  for (int ch = id, p = parent[id]; ; ch = p, p = parent[p]) {
+    if (p >= 0 && (!nt_is_class_or_mod_kind(nt_kind(nt, p)) || nt_ref(nt, p, "body") != ch)) continue;
+    char own[512] = "";
+    if (p >= 0) xs_module_key(nt, p, own, sizeof own);
+    snprintf(cand, sizeof cand, "%s%s", own, qual);
+    if (cn_def_in_ns(nt, nm, cand, is_module)) { snprintf(out, cap, "%s", cand); return 1; }
+    if (p < 0) return 0;
+  }
+}
 static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k) {
   NodeKind kk = nt_kind(nt, k);
   const char *nm = nt_is_const_ref_kind(kk) ? nt_str(nt, k, "name") : NULL;
@@ -36194,9 +36234,22 @@ static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k
     }
     if (nt_kind(nt, nt_ref(nt, p, "constant_path")) == NK_ConstantPathNode) compact = 1;
   }
+  char qual[512] = "";
+  fwd_path_key(nt, k, qual, sizeof qual);
+  if (qual[0] == ':') {
+    /* `::A::B`: the top level's A::B, wherever it is written */
+    if (!cn_def_in_ns(nt, nm, qual + 2, &is_module) || is_module) return 1;
+    return !cn_class_before(nt, qual + 2, nm, id);
+  }
   if (!fwd_resolve_const(nt, ctx, k, NULL, FWD_MODULES | FWD_EXACT, found, sizeof found, &is_module) || is_module)
     return 1;
-  return compact || cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
+  if (compact) {
+    char cref[512];
+    int cref_mod = 0;
+    if (!cn_cref_def(nt, parent, id, nm, qual, cref, sizeof cref, &cref_mod) || cref_mod || !sp_streq(cref, found))
+      return 1;
+  }
+  return cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
 }
 
 /* `Class.new(M)` with M a module: CRuby raises this TypeError as the call
@@ -37508,6 +37561,28 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     int an = nt_ref(nt, id, "arguments");
     int ac = 0; const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
     int super_node = (!is_module && ac >= 1) ? av[0] : -1;
+    /* A superclass the lookup from where the call stands does not find
+       (`Class.new(Base)` in `module A::E` with only an A::Base) is the
+       NameError its read raises, before the call runs: the call, and a
+       constant write holding it, are that raise */
+    if (super_node >= 0 && nt_kind(nt, super_node) == NK_ParenthesesNode &&
+        nt_int(nt, super_node, "const_miss_raise", 0)) {
+      int par = parent[id];
+      int pw = par >= 0 && (nt_kind(nt, par) == NK_ConstantWriteNode || nt_kind(nt, par) == NK_ConstantPathWriteNode) &&
+               nt_ref(nt, par, "value") == id;
+      int at = pw ? par : id, raise_body = nt_ref(nt, super_node, "body");
+      cn_neutralize(nt, blk);
+      nt_node_set_ref(nt, super_node, "body", -1);
+      if (pw) cn_neutralize(nt, id);
+      else cn_neutralize(nt, nt_ref(nt, id, "arguments"));
+      long long ln = nt_int(nt, at, "node_line", 0), fl = nt_int(nt, at, "node_file", 0);
+      nt_node_reset(nt, at, "ParenthesesNode");
+      if (ln) nt_node_set_int(nt, at, "node_line", ln);
+      if (fl) nt_node_set_int(nt, at, "node_file", fl);
+      nt_node_set_ref(nt, at, "body", raise_body);
+      changed = 1;
+      continue;
+    }
     int refused = builder_refused_kind(nt, id);
     if (refused && blk < 0 && ct_in_walk_loop_block(nt, parent, id)) continue;
     if (refused) {
@@ -37849,6 +37924,7 @@ static void incl_mod_ivar(Compiler *c, NodeTable *nt, int node, const InclSubst 
   nt_node_set_ref(nt, node, "receiver", recv);
   nt_node_set_ref(nt, node, "arguments", args);
   nt_node_set_ref(nt, node, "block", -1);
+  nt_mark_builtin_call(nt, node);
 }
 
 void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int self_mod) {
@@ -37875,7 +37951,8 @@ void incl_subst(Compiler *c, NodeTable *nt, int node, const InclSubst *is, int s
         (is_eval_exec_family(cm) || sp_streq(cm, "define_method") ||
          sp_streq(cm, "define_singleton_method"))) blk_self_mod = 0;
     if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && self_mod && cm &&
-        elab_has_singleton_method(c, is->mod_cls, cm, is->p))
+        (elab_has_singleton_method(c, is->mod_cls, cm, is->p) ||
+         (incl_self_ivar_call(nt, node) && !elab_class_builtin_method(c, is->mod_cls, cm, is->p))))
       incl_call_on_mod(c, nt, node, is);
     else if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !incl_param_introspect(cm) &&
              nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), is->param)) {
@@ -44855,13 +44932,14 @@ int desugar_body_self_ivar_access_at(Compiler *c, LowerCtx *lc, int id) {
    the accessor's call (desugar_const_ivar_access). 0: left as it is. parent
    is every node's parent, asked for (*need set, 0 answered) only where the
    receiver is a class value and it is NULL. */
-static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *need) {
+static int civ_const_access_at(Compiler *c, NodeTable *nt, int id, const int *parent, int *need) {
   if (need) *need = 0;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   int setter = nm && sp_streq(nm, "instance_variable_set");
   int has = nm && sp_streq(nm, "instance_variable_defined?");
   if (!setter && !has && !(nm && sp_streq(nm, "instance_variable_get"))) return 0;
+  if (!nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY) && an_defines_for_class_value(c, nm)) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0) return 0;
@@ -44900,6 +44978,7 @@ static int civ_const_access_at(NodeTable *nt, int id, const int *parent, int *ne
   char mname[256];
   snprintf(mname, sizeof mname, class_ivar_accessor_fmt[kind], iv + 1);
   nt_node_set_str(nt, id, "name", mname);
+  nt_clear_builtin_call(nt, id);
   if (setter) {
     int v = av[1];
     int na = fwd_new_node_like(nt, id, "ArgumentsNode");
@@ -45069,8 +45148,8 @@ int desugar_const_ivar_access(Compiler *c) {
    written in the program is. */
 int desugar_const_ivar_call_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int need = 0, did = civ_const_access_at(nt, id, NULL, &need);
-  if (need) did = civ_const_access_at(nt, id, lower_parents(c, lc), NULL);
+  int need = 0, did = civ_const_access_at(c, nt, id, NULL, &need);
+  if (need) did = civ_const_access_at(c, nt, id, lower_parents(c, lc), NULL);
   return did;
 }
 
@@ -45111,8 +45190,7 @@ void incl_self_ivar_calls(Compiler *c, NodeTable *nt, int node, const InclSubst 
     return;
   }
   int kind = incl_self_ivar_call(nt, node) - 1, skip = -1;
-  if (kind >= 0 && !an_defines_for_class_value(c, nt_str(nt, node, "name")) &&
-      !elab_has_singleton_method(c, is->mod_cls, nt_str(nt, node, "name"), is->p)) {
+  if (kind >= 0 && elab_class_builtin_method(c, is->mod_cls, nt_str(nt, node, "name"), is->p)) {
     int ac = 0;
     const int *av = nt_call_args(nt, node, &ac);
     char iv[256], mname[256];
@@ -50184,9 +50262,10 @@ int program_called_names(Compiler *c, ANameHash *named) {
 
 int prune_unnamed_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  /* (--dump-load-record and --warn-widen tell of the program as written:
-     a never-bound parameter is a method nothing calls) */
-  if (g_dump_load_record || g_opt_warn_widen) return 0;
+  /* (--dump-load-record, --warn-widen, --emit-rbs and --emit-types tell
+     of the program as written: a never-bound parameter is a method nothing
+     calls, and the signatures list every method) */
+  if (g_dump_load_record || g_opt_warn_widen || g_opt_emit_rbs || g_opt_emit_types) return 0;
   ANameHash named = {0}, defined = {0};
   int arg_cb = 0;
   if (!pum_collect(c, &named, &defined, &arg_cb)) { anh_free(&named); anh_free(&defined); return 0; }

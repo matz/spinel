@@ -52,20 +52,6 @@ static struct RbsState *rbs_state(Compiler *c) {
    when g_opt_rbs_seed is unset -- the normal compile path is unchanged. */
 
 static int seed_class_index(Compiler *c, const char *name);
-/* builtin_value_kind for a seed's `_`-joined name: a qualified builtin
-   (`Errno::ENOENT`, `JSON::ParserError`) arrives as `Errno_ENOENT`. */
-static TyKind seed_builtin_kind(const char *name) {
-  TyKind t = builtin_value_kind(name);
-  if (t != TY_UNKNOWN || !strchr(name, '_')) return t;
-  char q[256];
-  size_t j = 0;
-  for (const char *p = name; *p && j + 2 < sizeof q; p++) {
-    if (*p == '_') { q[j++] = ':'; q[j++] = ':'; }
-    else q[j++] = *p;
-  }
-  q[j] = '\0';
-  return builtin_value_kind(q);
-}
 
 /* Set by parse_seed_type when the token carried RBS's trailing `?`. An int or
    float pin keeps the unboxed kind and holds its nil beside the value (an
@@ -140,7 +126,7 @@ static TyKind parse_seed_type(Compiler *c, const char *tok, int *nilable_out, in
     /* A builtin the program does not reopen names that kind as well
        (`Time`, `File`, `Errno::ENOENT`). */
     TyKind t = ci >= 0 && is_builtin_reopen(c->classes[ci].name) ? infer_builtin_self(c, ci)
-             : ci < 0 ? seed_builtin_kind(buf + 4) : TY_UNKNOWN;
+             : ci < 0 ? builtin_value_kind(buf + 4) : TY_UNKNOWN;
     /* The type names every value of its class, so a kind that holds only
        some of them pins nothing and the slot keeps its inferred type:
        TY_RANGE is the Integer Range (a Float or a String one is another
@@ -194,10 +180,10 @@ static int seed_obj_array_class(Compiler *c, const char *tok) {
 }
 
 /* Build ci's fully-qualified name as `Outer_Inner_Leaf` -- the module path
-   joined with `_`, matching the form spinel_rbs_extract emits for a seed
-   `class` line. The compiler's class table stores only the leaf name (e.g.
-   `Flash`) plus an enclosing_class link, so a qualified seed name needs this
-   to match. */
+   joined with `_`, matching a seed's `Outer::Inner::Leaf` with `_` put
+   between its segments (seed_class_index, past its Ruby path lookup). The
+   compiler's class table stores only the leaf name (e.g. `Flash`) plus an
+   enclosing_class link, so a qualified seed name needs this to match. */
 static void class_qualified_name(Compiler *c, int ci, char *out, size_t cap) {
   int chain[64];
   int n = 0;
@@ -601,12 +587,13 @@ static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, c
 
 /* A seed parameter field is `type`, applied to the next positional slot, or
    `name:type`, applied to the parameter of that name: a def orders its
-   keywords as it likes, so no position can stand for one. Splits the field;
+   keywords as it likes, so no position can stand for one. A `::` is a
+   type's path (`obj_A::Box`), not the name's colon. Splits the field;
    returns the type and leaves the name (or "") in name. */
 static const char *seed_field_split(const char *field, char *name, size_t n) {
   name[0] = '\0';
   const char *colon = field ? strchr(field, ':') : NULL;
-  if (!colon) return field;
+  if (!colon || colon[1] == ':') return field;
   size_t l = (size_t)(colon - field);
   if (l >= n) l = n - 1;
   memcpy(name, field, l); name[l] = '\0';
@@ -1498,8 +1485,8 @@ static void seed_warn_unknown_classes(Compiler *c, int ci, const char *sep,
     size_t len = e ? (size_t)(e - p) : strlen(p);
     char field[256];
     snprintf(field, sizeof field, "%.*s", (int)len, p);
-    const char *colon = strchr(field, ':');
-    seed_warn_unknown_class(c, ci, sep, meth, colon ? colon + 1 : field);
+    char name[256];
+    seed_warn_unknown_class(c, ci, sep, meth, seed_field_split(field, name, sizeof name));
     p = e ? e + 1 : NULL;
   }
 }

@@ -268,6 +268,12 @@ typedef struct {
 } sp_re_switch;
 void sp_re_switch_out(sp_re_switch *s);
 void sp_re_switch_in(sp_re_switch *s);
+/* a Fiber's own registers while another fiber runs (sp_re.c) */
+void *sp_re_slot_new(void);
+void sp_re_slot_free(void *p);
+void sp_re_slot_save(void *p);
+void sp_re_slot_load(const void *p);
+void sp_re_slot_mark(const void *p);
 void sp_re_thread_begin(void);   /* a new thread starts with no match */
 sp_MatchData *sp_re_matchdata_at(mrb_regexp_pattern *pat, const char *str, sp_int cpos);
 const char *sp_MatchData_aref(sp_MatchData *m, sp_int i);

@@ -154,6 +154,7 @@ static int ctor_new_on_cycle(Compiler *c, int id, int ci, int initm) {
    into a new proc (sp_method_to_proc, sp_poly_to_block), and `&-> { }` makes
    one. An anonymous `&` and `&nil` pass the enclosing proc or none. */
 int ctor_block_fresh(Compiler *c, int id) {
+  if (ctor_blk_tmp_of(id) >= 0) return 0;
   int blk = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));
   NodeKind bk = nt_kind(c->nt, blk);
   if (bk == NK_BlockNode) return 1;
@@ -192,9 +193,9 @@ int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *
      at, or a `&` the call turns into a proc or makes one with
      (ctor_block_fresh), is a new proc nothing else holds, and the
      constructor allocates the object before the clone roots its block: it
-     is held in a rooted temp across the call, as hoist_ctor_block holds
+     is held in a rooted temp across the call, as ctor_block_enter holds
      one. */
-  int held = g_ctor_blk_tmp < 0 && ctor_block_fresh(c, id);
+  int held = ctor_block_fresh(c, id);
   int t = held ? ++g_tmp : -1;
   if (held) {
     buf_printf(b, "({ sp_Proc *_t%d = ", t);
@@ -297,7 +298,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   }
 
   /* the proc a Struct's body yields to (proc_blk): a rooted temp of the splice, set once the arguments are bound;
-     or the one the call's own dispatch already took it into (hoist_ctor_block), which the arms share: taken again,
+     or the one the call's own dispatch already took it into (ctor_block_enter), which the arms share: taken again,
      the block expression ran twice */
   char proc_ref[32] = "";
   int proc_hoisted = proc_blk >= 0 ? ctor_blk_tmp_of(id) : -1;
@@ -1831,10 +1832,22 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     int kmi = io.arm[i].mi;
     if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
+    /* The receiver and explicit arguments are shared. Binding defaults
+       belongs inside the selected arm, after the visibility check. */
+    Buf pre = {0};
+    CgPre saved_pre = cg_pre_enter(&pre, 0);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
     emit_args_filled(c, kmi, args, ", ", &cb);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
+    cg_pre_leave(saved_pre);
+    if (pre.len) {
+      Buf scoped = {0};
+      buf_printf(&scoped, "({ %s%s; })", pre.p, cb.p);
+      free(cb.p);
+      cb = scoped;
+    }
+    free(pre.p);
     Buf vb; memset(&vb, 0, sizeof vb);
     int vis = io.arm[i].vis;
     if (vis != SP_VIS_PUBLIC)
@@ -8260,6 +8273,14 @@ void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
 static void emit_poly_string_affix(Compiler *c, const char *name, int recv, const int *argv, int argc, Buf *b) {
   buf_puts(b, "({ ");
   int tv = emit_rooted_arg_list(c, &recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+  /* a splat spreads its elements among the candidates */
+  if (nt_argv_has_splat(c->nt, argv, argc)) {
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, argv, argc, ta, b);
+    buf_printf(b, " sp_poly_str_affix(_t%d, %d, _t%d->len, _t%d->data); })",
+               tv, sp_streq(name, "start_with?"), ta, ta);
+    return;
+  }
   int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   buf_printf(b, "sp_poly_str_affix(_t%d, %d, %d, (sp_RbVal[]){", tv, sp_streq(name, "start_with?"), argc);
   for (int j = 0; j < argc; j++) buf_printf(b, "%s_t%d", j ? ", " : "", first + j);
@@ -23078,7 +23099,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           Buf fcall; memset(&fcall, 0, sizeof fcall);
           buf_printf(&fcall, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", fpt, fpp.p ? fpp.p : "NULL", fpt);
           emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
+          if (g_spread_blk_arm && argc == 1 && sp_streq(fpn, "transform_keys")) {
+            buf_printf(&fcall, "sp_poly_transform_keys_mapping(%s, ", fpr.p);
+            emit_boxed(c, argv[0], &fcall);
+            buf_printf(&fcall, ", _t%d); })", fpt);
+          } else
+            buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
           free(fpr.p); free(fpp.p);
           Repr fretr = repr_of(c, id);
           TyKind fret = fretr.as_ty;
@@ -26948,7 +26974,28 @@ static int emit_proc_binding_receiver(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
+/* A mixin call a documented limit would refuse, in a method only a send of
+   a computed name can call (cplan_late_mixin_why): the NotImplementedError
+   of the limit's text, raised where the call runs, into b in a slot of the
+   call's type, with the compile-time warning. 1 when written. */
+int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
+  char why_buf[512], what[96];
+  const char *why = cplan_late_mixin_why(c, id, why_buf, sizeof why_buf);
+  if (!why) return 0;
+  snprintf(what, sizeof what, "%s in a method only a send of a computed name calls,", nt_str(c->nt, id, "name"));
+  warn_unrouted_call(c, id, what);
+  TyKind ret = repr_of(c, id).as_ty;
+  int boxed = ret == TY_POLY || ret == TY_UNKNOWN || repr_of(c, id).kind == RK_BOXED;
+  if (!boxed) buf_puts(b, "(");
+  buf_puts(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: ");
+  emit_c_escaped(b, why);
+  buf_puts(b, "\")");
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
+  return 1;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_late_mixin_limit(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);
@@ -30367,7 +30414,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
       an_user_defines_method(c, "bind_call")) return 0;
   int nheld;
   const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
-  if (!held_methods_emitted(c, targets, nheld)) return 0;
+  if (!nheld) return 0;
   TyKind slot = repr_of(c, id).as_ty;
   int slot_h = repr_native_call_handle(c, id) && slot == TY_STRING;
   if (ty_is_unknown_or_void(slot)) { slot = TY_POLY; slot_h = 0; }
@@ -30391,7 +30438,6 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   emit_ctype_h(c, slot, slot_h, b);
   buf_printf(b, " _t%d = %s; ", tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   for (int i = 0; i < nheld; i++) {
-    if (scope_unemitted(c, targets[i].mi)) continue;
     buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
     emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, slot_h, NULL, b);
     buf_puts(b, " }\nelse ");
@@ -31115,33 +31161,18 @@ void emit_top_recv_effect(Compiler *c, int recv) {
 }
 /* A reopened builtin's yielding method reached with the call's block: it
    has no symbol of its own, being spliced where it can, so the call goes to
-   its proc form with the block as a proc (#5779). `recv_text` is the
-   receiver, boxed the way the reopening's methods take self. */
-void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv_text, const char *box_fn, Buf *b) {
+   its proc form with the block as a proc (#5779). Only a receiver already
+   held in a rooted temp or nil can be passed as text. All other receivers
+   go through emit_reopen_recv_args with the actual proc-form parameters:
+   building a rest array or filling a default can collect a fresh self. */
+static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const char *held_self, const char *box_fn, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* no block at the call: the clone's block parameter is NULL, which its
-     block_given? reads as false */
-  int tp = -1;
-  /* a `&`/`&blk`/`...` in an inlined forwarder whose block is a real proc (a proc form's parameter) passes that proc */
-  const char *fwd = cblk < 0 ? forwarded_real_proc(nt_ref(nt, id, "block"), cblk) : NULL;
-  if (fwd) {
-    tp = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, fwd, tp);
-  }
-  else if (cblk >= 0) {
-    Buf pb; memset(&pb, 0, sizeof pb);
-    if (!emit_forwarded_proc_arg(c, cblk, &pb)) emit_proc_literal(c, cblk, &pb);
-    tp = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p ? pb.p : "NULL", tp);
-    free(pb.p);
-  }
+  int tp = poly_call_blk_proc(c, id, -1);
   Buf oc; memset(&oc, 0, sizeof oc);
   if (g_plan_check) ucall_observe(c, id, pf, c->scopes[pf].class_id, 0);
   /* a top-level def takes no self: its receiver runs for its effect, ahead of the arguments */
   int top = c->scopes[pf].class_id < 0;
-  if (top) emit_top_recv_effect(c, nt_ref(nt, id, "receiver"));
+  if (top) emit_top_recv_effect(c, recv);
   buf_puts(&oc, mc_method(c, &c->scopes[pf]));
   int open = 0;
   if (top) {
@@ -31151,16 +31182,15 @@ void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv
     if (tp >= 0) buf_printf(&oc, "_t%d)", tp);
     else buf_puts(&oc, "NULL)");
   }
-  else if (recv_text) {
-    buf_printf(&oc, "(%s", recv_text);
+  else if (held_self) {
+    buf_printf(&oc, "(%s", held_self);
     emit_args_filled(c, pf, nt_ref(nt, id, "arguments"), ", ", &oc);
   }
   else {
-    /* Defaults are callee code, with the held receiver as self. */
     int ci = c->scopes[pf].class_id;
     int boxed = ci != comp_core_class(c, CORE_STRING) && !reopen_pf_raw_self(c, ci);
     buf_puts(&oc, "(");
-    open = emit_reopen_recv_args(c, id, pf, nt_ref(nt, id, "receiver"), boxed, box_fn, 0, &oc);
+    open = emit_reopen_recv_args(c, id, pf, recv, boxed, box_fn, 0, &oc);
   }
   if (!top) {
     if (tp >= 0) buf_printf(&oc, ", _t%d)", tp);
@@ -31192,8 +31222,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
   if (pf < 0) return 0;
   /* (a top-level def's: no class to test the checks below against, which a class not reopened, -1, would match) */
   if (c->scopes[mi].class_id < 0) {
-    int tblk = nt_ref(nt, id, "block") >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-    emit_reopen_pf_call(c, id, pf, tblk, NULL, NULL, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, NULL, b);
     return 1;
   }
   if (reopen_mixed_later(c, id, mi))
@@ -31221,11 +31250,8 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
       pci != comp_core_class(c, CORE_MATCHDATA) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
-  int cblk = nt_ref(nt, id, "block") >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-  /* a forwarded `&blk` resolves below 0 when the caller passed no block:
-     the clone's block parameter is then NULL (block_given? is false) */
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
-    emit_reopen_pf_call(c, id, pf, cblk, NULL, box_fn, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, b);
     return 1;
   }
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -31262,10 +31288,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
     }
     buf_puts(&rb, "0");
   }
-  else if (reopen_pf_raw_self(c, c->scopes[mi].class_id)) emit_expr(c, recv, &rb);
-  else if (box_fn) { buf_printf(&rb, "%s(", box_fn); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
-  else emit_boxed(c, recv, &rb);
-  emit_reopen_pf_call(c, id, pf, cblk, rb.p ? rb.p : "sp_box_nil()", NULL, b);
+  emit_reopen_pf_call(c, id, recv, pf, rb.p, box_fn, b);
   free(rb.p);
   return 1;
 }

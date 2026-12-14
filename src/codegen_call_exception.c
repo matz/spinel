@@ -642,15 +642,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           int mi = xr[q].mi;
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
-          Buf cb; memset(&cb, 0, sizeof cb);
-          buf_printf(&cb, "%s(_t%d", mc_method(c, &c->scopes[mi]), xt);
-          emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", &cb);
-          buf_puts(&cb, ")");
-          TyKind mrt = (TyKind)c->scopes[mi].ret;
-          if (xpoly && mrt != TY_POLY) emit_boxed_text_h(c, mrt, repr_method_ret_is_handle(&c->scopes[mi]), cb.p, b);
-          else if (xread && repr_method_ret_is_handle(&c->scopes[mi])) buf_printf(b, "sp_strbuf_read(%s)", cb.p);
-          else buf_puts(b, cb.p);
-          free(cb.p);
+          emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
+                              xread && repr_method_ret_is_handle(&c->scopes[mi]), b);
           if (q != xn - 1) buf_puts(b, " : ");
         }
         free(xr);
@@ -1505,7 +1498,7 @@ static int nomethod_var_args(const NodeTable *nt, int arr, const int **el, int *
    they are C arguments, so none may allocate (a Range, which a box copies;
    a String the share plan boxes as a new handle) or the callee would find
    an earlier one collected; any other raise, and a dispatcher with such an
-   operand, builds the error where it stands (emit_name_error_new_kw). The
+   operand, builds the error where it stands (emit_exc_new_kw). The
    constant is the builtin's whether or not the program reopens it: the
    error is not built by a program's initialize. 1 when emitted. */
 /* The operands of a marked raise that is built out of line: 1 when it is
@@ -1552,48 +1545,56 @@ int emit_raise_nomethod_new(Compiler *c, int call, Buf *b) {
   return 1;
 }
 
-/* NameError.new(msg, name, receiver: r) and NoMethodError.new(msg, name,
-   args, receiver: r): the error names the missing method (#name), holds the
-   failed call's arguments in xkey as the positional form does (#args) and
-   the receiver. argv ends with the keyword hash, whose receiver: value is
-   recv_v. As the positional form does, the message, the name, the arguments
-   and the receiver are evaluated, in that order, into rooted temps before
-   the exception is allocated, and stored once it holds them: any of them
-   may allocate (an empty `[]`, a Range receiver), and the exception is
-   not yet reachable from anything while they do. */
-int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *argv, int recv_v, Buf *b) {
-  int args = argc >= 4 && is_no_method_error_class(cn) ? argv[2] : -1;
-  /* the fourth positional, before the keywords: #private_call? */
-  int priv = argc >= 5 && is_no_method_error_class(cn) ? argv[3] : -1;
-  int recv_desc = argc >= 2 && nt_int(c->nt, argv[0], "disp_recv_desc", 0);
-  int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1, tn = argc >= 3 ? ++g_tmp : -1;
-  int ta = args >= 0 ? ++g_tmp : -1, tp = priv >= 0 ? ++g_tmp : -1, tr = ++g_tmp;
+/* Literal exception keywords (#2753, #2754). Evaluate the arguments in
+   source order and hold them across sp_exc_new. Allocating a keyword after
+   the exception could promote it before its fresh key or receiver was
+   stored. Only non-allocating field stores follow construction. */
+int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int kw = nt_argv_kwh(nt, argv, argc);
+  if (kw < 0) return 0;
+  int pattern = sp_streq(cn, "NoMatchingPatternKeyError");
+  int n = 0, key = -1, recv = -1;
+  const int *pairs = nt_arr(nt, kw, "elements", &n);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, pairs[i]) != NK_AssocNode) return 0;
+    int k = nt_ref(nt, pairs[i], "key");
+    if (k < 0 || nt_kind(nt, k) != NK_SymbolNode) return 0;
+    const char *name = nt_str(nt, k, "value");
+    if (name && sp_streq(name, "key")) key = i;
+    else if (name && sp_streq(name, pattern ? "matchee" : "receiver")) recv = i;
+    else return 0;
+  }
+  if (key < 0 && recv < 0) return 0;
+  /* NameError carries the name. NoMethodError keeps #args in xkey and
+     takes #private_call? as the fourth positional argument. */
+  int named = key < 0 && is_name_error_class(cn);
+  int nomethod = named && is_no_method_error_class(cn);
+  int recv_desc = named && argc >= 2 && nt_int(nt, argv[0], "disp_recv_desc", 0);
+  int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1;
+  int tn = -1, ta = -1, tp = -1, tr = -1;
   buf_puts(b, "({ ");
   if (tm >= 0 && !recv_desc) {
     buf_printf(b, "const char *_t%d = ", tm);
     emit_exc_msg_arg(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tm);
   }
-  if (tn >= 0) {
-    buf_printf(b, "sp_RbVal _t%d = ", tn);
-    emit_boxed(c, argv[1], b);
-    buf_puts(b, "; ");
-    if (boxed_arg_wants_root(c, argv[1])) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tn);
-  }
-  if (ta >= 0) {
-    buf_printf(b, "sp_RbVal _t%d = ", ta);
-    emit_boxed(c, args, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ta);
-  }
-  if (tp >= 0) {
+  if (named && argc >= 3)
+    tn = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, boxed_arg_wants_root(c, argv[1]), " ", b);
+  if (nomethod && argc >= 4)
+    ta = hold_operand(c, argv[2], TY_POLY, 1, ++g_tmp, 1, " ", b);
+  if (nomethod && argc >= 5) {
+    tp = ++g_tmp;
     buf_printf(b, "int _t%d = ", tp);
-    emit_cond(c, priv, b);
+    emit_cond(c, argv[3], b);
     buf_puts(b, "; ");
   }
-  buf_printf(b, "sp_RbVal _t%d = ", tr);
-  emit_boxed(c, recv_v, b);
-  buf_puts(b, "; ");
-  if (boxed_arg_wants_root(c, recv_v) || recv_desc) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tr);
+  for (int i = 0; i < n; i++) {
+    int v = nt_ref(nt, pairs[i], "value");
+    int t = hold_operand(c, v, TY_POLY, 1, ++g_tmp, recv_desc || boxed_arg_wants_root(c, v), " ", b);
+    if (i == key) ta = t;
+    if (i == recv) tr = t;
+  }
   if (tm >= 0 && recv_desc) {
     int td = ++g_tmp;
     buf_printf(b, "const char *_t%d = sp_nomethod_recv_desc(_t%d); SP_GC_ROOT_STR(_t%d); const char *_t%d = sp_sprintf(\"%%s%%s\", ", td, tr, td, tm);
@@ -1603,10 +1604,13 @@ int emit_name_error_new_kw(Compiler *c, const char *cn, int argc, const int *arg
   buf_printf(b, "sp_Exception *_t%d = sp_exc_new(\"%s\", ", te, cn);
   if (tm >= 0) buf_printf(b, "_t%d", tm);
   else emit_exc_msg_arg(c, -1, b);
-  buf_printf(b, "); SP_GC_ROOT(_t%d);", te);
+  buf_puts(b, ");");
   if (tn >= 0) buf_printf(b, " _t%d->xname = _t%d;", te, tn);
   if (ta >= 0) buf_printf(b, " _t%d->xkey = _t%d;", te, ta);
+  else if (sp_streq(cn, "KeyError") || pattern) buf_printf(b, " _t%d->has_key = 0;", te);
   if (tp >= 0) buf_printf(b, " _t%d->priv_call = _t%d;", te, tp);
-  buf_printf(b, " _t%d->xrecv = _t%d; _t%d->has_recv = 1; _t%d; })", te, tr, te, te);
+  if (tr >= 0) buf_printf(b, " _t%d->xrecv = _t%d; _t%d->has_recv = 1;", te, tr, te);
+  else buf_printf(b, " _t%d->has_recv = 0;", te);
+  buf_printf(b, " _t%d; })", te);
   return 1;
 }

@@ -21715,7 +21715,7 @@ static void oa_tuple_targets(Compiler *c, OAS *sl, int n, const int *read_slot, 
 /* Every name a call, a Symbol or a String spells, gathered on the first ask
    of a round. A send, a Method or the like whose name is not a literal may
    reach any method, and then every name counts as spelled. */
-typedef struct { ANameHash h; int built, any; } OaSpelled;
+typedef struct { ANameHash h, lit; int built, any, lit_built; } OaSpelled;
 static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
   const NodeTable *nt = c->nt;
   if (!nm->built) {
@@ -21740,12 +21740,71 @@ static int oa_name_spelled(Compiler *c, OaSpelled *nm, const char *name) {
   }
   return nm->any || anh_has(&nm->h, name);
 }
-static void oa_unreached_returns(Compiler *c, OAS *sl, int n, OaSpelled *named) {
+static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, int v, int depth);
+/* May call reach a method of class ci (cm: a class method)? A call on
+   self in a method of a class no instance of which is one of ci's cannot,
+   and nor can one whose receiver's class facts leave ci out
+   (an_recv_may_reach_class). A block that may change self (instance_eval,
+   define_method, ...) between the call and its method keeps it reachable. */
+static int oa_call_may_reach_class(Compiler *c, const int *par, int call, int ci, int cm) {
+  const NodeTable *nt = c->nt;
+  static const char *const reselfs[] = {
+    "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval", "module_exec",
+    "define_method", "define_singleton_method", "new", "define", NULL };
+  if (ci < 0) return 1;
+  int recv = nt_ref(nt, call, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return an_recv_may_reach_class(c, recv, ci, cm);
+  for (int q = par[call]; q >= 0 && nt_kind(nt, q) != NK_DefNode; q = par[q]) {
+    if (nt_kind(nt, q) == NK_ProgramNode) return 1;
+    if (nt_kind(nt, q) != NK_BlockNode) continue;
+    int bc = par[q];
+    const char *bn = bc >= 0 && nt_kind(nt, bc) == NK_CallNode ? nt_str(nt, bc, "name") : NULL;
+    if (!bn || str_in(bn, reselfs)) return 1;
+  }
+  int sc = call < c->node_cap && c->nscope ? c->nscope[call] : -1;
+  if (sc < 0 || sc >= c->nscopes || c->scopes[sc].class_id < 0 || c->scopes[sc].is_cmethod != cm) return 1;
+  return an_instances_meet(c, c->scopes[sc].class_id, ci);
+}
+/* Whether the name is written only as the name of calls that throw their
+   value away (oa_call_value_dropped): no Symbol or String spells it, no
+   computed send may reach it (OaSpelled.any), and no super in a method of
+   the name reads the one it overrides. Only the calls that may reach a
+   method of class ci count (oa_call_may_reach_class). */
+static int oa_name_only_dropped_calls(Compiler *c, const int *par, OaSpelled *named, const char *name, int depth,
+                                      int ci, int cm) {
+  const NodeTable *nt = c->nt;
+  oa_name_spelled(c, named, name);
+  if (named->any) return 0;
+  if (!named->lit_built) {
+    NT_FOREACH_KIND(nt, NK_SymbolNode, k) { const char *v = nt_str(nt, k, "value"); if (v && !anh_has(&named->lit, v)) anh_add(&named->lit, v); }
+    NT_FOREACH_KIND(nt, NK_StringNode, k) { const char *v = nt_str(nt, k, "content"); if (v && !anh_has(&named->lit, v)) anh_add(&named->lit, v); }
+    named->lit_built = 1;
+  }
+  if (anh_has(&named->lit, name)) return 0;
+  NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int j = 0; j < 2; j++) {
+    int ns = 0; const int *ss = nt_nodes_of_kind(nt, sk[j], &ns);
+    for (int i = 0; i < ns; i++) {
+      int q = par[ss[i]];
+      while (q >= 0 && nt_kind(nt, q) != NK_DefNode) q = par[q];
+      const char *dn = q >= 0 ? nt_str(nt, q, "name") : NULL;
+      if (!dn || sp_streq(dn, name)) return 0;
+    }
+  }
+  for (int k = an_calls_named_first(c, name); k >= 0; k = an_calls_named_next(k))
+    if (nt_kind(nt, k) == NK_CallNode && oa_call_may_reach_class(c, par, k, ci, cm) &&
+        !oa_call_value_dropped(c, par, named, k, depth))
+      return 0;
+  return 1;
+}
+static void oa_unreached_returns(Compiler *c, OAS *sl, int n, OaSpelled *named, const int *par) {
   for (int i = 0; i < n; i++) {
     if (sl[i].lv || sl[i].ici >= 0 || sl[i].saw_call) continue;
     Scope *M = &c->scopes[sl[i].sidx];
     if (M->is_ext_entry || M->is_ext_method) continue;
     if (M->name && !oa_entered_unseen(M) && !oa_name_spelled(c, named, M->name)) continue;
+    /* (a name only calls throw away: none reads this method's value) */
+    if (M->name && !oa_entered_unseen(M) && oa_name_only_dropped_calls(c, par, named, M->name, 0, M->class_id, M->is_cmethod)) continue;
     sl[i].alive = 0;
   }
 }
@@ -22004,6 +22063,64 @@ static int narrow_object_arrays_framed(Compiler *c) {
   int r = narrow_object_arrays(c);
   an_program_slots_settle(c, &ps);
   return r;
+}
+/* oa_value_dropped's answer, and also the last value of a block given to
+   a method of the program's, called on self or on an object of one class,
+   whose every yield's value is itself thrown away (`def each_session;
+   list.each { |s| yield s }; end`), followed a few calls deep. */
+static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  /* the nodes the walk is asking about: one met again is a value that
+     only goes round (`def stop = @pool.stop`, a call of its own name), and
+     a reader is looked for on the other paths */
+  static int on_walk[8];
+  if (oa_value_dropped(c, v)) return 1;
+  for (int i = 0; i < depth && i < 8; i++) if (on_walk[i] == v) return 1;
+  if (depth > 6) return 0;
+  on_walk[depth] = v;
+  VpUp up;
+  if (vp_climb(nt, par, v, AN_DROP_CLIMB, &up) != VPU_ENDED || up.reach) return 0;
+  /* the method's own value (`def drain = stop`): dropped where every call
+     of the method's name drops it */
+  if (nt_kind(nt, up.parent) == NK_DefNode) {
+    const char *dn = nt_str(nt, up.parent, "name");
+    int ms = -1;
+    for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == up.parent) ms = i;
+    return dn && ms >= 0 && !oa_entered_unseen(&c->scopes[ms]) &&
+           oa_name_only_dropped_calls(c, par, named, dn, depth + 1, c->scopes[ms].class_id, c->scopes[ms].is_cmethod);
+  }
+  if (nt_kind(nt, up.parent) != NK_BlockNode) return 0;
+  int call = vp_up_block_call(nt, par, &up);
+  const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+  if (!cn) return 0;
+  int recv = nt_ref(nt, call, "receiver"), cls = -1;
+  if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+    int s = call < c->node_cap && c->nscope ? c->nscope[call] : -1;
+    /* (in a class method the call is the class side's, which this lookup does not read) */
+    if (s >= 0 && s < c->nscopes && c->scopes[s].is_cmethod) return 0;
+    cls = s >= 0 && s < c->nscopes ? c->scopes[s].class_id : -1;
+  }
+  else {
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt)) cls = ty_object_class(rt);
+  }
+  if (cls < 0) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, call, cls, cn, 0, &ml);
+  if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, call, cls, cn) != 1) return 0;
+  int def = c->scopes[mi].def_node, ny = 0, seen = 0;
+  /* a block the method hands on (&blk, super) may be read by another method's yield */
+  if (c->scopes[mi].blk_param || nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+      nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode)) return 0;
+  const int *ys = nt_nodes_of_kind(nt, NK_YieldNode, &ny);
+  for (int i = 0; i < ny; i++) {
+    int q = par[ys[i]];
+    while (q >= 0 && nt_kind(nt, q) != NK_DefNode) q = par[q];
+    if (q != def) continue;
+    seen = 1;
+    if (!oa_call_value_dropped(c, par, named, ys[i], depth + 1)) return 0;
+  }
+  return seen;
 }
 static int narrow_object_arrays(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -22455,7 +22572,7 @@ static int narrow_object_arrays(Compiler *c) {
      runtime (the poly dispatch arms), passing boxed values and expecting a
      boxed one back; neither a param slot nor a return slot reachable that
      way (oa_recv_may_reach) must narrow. */
-  #define OA_DYN_KILL(recv, nm) do { \
+  #define OA_DYN_KILL(call, recv, nm) do { \
     int pr = (recv), any = -1;   /* any: the facts do not bound the receiver, so it reaches every slot */ \
     for (int pi = oa_byname_first(&oa_bn, (nm)); pi >= 0; pi = oa_bn.next[pi]) { \
       if (!sl[pi].alive) continue; \
@@ -22465,12 +22582,26 @@ static int narrow_object_arrays(Compiler *c) {
          unboxed array to a caller expecting the boxed one -- when the \
          class has a reader, or a method, by the name at all */ \
       if (sl[pi].ici >= 0) { if (OA_MAY_ANSWER(pi)) sl[pi].alive = 0; continue; } \
+      /* a return slot: a call that throws the value away is a call \
+         that reaches it (oa_unreached_returns), and no escape */ \
+      if (!sl[pi].lv && oa_call_value_dropped(c, par, &oa_named, (call), 0)) { sl[pi].saw_call = 1; continue; } \
       sl[pi].alive = 0;   /* (a method's value, or a parameter: oa_byname_build) */ \
     } \
   } while (0)
   /* the locals some write node assigns, so a block parameter one of them
      reassigns is no element of the walk that bound it (oa_elem_recv_slot) */
   int nwlv = 0; OaSpelled oa_named; memset(&oa_named, 0, sizeof oa_named);
+  /* a walk whose value is a method's, and every call of the method throws
+     it away (`def stop = @jobs.each { ... }`), throws it away too */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= nc) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !oa_ignores_block_value(c, id) ||
+        oa_is_walk_disc(c, &ctx, id) || !oa_call_value_dropped(c, par, &oa_named, id, 0)) continue;
+    /* (a mark the on-demand walk would clear when it builds the table) */
+    oa_walk_disc_ensure_built(c, &ctx);
+    oa_flags[id] = (unsigned char)((oa_flags[id] & ~OA_WD_MASK) | OA_WD_YES);
+  }
   LocalVar **wlv = oa_written_locals(c, &nwlv);
   /* the calls on an element of a slot, decided in step 5d */
   OaPend *pend = NULL; int npend = 0, cpend = 0;
@@ -22637,7 +22768,7 @@ static int narrow_object_arrays(Compiler *c) {
             continue;
           }
           if (read_slot[id] < 0 && oa_bn_has_alive(&oa_bn, sl, name) &&
-              !oa_scope_never_entered(c, &oa_named, c->nscope[id])) OA_DYN_KILL(recv, name);   /* (the facts' one reader class is read as its slot) */
+              !oa_scope_never_entered(c, &oa_named, c->nscope[id])) OA_DYN_KILL(id, recv, name);   /* (the facts' one reader class is read as its slot) */
         }
       }
     }
@@ -22829,7 +22960,7 @@ static int narrow_object_arrays(Compiler *c) {
         continue;
       }
       if (tmis[p] < 0) {
-        OA_DYN_KILL(nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"));
+        OA_DYN_KILL(id, nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"));
       }
       oa_call_edges(c, &ctx, id, tmis[p], argv, argc);
     }
@@ -22846,16 +22977,19 @@ static int narrow_object_arrays(Compiler *c) {
         A call whose value is a return slot is the same story: unless a slot
         write claimed it above, the value went somewhere unmodeled. And a
         return slot no call site reached at all may be a method entered by
-        a route this pass never saw (oa_unreached_returns). */
+        a route this pass never saw (oa_unreached_returns). Not a call whose
+        value each reader throws away (oa_call_value_dropped). */
   for (int i = 0; i < ctx.nret_nodes; i++) {
     int id = ctx.ret_nodes[i];
-    if (call_ret[id] >= 0 && !claimed[id] && !oa_is_value_ok(c, &ctx, id)) sl[call_ret[id]].alive = 0;
+    if (call_ret[id] >= 0 && !claimed[id] && !oa_is_value_ok(c, &ctx, id) &&
+        !oa_call_value_dropped(c, par, &oa_named, id, 0))
+      sl[call_ret[id]].alive = 0;
   }
   for (int i = 0; i < ctx.nrnodes; i++) {
     int id = ctx.rnodes[i];
     if (read_slot[id] >= 0 && !claimed[id]) sl[read_slot[id]].alive = 0;
   }
-  oa_unreached_returns(c, sl, n, &oa_named); anh_free(&oa_named.h);
+  oa_unreached_returns(c, sl, n, &oa_named, par);
 
   /* 7. resolve components: roll member alive/cls up to the root, then a
         component narrows only if every member is alive and one class is known. */
@@ -22915,7 +23049,7 @@ static int narrow_object_arrays(Compiler *c) {
       if (sl[r].cls == pend[p].cls && oa_component_narrows(c, &sl[r])) continue;
       int id = pend[p].id, args = nt_ref(nt, id, "arguments"), argc = 0;
       const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
-      OA_DYN_KILL(nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"));
+      OA_DYN_KILL(id, nt_ref(nt, id, "receiver"), nt_str(nt, id, "name"));
       for (int k = 0; k < argc; k++) if (read_slot[argv[k]] >= 0) sl[read_slot[argv[k]]].alive = 0;
       pend[p].cls = -1; undone = 1;
     }
@@ -23038,6 +23172,7 @@ static int narrow_object_arrays(Compiler *c) {
   free(oa_ans);
   free(pend);
   oa_byname_free(&oa_bn);
+  anh_free(&oa_named.h); anh_free(&oa_named.lit);
   anh_free(&oa_call_names);
   anh_free(&oa_cmethod_names);
   anh_free(&ivnames);

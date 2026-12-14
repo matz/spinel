@@ -433,7 +433,8 @@ int builtin_read_ignores_block(const char *nm) {
     "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
     "assoc", "rassoc", "sample", "deconstruct", "to_ary",
     "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "to_s", "inspect", "digits", "to_r", NULL };
+    "to_s", "inspect", "digits", "to_r", "dump", "ord", "hex", "oct", "bytesize", "to_sym", "intern", "to_str",
+    "encoding", "valid_encoding?", "ascii_only?", "to_c", NULL };
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return builtin_write_ignores_block(nm);
 }

@@ -1364,6 +1364,10 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
     { "to_s",        0,  0, OS_TEXT,    "sp_str_empty",                    NULL },
     { "respond_to?", 1, -1, OS_SYM_KEY, "(sp_OpenStruct_has(",             ") ? 1 : 0)" },
     { "[]",          1,  1, OS_SYM_KEY, "sp_OpenStruct_get(",              ")" },
+    /* delete_field(name); its block form is split ahead of here on the test
+       (desugar_ostruct_delete_field_block) */
+    { "delete_field", 1, 1, OS_SYM_KEY, "sp_OpenStruct_delete_field(",     ")" },
+    { "__ostruct_deletable", 1, 1, OS_SYM_KEY, "sp_OpenStruct_deletable(", ")" },
     { "[]=",         2,  2, OS_ASET,    NULL,                              NULL },
     /* freeze / frozen? carry the GC-header frozen bit, like the container and
        plain-object freeze paths -- a subsequent member write then raises
@@ -1384,7 +1388,10 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
 }
 
 static void emit_ostruct_key(Compiler *c, int arg, Buf *b) {
-  if (repr_of(c, arg).as_ty == TY_SYMBOL) emit_expr(c, arg, b);
+  Repr ar = repr_of(c, arg);
+  if (ar.as_ty == TY_SYMBOL && ar.kind != RK_BOXED) emit_expr(c, arg, b);
+  /* a name only the run time knows: a Symbol or a String (sp_OpenStruct_key) */
+  else if (ar.kind == RK_BOXED || ar.as_ty == TY_POLY) { buf_puts(b, "sp_OpenStruct_key("); emit_boxed(c, arg, b); buf_puts(b, ")"); }
   else { buf_puts(b, "sp_sym_intern("); emit_str_expr(c, arg, b); buf_puts(b, ")"); }
 }
 

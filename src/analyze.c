@@ -49597,6 +49597,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_bare_kernel_split", desugar_bare_kernel_split(c));       /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
     ch |= AN_PASS("desugar_fork_hook", desugar_fork_hook(c));
     ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
+    ch |= AN_PASS("desugar_ostruct_delete_field_block", desugar_ostruct_delete_field_block(c)); /* os.delete_field(k) { b } -> member ? os.delete_field(k) : proc { b }.call */
     ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));
     ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */
     ch |= AN_PASS("ver_entries_demand", ver_entries_demand(c));               /* a deferred history a call names now */

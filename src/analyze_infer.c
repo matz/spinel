@@ -13232,7 +13232,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
   unsigned char grp = 0;
-  if (comp_const_path_on_math(c, par_id)) grp = SC_MATH;
+  if (comp_const_path_on_math(c, par_id) || (par_id < 0 && par_nm && sp_streq(par_nm, "Math"))) grp = SC_MATH;
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
   else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;

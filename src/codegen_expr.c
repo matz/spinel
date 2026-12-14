@@ -385,7 +385,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         char vname[24];
         snprintf(vname, sizeof vname, "_t%d", tvp);
         Buf arms; memset(&arms, 0, sizeof arms);
-        int tps = emit_boxed_display_arms(c, expr, vname, &arms);
+        int tps = emit_boxed_display_arms(c, expr, vname, neutral, &arms);
         if (tps)
           buf_printf(&conv, "; SP_GC_ROOT_RBVAL(_t%d); sp_String *_t%d; %s_t%d = sp_interp_string(_t%d, &_t%d); _t%d; })",
                      tvp, tps, arms.p, tps, tvp, neutral, tps);

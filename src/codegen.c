@@ -13692,7 +13692,7 @@ int obj_display_varies(Compiler *c, int site, int cid, int want_inspect) {
 
 static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b);
 static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayUse use, const char *recv, int armed,
-                               Buf *b);
+                               int neutral, Buf *b);
 /* A display consumer reads the result of the method selected at this site.
    The receiver stays rooted across that call and its non-String fallback. */
 int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char *recv, Buf *b) {
@@ -13742,11 +13742,13 @@ int emit_obj_display(Compiler *c, int site, int cid, DisplayUse use, const char 
    its own class id where the display falls back to the default text. */
 static int emit_obj_display_direct(Compiler *c, int site, int cid, DisplayUse use, const char *recv, int armed, Buf *b) {
   int owner = cid, mi = display_method_scope(c, site, cid, use == DISPLAY_INSPECT, &owner);
-  return emit_obj_display_of(c, cid, mi, owner, use, recv, armed, b);
+  return emit_obj_display_of(c, cid, mi, owner, use, recv, armed, -1, b);
 }
-/* emit_obj_display_direct's display of method mi, defined in class owner (-1 for the generated one) */
+/* emit_obj_display_direct's display of method mi, defined in class owner (-1 for the generated one); a
+   default text for an answer that is no String sets the int temp _t<neutral> (-1: none), the encoding-neutral
+   flag of an interpolation part (sp_interp_string) */
 static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayUse use, const char *recv, int armed,
-                               Buf *b) {
+                               int neutral, Buf *b) {
   int inspect = use == DISPLAY_INSPECT;
   /* Every String-returning user method and generated Struct/Data renderer
      returns sp_String *. */
@@ -13796,12 +13798,14 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
         if (retain) buf_printf(b, "sp_poly_as_strbuf(_t%d) : ", v);
         else buf_puts(b, "_s : ");
       }
+      if (neutral >= 0) buf_printf(b, "(_t%d = 1, ", neutral);
       if (retain) buf_puts(b, "sp_String_new_fresh(");
       buf_puts(b, "sp_obj_to_s_fallback(");
       /* (an exception carries its class name, not an id: it boxes as its type does) */
       if (armed && !class_is_exc_subclass(c, cid)) buf_printf(b, "sp_box_nullable_obj_dyn((void *)%s, 0)", self);
       else emit_boxed_text(c, self_ty, self, b);
       buf_puts(b, retain ? "))" : ")");
+      if (neutral >= 0) buf_puts(b, ")");
     }
     buf_puts(b, "; })");
   }
@@ -13812,7 +13816,7 @@ static int emit_obj_display_of(Compiler *c, int cid, int mi, int owner, DisplayU
 }
 
 /* See codegen_internal.h. */
-int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b) {
+int emit_boxed_display_arms(Compiler *c, int site, const char *v, int neutral, Buf *b) {
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1)), *mis = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
   int n = cplan_boxed_implied_arms(c, ic_operand_host(c, site), site, "to_s", ks, mis, c->nclasses + 1), r = 0;
   for (int i = 0; i < n; i++) {
@@ -13827,7 +13831,7 @@ int emit_boxed_display_arms(Compiler *c, int site, const char *v, Buf *b) {
     snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", ci->c_name, v);
     if (!r) r = ++g_tmp;
     buf_printf(b, "if (%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p) _t%d = ", v, v, k, v, r);
-    emit_obj_display_of(c, k, mi, owner, DISPLAY_INTERP_PART, self, 1, b);
+    emit_obj_display_of(c, k, mi, owner, DISPLAY_INTERP_PART, self, 1, neutral, b);
     buf_puts(b, "; else ");
   }
   free(ks); free(mis);

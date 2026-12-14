@@ -1540,6 +1540,11 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      effect, and the statement expression's value was what the writer's body
      returns (`try { Config.limit = 5 }` read a String as an Integer) */
   if (call_is_setter_assign(nt, id)) return 1;
+  /* a call that answers a String subclass instance: its statement form
+     ends in the String's box (a mutator's, String.new's), while the block
+     answers the instance (`t { a.dup.concat(b) }`) */
+  { TyKind vt = repr_as_ty(c, id);
+    if (ty_is_object(vt) && comp_ary_is_str(c, ty_object_class(vt))) return 1; }
   int recv = nt_ref(nt, id, "receiver");
   /* `system(cmd)` as the tail: its statement form is a compound (the argv
      array is built inside braces), whose value is void, while the call has

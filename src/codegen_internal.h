@@ -2271,7 +2271,7 @@ static inline const char *isa_match_name(const NodeTable *nt, int arg, char *buf
   const char *l = isa_const_name(nt, arg);
   const char *q = isa_const_qualname(nt, arg, buf, bufsz);
   if (q && l && !sp_streq(q, l) &&
-      (is_builtin_exception_name(q) || builtin_class_id(q) != 0)) return q;
+      (is_builtin_exception_name(q) || builtin_class_id(q) != 0 || is_file_constants_name(q))) return q;
   return l;
 }
 /* ...the same for a constant naming a class of the program or a builtin

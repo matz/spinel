@@ -1,4 +1,7 @@
-[TCPServer, TCPSocket, IPSocket, BasicSocket, IO]
+[TCPServer, TCPSocket, IPSocket, BasicSocket, IO, File::Constants, Enumerable]
+[UNIXSocket, BasicSocket, IO, File::Constants, Enumerable]
+true
+true
 IPSocket
 IPSocket
 UNIXSocket

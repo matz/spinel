@@ -2268,6 +2268,8 @@ int builtin_mixin_module_id(const char *n) {
   int id = n ? builtin_class_id(n) : 0;
   return id == -114 || id == -115 || id == -119 || id == -130 ? id : 0;
 }
+/* See builtin_names.h. */
+int is_file_constants_name(const char *n) { return sp_streq(n, "File::Constants"); }
 int is_include_name(const char *n) { return sp_streq(n, "include"); }
 int is_prepend_name(const char *n) { return sp_streq(n, "prepend"); }
 int is_load_name(const char *n) { return sp_streq(n, "load"); }

@@ -6700,7 +6700,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                       fall past this arm into the missing-method gate */
                    is_object_root(rcn2) ||
                    /* a class or module value is an instance of these */
-                   sp_streq(rcn2, "Class") || sp_streq(rcn2, "Module"))) {
+                   sp_streq(rcn2, "Class") || sp_streq(rcn2, "Module") ||
+                   /* the module an IO includes, known by its name */
+                   is_file_constants_name(rcn2))) {
         /* Module#=== is `arg.is_a?(self)`. TrueClass/FalseClass receivers read
            the arg's runtime class, so a non-literal boolean matches (#2966).
            (Only these builtins emit as a usable class value here.) */

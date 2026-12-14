@@ -630,8 +630,8 @@ constants are undefined, as in CRuby.
 `UNIXSocket`, and the `BasicSocket` / `IPSocket` / `Socket` classes they inherit
 from. They sit in CRuby's chain (`TCPServer < TCPSocket < IPSocket <
 BasicSocket < IO`), so `#is_a?`, `#class`, `.superclass` and `.ancestors`
-answer as CRuby does. (IO's own mixins, `File::Constants` and `Enumerable`, are
-still missing, so `ancestors` diverges past `IO`.) A program class that
+answer as CRuby does, IO's own mixins `File::Constants` and `Enumerable`
+included. A program class that
 subclasses one of them (`class MySock < TCPSocket`, `Class.new(BasicSocket) {}`)
 is refused at compile time; a reopen with the builtin's own superclass (`class
 Socket < BasicSocket`) is supported. Without `require "socket"`, a class of the

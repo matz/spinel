@@ -1195,6 +1195,7 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
 /* A builtin call. A String receiver first gets the String of each
    argument that is an object of the program with a to_str, and a count
    or an index of a Range or an Integer converts by its to_int. */
+static sp_RbVal fx_index_end(sp_RbVal v);
 static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out) {
   if ((argc == 1 || argc == 2) && fx_is_fx_object(argv[0]) && fx_takes_to_int(recv, name)) {
@@ -1205,6 +1206,11 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (argc >= 1 && argc <= 4 && fx_is_string(recv))
     for (int i = 0; i < argc; i++) objs |= fx_is_fx_object(argv[i]);
   if (!objs || !fx_str_takes_to_str(name)) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
+  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
+  /* (a search takes one or two arguments: a third is an ArgumentError
+     before to_str or to_int is called) */
+  if ((chars || bytes) && argc > 2) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
   SP_GC_SAVE();   /* the roots of conv go at the return */
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal conv[4];
@@ -1212,8 +1218,26 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
     conv[i] = argv[i];
     _sp_gc_root_push((void **)((uintptr_t)&conv[i] | (uintptr_t)1));
   }
-  for (int i = 0; i < argc; i++)
-    if (fx_is_fx_object(conv[i])) conv[i] = fx_to_str_arg(conv[i]);
+  /* (only the pattern of a search takes to_str; the offset converts by
+     its to_int) */
+  for (int i = 0; i < argc; i++) {
+    if (!fx_is_fx_object(conv[i])) continue;
+    if (chars && i > 0) {
+      /* (a negative offset counts from the length before to_int, which
+         can change the String: CRuby's String#index and #rindex) */
+      sp_int slen = sp_str_length(sp_poly_arg_str_chk(recv));
+      sp_int pos = fx_index_end(conv[i]).v.i;
+      if (pos < 0 && (pos += slen) < 0) {
+        /* (a Regexp search before the start clears $~) */
+        if (conv[0].tag == SP_TAG_OBJ && conv[0].cls_id == SP_BUILTIN_REGEX) sp_re_clear_last_match();
+        *out = sp_box_nil();
+        return 1;
+      }
+      conv[i] = sp_box_int(pos);
+      continue;
+    }
+    conv[i] = bytes && i > 0 ? fx_index_end(conv[i]) : fx_to_str_arg(conv[i]);
+  }
   return fx_builtin_call_2(recv, name, argc, conv, blk, out);
 }
 
@@ -1396,9 +1420,13 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
    converts it (TypeError for a value with no to_int). */
 static sp_RbVal fx_index_end(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT) return v;
+  /* a Bignum converts when the word holds it (-2**63), else is CRuby's
+     RangeError, by itself or from to_int */
+  if (v.tag == SP_TAG_BIGINT) return sp_box_int(sp_poly_arg_int_chk(v));
   if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1))))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", fx_class_of(v)->name));
   sp_RbVal n = fx_send(v, "to_int", 0, NULL);
+  if (n.tag == SP_TAG_BIGINT) return sp_box_int(sp_poly_arg_int_chk(n));
   if (n.tag != SP_TAG_INT)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", fx_class_of(v)->name,
                                          fx_class_of(v)->name, fx_class_of(n)->name));

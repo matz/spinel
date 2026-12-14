@@ -240,6 +240,25 @@ static int fx_str_unicode_normalize(sp_RbVal r, const char *name, int argc, sp_R
   return 1;
 }
 
+/* byteindex and byterindex with a Regexp: the runtime's search by byte
+   offset, which sets $~ and raises IndexError off a character boundary.
+   The offset converts first (to_int can change the String), and no method
+   of the String is called, so a reopened String#index does not run. */
+static sp_RbVal fx_byteindex_re(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
+  SP_GC_ROOT_RBVAL(r);
+  int rev = name[4] == 'r';
+  sp_RbVal re = argv[0];
+  SP_GC_ROOT_RBVAL(re);
+  sp_int b = 0;
+  if (argc == 2) b = sp_poly_arg_int_chk(fx_index_end(argv[1]));
+  const char *s = sp_poly_arg_str_chk(r);
+  SP_GC_ROOT_STR(s);
+  if (argc == 1 && rev) b = (sp_int)sp_str_byte_len(s);
+  sp_oint o = rev ? sp_re_byterindex_opt((mrb_regexp_pattern *)re.v.p, s, b)
+                  : sp_re_byteindex_opt((mrb_regexp_pattern *)re.v.p, s, b);
+  return o.nil ? sp_box_nil() : sp_box_int(o.v);
+}
+
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
@@ -330,6 +349,13 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if ((FX_IS("scan") || FX_IS("split")) && argc >= 1 && argc <= 2 && !fx_is_string(argv[0]) && argv[0].tag != SP_TAG_NIL &&
       !(argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX))
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(argv[0])));
+  if ((FX_IS("byteindex") || FX_IS("byterindex")) && argc >= 1 && argc <= 2 &&
+      argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX) {
+    *out = fx_byteindex_re(r, name, argc, argv);
+    return 1;
+  }
+  if ((FX_IS("byteindex") || FX_IS("byterindex")) && argc >= 1 && argc <= 2 && !fx_is_string(argv[0]))
+    sp_poly_arg_str_chk(argv[0]);   /* TypeError */
   if (argc == 0) {
     if (FX_IS("dup")) { *out = sp_poly_dup(r, 0); return 1; }
     if (FX_IS("to_str")) { *out = r; return 1; }

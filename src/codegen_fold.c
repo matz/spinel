@@ -8192,7 +8192,21 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
   const char *sv_arm = g_arm_self;
   CgSelfBind sv_sb = cg_self_bind(g_arm_self, "->", m->class_id);
   g_arm_self = NULL;
+  /* Only omitted expressions belong to the callee. A yield here uses
+     the same proc as the body, even if the caller has its own block. */
+  CgYieldState sv_yield = g_cg.yield;
+  int sv_lowered = g_current_scope_is_lowered;
+  if (g_arm_dflt.proc_ref) {
+    g_block_id = -1;
+    g_block_param_name = m->blk_param;
+    g_yield_proc_ref = g_arm_dflt.proc_ref;
+    g_yield_slot_ty = TY_POLY;
+    g_yield_slot_handle = 0;
+    g_current_scope_is_lowered = 0;
+  }
   emit_arg_or_default_at(c, m, idx, provided, out);
+  g_current_scope_is_lowered = sv_lowered;
+  g_cg.yield = sv_yield;
   g_arm_self = sv_arm;
   cg_self_unbind(sv_sb);
 }

@@ -1830,6 +1830,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   /* one sp_Proc temp for the call's block, passed as the last argument to
      each IO reopen method with a `&b` parameter (emit_trailing_blk_arg) */
   int bt = io.block ? poly_call_blk_proc(c, id, -1) : -1;
+  char proc_ref[32] = "((sp_Proc *)NULL)";
+  if (bt >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", bt);
   int tv = ++g_tmp;
   char h[32];
   snprintf(h, sizeof h, "_r%d", tv);
@@ -1846,7 +1848,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     Buf pre = {0};
     CgPre saved_pre = cg_pre_enter(&pre, 0);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
-    ArmDflt saved = arm_dflt_enter(h, &c->scopes[kmi]);
+    ArmDflt saved = arm_dflt_proc_enter(h, &c->scopes[kmi], proc_ref);
     emit_args_filled(c, kmi, args, ", ", &cb);
     arm_dflt_leave(saved);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);

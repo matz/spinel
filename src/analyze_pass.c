@@ -5825,6 +5825,22 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
   return ak >= 0 && call_target(c, id, ak, nm, CT_METHODS, NULL) >= 0;
 }
 static int store_recv_passes_value(Compiler *c, int recv);
+/* Does the def of scope q yield, and yield nothing but its self as the one argument (`def tap2; yield self; self; end`)? */
+static int yields_self_only(Compiler *c, int q) {
+  const NodeTable *nt = c->nt;
+  int def = c->scopes[q].def_node, ny = 0, bad = 0;
+  if (!c->scopes[q].yields) return 0;
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+    Scope *ys = comp_scope_of(c, y);
+    if (!ys || ys != &c->scopes[q]) continue;
+    int a = nt_ref(nt, y, "arguments"), an = 0;
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    ny++;
+    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) bad = 1;
+  }
+  (void)def;
+  return ny > 0 && !bad;
+}
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
    fills the literal as `[1] << :s` does. -1 otherwise. */
@@ -5844,6 +5860,27 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
+  /* a program's method that yields its self and nothing else: the block parameter is the receiver the same way */
+  for (int q = 0; q < c->nscopes && found != -2; q++) {
+    const char *dn = c->scopes[q].name;
+    int dd = c->scopes[q].def_node;
+    if (!dn || dd < 0 || !yields_self_only(c, q)) continue;
+    static const char *const via[] = { NULL, "send", "public_send", "__send__" };
+    for (int vi = 0; vi < 4 && found != -2; vi++)
+    for (int k = an_calls_named_first(c, via[vi] ? via[vi] : dn); k >= 0 && found != -2; k = an_calls_named_next(k)) {
+      int blk = nt_ref(nt, k, "block"), r = nt_ref(nt, k, "receiver");
+      if (nt_kind(nt, k) != NK_CallNode || r < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+          comp_scope_of(c, blk) != sc) continue;
+      if (via[vi]) {
+        int ca = nt_ref(nt, k, "arguments"), cn = 0;
+        const int *cv = ca >= 0 ? nt_arr(nt, ca, "arguments", &cn) : NULL;
+        const char *sn = cn == 1 && nt_kind(nt, cv[0]) == NK_SymbolNode ? nt_str(nt, cv[0], "value") : NULL;
+        if (!sn || !sp_streq(sn, dn)) continue;
+      }
+      const char *pn = block_param_name(c, blk, 0);
+      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
+    }
+  }
   if (found < 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
   return found;
 }

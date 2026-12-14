@@ -27268,14 +27268,53 @@ int desugar_builtins(Compiler *c) {
     for (int k = 0; k < bn; k++)
       if (nt_kind(nt, bb[k]) != NK_DefNode || builtin_enum_name_index(nt_str(nt, bb[k], "name")) < 0) all_builtin = 0;
     if (!all_builtin) {   /* a program's own reopen: left as it was, for its includers */
+      /* an `alias :new :old` (or alias_method) of a def of this body is a
+         second def of the name for a builtin receiver, the def `old` named
+         where the alias stands (a later redefinition of `old` is not what
+         it copied). The copy stays out of the module body: the alias is what
+         the module's includers have. */
+      int *aliased = NULL, *apos = NULL, naliased = 0;
+      for (int k = 0; k < bn; k++) {
+        int nn = -1, on = -1;
+        if (nt_kind(nt, bb[k]) == NK_AliasMethodNode) { nn = nt_ref(nt, bb[k], "new_name"); on = nt_ref(nt, bb[k], "old_name"); }
+        else if (nt_kind(nt, bb[k]) == NK_CallNode && nt_ref(nt, bb[k], "receiver") < 0 &&
+                 nt_str(nt, bb[k], "name") && sp_streq(nt_str(nt, bb[k], "name"), "alias_method")) {
+          int ac = 0; const int *av = nt_call_args(nt, bb[k], &ac);
+          if (ac == 2) { nn = av[0]; on = av[1]; }
+        }
+        if (nn < 0 || on < 0 || nt_kind(nt, nn) != NK_SymbolNode || nt_kind(nt, on) != NK_SymbolNode) continue;
+        const char *nv = nt_str(nt, nn, "value"), *ov = nt_str(nt, on, "value");
+        if (!nv || !ov) continue;
+        int od = -1;
+        for (int j = 0; j < k; j++)
+          if (nt_kind(nt, bb[j]) == NK_DefNode && nt_ref(nt, bb[j], "receiver") < 0 && sp_streq(nt_str(nt, bb[j], "name"), ov)) od = bb[j];
+        /* (an alias of an earlier alias copies that alias's copy) */
+        for (int j = naliased - 1; od < 0 && j >= 0; j--)
+          if (sp_streq(nt_str(nt, aliased[j], "name"), ov)) od = aliased[j];
+        if (od < 0) continue;
+        int cl = nt_clone_subtree(nt, od);
+        if (cl < 0) continue;
+        nt_node_set_str(nt, cl, "name", nv);
+        aliased = sp_xrealloc(aliased, sizeof(int) * (size_t)(naliased + 1));
+        apos = sp_xrealloc(apos, sizeof(int) * (size_t)(naliased + 1));
+        apos[naliased] = k;
+        aliased[naliased++] = cl;
+      }
       if (!tfile[i]) nb[nbn++] = st;
       own_mn = mn;
-      /* (the body's defs, with the arms of its conditional defs, which the dispatcher, a bare def, calls) */
+      /* (the body's defs, with the arms of its conditional defs, which the dispatcher, a bare def, calls, and
+         each alias's copy where the alias stands, so a later def of the name still wins) */
       int *ents = NULL, nents = 0;
-      for (int k = 0; k < bn; k++) {
-        if (fwd_body_def(nt, bb[k]) < 0) { cdef_stmt_arms(nt, bb[k], &ents, &nents); continue; }
-        ents = sp_xrealloc(ents, sizeof(int) * (size_t)(nents + 1));
-        ents[nents++] = bb[k];
+      for (int k = 0, a = 0; k < bn; k++) {
+        if (fwd_body_def(nt, bb[k]) < 0) cdef_stmt_arms(nt, bb[k], &ents, &nents);
+        else {
+          ents = sp_xrealloc(ents, sizeof(int) * (size_t)(nents + 1));
+          ents[nents++] = bb[k];
+        }
+        for (; a < naliased && apos[a] == k; a++) {
+          ents = sp_xrealloc(ents, sizeof(int) * (size_t)(nents + 1));
+          ents[nents++] = aliased[a];
+        }
       }
       for (int k = 0; k < nents; k++) {
         int d = fwd_body_def(nt, ents[k]);
@@ -27311,6 +27350,8 @@ int desugar_builtins(Compiler *c) {
         own = g; own[nown++] = ents[k];
       }
       free(ents);
+      free(aliased);
+      free(apos);
       continue;
     }
     for (int k = 0; k < bn; k++) {

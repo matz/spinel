@@ -10827,6 +10827,21 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
+  /* start_with? / end_with? with a splat among the candidates (left
+     whole where the count is the run time's, as under `&.`): the
+     candidates are gathered in order and tried one by one, each a String
+     (or, for start_with?, a Regexp) */
+  if (rt == TY_STRING && name && (sp_streq(name, "start_with?") || sp_streq(name, "end_with?")) &&
+      nt_argv_has_splat(nt, argv, argc)) {
+    int tr = ++g_tmp, ta = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+    emit_gather_call_args(c, argv, argc, ta, b);
+    buf_printf(b, " sp_poly_str_affix(sp_box_str_new(_t%d), %d, _t%d->len, _t%d->data); })",
+               tr, sp_streq(name, "start_with?"), ta, ta);
+    free(rs.p);
+    *out = 1;
+    return 1;
+  }
   /* A Float receiver that can be nil answers a Float's methods only where
      NilClass has the name:
      to_s/inspect/nil?/to_i/to_f and the identity family. The rest raise

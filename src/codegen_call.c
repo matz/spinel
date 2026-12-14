@@ -8273,6 +8273,14 @@ void emit_base_arg(Compiler *c, int arg, int t, char *bv, size_t n, Buf *b) {
 static void emit_poly_string_affix(Compiler *c, const char *name, int recv, const int *argv, int argc, Buf *b) {
   buf_puts(b, "({ ");
   int tv = emit_rooted_arg_list(c, &recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+  /* a splat spreads its elements among the candidates */
+  if (nt_argv_has_splat(c->nt, argv, argc)) {
+    int ta = ++g_tmp;
+    emit_gather_call_args(c, argv, argc, ta, b);
+    buf_printf(b, " sp_poly_str_affix(_t%d, %d, _t%d->len, _t%d->data); })",
+               tv, sp_streq(name, "start_with?"), ta, ta);
+    return;
+  }
   int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
   buf_printf(b, "sp_poly_str_affix(_t%d, %d, %d, (sp_RbVal[]){", tv, sp_streq(name, "start_with?"), argc);
   for (int j = 0; j < argc; j++) buf_printf(b, "%s_t%d", j ? ", " : "", first + j);

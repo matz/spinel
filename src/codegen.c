@@ -23205,21 +23205,31 @@ static int rbs_name_utf8(const char *name) {
   }
   return 1;
 }
+/* Can RBS write the method name, bare or quoted? A quoted name runs to the
+   next backquote, with no escape, and cannot lead with a space or a colon,
+   so a define_method's `é`x`, ` sp` or `:c` has no spelling. */
+static int rbs_name_writable(const char *name) {
+  return sp_streq(name, "`") || (!strchr(name, '`') && name[0] != ' ' && name[0] != ':');
+}
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), and one whose name or a
-   keyword's is not UTF-8, which an RBS file cannot hold. */
+   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), one whose name or a
+   keyword's is not UTF-8, which an RBS file cannot hold, and one whose name
+   RBS cannot write. */
 static int rbs_left_out(Compiler *c, int si) {
   Scope *s = &c->scopes[si];
-  if (rbs_internal_name(c, si) || name_is_synth_method(c, s->name) || !rbs_name_utf8(s->name)) return 1;
+  if (rbs_internal_name(c, si) || name_is_synth_method(c, s->name) || !rbs_name_utf8(s->name) ||
+      !rbs_name_writable(s->name)) return 1;
   for (int i = 0; i < s->nparams; i++)
     if (s->pnames[i] && !rbs_name_utf8(s->pnames[i]) && callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 1;
   return 0;
 }
 /* A name of an alias --emit-rbs leaves out, as rbs_left_out leaves out a
-   method of the name: one the compiler made, or one not UTF-8. */
+   method of the name: one the compiler made, one not UTF-8, or one RBS
+   cannot write. */
 static int rbs_name_left_out(Compiler *c, const char *name) {
-  return strncmp(name, "__spinel_", 9) == 0 || name_is_synth_method(c, name) || !rbs_name_utf8(name);
+  return strncmp(name, "__spinel_", 9) == 0 || name_is_synth_method(c, name) || !rbs_name_utf8(name) ||
+         !rbs_name_writable(name);
 }
 /* Per file of the load graph, 1 when it is the program's own: the entry, and
    a file a file of the program's loads, unless `require` found it in lib/,

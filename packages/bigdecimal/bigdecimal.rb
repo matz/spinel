@@ -153,11 +153,11 @@ class BigDecimal < Numeric
     # answers every flag, not just the selected ones)
     if w & EXCEPTION_ALL == 0
       raise TypeError, "first argument for BigDecimal.mode invalid" unless w == ROUND_MODE
-      MODES[1] = __round_mode(v) unless v.nil?
+      MODES[1] = __round_mode(v) unless nil.equal?(v)
       return MODES[1]
     end
-    return MODES[0] if v.nil?
-    raise ArgumentError, "second argument must be true or false" unless v == true || v == false
+    return MODES[0] if nil.equal?(v)
+    raise ArgumentError, "second argument must be true or false" unless true.equal?(v) || false.equal?(v)
     bits = w & (EXCEPTION_INFINITY | EXCEPTION_NaN | EXCEPTION_UNDERFLOW | EXCEPTION_ZERODIVIDE)
     MODES[0] = v ? (MODES[0] | bits) : (MODES[0] & ~bits)
     MODES[0]
@@ -1551,7 +1551,7 @@ end
 # BigDecimal.mode raise as in CRuby.
 def BigDecimal(v, *args, exception: true)
   raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
-  unless exception == true || exception == false
+  unless true.equal?(exception) || false.equal?(exception)
     raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
   end
   if args.length == 1
@@ -1573,7 +1573,7 @@ class BigDecimal
   # BigDecimal or raises. bigdecimal/util's to_d methods call this
   # directly so their return stays non-nilable.
   def self.__convert(v, digs)
-    raise TypeError, "can't convert #{v.inspect} into BigDecimal" if v.nil? || v == true || v == false
+    raise TypeError, "can't convert #{v.inspect} into BigDecimal" if nil.equal?(v) || true.equal?(v) || false.equal?(v)
     return __chk(v, false) if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
     return __chk(__from_float(v, digs < 0 ? 0 : digs), false) if v.is_a?(Float)
@@ -1593,7 +1593,7 @@ class BigDecimal
 
   # The exception: false body of BigDecimal(); returns a BigDecimal or nil.
   def self.__try_convert(v, digs)
-    return nil if v.nil? || v == true || v == false
+    return nil if nil.equal?(v) || true.equal?(v) || false.equal?(v)
     return __chk(v, false) if v.is_a?(BigDecimal)
     return __parse(v.to_s) if v.is_a?(Integer)
     if v.is_a?(Float)

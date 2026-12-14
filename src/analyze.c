@@ -13706,6 +13706,10 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         if (wo_poly || wo_enum || demr_recv_ty(c, rty) == TY_ENUMERATOR) {
           const char *ern = wrn;
           if (ern && !sp_streq(ern, "lazy")) {
+            /* (slice_before(pat) and slice_after(pat) take a pattern or a
+               block, never both: the block is the groups' each's) */
+            if ((sp_streq(ern, "slice_before") || sp_streq(ern, "slice_after")) && nt_ref(nt, er, "arguments") >= 0)
+              return 0;
             /* a boxed receiver's to_enum (desugar_to_enum) builds the
                Enumerator and takes no block: with one it is the receiver's
                own each, which answers what each answers */
@@ -15177,6 +15181,40 @@ static int desugar_yielder_block_arg(Compiler *c) {
     }
   }
   free(gens); free(tp_ids); free(ba_ids);
+  return changed;
+}
+
+/* `recv.slice_before(pat)` / `slice_after(pat)` where `pat` is a Proc, a
+   Method or a curried one -> `recv.slice_before(&pat)`: the pattern is
+   asked `pat === element`, which calls it with the element, as the block
+   form calls its block. A lambda keeps its count check either way. */
+static int desugar_slice_callable_pattern(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "slice_before") && !sp_streq(nm, "slice_after"))) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int args = nt_ref(nt, id, "arguments");
+    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an != 1 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    TyKind pt = infer_type(c, av[0]);
+    if (pt != TY_PROC && pt != TY_METHOD && pt != TY_CURRY) continue;
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_unknown_or_void(rt) || rt == TY_NIL) continue;
+    /* (a class of the program's with its own method of the name takes the
+       call as written) */
+    if (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), nm, 0, NULL) >= 0) continue;
+    int ba = nt_new_node(nt, "BlockArgumentNode");
+    if (ba < 0) return changed;
+    nt_node_set_ref(nt, ba, "expression", av[0]);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", ba);
+    comp_grow_node_arrays(c);
+    c->nscope[ba] = c->nscope[id];
+    changed = 1;
+  }
   return changed;
 }
 
@@ -49145,6 +49183,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("desugar_lazy_terminal", desugar_lazy_terminal(c));            /* lz.sum -> lz.to_a.sum */
     ch |= AN_PASS("desugar_string_upto", desugar_string_upto(c));              /* "a".upto("c") -> ("a".."c").each */
     ch |= AN_PASS("desugar_file_stat_new", desugar_file_stat_new(c));            /* File::Stat.new(p) -> File.stat(p) */
+    ch |= AN_PASS("desugar_slice_callable_pattern", desugar_slice_callable_pattern(c));  /* a.slice_before(pr) -> a.slice_before(&pr) */
     ch |= AN_PASS("desugar_method_block_arg", desugar_method_block_arg(c));         /* m(&method(:x)) -> m(&method(:x).to_proc) */
     ch |= AN_PASS("desugar_curry_block_arg", desugar_curry_block_arg(c));          /* iter(&curried) -> iter { |e| curried[e] } */
     ch |= AN_PASS("desugar_yielder_block_arg", desugar_yielder_block_arg(c));        /* src.each(&y) -> src.each { |e| y << e } */

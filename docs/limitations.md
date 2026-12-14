@@ -801,9 +801,6 @@ the member:
   A program must `require` what it actually uses; the transitive requires of
   CRuby's implementation are not part of a library's interface. (Spinel's
   bundled libraries are listed in [require.md](require.md).)
-- **`slice_before` / `slice_after` with a `Proc` pattern** -- rejected at
-  compile time (a stored-proc `===` call per element); use the block form.
-  Range, Class, Regexp, and value patterns are supported.
 - **`Comparable` with a non-conforming `#<=>`** -- `<=>` is a protocol method
   returning `Integer` or `nil` (a `Float` is accepted, compared by sign). A
   `<=>` whose result type is statically something else (`String`, `Array`,

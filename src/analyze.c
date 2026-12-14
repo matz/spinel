@@ -41827,8 +41827,10 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
   }
   s->pv[seen].depth = depth;
   int shared = dsend_builtin_name(c, sc->name);
+  int is_init = sp_streq(sc->name, "initialize");   /* (what `new` passes) */
   NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    if (!sp_streq(nt_str(nt, call, "name"), sc->name)) continue;
+    const char *cnm = nt_str(nt, call, "name");
+    if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new"))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     int plain = 1;
@@ -41908,6 +41910,20 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       for (int i = 0; i < g_pip_n; i++)
         if (g_pip[i].scope == sc && sp_streq(g_pip[i].name, vn)) psb_collect(c, g_pip[i].recv, 1, s, depth + 1); }
     psb_param_args(c, node, vn, elems, s, depth);
+    return;
+  }
+  case NK_InstanceVariableReadNode: {
+    /* an instance variable holds what the class's methods write to it (`@h = h` of an initialize, whose
+       parameter is what `new` passes) */
+    const char *vn = nt_str(nt, node, "name");
+    int si = c->nscope[node], cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
+    if (!vn || cls < 0) return;
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+      const char *wn = nt_str(nt, w, "name");
+      int ws = c->nscope[w];
+      if (wn && sp_streq(wn, vn) && ws >= 0 && ws < c->nscopes && c->scopes[ws].class_id == cls)
+        psb_collect(c, nt_ref(nt, w, "value"), elems, s, depth + 1);
+    }
     return;
   }
   case NK_ConstantReadNode: {

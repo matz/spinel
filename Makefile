@@ -1821,6 +1821,10 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	[ "$$(awk '/^struct sp_(Ctx|Forest)_s \{/ { c = $$2 } c && /iv_(resid|pr_buf)/ { print c, $$1; c = "" }' "$$tmp/rsf.c" | tr '\n' ' ')" = "sp_Ctx_s sp_FloatArray sp_Forest_s sp_FloatArray " ] || { echo "infer-test: FAIL (an alias group's site floor set through a store of a value the re-narrow resets stayed general)"; ok=0; }; \
 	$(SPINEL) test/array_index_answer_never_nil_bit_recv.rb --strict-rbs -c --no-line-map -o "$$tmp/ainn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_index_answer_never_nil_bit_recv: a bit operation on a receiver never nil boxed the index answers, refused under --strict-rbs)"; ok=0; }; \
 	else echo "infer-test: renarrow_param_fed_return, renarrow_store_fed_site_floor skipped (no rbs parser)"; fi; \
+	for t in rbs_seed_param_shares_caller_array; do \
+	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
+	  $(SPINEL) test/infer/$$t.rb --rbs "$$tmp/rtsig" -o "$$tmp/rt" >/dev/null 2>&1 && "$$tmp/rt" > "$$tmp/rt.out" 2>&1 && cmp -s "$$tmp/rt.out" test/infer/$$t.rb.expected || { echo "infer-test: FAIL (--rbs with $$t's own --emit-rbs did not run as the program: a seeded parameter copied the caller's Array)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/while_tail_answers_nil.rb -c --no-line-map -o "$$tmp/wtn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (while_tail_answers_nil: -c)"; ok=0; }; \
 	for m in load_row scale drain pad; do \
 	grep -qE "^static inline void sp_Loader_s_$$m\(" "$$tmp/wtn.c" || { echo "infer-test: FAIL (while_tail_answers_nil: Loader.$$m, ending in a loop no caller reads, returns a boxed value rather than nothing)"; ok=0; }; \

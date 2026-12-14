@@ -5295,6 +5295,9 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
   int blk = nt_ref(nt, id, "block"), rfb = resolve_forwarded_block(c, blk);
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && (rfb < 0 || nt_kind(nt, rfb) == NK_BlockArgumentNode) &&
       argc == 0 && poly_enum_op_for(name)) return 0;
+  /* each_slice(n) and each_cons(n) with such a callable: the driver over the windows (emit_poly_window_proc) */
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && (rfb < 0 || nt_kind(nt, rfb) == NK_BlockArgumentNode) &&
+      argc == 1 && is_each_window(name)) return 0;
   enum {
     PRD_BLK_ANY  = 1 << 0, /* sort_by: block >= 0, any argc */
     PRD_BLK0     = 1 << 1, /* sort, min, max: block >= 0, argc == 0, !user */

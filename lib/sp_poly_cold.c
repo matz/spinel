@@ -14464,15 +14464,38 @@ sp_Enumerator *sp_Enumerator_regroup_enum(sp_Enumerator *e, sp_int n, sp_bool co
   return r;
 }
 
-sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy);
+sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, FALSE); }
+/* the same, its windows made as the Enumerator is walked: a proc takes each one before the next is made */
+sp_Enumerator *sp_poly_window_enum(sp_RbVal v, sp_int n, sp_bool cons) { return sp_poly_regroup_x(v, n, cons, TRUE); }
+/* the windows over a source that is walked, not listed: as the walk goes when lazy (the receiver is what a
+   walk with a proc answers), else made by the eager constructor over the walk */
+static sp_Enumerator *sp_regroup_walked(sp_Enumerator *src, sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(v);
+  if (!lazy) return sp_Enumerator_regroup(src, n, cons);
+  if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+  sp_Enumerator *r = sp_Enumerator_regroup_over(src, n, cons, v); SP_GC_ROOT(r);
+  if (src->items && !src->gen && !src->endless) {
+    sp_int len = src->items->len;
+    r->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  return sp_enum_with_src(r, v, r->meth);
+}
+static sp_Enumerator *sp_poly_regroup_x(sp_RbVal v, sp_int n, sp_bool cons, sp_bool lazy) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) {
+    if (lazy) return sp_regroup_walked((sp_Enumerator *)v.v.p, v, n, cons, TRUE);
     return sp_Enumerator_regroup_enum((sp_Enumerator *)v.v.p, n, cons);
+  }
   /* an endless Range streams through the generator sp_Enumerator_new_from makes */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->noend)
-    return sp_Enumerator_regroup(sp_Enumerator_new_from(v), n, cons);
+    return sp_regroup_walked(sp_Enumerator_new_from(v), v, n, cons, lazy);
+  /* ...so does an endless String Range, by succ */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && !sp_srange_value(v.v.p).last)
+    return sp_regroup_walked(sp_srange_endless_enum(v, 1), v, n, cons, lazy);
   /* ...and so does one too long to list (sp_range_long_enum) */
-  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_Enumerator_regroup(le, n, cons); }
+  { sp_Enumerator *le = sp_range_long_enum(v, 0); if (le) return sp_regroup_walked(le, v, n, cons, lazy); }
   /* a Float Range cannot iterate from its Float begin (CRuby's TypeError),
      where listing it was NoMethodError */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
@@ -14483,15 +14506,25 @@ sp_Enumerator *sp_poly_regroup(sp_RbVal v, sp_int n, sp_bool cons) {
   { sp_RbVal g = sp_poly_user_gen(v);
     if (g.tag == SP_TAG_OBJ) {
       SP_GC_ROOT_RBVAL(g);
+      if (lazy) return sp_regroup_walked((sp_Enumerator *)g.v.p, v, n, cons, TRUE);
       sp_Enumerator *r = sp_Enumerator_regroup((sp_Enumerator *)g.v.p, n, cons);
       return r ? sp_enum_with_src(r, v, r->meth) : r;
     } }
   sp_RbVal a = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE ? v
              : sp_box_poly_array(sp_poly_to_a_arr_as(v, cons ? "each_cons" : "each_slice", 0));
-  sp_Enumerator *e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
+  sp_Enumerator *e;
+  if (lazy) {
+    if (n < 1) sp_raise_cls("ArgumentError", cons ? "invalid size" : "invalid slice size");
+    SP_GC_ROOT_RBVAL(a);
+    sp_Enumerator *src = sp_Enumerator_new_from(a); SP_GC_ROOT(src);
+    sp_int len = src->items ? src->items->len : 0;
+    e = sp_Enumerator_regroup_over(src, n, cons, v);
+    e->size = sp_box_int(cons ? (len >= n ? len - n + 1 : 0) : len / n + (len % n != 0));
+  }
+  else e = cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n);
   /* labeled with the receiver, not the members laid out from it (a Hash's
      pairs): #<Enumerator: {a: 1}:each_slice(1)> */
-  if (a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
+  if (lazy || a.v.p != v.v.p) sp_enum_with_src(e, v, e->meth);
   return e;
 }
 

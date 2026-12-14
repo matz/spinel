@@ -761,14 +761,26 @@ its own, on a typed receiver and on a boxed one (an OpenStruct read out of an
 Array or a Hash) alike: `row.count`, `row.message`, `row.path`, `row.value`
 or `row.valid?` read the member, while the Arrays, exceptions, Files and
 other values the same call site may hold answer as their own classes do. In
-CRuby a member also shadows a method of the same name. Spinel does not read
+CRuby a member also shadows a method of the same name, and so it does here
+for the methods an OpenStruct answers itself, Object's and Kernel's (`class`,
+`hash`, `object_id`, `dup`, `clone`, `freeze`, `frozen?`, `nil?`, `itself`,
+`tap`, `then`, `yield_self`, `inspect`, `to_s`, `to_h`, `each_pair`, `send`,
+`__send__`, `instance_variables`, `methods`, `is_a?`, `kind_of?` and
+`display`) where the program writes the name as a Hash or keyword key
+(`OpenStruct.new(class: 1)`), a writer (`o.class = 1`) or a stored element
+(`o[:class] = 1`); `o.class!` is the method either way. Spinel does not read
 the member:
 
-- for the methods an OpenStruct answers itself, Object's and Kernel's:
-  `class`, `hash`, `object_id`, `dup`, `clone`, `freeze`, `frozen?`, `nil?`,
-  `itself`, `tap`, `then`, `yield_self`, `inspect`, `to_s`, `to_h`,
-  `each_pair`, `send`, `__send__`, `instance_variables`, `methods`, `is_a?`,
-  `kind_of?` and `display`, which answer the method;
+- for one of those names that only data read at run time holds (the keys of
+  a parsed document, a computed String), which answers the method;
+- for a call of one with an argument (`o.send(:x)` beside a member `send`
+  calls the method, where CRuby raises ArgumentError), and for the calls
+  the run time makes itself (`p o` and `"#{o}"` print the OpenStruct beside
+  a member `inspect` or `to_s`);
+- where a member of the name is possible, `methods`, `instance_variables`
+  and a blockless `each_pair` or `tap` on an OpenStruct without the member
+  raise NotImplementedError when run, where the program without such a
+  member is refused at compile time;
 - on a boxed receiver, for a call with a block, a bang name, `enum_for` and
   `to_enum`, which answer as the receiver's other values do (NoMethodError
   where none of them has the method).

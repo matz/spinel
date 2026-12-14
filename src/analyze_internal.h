@@ -1511,6 +1511,7 @@ int mm_chain(Compiler *c, int mi);
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
+int desugar_ostruct_member_shadow(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
 int desugar_step_kwargs(Compiler *c);

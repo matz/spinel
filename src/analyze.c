@@ -46325,6 +46325,23 @@ int desugar_itself_receiver_gate(Compiler *c, LowerCtx *lc) {
       NodeKind ak = nt_kind(nt, av[0]);
       nm = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : "?";
     }
+    /* (an OpenStruct's member of the name answers ahead of the method:
+       a key, a writer or a stored element that can name one keeps the call,
+       desugar_ostruct_member_shadow) */
+    else if (k == NK_AssocNode && sp_feature_required("ostruct")) {
+      int key = nt_ref(nt, id, "key");
+      NodeKind kk = key >= 0 ? nt_kind(nt, key) : NK_NilNode;
+      nm = kk == NK_SymbolNode ? nt_str(nt, key, "value") : kk == NK_StringNode ? nt_str(nt, key, "content") : NULL;
+    }
+    else if (k == NK_CallNode && sp_feature_required("ostruct")) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && sp_streq(cn, "itself=")) return 0;
+      if (cn && sp_streq(cn, "[]=")) {
+        int ac; const int *av = nt_call_args(nt, id, &ac);
+        NodeKind ak = ac >= 1 ? nt_kind(nt, av[0]) : NK_NilNode;
+        nm = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      }
+    }
     if (nm && sp_streq(nm, "itself")) return 0;
   }
   return 1;
@@ -49487,6 +49504,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */
     ch |= AN_PASS("ver_entries_demand", ver_entries_demand(c));               /* a deferred history a call names now */
     ch |= AN_PASS("desugar_method_missing_why", desugar_method_missing_why(c));   /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
+    ch |= AN_PASS("desugar_ostruct_member_shadow", desugar_ostruct_member_shadow(c)); /* os.class -> os.to_h.key?(:class) ? os[:class] : os.class */
     ch |= AN_PASS("desugar_dynamic_respond_to", desugar_dynamic_respond_to(c));       /* recv.respond_to?(var) -> static name dispatch */
     ch |= AN_PASS("desugar_toplevel_instance_exec", desugar_toplevel_instance_exec(c));   /* top-level instance_exec(&b) -> b.call */
     ch |= AN_PASS("desugar_binding_lvget", desugar_binding_lvget(c));            /* binding.local_variable_get(:x) -> x.itself */

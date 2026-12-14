@@ -5388,8 +5388,13 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
   g_pre = sv_apre;
   buf_puts(&cb, ")");
   if (apre.p && apre.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre.p); }
-  buf_printf(b, "_t%d = ", tr);
-  if (onil && !method_ret_is_oint(os))
+  /* a void function (nothing reads the call's value, an_unread_returns)
+     runs for its effect, the slot left at its default, as the switch's
+     class arms do */
+  int void_os = method_is_void(os);
+  if (!void_os) buf_printf(b, "_t%d = ", tr);
+  if (void_os) buf_puts(b, cb.p ? cb.p : "");
+  else if (onil && !method_ret_is_oint(os))
     buf_printf(b, "%s(%s)", slot == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb.p ? cb.p : "");
   else if (onil) buf_puts(b, cb.p ? cb.p : "");
   else if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, os, cb.p ? cb.p : "", b);
@@ -6972,8 +6977,13 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             g_pre = sv_apre9;
             buf_puts(&cb9, ")");
             if (apre9.p && apre9.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre9.p); }
-            buf_printf(b, "_t%d = ", tr9);
-            if (onil9 && !method_ret_is_oint(&c->scopes[kmi]))
+            /* a void function (nothing reads the call's value,
+               an_unread_returns) runs for its effect, the slot left at its
+               default, as the plan's arms do (PC_VOID) */
+            int void9 = method_is_void(&c->scopes[kmi]);
+            if (!void9) buf_printf(b, "_t%d = ", tr9);
+            if (void9) buf_puts(b, cb9.p ? cb9.p : "");
+            else if (onil9 && !method_ret_is_oint(&c->scopes[kmi]))
               buf_printf(b, "%s(%s)", slot9 == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of", cb9.p ? cb9.p : "");
             else if (onil9) buf_puts(b, cb9.p ? cb9.p : "");
             else if (slot9 == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[kmi], cb9.p ? cb9.p : "", b);
@@ -7695,8 +7705,9 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             emit_cmethod_arm_call(c, id, kmi, k, ocv.p, blk_tmp, &call);
             if (fallback) buf_puts(b, " default: { ");
             else buf_printf(b, " case %d: { ", k);
-            if (unified == TY_POLY && method_is_void(ms))
-              buf_printf(b, "%s; _t%d = sp_box_nil()", call.p, rtmp);
+            if (method_is_void(ms))
+              buf_printf(b, "%s; _t%d = %s", call.p, rtmp,
+                         unified == TY_POLY ? "sp_box_nil()" : oarms ? oint_nil(unified) : default_value_from_compiler(c, unified));
             else {
               buf_printf(b, "_t%d = ", rtmp);
               if (unified == TY_POLY && ms->ret != TY_POLY)

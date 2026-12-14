@@ -23427,14 +23427,16 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             emit_cmethod_block_arg(c, id, &c->scopes[ksym], blk_tmp, &cb);
             g_pre = sv_pre;
             buf_puts(&cb, ")");
-            TyKind mret = (TyKind)c->scopes[ksym].ret;
+            /* (by the C face: a void function, whose value nothing reads
+               (an_unread_returns), boxes as nil after the call) */
+            TyKind mret = repr_method_ret_ty(&c->scopes[ksym]);
             if (apre.p && apre.p[0]) { buf_puts(b, "({ "); buf_puts(b, apre.p); }
             if (mret == TY_POLY) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
             else emit_boxed_ret_call(c, &c->scopes[ksym], cb.p ? cb.p : "0", b);
             if (g_plan_check) {
               pa_resume(pa_frame);
               pa_observe(cpf[k] >= 0 ? PA_PROC_FORM : PA_USER, ccls[k], cmi[k], mret,
-                         mret == TY_POLY ? PC_SAME : PC_BOX);
+                         method_is_void(&c->scopes[ksym]) ? PC_VOID : mret == TY_POLY ? PC_SAME : PC_BOX);
             }
             if (apre.p && apre.p[0]) buf_puts(b, "; })");
             free(apre.p);

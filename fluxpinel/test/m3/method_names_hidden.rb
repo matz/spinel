@@ -1,0 +1,95 @@
+# The lists of the method names go from the nearest ancestor on, and the
+# first entry of a name decides: an undef or another visibility in a
+# class hides the method of an ancestor. alias_method, undef_method and
+# the visibility methods refuse a name that no ancestor has.
+
+def try
+  yield
+rescue NameError => e
+  e.class
+end
+
+NAMES = %i[a b c d]
+module Given; def a = 1; def b = 2; def c = 3; end
+class Wide
+  include Given
+  def d = 4
+  def self.s1 = 1
+  def self.s2 = 2
+  def self.s3 = 3
+end
+class Narrow < Wide
+  private :a
+  undef b
+  def c = 33
+  private :c
+  undef_method :d
+  class << self
+    undef s1
+    private :s2
+  end
+end
+class Below < Narrow; end
+
+# an undef and a private in a subclass hide the method of the ancestor
+n = Narrow.new
+p Narrow.instance_methods.sort & NAMES, Narrow.public_instance_methods.sort & NAMES
+p Narrow.private_instance_methods.sort & NAMES
+p n.methods.sort & NAMES, n.public_methods.sort & NAMES, n.private_methods.sort & NAMES
+p Below.instance_methods.sort & NAMES, Below.new.methods.sort & NAMES
+p Below.private_instance_methods.sort & NAMES
+# the superclass keeps its lists
+p Wide.instance_methods.sort & NAMES, Wide.new.methods.sort & NAMES
+
+# the class method side
+SNAMES = %i[s1 s2 s3]
+p Narrow.methods.sort & SNAMES, Narrow.singleton_methods.sort & SNAMES, Narrow.private_methods.sort & SNAMES
+p Below.methods.sort & SNAMES, Below.singleton_methods.sort & SNAMES
+p Wide.methods.sort & SNAMES, Wide.singleton_methods.sort & SNAMES
+p Narrow.singleton_class.instance_methods.sort & SNAMES
+p Narrow.singleton_class.private_instance_methods.sort & SNAMES
+
+# the singleton class of an object
+o = Wide.new
+class << o
+  undef d
+  private :a
+  def e = 5
+end
+p o.methods.sort & (NAMES + [:e]), o.singleton_methods.sort
+p Wide.new.methods.sort & (NAMES + [:e])
+
+# a builtin method of a builtin superclass
+class Stack < Array
+  undef_method :pop
+  private :push
+end
+p Stack.instance_methods.include?(:pop), Stack.instance_methods.include?(:push)
+p Stack.instance_methods.include?(:shift), Stack.new.methods.include?(:pop)
+p Stack.private_instance_methods.include?(:push), Array.instance_methods.include?(:pop)
+
+# a name that no ancestor has
+class Stack
+  p try { alias_method :zz, :nope }, try { undef_method :nope }
+  p try { private :nope }, try { public :nope }
+  p try { alias_method :old_shift, :shift }, try { alias_method :ini, :initialize }
+  p try { alias_method :ic, :initialize_copy }, try { public :shift }
+end
+class Fault < StandardError
+  p try { alias_method :zz, :nope }, try { undef_method :nope }
+  p try { alias_method :msg, :message }, try { alias_method :rtm, :respond_to_missing? }
+  p try { alias_method :mm, :method_missing }, try { private :full_message }
+end
+p Fault.new("x").msg
+class Ranked
+  include Comparable
+  p try { alias_method :zz, :nope }, try { protected :nope }
+  p try { alias_method :btw, :between? }, try { public :clamp }
+end
+class Listed
+  include Enumerable
+  p try { alias_method :zz, :nope }, try { undef_method :nope }
+  p try { alias_method :slices, :each_slice }, try { undef_method :each_cons }
+end
+p Listed.instance_methods.include?(:each_cons), Listed.instance_methods.include?(:each_slice)
+p Wide.singleton_class.instance_methods.include?(:new), Wide.singleton_class.instance_methods(false).sort

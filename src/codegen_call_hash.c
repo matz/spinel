@@ -1155,7 +1155,7 @@ int emit_op_hash_first(Compiler *c, const BopCtx *x, Buf *b) {
   const char *hn = ty_hash_cname(rt);
   int tp = ++g_tmp;
   buf_printf(b, "({ sp_PolyArray *_t%d = ", tp);
-  emit_hash_pairs_expr(c, recv, rt, hn, b);
+  emit_hash_pairs_head_expr(c, recv, rt, hn, "1", b);
   buf_printf(b, "; _t%d->len > 0 ? _t%d->data[0] : sp_box_nil(); })", tp, tp);
   return 1;
 }
@@ -1169,9 +1169,10 @@ int emit_op_hash_take(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int tn = ++g_tmp;
   buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); sp_PolyArray_slice(", tn);
-  emit_hash_pairs_expr(c, recv, rt, hn, b);
-  buf_printf(b, ", 0, _t%d); })", tn);
+  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); ", tn);
+  char lim[24]; snprintf(lim, sizeof lim, "_t%d", tn);
+  emit_hash_pairs_head_expr(c, recv, rt, hn, lim, b);
+  buf_puts(b, "; })");
   return 1;
 }
 

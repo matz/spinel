@@ -7462,11 +7462,13 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) {
 
 sp_RbVal sp_poly_insert(sp_RbVal v, sp_int i, sp_RbVal x) {
   /* String#insert on a boxed receiver: splice at a character index, where a
-     negative index counts from the end AFTER the last character (#3445). */
+     negative index counts from the end AFTER the last character (#3445);
+     one past the start is the splice's IndexError, as the typed insert's */
   if (sp_rbval_is_string(v)) {
     const char *s = sp_rbval_string_bytes(v);
     if (!s) s = (&("\xff")[1]);
-    if (i < 0) i += (sp_int)sp_str_length(s) + 1;
+    if (i == -1) i = (sp_int)sp_str_length(s);
+    else if (i < 0) i++;
     return sp_poly_str_become(v, sp_str_splice_at(s, i, 0, sp_poly_arg_str_chk(x), 0));
   }
   if (v.tag == SP_TAG_OBJ && v.v.p) {

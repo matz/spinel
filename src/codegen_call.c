@@ -26591,10 +26591,25 @@ static int emit_call_env_box_read(Compiler *c, int id, Buf *b) {
   return 1;
 }
 /* Operand `node` run into a temp at g_pre's end and bound to it (the
-   emitters read the temp); 0 for one with no C value to hold */
+   emitters read the temp), or for its effect alone when it is nil; 0 for
+   one whose type is unknown */
 static int fetch_hold_operand(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
-  if (ty_is_nil_void_or_unknown(t)) return 0;
+  if (t == TY_UNKNOWN) return 0;
+  Buf pre = {0}, vb = {0}, *sv = g_pre;
+  if (ty_is_nil_or_void(t)) {
+    /* nil has no C slot: the operand runs for its effect (`puts(...)`), and
+       reads as nil's C value */
+    g_pre = &pre;
+    emit_expr(c, node, &vb);
+    g_pre = sv;
+    buf_drain_to(&pre, g_pre);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "(void)(%s);\n", (vb.p && vb.p[0]) ? vb.p : "0");
+    free(vb.p);
+    view_bind(node, "0");
+    return 1;
+  }
   if (t == TY_STRING) {
     Buf hb = {0};
     int mark = hold_string_handle(c, node, &hb);
@@ -26606,7 +26621,6 @@ static int fetch_hold_operand(Compiler *c, int node) {
     return mark >= 0;
   }
   int tr = ++g_tmp;
-  Buf pre = {0}, vb = {0}, *sv = g_pre;
   g_pre = &pre;
   if (oint_kind(t) && repr_opt_producer(c, node)) {
     emit_oint_expr(c, node, t, &vb);
@@ -26649,7 +26663,9 @@ static int emit_call_fetch_default_first(Compiler *c, int id, Buf *b) {
     NodeKind ak = nt_kind(nt, argv[i]);
     if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) return 0;
   }
-  if (!subtree_has_side_effect(c, argv[1]) || arg_ran_first(argv[1], 0)) return 0;
+  /* (a fetch's default that can only raise, `1 / x`, acts too: its error
+     is the call's, on a hit as on a miss) */
+  if ((!subtree_has_side_effect(c, argv[1]) && (store || !operand_op_may_raise(c, argv[1]))) || arg_ran_first(argv[1], 0)) return 0;
   /* (a store's value goes to the call as its argument; only a key that
      runs code ahead of a value that does is held, and the value itself
      stays where the store takes it: its statements no longer run first) */

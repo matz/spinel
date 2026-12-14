@@ -48543,11 +48543,18 @@ static int an_latch_range_self_boxed(Compiler *c) {
 
 static int lower_pty_spawn_block(Compiler *c);
 static void an_phase_infer_fixpoint(Compiler *c) {
+  unsigned nt_ver0 = 0;
+  unsigned long nt_edits0 = 0;
+  for (int fp_outer = 0;; fp_outer++) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
-  AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
+  if (fp_outer == 0 || c->nt->version != nt_ver0 || c->nt->edits != nt_edits0) {
+    AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
+    nt_ver0 = c->nt->version;
+    nt_edits0 = c->nt->edits;
+  }
   AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
@@ -49189,52 +49196,6 @@ static void an_phase_infer_fixpoint(Compiler *c) {
            iteration, or one widened this round and its readers still moved */
         int spreading = pivs_box_stores_widened(c) != widened || (widened != widened0 && ch_other);
         widened = pivs_box_stores_widened(c);
-        /* Periodic exit. The whole state the passes read (an_loop_state:
-           every node's type and the per-node notes, each scope's return and
-           locals with the notes kept on them, the ivars, globals and
-           constants) is digested as each iteration ends, with the node count
-           and the count of widened Hash stores. The passes are deterministic
-           over that state:
-           once an iteration ends in the state one p iterations back ended in,
-           and the one before it in that one's predecessor, every further
-           iteration repeats the cycle of p states, and the cap ends in the
-           one of them whose distance to the cap's last iteration is a
-           multiple of p. The loop runs on to that one and stops there, so what
-           it leaves is what the cap would have left.
-
-           The two exits below cannot always see a settled loop. The stability
-           test compares each reset slot with a snapshot taken after the bind
-           at the top, and a slot the bind re-widens re-derives narrower every
-           iteration, forever. The fixed-cycle exit, and the `spreading` term
-           the stability test shares with it, wait for every pass but the
-           re-derive pair to report no change, and the share pass re-promotes
-           the slots the re-clear zeroed every iteration -- the value it gave
-           them last time -- and so reports one every iteration. A Rails
-           application was down to one ivar and one return trading two states
-           by iteration 5 and ran the remaining 123 (19 seconds each) to the
-           cap on exactly that: a third of its analysis. */
-        {
-          uint64_t st = an_loop_state(c);
-          int nodes = c->nt->count, stop = 0;
-          for (int q = CYC_KEEP - 1; q > 0; q--) { cyc_st[q] = cyc_st[q - 1]; cyc_wid[q] = cyc_wid[q - 1]; cyc_nodes[q] = cyc_nodes[q - 1]; }
-          cyc_st[0] = st; cyc_wid[0] = widened; cyc_nodes[0] = nodes;
-          if (cyc_n < CYC_KEEP) cyc_n++;
-#define CYC_SAME(a, b) (cyc_st[a] == cyc_st[b] && cyc_wid[a] == cyc_wid[b] && cyc_nodes[a] == cyc_nodes[b])
-          if (cyc_left > 0) {
-            /* on the way to the cap's state: still in the cycle? */
-            if (cyc_p < cyc_n && CYC_SAME(0, cyc_p)) { if (--cyc_left == 0) stop = 1; }
-            else cyc_left = -1;
-          }
-          if (cyc_left < 0)
-            for (int p = 1; p + 1 < cyc_n; p++)
-              if (CYC_SAME(0, p) && CYC_SAME(1, p + 1)) {
-                int r = (rc.cap - 1 - iter) % p;
-                if (r == 0) stop = 1; else { cyc_p = p; cyc_left = r; }
-                break;
-              }
-#undef CYC_SAME
-          if (stop) break;
-        }
         /* With reset ivars, the re-clear makes infer_ivar_types report change
            every iteration, so converge on ivar value-stability instead. With
            none (only poly params/returns reset), fall back to the normal
@@ -49278,6 +49239,35 @@ static void an_phase_infer_fixpoint(Compiler *c) {
         else if (!ch) { unsettled = 0; break; }
         for (int k = 0; k < nrrec; k++) rprevd[k] = c->scopes[recRs[k]].ret;
         have_rprevd = 1;
+        /* Periodic exit. The whole state the passes read (an_loop_state:
+           every node's type and the per-node notes, each scope's return and
+           locals with the notes kept on them, the ivars, globals and
+           constants) is digested as each iteration ends, with the node count
+           and the count of widened Hash stores. Deferred past the fast
+           stability/no-change exits and until iter >= 2 so passes that settle
+           in 1-2 iterations skip the full-program state digest. */
+        if (iter >= 2) {
+          uint64_t st = an_loop_state(c);
+          int nodes = c->nt->count, stop = 0;
+          for (int q = CYC_KEEP - 1; q > 0; q--) { cyc_st[q] = cyc_st[q - 1]; cyc_wid[q] = cyc_wid[q - 1]; cyc_nodes[q] = cyc_nodes[q - 1]; }
+          cyc_st[0] = st; cyc_wid[0] = widened; cyc_nodes[0] = nodes;
+          if (cyc_n < CYC_KEEP) cyc_n++;
+#define CYC_SAME(a, b) (cyc_st[a] == cyc_st[b] && cyc_wid[a] == cyc_wid[b] && cyc_nodes[a] == cyc_nodes[b])
+          if (cyc_left > 0) {
+            /* on the way to the cap's state: still in the cycle? */
+            if (cyc_p < cyc_n && CYC_SAME(0, cyc_p)) { if (--cyc_left == 0) stop = 1; }
+            else cyc_left = -1;
+          }
+          if (cyc_left < 0)
+            for (int p = 1; p + 1 < cyc_n; p++)
+              if (CYC_SAME(0, p) && CYC_SAME(1, p + 1)) {
+                int r = (rc.cap - 1 - iter) % p;
+                if (r == 0) stop = 1; else { cyc_p = p; cyc_left = r; }
+                break;
+              }
+#undef CYC_SAME
+          if (stop) break;
+        }
         /* a return whose parameter was reset loses its type for a round,
            and so in turn does each caller's up a chain */
         an_round_cap_step(c, &rc, iter);
@@ -49362,17 +49352,19 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      (`e.is_a?(Float) ? e : 0.0`). Derive once more from the settled
      Arrays, as the rounds did when such a store decided in them; the
      stores are settled now, so the re-run holds none. */
-  if (AN_PASS("pivs_arr_stores_widened", pivs_arr_stores_widened(c)) != arr_widened0 || held) an_phase_infer_fixpoint(c);
+  if (AN_PASS("pivs_arr_stores_widened", pivs_arr_stores_widened(c)) != arr_widened0 || held) continue;
   /* A parameter the reverse binding widened for a callee's parameter that
      settled boxed or untyped keeps its general Array, though the callee takes
      the array by reference (#7948). Now that the callee's type is final, give
      the parameter back to its callers' arguments and derive once more, the
      reverse binding held off it. */
-  if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) an_phase_infer_fixpoint(c);
+  if (AN_PASS("an_retract_stale_reverse_widening", an_retract_stale_reverse_widening(c))) continue;
   /* A seed a drop let a box reach (a return answering the parameter that
      gave way) is judged on the settled types in its turn; each round drops
      at least one seed, so the seeds bound the rounds. */
-  while (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) an_phase_infer_fixpoint(c);
+  if (AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c))) continue;
+  break;
+  }
 }
 
 /* Is name nm the method name want, or an alias name whose chain of old

@@ -556,32 +556,32 @@ void warn_unrouted_call(Compiler *c, int id, const char *what) {
   else fprintf(stderr, "spinel: warning: %s is not supported (raises NotImplementedError when reached)\n", what);
 }
 
-/* A receiver an arm passes straight into a C call beside an argument is held
-   by nothing while that argument runs, nor while the call itself allocates.
-   This opens a statement expression that binds the receiver to a rooted temp
-   and names that temp in rb; the caller emits the call reading rb and closes
-   with "; })" when this returns 1. When this receiver node is in the
-   override table (g_argov_node), the operand-order rewrite or an arm that
-   re-dispatches through a temp has already declared and rooted the temp in
-   front of the call, so rb receives the receiver as rendered and nothing is
-   opened. boxed renders through emit_boxed. The caller frees rb. */
-int hold_recv_open(Compiler *c, int recv, int boxed, const char *ctype, const char *rootm,
-                   Buf *b, Buf *rb) {
-  memset(rb, 0, sizeof *rb);
-  int bound = 0;
-  for (int i = 0; i < g_n_argov; i++)
-    if (g_argov_node[i] == recv) bound = 1;
-  if (bound) {
-    if (boxed) emit_boxed(c, recv, rb); else emit_expr(c, recv, rb);
-    if (!rb->p) buf_putn(rb, "", 0);
+/* An override can be an expression or an unrooted temporary. Reuse an
+   owner only for an unchanged read of its live slot. A conversion can
+   allocate a new object even if the original receiver is held. */
+static int recv_read_held(Compiler *c, int recv, const char *text) {
+  const char *held = view_held_text(recv);
+  return (held && text && sp_streq(held, text)) || head_held_read(c, recv, text) >= 0;
+}
+
+/* Open a statement expression around a call that needs its receiver
+   across the arguments. Keep receiver preludes in their original order. */
+int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb) {
+  Buf rx = {0};
+  if (type == TY_POLY) emit_boxed(c, recv, &rx); else emit_expr(c, recv, &rx);
+  if (recv_read_held(c, recv, rx.p)) {
+    *rb = rx;
     return 0;
   }
-  Buf rx; memset(&rx, 0, sizeof rx);
-  if (boxed) emit_boxed(c, recv, &rx); else emit_expr(c, recv, &rx);
   int t = ++g_tmp;
-  buf_printf(b, "({ %s _t%d = %s; %s(_t%d); ", ctype, t, rx.p ? rx.p : "", rootm, t);
-  buf_printf(rb, "_t%d", t);
+  buf_puts(b, "({ ");
+  emit_ctype(c, type, b);
+  buf_printf(b, " _t%d = %s; ", t, rx.p ? rx.p : "");
+  emit_gc_root_tmp_refs(c, type, t, b);
+  buf_puts(b, " ");
   free(rx.p);
+  *rb = (Buf){0};
+  buf_printf(rb, "_t%d", t);
   return 1;
 }
 
@@ -7456,22 +7456,17 @@ void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b) {
   emit_gc_root_var_refs_h(c, t, 0, name, b);
 }
 
-/* An arm that hoists its receiver into `_tN` and then evaluates arguments
-   holds the receiver in nothing while they run, nor while the call itself
-   allocates. This renders the receiver as the initialiser of `_tN` and
-   follows it with a root on `_tN`, so the receiver is held until the arm's
-   statement expression ends. When this receiver node is in the override
-   table (g_argov_node), the operand-order rewrite or an arm that
-   re-dispatches through a temp has already declared and rooted the temp the
-   receiver renders as, in front of the call, and a second root would only
-   repeat it. */
-void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b) {
+/* The arm has already declared _tN. Initialize it and keep it live
+   until the end of the arm unless the binding owns this exact value. */
+void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b) {
+  size_t mark = b->len;
   emit_expr(c, recv, b);
-  int bound = 0;
-  for (int i = 0; i < g_n_argov; i++)
-    if (g_argov_node[i] == recv) bound = 1;
-  if (bound) buf_puts(b, "; ");
-  else buf_printf(b, "; %s(_t%d); ", rootm, t);
+  int held = recv_read_held(c, recv, b->p ? b->p + mark : NULL);
+  buf_puts(b, "; ");
+  if (!held) {
+    emit_gc_root_tmp_refs(c, type, t, b);
+    buf_puts(b, " ");
+  }
 }
 
 /* A compound literal is not a GC root. Evaluate and root each operand

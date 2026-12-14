@@ -15558,8 +15558,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && argc == 1 && sp_streq(name, "*") && (ty_is_array(rt) || rt == TY_POLY_ARRAY) &&
       ty_is_object(a0) && res == TY_STRING) {
     const char *k = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
-    Buf rb; char tyj[32]; snprintf(tyj, sizeof tyj, "sp_%sArray *", k ? k : "Str");
-    int ch = hold_recv_open(c, recv, 0, tyj, "SP_GC_ROOT", b, &rb);
+    Buf rb;
+    int ch = hold_recv_open(c, recv, rt, b, &rb);
     buf_printf(b, "sp_%sArray_join(%s, ", k ? k : "Str", rb.p); free(rb.p);
     emit_str_expr(c, argv[0], b); buf_puts(b, ")");
     if (ch) buf_puts(b, "; })");
@@ -21036,7 +21036,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       (is_each_window(name))) {
     /* the receiver is held across the count, which may allocate */
     Buf rsl;
-    int csl = hold_recv_open(c, recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rsl);
+    int csl = hold_recv_open(c, recv, TY_POLY, b, &rsl);
     /* an endless Range streams (sp_poly_regroup) */
     if (repr_as_ty(c, recv) == TY_RANGE) {
       buf_printf(b, "sp_poly_regroup(%s, ", rsl.p);
@@ -21064,7 +21064,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     /* held across the count, as each_slice(n) holds its receiver */
     Buf rcn;
     int crr = irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
-    int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, 1, "sp_RbVal", "SP_GC_ROOT_RBVAL", b, &rcn);
+    int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, TY_POLY, b, &rcn);
     buf_printf(b, "sp_Enumerator_new_cycle(%s, ", rcn.p);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     free(rcn.p);
@@ -23268,7 +23268,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                    thv, hrb.p ? hrb.p : "sp_box_nil()", hnm, thv);
       }
       free(hrb.p);
-      view_bind_temp(recv, thv);
+      view_hold(view_bind_temp(recv, thv));
       int fv = view_push_typed_face(c, recv, TY_POLY_POLY_HASH, 0);
       int sv_pp = g_pp_hash_node; g_pp_hash_node = id;
       /* The Hash's answer, where the call is typed boxed (the default arm of
@@ -29301,7 +29301,7 @@ int poly_binop_recv_temp(Compiler *c, int recv, int arg, Buf *b, int *stmt_expr)
     return t;
   }
   buf_printf(b, "({ sp_RbVal _t%d = ", t);
-  emit_recv_rooted(c, recv, t, "SP_GC_ROOT_RBVAL", b);
+  emit_recv_rooted(c, recv, t, TY_POLY, b);
   *stmt_expr = 1;
   return t;
 }

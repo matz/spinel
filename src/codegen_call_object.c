@@ -3689,11 +3689,11 @@ static int ivar_set_slot_read(Compiler *c, int id, TyKind mt) {
    value is built: building it can collect, so a receiver nothing else holds
    (`(a || b)`, a `case`, a call the operand order did not bind) is rooted.
    A local, an ivar and self (`held`) are held where they live -- the
-   operand order binds one that a later operand can reassign -- and an
-   operand the call bound is rooted already. */
-static void emit_ivar_set_recv(Compiler *c, int recv, int t, int held, Buf *b) {
-  if (held || arg_ran_first(recv, 0)) { emit_expr(c, recv, b); buf_puts(b, "; "); }
-  else emit_recv_rooted(c, recv, t, "SP_GC_ROOT", b);
+   operand order binds one that a later operand can reassign. The
+   shared receiver helper checks ownership of any bound read. */
+static void emit_ivar_set_recv(Compiler *c, int recv, int cid, int t, int held, Buf *b) {
+  if (held) { emit_expr(c, recv, b); buf_puts(b, "; "); }
+  else emit_recv_rooted(c, recv, t, ty_object(cid), b);
 }
 
 /* Hold the receiver and value before the frozen check and write.
@@ -3832,7 +3832,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         if (!is_val && c->classes[cid].freeze_observed) {
           int tf9 = ++g_tmp;
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tf9);
-          emit_ivar_set_recv(c, recv, tf9, recv_lvalue, b);
+          emit_ivar_set_recv(c, recv, cid, tf9, recv_lvalue, b);
           char selft[32]; snprintf(selft, sizeof selft, "_t%d", tf9);
           emit_frozen_obj_guard(c, cid, selft, b);
           if (oint_kind(mt) && ivar_has_nilbit(c, cid, mi)) {
@@ -3862,7 +3862,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
              object's self, on the stack, never) */
           int tfo = ++g_tmp;
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tfo);
-          emit_ivar_set_recv(c, recv, tfo, recv_lvalue || ptr_self, b);
+          emit_ivar_set_recv(c, recv, cid, tfo, recv_lvalue || ptr_self, b);
           buf_printf(b, "char objp_unused_%d = 0; (void)objp_unused_%d; ", tfo, tfo);
           char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tfo);
           buf_printf(b, "%siv_%s = ", objp, iv_c(c->classes[cid].ivars[mi] + 1));
@@ -3886,7 +3886,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
         if (stmt) {
           int trp = ++g_tmp;
           buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, trp);
-          emit_ivar_set_recv(c, recv, trp, recv_lvalue, b);
+          emit_ivar_set_recv(c, recv, cid, trp, recv_lvalue, b);
           buf_printf(&lhs, "_t%d->iv_%s", trp, iv_c(sym + 1));
           buf_printf(b, "%s = ", lhs.p);
         }

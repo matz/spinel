@@ -4947,7 +4947,11 @@ static int lr_word_reach(Compiler *c, int node, int cls, int sg, int *copies, in
   /* (a word that runs whole ends the program where it raises: the names past it are no one's to read, and the record
      cannot tell every method, a native binding's or a builtin reopening's, so it has no reach; one in a rescued begin or
      a block, whose statement is partial, has) */
-  if (!mf && !(st && st->fpartial) && !(gate && elab_word_has_cell(c, node, cls))) return INT_MAX;   /* (unless a name its run's cells decide, where it may end the run early: a rescue outside, an at_exit, an ensure sees the names past it as they were) */
+  /* (a word a method's body runs has no statement of the load (body): the caller of the method may rescue its
+     NameError, so it has a reach too, ended by a name the class surely has no method of; at a name the record
+     cannot tell, every name, as before) */
+  int body = !st;
+  if (!mf && !body && !st->fpartial && !(gate && elab_word_has_cell(c, node, cls))) return INT_MAX;   /* (unless a name its run's cells decide, where it may end the run early: a rescue outside, an at_exit, an ensure sees the names past it as they were) */
   int skip, ac, arr, n = 0, hasdef = 0;
   const int *av = lr_word_operands(nt, node, &skip, &ac, &arr);
   for (int i = skip; i < ac; i++) hasdef |= nt_kind(nt, av[i]) == NK_DefNode;   /* (asked once: a word with no def argument has none to look for among its names) */
@@ -4969,7 +4973,7 @@ static int lr_word_reach(Compiler *c, int node, int cls, int sg, int *copies, in
       /* (a name the run's cells decide is no end of the reach where the word's entries can keep a visibility cell: the word
          changes the names from the first such on only where they are present, and raises NameError for one that is not) */
       if (has == LR_HAS_CELL && gate && !cside && !sg && lr_word_cellable(c, node)) { if (*gate == INT_MAX) *gate = n; continue; }
-      if (has != 1) return n;
+      if (has != 1) return body && !mf && has >= 0 ? INT_MAX : n;
     }
   }
   *copies = !mf || !arr;
@@ -5043,7 +5047,15 @@ static int lr_eval_const_point(Compiler *c, const int *par, int n, int node) {
   while (p >= 0 && p < n && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
   int call = p >= 0 && p < n && nt_kind(nt, p) == NK_BlockNode ? par[p] : -1;
   int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
-  return rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? c->lrec->at[node] : -1;
+  if (rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rv))) return -1;
+  /* (only a call a method's body runs as one of its statements' parts: one in a lambda or another block there may
+     never run, and the record leaves it as it did) */
+  for (int q = par[call]; q >= 0 && q < n; q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) return c->lrec->at[node];
+    if (k == NK_LambdaNode || k == NK_BlockNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return -1;
+  }
+  return -1;
 }
 /* ...as the tree spells it (no statement's receivers read), and for a word
    in a class_eval block on a constant the constant as it reads at the

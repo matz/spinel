@@ -23099,7 +23099,12 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
           Buf fcall; memset(&fcall, 0, sizeof fcall);
           buf_printf(&fcall, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", fpt, fpp.p ? fpp.p : "NULL", fpt);
           emit_poly_iter_recv_reject(c, id, fpn, &fpr, &fcall, 0);
-          buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
+          if (g_spread_blk_arm && argc == 1 && sp_streq(fpn, "transform_keys")) {
+            buf_printf(&fcall, "sp_poly_transform_keys_mapping(%s, ", fpr.p);
+            emit_boxed(c, argv[0], &fcall);
+            buf_printf(&fcall, ", _t%d); })", fpt);
+          } else
+            buf_printf(&fcall, "sp_poly_enum_proc(%s, %s, _t%d); })", fpr.p ? fpr.p : "sp_box_nil()", fpop, fpt);
           free(fpr.p); free(fpp.p);
           Repr fretr = repr_of(c, id);
           TyKind fret = fretr.as_ty;

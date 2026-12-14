@@ -3523,7 +3523,7 @@ static int lv_is_write_or_target(NodeKind k) {
 static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all);
 /* (not walked again per ask: each inlined local of a scope with a begin asked it of the same scope) */
 static struct { const Compiler *c; const NodeTable *nt; unsigned version; int count, nscopes;
-                struct BvnMemo { char **names; int n, all, done; } *of; } g_bvn;
+                struct BvnMemo { char **names; int n, all, done, ie_cls, emit_cls; } *of; } g_bvn;
 static void begin_volatile_names(Compiler *c, int si, char ***out, int *nout, int *all) {
   const NodeTable *nt = c->nt;
   if (g_bvn.c != c || g_bvn.nt != nt || g_bvn.version != nt->version || g_bvn.count != nt->count ||
@@ -3535,7 +3535,12 @@ static void begin_volatile_names(Compiler *c, int si, char ***out, int *nout, in
   }
   if (si < 0 || si >= c->nscopes) { begin_volatile_names_walk(c, si, out, nout, all); return; }
   struct BvnMemo *m = &g_bvn.of[si];
-  if (!m->done) { begin_volatile_names_walk(c, si, &m->names, &m->n, &m->all); m->done = 1; }
+  /* (keyed on the emission context too: is_catch_call reads it, so a `catch` a class shadows is no setjmp there) */
+  if (!m->done || m->ie_cls != g_ie_class_id || m->emit_cls != g_emitting_class_id) {
+    free(m->names); m->names = NULL;
+    begin_volatile_names_walk(c, si, &m->names, &m->n, &m->all);
+    m->done = 1; m->ie_cls = g_ie_class_id; m->emit_cls = g_emitting_class_id;
+  }
   *all = m->all; *nout = m->n; *out = NULL;
   if (m->n) {
     *out = sp_xmalloc(sizeof(char *) * (size_t)m->n);

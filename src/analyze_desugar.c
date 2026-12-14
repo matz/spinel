@@ -26748,6 +26748,17 @@ int an_enum_prog_method(Compiler *c, const char *nm) {
   return 0;
 }
 
+/* The names a program's `module Enumerable` body aliases to a method the
+   body does not define above the alias (`alias select2 select`): the alias
+   has no def to copy for a builtin receiver. */
+static char **g_enum_alias_bare = NULL;
+static int g_enum_alias_bare_n = 0;
+static void enum_alias_bare_add(const char *nm) {
+  for (int i = 0; i < g_enum_alias_bare_n; i++) if (sp_streq(g_enum_alias_bare[i], nm)) return;
+  g_enum_alias_bare = sp_xrealloc(g_enum_alias_bare, sizeof(char *) * (size_t)(g_enum_alias_bare_n + 1));
+  g_enum_alias_bare[g_enum_alias_bare_n++] = sp_xstrdup(nm);
+}
+
 static int own_enum_name_routable(const char *nm) {
   if (!nm || builtin_enum_name_index(nm) >= 0 || is_enum_helper_name(nm) || object_public_method_name(nm)) return 0;
   return !bi_enum_receivers_answer(nm);
@@ -27291,7 +27302,7 @@ int desugar_builtins(Compiler *c) {
         /* (an alias of an earlier alias copies that alias's copy) */
         for (int j = naliased - 1; od < 0 && j >= 0; j--)
           if (sp_streq(nt_str(nt, aliased[j], "name"), ov)) od = aliased[j];
-        if (od < 0) continue;
+        if (od < 0) { enum_alias_bare_add(nv); continue; }
         int cl = nt_clone_subtree(nt, od);
         if (cl < 0) continue;
         nt_node_set_str(nt, cl, "name", nv);
@@ -29756,6 +29767,45 @@ static int enum_recv_class_owns(Compiler *c, int id, TyKind rt, const char *nm) 
   return enum_class_owns(cls, nm, nt_ref(nt, id, "block") >= 0);
 }
 
+/* Does the program's reopen of builtin core id cn alias call id's name to a
+   method the reopen itself defines? The alias is in front of a program's
+   Enumerable method of the name, as the reopen's own def is. */
+static int enum_reopen_alias_owns(Compiler *c, int id, int cn) {
+  const char *name = nt_str(c->nt, id, "orig_name") ? nt_str(c->nt, id, "orig_name") : nt_str(c->nt, id, "name");
+  int aci = comp_core_class(c, cn), ai = -1;
+  if (!name || aci < 0) return 0;
+  const ClassInfo *ci = &c->classes[aci];
+  for (int i = 0; i < ci->naliases; i++)
+    if (!ci->alias_sg[i] && sp_streq(ci->alias_new[i], name)) ai = i;
+  if (ai < 0 || ci->alias_builtin[ai]) return 0;
+  return an_reopen_owner_named(c, id, cn, ci->alias_old[ai]) >= 0;
+}
+
+/* A call, on an Array, a Hash, a Range or an Enumerator, of a name a
+   `module Enumerable` body aliases with no def to copy (g_enum_alias_bare)
+   is refused: the receiver has no method of the name, and CRuby runs the
+   aliased one. A name the receiver's reopen or a def of the reopened
+   Enumerable has is that method's call. */
+static void enum_alias_bare_refuse(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int k = 0; k < g_enum_alias_bare_n; k++) {
+    const char *nm = g_enum_alias_bare[k];
+    if (an_enum_prog_method(c, nm)) continue;
+    for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+      if (recv < 0 || nt_int(nt, id, "enum_alias_refused", 0)) continue;
+      TyKind rt = infer_type(c, recv);
+      int cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
+               (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
+               rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
+      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn)) continue;
+      nt_node_set_int(nt, id, "enum_alias_refused", 1);
+      unsupported_feature_collect(c, id, "an alias in a reopened Enumerable of a method the same body does not define, "
+                                         "called on an Array, a Hash, a Range or an Enumerator, is not supported");
+    }
+  }
+}
+
 /* builtins/enumerable.rb's copies that check an argument with __no_false,
    which a Range of the program's objects does not answer (cycle's copy
    does too, but a Range of objects never reaches it: its emitter walks one) */
@@ -29784,6 +29834,7 @@ static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  if (g_enum_alias_bare_n) enum_alias_bare_refuse(c);
   int n0 = nt->count;
   int changed = 0;
   unsigned char *in_default = find_calls_in_param_defaults(nt, n0);
@@ -30091,7 +30142,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        Float or String one has no route to the reopen yet) */
     int reopen_cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : (rt == TY_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
                     rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
-    if (reopen_cn >= 0 && an_reopen_owner(c, id, reopen_cn) >= 0) {
+    if (reopen_cn >= 0 && (an_reopen_owner(c, id, reopen_cn) >= 0 || enum_reopen_alias_owns(c, id, reopen_cn))) {
       if (enum_unrename(nt, id)) changed = 1;
       continue;
     }

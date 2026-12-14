@@ -22554,11 +22554,12 @@ static char *build_symbol_map_json(Compiler *c) {
    element/key/value accessors; the boxed `poly` family and anything
    unrecognized degrade to `untyped`. */
 static int rbs_class_path_ok(const char *rn);
+static const char *rbs_class_name(Compiler *c, int ci);
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
     if (cid >= 0 && cid < c->nclasses && c->classes[cid].name) {
-      const char *rn = class_ruby_name(c, cid);
+      const char *rn = rbs_class_name(c, cid);
       buf_puts(b, rbs_class_path_ok(rn) ? rn : "untyped");
     }
     else
@@ -22711,6 +22712,38 @@ static int rbs_class_path_ok(const char *rn) {
     if (p[0] != ':' || p[1] != ':') return 0;
     p += 2;
   }
+}
+/* The Ruby path RBS names class ci by, NULL for none. A Class.new class
+   (class_new_anonymous) is named by the constant write that holds it
+   (`X = Class.new { }`, a literal `M.const_set(:X, ...)` lowered to one):
+   with none it stays anonymous, and with two only the run knows which names
+   it first. Its internal SpinelAnonClass<n> is no class of the program's. */
+static const char *rbs_class_name(Compiler *c, int ci) {
+  const NodeTable *nt = c->nt;
+  const char *cn = c->classes[ci].name;
+  if (!nt_int(nt, c->classes[ci].def_node, "class_new_anonymous", 0)) return class_ruby_name(c, ci);
+  const char *nm = NULL;
+  int owner = -1, n = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (v < 0 || nt_kind(nt, v) != NK_ConstantReadNode || !sp_streq(nt_str(nt, v, "name"), cn)) continue;
+    n++; nm = nt_str(nt, w, "name"); owner = elab_cref_at(c, w);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    int v = nt_ref(nt, w, "value"), t = nt_ref(nt, w, "target");
+    if (v < 0 || t < 0 || nt_kind(nt, v) != NK_ConstantReadNode || !sp_streq(nt_str(nt, v, "name"), cn)) continue;
+    int recv = nt_ref(nt, t, "parent"), core = -1;
+    n++; nm = nt_str(nt, t, "name"); owner = recv < 0 ? -1 : elab_class_ref_at(c, recv, &core);
+    if (core == CORE_OBJECT) owner = -1;
+  }
+  if (n != 1 || !nm || owner < -1 || owner >= c->nclasses) return NULL;
+  if (owner < 0 || owner == comp_core_class(c, CORE_OBJECT)) return nm;
+  const char *on = rbs_class_name(c, owner);
+  if (!on) return NULL;
+  size_t len = strlen(on) + strlen(nm) + 3;
+  char *p = sp_xmalloc(len);
+  snprintf(p, len, "%s::%s", on, nm);
+  return p;
 }
 /* The type parameters the core declares a generic class with
    (`Array[unchecked out E]`): a reopening that leaves them out, or changes
@@ -22884,14 +22917,14 @@ static char *build_rbs_text(Compiler *c) {
        name a class `Http__Client`. */
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
         ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
-    const char *rn = class_ruby_name(c, ci);
+    const char *rn = rbs_class_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     int is_mod = comp_class_is_module(c, cls);
     const char *tps = rbs_core_type_params(rn);
     buf_printf(&b, "%s %s%s", is_mod ? "module" : "class", rn, tps ? tps : "");
     if (!is_mod && cls->parent >= 0 && cls->parent < c->nclasses) {
       const char *pn = c->classes[cls->parent].name;
-      const char *prn = class_ruby_name(c, cls->parent);
+      const char *prn = rbs_class_name(c, cls->parent);
       if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
     else {
@@ -22915,7 +22948,7 @@ static char *build_rbs_text(Compiler *c) {
                        mx[i].kind == LR_PREPEND ? "prepend" : NULL;
       int m = elab_mixin_module(c, &mx[i]);
       char path[256] = "";
-      if (m >= 0) snprintf(path, sizeof path, "%s", class_ruby_name(c, m));
+      if (m >= 0) snprintf(path, sizeof path, "%s", rbs_class_name(c, m) ? rbs_class_name(c, m) : "");
       else if (mx[i].ref >= 0) const_path_written(c->nt, mx[i].ref, path, sizeof path);
       if (!kw || !rbs_class_path_ok(path)) continue;
       buf_printf(&b, "  %s %s%s\n", kw, path, sp_streq(path, "Enumerable") ? "[untyped]" : "");

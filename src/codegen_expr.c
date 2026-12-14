@@ -524,6 +524,12 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
         EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_ADDRINFO))");
       }
+      else if (t == TY_MATCHDATA) {
+        /* MatchData#to_s is the whole match; the handle arm below would show
+           its inspect. NULL is nil, which interpolates as the empty string. */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_puts(&conv, "), SP_BUILTIN_MATCHDATA))");
+      }
       else if (t == TY_ENUMERATOR) {
         /* an arithmetic sequence's to_s is Object's, not its inspect */
         buf_puts(&conv, "sp_enum_to_s((sp_Enumerator *)(");

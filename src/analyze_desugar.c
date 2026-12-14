@@ -14664,7 +14664,28 @@ int desugar_interp_reopened_to_s(Compiler *c) {
       const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
       int expr = bn > 0 ? body[bn - 1] : -1;
       if (expr < 0) continue;
-      if (!interp_owned_type(own, infer_type(c, expr), 1)) continue;
+      TyKind et = infer_type(c, expr);
+      if (!interp_owned_type(own, et, 1)) {
+        /* a MatchData or a match's String read that is nil converts by the reopened NilClass#to_s:
+           `<part> || nil.to_s` */
+        NodeKind ek = nt_kind(nt, expr);
+        if (!interp_owned_type(own, TY_NIL, 1) ||
+            (et != TY_MATCHDATA && ek != NK_BackReferenceReadNode && ek != NK_NumberedReferenceReadNode))
+          continue;
+        int mark = nt->count;
+        int fallback = ast_call(nt, fwd_new_node_like(nt, expr, "NilNode"), "to_s", -1);
+        int orn = fwd_new_node_like(nt, expr, "OrNode");
+        nt_node_set_ref(nt, orn, "left", expr);
+        nt_node_set_ref(nt, orn, "right", fallback);
+        comp_stamp_scope_from(c, mark, expr);
+        int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);
+        memcpy(nb, body, sizeof *nb * (size_t)bn);
+        nb[bn - 1] = orn;
+        nt_node_set_arr(nt, st, "body", nb, bn);
+        free(nb);
+        changed = 1;
+        continue;
+      }
       int tsc = interp_to_s_of(c, nt, expr);
       if (tsc < 0) continue;
       int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);

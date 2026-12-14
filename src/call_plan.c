@@ -4768,7 +4768,10 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
       if (k < 0 || (hh >= 0 && k != hh)) { ok = 0; break; }
       hh = k;
     }
-    if (ok && hh >= 0 && hh != rcls && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
+    /* (a superclass: a module's methods are rcls's own copies, typed self and all) */
+    int up = 0;
+    for (int x = c->classes[rcls].parent; x >= 0 && !up; x = c->classes[x].parent) up = x == hh;
+    if (ok && up && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
       bh = hh;
   }
   m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh, removed };

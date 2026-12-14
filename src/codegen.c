@@ -3520,7 +3520,29 @@ static int lv_is_write_or_target(NodeKind k) {
    storage; the array is the caller's to free). Sets *all = 1 when a bare
    (method-level) RescueNode -- one not nested in any BeginNode -- protects the
    whole body, in which case every local needs volatile and *out stays NULL. */
+static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all);
+/* (not walked again per ask: each inlined local of a scope with a begin asked it of the same scope) */
+static struct { const Compiler *c; const NodeTable *nt; unsigned version; int count, nscopes;
+                struct BvnMemo { char **names; int n, all, done; } *of; } g_bvn;
 static void begin_volatile_names(Compiler *c, int si, char ***out, int *nout, int *all) {
+  const NodeTable *nt = c->nt;
+  if (g_bvn.c != c || g_bvn.nt != nt || g_bvn.version != nt->version || g_bvn.count != nt->count ||
+      g_bvn.nscopes != c->nscopes) {
+    for (int k = 0; k < g_bvn.nscopes; k++) free(g_bvn.of[k].names);
+    free(g_bvn.of);
+    g_bvn.of = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), sizeof *g_bvn.of);
+    g_bvn.c = c; g_bvn.nt = nt; g_bvn.version = nt->version; g_bvn.count = nt->count; g_bvn.nscopes = c->nscopes;
+  }
+  if (si < 0 || si >= c->nscopes) { begin_volatile_names_walk(c, si, out, nout, all); return; }
+  struct BvnMemo *m = &g_bvn.of[si];
+  if (!m->done) { begin_volatile_names_walk(c, si, &m->names, &m->n, &m->all); m->done = 1; }
+  *all = m->all; *nout = m->n; *out = NULL;
+  if (m->n) {
+    *out = sp_xmalloc(sizeof(char *) * (size_t)m->n);
+    memcpy(*out, m->names, sizeof(char *) * (size_t)m->n);
+  }
+}
+static void begin_volatile_names_walk(Compiler *c, int si, char ***out, int *nout, int *all) {
   const NodeTable *nt = c->nt;
   *out = NULL; *nout = 0; *all = 0;
   char *inb = (char *)calloc((size_t)(nt->count > 0 ? nt->count : 1), 1);

@@ -8288,20 +8288,26 @@ static int eqq_default_is_plain(const NodeTable *nt, int node) {
   }
 }
 
-/* The same, only for a method the `when` and `in` arms, grep and a class
-   value can call with the one value: one plain parameter, then only
-   optional ones whose defaults are plain (eqq_default_is_plain). Another
-   one (a keyword, a rest, a default that needs the method's frame) is
-   called only by a written `Klass === x`, through its call plan. */
+/* Can an implied `===` call the method mi, an instance's `===` (or the `==` Kernel#=== runs) or a class's own
+   `self.===`, with the one value: the `when` and `in` arms, a pin, grep and a class value? A first parameter,
+   which takes the value (its default, if any, never runs), then only optional ones whose defaults are plain
+   (eqq_default_is_plain), which the call passes. Another one (an optional before a required one, a keyword, a
+   rest, a default that needs the method's frame) is called only by a written `x === y`, through its call plan. */
+int eqq_takes_one(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || callee_declares_kwargs(c, s) ||
+      opt_before_required(c, s)) return 0;
+  for (int i = 1; i < s->nparams; i++)
+    if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return 0;
+  return 1;
+}
+/* The same, only for a method those can call (eqq_takes_one), as the scope whose function they call:
+   a yielding one's proc-form clone, which they call with no block (block_given? false, as CRuby's call is), -1
+   while it has none (make_yield_proc_forms makes it where a site may run it, pf_case_eqq_wanted). */
 int class_own_cmethod_eqq(Compiler *c, int host, int op, int ci) {
   int mi = class_any_cmethod_eqq(c, host, op, ci);
-  if (mi < 0) return -1;
-  const Scope *s = &c->scopes[mi];
-  if (s->nparams < 1 || s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->ps_nkw > 0 || s->yields ||
-      (s->pdefault && s->pdefault[0] >= 0)) return -1;
-  for (int i = 1; i < s->nparams; i++)
-    if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return -1;
-  return mi;
+  if (mi < 0 || !eqq_takes_one(c, mi)) return -1;
+  return c->scopes[mi].yields ? scope_proc_form_of(c, mi) : mi;
 }
 
 /* Does a class method `===` of the program answer a value other than

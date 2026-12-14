@@ -59,6 +59,8 @@ WORDS = { "node" => "NTO_NODE", "self" => "NTO_SELF", "yielded" => "NTO_YIELDED"
 MAX_STEPS = 3
 # The kinds whose Prism `read_name` the node table keeps as `name` (spinel_parse.c)
 RENAMED_NAME = %w[CallOperatorWriteNode CallOrWriteNode CallAndWriteNode].freeze
+# The node fields the node table keeps under another name than Prism's (spinel_parse.c)
+RENAMED_FIELD = { "PinnedVariableNode" => { "expression" => "variable" } }.freeze
 
 Step = Struct.new(:field, :kind, :list, :chain)
 Row = Struct.new(:kind, :name, :name_field, :operand, :steps, :side, :cond, :absent, :planned, :conv, :text, :args)
@@ -180,7 +182,7 @@ def check_row(row, prism, errors)
   end
   cur = fields
   row.steps.each_with_index do |step, i|
-    f = cur && cur[step.field]
+    f = cur && (cur[step.field] || (i.zero? && cur[RENAMED_FIELD.dig(row.kind, step.field)]))
     unless f && f[:node]
       errors << "#{row.text}: #{step.field} is not a node field of #{i.zero? ? row.kind : "the step before"}"
       return

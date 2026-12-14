@@ -1,0 +1,16 @@
+[:hit, :miss]
+:miss
+:arr
+:hash
+:alt
+[true, false]
+[:n, :no]
+[:b, :no]
+:iv
+NoMatchingPatternError
+[:m, :k]
+[:m, :-]
+[:-, :-]
+:m
+:m
+:-

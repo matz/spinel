@@ -22999,6 +22999,45 @@ static int ret_slot_widened(const Scope *s) {
    whether any slot widened to untyped. */
 static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
 static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable);
+/* t as RBS, an Array's element as `T?` when elem_nil says one may be nil
+   (`a = [1.0]; a[2] = 3.0` leaves a nil in the gap) */
+static void ty_to_rbs_elem_into(Compiler *c, TyKind t, int elem_nil, Buf *b) {
+  TyKind e = ty_is_array(t) ? ty_array_elem(t) : TY_UNKNOWN;
+  if (!elem_nil || !(ty_is_int_or_float(e) || nil_fact_tracked(e))) { ty_to_rbs_into(c, t, b); return; }
+  buf_puts(b, "Array[");
+  ty_to_rbs_into(c, e, b);
+  buf_puts(b, "?]");
+}
+/* May an element of a value the method answers be nil: an Integer or Float
+   Array's mark, or a pointer Array's nil fact one level in? */
+typedef struct { Compiler *c; int nil; } RbsElemNil;
+static int rbs_leaf_elem_nil(const VpLeaf *leaf, void *ud) {
+  RbsElemNil *e = ud;
+  if (leaf->kind == VPK_EXPR && (repr_elem_nil_reach(e->c, leaf->node) || nil_elem_fact_node(e->c, leaf->node)))
+    e->nil = 1;
+  return e->nil;
+}
+static int rbs_ret_elem_nil(Compiler *c, Scope *s) {
+  RbsElemNil e = { c, 0 };
+  if (s->body >= 0) for_each_value_position(c->nt, s->body, VP_FOLLOW_RETURN | VPS_ALL, rbs_leaf_elem_nil, &e);
+  for (int r = comp_ret_first(c, (int)(s - c->scopes)); r >= 0 && !e.nil; r = comp_ret_next(c, r))
+    if (comp_scope_of(c, r) == s) for_each_value_position(c->nt, r, VP_FOLLOW_RETURN | VPS_ALL, rbs_leaf_elem_nil, &e);
+  return e.nil;
+}
+/* May an element of class cid's ivar k's Array be nil: a pointer Array's
+   nil fact, an Integer or Float Array's mark on the topmost class of the
+   family that carries the ivar (where every method of the family marks it) */
+static int rbs_ivar_elem_nil(Compiler *c, int cid, int k) {
+  const ClassInfo *ci = &c->classes[cid];
+  if (k < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil && ci->ivar_elem_may_nil[k]) return 1;
+  int ec = cid, ek = k;
+  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
+    int pk = comp_ivar_index(&c->classes[p], ci->ivars[k]);
+    if (pk < 0) break;
+    ec = p; ek = pk;
+  }
+  return c->classes[ec].ivar_nullable_int_elem && (c->classes[ec].ivar_nullable_int_elem[ek] & (NIE_MARKED | NIE_REACH));
+}
 int method_value_leaves(Compiler *c, int mi, int *out, int cap);
 /* Is every value s answers a `File.open` or `File.new` without a block,
    so a File and not any IO? */
@@ -23024,7 +23063,10 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
     /* RBS types a rest by its element and a keyword rest by its value */
     if (i == s->rest_idx) pt = ty_is_array(pt) ? ty_array_elem(pt) : TY_POLY;
     else if (i == s->kwrest_idx) pt = ty_is_hash(pt) ? ty_hash_val(pt) : TY_POLY;
-    ty_to_rbs_into(c, pt, b);
+    /* an element of the slot's Array that may be nil (a gap a write past
+       the end left, a nil stored through any name of it) */
+    ty_to_rbs_elem_into(c, pt, p && i != s->rest_idx && i != s->kwrest_idx &&
+                        ((p->nullable_int_elem & (NIE_MARKED | NIE_REACH)) || p->obj_elem_may_nil), b);
     /* a slot that may hold nil, as --emit-types' "nullable" says (a rest's
        is the Array's, not its element's) */
     if (p && i != s->rest_idx && i != s->kwrest_idx &&
@@ -23051,7 +23093,7 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
     size_t at = b->len;
     if (two) buf_puts(b, "(");
     if (rbs_ret_is_file(c, s)) buf_puts(b, "File");
-    else ty_to_rbs_into(c, s->ret, b);
+    else ty_to_rbs_elem_into(c, s->ret, rbs_ret_elem_nil(c, s), b);
     /* a value that may be nil (`a.index(x)`), as --emit-types'
        "return_nullable" says */
     if (types_json_return_nullable(c, s, &nullable) && nullable) buf_puts(b, "?");
@@ -23496,7 +23538,7 @@ static char *build_rbs_text(Compiler *c) {
       for (int side = IVS_INST; side <= IVS_CLASS; side++) {
         if (!comp_ivar_on(cls, k, side)) continue;
         buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);
-        ty_to_rbs_into(c, cls->ivar_types[k], &b);
+        ty_to_rbs_elem_into(c, cls->ivar_types[k], rbs_ivar_elem_nil(c, ci, k), &b);
         buf_puts(&b, "\n");
       }
     }
@@ -23518,10 +23560,11 @@ static char *build_rbs_text(Compiler *c) {
       if (own) continue;
       buf_printf(&b, "  %s %s: ", both ? "attr_accessor" : w ? "attr_writer" : "attr_reader", an);
       TyKind at = TY_UNKNOWN;
+      int aen = 0;
       for (int v = 0; v < cls->nivars; v++)
         if (cls->ivars[v] && cls->ivars[v][0] == '@' && sp_streq(cls->ivars[v] + 1, an) && comp_ivar_on(cls, v, IVS_INST))
-          at = cls->ivar_types[v];
-      ty_to_rbs_into(c, at, &b);
+          { at = cls->ivar_types[v]; aen = rbs_ivar_elem_nil(c, ci, v); }
+      ty_to_rbs_elem_into(c, at, aen, &b);
       buf_puts(&b, "\n");
     }
     /* its class variables */

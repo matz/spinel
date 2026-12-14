@@ -12,6 +12,8 @@
 #include "value_pos.h"
 #include <ctype.h>
 
+static int ivar_sub_declares(Compiler *c, int cid, const char *sym);
+
 /* Table-driven lookup helpers for Object-protocol call arms. */
 typedef struct {
   const char *method;
@@ -3429,9 +3431,12 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_printf(b, "; (sp_bool)%s; })", ivar_set_test(c, dcid, ivn, ex, tb, sizeof tb));
       return 1;
     }
-    /* a name the class does not declare: in the object's table, where a
-       computed instance_variable_set may have put it (#8219) */
-    if (!have && c->classes[dcid].computed_ivar_set && !comp_ty_value_obj(c, rt)) {
+/* a name a class under it declares: the object's class answers */
+if (!have && !comp_ty_value_obj(c, rt) && ivar_sub_declares(c, dcid, ivn))
+  return emit_object_ivar_defined_computed(c, recv, dcid, argv[0], b);
+/* a name the class does not declare: in the object's table, where a
+   computed instance_variable_set may have put it (#8219) */
+if (!have && c->classes[dcid].computed_ivar_set && !comp_ty_value_obj(c, rt)) {
       buf_printf(b, "sp_bivar_defined_p((const void *)("); emit_expr(c, recv, b);
       buf_printf(b, "), sp_sym_intern(\"%s\"))", ivn);
       return 1;
@@ -3775,6 +3780,21 @@ static void emit_nilbit_store_answer(Compiler *c, int id, int cid, int iv, const
 
 /* Literal ivar access depends on the class layout and member boundary,
    not just the receiver kind and argument kinds of a builtin row. */
+/* Does a class under cid whose instances cid's methods can hold
+   (ivar_name_sub_reach) declare the ivar `sym`, which cid's layout lacks?
+   A literal-name reflection on a cid-typed receiver then asks the object's
+   own class, as the computed name's does: the subclass's field holds what
+   its `@x =`, or a computed instance_variable_set, wrote. */
+static int ivar_sub_declares(Compiler *c, int cid, const char *sym) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ivar_name_sub_reach(c, k, cid)) continue;
+    ClassInfo *ck = &c->classes[k];
+    int iv = comp_inst_ivar_index(ck, sym);
+    if (iv >= 0 && !(ck->is_struct && iv < ck->nmembers)) return 1;
+  }
+  return 0;
+}
+
 int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKind rt,
                           int cid, int argc, const int *argv, Buf *b) {
   enum { IVC_NONE = 0, IVC_GET, IVC_SET, IVC_DEFINED_P };
@@ -3967,8 +3987,11 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       fprintf(stderr, "spinel: internal error: CRF_CALL_SHAPE missed ivar refusal at node %d\n", id);
       abort();
     }
-    /* unless a computed write may have put the name in the object's table (#8219) */
-    if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
+/* a name a class under it declares: the object's class answers */
+if (recv >= 0 && !is_val && ivar_sub_declares(c, cid, sym))
+  return emit_object_ivar_get_computed(c, id, NULL, recv, cid, argv[0], b);
+/* unless a computed write may have put the name in the object's table (#8219) */
+if (recv >= 0 && !is_val && c->classes[cid].computed_ivar_set) {
       int tg = ++g_tmp;
       char pv[24], ivn[24]; snprintf(pv, sizeof pv, "_t%d", tg); snprintf(ivn, sizeof ivn, "_ivg%d", tg);
       buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, pv); emit_expr(c, recv, b);

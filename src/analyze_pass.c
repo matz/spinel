@@ -479,10 +479,11 @@ static int param_gets_boxed_arg(Compiler *c, Scope *sc, int p) {
 }
 
 /* Whether some call of the method `sc` by name passes positional parameter
-   p a typed Hash of a kind other than `hv`: narrowed to hv, the parameter
-   met that argument again in the next round's binding, which joined the
-   two back to the boxed value, and the narrowing was made again after it,
-   to the round cap. */
+   p a typed Hash of a kind other than `hv`, or an object of the program's
+   (a class that defines []=, whose writes are its own method's): narrowed
+   to hv, the parameter met that argument again in the next round's
+   binding, which joined the two back to the boxed value, and the narrowing
+   was made again after it, to the round cap. */
 static int param_gets_other_hash_arg(Compiler *c, Scope *sc, int p, TyKind hv) {
   const NodeTable *nt = c->nt;
   if (!sc->name) return 0;
@@ -495,7 +496,7 @@ static int param_gets_other_hash_arg(Compiler *c, Scope *sc, int p, TyKind hv) {
     arg_layout_free(&L);
     if (a < 0 || nt_kind(nt, a) == NK_HashNode) continue;
     TyKind at = infer_type(c, a);
-    if (ty_is_hash(at) && at != hv) return 1;
+    if ((ty_is_hash(at) && at != hv) || ty_is_object(at)) return 1;
   }
   return 0;
 }

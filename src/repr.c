@@ -32,10 +32,8 @@ static int reader_ivar_has_nilbit(Compiler *c, int cid, const char *nm) {
   MethodLookup ml = { .def_class = -1 };
   if (cid < 0 || cid >= c->nclasses || !nm || !call_attr_target(c, -1, cid, nm, 0, &ml)) return 0;
   int defc = ml.def_class;
-  char ivb[300];
-  snprintf(ivb, sizeof ivb, "@%s", comp_resolve_alias(c, cid, nm));
   int k = defc >= 0 ? defc : cid;
-  int iv = comp_ivar_index(&c->classes[k], ivb);
+  int iv = comp_attr_ivar_index(&c->classes[k], comp_resolve_alias(c, cid, nm));
   return iv >= 0 && ivar_has_nilbit(c, k, iv);
 }
 
@@ -86,22 +84,21 @@ static inline ReprQueryCtx repr_ctx_plain(void) {
   return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL };
 }
 
-static inline ReprQueryCtx repr_ctx_codegen(void) {
+static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
   return (ReprQueryCtx){
     .ie_class_id = g_ie_class_id,
     .ie_nil_ivars = g_ie_nil_ivars,
     .class_body_id = g_class_body_id,
     .sn_skip = g_sn_skip,
-    .io_skip_node = g_io_skip_reopen ? g_io_skip_node : -1,
+    .io_skip_node = c->io_builtin_node,
     .pd_skip = g_poly_builtin_arm ? g_pd_skip : -1,
     .arm_cls = g_arm.arm_cls,
   };
 }
 
-int repr_cg_ctx_is_plain(int node) {
-  (void)node;
+static int repr_cg_ctx_is_plain(const Compiler *c, int node) {
   return g_ie_class_id < 0 && !g_ie_nil_ivars && g_class_body_id < 0 &&
-         g_sn_skip < 0 && !g_io_skip_reopen && !g_poly_builtin_arm && !g_arm.arm_cls;
+         g_sn_skip < 0 && c->io_builtin_node != node && !g_poly_builtin_arm && !g_arm.arm_cls;
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
@@ -808,7 +805,7 @@ static int repr_nil_scalar_form_ctx(const Compiler *c, int node, TyKind t, ReprQ
 }
 
 int repr_nil_scalar(const Compiler *c, int node, TyKind t) {
-  return repr_nil_scalar_form_ctx(c, node, t, repr_ctx_codegen(), NULL);
+  return repr_nil_scalar_form_ctx(c, node, t, repr_ctx_codegen(c), NULL);
 }
 
 TyKind repr_opt_kind(const Compiler *c, int node) {
@@ -1450,8 +1447,8 @@ static Repr repr_of_plain_cached(const Compiler *c, int node) {
 }
 
 Repr repr_of(const Compiler *c, int node) {
-  if (repr_cg_ctx_is_plain(node)) return repr_of_plain_cached(c, node);
-  return repr_of_ctx(c, node, repr_ctx_codegen());
+  if (repr_cg_ctx_is_plain(c, node)) return repr_of_plain_cached(c, node);
+  return repr_of_ctx(c, node, repr_ctx_codegen(c));
 }
 
 Repr repr_of_static(const Compiler *c, int node) {

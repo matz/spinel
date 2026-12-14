@@ -4760,6 +4760,12 @@ static const LowerRow lower_rows[] = {
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
+  /* (str.each_char.each_with_index { } and each_line's are lowered as
+     with_index { } (enum_chain_node), which takes the walk's helper) */
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_byte", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_bytes_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_codepoint", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
@@ -4817,6 +4823,11 @@ static const LowerRow lower_rows[] = {
     "__strw_chars_wi_find_index", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "with_index", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 1, LR_NO_BLOCK | LR_HAS_RECV | LR_PLAIN_ARGS,
     "__strw_chars_wi_take_while", "builtins/enumerator" },
+  /* str.each_char.A(..).m, A each_with_index, with_index, each_slice or
+     each_cons and m an early answer: each_char's block form walked through
+     the adapter, the walk left at the answer (desugar_str_chain_call) */
+  { LR_STR_CHAIN, "each_char", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
+    "__strw_chain_walk", "builtins/enumerator" },
   /* Enumerable's other names for a definition builtins/enumerable.rb has */
   { LR_ENUM_NAME, "collect_concat", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "flat_map", "builtins/enumerable" },
   { LR_ENUM_NAME, "detect", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "find", "builtins/enumerable" },

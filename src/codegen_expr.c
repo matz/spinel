@@ -1661,9 +1661,10 @@ void emit_slot_orw_value_oh(Compiler *c, TyKind t, int handle, const char *ref, 
 /* NoMethodError for a half of an `||=` / `&&=` pair, as an ordinary call
    raises it -- head is the message up to the class name: the receiver
    (recv, of type rt) rides it as NoMethodError#receiver. */
-static void emit_orw_raise(Compiler *c, const char *head, int cid, TyKind rt,
+static void emit_orw_raise(Compiler *c, const char *name, const char *head, int cid, TyKind rt,
                            const char *recv, Buf *b) {
-  buf_puts(b, "(sp_exc_stage_recv("); emit_boxed_text(c, rt, recv, b);
+  buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, name);
+  buf_puts(b, "), sp_exc_stage_recv("); emit_boxed_text(c, rt, recv, b);
   buf_puts(b, "), sp_raise_cls(\"NoMethodError\", ");
   if (anon_class_text(c, cid, ty_is_object(rt) ? recv : NULL, head, b)) buf_puts(b, "))");
   else {
@@ -1675,10 +1676,11 @@ static void emit_orw_raise(Compiler *c, const char *head, int cid, TyKind rt,
 /* ...for a non-public half */
 static void emit_orw_vis_raise(Compiler *c, int vis, const char *nm, int cid, TyKind rt,
                                const char *recv, Buf *b) {
-  char head[400];
-  snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
-           vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
-  emit_orw_raise(c, head, cid, rt, recv, b);
+  Buf head = {0};
+  buf_printf(&head, "%s method '%s' called for an instance of ",
+             vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
+  emit_orw_raise(c, nm, head.p, cid, rt, recv, b);
+  free(head.p);
 }
 
 int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
@@ -1701,7 +1703,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      not call raises NoMethodError in its place, as CRuby does: the reader
      before anything else, the writer only when the assignment runs. Two
      attr halves go the field-store way unless one of them must raise. */
-  char wn[300]; snprintf(wn, sizeof wn, "%s=", attr);
+  char *wn = setter_name_of(attr);
   int may_private = nt_ignore_visibility(nt, id);
   int rvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, attr);
   int wvis = may_private ? SP_VIS_PUBLIC : method_vis_for_caller(c, id, cid, wn);
@@ -1732,6 +1734,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
       if (okc && oko) {
         emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
         free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+        free(wn);
         return 1;
       }
       /* (two attr halves: the open form is the field store its caller writes. The closed form goes ahead of the
@@ -1742,6 +1745,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
         emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "(void)%s;\n", closed.p ? closed.p : "0");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         free(cond.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+        free(wn);
         return 0;
       }
       free(closed.p); free(cpre.p); free(open.p); free(opre.p);
@@ -1750,6 +1754,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else if (half) { rvis = rdv; wvis = wdv; }
     free(cond.p);
   }
+  free(wn);
   /* No reader at all -- no method, no attribute, no method_missing to
      answer it -- is the reader call's NoMethodError, raised before the
      value runs. The field-store way below has no ivar to store into. */
@@ -1757,10 +1762,11 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     TyKind want = repr_as_ty(c, id);
     if (ty_is_unknown_or_void(want)) want = TY_POLY;
     int trv = ++g_tmp; char rv[32]; snprintf(rv, sizeof rv, "_t%d", trv);
-    char head[400]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", attr);
+    Buf head = {0}; buf_printf(&head, "undefined method '%s' for an instance of ", attr);
     buf_puts(b, "({ "); emit_ctype(c, rt, b); buf_printf(b, " %s = ", rv); emit_expr(c, recv, b); buf_puts(b, "; ");
     if (!recv_never_nil(c, recv)) nil_recv_check(attr, trv, b);
-    emit_orw_raise(c, head, cid, rt, rv, b);
+    emit_orw_raise(c, attr, head.p, cid, rt, rv, b);
+    free(head.p);
     buf_printf(b, "; %s; })", oint_kind(want) && repr_opt_producer(c, id) ? oint_nil(want)
                                                                     : default_value_from_compiler(c, want));
     return 1;
@@ -1794,8 +1800,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      boxed ivar into an sp_int when the def writer had no other call site to
      type its parameter (#4827); the arms below convert to `want`. */
   if (rmi < 0) {
-    char rivn[300]; snprintf(rivn, sizeof rivn, "@%s", attr);
-    int riv = comp_ivar_index(&c->classes[cid], rivn);
+    int riv = comp_attr_ivar_index(&c->classes[cid], attr);
     TyKind ivt = riv >= 0 ? c->classes[cid].ivar_types[riv] : TY_UNKNOWN;
     if (!ty_is_nil_void_or_unknown(ivt)) { rdt = ivt; rdt_h = repr_ivar_is_handle(ivt); }
     if (riv >= 0 && rdt == ivt && oint_kind(ivt) && ivar_has_nilbit(c, cid, riv)) rnb = riv;
@@ -1911,6 +1916,12 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && repr_has_opt(c, v);
+  /* A guarded field store has the same nullable representation as a
+     plain field store. Carry the bit alongside the held RHS. */
+  int wiv = wmi < 0 && wvis == SP_VIS_PUBLIC ? comp_attr_ivar_index(&c->classes[cid], attr) : -1;
+  TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
+  int wbit = wiv >= 0 && oint_kind(wivt) && ivar_has_nilbit(c, cid, wiv);
+  if (wbit && ivar_value_carries_nil(c, wivt, v)) { vo = 1; vt = wivt; }
   int vt_h = vt == TY_STRING;
   { Buf vpre = {0}, vval = {0};
     Buf *saved_pre = g_pre; g_pre = &vpre;
@@ -1934,7 +1945,9 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   buf_puts(b, "(void)(");
   if (wvis != SP_VIS_PUBLIC) {
     char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
+    char *wn = setter_name_of(attr);
     emit_orw_vis_raise(c, wvis, wn, cid, rt, rv, b);
+    free(wn);
   }
   else if (wmi >= 0) {
     buf_puts(b, mc_method(c, &c->scopes[wmi]));
@@ -1956,23 +1969,25 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     /* the writer is the ivar's store: a boxed field takes the value boxed,
        as a plain attr write does (a reader written out over an
        `attr_accessor`'s writer, `meth.name ||= "unknown"`) */
-    char wivn[300]; snprintf(wivn, sizeof wivn, "@%s", attr);
-    int wiv = comp_ivar_index(&c->classes[cid], wivn);
-    TyKind wivt = wiv >= 0 ? c->classes[cid].ivar_types[wiv] : TY_UNKNOWN;
     int wivt_h = wiv >= 0 && repr_ivar_is_handle(wivt);
     buf_printf(b, "((sp_%s *)_t%d)->iv_%s = ", c->classes[cid].c_name, tr, iv_c(attr));
     char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
-    if ((wivt == TY_POLY && vt != TY_POLY) || wivt_h || vt_h)
+    if (wbit) {
+      char pfx[32], value[96];
+      snprintf(pfx, sizeof pfx, "_t%d->", tr);
+      if (vo) snprintf(value, sizeof value, "%s", sw);
+      else snprintf(value, sizeof value, "%s(%s)", oint_of(wivt), sw);
+      emit_ivar_text_nilbit(c, cid, wiv, pfx, value, b);
+    }
+    else if ((wivt == TY_POLY && vt != TY_POLY) || wivt_h || vt_h)
       emit_coerce_text_h(c, v, vt, vt_h, wivt, wivt_h, CO_HOLD, sw, "a conditional attribute writer's argument", b);
     else buf_puts(b, sw);
   }
   buf_puts(b, "); ");
   if (wmi < 0 && wvis == SP_VIS_PUBLIC) {
-    char ivn[300], obj[64], mk[400];
-    snprintf(ivn, sizeof ivn, "@%s", attr);
+    char obj[64], mk[400];
     snprintf(obj, sizeof obj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);
-    const char *m = comp_ivar_index(&c->classes[cid], ivn) >= 0
-                      ? ivar_set_mark(c, cid, ivn, obj, "->", mk, sizeof mk) : NULL;
+    const char *m = wiv >= 0 ? ivar_set_mark(c, cid, c->classes[cid].ivars[wiv], obj, "->", mk, sizeof mk) : NULL;
     if (m) buf_printf(b, "%s ", m);
   }
   { char sw[32]; snprintf(sw, sizeof sw, "_t%d", tw);
@@ -2144,13 +2159,6 @@ void emit_expr(Compiler *c, int id, Buf *b) {
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef), ahead of a send's arms */
   if (dedit_edit_call(c, id) >= DEDIT_VIS && emit_dedit_undef(c, id, b)) return;
   /* --defer-refusals: an identity Set's value checked where it arrives */
-  /* an argument of a call re-emitted as its builtin sees the reopenings */
-  if (g_io_skip_reopen && id != g_io_skip_node) {
-    g_io_skip_reopen = 0;
-    emit_expr(c, id, b);
-    g_io_skip_reopen = 1;
-    return;
-  }
   if (id == g_nsub_cast.node) {
     g_nsub_cast.node = -1;
     buf_printf(b, "((%s *)(", g_nsub_cast.type);
@@ -7972,8 +7980,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
     TyKind rt = recv >= 0 ? repr_as_ty(c, recv) : TY_UNKNOWN;
     if (recv >= 0 && attr && ty_is_object(rt)) {
       int class_id = ty_object_class(rt);
-      char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", attr);
-      int iidx = comp_ivar_index(&c->classes[class_id], ivn);
+      int iidx = comp_attr_ivar_index(&c->classes[class_id], attr);
       TyKind ivt = iidx >= 0 ? c->classes[class_id].ivar_types[iidx] : TY_UNKNOWN;
       int tr = ++g_tmp;
       buf_puts(b, "({ ");
@@ -7984,7 +7991,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       char lhs[300]; snprintf(lhs, sizeof lhs, "_t%d->iv_%s", tr, iv_c(attr));
       char apfx[32]; snprintf(apfx, sizeof apfx, "_t%d->", tr);
       char tn[32], mk[300]; snprintf(tn, sizeof tn, "_t%d", tr);
-      const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, ivn, tn, "->", mk, sizeof mk) : NULL;
+      const char *m = iidx >= 0 ? ivar_set_mark(c, class_id, c->classes[class_id].ivars[iidx], tn, "->", mk, sizeof mk) : NULL;
       /* a field with a nil bit read as the node's oint (node_is_oint):
          after the write, nil exactly when the bit says so (`&&=` over nil) */
       int ao = oint_kind(ivt) && iidx >= 0 && ivar_has_nilbit(c, class_id, iidx) && repr_opt_producer(c, id);

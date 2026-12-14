@@ -1692,13 +1692,28 @@ others). A class that the walker defines has no place in those tables.
 Fluxpinel gives walker classes their own object kind (`src/object.c`):
 
 - **Class.** A `FxClass` holds the method table, the singleton method
-  table, the included and extended modules, the constants and the ivar
-  slot names. Its runtime id starts at `FX_CLS_BASE` (0x100000), far
+  table, the entries of its ancestors, the extended modules, the
+  constants and the ivar slot names. Its runtime id starts at
+  `FX_CLS_BASE` (0x100000), far
   above the ids of AOT classes. A builtin class (Integer, Object,
   StandardError, ...) gets a `FxClass` on first use, with the builtin
   hierarchy, so that a program can reopen it. An alias of a builtin
   method is an entry that calls the builtin method by its name, with the
   visibility that Kernel gives it.
+- **Ancestors.** A class or a module keeps a list of entries
+  (`FxEntry`): itself, then the modules that it includes. The list of
+  the superclass follows it. An `include` or a `prepend` adds the entries
+  of the module at that time, with the rule of CRuby
+  (`fx_include_module`, `fx_prepend_module`), and an entry keeps its
+  place. Thus a module can be in the ancestors two times. A class with a
+  prepended module has an entry before the modules and a second entry
+  after them, which has the methods. A module keeps the entries that
+  stand for it in other lists, so a later `include` or `prepend` into
+  the module reaches those lists. A `super` goes on from the entry of
+  its method (`fx_find_super`): the frame keeps the entry that a `super`
+  found. For a method of a call, it is the first entry of the owner that
+  was there at the call. The class methods do not use the entries: they
+  use the singleton method tables and the extended modules.
 - **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
   heap, allocated with `sp_gc_alloc` and a scan function. It starts with
   the class id, as an AOT object does. An instance of Object (`main`,

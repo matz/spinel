@@ -3197,9 +3197,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written
 == test/reject/stringio_subclass_initialize_no_super.rb [default] rc=1
-spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises IOError (uninitialized stream) on its first use; call super in initialize
+spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises an error on its first use; call super in initialize
 == test/reject/stringio_subclass_initialize_no_super.rb [promote] rc=1
-spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises IOError (uninitialized stream) on its first use; call super in initialize
+spinel: test/reject/stringio_subclass_initialize_no_super.rb:7: NoSuper#initialize does not call super: the StringIO it is would be left unset, where CRuby raises an error on its first use; call super in initialize
 == test/reject/struct_aset_const_class_value_unbounded.rb [default] rc=0
 == test/reject/struct_aset_const_class_value_unbounded.rb [promote] rc=0
 == test/reject/struct_aset_reader_builtin_name.rb [default] rc=0

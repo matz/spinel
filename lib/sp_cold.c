@@ -5468,6 +5468,19 @@ sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
                           e->meth ? e->meth : "generator"));
   return sp_box_nil();
 }
+int sp_enum_with_index_streams(sp_Enumerator *e) {
+  return e && e->gen && e->gen != sp_enum_direct_generate && !e->items &&
+         e->source.tag == SP_TAG_NIL && e->meth && strcmp(e->meth, "each") == 0;
+}
+int sp_enum_with_index_gen_pull(sp_Enumerator *run, sp_Fiber **fiber, sp_int *cursor, sp_RbVal feed,
+                            sp_RbVal *out, sp_RbVal *ret) {
+  SP_GC_ROOT(run); SP_GC_ROOT_RBVAL(feed);
+  sp_RbVal v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
+  sp_EnumRunStep step = sp_enum_run_pull(run, fiber, cursor, feed, &v);
+  if (step == SP_ENUM_RUN_YIELD) { *out = v; return 1; }
+  if (step == SP_ENUM_RUN_RETURN) *ret = v;
+  return 0;
+}
 sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_GC_ROOT(e);
   if (e->meth && (strcmp(e->meth, "map") == 0 || strcmp(e->meth, "collect") == 0))
     return sp_box_poly_array(mapped);

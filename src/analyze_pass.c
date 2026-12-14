@@ -7249,7 +7249,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          binding in bind_call_params, the caller's local too). Widening only:
          an UNKNOWN parameter still takes its type from the call site (#2989). */
       if (lv->is_param) {
-        if ((!is_push && !is_idx_write && !elem_splat_index) || lv->rbs_seeded) continue;
+        /* (a seed holds the parameter's type; an untyped one is the boxed
+           parameter all the same, whose stores the binding checks below) */
+        if ((!is_push && !is_idx_write && !elem_splat_index) || (lv->rbs_seeded && lv->type != TY_POLY)) continue;
         /* A boxed key or value is exempt below. When it is another parameter
            of the method, boxed because its callers disagree, each call's
            argument for it is still in hand at the binding: record which
@@ -16472,6 +16474,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       TyKind at0 = infer_type(c, anode);
       if (ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) changed |= widen_arg_hash(c, anode);
     }
+    /* and a typed Array where it says the general one (`Array[untyped]` and
+       `[1, 2]`): a push through the parameter is the caller's push, which
+       the copy at the call took in its place */
+    if (p->rbs_seeded && anode >= 0 && (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) == TY_POLY_ARRAY &&
+        ty_is_prim_array(infer_type(c, anode)))
+      changed |= widen_arg_array(c, anode);
     if (p->rbs_seeded && anode >= 0) changed |= param_seed_takes_bigint(p, infer_type(c, anode));
     if (p->rbs_seeded && (anode < 0 || param_seed_holds_arg(c, p, anode, infer_type(c, anode)))) {
       /* the declaration types the parameter; an empty-`{}`-only local passed
@@ -16486,7 +16494,10 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
          the declared kind that took the callee's pushes in its place */
       if (anode >= 0 && ty_is_array(decl) && decl != TY_POLY_ARRAY)
         changed |= fill_empty_array_arg(c, anode, ty_array_elem(decl));
-      continue;
+      /* An untyped one is the boxed parameter the binding gives it anyway,
+         and goes on to the reverse binding: the caller's Array the method
+         pushes into is that Array, not a copy of it */
+      if (anode < 0 || decl != TY_POLY) continue;
     }
     if (anode < 0 && !L.gather) {
       int src = from == ARG_KWH ? kwh : from == ARG_ELEM ? argv[L.splat] : argv[L.arg[i]];

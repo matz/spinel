@@ -1,0 +1,11 @@
+ArgumentError
+`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR
+ArgumentError
+`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR
+RangeError
+integer 4294967296 too big to convert to 'int'
+RangeError
+integer -4294967296 too small to convert to 'int'
+0
+""
+ArgumentError

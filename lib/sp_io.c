@@ -3473,8 +3473,11 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags) {SP_G
 }
 sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   extern int sp_net_shutdown(int fd, int how);
+  int direction = sp_sock_int_arg(how);
+  if (direction != SHUT_RD && direction != SHUT_WR && direction != SHUT_RDWR)
+    sp_raise_cls("ArgumentError", "`how' should be either :SHUT_RD, :SHUT_WR, :SHUT_RDWR");
   sp_sock_require(f, "shutdown");
-  int rc = sp_net_shutdown(sp_io_fd_use(f), (int)how);
+  int rc = sp_net_shutdown(sp_io_fd_use(f), direction);
   sp_io_fd_unuse(f);
   if (rc != 0) sp_sock_raise_errno("shutdown(2)");
   return 0;

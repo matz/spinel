@@ -2433,12 +2433,15 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
         buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); int _fs%d = 0;\n",
                    poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
       }
+      /* (a step that yielded no value binds the parameter nil) */
       else if (self_ty == TY_POLY)
-        buf_printf(g_pre, "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
-                   poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
+        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
+                          "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
       else
-        buf_printf(g_pre, "int _fs%d = sp_yielded_packed(lv_%s ? lv_%s->yields_pair : 0, _t%d);\n",
-                   poly_splat_tmp, rename_local("__self"), rename_local("__self"), poly_splat_tmp);
+        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
+                          "int _fs%d = sp_yielded_packed(lv_%s ? lv_%s->yields_pair : 0, _t%d);\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), rename_local("__self"), poly_splat_tmp);
       free(pb2.p);
     }
     else if (ty_is_array(at) || ar.elem == TY_POLY) {

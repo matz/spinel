@@ -14818,6 +14818,17 @@ static int desugar_enum_method_recv(Compiler *c) {
       int enum_lazy_driven = blk >= 0 &&
           (sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "take_while") ||
            sp_streq(nm, "find_index"));
+      /* and so, with a block written at the call and no argument (a pattern
+         leaves the block unused), are the queries the element that settles
+         them ends */
+      if (!enum_lazy_driven && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, id, "arguments") < 0)
+        enum_lazy_driven =
+          (sp_streq(nm, "any?") || sp_streq(nm, "all?") || sp_streq(nm, "none?") || sp_streq(nm, "one?") ||
+           /* (and the ones whose block's turn comes between the steps) */
+           sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat") || sp_streq(nm, "count") ||
+           sp_streq(nm, "partition") || sp_streq(nm, "group_by") || sp_streq(nm, "min_by") ||
+           sp_streq(nm, "max_by") || sp_streq(nm, "minmax_by") || sp_streq(nm, "drop_while") || sp_streq(nm, "filter_map"));
+
       /* include?/member? stop at the first hit through the same driver (#3756) */
       if (!enum_lazy_driven && blk < 0 &&
           (sp_streq(nm, "include?") || sp_streq(nm, "member?") || sp_streq(nm, "find_index"))) {

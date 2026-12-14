@@ -5030,6 +5030,29 @@ static void lr_word_side(Compiler *c, const int *par, int n, int node, int e, in
     *sg = 1;
   }
 }
+/* The point at which a node of a class_eval block on a constant reads the
+   constant, the block being the node's nearest frame (its statement, or a
+   def's or a word's there): the node's own point, which the tree does not
+   spell where the call stands in a method's body; -1 for any other node */
+static int lr_eval_const_point(Compiler *c, const int *par, int n, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= c->lrec->n || c->lrec->at[node] < 0) return -1;
+  int p = node < n ? par[node] : -1;
+  if (p >= 0 && p < n && nt_kind(nt, p) == NK_ArgumentsNode) p = par[p];   /* (`private def m`: the word's) */
+  if (p >= 0 && p < n && nt_kind(nt, p) == NK_CallNode && p != node) p = par[p];
+  while (p >= 0 && p < n && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+  int call = p >= 0 && p < n && nt_kind(nt, p) == NK_BlockNode ? par[p] : -1;
+  int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
+  return rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? c->lrec->at[node] : -1;
+}
+/* ...as the tree spells it (no statement's receivers read), and for a word
+   in a class_eval block on a constant the constant as it reads at the
+   word's point (lr_eval_const_point; lr_body_target reads it so) */
+static void lr_word_side_spelled(Compiler *c, const int *par, int n, int node, int *cls, int *sg) {
+  lr_word_side(c, par, n, node, -1, cls, sg);
+  int e = *cls == LR_UNKNOWN_CLASS ? lr_eval_const_point(c, par, n, node) : -1;
+  if (e >= 0) lr_word_side(c, par, n, node, e, cls, sg);
+}
 
 /* Does node stand in a body the extents order (lr_body_around): a method's body, a def's or a define_method's or
    define_singleton_method's block's, or a class or module body that itself stands in such a body or in a lambda,
@@ -5344,7 +5367,7 @@ static int lr_frame_main(const NodeTable *nt, const int *par, int n, int node) {
    it would be neither, and run from the start where the record holds no versions (lr_unplaced_words). */
 static int lr_body_word_frame(Compiler *c, const int *par, int n, int node) {
   int cls, sg;
-  lr_word_side(c, par, n, node, -1, &cls, &sg);
+  lr_word_side_spelled(c, par, n, node, &cls, &sg);
   return cls >= 0 && !lr_chain_open(c, cls);
 }
 /* ...or does a bar keep the word's names in the form they have where the record holds no body versions? One:
@@ -5501,6 +5524,9 @@ static int lr_body_header(const NodeTable *nt, const int *par, int n, int node) 
 static void lr_body_names_own(Compiler *c, const int *par, int n, int node, int self, int sg, const char *nm, int w, LrBodyNames *x) {
   c->lrec->bform_pend = -1;
   int fs = LR_FS_NONE, cls = nm && self >= 0 ? lr_body_frame(c, par, n, node, -1, self, &fs, NULL) : -1, h = c->lrec->bform_pend;
+  /* (a def of a class_eval block on a constant: the constant at the def's point, lr_eval_const_point) */
+  int e = nm && self >= 0 && cls == LR_UNKNOWN_CLASS ? lr_eval_const_point(c, par, n, node) : -1;
+  if (e >= 0) cls = lr_body_frame(c, par, n, node, e, self, &fs, NULL);
   int side = 2 * (sg || fs == LR_FS_SCLASS || fs == LR_FS_IEVAL_SCLASS) + w;
   if (nm) anh_add(&x->defd, nm);
   if (cls >= 0 && cls < c->nclasses) ani_add(&x->own, nm, 4 * cls + side);
@@ -5960,7 +5986,7 @@ static int lr_bform_sub_pending(Compiler *c, LrBodyNames *x, int n, int cm, int 
 static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
   int cls, sg;
-  lr_word_side(c, par, n, node, -1, &cls, &sg);
+  lr_word_side_spelled(c, par, n, node, &cls, &sg);
   int cm = lr_body_cmethod(nt, par, n, node);
   int rv = nt_ref(nt, node, "receiver");
   int mf = lr_word_is_mf(nt, node);
@@ -6251,7 +6277,7 @@ static int lr_body_def_version(Compiler *c, const int *par, int n, int d, int cl
     if (!lr_body_word(nt, d)) return 0;
     /* (a module_function's names as far as it reaches, lr_word_reach: the ones past it it never changes) */
     int wcls, wsg, copies;
-    lr_word_side(c, par, n, d, -1, &wcls, &wsg);
+    lr_word_side_spelled(c, par, n, d, &wcls, &wsg);
     int reach = lr_word_reach(c, d, wcls, wsg, &copies, NULL);
     for (int k = 0; k < reach && lr_word_name(nt, d, k, 1); k++)
       if (!lr_body_name_free(c, par, n, lr_word_name(nt, d, k, 1), -1, wcls, wsg)) return 0;

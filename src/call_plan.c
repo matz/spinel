@@ -25513,6 +25513,26 @@ static int ver_write_stmt(Compiler *c, const NodeTable *nt, const int *par, int 
     st = call;
   }
 }
+/* Is the write of def `node`'s cell, which ver_write_stmt puts beside the
+   class_eval call `st` whose block holds the def (the reopen runs none of
+   the block's statements), one to make ahead of the call? Ahead where no
+   visibility word with names stands before the def in the block: such a
+   word raises NameError where the block runs it for a name the class has
+   none of (emit_vis_word_absent), and the defs after it are never made */
+static int ver_def_ahead_in_eval(const NodeTable *nt, const int *par, int st, int node) {
+  if (st == node || nt_kind(nt, st) != NK_CallNode) return 0;
+  int blk = nt_ref(nt, st, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int at = node;
+  while (at >= 0 && par[at] >= 0 && par[at] != body) at = par[at];
+  if (at < 0 || par[at] != body) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  for (int i = 0; i < bn && bb[i] != at; i++) {
+    const char *wn = nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 ? nt_str(nt, bb[i], "name") : NULL;
+    if (wn && visibility_of_name(wn) && nt_ref(nt, bb[i], "arguments") >= 0) return 0;
+  }
+  return 1;
+}
 static int ver_write_cmp(const void *a, const void *b) {
   const VerWrite *x = a, *y = b;
   if (x->list != y->list) return x->list < y->list ? -1 : 1;
@@ -25580,7 +25600,7 @@ static void ver_copy_writes(Compiler *c, const int *par, VerCellsAt *cells, VerW
       VerWrite x = (*wp)[j - 1];
       if (!ver_cell_once(cells, d, x.vis ? -2 - x.cell : x.cell)) continue;
       x.list = par[st]; x.stmt = st; x.node = d;
-      x.after = !ver_stmt_runs_no_code(nt, st);
+      x.after = !ver_stmt_runs_no_code(nt, st) && !ver_def_ahead_in_eval(nt, par, st, d);
       ver_write_add(wp, nwp, x);
     }
   }
@@ -26017,7 +26037,7 @@ static void ver_write_version(Compiler *c, NodeTable *nt, const int *par, VerCel
   if (pass) {
     /* (ahead of a statement that runs no program code: after one that ends a branch, the write would be the branch's value) */
     int only = elab_version_by_class(c, v);
-    VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
+    VerWrite x = { par[st], st, node, v->v->kind == LR_REMOVE ? 0 : v->n, v->cell, !ver_stmt_runs_no_code(nt, st) && an_value_dropped(c, par, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, v->v->body != 0, 0, 0, only >= 0 ? only + 1 : 0 };
     if (cw) ver_write_add(wp, nwp, x);
     if (vw) x.n = v->v->vis, x.vis = 1, ver_write_add(wp, nwp, x);
     if (v->cell >= *nh) *nh = v->cell + 1;
@@ -26281,7 +26301,7 @@ static void ver_guard_writes(Compiler *c, const int *par, VerCellsAt *cells, Ver
     ver_word_writes(c, par, cells, w, nw, nh, vs, nv, pass);
     int node = vs[0].v->node, st = ver_write_stmt(c, nt, par, node);
     if (st < 0 || par[st] < 0 || !ver_cell_once(cells, node, -2 - vs[0].cell) || !pass) continue;
-    ver_write_add(w, nw, (VerWrite){ par[st], st, node, vs[0].v->vis, vs[0].cell, !ver_stmt_runs_no_code(nt, st), 0, -1, vs[0].v->body != 0, 1 });
+    ver_write_add(w, nw, (VerWrite){ par[st], st, node, vs[0].v->vis, vs[0].cell, !ver_stmt_runs_no_code(nt, st) && !ver_def_ahead_in_eval(nt, par, st, node), 0, -1, vs[0].v->body != 0, 1 });
     if (vs[0].cell >= *nh) *nh = vs[0].cell + 1;
   }
 }

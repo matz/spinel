@@ -17625,16 +17625,20 @@ int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b) {
 /* emit_vis_word_absent, with cw the writes of the word's visibility cells (emit_vis_cell_write, "" for none): the
    names ahead of the one that raises have their visibility once it raises, as CRuby's word changes each name in turn
    (the record places a version only for those, lr_word_reach) */
-static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, Buf *b);
+static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, int on, Buf *b);
 static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int vcid, Buf *b);
 static int emit_vis_cell_writes(Compiler *c, int id, int elem, Buf *b);
 static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise *vr, const char *self, int self_cls,
                                int anon, const OrderRun *run, int holder, Buf *b);
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b) {
   Buf wb; memset(&wb, 0, sizeof wb);
-  int n = emit_vis_cell_write(c, id, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, b);
+  int n = emit_vis_cell_write(c, id, &wb), r = emit_vis_word_absent_x(c, id, n ? wb.p : "", decl, -1, b);
   free(wb.p);
   return r;
+}
+/* See codegen_call_arms.h. */
+int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b) {
+  return emit_vis_word_absent_x(c, id, "", 0, cls, b);
 }
 static const char *body_self_cls(Compiler *c, int id, char *buf, size_t cap) {
   Scope *sc = comp_scope_of(c, id);
@@ -17693,7 +17697,21 @@ static int emit_vis_word_absent_for(Compiler *c, int id, int vcid, int cm, int m
   free(seq.p);
   return seq.len > 0;
 }
-static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, Buf *b) {
+/* The class a word directly in a class_eval block on a constant acts on
+   (self there), the block standing as it is or spliced where the call is
+   (a self_rebound body), else -1 */
+static int vis_word_eval_class(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int p = par && id < nt->count ? par[id] : -1;
+  while (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+  if (p >= 0 && nt_kind(nt, p) == NK_ParenthesesNode && nt_int(nt, p, "self_rebound", 0))
+    return (int)nt_int(nt, p, "self_rebound_cls", 0) - 1;
+  int call = p >= 0 && nt_kind(nt, p) == NK_BlockNode ? par[p] : -1;
+  int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
+  return rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? const_node_class_index(c, rv) : -1;
+}
+static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, int on, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cs = *cw ? ", " : "", *ct = *cw ? "; " : "";
   int skip = 0;
@@ -17701,7 +17719,8 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
   /* (a class-method word's names are the class side's of the class it acts on, vis_decl_class) */
   int cm = class_method_vis_of_name(w) != 0;
   if (!cm && !visibility_of_name(w)) return 0;
-  int vcid = cm ? vis_decl_class(c, id) : g_class_body_id >= 0 ? g_class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
+  if (!cm && on < 0) on = vis_word_eval_class(c, id);
+  int vcid = cm ? vis_decl_class(c, id) : on >= 0 ? on : g_class_body_id >= 0 ? g_class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
   int vargs = vcid >= 0 ? nt_ref(nt, id, "arguments") : -1, van = 0;
   const int *vav = vargs >= 0 ? nt_arr(nt, vargs, "arguments", &van) : NULL;
   if (vav) vav += skip, van -= skip;
@@ -17730,7 +17749,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
     return 1;
   }
   /* Multi-target visibility word in an inherited class method: dispatch checks per receiving class. */
-  if (!mfw && g_class_body_id < 0 && vcid >= 0) {
+  if (!mfw && g_class_body_id < 0 && on < 0 && vcid >= 0) {
     int *tgts = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
     int ntgt = elab_body_word_targets(c, id, tgts, c->nclasses + 1, NULL);
     if (ntgt > 1) {

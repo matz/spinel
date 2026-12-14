@@ -1338,19 +1338,8 @@ static const char *dm_registerable_name(const NodeTable *nt, int id) {
 /* A visibility word as a statement of a class_eval block, which it is in a
    class body: bare (`private`, the methods after it), around a def
    (`private def m`) or naming methods by literal (`private :m`). It
-   declares, as the defs do. The literal names only where the block is not
-   in a method's body: there the record takes the bare word and the def
-   the word holds, not a word that names methods made elsewhere. */
-static int ce_in_method_body(Compiler *c, int id) {
-  const int *par = comp_parent_map(c);
-  for (int p = par && id < c->nt->count ? par[id] : -1; p >= 0; p = par[p]) {
-    NodeKind k = nt_kind(c->nt, p);
-    if (k == NK_DefNode) return 1;
-    if (nt_is_module_body_kind(k)) return 0;
-  }
-  return 0;
-}
-static int ce_visibility_stmt(Compiler *c, int call, int st) {
+   declares, as the defs do. */
+static int ce_visibility_stmt(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
   const char *nm = nt_str(nt, st, "name");
@@ -1359,7 +1348,7 @@ static int ce_visibility_stmt(Compiler *c, int call, int st) {
   for (int i = 0; i < an; i++) {
     NodeKind ak = nt_kind(nt, av[i]);
     if (ak == NK_DefNode ? an != 1 || nt_ref(nt, av[i], "receiver") >= 0
-                         : (ak != NK_SymbolNode && ak != NK_StringNode) || ce_in_method_body(c, call))
+                         : ak != NK_SymbolNode && ak != NK_StringNode)
       return 0;
   }
   return 1;
@@ -1416,7 +1405,7 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_DefNode) continue;
     if (dm_registerable_name(nt, stmts[k])) continue;
-    if (ce_visibility_stmt(c, id, stmts[k])) continue;
+    if (ce_visibility_stmt(c, stmts[k])) continue;
     /* (a block on the body's own class, in that body, runs its other
        statements as the body's own: codegen emits them where the call
        stands, #10785) */

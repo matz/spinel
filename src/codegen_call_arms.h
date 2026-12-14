@@ -220,6 +220,10 @@ int emit_anc_dyn_mark_cls_expr(int cls, Buf *b);
    of a class's body (a bare statement), which tests only the names the call
    plan's cells decide */
 int emit_vis_word_absent(Compiler *c, int id, int decl, Buf *b);
+/* ...for a word on class cls, whatever self is where it stands (a word of a
+   class_eval block on cls in a method's body), with no cell writes: those
+   are the block's call's */
+int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
 /* Emit runtime presence check (raising NameError when absent) and version-cell
    write for a versioned method-body remove_method, undef_method, or `undef`.
    Returns 1 if handled, 0 otherwise. */

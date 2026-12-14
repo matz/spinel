@@ -21975,6 +21975,20 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         int rblk = nt_ref(nt, id, "block");
         int rbody = rci == g_class_body_id && rblk >= 0 ? nt_ref(nt, rblk, "body") : -1;
         if (rbody >= 0 && nt_kind(nt, rbody) == NK_StatementsNode) emit_class_body_stmts(c, rci, rbody, b, indent);
+        /* ...and on another class, a visibility word that names a method
+           the class has none of raises NameError where the block runs it
+           (the record writes the names' cells at the call) */
+        else if (rblk >= 0) {
+          int wn = 0; const int *ws = nt_arr(nt, nt_ref(nt, rblk, "body"), "body", &wn);
+          for (int k = 0; k < wn; k++) {
+            if (nt_kind(nt, ws[k]) != NK_CallNode || nt_ref(nt, ws[k], "arguments") < 0) continue;
+            Buf eb; memset(&eb, 0, sizeof eb);
+            int absent = emit_vis_word_absent_on(c, ws[k], rci, &eb);
+            if (absent) { emit_indent(b, indent); buf_printf(b, "%s;\n", eb.p); }
+            free(eb.p);
+            if (absent) break;
+          }
+        }
         return;
       }
     }

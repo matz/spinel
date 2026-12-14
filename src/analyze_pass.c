@@ -22518,6 +22518,8 @@ int desugar_class_eval_value(Compiler *c) {
     nt_node_set_ref(nt, beg, "body", stmts);
     /* (its body runs with the class as self, not the code around it) */
     nt_node_set_int(nt, beg, "self_rebound", 1);
+    /* (and which class self is there, for a visibility word's names, emit_vis_word_absent) */
+    if (rci >= 0) nt_node_set_int(nt, beg, "self_rebound_cls", rci + 1);
     /* the call becomes a transparent alias of the begin's value */
     nt_set_itself_call(nt, id);
     nt_node_set_ref(nt, id, "receiver", beg);

@@ -29997,11 +29997,11 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     TyKind art = rcv >= 0 ? infer_type(c, rcv) : TY_UNKNOWN;
     nt_call_args(nt, recv, &nargs);
     MethodLookup ml = { .def_class = -1 };
-    if (!an || depth > 4 || nargs != 0) return 0;
+    if (!an || depth > 4) return 0;
     if (rcv < 0 || ty_is_object(art)) {
       Scope *cs = comp_scope_of(c, recv);
       int cls = rcv >= 0 ? ty_object_class(art) : cs ? cs->class_id : -1;
-      if (!(rcv >= 0 && call_attr_target(c, recv, cls, an, CT_ATTR, &ml) && ml.def_class >= 0)) {
+      if (!(rcv >= 0 && nargs == 0 && call_attr_target(c, recv, cls, an, CT_ATTR, &ml) && ml.def_class >= 0)) {
         /* a def's value: the proc literals its body ends in */
         int mi = call_target(c, recv, cls, an, cls < 0 ? CT_TOP : 0, NULL);
         if (mi < 0 || c->scopes[mi].def_node < 0 || c->scopes[mi].body < 0) return 0;

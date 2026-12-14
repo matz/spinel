@@ -15407,6 +15407,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
             (is_add_sub_mul(wn) || is_div_or_mod(wn)) &&
             !comp_number_op_reopened(c, w, comp_ntype(c, recv), wn) &&
             yield_operand_answers_differ(c, ymi, wn, comp_ntype(c, recv))) { poly = 1; break; }
+        /* A store `h[k] = yield` into a Hash likewise: the Hash took its value type from the first site's block,
+           and the other site's value was stored into it (an Integer-valued one beside a String-valued one) */
+        if (wn && sp_streq(wn, "[]=") && recv >= 0 && ac == 2 && ty_is_hash(infer_type(c, recv)) &&
+            value_arm_is(nt, av[1], id) && yvd_once(c, ymi, &dv)) { poly = 1; break; }
         if (!wn || !call_may_reach_user_method(c, w, wn)) break;
         for (int e = 0; e < ac; e++)
           if (value_arm_is(nt, av[e], id)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }

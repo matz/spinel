@@ -202,7 +202,11 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->exc_depth = sp_exc_top;
   f->catch_depth = sp_catch_top;
   f->prev = (sp_re_frame *)sp_re_frame_top;
+#ifdef SP_THREADS
   f->serial = __atomic_add_fetch(&sp_re_frame_seq, 1, __ATOMIC_RELAXED);
+#else
+  f->serial = ++sp_re_frame_seq;   /* (no libatomic call where there are no threads) */
+#endif
   f->kind = 0;
   f->lex = NULL;
   sp_re_frame_top = f;

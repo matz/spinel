@@ -8888,7 +8888,12 @@ int emit_scalar_call(Compiler *c, int id, Buf *b) {
    (emit_scalar_recv_arms's String chain; answers 1 when a branch was taken) */
 /* String#to_i([base]), #hex and #oct, which promote mode types poly: a
    Bignum past sp_int. Ahead of the rows, which answer an sp_int. */
+/* (and #to_r, a big Rational past sp_int) */
 static int str_arms_int_promote(Compiler *c, int id, Buf *b, const char *name, int argc, const int *argv, const char *r) {
+  if (g_promote_mode && sp_streq(name, "to_r") && argc == 0 && repr_of(c, id).kind == RK_BOXED) {
+    buf_printf(b, "sp_str_to_r_v(%s)", r);
+    return 1;
+  }
   if (!str_int_promotes(name, argc) || repr_of(c, id).kind != RK_BOXED) return 0;
   if (sp_streq(name, "hex"))      buf_printf(b, "sp_str_to_i_promote(sp_nil_recv_named(%s, \"hex\"), 16, 0)", r);
   else if (sp_streq(name, "oct")) buf_printf(b, "sp_str_oct_promote(%s)", r);

@@ -7342,6 +7342,8 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     /* promote mode: a String#to_i, #hex or #oct past sp_int is a Bignum
        (sp_str_to_i_promote). It reads the mode, so it sits ahead of the rows. */
     if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
+    /* ...and so is #to_r past sp_int a big Rational (sp_str_to_r_v) */
+    if (g_promote_mode && sp_streq(name, "to_r") && argc == 0) { *out = TY_POLY; return 1; }
     /* builtin-op rows (builtin_ops.c): the calls typed by name, arity, block
        form and, for the rows that guard it, the argument's kind (casecmp's
        and lines' separator) */

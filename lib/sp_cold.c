@@ -2171,6 +2171,11 @@ sp_RbVal sp_process_setproctitle(sp_String *h) {
     setproctitle("-%.*s", (int)(lim - 13), t);
   }
 #endif
+#ifdef __OpenBSD__
+  /* ps there reads the kernel's copy too, not this memory: setproctitle(3) shows "<program>: <title>", as it
+     does for CRuby, which passes the whole String to it (libc cuts a title at its own buffer) */
+  if (sp_title_len) setproctitle("%.*s", (int)h->len, t);
+#endif
   return sp_box_obj(h, SP_BUILTIN_STRBUF);
 }
 const char *sp_process_argv0(void) { return sp_env_str(sp_title_argv0); }

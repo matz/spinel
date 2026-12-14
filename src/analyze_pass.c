@@ -6484,18 +6484,54 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
 }
 /* A run-time-name send's arm (`o.__send__(m, *a)` lowered to `o.insert(*a)`
    and its siblings) is a store's evidence only where its receiver is a local
-   already boxed: there it widens the arrays the local can hold, as the
-   direct call does, and an Array of Integers that may take a String through
-   the send is built as the general Array. Elsewhere an arm would type its
-   receiver from a name the run may never pick (dynamic_send_push_arm_receiver). */
+   or an ivar that holds Arrays already, boxed or typed as one: there it
+   widens the arrays the slot can hold, as the direct call does, and an Array
+   of Integers that may take a String through the send is built as the
+   general Array (a method_missing's `@a.__send__(n, *args)` too). Elsewhere
+   an arm would type its receiver from a name the run may never pick
+   (dynamic_send_push_arm_receiver). */
+/* Does the program's own code (not lib/, builtins or a package) call `name`
+   with arguments outside a send's arms, or spell it as a Symbol? An arm of no such name stores
+   nothing the program asks for, and a typed slot need not widen for it
+   (a `<<` the runtime's Ruby calls is no reason to widen a method_missing's
+   Array of Integers). Kept per node count. */
+static int dyn_arm_name_called(Compiler *c, const char *name) {
+  static ANameHash set; static const NodeTable *set_nt; static int set_n = -1;
+  const NodeTable *nt = c->nt;
+  if (set_nt != nt || set_n != nt->count) {
+    anh_free(&set); memset(&set, 0, sizeof set);
+    for (int q = 0; q < nt->count; q++) {
+      NodeKind qk = nt_kind(nt, q);
+      const char *qn = NULL;
+      /* a call with arguments, or a name spelled as a Symbol (the name a
+         send or a method_missing's rewrite carries) */
+      if (qk == NK_CallNode && !nt_int(nt, q, "dyn_arm", 0) && nt_ref(nt, q, "arguments") >= 0) qn = nt_str(nt, q, "name");
+      else if (qk == NK_SymbolNode) qn = nt_str(nt, q, "value");
+      if (!qn || anh_has(&set, qn)) continue;
+      int fid = (int)nt_int(nt, q, "node_file", -1);
+      if (fid < 0 || nt_file_tier(nt, fid) != SP_LIB_NONE) continue;
+      anh_add(&set, qn);
+    }
+    set_nt = nt; set_n = nt->count;
+  }
+  return name && anh_has(&set, name);
+}
+
 static int dyn_arm_boxed_local(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
+  if (recv < 0) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_InstanceVariableReadNode) {
+    TyKind t = infer_type(c, recv);
+    return (t == TY_POLY || ty_is_array(t)) && dyn_arm_name_called(c, nt_str(nt, id, "name"));
+  }
+  if (rk != NK_LocalVariableReadNode) return 0;
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-  return lv && lv->type == TY_POLY;
+  if (!lv) return 0;
+  return lv->type == TY_POLY || (ty_is_array(lv->type) && dyn_arm_name_called(c, nt_str(nt, id, "name")));
 }
 
 typedef struct {
@@ -6591,6 +6627,23 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind cat = infer_type(c, argv[ai]);
         concat_scalar = !ty_is_untyped(cat) && !ty_is_array(cat);
       }
+    }
+    else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
+             ty_is_array(infer_type(c, argv[0])) && infer_type(c, recv) == TY_POLY) {
+      /* a boxed receiver's replace(other) splices other in as its concat
+         does: the arrays the receiver can be widen where they are built,
+         and through a parameter each caller's (`o.replace(*a)` as a
+         send's arm included) */
+      is_push = 1; cat_argv = argv; cat_an = an; vt = splice_incoming_elem(c, id, argv[0]);
+    }
+    else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
+             infer_type(c, argv[0]) == TY_POLY && infer_type(c, recv) == TY_POLY &&
+             unassigned_param_read(c, comp_scope_of(c, recv), recv) >= 0 &&
+             rest_elem_arg(c, comp_scope_of(c, recv), argv[0]) >= 0) {
+      /* ...and a boxed other through a boxed parameter (`o.replace(a[0])`,
+         split from `o.replace(*a)`): its kinds are each caller's, checked
+         at the binding as a pushed value's are */
+      is_push = 1; elem_argv = argv; elem_an = an; vt = TY_POLY;
     }
     else if (name && sp_streq(name, "replace") && an == 1 && recv >= 0 &&
              ty_is_array(infer_type(c, argv[0])) &&
@@ -6796,6 +6849,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           vt = TY_POLY_ARRAY;
       }
     }
+    else if (name && sp_streq(name, "fill") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode &&
+             nt_ref(nt, id, "block") < 0) {
+      /* fill(*a) (a send's arm): the value rides in the splat with the
+         span; its elements are evidence as a push's are, through the call
+         sites for a parameter's rest */
+      is_push = 1; elem_argv = argv; elem_an = an; vt = push_elem_ty(c, argv[0]);
+    }
     else if (name && sp_streq(name, "fill") && an >= 1 && an <= 3 &&
              nt_ref(nt, id, "block") < 0) {
       /* arr.fill(v[, start[, len]]) writes v into every element slot of the
@@ -6804,6 +6864,9 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
          (previously the raw bits were stored: [1,2,3].fill(:a) filled the int
          array with the symbol id). The block form is the next arm. */
       is_idx_write = 1; is_splice = 1; is_fill = 1; vt = infer_type(c, argv[0]);
+      /* (the value, for a parameter's call sites to check as a push's:
+         `o.fill(a[0])` from `o.fill(*a)` reads the rest's first) */
+      elem_argv = argv; elem_an = 1;
       kt = TY_INT;  /* a positional span, never hash evidence */
       /* (a boxed value fills the slots as a store of it does) */
       if (vt == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))

@@ -1844,10 +1844,13 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/unread_return_void.rb -c --no-line-map -o "$$tmp/urv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_void: -c)"; ok=0; }; \
 	[ "$$(grep -cE '^static (inline )?(SP_ALWAYS_INLINE )?void sp_(Md_put_pair|Rows_fill_rows|Meta_s_(modif|unless_end|if_end|by_kind|by_pattern|early|early_value|pair_out|pair_guarded|relay|save_rows))\(.*\);$$' "$$tmp/urv.c")" = 13 ] || { echo "infer-test: FAIL (unread_return_void: a method whose value nothing reads, ending in a conditional, a case, an early return or a block call, kept a C result)"; ok=0; }; \
 	$(SPINEL) test/unread_return_read.rb -c --no-line-map -o "$$tmp/urr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (unread_return_read: -c)"; ok=0; }; \
-	urr='sp_(Exp_s_(meta|wrap|ret|sent|made|seeded)|Md_add|Kid_go|Oops_message|Log_(write|cur|first_big)|Counter_bump)\(.*\);$$'; \
-	[ "$$(grep -cE "^static .* $$urr" "$$tmp/urr.c")" = 13 ] && ! grep -qE "^static .*void $$urr" "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a method whose value a call, a return, a block, a super, a send, a Method or the runtime reads, or that the runtime may call, lost its C result)"; ok=0; }; \
+	urr='sp_(Exp_s_(meta|wrap|ret|sent|made)|Md_add|Kid_go|Oops_message|Log_(write|cur|first_big)|Counter_bump)\(.*\);$$'; \
+	[ "$$(grep -cE "^static .* $$urr" "$$tmp/urr.c")" = 12 ] && ! grep -qE "^static .*void $$urr" "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a method whose value a call, a return, a block, a super, a send, a Method or the runtime reads, or that the runtime may call, lost its C result)"; ok=0; }; \
+	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
+	grep -qE '^static .* sp_Exp_s_seeded\(.*\);$$' "$$tmp/urr.c" && ! grep -qE '^static .*void sp_Exp_s_seeded\(' "$$tmp/urr.c" || { echo "infer-test: FAIL (unread_return_read: a declared container return the run time checks lost its C result)"; ok=0; }; \
 	$(SPINEL) test/symbol_data_return_narrow.rb -c --no-line-map -o "$$tmp/sdr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (symbol_data_return_narrow: -c)"; ok=0; }; \
 	awk '/^struct sp_Graph_s \{/,/^\}/' "$$tmp/sdr.c" | grep -Fq 'sp_PtrArray * iv_inits;' && grep -qE '^static inline SP_ALWAYS_INLINE sp_PtrArray \* sp_Graph_int64\(' "$$tmp/sdr.c" || { echo "infer-test: FAIL (symbol_data_return_narrow: a Symbol held as data kept boxed the declared Array a method of its name pushes to)"; ok=0; }; \
+	else echo "infer-test: unread_return_read seeded and symbol_data_return_narrow skipped (no rbs parser)"; fi; \
 	$(SPINEL) test/dropped_nil_value_by_value.rb -c --no-line-map -o "$$tmp/dnv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dropped_nil_value_by_value: -c)"; ok=0; }; \
 	grep -qE '^static inline .*sp_D  sp_mk\(sp_int lv_n\);$$' "$$tmp/dnv.c" && grep -qE '^static inline .*sp_E \* sp_mke\(sp_int lv_n\);$$' "$$tmp/dnv.c" && \
 	grep -qE '^static inline .*sp_F \* sp_mkf\(sp_int lv_n\);$$' "$$tmp/dnv.c" || { echo "infer-test: FAIL (dropped_nil_value_by_value: a statement's thrown-away nil took a class off its by-value struct, or a used or parenthesized one did not)"; ok=0; }; \

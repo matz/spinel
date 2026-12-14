@@ -233,11 +233,15 @@ static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w) {
   return v;
 }
 
-/* Whether a method body can set the registers: a Regexp literal, or a call
-   of a method of the match family. A nested def has its own frame. */
+/* Whether a method body can set the registers: a Regexp literal, a call of
+   a method of the match family, or a search of a String with an argument
+   that can be a Regexp. A nested def has its own frame. */
 static bool fx_re_visit(const pm_node_t *n, void *data) {
   static const char *const names[] = { "=~", "!~", "match", "match?", "scan", "gsub", "gsub!", "sub", "sub!",
                                        "grep", "grep_v", NULL };
+  /* the searches that set the registers for a Regexp alone */
+  static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
+                                          "partition", "rpartition", "start_with?", NULL };
   int *hit = data;
   if (*hit || PM_NODE_TYPE_P(n, PM_DEF_NODE)) return false;
   switch (PM_NODE_TYPE(n)) {
@@ -250,6 +254,15 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
     const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
     for (int i = 0; names[i]; i++)
       if (!strcmp(s, names[i])) { *hit = 1; return false; }
+    /* a search whose first argument is a literal that is no Regexp sets
+       nothing: a[0], h[:k], s.index("x") */
+    const pm_arguments_node_t *args = ((const pm_call_node_t *)n)->arguments;
+    const pm_node_t *a0 = args && args->arguments.size ? args->arguments.nodes[0] : NULL;
+    if (!a0 || PM_NODE_TYPE_P(a0, PM_INTEGER_NODE) || PM_NODE_TYPE_P(a0, PM_SYMBOL_NODE) ||
+        PM_NODE_TYPE_P(a0, PM_STRING_NODE) || PM_NODE_TYPE_P(a0, PM_RANGE_NODE) || PM_NODE_TYPE_P(a0, PM_FLOAT_NODE))
+      return true;
+    for (int i = 0; searches[i]; i++)
+      if (!strcmp(s, searches[i])) { *hit = 1; return false; }
     return true;
   }
   default:
@@ -621,6 +634,14 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   if (FX_IS("rindex") && argc == 2 && argv[1].tag == SP_TAG_INT) {
     *out = sp_box_oint(sp_re_rindex_from_opt(pat, s, argv[1].v.i));
+    return 1;
+  }
+  /* byteindex(re, pos) and byterindex(re, pos): a byte offset; with no
+     pos, byterindex starts at the end */
+  if ((FX_IS("byteindex") || FX_IS("byterindex")) && (argc == 1 || (argc == 2 && argv[1].tag == SP_TAG_INT))) {
+    int rev = name[4] == 'r';
+    sp_int from = argc == 2 ? argv[1].v.i : rev ? (sp_int)sp_str_byte_len(s) : 0;
+    *out = sp_box_oint(rev ? sp_re_byterindex_opt(pat, s, from) : sp_re_byteindex_opt(pat, s, from));
     return 1;
   }
   if ((FX_IS("partition") || FX_IS("rpartition")) && argc == 1) {

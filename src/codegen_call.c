@@ -31115,33 +31115,18 @@ void emit_top_recv_effect(Compiler *c, int recv) {
 }
 /* A reopened builtin's yielding method reached with the call's block: it
    has no symbol of its own, being spliced where it can, so the call goes to
-   its proc form with the block as a proc (#5779). `recv_text` is the
-   receiver, boxed the way the reopening's methods take self. */
-void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv_text, const char *box_fn, Buf *b) {
+   its proc form with the block as a proc (#5779). Only a receiver already
+   held in a rooted temp or nil can be passed as text. All other receivers
+   go through emit_reopen_recv_args with the actual proc-form parameters:
+   building a rest array or filling a default can collect a fresh self. */
+static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const char *held_self, const char *box_fn, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* no block at the call: the clone's block parameter is NULL, which its
-     block_given? reads as false */
-  int tp = -1;
-  /* a `&`/`&blk`/`...` in an inlined forwarder whose block is a real proc (a proc form's parameter) passes that proc */
-  const char *fwd = cblk < 0 ? forwarded_real_proc(nt_ref(nt, id, "block"), cblk) : NULL;
-  if (fwd) {
-    tp = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, fwd, tp);
-  }
-  else if (cblk >= 0) {
-    Buf pb; memset(&pb, 0, sizeof pb);
-    if (!emit_forwarded_proc_arg(c, cblk, &pb)) emit_proc_literal(c, cblk, &pb);
-    tp = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, pb.p ? pb.p : "NULL", tp);
-    free(pb.p);
-  }
+  int tp = poly_call_blk_proc(c, id, -1);
   Buf oc; memset(&oc, 0, sizeof oc);
   if (g_plan_check) ucall_observe(c, id, pf, c->scopes[pf].class_id, 0);
   /* a top-level def takes no self: its receiver runs for its effect, ahead of the arguments */
   int top = c->scopes[pf].class_id < 0;
-  if (top) emit_top_recv_effect(c, nt_ref(nt, id, "receiver"));
+  if (top) emit_top_recv_effect(c, recv);
   buf_puts(&oc, mc_method(c, &c->scopes[pf]));
   int open = 0;
   if (top) {
@@ -31151,16 +31136,15 @@ void emit_reopen_pf_call(Compiler *c, int id, int pf, int cblk, const char *recv
     if (tp >= 0) buf_printf(&oc, "_t%d)", tp);
     else buf_puts(&oc, "NULL)");
   }
-  else if (recv_text) {
-    buf_printf(&oc, "(%s", recv_text);
+  else if (held_self) {
+    buf_printf(&oc, "(%s", held_self);
     emit_args_filled(c, pf, nt_ref(nt, id, "arguments"), ", ", &oc);
   }
   else {
-    /* Defaults are callee code, with the held receiver as self. */
     int ci = c->scopes[pf].class_id;
     int boxed = ci != comp_core_class(c, CORE_STRING) && !reopen_pf_raw_self(c, ci);
     buf_puts(&oc, "(");
-    open = emit_reopen_recv_args(c, id, pf, nt_ref(nt, id, "receiver"), boxed, box_fn, 0, &oc);
+    open = emit_reopen_recv_args(c, id, pf, recv, boxed, box_fn, 0, &oc);
   }
   if (!top) {
     if (tp >= 0) buf_printf(&oc, ", _t%d)", tp);
@@ -31192,8 +31176,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
   if (pf < 0) return 0;
   /* (a top-level def's: no class to test the checks below against, which a class not reopened, -1, would match) */
   if (c->scopes[mi].class_id < 0) {
-    int tblk = nt_ref(nt, id, "block") >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-    emit_reopen_pf_call(c, id, pf, tblk, NULL, NULL, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, NULL, b);
     return 1;
   }
   if (reopen_mixed_later(c, id, mi))
@@ -31221,11 +31204,8 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
       pci != comp_core_class(c, CORE_MATCHDATA) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
-  int cblk = nt_ref(nt, id, "block") >= 0 ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
-  /* a forwarded `&blk` resolves below 0 when the caller passed no block:
-     the clone's block parameter is then NULL (block_given? is false) */
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
-    emit_reopen_pf_call(c, id, pf, cblk, NULL, box_fn, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, b);
     return 1;
   }
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -31262,10 +31242,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
     }
     buf_puts(&rb, "0");
   }
-  else if (reopen_pf_raw_self(c, c->scopes[mi].class_id)) emit_expr(c, recv, &rb);
-  else if (box_fn) { buf_printf(&rb, "%s(", box_fn); emit_expr(c, recv, &rb); buf_puts(&rb, ")"); }
-  else emit_boxed(c, recv, &rb);
-  emit_reopen_pf_call(c, id, pf, cblk, rb.p ? rb.p : "sp_box_nil()", NULL, b);
+  emit_reopen_pf_call(c, id, recv, pf, rb.p, box_fn, b);
   free(rb.p);
   return 1;
 }

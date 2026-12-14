@@ -1,6 +1,8 @@
 # A method whose value nothing reads is a void C function, whatever its
 # last statement answers: a modifier if, an unless, an if with no else, a
-# case's branches (when or in), an early return, a File.open block, a call of another such method, the call
+# case's branches (when or in), an early return, a `return a, b` (its
+# operands run in order, inside a begin/rescue too), a File.open block, a
+# call of another such method, the call
 # an initialize ends in. Each of these ended in a trailing nil or 0 so that
 # its return did not box.
 class Md
@@ -69,6 +71,20 @@ module Meta
     end
   end
 
+  def self.pair_out(md, flag)
+    return md.keys.push("pair").size, md.vals.push("1").size if flag
+    md.put_pair("solo", "3")
+  end
+
+  def self.pair_guarded(md, flag)
+    begin
+      return md.keys.push("guard").size, 2 if flag
+      md.keys.push("guard0")
+    rescue ArgumentError
+      md.keys.push("rescued")
+    end
+  end
+
   def self.relay(md, rate)
     modif(md, rate)
   end
@@ -95,6 +111,9 @@ Meta.by_kind(md, "bc")
 Meta.by_kind(md, "d")
 Meta.by_pattern(md, 4)
 Meta.by_pattern(md, "s")
+Meta.pair_out(md, true)
+Meta.pair_out(md, false)
+Meta.pair_guarded(md, true)
 Meta.unless_end(md, "{}")
 Meta.unless_end(md, "")
 path = File.join(ENV["TMPDIR"] || "/tmp", "unread_return_void_#{Process.pid}.txt")

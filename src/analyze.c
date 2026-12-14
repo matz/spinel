@@ -20732,9 +20732,12 @@ static int ur_voidable(Compiler *c, const Scope *s) {
              (!s->is_cmethod && comp_class_is_module(c, ci))))
     return 0;
   /* (a proc form, a lowered yield and an extension's entry are entered
-     unseen: oa_entered_unseen) */
+     unseen: oa_entered_unseen). A declared container return that only the
+     run time can confirm (ret_rbs_cont) is read by its check: a value that
+     breaks the declaration raises TypeError whether or not a caller keeps
+     it. */
   return !s->unwritten && s->shadow == SHADOW_NONE && s->entry == ENTRY_NONE && !s->mixin_guarded &&
-         !scope_is_initialize(s);
+         !s->ret_rbs_cont && !scope_is_initialize(s);
 }
 /* Reads the names of the methods CRuby calls with no call node of the
    program's (implicit_calls.h): a syntax row's (an interpolation's to_s, an

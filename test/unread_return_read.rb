@@ -5,7 +5,8 @@
 # the getter of `x.m ||= v`, an alias's name, a `return` in a block. And one
 # whose value nothing reads keeps it where the runtime may call it with no
 # call of the program's: named as a core method (`write`), an instance method
-# of a module (one a core class may mix in).
+# of a module (one a core class may mix in), one whose declared container
+# return the run time checks (`-> Hash[...]` on an untyped value).
 class Md
   def initialize
     @vals = []
@@ -36,6 +37,11 @@ module Exp
 
   def self.made(md, r)
     md.add("made") if r < 1.0
+  end
+
+  #: (untyped x) -> Hash[String, String]
+  def self.seeded(x)
+    x
   end
 end
 
@@ -107,3 +113,4 @@ log.cur ||= "z"
 p log.last_line
 p log.first_big([1, 9]).size
 Counter.new.bump(2)
+Exp.seeded({"k" => "v"})

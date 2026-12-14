@@ -5993,6 +5993,13 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
   if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
 }
+/* A core module whose inclusion gives the includer no class method:
+   it has no `included` or `extended` hook. */
+static int core_mixin_no_hook(const NodeTable *nt, int cref) {
+  static const char *const core[] = { "Kernel", "Comparable", "Enumerable", NULL };
+  const char *cn = nt_str(nt, cref, "name");
+  return cn && str_in(cn, core);
+}
 /* See codegen_call_arms.h. `Plain.frob(a)` where class Plain's class side has no frob (no class method or
    class-side accessor of it on its chain, no method of Class, Module, Object or Kernel, builtin or reopened)
    and no method_missing: what was refused at compile time ("no class in the program defines a class method")
@@ -6003,7 +6010,7 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
    `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
    method answers now is no proof of CRuby's NoMethodError, and stays refused. */
-static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends) {
   static const char *const definers[] = {
     "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
     "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
@@ -6015,6 +6022,7 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!cn || !str_in(cn, definers)) continue;
+    if (skip_sends && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) continue;
     Scope *sc = comp_scope_of(c, ids[i]);
     if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
     int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
@@ -6027,12 +6035,61 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
       else if (!nt_is_const_ref_kind(ak) && ak != NK_LambdaNode && ak != NK_BlockArgumentNode) return 1;
       /* (a mixin of a module the program does not define, a library's or one it never loaded: its hooks may
          give the class methods, as Singleton's `included` gives `instance`) */
-      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0) return 1;
+      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0 && !core_mixin_no_hook(nt, av[a])) return 1;
     }
   }
   /* (a singleton class opened or a singleton def made in a method body) */
   const int *ss = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
   for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
+  return 0;
+}
+/* Is `id` reached from `root` as root runs, without entering a definition or
+   the body of a lambda or proc literal, which runs only when it is called? */
+static int cm_reached_as_run(const NodeTable *nt, int root, int id) {
+  if (root < 0) return 0;
+  if (root == id) return 1;
+  NodeKind k = nt_kind(nt, root);
+  if (nt_is_scope_owner_kind(k) || k == NK_LambdaNode) return 0;
+  int skip = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, root, "name");
+    int r = nt_ref(nt, root, "receiver");
+    if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
+               (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+                sp_streq(nt_str(nt, r, "name"), "Proc"))))
+      skip = nt_ref(nt, root, "block");
+  }
+  int nr = nt_num_refs(nt, root);
+  for (int i = 0; i < nr; i++) {
+    int x = nt_ref_at(nt, root, i);
+    if (x != skip && cm_reached_as_run(nt, x, id)) return 1;
+  }
+  int na = nt_num_arrs(nt, root);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
+    for (int j = 0; j < n; j++) if (cm_reached_as_run(nt, ids[j], id)) return 1;
+  }
+  return 0;
+}
+/* May a proc value run with another self: handed to a definer or an
+   instance_exec as a value (`define_method(:m, pr)`, `instance_exec(&pr)`)
+   anywhere in the program? */
+static int proc_value_may_rebind_self(Compiler *c) {
+  static const char *const rebinders[] = {
+    "define_method", "define_singleton_method", "instance_exec", "instance_eval",
+    "class_exec", "module_exec", "class_eval", "module_eval", NULL };
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *cn = nt_str(nt, ids[i], "name");
+    if (!cn || !str_in(cn, rebinders)) continue;
+    int blk = nt_ref(nt, ids[i], "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
+    int ac = 0; nt_call_args(nt, ids[i], &ac);
+    if (ac >= (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ? 2 : 1) &&
+        !(sp_streq(cn, "instance_eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval"))) return 1;
+  }
   return 0;
 }
 /* The class a class method's self is at call id, a call on self or with no
@@ -6054,7 +6111,11 @@ static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls
   int below = 0;
   for (int d = 0; name && d < c->nclasses && !below; d++)
     below = d != s->class_id && is_descendant(c, d, s->class_id) && call_target(c, id, d, name, CT_CMETHOD, NULL) >= 0;
-  if (!below) return -1;
+  /* (or, where none does, a call in a lambda or proc the method makes,
+     which runs only when it is called: the method's own run does not reach
+     it, and a computed send can run the method. Unless a proc value can
+     run with another self, which may answer the name) */
+  if (!below && (cm_reached_as_run(nt, nt_ref(nt, s->def_node, "body"), id) || proc_value_may_rebind_self(c))) return -1;
   if (cmethod_takes_self_cls(c, s)) snprintf(self_cls, cap, "%s", cmethod_cls_token(c, s));
   else snprintf(self_cls, cap, "((sp_Class){%d})", s->class_id);
   return s->class_id;
@@ -6093,7 +6154,14 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     const char *kn = c->classes[j].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, j, name, 0)) return 0;
   }
-  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name)) return 0;
+  /* (a call in a lambda or proc a class method makes, which runs only when
+     it is called, and only where no class below answers the name: a send
+     with a name the run gives is no definer of its own there. Refusing
+     there refused a program for code it may never run, a method only a
+     computed send reaches) */
+  Scope *ks = comp_scope_of(c, id);
+  int in_proc = sk >= 0 && ks && ks->def_node >= 0 && !cm_reached_as_run(nt, nt_ref(nt, ks->def_node, "body"), id);
+  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name, in_proc)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;
 }

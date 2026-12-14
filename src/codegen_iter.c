@@ -5972,8 +5972,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        walk goes back to its begin (range_lit_int_end tells the others) */
     int open0 = !range_lit_int_end(c, recv);
     emit_indent(b, indent);
-    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
-               ts0, t0, te0, t0, t0, ts0);
+    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = sp_range_walk_lim(_t%d, _t%d);\n",
+               ts0, t0, te0, t0, ts0);
     /* (a beginless Range cannot be enumerated from nil, as with a parameter below) */
     emit_indent(b, indent);
     buf_printf(b, "if (_t%d.nobeg && _t%d > 0) sp_range_nil_begin_raise();\n", t0, ts0);
@@ -5988,12 +5988,13 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       emit_int_count_walk_head(b, indent, cnt, from, NULL, NULL, NULL, 0);
     }
     else {
-      char v[32], f[40], s[32], l[32];
+      char v[32], f[40], s[32], l[32], ne[48];
       snprintf(v, sizeof v, "_t%d", ti0); snprintf(f, sizeof f, "_t%d.first", t0);
       snprintf(s, sizeof s, "_t%d", ts0); snprintf(l, sizeof l, "_t%d", te0);
+      snprintf(ne, sizeof ne, "!sp_range_none(_t%d, _t%d)", t0, ts0);
       emit_indent(b, indent);
-      if (open0) g0 = emit_range_walk_head_at(b, indent, v, 0, f, s, l, lbl0);
-      else emit_range_walk_head(b, indent, v, 1, f, s, l);
+      if (open0) g0 = emit_range_walk_head_at(b, indent, v, 0, f, s, l, lbl0, ne);
+      else emit_range_walk_head(b, indent, v, 1, f, s, l, ne);
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
@@ -6072,12 +6073,8 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        which cannot hold them, raises the RangeError past its last value. */
     int open = !range_lit_int_end(c, recv);
     emit_indent(b, indent);
-    if (open)
-      buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.noend ? INTPTR_MAX : _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
-                 ts, t, te, t, t, t, ts);
-    else
-      buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
-                 ts, t, te, t, t, ts);
+    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = sp_range_walk_lim(_t%d, _t%d);\n",
+               ts, t, te, t, ts);
     /* a beginless Range held in a variable or built at run time cannot be
        enumerated from nil, as the literal `(..3).each` above refuses; it
        walked up from INTPTR_MIN, whose first value read back as nil */
@@ -6097,11 +6094,12 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
         emit_indent(b, indent); buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tpv, tpv);
       }
       emit_indent(b, indent);
-      { char v[32], f[40], s[32], l[32];
+      { char v[32], f[40], s[32], l[32], ne[48];
         snprintf(v, sizeof v, "_t%d", tc); snprintf(f, sizeof f, "_t%d.first", t);
         snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-        if (open) g = emit_range_walk_head_at(b, indent, v, 0, f, s, l, pbox ? lbl : NULL);
-        else emit_range_walk_head(b, indent, v, 1, f, s, l); }
+        snprintf(ne, sizeof ne, "!sp_range_none(_t%d, _t%d)", t, ts);
+        if (open) g = emit_range_walk_head_at(b, indent, v, 0, f, s, l, pbox ? lbl : NULL, ne);
+        else emit_range_walk_head(b, indent, v, 1, f, s, l, ne); }
       emit_indent(b, indent + 1);
       if (pbox)
         buf_printf(b, "lv_%s = _t%d.tag == SP_TAG_NIL ? sp_box_int(_t%d) : (_t%d = sp_poly_add(_t%d, sp_box_int(_t%d)));\n",
@@ -6149,10 +6147,11 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       emit_int_count_walk_head(b, indent, cnt, from, f, "1", val, sizeof val);
       emit_indent(b, indent + 1); buf_printf(b, "lv_%s = %s;\n", p0, val);
     }
-    else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32];
+    else { Buf v; memset(&v, 0, sizeof v); char f[40], s[32], l[32], ne[48];
       buf_printf(&v, "lv_%s", p0); snprintf(f, sizeof f, "_t%d.first", t);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-      g = emit_range_walk_head_at(b, indent, v.p, 0, f, s, l, NULL); free(v.p); }
+      snprintf(ne, sizeof ne, "!sp_range_none(_t%d, _t%d)", t, ts);
+      g = emit_range_walk_head_at(b, indent, v.p, 0, f, s, l, NULL, ne); free(v.p); }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
     if (open) {
@@ -8786,7 +8785,7 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
         snprintf(v, sizeof v, "_t%d", tv2); snprintf(f, sizeof f, "_t%d.first", tr);
         snprintf(s, sizeof s, "_t%d", ts2); snprintf(l, sizeof l, "(_t%d > 0 ? _t%d : _t%d)", ts2, tl2, td2);
         emit_indent(b, indent);
-        emit_range_walk_head(b, indent, v, 1, f, s, l);
+        emit_range_walk_head(b, indent, v, 1, f, s, l, NULL);
       }
       if (p0) emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, elem, b, indent + 1);
       { const char *rs_es = elem;

@@ -14905,11 +14905,12 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
 static void emit_splice_bounds(Compiler *c, TyKind rt, int ta, int tg,
                                int start_node, int len_node, int range_node, Buf *b) {
   if (range_node >= 0) {
-    buf_printf(b, "sp_Range _t%d = sp_range_ix(", tg); emit_expr(c, range_node, b); buf_puts(b, ")");
+    buf_printf(b, "sp_Range _t%d = ", tg); emit_expr(c, range_node, b);
     buf_printf(b, "; sp_int _al%d = _t%d->len;", tg, ta);
     /* frozen precedes any range validation (CRuby's modify-check order),
        and a range beginning before -len is a RangeError, not IndexError */
     buf_printf(b, " if(_t%d->frozen)sp_raise_frozen_array_at(_t%d, %s);", ta, ta, array_frozen_cls(rt));
+    buf_printf(b, " _t%d = sp_range_ix(_t%d);", tg, tg);
     buf_printf(b, " if(!_t%d.nobeg&&_t%d.first<-_al%d)"
                   "sp_raise_cls(\"RangeError\",sp_sprintf(\"%%s out of range\",sp_range_str(_t%d)));",
                tg, tg, tg, tg);
@@ -20281,21 +20282,13 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
                       sp_streq(rn2, "take") || sp_streq(rn2, "drop") ||
                       sp_streq(rn2, "step") || sp_streq(rn2, "each_slice") ||
                       sp_streq(rn2, "each_cons");
-      /* eql? is type-strict: an integer range never equals a float one, whether
-         the operand is written in place or reached through a variable (#3917). */
+      /* eql? is type-strict: an integer range never equals a string range; a
+         beginless Float-end sp_Range can still be eql? to a beginless FloatRange
+         (handled in RNG_EQL via sp_range_frange_eql). */
       int float_range_arg = 0;
       if (sp_streq(rn2, "eql?")) {
-        if (repr_as_ty(c, rv2[0]) == TY_FLOAT_RANGE || repr_as_ty(c, rv2[0]) == TY_STR_RANGE)
+        if (repr_as_ty(c, rv2[0]) == TY_STR_RANGE)
           float_range_arg = 1;
-        /* an Integer Range written with a Float end is still a Range here
-           (sp_range_new_fend), and sp_range_eql compares that end's kind at
-           run time: (0..1.0).eql?(0..1.0) is true */
-        if (nt_kind(nt, rv2[0]) == NK_RangeNode && repr_as_ty(c, rv2[0]) != TY_RANGE) {
-          for (int e = 0; e < 2; e++) {
-            int b2 = nt_ref(nt, rv2[0], e ? "right" : "left");
-            if (b2 >= 0 && nt_kind(nt, b2) == NK_FloatNode) float_range_arg = 1;
-          }
-        }
       }
       /* cover?(Range) is containment, not membership -- the one predicate that
          takes a Range operand (=== and include? answer false for one, which the
@@ -31956,9 +31949,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
        (int-block) bsearch still reaches the reject like other iterations. */
     int bsearch_float_ok = 0;
     if (rcv >= 0 && cn && sp_streq(cn, "step") == 0 && sp_streq(cn, "bsearch")) {
-      int brn = nt_paren_single(c->nt, rcv);
-      if (brn >= 0 && nt_type(nt, brn) && nt_kind(nt, brn) != NK_RangeNode)
-        brn = local_sole_range_node(c, brn);
+      int brn = range_lit_node(c, rcv);
       int bl = brn >= 0 ? nt_ref(nt, brn, "left") : -1;
       int br = brn >= 0 ? nt_ref(nt, brn, "right") : -1;
       int bblk = nt_ref(nt, id, "block");

@@ -4294,18 +4294,6 @@ static SP_UNUSED sp_RbVal sp_range_int_bound(sp_RbVal v, int rat_ok) {
     sp_raise_cls("NotImplementedError", "a Range with a Rational or Complex bound is not supported by spinel");
   return v;
 }
-/* The boxed begin of an Integer-represented Range whose end is a Float
-   (`x..2.5`): nil would make it beginless with the Float end, which the
-   integer representation holds truncated. Refuse that one loudly; any other
-   begin converts as a Range endpoint does. */
-static SP_UNUSED sp_int sp_range_lo_float_end(sp_RbVal v) {
-  v = sp_range_int_bound(sp_range_num_end(v), 0);
-  if (SP_UNLIKELY(v.tag == SP_TAG_NIL))
-    sp_raise_cls("NotImplementedError", "a beginless Range with a Float end decided at run time is not supported by spinel");
-  if (SP_UNLIKELY(v.tag == SP_TAG_FLT))
-    sp_raise_cls("NotImplementedError", "a Range with a Float begin decided at run time is not supported by spinel");
-  return sp_poly_to_i(v);
-}
 /* An Integer Range's end when it was written as a Float (1..2.5), read where
    the slot is an Integer (a Range the inference could not see built): say
    so, rather than answer the truncated walk bound. A slot that can hold the
@@ -4401,7 +4389,7 @@ static SP_UNUSED sp_Range sp_range_new_pend_w(sp_oint f, sp_RbVal e, sp_int x, i
   /* the walk stops at the last Integer <= the end: floor, not truncation
      ((-3..-5r/2) walks only -3) */
   if (walk && sp_poly_is_rational(e)) e = sp_box_int(sp_rational_floor_i(sp_poly_as_rational(e)));
-  if (e.tag == SP_TAG_FLT) { sp_Range r = sp_range_new_fend(f.nil ? SP_RANGE_NO_BEGIN : f.v, e.v.f, x); r.nobeg = f.nil; return r; }
+  if (e.tag == SP_TAG_FLT) return sp_range_new_fend_o(f, e.v.f, x);
   return sp_range_new_o(f, e.tag == SP_TAG_NIL ? sp_oint_nil() : sp_oint_of(sp_poly_to_i(e)), x);
 }
 static SP_UNUSED sp_Range sp_range_new_pend(sp_oint f, sp_RbVal e, sp_int x) { return sp_range_new_pend_w(f, e, x, 0); }

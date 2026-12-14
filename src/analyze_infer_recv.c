@@ -174,18 +174,13 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       is_range_end_value(name) && range_lit_float_end(c, recv) >= 0)
     { *out = TY_FLOAT; return 1; }
   if (rt == TY_RANGE && recv >= 0) {
-    int rnA = nt_paren_single(nt, recv);
-    /* a local holding only such a literal counts too (sole-assignment) */
-    if (rnA >= 0 && nt_type(nt, rnA) && nt_kind(nt, rnA) != NK_RangeNode) {
-      int slA = local_sole_range_node(c, rnA);
-      if (slA >= 0) rnA = slA;
-    }
+    int rnA = range_lit_node(c, recv);
     /* a beginless one's #count is Infinity too (#size raises, served below) */
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
+    if (rnA >= 0 &&
         (nt_ref(nt, rnA, "left") < 0 || nt_kind(nt, nt_ref(nt, rnA, "left")) == NK_NilNode) &&
         sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") < 0)
       { *out = TY_FLOAT; return 1; }
-    if (rnA >= 0 && nt_kind(nt, rnA) == NK_RangeNode &&
+    if (rnA >= 0 &&
         (nt_ref(nt, rnA, "right") < 0 || nt_kind(nt, nt_ref(nt, rnA, "right")) == NK_NilNode ||
          infer_end_is_float_inf(c, nt_ref(nt, rnA, "right"))) &&
         nt_ref(nt, rnA, "left") >= 0) {

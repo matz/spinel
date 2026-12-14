@@ -1356,9 +1356,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ((repr_as_ty(c, recv) == TY_RANGE &&
                      (range_float_begin(c, recv) || range_lit_float_end(c, recv) >= 0)) ||
                     repr_as_ty(c, recv) == TY_FLOAT_RANGE)) {
-    int rn9 = nt_paren_single(c->nt, recv);
-    if (rn9 >= 0 && nt_type(nt, rn9) && nt_kind(nt, rn9) != NK_RangeNode)
-      rn9 = local_sole_range_node(c, rn9);
+    int rn9 = range_lit_node(c, recv);
     int rleft = rn9 >= 0 ? nt_ref(nt, rn9, "left") : -1;
     int rright = rn9 >= 0 ? nt_ref(nt, rn9, "right") : -1;
     TyKind blt9 = rleft >= 0 ? repr_as_ty(c, rleft) : TY_NIL;
@@ -4244,11 +4242,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   if (tel >= 0) snprintf(elh, sizeof elh, "_t%d = ", tel);
   if (range) {
     int ts = ++g_tmp, te = ++g_tmp;
-    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0); ",
-               ts, ta, te, ta, ta, ts);
-    buf_printf(b, "if (_t%d.first == INTPTR_MIN && _t%d > 0) sp_range_nil_begin_raise(); ", ta, ts);
-    buf_printf(b, "for (sp_int _t%d = _t%d.first; _t%d > 0 ? _t%d <= _t%d : _t%d >= _t%d; _t%d += _t%d) { ",
-               ti, ta, ts, ti, te, ti, te, ti, ts);
+    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); ", ts, ta);
+    buf_printf(b, "if (_t%d.nobeg && _t%d > 0) sp_range_nil_begin_raise(); ", ta, ts);
+    buf_printf(b, "sp_int _t%d = sp_range_walk_lim(_t%d, _t%d); ", te, ta, ts);
+    buf_printf(b, "if (!sp_range_none(_t%d, _t%d)) for (sp_int _t%d = _t%d.first; _t%d > 0 ? _t%d <= _t%d : _t%d >= _t%d; _t%d += _t%d) { ",
+               ta, ts, ti, ta, ts, ti, te, ti, te, ti, ts);
   }
   else buf_printf(b, "for (sp_int _t%d = %d; _t%d < sp_%sArray_length(_t%d); _t%d++) { ",
                   ti, start, ti, k, ta, ti);
@@ -6606,8 +6604,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
       int tr = ++g_tmp;
       buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr, rb0.p ? rb0.p : "");
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_int _t%d = _t%d.last - _t%d.excl - _t%d.first + 1; if (_t%d < 0) _t%d = 0;\n",
-                 tlen, tr, tr, tr, tlen, tlen);
+      buf_printf(g_pre, "sp_range_to_a_check(_t%d); sp_int _t%d = sp_range_count(_t%d);\n", tr, tlen, tr);
     }
     else {
       buf_printf(g_pre, "sp_int _t%d = sp_%sArray_length(%s);\n", tlen, k, rb0.p ? rb0.p : "NULL");

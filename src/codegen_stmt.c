@@ -12826,13 +12826,14 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     emit_indent(b, indent + 1);
     buf_printf(b, "if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");\n", tr);
     emit_indent(b, indent + 1);
-    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = _t%d.last - (_t%d.excl ? (_t%d > 0 ? 1 : -1) : 0);\n",
-               ts, tr, te, tr, tr, ts);
+    buf_printf(b, "sp_int _t%d = sp_range_step(_t%d); sp_int _t%d = sp_range_walk_lim(_t%d, _t%d);\n",
+               ts, tr, te, tr, ts);
     emit_indent(b, indent + 1);
-    { char v[32], f[40], s[32], l[32];
+    { char v[32], f[40], s[32], l[32], ne[48];
       snprintf(v, sizeof v, "_t%d", tc); snprintf(f, sizeof f, "_t%d.first", tr);
       snprintf(s, sizeof s, "_t%d", ts); snprintf(l, sizeof l, "_t%d", te);
-      emit_range_walk_head(b, indent + 1, v, 1, f, s, l); }
+      snprintf(ne, sizeof ne, "!sp_range_none(_t%d, _t%d)", tr, ts);
+      emit_range_walk_head(b, indent + 1, v, 1, f, s, l, ne); }
     char el[32]; snprintf(el, sizeof el, "_t%d", tc);
     if (multi) emit_for_multi_scalar(c, idx, TY_INT, el, b, indent + 2);
     else {

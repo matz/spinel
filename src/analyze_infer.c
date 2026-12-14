@@ -6825,7 +6825,8 @@ static int infer_handle_call(Compiler *c, int id, const NodeTable *nt, const cha
       if (a0 == TY_FLOAT || a0 == TY_FLOAT_RANGE) { *out = TY_FLOAT; return 1; }   /* rand(Float range) -> Float (#2521) */
       if (a0 == TY_BIGINT) { *out = TY_BIGINT; return 1; }   /* rand(Bignum bound) -> Bigint (#3058) */
       /* a boxed argument draws by its run-time kind (sp_rand_poly) */
-      if (a0 == TY_POLY) { *out = TY_POLY; return 1; }
+      /* (an argument not inferred yet may be one: a poly dispatch arm reads it out of an Array of arguments) */
+      if (a0 == TY_POLY || a0 == TY_UNKNOWN) { *out = TY_POLY; return 1; }
       /* rand(Float range) -> Float (#2521), either bound a Float */
       if (rand_lit_range_float(c, argv[0])) { *out = TY_FLOAT; return 1; }
       { *out = TY_INT; return 1; }

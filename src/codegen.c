@@ -12529,7 +12529,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (rself_boxed) buf_puts(&g_procs, " sp_RbVal __rself_dflt;");
     if (ret_proc) buf_puts(&g_procs, " sp_int _home;");  /* home method's proc-return id (sp_proc_home.id) */
     if (brk_blk) buf_puts(&g_procs, " sp_int _brkhome;");  /* the call site's break serial (sp_brk_push) */
-    if (re_lex) buf_puts(&g_procs, " uint64_t _rehome;");  /* the $~ frame it was made in (sp_re_home) */
+    if (re_lex) buf_puts(&g_procs, " sp_re_home_box *_rehome;");  /* the $~ frame it was made in (sp_re_home) */
     buf_printf(&g_procs, " } _proc_cap_%s;\n", pid);
     buf_printf(&g_procs, "static void _proc_cap_scan_%s(void *p) {\n", pid);
     buf_printf(&g_procs, "  sp_gc_mark(p);\n");
@@ -12543,6 +12543,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     else if (self_sc) {}
     else if (cap_self || ie_fb) buf_puts(&g_procs, "  if (_c->__self) sp_gc_mark(_c->__self);\n");
     if (rself_boxed) buf_puts(&g_procs, "  sp_mark_rbval(_c->__rself_dflt);\n");
+    /* (the registers its home leaves when it returns) */
+    if (re_lex) buf_puts(&g_procs, "  if (_c->_rehome) sp_gc_mark(_c->_rehome);\n");
     buf_puts(&g_procs, "}\n");
   }
 

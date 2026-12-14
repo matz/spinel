@@ -196,6 +196,21 @@ static void sp_re_load_from(const sp_re_frame *f) {
    returns. The registers here are per-worker globals, so a method that matches
    saves them on entry and puts them back on the way out; the emitter gives
    such a method one of these frames (#3629). */
+/* A frame's registers once it has returned (sp_re_home): the strings a
+   frame holds saved, kept by the box's scan where a frame's are rooted */
+struct sp_re_home_box {
+  uint64_t serial;   /* the frame's (sp_re_frame.serial) */
+  int returned;      /* its frame has popped; f holds what it left */
+  sp_re_frame f;
+};
+static void sp_re_home_box_scan(void *p) {
+  sp_re_home_box *h = (sp_re_home_box *)p;
+  for (int i = 0; i < 10; i++) if (h->f.captures[i]) sp_mark_string(h->f.captures[i]);
+  if (h->f.last_str) sp_mark_string(h->f.last_str);
+  if (h->f.match_str) sp_mark_string(h->f.match_str);
+  if (h->f.match_pre) sp_mark_string(h->f.match_pre);
+  if (h->f.match_post) sp_mark_string(h->f.match_post);
+}
 void sp_re_frame_push(sp_re_frame *f) {
   if (!f) return;
   f->nroots = sp_gc_nroots;
@@ -205,6 +220,7 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->serial = __atomic_add_fetch(&sp_re_frame_seq, 1, __ATOMIC_RELAXED);
   f->kind = 0;
   f->lex = NULL;
+  f->box = NULL;
   sp_re_frame_top = f;
   sp_re_unwind_hook = sp_re_frames_unwind;
   sp_re_unwind_to_hook = sp_re_frames_unwind_to;
@@ -220,6 +236,7 @@ void sp_re_frame_push(sp_re_frame *f) {
   _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));
   _sp_gc_root_push((void **)((uintptr_t)&f->match_pre | (uintptr_t)2));
   _sp_gc_root_push((void **)((uintptr_t)&f->match_post | (uintptr_t)2));
+  _sp_gc_root_push((void **)&f->box);
 }
 void sp_re_frame_push_fresh(sp_re_frame *f) {
   sp_re_frame_push(f);
@@ -229,6 +246,14 @@ void sp_re_frame_pop(sp_re_frame *f) {
   if (!f || f->kind == 2) return;
   /* a proc's frame: what the proc left is its home frame's */
   if (f->kind == 1 && f->lex) sp_re_save_into(f->lex);
+  /* what a frame leaves (a proc's, for a home that has returned) is its
+     box's, for the procs made in it that run after */
+  sp_re_home_box *h = f->kind == 0 ? f->box : f->kind == 3 ? f->box : NULL;
+  if (h) {
+    sp_gc_wb((void *)h);
+    sp_re_save_into(&h->f);
+    h->returned = 1;
+  }
   sp_re_frame_top = f->prev;
   sp_re_load_from(f);
   /* drop the slots sp_re_frame_push rooted */
@@ -236,21 +261,42 @@ void sp_re_frame_pop(sp_re_frame *f) {
 }
 /* The frame whose registers are live: a proc's frame stands for its home */
 static uint64_t sp_re_eff(const sp_re_frame *f) {
-  return !f ? 0 : f->kind == 1 ? f->home : f->serial;
+  return !f ? 0 : f->kind != 0 ? f->home : f->serial;
 }
-uint64_t sp_re_home(void) { return sp_re_eff((const sp_re_frame *)sp_re_frame_top); }
-void sp_re_lex_enter(sp_re_frame *f, uint64_t home) {
+sp_re_home_box *sp_re_home(void) {
+  sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
+  if (!x) return NULL;
+  /* (a proc's frame stands for its home, whose box it holds) */
+  if (x->kind == 0 && !x->box) {
+    sp_re_home_box *h = (sp_re_home_box *)sp_gc_alloc(sizeof(sp_re_home_box), NULL, sp_re_home_box_scan);
+    h->serial = x->serial;
+    x->box = h;
+  }
+  return x->box;
+}
+void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *hb) {
+  uint64_t home = hb ? hb->serial : 0;
   f->kind = 2;
   sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
   if (sp_re_eff(x) == home) return;   /* called where it was made */
+  /* a home that has returned: the proc runs in the registers it left */
+  if (hb && hb->returned) {
+    sp_re_frame_push(f);
+    f->kind = 3;
+    f->home = home;
+    f->box = hb;
+    sp_re_load_from(&hb->f);
+    return;
+  }
   /* the frame pushed on top of home holds home's registers; none when home
-     has returned (or is another fiber's), and the proc runs in the caller's */
+     is another fiber's, and the proc runs in the caller's */
   while (x && sp_re_eff(x->prev) != home) x = x->prev;
   if (!x) return;
   sp_re_frame_push(f);
   f->kind = 1;
   f->home = home;
   f->lex = x;
+  f->box = hb;
   sp_re_load_from(x);
 }
 void sp_re_frames_unwind(int to_catch, int idx) {

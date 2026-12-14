@@ -1510,6 +1510,7 @@ void emit_super_blockarg_effect(Compiler *c, int id, Buf *b);
 int emit_super_gathered_args(Compiler *c, int id, Scope *s, int nread, Buf *b);
 struct CplanExcArm;
 int emit_exc_reopen_pick_head(Compiler *c, const struct CplanExcArm *xr, int xn, const char *cls_expr, Buf *b);
+void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *super_from, int box, int read_bytes, Buf *b);
 int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);

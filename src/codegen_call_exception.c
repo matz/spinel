@@ -642,15 +642,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           int mi = xr[q].mi;
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
-          Buf cb; memset(&cb, 0, sizeof cb);
-          buf_printf(&cb, "%s(_t%d", mc_method(c, &c->scopes[mi]), xt);
-          emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", &cb);
-          buf_puts(&cb, ")");
-          TyKind mrt = (TyKind)c->scopes[mi].ret;
-          if (xpoly && mrt != TY_POLY) emit_boxed_text_h(c, mrt, repr_method_ret_is_handle(&c->scopes[mi]), cb.p, b);
-          else if (xread && repr_method_ret_is_handle(&c->scopes[mi])) buf_printf(b, "sp_strbuf_read(%s)", cb.p);
-          else buf_puts(b, cb.p);
-          free(cb.p);
+          emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
+                              xread && repr_method_ret_is_handle(&c->scopes[mi]), b);
           if (q != xn - 1) buf_puts(b, " : ");
         }
         free(xr);

@@ -577,6 +577,17 @@ int a_call_lifts_block(Compiler *c, int id) {
       if (rt == TY_CLASS && class_recv_is_dynamic(c, recv)) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
       }
+      /* A reopened exception method takes a real proc. Its nearest
+         definer is picked at runtime, so check every planned arm for
+         captures and non-local returns. */
+      else if (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)))) {
+        int n, takes = 0;
+        CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+        for (int i = 0; i < n && !takes; i++)
+          takes = a_scope_takes_block(&c->scopes[arms[i].mi]);
+        free(arms);
+        if (takes) return 1;
+      }
       /* a String reopening's yielding method runs its
          block through the method's proc-form clone (emit_reopen_block_call,
          and a builtin's name with a literal block, reopen_override_block_ok):

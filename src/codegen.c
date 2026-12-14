@@ -22761,47 +22761,6 @@ static char *build_symbol_map_json(Compiler *c) {
    element/key/value accessors; the boxed `poly` family and anything
    unrecognized degrade to `untyped`. */
 static int rbs_class_path_ok(const char *rn);
-/* Does the program build an Integer Range whose end is a Float (`1..2.5`,
-   `1..Float::INFINITY`, a `Range.new(1, x)` whose x may be one)? Such a
-   Range keeps the Integer representation, so its type is the Integer
-   Range's, and an end read where the literal is out of sight (through a
-   parameter, an ivar) is typed Integer while CRuby answers the Float
-   (Spinel raises NotImplementedError there). Asked once. */
-static int g_rbs_range_fend = -1;
-static int rbs_range_float_end(Compiler *c) {
-  if (g_rbs_range_fend >= 0) return g_rbs_range_fend;
-  const NodeTable *nt = c->nt;
-  g_rbs_range_fend = 0;
-  NT_FOREACH_KIND(nt, NK_RangeNode, id) {
-    int hi = nt_ref(nt, id, "right");
-    if (comp_ntype(c, id) == TY_RANGE && hi >= 0 && comp_ntype(c, hi) == TY_FLOAT) return g_rbs_range_fend = 1;
-  }
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    int an; const int *av = nt_call_args(nt, id, &an);
-    if (comp_ntype(c, id) == TY_RANGE && nm && sp_streq(nm, "new") && an >= 2 &&
-        (comp_ntype(c, av[1]) == TY_FLOAT || comp_ntype(c, av[1]) == TY_POLY))
-      return g_rbs_range_fend = 1;
-  }
-  return 0;
-}
-/* Does method s answer a value it read from such a Range's end: an end,
-   last, max or minmax of an Integer Range typed Integer, not the Float a
-   literal in sight gives it? Its return is then untyped. */
-static int rbs_reads_range_end(Compiler *c, const Scope *s) {
-  const NodeTable *nt = c->nt;
-  if (!rbs_range_float_end(c)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    int r = nt_ref(nt, id, "receiver"), an;
-    nt_call_args(nt, id, &an);
-    if (!nm || r < 0 || an != 0 || comp_ntype(c, r) != TY_RANGE || comp_ntype(c, id) == TY_FLOAT) continue;
-    if ((sp_streq(nm, "end") || sp_streq(nm, "last") || sp_streq(nm, "max") || sp_streq(nm, "minmax")) &&
-        comp_scope_of(c, id) == s)
-      return 1;
-  }
-  return 0;
-}
 
 static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
   if (ty_is_object(t)) {
@@ -22838,7 +22797,7 @@ static void ty_to_rbs_into(Compiler *c, TyKind t, Buf *b) {
     case TY_BOOL:                  buf_puts(b, "bool"); break;
     case TY_NIL:                   buf_puts(b, "nil"); break;
     case TY_VOID:                  buf_puts(b, "void"); break;
-    case TY_RANGE:                 buf_puts(b, rbs_range_float_end(c) ? "Range[Integer | Float]" : "Range[Integer]"); break;
+    case TY_RANGE:                 buf_puts(b, an_rbs_range_may_end_float(c) ? "Range[Integer | Float]" : "Range[Integer]"); break;
     case TY_FLOAT_RANGE:           buf_puts(b, "Range[Float]"); break;
     case TY_STR_RANGE:             buf_puts(b, "Range[String]"); break;
     case TY_TIME_RANGE:            buf_puts(b, "Range[Time]"); break;
@@ -22911,7 +22870,7 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
   if (scope_is_initialize(s)) {
     buf_puts(b, "void");
   }
-  else if ((two && ty_is_unknown_or_void(s->ret)) || rbs_reads_range_end(c, s)) {
+  else if ((two && ty_is_unknown_or_void(s->ret)) || an_rbs_range_result_uncertain(c, s)) {
     buf_puts(b, "untyped");
   }
   else if (ty_is_unknown_or_void(s->ret)) {

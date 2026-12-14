@@ -161,8 +161,8 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
-  int qkind;                        /* 0 not known yet, 1 no Queue or Fiber among the ancestors, 2 a subclass of
-                                       Thread::Queue, 3 of Thread::SizedQueue, 4 of Fiber (fx_queue_kind) */
+  int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else
+                                       the kind of a subclass of one (fx_queue_kind) */
   int tmpname;                      /* anon, and set_temporary_name or a constant of an
                                        anonymous module gave it the name */
   int name_walk;                    /* the fx_name_nested walk that renamed it last */
@@ -1093,7 +1093,14 @@ static sp_RbVal fx_run_source_as(const FxSource *s, int main);
 
 /* fiber.c */
 static int fx_queue_kind(FxClass *k);
+static sp_RbVal fx_native_held(sp_RbVal v);
+static void fx_native_copy(sp_RbVal cp);
+static void fx_native_freeze(sp_RbVal v);
+static int fx_is_ostruct(sp_RbVal v);
 static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_native_own(const char *name);
+static int fx_native_hit(int kind, const char *name);
+static sp_RbVal fx_queue_inner(sp_RbVal self);
 static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
 

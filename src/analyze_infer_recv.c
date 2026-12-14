@@ -139,10 +139,13 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (argc == 0) {
         int at_end = !(sp_streq(name, "begin") || sp_streq(name, "first") || sp_streq(name, "min"));
         int rnode = nt_paren_single(nt, recv);
-        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3 */
+        /* ...a local holding only such a literal too: `q = 0.5..3; q.end` is 3,
+           when its end is an Integer literal the stored double holds exactly */
         if (at_end && nt_kind(nt, rnode) != NK_RangeNode) {
           int sl = local_sole_range_shape(c, rnode);
-          if (sl >= 0) rnode = sl;
+          int se = sl >= 0 ? nt_ref(nt, sl, "right") : -1;
+          long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
+          if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
         }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");

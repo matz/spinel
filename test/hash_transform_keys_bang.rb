@@ -26,3 +26,10 @@ p m
 # ... and through &. a nil receiver answers nil
 z = [nil, { 1 => 1, 2 => 2 }]
 z.each { |e| p(e&.transform_keys! { |x| break :stop if x == 2; x * 10 }, e) }
+# (only nil: false&. still calls the method)
+begin
+  f = [false, { 1 => 1 }].first
+  f&.transform_keys! { |x| break :stop if x == 2; x * 10 }
+rescue NoMethodError => e
+  p e.class
+end

@@ -7333,8 +7333,13 @@ static int transform_bang_break_walk(Compiler *c, int id, int recv, int late) {
   /* (recv&.transform_values! { } answers nil for a nil receiver) */
   if (nt_safe_nav(nt, id)) {
     int sn = nt_new_node(nt, "IfNode");
-    nt_node_set_ref(nt, sn, "predicate", te_lvread(nt, w.h));
-    nt_node_set_ref(nt, sn, "statements", top[1]);
+    int isnil = te_call(nt, te_lvread(nt, w.h), "nil?", -1, -1);
+    nt_mark_builtin_call(nt, isnil);
+    nt_node_set_ref(nt, sn, "predicate", isnil);
+    nt_node_set_ref(nt, sn, "statements", te_stmts1(nt, nt_new_node(nt, "NilNode")));
+    int se = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, se, "statements", top[1]);
+    nt_node_set_ref(nt, sn, "subsequent", se);
     top[1] = te_stmts1(nt, sn);
   }
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");

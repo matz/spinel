@@ -149,6 +149,20 @@ class Takes2; def self.own2 = 2; end
 Takes2.singleton_class.prepend(Given2)
 p Takes2.singleton_class.instance_method(:given2).owner, Takes2.singleton_class.public_instance_method(:given2).name
 p Takes2.singleton_class.instance_method(:own2).name
+# the owner of a class method is the singleton class, and it binds to the
+# class alone
+own2 = Takes2.singleton_class.instance_method(:own2)
+p own2.owner, Takes2.method(:own2).owner, own2.bind(Takes2).call
+p((own2.bind(Takes2.new) rescue $!.class))
+class TakesSub2 < Takes2; end
+p own2.bind(TakesSub2).call, Takes2.method(:given2).owner
+
+# a class method that private_class_method copies from an extended module
+module VisTail; def f = [:vis_tail]; end
+module VisExt; include VisTail; def f = [:vis_ext, *super]; end
+class VisTakes; extend VisExt; private_class_method :f; end
+p VisTakes.send(:f)
+show { VisTakes.f }
 
 # after the singleton classes, the methods that the program gives to Class
 # and Module

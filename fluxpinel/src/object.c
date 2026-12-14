@@ -2597,7 +2597,14 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
   if (m) { m->vis = vis; return; }
   m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
-  if (m) { fx_define_method(k, fx_method_copy(m, vis), singleton); return; }
+  if (m) {
+    /* the copy is at the entry of the method it copies, as an alias is: a
+       method of a module that k extends is not a class method */
+    FxMethod *c = fx_method_copy(m, vis);
+    fx_define_method(k, c, singleton);
+    c->single = m->single;
+    return;
+  }
   const char *n = sp_sym_to_s(name);
   if (!singleton && fx_no_builtin_method(k, n))
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class",

@@ -173,10 +173,10 @@ context's certificate and key to a server that asks for one. A server asks
 only once the program sets `verify_mode` (or calls `set_params`), and checks
 what it gets against its `cert_store`, which is empty unless one is given
 (CRuby's `set_params` gives it the system's); `verify_mode` reads
-`VERIFY_PEER` before it is set, where CRuby's reads nil. `set_params` reads
-`verify_mode`, `verify_hostname`, `min_version` and `max_version` from its
-params and no other key, and answers the context, where CRuby's answers the
-params.
+`VERIFY_PEER` before it is set, and a client's connect verifies then, where
+CRuby's reads `VERIFY_NONE` (nil before openssl 4.0) and does not verify.
+`set_params` reads `verify_mode`, `verify_hostname`, `min_version` and
+`max_version` from its params and no other key.
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")`,
 `update` / `<<`, `digest` / `hexdigest` / `base64digest` and their `!` forms,

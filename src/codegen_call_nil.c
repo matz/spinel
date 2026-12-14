@@ -664,6 +664,9 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     render_operand(c, node[i], want_hstr, ko, &ob, &op);
     if (op.p) buf_puts(b, op.p);
     buf_puts(b, lead);
+    /* Reusing the prelude's slot keeps its root. A fresh declaration
+       below records whether it establishes a root of its own. */
+    int rooted = 1;
     if (ty[i] == TY_NIL) {
       /* nil has no C slot: the operand runs for its effect, and reads as
          nil's C value */
@@ -699,14 +702,16 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       else
       buf_printf(b, " _t%d = %s;", t, ob.p ? ob.p : ko ? oint_nil(ty[i]) : default_value_from_compiler(c, ty[i]));
       int la = node[i] == r ? recv_alloc : later_alloc;
-      if (la && ty[i] == TY_POLY) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", t);
-      else if (la && comp_ty_value_obj(c, ty[i])) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, ty[i], t, b); }
-      else if (la && needs_root(ty[i])) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
+      rooted = la && emit_operand_root(c, ty[i], hstr, t, b);
       buf_puts(b, *lead ? "\n" : " ");
     }
     free(ob.p); free(op.p);
     if (hstr) ran_first_bind_read(node[i], t);
-    else if (ko) view_bind_temp_o(node[i], t); else view_bind_temp(node[i], t);
+    else if (ko) view_bind_temp_o(node[i], t);
+    else {
+      int slot = view_bind_temp(node[i], t);
+      if (rooted) view_hold(slot);
+    }
     int tok = view_push_head_held(c, node[i]);
     if (*held < 0) *held = tok;
     if (node[i] == r) snprintf(rtext, sizeof rtext, "_t%d", t);

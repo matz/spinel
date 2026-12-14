@@ -9880,7 +9880,7 @@ int kwh_out_of_order(Compiler *c, Scope *m, int kwh) {
    A handle that is itself the value is t == th. */
 /* ...with `to`: the temp holds the value's oint (view_bind_o) */
 void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
-void ran_first_bind_o(int v, int t, int th, int to) {
+int ran_first_bind_o(int v, int t, int th, int to) {
   /* every argument, however many: past the table's first MAX_ARG_OVERRIDE
      entries the rest never ran where a static check refuses the call, or ran
      at their slots, after the ones that follow them */
@@ -9889,7 +9889,7 @@ void ran_first_bind_o(int v, int t, int th, int to) {
     SP_VEC_ENSURE(g_ran_hnd, g_cap_ran_hnd, g_n_ran_hnd + 1, 16);
     g_ran_hnd[g_n_ran_hnd++] = (RanHandle){ g_n_argov, v, t, th, 0 };
   }
-  if (to) view_bind_temp_o(v, t); else view_bind_temp(v, t);
+  return to ? view_bind_temp_o(v, t) : view_bind_temp(v, t);
 }
 /* String node v whose handle ran into _t<th>: its reads
    are that handle's String (sp_strbuf_read), as a variable's that holds
@@ -10038,22 +10038,21 @@ static void emit_arg_temp(Compiler *c, int v) {
   else emit_expr(c, v, &hb);
   emit_indent(g_pre, g_indent);
   int one_face = want_one_face && hb.p;
-  if (one_face) buf_printf(g_pre, "sp_String *_t%d = %s;", t, hb.p);
-  else {
-  if (at == TY_POLY) buf_puts(g_pre, "sp_RbVal");
-  else if (to) buf_puts(g_pre, oint_ctype(at));
-  else emit_ctype(c, at, g_pre);
-  buf_printf(g_pre, " _t%d = %s;", t, hb.p ? hb.p : to ? oint_nil(at) : default_value_from_compiler(c, at));
+  if (one_face) {
+    buf_printf(g_pre, "sp_String *_t%d = %s;", t, hb.p);
+    emit_operand_root(c, at, 1, t, g_pre);
+    ran_first_bind_read(v, t);
   }
-  if (at == TY_POLY) buf_printf(g_pre, " SP_GC_ROOT_RBVAL(_t%d);", t);
-  else if (comp_ty_value_obj(c, at)) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, at, t, g_pre); }
-  else if (needs_root(at)) buf_printf(g_pre, " SP_GC_ROOT(_t%d);", t);
-  /* a String Range is two Strings by value, each rooted as a local's are */
-  else if (at == TY_STR_RANGE) { buf_puts(g_pre, " "); emit_gc_root_tmp_refs(c, at, t, g_pre); }
+  else {
+    if (to) buf_puts(g_pre, oint_ctype(at));
+    else emit_ctype(c, at, g_pre);
+    buf_printf(g_pre, " _t%d = %s;", t, hb.p ? hb.p : to ? oint_nil(at) : default_value_from_compiler(c, at));
+    int rooted = emit_operand_root(c, at, 0, t, g_pre);
+    int slot = ran_first_bind_o(v, t, th, to);
+    if (rooted) view_hold(slot);
+  }
   buf_puts(g_pre, "\n");
   free(hb.p);
-  if (one_face) ran_first_bind_read(v, t);
-  else ran_first_bind_o(v, t, th, to);
 }
 
 /* See codegen_internal.h. */
@@ -10090,11 +10089,11 @@ static int ran_first_temp(int node, int from, const char *text, char *is_o) {
 /* See codegen_internal.h. */
 int head_held_temp(Compiler *c, int node) {
   if (node < 0 || !view_head_held(c, node)) return -1;
-  /* the head roots a boxed temp and a heap pointer (needs_root), not the
-     Strings a by-value kind carries: such a temp holds nothing for an arm */
+  /* A head can omit a root when no later operand allocates. Only reuse
+     an aggregate with embedded references if its binding owns them. */
   Repr tr = repr_of(c, node);
   TyKind t = tr.as_ty;
-  if (tr.kind != RK_BOXED && !needs_root(t) && ty_gc_holds_refs(c, t)) return -1;
+  if (tr.kind != RK_BOXED && !needs_root(t) && ty_gc_holds_refs(c, t) && !view_held(node)) return -1;
   for (int i = g_n_argov - 1; i >= 0; i--) {
     if (g_argov_node[i] != node) continue;
     int h, n = 0;
@@ -10191,11 +10190,10 @@ int hold_operand(Compiler *c, int node, TyKind ty, int boxed, int t, int root, c
   if (pre.p) { buf_puts(b, pre.p); free(pre.p); }
   /* boxed from the head's temp, which roots what the box wraps */
   int wrap = !root || (boxed && head_held_box(c, node));
-  if (boxed || ty == TY_POLY) buf_puts(b, "sp_RbVal"); else emit_ctype(c, ty, b);
+  TyKind storage = boxed ? TY_POLY : ty;
+  emit_ctype(c, storage, b);
   buf_printf(b, " _t%d = %s;", t, vb.p ? vb.p : boxed ? "sp_box_nil()" : default_value_from_compiler(c, ty));
-  if (!wrap && (boxed || ty == TY_POLY)) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", t);
-  else if (!wrap && comp_ty_value_obj(c, ty)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, ty, t, b); }
-  else if (!wrap && needs_root(ty)) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
+  if (!wrap) emit_operand_root(c, storage, 0, t, b);
   buf_puts(b, sep);
   free(vb.p);
   return t;

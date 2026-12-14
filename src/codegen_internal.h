@@ -1701,7 +1701,8 @@ void ran_first_unbind(int n);
 /* Bind node v to its value temp _t<t>, with th its handle's temp or -1
    (codegen_fold.c) */
 void ran_first_bind(int v, int t, int th);
-void ran_first_bind_o(int v, int t, int th, int to);
+/* Return the binding slot so the binder can record its root. */
+int ran_first_bind_o(int v, int t, int th, int to);
 void ran_first_bind_read(int v, int th);
 int ran_first_read_handle(int node);
 /* The temp the nil arm's head (emit_nil_target_head) ran operand `node`
@@ -3865,6 +3866,7 @@ void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
    longer number? (codegen_call.c) */
 int text_uses_tmp(const char *txt, int n);
 int ty_gc_holds_refs(Compiler *c, TyKind t);
+int emit_operand_root(Compiler *c, TyKind type, int handle, int tmp, Buf *b);
 void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
 void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */

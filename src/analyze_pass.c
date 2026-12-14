@@ -28339,6 +28339,14 @@ int infer_block_params(Compiler *c) {
     const char *p0 = block_param_name(c, block, 0);
     if (!p0 && !block_param_is_multi(c, block, 0)) continue;
 
+    if (rt == TY_POLY_ARRAY && p0 && !c->range_unheld && strbuf_elem_first_iterator(name)) {
+      LocalVar *lv = scope_local(comp_scope_of(c, block), p0);
+      if (lv && !lv->range_held && array_may_yield_range(c, recv)) {
+        lv->range_held = 1;
+        changed = 1;
+      }
+    }
+
     /* then / yield_self: block param receives the receiver value */
     if ((is_then_alias(name)) && p0) {
       /* (a program's method the plan binds yields it: its yield types it) */

@@ -1504,6 +1504,20 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
   }
 }
 
+static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
+    .max_depth = 16,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 1,
+    .cycle_val = 0,
+    .on_node = visit,
+    .on_vp_special = range_vp_special
+  };
+  return vo_walk_run(c, &cfg, node, c);
+}
+
 /* Can node's value be a Range, by its form: a Range-typed value, a read of
    a slot one was written into, an arm of a conditional, or a call of a
    method whose value can be one (Scope.ret_range)? Read through VoWalk
@@ -1528,17 +1542,7 @@ int value_may_be_range(Compiler *c, int node) {
   default:
     break;
   }
-  VoConfig cfg = {
-    .flags = VO_FOLLOW_VP | VO_VP_AND_LEFT,
-    .max_depth = 16,
-    .is_pred = 1,
-    .absorb = 1,
-    .capped_val = 1,
-    .cycle_val = 0,
-    .on_node = range_value_node,
-    .on_vp_special = range_vp_special
-  };
-  return vo_walk_run(c, &cfg, node, c);
+  return walk_range_source(c, node, range_value_node);
 }
 
 int index_may_be_range(Compiler *c, int node) {
@@ -1666,6 +1670,15 @@ int value_may_be_non_int(Compiler *c, int node) {
     .on_vp_special = range_vp_special
   };
   return vo_walk_run(c, &cfg, node, c);
+}
+
+static VoAction range_element_node(VoWalk *w, int node, int depth, void *ud) {
+  if (depth == 0) return array_src_holds_range(w, ud, node, depth) ? VO_STOP_1 : VO_STOP_0;
+  return range_value_node(w, node, depth, ud);
+}
+
+int array_may_yield_range(Compiler *c, int recv) {
+  return walk_range_source(c, recv, range_element_node);
 }
 
 /* Runtime typedefs `sp_<X>` a user class name could redefine. A user class whose

@@ -5221,7 +5221,8 @@ static int lr_body_def_word(Compiler *c, const int *par, int n, int d) {
    (lr_body_def_word), else for a def with no receiver the last bare word
    before it in its statement list (`private` then `def m`) unless a
    method's body holds the list (blocks and lambdas between count as the
-   frame around them: in a method a bare word only warns), else private for
+   frame around them: in a method a bare word only warns; a class_eval
+   block is a frame of its own), else private for
    an instance method CRuby makes private (initialize and its kin), else
    public. */
 static int lr_body_def_vis(Compiler *c, const int *par, int n, int d, int sg) {
@@ -5231,7 +5232,11 @@ static int lr_body_def_vis(Compiler *c, const int *par, int n, int d, int sg) {
   int a = d < n ? par[d] : -1, w = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
   if (lr_kin_name(nt_str(nt, d, "name"), sg)) return BVIS_PRIVATE;
   int s = w >= 0 ? w : d, l = s < n ? par[s] : -1, f = l, m = 0, sec = BVIS_PUBLIC;
-  while (f >= 0 && f < n && !nt_is_scope_owner_kind(nt_kind(nt, f))) f = par[f];
+  /* (a class_eval block is the class's body, wherever its call stands: in
+     a method's body too, its bare words set the defs after them) */
+  while (f >= 0 && f < n && !nt_is_scope_owner_kind(nt_kind(nt, f)) &&
+         !(nt_kind(nt, f) == NK_BlockNode && par[f] >= 0 && par[f] < n && class_eval_block(nt, par[f]) == f))
+    f = par[f];
   const int *st = l >= 0 && nt_kind(nt, l) == NK_StatementsNode && (f < 0 || f >= n || nt_kind(nt, f) != NK_DefNode)
                       ? nt_arr(nt, l, "body", &m) : NULL;
   for (int i = 0; nt_ref(nt, d, "receiver") < 0 && i < m && st[i] != s; i++) {

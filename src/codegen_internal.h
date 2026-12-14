@@ -1671,7 +1671,7 @@ void emit_boxed(Compiler *c, int node, Buf *b);
 void emit_int_chr_enc(Compiler *c, int id, Buf *b, int enc, const char *r);
 void emit_chown_id(Compiler *c, int node, Buf *b);
 int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b);   /* `*x` into the PolyArray _t<t> */
-void emit_recv_rooted(Compiler *c, int recv, int t, const char *rootm, Buf *b);
+void emit_recv_rooted(Compiler *c, int recv, int t, TyKind type, Buf *b);
 int  push_recv_in_slot(Compiler *c, int recv, int argc, const int *argv, TyKind art);
 void emit_rat_coerce(Compiler *c, int node, Buf *b);
 void emit_rat_arith_operand(Compiler *c, int node, Buf *b);   /* codegen_call.c: a Rational arithmetic operand, nil the TypeError of coerce */
@@ -1865,8 +1865,9 @@ int emit_boxed_text_form(Compiler *c, TyKind t);
 /* emit_boxed_text, but a whole Integer or Float array element read boxes
    through its oint (_oget), so a nil element boxes as nil */
 void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
-int hold_recv_open(Compiler *c, int recv, int boxed, const char *ctype, const char *rootm,
-                   Buf *b, Buf *rb);
+/* The selected receiver type determines both storage and rooting.
+   TY_POLY requests a boxed receiver. Close with "; })" when this opens. */
+int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
 void emit_yielder_yield(Compiler *c, int id, const char *cn, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);

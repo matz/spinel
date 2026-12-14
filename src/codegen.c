@@ -3631,7 +3631,7 @@ static int pattern_holds_regex(Compiler *c, int id) {
 static int node_performs_match(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   static const char *const mnames[] = {
-    "=~", "!~", "match", "match?", "scan", "gsub", "gsub!", "sub", "sub!",
+    "=~", "!~", "match", "scan", "gsub", "gsub!", "sub", "sub!",
     "split", "slice", "index", "rindex", "partition", "rpartition",
     "start_with?", "end_with?", "grep", "grep_v", "[]", "===", NULL };
   /* `when /re/` matches its subject with the pattern's === (a method_missing
@@ -3685,7 +3685,7 @@ static int scope_performs_match(Compiler *c, int si) {
 
 /* Whether code under `id` writes the registers itself, a nested block's
    included (a method it calls keeps its own) */
-static int subtree_performs_match(Compiler *c, int id) {
+int subtree_performs_match(Compiler *c, int id) {
   if (id < 0) return 0;
   if (nt_is_scope_owner_kind(nt_kind(c->nt, id))) return 0;
   if (node_performs_match(c, id)) return 1;
@@ -11404,6 +11404,27 @@ static int g_spliced_n, g_spliced_known;
 /* (blk: the block the splice's yields run, -1 for none, -2 for one only
    the run time knows, a proc) */
 void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
+  emit_inlined_locals_x(c, m, tag, b, din, blk, 0);
+}
+/* (defer_frame: the call's arguments write the registers themselves, which
+   the frame snapshot must follow: emit_inline_match_frame runs after they
+   are evaluated) */
+int g_bind_frame_blk = -3;
+void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk) {
+  int si = (int)(m - c->scopes);
+  /* A method that matches, spliced in, saves the caller's registers as its
+     function would (emit_scope_decls_ends): a call in its block to another
+     that matches, itself spliced, left that call's $1 in this body. Only
+     where the block writes none itself: a block's match is the caller's,
+     and the frame would put it back at the end of the method. */
+  if (si >= 0 && si < c->nscopes && blk != -2 && g_reads_match_regs && m->name && m->def_node >= 0 &&
+      scope_performs_match(c, si) &&
+      (blk < 0 || (nt_kind(c->nt, blk) == NK_BlockNode && !subtree_performs_match(c, nt_ref(c->nt, blk, "body"))))) {
+    emit_indent(b, din);
+    buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf_y%d);\n", tag, tag);
+  }
+}
+void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame) {
   int si = (int)(m - c->scopes);
   if (si >= 0 && si < c->nscopes) {
     if (si >= g_spliced_n) {
@@ -11413,16 +11434,7 @@ void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int bl
       g_spliced_n = n;
     }
     g_spliced[si] = 1;
-    /* A method that matches, spliced in, saves the caller's registers as its
-       function would (emit_scope_decls_ends): a call in its block to another
-       that matches, itself spliced, left that call's $1 in this body. Only
-       where the block writes none itself: a block's match is the caller's,
-       and the frame would put it back at the end of the method. */
-    if (blk != -2 && g_reads_match_regs && m->name && m->def_node >= 0 && scope_performs_match(c, si) &&
-        (blk < 0 || (nt_kind(c->nt, blk) == NK_BlockNode && !subtree_performs_match(c, nt_ref(c->nt, blk, "body"))))) {
-      emit_indent(b, din);
-      buf_printf(b, "sp_re_frame _sp_rf_y%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf_y%d);\n", tag, tag);
-    }
+    if (!defer_frame) emit_inline_match_frame(c, m, tag, b, din, blk);
   }
   for (int i = 0; i < m->nlocals; i++) {
     LocalVar *lv = &m->locals[i];
@@ -18837,13 +18849,15 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   else { emit_indent(b, indent); buf_puts(b, "{\n"); }
   int din = indent + 1;
 
-  emit_inlined_locals(c, m, tag, b, din, -2);
-
   NodeKind k = nt_kind(c->nt, id);
   int is_forwarding = k == NK_ForwardingSuperNode;
   int args = nt_ref(c->nt, id, "arguments");
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
+  /* arguments that match write the caller's registers, which the frame follows */
+  int args_match = 0;
+  for (int i = 0; i < argc && !args_match; i++) args_match = !is_forwarding && subtree_performs_match(c, argv[i]);
+  emit_inlined_locals_x(c, m, tag, b, din, fwd_yield_proc ? -2 : block, args_match);
   /* Explicit arguments bind as an inlined call's do: binding them slot by
      slot put `super(*r)`'s whole Array into the first parameter, and a rest,
      post or keyword parameter took a positional. */
@@ -18867,6 +18881,7 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     if (nt_argv_kwh(c->nt, argv, argc) >= 0) pargc = argc - 1;
     ArgLayout L;
     arg_layout(c, m, argv, pargc, pargc < argc ? argv[pargc] : -1, 1, &L);
+    if (args_match) g_bind_frame_blk = fwd_yield_proc ? -2 : block;
     emit_inline_bind_params(c, m, args, argv, argc, &L, tag, saved_nren, din, b);
     arg_layout_free(&L);
   }

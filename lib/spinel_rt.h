@@ -16429,6 +16429,14 @@ static SP_UNUSED void sp_sig_default_handler(int no) {
   sp_sig_unblock(no, 0);
   sp_sig_default_raise(no);
 }
+/* A program that starts threads: the same two raises, taken as a trap is
+   and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
+void sp_sig_threads_default(void (*raiser)(int));
+static SP_UNUSED void sp_sig_install_thread_defaults(void) {
+#ifndef SP_NO_SIGNALS
+  sp_sig_threads_default(sp_sig_default_raise);
+#endif
+}
 extern void (*sp_sig_default_handler_fn)(int);
 static SP_UNUSED void sp_sig_install_defaults(void) {
 #ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and

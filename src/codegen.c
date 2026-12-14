@@ -30529,10 +30529,10 @@ char *codegen_program(const NodeTable *nt) {
   emit_load_path_seed(c, body);
   /* Adopt the main thread and chain the scheduler's GC root hook. Placed after
      sp_tu_init so it chains whatever globals hook that installed. */
-  if (g_uses_threads || g_uses_thread_current) buf_puts(body, "    sp_sched_init();\n");
   /* SIGINT and SIGTERM raise Interrupt / SignalException in the main thread, as CRuby's do
-     (#7202); a program with threads keeps the system default, since the signal may arrive on
-     any OS thread of the scheduler */
+     (#7202); in a program with threads the signal may arrive on any OS thread of the
+     scheduler, and is taken as a trap is */
+  if (g_uses_threads || g_uses_thread_current) buf_puts(body, "    sp_sched_init();\n    sp_sig_install_thread_defaults();\n");
   else buf_puts(body, "    sp_sig_install_defaults();\n");
   /* gsub / sub / scan record their last match only for a program that reads
      it (g_reads_match_regs) */

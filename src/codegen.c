@@ -22786,21 +22786,44 @@ static int rbs_line_has_overload(const char *line, const char *ty) {
         (!q[n] || strncmp(q + n, " | ", 3) == 0)) return 1;
   return 0;
 }
-/* One `def` line for scope s and every other version of the same method (a
-   def the program runs again: the same class, side and name), joined as
-   RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
-   `def` per version declared the method twice, which --rbs refuses. done
-   marks the versions written. A top-level def is Object's (obj_ci), as a
-   reopened Object's or Kernel's def is. */
-static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done, int obj_ci) {
-  buf_printf(b, "  %s: ", defprefix);
+/* Is t a version of s's method: the same class, side and name? A top-level
+   def is Object's (obj_ci), as a reopened Object's or Kernel's def is. */
+static int rbs_same_method(const Scope *s, const Scope *t, int obj_ci) {
+  return (t->class_id < 0 ? obj_ci : t->class_id) == (s->class_id < 0 ? obj_ci : s->class_id) &&
+         !!t->is_cmethod == !!s->is_cmethod && t->name && s->name && sp_streq(t->name, s->name) &&
+         t->shadow != SHADOW_PREP;
+}
+/* A version entry (call_plan.c) is the method the compiler writes at the def
+   over a method's versions, to call the one the run-time cells name: it
+   takes what any version takes (`(*untyped, **untyped)` over a
+   define_method's) and answers the join of their returns, so its type is no
+   version's, and the method's line is its versions'. The first version of
+   entry s's method, -1 for none (s no entry, or one over no version in its
+   class: a prepend's guard (ENTRY_TABLE) and hidden copies are none). */
+static int rbs_entry_version(Compiler *c, const Scope *s, int obj_ci) {
+  if (s->entry != ENTRY_DISPATCH && s->entry != ENTRY_NAMED) return -1;
+  for (int sj = 1; sj < c->nscopes; sj++) {
+    const Scope *t = &c->scopes[sj];
+    if (t->entry == ENTRY_NONE && rbs_same_method(s, t, obj_ci)) return sj;
+  }
+  return -1;
+}
+/* Mark done every version entry rbs_entry_version leaves to its versions. */
+static void rbs_mark_entries(Compiler *c, char *done, int obj_ci) {
+  for (int si = 1; si < c->nscopes; si++)
+    if (rbs_entry_version(c, &c->scopes[si], obj_ci) >= 0) done[si] = 1;
+}
+/* Scope s's type and every other version's of the same method (a def the
+   program runs again: rbs_same_method), joined as RBS overloads,
+   `(Integer) -> Integer | (Symbol, Symbol) -> String`: a `def` per version
+   declared the method twice, which --rbs refuses. done marks the versions
+   written. Answers whether a slot widened. */
+static int rbs_method_overloads_into(Compiler *c, Buf *b, Scope *s, char *done, int obj_ci) {
   size_t from = b->len;
   int degraded = rbs_method_type_into(c, b, s);
-  int own = s->class_id < 0 ? obj_ci : s->class_id;
   for (int sj = 1; done && sj < c->nscopes; sj++) {
     Scope *t = &c->scopes[sj];
-    if (done[sj] || (t->class_id < 0 ? obj_ci : t->class_id) != own || !!t->is_cmethod != !!s->is_cmethod ||
-        !t->name || !sp_streq(t->name, s->name) || t->shadow == SHADOW_PREP) continue;
+    if (done[sj] || !rbs_same_method(s, t, obj_ci)) continue;
     Buf one; memset(&one, 0, sizeof one);
     int d = rbs_method_type_into(c, &one, t);
     done[sj] = 1;
@@ -22809,7 +22832,12 @@ static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s
     if (one.p && !rbs_line_has_overload(b->p + from, one.p)) { buf_puts(b, " | "); buf_puts(b, one.p); degraded |= d; }
     free(one.p);
   }
-  if (degraded) buf_puts(b, " # spinel: widened to untyped (slow path)");
+  return degraded;
+}
+/* One `def` line for scope s and the other versions of its method. */
+static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done, int obj_ci) {
+  buf_printf(b, "  %s: ", defprefix);
+  if (rbs_method_overloads_into(c, b, s, done, obj_ci)) buf_puts(b, " # spinel: widened to untyped (slow path)");
   buf_puts(b, "\n");
 }
 
@@ -22842,6 +22870,14 @@ static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
   }
 }
 
+/* The program's Object class, which a top-level def is a method of; -1
+   for none. */
+static int rbs_object_ci(Compiler *c) {
+  for (int ci = 0; ci < c->nclasses; ci++)
+    if (c->classes[ci].name && sp_streq(c->classes[ci].name, "Object") && singleton_visible_ci(c, ci) == ci) return ci;
+  return -1;
+}
+
 /* Build the inferred-signature dump as RBS, mirroring the legacy backend:
    top-level methods wrapped in `class Object`, then a `class` block per user
    class with its ivars and instance/singleton methods. A program that
@@ -22850,9 +22886,8 @@ static void rbs_top_methods(Compiler *c, Buf *b, char *done, int obj_ci) {
 static char *build_rbs_text(Compiler *c) {
   Buf b; memset(&b, 0, sizeof b);
   char *done = sp_xcalloc((size_t)c->nscopes + 1, 1);
-  int obj_ci = -1;
-  for (int ci = 0; ci < c->nclasses && obj_ci < 0; ci++)
-    if (c->classes[ci].name && sp_streq(c->classes[ci].name, "Object") && singleton_visible_ci(c, ci) == ci) obj_ci = ci;
+  int obj_ci = rbs_object_ci(c);
+  rbs_mark_entries(c, done, obj_ci);
   if (obj_ci < 0) {
     int has_top = 0;
     for (int si = 1; si < c->nscopes; si++) {
@@ -23579,6 +23614,7 @@ static char *build_types_json(Compiler *c) {
   buf_puts(&b, "{\n  \"types\": [\n");
   int tn = 0;
   char *shared = types_json_shared_places(c);
+  int obj_ci = rbs_object_ci(c);
   for (int id = 0; id < nt->count && id < c->node_cap; id++) {
     TyKind t; const LocalVar *param_slot;
     if (!types_json_kept(c, id, &t, &param_slot)) continue;
@@ -23637,7 +23673,17 @@ static char *build_types_json(Compiler *c) {
           Scope *s = &c->scopes[si];
           if (s->def_node != id) continue;
           Buf sig; memset(&sig, 0, sizeof sig);
-          int degraded = rbs_method_type_into(c, &sig, s);
+          /* a version entry's def says what --emit-rbs writes for the
+             method: its versions' overloads (rbs_entry_version) */
+          int v = rbs_entry_version(c, s, obj_ci), degraded;
+          if (v >= 0) {
+            char *done = sp_xcalloc((size_t)c->nscopes + 1, 1);
+            rbs_mark_entries(c, done, obj_ci);
+            done[v] = 1;
+            degraded = rbs_method_overloads_into(c, &sig, &c->scopes[v], done, obj_ci);
+            free(done);
+          }
+          else degraded = rbs_method_type_into(c, &sig, s);
           buf_puts(&b, ",\"owner\":\"");
           json_escape_into(&b, s->class_id >= 0 ? class_ruby_name(c, s->class_id) : "Object");
           buf_puts(&b, "\"");

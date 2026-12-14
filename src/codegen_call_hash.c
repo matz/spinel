@@ -554,7 +554,11 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
 /* Hash#to_s: the inspect text, or "" for a receiver that may be nil */
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b) {
   char fn[64]; snprintf(fn, sizeof fn, "sp_%sHash_inspect", ty_hash_cname(x->rt));
+  /* (a call asked for as a String handle, as the argument of a method that takes one: the text goes in as its bytes) */
+  int hdl = x->id >= 0 && native_handle_wanted(c, x->id);
+  if (hdl) buf_puts(b, "sp_strface_h_bytes(");
   emit_null_guarded_call(c, x->recv, x->rt, fn, "sp_str_empty", b);
+  if (hdl) buf_puts(b, ")");
   return 1;
 }
 

@@ -1967,7 +1967,10 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     { *out = 1; return 1; }
   }
   if (sp_streq(name, "to_s") && argc == 0) {
+    int hdl = native_handle_wanted(c, id);
+    if (hdl) buf_puts(b, "sp_strface_h_bytes(");
     emit_null_guarded_call(c, recv, rt, "sp_PolyArray_inspect", "sp_str_empty", b);
+    if (hdl) buf_puts(b, ")");
     { *out = 1; return 1; }
   }
   if (sp_streq(name, "product") && argc == 1 && a0 == TY_POLY_ARRAY) {
@@ -3530,8 +3533,11 @@ else {
   { int r; if (emit_kind_array_iter_call(c, id, b, nt, name, recv, argc, argv, rt, k, block, &r)) { *out = r; return 1; } }
   if (sp_streq(name, "to_s") && argc == 0) {
     char fn[64]; snprintf(fn, sizeof fn, "sp_%sArray_inspect", k);
-    /* the array's nil (NULL) answers nil.to_s, the empty string */
+    /* the array's nil (NULL) answers nil.to_s, the empty string; asked for as a String handle, the text goes in as its bytes */
+    int hdl = native_handle_wanted(c, id);
+    if (hdl) buf_puts(b, "sp_strface_h_bytes(");
     emit_null_guarded_call(c, recv, rt, fn, "sp_str_empty", b);
+    if (hdl) buf_puts(b, ")");
     { *out = 1; return 1; }
   }
   if (is_minmax_query(name) && argc == 0 && emit_literal_minmax(c, id, name, recv, rt, b))

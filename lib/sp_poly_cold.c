@@ -1364,6 +1364,52 @@ const char *sp_poly_inspect(sp_RbVal v)
   }
 }
 
+/* Single-allocation backing buffers for poly-valued Hash tables.
+   cap is always a power of two >= 4 (SP_HASH_INIT_CAP / sp_hash_cap_for), so
+   every sub-array offset is naturally aligned and h->keys is the base pointer
+   freed by a single sp_pl_free. */
+_Static_assert((4 * sizeof(const char *)) % _Alignof(sp_RbVal) == 0,
+               "sp_StrPolyHash vals offset must satisfy sp_RbVal alignment");
+_Static_assert((4 * sizeof(sp_sym)) % _Alignof(sp_RbVal) == 0,
+               "sp_SymPolyHash vals offset must satisfy sp_RbVal alignment");
+_Static_assert((4 * sizeof(sp_RbVal)) % _Alignof(sp_int) == 0,
+               "sp_PolyPolyHash hs offset must satisfy sp_int alignment");
+
+static inline void sp_StrPolyHash_alloc_buf(sp_StrPolyHash *h, sp_int cap, int zero_keys) {
+  if (cap <= 0 || (uintmax_t)cap > SIZE_MAX / SP_STRPOLYHASH_SLOT) sp_oom_die();
+  char *buf = (char *)sp_pl_alloc((size_t)cap * SP_STRPOLYHASH_SLOT);
+  size_t kb = (size_t)cap * sizeof(const char *);
+  size_t vb = (size_t)cap * sizeof(sp_RbVal);
+  h->keys = (const char **)buf;
+  h->vals = (sp_RbVal *)(buf + kb);
+  h->order = (const char **)(buf + kb + vb);
+  if (zero_keys) memset(h->keys, 0, kb);
+}
+
+static inline void sp_SymPolyHash_alloc_buf(sp_SymPolyHash *h, sp_int cap, int init_keys) {
+  if (cap <= 0 || (uintmax_t)cap > SIZE_MAX / SP_SYMPOLYHASH_SLOT) sp_oom_die();
+  char *buf = (char *)sp_pl_alloc((size_t)cap * SP_SYMPOLYHASH_SLOT);
+  size_t kb = (size_t)cap * sizeof(sp_sym);
+  size_t vb = (size_t)cap * sizeof(sp_RbVal);
+  h->keys = (sp_sym *)buf;
+  h->vals = (sp_RbVal *)(buf + kb);
+  h->order = (sp_sym *)(buf + kb + vb);
+  if (init_keys) memset(h->keys, -1, kb);
+}
+
+static inline void sp_PolyPolyHash_alloc_buf(sp_PolyPolyHash *h, sp_int cap, int zero_occ) {
+  if (cap <= 0 || (uintmax_t)cap > SIZE_MAX / SP_POLYPOLYHASH_SLOT) sp_oom_die();
+  char *buf = (char *)sp_pl_alloc((size_t)cap * SP_POLYPOLYHASH_SLOT);
+  size_t kvb = (size_t)cap * sizeof(sp_RbVal);
+  size_t ib = (size_t)cap * sizeof(sp_int);
+  h->keys = (sp_RbVal *)buf;
+  h->vals = (sp_RbVal *)(buf + kvb);
+  h->hs = (sp_int *)(buf + 2 * kvb);
+  h->order = (sp_int *)(buf + 2 * kvb + ib);
+  h->occ = (sp_bool *)(buf + 2 * kvb + 2 * ib);
+  if (zero_occ) memset(h->occ, 0, (size_t)cap * sizeof(sp_bool));
+}
+
 sp_StrPolyHash *sp_StrPolyHash_dup(sp_StrPolyHash *h)
 {
   if (!h) return NULL;
@@ -1378,14 +1424,11 @@ sp_StrPolyHash *sp_StrPolyHash_dup(sp_StrPolyHash *h)
   if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
     sp_StrPolyHash *r = (sp_StrPolyHash *)sp_gc_alloc(sizeof(sp_StrPolyHash), sp_StrPolyHash_fin, sp_StrPolyHash_scan);
     sp_int cap = h->cap;
+    sp_StrPolyHash_alloc_buf(r, cap, 0);
     r->cap = cap;
     r->mask = h->mask;
     r->len = h->len;
-    r->keys = (const char **)sp_pl_alloc((size_t)cap * sizeof(const char *));
-    r->vals = (sp_RbVal *)sp_pl_alloc((size_t)cap * sizeof(sp_RbVal));
-    r->order = (const char **)sp_pl_alloc((size_t)cap * sizeof(const char *));
-    memcpy(r->keys, h->keys, (size_t)cap * sizeof(const char *));
-    memcpy(r->vals, h->vals, (size_t)cap * sizeof(sp_RbVal));
+    memcpy(r->keys, h->keys, (size_t)cap * (sizeof(const char *) + sizeof(sp_RbVal)));
     memcpy(r->order, h->order, (size_t)h->len * sizeof(const char *));
     r->default_v = h->default_v;
     r->dproc = h->dproc;
@@ -1577,14 +1620,11 @@ sp_SymPolyHash *sp_SymPolyHash_dup(sp_SymPolyHash *h)
   if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
     sp_SymPolyHash *r = (sp_SymPolyHash *)sp_gc_alloc(sizeof(sp_SymPolyHash), sp_SymPolyHash_fin, sp_SymPolyHash_scan);
     sp_int cap = h->cap;
+    sp_SymPolyHash_alloc_buf(r, cap, 0);
     r->cap = cap;
     r->mask = h->mask;
     r->len = h->len;
-    r->keys = (sp_sym *)sp_pl_alloc((size_t)cap * sizeof(sp_sym));
-    r->vals = (sp_RbVal *)sp_pl_alloc((size_t)cap * sizeof(sp_RbVal));
-    r->order = (sp_sym *)sp_pl_alloc((size_t)cap * sizeof(sp_sym));
-    memcpy(r->keys, h->keys, (size_t)cap * sizeof(sp_sym));
-    memcpy(r->vals, h->vals, (size_t)cap * sizeof(sp_RbVal));
+    memcpy(r->keys, h->keys, (size_t)cap * (sizeof(sp_sym) + sizeof(sp_RbVal)));
     memcpy(r->order, h->order, (size_t)h->len * sizeof(sp_sym));
     r->default_v = h->default_v;
     r->dproc = h->dproc;
@@ -2673,17 +2713,11 @@ sp_PolyPolyHash *sp_PolyPolyHash_dup(sp_PolyPolyHash *h)
   if (h->cap <= SP_HASH_INIT_CAP || h->len * 4 >= h->cap) {
     sp_PolyPolyHash *r = (sp_PolyPolyHash *)sp_gc_alloc(sizeof(sp_PolyPolyHash), sp_PolyPolyHash_fin, sp_PolyPolyHash_scan);
     sp_int cap = h->cap;
+    sp_PolyPolyHash_alloc_buf(r, cap, 0);
     r->cap = cap;
     r->mask = h->mask;
     r->len = h->len;
-    r->keys = (sp_RbVal *)sp_pl_alloc((size_t)cap * sizeof(sp_RbVal));
-    r->vals = (sp_RbVal *)sp_pl_alloc((size_t)cap * sizeof(sp_RbVal));
-    r->hs = (sp_int *)sp_pl_alloc((size_t)cap * sizeof(sp_int));
-    r->order = (sp_int *)sp_pl_alloc((size_t)cap * sizeof(sp_int));
-    r->occ = (sp_bool *)sp_pl_alloc((size_t)cap * sizeof(sp_bool));
-    memcpy(r->keys, h->keys, (size_t)cap * sizeof(sp_RbVal));
-    memcpy(r->vals, h->vals, (size_t)cap * sizeof(sp_RbVal));
-    memcpy(r->hs, h->hs, (size_t)cap * sizeof(sp_int));
+    memcpy(r->keys, h->keys, (size_t)cap * (2 * sizeof(sp_RbVal) + sizeof(sp_int)));
     memcpy(r->order, h->order, (size_t)h->len * sizeof(sp_int));
     memcpy(r->occ, h->occ, (size_t)cap * sizeof(sp_bool));
     r->default_v = h->default_v;
@@ -14932,11 +14966,11 @@ void _sp_poly_msort(sp_PolyArray *a, int (*cmp)(const void *, const void *, sp_s
   if (src != a->data) memcpy(a->data, src, (size_t)a->len * sizeof(sp_RbVal));
 }
 
-void sp_StrPolyHash_fin(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->order);}
+void sp_StrPolyHash_fin(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_STRPOLYHASH_SLOT,0);sp_pl_free(h->keys);}
 
 void sp_StrPolyHash_scan(void*p){sp_StrPolyHash*h=(sp_StrPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]){sp_mark_string(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
-void sp_SymPolyHash_fin(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->order);}
+void sp_SymPolyHash_fin(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_SYMPOLYHASH_SLOT,0);sp_pl_free(h->keys);}
 
 void sp_SymPolyHash_scan(void*p){sp_SymPolyHash*h=(sp_SymPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->keys[i]>=0)sp_mark_rbval(h->vals[i]);}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -14962,7 +14996,7 @@ void sp_kwargs_check(sp_SymPolyHash *h, const char *const *allowed) {
   sp_raise_kw_error("unknown", cnt, list);
 }
 
-void sp_PolyPolyHash_fin(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);sp_pl_free(h->vals);sp_pl_free(h->hs);sp_pl_free(h->order);sp_pl_free(h->occ);}
+void sp_PolyPolyHash_fin(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;sp_gc_payload_resize(h,(size_t)h->cap*SP_POLYPOLYHASH_SLOT,0);sp_pl_free(h->keys);}
 
 void sp_PolyPolyHash_scan(void*p){sp_PolyPolyHash*h=(sp_PolyPolyHash*)p;for(sp_int i=0;i<h->cap;i++){if(h->occ[i]){sp_mark_rbval(h->keys[i]);sp_mark_rbval(h->vals[i]);}}sp_mark_rbval(h->default_v);if(h->dproc_self)sp_gc_mark(h->dproc_self);}
 
@@ -19273,13 +19307,42 @@ static sp_StrArray *sp_poly_str_arr_new_cap(sp_int n) {
   }
   return a;
 }
-void sp_StrPolyHash_init_cap(sp_StrPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(const char**)sp_pl_alloc(sizeof(const char*)*(size_t)h->cap);h->len=0;h->default_v=sp_box_nil();sp_gc_payload_resize(h,0,(size_t)h->cap*SP_STRPOLYHASH_SLOT);}
+void sp_StrPolyHash_init_cap(sp_StrPolyHash *h, sp_int cap) {
+  sp_StrPolyHash_alloc_buf(h, cap, 1);
+  h->cap = cap;
+  h->mask = cap - 1;
+  h->len = 0;
+  h->default_v = sp_box_nil();
+  sp_gc_payload_resize(h, 0, (size_t)cap * SP_STRPOLYHASH_SLOT);
+}
 void sp_StrPolyHash_init_embedded(sp_StrPolyHash*h){sp_StrPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_StrPolyHash*sp_StrPolyHash_new(void){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_embedded(h);return h;}
 sp_StrPolyHash*sp_StrPolyHash_new_cap(sp_int n){sp_StrPolyHash*h=(sp_StrPolyHash*)sp_gc_alloc(sizeof(sp_StrPolyHash),sp_StrPolyHash_fin,sp_StrPolyHash_scan);sp_StrPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_StrPolyHash*sp_StrPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_StrPolyHash*h=sp_StrPolyHash_new();h->default_v=d;return h;}
 sp_StrPolyHash*sp_StrPolyHash_new_dproc(sp_strpoly_dproc_t fn,void*self){sp_StrPolyHash*h=sp_StrPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-void sp_StrPolyHash_grow(sp_StrPolyHash*h){sp_int oc=h->cap;const char**ok=h->keys;sp_RbVal*ov=h->vals;h->cap*=2;h->mask=h->cap-1;h->keys=(const char**)sp_pl_zalloc((size_t)h->cap*sizeof(const char*));h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(const char**)sp_pl_realloc(h->order,sizeof(const char*)*(size_t)h->cap);h->len=0;for(sp_int i=0;i<oc;i++){if(ok[i]){sp_int idx=(sp_int)(sp_str_hash(ok[i])&h->mask);while(h->keys[idx])idx=(idx+1)&h->mask;h->keys[idx]=ok[i];h->vals[idx]=ov[i];h->len++;}}sp_pl_free(ok);sp_pl_free(ov);sp_gc_payload_resize(h,(size_t)oc*SP_STRPOLYHASH_SLOT,(size_t)h->cap*SP_STRPOLYHASH_SLOT);}
+void sp_StrPolyHash_grow(sp_StrPolyHash *h) {
+  sp_int oc = h->cap, olen = h->len;
+  if (oc > INTPTR_MAX / 2 || (uintmax_t)(oc * 2) > SIZE_MAX / SP_STRPOLYHASH_SLOT) sp_oom_die();
+  sp_int nc = oc * 2;
+  const char **ok = h->keys, **oo = h->order;
+  sp_RbVal *ov = h->vals;
+  sp_StrPolyHash_alloc_buf(h, nc, 1);
+  h->cap = nc;
+  h->mask = nc - 1;
+  if (olen > 0) memcpy(h->order, oo, (size_t)olen * sizeof(const char *));
+  h->len = 0;
+  for (sp_int i = 0; i < oc; i++) {
+    if (ok[i]) {
+      sp_int idx = (sp_int)(sp_str_hash(ok[i]) & h->mask);
+      while (h->keys[idx]) idx = (idx + 1) & h->mask;
+      h->keys[idx] = ok[i];
+      h->vals[idx] = ov[i];
+      h->len++;
+    }
+  }
+  sp_pl_free(ok);
+  sp_gc_payload_resize(h, (size_t)oc * SP_STRPOLYHASH_SLOT, (size_t)nc * SP_STRPOLYHASH_SLOT);
+}
 void sp_StrPolyHash_set(sp_StrPolyHash *h, const char *k, sp_RbVal v) {
   sp_gc_wb((void *)h);
   if (!k) {
@@ -19494,13 +19557,44 @@ sp_int sp_gc_stat_key(sp_RbVal k) {
   return sp_StrIntHash_get(h, kn);
 }
 sp_StrPolyHash*sp_StrPolyHash_from_str_int_hash(sp_StrIntHash*h){SP_GC_ROOT(h);sp_StrPolyHash*r=sp_StrPolyHash_new();if(!h)return r;/* the int hash's nil default is nil in the boxed hash: read as a number, a missing key answered a number + 100 through `h[k] &&= h[k] + 100` */ r->default_v=h->default_nil?sp_box_nil():sp_box_int(h->default_v);for(sp_int i=0;i<h->len;i++){const char*k=h->order[i];sp_StrPolyHash_set(r,k,sp_box_oint(sp_StrIntHash_vget(h,k)));}if(sp_gc_is_frozen(h))sp_gc_freeze(r);return r;}
-void sp_SymPolyHash_init_cap(sp_SymPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);memset(h->keys,-1,sizeof(sp_sym)*(size_t)h->cap);h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);h->len=0;h->default_v=sp_box_nil();h->ident=FALSE;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_SYMPOLYHASH_SLOT);}
+void sp_SymPolyHash_init_cap(sp_SymPolyHash *h, sp_int cap) {
+  sp_SymPolyHash_alloc_buf(h, cap, 1);
+  h->cap = cap;
+  h->mask = cap - 1;
+  h->len = 0;
+  h->default_v = sp_box_nil();
+  h->ident = FALSE;
+  sp_gc_payload_resize(h, 0, (size_t)cap * SP_SYMPOLYHASH_SLOT);
+}
 void sp_SymPolyHash_init_embedded(sp_SymPolyHash*h){sp_SymPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_SymPolyHash*sp_SymPolyHash_new(void){sp_SymPolyHash*h=(sp_SymPolyHash*)sp_gc_alloc(sizeof(sp_SymPolyHash),sp_SymPolyHash_fin,sp_SymPolyHash_scan);sp_SymPolyHash_init_embedded(h);return h;}
 sp_SymPolyHash*sp_SymPolyHash_new_cap(sp_int n){sp_SymPolyHash*h=(sp_SymPolyHash*)sp_gc_alloc(sizeof(sp_SymPolyHash),sp_SymPolyHash_fin,sp_SymPolyHash_scan);sp_SymPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_SymPolyHash*sp_SymPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_SymPolyHash*h=sp_SymPolyHash_new();h->default_v=d;return h;}
 sp_SymPolyHash*sp_SymPolyHash_new_dproc(sp_sympoly_dproc_t fn,void*self){sp_SymPolyHash*h=sp_SymPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-void sp_SymPolyHash_grow(sp_SymPolyHash*h){sp_int oc=h->cap;sp_sym*ok=h->keys;sp_RbVal*ov=h->vals;h->cap*=2;if(h->cap<=0||h->cap>(INTPTR_MAX>>8))sp_oom_die();   /* `1 << 40` is 0 in a 32-bit sp_int, which refused every growth */h->mask=h->cap-1;h->keys=(sp_sym*)sp_pl_alloc(sizeof(sp_sym)*(size_t)h->cap);memset(h->keys,-1,sizeof(sp_sym)*(size_t)h->cap);h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->order=(sp_sym*)sp_pl_realloc(h->order,sizeof(sp_sym)*(size_t)h->cap);h->len=0;for(sp_int i=0;i<oc;i++){if(ok[i]>=0){sp_int idx=(sp_int)(((sp_int)ok[i])&h->mask);while(h->keys[idx]>=0)idx=(idx+1)&h->mask;h->keys[idx]=ok[i];h->vals[idx]=ov[i];h->len++;}}sp_pl_free(ok);sp_pl_free(ov);sp_gc_payload_resize(h,(size_t)oc*SP_SYMPOLYHASH_SLOT,(size_t)h->cap*SP_SYMPOLYHASH_SLOT);}
+void sp_SymPolyHash_grow(sp_SymPolyHash *h) {
+  sp_int oc = h->cap, olen = h->len;
+  /* `1 << 40` is 0 in a 32-bit sp_int, which refused every growth */
+  if (oc <= 0 || oc > (INTPTR_MAX >> 9) || (uintmax_t)(oc * 2) > SIZE_MAX / SP_SYMPOLYHASH_SLOT) sp_oom_die();
+  sp_int nc = oc * 2;
+  sp_sym *ok = h->keys, *oo = h->order;
+  sp_RbVal *ov = h->vals;
+  sp_SymPolyHash_alloc_buf(h, nc, 1);
+  h->cap = nc;
+  h->mask = nc - 1;
+  if (olen > 0) memcpy(h->order, oo, (size_t)olen * sizeof(sp_sym));
+  h->len = 0;
+  for (sp_int i = 0; i < oc; i++) {
+    if (ok[i] >= 0) {
+      sp_int idx = (sp_int)(((sp_int)ok[i]) & h->mask);
+      while (h->keys[idx] >= 0) idx = (idx + 1) & h->mask;
+      h->keys[idx] = ok[i];
+      h->vals[idx] = ov[i];
+      h->len++;
+    }
+  }
+  sp_pl_free(ok);
+  sp_gc_payload_resize(h, (size_t)oc * SP_SYMPOLYHASH_SLOT, (size_t)nc * SP_SYMPOLYHASH_SLOT);
+}
 SP_NOINLINE sp_RbVal sp_SymPolyHash_miss(sp_SymPolyHash*h,sp_sym k){if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
 sp_IntArray *sp_SymPolyHash_keys(sp_SymPolyHash *h) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("keys");
@@ -19773,13 +19867,44 @@ static sp_bool sp_sym_poly_hash_eq_impl(sp_SymPolyHash *a, sp_SymPolyHash *b, sp
 sp_bool sp_SymPolyHash_eq(sp_SymPolyHash *a, sp_SymPolyHash *b) {
   return sp_sym_poly_hash_eq_impl(a, b, FALSE);
 }
-void sp_PolyPolyHash_init_cap(sp_PolyPolyHash*h,sp_int cap){h->cap=cap;h->mask=cap-1;h->keys=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->hs=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->occ=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));h->len=0;h->default_v=sp_box_nil();h->ident=FALSE;h->mod_gen=0;sp_gc_payload_resize(h,0,(size_t)h->cap*SP_POLYPOLYHASH_SLOT);}
+void sp_PolyPolyHash_init_cap(sp_PolyPolyHash *h, sp_int cap) {
+  sp_PolyPolyHash_alloc_buf(h, cap, 1);
+  h->cap = cap;
+  h->mask = cap - 1;
+  h->len = 0;
+  h->default_v = sp_box_nil();
+  h->ident = FALSE;
+  h->mod_gen = 0;
+  sp_gc_payload_resize(h, 0, (size_t)cap * SP_POLYPOLYHASH_SLOT);
+}
 void sp_PolyPolyHash_init_embedded(sp_PolyPolyHash*h){sp_PolyPolyHash_init_cap(h,SP_HASH_INIT_CAP);}
 sp_PolyPolyHash*sp_PolyPolyHash_new(void){sp_PolyPolyHash*h=(sp_PolyPolyHash*)sp_gc_alloc(sizeof(sp_PolyPolyHash),sp_PolyPolyHash_fin,sp_PolyPolyHash_scan);sp_PolyPolyHash_init_embedded(h);return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_new_cap(sp_int n){sp_PolyPolyHash*h=(sp_PolyPolyHash*)sp_gc_alloc(sizeof(sp_PolyPolyHash),sp_PolyPolyHash_fin,sp_PolyPolyHash_scan);sp_PolyPolyHash_init_cap(h,sp_hash_cap_for(n));return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_new_with_default(sp_RbVal d){SP_GC_ROOT_RBVAL(d);sp_PolyPolyHash*h=sp_PolyPolyHash_new();h->default_v=d;return h;}
 sp_PolyPolyHash*sp_PolyPolyHash_new_dproc(sp_polypoly_dproc_t fn,void*self){sp_PolyPolyHash*h=sp_PolyPolyHash_new();h->dproc=fn;h->dproc_self=self;return h;}
-void sp_PolyPolyHash_grow(sp_PolyPolyHash*h){sp_RbVal*ok=h->keys;sp_RbVal*ov=h->vals;sp_int*ohs=h->hs;sp_bool*oo=h->occ;sp_int*oord=h->order;sp_int olen=h->len,oc=h->cap;h->cap*=2;h->mask=h->cap-1;h->keys=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->vals=(sp_RbVal*)sp_pl_alloc((size_t)h->cap*sizeof(sp_RbVal));h->hs=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->order=(sp_int*)sp_pl_alloc(sizeof(sp_int)*(size_t)h->cap);h->occ=(sp_bool*)sp_pl_zalloc((size_t)h->cap*sizeof(sp_bool));for(sp_int i=0;i<olen;i++){sp_int oi=oord[i];sp_int idx=(sp_int)(ohs[oi]&h->mask);while(h->occ[idx])idx=(idx+1)&h->mask;h->keys[idx]=ok[oi];h->vals[idx]=ov[oi];h->hs[idx]=ohs[oi];h->occ[idx]=TRUE;h->order[i]=idx;}h->mod_gen++;sp_pl_free(ok);sp_pl_free(ov);sp_pl_free(ohs);sp_pl_free(oo);sp_pl_free(oord);sp_gc_payload_resize(h,(size_t)oc*SP_POLYPOLYHASH_SLOT,(size_t)h->cap*SP_POLYPOLYHASH_SLOT);}
+void sp_PolyPolyHash_grow(sp_PolyPolyHash *h) {
+  sp_int oc = h->cap, olen = h->len;
+  if (oc > INTPTR_MAX / 2 || (uintmax_t)(oc * 2) > SIZE_MAX / SP_POLYPOLYHASH_SLOT) sp_oom_die();
+  sp_int nc = oc * 2;
+  sp_RbVal *ok = h->keys, *ov = h->vals;
+  sp_int *ohs = h->hs, *oord = h->order;
+  sp_PolyPolyHash_alloc_buf(h, nc, 1);
+  h->cap = nc;
+  h->mask = nc - 1;
+  for (sp_int i = 0; i < olen; i++) {
+    sp_int oi = oord[i];
+    sp_int idx = (sp_int)(ohs[oi] & h->mask);
+    while (h->occ[idx]) idx = (idx + 1) & h->mask;
+    h->keys[idx] = ok[oi];
+    h->vals[idx] = ov[oi];
+    h->hs[idx] = ohs[oi];
+    h->occ[idx] = TRUE;
+    h->order[i] = idx;
+  }
+  h->mod_gen++;
+  sp_pl_free(ok);
+  sp_gc_payload_resize(h, (size_t)oc * SP_POLYPOLYHASH_SLOT, (size_t)nc * SP_POLYPOLYHASH_SLOT);
+}
 SP_NOINLINE sp_RbVal sp_PolyPolyHash_miss(sp_PolyPolyHash*h,sp_RbVal k){if(h->dproc)return h->dproc(h,k,h->dproc_self);return h->default_v;}
 sp_bool sp_PolyPolyHash_has_value(sp_PolyPolyHash*h,sp_RbVal v){if (SP_UNLIKELY(!h)) sp_nil_recv("value?");SP_GC_ROOT(h);SP_GC_ROOT_RBVAL(v);for(sp_int i=0;i<h->len;i++)if(sp_poly_rb_equal(h->vals[h->order[i]],v))return TRUE;return FALSE;}
 sp_RbVal sp_poly_call_aref_kw(sp_RbVal v, sp_RbVal arg, int kwpos) {
@@ -19863,10 +19988,6 @@ sp_PolyPolyHash *sp_PolyPolyHash_rehash(sp_PolyPolyHash *h) {
   if (sp_gc_is_frozen(h)) sp_raise_frozen_hash_at(h, SP_BUILTIN_POLY_POLY_HASH);
   sp_gc_wb((void *)h);
   sp_pl_free(h->keys);
-  sp_pl_free(h->vals);
-  sp_pl_free(h->hs);
-  sp_pl_free(h->order);
-  sp_pl_free(h->occ);
   sp_gc_payload_resize(h, (size_t)h->cap * SP_POLYPOLYHASH_SLOT, (size_t)t->cap * SP_POLYPOLYHASH_SLOT);
   sp_gc_payload_resize(t, (size_t)t->cap * SP_POLYPOLYHASH_SLOT, 0);
   h->keys = t->keys; h->vals = t->vals; h->hs = t->hs; h->order = t->order; h->occ = t->occ;

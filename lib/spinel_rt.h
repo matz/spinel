@@ -7475,6 +7475,15 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
   }
   if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("**", a, b);
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("**", a, b);
+  /* an Integer or a Bignum raised to a Rational with denominator 1 is the
+     exact Rational power (2 ** 2r is (4/1)), as a Rational base's is */
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && sp_poly_is_rational(b) && sp_poly_as_rational(b).den == 1) {
+    sp_int e = sp_poly_as_rational(b).num;
+    if (a.tag == SP_TAG_BIGINT) return sp_poly_brat_pow(a, e);
+    sp_Rational ra = sp_rational_new(a.v.i, 1);
+    sp_RbVal ab = sp_box_rational(ra); SP_GC_ROOT_RBVAL(ab);
+    return SP_POLY_RAT_POW(ab, ra, e);
+  }
   /* An exact receiver keeps its class through `**`, as it does on the typed
      path: a Rational raised to an integer is a Rational, and a Complex is a
      Complex. Falling to pow(double, double) evaluated them in floats, which is

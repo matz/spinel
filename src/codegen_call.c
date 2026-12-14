@@ -7764,13 +7764,16 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       buf_puts(b, "), "); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
-    /* Integer ** Rational is a Float in Spinel (an integer-valued exponent
-       would be an exact Rational in CRuby; kept Float by design, matching
-       Rational ** Rational). */
+    /* Integer ** Rational: the exact Rational for an exponent with
+       denominator 1, else a Float, or a Complex for a negative base, which
+       sp_poly_pow picks at run time (the operands in order, the base's box
+       rooted before the exponent's allocates) */
     if (crt == TY_INT && argc == 1 && sp_streq(name, "**") &&
         repr_as_ty(c, argv[0]) == TY_RATIONAL) {
-      buf_puts(b, "sp_float_pow((sp_float)("); emit_expr(c, recv, b);
-      buf_puts(b, "), sp_rational_to_f("); emit_expr(c, argv[0], b); buf_puts(b, "))");
+      int tb = ++g_tmp, te = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tb); emit_boxed(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Rational _t%d = ", tb, te); emit_expr(c, argv[0], b);
+      buf_printf(b, "; sp_poly_pow(_t%d, sp_box_rational(_t%d)); })", tb, te);
       return 1;
     }
     /* fdiv converts its argument to Float, which a Complex can't be (RangeError);

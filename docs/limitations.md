@@ -1167,18 +1167,6 @@ computed on as CRuby does; so is a `Float` NaN of any payload. The price is
 the flag beside the word: two registers for a nullable parameter or return,
 one bit per nullable scalar ivar, the bitmap on an array that holds nils.
 
-#### `Integer#**` / `Rational#**` with a `Rational` exponent
-
-CRuby returns an exact `Rational` when the exponent is integer-valued
-(`3 ** 2r # => (9/1)`, `Rational(3,4) ** 2r # => (9/16)`) and a `Float`
-otherwise. Spinel returns a `Float` in every case (`3 ** 2r # => 9.0`): the
-exactness depends on the exponent's denominator at run time, so honoring it
-would force the result to a boxed union and cascade through consumers. The
-exponent's magnitude is still correct; only the class (Float vs Rational)
-differs. `Integer ** Complex` and a `Complex` exponent generally evaluate to
-the correct `Complex`, and `Integer#fdiv` / `#div` with a `Rational` argument
-are exact.
-
 #### A `Range` object needs `Integer`/`Float`/`String`/`Time` bounds
 
 An Integer Range is an unboxed value with `sp_int` bounds; a Range of
@@ -2075,9 +2063,9 @@ normally.
 
 CRuby promotes `(-2.0) ** 0.5` to a `Complex`. A boxed base, whose result
 is boxed already, returns the `Complex` as CRuby does, and so does a typed
-`Rational ** Rational`. A typed base with a Float exponent, or a typed
-Integer or Float base with a Rational exponent, gives a Float, a C double,
-so a negative base there raises `Math::DomainError` loudly for a
+`Rational ** Rational` or `Integer ** Rational`. A typed base with a Float
+exponent, or a typed Float base with a Rational exponent, gives a Float, a
+C double, so a negative base there raises `Math::DomainError` loudly for a
 fractional or NaN exponent (the class `Math.sqrt(-1)` uses) rather than
 returning C's silent `NaN` or widening every such power to a boxed union.
 Compute via `Complex(x) ** y` where the complex result is really wanted

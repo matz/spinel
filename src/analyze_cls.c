@@ -4888,6 +4888,30 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     int set = cf_name_in(nm, methods) ? cf_proc_set(f) : cf_bv_set(f);
     cf_add_set(f, v, set);
     cf_add_set(f, f->obj_cont[cf_el_obj(f, v)], cf_bv_set(f));
+    /* what a call of the Method answers is the Method's too, as a Proc's
+       body's value is the Proc's: `[1, 2].map(&K.method(:make))` holds
+       what make answers. By the name it spells, the methods of that name
+       and the ivar an attr_reader of it reads; a name it does not spell,
+       and `new`, `allocate` or a name the walk cannot follow, answer
+       anything. A bind or an unbind keeps what its receiver holds. */
+    static const char *const captures[] = { "method", "public_method", "singleton_method", "instance_method", NULL };
+    if (cf_name_in(nm, captures)) {
+      NodeKind ak = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+      const char *sym = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+      if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
+      else {
+        CFByName *sb = cf_byname(f, sym);
+        for (int side = 0; side < 2; side++)
+          for (int i = 0; i < (side ? sb->ncm : sb->n); i++) cf_flow(f, f->ret_el[side ? sb->cmi[i] : sb->mi[i]], v);
+        for (int i = 0; i < sb->nrd; i++) {
+          int k = sb->rd[i];
+          if (f->c->classes[k].is_native_class) continue;
+          char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, sym));
+          cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
+        }
+      }
+    }
+    else if (r >= 0 && (sp_streq(nm, "bind") || sp_streq(nm, "unbind"))) cf_flow(f, r, v);
     return;
   }
   if (sp_streq(nm, "extend") || sp_streq(nm, "instance_variable_set") || sp_streq(nm, "const_set") ||

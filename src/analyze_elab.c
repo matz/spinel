@@ -3758,9 +3758,7 @@ static void lr_text_loader_arg(const NodeTable *t, int a, void (*add)(void *ud, 
    ActiveSupport's): the record does not model the method they make. */
 static int lr_forwarder_name(const char *nm) {
   return sp_streq(nm, "delegate") || sp_streq(nm, "instance_delegate") || sp_streq(nm, "single_delegate") ||
-         sp_streq(nm, "def_delegator") || sp_streq(nm, "def_delegators") ||
-         sp_streq(nm, "def_instance_delegator") || sp_streq(nm, "def_instance_delegators") ||
-         sp_streq(nm, "def_single_delegator") || sp_streq(nm, "def_single_delegators");
+         an_forwardable_delegator_kind(nm, NULL, NULL);
 }
 /* An argument of a call of a text that is none of the definition forms
    elab_text_names reads. The call may make a method named by the argument (a
@@ -3786,6 +3784,19 @@ static void lr_text_forward_arg(const NodeTable *t, int a, int fw, void (*add)(v
   if (n) { if (lr_loader_name(n)) add(ud, n); return; }
   if (!fw || k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode || k == NK_IntegerNode || k == NK_FloatNode) return;
   add(ud, "autoload");
+}
+static int lr_text_call_args(const NodeTable *t, const char *fn, const int *av, int ac,
+                             void (*add)(void *ud, const char *name), void *ud) {
+  int fw = lr_forwarder_name(fn);
+  for (int i = 0; i < ac; i++) lr_text_forward_arg(t, av[i], fw, add, ud);
+  int plural;
+  if (!an_forwardable_delegator_kind(fn, &plural, NULL) || ac < 2) return 1;
+  for (int i = plural ? 1 : ac - 1; i < ac; i++) {
+    const char *name = vis_arg_name(t, av[i]);
+    if (!name) return 0;
+    if (!plural || !is_forwardable_reserved_name(name)) add(ud, name);
+  }
+  return 1;
 }
 static int lr_send_names_nothing(const NodeTable *nt, int n, const int *av, int ac, int used);
 int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name), void *ud) {
@@ -3829,12 +3840,7 @@ int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name),
       if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) return 0;
       if (fn && (is_undef_method_name(fn) || is_remove_method_name(fn) || visibility_of_name(fn) || class_method_vis_of_name(fn)))
         for (int i = sent_args; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
-      else if (fn) {
-        /* a send of another name, a forwarder's among them: its arguments
-           are that call's (lr_text_forward_arg) */
-        int fw = lr_forwarder_name(fn);
-        for (int i = sent_args; i < ac; i++) lr_text_forward_arg(t, av[i], fw, add, ud);
-      }
+      else if (fn && !lr_text_call_args(t, fn, av + sent_args, ac - sent_args, add, ud)) return 0;
       if (!fn && !lr_send_names_nothing(t, n, av, ac, sent_args)) return 0;
     }
     else if (is_attr_decl_reader(nm) || is_attr_decl_writer(nm)) {
@@ -3862,12 +3868,7 @@ int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name),
          which sets the flags as the name does) */
       for (int i = 0; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
     }
-    else {
-      /* a call of another name may make a method by one of its arguments
-         (lr_text_forward_arg) */
-      int fw = lr_forwarder_name(nm);
-      for (int i = 0; i < ac; i++) lr_text_forward_arg(t, av[i], fw, add, ud);
-    }
+    else if (!lr_text_call_args(t, nm, av, ac, add, ud)) return 0;
   }
   return 1;
 }

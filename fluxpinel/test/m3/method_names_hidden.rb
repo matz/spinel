@@ -93,3 +93,36 @@ class Listed
 end
 p Listed.instance_methods.include?(:each_cons), Listed.instance_methods.include?(:each_slice)
 p Wide.singleton_class.instance_methods.include?(:new), Wide.singleton_class.instance_methods(false).sort
+
+# the private hooks of BasicObject are names of each class
+class Stack
+  p try { undef_method :singleton_method_added }, try { alias_method :sma, :singleton_method_removed }
+  p try { public :singleton_method_undefined }
+end
+class Plain
+  p try { alias_method :sma, :singleton_method_removed }, try { private :singleton_method_added }
+end
+
+# a public builtin method of a nearer module hides a private method of a
+# later ancestor
+class Lower
+  class << self
+    private
+    def map; end
+  end
+end
+class Upper < Lower
+  extend Enumerable
+end
+p Upper.singleton_class.private_instance_methods.include?(:map), Upper.singleton_class.instance_methods.include?(:map)
+p Upper.private_methods.include?(:map), Upper.methods.include?(:map), Lower.private_methods.include?(:map)
+class Inner
+  private
+  def map = 1
+end
+class Outer < Inner
+  include Enumerable
+end
+p Outer.private_instance_methods.include?(:map), Outer.instance_methods.include?(:map)
+p Outer.new.private_methods.include?(:map), Inner.private_instance_methods.include?(:map)
+p Inner.new.private_methods.include?(:puts), Inner.new.methods.include?(:puts)

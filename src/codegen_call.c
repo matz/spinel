@@ -5541,7 +5541,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
     at = TY_NIL;
   }
-  if (mo && method_obj_target_mi(c, arm) < 0) return;
+  /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family) */
+  if (mo && method_obj_target_mi(c, arm) < 0) {
+    int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, arm, &fc, &fm);
+    free(fc); free(fm);
+    if (!nf) return;
+  }
   /* An arm whose argument contradicts the callee's --rbs seed raises when
      the name selects it; the typed call would reinterpret the value
      (check_seed_contradictions, #6672). */

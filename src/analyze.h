@@ -1950,6 +1950,13 @@ const char *block_param_multi_leaf(Compiler *c, int block, int idx, int leaf_idx
 const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL */
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
 int method_obj_target_mi(Compiler *c, int node);      /* target method scope idx, or -1 */
+/* A `method(:sym)` on self (bare or `self.`) in an instance method, or on a local's or an
+   ivar's read holding an object of the program's: the subclasses of the receiver's class on
+   whose instances sym binds another method than the capture's own target
+   (method_obj_target_mi; the proc form of a yielding one), as CRuby's lookup starts from
+   the receiver's class at run time. Their class ids and methods in *cls and *mi (the caller frees both),
+   their count the answer; 0 with NULLs for none or any other capture. */
+int method_obj_self_family(Compiler *c, int node, int **cls, int **mi);
 int method_obj_alias_owner(Compiler *c, int node, int *sg); /* the class an alias it names was made in, or -1 */
 /* The class whose chain a `method(:sym)` node's lookup searched: its
    receiver's (a constant's, self's, an object's class), which a Method of a

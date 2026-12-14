@@ -1,0 +1,43 @@
+base_cmd a
+sub_cmd b
+later_cmd c 1
+no sub_cmd
+Base: base s base 3 base 1 owner=Base arity=1 name=greet
+  in a block: base k
+  only_sub: NameError
+Sub: sub "s" sub 3 sub 1 owner=Sub arity=1 name=greet
+  in a block: sub :k
+  only_sub: Sub
+Deep: deep s deep 3 deep 1 owner=Deep arity=1 name=greet
+  in a block: deep k
+  only_sub: Sub
+Leaf: sub "s" sub 3 sub 1 owner=Sub arity=1 name=greet
+  in a block: sub :k
+  only_sub: Sub
+Plain: base s base 3 base 1 owner=Base arity=1 name=greet
+  in a block: base k
+  only_sub: NameError
+deep 7
+sub 8
+[1, [5, 1, Sig], 6, 4, 102]
+[3, [7, -2, SigSub], "s3", 40, 204]
+NameError
+NameError
+[Rd, Rd, -2, [[:req, :x], [:opt, :log]], Rd, [[:req, :x], [:opt, :log]], Rd, 7, nil]
+NoMethodError
+[RdSub, RdSub, -2, [[:req, :x], [:opt, :y]], RdSub, [[:req, :x], [:opt, :y]], RdSub, 8, [Rd, 1]]
+NoMethodError
+"bind argument must be an instance of RdSub"
+Rd
+[RdMid, RdTop, 0]
+[RdLow, RdMid, 1]
+[SmTop, 11, -2, SmTop]
+NoMethodError
+[SmMid, "mid1", 1, SmMid]
+NoMethodError
+[2, 1]
+[UncSub, UncSub, Unc, true, nil]
+#<UnboundMethod: Unc#f()>
+#<UnboundMethod: UncSub#f()>
+1
+"bind argument must be an instance of BxSub"

@@ -46895,6 +46895,68 @@ static int mixin_each_block_mixin(Compiler *c, const NodeTable *nt, int blk, con
   }
   return hit;
 }
+/* Is `n` a statement list of a class or module body, directly or in an
+   `if` / `unless` arm there */
+static int mixin_each_body_list(const NodeTable *nt, const int *par, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_StatementsNode) return 0;
+  for (int p = par[n]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(k)) return 1;
+    if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_StatementsNode) return 0;
+  }
+  return 0;
+}
+/* The statement of a class or module body (mixin_each_body_list) the each
+   call id is, or whose value it is part of: id itself when it is the
+   statement, else the statement the mixins go ahead of. *val (when given)
+   says the each is a value. -1 when id is in no such statement, or is a
+   value under a node the hoist would run out of turn (a condition, a
+   block, a def), or after an operand that may have an effect. */
+/* (a local written a value of no effect runs the same ahead of the mixins or after them) */
+static int mixin_each_effect(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, n) == NK_LocalVariableWriteNode) return subtree_has_side_effect(c, nt_ref(nt, n, "value"));
+  return subtree_has_side_effect(c, n);
+}
+static int mixin_each_host(Compiler *c, const NodeTable *nt, const int *par, int id, int *val) {
+  if (!par) return -1;
+  if (val) *val = 0;
+  int ch = id;
+  for (int p = par[id]; p >= 0; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode && mixin_each_body_list(nt, par, p)) {
+      if (val) *val = ch != id;
+      return ch;
+    }
+    switch (k) {
+    case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode: case NK_GlobalVariableWriteNode:
+    case NK_ConstantWriteNode: case NK_ParenthesesNode:
+      break;
+    case NK_StatementsNode: {
+      /* (a parenthesized list: what comes ahead of it runs first anyway) */
+      if (par[p] < 0 || nt_kind(nt, par[p]) != NK_ParenthesesNode) return -1;
+      int sn = 0; const int *sb = nt_arr(nt, p, "body", &sn);
+      for (int i = 0; i < sn && sb[i] != ch; i++) if (mixin_each_effect(c, sb[i])) return -1;
+      break;
+    }
+    case NK_ArrayNode: case NK_ArgumentsNode: {
+      int en = 0; const int *ev = nt_arr(nt, p, k == NK_ArrayNode ? "elements" : "arguments", &en);
+      for (int i = 0; i < en && ev[i] != ch; i++) if (mixin_each_effect(c, ev[i])) return -1;
+      break;
+    }
+    case NK_CallNode: {
+      /* (as the receiver, or among the arguments, after a receiver of no effect; not the block) */
+      if (nt_ref(nt, p, "block") == ch) return -1;
+      int r = nt_ref(nt, p, "receiver");
+      if (r >= 0 && r != ch && subtree_has_side_effect(c, r)) return -1;
+      break;
+    }
+    default:
+      return -1;
+    }
+  }
+  return -1;
+}
 static int mixin_each_stmt(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
@@ -46904,17 +46966,29 @@ static int mixin_each_stmt(Compiler *c, LowerCtx *lc, int id) {
   nt_call_args(nt, id, &an);
   if (rv < 0 || an || blk < 0) return 0;
   const int *par = lower_parents(c, lc);
-  int pr = par ? par[id] : -1;
-  if (pr < 0 || nt_kind(nt, pr) != NK_StatementsNode) return 0;
-  int gp = par[pr];
-  if (gp < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, gp))) return 0;
   const char *mn = NULL; int pread = -1;
-  return mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+  int kind = mixin_each_block_mixin(c, nt, blk, &mn, &pread);
+  if (!kind || mixin_each_host(c, nt, par, id, NULL) >= 0) return kind;
+  /* elsewhere in a class or module body (under a condition inside an
+     expression, `z = c && LIST.each { |m| include m }`, or after an
+     operand that may have an effect), not in a def or a
+     block: the mixins cannot go ahead of it, and leaving the call mixed in
+     nothing */
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_SingletonClassNode) return 0;
+    if (nt_is_class_or_mod_kind(k)) return -2;
+  }
+  return 0;
 }
 int desugar_body_mixin_each_left(Compiler *c, LowerCtx *lc, int id) { return mixin_each_stmt(c, lc, id) > 0; }
 int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int kind = mixin_each_stmt(c, lc, id);
+  if (kind == -2) {
+    unsupported_feature(c, id, "a mixin of each module a list holds (`LIST.each { |m| include m }`) inside an expression of a class body, under a condition or after an operand that may have an effect, is not supported (the mixin is resolved at compile time): write it as a statement");
+    return 0;
+  }
   if (kind < 1) return 0;
   int blk = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver");
   const char *mn = NULL; int pread = -1;
@@ -46927,12 +47001,25 @@ int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
     unsupported_feature(c, id, "a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)");
     return 0;
   }
-  int pr = lower_parents(c, lc)[id], bn = 0;
+  const int *lpar = lower_parents(c, lc);
+  int val = 0, host = mixin_each_host(c, nt, lpar, id, &val);
+  int pr = lpar[host], bn = 0;
+  /* a value (`x = LIST.each { |m| include m }`): the mixins go ahead of
+     the statement, and the call is its list, as the each answers */
+  if (val) {
+    int rd = nt_clone_subtree(nt, rv);
+    comp_grow_node_arrays(c);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    if (line && !nt_int(nt, rd, "node_line", 0)) nt_node_set_int(nt, rd, "node_line", line);
+    if (file && !nt_int(nt, rd, "node_file", 0)) nt_node_set_int(nt, rd, "node_file", file);
+    c->nscope[rd] = c->nscope[id];
+    nt_replace_child(nt, lpar[id], id, rd);
+  }
   const int *bs = nt_arr(nt, pr, "body", &bn);
   int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1));
   int w = 0;
   for (int i = 0; i < bn; i++) {
-    if (bs[i] != id) { nb[w++] = bs[i]; continue; }
+    if (bs[i] != host) { nb[w++] = bs[i]; continue; }
     for (int k = 0; k < n; k++) {
       int call = nt_new_node(nt, "CallNode");
       int mod = nt_clone_subtree(nt, mods[k]);
@@ -46950,6 +47037,7 @@ int desugar_body_mixin_each_at(Compiler *c, LowerCtx *lc, int id) {
       }
       nb[w++] = call;
     }
+    if (val) { nb[w++] = host; continue; }
     /* (the each's value, the list, is the body's when it is the last statement) */
     if (i == bn - 1) {
       int rd = nt_clone_subtree(nt, rv);

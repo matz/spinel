@@ -6,7 +6,7 @@
 #include "order_plan.h"
 #include "implicit_calls.h"
 
-/* g_ivg_box_node lives in g_cg.arm (codegen_internal.h) */
+/* instance_variable_get(:@x) on a poly receiver emits as a box when viewed TY_POLY */
 #include "call_plan.h"
 #include "repr.h"
 #include "holder.h"
@@ -20049,9 +20049,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_bivar_arm(c, tv, bst, b);
       buf_puts(b, " } ");
       emit_class_ivar_arm(c, tv, sym, 'g', bst, 1, b);
-      /* (a read taken as the box itself, g_ivg_box_node: strbuf_slot_into's
-         Object-method `@x` a String mutator changes) */
-      if (rp.kind != RK_BOXED && rp.kind != RK_NONE && g_ivg_box_node != id) {
+      if (rp.kind != RK_BOXED && rp.kind != RK_NONE) {
         /* a receiver whose class lacks the slot answers nil: an Integer or
            Float answer takes it as its nil flag */
         char ivn[24]; snprintf(ivn, sizeof ivn, "_ivg%d", tv);

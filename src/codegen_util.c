@@ -1473,8 +1473,9 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   }
   NodeKind ty_k = nt_kind(c->nt, id);
   if (ty_k == NK_NONE) return 0;
-  /* an open type view on the yield (a redispatched receiver) is its type */
-  if (ty_k == NK_YieldNode) { TyKind vt; if (view_type_top(id, &vt)) { *out = vt; return 1; } }
+  /* an open type view on the node (a redispatched receiver or boxed-result
+     view) is its type, ahead of any yield-site specialization */
+  { TyKind vt; if (view_type_top(id, &vt)) { *out = vt; return 1; } }
   if (ty_k == NK_CallNode && yield_operator_site_type(c, id, out)) return 1;
   if (ty_k == NK_CallNode && yield_builtin_method_site_type(c, id, out)) return 1;
   if (ty_k != NK_YieldNode &&
@@ -1561,7 +1562,6 @@ CgEmitState g_cg = {
     .ie_poly_node = -1,
     .cls_value_recv = -1,
     .sn_proc_node = -1,
-    .ivg_box_node = -1,
     .sn_skip = -1,
     .one_elem_raw = -1,
   },
@@ -3412,9 +3412,9 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
   if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
     if (!b) return 1;
     Buf rb3; memset(&rb3, 0, sizeof rb3);
-    int sv3 = g_ivg_box_node; g_ivg_box_node = recv;
+    int vw = view_push(c, recv, TY_POLY);
     emit_expr(c, recv, &rb3);
-    g_ivg_box_node = sv3;
+    view_pop(c, vw);
     int fit = rb3.p != NULL;
     if (fit) buf_printf(b, "sp_strface_h_box(%s)", rb3.p);
     free(rb3.p);

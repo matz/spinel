@@ -6952,10 +6952,11 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
        pointer, boxed where the node is a boxed value */
     const Scope *hs = comp_scope_of(c, id);
     const ClassInfo *ec = &c->classes[g_emitting_class_id];
+    Repr sr = repr_of(c, id);
     if (hs && hs->class_id >= 0 && hs->class_id != g_emitting_class_id && !hs->is_cmethod &&
         repr_self_boxed(c, (int)(hs - c->scopes)) && !comp_class_is_module(c, ec) &&
         !is_builtin_reopen(ec->name) && !is_object_root(ec->name) &&
-        repr_of(c, id).kind == RK_BOXED && comp_ntype(c, id) == TY_POLY) {
+        sr.kind == RK_BOXED && sr.as_ty == TY_POLY) {
       emit_boxed_text(c, ty_object(g_emitting_class_id), g_self, b);
       return;
     }

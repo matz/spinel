@@ -220,7 +220,6 @@ void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
 int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_poly_ivar_get(Compiler *c, int n);
-#define g_ivg_box_node (g_cg.arm.ivg_box_node)   /* an instance_variable_get emitted as its box (codegen_call_recv.c) */
 int strbuf_poly_ivar_mutated(Compiler *c, int n);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
@@ -538,7 +537,6 @@ typedef struct {
   int setter_value_inner;
   int cls_value_recv;
   int sn_proc_node;
-  int ivg_box_node;
   int sn_skip;
   int one_elem_raw;
 } CgCallArmState;
@@ -3830,7 +3828,6 @@ void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b);
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent);
 int emit_pm_cond(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr);
-void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b);
 void emit_case_expr(Compiler *c, int id, Buf *b);
 void emit_control_loop(Compiler *c, int id, Buf *b, int indent, const char *result);
 void emit_return(Compiler *c, int id, Buf *b, int indent);

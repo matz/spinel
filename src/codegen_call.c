@@ -27231,8 +27231,11 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
       int va = view_push_arm(g_pd_skip, g_prbd_skip, 1);
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
-         builtin's answer is emitted as its own type, then boxed */
+         builtin's answer is emitted as its own type, then boxed. A reflective
+         String ivar read keeps its boxed handle (its bytes boxed anew copy it). */
+      const char *bnm = nt_str(c->nt, id, "name");
       TyKind bt = g_promote_mode && repr_of(c, id).kind == RK_BOXED ? an_read_builtin_arm(c, id, 0) : TY_UNKNOWN;
+      if (bt == TY_STRING && is_ivar_access(bnm) && !is_ivar_set_name(bnm)) bt = TY_UNKNOWN;
       if (!ty_is_untyped(bt)) {
         int vw = view_push(c, id, bt);
         Buf nb; memset(&nb, 0, sizeof nb);

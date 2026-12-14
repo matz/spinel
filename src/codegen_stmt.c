@@ -6082,12 +6082,10 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
   else buf_puts(b, gx);
 }
 
-/* the case/in value being emitted answers an oint (cond_res_oint) */
-static int g_pm_res_oint = 0;
-static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int cr,
+static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int res_oint, int cr,
                                Buf *b, int indent) {
   const NodeTable *nt = c->nt;
-  int res_o = g_pm_res_oint && oint_kind(rt);
+  int res_o = res_oint && oint_kind(rt);
   int n = 0;
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
   for (int k = 0; k < n - 1; k++) emit_stmt(c, bb[k], b, indent);
@@ -6925,13 +6923,6 @@ static int pm_lambda_binds(Compiler *c, int lam, int t, TyKind pt) {
   return plv && plv->type == pt && repr_of_slot(c, plv).kind == RK_OPT;
 }
 
-static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr);
-void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr) {
-  int sro = g_pm_res_oint;
-  g_pm_res_oint = value_cr >= 0 && cond_res_oint(c, id, repr_as_ty(c, id));
-  emit_case_match_in(c, id, b, indent, tail, value_cr);
-  g_pm_res_oint = sro;
-}
 /* A case tries several array arms against one subject. Cache its typed
    #deconstruct answer lazily: an earlier arm or a class qualifier may keep
    the call from being reached, and a failed guard still reuses the answer. */
@@ -6954,13 +6945,14 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   return t;
 }
 
-static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr) {
+void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr) {
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate");
   int cn = 0;
   const int *conds = nt_arr(nt, id, "conditions", &cn);
   int else_clause = nt_ref(nt, id, "else_clause");
   TyKind rt = value_cr < 0 ? TY_UNKNOWN : repr_as_ty(c, id);
+  int res_oint = value_cr >= 0 && cond_res_oint(c, id, rt);
 
   int t = ++g_tmp;
   int lbl = ++g_tmp;
@@ -7835,13 +7827,13 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
       buf_puts(b, gcond.p ? gcond.p : "0");
       buf_puts(b, arm_guard_negate ? ")) {\n" : ") {\n");
       free(gpre.p); free(gcond.p);
-      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, value_cr, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
+      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, res_oint, value_cr, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
       else if (tail) { emit_stmts_tail(c, stmts, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
       else { emit_stmts(c, stmts, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
       emit_indent(b, body_indent); buf_puts(b, "}\n");
     }
     else {
-      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, value_cr, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
+      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, res_oint, value_cr, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
       else if (tail) { emit_stmts_tail(c, stmts, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
       else { emit_stmts(c, stmts, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
     }
@@ -7853,7 +7845,7 @@ static void emit_case_match_in(Compiler *c, int id, Buf *b, int indent, int tail
 
   if (else_clause >= 0) {
     emit_indent(b, indent); buf_puts(b, "{\n");
-    if (value_cr >= 0) emit_pm_body_value(c, nt_ref(nt, else_clause, "statements"), rt, value_cr, b, indent + 1);
+    if (value_cr >= 0) emit_pm_body_value(c, nt_ref(nt, else_clause, "statements"), rt, res_oint, value_cr, b, indent + 1);
     else if (tail) emit_stmts_tail(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
     else emit_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
@@ -8824,23 +8816,20 @@ void emit_poly_unboxed(Compiler *c, int node, TyKind t, const char *conv, Buf *b
    on the way out, as emit_case_expr does: temps are numbered again from the
    start in the next method, so a flag left set would claim that method's
    `_tN` has an `_oN` beside it. */
-static void emit_case_in(Compiler *c, int id, Buf *b, int indent);
-/* emit_case_in writes its arms as tail statements (each answering the
-   method, a refused one deferred on its own): emit_stmt_or_defer_as's second
-   try at a tail `case` that refused as one expression */
-static int g_case_tail = 0;
+static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail);
 static void case_arm_stmts(Compiler *c, int stmts, Buf *b, int indent, int tail) {
   if (tail) emit_stmts_tail(c, stmts, b, indent); else emit_stmts(c, stmts, b, indent);
 }
-static void emit_case(Compiler *c, int id, Buf *b, int indent) {
+static void emit_case_as(Compiler *c, int id, Buf *b, int indent, int tail) {
   int sso = g_case_scrut_oint;
-  emit_case_in(c, id, b, indent);
+  emit_case_in(c, id, b, indent, tail);
   g_case_scrut_oint = sso;
 }
-static void emit_case_in(Compiler *c, int id, Buf *b, int indent) {
+static void emit_case(Compiler *c, int id, Buf *b, int indent) {
+  emit_case_as(c, id, b, indent, 0);
+}
+static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
   const NodeTable *nt = c->nt;
-  int tail = g_case_tail;
-  g_case_tail = 0;   /* (not a case nested in an arm) */
   int pred = nt_ref(nt, id, "predicate");
   int nw = 0;
   const int *whens = nt_arr(nt, id, "conditions", &nw);
@@ -9294,11 +9283,9 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
   return 1;
 }
 
-/* the case expression being emitted answers an oint (cond_res_oint) */
-static int g_case_res_oint = 0;
-void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
+static void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int res_oint, int cr, Buf *b) {
   const NodeTable *nt = c->nt;
-  int res_o = g_case_res_oint && oint_kind(rt);
+  int res_o = res_oint && oint_kind(rt);
   int n = 0;
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
   for (int k = 0; k < n - 1; k++) emit_stmt(c, bb[k], b, 0);
@@ -9384,9 +9371,9 @@ void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int cr, Buf *b) {
 void emit_case_expr(Compiler *c, int id, Buf *b);
 static void emit_case_expr_in(Compiler *c, int id, Buf *b);
 void emit_case_expr(Compiler *c, int id, Buf *b) {
-  int sro = g_case_res_oint, sso = g_case_scrut_oint;
+  int sso = g_case_scrut_oint;
   emit_case_expr_in(c, id, b);
-  g_case_res_oint = sro; g_case_scrut_oint = sso;
+  g_case_scrut_oint = sso;
 }
 static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -9402,7 +9389,6 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
   int else_c = nt_ref(nt, id, "else_clause");
   int cr = ++g_tmp;
   int res_o = cond_res_oint(c, id, rt);
-  g_case_res_oint = res_o;
   buf_puts(b, "({ ");
   emit_res_ctype(c, rt, res_o, b);
   buf_printf(b, " _cr%d = %s; ", cr, res_zero(c, rt, res_o));
@@ -9460,12 +9446,12 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         for (int j = 0; j < wc; j++)
           buf_printf(b, "case %lldLL: ", (long long)nt_int(nt, conds[j], "value", 0));
         buf_puts(b, "{ ");
-        emit_case_branch_value(c, nt_ref(nt, whens[w], "statements"), rt, cr, b);
+        emit_case_branch_value(c, nt_ref(nt, whens[w], "statements"), rt, res_o, cr, b);
         buf_puts(b, "break; } ");
       }
       if (else_c >= 0) {
         buf_puts(b, "default: { ");
-        emit_case_branch_value(c, nt_ref(nt, else_c, "statements"), rt, cr, b);
+        emit_case_branch_value(c, nt_ref(nt, else_c, "statements"), rt, res_o, cr, b);
         buf_puts(b, "break; } ");
       }
       buf_printf(b, "} _cr%d; })", cr);
@@ -9580,12 +9566,12 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
     }
     when_pre_close(&wp, b);
     buf_puts(b, ") { ");
-    emit_case_branch_value(c, nt_ref(nt, wn, "statements"), rt, cr, b);
+    emit_case_branch_value(c, nt_ref(nt, wn, "statements"), rt, res_o, cr, b);
     buf_puts(b, "}\n");   /* newline: the next arm's `else if` must not join the brace */
   }
   if (else_c >= 0) {
     buf_puts(b, "else { ");
-    emit_case_branch_value(c, nt_ref(nt, else_c, "statements"), rt, cr, b);
+    emit_case_branch_value(c, nt_ref(nt, else_c, "statements"), rt, res_o, cr, b);
     buf_puts(b, "}\n");
   }
   buf_printf(b, "_cr%d; })", cr);
@@ -24145,8 +24131,7 @@ void defer_done(Compiler *c, DeferMark *m) {
 /* the statement `case` in tail mode, under a statement's own prelude (its
    subject's temps go to g_pre, as emit_stmt gives every statement one) */
 static void emit_case_tail_stmt(Compiler *c, int id, Buf *b, int indent) {
-  g_case_tail = 1;
-  emit_case(c, id, b, indent);
+  emit_case_as(c, id, b, indent, 1);
 }
 static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) {
   const NodeTable *nt = c->nt;
@@ -24175,7 +24160,6 @@ static int defer_retry_finer(Compiler *c, int st, Buf *b, int indent, int tail) 
     char dmsg[2600];
     defer_rollback(c, &dm, dmsg, sizeof dmsg);
   }
-  g_case_tail = 0;
   defer_done(c, &dm);
   return ok;
 }

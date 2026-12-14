@@ -22745,11 +22745,30 @@ static int rbs_internal_name(Compiler *c, int si) {
     if (strncmp(name, pre[i], strlen(pre[i])) == 0) return comp_scope_is_prelude(c, si);
   return 0;
 }
+/* Is name UTF-8? An RBS file is, but a name keeps the bytes of its source,
+   and a source with a magic comment (`# encoding: Shift_JIS`) need not be:
+   `値段` is 0x92 0x6C 0x92 0x69 there, which neither rbs nor --rbs reads. */
+static int rbs_name_utf8(const char *name) {
+  for (const unsigned char *p = (const unsigned char *)name; *p; ) {
+    int n = *p < 0x80 ? 1 : (*p >= 0xC2 && *p <= 0xDF) ? 2 : (*p >= 0xE0 && *p <= 0xEF) ? 3 : (*p >= 0xF0 && *p <= 0xF4) ? 4 : 0;
+    if (!n) return 0;
+    for (int i = 1; i < n; i++) if ((p[i] & 0xC0) != 0x80) return 0;
+    if ((p[0] == 0xE0 && p[1] < 0xA0) || (p[0] == 0xED && p[1] >= 0xA0) ||
+        (p[0] == 0xF0 && p[1] < 0x90) || (p[0] == 0xF4 && p[1] >= 0x90)) return 0;
+    p += n;
+  }
+  return 1;
+}
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`). */
+   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), and one whose name or a
+   keyword's is not UTF-8, which an RBS file cannot hold. */
 static int rbs_left_out(Compiler *c, int si) {
-  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name);
+  Scope *s = &c->scopes[si];
+  if (rbs_internal_name(c, si) || name_is_synth_method(c, s->name) || !rbs_name_utf8(s->name)) return 1;
+  for (int i = 0; i < s->nparams; i++)
+    if (s->pnames[i] && !rbs_name_utf8(s->pnames[i]) && callee_param_is_declared_kwarg(c, s, s->pnames[i])) return 1;
+  return 0;
 }
 /* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
    identifier in ASCII letters only, so such a method name is written quoted,

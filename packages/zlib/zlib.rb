@@ -18,9 +18,8 @@
 #   NO_FLUSH, SYNC_FLUSH, FULL_FLUSH, #<<, #params, #set_dictionary (which
 #   is matched into) and GzipWriter with or without sync. Where CRuby's own
 #   output buffer decides the bytes (a flush whose empty block fills it is
-#   written twice, as libz does) the buffer is modelled. Level 0 is the
-#   exception: its stored blocks are valid, not libz's, whose block sizes
-#   follow that buffer. GzipWriter's headers are CRuby's, with the time of
+#   written twice, as libz does; level 0 sizes its stored blocks by it) the
+#   buffer is modelled. GzipWriter's headers are CRuby's, with the time of
 #   the first write as mtime unless one is set.
 # * mem_level and strategy are accepted and ignored: memLevel 8 and the
 #   default strategy, which is what CRuby uses unless told otherwise.

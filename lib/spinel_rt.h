@@ -2829,6 +2829,13 @@ static SP_UNUSED sp_RbVal sp_str_to_r_strict_v(const char *s) {
   if (neg) bn = sp_bigint_sub(sp_bigint_new_int(0), bn);
   return SP_BRAT_BOX(bn, bd);
 }
+/* String#to_r: the lenient reader's value, or, where it leaves sp_int, the
+   text it read (sp_str_to_r_ex) through the strict reader's Bignums above */
+static SP_UNUSED sp_RbVal sp_str_to_r_v(const char *s) {
+  char *big = NULL;
+  sp_Rational r = sp_str_to_r_ex(s, &big);
+  return big ? sp_str_to_r_strict_v(big) : sp_box_rational(r);
+}
 #else
 # define SP_POLY_RAT_OP(op, k, a, b) sp_box_rational(sp_rational_##op(sp_poly_as_rational(a), sp_poly_as_rational(b)))
 # define SP_POLY_RAT_POW(a, ra, e) sp_box_rational(sp_rational_pow(ra, e))
@@ -11357,7 +11364,11 @@ static sp_RbVal sp_poly_to_r_m(sp_RbVal v) {
      poly, and `v&.to_r` is exactly that shape. */
   if (sp_rbval_is_string(v)) {
     const char *bytes = sp_rbval_string_bytes(v);
+#ifdef SP_INT_OVERFLOW_MODE_PROMOTE
+    return sp_str_to_r_v(bytes ? bytes : sp_str_empty);
+#else
     return sp_box_rational(sp_str_to_r(bytes ? bytes : sp_str_empty));
+#endif
   }
   /* a Complex is its Complex#to_r, as the typed receiver answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return sp_box_rational(sp_complex_to_r(*(sp_Complex *)v.v.p));

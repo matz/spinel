@@ -47,6 +47,7 @@
 #include "builtin_names.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
+#include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
 #include "value_pos.h"
@@ -7952,6 +7953,7 @@ static int cfj_lca(const Compiler *c, int a, int b) {
    `||=` of any kind, interpolation, a builtin's argument, a block's value,
    a class variable or a global, a splat, a node of another kind. */
 static struct { const Compiler *c; const NodeTable *nt; unsigned ver; unsigned long edits; int valid, ndeny;
+                int opw_unfollowed;   /* cfj_opw_reads_unfollowed, asked by type in cls_fact_join_verify */
                 unsigned char *deny, *seen; } cfj_us;
 /* the join of every class of fact s, or -1: two or more classes, all of the
    program's, none a Class object, no builtin value beside them */
@@ -8432,6 +8434,55 @@ static void cfj_slot_writes(Compiler *c, const CfjSlot *sl, int nsl, int by_type
     free(wn);
   }
 }
+/* the settled type of operator write w's slot, the class codegen's op-write
+   calls the operator of (*one: the slot is one holder's); TY_UNKNOWN with
+   *one 0 where it is not: an attribute's (`a.b += 1`), a class-level
+   @ivar's, an @ivar a boxed instance_eval receiver may hold in several
+   classes, a slot the holder has no entry for */
+static TyKind cfj_opw_slot_ty(Compiler *c, int w, int *one) {
+  HolderRef h;
+  *one = 0;
+  if (!holder_of_node_slot(c, w, &h)) return TY_UNKNOWN;
+  switch (h.kind) {
+  case HK_LOCAL: case HK_GVAR:
+    if (!h.lv) return TY_UNKNOWN;
+    *one = 1;
+    return h.lv->type;
+  case HK_IVAR: {
+    int cls[2], poly = 0;
+    if (h.cls_slot || h.cid < 0 || h.idx < 0 || ivar_node_classes(c, w, cls, 2, NULL, &poly) != 1 || poly)
+      return TY_UNKNOWN;
+    *one = 1;
+    return ivar_value_ty(&c->classes[h.cid], h.idx);
+  }
+  case HK_CVAR:
+    if (h.cid < 0 || h.idx < 0) return TY_UNKNOWN;
+    *one = 1;
+    return c->classes[h.cid].cvar_types[h.idx];
+  default:
+    return TY_UNKNOWN;
+  }
+}
+/* Where an operator write may read a value the class facts do not follow
+   (cfj_opw_reads_unfollowed), each one is asked by its slot's settled type:
+   codegen's op-write calls the operator of the class the slot is typed as,
+   so a slot typed an object of class k may hold an object of any class a
+   join at or below k unified into it, and denies those joins. A slot of
+   another type (a number, a String, a box, one nothing reached) calls no
+   class's operator by its type and denies none. A slot that is not one
+   holder's denies every join. */
+static void cfj_opw_slot_types(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int w = 0; w < nt->count; w++) {
+    if (!cfj_operator_write(nt_kind(nt, w))) continue;
+    int one = 0;
+    TyKind t = cfj_opw_slot_ty(c, w, &one);
+    if (one && !ty_is_object(t)) continue;
+    int k = one ? ty_object_class(t) : -1;
+    for (int j = 0; j < cfj_us.ndeny; j++)
+      if (cfj_us.seen[j] && !cfj_us.deny[j] && (k < 0 || cfj_below(c, j, k))) cfj_deny(j);
+  }
+}
 static void cfj_use_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   cfj_marks(c);
@@ -8468,12 +8519,11 @@ static void cfj_use_scan(Compiler *c) {
   /* A value of no fact -- one that left through such a sink, or any other
      value two of a join's classes unify to (a join is the class's, not the
      node's) -- is no node the walk above sees: where an operator write may
-     read it, every join is denied */
+     read it, its slot's settled type says which joins it denies
+     (cfj_opw_slot_types, from cls_fact_join_verify) */
   { int any = 0;
     for (int j = 0; j < cfj_us.ndeny && !any; j++) any = cfj_us.seen[j] && !cfj_us.deny[j];
-    if (any && cfj_opw_reads_unfollowed(c))
-      for (int j = 0; j < cfj_us.ndeny; j++)
-        if (!cfj_us.deny[j]) cfj_deny(j);
+    cfj_us.opw_unfollowed = any && cfj_opw_reads_unfollowed(c);
   }
   cfj_slot_writes(c, sl, nsl, 0);
   free(sl);
@@ -8507,6 +8557,7 @@ int cls_fact_join_verify(Compiler *c) {
   }
   cfj_slot_writes(c, sl, nsl, 1);
   free(sl);
+  if (cfj_us.opw_unfollowed) cfj_opw_slot_types(c);
   int after = 0;
   for (int j = 0; j < cfj_us.ndeny; j++) after += cfj_us.deny[j];
   return after > before;

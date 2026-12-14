@@ -16206,9 +16206,9 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         case RNG_END:
           if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_end_box(_t%d)", t); break; }
           if (argc == 0 && repr_as_ty(c, id) == TY_FLOAT) {
-            /* `x..Float::INFINITY`: the literal named the bound the int range can
-               only record as "unbounded" -- answer the Float itself (#3670) */
-            buf_puts(b, repr_opt_producer(c, id) ? "sp_ofloat_of(HUGE_VAL)" : "HUGE_VAL"); (void)t;   /* never nil */
+            oint_lift_open(c, id, TY_FLOAT, b);
+            buf_printf(b, "sp_range_end_num(_t%d)", t);
+            oint_lift_close(c, id, b);
           } else if (argc == 0) {
             /* #end of an endless range is nil, including `1..nil` (#3670). */
             oint_open(c, id, TY_INT, b);

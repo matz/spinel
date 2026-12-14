@@ -7379,6 +7379,7 @@ sp_bool sp_range_cover_f(sp_Range *r, sp_float x){
 sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x) {
   sp_Range r = sp_range_new(f, 0, 0);
   r.fend = e; r.fe = x ? 2 : 1;
+  if (e == HUGE_VAL) { r.last = SP_RANGE_NO_END; r.noend = 1; return r; }
   sp_float fl = floor(e);
   if (e != e) sp_raise_cls("ArgumentError", "bad value for range");   /* NaN compares with nothing */
   if (fl >= 9.2e18) { r.last = INTPTR_MAX; return r; }  /* past sp_int: no end to walk to */

@@ -6744,11 +6744,8 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       unsupported_feature(c, id, rbuf);
     }
   }
-  /* An explicitly written `nil` bound is the same range as the omitted one
-     (`nil..5` == `..5`), and an infinite Float bound cannot be converted to
-     sp_int at all -- passing the emitted (1.0/0.0) through the sp_int
-     parameter is UB, which is where the arbitrary integer came from. Both
-     spellings take the unbounded sentinel (#3670). */
+  /* A missing or nil side is open. An infinite begin cannot be
+     represented as an Integer and uses the open walk bound (#3670). */
   int left_unbounded = left < 0 ||
       (nt_kind(nt, left) == NK_NilNode) ||
       lazy_endpoint_is_infinite(c, left);
@@ -6757,9 +6754,9 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
       nt_str(nt, left, "name") && sp_streq(nt_str(nt, left, "name"), "-@") &&
       lazy_endpoint_is_infinite(c, nt_ref(nt, left, "receiver")))
     left_unbounded = 1;
-  int right_unbounded = right < 0 ||
-      (nt_kind(nt, right) == NK_NilNode) ||
-      lazy_endpoint_is_infinite(c, right);
+  /* An explicit Float::INFINITY still has a value. The Float-end
+     constructor keeps it while making the Integer walk unbounded. */
+  int right_unbounded = right < 0 || nt_kind(nt, right) == NK_NilNode;
   /* A Float end over an Integer begin, (1..2.5), or a boxed end that may be
      one: the Range walks from the Integer as CRuby does and keeps the end
      as written for the readers that answer it (sp_range_new_fend / _pend);

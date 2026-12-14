@@ -7067,25 +7067,22 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
     }
     if (is_to_array_alias(name)) { *out = TY_INT_ARRAY; return 1; }  /* (#2414) */
     if (sp_streq(name, "minmax")) { *out = TY_POLY_ARRAY; return 1; }   /* [nil, nil] when empty (#2412) */
-    /* `x..Float::INFINITY`: the int range records only "unbounded", but the
-       literal says what the bound was, so #end answers the Float (#3670) */
-    if (sp_streq(name, "end") && argc == 0) {
-      int _ri = nt_paren_single(nt, recv);
-      if (_ri >= 0 && nt_kind(nt, _ri) == NK_RangeNode &&
-          infer_endpoint_is_infinite(c, nt_ref(nt, _ri, "right")) &&
-          nt_ref(nt, _ri, "right") >= 0)
-        { *out = TY_FLOAT; return 1; }
+    /* An explicit infinity and an absent bound both permit an unbounded
+       walk. Only the absent bound answers nil to #end (#3670, #2413). */
+    if (argc == 0 && is_range_end_value(name)) {
+      if (sp_streq(name, "end")) {
+        int rn = nt_paren_single(nt, recv);
+        if (nt_kind(nt, rn) == NK_RangeNode) {
+          int hi = nt_ref(nt, rn, "right");
+          if (hi < 0 || nt_kind(nt, hi) == NK_NilNode) { *out = TY_POLY; return 1; }
+          if (infer_endpoint_is_infinite(c, hi)) { *out = TY_FLOAT; return 1; }
+        }
+      }
+      /* Widen the result of a scalar reader while retaining the Integer
+         walk for counted readers and iteration. */
+      if (nt_ref(nt, id, "block") < 0 && range_may_end_float(c, recv))
+        { *out = TY_POLY; return 1; }
     }
-    /* an ENDLESS literal range: #end is nil (#2413), its end left out or
-       written as nil (`(0..nil)`) */
-    if (sp_streq(name, "end") && argc == 0 && ({ int _rn = nt_paren_single(nt, recv);
-        int _e = _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode ? nt_ref(nt, _rn, "right") : -2;
-        _rn >= 0 && nt_kind(nt, _rn) == NK_RangeNode && (_e < 0 || nt_kind(nt, _e) == NK_NilNode); })) { *out = TY_POLY; return 1; }
-    /* The receiver walks by Integers even when its end can be a Float.
-       A counted reader selects elements and retains its array result. */
-    if (argc == 0 && nt_ref(nt, id, "block") < 0 && is_range_end_value(name) &&
-        range_may_end_float(c, recv))
-      { *out = TY_POLY; return 1; }
     /* step { } in value position returns the receiver range (#2415) */
     if (sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_RANGE; return 1; }
     if (sp_streq(name, "include?") || sp_streq(name, "member?") ||
@@ -14530,11 +14527,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        stays on the ordinary int TY_RANGE path, which serves it well (its
        #to_a, #sum and #cover? are all right there and its iteration is the
        integer one CRuby performs).
-       An INFINITE bound is the exception: sp_int has no value for it, so the
-       int range can only record "unbounded" and #begin / #end then answer nil
-       where CRuby answers +/-Infinity. Such a range takes the float
-       representation, which holds the infinity -- at the cost of reporting the
-       other (finite) bound as a Float (see docs/limitations.md). #3670 */
+       An infinite begin needs the Float representation. An infinite
+       end fits the Integer walk with its Float endpoint retained. */
     if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
       return TY_FLOAT_RANGE;
     /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
@@ -14565,8 +14559,7 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
        canonical lazy source and its integer enumeration is what the fused
-       pipeline walks, so that shape keeps the int representation and reports
-       its end through the literal arm instead. */
+       pipeline walks, so that shape keeps the int representation. */
     if (lo >= 0 && hi >= 0 &&
         (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
         infer_endpoint_is_infinite(c, lo))

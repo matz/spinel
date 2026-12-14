@@ -2086,7 +2086,7 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB)
 	  grep -Fxq '  def endpoint: (Range[Integer | Float]) -> untyped' "$$tmp/erc.rbs" && \
 	  grep -Fxq '  def extrema: (Range[Integer | Float]) -> untyped' "$$tmp/erc.rbs" && \
 	  grep -Fxq '  def tail: (Range[Integer | Float]) -> Array[Integer]' "$$tmp/erc.rbs" || { echo "infer-test: FAIL (--emit-rbs Range.new endpoint readers)"; ok=0; }; \
-	for t in emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do \
+	for t in emit_rbs_range_constructor emit_rbs_non_ascii_names emit_rbs_blockless_forward emit_rbs_param_kinds emit_rbs_program_helper_names emit_rbs_quoted_names emit_rbs_prepend_copy_name emit_rbs_object_once emit_rbs_generic_reopen emit_rbs_argf emit_rbs_nullable emit_rbs_uncalled_methods rbs_nested_vs_underscore; do \
 	  rm -rf "$$tmp/rtsig" && mkdir -p "$$tmp/rtsig" && $(SPINEL) test/infer/$$t.rb --emit-rbs -o "$$tmp/rtsig/$$t.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/$$t.rb --rbs "$$tmp/rtsig" -o "$$tmp/rt" >/dev/null 2>&1 && "$$tmp/rt" > "$$tmp/rt.out" 2>&1 && cmp -s "$$tmp/rt.out" test/infer/$$t.rb.expected || { echo "infer-test: FAIL (--rbs with $$t's own --emit-rbs did not run as the program)"; ok=0; }; \
 	done; \

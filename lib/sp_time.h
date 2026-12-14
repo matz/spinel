@@ -77,9 +77,10 @@ sp_Time sp_timev_utc(sp_Time t);
 sp_Time sp_timev_localtime(sp_Time t);
 
 /* Broken-down resolver: is_utc selects gmtime vs localtime, off is the
-   UTC offset in seconds, zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes). */
+   UTC offset in seconds, zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes).
+   Returns the civil year, which bd->tm_year may not hold. */
 #define SP_TIME_ZBUF 256
-void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);
+int64_t sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);
 
 /* Field accessors */
 int64_t sp_timev_year(sp_Time t);

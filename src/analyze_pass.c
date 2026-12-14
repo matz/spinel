@@ -9415,43 +9415,54 @@ static int mcb_local_use(const char *nm) {
   for (int k = 0; nm && ok[k]; k++) if (sp_streq(nm, ok[k])) return 1;
   return 0;
 }
-static char *method_caps_boxed(Compiler *c) {
+static int *method_caps_boxed(Compiler *c, int *out_n) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char *out = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), 1);
   const int *par = nt_parents(nt);
-  NT_FOREACH_KIND(nt, NK_CallNode, mn) {
-    if (!is_method_obj_call(c, mn)) continue;
-    out[mn] = 1;
-    int w = par ? par[mn] : -1;
-    if (w < 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_ref(nt, w, "value") != mn) continue;
-    if (infer_type(c, w) != TY_METHOD) continue;
-    /* the write is a statement whose value is discarded: not an operand,
-       and not a body's last statement, which is its value */
-    int st = par[w];
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) continue;
-    { int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
-      int sp = par[st];
-      if (bn > 0 && bs[bn - 1] == w && !(sp >= 0 && nt_kind(nt, sp) == NK_ProgramNode)) continue; }
-    const char *ln = nt_str(nt, w, "name");
-    Scope *ws = comp_scope_of(c, w);
-    int local = ln != NULL;
-    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, rd) {
-      if (!local) break;
-      const char *rn = nt_str(nt, rd, "name");
-      if (!rn || !sp_streq(rn, ln) || comp_scope_of(c, rd) != ws) continue;
-      int pc = par ? par[rd] : -1;
-      if (pc < 0 || nt_kind(nt, pc) != NK_CallNode || nt_ref(nt, pc, "receiver") != rd ||
-          !mcb_local_use(nt_str(nt, pc, "name")))
-        local = 0;
+  int *out = NULL, n = 0, cap = 0;
+  static const char *const names[2] = { "method", "instance_method" };
+  for (int ni = 0; ni < 2; ni++) {
+    for (int mn = an_calls_named_first(c, names[ni]); mn >= 0; mn = an_calls_named_next(mn)) {
+      if (!is_method_obj_call(c, mn)) continue;
+      int boxed = 1;
+      int w = par ? par[mn] : -1;
+      if (w >= 0 && nt_kind(nt, w) == NK_LocalVariableWriteNode && nt_ref(nt, w, "value") == mn &&
+          infer_type(c, w) == TY_METHOD) {
+        /* the write is a statement whose value is discarded: not an operand,
+           and not a body's last statement, which is its value */
+        int st = par[w];
+        if (st >= 0 && nt_kind(nt, st) == NK_StatementsNode) {
+          int bn = 0; const int *bs = nt_arr(nt, st, "body", &bn);
+          int sp = par[st];
+          if (!(bn > 0 && bs[bn - 1] == w && !(sp >= 0 && nt_kind(nt, sp) == NK_ProgramNode))) {
+            const char *ln = nt_str(nt, w, "name");
+            Scope *ws = comp_scope_of(c, w);
+            int local = ln != NULL;
+            NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, rd) {
+              if (!local) break;
+              const char *rn = nt_str(nt, rd, "name");
+              if (!rn || !sp_streq(rn, ln)) continue;
+              if (comp_scope_of(c, rd) == ws) {
+                int pc = par ? par[rd] : -1;
+                if (pc < 0 || nt_kind(nt, pc) != NK_CallNode || nt_ref(nt, pc, "receiver") != rd ||
+                    !mcb_local_use(nt_str(nt, pc, "name")))
+                  local = 0;
+              }
+              /* (a read in a block is another scope's: the capture is left boxed) */
+              else if (nt_int(nt, rd, "depth", 0) > 0) {
+                local = 0;
+              }
+            }
+            if (local) boxed = 0;
+          }
+        }
+      }
+      if (boxed) {
+        SP_VEC_ENSURE(out, cap, n + 1, 8);
+        out[n++] = mn;
+      }
     }
-    /* (a read in a block is another scope's: the capture is left boxed) */
-    NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, rd) {
-      if (!local) break;
-      const char *rn = nt_str(nt, rd, "name");
-      if (rn && sp_streq(rn, ln) && comp_scope_of(c, rd) != ws && nt_int(nt, rd, "depth", 0) > 0) local = 0;
-    }
-    if (local) out[mn] = 0;
   }
+  *out_n = n;
   return out;
 }
 
@@ -19853,7 +19864,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
      binding reports a change (widen_boxed_array_sources) */
   wbas_share_begin(&changed, &any);
   IptWork w;
-  ipt_work_begin(c, &w);
+  if (settle) ipt_work_begin(c, &w);
+  int pm_cap = c->nscopes > 0 ? c->nscopes : 1;
+  unsigned *pm_seen = sp_xcalloc((size_t)pm_cap, sizeof(unsigned));
+  unsigned pm_stamp = 0;
   int *caps = NULL, *ctmi = NULL, ncaps = -1;   /* (bind_boxed_args_to_captures) */
   /* A class method `===` of the program's own is called by `when` and `in`
      arms, grep and a class held as a value, with any kind of value: its
@@ -19921,8 +19935,11 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       /* super in `self.new` is Class#new: its arguments reach the
          initialize of whichever class receives it */
       if (comp_super_is_class_new(c, id)) {
-        for (int k = 0; k < c->nclasses; k++) {
-          if (k != s->class_id && !is_descendant(c, k, s->class_id)) continue;
+        int nd = 0;
+        const int *ds = comp_descendants(c, s->class_id, &nd);
+        for (int di = -1; di < nd; di++) {
+          int k = di < 0 ? s->class_id : ds[di];
+          if (di >= 0 && c->classes[k].unreferenced) continue;
           int site_im = cplan_hook_target(c, id, k, "initialize", NULL);
           if (site_im >= 0 && !c->scopes[site_im].reachable) { c->scopes[site_im].reachable = 1; changed = 1; }
           /* (each initialize a construction of k may run takes them: the
@@ -20761,11 +20778,16 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         int npc = 0;
         const PolyCand *pcs = comp_poly_candidates_at(c, id, eqn, &npc);
         const ClsSet *held = cls_fact_node(c, recv);
+        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
         for (int pi = 0; pi < npc; pi++) {
           /* (a class the receiver's facts do not hold is no candidate here) */
           if (!held || held->all || pcs[pi].cls < 0 || !cls_set_has(held, pcs[pi].cls)) continue;
           int pm = cplan_cand_target(c, id, eqn, &pcs[pi], 0);
           if (pm < 0) continue;
+          if (pm < pm_cap) {
+            if (pm_seen[pm] == pm_stamp) continue;
+            pm_seen[pm] = pm_stamp;
+          }
           int pix = arm_arg_param(c, &c->scopes[pm]);
           if (pix < 0 || pix == c->scopes[pm].rest_idx) continue;
           LocalVar *plv = scope_local(&c->scopes[pm], c->scopes[pm].pnames[pix]);
@@ -20782,17 +20804,29 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         /* a receiver of no known class: a Range among the arguments makes
            no candidate's parameter range_held */
         c->range_unheld = cls_fact_unbounded(c, recv);
+        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
         for (int pi = 0; pi < npc; pi++) {
           int pm = cplan_cand_target(c, id, name, &pcs[pi], 0);
-          if (pm < 0 || method_takes_call_args(c, &c->scopes[pm], id)) {
-            if (pm >= 0) c->scopes[pm].cand_bound = 1;
+          if (pm < 0) continue;
+          if (pm < pm_cap) {
+            if (pm_seen[pm] == pm_stamp) continue;
+            pm_seen[pm] = pm_stamp;
+          }
+          if (method_takes_call_args(c, &c->scopes[pm], id)) {
+            c->scopes[pm].cand_bound = 1;
             changed |= bind_call_params(c, id, pm);
           }
         }
         pcs = comp_cmethod_candidates_at(c, id, name, &npc);
+        if (++pm_stamp == 0) { memset(pm_seen, 0, (size_t)pm_cap * sizeof(unsigned)); pm_stamp = 1; }
         for (int pi = 0; pi < npc; pi++) {
           int pm = cplan_cand_target(c, id, name, &pcs[pi], CT_CMETHOD);
-          if (pm >= 0 && method_takes_call_args(c, &c->scopes[pm], id)) {
+          if (pm < 0) continue;
+          if (pm < pm_cap) {
+            if (pm_seen[pm] == pm_stamp) continue;
+            pm_seen[pm] = pm_stamp;
+          }
+          if (method_takes_call_args(c, &c->scopes[pm], id)) {
             c->scopes[pm].cand_bound = 1;
             changed |= bind_call_params(c, id, pm);
           }
@@ -20852,7 +20886,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     }
   }
   /* `case x when m` with m a Method calls m with x, as `m === x` does */
-  char *boxed_caps = NULL;
+  int *boxed_caps = NULL, nboxed_caps = -1;
   NT_FOREACH_KIND(nt, NK_CaseNode, cs) {
     int pred = nt_ref(nt, cs, "predicate");
     if (pred < 0) continue;
@@ -20866,13 +20900,14 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
            to, as a
            boxed call's argument reaches the captures */
         if (ct == TY_POLY && nt_kind(nt, conds[k]) != NK_SplatNode) {
+          if (nboxed_caps < 0) boxed_caps = method_caps_boxed(c, &nboxed_caps);
+          if (nboxed_caps == 0) continue;
           TyKind at = infer_type(c, pred);
           if (ty_is_nil_void_or_unknown(at)) at = TY_POLY;
-          if (!boxed_caps) boxed_caps = method_caps_boxed(c);
-          NT_FOREACH_KIND(nt, NK_CallNode, mn) {
+          for (int bi = 0; bi < nboxed_caps; bi++) {
             /* (only a capture whose value can be boxed: one held in a
                Method local and only called keeps its typed parameter) */
-            if (!boxed_caps[mn] || !is_method_obj_call(c, mn)) continue;
+            int mn = boxed_caps[bi];
             int tmi = method_obj_target_mi(c, mn);
             if (tmi < 0) continue;
             Scope *tm = &c->scopes[tmi];
@@ -20928,7 +20963,8 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   if (!settle || !ipt_work_next(c, &w, &ids, &nids)) break;
   }
   fb_scalar_idx_free(&fb_idx);
-  ipt_work_end(&w);
+  if (settle) ipt_work_end(&w);
+  free(pm_seen);
   free(caps); free(ctmi);
   wbas_share_end();
   return changed | any;

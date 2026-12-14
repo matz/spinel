@@ -15584,7 +15584,12 @@ sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x);
    dispatches through the generated class machinery (installed as a hook by
    sp_tu_init when the program carries it); Regexp matches a String; a Range
    covers numerics; everything else is value equality. */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e);   /* defined below */
 static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
+  /* a Proc, a Method or a curried Proc is called with the value */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_truthy(sp_poly_case_eq_callable(pat, e));
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_TIME_RANGE && pat.v.p) return sp_trange_cover_poly((sp_TimeRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_OBJ_RANGE && pat.v.p) return !(e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover((sp_ObjRange *)pat.v.p, e);
   if (pat.tag == SP_TAG_CLASS) {
@@ -15634,6 +15639,10 @@ static sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
 static sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
   sp_RbVal r;
   if (pat.tag == SP_TAG_CLASS && sp_cmeth_eqq_hook && sp_cmeth_eqq_hook(e, sp_unbox_class(pat), &r)) return r;
+  /* (and a Proc's or a Method's what the call answers) */
+  if (pat.tag == SP_TAG_OBJ && pat.v.p &&
+      (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
+    return sp_poly_case_eq_callable(pat, e);
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
 /* `pat === e` where CRuby's Regexp#=== sets $~: a `when` arm, an explicit
@@ -17157,6 +17166,14 @@ static sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, const sp_int *arg
 }
 static sp_RbVal sp_poly_callable_call(sp_RbVal v, sp_int n, const sp_int *args) {
   return sp_poly_callable_call_kw(v, n, args, 0);
+}
+/* Proc#===, Method#=== of boxed values: the call with the one argument */
+static sp_RbVal sp_poly_case_eq_callable(sp_RbVal pat, sp_RbVal e) {
+  sp_int a[16] = {0};
+  a[0] = (e.tag == SP_TAG_OBJ) ? (sp_int)(uintptr_t)e.v.p : sp_poly_slot_arg(e);
+  _sp_proc_poly_args[0] = e;
+  _sp_proc_poly_ret = sp_box_nil();
+  return sp_poly_callable_call(pat, 1, a);
 }
 
 /* Enter a bound Method's trampoline with the call's keyword flag (kwpos,

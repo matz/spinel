@@ -29672,6 +29672,40 @@ int nested_row_iter_call(Compiler *c, int id) {
   return ROW_WALK_SPLITS;
 }
 
+/* `recv.any?(pat)` (all?, none?, one?) where `pat` is a Proc or a Method ->
+   `__quantc_any(recv, pat)` (builtins/enumerator.rb), which asks
+   `pat === element` of each element the receiver's each yields: the call of
+   the Proc or the Method, as grep's pattern is. Any other pattern stays
+   with the query's own emitters. */
+int desugar_quant_callable_pattern(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const LowerRow *r = lower_row_nt(nt, id, LR_QUANT_CALLABLE);
+    if (!r) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    int args = nt_ref(nt, id, "arguments");
+    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an != 1 || nt_safe_nav(nt, id)) continue;
+    TyKind pt = infer_type(c, av[0]);
+    if (pt != TY_PROC && pt != TY_METHOD && pt != TY_CURRY) continue;
+    TyKind rt = infer_type(c, recv);
+    if (rt == TY_UNKNOWN || rt == TY_NIL) continue;
+    if (call_target(c, -1, -1, r->target, CT_TOP | CT_SHARED, NULL) < 0) continue;   /* not spliced */
+    int na[2] = { recv, av[0] };
+    int nargs = nt_new_node(nt, "ArgumentsNode");
+    if (nargs < 0) return changed;
+    nt_node_set_arr(nt, nargs, "arguments", na, 2);
+    nt_node_set_ref(nt, id, "arguments", nargs);
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_str(nt, id, "name", r->target);
+    comp_grow_node_arrays(c);
+    c->nscope[nargs] = c->nscope[id];
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `enum.m(args) { ... break ... }` on an Enumerator -> `__enumw_m(enum, args)
    { ... }` (builtins/enumerator.rb). The typed emitters and enumerable.rb's
    copies of these names take an Enumerator receiver through to_a first,

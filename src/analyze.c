@@ -11030,7 +11030,11 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
   int ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rds[3], "is_a?", te_args1(nt, te_const(nt, "Symbol")), -1));
+  int symbol = te_const(nt, "Symbol");
+  nt_node_set_int(nt, symbol, "root_anchored", 1);
+  int check = te_call(nt, rds[3], "is_a?", te_args1(nt, symbol), -1);
+  nt_mark_builtin_call(nt, check);
+  nt_node_set_ref(nt, ifn, "predicate", check);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
   nt_node_set_ref(nt, ifn, "subsequent", els);
   int body = nt_new_node(nt, "StatementsNode");

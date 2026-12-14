@@ -22821,6 +22821,7 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
     buf_puts(b, "void");
   }
   else {
+    size_t at = b->len;
     if (two) buf_puts(b, "(");
     ty_to_rbs_into(c, s->ret, b);
     /* a value that may be nil (`a.index(x)`), as --emit-types'
@@ -22828,10 +22829,17 @@ static int rbs_slot_into(Compiler *c, Buf *b, Scope *s, int i) {
     if (types_json_return_nullable(c, s, &nullable) && nullable) buf_puts(b, "?");
     if (ret_slot_widened(s)) degraded = 1;
     if (two) {
+      size_t mid = b->len;
       buf_puts(b, " | ");
       if (nb == TY_ENUMERATOR) buf_puts(b, "Enumerator[untyped, untyped]");
       else ty_to_rbs_into(c, nb, b);
-      buf_puts(b, ")");
+      /* two kinds RBS spells alike (an Enumerator and a boxed value are
+         both `untyped`) are one type: written once */
+      if (b->len - mid - 3 == mid - at - 1 && !memcmp(b->p + at + 1, b->p + mid + 3, mid - at - 1)) {
+        buf_erase(b, mid, b->len - mid);
+        buf_erase(b, at, 1);
+      }
+      else buf_puts(b, ")");
     }
   }
   return degraded;

@@ -97,7 +97,7 @@ static int fx_feature_required(const char *name) {
 
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
-  if (m->owner == c) m->single = singleton != 0;
+  m->single = singleton != 0;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
   if (!singleton && c->cls_id < 0 && c != L.object) fx_reopened_builtins++;
   if (!singleton && fx_fast_name(m->name)) fx_fast_dirty = 1;
@@ -135,7 +135,11 @@ static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
   }
   c->name = to;
   c->orig = m && m->orig ? m->orig : from;
+  /* the alias is at the entry of the method it copies: a method of a
+     module that extends itself is not a class method */
+  int single = m ? m->single : singleton != 0;
   fx_define_method(k, c, singleton);
+  c->single = single;
 }
 
 /* undef and undef_method: an entry that stops the lookup of name at k, so
@@ -1096,6 +1100,8 @@ static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name) {
     if (e->bare) continue;
     FxMethod *m = fx_table_get(fx_entry_table(e), name);
     if (m) return m->kind == FX_M_UNDEF ? NULL : m;
+    /* a builtin module has the method: it answers, not a later entry */
+    if (fx_builtin_module_has(e->mod, name)) return NULL;
   }
   return NULL;
 }
@@ -3360,7 +3366,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (argc == 1 && (!strcmp(name, "instance_method") || !strcmp(name, "public_instance_method"))) {
     const char *mn = fx_name_arg(argv[0]);
     sp_sym s = sp_sym_intern(mn);
-    const FxMethod *m = fx_find_method(k, s);
+    /* through a singleton class: a class method of its class, along the
+       entries of the singleton class */
+    const FxMethod *m = meta ? fx_find_smethod(k, s) : fx_find_method(k, s);
     const char *what = k->is_module ? "module" : "class";
     if (m && name[0] == 'p' && m->vis != FX_VIS_PUBLIC)
       sp_raise_cls("NameError", sp_sprintf("method '%s' for %s '%s' is %s", mn, what, k->name,

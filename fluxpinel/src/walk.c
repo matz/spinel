@@ -4153,7 +4153,8 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
     if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
-    return fx_builtin_responds(f->self, sp_sym_to_s(m->name)) ? "super" : NULL;
+    /* the builtin method of the first name of an alias, as the super does */
+    return fx_builtin_responds(f->self, sp_sym_to_s(m->orig ? m->orig : m->name)) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

@@ -126,6 +126,29 @@ class AliasBase; def self.f = [:alias_base]; end
 class AliasSub < AliasBase; extend Aliased; end
 AliasSub.singleton_class.alias_method(:g, :f)
 p AliasSub.f, AliasSub.g
+# an alias in the singleton class of a module that extends itself: the
+# method is one of the module, not a class method
+module SelfTail; def f = [:self_tail]; end
+module SelfExt
+  include SelfTail
+  extend self
+  def f = [:self_ext, *super]
+  class << self; alias_method :g, :f; end
+end
+p SelfExt.f, SelfExt.g
+# defined?(super) in an alias asks for the first name
+class Describes
+  def self.inspect = [defined?(super), (super if defined?(super))]
+  class << self; alias_method :describe, :inspect; end
+end
+p Describes.inspect, Describes.describe
+
+# instance_method of a singleton class reads its entries
+module Given2; def given2 = 1; end
+class Takes2; def self.own2 = 2; end
+Takes2.singleton_class.prepend(Given2)
+p Takes2.singleton_class.instance_method(:given2).owner, Takes2.singleton_class.public_instance_method(:given2).name
+p Takes2.singleton_class.instance_method(:own2).name
 
 # after the singleton classes, the methods that the program gives to Class
 # and Module

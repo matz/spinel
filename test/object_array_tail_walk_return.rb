@@ -100,7 +100,7 @@ class Grid
     @knots[i].links.each { |k| break k if k.x > 2 }
   end
 
-  # the same walk, whose answer is held
+  # the same walk, whose answer is held (from peg 2 it breaks with peg 3)
   def first_peg(i)
     return if i > 7
     @pegs[i].links.each { |g| break g if g.x > 2 }
@@ -111,8 +111,8 @@ class Grid
     @spot0.links.each { |s| visit(s.x) unless s.seen }
     @tile0.links.each { |t| mark(t.x) unless t.seen }
     first_far(0)
-    @far = first_peg(0)
-    [@cells.count(&:seen), @spots.count(&:seen), @tiles.count(&:seen)]
+    @far = first_peg(2)
+    [@cells.count(&:seen), @spots.count(&:seen), @tiles.count(&:seen), @far.x]
   end
 end
 
@@ -127,7 +127,9 @@ def pick(xs, flag)
   xs
 end
 
-p Grid.new(9).run
+g = Grid.new(9)
+p g.run
+p g.first_peg(0).size
 nodes = Array.new(3) { |i| Node.new(i + 1) }
 got = pick(nodes, false)
 p got.sum { |n| n.id }

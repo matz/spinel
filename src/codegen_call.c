@@ -23467,7 +23467,9 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
             buf_puts(&cb, ")");
             TyKind mret = (TyKind)c->scopes[ksym].ret;
             if (apre.p && apre.p[0]) { buf_puts(b, "({ "); buf_puts(b, apre.p); }
-            if (mret == TY_POLY) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
+            /* (by the C face: a void function, whose value nothing reads
+               (an_unread_returns), boxes as nil after the call) */
+            if (repr_method_ret_ty(&c->scopes[ksym]) == TY_POLY) buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
             else emit_boxed_ret_call(c, &c->scopes[ksym], cb.p ? cb.p : "0", b);
             if (g_plan_check) {
               pa_resume(pa_frame);

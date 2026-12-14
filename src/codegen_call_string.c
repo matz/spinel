@@ -2356,10 +2356,14 @@ static int emit_append_byteslice(Compiler *c, const BopCtx *x, Buf *b) {
       nt_ref(nt, sl, "block") >= 0 || nt_safe_nav(nt, sl) || user_defines_or_reads(c, "byteslice")) return 0;
   int src = nt_ref(nt, sl, "receiver"), sn;
   const int *sv = call_args(nt, sl, &sn);
-  if (src < 0 || sn != 2 || !ty_is_string(comp_ntype(c, src)) || repr_of(c, src).kind == RK_BOXED) return 0;
-  for (int i = 0; i < 2; i++)
-    if (comp_ntype(c, sv[i]) != TY_INT || repr_of(c, sv[i]).kind == RK_BOXED || repr_opt_producer(c, sv[i]) ||
+  if (src < 0 || sn != 2) return 0;
+  Repr sr = repr_of(c, src);
+  if (!ty_is_string(sr.as_ty) || sr.kind == RK_BOXED) return 0;
+  for (int i = 0; i < 2; i++) {
+    Repr vr = repr_of(c, sv[i]);
+    if (vr.as_ty != TY_INT || vr.kind == RK_BOXED || vr.opt_producer ||
         subtree_has_side_effect(c, sv[i])) return 0;
+  }
   int chk, t = str_mut_open(c, x, &chk, b), ts = ++g_tmp, to = ++g_tmp, tl = ++g_tmp;
   buf_printf(b, " const char *_t%d = ", ts); emit_str_expr(c, src, b);
   buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, to); emit_expr(c, sv[0], b);

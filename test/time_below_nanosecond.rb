@@ -1,3 +1,4 @@
+# spinel: int64
 # A Time keeps what a Float or Rational gives it below the nanosecond, as
 # CRuby does: to_f answers the Float it was made from, subsec and to_r are
 # exact, and ==, <=>, hash, +, -, round and the formats read it.

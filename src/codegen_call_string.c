@@ -1665,11 +1665,12 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
         }
         else {
           for (int j = 0; j < argc; j++) {
-            buf_printf(b, " sp_String_append_bin(_t%d, ", tb2);
-            { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2);
-              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, b);
-              else emit_str_append_arg(c, argv[j], rt, b); }
-            buf_puts(b, ");");
+            { char rt[48], rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+              snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
+              if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
+              else emit_str_append_arg(c, argv[j], rt, &ab);
+              buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+            buf_puts(b, ";");
           }
         }
         /* an append marked to hand out the handle (`r = obj.buf << x`)

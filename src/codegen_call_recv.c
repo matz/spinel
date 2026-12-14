@@ -5504,10 +5504,11 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_puts(b, ";");
         for (int j = nchain; j >= 0; j--) {  /* innermost link first */
           int arg = j > 0 ? chain[j - 1] : argv[0];
-          buf_printf(b, " sp_String_append_bin(_t%d, ", tb9);
-          { char rt[48]; snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb9);
-            emit_str_append_arg_immediate(c, arg, rt, b); }
-          buf_puts(b, ");");
+          { char rt[48], rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+            snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb9); snprintf(rf, sizeof rf, "_t%d", tb9);
+            emit_str_append_arg_immediate(c, arg, rt, &ab);
+            buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+          buf_puts(b, ";");
         }
         buf_printf(b, " sp_strbuf_read(_t%d); })", tb9);
         { free(chain); *out = 1; return 1; }

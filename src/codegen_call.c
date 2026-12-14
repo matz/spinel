@@ -8784,9 +8784,11 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
                tv2, tv2, tv2, tv2, tv2);
     if (sp_streq(name, "concat")) {
       for (int j = 0; j < argc; j++) {
-        buf_printf(b, "sp_String_append_bin(_m%d, ", tv2);
-        emit_str_expr(c, argv[j], b);
-        buf_puts(b, "); ");
+        char rf[24]; Buf ab; memset(&ab, 0, sizeof ab);
+        snprintf(rf, sizeof rf, "_m%d", tv2);
+        emit_str_expr(c, argv[j], &ab);
+        emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p);
+        buf_puts(b, "; ");
       }
     }
     else if (sp_streq(name, "prepend")) {

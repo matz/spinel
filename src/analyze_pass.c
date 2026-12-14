@@ -15797,6 +15797,31 @@ static int cext_parameter_seen(Compiler *c, CextWalk *seen, int si, int pi) {
   return 0;
 }
 
+/* Not a fresh visited set per binding: each binding into an extension scope walked the same producers again. */
+static struct { CextWalk walk; unsigned gen, version; int count, live; } cext_shared;
+static CextWalk *cext_walk_begin(Compiler *c, CextWalk *own) {
+  if (!wbas_shared) {
+    *own = (CextWalk){sp_xcalloc((size_t)c->nt->count + 1, 1), c->nt->count + 1};
+    return own;
+  }
+  if (wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
+  CextWalk *w = &cext_shared.walk;
+  if (!cext_shared.live || cext_shared.gen != wbas_gen || cext_shared.version != c->nt->version ||
+      cext_shared.count != c->nt->count) {
+    if (w->nodes) memset(w->nodes, 0, (size_t)w->capacity);
+    if (w->locals) memset(w->locals, 0, sizeof *w->locals * (size_t)w->locals_cap);
+    w->locals_n = 0;
+    w->locals_version = 0;
+    cext_shared.gen = wbas_gen; cext_shared.version = c->nt->version; cext_shared.count = c->nt->count;
+    cext_shared.live = 1;
+  }
+  return w;
+}
+static void cext_walk_end(CextWalk *w, CextWalk *own, int changed) {
+  if (w == own) { cext_walk_free(own); return; }
+  /* (not left to the generation: bind_call_params binds several targets before the pass sees this change) */
+  if (changed) cext_shared.live = 0;
+}
 static void cext_walk_grow(Compiler *c, CextWalk *seen) {
   if (c->nt->count <= seen->capacity) return;
   int old = seen->capacity;
@@ -16383,9 +16408,9 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
   Scope *m = &c->scopes[mi];
   int changed = 0, any_changed = 0;  /* any_changed: what wbas_share_step took out of changed */
   if (cext_scope(c, mi)) {
-    CextWalk seen = {sp_xcalloc((size_t)c->nt->count + 1, 1), c->nt->count + 1};
-    for (int k = 0; k < argc; k++) changed |= cext_widen_containers(c, argv[k], &seen);
-    cext_walk_free(&seen);
+    CextWalk own, *seen = cext_walk_begin(c, &own);
+    for (int k = 0; k < argc; k++) changed |= cext_widen_containers(c, argv[k], seen);
+    cext_walk_end(seen, &own, changed);
   }
 
   /* what the pass changed before this binding, and what this binding
@@ -20011,9 +20036,11 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         nt_int(nt, id, "cext_synthetic", 0)) {
       int ac = 0, an = nt_ref(nt, id, "arguments");
       const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-      CextWalk seen = {sp_xcalloc((size_t)nt->count + 1, 1), nt->count + 1};
-      for (int j = 0; j < ac; j++) changed |= cext_widen_containers(c, av[j], &seen);
-      cext_walk_free(&seen);
+      CextWalk own, *seen = cext_walk_begin(c, &own);
+      int walked = 0;
+      for (int j = 0; j < ac; j++) walked |= cext_widen_containers(c, av[j], seen);
+      cext_walk_end(seen, &own, walked);
+      changed |= walked;
       continue;
     }
 
@@ -32397,6 +32424,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(wbas_lmemo.key); free(wbas_lmemo.rec);
   memset(&wbas_lmemo, 0, sizeof wbas_lmemo);
   wbas_gen = wbas_gen_next = 1; wbas_shared = 0;
+  cext_shared.live = 0;
   wbas_share_changed = wbas_share_any = NULL;
 
   free(cwc_idx.off); free(cwc_idx.calls);

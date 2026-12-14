@@ -23285,6 +23285,19 @@ static const char *rbs_core_type_params(const char *rn) {
     if (sp_streq(rn, tp[i][0])) return tp[i][1];
   return NULL;
 }
+/* The type arguments a core superclass that RBS declares generic is written
+   with (`Array[untyped]`): RBS refuses it bare. "" for one that takes none. */
+static const char *rbs_core_super_args(const char *rn) {
+  static const char *const ta[][2] = {
+    { "Array", "[untyped]" }, { "Hash", "[untyped, untyped]" }, { "Range", "[untyped]" },
+    { "Struct", "[untyped]" }, { "Enumerator", "[untyped, untyped]" }, { "NameError", "[untyped]" },
+    { "NoMethodError", "[untyped]" }, { "FrozenError", "[untyped]" }, { "KeyError", "[untyped, untyped]" },
+    { "NoMatchingPatternKeyError", "[untyped, untyped]" },
+  };
+  for (size_t i = 0; i < sizeof ta / sizeof ta[0]; i++)
+    if (sp_streq(rn, ta[i][0])) return ta[i][1];
+  return "";
+}
 /* A method the compiler made for itself (`__enum_any?__0`, the reader
    `__spinel_cg_L` of a constant): no method of the program, and not always a
    name RBS can spell. A helper of the other prefixes comes from the prelude,
@@ -23671,15 +23684,19 @@ static char *build_rbs_text(Compiler *c) {
       const char *prn = rbs_class_name(c, cls->parent);
       if (pn && *pn && !sp_streq(pn, "Object") && rbs_class_path_ok(prn)) buf_printf(&b, " < %s", prn);
     }
-    else {
-      /* a core exception superclass has no class of the program's: without
-         it the RBS class was no Exception, which `raise` and `rescue` ask */
+    else if (!is_mod) {
+      /* a core superclass has no class of the program's: without it the RBS
+         class was no Exception, which `raise` and `rescue` ask, and had none
+         of an Array's or a Struct's methods */
       const char *en = superclass_builtin_exc_name(c, c->nt, class_def_super(c->nt, cls->def_node));
       if (en) en = errno_canonical_name(en);
-      /* (the ones core RBS declares generic take their arguments) */
-      if (en) buf_printf(&b, " < %s%s", en,
-                         sp_streq(en, "KeyError") || sp_streq(en, "NoMatchingPatternKeyError") ? "[untyped, untyped]" :
-                         sp_streq(en, "NameError") || sp_streq(en, "NoMethodError") || sp_streq(en, "FrozenError") ? "[untyped]" : "");
+      else {
+        int bid = class_builtin_superclass(c, ci);
+        const BuiltinClass *r = NULL;
+        for (int i = 0; bid != -116 && (r = builtin_class_at(i)); i++)
+          if (r->id == bid) { en = r->name; break; }
+      }
+      if (en) buf_printf(&b, " < %s%s", en, rbs_core_super_args(en));
     }
     buf_puts(&b, "\n");
     /* the modules its bodies include, extend or prepend, by their Ruby

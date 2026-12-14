@@ -20372,8 +20372,12 @@ PolyPlan cplan_poly_cmeth(Compiler *c, int id) {
     int pf = -1, vis = SP_VIS_PUBLIC;
     int mi = cplan_cmethod_arm(c, id, k, name, NULL, &pf, &vis);
     if (mi < 0 || vis != SP_VIS_PUBLIC) continue;
-    TyKind mret = c->scopes[pf >= 0 ? pf : mi].ret;
-    cpoly_add(&cp, &cap, pf >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, mret == TY_POLY ? PC_SAME : PC_BOX);
+    /* (by the C face, as the emitter boxes it: a void method, whose value
+       nothing reads, answers nil after the call) */
+    const Scope *ms = &c->scopes[pf >= 0 ? pf : mi];
+    TyKind mret = repr_method_ret_ty(ms);
+    cpoly_add(&cp, &cap, pf >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret,
+              method_is_void(ms) ? PC_VOID : mret == TY_POLY ? PC_SAME : PC_BOX);
   }
   cpoly_cls_value_trials(c, id, name, argc, &cp, &cap);
   return cpoly_keep(c, cp);

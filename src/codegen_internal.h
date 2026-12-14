@@ -1963,6 +1963,11 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
    binds an argument to, for a later default to read, gets that cell too. */
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 void emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+void emit_inlined_locals_x(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk, int defer_frame);
+void emit_inline_match_frame(Compiler *c, Scope *m, int tag, Buf *b, int din, int blk);
+/* a deferred frame emit_inline_bind_params pushes once the arguments have run (-3 for none) */
+extern int g_bind_frame_blk;
+int subtree_performs_match(Compiler *c, int id);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
 void emit_main_exit(Buf *b);

@@ -166,3 +166,24 @@ d = Zlib::Deflate.new
 got = []
 d.deflate(mixed, Zlib::FINISH) { |c| got << c; break }
 p got.map(&:bytesize), d.flush_next_out.byteslice(0, 16384) == got[0]
+
+# #params answers only what fitted CRuby's buffer when its flush ended the
+# block; libz keeps the rest pending and the next call hands it over. With
+# no buffer (the last call handed it over) the flush is a StreamError.
+[[6, 1], [1, 6]].each do |a, b|
+  d = Zlib::Deflate.new(a)
+  d << noise << text.byteslice(0, 30_000)
+  d.params(b, Zlib::DEFAULT_STRATEGY)
+  r1 = d.flush_next_out
+  begin
+    d.params(a, Zlib::DEFAULT_STRATEGY)
+  rescue Zlib::StreamError => e
+    p e.message
+  end
+  d << text.byteslice(0, 100)
+  d.params(a, Zlib::DEFAULT_STRATEGY)
+  d << noise.byteslice(0, 25_000)
+  d.params(b, Zlib::DEFAULT_STRATEGY)
+  outs = [r1, d.flush_next_out, d.deflate(text.byteslice(30_000, 5000)), d.finish]
+  puts "params split #{a}->#{b}: #{sig.call(outs)}"
+end

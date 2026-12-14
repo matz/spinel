@@ -1198,6 +1198,7 @@ typedef struct {
   int heap_len, heap_max;
   unsigned char depth[SP_ZD_HEAP_SIZE];
   unsigned long opt_len, static_len;
+  size_t block_mark;             /* the output's whole bytes when the last block began */
 } sp_zd;
 
 /* ---- the trees (zlib's trees.c) */
@@ -1462,6 +1463,7 @@ static void sp_zd_stored_block(sp_zd *s, const unsigned char *buf, unsigned long
 /* The block of symbols so far, as whichever of stored, fixed and dynamic
    zlib finds shortest (stored only while its bytes are in the window). */
 static void sp_zd_flush_block(sp_zd *s, int last) {
+  s->block_mark = s->w->o->len + (size_t)(s->w->cnt >> 3);
   const unsigned char *buf = s->block_start >= 0 ? s->window + s->block_start : NULL;
   unsigned long stored_len = (unsigned long)((long)s->strstart - s->block_start);
   sp_zd_build_tree(s, &s->l_desc);
@@ -1972,6 +1974,9 @@ typedef struct sp_zlib_deflater_s {
                                  input was taken: the stream cannot go on */
   unsigned char *raw;         /* level 0: the input not written yet */
   size_t raw_len, raw_cap;
+  unsigned char *owed;        /* written by #params past CRuby's buffer: libz's
+                                 pending output, handed over by the next call */
+  size_t owed_len;
   size_t held;                /* the malloc'd bytes, as counted to the GC */
   sp_zlib_obuf ob;
 } sp_zlib_deflater;
@@ -1994,8 +1999,26 @@ static void sp_zlib_deflater_count(sp_zlib_deflater *d) {
   if (now != d->held) { sp_gc_payload_resize(d, d->held, now); d->held = now; }
 }
 
+/* The bytes libz still owes, put in the call's output first (its first
+   deflate() call hands them over). Taken from the deflater so a new #params
+   can owe its own; given back by a call that fails before taking input. */
+typedef struct { unsigned char *p; size_t n; } sp_zlib_owed;
+
+static sp_zlib_owed sp_zlib_owed_take(sp_zlib_deflater *d, sp_zlib_out *o) {
+  sp_zlib_owed w;
+  w.p = d->owed; w.n = d->owed_len;
+  d->owed = NULL; d->owed_len = 0;
+  if (w.n) sp_zlib_out_write(o, w.p, w.n);
+  return w;
+}
+
+static void sp_zlib_owed_back(sp_zlib_deflater *d, sp_zlib_owed w) {
+  d->owed = w.p; d->owed_len = w.n;
+}
+
 static void sp_zlib_deflater_release(sp_zlib_deflater *d) {
   sp_zd_free(d->s); d->s = NULL;
+  free(d->owed); d->owed = NULL; d->owed_len = 0;
   free(d->raw); d->raw = NULL; d->raw_len = d->raw_cap = 0;
   sp_zlib_deflater_count(d);
 }
@@ -2142,7 +2165,7 @@ static int sp_zlib_deflater_pass(sp_zlib_deflater *d, const unsigned char *p, si
 
 /* The call's output as a BINARY string, the bits short of a byte kept for
    the next call (all of them written at the end of the stream). */
-static const char *sp_zlib_deflater_out(sp_zlib_deflater *d, sp_zlib_out *o) {
+static const char *sp_zlib_deflater_out(sp_zlib_deflater *d, sp_zlib_out *o, size_t keep) {
   sp_zlib_bw *w = &d->w;
   if (d->finished) sp_zlib_bw_flush(w);
   else {
@@ -2153,6 +2176,13 @@ static const char *sp_zlib_deflater_out(sp_zlib_deflater *d, sp_zlib_out *o) {
     }
   }
   w->o = NULL;
+  /* past `keep`, the bytes stay libz's pending output (#params) */
+  if (!o->err && keep < o->len) {
+    size_t n = o->len - keep;
+    unsigned char *q = (unsigned char *)malloc(n);
+    if (!q) o->err = 1;
+    else { memcpy(q, o->p + keep, n); d->owed = q; d->owed_len = n; o->len = keep; }
+  }
   return sp_zlib_out_str(o);
 }
 
@@ -2192,6 +2222,7 @@ const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, con
   d->w.o = &o;
   sp_zlib_obuf b = d->ob;
   if (b.avail == 0) sp_zlib_obuf_grow(&b, block != 0);
+  sp_zlib_owed owed = sp_zlib_owed_take(d, &o);
   size_t plen = prefix ? sp_str_byte_len(prefix) : 0;
   if (plen) sp_zlib_out_write(&o, (const unsigned char *)prefix, plen);
   int was_started = d->started;
@@ -2204,12 +2235,14 @@ const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, con
       free(o.p); d->w.o = NULL;
       d->last_flush = old;
       d->started = was_started;
+      sp_zlib_owed_back(d, owed);
       sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
     }
     if (st == SP_ZD_FINISH_DONE) d->finished = 1;
     if (st == SP_ZD_BLOCK_DONE && f != SP_ZD_BLOCK) sp_zlib_deflater_marker(d, &b, f, block != 0);
   }
-  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o);
+  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o, (size_t)-1);
+  free(owed.p);
   if (!r) {
     if (o.err) free(o.p);
     d->w.o = NULL;
@@ -2259,21 +2292,37 @@ const char *sp_zlib_deflater_params(sp_RbVal dv, sp_int level) {
 #undef SP_ZD_FUNC
   /* past the end only the flush is refused, as libz's deflate() refuses it */
   if (d->finished && change && d->last_flush != -2) { sp_zlib_code = -2; sp_zlib_err = "stream error"; return NULL; }
+  /* the flush needs CRuby's buffer: with none (handed over by the last
+     call), next_out is NULL and libz's deflate() is a stream error */
+  if (change && d->last_flush != -2 && !d->ob.live) { sp_zlib_code = -2; sp_zlib_err = "stream error"; return NULL; }
   sp_zlib_out o;
   o.p = NULL; o.len = 0; o.cap = 0; o.err = 0;
   d->w.o = &o;
   sp_zlib_obuf b = d->ob;
+  sp_zlib_owed owed = sp_zlib_owed_take(d, &o);
+  size_t keep = (size_t)-1;
   if (change && d->last_flush != -2) {
     int old = d->last_flush;
     d->last_flush = SP_ZD_BLOCK;
     if (b.avail == 0) sp_zlib_obuf_grow(&b, 0);
+    if (d->s) d->s->block_mark = (size_t)-1;
     if (sp_zlib_deflater_pass(d, NULL, 0, SP_ZD_BLOCK) < 0) {   /* nothing taken yet */
       free(o.p); d->w.o = NULL;
       d->last_flush = old;
+      sp_zlib_owed_back(d, owed);
       sp_zlib_code = -4; sp_zlib_err = "out of memory"; return NULL;
     }
+    /* deflateParams returns once the input is in blocks, which is when the
+       last block is made: what of it does not fit the space that call had
+       stays libz's pending output, and the next call hands it over */
+    if (d->level > 0 && d->s && d->s->block_mark != (size_t)-1) {
+      sp_zlib_obuf at = b;
+      sp_zlib_obuf_put(&at, d->s->block_mark, 0);
+      keep = d->s->block_mark + at.avail;
+    }
   }
-  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o);
+  const char *r = o.err ? NULL : sp_zlib_deflater_out(d, &o, keep);
+  free(owed.p);
   if (!r) {   /* the flushed block is lost: the stream cannot go on */
     if (o.err) free(o.p);
     d->w.o = NULL;
@@ -2347,6 +2396,7 @@ sp_int sp_zlib_deflater_reset(sp_RbVal dv) {
   d->raw_len = 0;
   d->w.buf = 0; d->w.cnt = 0;
   d->broken = 0;   /* a new stream: nothing of the lost one is owed */
+  free(d->owed); d->owed = NULL; d->owed_len = 0;   /* deflateReset empties pending */
   d->last_flush = -2;
   d->started = 0;
   d->finished = 0;
@@ -2371,6 +2421,13 @@ sp_int sp_zlib_deflater_copy(sp_RbVal tov, sp_RbVal fromv) {
   *to = *from;
   to->cls_id = cls_id;
   to->s = NULL; to->raw = NULL; to->raw_cap = 0; to->raw_len = 0;
+  to->owed = NULL; to->owed_len = 0;
+  if (from->owed_len) {
+    to->owed = (unsigned char *)malloc(from->owed_len);
+    if (!to->owed) return -4;
+    memcpy(to->owed, from->owed, from->owed_len);
+    to->owed_len = from->owed_len;
+  }
   to->held = 0;   /* what `from` holds is counted to `from` */
   to->w.o = NULL;
   if (from->raw_len) {

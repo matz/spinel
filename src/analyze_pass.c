@@ -11062,8 +11062,8 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
    only while the generation of infer_param_types' shared walks holds
    (wbas_shared_gen), where nothing was written; a sub-walk hands what it
    read to the walk that asked through cl_join. An ask within an
-   inference that records what it reads walks unkept, and so does one
-   that follows `h[k] ||= v`. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
+   inference that records what it reads walks unkept; one that follows
+   `h[k] ||= v` is kept as a typed one is. SPINEL_CONTAINER_MEMO_SHADOW=1 walks each kept
    answer afresh and reports where the two differ. */
 typedef struct {
   const NodeTable *nt; unsigned long edits; unsigned ver, sgen, sedit, tgen, vgen, igen, shape, mixin, drops;
@@ -11071,7 +11071,7 @@ typedef struct {
 } ClStamp;
 typedef struct {
   VoKey key; char *name;   /* (the key's name, owned) */
-  int depth, levels, builders, calls, typed;
+  int depth, levels, builders, calls, or_writes, typed;
   unsigned gen;            /* the generation a typed answer was walked in */
   int *items, count;
 } ClKept;
@@ -11119,24 +11119,24 @@ static struct ContainerMemo *cl_memo(Compiler *c) {
   }
   return m;
 }
-static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls) {
-  unsigned v = (unsigned)(((levels + 1) * 8 + depth) * 4 + builders * 2 + calls);
+static unsigned cl_kept_hash(VoKey key, int depth, int levels, int builders, int calls, int or_writes) {
+  unsigned v = (unsigned)((((levels + 1) * 8 + depth) * 4 + builders * 2 + calls) * 2 + or_writes);
   return vo_key_hash(key) ^ v * 40503u;
 }
 /* The slot of (key, depth, levels, builders, calls): its entry, or the
    free slot it goes in (key.kind 0) */
-static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int levels, int builders, int calls) {
+static ClKept *cl_kept_slot(struct ContainerMemo *m, VoKey key, int depth, int levels, int builders, int calls, int or_writes) {
   if (!m->cap) return NULL;
-  unsigned mask = (unsigned)(m->cap - 1), h = cl_kept_hash(key, depth, levels, builders, calls) & mask;
+  unsigned mask = (unsigned)(m->cap - 1), h = cl_kept_hash(key, depth, levels, builders, calls, or_writes) & mask;
   for (;; h = (h + 1) & mask) {
     ClKept *e = &m->e[h];
     if (!e->key.kind || (vo_key_eq(e->key, key) && e->depth == depth && e->levels == levels &&
-                         e->builders == builders && e->calls == calls)) return e;
+                         e->builders == builders && e->calls == calls && e->or_writes == or_writes)) return e;
   }
 }
 /* The kept answer for the ask, if one holds: typed, within the generation it was walked in */
 static const ClKept *cl_kept_find(Compiler *c, VoKey key, int depth, const ContainerLiterals *out, int levels) {
-  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls);
+  const ClKept *e = cl_kept_slot(cl_memo(c), key, depth, levels, out->builders, out->calls, out->or_writes);
   if (!e || !e->key.kind) return NULL;
   unsigned gen = wbas_shared_gen();
   return !e->typed || (gen && e->gen == gen) ? e : NULL;
@@ -11153,15 +11153,16 @@ static void cl_kept_put(Compiler *c, VoKey key, int depth, int levels, const Con
     m->e = sp_xcalloc((size_t)m->cap, sizeof *m->e);
     for (int i = 0; i < old.cap; i++) {
       if (!old.e[i].key.kind) continue;
-      *cl_kept_slot(m, old.e[i].key, old.e[i].depth, old.e[i].levels, old.e[i].builders, old.e[i].calls) = old.e[i];
+      *cl_kept_slot(m, old.e[i].key, old.e[i].depth, old.e[i].levels, old.e[i].builders, old.e[i].calls, old.e[i].or_writes) = old.e[i];
       m->used++;
     }
     free(old.e);
   }
-  ClKept *e = cl_kept_slot(m, key, depth, levels, got->builders, got->calls);
+  ClKept *e = cl_kept_slot(m, key, depth, levels, got->builders, got->calls, got->or_writes);
   if (e->key.kind) cl_kept_clear(e);
   else m->used++;
   e->key = key; e->depth = depth; e->levels = levels; e->builders = got->builders; e->calls = got->calls;
+  e->or_writes = got->or_writes;
   if (key.name) e->key.name = e->name = sp_xstrdup(key.name);
   e->typed = got->typed; e->gen = gen;
   e->count = got->count;
@@ -11227,7 +11228,7 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
   struct ContainerMemo *m = cl_memo(c);
   if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
-  if (imemo_dep_on || out->or_writes) {
+  if (imemo_dep_on) {
     m->walking++;
     step(c, out, depth, arg);
     m->walking--;
@@ -11249,6 +11250,8 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   m->walking++;
   step(c, &own, depth, arg);
   m->walking--;
+  /* (not kept past the generation: the `||=` arms read what earlier writes left, which no stamp covers) */
+  if (own.or_writes) own.typed = 1;
   cl_join(out, own.items, own.count, own.typed, c->nt->count);
   cl_kept_put(c, key, depth, out->levels, &own, &at, gen);
   free_container_literals(&own);

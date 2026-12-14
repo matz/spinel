@@ -45347,6 +45347,169 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
   nt_work_step("desugar_nilable_object_nil_methods", work);
   return changed;
 }
+/* mm_value_may_be_nil for a count: a method's parameter is what its
+   callers pass (and its default), and an instance or a global variable may
+   hold nil. */
+static VoAction nil_count_node(VoWalk *w, int n, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode) return VO_STOP_1;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *sc = comp_scope_of(c, n);
+    const char *vn = nt_str(nt, n, "name");
+    LocalVar *lv = sc && vn ? scope_local(sc, vn) : NULL;
+    if (!lv) return VO_STOP_1;
+    if (!lv->is_param) return VO_CONT;
+    int si = (int)(sc - c->scopes), pi = -1;
+    if (lv->is_block_param || si == 0 || !sc->name) return VO_STOP_0;
+    for (int q = 0; q < sc->nparams; q++)
+      if (sc->pnames[q] && sp_streq(sc->pnames[q], vn)) { pi = q; break; }
+    if (pi < 0 || (sc->rest_idx >= 0 && pi >= sc->rest_idx) || (sc->kwrest_idx >= 0 && pi >= sc->kwrest_idx)) return VO_STOP_0;
+    if (comp_lvw_first_valued(c, si, vn) >= 0 && vo_walk_local(w, sc, vn, depth)) return VO_STOP_1;
+    VoFrame fr;
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_param(si, pi), depth, &fr);
+    if (pr != VOR_EXPLORE) return (int)pr ? VO_STOP_1 : VO_STOP_0;
+    int res = 0;
+    if (sc->pdefault && sc->pdefault[pi] >= 0) res = vo_walk_node(w, sc->pdefault[pi], depth + 1);
+    const char *cnames[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+    for (int ci = 0; ci < 2 && cnames[ci] && !res; ci++)
+      for (int id = an_calls_named_first(c, cnames[ci]); id >= 0 && !res; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        if (pi >= an || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+        res = vo_walk_node(w, av[pi], depth + 1);
+      }
+    return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
+  }
+  if (k == NK_CallNode) {
+    /* (an attribute's reader answers its instance variable) */
+    int r = nt_ref(nt, n, "receiver");
+    const char *cn = nt_str(nt, n, "name");
+    TyKind rt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
+    if (cn && ty_is_object(rt)) {
+      int mi = call_target(c, n, ty_object_class(rt), cn, 0, NULL);
+      if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return VO_STOP_1;
+    }
+  }
+  return mm_value_may_be_nil_node(w, n, depth, ud);
+}
+static int nil_count_may_be_nil(Compiler *c, int n) {
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY,
+    .max_depth = 12,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = nil_count_node,
+    .on_vp_special = mm_nil_vp_special
+  };
+  return vo_walk_run(c, &cfg, n, c);
+}
+/* `a.flatten(n)`, `a.max(n)`, `a.min(n)`, `a.permutation(n)` and
+   `a.cycle(n)` on an Array (max and min on a Hash too) where n is nil: CRuby
+   reads a nil there as the argument left out. A nil written out, or a
+   variable that only holds nil, is dropped. An Integer the code may give a
+   nil (nil_count_may_be_nil), or a value of no settled class, is asked
+   first: the call becomes `(r = recv; n = arg; n.nil? ? r.m : r.m(n))`, a
+   variable read in place and anything else through a local of its own.
+   An Integer count nothing gives a nil keeps the call as written, typed
+   as its count form is. (A Range's max(nil) and a Hash's flatten(nil)
+   raise TypeError in CRuby as well.) */
+int desugar_nil_count_arg(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  if (g_infer_optimistic) return 0;
+  static const char *const calls_of[] = { "flatten", "max", "min", "permutation", "cycle", NULL };
+  int *calls, ncalls = an_calls_named_any(c, calls_of, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || recv < 0 || nt_int(nt, id, "nil_count_kept", 0)) continue;
+    int minmax = sp_streq(nm, "max") || sp_streq(nm, "min");
+    if (nt_ref(nt, id, "block") >= 0 && !sp_streq(nm, "cycle")) continue;
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc != 1 || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    int arg = argv[0];
+    NodeKind ak = nt_kind(nt, arg);
+    TyKind at = ak == NK_NilNode ? TY_NIL : infer_type(c, arg);
+    int asked = 0;
+    if (at != TY_NIL) {
+      if (at == TY_INT ? !nil_count_may_be_nil(c, arg) : at != TY_POLY) continue;
+      asked = 1;
+    }
+    else if (ak != NK_NilNode && ak != NK_LocalVariableReadNode) asked = 1;
+    TyKind rt = infer_type(c, recv);
+    if (!(ty_is_array(rt) || (minmax && ty_is_hash(rt)))) continue;
+    if (cplan_user(c, id).mi >= 0 || comp_builtin_kind_reopen_mi(c, id, rt, nm) >= 0) continue;
+    if (!asked) {
+      nt_node_set_ref(nt, id, "arguments", -1);
+      changed = 1;
+      continue;
+    }
+    if (nt_safe_nav(nt, id)) continue;
+    int base = nt->count;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    NodeKind rk = nt_kind(nt, recv);
+    int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+    int aheld = ak != NK_LocalVariableReadNode;
+    char rn[128], an[128];
+    snprintf(rn, sizeof rn, "__nilcnt_recv_%s", comp_node_tag(c, id));
+    snprintf(an, sizeof an, "__nilcnt_arg_%s", comp_node_tag(c, id));
+    int with = nt_clone_subtree(nt, id), without = nt_clone_subtree(nt, id);
+    if (with < 0 || without < 0) break;
+    nt_node_set_int(nt, with, "nil_count_kept", 1);
+    nt_node_set_ref(nt, without, "arguments", -1);
+    int body[3], nb = 0;
+    if (rheld) {
+      int w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);
+      body[nb++] = w;
+      int r1 = ast_lvar_read(nt, rn), r2 = ast_lvar_read(nt, rn);
+      nt_node_set_int(nt, r1, "depth", 0); nt_node_set_int(nt, r2, "depth", 0);
+      nt_node_set_ref(nt, with, "receiver", r1);
+      nt_node_set_ref(nt, without, "receiver", r2);
+    }
+    int test_of;
+    if (aheld) {
+      int w = ast_lvar_write(nt, an, arg); nt_node_set_int(nt, w, "depth", 0);
+      body[nb++] = w;
+      int a1 = ast_lvar_read(nt, an); nt_node_set_int(nt, a1, "depth", 0);
+      int wa = ast_args(nt, &a1, 1);
+      nt_node_set_ref(nt, with, "arguments", wa);
+      test_of = ast_lvar_read(nt, an); nt_node_set_int(nt, test_of, "depth", 0);
+    }
+    else test_of = nt_clone_subtree(nt, arg);
+    int test = ast_call(nt, test_of, "nil?", -1);
+    nt_mark_builtin_call(nt, test);
+    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_arr(nt, ys, "body", &without, 1);
+    nt_node_set_arr(nt, ns, "body", &with, 1);
+    nt_node_set_ref(nt, el, "statements", ns);
+    nt_node_set_ref(nt, ifn, "predicate", test);
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    body[nb++] = ifn;
+    int stmts = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, stmts, "body", body, nb);
+    int sc = c->nscope[id];
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = sc;
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    }
+    if (rheld) scope_local_intern(comp_scope_of(c, id), rn);
+    if (aheld) scope_local_intern(comp_scope_of(c, id), an);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
 int desugar_missing_method_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;

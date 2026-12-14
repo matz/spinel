@@ -36788,6 +36788,135 @@ int desugar_eval_method_block(Compiler *c) {
   return changed;
 }
 
+/* The names the program's own `module Enumerable` bodies define, for
+   enum_struct_includes: a def's, an alias's new name, and the literal names
+   of an attr_*, a define_method or an alias_method. -1 where one of those
+   has a name that is no literal; else the count. */
+static int enum_reopen_def_names(NodeTable *nt, const int *par, int n0, const char ***out) {
+  const char **nm = NULL;
+  int n = 0, cap = 0;
+  *out = NULL;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    int maker = cn && nt_ref(nt, id, "receiver") < 0 &&
+                (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") || sp_streq(cn, "attr") ||
+                 sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_writer") || sp_streq(cn, "attr_accessor"));
+    if (!(k == NK_DefNode && nt_ref(nt, id, "receiver") < 0) && k != NK_AliasMethodNode && !maker) continue;
+    if (nt_int(nt, id, "node_bi", 0)) continue;
+    int a = par[id];
+    while (a >= 0 && nt_kind(nt, a) != NK_ClassNode && nt_kind(nt, a) != NK_ModuleNode &&
+           nt_kind(nt, a) != NK_SingletonClassNode)
+      a = par[a];
+    int cp = a >= 0 && nt_kind(nt, a) == NK_ModuleNode ? nt_ref(nt, a, "constant_path") : -1;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !is_enumerable_module_name(nt_str(nt, cp, "name"))) continue;
+    int argc = 0, one = k == NK_AliasMethodNode ? nt_ref(nt, id, "new_name") : -1;
+    const int *argv = NULL;
+    if (maker) {
+      int args = nt_ref(nt, id, "arguments");
+      argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+      if (argc == 0) { free(nm); return -1; }
+      if (!sp_streq(cn, "attr") && strncmp(cn, "attr_", 5) != 0) argc = 1;
+    }
+    else if (k == NK_AliasMethodNode) { argv = &one; argc = 1; }
+    for (int x = 0; x < (k == NK_DefNode ? 1 : argc); x++) {
+      const char *name = NULL;
+      if (k == NK_DefNode) name = nt_str(nt, id, "name");
+      else if (nt_kind(nt, argv[x]) == NK_SymbolNode) name = nt_str(nt, argv[x], "value");
+      else if (nt_kind(nt, argv[x]) == NK_StringNode) name = nt_str(nt, argv[x], "content");
+      if (!name) { free(nm); return -1; }
+      if (n == cap) { cap = cap ? cap * 2 : 16; nm = sp_xrealloc(nm, sizeof(*nm) * (size_t)cap); }
+      nm[n++] = name;
+    }
+  }
+  *out = nm;
+  return n;
+}
+
+/* A Struct class has Enumerable among its ancestors, so the methods a
+   program's own `module Enumerable` adds are its instances' too. The
+   reopening's methods reach a class through an include's copies: each
+   `Struct.new(...)` of the program gets `include Enumerable` as the first
+   statement of its block, or of the body of the class it is the superclass
+   of, ahead of the pass that gives an inline one's block a local to run at.
+   The copies sit behind the class's own defs and in front of the methods
+   Struct itself has, where CRuby has Enumerable behind those too: nothing
+   is included when the reopening defines a name Struct defines, or when
+   a Struct.new of the program has a member of a defined name, a block
+   that may mix a module in, or a block in superclass position. */
+static int enum_struct_includes(NodeTable *nt) {
+  int has = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, mod) {
+    if (has) break;
+    int cp = nt_ref(nt, mod, "constant_path");
+    has = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && !nt_int(nt, mod, "node_bi", 0) &&
+          is_enumerable_module_name(nt_str(nt, cp, "name"));
+  }
+  if (!has) return 0;
+  int n0 = nt->count, changed = 0;
+  int *par = an_build_parent_index(nt, n0);
+  if (!par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  const char **nm = NULL;
+  int nn = enum_reopen_def_names(nt, par, n0, &nm);
+  for (int i = 0; i < nn; i++)
+    if (core_method_vis("Struct", nm[i], 0, NULL) > 0) nn = -1;
+  if (nn <= 0) { free(nm); free(par); return 0; }
+  /* pass 0 looks for a Struct.new that can get no include: with one, no Struct.new of the program gets it,
+     as a call of the reopening's method on that one would raise where the others run it */
+  for (int pass = 0; pass < 2; pass++) {
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "node_bi", 0) || nt_int(nt, id, "enum_struct_inc", 0)) continue;
+      const char *cn = nt_str(nt, id, "name");
+      int r = nt_ref(nt, id, "receiver");
+      if (!cn || !sp_streq(cn, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name") ? nt_str(nt, r, "name") : "", "Struct")) continue;
+      int blk = nt_ref(nt, id, "block");
+      int args = nt_ref(nt, id, "arguments"), argc = 0, clash = blk >= 0 && nt_kind(nt, blk) != NK_BlockNode;
+      const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+      for (int x = 0; x < argc && !clash; x++) {
+        NodeKind ak = nt_kind(nt, argv[x]);
+        const char *mem = ak == NK_SymbolNode ? nt_str(nt, argv[x], "value") : ak == NK_StringNode ? nt_str(nt, argv[x], "content") : NULL;
+        if (!mem) { clash = ak != NK_KeywordHashNode; continue; }
+        size_t ml = strlen(mem);
+        for (int i = 0; i < nn && !clash; i++)
+          clash = strncmp(nm[i], mem, ml) == 0 && (!nm[i][ml] || (nm[i][ml] == '=' && !nm[i][ml + 1]));
+      }
+      /* a block with a statement that is no def (an include, a prepend or an extend of a module puts the
+         module's methods in front of Enumerable's), and a block of a superclass, whose defs are behind the
+         subclass body: no include */
+      int bbody = !clash && blk >= 0 ? nt_ref(nt, blk, "body") : -1, bbn = 0, mixes = bbody >= 0 && nt_kind(nt, bbody) != NK_StatementsNode;
+      const int *bbb = bbody >= 0 && !mixes ? nt_arr(nt, bbody, "body", &bbn) : NULL;
+      for (int k = 0; k < bbn && !mixes; k++)
+        mixes = fwd_body_def(nt, bbb[k]) < 0 && nt_subtree_has_kind(nt, bbb[k], NK_CallNode);
+      int sup = par[id] >= 0 && nt_kind(nt, par[id]) == NK_ClassNode && nt_ref(nt, par[id], "superclass") == id;
+      int host = sup ? par[id] : blk;
+      int body = host >= 0 ? nt_ref(nt, host, "body") : -1, bn = 0;
+      if (clash || mixes || (sup && blk >= 0) || (body >= 0 && nt_kind(nt, body) != NK_StatementsNode)) {
+        free(nm); free(par);
+        return 0;
+      }
+      if (pass == 0) continue;
+      const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      int arg = ast_const_read(nt, "Enumerable");
+      int inc = ast_call(nt, -1, "include", ast_args(nt, &arg, 1));
+      int *nb = sp_xcalloc((size_t)bn + 1, sizeof(int));
+      nb[0] = inc;
+      for (int k = 0; k < bn; k++) nb[k + 1] = bb[k];
+      if (host < 0) {
+        host = nt_new_node(nt, "BlockNode");
+        nt_node_set_ref(nt, id, "block", host);
+      }
+      if (body < 0) nt_node_set_ref(nt, host, "body", ast_stmts(nt, nb, bn + 1));
+      else nt_node_set_arr(nt, body, "body", nb, bn + 1);
+      free(nb);
+      nt_node_set_int(nt, id, "enum_struct_inc", 1);
+      changed = 1;
+    }
+  }
+  free(nm);
+  free(par);
+  return changed;
+}
+
 /* `Struct.new(:x) { ... }` / `Data.define(:a) { ... }` with a block, held by
    nothing: the class is built from a write (`Name = ...`, `k = ...`), whose
    block is the class body, so an inline one ran no statement of its block
@@ -36797,7 +36926,8 @@ int desugar_eval_method_block(Compiler *c) {
    superclass position is left as it is. */
 int desugar_inline_struct_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, serial = 0;
+  int changed = enum_struct_includes(nt);
+  int n0 = nt->count, serial = 0;
   int *parent = NULL;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode || !class_def_is_record_call(nt, id)) continue;

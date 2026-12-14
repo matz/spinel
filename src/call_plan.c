@@ -1413,6 +1413,15 @@ static int io_arms_have_name(Compiler *c, const CplanIOArms *a, const char *cls_
   return 0;
 }
 
+static int io_sub_removed_at(Compiler *c, int id, int cls, const char *name) {
+  int framed = elab_plan_enter(c, id), r = -1;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region >= 0 && cplan_runs_once(c, id))
+    r = elab_own_removed_at(c, cls, name, p) == 1 ? 1 : 0;
+  if (framed) elab_plan_leave(c);
+  return r;
+}
+
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
   CplanIOArms a = {0};
   int count;
@@ -1440,7 +1449,7 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   }
   /* A subclass such as File or BasicSocket that defines its own public builtin
      method must win ahead of a reopened ancestor (e.g. IO#size) unless the
-     subclass itself also defines or undefines the method. */
+     subclass itself also defines, undefines, or removes the method. */
   if (a.n) {
     static const char *const io_subs[] = {
       "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
@@ -1452,15 +1461,17 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
       if (i > 0 && !has_sock) break;
       if (io_arms_have_name(c, &a, bn)) continue;
       if (!builtin_owns_public_instance_method(bn, name)) continue;
-      int undef = 0;
+      int gone = 0;
       for (int j = 0; j < count; j++) {
         if (!sp_streq(c->classes[ks[j]].name, bn)) continue;
         int u = id >= 0 ? cplan_undef_at(c, id, ks[j], name) : -1;
-        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)))
-          undef = 1;
+        int r = id >= 0 ? io_sub_removed_at(c, id, ks[j], name) : -1;
+        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)) ||
+            r > 0 || (r < 0 && name_list_has(c->classes[ks[j]].removes, c->classes[ks[j]].nremoves, name)))
+          gone = 1;
         break;
       }
-      if (undef) continue;
+      if (gone) continue;
       int anc = 0;
       for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
         anc = io_arms_have_name(c, &a, sup);

@@ -20811,9 +20811,11 @@ static void ur_read_call(UrReads *r, int id, const char *nm) {
   if (nt_kind(r->c->nt, id) != NK_CallNode) { ur_read_name(r, nm); return; }
   int lo = 0, hi = r->nnamed;
   while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
+  CplanValueArms arms = { .call = -1 };
   for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) {
     int s = r->named[j].s;
-    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s)) ur_read_method(r, s);
+    NT_WORK();
+    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s, &arms)) ur_read_method(r, s);
   }
 }
 /* A read method s: the methods its C stands for, the ones sharing its def

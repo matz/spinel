@@ -15726,12 +15726,18 @@ static int ct_emitted(Compiler *c, int id, int entries, int *out, int cap) {
 int cplan_emitted_targets(Compiler *c, int id, int *out, int cap) { return ct_emitted(c, id, 1, out, cap); }
 
 /* Is mi an arm call's boxed dispatch has, for a class past the facts
-   (cplan_value_may_reach)? 1 where the arms cannot be listed. */
-static int ct_value_armed(Compiler *c, int call, int mi) {
-  int tg[CPT_MAX], n = ct_emitted(c, call, 0, tg, CPT_MAX);
-  if (n == CPT_UNKNOWN) return 1;
-  for (int i = 0; i < n; i++)
-    if (tg[i] == mi) return 1;
+   (cplan_value_may_reach)? 1 where the arms cannot be listed. (arms: the
+   list kept from an earlier ask about the same call) */
+static int ct_value_armed(Compiler *c, int call, int mi, CplanValueArms *arms) {
+  CplanValueArms own;
+  if (!arms) {
+    own.call = -1;
+    arms = &own;
+  }
+  if (arms->call != call) { arms->n = ct_emitted(c, call, 0, arms->tg, CPT_MAX); arms->call = call; }
+  if (arms->n == CPT_UNKNOWN) return 1;
+  for (int i = 0; i < arms->n; i++)
+    if (arms->tg[i] == mi) return 1;
   return 0;
 }
 /* (does a self or a value of class ci, an instance or the class itself
@@ -15740,8 +15746,18 @@ static int ct_value_armed(Compiler *c, int call, int mi) {
 static int ct_value_side_reaches(Compiler *c, int cv, int ci, int cm, int k) {
   return cv == cm && (ci == k || is_descendant(c, ci, k) || is_descendant(c, k, ci));
 }
+/* (is j, a class on mi's class k's parent chain (up) or in its subclass
+   tree (!up), one the receiver r may hold on side cm, by the facts' own
+   test? Related as is_descendant reads the tree: past k itself, a chain
+   class only while k is a class some code names, a subclass only while it
+   is one) */
+static int ct_value_family_kept(Compiler *c, int r, int cm, int k, int j, int up) {
+  NT_WORK();
+  if (j != k && c->classes[up ? k : j].unreferenced) return 0;
+  return !(cm ? cls_fact_excludes_class_value(c, r, j) : cls_fact_excludes(c, r, j));
+}
 /* See call_plan.h. */
-int cplan_value_may_reach(Compiler *c, int call, int mi) {
+int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms) {
   if (mi <= 0 || mi >= c->nscopes || call < 0 || nt_kind(c->nt, call) != NK_CallNode) return 1;
   int r = nt_ref(c->nt, call, "receiver"), k = c->scopes[mi].class_id, ncls = c->cls_fact_ncls;
   /* (a top-level def, a module's method, which an include or an extend
@@ -15763,7 +15779,7 @@ int cplan_value_may_reach(Compiler *c, int call, int mi) {
       int cls = bare_self_class_side(sv[i]), cv = cls >= 0, ci = cv ? cls : sv[i];
       if (ci < 0 || ci >= c->nclasses || ct_value_side_reaches(c, cv, ci, cm, k)) return 1;
     }
-    return ct_value_armed(c, call, mi);
+    return ct_value_armed(c, call, mi, arms);
   }
   const ClsSet *cs = cls_fact_node(c, r);
   /* (a builtin part of the facts, a builtin value or Class object, reaches
@@ -15776,12 +15792,27 @@ int cplan_value_may_reach(Compiler *c, int call, int mi) {
   /* (and only where the facts' own test rules out mi's class and each class
      above or below it, on the call's side: a class the facts do not bound,
      a receiver no value reaches (#9514), a Class object a builtin may hand
-     back (#10303) are kept there) */
-  for (int j = 0; j < c->nclasses; j++)
-    if ((j == k || is_descendant(c, j, k) || is_descendant(c, k, j)) &&
-        !(cm ? cls_fact_excludes_class_value(c, r, j) : cls_fact_excludes(c, r, j)))
-      return 1;
-  return ct_value_armed(c, call, mi);
+     back (#10303) are kept there. The classes above it are its parent
+     chain and those below it its subclass tree, walked instead of every
+     class: a call site per method of a name read the class table per site
+     and method) */
+  for (int j = k; j >= 0 && j < c->nclasses; j = c->classes[j].parent)
+    if (ct_value_family_kept(c, r, cm, k, j, 1)) return 1;
+  /* (each class is on the stack at most once: a tree has one parent per
+     class) */
+  int j0 = comp_class_first_kid(c, k);
+  if (j0 >= 0) {
+    int *stk = sp_xmalloc((size_t)c->nclasses * sizeof *stk), ns = 0, kept = 0;
+    for (int j = j0; j >= 0; j = comp_class_next_kid(c, j)) stk[ns++] = j;
+    while (ns > 0 && !kept) {
+      int j = stk[--ns];
+      kept = ct_value_family_kept(c, r, cm, k, j, 0);
+      for (int d = comp_class_first_kid(c, j); d >= 0 && ns < c->nclasses; d = comp_class_next_kid(c, d)) stk[ns++] = d;
+    }
+    free(stk);
+    if (kept) return 1;
+  }
+  return ct_value_armed(c, call, mi, arms);
 }
 
 /* A boxed receiver whose own targets include a class method. The receiver

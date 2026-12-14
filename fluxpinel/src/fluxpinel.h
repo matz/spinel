@@ -138,6 +138,8 @@ typedef struct FxClass {
   int ncvars, cvars_cap;
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
+  int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
+                                       Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
   int anon;                         /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
   int record;                       /* a class that Struct.new or Data.define made:
@@ -926,6 +928,12 @@ static int fx_marshal_responds(const char *name);
    the main program: it can run before that one. */
 enum { FX_RUN_REQUIRED, FX_RUN_MAIN, FX_RUN_API };
 static sp_RbVal fx_run_source_as(const FxSource *s, int main);
+
+/* fiber.c */
+static int fx_queue_kind(FxClass *k);
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv);
+static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
 
 /* hash.c */
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);

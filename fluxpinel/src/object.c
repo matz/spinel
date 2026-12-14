@@ -2133,7 +2133,7 @@ static const char *fx_default_inspect(int cls_id, void *p) {
   SP_GC_ROOT(out);
   int first = 1;
   for (int i = 0; o->iv && i < c->nivars && i < o->iv->len; i++) {
-    if (fx_ivar_gone(o->iv->data[i])) continue;
+    if (fx_ivar_gone(o->iv->data[i]) || sp_sym_to_s(c->ivars[i])[0] != '@') continue;
     sp_String_append(out, first ? " " : ", ");
     sp_String_append(out, sp_sym_to_s(c->ivars[i]));
     sp_String_append(out, "=");
@@ -3061,6 +3061,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
        every method they answer in Ruby, and need no builtin part */
     int lazy = 0;
     for (const FxClass *s = k; s && !lazy; s = s->super) lazy = !strcmp(s->name, "Enumerator::Lazy");
+    /* a subclass of Thread::Queue holds a Queue of the runtime (fiber.c) */
+    int qsub = fx_queue_kind(k) != 1;
+    lazy |= qsub;
     /* Numeric keeps no state in its instance: an object of the program
        stands for an instance of its subclass */
     for (const FxClass *s = k->super; s && !lazy; s = s->super)
@@ -3071,6 +3074,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     if (name[0] == 'n') {
       FxMethod *init = fx_find_method(k, sp_sym_intern("initialize"));
       if (init) fx_invoke_b(init, obj, argc, argv, blk);
+      else if (qsub) fx_queue_init(obj, argc, argv);
       else if (argc > 0)
         sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
     }

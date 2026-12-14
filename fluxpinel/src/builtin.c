@@ -812,6 +812,15 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  /* an instance of a subclass of Thread::Queue (fiber.c) */
+  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
+    static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
+                                      "size", "length", "num_waiting", "clear", NULL };
+    for (int i = 0; qn[i]; i++)
+      if (!strcmp(name, qn[i])) return 1;
+    if (fx_queue_kind(fx_class_of(r)) == 3 && (!strcmp(name, "max") || !strcmp(name, "max=")))
+      return 1;
+  }
   /* io/console on an IO (global.c), once it is required; winsize is a row
      of the generated table */
   if (fx_console_loaded && fx_is_io(r) && (!strcmp(name, "winsize=") || !strcmp(name, "raw") ||
@@ -1414,6 +1423,8 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   int ranged = 0;
+  if (fx_is_fx_object(recv) && fx_class_by_id(recv.cls_id)->qkind != 1 && fx_queue_delegate(recv, name, argc, argv, blk, out))
+    return 1;
   /* byteslice takes an offset or a length of the program by to_int too */
   int offsets = fx_is_string(recv) && !strcmp(name, "byteslice");
   if (argc > 0 && fx_takes_index_range(recv, name))

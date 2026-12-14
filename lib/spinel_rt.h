@@ -16331,8 +16331,8 @@ static sp_RbVal sp_str_oct_promote(const char *s) {
 /* Integer("...") on a String: strict, or nil-answering for the
    `exception: false` form. `base` 0 is the bare form. */
 static sp_RbVal sp_obj_conv_str_Integer(const char *s, sp_int base, int raise) {
-  if (raise) return sp_box_int(base ? sp_str_to_i_strict_base(s, base) : sp_str_to_i_strict(s));
-  return sp_box_oint(sp_str_to_i_lenient_base(s, base));
+  /* the answer is boxed, so a value past sp_int is the Bignum CRuby's is */
+  return sp_str_to_i_promote(s, base, raise ? 1 : 2);
 }
 sp_RbVal sp_obj_Integer_val(sp_RbVal v, sp_int base, int raise);
 sp_RbVal sp_obj_Float_val(sp_RbVal v, int raise);

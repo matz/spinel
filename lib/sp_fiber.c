@@ -894,6 +894,9 @@ void sp_fiber_mark_roots(sp_Fiber *f) {
     }
   }
   if (f->exc_ctx) sp_exc_ctx_mark(f->exc_ctx);
+  /* (its saved `$~`: a worker's root fiber is no heap object that
+     sp_Fiber_scan reaches) */
+  sp_re_slot_mark(f->re_slot);
   if (f->raised) {
     if (f->raised_obj) sp_gc_mark(f->raised_obj);
     if (f->raised_msg) sp_mark_string(f->raised_msg);
@@ -1387,12 +1390,19 @@ else{SP_TSAN_SWITCH(f->caller_fiber);sp_ctx_swap(&f->ctx,&f->caller_ctx);}}
    that shares (re_shared) runs in the registers of the one that entered it
    (`enter`: a resume or a transfer into it, not a return to it). */
 static sp_Fiber*sp_fiber_re_eff(sp_Fiber*f){return f->re_shared&&f->re_owner?f->re_owner:f;}
+/* The fiber whose registers are live: an Enumerator's generator records it
+   when it is made (sp_Enumerator_new_gen), and runs in it */
+sp_Fiber*sp_fiber_re_home(void){return sp_fiber_current?sp_fiber_re_eff(sp_fiber_current):NULL;}
 static void sp_fiber_re_switch(sp_Fiber*from,sp_Fiber*to,int enter){
   sp_Fiber*ef=sp_fiber_re_eff(from);
-  if(enter&&to->re_shared&&to->re_owner!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
+  /* (one bound to no fiber yet runs in the one that entered it) */
+  if(enter&&to->re_shared&&!to->re_owner&&to!=ef){sp_gc_wb((void*)to);to->re_owner=ef;}
   sp_Fiber*et=sp_fiber_re_eff(to);
   if(ef==et)return;
   if(!ef->re_slot)ef->re_slot=sp_re_slot_new();
+  /* (the slot is ef's, whose scan marks its strings: remembered, as ef may
+     be neither of the two whose roots the switch saves) */
+  sp_gc_wb((void*)ef);
   sp_re_slot_save(ef->re_slot);
   sp_re_slot_load(et->re_slot);
 }

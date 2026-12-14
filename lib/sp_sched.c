@@ -2457,6 +2457,8 @@ static void sp_sched_globals_mark(void) {
   if (g_main_root) {
     if (g_main_root->storage) sp_gc_mark(g_main_root->storage);
     if (g_main_root->attrs) sp_gc_mark(g_main_root->attrs);
+    /* and its `$~`, saved while a Fiber it resumed runs */
+    sp_re_slot_mark(g_main_root->re_slot);
     /* and any #raise queued on it from another thread, until main takes it */
     sp_sched_mark_fiber_injects(g_main_root);
   }
@@ -3645,8 +3647,12 @@ static sp_thread *thread_spawn(sp_Fiber *f, sp_RbVal arg, int internal) {
   }
 #endif
   SP_GC_ROOT(f);   /* root the freshly-built fiber across the allocation below */
-  /* the scheduler keeps a thread's `$~` (run_thread_once), not the fiber */
-  f->re_shared = 1;
+  /* A thread's fiber has `$~` of its own, apart from the scheduler home's
+     it is entered from, so a Fiber it resumes saves the thread's registers
+     in the thread's fiber, which no other thread's pause overwrites. The
+     runtime's own thread (the trap thread) runs in the registers of the
+     side that runs it (sp_thread_own_match). */
+  if (internal) f->re_shared = 1;
   SP_GC_ROOT_RBVAL(arg);
   f->owner = 0;   /* the thread's own fiber: the scheduler runs it on any worker */
   f->thread_main = 1;

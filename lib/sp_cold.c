@@ -5407,6 +5407,7 @@ void sp_Enumerator_scan(void *p) {
   sp_Enumerator *e = (sp_Enumerator *)p;
   if (e->items) sp_gc_mark(e->items);
   if (e->fib) sp_gc_mark(e->fib);
+  if (e->re_home) sp_gc_mark(e->re_home);
   if (e->gen_cap) sp_gc_mark(e->gen_cap);
   if (e->peeked) sp_mark_rbval(e->peek_val);
   if (e->is_bsearch) sp_mark_rbval(e->bsearch_result);
@@ -5514,8 +5515,13 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Fiber *f = sp_Fiber_new(e->gen);
   /* its block reads and writes the `$~` of the frame it was made in, not a
-     fiber's own: the registers of the fiber that runs #next */
+     fiber's own: the registers of the fiber the Enumerator was made in,
+     whichever fiber runs #next */
   f->re_shared = 1;
+  if (e->re_home) {
+    sp_gc_wb(f);
+    f->re_owner = e->re_home;
+  }
   if (e->gen_cap) {
     sp_gc_wb(f);
     f->user_data = e->gen_cap;
@@ -5869,6 +5875,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size) {SP_GC_ROOT_RBVAL(size);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
   e->items = NULL; e->cursor = 0; e->gen = gen; e->gen_cap = cap; e->fib = NULL; e->peeked = FALSE; e->size = size; e->feed = sp_box_nil(); e->has_feed = FALSE; e->gen_result = sp_box_nil(); e->source = sp_box_nil(); e->meth = SPL("each");
+  e->re_home = sp_fiber_re_home();
   return e;
 }
 /* Blockless Dir.foreach and Dir.each_child: each run reads its own entries,

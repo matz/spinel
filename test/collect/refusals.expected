@@ -1498,18 +1498,14 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
 == test/reject/compact_class_internal_name_clash.rb [promote] rc=1
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
-== test/reject/compact_path_kernel_parent_collision.rb [default] rc=1
-spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_kernel_parent_collision.rb [promote] rc=1
-spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_struct_parent_in_module.rb [default] rc=1
-spinel: test/reject/compact_path_struct_parent_in_module.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_in_module.rb [promote] rc=1
-spinel: test/reject/compact_path_struct_parent_in_module.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_reopened_later.rb [default] rc=1
-spinel: test/reject/compact_path_struct_parent_reopened_later.rb:8: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_reopened_later.rb [promote] rc=1
-spinel: test/reject/compact_path_struct_parent_reopened_later.rb:8: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
+== test/reject/compact_path_struct_path_write_in_module.rb [default] rc=1
+spinel: test/reject/compact_path_struct_path_write_in_module.rb:11: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
+== test/reject/compact_path_struct_path_write_in_module.rb [promote] rc=1
+spinel: test/reject/compact_path_struct_path_write_in_module.rb:11: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
+== test/reject/compact_path_struct_path_write_reopened_later.rb [default] rc=1
+spinel: test/reject/compact_path_struct_path_write_reopened_later.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
+== test/reject/compact_path_struct_path_write_reopened_later.rb [promote] rc=1
+spinel: test/reject/compact_path_struct_path_write_reopened_later.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
 == test/reject/comparable_copy_alias_kernel_name.rb [default] rc=1
 spinel: test/reject/comparable_copy_alias_kernel_name.rb:15: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written

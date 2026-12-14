@@ -4002,149 +4002,12 @@ static void qc_header_owner_path(const NodeTable *nt, const int *par, int rh, ch
   qc_header_owner_path_in(nt, par, NULL, rh, out, outsz);
 }
 
-/* Refuse a class or module under Kernel or BasicObject (`module
-   Kernel::Helper`) beside another definition of the same leaf that would
-   collide or merge: Object's ancestors hold it, so a bare read finds it,
-   and the class stays under the body it is written in. */
-static void qc_refuse_builtin_parent_collisions(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int nh = 0, ch = 0;
-  int *hdrs = NULL;
-  const NodeKind HK[2] = { NK_ClassNode, NK_ModuleNode };
-  for (int hi = 0; hi < 2; hi++)
-    NT_FOREACH_KIND(nt, HK[hi], id) {
-      int cp = nt_ref(nt, id, "constant_path");
-      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantPathNode) continue;
-      int p = nt_ref(nt, cp, "parent");
-      const char *hn = p >= 0 && (nt_kind(nt, p) == NK_ConstantReadNode ||
-                                  (nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0))
-                       ? nt_str(nt, p, "name") : NULL;
-      /* (under any other builtin the class is the builtin's entity in the
-         load record, apart from every other class of its leaf) */
-      if (!hn || !(sp_streq(hn, "Kernel") || sp_streq(hn, "BasicObject"))) continue;
-      if (!nt_key_name(nt, cp)) continue;
-      SP_VEC_ENSURE(hdrs, ch, nh + 1, 8);
-      hdrs[nh++] = id;
-    }
-  if (!nh) return;
-  const int *par = comp_parent_map(c);
-  ANameIndex defs = { 0 }, shadows = { 0 };
-  for (int hi = 0; hi < 2; hi++)
-    NT_FOREACH_KIND(nt, HK[hi], id) {
-      int cp = nt_ref(nt, id, "constant_path");
-      const char *lf = cp >= 0 ? nt_key_name(nt, cp) : NULL;
-      if (lf) { ani_add(&defs, lf, id); ani_add(&shadows, lf, id); }
-    }
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-    const char *lf = nt_str(nt, w, "name");
-    if (!lf) continue;
-    int val = nt_ref(nt, w, "value");
-    if (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, val)) {
-      ani_add(&defs, lf, w);
-      ani_add(&shadows, lf, w);
-    } else if (val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
-      ani_add(&shadows, lf, w);
-    }
-  }
-  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
-    int tgt = nt_ref(nt, w, "target");
-    const char *lf = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
-    if (!lf) continue;
-    int val = nt_ref(nt, w, "value");
-    if (class_def_builder(nt, w) >= 0 || class_def_is_record_call(nt, val)) {
-      ani_add(&defs, lf, w);
-      ani_add(&shadows, lf, w);
-    } else if (val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
-      ani_add(&shadows, lf, w);
-    }
-  }
-  ani_sort(&defs);
-  ani_sort(&shadows);
-  for (int i = 0; i < nh; i++) {
-    int id = hdrs[i], cp = nt_ref(nt, id, "constant_path");
-    const char *leaf = nt_key_name(nt, cp);
-    int p = nt_ref(nt, cp, "parent");
-    int root_anc = nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0;
-    const char *head = nt_str(nt, p, "name");
-    char bpath[256];
-    qc_enclosing_path(nt, par, id, bpath, sizeof bpath);
-    /* If `head` is not root-anchored and resolves to a nested program constant
-       defined earlier in an enclosing lexical scope (e.g. `module App; module
-       String; end; class String::Helper` or `String = Text`), the header is not
-       under the builtin. */
-    int shadowed = 0;
-    int cur = id;
-    for (int b = root_anc ? -1 : par[id]; b >= 0 && !shadowed; b = par[b]) {
-      if (!class_def_opens_cref(nt, b)) continue;
-      char sc[256];
-      qc_enclosing_path(nt, par, cur, sc, sizeof sc);
-      cur = b;
-      if (!sc[0]) continue;
-      for (int q = ani_first(&shadows, head); q < shadows.n && sp_streq(shadows.e[q].name, head); q++) {
-        int j = shadows.e[q].v;
-        if (j == id || !qc_header_runs_first(c, par, j, id)) continue;
-        char own[256] = "";
-        NodeKind jk = nt_kind(nt, j);
-        if (jk == NK_ClassNode || jk == NK_ModuleNode) qc_header_owner_path(nt, par, j, own, sizeof own);
-        else if (jk == NK_ConstantWriteNode) qc_enclosing_path(nt, par, j, own, sizeof own);
-        else {
-          int tgt = nt_ref(nt, j, "target"), jp = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
-          if (jp >= 0) const_path_written(nt, jp, own, sizeof own);
-        }
-        if (sp_streq(own, sc)) { shadowed = 1; break; }
-      }
-    }
-    if (shadowed) continue;
-    for (int q = ani_first(&defs, leaf); q < defs.n && sp_streq(defs.e[q].name, leaf); q++) {
-      int j = defs.e[q].v;
-      if (j == id) continue;
-      char jpath[256];
-      const char *jhead = "";
-      NodeKind jk = nt_kind(nt, j);
-      if (jk == NK_ClassNode || jk == NK_ModuleNode) {
-        int jcp = nt_ref(nt, j, "constant_path");
-        int jp = nt_kind(nt, jcp) == NK_ConstantPathNode ? nt_ref(nt, jcp, "parent") : -1;
-        if (nt_kind(nt, jcp) == NK_ConstantPathNode && jp < 0) jpath[0] = 0;
-        else if (jp >= 0 &&
-                 (nt_kind(nt, jp) == NK_ConstantReadNode ||
-                  (nt_kind(nt, jp) == NK_ConstantPathNode && nt_ref(nt, jp, "parent") < 0)) &&
-                 (is_builtin_class_name(nt_str(nt, jp, "name")) || is_builtin_module_name(nt_str(nt, jp, "name")))) {
-          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
-          jhead = nt_str(nt, jp, "name");
-        } else if (jp >= 0) {
-          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
-          char pbuf[256] = "";
-          const_path_written(nt, jp, pbuf, sizeof pbuf);
-          if (jpath[0] && pbuf[0]) strncat(jpath, "::", sizeof jpath - strlen(jpath) - 1);
-          strncat(jpath, pbuf, sizeof jpath - strlen(jpath) - 1);
-        } else {
-          qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
-        }
-      } else if (jk == NK_ConstantWriteNode) {
-        qc_enclosing_path(nt, par, j, jpath, sizeof jpath);
-      } else {
-        int tgt = nt_ref(nt, j, "target"), jp = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
-        jpath[0] = 0;
-        if (jp >= 0) const_path_written(nt, jp, jpath, sizeof jpath);
-      }
-      int same_body = sp_streq(bpath, jpath);
-      if (same_body && sp_streq(jhead, head)) continue;
-      if (!same_body && !bpath[0]) continue;
-      char msg[512];
-      snprintf(msg, sizeof msg, "a class or module named %s under the builtin %s is not supported beside "
-               "another definition of %s: spinel cannot keep the two apart; rename one of them",
-               leaf, head, leaf);
-      unsupported_feature(c, cp, msg);
-    }
-  }
-  ani_free(&shadows);
-  ani_free(&defs);
-  free(hdrs);
-}
-
-/* Refuse a compact header `class Point::Sub` under a constant that holds a
-   Struct.new or Data.define class when written in another body or before a
-   `class Point` body reopening it. */
+/* Refuse a compact header `class Geo::Point::Sub` under a constant a path
+   write gives a Struct.new or Data.define class (`Geo::Point = Struct.new`)
+   when written in another body or before a `class Point` body reopening
+   it: that write's class is not made in the scope walk, so the load record
+   holds no entity for the header to be owned by. (The class a name's write
+   makes, `Point = Struct.new`, is such an entity.) */
 static void qc_refuse_struct_holder_headers(Compiler *c) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -4168,21 +4031,6 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
           anh_add(&mods, md);
         }
       }
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn) continue;
-    int val = nt_ref(nt, w, "value");
-    if (class_def_is_record_call(nt, val)) {
-      if (!anh_has(&hleaves, wn)) anh_add(&hleaves, wn);
-      char owner[256], key[320];
-      qc_enclosing_path_in(nt, par, &mods, w, owner, sizeof owner);
-      snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
-      char *kd = sp_xstrdup(key);
-      SP_VEC_ENSURE(owned, cowned, nowned + 1, 16);
-      owned[nowned++] = kd;
-      ani_add(&holders, kd, w);
-    }
-  }
   NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
     int tgt = nt_ref(nt, w, "target");
     const char *wn = tgt >= 0 ? nt_str(nt, tgt, "name") : NULL;
@@ -4209,7 +4057,10 @@ static void qc_refuse_struct_holder_headers(Compiler *c) {
      owner+leaf, so an overriding binding stops lookup. */
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
     const char *wn = nt_str(nt, w, "name");
-    if (!wn || !anh_has(&hleaves, wn) || class_def_is_record_call(nt, nt_ref(nt, w, "value"))) continue;
+    /* (a Struct or Data class a name's write makes, `Point = Struct.new`,
+       is the load record's entity, as a `class` header's, and a class
+       under it is its own: another binding here too) */
+    if (!wn || !anh_has(&hleaves, wn)) continue;
     char owner[256], key[320];
     qc_enclosing_path_in(nt, par, &mods, w, owner, sizeof owner);
     snprintf(key, sizeof key, "%s\x1f%s", owner, wn);
@@ -4388,7 +4239,6 @@ static void prepare_class_headers(Compiler *c) {
     NT_FOREACH_KIND(nt, HK[hi], id)
       qc_anchor_object_header(nt, nt_ref(nt, id, "constant_path"));
   qc_refuse_conditional_builder(c);
-  qc_refuse_builtin_parent_collisions(c);
   qc_refuse_struct_holder_headers(c);
 }
 

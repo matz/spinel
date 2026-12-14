@@ -18926,6 +18926,16 @@ static int lr_owner_last(Compiler *c, int key, int owner, const char *name, Load
     const LrHist *bh = lr_hist(r, key, lr_const_owner(lr_bown(c->classes[k].core_slot)), name, 0);
     if (bh) o = lr_last_before(c, bh, NULL, p, late, 0, out);
   }
+  /* Object holds none of its own: Kernel's, then BasicObject's, the two
+     above it in its ancestors, as a header wrote them under either
+     (`module Kernel::Helper`) */
+  if (o == ELAB_NO && key == LR_KEY_CONST && owner == lr_const_owner(LR_MAIN)) {
+    const int anc[2] = { CORE_KERNEL, CORE_BASIC_OBJECT };
+    for (int i = 0; i < 2 && o == ELAB_NO; i++) {
+      const LrHist *bh = lr_hist(r, key, lr_const_owner(lr_bown(anc[i])), name, 0);
+      if (bh) o = lr_last_before(c, bh, NULL, p, late, 0, out);
+    }
+  }
   return o;
 }
 
@@ -19224,6 +19234,21 @@ static int lr_const_at(Compiler *c, int node, const char *name, LoadPoint p, con
   int e = node >= 0 && node < r->n ? r->at[node] : -1, late = p.region < 0, first = LR_MAIN;
   int singleton = 0, sgowner = 0;
   if (e < 0 || !name) return ELAB_UNKNOWN;
+  /* a def of a `module Kernel` reopening, which runs as Object's
+     (desugar_kernel_reopen): Kernel's own, as a header wrote it under the
+     module (`module Kernel::Helper`), comes before Object's */
+  const LrHist *kh = key == LR_KEY_CONST ? lr_hist(r, key, lr_const_owner(lr_bown(CORE_KERNEL)), name, 0) : NULL;
+  if (kh) {
+    const int *par = comp_parent_map(c);
+    int kd = 0;
+    for (int a = node; a >= 0 && !kd; a = par[a]) {
+      NodeKind ak = nt_kind(c->nt, a);
+      if (ak == NK_DefNode) { kd = (int)nt_int(c->nt, a, "kernel_def", 0); break; }
+      if (nt_is_class_or_mod_kind(ak) || ak == NK_SingletonClassNode) break;
+    }
+    int o = kd ? lr_last_before(c, kh, NULL, p, late, 0, out) : ELAB_NO;
+    if (o != ELAB_NO) return o;
+  }
   int hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
   for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0;
        g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {   /* the class and module bodies around it */
@@ -19429,7 +19454,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      Kernel or BasicObject, whose constants every bare read reaches through
      Object's ancestors, which the record looks through for the classes of
      the program alone) */
-  if (h->owner < LR_MAIN && pcore >= 0 && pcore != CORE_OBJECT && pcore != CORE_KERNEL && pcore != CORE_BASIC_OBJECT &&
+  if (h->owner < LR_MAIN && pcore >= 0 && pcore != CORE_OBJECT &&
       par >= 0 && builtin_class_at(pcore) && sp_streq(builtin_class_at(pcore)->name, lr_written_name(nt, par))) {
     char qpath[256];
     snprintf(qpath, sizeof qpath, "%s::%s", builtin_class_at(pcore)->name, h->leaf);

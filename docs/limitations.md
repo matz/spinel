@@ -996,11 +996,10 @@ the member:
   runs is asked to its next safe point when the raise is queued, as the
   monitor asks it past a quantum, where CRuby raises at the thread's next
   check. A raise from a `Signal.trap` proc, which the threaded runtime runs
-  on a thread of its own, reaches main the same way. `Thread#kill` of the
-  main thread is a no-op, where CRuby ends the process. An `exit` or `abort`
-  that ends another thread reaches main the same way. Main holds one raise
-  until it takes it: a later one replaces it, except that a waiting `exit`
-  stays and the later one is dropped, where CRuby raises each in turn.
+  on a thread of its own, reaches main the same way. An `exit` or `abort`
+  that ends another thread reaches main the same way, and so does a
+  `Thread#kill` of the main thread, which is an `exit` in the thread that
+  asks, as CRuby's is. Raises queued on main are raised each in turn.
 - **An `--incremental` build is slower code than a release build.** It is a
   development-build mode: the program is compiled as many units, so methods
   are not inlined across units, and short methods lose the inline hint they

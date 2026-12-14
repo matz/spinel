@@ -12083,13 +12083,15 @@ static sp_bool sp_poly_fiber_alive(sp_RbVal v) {
    spinel can trace (#4619). CRuby answers the receiver. */
 sp_thread *sp_Thread_kill(sp_thread *t);
 sp_Fiber  *sp_Fiber_kill(sp_Fiber *f);
-/* Thread#kill, #exit and #terminate, Thread.exit and Thread.kill: the main
-   thread ending itself ends the program as `exit` does, a SystemExit of
-   status 0 its ensure clauses and at_exit hooks run for, as in CRuby; any
-   other thread is ended by the scheduler */
+/* Thread#kill, #exit and #terminate, Thread.exit and Thread.kill: a kill
+   of the main thread, by itself or by another thread, ends the program as
+   `exit` does in the thread that asks, a SystemExit of status 0 the ensure
+   clauses and at_exit hooks run for, as in CRuby (rb_thread_kill calls
+   rb_exit there; raised in another thread it reaches main as any exit in
+   a thread does); any other thread is ended by the scheduler */
 SP_NORETURN SP_COLD static void sp_exit_raise(int status);
 static SP_UNUSED sp_thread *sp_Thread_kill_m(sp_thread *t) {
-  if (t && t == sp_Thread_main() && sp_Thread_current() == t) sp_exit_raise(0);
+  if (t && t == sp_Thread_main()) sp_exit_raise(0);
   return sp_Thread_kill(t);
 }
 static sp_RbVal sp_poly_thread_kill(sp_RbVal v) {

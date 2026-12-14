@@ -1220,6 +1220,14 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
        coercion spells the cast C needs */
     else if (ab.p && slot_takes_subclass(c, res, repr_of(c, un).as_ty))
       emit_coerce_text_h(c, un, repr_of(c, un).as_ty, 0, res, 0, CO_HOLD, ab.p, "a ternary arm's value", b);
+    /* a boxed nil standing for a value that is never read (the raise ran in
+       the arm's prelude) in a typed result: the slot's own nil, where
+       the boxed one does not convert to a C scalar */
+    else if (ab.p && sp_streq(ab.p, "sp_box_nil()") && !ty_is_untyped(res) && res != TY_POLY && res != TY_VOID &&
+             !(res_o && oint_kind(res)) && (res == TY_INT || res == TY_FLOAT || res == TY_BOOL)) {
+      const char *nv = nil_value(res);
+      buf_puts(b, nv ? nv : default_value_from_compiler(c, res));
+    }
     else buf_puts(b, ab.p ? ab.p : "");
     free(ab.p);
   }

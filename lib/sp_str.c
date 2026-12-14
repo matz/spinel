@@ -34,7 +34,6 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 #endif
 #if SP_STR_CHAR_CACHE
 static char sp_char_cache[256][3];
-static int sp_char_cache_init = 0;
 #endif
 /* The same table for a BINARY receiver, where the slice has to keep the tag.
    The tag lives in an sp_str_hdr, and the 0xff entries above have none -- so
@@ -57,21 +56,24 @@ static const char *sp_hdr_char(unsigned char c, int binary) {
 }
 #else
 static sp_hdr_char_ent sp_hdr_char_cache[2][256];
-static int sp_hdr_char_cache_init = 0;
+/* Both tables are filled before main, while there is one thread: filled on
+   first use, a thread could see the flag another had set before the bytes
+   it wrote, and two threads wrote the same table at once. (Filled here
+   rather than initialized, which would put them in every binary's data.) */
+SP_CONSTRUCTOR static void sp_char_cache_fill(void) {
+  for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
+  for (int k = 0; k < 2; k++)
+    for (int i = 0; i < 256; i++) {
+      sp_hdr_char_cache[k][i].h.next = NULL;
+      sp_hdr_char_cache[k][i].h.size = (k ? SP_STR_SIZE_BINARY : 0u) | (i < 0x80 ? SP_STR_SIZE_ASCII7 : 0u);
+      sp_hdr_char_cache[k][i].h.len = 1;
+      sp_hdr_char_cache[k][i].h.hash = 0;
+      sp_hdr_char_cache[k][i].m = (char)0xfb;
+      sp_hdr_char_cache[k][i].d[0] = (char)i;
+      sp_hdr_char_cache[k][i].d[1] = 0;
+    }
+}
 static const char *sp_hdr_char(unsigned char c, int binary) {
-  if (!sp_hdr_char_cache_init) {
-    for (int k = 0; k < 2; k++)
-      for (int i = 0; i < 256; i++) {
-        sp_hdr_char_cache[k][i].h.next = NULL;
-        sp_hdr_char_cache[k][i].h.size = (k ? SP_STR_SIZE_BINARY : 0u) | (i < 0x80 ? SP_STR_SIZE_ASCII7 : 0u);
-        sp_hdr_char_cache[k][i].h.len = 1;
-        sp_hdr_char_cache[k][i].h.hash = 0;
-        sp_hdr_char_cache[k][i].m = (char)0xfb;
-        sp_hdr_char_cache[k][i].d[0] = (char)i;
-        sp_hdr_char_cache[k][i].d[1] = 0;
-      }
-    sp_hdr_char_cache_init = 1;
-  }
   return sp_hdr_char_cache[binary ? 1 : 0][c].d;
 }
 #endif
@@ -1673,10 +1675,6 @@ static const char *sp_char_one(unsigned char c, int bin) {
 #if !SP_STR_CHAR_CACHE
   return NULL;   /* the caller allocates */
 #else
-  if (!sp_char_cache_init) {
-    for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
-    sp_char_cache_init = 1;
-  }
   return &sp_char_cache[c][1];
 #endif
 }

@@ -766,6 +766,22 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (--ext-class host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/all_builtins.rb -c --no-line-map --ext-init Init_ext_all_builtins \
+	      --ext-class all -o "$$tmp/ab.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (all_builtins emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib test/ext/all_builtins_host.c "$$tmp/ab.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/abhost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/abhost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    printf '[1, 2]\n[1, 2, 3]\n[3, 3, 1, 1, 2, 2]\n' | cmp -s - "$$tmp/out" && [ $$rc -eq 0 ] || \
+	      { echo "ext-test: FAIL (--ext-class all lost a builtins/ method, or status $$rc)"; cat "$$tmp/out"; ok=0; }; \
+	  else echo "ext-test: FAIL (all_builtins host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	  if ! $(SPINEL) test/ext/all_builtins_process.rb -c --no-line-map --ext-init Init_ext_all_builtins_process \
+	      --ext-class all -o "$$tmp/abp.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (all_builtins_process emission)"; ok=0; \
+	  elif grep -q 'SPINEL_USES_THREADS\|"detach"' "$$tmp/abp.c"; then \
+	    echo "ext-test: FAIL (--ext-class all exported builtins/process_detach.rb's Process.detach)"; ok=0; \
+	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
 	      --ext-entry ExtSub.make --ext-class ExtSub::Sub -o "$$tmp/m.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class subclass emission)"; ok=0; \

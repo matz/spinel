@@ -19768,6 +19768,8 @@ static int lr_const_root_later(Compiler *c, int n) {
       lr_const_set_names(nt, rn) || lr_const_names_open(c)) return -1;
   return lr_const_at(c, x, rn, rp, &rd, LR_KEY_CONST) == ELAB_NO ? x : -1;
 }
+/* See analyze.h. */
+int elab_const_names_open(Compiler *c) { return lr_const_names_open(c); }
 /* See analyze.h. Asked once the record is made, in a frame of its own, as
    elab_class_ref_at is. */
 int elab_const_path_fails(Compiler *c, int node) {

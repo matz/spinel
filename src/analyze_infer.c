@@ -4156,8 +4156,8 @@ static TyKind kconv_integer_kind(Compiler *c, int id, int arg, int noraise) {
   static const char *const names[] = { "to_int", "to_i" };
   TyKind at = infer_type(c, arg);
   /* promote mode reads a String too wide for sp_int as a Bignum
-     (sp_str_to_i_promote) */
-  if (g_promote_mode && at == TY_STRING) return TY_POLY;
+     (sp_str_to_i_promote), a String a box holds too */
+  if (g_promote_mode && (at == TY_STRING || at == TY_POLY)) return TY_POLY;
   if (!ty_is_object(at)) return TY_INT;
   for (int k = 0; k < 2; k++) {
     int mi = cplan_implied_target(c, id, arg, ty_object_class(at), names[k], 0, NULL);
@@ -6588,8 +6588,13 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
           nt_kind(nt, argv[1]) != NK_NilNode) { *out = TY_POLY; return 1; }
       *out = TY_FLOAT; return 1;
     }
-    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt"))
-      { *out = (argc == 1 && infer_type(c, argv[0]) == TY_BIGINT) ? TY_BIGINT : TY_INT; return 1; }
+    /* (under --int-overflow=promote a boxed argument may be a Bignum, whose
+       root may be one too: the answer is boxed, sp_poly_isqrt_v) */
+    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt")) {
+      TyKind at = argc == 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
+      *out = at == TY_BIGINT ? TY_BIGINT : g_promote_mode && at == TY_POLY ? TY_POLY : TY_INT;
+      return 1;
+    }
     /* Math.sqrt of a Complex is a Complex (rb_math_sqrt); a boxed argument
        that may hold one, in a program that makes one, gives a boxed result */
     if (bcore == CORE_MATH && sp_streq(name, "sqrt") && argc == 1) {
@@ -7337,6 +7342,8 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     /* promote mode: a String#to_i, #hex or #oct past sp_int is a Bignum
        (sp_str_to_i_promote). It reads the mode, so it sits ahead of the rows. */
     if (g_promote_mode && str_int_promotes(name, argc)) { *out = TY_POLY; return 1; }
+    /* ...and so is #to_r past sp_int a big Rational (sp_str_to_r_v) */
+    if (g_promote_mode && sp_streq(name, "to_r") && argc == 0) { *out = TY_POLY; return 1; }
     /* builtin-op rows (builtin_ops.c): the calls typed by name, arity, block
        form and, for the rows that guard it, the argument's kind (casecmp's
        and lines' separator) */

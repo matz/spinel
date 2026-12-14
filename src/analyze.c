@@ -113,22 +113,16 @@ static void scan_raise_classes(Compiler *c, int id, int *cid, int *bad) {
    class like a typed arm would. The emitted binder guards the carried-object
    cast with a class match, so a foreign StandardError arriving at the bare
    arm still binds a safe zero-ivar struct. */
-static int bare_rescue_spec_cid(Compiler *c, int rescue_id) {
+static int bare_rescue_spec_cid(Compiler *c, int rescue_id, const int *begin_of) {
   const NodeTable *nt = c->nt;
   int nexc = 0;
   nt_arr(nt, rescue_id, "exceptions", &nexc);
   if (nexc != 0) return -1;
-  NT_FOREACH_KIND(nt, NK_BeginNode, bid) {
-    int arm = nt_ref(nt, bid, "rescue_clause");
-    int hit = 0;
-    for (int r = arm; r >= 0; r = nt_ref(nt, r, "subsequent"))
-      if (r == rescue_id) { hit = 1; break; }
-    if (!hit) continue;
-    int cid = -1, bad = 0;
-    scan_raise_classes(c, nt_ref(nt, bid, "statements"), &cid, &bad);
-    return (!bad && cid >= 0) ? cid : -1;
-  }
-  return -1;
+  int bid = begin_of[rescue_id];
+  if (bid < 0) return -1;
+  int cid = -1, bad = 0;
+  scan_raise_classes(c, nt_ref(nt, bid, "statements"), &cid, &bad);
+  return (!bad && cid >= 0) ? cid : -1;
 }
 
 /* Names the emitted program can reach with no CallNode of its own: the runtime
@@ -23611,7 +23605,7 @@ static int value_is_new_exception(Compiler *c, int v) {
    ordinary assignment in the same scope; a target is ordinary unless it is a
    rescue arm's own reference. */
 static int rescue_name_written_elsewhere(Compiler *c, Scope *vsc, const char *nm,
-                                         const int *rescues, int nrescues) {
+                                         const unsigned char *rescue_ref) {
   const NodeTable *nt = c->nt;
   static const NodeKind kinds[] = {
     NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode,
@@ -23622,11 +23616,8 @@ static int rescue_name_written_elsewhere(Compiler *c, Scope *vsc, const char *nm
     NT_FOREACH_KIND(nt, kinds[k], id) {
       const char *wn = nt_str(nt, id, "name");
       if (!wn || !sp_streq(wn, nm) || comp_scope_of(c, id) != vsc) continue;
-      if (kinds[k] == NK_LocalVariableTargetNode) {
-        int own = 0;
-        for (int r = 0; r < nrescues && !own; r++) own = nt_ref(nt, rescues[r], "reference") == id;
-        if (own) continue;
-      }
+      /* (a rescue arm's own binding) */
+      if (kinds[k] == NK_LocalVariableTargetNode && rescue_ref[id]) continue;
       /* an exception built in place (`e = MyErr.new(...)`) is what the
          exception slot holds anyway */
       if (kinds[k] == NK_LocalVariableWriteNode && value_is_new_exception(c, nt_ref(nt, id, "value")))
@@ -46870,7 +46861,16 @@ static void type_rescue_bindings(Compiler *c) {
      rescanning the whole node table per arm (was O(rescues * nodes)). */
   {
     int cap = 0, rn = 0;
-    struct { int id; const char *nm; Scope *vsc; int spec; } *arms = NULL;
+    struct { int id; const char *nm; Scope *vsc; int spec, unanimous, written; } *arms = NULL;
+    /* each rescue arm's begin, read once (a walk of every begin per arm was
+       quadratic in the arms) */
+    size_t ncount = (size_t)(c->nt->count ? c->nt->count : 1);
+    int *begin_of = sp_xmalloc(sizeof(int) * ncount);
+    for (size_t i = 0; i < ncount; i++) begin_of[i] = -1;
+    NT_FOREACH_KIND(c->nt, NK_BeginNode, bid) {
+      for (int r = nt_ref(c->nt, bid, "rescue_clause"); r >= 0; r = nt_ref(c->nt, r, "subsequent"))
+        if (begin_of[r] < 0) begin_of[r] = bid;
+    }
     for (int id = 0; id < c->nt->count; id++) {
       NodeKind k = nt_kind(c->nt, id);
       if (k != NK_RescueNode) continue;
@@ -46883,27 +46883,42 @@ static void type_rescue_bindings(Compiler *c) {
       SP_VEC_ENSURE(arms, cap, rn + 1, 16);
       arms[rn].id = id; arms[rn].nm = nm; arms[rn].vsc = vsc;
       arms[rn].spec = rescue_arm_spec_cid(c, id);
-      if (arms[rn].spec < 0) arms[rn].spec = bare_rescue_spec_cid(c, id);
+      if (arms[rn].spec < 0) arms[rn].spec = bare_rescue_spec_cid(c, id, begin_of);
       rn++;
     }
-    int *rescue_ids = sp_xmalloc(sizeof(int) * (size_t)(rn ? rn : 1));
-    for (int i = 0; i < rn; i++) rescue_ids[i] = arms[i].id;
+    /* the arms' own bindings, by node id */
+    unsigned char *rescue_ref = sp_xcalloc(ncount, 1);
+    for (int i = 0; i < rn; i++) rescue_ref[nt_ref(c->nt, arms[i].id, "reference")] = 1;
     for (int i = 0; i < rn; i++) {
-      /* unanimity across every same-name rescue arm in the same scope */
-      int unanimous = arms[i].spec;
-      for (int j = 0; j < rn && unanimous >= 0; j++) {
-        if (j == i || arms[j].vsc != arms[i].vsc || !sp_streq(arms[j].nm, arms[i].nm)) continue;
-        if (arms[j].spec != arms[i].spec) unanimous = -1;
+      /* unanimity across every same-name rescue arm in the same scope, and
+         whether the name is written elsewhere: one answer for all of them,
+         asked at the first and read back at the others (asked at every arm,
+         a scope of many `rescue => e` compiled in cubic time) */
+      int first = i;
+      for (int j = 0; j < i && first == i; j++)
+        if (arms[j].vsc == arms[i].vsc && sp_streq(arms[j].nm, arms[i].nm)) first = j;
+      if (first == i) {
+        arms[i].unanimous = arms[i].spec;
+        for (int j = i + 1; j < rn && arms[i].unanimous >= 0; j++) {
+          if (arms[j].vsc != arms[i].vsc || !sp_streq(arms[j].nm, arms[i].nm)) continue;
+          if (arms[j].spec != arms[i].spec) arms[i].unanimous = -1;
+        }
+        arms[i].written = rescue_name_written_elsewhere(c, arms[i].vsc, arms[i].nm, rescue_ref);
+      } else {
+        arms[i].unanimous = arms[first].unanimous;
+        arms[i].written = arms[first].written;
       }
+      int unanimous = arms[i].unanimous;
       LocalVar *lv = scope_local_intern(arms[i].vsc, arms[i].nm);
       lv_set_type(lv, unanimous >= 0 ? ty_object(unanimous) : TY_EXCEPTION);
       /* the name also holds what an ordinary write put there (`e = Foo.new`
          before `rescue => e`): the pin would retype those reads as the
          exception, so the slot holds either, boxed (#4923) */
-      if (rescue_name_written_elsewhere(c, arms[i].vsc, arms[i].nm, rescue_ids, rn)) lv_set_type(lv, TY_POLY);
+      if (arms[i].written) lv_set_type(lv, TY_POLY);
       lv->is_block_param = 1;  /* set externally; don't reset in the fixpoint */
     }
-    free(rescue_ids);
+    free(rescue_ref);
+    free(begin_of);
     free(arms);
   }
 }

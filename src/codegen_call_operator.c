@@ -613,14 +613,13 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
   emit_poly_iter_obj_normalize(c, id, ta, b);
   /* the same receiver check the each emitter makes: nil is no collection,
      and a zero-length loop answered `nil.any?` false and `nil.all?` true
-     (#4485) */
+     (#4485). It walks what the spliced each loops walk
+     (sp_poly_iter_walk): a String Range has no element read by index, and
+     the walk read it as empty, so ("a".."c").any? answered false */
   buf_printf(b, "sp_poly_iter_check(_t%d, \"%s\"); ", ta, name);
-  buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d); sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
-                " if (", tn, ta, tcnt, ti, ti, tn, ti);
-  if (tp > 0) buf_printf(b, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tp, ta, ti);
-  else buf_printf(b, "sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))", ta, ti);
-  buf_printf(b, ") _t%d++; ", tcnt);
+  { int tw = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = sp_poly_iter_walk(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tw, ta, tw);
+    ta = tw; }
   typedef enum { PQ_ANY, PQ_ALL, PQ_NONE, PQ_ONE } PolyQuantOp;
   static const struct { const char *m; PolyQuantOp op; } Q[] = {
     { "any?",  PQ_ANY },
@@ -633,6 +632,18 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
     for (size_t i = 0; i < sizeof Q / sizeof Q[0]; i++)
       if (sp_streq(Q[i].m, name)) { qop = Q[i].op; break; }
   }
+  /* (the length read at every step: a walker's grows as it is read; and
+     the walk stops where the answer is settled, as CRuby's does, so an
+     endless one answers) */
+  char go[64];
+  if (qop == PQ_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
+  else snprintf(go, sizeof go, "_t%d < %d", tcnt, qop == PQ_ONE ? 2 : 1);
+  buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
+                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
+                " if (", tn, tcnt, ti, go, ti, ta, ti, tn);
+  if (tp > 0) buf_printf(b, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tp, ta, ti);
+  else buf_printf(b, "sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))", ta, ti);
+  buf_printf(b, ") _t%d++; ", tcnt);
   switch (qop) {
     case PQ_ANY:  snprintf(ans, cap, "_t%d > 0", tcnt); break;
     case PQ_ALL:  snprintf(ans, cap, "_t%d == _t%d", tcnt, tn); break;

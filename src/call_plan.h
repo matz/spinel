@@ -20,6 +20,7 @@
 #define SPINEL_CALL_PLAN_H
 
 #include "compiler.h"
+#include "sp_strlist.h"
 
 typedef enum {
   CP_NONE,      /* no user method */
@@ -2937,6 +2938,23 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* A send by a computed name, a Method capture, or its fused call.
+   Only an ordinary send can fall back to the runtime dispatch table
+   or to the synthesized method_missing arm. */
+typedef enum { CP_SEND_NORMAL, CP_SEND_CAPTURE, CP_SEND_CAPTURE_CALL } CplanSendKind;
+typedef enum { CP_SEND_NO_TABLE, CP_SEND_TABLE, CP_SEND_TABLE_WITH_MM } CplanSendTable;
+typedef struct {
+  CplanSendKind kind;
+  int table;
+  int arm, name_arg, guard, mi;  /* missing arm, symbol operand, guard and shareable method, or -1 */
+} CplanSendFallback;
+typedef struct { int skip, predicate; const char *cls; } CplanSendRoute;
+CplanSendKind cplan_send_kind(Compiler *c, int id);
+/* block is the operand after resolving forwarding. A literal that
+   arrives through &block still belongs to the inlining site. */
+CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, int block, CplanSendTable table);
+CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm);
+
 /* A send by a run-time name has one answer per class and side, without
    a call site. A null row asks only whether a class outside the table
    could answer, including a guarded method or an attribute. */
@@ -2945,6 +2963,20 @@ typedef struct {
   int kind, mi, vis, guarded, writer;
 } CplanSendRow;
 int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row);
+
+/* A computed send's names excluded by arity. The constant guards and
+   the ArgumentError arms must agree on which names these are. */
+typedef struct {
+  char *storage;
+  SpNameList names;  /* borrowed slices of storage */
+  int given, keywords, public_only;
+} CplanSendArity;
+CplanSendArity cplan_send_arity(Compiler *c, int id);
+void cplan_send_arity_free(CplanSendArity *p);
+/* For a method, mi names the scope whose count and keywords apply.
+   For an accessor, mi is -1 and expected is its fixed count. Caller frees. */
+typedef struct { int cls, singleton, mi, expected; } CplanSendTarget;
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)

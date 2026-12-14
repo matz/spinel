@@ -1,0 +1,28 @@
+NameError: uninitialized constant Comparable::Missing
+NameError: uninitialized constant Outer::Missing
+caught ok
+NameError: uninitialized constant A::Inner::Missing
+NameError: uninitialized constant S::Missing
+obj ok
+root ok
+NameError: uninitialized constant String::ArgumentError
+NameError: uninitialized constant Comparable::ArgumentError
+NameError: uninitialized constant Hash::KeyError
+NameError: uninitialized constant Enumerator::StopIteration
+frozen ok
+NameError: uninitialized constant IO::IOError
+NameError: uninitialized constant File::EOFError
+epipe ok
+NameError: uninitialized constant Integer::ZeroDivisionError
+NameError: uninitialized constant Float::FloatDomainError
+NameError: uninitialized constant Kernel::UncaughtThrowError
+NameError: uninitialized constant P2::Inner::E1
+ok E2
+ok Holder::Err
+NameError: uninitialized constant Holder::Nope
+ok In
+NameError: uninitialized constant Pt::Zip
+NameError: uninitialized constant Integer::Nope
+first wins
+no raise, no lookup
+NameError: uninitialized constant Enumerable::Lazy2 cause=#<RuntimeError: x>

@@ -5578,7 +5578,7 @@ static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *
 static void sp_thread_deliver(sp_thread *t, int is_kill,
                               const char *cls, const char *msg, void *obj) {
   if (t == g_current) {
-    if (t == &g_main_thread) return;   /* killing the main thread from itself: unsupported, no-op */
+    if (t == &g_main_thread) return;   /* (a kill of the main thread is an exit, raised by sp_Thread_kill_m) */
     /* a raise a Thread.handle_interrupt mask holds waits in the thread's own
        slot, raised where the mask lets it go (the block's end); a kill of
        itself is at once, as CRuby's is */
@@ -5595,8 +5595,8 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
      runs on, and fired where any thread's is, at main's next wait or
      Thread.pass; a main parked in one is woken for it, as #wakeup wakes it.
      It was dropped, and a main waiting on a Queue the raiser was never going
-     to fill then deadlocked. #kill of main is still a no-op: CRuby ends the
-     process for it (see the Thread row in docs/limitations.md). */
+     to fill then deadlocked. A #kill of main does not come here: it is an
+     exit in the thread that asks (sp_Thread_kill_m), as CRuby's is. */
   if (t == &g_main_thread) {
     if (!is_kill) sp_thread_raise_main_locked(cls, msg, obj);
     SCHED_UNLOCK();

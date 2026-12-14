@@ -2688,9 +2688,19 @@ static const char *array_lift_fn(TyKind t) {
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int lt = ++g_tmp;
   char ln[24]; snprintf(ln, sizeof ln, "_t%d", lt);
+  /* the new Array is held in a temp rooted from the prelude: the value is
+     an argument of a call that may allocate before it stores it (a
+     constructor allocates its object before initialize roots its
+     parameters; a push may grow the Array first) */
+  int tr = g_pre ? ++g_tmp : -1;
+  if (tr >= 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_PolyArray *_t%d = NULL; SP_GC_ROOT(_t%d);\n", tr, tr);
+  }
   buf_printf(b, "({ %s%s = ", t == TY_INT_ARRAY ? "sp_IntArray *" : t == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *", ln);
   emit_expr(c, node, b);
   buf_puts(b, "; ");
+  if (tr >= 0) buf_printf(b, "_t%d = ", tr);
   emit_array_lifted_text(t, ln, b);
   buf_puts(b, "; })");
 }
@@ -30424,11 +30434,11 @@ char *codegen_program(const NodeTable *nt) {
   /* gsub / sub / scan record their last match only for a program that reads
      it (g_reads_match_regs) */
   if (g_reads_match_regs) buf_puts(body, "    sp_re_track_last = 1;\n");
-  /* The ARGV copy loop only matters if the program reads ARGV / ARGF / $*. */
+  /* ARGV / ARGF / $*: the copy loop, and ARGV built from it here, so a read beside an allocating operand allocates nothing (`ARGV << s`) */
   if (g_uses_argv)
     /* (one String representation: the runtime keeps ARGV's and $0's Strings,
        so a slot that takes one copies it, sp_str_retained) */
-    buf_puts(body, "    { int argc = _sp_main_argc; char **argv = _sp_main_argv; sp_argv.len = argc - 1; sp_argv.data = (const char**)malloc(sizeof(const char*) * (size_t)(argc > 1 ? argc - 1 : 1)); for (int _ai = 0; _ai < argc - 1; _ai++) sp_argv.data[_ai] = sp_str_retained(sp_str_dup_external(argv[_ai + 1])); }\n");
+    buf_printf(body, "    { int argc = _sp_main_argc; char **argv = _sp_main_argv; sp_argv.len = argc - 1; sp_argv.data = (const char**)malloc(sizeof(const char*) * (size_t)(argc > 1 ? argc - 1 : 1)); for (int _ai = 0; _ai < argc - 1; _ai++) sp_argv.data[_ai] = sp_str_retained(sp_str_dup_external(argv[_ai + 1])); }\n    %s();\n", c->argv_type == TY_POLY_ARRAY ? "sp_get_ARGV_poly" : "sp_get_ARGV");
   if (g_uses_program_name)
     /* argv[0] lives in the process's argument block, not the string heap, so it
      carries no marker byte -- and `$0` is an ordinary Ruby String the caller

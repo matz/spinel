@@ -6568,7 +6568,8 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                tself, rb.p ? rb.p : "sp_box_nil()", tself);
     free(rb.p);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_arr_recv(_t%d, \"each_index\"); SP_GC_ROOT(_t%d);\n",
+    /* (an Array's alone: a Hash's pairs are not its receiver) */
+    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(_t%d, \"each_index\", 0); SP_GC_ROOT(_t%d);\n",
                trecv, tself, trecv);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
@@ -6625,9 +6626,15 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       buf_printf(&rb, "_t%d", tbox);
     }
     emit_indent(g_pre, g_indent);
-    /* nil has to_a but not these: it raises, naming the method */
-    buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv_arr(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
-               ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+    /* nil has to_a but not these: it raises, naming the method; and the
+       combination family is Array's alone, which nothing else answers */
+    if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
+        sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_array_recv(%s, \"%s\", 0); SP_GC_ROOT(_t%d);\n",
+                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
+    else
+      buf_printf(g_pre, "sp_PolyArray *_t%d = sp_poly_enum_recv_arr(%s, \"%s\"); SP_GC_ROOT(_t%d);\n",
+                 ta, rb.p ? rb.p : "sp_box_nil()", name, ta);
     free(rb.p);
     view_bind_temp(recv, ta);
     int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
@@ -8888,7 +8895,12 @@ int emit_scalar_call(Compiler *c, int id, Buf *b) {
    (emit_scalar_recv_arms's String chain; answers 1 when a branch was taken) */
 /* String#to_i([base]), #hex and #oct, which promote mode types poly: a
    Bignum past sp_int. Ahead of the rows, which answer an sp_int. */
+/* (and #to_r, a big Rational past sp_int) */
 static int str_arms_int_promote(Compiler *c, int id, Buf *b, const char *name, int argc, const int *argv, const char *r) {
+  if (g_promote_mode && sp_streq(name, "to_r") && argc == 0 && repr_of(c, id).kind == RK_BOXED) {
+    buf_printf(b, "sp_str_to_r_v(%s)", r);
+    return 1;
+  }
   if (!str_int_promotes(name, argc) || repr_of(c, id).kind != RK_BOXED) return 0;
   if (sp_streq(name, "hex"))      buf_printf(b, "sp_str_to_i_promote(sp_nil_recv_named(%s, \"hex\"), 16, 0)", r);
   else if (sp_streq(name, "oct")) buf_printf(b, "sp_str_oct_promote(%s)", r);
@@ -20144,20 +20156,25 @@ static int emit_poly_numeric_call(Compiler *c, int id, Buf *b, const NodeTable *
      conversions live in the argc == 0 block below, which this form would skip.
      Receiver then argument are bound in that order to keep CRuby's evaluation
      order (both are evaluated before the call raises). */
+  /* promote mode boxes the call where no class of the program answers it: a
+     Bignum past sp_int (sp_str_to_i_promote) */
+  int promo = g_promote_mode && repr_of(c, id).kind == RK_BOXED && !an_user_defines_or_reads(c, name);
   if (recv >= 0 && rt == TY_POLY && argc == 1 && sp_streq(name, "to_i") &&
-      repr_of(c, id).kind != RK_BOXED) {
+      (repr_of(c, id).kind != RK_BOXED || promo)) {
     int tr = ++g_tmp, tb = ++g_tmp;
     char bv[48];
     /* (in its oint form where the consumer takes one: rexml's
        `ref[0] == "x" ? ref[1..].to_i(16) : ref.to_i` on a boxed ref) */
-    oint_lift_open(c, id, TY_INT, b);
+    if (!promo) oint_lift_open(c, id, TY_INT, b);
     buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
     if (base_arg_may_gc(c, argv[0])) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tr);
     emit_base_arg(c, argv[0], tb, bv, sizeof bv, b);
-    buf_printf(b, "; sp_rbval_is_string(_t%d) ? sp_str_to_i_base(sp_rbval_string_bytes(_t%d), %s)"
-                  " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0); })",
+    buf_printf(b, promo ? "; sp_rbval_is_string(_t%d) ? sp_str_to_i_promote(sp_rbval_string_bytes(_t%d), %s, 0)"
+                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), sp_box_nil()); })"
+                        : "; sp_rbval_is_string(_t%d) ? sp_str_to_i_base(sp_rbval_string_bytes(_t%d), %s)"
+                          " : (sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 1, expected 0)\"), (sp_int)0); })",
                tr, tr, bv);
-    oint_lift_close(c, id, b);
+    if (!promo) oint_lift_close(c, id, b);
     { *out = 1; return 1; }
   }
 
@@ -22022,6 +22039,20 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx))
         emit_call(c, id, &rx);
       view_unwind(v);
+      /* (MatchData#names and #named_captures too: a match is boxed where
+         its Regexp is no literal, and it answers by its own reader) */
+      int tmd = -1;
+      Buf mx; memset(&mx, 0, sizeof mx);
+      if (sp_streq(name, "names") || sp_streq(name, "named_captures")) {
+        tmd = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_MatchData *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA ? (sp_MatchData *)_t%d.v.p : NULL;\n",
+                   tmd, tbx, tbx, tbx);
+        int vm = view_bind_typed_temp(c, recv, tmd, TY_MATCHDATA);
+        if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_MATCHDATA, name, &mx))
+          emit_call(c, id, &mx);
+        view_unwind(vm);
+      }
       /* (the raise's arm repeats the call's text for its C type; the raise
          does not return) */
       const char *rxt = rx.p ? rx.p : "sp_box_nil()";
@@ -22031,9 +22062,11 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       if (enc && repr_of(c, id).kind == RK_BOXED)
         buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_box_nullable_obj((void *)sp_encoding_names_of(_t%d), SP_BUILTIN_STR_ARRAY) : ", tbx, tbx);
       else if (enc) buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_encoding_names_of(_t%d) : ", tbx, tbx);
+      if (tmd >= 0) buf_printf(b, "(_t%d ? %s : ", tmd, mx.p ? mx.p : "sp_box_nil()");
       buf_printf(b, "(_t%d ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), %s))", trx, rxt, name, tbx, rxt);
+      if (tmd >= 0) buf_puts(b, ")");
       if (enc) buf_puts(b, ")");
-      free(rx.p);
+      free(rx.p); free(mx.p);
       return 1;
     }
   }

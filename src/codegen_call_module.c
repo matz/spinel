@@ -1793,7 +1793,8 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
     if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_isqrt("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_poly_isqrt_v(" : "sp_poly_isqrt(");
+      emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
     if (repr_as_ty(c, argv[0]) == TY_FLOAT && !nt_argv_has_splat(nt, argv, argc)) {

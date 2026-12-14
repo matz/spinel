@@ -173,10 +173,10 @@ context's certificate and key to a server that asks for one. A server asks
 only once the program sets `verify_mode` (or calls `set_params`), and checks
 what it gets against its `cert_store`, which is empty unless one is given
 (CRuby's `set_params` gives it the system's); `verify_mode` reads
-`VERIFY_PEER` before it is set, where CRuby's reads nil. `set_params` reads
-`verify_mode`, `verify_hostname`, `min_version` and `max_version` from its
-params and no other key, and answers the context, where CRuby's answers the
-params.
+`VERIFY_PEER` before it is set, and a client's connect verifies then, where
+CRuby's reads `VERIFY_NONE` (nil before openssl 4.0) and does not verify.
+`set_params` reads `verify_mode`, `verify_hostname`, `min_version` and
+`max_version` from its params and no other key.
 `OpenSSL::Digest` (`SHA256` / `SHA384` / `SHA512` / `SHA1` / `MD5`, the class-method forms, also
 with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")`,
 `update` / `<<`, `digest` / `hexdigest` / `base64digest` and their `!` forms,
@@ -496,7 +496,7 @@ Limited today, but additively fixable; listed roughly easiest-first.
 | `Exception#backtrace` / `Kernel#caller` | a release build's `Exception#backtrace` is the raise point's frame alone, `file:line:in 'label'` as CRuby's first line reads (and so is the first line of `full_message` and of the report of an uncaught exception, with no `from` lines). The raise point is a `raise` / `fail` with arguments, `Hash#fetch`'s KeyError, and the ZeroDivisionError of an Integer `/`, `%`, `div`, `modulo` or `divmod` on an Integer the compiler holds unboxed (`/=` and `%=` too); an exception any other builtin method raises (`nil.foo`'s NoMethodError, `Array#fetch`'s IndexError, a boxed Integer's division, which is every Integer's under `--int-overflow=promote`) has `[]`, as a raise in a `builtins/` method's own code has. A file a program requires is named by its full path, as CRuby's. `Kernel#caller` returns `[]` in a release build, and `--exceptions=abort` reports `Class: message` alone. A `--debug` build, or `-g` with `-O0` / `-O1`, names each frame `file:line:in 'Class#method'` with the file the method was written in and the line of the call. A frame on a line of a block that runs in its method (a block given to a yielder or an iterator the compiler expands in place) reads `block in Class#method`, or `block (2 levels) in ...`, as CRuby's does; the yielder's or iterator's own frame between them is not shown, and a line holding both a one-line block and other code of the method counts as the block's. The line comes from the build's own debug info, through `addr2line` on Linux (which must be installed) and `atos` on macOS (reading the `.dSYM` the build leaves beside the program); without them a frame has no line. `-g` at the default `-O2` drops the frames the C compiler inlined (a method called from one place usually is), so use `--debug` for a backtrace | a release build keeps no frame stack: its raise point stores its one frame as static data, and every frame would need a pc→line table in every binary (#7658) |
 | `Exception#backtrace_locations` | Thread::Backtrace::Location objects of the frames `Exception#backtrace` answers, so a release build's is the raise point's alone (and `[]` where `backtrace` is `[]`); a `--debug` build's are its frames. `absolute_path` is the path expanded against the directory the program runs in | the Locations are made of the frames' Strings when they are read, so a program that never asks keeps none |
 | `SystemExit#status` of a subclass whose `initialize` never calls `super` | answers 0, where CRuby answers nil: the reader is typed as an Integer. |
-| `rescue P::Name` where `P` holds no constant `Name` and `P` is a builtin or native class or module (`Comparable::Missing`), a constant that holds a module or a Struct class (`Al = Outer`), or a first name that several modules nest (`Inner::Err` written inside one of them), and any such path in a program that defines `const_missing` | the clause matches by the last name: it catches a class `Name` of the top level or of another module, and otherwise passes to the next clause, where CRuby raises NameError from the clause (or calls `const_missing`). Under a class or module the program writes under its own name the clause raises that NameError, as CRuby does. A module that includes `Errno`, `Math` or a package's module does not reach their exception classes under its own name (`rescue MyErrno::ENOENT` catches nothing) | resolve the clause's class through the path, not by its last name |
+| `rescue P::Name` where `P` holds no constant `Name`, in a program that defines `const_missing` or names a constant through `const_set` or `autoload` with a computed name, or where `P` is a native class or one of the namespaces the runtime raises exceptions under (`Errno`, `IO`, `Encoding`, `Socket`, `OpenSSL`, `JSON`, `Zlib` and the like) | the clause matches by the last name: it catches a class `Name` of the top level or of another module, and otherwise passes to the next clause, where CRuby raises NameError from the clause (or calls `const_missing`). Elsewhere the clause raises that NameError, as CRuby does: under a class or module the program writes, a builtin one (`Comparable::Missing`, `String::ArgumentError`), a constant that holds a module or a Struct class (`Al = Outer`), and a first name that several modules nest. A module that includes `Errno`, `Math` or a package's module does not reach their exception classes under its own name (`rescue MyErrno::ENOENT` catches nothing), and a constant under a builtin class that holds no class (`rescue Float::INFINITY`) passes to the next clause where CRuby raises TypeError | resolve the clause's class through the path, not by its last name |
 | `Process.daemon` | works as CRuby's (fork, new session, `chdir("/")` and stdio on `/dev/null` unless `nochdir` / `noclose`) in a program that has not started a thread yet, which is where servers call it; after the first `Thread.new` it raises `NotImplementedError`, since the worker pool and the collector's helpers are OS threads a fork leaves behind. It raises `NotImplementedError` on wasm32-wasi and Windows, where there is no fork, as CRuby does | rebuild the scheduler's workers and helpers in the child, keeping only the calling thread, as CRuby does after a fork |
 | `#name` on a boxed value, in a program that names neither `NameError` nor `NoMethodError` and builds no Method object | is typed as a String, so a NameError rescued by a bare `rescue` and held boxed raises NoMethodError from it | |
 | A bare `name` in `instance_eval` on a boxed exception, in a program with a `name` reader of its own | answers nil, where CRuby answers the exception's name: `instance_eval` drops the value of the builtin arm. |
@@ -996,11 +996,10 @@ the member:
   runs is asked to its next safe point when the raise is queued, as the
   monitor asks it past a quantum, where CRuby raises at the thread's next
   check. A raise from a `Signal.trap` proc, which the threaded runtime runs
-  on a thread of its own, reaches main the same way. `Thread#kill` of the
-  main thread is a no-op, where CRuby ends the process. An `exit` or `abort`
-  that ends another thread reaches main the same way. Main holds one raise
-  until it takes it: a later one replaces it, except that a waiting `exit`
-  stays and the later one is dropped, where CRuby raises each in turn.
+  on a thread of its own, reaches main the same way. An `exit` or `abort`
+  that ends another thread reaches main the same way, and so does a
+  `Thread#kill` of the main thread, which is an `exit` in the thread that
+  asks, as CRuby's is. Raises queued on main are raised each in turn.
 - **An `--incremental` build is slower code than a release build.** It is a
   development-build mode: the program is compiled as many units, so methods
   are not inlined across units, and short methods lose the inline hint they
@@ -1101,23 +1100,6 @@ NotImplementedError at the call, as the `define_method` rows above describe.
 A class method that calls `define_method` with its parameter as the name
 (`def loosen(name) = define_method(name) { ... }` in a module String extends)
 is refused the same way.
-
-#### Two DISTINCT self-containing Sets compare equal
-
-A container walk that meets an object it is already inside stops there and
-calls the pair equal, which is what makes `a = []; a << a; a == a` terminate
-at all. For Arrays, Hashes, Structs and plain objects that agrees with CRuby.
-For two *distinct* Sets that each contain themselves it does not: Spinel
-answers `true` where CRuby answers `false`, and everything reaching `==` or
-`eql?` follows -- `include?`, `subset?`, `superset?`, `intersect?` answer
-true, `disjoint?` false, `<=>` 0 rather than nil, and a Hash keyed by one
-finds the other, as do `Array#uniq`, `Array#-` and `Array#include?`.
-
-CRuby's Set is a hash table, and an element's hash is stored when it is added
--- while that Set is still empty -- so its later membership probe misses.
-Spinel's Set is Array-backed with a linear `eql?` scan and has no stored
-per-element hash to miss with. The same Set compared with itself, and every
-non-recursive Set, agree with CRuby.
 
 #### `Set::RecursionGuard`
 
@@ -1864,15 +1846,10 @@ fold (`"ab" "c"`) is the object the plain `"abc"` is, and a literal in a
 loop yields one object on every pass. An interpolated string (`"#{x}"`) is
 built anew each time, in CRuby too.
 
-What still differs is the run-time intern table behind `String#-@` /
-`dedup`. CRuby puts every frozen literal in it when the code is loaded, so
-`-("ab" + "c")` returns the literal `"abc"` itself. Spinel's table holds
-only what `-@` / `dedup` has been called on: two run-time strings dedup to
-one object, and `-"abc"` returns the literal when the literal is the first
-of its content to be deduped, but a run-time string deduped before that is
-not the literal (`(-("ab" + "c")).equal?("abc")` is `false`), and the
-literal's own `-@` then returns that earlier object. `str.dup.freeze` is
-never deduplicated, in CRuby either.
+`String#-@` / `dedup` answer the literal of the same content where the
+program has one, whichever is deduped first (`(-("ab" + "c")).equal?("abc")`
+is `true`), and two run-time strings dedup to one object. `str.dup.freeze`
+is never deduplicated, in CRuby either.
 
 **Aliased in-place mutation is observed.** A mutable string (from
 `String.new`, `+"lit"`, interpolation, or `dup`) that is both aliased and mutated in
@@ -1945,8 +1922,7 @@ precision as well) carry the NUL and its tail, as do `IO#write`,
 `#syswrite`, `#print`, `#puts` and `#pwrite`. For `write`, `syswrite` and `pwrite`,
 the String returned by an operand's `to_s` supplies its full byte count.
 `pwrite` converts the operand before the offset and reads the String
-after both conversions, so it sees any mutation made during `to_int`. `inspect` renders `\x00` where CRuby
-prints `\u0000`. `test/embedded_nul_method_partition.rb` pins which
+after both conversions, so it sees any mutation made during `to_int`. `test/embedded_nul_method_partition.rb` pins which
 method is which, and `test/format_interp_binary.rb` the formatting.
 
 Float directives (`%f`, `%e`, `%E`, `%g`, `%G`, `%a`, `%A`) in `format`,
@@ -2042,9 +2018,10 @@ Rational(10**18, 1) * Rational(10**18, 1)   # RangeError (CRuby: a Bigint Ration
 1.0e-23.to_r                                # RangeError (CRuby: 6805647338418769/2**129)
 ```
 
-`Float#to_r` follows the same rule: a Float whose exact denominator does not
-fit `sp_int` raises `RangeError`. Under `--int-overflow=promote` both answer
-CRuby's Bignum Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
+`Float#to_r` and `String#to_r` follow the same rule: a Float whose exact
+denominator does not fit `sp_int`, or a text whose value does not, raises
+`RangeError`. Under `--int-overflow=promote` all three answer CRuby's Bignum
+Rational. A Rational made from a Bignum (`Rational(1, 2**70)`)
 is a Bignum Rational in every mode.
 
 `Complex` stores its components as `sp_float` plus a per-component class tag,
@@ -2318,9 +2295,9 @@ object, as in CRuby (see the identity note under the frozen-string-literal
 section): `"x".equal?("x")` is `true`, and re-evaluating a literal (one in
 a loop) yields the same object. Everything else about identity is
 truthful: `s.freeze.equal?(s)` is `true` (freeze marks in place), aliasing
-compares equal, `-str` dedups interned content to one object (but not
-always to the literal of that content, as noted there), and
-distinct-valued strings compare `false`.
+compares equal, `-str` dedups interned content to one object (the literal
+of that content where the program has one), and distinct-valued strings
+compare `false`.
 
 #### `defined?`
 
@@ -2383,10 +2360,13 @@ nanosecond value, so `Time.at(12345.678).to_f` is `12345.677999999`), and
 #### `Time` range
 
 The `int64` second count holds instants up to about 2.9e11 years from the
-epoch, and CRuby uses a Bignum second count past it. `#to_i` covers the
-whole `int64` range; `#year`, `#to_s` and `#strftime` return year 1900 after
-year 2147485547 and before year -2147481748, since `struct tm`'s `tm_year`
-is an `int`. `Time.at` with an `Integer` second count past `sp_int` (the
+epoch, and CRuby uses a Bignum second count past it. `#to_i`, `#year`,
+`#to_s`, `#inspect`, `#strftime` and the other civil readers cover the whole
+`int64` range; the week-based directives (`%G`, `%g`, `%U`, `%W`, `%V`) of
+a year past a C `int` (after 2147485547, before -2147481748) are not right.
+A local Time past the C library's years takes the offset its zone has at
+the same place in a year between 2000 and 2400, or for one before them the
+zone's first offset, as CRuby does. `Time.at` with an `Integer` second count past `sp_int` (the
 machine word: `int64` on a 64-bit target, 32 bits on a 32-bit target) raises
 `RangeError` (`bignum too big to convert into 'long'`), `Time.at` with a
 `Float` raises `RangeError` when the second count falls outside `int64`

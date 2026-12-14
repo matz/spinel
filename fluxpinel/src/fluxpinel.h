@@ -66,6 +66,9 @@ typedef struct {
                                  (an alias of one); 0 for the method of its own name */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); 0 for a method of its own name */
+  unsigned char single;       /* a class method of owner: its entry in the ancestors
+                                 is that of the singleton class of owner. An alias
+                                 keeps the answer of the method it copies. */
 } FxMethod;
 
 typedef struct {
@@ -129,8 +132,6 @@ typedef struct FxClass {
                                        classes and modules that have it, for an
                                        include or a prepend into it afterwards */
   int nuses, uses_cap;
-  struct FxClass **extends;       /* modules extended into the singleton */
-  int nextends, extends_cap;
   FxConst *consts;
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
@@ -769,6 +770,7 @@ static const char *fx_rs_sing_owner(const char *cls, const char *mn);
 static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton);
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_defined(const FxClass *k, const char *mn, int inherit);
 static void fx_rs_own_names(sp_PolyArray *a, const char *cls);
 static void fx_rs_singleton_names(sp_PolyArray *a, const char *cls);

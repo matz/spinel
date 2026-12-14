@@ -2101,16 +2101,22 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (L.ctl != FX_CTL_NONE) return sp_box_nil();
   L.kwhash = kw;
   const FxMethod *m = f->method;
-  FxMethod *s = NULL;
-  int found = 0;
-  /* a class method, or a method of a module that the class extends: the
-     singleton path of the class */
-  if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self))
-    s = fx_find_ssuper(fx_class_value(f->self), m, &found);
+  /* a class value: the entries of its singleton class, which go on with
+     those of Class or Module */
+  FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
   const FxEntry *at = NULL;
-  if (!found) s = fx_find_super(fx_lookup_class(f->self), m, f->entry, f->gen, &at);
+  FxMethod *s = fx_find_super(sk ? fx_meta_of(sk) : fx_lookup_class(f->self), m, f->entry, f->gen, &at);
   if (s) return fx_invoke_at(s, at, f->self, argc, argv, blk);
-  const char *name = sp_sym_to_s(m->name);
+  /* an undef at the entry at: no method after it answers, a builtin one
+     neither */
+  if (at) {
+    const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
+    fx_trace_missing("super#", undef, argc);
+    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", undef));
+  }
+  /* the builtin method of the name the method was written with, as the
+     search above: an alias goes on to its first name */
+  const char *name = sp_sym_to_s(m->orig ? m->orig : m->name);
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
@@ -4143,8 +4149,10 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     while (mf && !mf->method) mf = mf->parent;
     const FxMethod *m = mf ? mf->method : NULL;
     if (!m) return NULL;
-    const FxEntry *at;
-    if (fx_find_super(fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    const FxEntry *at = NULL;
+    FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
+    if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
+    if (at) return NULL;   /* an undef */
     return fx_builtin_responds(f->self, sp_sym_to_s(m->name)) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:

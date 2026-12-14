@@ -55,6 +55,13 @@ static int fx_rs_in(const char *const *list, const char *mn) {
   return 0;
 }
 
+/* Whether the builtin class cls has the public instance method mn of its
+   own, not of an ancestor. */
+static int fx_rs_class_own(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && fx_rs_has(row->inst, row->feat_inst, mn);
+}
+
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
 static int fx_rs_instance(const char *cls, const char *mn) {
@@ -196,7 +203,7 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
   const FxClass *b;
   if (r.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(r);
-    if (!k || k->nextends) return 0;
+    if (!k || (k->meta && k->meta->chain->next)) return 0;
     b = k->is_module && k->cls_id >= FX_CLS_BASE ? NULL : fx_rs_builtin_of(k);
   } else if (fx_is_fx_object(r)) {
     b = fx_rs_builtin_of(fx_class_of(r));

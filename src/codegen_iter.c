@@ -1558,6 +1558,10 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
           return 1;
       }
     }
+    /* a Hash's keep_if / delete_if / select! / filter! / reject! with a
+       block: the statement form is the filter loop alone, whose value is
+       void, while the call answers the Hash (or nil) */
+    if (is_select_bang(nm) && nt_ref(nt, id, "block") >= 0 && ty_is_hash(repr_of(c, recv).as_ty)) return 1;
   }
   /* a call desugar_builtin_enum_calls made of an Enumerable name (`v.minmax`
      on a boxed v is `__enum_minmax(v)`) is spliced, and its statement form

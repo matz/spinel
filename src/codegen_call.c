@@ -11532,6 +11532,16 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
     if (root) { emit_gc_root_tmp(c, TY_STRING, t, g_pre); buf_puts(g_pre, " "); }
     buf_printf(pa, "_t%d", t);
   }
+  /* a typed Array into a general Array parameter: rebuilt with boxed
+     elements (a raw pass reads its elements as another layout), rooted
+     across the other parameters' reads, as the String copy above */
+  else if (pt == TY_POLY_ARRAY && ty_is_prim_array(at)) {
+    int t = ++g_tmp;
+    buf_printf(g_pre, "sp_PolyArray *_t%d = ", t);
+    emit_array_lifted_text(at, tn, g_pre);
+    buf_printf(g_pre, "; SP_GC_ROOT(_t%d); ", t);
+    buf_printf(pa, "_t%d", t);
+  }
   /* a subclass argument into an ancestor-typed parameter: layout-compatible,
      but C wants it spelled (#3418) */
   else { emit_obj_upcast_prefix(c, pt, at, pa); buf_puts(pa, tn); }
@@ -11894,6 +11904,9 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
         buf_printf(pa, "sp_box_nullable_obj(_t%d, SP_BUILTIN_STRBUF)", A->htmp[L->arg[a]]);
         return;
       }
+      /* the general Array the arm rebuilds (emit_poly_temp_as) is a copy */
+      if (pt == TY_POLY_ARRAY && ty_is_prim_array(A->atmp_ty[L->arg[a]]))
+        refuse_copied_array_arg(c, ms, a, A->argv[L->arg[a]], A->atmp_ty[L->arg[a]]);
       emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[L->arg[a]], A->atmp_ty[L->arg[a]],
                         A->atmp_h && A->atmp_h[L->arg[a]], read_root, pa);
       return;

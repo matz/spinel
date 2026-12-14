@@ -5391,6 +5391,22 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
     }
     out[(*n)++] = si;
   }
+  /* A receiver typed as a base class dispatches virtually to overrides,
+     included module methods, and aliases on any reachable subclass: if a
+     subclass method calls through a base-typed receiver (e.g. Form < Sink
+     calling @files.data where @files is typed Sink), the virtual-dispatch
+     switch calls the subclass method itself in C, and gcc refuses
+     always_inline on that recursion cycle. */
+  if (cid >= 0 && class_has_subclass(c, cid)) {
+    for (int k = 0; k < c->nclasses && *n < max; k++) {
+      if (k == cid || !is_descendant(c, k, cid)) continue;
+      int si = call_target(c, callnode, k, nm, 0, NULL);
+      if (si < 0) continue;
+      int dup = 0;
+      for (int q = 0; q < *n && !dup; q++) dup = out[q] == si;
+      if (!dup) out[(*n)++] = si;
+    }
+  }
   fi_alias_index(c);
   for (int a = 0; a < g_fi_nal && *n < max; a++) {
     if (!sp_streq(g_fi_al_nm[a], nm)) continue;

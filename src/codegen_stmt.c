@@ -3339,14 +3339,13 @@ void emit_strbuf_ivar_plus(Compiler *c, int value, const char *ref, Buf *b) {
    method call. Finish its prelude before opening the temporary's
    declaration, since a nested call can emit statements of its own. */
 static int emit_op_assign_argument(Compiler *c, Scope *m, LocalVar *param, int rhs) {
-  Repr r = param ? repr_of_slot(c, param) : repr_of(c, rhs);
   int t = ++g_tmp;
   Buf value = {0};
   if (param) emit_arg_or_default(c, m, 0, rhs, &value);
   else emit_expr(c, rhs, &value);
   emit_indent(g_pre, g_indent);
-  if (param && slot_is_oint(param)) buf_puts(g_pre, oint_ctype(r.as_ty));
-  else emit_ctype_h(c, r.as_ty, r.handle, g_pre);
+  if (param) emit_slot_ctype(c, param, g_pre);
+  else emit_ctype(c, repr_as_ty(c, rhs), g_pre);
   buf_printf(g_pre, " _t%d = %s;\n", t, value.p);
   free(value.p);
   return t;

@@ -294,9 +294,10 @@ variable (activesupport's `Object#try`) dispatches too: the arms take
 in a method is the `self.` form. `respond_to?(name)` with a runtime name is
 answered over the same closed set (false outside it). A receiverless one in a
 class's instance method is the `self.` form, which checks the class's own methods
-(`respond_to_missing?` is not consulted); in a module method, a class method or a
-class body it checks only the names the program mentions (`def self.k?(n) =
-respond_to?(n.to_sym)` answers false for `"new"`).
+(`respond_to_missing?` is not consulted); in a `def self.m`, a module method or a
+class body it asks the class itself, as `K.respond_to?(name)` does. In a module's
+instance method and in a method of a `class << self` body it checks only the
+names the program mentions.
 
 ### `Class.new` cases
 

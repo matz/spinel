@@ -3,7 +3,7 @@
 # (docs/limitations.md "Rational precision and Complex components").
 p(Rational(3, 4).i)      # (0+0.75i)   CRuby: (0+(3/4)*i)
 p(Rational(-1, 2).i)     # (0-0.5i)    CRuby: (0-(1/2)*i)
-p(Rational(2, 1).i)      # (0+2.0i)    CRuby: (0+(2/1)*i)
+p(Rational(2, 1).i)      # (0+(2/1)*i)
 
 r = Rational(3, 4)
 c = r.i

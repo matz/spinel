@@ -2461,7 +2461,10 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
    (1+2i) where CRuby answers (1.0+2i). */
 static inline sp_Complex sp_poly_as_complex(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return *(sp_Complex *)v.v.p;
-  return sp_complex_new(sp_poly_to_f(v), 0.0, v.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
+    return sp_complex_from_rat(*(sp_Rational *)v.v.p);
+  return sp_complex_new(sp_poly_to_f(v), 0.0,
+                        (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL)) ? SP_CPLX_RE_F : 0);
 }
 /* A boxed argument of Complex.polar / .rectangular: a Complex as it is
    (its real check is the caller's), a real number as re+0i; any other value
@@ -5436,7 +5439,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_infinite(sp_RbVal v) { if (v.tag == SP_TAG_
 static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_re_f(*c), sp_complex_re_is_f(*c));
+    return sp_complex_re_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return v;
   sp_raise_poly_nomethod0("real", v);
@@ -5444,7 +5447,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
 static SP_O0_INLINE sp_RbVal sp_poly_imaginary(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_im_f(*c), sp_complex_im_is_f(*c));
+    return sp_complex_im_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return sp_box_int(0);
   sp_raise_poly_nomethod0("imaginary", v);
@@ -5545,7 +5548,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_i(sp_RbVal v) {
   if (v.tag == SP_TAG_BIGINT) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f(v), 0));
   if (sp_poly_is_brat(v) && v.v.p) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f_with_rational(v), SP_CPLX_IM_F));
   if (sp_poly_is_rational(v) && v.v.p)
-    return sp_box_complex(sp_complex_new(0.0, sp_rational_to_f(*(sp_Rational *)v.v.p), SP_CPLX_IM_F));
+    return sp_box_complex(sp_complex_from_rat_im(*(sp_Rational *)v.v.p));
   sp_raise_poly_nomethod0("i", v);
 }
 sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m);
@@ -6045,7 +6048,8 @@ static SP_O0_INLINE sp_bool sp_range_frange_eq(sp_Range r, sp_FloatRange f) {
    and the strict eql? share it (the Complex hash mixes the same kinds in). */
 static SP_O0_INLINE SP_UNUSED sp_bool sp_complex_eql(const sp_Complex *x, const sp_Complex *y) {
   return sp_complex_re_f(*x) == sp_complex_re_f(*y) && sp_complex_im_f(*x) == sp_complex_im_f(*y) &&
-         sp_complex_re_is_f(*x) == sp_complex_re_is_f(*y) && sp_complex_im_is_f(*x) == sp_complex_im_is_f(*y);
+         sp_complex_re_is_f(*x) == sp_complex_re_is_f(*y) && sp_complex_im_is_f(*x) == sp_complex_im_is_f(*y) &&
+         sp_complex_re_is_r(*x) == sp_complex_re_is_r(*y) && sp_complex_im_is_r(*x) == sp_complex_im_is_r(*y);
 }
 /* Rational == Complex (the typed operator rows): the Complex's real part
    against the Rational when the imaginary part is 0. A real part past
@@ -6677,14 +6681,6 @@ static SP_O0_INLINE void sp_sort_idx_by_poly_ck(sp_int *idx, const sp_RbVal *key
    Complex components), and an exact zero raises for an Integer component as
    MRI's Integer#quo does (Infinity for a Float one). Another Complex keeps
    the full division. */
-/* Complex#/ by another Complex: MRI's first step divides the divisor's
-   parts by each other, so a divisor whose parts are both Integer 0 is the
-   ZeroDivisionError (a Float part gives NaN, as the formula does) */
-static SP_O0_INLINE sp_Complex sp_complex_div_c(sp_Complex a, sp_Complex b) {
-  if (sp_complex_re_f(b) == 0.0 && sp_complex_im_f(b) == 0.0 && !sp_complex_re_is_f(b) && !sp_complex_im_is_f(b))
-    sp_raise_cls("ZeroDivisionError", "divided by 0");
-  return sp_complex_div(a, b);
-}
 /* Complex * a boxed number: a real one multiplies each part (sp_complex_mul_r),
    a Complex one runs the Complex formula */
 static SP_O0_INLINE sp_Complex sp_complex_mul_poly(sp_Complex a, sp_RbVal b) {

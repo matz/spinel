@@ -801,7 +801,7 @@ int emit_op_float_fdiv(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc != 1) return 0;
   const char *r = x->rtext;
   if (repr_as_ty(c, argv[0]) == TY_COMPLEX) {
-    buf_printf(b, "sp_complex_div(sp_complex_new((%s), 0, SP_CPLX_RE_F), ", r);
+    buf_printf(b, "sp_complex_div_c(sp_complex_new((%s), 0, SP_CPLX_RE_F), ", r);
     emit_expr(c, argv[0], b); buf_puts(b, ")");
   } else {
     buf_printf(b, "((%s) / (", r); emit_float_coerce_expr(c, argv[0], b); buf_puts(b, "))");

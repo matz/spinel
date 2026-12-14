@@ -242,6 +242,12 @@ typedef struct{sp_int cls_id;const char *name;}sp_Class;
 typedef struct{sp_float re;sp_float im;unsigned char fl;}sp_Complex;
 #define SP_CPLX_RE_F 1
 #define SP_CPLX_IM_F 2
+/* A part with the R bit set (always together with its F bit, so code that
+   knows only Integer and Float reads it as a Float) is a Rational part whose
+   value is whole and below 2**53 (2**31 where sp_int is 32 bits): (n/1). A Rational with another value stays
+   a Float-flagged part. */
+#define SP_CPLX_RE_R 4
+#define SP_CPLX_IM_R 8
 /* Build a Complex and read its parts through these: the parts' storage
    belongs to the Complex arithmetic in lib/sp_format.c. */
 static inline sp_Complex sp_complex_new(sp_float re, sp_float im, unsigned fl) { sp_Complex c; c.re = re; c.im = im; c.fl = (unsigned char)fl; return c; }
@@ -249,7 +255,19 @@ static inline sp_float sp_complex_re_f(sp_Complex c) { return c.re; }
 static inline sp_float sp_complex_im_f(sp_Complex c) { return c.im; }
 static inline int sp_complex_re_is_f(sp_Complex c) { return (c.fl & SP_CPLX_RE_F) != 0; }
 static inline int sp_complex_im_is_f(sp_Complex c) { return (c.fl & SP_CPLX_IM_F) != 0; }
+static inline int sp_complex_re_is_r(sp_Complex c) { return (c.fl & SP_CPLX_RE_R) != 0; }
+static inline int sp_complex_im_is_r(sp_Complex c) { return (c.fl & SP_CPLX_IM_R) != 0; }
+/* The part bit (SP_CPLX_RE_R or SP_CPLX_IM_R) for the value v of a Rational
+   part: set when v is whole and exactly representable, else 0 */
+static inline unsigned sp_complex_rat_bit(sp_float v, unsigned bit) { return (v > -(sizeof(sp_int) > 4 ? 9007199254740992.0 : 2147483648.0) && v < (sizeof(sp_int) > 4 ? 9007199254740992.0 : 2147483648.0) && v == (sp_float)(long long)v) ? bit : 0; }
 typedef struct{sp_int num;sp_int den;}sp_Rational;
+/* A Complex part from a Rational: the Float-flagged value, with the R bit for a whole one */
+static inline unsigned sp_complex_rat_fl(sp_Rational r, unsigned fbit, unsigned rbit) {
+  return fbit | (r.den == 1 ? sp_complex_rat_bit((sp_float)r.num, rbit) : 0);
+}
+/* Rational#to_c and #i, and a Rational as the Complex operand: re+0i or 0+re*i */
+static inline sp_Complex sp_complex_from_rat(sp_Rational r) { sp_Complex c; c.re = (sp_float)r.num / (sp_float)r.den; c.im = 0; c.fl = (unsigned char)sp_complex_rat_fl(r, SP_CPLX_RE_F, SP_CPLX_RE_R); return c; }
+static inline sp_Complex sp_complex_from_rat_im(sp_Rational r) { sp_Complex c; c.re = 0; c.im = (sp_float)r.num / (sp_float)r.den; c.fl = (unsigned char)sp_complex_rat_fl(r, SP_CPLX_IM_F, SP_CPLX_IM_R); return c; }
 typedef struct{const char *name;}sp_Encoding;
 
 /* ---- GC headers ---- */

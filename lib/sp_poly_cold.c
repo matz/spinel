@@ -4294,7 +4294,8 @@ sp_RbVal sp_poly_coerce(sp_RbVal a, sp_RbVal b) {
       sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Complex", sp_poly_class_name(b)));
     sp_PolyArray *co = sp_PolyArray_new(); SP_GC_ROOT(co);
     sp_RbVal x = b;
-    if (sp_poly_is_rational(b)) x = sp_box_complex(sp_complex_new(sp_poly_to_f_with_rational(b), 0.0, SP_CPLX_RE_F));
+    if (sp_poly_is_rational(b) && !sp_poly_is_brat(b) && b.v.p) x = sp_box_complex(sp_complex_from_rat(*(sp_Rational *)b.v.p));
+    else if (sp_poly_is_rational(b)) x = sp_box_complex(sp_complex_new(sp_poly_to_f_with_rational(b), 0.0, SP_CPLX_RE_F));
     else if (!(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) x = sp_box_complex(sp_poly_as_complex(b));
     SP_GC_ROOT_RBVAL(x);
     sp_PolyArray_push(co, x);
@@ -4832,7 +4833,8 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
         if (re == 0.0) br = 0;
         if (im == 0.0) bi = 0;
         /* the part kinds mix in: Complex(1, 0) and Complex(1.0, 0) are not eql? */
-        uintptr_t kinds = (sp_complex_re_is_f(*cx) ? SP_CPLX_RE_F : 0) | (sp_complex_im_is_f(*cx) ? SP_CPLX_IM_F : 0);
+        uintptr_t kinds = (sp_complex_re_is_f(*cx) ? SP_CPLX_RE_F : 0) | (sp_complex_im_is_f(*cx) ? SP_CPLX_IM_F : 0) |
+                          (sp_complex_re_is_r(*cx) ? SP_CPLX_RE_R : 0) | (sp_complex_im_is_r(*cx) ? SP_CPLX_IM_R : 0);
         return (sp_int)((uintptr_t)(br * 31u) ^ (uintptr_t)bi ^ (kinds * 0x9e3779b9u));
       }
       /* The other values eql? compares by content hash by it, so that equal
@@ -11177,7 +11179,7 @@ sp_RbVal sp_poly_to_c_m(sp_RbVal v) {
     return sp_box_complex(sp_complex_new(sp_poly_to_f(v), 0, 0));
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p) {
-    return sp_box_complex(sp_complex_new(sp_rational_to_f(*(sp_Rational *)v.v.p), 0, SP_CPLX_RE_F));
+    return sp_box_complex(sp_complex_from_rat(*(sp_Rational *)v.v.p));
   }
   if (sp_poly_is_brat(v) && v.v.p) {
     return sp_box_complex(sp_complex_new(sp_brat_to_f((sp_BigRational *)v.v.p), 0, SP_CPLX_RE_F));
@@ -12726,7 +12728,22 @@ sp_Complex sp_complex_convert2(sp_Complex a, int a_cplx, sp_Complex b, int b_cpl
     ri = sp_cplx_part_add(ai, mi);
   }
   else { rr = ar; ri = br; }   /* both real: Complex(a.real, b.real) */
-  return sp_complex_new(rr.v, ri.v, (rr.f ? SP_CPLX_RE_F : 0) | (ri.f ? SP_CPLX_IM_F : 0));
+  /* each real part keeps its Rational class (a Complex(Rational, ...) built from a boxed Rational) */
+  /* a part is a Rational when the highest class among the parts that make
+     it is Rational (0 Integer, 1 Rational, 2 Float): a Rational times the
+     zero of a + b*i is a Rational zero */
+#define SP_CVK(c, f, r, v) (((c).fl & (r)) ? 1 : ((c).fl & (f)) ? 2 : sp_complex_rat_bit((v), 1) ? 0 : 2)
+  int ka = SP_CVK(a, SP_CPLX_RE_F, SP_CPLX_RE_R, a.re), kai = a_cplx ? SP_CVK(a, SP_CPLX_IM_F, SP_CPLX_IM_R, a.im) : 0;
+  int kb = SP_CVK(b, SP_CPLX_RE_F, SP_CPLX_RE_R, b.re), kbi = b_cplx ? SP_CVK(b, SP_CPLX_IM_F, SP_CPLX_IM_R, b.im) : 0;
+#undef SP_CVK
+  int nonreal = (a_cplx && ai.v != 0) || (b_cplx && bi.v != 0);
+  int kre = nonreal ? (ka > kb ? ka : kb) : ka, kim = nonreal ? (kai > kb ? kai : kb) : kb;
+  if (nonreal && kbi > kre) kre = kbi;
+  if (nonreal && kbi > kim) kim = kbi;
+  unsigned rat = (rr.f && kre == 1 ? sp_complex_rat_bit(rr.v, SP_CPLX_RE_R) : 0) | (ri.f && kim == 1 ? sp_complex_rat_bit(ri.v, SP_CPLX_IM_R) : 0);
+  if (rat & SP_CPLX_RE_R) rr.v += 0.0;
+  if (rat & SP_CPLX_IM_R) ri.v += 0.0;
+  return sp_complex_new(rr.v, ri.v, (rr.f ? SP_CPLX_RE_F : 0) | (ri.f ? SP_CPLX_IM_F : 0) | rat);
 }
 
 /* See spinel_rt.h. (The bridge roots the object across its method; the
@@ -13061,8 +13078,8 @@ sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(re); SP_GC_ROOT_RBVAL(im);
   if (cx) {
     sp_Complex c = *(sp_Complex *)v.v.p;
-    re = sp_complex_comp_v(sp_complex_re_f(c), sp_complex_re_is_f(c));
-    im = sp_complex_comp_v(sp_complex_im_f(c), sp_complex_im_is_f(c));
+    re = sp_complex_re_box(c);
+    im = sp_complex_im_box(c);
   }
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_PolyArray_push(a, re);
@@ -13253,13 +13270,18 @@ sp_oint sp_sort_key_cmp(sp_RbVal a, sp_RbVal b) {
 sp_Complex sp_complex_div_poly(sp_Complex a, sp_RbVal b) {
   if (b.tag == SP_TAG_INT) return sp_complex_div_int(a, b.v.i);
   if (b.tag == SP_TAG_FLT) return sp_complex_div_real(a, b.v.f);
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_RATIONAL && b.v.p)
+    return sp_complex_div_rat(a, *(sp_Rational *)b.v.p);
   if (b.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(b)) {
     if (sp_poly_zero_p(b) &&
-        !(sp_complex_re_is_f(a) && sp_complex_im_is_f(a)))
+        (((a.fl & ~(a.fl >> 2)) & (SP_CPLX_RE_F | SP_CPLX_IM_F)) != (SP_CPLX_RE_F | SP_CPLX_IM_F)))
       sp_raise_cls("ZeroDivisionError", "divided by 0");
     sp_Complex c = sp_complex_div_real(a, sp_poly_to_f_with_rational(b));
-    return sp_complex_new(sp_complex_re_f(c), sp_complex_im_f(c),
-                          (sp_complex_re_is_f(a) ? SP_CPLX_RE_F : 0) | (sp_complex_im_is_f(a) ? SP_CPLX_IM_F : 0));
+    unsigned fl = (sp_complex_re_is_f(a) ? SP_CPLX_RE_F : 0) | (sp_complex_im_is_f(a) ? SP_CPLX_IM_F : 0);
+    sp_float re = sp_complex_re_f(c), im = sp_complex_im_f(c);
+    if (!(fl & SP_CPLX_RE_F)) re += 0.0;
+    if (!(fl & SP_CPLX_IM_F)) im += 0.0;
+    return sp_complex_new(re, im, fl);
   }
   return sp_complex_div_c(a, sp_poly_as_complex(b));
 }
@@ -16783,7 +16805,9 @@ sp_Complex sp_poly_complex_arg(sp_RbVal v, int *cplx, int lone) {
   if (sp_rbval_is_string(v)) { *cplx = 1; return sp_str_to_c_strict(sp_rbval_string_bytes(v) ? sp_rbval_string_bytes(v) : sp_str_empty); }
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "can't convert nil into Complex");
   if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return sp_complex_new(sp_poly_to_f(v), 0.0, 0);
-  if (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)))
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
+    return sp_complex_new(sp_poly_to_f(v), 0.0, sp_complex_rat_fl(*(sp_Rational *)v.v.p, SP_CPLX_RE_F, SP_CPLX_RE_R));
+  if (v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL))
     return sp_complex_new(sp_poly_to_f(v), 0.0, SP_CPLX_RE_F);
   /* a lone object converts through its #to_c (row 9 of the generated
      bridge), which must answer a Complex (rb_convert_type_with_id) */

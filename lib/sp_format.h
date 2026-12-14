@@ -31,8 +31,10 @@ sp_Complex sp_complex_mul_r(sp_Complex a, sp_float v, int is_f);
 sp_Complex sp_complex_imul(int64_t n, sp_Complex a);
 sp_Complex sp_complex_fmul(sp_float v, sp_Complex a);
 sp_Complex sp_complex_div(sp_Complex a, sp_Complex b);
+sp_Complex sp_complex_div_c(sp_Complex a, sp_Complex b);
 sp_Complex sp_complex_div_real(sp_Complex a, sp_float b);
 sp_Complex sp_complex_div_int(sp_Complex a, sp_int b);
+sp_Complex sp_complex_div_rat(sp_Complex a, sp_Rational b);
 sp_Complex sp_complex_neg(sp_Complex a);
 sp_Complex sp_complex_conjugate(sp_Complex a);
 sp_Complex sp_complex_pow(sp_Complex a, sp_int e);
@@ -87,11 +89,12 @@ sp_Rational sp_float_rationalize0(sp_float f);         /* Float#rationalize (no 
 /* ---- more Complex ops relocated from spinel_rt.h (sp_box_int/float in
    sp_alloc.h, sp_complex_abs/abs2 already declared above). ---- */
 sp_RbVal sp_complex_comp_v(sp_float v, int is_f);
+sp_RbVal sp_box_rational(sp_Rational v);
 /* A Complex's part as the real it stands for: an Integer part (no
    SP_CPLX_RE_F / SP_CPLX_IM_F) as an Integer while it fits, so a Rational or
    an Integer compares against it exactly; else the Float */
-static inline sp_RbVal sp_complex_re_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z)); }
-static inline sp_RbVal sp_complex_im_box(sp_Complex z) { return sp_complex_comp_v(sp_complex_im_f(z), sp_complex_im_is_f(z)); }
+static inline sp_RbVal sp_complex_re_box(sp_Complex z) { return sp_complex_re_is_r(z) ? sp_box_rational(sp_rational_new((sp_int)sp_complex_re_f(z), 1)) : sp_complex_comp_v(sp_complex_re_f(z), sp_complex_re_is_f(z)); }
+static inline sp_RbVal sp_complex_im_box(sp_Complex z) { return sp_complex_im_is_r(z) ? sp_box_rational(sp_rational_new((sp_int)sp_complex_im_f(z), 1)) : sp_complex_comp_v(sp_complex_im_f(z), sp_complex_im_is_f(z)); }
 sp_RbVal sp_complex_abs_v(sp_Complex a);
 sp_RbVal sp_complex_abs2_v(sp_Complex a);
 

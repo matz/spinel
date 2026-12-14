@@ -4219,8 +4219,8 @@ void emit_complex_coerce(Compiler *c, int node, Buf *b) {
      keeps rational components, spinel's Complex stores machine floats --
      documented in docs/limitations.md) */
   if (repr_as_ty(c, node) == TY_RATIONAL) {
-    buf_puts(b, "sp_complex_new(sp_rational_to_f("); emit_expr(c, node, b);
-    buf_puts(b, "), 0, 1)");
+    buf_puts(b, "sp_complex_from_rat("); emit_expr(c, node, b);
+    buf_puts(b, ")");
     return;
   }
   buf_puts(b, "sp_complex_new((sp_float)(");
@@ -6332,16 +6332,25 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "; sp_complex_convert2(_t%d, _t%d, _t%d, _t%d); })", tca, tfa, tcb, tfb);
       return 1;
     }
+    /* a Rational component is held in a temp for its value and for its
+       class bit (sp_complex_rat_fl), the real one first */
+    int trr = ++g_tmp, tri = ++g_tmp;
+    if (re_rat || im_rat) buf_puts(b, "({ ");
+    if (re_rat) { buf_printf(b, "sp_Rational _t%d = ", trr); emit_expr(c, argv[0], b); buf_puts(b, "; "); }
+    else if (im_rat) { buf_printf(b, "sp_float _t%d = (sp_float)(", trr); emit_complex_component(c, argv[0], b); buf_puts(b, "); "); }
+    if (im_rat) { buf_printf(b, "sp_Rational _t%d = ", tri); emit_expr(c, argv[1], b); buf_puts(b, "; "); }
     buf_puts(b, "sp_complex_new(");
-    buf_puts(b, re_rat ? "sp_rational_to_f(" : "(sp_float)(");
-    if (re_rat) emit_expr(c, argv[0], b);
-    else emit_complex_component(c, argv[0], b);
+    if (re_rat) buf_printf(b, "sp_rational_to_f(_t%d", trr);
+    else if (im_rat) buf_printf(b, "(sp_float)(_t%d", trr);
+    else { buf_puts(b, "(sp_float)("); emit_complex_component(c, argv[0], b); }
     buf_puts(b, "), ");
-    buf_puts(b, im_rat ? "sp_rational_to_f(" : "(sp_float)(");
-    if (argc >= 2 && im_rat) emit_expr(c, argv[1], b);
-    else if (argc >= 2) emit_complex_component(c, argv[1], b);
-    else buf_puts(b, "0");
-    buf_printf(b, "), %d)", fl);
+    if (im_rat) buf_printf(b, "sp_rational_to_f(_t%d", tri);
+    else { buf_puts(b, "(sp_float)("); if (argc >= 2) emit_complex_component(c, argv[1], b); else buf_puts(b, "0"); }
+    buf_printf(b, "), %d", fl);
+    if (re_rat) buf_printf(b, " | sp_complex_rat_fl(_t%d, 0, SP_CPLX_RE_R)", trr);
+    if (im_rat) buf_printf(b, " | sp_complex_rat_fl(_t%d, 0, SP_CPLX_IM_R)", tri);
+    buf_puts(b, ")");
+    if (re_rat || im_rat) buf_puts(b, "; })");
     return 1;
   }
   if (recv < 0 && sp_streq(name, "Rational")) {
@@ -6833,7 +6842,7 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     /* Integer/Float <op> Complex: lift the scalar to re+0i. */
     if ((ty_is_int_or_float(crt)) && argc == 1 && repr_as_ty(c, argv[0]) == TY_COMPLEX) {
       if (is_basic_arith(name)) {
-        const char *fn = name[0] == '+' ? "add" : name[0] == '-' ? "sub" : name[0] == '*' ? "mul" : "div";
+        const char *fn = name[0] == '+' ? "add" : name[0] == '-' ? "sub" : name[0] == '*' ? "mul" : "div_c";
         /* a real times a Complex multiplies each part (Complex#* with a
            real), so each part keeps its kind: 3 * Complex(1.0, 2) is (3.0+6i);
            see sp_complex_imul for a Bignum-sized Integer */

@@ -35177,6 +35177,9 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
           int rci = const_node_class_index(c, rcv);
           if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);
+          /* (a builtin class's constant runs the method a Class or Module
+             reopening gives every class, whose nil is its answer too) */
+          if (mi < 0) mi = class_reopen_cmethod(c, v, rcv, cn);
         }
         /* the receiver stayed poly, so no single callee resolves -- fall back
            to the runtime dispatch set. Not for a builtin_only call (a

@@ -395,6 +395,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     else if (nt_is_const_ref_kind(nt_kind(nt, r))) {
       int rci = const_node_class_index(c, r);
       if (rci >= 0) mi = call_target(c, node, rci, nm, CT_CMETHOD, NULL);
+      /* (a builtin class's constant: the method a Class or Module reopening gives it) */
+      if (mi < 0) mi = class_reopen_cmethod(c, node, r, nm);
     }
     /* `obj.class.m`: the switch over obj's class and the classes below it
        (emit_call_class_method_arms) */

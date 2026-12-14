@@ -9229,6 +9229,39 @@ void sp_class_freeze_id(sp_int cls_id) {
   sp_int ix = cls_id >= 0 ? cls_id : (3900 - cls_id);
   if (ix >= 0 && ix < 4096) sp_class_frozen_map[ix] = 1;
 }
+#ifdef SP_THREADS
+#include <pthread.h>
+#endif
+/* See sp_alloc.h. A named class keeps its slot for the run; the names past
+   the last slot share slot 0. */
+sp_int sp_class_civ_slot(sp_Class k, sp_int nb) {
+  static char *names[SP_CIV_NAMED_SLOTS];
+  static int n;
+  if (k.name) {
+    sp_int slot = 0;
+#ifdef SP_THREADS
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+#endif
+    int i = 0;
+    while (i < n && strcmp(names[i], k.name) != 0) i++;
+    if (i < n) slot = nb + i;
+    else if (n < SP_CIV_NAMED_SLOTS) {
+      size_t len = strlen(k.name) + 1;
+      char *d = (char *)malloc(len);
+      if (d) {
+        memcpy(d, k.name, len);
+        names[n] = d;
+        slot = nb + n++;
+      }
+    }
+#ifdef SP_THREADS
+    pthread_mutex_unlock(&lock);
+#endif
+    return slot;
+  }
+  return k.cls_id < 0 && k.cls_id > -nb ? -k.cls_id : 0;
+}
 sp_bool sp_class_frozen_id(sp_int cls_id) {
   unsigned char *(*rf)(sp_int) = SP_ATOMIC_LOAD(&sp_rtclass_frozen_fn, __ATOMIC_ACQUIRE);
   if (rf && sp_rtclass_id_p(cls_id)) return (sp_bool)*rf(cls_id);

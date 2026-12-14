@@ -618,6 +618,7 @@ int builtin_class_id(const char *name);   /* analyze_util.c: a builtin class's i
 int is_file_constants_name(const char *n);    /* "File::Constants": the module IO includes, a class value known by its name */
 int builtin_class_known(const char *name);   /* ...a row of the table, with an id or without */
 int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of its class value */
+int builtin_class_id_lowest(void);            /* the lowest cls_id a builtin's class value carries (below zero) */
 int is_comparable_module_method(const char *name); /* < <= == > >= between? clamp: Comparable's own */
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
 int builtin_comparable_arity(const char *name);

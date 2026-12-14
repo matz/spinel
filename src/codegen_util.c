@@ -3039,8 +3039,55 @@ const char *civ_set_mark(Compiler *c, int cid, const char *nm, char *buf, size_t
 /* The declaration of class `cid`'s civ_ slot for `nm` (C type `ctype`, or
    kind t's when NULL, starting as `init`), and beside it that flag, when
    the program asks defined? of the name */
+/* See codegen_internal.h. */
+int civ_slot_per_builtin(Compiler *c, int cid) {
+  return cid >= 0 && (cid == comp_core_class(c, CORE_CLASS_REOPEN) || cid == module_reopen_class(c));
+}
+/* What the per-builtin slots' declarations read (emit_civ_slot_decl), ahead
+   of the first: how many slots, the slot of a class value (its id's below
+   zero; sp_class_civ_slot for one the value names), and the class a slot's
+   name reads through outside a method that has its own. */
+void emit_civ_slot_prelude(Buf *b) {
+  buf_printf(b, "#define SP_CIV_NB %d\n#define SP_CIV_NSLOT (SP_CIV_NB + SP_CIV_NAMED_SLOTS)\n"
+                "#define SP_CIV_SLOT(k) (!(k).name && (k).cls_id < 0 && (k).cls_id > -SP_CIV_NB ? -(k).cls_id : sp_class_civ_slot((k), SP_CIV_NB))\n"
+                "static const sp_Class _sp_cls = {0, NULL};\n", 1 - builtin_class_id_lowest());
+}
+/* See codegen_internal.h. */
+int civ_slot_shares_module(Compiler *c, int cid, const char *nm) {
+  int mm = module_reopen_class(c);
+  if (cid < 0 || mm < 0 || cid == mm || cid != comp_core_class(c, CORE_CLASS_REOPEN)) return -1;
+  ClassInfo *ci = &c->classes[cid], *mi = &c->classes[mm];
+  int j = comp_ivar_index(ci, nm), k = comp_ivar_index(mi, nm);
+  if (j < 0 || k < 0 || !comp_ivar_on(mi, k, IVS_CLASS)) return -1;
+  TyKind tj = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
+  TyKind tk = mi->ivar_types[k] == TY_UNKNOWN ? TY_INT : mi->ivar_types[k];
+  return tj == tk && civ_is_oint(c, cid, j) == civ_is_oint(c, mm, k) ? mm : -1;
+}
 void emit_civ_slot_decl(Compiler *c, int cid, const char *nm, const char *ctype, TyKind t,
                         const char *init, Buf *b) {
+  /* a method of a `class Class` or `class Module` reopening runs on every
+     builtin class and module, each with class-level ivars of its own: a
+     slot per builtin, which the name reads through the class the method
+     runs on (its `_sp_cls`; outside such a method, the reopening's own) */
+  if (civ_slot_per_builtin(c, cid)) {
+    const char *cn = c->classes[cid].name, *iv = iv_c(nm + 1);
+    /* (a class is a module: where Module's reopening holds the name too,
+       in the same form, the two are one variable of the class) */
+    int mm = civ_slot_shares_module(c, cid, nm);
+    if (mm >= 0) buf_printf(b, "#define civ_%s_%s__tab civ_%s_%s__tab\n", cn, iv, c->classes[mm].name, iv);
+    else {
+      buf_puts(b, "static ");
+      if (ctype) buf_puts(b, ctype); else emit_storage_ctype(c, t, b);
+      buf_printf(b, " civ_%s_%s__tab[SP_CIV_NSLOT] = { [0 ... SP_CIV_NSLOT - 1] = %s };\n", cn, iv, init);
+    }
+    buf_printf(b, "#define civ_%s_%s (civ_%s_%s__tab[SP_CIV_SLOT(_sp_cls)])\n", cn, iv, cn, iv);
+    if (civ_defined_probed(c, nm)) {
+      if (mm >= 0) buf_printf(b, "#define civ_%s_%s__set__tab civ_%s_%s__set__tab\n", cn, iv, c->classes[mm].name, iv);
+      else buf_printf(b, "static int civ_%s_%s__set__tab[SP_CIV_NSLOT];\n", cn, iv);
+      buf_printf(b, "#define civ_%s_%s__set (civ_%s_%s__set__tab[SP_CIV_SLOT(_sp_cls)])\n", cn, iv, cn, iv);
+    }
+    return;
+  }
   buf_puts(b, "static ");
   if (ctype) buf_puts(b, ctype); else emit_storage_ctype(c, t, b);
   buf_printf(b, " civ_%s_%s = %s;\n", c->classes[cid].name, iv_c(nm + 1), init);

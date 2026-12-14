@@ -5082,6 +5082,11 @@ static const BuiltinClass *builtin_class_by_id(int id) {
   if (!bc_id_tbl || id < bc_id_min || id > bc_id_max) return NULL;
   return bc_id_tbl[id - bc_id_min];
 }
+/* See builtin_names.h. */
+int builtin_class_id_lowest(void) {
+  (void)builtin_class_by_id(-1);
+  return bc_id_min < 0 ? bc_id_min : 0;
+}
 int builtin_singleton_at_boot(int slot) {
   const BuiltinClass *r = builtin_class_at(slot);
   return r && (r->flags & BC_SG_BOOT);

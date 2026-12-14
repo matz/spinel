@@ -30723,6 +30723,7 @@ char *codegen_program(const NodeTable *nt) {
   /* module/class-level instance variables (accessed from a `def self.X`):
      one file-scope static per (class, @ivar) the class object holds (an
      instance's ivar is its field) */
+  int civ_prelude = 0;
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     for (int j = 0; j < ci->nivars; j++) {
@@ -30739,6 +30740,7 @@ char *codegen_program(const NodeTable *nt) {
                        : (t == TY_FLOAT) ? "SP_OFLOAT_NIL"
                        : (t == TY_STRING) ? "NULL"
                        : (is_scalar_ret(t)) ? default_value(t) : "0";
+      if (civ_slot_per_builtin(c, i) && !civ_prelude) { emit_civ_slot_prelude(&b); civ_prelude = 1; }
       emit_civ_slot_decl(c, i, ci->ivars[j], oint ? oint_ctype(t) : NULL, t, init, &b);
     }
   }
@@ -30938,6 +30940,17 @@ char *codegen_program(const NodeTable *nt) {
         TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
         const char *iv = iv_c(ci->ivars[j] + 1);
         char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
+        /* (a slot per builtin class, emit_civ_slot_decl: each one's) */
+        if (civ_slot_per_builtin(c, i)) {
+          if (civ_slot_shares_module(c, i, ci->ivars[j]) >= 0) continue;   /* (marked as Module's) */
+          snprintf(name, sizeof name, "civ_%s_%s__tab[_ci]", ci->name, iv);
+          size_t at = mk.len;
+          buf_puts(&mk, "  for (int _ci = 0; _ci < SP_CIV_NSLOT; _ci++) {\n");
+          size_t in = mk.len;
+          emit_global_mark_line(c, t, repr_storage_is_handle(t), name, &mk);
+          if (mk.len == in) { mk.len = at; mk.p[at] = 0; } else buf_puts(&mk, "  }\n");
+          continue;
+        }
         emit_global_mark_line(c, t, repr_storage_is_handle(t), name, &mk);
       }
       for (int j = 0; j < ci->nsg_readers; j++)

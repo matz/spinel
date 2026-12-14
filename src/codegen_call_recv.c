@@ -18387,6 +18387,63 @@ static int civ_has_flags(Compiler *c, const char *sym) {
    slot only a class method wrote counts when it holds a value.
    Static slots remain readable when no builtin-ivar map is needed.
    A boxed receiver only needs those of a class value that can escape. */
+/* One class's statements of emit_class_ivar_arm: the access `op` of the
+   slot `slot` (kind t), whose assigned flag is `setf` where the program
+   asks defined? of the name (NULL: none). */
+static void emit_class_ivar_slot_op(Compiler *c, int tv, const char *sym, char op, const char *dflt, int flags,
+                                    const char *slot, const char *setf, TyKind t, int t_h, Buf *b) {
+  /* a class-level number slot (civ_) holds its nil beside the value */
+  int civ = strncmp(slot, "civ_", 4) == 0;
+  int so = civ && oint_kind(t);
+  if (op == 's') {
+    char val[24]; snprintf(val, sizeof val, "_ivs%d", tv);
+    buf_printf(b, "%s = ", slot);
+    if (t == TY_POLY) buf_puts(b, val);
+    else if (so) buf_printf(b, "%s(%s)", oint_unbox(t), val);
+    else if (nil_value(t)) {
+      buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", val, nil_value(t));
+      emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
+      buf_puts(b, ")");
+    }
+    else emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
+    /* and the name in the map, holding nothing, for instance_variables'
+       order and defined? */
+    buf_printf(b, "; sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), sp_box_nil());", tv, sym);
+    /* and a civ_ slot's assigned flag (civ_set_mark) */
+    if (setf) buf_printf(b, " %s = 1;", setf);
+  }
+  else {
+    buf_printf(b, "%s%d = ", op == 'g' ? "_ivg" : "_ivd", tv);
+    /* (defined?: a civ_ slot's assigned flag where the program has one,
+       civ_set_mark's; a slot stored nil is defined) */
+    if (flags) buf_printf(b, "%s", setf ? setf : "FALSE");
+    else if (op == 'd' && setf) buf_printf(b, "%s || %s", setf, dflt);
+    else if (so && op == 'g') buf_printf(b, "%s(%s)", oint_box(t), slot);
+    else if (so) buf_printf(b, "!(%s).nil || %s", slot, dflt);
+    else if (op == 'g') emit_boxed_repr(c, repr_rendered(c, t, t_h), slot, b);
+    else { buf_puts(b, "("); emit_boxed_repr(c, repr_rendered(c, t, t_h), slot, b); buf_printf(b, ").tag != SP_TAG_NIL || %s", dflt); }
+    buf_puts(b, ";");
+  }
+}
+/* The slot a builtin class value `_t<tv>` holds of the class-level ivar
+   `sym` a Class or Module reopening's methods read on it (a slot per
+   builtin class, emit_civ_slot_decl), and its assigned flag's; 0 for none.
+   The Class reopening's ahead of the Module one's. */
+static int builtin_class_ivar_slot(Compiler *c, int tv, const char *sym, char *slot, char *setf, size_t n, TyKind *t, int *t_h) {
+  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  for (int i = 0; i < 2; i++) {
+    if (r[i] < 0) continue;
+    ClassInfo *ci = &c->classes[r[i]];
+    int iv = comp_class_ivar_index(ci, sym);
+    if (iv < 0) continue;
+    *t = ci->ivar_types[iv] == TY_UNKNOWN ? TY_INT : ci->ivar_types[iv];
+    *t_h = repr_storage_is_handle(*t);
+    snprintf(slot, n, "civ_%s_%s__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", ci->name, iv_c(sym + 1), tv);
+    snprintf(setf, n, "civ_%s_%s__set__tab[SP_CIV_SLOT(sp_unbox_class(_t%d))]", ci->name, iv_c(sym + 1), tv);
+    return 1;
+  }
+  return 0;
+}
 static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, const char *dflt, int chain, Buf *b) {
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
   /* (defined? without the map: the slots' flags alone, civ_has_flags; or an
@@ -18395,8 +18452,10 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
   int def_plain = op == 'd' && !c->bivar_table && !flags && dflt && sp_streq(dflt, "FALSE");
   if (!c->bivar_table && op != 'g' && !flags && !def_plain) return;
   int any = 0;
+  int probed = civ_defined_probed(c, sym);
   for (int k = 0; k < c->nclasses; k++) {
     char slot[300]; TyKind t; int t_h = 0;
+    if (civ_slot_per_builtin(c, k)) continue;   /* (the builtin classes' own slots: the default arm) */
     if (!class_ivar_slot(c, k, sym, slot, sizeof slot, &t, &t_h)) continue;
     if (!c->bivar_table && chain && !class_value_escapes(c, k)) continue;
     if (!any) {
@@ -18405,47 +18464,26 @@ static void emit_class_ivar_arm(Compiler *c, int tv, const char *sym, char op, c
     }
     any = 1;
     buf_printf(b, " case %d: ", k);
-    /* a class-level number slot (civ_) holds its nil beside the value */
-    int so = strncmp(slot, "civ_", 4) == 0 && oint_kind(t);
-    if (op == 's') {
-      char val[24]; snprintf(val, sizeof val, "_ivs%d", tv);
-      buf_printf(b, "%s = ", slot);
-      if (t == TY_POLY) buf_puts(b, val);
-      else if (so) buf_printf(b, "%s(%s)", oint_unbox(t), val);
-      else if (nil_value(t)) {
-        buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", val, nil_value(t));
-        emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
-        buf_puts(b, ")");
-      }
-      else emit_unbox_repr(c, repr_rendered(c, t, t_h), val, b);
-      /* and the name in the map, holding nothing, for instance_variables'
-         order and defined? */
-      buf_printf(b, "; sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), sp_box_nil());", tv, sym);
-      /* and a civ_ slot's assigned flag (civ_set_mark) */
-      char mk[300];
-      const char *cm = strncmp(slot, "civ_", 4) == 0 ? civ_set_mark(c, k, sym, mk, sizeof mk) : NULL;
-      if (cm) buf_printf(b, " %s", cm);
-    }
-    else {
-      buf_printf(b, "%s%d = ", op == 'g' ? "_ivg" : "_ivd", tv);
-      /* (defined?: a civ_ slot's assigned flag where the program has one,
-         civ_set_mark's; a slot stored nil is defined) */
-      if (flags) buf_printf(b, "%s__set", slot);
-      else if (op == 'd' && strncmp(slot, "civ_", 4) == 0 && civ_defined_probed(c, sym)) buf_printf(b, "%s__set || %s", slot, dflt);
-      else if (so && op == 'g') buf_printf(b, "%s(%s)", oint_box(t), slot);
-      else if (so) buf_printf(b, "!(%s).nil || %s", slot, dflt);
-      else if (op == 'g') emit_boxed_repr(c, repr_rendered(c, t, t_h), slot, b);
-      else { buf_puts(b, "("); emit_boxed_repr(c, repr_rendered(c, t, t_h), slot, b); buf_printf(b, ").tag != SP_TAG_NIL || %s", dflt); }
-      buf_puts(b, ";");
-    }
+    char setf[320];
+    int has_set = strncmp(slot, "civ_", 4) == 0 && probed && comp_class_ivar_index(&c->classes[k], sym) >= 0;
+    if (has_set) snprintf(setf, sizeof setf, "%s__set", slot);
+    emit_class_ivar_slot_op(c, tv, sym, op, dflt, flags, slot, has_set ? setf : NULL, t, t_h, b);
     buf_puts(b, " break;");
   }
+  /* a builtin class's value: the slot the reopened Class's methods read on it */
+  char bslot[400], bsetf[400]; TyKind bt = TY_UNKNOWN; int bt_h = 0;
+  int bhas = builtin_class_ivar_slot(c, tv, sym, bslot, bsetf, sizeof bslot, &bt, &bt_h);
   if (!any) {
-    if (!c->bivar_table) return;   /* (flags too: no class has the slot, and the answer stays false) */
+    if (!c->bivar_table && !bhas) return;   /* (flags too: no class has the slot, and the answer stays false) */
     buf_printf(b, "%sif (_t%d.tag == SP_TAG_CLASS) switch (", chain ? "else " : "", tv);
     emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
   }
-  if (op == 'd' && flags) buf_puts(b, " default: break; } ");
+  if (bhas) {
+    buf_puts(b, " default: ");
+    emit_class_ivar_slot_op(c, tv, sym, op, dflt, flags, bslot, probed ? bsetf : NULL, bt, bt_h, b);
+    buf_puts(b, " break; } ");
+  }
+  else if (op == 'd' && flags) buf_puts(b, " default: break; } ");
   else if (op == 'd') buf_printf(b, " default: _ivd%d = %s; break; } ", tv, dflt);
   else if (c->bivar_table) buf_printf(b, " default: %s; break; } ", dflt);
   else buf_puts(b, " default: break; } ");

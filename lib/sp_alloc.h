@@ -1474,6 +1474,12 @@ sp_RbVal sp_box_openstruct(sp_OpenStruct *o);
 extern unsigned char sp_class_frozen_map[4096];   /* one definition: lib/sp_cold.c */
 void sp_class_freeze_id(sp_int cls_id);
 sp_bool sp_class_frozen_id(sp_int cls_id);
+/* The slot a builtin class value's class-level instance variables live in
+   (a `class Class` reopening's methods run on every one), among nb +
+   SP_CIV_NAMED_SLOTS: its id's for a class with one below zero, a slot
+   given at first use for a class the value names, 0 for any other. */
+#define SP_CIV_NAMED_SLOTS 256
+sp_int sp_class_civ_slot(sp_Class k, sp_int nb);
 
 /* ---- rounding helpers relocated from spinel_rt.h (0 optcarrot uses). ---- */
 double sp_round_half_even(double x);

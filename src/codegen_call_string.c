@@ -1042,7 +1042,10 @@ no_gsub_enum:
        `"unknown: %s" % x.class`, is its name) */
     if (at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL ||
         at == TY_NIL || at == TY_BOOL || at == TY_RATIONAL || at == TY_COMPLEX || at == TY_BIGINT ||
-        at == TY_CLASS) {
+        at == TY_CLASS ||
+        /* (a Hash the literal path above did not take -- a format only the run knows, or one with no named
+           reference: the formatter reads its named references from the one argument, as format(f, h) does) */
+        ty_is_hash(at) || at == TY_RANGE || at == TY_REGEX) {
       const char *fend = emit_str_format_held(c, recv, argv[0], -1, b);
       if (!fend) { buf_printf(b, "%s(", str_format_fn(c, recv)); emit_expr(c, recv, b); }
       /* the one-element list is held by `_fa` alone while an argument that

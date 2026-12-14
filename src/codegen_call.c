@@ -21015,6 +21015,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        sp_streq(name, "take_while") || sp_streq(name, "drop_while") ||
        sp_streq(name, "find_index") || sp_streq(name, "chunk_while") ||
        sp_streq(name, "minmax_by") || sp_streq(name, "index") || sp_streq(name, "rindex") ||
+       sp_streq(name, "bsearch_index") || sp_streq(name, "chunk") ||
        sp_streq(name, "each_entry"))) {
     /* a blockless map/select/reject is the same element snapshot; only its
        #inspect method name differs (the deferred block is supplied by a later
@@ -21028,6 +21029,14 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
       buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : name, te);
+      return 1;
+    }
+    /* (each_entry walks as each does, under its own #inspect name) */
+    if (sp_streq(name, "each_entry")) {
+      int te = ++g_tmp;
+      buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+      emit_boxed(c, recv, b);
+      buf_printf(b, "); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
     buf_printf(b, "sp_Enumerator_new_from%s(", sp_streq(name, "reverse_each") ? "_rev" : "");

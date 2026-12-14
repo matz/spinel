@@ -16044,6 +16044,7 @@ int sp_enum_collector_op(sp_RbVal v) {
     { "flat_map", SP_PENUM_FLAT_MAP }, { "collect_concat", SP_PENUM_FLAT_MAP },
     { "filter_map", SP_PENUM_FILTER_MAP }, { "group_by", SP_PENUM_GROUP_BY },
     { "partition", SP_PENUM_PARTITION }, { "each_with_object", SP_ENUM_EWO_OP },
+    { "bsearch_index", SP_PENUM_BSEARCH_INDEX }, { "chunk", SP_PENUM_CHUNK },
     /* the in-place ones (sp_enum_bang_new), run on the receiver itself */
     { "map!", SP_PENUM_MAP_BANG }, { "collect!", SP_PENUM_MAP_BANG }, { "sort_by!", SP_PENUM_SORT_BY_BANG },
     { "select!", SP_PENUM_SELECT_BANG }, { "filter!", SP_PENUM_FILTER_BANG }, { "reject!", SP_PENUM_REJECT_BANG },
@@ -21199,6 +21200,51 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         sp_PolyArray_push(g, e);
       }
       return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
+    }
+    case SP_PENUM_BSEARCH_INDEX: {
+      /* (as sp_enum_bsearch_each_proc walks a bsearch Enumerator, for the index) */
+      sp_int lo = 0, hi = SP_PENUM_LEN;
+      sp_bool sat = FALSE;
+      while (lo < hi) {
+        sp_int mid = lo + (hi - lo) / 2;
+        sp_RbVal r = sp_penum_call1(blk, SP_PENUM_AT(mid)); SP_GC_ROOT_RBVAL(r);
+        if (sp_enum_bsearch_narrow(&lo, &hi, mid, r, &sat)) return sp_box_int(mid);
+      }
+      return sat && lo < SP_PENUM_LEN ? sp_box_int(lo) : sp_box_nil();
+    }
+    case SP_PENUM_CHUNK: {
+      /* the runs of consecutive elements the block gives one key, as
+         [key, run] pairs: a nil or :_separator key drops the element and
+         ends the run, :_alone makes a run of the one element, and any other
+         Symbol beginning with an underscore is reserved */
+      sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
+      sp_PolyArray *run = NULL; SP_GC_ROOT(run);
+      sp_RbVal run_key = sp_box_nil(); SP_GC_ROOT_RBVAL(run_key);
+      for (sp_int i = 0; i < SP_PENUM_LEN; i++) {
+        sp_RbVal e = SP_PENUM_AT(i); SP_GC_ROOT_RBVAL(e);
+        sp_RbVal k = sp_penum_call1(blk, e); SP_GC_ROOT_RBVAL(k);
+        int alone = 0;
+        if (k.tag == SP_TAG_SYM) {
+          const char *kn = sp_sym_to_s(k.v.i);
+          if (kn && kn[0] == '_') {
+            if (!strcmp(kn, "_separator")) { run = NULL; continue; }
+            if (strcmp(kn, "_alone")) sp_raise_cls("RuntimeError", "symbols beginning with an underscore are reserved");
+            alone = 1;
+          }
+        }
+        if (k.tag == SP_TAG_NIL) { run = NULL; continue; }
+        if (!run || alone || !sp_poly_rb_equal(run_key, k)) {
+          run = sp_PolyArray_new();
+          sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+          sp_PolyArray_push(pair, k);
+          sp_PolyArray_push(pair, sp_box_poly_array(run));
+          sp_PolyArray_push(out, sp_box_poly_array(pair));
+          run_key = k;
+        }
+        sp_PolyArray_push(run, e);
+        if (alone) run = NULL;
+      }
+      return sp_box_obj(sp_enum_as_gen(sp_Enumerator_new_from_items(out)), SP_BUILTIN_ENUMERATOR);
     }
     case SP_PENUM_PARTITION: {
       sp_PolyArray *yes = sp_PolyArray_new(); SP_GC_ROOT(yes);

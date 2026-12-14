@@ -871,7 +871,7 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;

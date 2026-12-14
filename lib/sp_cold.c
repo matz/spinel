@@ -5482,7 +5482,7 @@ static void sp_io_codepoint_gen(sp_Fiber *f);
 static int sp_enum_returns_source(sp_Enumerator *e) {
   if (e->gen == sp_io_codepoint_gen) return 1;
   const char *m = e->meth;
-  return m && (strcmp(m, "each") == 0 || strcmp(m, "each_with_index") == 0 ||
+  return m && (strcmp(m, "each") == 0 || strcmp(m, "each_entry") == 0 || strcmp(m, "each_with_index") == 0 ||
                strncmp(m, "cycle(", 6) == 0 || strncmp(m, "combination(", 12) == 0 ||
                strcmp(m, "permutation") == 0 || strncmp(m, "permutation(", 12) == 0 ||
                strncmp(m, "repeated_combination(", 21) == 0 ||
@@ -7117,7 +7117,7 @@ sp_int sp_process_kill1(sp_RbVal sig, sp_int pid) {SP_GC_ROOT_RBVAL(sig);
 /* These searches can stop at their first hit, so CRuby gives their
    Enumerator no size; neither gsub's nor gsub!'s Enumerator has one. */
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
-  return e->meth && (strcmp(e->meth, "bsearch") == 0 ||
+  return e->meth && (strcmp(e->meth, "bsearch") == 0 || strcmp(e->meth, "bsearch_index") == 0 ||
                      strcmp(e->meth, "index") == 0 || strcmp(e->meth, "rindex") == 0 ||
                      strcmp(e->meth, "find_index") == 0 || strcmp(e->meth, "find") == 0 ||
                      strcmp(e->meth, "detect") == 0 || strcmp(e->meth, "take_while") == 0 ||

@@ -16748,7 +16748,11 @@ enum {
      and answered */
   SP_PENUM_MAP_BANG, SP_PENUM_SORT_BY_BANG,
   /* find_all: select's walk, whose Hash answer stays the pair array */
-  SP_PENUM_FIND_ALL
+  SP_PENUM_FIND_ALL,
+  /* a blockless bsearch_index's and chunk's Enumerator, run with the block
+     its each is given: the index the search ends at, and an Enumerator of
+     the [key, run] pairs */
+  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a

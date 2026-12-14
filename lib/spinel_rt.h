@@ -2372,6 +2372,12 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
                                          v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v)));
   return sp_poly_kernel_rational_arg(v);
 }
+/* a BigRational that is not whole is a Float part; a whole one reads as an
+   Integer, which compares exactly */
+static inline int sp_poly_brat_part_f(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL && v.v.p &&
+         sp_bigint_bit_length(((sp_BigRational *)v.v.p)->den) > 1;
+}
 /* Unbox a boxed Complex (a real number becomes re+0i). Used to keep a Complex
    reduce accumulator typed when the block folds through the poly `+`. A Float
    real part stays Float-classed, as sp_poly_complex_arg keeps it: cleared, a
@@ -2379,7 +2385,10 @@ static inline sp_Rational sp_poly_kernel_rational1_conv(sp_RbVal v) {
    (1+2i) where CRuby answers (1.0+2i). */
 static inline sp_Complex sp_poly_as_complex(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p) return *(sp_Complex *)v.v.p;
-  return sp_complex_new(sp_poly_to_f(v), 0.0, v.tag == SP_TAG_FLT ? SP_CPLX_RE_F : 0);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
+    return sp_complex_from_rat(*(sp_Rational *)v.v.p);
+  return sp_complex_new(sp_poly_to_f(v), 0.0,
+                        (v.tag == SP_TAG_FLT || sp_poly_brat_part_f(v)) ? SP_CPLX_RE_F : 0);
 }
 /* A boxed argument of Complex.polar / .rectangular: a Complex as it is
    (its real check is the caller's), a real number as re+0i; any other value
@@ -2412,11 +2421,30 @@ static inline sp_float sp_poly_complex_real_f(sp_RbVal v) {
   }
   return sp_poly_to_f(v);
 }
+/* the class of a real part as sp_complex_polar takes it: 0 Integer, 1 Float,
+   2 a whole Rational */
+static inline int sp_complex_part_kind(sp_Complex z) {
+  return sp_complex_re_is_r(z) ? 2 : sp_complex_re_is_f(z);
+}
 /* (a program object that passed sp_poly_complex_real_f is a Numeric read
    by its #to_f, a Float) */
 static inline int sp_poly_real_is_f(sp_RbVal v) {
-  return v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && v.cls_id >= 0) ||
-         (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p && sp_complex_re_is_f(*(sp_Complex *)v.v.p));
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
+    return sp_complex_rat_fl(*(sp_Rational *)v.v.p, SP_CPLX_RE_F, SP_CPLX_RE_R) & SP_CPLX_RE_R ? 2 : 1;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p)
+    return sp_complex_part_kind(*(sp_Complex *)v.v.p);
+  return v.tag == SP_TAG_FLT || (v.tag == SP_TAG_OBJ && v.cls_id >= 0) || sp_poly_brat_part_f(v);
+}
+/* (and the flags of that part, in the real part's places: a whole Rational
+   keeps its class) */
+static inline unsigned sp_poly_complex_real_fl(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p)
+    return sp_complex_rat_fl(*(sp_Rational *)v.v.p, SP_CPLX_RE_F, SP_CPLX_RE_R);
+  if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX && v.v.p))
+    return sp_complex_re_fl(*(sp_Complex *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BIG_RATIONAL && !sp_poly_brat_part_f(v))
+    return 0;
+  return v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT ? 0 : SP_CPLX_RE_F;
 }
 /* A boxed argument of Kernel#Complex as a Complex, and whether it is one
    (*cplx): a Complex as it is, a String parsed whole (Complex("1+2i", 1) is
@@ -3102,7 +3130,7 @@ static SP_INLINE sp_int sp_poly_arg_int_chk(sp_RbVal v);
 static SP_INLINE const char *sp_poly_check_str(sp_RbVal v);
 static sp_RbVal sp_poly_mul_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_RbVal sp_poly_mul(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); return sp_poly_mul_slow(a, b); }
-static SP_O0_INLINE sp_RbVal sp_poly_mul_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f * b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f * (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i * b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); const char *js = !sp_poly_is_user_obj(a) && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? sp_poly_check_str(b) : NULL; if (js) return sp_box_str_new(sp_poly_join(a, js)); return !sp_poly_is_user_obj(a) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) ? sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))) : sp_poly_binop_bad("*", a, b); } /* a Bignum count of a String's or an Array's repeat is the count's conversion RangeError, not a number the receiver converts to */ if (SP_UNLIKELY(b.tag == SP_TAG_BIGINT) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)))) return sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("*", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) { /* a real side multiplies each part (Complex#* with a real) */ if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return sp_box_complex(sp_complex_mul_poly(sp_poly_as_complex(a), b)); return sp_box_complex(sp_complex_lmul_poly(a, sp_poly_as_complex(b))); } if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b)); return sp_brat_mul_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(mul, 2, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) * sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_mul(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f * b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i * b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f * (sp_float)b.v.i); if (sp_rbval_is_string(a) && b.tag == SP_TAG_INT) return sp_rbval_string_bytes(a) ? sp_box_str_new(sp_str_repeat(sp_rbval_string_bytes(a), b.v.i)) : a; /* String#*; NULL is the empty string */ /* Array#*: an Integer repeats, a String joins (#4834). A boxed Array fell to the bad-operand report, which read as the argument failing to convert into an Array. */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) { if (sp_rbval_is_string(b)) return sp_box_str_new(sp_poly_join(a, sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty)); if (b.tag == SP_TAG_INT) return sp_box_poly_array(sp_poly_array_repeat(a, b.v.i)); } if (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) return sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))); return sp_poly_binop_bad("*", a, b); }
+static SP_O0_INLINE sp_RbVal sp_poly_mul_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f * b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f * (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i * b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); const char *js = !sp_poly_is_user_obj(a) && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? sp_poly_check_str(b) : NULL; if (js) return sp_box_str_new(sp_poly_join(a, js)); return !sp_poly_is_user_obj(a) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) ? sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))) : sp_poly_binop_bad("*", a, b); } /* a Bignum count of a String's or an Array's repeat is the count's conversion RangeError, not a number the receiver converts to */ if (SP_UNLIKELY(b.tag == SP_TAG_BIGINT) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)))) return sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))); if (SP_UNLIKELY(sp_is_small_rat(b)) && (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)))) return sp_poly_mul(a, sp_box_int(sp_poly_small_rat_i(b))); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("*", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) { /* a real side multiplies each part (Complex#* with a real) */ if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return sp_box_complex(sp_complex_mul_poly(sp_poly_as_complex(a), b)); return sp_box_complex(sp_complex_lmul_poly(a, sp_poly_as_complex(b))); } if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b)); return sp_brat_mul_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(mul, 2, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) * sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) * sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_mul(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(mul, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f * b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i * b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f * (sp_float)b.v.i); if (sp_rbval_is_string(a) && b.tag == SP_TAG_INT) return sp_rbval_string_bytes(a) ? sp_box_str_new(sp_str_repeat(sp_rbval_string_bytes(a), b.v.i)) : a; /* String#*; NULL is the empty string */ /* Array#*: an Integer repeats, a String joins (#4834). A boxed Array fell to the bad-operand report, which read as the argument failing to convert into an Array. */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) { if (sp_rbval_is_string(b)) return sp_box_str_new(sp_poly_join(a, sp_rbval_string_bytes(b) ? sp_rbval_string_bytes(b) : sp_str_empty)); if (b.tag == SP_TAG_INT) return sp_box_poly_array(sp_poly_array_repeat(a, b.v.i)); } if (sp_rbval_is_string(a) || (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) return sp_poly_mul(a, sp_box_int(sp_poly_arg_int_chk(b))); return sp_poly_binop_bad("*", a, b); }
 
 /* An Integer array's sum (mul 0) or product (mul 1) folded boxed from acc:
    each step through the mode's checked operation, so --int-overflow=promote
@@ -5569,7 +5597,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_infinite(sp_RbVal v) { if (v.tag == SP_TAG_
 static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_re_f(*c), sp_complex_re_is_f(*c));
+    return sp_complex_re_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return v;
   sp_raise_poly_nomethod0("real", v);
@@ -5577,7 +5605,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_real(sp_RbVal v) {
 static SP_O0_INLINE sp_RbVal sp_poly_imaginary(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) {
     sp_Complex *c = (sp_Complex *)v.v.p;
-    return sp_complex_comp_v(sp_complex_im_f(*c), sp_complex_im_is_f(*c));
+    return sp_complex_im_box(*c);
   }
   if (sp_poly_numeric_p(v) || sp_poly_is_rational(v) || sp_poly_is_brat(v)) return sp_box_int(0);
   sp_raise_poly_nomethod0("imaginary", v);
@@ -5678,7 +5706,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_i(sp_RbVal v) {
   if (v.tag == SP_TAG_BIGINT) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f(v), 0));
   if (sp_poly_is_brat(v) && v.v.p) return sp_box_complex(sp_complex_new(0.0, sp_poly_to_f_with_rational(v), SP_CPLX_IM_F));
   if (sp_poly_is_rational(v) && v.v.p)
-    return sp_box_complex(sp_complex_new(0.0, sp_rational_to_f(*(sp_Rational *)v.v.p), SP_CPLX_IM_F));
+    return sp_box_complex(sp_complex_from_rat_im(*(sp_Rational *)v.v.p));
   sp_raise_poly_nomethod0("i", v);
 }
 sp_PolyArray *sp_poly_rect(sp_RbVal v, const char *m);
@@ -5696,6 +5724,7 @@ static inline sp_Rational sp_rational_rationalize_v(sp_Rational r, sp_RbVal eps)
 }
 /* Numeric#polar on a poly value: [abs, arg], as the typed arms answer it. */
 static SP_O0_INLINE sp_PolyArray *sp_poly_polar(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);   /* abs can allocate before arg reads v */
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX) && !sp_poly_numeric_p(v) && !sp_poly_is_rat_kind(v))
     sp_raise_poly_nomethod0("polar", v);
   sp_RbVal r = sp_poly_abs(v); SP_GC_ROOT_RBVAL(r);
@@ -6929,21 +6958,24 @@ static SP_O0_INLINE void sp_sort_idx_by_poly_ck(sp_int *idx, const sp_RbVal *key
    Complex components), and an exact zero raises for an Integer component as
    MRI's Integer#quo does (Infinity for a Float one). Another Complex keeps
    the full division. */
-/* Complex#/ by another Complex: MRI's first step divides the divisor's
-   parts by each other, so a divisor whose parts are both Integer 0 is the
-   ZeroDivisionError (a Float part gives NaN, as the formula does) */
-static SP_O0_INLINE sp_Complex sp_complex_div_c(sp_Complex a, sp_Complex b) {
-  if (sp_complex_re_f(b) == 0.0 && sp_complex_im_f(b) == 0.0 && !sp_complex_re_is_f(b) && !sp_complex_im_is_f(b))
-    sp_raise_cls("ZeroDivisionError", "divided by 0");
-  return sp_complex_div(a, b);
-}
 /* Complex * a boxed number: a real one multiplies each part (sp_complex_mul_r),
    a Complex one runs the Complex formula */
+/* c is the Float product of a and a boxed Rational. By a whole one, a part
+   of a that is no plain Float stays a Rational where it and the product are
+   whole and exact (a part with no flag can hold a rounded fraction). */
+static SP_O0_INLINE sp_Complex sp_complex_mul_whole(sp_Complex c, sp_Complex a, sp_RbVal r) {
+  if (!sp_poly_is_rational(r) || sp_poly_is_brat(r) || !r.v.p) return c;
+  sp_Rational *q = (sp_Rational *)r.v.p;
+  if (q->den != 1 || !sp_complex_rat_bit((sp_float)q->num, 1)) return c;
+  if ((a.fl & (SP_CPLX_RE_F | SP_CPLX_RE_R)) != SP_CPLX_RE_F && sp_complex_rat_bit(a.re, 1) && sp_complex_rat_bit(c.re, 1)) { c.fl |= SP_CPLX_RE_R; c.re += 0.0; }
+  if ((a.fl & (SP_CPLX_IM_F | SP_CPLX_IM_R)) != SP_CPLX_IM_F && sp_complex_rat_bit(a.im, 1) && sp_complex_rat_bit(c.im, 1)) { c.fl |= SP_CPLX_IM_R; c.im += 0.0; }
+  return c;
+}
 static SP_O0_INLINE sp_Complex sp_complex_mul_poly(sp_Complex a, sp_RbVal b) {
   if (b.tag == SP_TAG_INT) return sp_complex_mul_r(a, (sp_float)b.v.i, 0);
   if (b.tag == SP_TAG_FLT) return sp_complex_mul_r(a, b.v.f, 1);
   if (b.tag == SP_TAG_BIGINT) return sp_complex_mul_r(a, sp_poly_to_f(b), 0);
-  if (sp_poly_is_rat_kind(b)) return sp_complex_mul_r(a, sp_poly_to_f_with_rational(b), 1);
+  if (sp_poly_is_rat_kind(b)) return sp_complex_mul_whole(sp_complex_mul_r(a, sp_poly_to_f_with_rational(b), 1), a, b);
   return sp_complex_mul(a, sp_poly_as_complex(b));
 }
 /* a boxed number (the receiver) times a Complex: see sp_complex_imul and
@@ -6951,11 +6983,17 @@ static SP_O0_INLINE sp_Complex sp_complex_mul_poly(sp_Complex a, sp_RbVal b) {
 static SP_O0_INLINE sp_Complex sp_complex_lmul_poly(sp_RbVal a, sp_Complex b) {
   if (a.tag == SP_TAG_INT) return sp_complex_imul((int64_t)a.v.i, b);
   if (a.tag == SP_TAG_FLT) return sp_complex_fmul(a.v.f, b);
-  if (sp_poly_is_rat_kind(a)) return sp_complex_fmul(sp_poly_to_f_with_rational(a), b);
+  if (sp_poly_is_rat_kind(a)) {
+    /* (a Rational times a Complex runs the Complex formula: one plain Float
+       part of b makes both of the product Float) */
+    sp_Complex c = sp_complex_fmul(sp_poly_to_f_with_rational(a), b);
+    return (b.fl & ~(b.fl >> 2) & (SP_CPLX_RE_F | SP_CPLX_IM_F)) ? c : sp_complex_mul_whole(c, b, a);
+  }
   if (a.tag == SP_TAG_BIGINT) { sp_Complex r = { sp_poly_to_f(a), 0, 0 }; return sp_complex_mul(r, b); }
   return sp_complex_mul(sp_poly_as_complex(a), b);
 }
 sp_Complex sp_complex_div_poly(sp_Complex a, sp_RbVal b);
+sp_Complex sp_complex_quo_poly(sp_Complex a, sp_RbVal b);
 static SP_O0_INLINE sp_RbVal sp_poly_div_slow(sp_RbVal a, sp_RbVal b) { /* Two plain numbers first, as add/sub/mul already do (#3984): none of the checks below can match either tag, and this is what a boxed arithmetic loop actually holds. */ if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) { /* -2**63 / -1 leaves the word, as `0 - a` does */ if (SP_UNLIKELY(b.v.i == -1)) return SP_POLY_INT_OP(sub, (sp_int)0, a.v.i); return sp_box_int(sp_idiv(a.v.i, b.v.i)); } if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f / b.v.f); /* before the tower branches, which match on the receiver kind and would convert a user object to a number of that kind */ if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("/", a, b); /* no number has no `/` (a Regexp, a Range): NoMethodError, not a conversion's TypeError */ if (SP_UNLIKELY(!sp_poly_tower_p(a))) return sp_poly_binop_bad("/", a, b); /* a number divided by nil / true / false is the coerce TypeError, not a division by the 0 it would read as */ if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("/", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("/", a, b); /* Complex first: the Rational arms below read a Complex as 0, so `Complex(4, 8) / Rational(2)` answered (0/1) and `Rational(1, 2) / Complex(1, 2)` divided by zero */ /* A Complex divided by a REAL divides each component, and the typed arms have done that since #3616: boxing the real into c+0i and running the conjugate formula answers NaN where MRI answers Infinity for a Float divisor, and swallows the ZeroDivisionError an Integer 0 owes (integer division rules). The boxed path still boxed, so `Complex(20, 40) / z` with a zero z out of a container answered (NaN+NaN*i) in both modes instead of raising. Complex / Complex keeps the full formula. */ if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return sp_box_complex(sp_complex_div_poly(sp_poly_as_complex(a), b)); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) / sp_poly_to_f(b)); return sp_brat_div_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(div, 3, a, b); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f_with_rational(a) / sp_poly_to_f_with_rational(b)); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_div(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); return sp_box_int(sp_idiv(sp_poly_to_i(a), sp_poly_to_i(b))); }
 sp_RbVal sp_poly_str_mod(sp_RbVal a, sp_RbVal b);  /* fwd: defined beside the format helper */
 /* Range#% (step) on a boxed Integer or Float Range, materialized as the

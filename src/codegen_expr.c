@@ -7603,10 +7603,16 @@ static void emit_imaginary_lit(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int num = nt_ref(nt, id, "numeric");
   NodeKind numk = nt_kind(nt, num);
-  /* a Rational part (3ri) computes as a Float, as Rational#i's does; a
-     Bignum part is the double nearest it */
+  /* a Rational part (3ri) is made as Rational#i's is; a Bignum part is the
+     double nearest it */
   int rat = numk == NK_RationalNode;
   Repr nr = num >= 0 ? repr_of(c, num) : (Repr){0};
+  if (rat && !nt_int(nt, num, "rat_big", 0) && (nr.kind == RK_BOXED || nr.as_ty == TY_RATIONAL)) {
+    buf_puts(b, nr.kind == RK_BOXED ? "sp_complex_from_rat_im(sp_poly_as_rational(" : "sp_complex_from_rat_im((");
+    emit_expr(c, num, b);
+    buf_puts(b, "))");
+    return;
+  }
   buf_puts(b, "sp_complex_new(SP_FLT(0.0), ");
   buf_puts(b, num >= 0 && nr.kind == RK_BOXED ? "sp_poly_to_f(" :
               nr.as_ty == TY_RATIONAL ? "sp_rational_to_f(" :

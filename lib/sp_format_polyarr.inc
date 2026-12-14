@@ -125,6 +125,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
           wv = a->data[idx]; idx++;
           used_sequential = TRUE;
         }
+        if (sp_is_small_rat(wv)) wv = sp_box_int(sp_poly_small_rat_i(wv));
         if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
           SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
         }
@@ -258,6 +259,8 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       }
       if (v.tag == SP_TAG_INT) lv = (long long)v.v.i;
       else if (v.tag == SP_TAG_FLT) lv = (long long)v.v.f;
+      /* a Rational truncates, as Integer() does */
+      else if (sp_poly_is_rational(v) && !sp_poly_is_brat(v) && v.v.p && ((sp_Rational *)v.v.p)->den != 0) lv = (long long)sp_poly_Integer(v);
       /* a String argument converts the way Integer() does, so unparseable text
          is an ArgumentError rather than a silent zero (#3554) */
       else if (text) lv = (long long)sp_str_to_i_strict(text);
@@ -529,6 +532,7 @@ else if (conv == 'c') {
         }
         if (v.tag == SP_TAG_INT) cp = (long long)v.v.i;
         else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
+        else if (sp_poly_is_rational(v) && !sp_poly_is_brat(v) && v.v.p && ((sp_Rational *)v.v.p)->den != 0) cp = (long long)sp_poly_Integer(v);
         else if (v.tag == SP_TAG_NIL) { SP_FMT_FREE(); sp_raise_nil_to_int(0); }
         else if (v.tag == SP_TAG_BIGINT) { SP_FMT_FREE(); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
         else {

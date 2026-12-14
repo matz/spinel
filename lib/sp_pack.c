@@ -507,6 +507,8 @@ static int64_t pk_poly_to_int(sp_RbVal v, char *buf) {
         int64_t r = sp_obj_to_int_fn((int)v.cls_id, v.v.p, &ok);
         if (ok) return r;
       }
+      /* a Rational truncates, as its #to_int does */
+      if (v.cls_id == SP_BUILTIN_RATIONAL && v.v.p && ((sp_Rational *)v.v.p)->den != 0) { sp_Rational *q = (sp_Rational *)v.v.p; return q->num / q->den; }
       break;
     default: break;
   }

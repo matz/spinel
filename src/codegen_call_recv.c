@@ -261,6 +261,8 @@ void emit_str_append_arg_immediate(Compiler *c, int arg, const char *rtext, Buf 
 static void emit_struct_float_offset(Buf *b, int tk, int tk0) {
   buf_printf(b, " if (_t%d.tag == SP_TAG_FLT) _t%d = _t%d = sp_box_int(sp_float_arg_i(_t%d.v.f));",
              tk, tk, tk0, tk);
+  buf_printf(b, " if (sp_is_small_rat(_t%d)) _t%d = _t%d = sp_box_int(sp_poly_small_rat_i(_t%d));",
+             tk, tk, tk0, tk);
 }
 
 /* A Struct / Data member's field text boxed for a poly consumer: an Integer
@@ -20715,6 +20717,15 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
        / quo through a block parameter raised NoMethodError on methods it
        answers (#3512). */
     if (!cplan_boxed_own_arm(c, name, argc)) {
+      /* coerce builds its pair from both, and C may build the argument while
+         a fresh receiver (a Rational from arithmetic or a Complex part) is
+         unrooted */
+      if (sp_streq(name, "coerce")) {
+        int t = ++g_tmp;
+        buf_puts(b, "({ "); emit_root_boxed_node(c, recv, t, " ", b);
+        buf_printf(b, "%s(_t%d, ", arm->fn, t); emit_boxed(c, argv[0], b); buf_puts(b, "); })");
+        return 1;
+      }
       buf_printf(b, "%s(", arm->fn); emit_expr(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;

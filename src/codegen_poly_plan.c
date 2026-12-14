@@ -5016,11 +5016,25 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       { char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[0]);
         if (kw->kwty[0] == TY_POLY) buf_puts(&mb, tn);
         else emit_boxed_text(c, kw->kwty[0], tn, &mb); }
+      /* a Rational receiver takes an Integer digit count only, so it reads
+         the argument itself and not the number the other arms cut it to */
+      Buf rd; memset(&rd, 0, sizeof rd);
+      if (pos_argc == 0) buf_puts(&rd, "0");
+      else {
+        char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
+        buf_printf(&rd, "sp_poly_round_digits(_t%d, ", tv);
+        if (atmp_ty[0] == TY_POLY) buf_puts(&rd, tn);
+        else emit_poly_temp_boxed(c, T, 0, tn, &rd);
+        buf_puts(&rd, ")");
+      }
       Buf nv9; memset(&nv9, 0, sizeof nv9);
       buf_printf(&nv9, "(_t%d.tag == SP_TAG_FLT ? sp_float_round_half_v(_t%d.v.f, %s, %s)"
                        " : _t%d.tag == SP_TAG_INT ? sp_int_round_half_v(_t%d.v.i, %s, %s)"
+                       " : sp_is_small_rat(_t%d) ? sp_poly_round_half(_t%d, %s, %s)"
                        " : (sp_raise_nomethod(sp_nomethod_msg(\"round\", _t%d)), sp_box_nil()))",
-                 tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv);
+                 tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()", tv, tv, nd9, mb.p ? mb.p : "sp_box_nil()",
+                 tv, tv, rd.p, mb.p ? mb.p : "sp_box_nil()", tv);
+      free(rd.p);
       free(mb.p);
       buf_printf(b, " _t%d = ", tr);
       plan_put_result(c, id, ret, nv9.p ? nv9.p : "", b);

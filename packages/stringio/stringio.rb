@@ -252,12 +252,12 @@ class StringIO
     # variables passed in
     s = sep.is_a?(String) ? sep.to_s : sep
     l = limit
-    # a lone Integer (or Float) is the limit, as it is for gets
-    if l.nil? && (s.is_a?(Integer) || s.is_a?(Float))
+    # a lone number is the limit, as it is for gets
+    if l.nil? && (s.is_a?(Integer) || s.is_a?(Float) || s.is_a?(Rational))
       l = s.to_i
       s = "\n"
     end
-    l = l.to_i if l.is_a?(Float)
+    l = l.to_i if l.is_a?(Float) || l.is_a?(Rational)
     raise ArgumentError, "invalid limit: 0 for each_line" if l == 0
     if l.nil? && !chomp
       while (line = gets(s))

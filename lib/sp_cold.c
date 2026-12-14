@@ -561,9 +561,31 @@ static int sp_c_num_is_f(const char *p, const char *end) {
   for (; p < end; p++) if (*p == '.' || *p == 'e' || *p == 'E' || *p == '/') return 1;
   return 0;
 }
+/* Whether the n/d written in [p, end) is a whole number a part can hold as a
+   Rational, and that number in *out. Read from the integer terms of the text:
+   the parsed doubles are rounded past 2**53. */
+static int sp_str_to_c_whole(const char *p, const char *end, double *out) {
+  uint64_t term[2] = {0, 0};
+  int k = 0, neg = 0;
+  for (; p < end; p++) {
+    if (*p >= '0' && *p <= '9') {
+      uint64_t d = (uint64_t)(*p - '0');
+      if (term[k] > (UINT64_MAX - d) / 10) return 0;
+      term[k] = term[k] * 10 + d;
+    }
+    else if (*p == '/' && k == 0) k = 1;
+    else if (*p == '-') neg ^= 1;
+    else if (*p == '.' || *p == 'e' || *p == 'E') return 0;
+  }
+  if (k == 0 || term[1] == 0 || term[0] % term[1] != 0) return 0;
+  uint64_t q = term[0] / term[1];
+  if (q >= (uint64_t)SP_CPLX_EXACT_LIM) return 0;
+  *out = neg ? -(double)q : (double)q;
+  return 1;
+}
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
   double re = 0, im = 0;
-  unsigned char fl = 0;
+  unsigned char fl = 0, rat = 0;   /* the parts written n/d */
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
   if (s) {
@@ -576,16 +598,16 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (end != p) {
       parsed = 1;
       /* rational-syntax component "n/d" */
-      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); a /= d; end = de; } }
+      if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); if (sp_str_to_c_whole(p, de, &a)) rat |= 1; else a /= d; end = de; } }
       int af = sp_c_num_is_f(p, end);
-      if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; }
+      if (*end == 'i') { im = a; fin = end + 1; if (af) fl |= SP_CPLX_IM_F; if (rat) rat = 2; }
       else {
         re = a;
         if (af) fl |= SP_CPLX_RE_F;
         const char *q = end;
         double b2 = sp_c_num(q, &end);
         if (end != q) {
-          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); b2 /= d; end = de; } }
+          if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); if (sp_str_to_c_whole(q, de, &b2)) rat |= 2; else b2 /= d; end = de; } }
           if (*end == 'i') { im = b2; fin = end + 1; if (sp_c_num_is_f(q, end)) fl |= SP_CPLX_IM_F; }
           else fin = q;   /* an imaginary number without the 'i' suffix ("1+2") is invalid */
         }
@@ -613,6 +635,11 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
   }
+  /* a whole quotient written n/d is a whole Rational part, as in CRuby */
+  if ((rat & 1) && (fl & SP_CPLX_RE_F)) fl |= sp_complex_rat_bit((sp_float)re, SP_CPLX_RE_R);
+  if ((rat & 2) && (fl & SP_CPLX_IM_F)) fl |= sp_complex_rat_bit((sp_float)im, SP_CPLX_IM_R);
+  if (fl & SP_CPLX_RE_R) re += 0.0;
+  if (fl & SP_CPLX_IM_R) im += 0.0;
   return sp_complex_new((sp_float)re, (sp_float)im, fl);
 }
 /* String#to_c: a leading complex, the rest ignored, (0+0i) when none. */

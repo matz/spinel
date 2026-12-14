@@ -70,6 +70,11 @@ typedef union { sp_gc_hdr hdr; unsigned char bytes[sizeof(sp_gc_hdr)]; } sp_stat
    returned Integer 7 came out 7: `n&.info(x) ? 1 : 2` answered -5 at -O2
    once IPA-SRA passed the value in registers. */
 typedef struct { int tag; int cls_id; union { sp_int i; const char *s; sp_float f; sp_int b; void *p; } v; } sp_RbVal;
+/* A boxed Rational of two machine words that a count or an index can take,
+   and the Integer its #to_int truncates it to. A zero denominator (a Marshal
+   payload can load one) is not one. */
+static inline int sp_is_small_rat(sp_RbVal v) { return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RATIONAL && v.v.p && ((sp_Rational *)v.v.p)->den != 0; }
+static inline sp_int sp_poly_small_rat_i(sp_RbVal v) { sp_Rational *q = (sp_Rational *)v.v.p; return q->num / q->den; }
 
 /* ---- Collector globals shared with the generated TU ----
  * Only the globals touched by both the kept hot path (sp_gc_alloc, the

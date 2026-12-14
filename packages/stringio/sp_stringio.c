@@ -642,6 +642,7 @@ const char *sp_StringIO_gets_sep(sp_StringIO *s, const char *sep) {SP_GC_ROOT(s)
 static sp_int sio_limit_arg(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_FLT) return (sp_int)v.v.f;
+  if (sp_is_small_rat(v)) return sp_poly_small_rat_i(v);
   if (v.tag == SP_TAG_NIL) return -1;
   sio_type_error(v, "Integer");
   return -1;

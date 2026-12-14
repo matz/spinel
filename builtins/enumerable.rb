@@ -53,7 +53,7 @@ module Enumerable
       rounds = 0
       __no_false(n, "Integer") unless nil.equal?(n)
       if n
-        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float)
+        raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.is_a?(Integer) || n.is_a?(Float) || n.is_a?(Rational)
         forever = false
         rounds = n.to_i
       end

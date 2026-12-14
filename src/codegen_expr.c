@@ -7810,8 +7810,9 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
             emit_indent(g_pre, g_indent);
             emit_gc_root_var_refs_h(c, pvt, pvh, tnm, g_pre);
             buf_puts(g_pre, "\n");
+            emit_rooted_pre_result(b, tpv);
           }
-          buf_printf(b, "_t%d", tpv);
+          else buf_printf(b, "_t%d", tpv);
         }
         else {
           /* no usable scalar value: run the tail for effect, yield nil */

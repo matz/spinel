@@ -9282,6 +9282,17 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   free(non_plain);
 }
 
+/* A direct read of the slot this producer rooted in its prelude. */
+void emit_rooted_pre_result(Buf *b, int tmp) {
+  OperandResult *result = b->len ? NULL : view_operand_result(b);
+  buf_printf(b, "_t%d", tmp);
+  if (result) {
+    result->tmp = tmp;
+    result->pre_end = g_pre->len;
+    result->value_end = b->len;
+  }
+}
+
 /* Emit `<ctype> _t<tmp> = <node>; ` into `b` (at a C statement boundary),
    capturing any g_pre prelude produced by `node` into a fresh side buffer
    and draining it ahead of the declaration so it cannot leak ahead of

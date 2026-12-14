@@ -839,6 +839,21 @@ static char *fx_load_path_find(const char *name) {
   return NULL;
 }
 
+/* Whether require "name" finds a library to load, as fx_require_lib looks
+   for one, without loading it: a file of $LOAD_PATH, a lib of Fluxpinel, a
+   package of spinel or a feature of the runtime. */
+static int fx_lib_exists(const char *name) {
+  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
+                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
+                                         "io/wait", "rbconfig", "rubygems", "fcntl", "set", NULL };
+  if (fx_load_path_find(name)) return 1;
+  if (fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name))) return 1;
+  size_t nl = strlen(name), first = strcspn(name, "/");
+  if (first > nl) first = nl;
+  if (fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)first, name, name))) return 1;
+  return fx_lib_in(name, builtin);
+}
+
 /* require "name" of a library: first a file in $LOAD_PATH, as ruby finds
    it, then as spinel_parse.c resolves it:
    - packages/<first>/<name>.rb, the package of the first segment of the

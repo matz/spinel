@@ -830,6 +830,7 @@ static void fx_autoload_ran(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+static int fx_lib_exists(const char *name);
 static int fx_frozen_literals = 1;
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);

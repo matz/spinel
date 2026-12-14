@@ -924,7 +924,7 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
 static const char *const fx_kernel_private_names[] = {
   "Array", "Complex", "Float", "Hash", "Integer", "Rational", "String", "__callee__", "__dir__", "__method__",
   "`", "abort", "at_exit", "autoload", "autoload?", "binding", "block_given?", "caller", "caller_locations",
-  "catch", "eval", "exec", "exit", "exit!", "fail", "fork", "format", "gets", "global_variables", "iterator?",
+  "catch", "eval", "exec", "exit", "exit!", "fail", "fork", "format", "gem", "gets", "global_variables", "iterator?",
   "lambda", "load", "local_variables", "loop", "open", "p", "pp", "print", "printf", "proc", "putc", "puts",
   "raise", "rand", "readline", "readlines", "require", "require_relative", "select", "sleep", "spawn",
   "sprintf", "srand", "syscall", "system", "test", "throw", "trap", "warn", "initialize", "initialize_copy",

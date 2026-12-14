@@ -22747,15 +22747,16 @@ static int rbs_line_has_overload(const char *line, const char *ty) {
    RBS overloads, `(Integer) -> Integer | (Symbol, Symbol) -> String`: a
    `def` per version declared the method twice, which --rbs refuses. done
    marks the versions written. A top-level def is Object's (obj_ci), as a
-   reopened Object's or Kernel's def is. */
+   reopened Object's or Kernel's def is; main's own `def self.k` is not
+   Object's `def self.k`, so it stays apart. */
 static void rbs_method_line(Compiler *c, Buf *b, const char *defprefix, Scope *s, char *done, int obj_ci) {
   buf_printf(b, "  %s: ", defprefix);
   size_t from = b->len;
   int degraded = rbs_method_type_into(c, b, s);
-  int own = s->class_id < 0 ? obj_ci : s->class_id;
+  int own = s->class_id < 0 && !s->is_cmethod ? obj_ci : s->class_id;
   for (int sj = 1; done && sj < c->nscopes; sj++) {
     Scope *t = &c->scopes[sj];
-    if (done[sj] || (t->class_id < 0 ? obj_ci : t->class_id) != own || !!t->is_cmethod != !!s->is_cmethod ||
+    if (done[sj] || (t->class_id < 0 && !t->is_cmethod ? obj_ci : t->class_id) != own || !!t->is_cmethod != !!s->is_cmethod ||
         !t->name || !sp_streq(t->name, s->name) || t->shadow == SHADOW_PREP) continue;
     Buf one; memset(&one, 0, sizeof one);
     int d = rbs_method_type_into(c, &one, t);

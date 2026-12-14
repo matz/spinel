@@ -11937,7 +11937,14 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
     emit_kwh_pos_hash(c, A->kw, pt == TY_POLY, pa);
     return;
   case ARG_REST:
-    emit_poly_arm_rest(c, ms, a, L, A, pa);
+    if (pt == TY_POLY) {
+      /* (a rest parameter inference left unknown is spelled sp_RbVal as well, and takes the array boxed) */
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_poly_arm_rest(c, ms, a, L, A, &rb);
+      emit_boxed_text(c, TY_POLY_ARRAY, rb.p ? rb.p : "sp_PolyArray_new()", pa);
+      free(rb.p);
+    }
+    else emit_poly_arm_rest(c, ms, a, L, A, pa);
     return;
   case ARG_ELEM:
   case ARG_GATHERED: {

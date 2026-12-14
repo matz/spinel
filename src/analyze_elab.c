@@ -13031,7 +13031,7 @@ static int lr_sg_tail_of(Compiler *c, int cls, int tail[LR_TAIL_N]) {   /* where
    and before main's top level's, which a `def inherited` there does not
    shadow */
 static int lr_sg_tail_end(const char *name) {
-  return name && is_module_hook_name(name) ? 2 : 5;
+  return name && (is_module_hook_name(name) || is_hook_protocol_name(name)) ? 2 : 5;
 }
 static int lr_sg_tail_m(Compiler *c, int cls, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, LrModMemo *memo) {
   int tail[LR_TAIL_N];
@@ -13039,7 +13039,8 @@ static int lr_sg_tail_m(Compiler *c, int cls, const char *name, int mod, LoadPoi
     int t = tail[i];
     if (t < LR_MAIN || (t == LR_MAIN && lr_sg_tail_end(name) < 5)) continue;
     if (!name && t == mod) return ELAB_YES;
-    int o = lr_search_one_m(c, t, 0, name, mod, p, late, vis, out, depth + 1, unsure, 0, memo);
+    unsigned how = i == 1 && is_hook_protocol_name(name) ? LR_SHADOW : 0;
+    int o = lr_search_one_m(c, t, 0, name, mod, p, late, vis, out, depth + 1, unsure, how, memo);
     if (o != ELAB_NO) return o;
   }
   return ELAB_NO;
@@ -19835,6 +19836,15 @@ static void lr_mark_hook_cref(NodeTable *nt, int node, int hook_frame) {
     lr_mark_hook_cref(nt, ch, hook_frame);
 }
 
+static int lr_feature_super_live(Compiler *c, int mod, const char *hook, LoadPoint p) {
+  LrModMemo memo;
+  lr_memo_init(&memo);
+  int unsure = 0;
+  int found = lr_sg_tail_m(c, mod, hook, -1, p, 0, 0, NULL, 0, &unsure, &memo);
+  lr_memo_free(&memo);
+  return found != ELAB_NO || unsure;
+}
+
 static int lr_hook_super_live(Compiler *c, int mod, const char *hook, LoadPoint p) {
   LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -19855,6 +19865,7 @@ static int lr_hook_super_live(Compiler *c, int mod, const char *hook, LoadPoint 
       if (elab_method_at(c, k->mix[i].mod, hook, 0, p, NULL) != ELAB_NO) return 1;
     }
   }
+  if (is_hook_protocol_name(hook)) return lr_feature_super_live(c, mod, hook, p);
   int tail[3] = { lr_core(r, CORE_MODULE), lr_core(r, CORE_OBJECT), lr_core(r, CORE_KERNEL) };
   for (int i = 0; i < 3; i++)
     if (tail[i] >= 0 && elab_method_at(c, tail[i], hook, 0, p, NULL) != ELAB_NO) return 1;
@@ -22062,10 +22073,7 @@ static int lr_feat_ext_super_live(Compiler *c, int mod, const char *hook, int dn
   if (owner < 0 || others) return 1;
   const LrClass *o = lr_class(r, owner);
   if (o && o->nmix) return 1;
-  int tail[3] = { lr_core(r, CORE_MODULE), lr_core(r, CORE_OBJECT), lr_core(r, CORE_KERNEL) };
-  for (int i = 0; i < 3; i++)
-    if (tail[i] >= 0 && elab_method_at(c, tail[i], hook, 0, p, NULL) != ELAB_NO) return 1;
-  return 0;
+  return lr_feature_super_live(c, mod, hook, p);
 }
 
 /* The two halves of lr_fire_mixin's choice to copy a mixin hook's body

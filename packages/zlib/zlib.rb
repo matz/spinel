@@ -92,6 +92,7 @@ module Zlib
     native_func :deflater_reset, [:any],          :int,    "sp_zlib_deflater_reset"
     native_func :deflater_end,   [:any],          :int,    "sp_zlib_deflater_end"
     native_func :deflater_copy,  [:any, :any],    :int,    "sp_zlib_deflater_copy"
+    native_func :deflater_info,  [:any, :int],    :any,    "sp_zlib_deflater_info"
     native_func :last_code,  [],                    :int,    "sp_zlib_last_code"
     native_func :crc32,      [:string, :any],       :any,    "sp_zlib_crc32_of"
     native_func :adler32,    [:string, :any],       :any,    "sp_zlib_adler32_of"
@@ -475,11 +476,11 @@ module Zlib
 
   # The encoder lives in C (DeflateState) from Deflate.new to the end, as
   # libz's z_stream does under CRuby's: each call is one of CRuby's zstream
-  # runs and answers what libz writes for it. This side writes the wrapper
-  # -- the header with the first call, the trailer after the last -- and
-  # keeps the checksum, and holds what CRuby holds in its output buffer:
-  # what #<< and #params wrote (answered by the next call), and with a block
-  # what has not filled 16384 bytes yet.
+  # runs and answers what libz writes for it, the trailer and the checksum
+  # included. This side writes the header with the first call and holds
+  # what CRuby holds in its output buffer: what #<< and #params wrote
+  # (answered by the next call), and with a block what has not filled the
+  # buffer yet.
   class Deflate
     def self.deflate(str, level = Zlib::DEFAULT_COMPRESSION)
       out = Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
@@ -502,12 +503,8 @@ module Zlib
       @finished = false
       @closed = false
       @started = false
-      @total_in = 0
-      @adler = 1
-      @crc = 0
       @dict_adler = nil
       @pending = String.new
-      @pending_at = 0
     end
 
     # A copy deflates on from where this one is, as deflateCopy leaves it.
@@ -529,12 +526,8 @@ module Zlib
       Native.deflater_reset(@z)
       @finished = false
       @started = false
-      @total_in = 0
-      @adler = 1
-      @crc = 0
       @dict_adler = nil
       @pending = String.new
-      @pending_at = 0
       nil
     end
 
@@ -549,18 +542,21 @@ module Zlib
 
     # What this call wrote, with what #<< and #params wrote before it: nil
     # for the input is FINISH, as CRuby's. With a block, the output goes to
-    # the block 16384 bytes at a time as it fills, and the rest at the end
-    # of the stream, and the call answers nil; so do #flush and #finish.
+    # the block each time CRuby's buffer fills (16384 bytes), the input
+    # still unread waiting while the block runs, and the rest at the end of
+    # the stream; the call answers nil. So do #flush and #finish.
     def deflate(str = nil, mode = Zlib::NO_FLUSH)
       ready
       if str.nil?
-        out = run(String.new, Zlib::FINISH, block_given?)
+        s = String.new
+        mode = Zlib::FINISH
+        go = true
       else
         s = str.to_s
-        out = mode != Zlib::NO_FLUSH || !s.empty? ? run(s, mode, block_given?) : String.new
+        go = mode != Zlib::NO_FLUSH || !s.empty?
       end
-      return take(out) unless block_given?
-      hand(out) { |c| yield c }
+      return take(go ? run(s, mode, false) : String.new) unless block_given?
+      hand(go, s, mode) { |c| yield c }
     end
 
     # A flush with nothing new since one as strong is a BufError, as zlib
@@ -568,9 +564,9 @@ module Zlib
     # a flush is a StreamError, as is #deflate.
     def flush(mode = Zlib::SYNC_FLUSH)
       ready
-      out = mode == Zlib::NO_FLUSH ? String.new : run(String.new, mode, block_given?)
-      return take(out) unless block_given?
-      hand(out) { |c| yield c }
+      go = mode != Zlib::NO_FLUSH
+      return take(go ? run(String.new, mode, false) : String.new) unless block_given?
+      hand(go, String.new, mode) { |c| yield c }
     end
 
     # A deflation that fails (Zlib::Error) before the encoder takes the
@@ -580,9 +576,8 @@ module Zlib
     # (MemError, then StreamError) rather than continued with a hole.
     def finish
       ready
-      out = run(String.new, Zlib::FINISH, block_given?)
-      return take(out) unless block_given?
-      hand(out) { |c| yield c }
+      return take(run(String.new, Zlib::FINISH, false)) unless block_given?
+      hand(true, String.new, Zlib::FINISH) { |c| yield c }
     end
 
     # A new level (and strategy, accepted and unused) from here on, as
@@ -611,13 +606,11 @@ module Zlib
       dict
     end
 
-    # The checksum of the input written so far: adler32 for zlib (the
+    # The checksum of the input libz has read: adler32 for zlib (the
     # dictionary's until the first call), crc32 for gzip
     def adler
       ready
-      return @crc if gzip?
-      return @dict_adler if @dict_adler && !@started
-      @adler
+      Native.deflater_info(@z, 2)
     end
 
     # zlib takes the input of each call whole, so none waits
@@ -638,9 +631,10 @@ module Zlib
       take(String.new)
     end
 
+    # The input libz has read, a dictionary's included
     def total_in
       ready
-      @total_in
+      Native.deflater_info(@z, 3)
     end
 
     def finished?
@@ -652,7 +646,6 @@ module Zlib
       ready
       Native.deflater_end(@z)
       @pending = String.new   # CRuby's buffer goes with the stream
-      @pending_at = 0
       @closed = true
       nil
     end
@@ -670,24 +663,13 @@ module Zlib
     end
 
     # One zstream run: `s` through the encoder for `mode`, the header before
-    # the first output and the trailer after the last; the checksum and
-    # total_in move on only once the native call has answered.
+    # the first output.
     def run(s, mode, block)
       prefix = @started ? String.new : header
-      was = @finished
       out = Native.deflater_run(@z, s, mode, prefix, block ? 1 : 0)
       Zlib.__raise_code(Native.last_error) if out.nil?
       @started = true
-      @total_in += s.bytesize
-      if gzip?
-        @crc = Zlib.crc32(s, @crc)
-      elsif !raw?
-        @adler = Zlib.adler32(s, @adler)
-      end
-      if mode == Zlib::FINISH && !was
-        @finished = true
-        out << trailer
-      end
+      @finished = Native.deflater_info(@z, 1) == 1
       out
     end
 
@@ -695,7 +677,6 @@ module Zlib
     # over and drops.
     def take(out)
       Native.deflater_detach(@z)
-      unhold
       return out if @pending.empty?
       s = @pending
       @pending = String.new
@@ -703,30 +684,22 @@ module Zlib
       s
     end
 
-    # The held output from the offset on, as a string of its own.
-    def unhold
-      return if @pending_at == 0
-      @pending = @pending.byteslice(@pending_at, @pending.bytesize - @pending_at)
-      @pending_at = 0
-    end
-
-    # With a block, CRuby hands its buffer to the block each time it fills
-    # (16384 bytes), and the rest once the stream is finished; until then it
-    # keeps it.
-    # The pieces are read at an offset into the held output (@pending_at),
-    # moved past each before the block runs, so a block that breaks is not
-    # handed it again and no piece copies what follows it.
-    def hand(out)
-      @pending << out
-      while @pending.bytesize - @pending_at >= 16384
-        chunk = @pending.byteslice(@pending_at, 16384)
-        @pending_at += 16384
-        yield chunk
+    # With a block, a run stops each time CRuby's buffer fills; the buffer
+    # goes to the block, emptied before the block runs, and the run goes on
+    # with the input it had not read. A block that breaks leaves that input
+    # and libz's pending output for the next call, as CRuby's does. Once the
+    # stream is finished the rest goes to the block too.
+    def hand(go, s, mode)
+      if go
+        @pending << run(s, mode, true)
+        while Native.deflater_info(@z, 0) == 1
+          chunk = @pending
+          @pending = String.new
+          yield chunk
+          @pending << run(String.new, mode, true)
+        end
       end
-      unhold
-      if @finished
-        yield take(String.new)
-      end
+      yield take(String.new) if @finished
       nil
     end
 
@@ -757,12 +730,6 @@ module Zlib
       flg += 31 - ((cmf << 8) | flg) % 31
       return [cmf, flg, @dict_adler].pack("CCN") if @dict_adler
       [cmf, flg].pack("CC")
-    end
-
-    def trailer
-      return String.new if raw?
-      return [@crc, @total_in & 0xffffffff].pack("VV") if gzip?
-      [@adler].pack("N")
     end
   end
 
@@ -1178,6 +1145,8 @@ module Zlib
       @size = 0
       @closed = false
       @finished = false
+      @ended = false     # the member's last block and footer are made
+      @unsent = String.new
       @sync = false
     end
 
@@ -1262,8 +1231,8 @@ module Zlib
            xfl, Zlib::OS_CODE].pack("C*")
       h << @orig_name.b << "\0" if @orig_name
       h << @comment.b << "\0" if @comment
-      Native.deflater_detach(@z)   # a header made again after a failure starts the buffer again
       Native.deflater_appended(@z, h.bytesize)
+      @header = true
       h
     end
 
@@ -1275,15 +1244,16 @@ module Zlib
       out << body
     end
 
-    # What CRuby's buffer holds goes to the IO in one write, and the buffer
-    # is dropped.
-    # The header counts as written only once the IO took it: a failure
-    # before that (the native call, the IO) makes it again next time.
-    def __write_out(out)
+    # What CRuby's buffer holds goes to the IO in one write. Output is made
+    # into @unsent and leaves it only once the IO took it: a write the IO
+    # refuses (or a native call that fails) keeps it, header and all, and
+    # the next call writes it ahead of its own, so the member stays whole.
+    # (CRuby drops it, and its member has a hole or no header.)
+    def __write_out
       Native.deflater_detach(@z)
-      return if out.empty?
-      @io.write(out)
-      @header = true
+      return if @unsent.empty?
+      @io.write(@unsent)
+      @unsent = String.new
       @io.flush if @sync && @io.respond_to?(:flush)
     end
 
@@ -1291,11 +1261,11 @@ module Zlib
     def write(str)
       __open_check
       s = str.to_s
-      out = __header
-      __run(out, s, @sync ? Zlib::SYNC_FLUSH : Zlib::NO_FLUSH) if !s.empty? || @sync
+      @unsent << __header
+      __run(@unsent, s, @sync ? Zlib::SYNC_FLUSH : Zlib::NO_FLUSH) if !s.empty? || @sync
       @crc = Zlib.crc32(s, @crc)
       @size += s.bytesize
-      __write_out(out)
+      __write_out
       s.bytesize
     end
 
@@ -1308,9 +1278,9 @@ module Zlib
     # byte: a reader of the IO can inflate it before the end.
     def flush(mode = Zlib::SYNC_FLUSH)
       __open_check
-      out = __header
-      __run(out, String.new, mode) unless mode == Zlib::NO_FLUSH
-      __write_out(out)
+      @unsent << __header
+      __run(@unsent, String.new, mode) unless mode == Zlib::NO_FLUSH
+      __write_out
       @io.flush if @io.respond_to?(:flush)
       self
     end
@@ -1353,13 +1323,18 @@ module Zlib
       @closed
     end
 
-    # the member's end, without closing the IO, which is the answer
+    # the member's end, without closing the IO, which is the answer. The end
+    # is made once: a finish the IO refused, or whose IO flush failed after
+    # the write was taken, only writes what is still unsent when tried again.
     def finish
       __open_check
-      out = __header
-      __run(out, String.new, Zlib::FINISH)
-      out << [@crc, @size & 0xffffffff].pack("VV")
-      __write_out(out)
+      unless @ended
+        @unsent << __header
+        __run(@unsent, String.new, Zlib::FINISH)
+        @unsent << [@crc, @size & 0xffffffff].pack("VV")
+        @ended = true
+      end
+      __write_out
       Native.deflater_end(@z)
       @closed = true
       @finished = true

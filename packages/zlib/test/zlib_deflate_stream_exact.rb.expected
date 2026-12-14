@@ -56,3 +56,13 @@ false
 params split 6->1: 17280:6c323f7e 38880:7ed9e883 4972:e011b2d1 1145:d3966187
 "stream error"
 params split 1->6: 38023:d0171b62 17280:ec594ef2 7737:262d0280 831:548e6924
+[1, "JLJNLJ\x06\b", "\xA0\x94T\x80\x00", "\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[5, "JLJNLJ\x06", "(%\x15", "\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[6, Zlib::StreamError, Zlib::StreamError, "JLJNLJNI\x05\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[5, 103547413]
+[8, 47645036]
+[3, 3951999591]
+[65536, true, 0]
+[16209, 300000]
+1024
+983

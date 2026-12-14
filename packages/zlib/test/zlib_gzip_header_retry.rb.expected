@@ -3,3 +3,11 @@
 "refused, then taken"
 "refused"
 "after a refused flush"
+"refused write 2"
+"one two three"
+"refused write 2"
+"body"
+24
+"refused flush"
+"synced"
+true

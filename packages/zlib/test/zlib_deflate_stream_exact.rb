@@ -187,3 +187,40 @@ p got.map(&:bytesize), d.flush_next_out.byteslice(0, 16384) == got[0]
   outs = [r1, d.flush_next_out, d.deflate(text.byteslice(30_000, 5000)), d.finish]
   puts "params split #{a}->#{b}: #{sig.call(outs)}"
 end
+
+# PARTIAL_FLUSH (1) and BLOCK (5) are libz's flushes too; another mode is a
+# StreamError that keeps its input for the next call
+[1, 5, 6].each do |m|
+  d = Zlib::Deflate.new(6, -15)
+  a = (d.deflate("abcabc", m) rescue $!.class)
+  b = (d.deflate("de", m) rescue $!.class)
+  p [m, a, b, d.deflate("", Zlib::SYNC_FLUSH), d.finish]
+end
+
+# total_in and adler are libz's: what it has read (a dictionary included),
+# the dictionary's checksum until the first call
+d = Zlib::Deflate.new
+d.set_dictionary("hello")
+p [d.total_in, d.adler]
+d.deflate("xyz")
+p [d.total_in, d.adler]
+d = Zlib::Deflate.new(6, 31)
+d.deflate("xyz")
+p [d.total_in, d.adler]
+
+# a block that breaks at the first hand-over leaves the input libz had not
+# read, and the output past the buffer, to the next call
+d = Zlib::Deflate.new
+d.deflate(noise * 10, Zlib::NO_FLUSH) { |c| break }
+p [d.total_in, d.adler == Zlib.adler32((noise * 10).byteslice(0, d.total_in)), d.flush_next_out.bytesize]
+rest = d.finish
+p [rest.bytesize, d.total_in]
+
+# a flush with output still owed is not a BufError; a #params that does not
+# flush leaves the owed output where it is
+d = Zlib::Deflate.new(1)
+d << noise.byteslice(0, 2000)
+d.params(6, Zlib::DEFAULT_STRATEGY)
+d.params(6, Zlib::DEFAULT_STRATEGY)
+p d.flush_next_out.bytesize
+p d.flush(5).bytesize

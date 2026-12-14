@@ -22039,6 +22039,20 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_REGEX, name, &rx))
         emit_call(c, id, &rx);
       view_unwind(v);
+      /* (MatchData#names and #named_captures too: a match is boxed where
+         its Regexp is no literal, and it answers by its own reader) */
+      int tmd = -1;
+      Buf mx; memset(&mx, 0, sizeof mx);
+      if (sp_streq(name, "names") || sp_streq(name, "named_captures")) {
+        tmd = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "sp_MatchData *_t%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA ? (sp_MatchData *)_t%d.v.p : NULL;\n",
+                   tmd, tbx, tbx, tbx);
+        int vm = view_bind_typed_temp(c, recv, tmd, TY_MATCHDATA);
+        if (repr_of(c, id).kind != RK_BOXED || !emit_builtin_op_arm_boxed(c, id, recv, TY_MATCHDATA, name, &mx))
+          emit_call(c, id, &mx);
+        view_unwind(vm);
+      }
       /* (the raise's arm repeats the call's text for its C type; the raise
          does not return) */
       const char *rxt = rx.p ? rx.p : "sp_box_nil()";
@@ -22048,9 +22062,11 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
       if (enc && repr_of(c, id).kind == RK_BOXED)
         buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_box_nullable_obj((void *)sp_encoding_names_of(_t%d), SP_BUILTIN_STR_ARRAY) : ", tbx, tbx);
       else if (enc) buf_printf(b, "(_t%d.tag == SP_TAG_ENCODING ? sp_encoding_names_of(_t%d) : ", tbx, tbx);
+      if (tmd >= 0) buf_printf(b, "(_t%d ? %s : ", tmd, mx.p ? mx.p : "sp_box_nil()");
       buf_printf(b, "(_t%d ? %s : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), %s))", trx, rxt, name, tbx, rxt);
+      if (tmd >= 0) buf_puts(b, ")");
       if (enc) buf_puts(b, ")");
-      free(rx.p);
+      free(rx.p); free(mx.p);
       return 1;
     }
   }

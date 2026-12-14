@@ -3411,6 +3411,17 @@ int view_str_shadow(const Compiler *c, int id);
 /* An operand the nil arm's head already evaluated into a temp ahead of the call. */
 int view_push_head_held(Compiler *c, int id);
 int view_head_held(const Compiler *c, int id);
+/* A rooted slot offered by a producer for one operand. Nested emissions
+   can only offer a result to their own prelude and value buffers. */
+typedef struct {
+  Buf *pre, *value;
+  size_t pre_end, value_end;
+  int tmp;
+} OperandResult;
+int view_capture_result(OperandResult *result, Buf *pre, Buf *value);
+int view_finish_result(Compiler *c, int tok);
+OperandResult *view_operand_result(const Buf *value);
+void emit_rooted_pre_result(Buf *b, int tmp);
 /* A call receiver whose nil its nil arm has already tested (1: tested,
    2: cold out-of-range test, 3: own-guard pending, 4: own-guard written). */
 int view_push_nil_tested(Compiler *c, int id, int mode);

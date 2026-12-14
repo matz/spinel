@@ -4640,7 +4640,7 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
   buf_printf(g_pre, "else { sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));"
                     " _t%d = sp_PolyArray_new(); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
              ti, tv, tr, ti, tr);
-  buf_printf(b, "_t%d", tr);
+  emit_rooted_pre_result(b, tr);
   return 1;
 }
 
@@ -5851,7 +5851,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
                  ti, ti, tn, ti, tr);
-      buf_printf(b, "_t%d", tr); { *out = 1; return 1; }
+      emit_rooted_pre_result(b, tr); { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && anblk >= 0) {
       /* Array.new(n) { |i| body } / Array.new(0) { body } */
@@ -5987,7 +5987,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       g_indent--;
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       if (fresh) { g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-      buf_printf(b, "_t%d", tr);
+      emit_rooted_pre_result(b, tr);
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && argc == 2) {
@@ -6081,7 +6081,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                      ti, ti, tn, ti, k, str_fill_h ? typed_elem_store_sfx(at) : "", tr, tv);
         }
         free(vb.p);
-        buf_printf(b, "_t%d", tr);
+        emit_rooted_pre_result(b, tr);
         { *out = 1; return 1; }
       }
     }

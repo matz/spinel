@@ -5767,6 +5767,7 @@ int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b) {
   free(ect.p);
   if (ono) buf_printf(b, repr_opt_producer(c, id) ? "%s_t%d" : "%s(_t%d)", repr_opt_producer(c, id) ? "" : oint_arg(et), tacc);
   else if (hold && !native_handle_wanted(c, id)) buf_printf(b, "sp_strbuf_read(_t%d)", tacc);
+  else if (objs || hold) emit_rooted_pre_result(b, tacc);
   else emit_seedless_fold_answer(c, id, oint_kind(et) ? et : TY_UNKNOWN, tn, tacc, b);
   return 1;
 }

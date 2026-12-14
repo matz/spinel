@@ -27779,9 +27779,14 @@ static void emit_call_held_body(Compiler *c, int id, Buf *b) {
   size_t pre_mark = g_pre ? g_pre->len : 0;
   int saved_tmp = g_tmp;
   Buf ob; memset(&ob, 0, sizeof ob);
+  /* Only the unwrapped answer can pass a producer's slot out of the
+     speculative conversion buffer. A retry renders into b directly. */
+  OperandResult result;
+  int capture = !b->len && view_operand_result(b) ? view_capture_result(&result, g_pre, &ob) : -1;
   g_conv_hold = &hold;
   emit_call_body(c, id, &ob);
   g_conv_hold = saved;
+  int rooted = capture >= 0 ? view_finish_result(c, capture) : -1;
   /* the token is matched at the head of the text, where the slot's coercion
      looks for it; a raise anywhere inside -- a block body's index check --
      is not this call's value */
@@ -27791,7 +27796,8 @@ static void emit_call_held_body(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < hold.n && ok; i++)
     if (g_pre && g_pre->p && g_pre->len > pre_mark && text_uses_tmp(g_pre->p + pre_mark, hold.tmp[i])) ok = 0;
   if (hold.n == 0) {
-    buf_puts(b, ob.p ? ob.p : "");
+    if (rooted >= 0) emit_rooted_pre_result(b, rooted);
+    else buf_puts(b, ob.p ? ob.p : "");
   }
   else if (ok) {
     buf_puts(b, "({ "); buf_puts(b, hold.b.p); buf_puts(b, ob.p ? ob.p : ""); buf_puts(b, "; })");

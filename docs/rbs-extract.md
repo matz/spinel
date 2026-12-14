@@ -230,6 +230,7 @@ the field layouts coincide by construction.
 | `Hash[String, String]`                 | `str_str_hash`                        |
 | `Hash[String, <other>]`                | `str_poly_hash`                       |
 | `Hash[Symbol, <any>]`                  | `sym_poly_hash`                       |
+| `Hash[untyped, untyped]`               | `poly_poly_hash`                      |
 | `T?`                                   | `<T>?`  (recursive)                   |
 | `T \| nil` / `nil \| T`                | `<T>?`                                |
 | `name` of a `type name = T`            | what `T` maps to                      |

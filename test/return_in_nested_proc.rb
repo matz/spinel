@@ -39,3 +39,9 @@ begin; $m10.call; rescue LocalJumpError => e; p e.class; end
 def l10(&b) = lambda { $l10 = proc { return 1 }; b.call; 0 }.call
 p l10 { break 101 }
 begin; $l10.call; rescue LocalJumpError => e; p e.class; end
+# a return out of a rescue body gives back the caller's rescue depth
+def m11; pr = proc { return 11 }; begin; raise "x"; rescue; pr.call; end; end
+l11 = -> { pr = proc { return 12 }; begin; raise "x"; rescue; pr.call; end }
+r = nil
+1100.times { r = [m11, l11.call] }
+p r, $!

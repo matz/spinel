@@ -9157,7 +9157,7 @@ static void wrap_root_context(Compiler *c, Scope *s, Buf *b, size_t sig_off, siz
    this function's C stack, its fresh id is captured by the returning procs
    the function creates, and every exit unlinks it. val starts nil so a GC
    before any return marks nothing. Returns the extra restore text (the
-   in-flight exception) for emit_proc_home_landing. */
+   rescue depth and in-flight exception) for emit_proc_home_landing. */
 static const char *emit_proc_home_push(Buf *b) {
   buf_puts(b, "    sp_proc_home _h;\n");
   buf_puts(b, "    _h.val = sp_box_nil(); _h.id = sp_proc_home_next();\n");
@@ -9168,11 +9168,15 @@ static const char *emit_proc_home_push(Buf *b) {
   buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
   buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
   buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
-  /* a proc's return out of an ensure body drops the exception that body
-     had in flight: the landing gives back the one in flight at the call */
-  const char *hic = g_uses_ensure ? " sp_inflight_cause = _hic; sp_rescue_sp = _hicr;" : "";
-  if (*hic) buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
-  return hic;
+  /* a proc's return out of a rescue body skips the pop of the exception it
+     handles, and out of an ensure body drops the one that body had in
+     flight: the landing gives back the depth, and the cause, of the call */
+  if (g_uses_ensure) {
+    buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
+    return " sp_inflight_cause = _hic; sp_rescue_sp = _hicr;";
+  }
+  buf_puts(b, "    int _hicr = sp_rescue_sp;\n");
+  return " sp_rescue_sp = _hicr;";
 }
 /* The setjmp a proc's return lands on, up to what the landing returns, which
    the caller writes and closes. The longjmp-home delivery also restores

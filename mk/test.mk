@@ -1216,6 +1216,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	done; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
 	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
+	for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symbol-map --emit-rbs"; do \
+	  if $(SPINEL) "$$tmp/p.rb" $$f -o "$$tmp/both.out" >"$$tmp/both.err" 2>&1; then \
+	    echo "cli-opts-test: FAIL ($$f was taken as one of them)"; ok=0; fi; \
+	  [ ! -e "$$tmp/both.out" ] && grep -q 'cannot be combined' "$$tmp/both.err" || \
+	    { echo "cli-opts-test: FAIL ($$f wrote a file or refused without saying why)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "cli-opts-test: pass" || exit 1
 

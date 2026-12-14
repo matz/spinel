@@ -22716,9 +22716,10 @@ static int rbs_internal_name(Compiler *c, int si) {
 }
 /* A method --emit-rbs leaves out: one the compiler made for itself, by its
    prefix or as name_is_synth_method knows it (`each#pf`, `__inc 0 say`,
-   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`). */
+   `__noarg to_s`, `__to_enum_each`, `kind#__cond1`), or a Struct's iterator
+   (scope_is_struct_synth), which the class inherits from Struct. */
 static int rbs_left_out(Compiler *c, int si) {
-  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name);
+  return rbs_internal_name(c, si) || name_is_synth_method(c, c->scopes[si].name) || scope_is_struct_synth(c, si);
 }
 /* Does name hold a byte past ASCII (`café`)? The RBS lexer spells an
    identifier in ASCII letters only, so such a method name is written quoted,
@@ -22780,6 +22781,36 @@ static void rbs_class_methods(Compiler *c, Buf *b, int ci, int cmeth, char *done
     rbs_method_line(c, b, pre.p ? pre.p : "def ?", s, done);
     free(pre.p);
   }
+}
+
+/* The `def self.new` line of Struct.new or Data.define class `ci`: its
+   members by position or by keyword (keyword_init: true only the keywords,
+   false only the positions), each optional for a Struct and required for a
+   Data. Without it the RBS class's `new` took no argument. None where the
+   class defs its own initialize or new, whose line stands instead. */
+static void rbs_struct_new(Compiler *c, Buf *b, int ci) {
+  const ClassInfo *cls = &c->classes[ci];
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id == ci && s->name && !scope_is_struct_synth(c, si) &&
+        sp_streq(s->name, s->is_cmethod ? "new" : "initialize")) return;
+  }
+  const char *opt = cls->is_data ? "" : "?";
+  int pos = cls->is_data || cls->kw_init != 1, kw = cls->is_data || cls->kw_init != -1;
+  for (int k = 0; k < cls->nmembers && kw; k++) kw = !rbs_name_non_ascii(cls->ivars[k] + 1);
+  buf_puts(b, "  def self.new: ");
+  for (int form = 0; form < 2; form++) {
+    if (!(form ? kw : pos)) continue;
+    if (form && pos) buf_puts(b, " | ");
+    buf_puts(b, "(");
+    for (int k = 0; k < cls->nmembers; k++) {
+      buf_printf(b, "%s%s%s%s", k ? ", " : "", opt, form ? cls->ivars[k] + 1 : "", form ? ": " : "");
+      ty_to_rbs_into(c, cls->ivar_types[k], b);
+    }
+    buf_puts(b, ") -> instance");
+    if (!cls->nmembers) break;
+  }
+  buf_puts(b, "\n");
 }
 
 /* Build the inferred-signature dump as RBS, mirroring the legacy backend:
@@ -22844,6 +22875,7 @@ static char *build_rbs_text(Compiler *c) {
       }
     }
     rbs_class_methods(c, &b, ci, 0, done);
+    if (cls->is_struct && cls->parent < 0) rbs_struct_new(c, &b, ci);
     rbs_class_methods(c, &b, ci, 1, done);
     buf_puts(&b, "end\n\n");
   }

@@ -66,3 +66,10 @@ params split 1->6: 38023:d0171b62 17280:ec594ef2 7737:262d0280 831:548e6924
 [16209, 300000]
 1024
 983
+"integer 4294967296 too big to convert to 'int'"
+"integer -4294967296 too small to convert to 'int'"
+false
+13632
+true
+[[17280], 30800]
+[[17280], 45800]

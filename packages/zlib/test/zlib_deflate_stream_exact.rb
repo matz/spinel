@@ -224,3 +224,29 @@ d.params(6, Zlib::DEFAULT_STRATEGY)
 d.params(6, Zlib::DEFAULT_STRATEGY)
 p d.flush_next_out.bytesize
 p d.flush(5).bytesize
+
+# a flush mode is a C int, as CRuby takes it
+d = Zlib::Deflate.new
+[4294967296, -4294967296].each do |m|
+  d.deflate("abc", m)
+rescue RangeError => e
+  p e.message
+end
+
+# finished? once the end is handed over, not when the last block begins
+d = Zlib::Deflate.new
+d.deflate(noise, Zlib::FINISH) { break }
+p d.finished?
+p d.finish.bytesize, d.finished?
+
+# output #params owed that fills the block's buffer is handed over first;
+# the call's input is not lost
+[[30_000, 1, 6], [45_000, 6, 1]].each do |n, a, b|
+  d = Zlib::Deflate.new(a)
+  d << (noise * 2).byteslice(0, n)
+  d.params(b, Zlib::DEFAULT_STRATEGY)
+  got = []
+  d.deflate("more input here " * 50) { |c| got << c }
+  all = got.join + d.flush_next_out + d.finish
+  p [got.map(&:bytesize), Zlib.inflate(all).bytesize]
+end

@@ -153,6 +153,13 @@ module Zlib
     raise Error, msg
   end
 
+  # A flush mode as CRuby takes it: a C int, so a larger one is a RangeError
+  def __flush_mode(mode)
+    raise RangeError, "integer #{mode} too big to convert to 'int'" if mode > 2147483647
+    raise RangeError, "integer #{mode} too small to convert to 'int'" if mode < -2147483648
+    mode
+  end
+
   def __check_code(rc)
     return if rc == 0
     raise MemError, "insufficient memory" if rc == -4
@@ -546,6 +553,7 @@ module Zlib
     # the stream; the call answers nil. So do #flush and #finish.
     def deflate(str = nil, mode = Zlib::NO_FLUSH)
       ready
+      Zlib.__flush_mode(mode)
       if str.nil?
         s = String.new
         mode = Zlib::FINISH
@@ -563,6 +571,7 @@ module Zlib
     # a flush is a StreamError, as is #deflate.
     def flush(mode = Zlib::SYNC_FLUSH)
       ready
+      Zlib.__flush_mode(mode)
       go = mode != Zlib::NO_FLUSH
       return take(go ? run(String.new, mode, false) : String.new) unless block_given?
       hand(go, String.new, mode) { |c| yield c }
@@ -1277,6 +1286,7 @@ module Zlib
     # byte: a reader of the IO can inflate it before the end.
     def flush(mode = Zlib::SYNC_FLUSH)
       __open_check
+      Zlib.__flush_mode(mode)
       @unsent << __header
       __run(@unsent, String.new, mode) unless mode == Zlib::NO_FLUSH
       __write_out

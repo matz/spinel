@@ -4456,12 +4456,14 @@ clean:
 	rm -f spinel
 	rm -rf packages/*/build/cext $(BUNDLED_CEXT_LOADERS)
 
+# Its output is checked against CRuby's, so it needs a Ruby 4.0 (GATE_RUBY or
+# PATH) and is skipped without one.
 .PHONY: cext-compiler-test
 cext-compiler-test: $(SPINEL) lib/libspinel_rt.a lib/libspinel_cext_rt.a
-	@if ! command -v ruby >/dev/null 2>&1; then echo "cext-compiler-test: skipped (no ruby)"; exit 0; fi; \
-	RH=$$(ruby -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
+	@r=$$(sh tools/gate-ruby) || { echo "cext-compiler-test: skipped (no Ruby 4.0 or later; set GATE_RUBY)"; exit 0; }; \
+	RH=$$("$$r" -rrbconfig -e 'print RbConfig::CONFIG["rubyhdrdir"]'); \
 	if [ ! -f "$$RH/ruby.h" ]; then echo "cext-compiler-test: skipped (no ruby.h)"; exit 0; fi; \
-	CC="$(CC)" ruby test/cext/compiler-test.rb && CC="$(CC)" ruby test/cext/send-test.rb
+	CC="$(CC)" "$$r" test/cext/compiler-test.rb && CC="$(CC)" "$$r" test/cext/send-test.rb
 
 # Threaded extensions are an opt-in runtime; ordinary MT objects stay unchanged.
 build/cext-mt/%.o: lib/%.c $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h

@@ -569,6 +569,9 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     render_operand(c, node[i], want_hstr, ko, &ob, &op);
     if (op.p) buf_puts(b, op.p);
     buf_puts(b, lead);
+    /* Reusing the prelude's slot keeps its root. A fresh declaration
+       below records whether it establishes a root of its own. */
+    int rooted = 1;
     if (ty[i] == TY_NIL) {
       /* nil has no C slot: the operand runs for its effect, and reads as
          nil's C value */
@@ -585,10 +588,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
        Array.new's fill) is that temp: no copy into a second rooted slot */
     int t = -1, n2 = 0, hstr = want_hstr && ob.p;
     char rk[48];
-    int rooted = !ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
-                 snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
-                 strstr(op.p, rk);
-    if (rooted) buf_puts(b, *lead ? "" : " ");
+    if (!ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
+        snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
+        strstr(op.p, rk))
+      { buf_puts(b, *lead ? "" : " "); hstr = want_hstr; }
     else {
       t = ++g_tmp;
       /* (one representation: a String operand beside a later argument that

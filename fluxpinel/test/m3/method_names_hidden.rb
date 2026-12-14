@@ -126,3 +126,54 @@ end
 p Outer.private_instance_methods.include?(:map), Outer.instance_methods.include?(:map)
 p Outer.new.private_methods.include?(:map), Inner.private_instance_methods.include?(:map)
 p Inner.new.private_methods.include?(:puts), Inner.new.methods.include?(:puts)
+
+# the builtin class methods of a builtin class are at its own entry: a
+# private method of a module that the class extends does not hide them
+module PrivateIndex
+  private
+  def [](*) = 1
+end
+Array.extend(PrivateIndex)
+p Array.methods.include?(:[]), Array.private_methods.include?(:[])
+class Class
+  private
+  def sqrt = 1
+end
+p Integer.singleton_class.private_instance_methods.include?(:sqrt)
+p Integer.singleton_class.instance_methods.include?(:sqrt), Integer.singleton_class.instance_methods(false).include?(:sqrt)
+p Integer.private_methods.include?(:sqrt), Integer.methods.include?(:sqrt)
+
+# singleton_methods lists the public and the protected methods
+class Opened
+  def self.x = 1
+  def self.y = 2
+end
+class Guarded < Opened
+  class << self
+    protected :x
+    private :y
+  end
+end
+p Guarded.singleton_methods.include?(:x), Guarded.singleton_methods.include?(:y)
+p Guarded.singleton_methods(false).include?(:x)
+single = Object.new
+def single.z = 1
+class << single
+  protected :z
+  def w = 2
+  private :w
+end
+p single.singleton_methods.sort
+
+# the private methods of Module, and the functions of a builtin module
+class CustomModule < Module
+  p try { alias_method :af, :append_features }, try { undef_method :included }
+  p try { private :prepend_features }, try { alias_method :zz, :nope }
+end
+class Plain
+  p try { alias_method :af, :append_features }
+end
+class Angle
+  include Math
+  p try { alias_method :root, :sqrt }, try { public :hypot }, try { alias_method :zz, :nope }
+end

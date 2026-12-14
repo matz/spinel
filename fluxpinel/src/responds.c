@@ -62,6 +62,13 @@ static int fx_rs_class_own(const char *cls, const char *mn) {
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
 }
 
+/* Whether the builtin module cls has the public method mn on itself, of
+   its own (Math.sqrt). */
+static int fx_rs_module_function(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  return row && fx_rs_has(row->sing, row->feat_sing, mn);
+}
+
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
 static int fx_rs_instance(const char *cls, const char *mn) {

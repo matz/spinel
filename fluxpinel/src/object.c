@@ -1018,6 +1018,23 @@ static void fx_builtin_names(sp_PolyArray *a, const FxClass *c, int mask) {
   if (!((mask >> FX_VIS_PRIVATE) & 1)) fx_names_hide_from(a, from);
 }
 
+/* Adds the names of the methods of the entry e of a singleton class of a
+   class, with a visibility of mask. The entry of the singleton class
+   itself has the class methods of the program, then the builtin ones of
+   the class, which are public. The entry of a module that the class
+   extends has the methods of the module. */
+static void fx_entry_names(sp_PolyArray *a, const FxEntry *e, int mask) {
+  const FxClass *c = e->mod;
+  fx_table_names(a, fx_entry_table(e), mask);
+  if (!c->attached) {
+    if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
+  } else if (c->attached->cls_id < FX_CLS_BASE) {
+    sp_int from = a->len;
+    fx_rs_singleton_names(a, c->attached->name);
+    if (!((mask >> FX_VIS_PUBLIC) & 1)) fx_names_hide_from(a, from);
+  }
+}
+
 /* Adds the names of the methods of c itself with a visibility of mask:
    those of the program, and for a builtin class those of CRuby. */
 static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
@@ -1038,17 +1055,8 @@ static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all)
     for (const FxClass *c = k; c; c = all ? c->super : NULL) {
       /* without all, the methods of the singleton class alone */
       const FxEntry *first = fx_meta_of((FxClass *)c)->chain;
-      for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL) {
-        if (e->bare) continue;
-        fx_table_names(a, fx_entry_table(e), mask);
-        /* a builtin module that the class extends */
-        if (!e->mod->attached && e->mod->cls_id < FX_CLS_BASE) fx_builtin_names(a, e->mod, mask);
-      }
-      if (c->cls_id < FX_CLS_BASE) {
-        sp_int from = a->len;
-        fx_rs_singleton_names(a, c->name);
-        if (!((mask >> FX_VIS_PUBLIC) & 1)) fx_names_hide_from(a, from);
-      }
+      for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL)
+        if (!e->bare) fx_entry_names(a, e, mask);
     }
     /* with all, the methods of Class or Module and their ancestors; else
        (but for methods(false)) the own methods of Class or Module */
@@ -2628,7 +2636,24 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   if (!fx_builtin_ancestor(k)) return 1;
   /* a builtin ancestor: the table of the public methods of CRuby tells,
      but after a require of a feature and for a class with no row */
-  return !fx_feature_loaded && fx_rs_defined(k, name, 1) == 0;
+  if (fx_feature_loaded || fx_rs_defined(k, name, 1) != 0) return 0;
+  /* the private methods, which the table does not have: those of Module,
+     and the functions of a builtin module (Math), which are private
+     methods of a class that includes the module */
+  static const char *const module_private[] = {
+    "append_features", "const_added", "extend_object", "extended", "included", "method_added", "method_removed",
+    "method_undefined", "module_function", "prepend_features", "prepended", "private", "protected", "public",
+    "refine", "remove_const", "ruby2_keywords", "using", NULL
+  };
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    const FxClass *c = e->mod;
+    if (c->cls_id >= 0) continue;
+    if (c->is_module && fx_rs_module_function(c->name, name)) return 0;
+    if (!strcmp(c->name, "Module"))
+      for (int i = 0; module_private[i]; i++)
+        if (!strcmp(name, module_private[i])) return 0;
+  }
+  return 1;
 }
 
 /* Sets the visibility of the method name of k, or of the singleton
@@ -2850,7 +2875,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
        all, the entry with the methods of the singleton class alone, which
        is after the modules that the class prepends. */
     for (const FxEntry *e = !k ? NULL : all ? k->chain : k->chain->origin; e; e = all ? e->next : NULL)
-      if (!e->bare) fx_table_names(a, &e->mod->methods, 1 << FX_VIS_PUBLIC);
+      if (!e->bare) fx_table_names(a, &e->mod->methods, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     *out = fx_names_done(a);
     return 1;
   }
@@ -2906,9 +2931,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
          Class or Module and their ancestors */
       int all = argc == 0 || sp_poly_truthy(argv[0]);
       for (const FxEntry *e = all ? k->chain : k->chain->origin; e; e = all ? fx_entry_up(e) : NULL) {
-        if (e->bare) continue;
-        fx_table_names(a, fx_entry_table(e), mask);
-        if (!e->mod->attached && e->mod->cls_id < FX_CLS_BASE) fx_builtin_names(a, e->mod, mask);
+        if (!e->bare) fx_entry_names(a, e, mask);
       }
       *out = fx_names_done(a);
       return 1;
@@ -3269,7 +3292,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (const FxClass *c = k; c; c = all && c->cls_id >= FX_CLS_BASE ? c->super : NULL) {
       const FxEntry *first = fx_meta_of((FxClass *)c)->chain;
       for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL)
-        if (!e->bare) fx_table_names(a, fx_entry_table(e), 1 << FX_VIS_PUBLIC);
+        if (!e->bare) fx_table_names(a, fx_entry_table(e), 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     }
     *out = fx_names_done(a);
     return 1;

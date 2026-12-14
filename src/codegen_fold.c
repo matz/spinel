@@ -10126,14 +10126,6 @@ int head_held_read(Compiler *c, int node, const char *text) {
   return sp_streq(text, ht) ? h : -1;
 }
 
-/* See codegen_internal.h. */
-int ran_first_read(Compiler *c, int node, const char *text) {
-  Repr tr = repr_of(c, node);
-  TyKind t = tr.as_ty;
-  if (!text || !(needs_root(t) || tr.kind == RK_BOXED)) return -1;
-  return ran_first_temp(node, 0, text, NULL);
-}
-
 /* A box that only wraps what its operand holds (an immediate, or a pointer
    the operand's own temp roots), built from the head's temp, needs no root of
    its own (repr_box_allocates). See codegen_internal.h. */

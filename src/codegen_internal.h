@@ -1714,10 +1714,6 @@ int head_held_temp(Compiler *c, int node);
    itself, unconverted: the arm reads it in place of a hold of its own. -1
    otherwise. */
 int head_held_read(Compiler *c, int node, const char *text);
-/* The temp the operand-order rewrite ran argument `node` into and rooted
-   (arg_ran_first), when `text` (the argument as an arm rendered it) is that
-   temp; -1 otherwise. */
-int ran_first_read(Compiler *c, int node, const char *text);
 /* Is operand `node` one the head ran, boxed by a wrap of the head's temp
    (an immediate, or a pointer that temp roots, repr_box_form)? A hold of
    that box needs no root of its own. */
@@ -3951,17 +3947,18 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b);
    sp_Class struct) is voided and replaced by `zero` ("0" / "0.0"), so the
    raise survives but the struct never reaches an int/float slot. */
 void emit_scalar_operand(Compiler *c, int node, const char *zero, Buf *b);
+void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
+                          const int *argv, int argc, Buf *b);
+/* Each argument form selects its conversion, storage and root together. */
+typedef enum { ROOT_ARG_BOXED, ROOT_ARG_PATH, ROOT_ARG_STRING } RootArgForm;
+int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
+                         RootArgForm form, int *tmps, Buf *b);
 /* Emit `node` with `emit` into `val`, and the setup statements the emission
    spills into g_pre into `pre` instead. A statement expression that binds a
    receiver to a temp and only then evaluates an argument places `pre` right
    before the argument's value: left in g_pre, the setup (an array literal's
    pushes) runs ahead of the whole expression, and so ahead of the receiver
    Ruby evaluates first. */
-void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
-                          const int *argv, int argc, Buf *b);
-int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
-                         const char *ctype, const char *root,
-                         void (*emit)(Compiler *, int, Buf *), int *tmps, Buf *b);
 void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *), Buf *pre, Buf *val);
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the

@@ -1,4 +1,4 @@
-# spinel: reject-unsupported: a mixin hook that mixes its module
+# spinel: reject-unsupported: recursive mixin hook
 # ... the same through included.
 module Feature
   def self.included(base)

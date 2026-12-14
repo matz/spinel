@@ -3974,9 +3974,69 @@ static int lr_text_names(Compiler *c, int n) {
    answer for any name. Taken once, as the record is made: the passes after
    it rename methods (alias_capture_earlier_def) and add none of the
    program's own, only the helpers they synthesize (elab_names_add). */
+/* Is the text eval at `n` (a class_eval, module_eval or eval of a String) in a method no call of the program reaches, so
+   it defines no name? The method's name, and the names of the methods that call it and of the aliases of either, are
+   named by no call, no Symbol or String literal and no alias_method outside those methods (a computed send is the
+   caller's concern: lr_names_take). */
+static int lr_eval_uncalled(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int np; const int *up = elab_node_parents(c, &np);
+  int d = n;
+  while (d >= 0 && d < np && nt_kind(nt, d) != NK_DefNode) d = up[d];
+  if (d < 0 || d >= np) return 0;
+  enum { CAP = 48 };
+  int defs[CAP], nd = 0;
+  const char *names[CAP];
+  int nn = 0;
+  defs[nd++] = d;
+  if (!nt_str(nt, d, "name")) return 0;
+  names[nn++] = nt_str(nt, d, "name");
+  for (int again = 1; again;) {
+    again = 0;
+    NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+      int nw = nt_ref(nt, a, "new_name"), od = nt_ref(nt, a, "old_name");
+      const char *nwn = nw >= 0 ? vis_arg_name(nt, nw) : NULL, *odn = od >= 0 ? vis_arg_name(nt, od) : NULL;
+      if (!nwn || !odn) return 0;
+      int in_o = 0, in_n = 0;
+      for (int i = 0; i < nn; i++) { in_o |= sp_streq(names[i], odn); in_n |= sp_streq(names[i], nwn); }
+      if (in_o && !in_n) { if (nn >= CAP) return 0; names[nn++] = nwn; again = 1; }
+    }
+    for (int i = 0; i < nn; i++)
+      for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+        int e = id;
+        while (e >= 0 && e < np && nt_kind(nt, e) != NK_DefNode) e = up[e];
+        if (e < 0 || e >= np) return 0;
+        int known = 0;
+        for (int j = 0; j < nd; j++) known |= defs[j] == e;
+        if (known) continue;
+        const char *en = nt_str(nt, e, "name");
+        if (!en || nd >= CAP || nn >= CAP) return 0;
+        defs[nd++] = e;
+        int dup = 0;
+        for (int j = 0; j < nn; j++) dup |= sp_streq(names[j], en);
+        if (!dup) names[nn++] = en;
+        again = 1;
+      }
+  }
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, lits[q], l) {
+      const char *v = an_literal_name(nt, l);
+      if (!v) continue;
+      for (int i = 0; i < nn; i++)
+        if (sp_streq(v, names[i])) {
+          int pa = l < np ? up[l] : -1;
+          if (pa >= 0 && nt_kind(nt, pa) == NK_AliasMethodNode) continue;
+          return 0;
+        }
+    }
+  return 1;
+}
+
 static void lr_names_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
+  int dead_evals = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, n) {
     const char *nm = nt_str(nt, n, "name");
     lr_name(r, nm, "");
@@ -4004,6 +4064,7 @@ static void lr_names_take(Compiler *c) {
       int text_read = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && lr_text_names(c, n);
       if (text_read) {
       }
+      else if (is_code_eval_name(nm) && lr_eval_uncalled(c, n)) dead_evals++;
       else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
       else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
     }
@@ -4035,6 +4096,8 @@ static void lr_names_take(Compiler *c) {
       if (dn && !is_alias_method_name(nm)) lr_site(r, &r->dms, &r->ndms, &r->cdms, n);
     }
   }
+  /* (a computed send may reach a method nothing calls by name) */
+  if (dead_evals && r->names_send_any) r->names_any = r->names_def_any = 1;
   if (r->nnames > 1) qsort(r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp);
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
   if (r->naccs > 1) qsort(r->accs, (size_t)r->naccs, sizeof *r->accs, lr_name_cmp);

@@ -6588,8 +6588,13 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
           nt_kind(nt, argv[1]) != NK_NilNode) { *out = TY_POLY; return 1; }
       *out = TY_FLOAT; return 1;
     }
-    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt"))
-      { *out = (argc == 1 && infer_type(c, argv[0]) == TY_BIGINT) ? TY_BIGINT : TY_INT; return 1; }
+    /* (under --int-overflow=promote a boxed argument may be a Bignum, whose
+       root may be one too: the answer is boxed, sp_poly_isqrt_v) */
+    if (bcore == CORE_INTEGER && sp_streq(name, "sqrt")) {
+      TyKind at = argc == 1 ? infer_type(c, argv[0]) : TY_UNKNOWN;
+      *out = at == TY_BIGINT ? TY_BIGINT : g_promote_mode && at == TY_POLY ? TY_POLY : TY_INT;
+      return 1;
+    }
     /* Math.sqrt of a Complex is a Complex (rb_math_sqrt); a boxed argument
        that may hold one, in a program that makes one, gives a boxed result */
     if (bcore == CORE_MATH && sp_streq(name, "sqrt") && argc == 1) {

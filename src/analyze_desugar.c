@@ -4653,7 +4653,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
         if (!dup) cand[ncand++] = (char *)wn;
       }
     }
-    /* const_get on Object also reads the builtin top-level names (String,
+    /* const_get on Object, or on a class or module (Object's names come last in its lookup), also reads the builtin top-level names (String,
        Comparable, ARGV, StandardError: comp_wellknown_const_at and
        is_builtin_toplevel_const) the program writes (cg_builtin_name_written),
        for a call in the program's own files (json's reads the program's classes),
@@ -4661,8 +4661,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
        makes the literal form. ObjectSpace is left to the NameError: a call on
        its value is a compile-time refusal, and a method called on the result
        has an arm per builtin read. */
-    else if ((rci == CG_OBJECT || (rci >= 0 && rci == comp_core_class(c, CORE_OBJECT))) &&
-             nt_kind(nt, recv) == NK_ConstantReadNode && nrest == 0 &&
+    else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest == 0 &&
              nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE) {
       int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
       int nb = 0; while (builtin_class_at(nb)) nb++;
@@ -43421,6 +43420,19 @@ int desugar_dynamic_const_get(Compiler *c) {
       char **names = NULL; int nn = 0, cap = 0;
       if (g >= 0) cg_collect_qual(nt, parent, &q, g, n0, &names, &nn, &cap);
       else cg_collect(nt, mn, n0, &names, &nn, &cap);
+      /* a class or module reads Object's constants last: the builtin top-level names the program
+         writes (String, Comparable) are in the table, as the arms of a const_get on Object have them */
+      if (is_get && !cg_blank_slate(nt, n0, first, 0)) {
+        int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
+        int nb = 0; while (builtin_class_at(nb)) nb++;
+        for (int w = 0; w < nw + nb; w++) {
+          const BuiltinClass *br = w >= nw ? builtin_class_at(w - nw) : NULL;
+          const char *wn = w < nw ? comp_wellknown_const_at(w) : br ? br->name : NULL;
+          if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
+              !cg_builtin_name_written(c, n0, wn)) continue;
+          cg_add_name(wn, &names, &nn, &cap);
+        }
+      }
       /* a module builder's block does not open the module's constant scope,
          so a constant written under it by path (`V::Entry = 1`) would be read
          there as the surrounding scope's: such a module keeps its call as

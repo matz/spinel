@@ -2088,6 +2088,16 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         else buf_printf(b, "sp_box_class((sp_Class){%d})", cg_cls);
         return 1;
       }
+      /* a builtin class or module the receiver's chain does not hold is the top-level one
+         (`Model.const_get(:String)`), as Object's constants are looked up last */
+      if (cg_inherit && !(cg_rk >= 0 && class_below_object(c, cg_rk)) &&
+          (is_builtin_class_name(cg_qm) || is_builtin_module_name(cg_qm))) {
+        Buf vb = {0};
+        emit_builtin_class_value(c, cg_qm, &vb);
+        emit_boxed_text(c, TY_CLASS, vb.p, b);
+        free(vb.p);
+        return 1;
+      }
       /* Builtin module constants: Klass.const_get(:C) resolves to the same value
          as Klass::C. const_get's result is poly, so box it (#2685). */
       {

@@ -5449,19 +5449,33 @@ static void fzl_rehash(void) {
     g_fzl_slot[i] = k;
   }
 }
-/* Update the runtime's 64-bit FNV-1a String hash and 7-bit ASCII flag over
-   raw unescaped bytes directly (no reverse-decoding of C escape sequences). */
-static void fzl_raw_hash_step(uint64_t *h, int *ascii7, const char *raw, size_t raw_len) {
-  uint64_t hv = *h;
-  int a7 = *ascii7;
-  for (size_t i = 0; i < raw_len; i++) {
-    unsigned char ch = (unsigned char)raw[i];
-    if (ch >= 0x80) a7 = 0;
-    hv ^= ch;
-    hv *= 1099511628211ULL;
+/* The runtime's String hash (sp_str_hash_n in lib/sp_str.h, which this must
+   stay the same function as) and 7-bit ASCII flag over raw unescaped bytes
+   directly (no reverse-decoding of C escape sequences). */
+static uint64_t fzl_rd(const unsigned char *p, int k) {
+  uint64_t w = 0;
+  for (int i = k - 1; i >= 0; i--) w = w << 8 | p[i];
+  return w;
+}
+uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7) {
+  const unsigned char *s = (const unsigned char *)raw;
+  uint64_t h = 0xcbf29ce484222325ULL ^ (uint64_t)n, w;
+#define FZL_STEP(w) (h = ((h << 5 | h >> 59) ^ (w)) * 0x517cc1b727220a95ULL)
+  if (n >= 8) {
+    for (size_t i = 0; i + 8 < n; i += 8) FZL_STEP(fzl_rd(s + i, 8));
+    FZL_STEP(fzl_rd(s + n - 8, 8));
+  } else if (n >= 4) {
+    w = fzl_rd(s, 4) | fzl_rd(s + n - 4, 4) << 32;
+    FZL_STEP(w);
+  } else if (n) {
+    w = (uint64_t)s[0] << 16 | (uint64_t)s[n >> 1] << 8 | s[n - 1];
+    FZL_STEP(w);
   }
-  *h = hv;
-  *ascii7 = a7;
+#undef FZL_STEP
+  h ^= h >> 32; h *= 0x9e3779b97f4a7c15ULL; h ^= h >> 29;
+  *ascii7 = 1;
+  for (size_t i = 0; i < n; i++) if (s[i] >= 0x80) *ascii7 = 0;
+  return h;
 }
 void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7) {
   if (!esc) esc = "";
@@ -5696,9 +5710,8 @@ void emit_str_literal_n(Buf *b, const char *content, size_t len, int frozen) {
   if (frozen) {
     Buf e; memset(&e, 0, sizeof e);
     if (content && len) emit_c_escaped_n(&e, content, len);
-    uint64_t sh = 14695981039346656037ULL;
     int ascii7 = 1;
-    if (content && len) fzl_raw_hash_step(&sh, &ascii7, content, len);
+    uint64_t sh = fzl_raw_hash(content ? content : "", content ? len : 0, &ascii7);
     emit_frozen_literal(b, e.p, e.len, content ? len : 0, sh, ascii7);
     free(e.p);
     return;

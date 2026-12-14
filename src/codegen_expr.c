@@ -180,8 +180,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
   /* Borrow the current bytes of held parts when this literal joins them. */
   Buf late; memset(&late, 0, sizeof late);
   long fixed_cap = 0;
-  uint64_t lits_hash = 14695981039346656037ULL;
-  int lits_ascii7 = 1;
+  Buf lits_raw = {0};
 
   Buf *outer_pre = g_pre;
   g_pre = &decls;
@@ -221,9 +220,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
       size_t clen = content ? nt_str_len(nt, pid, "content") : 0;
       for (size_t ci = 0; ci < clen; ci++, blen++) {
         unsigned char ch = (unsigned char)content[ci];
-        if (ch >= 0x80) lits_ascii7 = 0;
-        lits_hash ^= ch;
-        lits_hash *= 1099511628211ULL;
+        buf_putn(&lits_raw, (const char *)&ch, 1);
         if (ch == '\\') buf_puts(&lits, "\\\\");
         else if (ch == '"') buf_puts(&lits, "\\\"");
         else if (ch == '\n') buf_puts(&lits, "\\n");
@@ -588,7 +585,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         EMIT_IV(); buf_puts(&conv, ")");
       }
       else {
-        free(conv.p); free(lits.p); free(decls.p); free(late.p); free(wp); free(flat);
+        free(conv.p); free(lits.p); free(lits_raw.p); free(decls.p); free(late.p); free(wp); free(flat);
         g_pre = outer_pre;
         unsupported(c, pid, "interpolation value");
       }
@@ -642,7 +639,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
       ndyn_or_scalar++;
     }
     else {
-      free(lits.p); free(decls.p); free(late.p); free(wp); free(flat);
+      free(lits.p); free(lits_raw.p); free(decls.p); free(late.p); free(wp); free(flat);
       g_pre = outer_pre;
       unsupported(c, pid, "interpolation part");
     }
@@ -651,7 +648,8 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
   g_pre = outer_pre;
   pl->wp = wp; pl->nwp = nwp; pl->ndyn_or_scalar = ndyn_or_scalar;
   pl->lits = lits; pl->decls = decls; pl->fixed_cap = fixed_cap; pl->flat = flat;
-  pl->lits_hash = lits_hash; pl->lits_ascii7 = lits_ascii7;
+  pl->lits_hash = fzl_raw_hash(lits_raw.p ? lits_raw.p : "", lits_raw.len, &pl->lits_ascii7);
+  free(lits_raw.p);
   pl->single_expression = n == 1 && nt_kind(nt, parts[0]) == NK_EmbeddedStatementsNode;
 }
 

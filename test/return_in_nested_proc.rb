@@ -31,7 +31,11 @@ begin; pr.call; rescue LocalJumpError => e; p e.class; end
 l9 = lambda { pb = proc { return 91 }; pb.call; 92 }
 p l9.call
 puts "after the top-level lambda"
-# a break out of a lambda's proc-return home unlinks it as a return does
-def t10(&b) = lambda { $p10 = proc { return 1 }; b.call; 0 }.call
-p t10 { break 101 }
-begin; $p10.call; rescue LocalJumpError => e; p e.class; end
+# a break out of a method's or a lambda's proc-return home unlinks it as a
+# return does
+def m10(&b); $m10 = proc { return 1 }; b.call; 0; end
+p m10 { break 102 }
+begin; $m10.call; rescue LocalJumpError => e; p e.class; end
+def l10(&b) = lambda { $l10 = proc { return 1 }; b.call; 0 }.call
+p l10 { break 101 }
+begin; $l10.call; rescue LocalJumpError => e; p e.class; end

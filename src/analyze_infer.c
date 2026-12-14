@@ -2809,13 +2809,15 @@ static int infer_endpoint_is_infinite(Compiler *c, int ep) {
    (`0.5..3`): only such a literal records the Integer in the range
    (SP_FRANGE_INT_END) without the run-time bit, so a Float range read where
    its literal cannot be traced (an ivar, a reassigned local) may hold one.
-   (An Integer begin makes the literal an Integer Range instead.) */
+   (An Integer begin makes the literal an Integer Range instead.) The
+   settled types are read, not inferred: the literal's end may be the very
+   read asking (`(0.5..r.end)`). */
 int frange_lit_int_end_any(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_RangeNode, rn) {
     int ep = nt_ref(nt, rn, "right");
-    if (ep < 0 || nt_kind(nt, ep) == NK_NilNode || infer_type(c, ep) != TY_INT) continue;
-    if (infer_type(c, rn) == TY_FLOAT_RANGE) return 1;
+    if (ep >= 0 && comp_ntype_settled(c, ep) == TY_INT &&
+        comp_ntype_settled(c, rn) == TY_FLOAT_RANGE) return 1;
   }
   return 0;
 }

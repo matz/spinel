@@ -1228,9 +1228,13 @@ Range's kind from their values: Integers an Integer Range, a Float begin a
 Float Range, Strings a String Range, Symbols a Range of Symbols, and ends that
 cannot be compared CRuby's ArgumentError. Such a Range is a boxed value, so
 its methods dispatch at run time. Under `--int-overflow=promote`, where every
-Integer is boxed, a Range of boxed ends keeps the Integer Range, and String or
-Symbol ends there read as numbers. A literal Range of Symbols (`:a..:e`) is
-such a boxed Range too.
+Integer is boxed, a Range of boxed ends keeps the Integer Range unless an end
+is seen to hold something else: an element read of a container of boxed
+values, a literal that is no number, or a parameter or instance variable some
+caller or write hands a String or a Symbol. A String or Symbol that reaches
+an Integer Range by another way (the answer of a method that returns its
+argument, say) raises ArgumentError (`bad value for range`) there. A literal
+Range of Symbols (`:a..:e`) is such a boxed Range too.
 
 #### A String Range keeps the String objects of its endpoints
 

@@ -14142,6 +14142,19 @@ static int range_end_within(const NodeTable *nt, int n, int anc) {
     if (n == anc) return 1;
   return 0;
 }
+/* Do the class facts of a Range end show it may hold a String or a Symbol
+   (a parameter one caller hands a String and another an Integer, an
+   instance variable written with both)? The Integer representation would
+   refuse it. A builtin part with every class in it is any builtin, which
+   says nothing; the answer of a builtin method carries the classes any
+   receiver's method of the name answers, so only a parameter and an
+   instance variable are asked. */
+static int range_end_fact_names_text(const ClsSet *s) {
+  if (!s || s->all || !(cls_bk_has(s, CORE_STRING) || cls_bk_has(s, CORE_SYMBOL))) return 0;
+  for (int k = 0; k <= CORE_N; k++)
+    if (k != CORE_NILCLASS && !cls_bk_has(s, k)) return 1;
+  return 0;
+}
 static int range_end_asking;
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
@@ -14151,6 +14164,7 @@ static int range_end_no_number(Compiler *c, int node) {
   /* a local: the values its writes in this scope bind (`lo = "a"; lo = 1 if c`) */
   const NodeTable *nt = c->nt;
   if (vp_one(nt, node, VPS_NONE | VP_PARENS_ONLY, &node) != VP1_NODE) return 0;   /* `((t)..x)` */
+  if (nt_kind(nt, node) == NK_InstanceVariableReadNode) return range_end_fact_names_text(cls_fact_node(c, node));
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, node, "name");
   Scope *sc = comp_scope_of(c, node);
@@ -14158,6 +14172,7 @@ static int range_end_no_number(Compiler *c, int node) {
   /* a Time (or Complex, ...) parameter boxed for its nil default */
   LocalVar *pv = scope_local(sc, vn);
   if (pv && pv->nil_default_boxed) return 1;
+  if (pv && pv->is_param && range_end_fact_names_text(cls_fact_node(c, node))) return 1;
   for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;

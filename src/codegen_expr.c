@@ -1047,7 +1047,9 @@ static int value_jump_away(Compiler *c, int r) {
 static const char *jump_placeholder(Compiler *c, int j) {
   const NodeTable *nt = c->nt;
   const char *dv = NULL;
-  if (nt_kind(nt, j) == NK_BreakNode || nt_kind(nt, j) == NK_ReturnNode) {
+  /* (a bare `return` has no value of its own to type the slot by) */
+  if (nt_kind(nt, j) == NK_ReturnNode && nt_ref(nt, j, "arguments") < 0) dv = "sp_box_nil()";
+  else if (nt_kind(nt, j) == NK_BreakNode || nt_kind(nt, j) == NK_ReturnNode) {
     TyKind bt = repr_as_ty(c, j);
     dv = repr_of(c, j).kind == RK_BOXED || bt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, bt);
   }

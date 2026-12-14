@@ -6533,21 +6533,25 @@ static int merge_def_takes_argc(const NodeTable *nt, const char *nm, int d, int 
   return sp_streq(nm, "update") || def_takes_argc(nt, d, an);
 }
 
-/* Whether the program may give some object its own `nm` (merge, merge! or
-   update) that takes `an` arguments in one call: a def of it on any
-   receiver that takes them, an alias to it, an alias_method or
-   define_method of it or of a name not written out, or a method_missing.
-   The classes are not registered yet, so every such binding counts. */
-static int hash_merge_name_owned(const NodeTable *nt, const char *nm, int an) {
+/* Whether the program may give some object its own `nm` that takes `an`
+   arguments in one call (an < 0: any number): a def of it on any receiver
+   that takes them, an alias to it, an alias_method or define_method of it
+   or of a name not written out, or a method_missing. The classes are not
+   registered yet, so every such binding counts. */
+int prog_may_own_name(const NodeTable *nt, const char *nm, int an) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (dn && ((sp_streq(dn, nm) && merge_def_takes_argc(nt, nm, d, an)) || sp_streq(dn, "method_missing"))) return 1;
+    if (dn && ((sp_streq(dn, nm) && (an < 0 || def_takes_argc(nt, d, an))) || sp_streq(dn, "method_missing"))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
     if (lit_name_is(nt, nt_ref(nt, a, "new_name"), nm)) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, call)
     if (dyn_def_binds_name(nt, call, nm)) return 1;
   return 0;
+}
+/* prog_may_own_name of merge, merge! or update (merge_def_takes_argc) */
+static int hash_merge_name_owned(const NodeTable *nt, const char *nm, int an) {
+  return prog_may_own_name(nt, nm, sp_streq(nm, "update") ? -1 : an);
 }
 
 /* `r.merge(a, b, ...)` folds left into `r.merge(a).merge(b)...`; merge! and

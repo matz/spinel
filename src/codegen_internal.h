@@ -476,6 +476,7 @@ typedef struct {
   int           proc_body_kind;
   const char   *proc_brk_home;
   const char   *proc_return_home;
+  int          *lambda_needs_home;  /* set when a nested proc captures this activation */
   int           proc_toplevel_return;
   int           proc_lost_yield_scope;
   int           current_scope_is_lowered;

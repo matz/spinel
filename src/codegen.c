@@ -9116,6 +9116,16 @@ static void wrap_root_context(Compiler *c, Scope *s, Buf *b, size_t sig_off, siz
 
 static void emit_env_load(Compiler *c, Scope *dm, Buf *b, NameSet *caps, char *capst, size_t cap);
 static void emit_env_decl(Compiler *c, const Scope *dm);
+/* A method and a lambda own the same non-local return boundary. Ordinary
+   exits unlink the home via cleanup. A longjmp first drops intervening
+   homes and restores the handler stacks before decoding the result. */
+static void emit_proc_home_open(Buf *b) {
+  buf_puts(b, "    sp_proc_home _h SP_CLEANUP(sp_proc_home_leave); sp_proc_home_enter(&_h);\n");
+  if (g_uses_ensure) buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
+  buf_puts(b, "    if (setjmp(_h.jb)) { sp_proc_home_land(&_h); ");
+  if (g_uses_ensure) buf_puts(b, "sp_inflight_cause = _hic; sp_rescue_sp = _hicr; ");
+}
+
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   { char grp[UNIT_TAG_MAX];
     /* the unit is named after the function, past its sp_ */
@@ -9370,36 +9380,20 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      longjmp path SP_GC_SAVE's cleanup restores the GC roots when the catch
      returns. */
   if (pr_frame) {
-    /* Push a home node onto the per-fiber proc-return chain (CRuby tag-chain
-       style): the node lives on this method's C stack, its fresh id is captured
-       by the returning procs it creates, and every exit (setjmp catch + _pr_done)
-       unlinks it. val starts nil so a GC before any return marks nothing. */
-    buf_puts(b, "    sp_proc_home _h;\n");
-    buf_puts(b, "    _h.val = sp_box_nil(); _h.id = sp_proc_home_next();\n");
-    /* ...and the walk path's depth, so a non-local return out of a container
-       walk (a user #inspect that returns through a proc) drops the frames the
-       longjmp jumps over; the exception and catch stacks record theirs inside
-       the runtime calls that open their arms, but this node is built here. */
-    buf_puts(b, "    _h.exc_top = sp_exc_top; _h.catch_top = sp_catch_top; _h.brk_top = sp_brk_top;\n");
-    buf_puts(b, "    _h.recur_mark = sp_poly_recur_save(); _h.re_top = sp_re_frame_top;\n");
-    buf_puts(b, "    _h.prev = sp_proc_ret_head; sp_proc_ret_head = &_h;\n");
-    /* a proc's return out of an ensure body drops the exception that body
-       had in flight: the landing gives back the one in flight at the call */
-    const char *hic = g_uses_ensure ? " sp_inflight_cause = _hic; sp_rescue_sp = _hicr;" : "";
-    if (*hic) buf_puts(b, "    void *_hic = sp_inflight_cause; int _hicr = sp_rescue_sp;\n");
+    emit_proc_home_open(b);
     if (!is_void) {
-      buf_puts(b, "    "); emit_method_ret_ctype(c, s, b); buf_puts(b, " _prret = ");
-      buf_puts(b, method_ret_zero(c, s));
-      buf_puts(b, ";\n");
-      /* the longjmp-home delivery also restores sp_catch_top: a return out of a
-         catch block inside the home (or a callee) must not leak its catch slot. */
-      buf_printf(b, "    if (setjmp(_h.jb)) { sp_proc_ret_head = _h.prev; sp_catch_top = _h.catch_top; sp_brk_top = _h.brk_top;%s return ", hic);
+      buf_puts(b, "return ");
       if (method_ret_is_oint(s)) buf_printf(b, "%s(_h.val)", oint_unbox(s->ret));
       else emit_unbox_text_h(c, repr_method_ret_ty(s), repr_method_ret_is_handle(s), "_h.val", b);
       buf_puts(b, "; }\n");
     }
     else {
-      buf_printf(b, "    if (setjmp(_h.jb)) { sp_proc_ret_head = _h.prev; sp_catch_top = _h.catch_top; sp_brk_top = _h.brk_top;%s return; }\n", hic);
+      buf_puts(b, "return; }\n");
+    }
+    if (!is_void) {
+      buf_puts(b, "    "); emit_method_ret_ctype(c, s, b); buf_puts(b, " _prret = ");
+      buf_puts(b, method_ret_zero(c, s));
+      buf_puts(b, ";\n");
     }
     buf_puts(b, "    {\n");
     g_method_pr_label = "_pr_done"; g_method_pr_var = is_void ? NULL : "_prret";
@@ -9415,12 +9409,12 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
 
   if (is_void) {
     emit_stmts(c, s->body, b, 1);
-    if (pr_frame) { buf_puts(b, "    }\n  _pr_done: ;\n  sp_proc_ret_head = _h.prev;\n"); }
+    if (pr_frame) { buf_puts(b, "    }\n  _pr_done: ;\n"); }
   }
   else if (pr_frame) {
     emit_stmts_tail(c, s->body, b, 1);
     g_cg.fn.res = sv_cg.fn.res;
-    buf_puts(b, "    }\n  _pr_done: ;\n  sp_proc_ret_head = _h.prev;\n");
+    buf_puts(b, "    }\n  _pr_done: ;\n");
     buf_puts(b, "  return _prret;\n");
   }
   else {
@@ -10678,6 +10672,7 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      carry (ids come from sp_proc_home_seq, which starts at 0), so it takes
      that function's not-found tail: LocalJumpError, with the returned value
      staged as #exit_value, exactly as a proc outliving its home does. */
+  g_cg.fn.lambda_needs_home = NULL;
   g_proc_return_home = "-1"; g_proc_toplevel_return = 0;
   RenPark ren_sv = ren_park(0);   /* as a proc body: park the caller's renames */
   g_block_id = blk; g_block_nren = 0;
@@ -11988,6 +11983,23 @@ static int proc_takes_ie_boxed_self(Compiler *c, int create, int body, int class
 static int proc_source_location_asked(Compiler *c) {
   return an_calls_named_first(c, "source_location") >= 0;
 }
+/* A nested proc delivers a boxed return. Decode it through the same
+   return channel as the fall-through path of this lambda. */
+static void insert_lambda_home(Compiler *c, Buf *body, size_t at, TyKind ret) {
+  Buf landing = {0};
+  emit_proc_home_open(&landing);
+  int ptr = proc_slot_is_ptr(ret);
+  if (ptr || (proc_slot_is_direct(ret) && !ty_is_nil_or_void(ret))) {
+    buf_puts(&landing, ptr ? "return (sp_int)(uintptr_t)" : "return ");
+    emit_unbox_text(c, ret == TY_UNKNOWN ? TY_INT : ret, "_h.val", &landing);
+    buf_puts(&landing, ";");
+  }
+  else buf_puts(&landing, "_sp_proc_poly_ret = _h.val; return 0;");
+  buf_puts(&landing, " }\n");
+  buf_insert_at(body, at, landing.p);
+  free(landing.p);
+}
+
 static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ck = nt_kind(nt, create);
@@ -12239,7 +12251,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* Inside another proc that owns a home (a block lifted within a block
      lifted), the method's frame is reached through that proc's home. */
   int in_home_proc = g_method_pr_label == NULL && g_proc_return_home != NULL && !sp_streq(g_proc_return_home, "-1");
-  int ret_proc = (g_method_pr_label != NULL || in_home_proc) && proc_does_nonlocal_return(c, create);
+  int ret_proc = (g_method_pr_label || in_home_proc || g_cg.fn.lambda_needs_home) &&
+                 proc_does_nonlocal_return(c, create);
   /* A non-lambda EXPLICIT proc (`proc {}` / `Proc.new {}`) whose body
      top-level-breaks raises LocalJumpError "break from proc-closure" when
      called -- CRuby 4 delivers a break only for a block-converted proc, never
@@ -12561,6 +12574,10 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   g_method_pr_label = NULL; g_method_pr_var = NULL;
   g_exc_frame_depth = 0; g_method_pr_exc_depth = 0; g_rescue_save_depth = 0;
   g_fn_pr_label = NULL; g_fn_pr_var = NULL; g_fn_ret_type = ret; g_fn_ret_handle = 0; g_fn_ret_oint = 0;
+  /* Direct returns stay local. Only a child that actually captures this
+     lambda's id needs a landing site, one per invocation. */
+  int needs_home = 0;
+  g_cg.fn.lambda_needs_home = is_lambda ? &needs_home : NULL;
   char home_acc[UNIT_TAG_MAX + 48] = "";
   if (ret_proc) { snprintf(home_acc, sizeof home_acc, "((_proc_cap_%s *)_cap)->_home", pid); g_proc_return_home = home_acc; }
   else g_proc_return_home = NULL;
@@ -13164,6 +13181,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     buf_puts(pb, "  return 0;\n");
   }
   buf_puts(pb, "}\n");
+  if (needs_home) insert_lambda_home(c, pb, proc_frame_ins, ret);
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
   buf_puts(&g_procs, proc_body_buf.p ? proc_body_buf.p : "");
   free(proc_body_buf.p);
@@ -13236,7 +13254,11 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
           buf_printf(g_pre, "_capv_%s->__self_cls = %s;\n", pid, bs->yields && sv_self ? sv_self : "_sp_cls");
       }
       if (rself_boxed) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->__rself_dflt = %s;\n", pid, rself_src.p); }
-      if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id"); }
+      if (ret_proc) {
+        if (g_cg.fn.lambda_needs_home) *g_cg.fn.lambda_needs_home = 1;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "_capv_%s->_home = %s;\n", pid, in_home_proc ? g_proc_return_home : "_h.id");
+      }
       if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_brkhome = %s;\n", pid, brk_home_var); }
       if (re_lex) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "_capv_%s->_rehome = sp_re_home();\n", pid); }
     }

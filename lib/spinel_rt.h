@@ -13847,9 +13847,9 @@ static void sp_mark_brk_vals(void) {
     if (sp_trap_proc[si]) sp_gc_mark(sp_trap_proc[si]);
 }
 
-/* ---- non-lambda proc `return` (non-local return to the home method) -------
-   A non-lambda proc's `return` returns from the method that created the proc.
-   The home method declares a `sp_proc_home` node on its own C stack and links it
+/* ---- non-lambda proc `return` (non-local return to a method or lambda) -------
+   A non-lambda proc returns from its enclosing method or lambda.
+   Each such activation declares a `sp_proc_home` node on its own C stack and links it
    onto a per-fiber chain (sp_proc_ret_head), capturing the node's fresh,
    never-reused id into every returning proc it creates. The proc's `return`
    walks the chain for that id and longjmps to the node's setjmp target, so the
@@ -13881,6 +13881,27 @@ static sp_int sp_proc_home_next(void) {
 #else
   return sp_proc_home_seq++;
 #endif
+}
+/* The caller owns the stack node and the setjmp site. Snapshot the
+   stacks a return may cross before publishing this activation. */
+static inline void sp_proc_home_enter(sp_proc_home *h) {
+  h->val = sp_box_nil();
+  h->id = sp_proc_home_next();
+  h->exc_top = sp_exc_top;
+  h->catch_top = sp_catch_top;
+  h->brk_top = sp_brk_top;
+  h->recur_mark = sp_poly_recur_save();
+  h->re_top = sp_re_frame_top;
+  h->prev = sp_proc_ret_head;
+  sp_proc_ret_head = h;
+}
+static inline void sp_proc_home_leave(sp_proc_home *h) {
+  sp_proc_ret_head = h->prev;
+}
+static inline void sp_proc_home_land(sp_proc_home *h) {
+  sp_proc_ret_head = h;
+  sp_catch_top = h->catch_top;
+  sp_brk_top = h->brk_top;
 }
 static void sp_proc_return(sp_int id, sp_RbVal v) {
   for (sp_proc_home *h = sp_proc_ret_head; h; h = h->prev) {

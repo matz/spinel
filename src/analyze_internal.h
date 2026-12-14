@@ -404,6 +404,7 @@ int an_user_defines_method(Compiler *c, const char *name);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
+int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
 /* Can the value of `node` be a Hash literal (a local's, a parameter's, a
    program method's, followed as a block argument's Symbols are)? */
 int psb_may_be_hash(Compiler *c, int node);

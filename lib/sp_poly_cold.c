@@ -8223,16 +8223,14 @@ sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
         if (beg < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(k)));
       }
       if (end < 0) end += olen;
-      if (end < beg || (excl && end == beg)) continue;
-      uintptr_t ulen = (uintptr_t)end - (uintptr_t)beg + (excl ? 0u : 1u);
+      if (!excl && end < INTPTR_MAX) end++;
+      if (end <= beg) continue;
+      uintptr_t ulen = (uintptr_t)end - (uintptr_t)beg;
       uintptr_t max_len = (uintptr_t)(INTPTR_MAX / (sp_int)sizeof(sp_RbVal));
       if (ulen > max_len || (uintptr_t)out->len > max_len - ulen)
         sp_raise_cls("IndexError", sp_sprintf("index %lld too big", (long long)end));
-      sp_int len = (sp_int)ulen;
-      for (sp_int j = 0; j < len; j++) {
-        sp_int idx_j = (sp_int)((uintptr_t)beg + (uintptr_t)j);
-        sp_PolyArray_push(out, idx_j < olen ? all->data[idx_j] : sp_box_nil());
-      }
+      for (sp_int j = beg; j < end; j++)
+        sp_PolyArray_push(out, j < olen ? all->data[j] : sp_box_nil());
       continue;
     }
     sp_int ix = sp_poly_arg_int_chk(k), at = ix < 0 ? ix + olen : ix;

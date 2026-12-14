@@ -24528,7 +24528,8 @@ static void emit_str_frozen_check(Compiler *c, int recv, Buf *b) {
    that temp, or -1 with nothing emitted: the argument is rendered in the
    call. */
 static int str_mut_arg_first(Compiler *c, int arg, Buf *b) {
-  if (!order_runs_code(c, arg)) return -1;
+  TyKind type = yield_site_type(c, arg);
+  if (!order_runs_code(c, arg) && type != TY_POLY && !ty_is_object(type)) return -1;
   int t = ++g_tmp;
   buf_printf(b, "const char *_t%d = ", t);
   emit_str_expr(c, arg, b);

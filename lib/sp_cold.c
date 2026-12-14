@@ -7386,8 +7386,10 @@ sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x) {
   r.fend = e; r.fe = x ? 2 : 1;
   sp_float fl = floor(e);
   if (e != e) sp_raise_cls("ArgumentError", "bad value for range");   /* NaN compares with nothing */
-  if (fl >= 9.2e18) { r.last = INTPTR_MAX; return r; }  /* past sp_int: no end to walk to */
-  if (fl <= -9.2e18) { r.last = f - 1; return r; }
+  const sp_float lo_lim = (sp_float)INTPTR_MIN;          /* exact -2^(W-1) */
+  const sp_float hi_lim = -lo_lim;                       /* exact +2^(W-1) */
+  if (fl >= hi_lim) { r.last = INTPTR_MAX; return r; }   /* past sp_int: no end to walk to */
+  if (fl < lo_lim) { r.last = f; r.excl = 1; return r; }
   r.last = (sp_int)fl;
   if (x && fl == e) r.excl = 1;                         /* 1...3.0 stops before 3 */
   return r;
@@ -7411,7 +7413,11 @@ const char *sp_range_inspect(sp_Range r) {
   return sp_range_str(r);
 }
 const char *sp_range_str(sp_Range r) {
-  if (r.fe) return sp_sprintf("%lld%s%s", (long long)r.first, r.fe == 2 ? "..." : "..", sp_float_to_s(r.fend));
+  if (r.fe) {
+    const char *dots = r.fe == 2 ? "..." : "..";
+    return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
+                   : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
+  }
   const char *dots = r.excl ? "..." : "..";
   if (r.nobeg && r.noend) return dots;
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);

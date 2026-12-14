@@ -15652,6 +15652,22 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
         buf_printf(b, "; sp_FloatRange _t%d = ", tr2); emit_expr(c, argv[0], b);
         buf_printf(b, "; sp_frange_eq(_t%d, _t%d); })", tr, tr2); return 1;
       }
+      if (a0 == TY_RANGE) {
+        int tr2 = ++g_tmp;
+        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_Range _t%d = ", tr2); emit_expr(c, argv[0], b);
+        buf_printf(b, "; sp_range_frange_eql(_t%d, _t%d); })", tr2, tr); return 1;
+      }
+      if (repr_of(c, argv[0]).kind == RK_BOXED) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+        buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
+                      "(_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE ? sp_frange_eq(_t%d, *(sp_FloatRange *)_t%d.v.p) : "
+                      "_t%d.cls_id == SP_BUILTIN_RANGE && sp_range_frange_eql(*(sp_Range *)_t%d.v.p, _t%d)); })",
+                   tv, tv, tv, tr, tv, tv, tv, tr);
+        return 1;
+      }
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ((void)(");
       emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), (sp_bool)0))"); return 1;
     }
@@ -15842,26 +15858,6 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
             buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from Float\"); %s; })", dflt9);
             return 1;
           }
-          /* an int begin with a finite Float end sizes by the floored span */
-          if (lo9 >= 0 && hi9 >= 0 &&
-              repr_as_ty(c, hi9) == TY_FLOAT &&
-              !lazy_endpoint_is_infinite(c, hi9) &&
-              arm->op == RNG_SIZE && argc == 0) {
-            int excl9 = nt_range_excl(nt, rn9);
-            int tb9 = ++g_tmp, te9 = ++g_tmp;
-            /* promote types a Range size poly (it can pass the word) */
-            int bx9 = repr_of(c, id).kind == RK_BOXED;
-            if (bx9) buf_puts(b, "sp_box_int(");
-            buf_printf(b, "({ sp_int _t%d = ", tb9);
-            emit_int_expr(c, lo9, b);
-            buf_printf(b, "; double _t%d = ", te9);
-            emit_expr(c, hi9, b);
-            buf_printf(b, "; double _d = _t%d - (double)_t%d;"
-                          " _d < 0 ? 0 : (%d && _t%d == floor(_t%d)) ? (sp_int)_d : (sp_int)floor(_d) + 1; })",
-                       te9, tb9, excl9, te9, te9);
-            if (bx9) buf_puts(b, ")");
-            return 1;
-          }
           /* String-endpoint range accessors: the int-backed sp_Range stores the
              endpoint string POINTERS in its first/last fields, so begin/end/first/
              last/min/max must read them back as strings, not raw ints (#2467). */
@@ -16045,29 +16041,28 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "({ sp_Range _t%d = ", trr); emit_expr(c, recv, b);
         buf_printf(b, "; sp_int _t%d = ", tnn); emit_int_expr(c, argv[0], b);
         buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tnn);
-        int rq = range_lit_node(c, recv);
-        if (!want_min && rq >= 0 && repr_as_ty(c, nt_ref(nt, rq, "right")) == TY_FLOAT)
-          buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", trr);
+        if (!want_min)
+          buf_printf(b, " if (_t%d.fe && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", trr, trr);
         if (want_min)
           buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"RangeError\","
                         " \"cannot get the minimum of beginless range\");", trr);
         else
           buf_printf(b, " if (_t%d.noend) sp_raise_cls(\"RangeError\","
                         " \"cannot get the maximum of endless range\");", trr);
-        buf_printf(b, " sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0);", thi, trr, trr);
+        buf_printf(b, " sp_int _t%d = sp_range_walk_lim(_t%d, 1);", thi, trr);
         buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", too, too);
         if (want_min)
-          buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
+          buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
                         " sp_int _v = _t%d.first + _t%d;"
                         " if (!_t%d.noend && _v > _t%d) break;"
                         " sp_IntArray_push(_t%d, _v); }",
-                     tii, tii, tnn, tii, trr, tii, trr, thi, too);
+                     trr, tii, tii, tnn, tii, trr, tii, trr, thi, too);
         else
-          buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
+          buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
                         " sp_int _v = _t%d - _t%d;"
                         " if (!_t%d.nobeg && _v < _t%d.first) break;"
                         " sp_IntArray_push(_t%d, _v); }",
-                     tii, tii, tnn, tii, thi, tii, trr, trr, too);
+                     trr, tii, tii, tnn, tii, thi, tii, trr, trr, too);
         buf_printf(b, " _t%d; })", too);
         return 1;
       }
@@ -16291,17 +16286,21 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
         case RNG_EQL:
           /* the unboxed sp_Range has no object identity: equal? compares
              components, like the Complex/Rational value arms */
-          if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE && repr_as_ty(c, argv[0]) != TY_POLY &&
+          if (argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT_RANGE) {
+            buf_printf(b, "sp_range_frange_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
+          } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE && repr_as_ty(c, argv[0]) != TY_POLY &&
               !repr_of(c, argv[0]).untyped) {
             /* a value of another class is never eql? to a Range */
             buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
           } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE) {
-            /* a boxed value (a splat's element, `r.eql?(*a)`) is eql? only
-               as an Integer Range */
+            /* a boxed value (a splat's element, `r.eql?(*a)`) may hold an
+               Integer Range or a beginless FloatRange */
             int tv = ++g_tmp;
             buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-            buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && _t%d.cls_id == SP_BUILTIN_RANGE && "
-                          "sp_range_eql(_t%d, *(sp_Range *)_t%d.v.p); })", tv, tv, tv, t, tv);
+            buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
+                          "(_t%d.cls_id == SP_BUILTIN_RANGE ? sp_range_eql(_t%d, *(sp_Range *)_t%d.v.p) : "
+                          "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && sp_range_frange_eql(_t%d, *(sp_FloatRange *)_t%d.v.p)); })",
+                       tv, tv, tv, t, tv, tv, t, tv);
           } else {
             buf_printf(b, "sp_range_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
           }

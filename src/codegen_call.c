@@ -20254,21 +20254,13 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
                       sp_streq(rn2, "take") || sp_streq(rn2, "drop") ||
                       sp_streq(rn2, "step") || sp_streq(rn2, "each_slice") ||
                       sp_streq(rn2, "each_cons");
-      /* eql? is type-strict: an integer range never equals a float one, whether
-         the operand is written in place or reached through a variable (#3917). */
+      /* eql? is type-strict: an integer range never equals a string range; a
+         beginless Float-end sp_Range can still be eql? to a beginless FloatRange
+         (handled in RNG_EQL via sp_range_frange_eql). */
       int float_range_arg = 0;
       if (sp_streq(rn2, "eql?")) {
-        if (repr_as_ty(c, rv2[0]) == TY_FLOAT_RANGE || repr_as_ty(c, rv2[0]) == TY_STR_RANGE)
+        if (repr_as_ty(c, rv2[0]) == TY_STR_RANGE)
           float_range_arg = 1;
-        /* an Integer Range written with a Float end is still a Range here
-           (sp_range_new_fend), and sp_range_eql compares that end's kind at
-           run time: (0..1.0).eql?(0..1.0) is true */
-        if (nt_kind(nt, rv2[0]) == NK_RangeNode && repr_as_ty(c, rv2[0]) != TY_RANGE) {
-          for (int e = 0; e < 2; e++) {
-            int b2 = nt_ref(nt, rv2[0], e ? "right" : "left");
-            if (b2 >= 0 && nt_kind(nt, b2) == NK_FloatNode) float_range_arg = 1;
-          }
-        }
       }
       /* cover?(Range) is containment, not membership -- the one predicate that
          takes a Range operand (=== and include? answer false for one, which the

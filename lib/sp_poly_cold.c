@@ -4597,7 +4597,14 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
         /* value-based: two Ranges with the same bounds are one Hash key, and a
            fresh box per lookup hashed by pointer and never found it (#3669) */
         sp_Range *rg = (sp_Range *)v.v.p;
-        /* an end written as a Float hashes by that end (eql? tells them apart) */
+        /* an end written as a Float hashes by that end (eql? tells them apart);
+           a beginless Float-end Range matches SP_BUILTIN_FLOAT_RANGE's hash */
+        if (rg && rg->fe && rg->nobeg) {
+          uint64_t bf, bl;
+          double f = -HUGE_VAL, l = rg->fend == 0.0 ? 0.0 : rg->fend;
+          memcpy(&bf, &f, sizeof bf); memcpy(&bl, &l, sizeof bl);
+          return (sp_int)(((bf * 31u) ^ bl) * 2u + (uint64_t)(rg->fe == 2 ? 1 : 0));
+        }
         if (rg && rg->fe) {
           union { sp_float f; uint64_t u; } fu; fu.f = rg->fend;
           if (rg->fend == 0.0) fu.f = 0.0;   /* (0..0.0) is eql? to (0..-0.0) */
@@ -5558,10 +5565,13 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) {
     return FALSE;
   }
   /* an Integer Range and a Float Range: an Integer begin is never eql? to a
-     Float one, though the two may be == */
-  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ &&
-      ((a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_FLOAT_RANGE) ||
-       (a.cls_id == SP_BUILTIN_FLOAT_RANGE && b.cls_id == SP_BUILTIN_RANGE))) return FALSE;
+     Float one, except when both are beginless with the same Float end */
+  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && a.v.p && b.v.p) {
+    if (a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_FLOAT_RANGE)
+      return sp_range_frange_eql(*(sp_Range *)a.v.p, *(sp_FloatRange *)b.v.p);
+    if (a.cls_id == SP_BUILTIN_FLOAT_RANGE && b.cls_id == SP_BUILTIN_RANGE)
+      return sp_range_frange_eql(*(sp_Range *)b.v.p, *(sp_FloatRange *)a.v.p);
+  }
   /* Range#eql? compares endpoints with eql?, so an Integer bound is not eql?
      to the same Float bound. A mixed literal like (0..1.0) is carried on the
      integer representation with its Float end marked (fe), which
@@ -7628,7 +7638,14 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
     sp_poly_recur_pop(mark);
     return r;
   }
-  if (a.cls_id != b.cls_id || !a.v.p || !b.v.p) return FALSE;
+  if (!a.v.p || !b.v.p) return FALSE;
+  if (a.cls_id != b.cls_id) {
+    if (a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_FLOAT_RANGE)
+      return sp_range_frange_eql(*(sp_Range *)a.v.p, *(sp_FloatRange *)b.v.p);
+    if (a.cls_id == SP_BUILTIN_FLOAT_RANGE && b.cls_id == SP_BUILTIN_RANGE)
+      return sp_range_frange_eql(*(sp_Range *)b.v.p, *(sp_FloatRange *)a.v.p);
+    return FALSE;
+  }
   switch (a.cls_id) {
     case SP_BUILTIN_COMPLEX: {   /* each part's class too: Complex(1, 0) is not eql? to Complex(1.0, 0) */
       return sp_complex_eql((sp_Complex *)a.v.p, (sp_Complex *)b.v.p);
@@ -8151,12 +8168,15 @@ sp_RbVal sp_poly_arr_values_at(sp_RbVal v, sp_PolyArray *idx) {
        end past the array reads nil, an endless one stops at the last, and a
        start before the front is CRuby's RangeError. It read as the index 0. */
     if (idx->data[i].tag == SP_TAG_OBJ && idx->data[i].cls_id == SP_BUILTIN_RANGE) {
-      sp_Range r = *(sp_Range *)idx->data[i].v.p;
+      sp_Range r = sp_range_ix(*(sp_Range *)idx->data[i].v.p);
       sp_int f = r.nobeg ? 0 : r.first;
       if (f < 0) f += alen;
       if (f < 0) sp_raise_cls("RangeError", sp_sprintf("%s out of range", sp_poly_inspect(idx->data[i])));
-      sp_int l = r.noend ? alen - 1 : ((r.last < 0 ? r.last + alen : r.last) - (r.excl ? 1 : 0));
-      for (sp_int k = f; k <= l; k++) sp_PolyArray_push(out, k < alen ? sp_poly_arr_get(v, k) : sp_box_nil());
+      sp_int e = r.noend ? alen - 1 : (r.last < 0 ? r.last + alen : r.last);
+      if (r.noend || !(r.excl && e == INTPTR_MIN)) {
+        sp_int l = r.noend ? e : e - (r.excl ? 1 : 0);
+        for (sp_int k = f; k <= l; k++) sp_PolyArray_push(out, k < alen ? sp_poly_arr_get(v, k) : sp_box_nil());
+      }
       continue;
     }
     /* a Symbol or true is no offset: it read an element, as a Float Range
@@ -8186,7 +8206,7 @@ sp_PolyArray *sp_struct_values_at(sp_PolyArray *all, sp_PolyArray *keys) {
     if (is_rng) {
       sp_int beg, end; int excl, nobeg, noend;
       if (k.cls_id == SP_BUILTIN_RANGE) {
-        sp_Range r = *(sp_Range *)k.v.p;
+        sp_Range r = sp_range_ix(*(sp_Range *)k.v.p);
         beg = r.first; end = r.last; excl = r.excl != 0; nobeg = r.nobeg; noend = r.noend;
       }
       else {
@@ -11926,7 +11946,7 @@ sp_int sp_int_clamp_range_ck(sp_int v, sp_Range r) {
     if (r.fe == 2) sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
     if ((sp_float)v > r.fend) sp_range_fend_unsupported("Integer#clamp");
   }
-  if (r.excl && r.noend == 0)
+  if (!r.fe && r.excl && r.noend == 0)
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
   /* Reaching here with excl means r.last is the INTPTR_MAX endless sentinel
      (a real exclusive end raised above); pass it through unchanged -- it means
@@ -16995,6 +17015,7 @@ int sp_poly_user_include(sp_RbVal recv, sp_RbVal x) {
    a beginless one has members without end below it. */
 sp_IntArray *sp_range_last_n(sp_Range r, sp_int n) {
   if (r.noend) sp_raise_cls("RangeError", "cannot get the last element of endless range");
+  if (r.nobeg && r.fe) sp_raise_cls("TypeError", "can't iterate from NilClass");
   sp_int e = r.last;
   if (r.excl) {
     if (e == INTPTR_MIN || (!r.nobeg && e <= r.first)) return sp_IntArray_new();

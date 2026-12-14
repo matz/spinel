@@ -6830,25 +6830,25 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     emit_range_build(b, fn, "sp_oint", "sp_oint", &lpre, &lo, &rpre, &hi, excl, in_order);
     return 1;
   }
-  fn = fend ? "sp_range_new_fend" : pend ? (range_rat_walk(c, id) ? "sp_range_new_pend_walk" : "sp_range_new_pend") : "sp_range_new";
+  int fend_o = fend && (left_unbounded || left_nil || lr.kind == RK_BOXED || (left >= 0 && lr.as_ty == TY_INT && repr_has_opt(c, left)));
+  fn = fend ? (fend_o ? "sp_range_new_fend_o" : "sp_range_new_fend")
+            : pend ? (range_rat_walk(c, id) ? "sp_range_new_pend_walk" : "sp_range_new_pend")
+            : "sp_range_new";
   /* a nil that arrives at run time -- boxed, or an Integer slot's nil --
      is the absent bound too; read as a number, `lo..x` with x nil was the
      empty `lo..0` */
-  /* A boxed begin before a Float end keeps the integer representation,
-     which holds the end truncated: a beginless (x nil) such range would
-     answer for `..2` where CRuby has `..2.5`. Say so at run time. */
   { Buf *sv = cg_pre_capture(&lpre);
-    if (!left_unbounded && !right_unbounded && lr.kind == RK_BOXED && fend) {
-      buf_puts(&lo, "sp_range_lo_float_end("); emit_expr(c, left, &lo); buf_puts(&lo, ")");
-    }
     /* a boxed begin holding a Float cannot be an Integer range's: it says so
        (sp_range_lo_bound), where the conversion truncated it */
-    else if (!left_unbounded && lr.kind == RK_BOXED) {
+    if (!left_unbounded && lr.kind == RK_BOXED) {
       buf_puts(&lo, "sp_range_lo_bound("); emit_expr(c, left, &lo); buf_puts(&lo, ")");
     }
     /* (a Float or boxed end: the begin as an sp_oint, nil for an open one) */
-    else if (left_unbounded) buf_puts(&lo, pend ? "sp_oint_nil()" : "SP_RANGE_NO_BEGIN");
-    else if (pend) emit_oint_expr(c, left, TY_INT, &lo);
+    else if (left_unbounded) buf_puts(&lo, (pend || fend_o) ? "sp_oint_nil()" : "SP_RANGE_NO_BEGIN");
+    else if (fend_o && left_nil) {
+      buf_puts(&lo, "({ (void)("); emit_expr(c, left, &lo); buf_puts(&lo, "); sp_oint_nil(); })");
+    }
+    else if (pend || fend_o) emit_oint_expr(c, left, TY_INT, &lo);
     else emit_int_expr(c, left, &lo);
     cg_pre_restore(sv); }
   { Buf *sv = cg_pre_capture(&rpre);
@@ -6857,7 +6857,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     else if (range_rat_walk_end(c, id, right, &hi, 0)) ;
     else emit_int_expr(c, right, &hi);
     cg_pre_restore(sv); }
-  emit_range_build(b, fn, pend ? "sp_oint" : "sp_int",
+  emit_range_build(b, fn, (pend || fend_o) ? "sp_oint" : "sp_int",
                    fend ? "sp_float" : pend ? "sp_RbVal" : "sp_int",
                    &lpre, &lo, &rpre, &hi, excl, in_order);
   return 1;

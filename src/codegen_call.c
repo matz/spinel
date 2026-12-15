@@ -25758,10 +25758,7 @@ static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
        from an ivar it reads through boxed self. */
     int bsh = operand_binds_boxed_to_s(c, id, operand[i]) ||
               operand_binds_exc_msg(c, id, operand[i]) ||
-              /* (...and an Object method's `@x` through its boxed self that
-                 the mutator changes: its box's handle, strbuf_poly_ivar_get) */
-              (operand[i] == recv && !arg_ran_first(operand[i], 0) &&
-               strbuf_poly_ivar_get(c, operand[i]) && strbuf_poly_ivar_mutated(c, operand[i])) ||
+              (operand[i] == recv && !arg_ran_first(recv, 0) && repr_boxed_ivar_mutation(c, recv)) ||
               (repr_of(c, operand[i]).as_ty == TY_STRING &&
                !arg_ran_first(operand[i], 0) && repr_native_call_handle(c, operand[i]));
     /* (a splat's temp holds the Array it gathers, emit_splat_operand_array's

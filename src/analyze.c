@@ -50626,7 +50626,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
       ivar_backstop_changed) {
     for (int iter = 0; iter < 16; iter++) {
       int ch = 0;
-      ch |= infer_param_types(c);
+      ch |= infer_param_types_settle(c);
       ch |= infer_return_types(c);
       /* Re-run write-type inference so locals whose types derive from
          function return types (e.g. `x = f([])` after `f`'s param was
@@ -50712,7 +50712,7 @@ static void an_phase_post_fixpoint(Compiler *c) {
     if (hb_changed) {
       for (int iter = 0; iter < 16; iter++) {
         int ch = 0;
-        ch |= infer_param_types(c);
+        ch |= infer_param_types_settle(c);
         ch |= infer_return_types(c);
         ch |= infer_write_types(c);
         if (!ch) break;
@@ -51348,7 +51348,7 @@ static void an_phase_method_backstops(Compiler *c) {
   AnRoundCap brc = { 128, 0, 0, NULL, 0 };
   for (int it = 0; it < brc.cap; it++) {
     reassert_rbs_param_seeds(c);
-    int ch = infer_param_types(c);
+    int ch = infer_param_types_settle(c);
     /* A binding here is a type change after the fixpoint too: a parameter
        just typed feeds the callee's locals and its return, and those feed
        the arguments of the calls that follow, so the round is not settled
@@ -51397,6 +51397,10 @@ static void an_phase_method_backstops(Compiler *c) {
   {
     const NodeTable *nt = c->nt;
     int widened = 0;
+    unsigned char *init_called = NULL;
+    int *dyn_rv = NULL, ndyn = 0, cdyn = 0;
+    unsigned long dyn_edits = 0;
+    int init_ready = 0, any_dyn_new = 0;
     for (int s = 0; s < c->nscopes; s++) {
       Scope *sc = &c->scopes[s];
       if (!sc->reachable || sc->nparams == 0 || !sc->name) continue;
@@ -51426,23 +51430,44 @@ static void an_phase_method_backstops(Compiler *c) {
       /* an initialize is called by name nowhere: `Klass.new(...)` reaches
          it, and missing that left its parameter to be widened after the
          re-bind below, so a boxed value it forwarded reached a parameter
-         typed from the other callers alone and was read as their kind */
+         typed from the other callers alone and was read as their kind.
+         Invert the static `new` scan once across all unknown-param
+         initializers, and re-check only any remaining non-const receivers if
+         an earlier `slot_rule` moved `comp_ty_edits`. */
       if (!called && sc->class_id >= 0 && !sc->is_cmethod && sp_streq(sc->name, "initialize")) {
-        for (int id = an_calls_named_first(c, "new"); id >= 0 && !called; id = an_calls_named_next(id)) {
-          if (nt_kind(nt, id) != NK_CallNode) continue;
-          int rv = nt_ref(nt, id, "receiver");
-          Scope *cs = comp_scope_of(c, id);
-          int cid = -1;
-          if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
-          else if (nt_is_const_ref_kind(nt_kind(nt, rv)))
-            cid = const_node_class_index(c, rv);
-          else {
-            TyKind rt = infer_type(c, rv);
-            if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) called = 1;
-            continue;
+        if (!init_ready) {
+          init_ready = 1;
+          init_called = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+          dyn_edits = comp_ty_edits;
+          for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+            if (nt_kind(nt, id) != NK_CallNode) continue;
+            int rv = nt_ref(nt, id, "receiver");
+            Scope *cs = comp_scope_of(c, id);
+            int cid = -1;
+            if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) cid = cs && cs->is_cmethod ? cs->class_id : -1;
+            else if (nt_is_const_ref_kind(nt_kind(nt, rv)))
+              cid = const_node_class_index(c, rv);
+            else {
+              TyKind rt = infer_type(c, rv);
+              if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { any_dyn_new = 1; break; }
+              SP_VEC_ENSURE(dyn_rv, cdyn, ndyn + 1, 8);
+              dyn_rv[ndyn++] = rv;
+              continue;
+            }
+            if (cid >= 0) {
+              int t = cplan_hook_target(c, id, cid, "initialize", NULL);
+              if (t >= 0 && t < c->nscopes) init_called[t] = 1;
+            }
           }
-          if (cid >= 0 && cplan_hook_target(c, id, cid, "initialize", NULL) == s) called = 1;
         }
+        else if (!any_dyn_new && !init_called[s] && ndyn > 0 && comp_ty_edits != dyn_edits) {
+          dyn_edits = comp_ty_edits;
+          for (int di = 0; di < ndyn; di++) {
+            TyKind rt = infer_type(c, dyn_rv[di]);
+            if (rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_CLASS) { any_dyn_new = 1; break; }
+          }
+        }
+        if (any_dyn_new || init_called[s]) called = 1;
       }
       /* an --ext-entry method is called from C: its untyped parameters bind
          onward as a called method's do. Left to the widening below, a
@@ -51456,6 +51481,8 @@ static void an_phase_method_backstops(Compiler *c) {
         if (p && p->type == TY_UNKNOWN) { slot_rule(c, p, TY_POLY, -1, "never bound: no call site gives it a type"); widened = 1; }
       }
     }
+    free(init_called);
+    free(dyn_rv);
     /* A widened value travels a call a round, as a type does in the main
        fixpoint: through a callee's return into its caller's local, and on
        into the next parameter. A chain of calls through other classes
@@ -51465,7 +51492,7 @@ static void an_phase_method_backstops(Compiler *c) {
     if (widened) {
       AnRoundCap rc = { 128, 0, 0, NULL, 0 };
       for (int iter = 0; iter < rc.cap; iter++) {
-        int ch = infer_param_types(c);
+        int ch = infer_param_types_settle(c);
         ch |= infer_write_types(c);
         /* and into the ivars it is stored in. The main fixpoint can have
            typed such an ivar from another source: a recursive call handing
@@ -54662,7 +54689,7 @@ static void an_phase_enum_late(Compiler *c) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   for (int iter = 0;; iter++) {
     int ch = 0;
-    if (infer_param_types(c)) { ch = 1; infer_memo_boundary(); }
+    if (infer_param_types_settle(c)) { ch = 1; infer_memo_boundary(); }
     if (infer_default_param_types(c)) { ch = 1; infer_memo_boundary(); }
     if (infer_write_types(c)) ch = 1;
     infer_memo_boundary();

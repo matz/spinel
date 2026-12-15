@@ -28118,7 +28118,7 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
     if (cs_type_params_site(a->c, leaf->node, a->argv, a->argc)) a->changed = 1;
   }
   /* a write that copies another name's proc: the literal is that name's */
-  else if (leaf->node != a->recv && infer_type(a->c, leaf->node) == TY_PROC &&
+  else if (leaf->node != a->recv && (infer_type(a->c, leaf->node) == TY_PROC || infer_type(a->c, leaf->node) == TY_POLY) &&
            cs_type_proc_name(a->c, leaf->node, a->argv, a->argc, a->depth + 1))
     a->changed = 1;
   return 0;
@@ -28149,6 +28149,55 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
      global still did. A constant and a global are program-wide, so their
      writes are matched by name alone; a local and an ivar are matched within
      their scope and class. */
+  /* A proc read through an attribute (`cfg.handler.call(a)`, `h = cfg.handler; h.call(a)`): the
+     proc literals its instance variable was assigned, and those a call of its writer passes */
+  if (rk == NK_CallNode) {
+    int rcv = nt_ref(nt, recv, "receiver"), nargs = 0;
+    const char *an = nt_str(nt, recv, "name");
+    TyKind art = rcv >= 0 ? infer_type(c, rcv) : TY_UNKNOWN;
+    nt_call_args(nt, recv, &nargs);
+    MethodLookup ml = { .def_class = -1 };
+    if (!an || depth > 4 || nargs != 0) return 0;
+    if (rcv < 0 || ty_is_object(art)) {
+      Scope *cs = comp_scope_of(c, recv);
+      int cls = rcv >= 0 ? ty_object_class(art) : cs ? cs->class_id : -1;
+      if (!(rcv >= 0 && call_attr_target(c, recv, cls, an, CT_ATTR, &ml) && ml.def_class >= 0)) {
+        /* a def's value: the proc literals its body ends in */
+        int mi = call_target(c, recv, cls, an, cls < 0 ? CT_TOP : 0, NULL);
+        if (mi < 0 || c->scopes[mi].def_node < 0 || c->scopes[mi].body < 0) return 0;
+        CsProcArms a = { c, recv, argv, argc, depth, 0 };
+        for_each_value_position(nt, c->scopes[mi].body, VPS_ALL, cs_proc_arm, &a);
+        return a.changed;
+      }
+    }
+    else return 0;
+    char ivn[300];
+    snprintf(ivn, sizeof ivn, "@%s", an);
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+      Scope *ws = comp_scope_of(c, w);
+      const char *wn = nt_str(nt, w, "name");
+      int val = nt_ref(nt, w, "value");
+      if (!ws || ws->class_id != ml.def_class || !wn || !sp_streq(wn, ivn) || val < 0) continue;
+      CsProcArms a = { c, recv, argv, argc, depth, 0 };
+      for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
+      changed |= a.changed;
+    }
+    char wnm[300];
+    snprintf(wnm, sizeof wnm, "%s=", an);
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      const char *cn = nt_str(nt, w, "name");
+      int wr = nt_ref(nt, w, "receiver"), wargs = 0;
+      const int *wv = nt_call_args(nt, w, &wargs);
+      TyKind wt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
+      MethodLookup wm = { .def_class = -1 };
+      if (!cn || !sp_streq(cn, wnm) || wargs != 1 || !ty_is_object(wt) ||
+          !call_attr_target(c, w, ty_object_class(wt), an, CT_ATTR | CT_WRITER, &wm) || wm.def_class != ml.def_class) continue;
+      CsProcArms a = { c, recv, argv, argc, depth, 0 };
+      for_each_value_position(nt, wv[0], VPS_ALL, cs_proc_arm, &a);
+      changed |= a.changed;
+    }
+    return changed;
+  }
   const char *varname = nt_str(nt, recv, "name");
   if (!varname || depth > 4) return 0;
   /* the name's kind, and the writes of that name, through the kind index
@@ -28597,7 +28646,8 @@ int infer_block_params(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || infer_type(c, recv) != TY_PROC) continue;
+    /* (a boxed receiver may be a proc too: `#: untyped` on the attribute that holds it) */
+    if (recv < 0 || (infer_type(c, recv) != TY_PROC && infer_type(c, recv) != TY_POLY)) continue;
     int call_args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = NULL;
     if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);

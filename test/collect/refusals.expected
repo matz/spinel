@@ -2050,6 +2050,26 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enumerable_reopen_alias_of_builtin_name.rb [promote] rc=1
 spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enumerable_reopen_struct_block_include.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_block_include.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_block_include.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_block_include.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_name_on_struct.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_name_on_struct.rb:6: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_name_on_struct.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_name_on_struct.rb:6: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_one_skipped.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:6: unsupported call: node N (CallNode `first`) recv=-/ty-1 argc=1 arg0ty3
+spinel: 2 refusals, nothing written
+== test/reject/enumerable_reopen_struct_one_skipped.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:6: unsupported call: node N (CallNode `first`) recv=-/ty-1 argc=1 arg0ty3
+spinel: 2 refusals, nothing written
 == test/reject/enumerator_own_with_object.rb [default] rc=1
 spinel: test/reject/enumerator_own_with_object.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
 == test/reject/enumerator_own_with_object.rb [promote] rc=1

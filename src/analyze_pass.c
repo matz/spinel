@@ -6970,6 +6970,13 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         }
       }
       if (vt == TY_VOID) vt = TY_NIL;
+      /* (a block value no type is found for on a boxed receiver, an
+         operator on its boxed element `o.map! { |v| v * 2.5 }`, is a kind
+         the run time decides: it widens the Arrays the receiver can be, as
+         a boxed one does, where it widened none and the typed Array raised
+         at the store) */
+      if (vt == TY_UNKNOWN && fbn > 0 && !g_infer_optimistic && recv >= 0 && infer_type(c, recv) == TY_POLY)
+        vt = TY_POLY;
       is_idx_write = 1; is_splice = 1; is_fill = 1;
       kt = TY_INT;
     }
@@ -7337,6 +7344,14 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
               (kt == TY_INT || kt == TY_POLY)) {
             changed |= fold_store_kind(&lv->boxed_push_elem,
                                        bx.how == BOXED_STORE_KIND ? vk_scalar_type(bx.fit) : TY_POLY);
+            continue;
+          }
+          /* (a fill or map! of a value the run time decides fills each
+             slot of the caller's Array with it: an element of any kind,
+             as a boxed value stored by index is) */
+          if (is_fill && vt == TY_POLY && !is_merge) {
+            changed |= fold_store_kind(&lv->boxed_push_elem, TY_POLY);
+            changed |= fold_store_kind(&lv->boxed_known_elem, TY_POLY);
             continue;
           }
           if (vt == TY_UNKNOWN || (is_splice && !is_fill && !splice_arr)) continue;

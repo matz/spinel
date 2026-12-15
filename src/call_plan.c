@@ -214,9 +214,11 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls) {
   return &m->rtr[cls + 1];
 }
 static void mv_caches_free(Compiler *c);
+static void cplan_entries_drop_c(Compiler *c);
 void cplan_memo_free(Compiler *c) {
   struct CplanMemo *m = c->cplan_memo;
   mv_caches_free(c);
+  cplan_entries_drop_c(c);
   if (!m) return;
   for (int i = 0; i < m->rtr_n; i++) cplan_rtr_free(&m->rtr[i]);
   free(m->rtr);
@@ -15352,8 +15354,12 @@ static int ct_behind_builtin_init(Compiler *c, int k, int mi) {
    runs (cplan_hook_target), the table's for id -1. */
 static int ct_class_initializers(Compiler *c, int id, int ci, int own, int *out) {
   int n = 0;
-  for (int k = ci; ci >= 0 && k < c->nclasses; k++) {
-    if (k != ci && (!own || !is_descendant(c, k, ci))) continue;
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  int nd = 0;
+  const int *ds = own ? comp_descendants(c, ci, &nd) : NULL;
+  for (int di = -1; di < nd; di++) {
+    int k = di < 0 ? ci : ds[di];
+    if (di >= 0 && c->classes[k].unreferenced) continue;
     int mi = cplan_hook_target(c, id, k, "initialize", NULL), dup = 0;
     if (mi >= 0 && ct_behind_builtin_init(c, k, mi)) continue;
     for (int j = 0; j < n; j++) dup |= out[j] == mi;
@@ -15967,12 +15973,15 @@ static int ct_mixed_new_entries(Compiler *c, int id, int *out) {
   int n = cplan_targets(c, id, out, CPT_MAX), own, ci = cplan_new_class(c, id, &own);
   if (n < 0) return n;
   int r = nt_ref(c->nt, id, "receiver"), cls[CPT_MAX], ncls = 0;
-  if (ci >= 0) {
-    for (int k = ci; k < c->nclasses; k++)
-      if (k == ci || (own && is_descendant(c, k, ci))) {
-        if (ncls == CPT_MAX) return CPT_UNKNOWN;
-        cls[ncls++] = k;
-      }
+  if (ci >= 0 && ci < c->nclasses) {
+    int nd = 0;
+    const int *ds = own ? comp_descendants(c, ci, &nd) : NULL;
+    for (int di = -1; di < nd; di++) {
+      int k = di < 0 ? ci : ds[di];
+      if (di >= 0 && c->classes[k].unreferenced) continue;
+      if (ncls == CPT_MAX) return CPT_UNKNOWN;
+      cls[ncls++] = k;
+    }
   } else if (r >= 0) {
     const ClsSet *cs = cls_fact_node(c, r);
     if (!cs || cs->all || (cs->bv && cs->bc)) return CPT_UNKNOWN;   /* (a builtin part that is no Class object makes nothing, #11154) */
@@ -16013,8 +16022,98 @@ int cplan_entries_typed(Compiler *c, int id) {
   return nt_is_super_kind(k) || (k == NK_CallNode && is_new_name(nt_str(c->nt, id, "name")));
 }
 
+/* Generation-stamped memo for cplan_entries on typed (`new` / `super`) calls.
+   Every `initialize` scope's clp_entry scans all `new` calls in the program,
+   so caching per call node avoids recomputing ct_new_entries across every
+   initialize scope while types and tables are unchanged. */
+static struct {
+  Compiler *c;
+  const NodeTable *nt;
+  const int *cls_fact;
+  ElabStamp elab_st;
+  unsigned nt_ver, table_gen, shape_gen, vis_gen, inst_gen, scope_gen, mixin_gen, ct_drops;
+  unsigned long nt_edits, ty_edits;
+  int nt_count, nclasses, nscopes, nconsts, ver_built, nvcall_twins, cls_fact_n, cls_fact_ncls;
+  int elab_ckey, nver_entries;
+  unsigned gen;
+  unsigned *stamp;
+  int *n, *off, cap;
+  int *pool, npool, poolcap;
+} g_ce;
+
+static void cplan_entries_drop_c(Compiler *c) {
+  if (g_ce.c == c) { g_ce.c = NULL; g_ce.npool = 0; }
+}
+static int g_ce_holds(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  return g_ce.c == c && g_ce.nt == nt && g_ce.nt_ver == nt->version && g_ce.nt_edits == nt->edits &&
+         g_ce.nt_count == nt->count && g_ce.nclasses == c->nclasses && g_ce.nscopes == c->nscopes &&
+         g_ce.nconsts == c->nconsts && g_ce.ver_built == c->ver_built && g_ce.nvcall_twins == c->nvcall_twins &&
+         g_ce.cls_fact == c->cls_fact && g_ce.cls_fact_n == c->cls_fact_n && g_ce.cls_fact_ncls == c->cls_fact_ncls &&
+         g_ce.elab_ckey == elab_const_keys_gen(c) && g_ce.nver_entries == c->nver_entries &&
+         elab_stamp_same(g_ce.elab_st, elab_stamp(c)) &&
+         g_ce.ty_edits == comp_ty_edits && g_ce.table_gen == comp_table_gen && g_ce.shape_gen == comp_class_shape_gen() &&
+         g_ce.vis_gen == comp_vis_gen && g_ce.inst_gen == comp_instantiated_gen &&
+         g_ce.scope_gen == comp_scope_index_gen() && g_ce.mixin_gen == c->mixin_gen && g_ce.ct_drops == g_ct_drops;
+}
+static void g_ce_sync(Compiler *c) {
+  if (g_ce_holds(c)) return;
+  const NodeTable *nt = c->nt;
+  g_ce.c = c; g_ce.nt = nt; g_ce.nt_ver = nt->version; g_ce.nt_edits = nt->edits;
+  g_ce.nt_count = nt->count; g_ce.nclasses = c->nclasses; g_ce.nscopes = c->nscopes;
+  g_ce.nconsts = c->nconsts; g_ce.ver_built = c->ver_built; g_ce.nvcall_twins = c->nvcall_twins;
+  g_ce.cls_fact = c->cls_fact; g_ce.cls_fact_n = c->cls_fact_n; g_ce.cls_fact_ncls = c->cls_fact_ncls;
+  g_ce.elab_st = elab_stamp(c); g_ce.elab_ckey = elab_const_keys_gen(c); g_ce.nver_entries = c->nver_entries;
+  g_ce.ty_edits = comp_ty_edits; g_ce.table_gen = comp_table_gen; g_ce.shape_gen = comp_class_shape_gen();
+  g_ce.vis_gen = comp_vis_gen; g_ce.inst_gen = comp_instantiated_gen;
+  g_ce.scope_gen = comp_scope_index_gen(); g_ce.mixin_gen = c->mixin_gen; g_ce.ct_drops = g_ct_drops;
+  g_ce.npool = 0;
+  if (++g_ce.gen == 0) {
+    if (g_ce.stamp) memset(g_ce.stamp, 0, (size_t)g_ce.cap * sizeof *g_ce.stamp);
+    g_ce.gen = 1;
+  }
+}
+
 int cplan_entries(Compiler *c, int id, int *out, int cap) {
-  int tmp[CPT_MAX], n = ct_new_entries(c, id, tmp);
+  if (!cplan_entries_typed(c, id)) return cplan_targets(c, id, out, cap);
+  g_ct_unsettled = 0;
+  int use_cache = !imemo_dep_on && !sp_yield_site_type_hook && cplan_plain_ctx() &&
+                  !g_method_table_check && !elab_check_on(c) &&
+                  c->io_builtin_node != id && id >= 0 && id < c->node_cap &&
+                  (id >= c->ts_site_cap || !c->ts_site[id]);
+  if (use_cache) {
+    g_ce_sync(c);
+    if (id < g_ce.cap && g_ce.stamp[id] == g_ce.gen) {
+      int n = g_ce.n[id];
+      if (n == -2) return cplan_targets(c, id, out, cap);
+      if (n > cap) return CPT_UNKNOWN;
+      if (n > 0) memcpy(out, g_ce.pool + g_ce.off[id], (size_t)n * sizeof *out);
+      return n;
+    }
+  }
+  int tmp[CPT_MAX];
+  int n = ct_new_entries(c, id, tmp);
+  if (use_cache && !g_ct_unsettled && g_ce_holds(c)) {
+    if (id >= g_ce.cap) {
+      int ncap = c->node_cap > id ? c->node_cap : id + 1;
+      g_ce.stamp = (unsigned *)sp_xrealloc(g_ce.stamp, (size_t)ncap * sizeof *g_ce.stamp);
+      g_ce.n = (int *)sp_xrealloc(g_ce.n, (size_t)ncap * sizeof *g_ce.n);
+      g_ce.off = (int *)sp_xrealloc(g_ce.off, (size_t)ncap * sizeof *g_ce.off);
+      memset(g_ce.stamp + g_ce.cap, 0, (size_t)(ncap - g_ce.cap) * sizeof *g_ce.stamp);
+      g_ce.cap = ncap;
+    }
+    if (n > 0) {
+      if (g_ce.npool + n > g_ce.poolcap) {
+        g_ce.poolcap = (g_ce.npool + n) * 2;
+        g_ce.pool = (int *)sp_xrealloc(g_ce.pool, (size_t)g_ce.poolcap * sizeof *g_ce.pool);
+      }
+      memcpy(g_ce.pool + g_ce.npool, tmp, (size_t)n * sizeof *tmp);
+      g_ce.off[id] = g_ce.npool;
+      g_ce.npool += n;
+    }
+    g_ce.n[id] = n;
+    g_ce.stamp[id] = g_ce.gen;
+  }
   if (n == -2) return cplan_targets(c, id, out, cap);
   if (n > cap) return CPT_UNKNOWN;
   if (n > 0) memcpy(out, tmp, (size_t)n * sizeof *tmp);
@@ -21734,12 +21833,16 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
    and the runtime's call read the NULL handle (a Random's seed answered
    0) where CRuby runs it. */
 static int cplan_nil_ivar_tested(Compiler *c, int id, int r, TyKind rt, const char *nm) {
-  if (cplan_nil_thread_kind(rt)) {
+  if (cplan_nil_thread_kind(rt) || rt == TY_IO) {
     int ncid = comp_core_class(c, CORE_NILCLASS);
     Scope *s = comp_scope_of(c, r);
     const char *ivn = nt_str(c->nt, r, "name");
-    return ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0 && s && s->class_id >= 0 && ivn &&
-           ivar_any_write_may_nil(c, s->class_id, ivn);
+    if (!s || s->class_id < 0 || !ivn || !ivar_any_write_may_nil(c, s->class_id, ivn)) return 0;
+    /* (and a call with arguments, `@f.resume((puts :arg; 1))`: CRuby runs
+       them before the NoMethodError, where ivar_nil_recv_guard tests the
+       slot ahead of them) */
+    int an; nt_call_args(c->nt, id, &an);
+    return an > 0 || (cplan_nil_thread_kind(rt) && ncid >= 0 && call_target(c, id, ncid, nm, 0, NULL) >= 0);
   }
   return (ty_is_array(rt) || ty_is_obj_array(rt) || (rt == TY_STRING && an_str_mutator_name(nm))) &&
          nil_fact_why(c, r) == NFW_IVAR;
@@ -27181,6 +27284,7 @@ void ver_memo_drop(Compiler *c) {
   c->meet_memo = (struct MeetMemo){ NULL, 0 };
   new_sites_free(c);
   attr_facts_free(c);
+  cplan_entries_drop_c(c);
 }
 static int ver_late_key_cmp(const struct VerLate *x, const struct VerLate *y) {
   int d = strcmp(x->name, y->name);

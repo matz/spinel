@@ -2425,13 +2425,12 @@ typedef void (*PolyProbeFn)(Compiler *c, int id, void *ctx, Buf *nb);
 static int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char **arm_pre);
 /* the answer type, asked under the face; no emission when it does not fit
    the slot, or is an Integer / Float that can be nil */
-typedef struct { TyKind ret, got; } ClsValueProbe;
+typedef struct { TyKind ret; Repr result; } ClsValueProbe;
 static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   ClsValueProbe *pr = ctx;
   TyKind got = cplan_class_arm_result(c, id);
   if (got == TY_UNKNOWN || (pr->ret != TY_POLY && got != pr->ret) ||
       (oint_kind(got) && repr_opt_producer(c, id))) return;
-  pr->got = got;
   /* the call answers in that type, which its arm boxes into the slot: an
      emitter that fits its answer to the call's own form (a program's Object
      method, emit_root_reopen_call; Module#name/to_s/inspect, which
@@ -2439,7 +2438,11 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
      poly) read the slot's boxed form and boxed it a second time (as
      bi_default_probe's answer type) */
   int vw = view_push(c, id, got);
-  emit_call(c, id, nb);
+  /* Keep the producer's representation while the receiver and result
+     views still select this arm. The outer slot can be boxed. */
+  pr->result = repr_rendered(c, got, got == TY_STRING && repr_native_call_handle(c, id));
+  if (pr->result.handle && pr->ret == TY_POLY) emit_native_string_handle(c, id, nb);
+  else emit_call(c, id, nb);
   view_pop(c, vw);
 }
 
@@ -2455,11 +2458,11 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   view_push_typed_face(c, recv, TY_CLASS, 0);
   int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
   if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
-  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->got != TY_UNKNOWN && !gap;
+  int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
   if (block >= 0) nt_node_set_ref(nt, id, "block", block);
   if (ok && vk >= 0) {
     unsigned reads = view_class_is_read(vk);
-    ok = pr->got != TY_VOID && reads && !(reads & unsettled);
+    ok = pr->result.as_ty != TY_VOID && reads && !(reads & unsettled);
   }
   view_unwind(mark);
   return ok;
@@ -2513,11 +2516,10 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
       if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
       else view_bind_temp(argv[a], atmp[a]);
     }
-  ClsValueProbe pr = { ret, TY_UNKNOWN };
+  ClsValueProbe pr = { .ret = ret, .result.as_ty = TY_UNKNOWN };
   Buf *nb = sp_xcalloc(1, sizeof *nb);
   char *arm_pre = NULL;
   int ok = probe_class_arm(c, id, -1, 0, &pr, nb, &arm_pre);
-  TyKind got = pr.got;
   view_unbind(slot);
   const char *t = ok && nb->p ? nb->p : NULL;
   /* A class reader (Module#name, to_s, inspect: emit_class_reader, the
@@ -2525,9 +2527,10 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
      its String/nil answer when cls_reader_is_boxed(c, id) (cls_reader_box_open);
      otherwise (non-poly node type, or argument-arity error returning NULL
      bytes via emit_class_name_reader_arity) it answers raw bytes to box below. */
-  if (got == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
+  if (pr.result.as_ty == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
       !cls_reader_is_boxed(c, id) && (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
-    got = TY_STRING;
+    pr.result = repr_rendered(c, TY_STRING, 0);
+  TyKind got = pr.result.as_ty;
   /* an answer that can itself raise NoMethodError is the Class emitter's
      own class-method switch (the program's methods of the name, then the
      raise): no better than the default it would replace */
@@ -2547,7 +2550,7 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
   }
   else if (ret == TY_POLY && got != TY_POLY) {
     Buf ib; memset(&ib, 0, sizeof ib);
-    emit_boxed_text_unsettled(c, got, nb->p, &ib);
+    emit_boxed_repr(c, pr.result, nb->p, &ib);
     buf_printf(b, " _t%d = %s;", tr, ib.p ? ib.p : "sp_box_nil()");
     free(ib.p);
   }
@@ -2592,7 +2595,7 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   for (int a = 0; a < argc; a++) if (subtree_has_side_effect(c, argv[a])) return 0;
   int sv_tmp = g_tmp;
   int slot = view_bind_temp_read(recv, "sp_unbox_class", tv);
-  ClsValueProbe pr = { ret, TY_UNKNOWN };
+  ClsValueProbe pr = { .ret = ret, .result.as_ty = TY_UNKNOWN };
   Buf nb; memset(&nb, 0, sizeof nb);
   char *pre = NULL;
   int ok = probe_class_arm(c, id, k, unsettled, &pr, &nb, &pre);
@@ -2601,7 +2604,7 @@ static int cls_value_known_arm(Compiler *c, int id, int k, unsigned unsettled, i
   if (t && cls_value_answer_raises(t)) t = NULL;
   if (t) {
     if (pre) buf_printf(out, "({ %s ", pre);
-    if (ret == TY_POLY) emit_boxed_text_unsettled(c, pr.got, t, out);
+    if (ret == TY_POLY) emit_boxed_repr(c, pr.result, t, out);
     else buf_puts(out, t);
     if (pre) buf_puts(out, "; })");
   }

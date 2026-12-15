@@ -1338,6 +1338,7 @@ typedef enum {
   OS_TEXT,    /* inspect (any argc) / to_s (0-arg): NULL-safe inspect with nil fallback a */
   OS_SYM_KEY, /* symbol-keyed query: a + recv + ", " + key(argv[0]) + b */
   OS_ASET,    /* 2-arg []= */
+  OS_RESPONDS, /* respond_to?: a member's reader or writer, or a method of its own (sp_OpenStruct_responds) */
 } OpenStructOp;
 
 typedef struct {
@@ -1362,7 +1363,7 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
        call, and nil.to_s is the one shared empty String. */
     { "inspect",     0, -1, OS_TEXT,    "sp_str_from_bytes(\"nil\", 3)",   NULL },
     { "to_s",        0,  0, OS_TEXT,    "sp_str_empty",                    NULL },
-    { "respond_to?", 1, -1, OS_SYM_KEY, "(sp_OpenStruct_has(",             ") ? 1 : 0)" },
+    { "respond_to?", 1, -1, OS_RESPONDS, NULL,                             NULL },
     { "[]",          1,  1, OS_SYM_KEY, "sp_OpenStruct_get(",              ")" },
     /* delete_field(name); its block form is split ahead of here on the test
        (desugar_ostruct_delete_field_block) */
@@ -1430,6 +1431,11 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(b, arm->a); emit_expr(c, recv, b); buf_puts(b, ", ");
           emit_ostruct_key(c, argv[0], b);
           buf_puts(b, arm->b);
+          return 1;
+        case OS_RESPONDS:
+          buf_puts(b, "(sp_OpenStruct_responds("); emit_expr(c, recv, b); buf_puts(b, ", sp_sym_to_s_frozen(");
+          emit_ostruct_key(c, argv[0], b);
+          buf_puts(b, ")) ? 1 : 0)");
           return 1;
         case OS_ASET: {
           int tv = ++g_tmp;

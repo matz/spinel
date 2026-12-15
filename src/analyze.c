@@ -49785,6 +49785,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     ch |= AN_PASS("ver_entries_demand", ver_entries_demand(c));               /* a deferred history a call names now */
     ch |= AN_PASS("desugar_method_missing_why", desugar_method_missing_why(c));   /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
     ch |= AN_PASS("desugar_ostruct_member_shadow", desugar_ostruct_member_shadow(c)); /* os.class -> os.to_h.key?(:class) ? os[:class] : os.class */
+    ch |= AN_PASS("desugar_ostruct_boxed_writer", desugar_ostruct_boxed_writer(c)); /* x.k = v (x boxed) -> x.is_a?(OpenStruct) ? x[:k] = v : x.k = v */
     ch |= AN_PASS("desugar_dynamic_respond_to", desugar_dynamic_respond_to(c));       /* recv.respond_to?(var) -> static name dispatch */
     ch |= AN_PASS("desugar_toplevel_instance_exec", desugar_toplevel_instance_exec(c));   /* top-level instance_exec(&b) -> b.call */
     ch |= AN_PASS("desugar_binding_lvget", desugar_binding_lvget(c));            /* binding.local_variable_get(:x) -> x.itself */

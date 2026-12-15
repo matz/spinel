@@ -762,11 +762,12 @@ for the methods an OpenStruct answers itself, Object's and Kernel's (`class`,
 `__send__`, `instance_variables`, `methods`, `is_a?`, `kind_of?` and
 `display`) where the program writes the name as a Hash or keyword key
 (`OpenStruct.new(class: 1)`), a writer (`o.class = 1`) or a stored element
-(`o[:class] = 1`); `o.class!` is the method either way. Spinel does not read
-the member:
+(`o[:class] = 1`), and for every one of them where it can give an OpenStruct
+a member by a name only the run knows (a key that is no literal, an
+`OpenStruct.new` of a Hash made elsewhere, a parse with `object_class:`):
+the call then tests the member table first. `o.class!` is the method either
+way. Spinel does not read the member:
 
-- for one of those names that only data read at run time holds (the keys of
-  a parsed document, a computed String), which answers the method;
 - for a call of one with an argument (`o.send(:x)` beside a member `send`
   calls the method, where CRuby raises ArgumentError), and for the calls
   the run time makes itself (`p o` and `"#{o}"` print the OpenStruct beside

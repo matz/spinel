@@ -9421,6 +9421,13 @@ void sp_OpenStruct_set(sp_OpenStruct *o, sp_sym k, sp_RbVal v);
 static sp_bool sp_OpenStruct_has(sp_OpenStruct *o, sp_sym k){
   return o&&o->tbl&&sp_SymPolyHash_has_key(o->tbl,k);
 }
+sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m);   /* lib/sp_poly_cold.c */
+/* the member test a call of a name an OpenStruct answers itself makes first
+   (desugar_ostruct_member_shadow): v an OpenStruct with the member k */
+static inline sp_bool sp_ostruct_member_p(sp_RbVal v, sp_RbVal k) {
+  return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OPENSTRUCT && k.tag == SP_TAG_SYM &&
+         sp_OpenStruct_has((sp_OpenStruct *)v.v.p, (sp_sym)k.v.i);
+}
 /* new(a: 1, b: 2): fill from a keyword/symbol-keyed hash literal built by the
    emit. The hash's ownership transfers -- OpenStruct wraps it directly. */
 sp_OpenStruct *sp_OpenStruct_new_from(sp_SymPolyHash *h);

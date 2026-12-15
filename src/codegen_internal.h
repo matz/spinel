@@ -3227,6 +3227,10 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
+/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
+   calls other than id: such a mark is read for its own call alone
+   (view_call_nil_tested), so it changes nothing asked of id */
+int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
 int view_mark(void);

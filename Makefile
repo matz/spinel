@@ -3234,7 +3234,11 @@ CALL_SHAPES_LIMIT ?= 4.5
 # (test/scale/str_chain.sh), analyzed at 100 and 400 links. A pass that asks
 # infer_type of every node re-inferred the chain below each one, and the
 # ratio read 16.04x until an answer could outlive its query (#8852); 4.38x
-# since. The limit sits about 5% above.
+# since. The limit sits about 5% above. Since --emit-rbs runs the emission
+# too (#15070: a program the compile refuses writes no RBS), the count holds
+# the C emission's: each link diagnosed the receiver chain below it
+# (diagnose_unsupported_call), 7.50x, until a chain walked clean was kept
+# (cplan_limits_cleared); 4.17x since.
 STR_CHAIN_LIMIT ?= 4.6
 # Engine checks a desugar folds by id (test/scale/engine_folds.sh), at 4,000
 # and 8,000 checks, each fold retyping nodes in place. The kind index counts

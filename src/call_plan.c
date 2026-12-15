@@ -52,6 +52,7 @@ struct CplanMemo {
   AccessorSite **accessors;
   int accessor_cap;
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
+  struct CplanTable limits_clear;   /* the calls cplan_limits_cleared answers yes for (the entry is the answer) */
   unsigned long ty_epoch, last_settled_ty;
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
@@ -234,6 +235,7 @@ void cplan_memo_free(Compiler *c) {
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
   cplan_table_free(&m->refuse);
+  cplan_table_free(&m->limits_clear);
   for (int s = 0; s < 2; s++) {
     for (int i = 0; i < m->poly[s].cap; i++) free(m->poly[s].name[i]);
     free(m->poly[s].p); free(m->poly[s].name);
@@ -3530,10 +3532,11 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 }
 
 /* the node is read as itself: nothing re-types or re-scopes it */
-int cplan_plain_ctx(void) {
-  return view_depth() == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
+static int cplan_plain_ctx_views(int views) {
+  return views == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
          !g_ie_nil_ivars && inline_splice_depth() == 0 && g_dedit_open < 0;
 }
+int cplan_plain_ctx(void) { return cplan_plain_ctx_views(view_depth()); }
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);
 static int entry_end_finds(Compiler *c, int e);
@@ -19426,6 +19429,26 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   char msg[2400];
   int rk = unsup_message(c, id, what, -1, msg, sizeof msg);
   cplan_refuse_set(p, from, rk, msg, buf, cap);
+}
+
+/* See call_plan.h. Kept, as cplan_refuse's plans are, for a call read as
+   itself, under the name it had when it was walked, while no type has been
+   edited since; a bang's plain form, re-entered with the call marked
+   nil-tested (view_push_call_nil_tested), reads its receivers as themselves
+   still (view_depth_beside). */
+static int cplan_limits_ctx(Compiler *c, int id) {
+  return id >= 0 && id < c->node_cap && c->io_builtin_node != id && cplan_plain_ctx_views(view_depth_beside(c, id));
+}
+int cplan_limits_cleared(Compiler *c, int id) {
+  if (!c->cplan_memo || !cplan_limits_ctx(c, id)) return 0;
+  int renamed = 0;
+  return cplan_table_get(&c->cplan_memo->limits_clear, id, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c), &renamed) != NULL;
+}
+void cplan_limits_clear(Compiler *c, int id) {
+  if (!cplan_limits_ctx(c, id)) return;
+  CallPlan none;
+  cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
+  cplan_table_put(&cplan_memo(c)->limits_clear, id, none, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c));
 }
 
 CallPlan cplan_refuse(Compiler *c, int id) {

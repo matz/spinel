@@ -3627,6 +3627,8 @@ int basicobject_own_method(const char *n) {
    walked. Returns 1 if it reported (never returns -- `unsupported_feature`
    is noreturn). #2652 / #2667 / #2668 */
 int diagnose_unsupported_call(Compiler *c, int id) {
+  /* (a chain walked before, and cleared, is not walked again: cplan_limits_cleared) */
+  if (cplan_limits_cleared(c, id)) return 0;
   refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   /* check whether a limit on this node stops the receiver-chain walk */
   int stop;
@@ -3636,7 +3638,8 @@ int diagnose_unsupported_call(Compiler *c, int id) {
   if (why) unsupported_feature(c, id, why);
   int recv = stop ? -1 : nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode)
-    return diagnose_unsupported_call(c, recv);
+    diagnose_unsupported_call(c, recv);
+  cplan_limits_clear(c, id);
   return 0;
 }
 

@@ -1832,9 +1832,8 @@ void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
   int id = fzl_text_id(t);
   if (id >= 0) { buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id)); return; }
   const char *s = t ? t : "";
-  if (text_diverges(s) || call_never_returns(c, v) ||
-      (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))) ||
-      strbuf_text_is_box_nil(s))
+  /* (a call on a receiver that never returns never returns either: call_never_returns asks the receiver chain) */
+  if (text_diverges(s) || call_never_returns(c, v) || strbuf_text_is_box_nil(s))
     buf_printf(b, "((void)(%s), (sp_String *)NULL)", s);
   else buf_printf(b, "sp_strface_h_bytes(%s)", s);
 }
@@ -2191,14 +2190,11 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
        that diverges (the unresolved-call gate's sp_raise_nomethod(...),
        an sp_RbVal; the node stays TY_UNKNOWN) has no String to wrap:
        keep the raise and answer a NULL handle, as emit_str_expr does for
-       its const char* slot. Wrapped, the C did not build. */
+       its const char* slot (strbuf_new_of_text). Wrapped, the C did not
+       build. */
     Buf rv; memset(&rv, 0, sizeof rv);
     emit_expr(c, v, &rv);
-    const char *rtxt = rv.p ? rv.p : "";
-    if (text_diverges(rtxt) || call_never_returns(c, v) ||
-        (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))))
-      buf_printf(b, "((void)(%s), (sp_String *)NULL)", rtxt);
-    else strbuf_new_of_text(c, v, rtxt, b);
+    strbuf_new_of_text(c, v, rv.p ? rv.p : "", b);
     free(rv.p);
   }
   free(srefV.p);

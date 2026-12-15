@@ -22,7 +22,11 @@
 #               reader is `name`, which is Prism's read_name: spinel_parse.c
 #               keeps it under that name)
 #   operand     the node whose value receives the call:
-#                 expression        a child field
+#                 expression        a child field (a statement list, as
+#                                   `#{a; b}` holds, stands for its last
+#                                   statement, the value it answers; an `in`
+#                                   clause's guarded pattern, `in K if g`,
+#                                   for the pattern K the guard wraps)
 #                 conditions.*      every element of a list field
 #                 elements.*.value  a field of every element
 #                 value[CallNode].receiver
@@ -62,11 +66,16 @@
 #               (ct_implied_row): a row without it keeps the last definition,
 #               and gets no entry that nothing would call. Every lowering of
 #               a planned row's sites calls the plan's answer, a version or
-#               the entry (emit_boxed_to_ary_arms), or makes the call
+#               the entry (emit_boxed_to_ary_arms; a boxed operand's arms
+#               for a class whose answer there is not the one a run-time
+#               dispatcher calls, cplan_boxed_implied_arms), or makes the call
 #               explicit (`*x` as `x.to_a`, `&x` as `x.to_proc`, a `for` as
 #               `each`), which binds as any call of the name and so meets
-#               what the plan answers at the row. Needs an operand. Temporary: each row gets it in the
-#               change that moves its reader onto the plan, and the key goes
+#               what the plan answers at the row. A `both` row is planned
+#               on both sides: an object's method, and a class object's own
+#               (`when K` and a pattern's K call K.===, asked with
+#               CT_CMETHOD). Needs an operand. Temporary: each row gets it in
+#               the change that moves its reader onto the plan, and the key goes
 #               once every row has it (#10866, step 4). Until then the readers of
 #               an unplanned row ask cplan_implied_target at its site, which
 #               answers the table (the end of step 2).
@@ -93,8 +102,8 @@
 
 nodes:
   # ---- conversions: a value is made into the type the syntax needs ----
-  EmbeddedStatementsNode:  {calls: [{name: to_s, operand: statements, side: inst, when: nonliteral}]}
-  EmbeddedVariableNode:    {calls: [{name: to_s, operand: variable, side: inst}]}
+  EmbeddedStatementsNode:  {calls: [{name: to_s, operand: statements, side: inst, when: nonliteral, planned: true}]}
+  EmbeddedVariableNode:    {calls: [{name: to_s, operand: variable, side: inst, planned: true}]}
   SplatNode:               {calls: [{name: to_a, operand: expression, side: inst, when: nonliteral, planned: true}]}
   AssocSplatNode:          {calls: [{name: to_hash, operand: value, side: inst, when: nonliteral, planned: true}]}
   BlockArgumentNode:       {calls: [{name: to_proc, operand: expression, side: inst, when: nonliteral, planned: true}]}
@@ -113,14 +122,14 @@ nodes:
 
   # ---- iteration and comparison ----
   ForNode:                 {calls: [{name: each, operand: collection, side: inst, planned: true}]}
-  WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both}]}
+  WhenNode:                {calls: [{name: "===", operand: conditions.*, side: both, planned: true}]}
   RescueNode:              {calls: [{name: "===", operand: exceptions.*, side: class}]}
   RangeNode:               {calls: [{name: "<=>", operand: left, side: inst, when: nonliteral, planned: true},
                                     {name: "<=>", operand: right, side: inst, when: nonliteral, planned: true}]}
   CaseMatchNode:           {calls: [{name: inspect, operand: predicate, side: inst, when: no_else}]}
   MatchRequiredNode:       {calls: [{name: inspect, operand: value, side: inst},
-                                    {name: "===", operand: pattern, side: both}]}
-  MatchPredicateNode:      {calls: [{name: "===", operand: pattern, side: both}]}
+                                    {name: "===", operand: pattern, side: both, planned: true}]}
+  MatchPredicateNode:      {calls: [{name: "===", operand: pattern, side: both, planned: true}]}
   # `defined?(a.b.c)` asks each receiver of the chain whether it answers the
   # next name (a.rtm(b), then b.rtm(c); the inner calls are made, with
   # method_missing, on the way); `defined?(zz)` asks self. The arguments of the
@@ -130,20 +139,20 @@ nodes:
 
   # ---- patterns: the matched value is asked to deconstruct itself, a value
   # pattern is compared with ===, and a constant is checked with its === ----
-  InNode:                  {calls: [{name: "===", operand: pattern, side: both}]}
-  AlternationPatternNode:  {calls: [{name: "===", operand: left, side: both},
-                                    {name: "===", operand: right, side: both}]}
-  CapturePatternNode:      {calls: [{name: "===", operand: value, side: both}]}
-  ArrayPatternNode:        {calls: [{name: deconstruct, operand: matched, side: inst},
-                                    {name: "===", operand: constant, side: both},
-                                    {name: "===", operand: requireds.*, side: both},
-                                    {name: "===", operand: posts.*, side: both}]}
-  FindPatternNode:         {calls: [{name: deconstruct, operand: matched, side: inst},
-                                    {name: "===", operand: constant, side: both},
-                                    {name: "===", operand: requireds.*, side: both}]}
-  HashPatternNode:         {calls: [{name: deconstruct_keys, operand: matched, side: inst},
-                                    {name: "===", operand: constant, side: both},
-                                    {name: "===", operand: elements.*.value, side: both}]}
+  InNode:                  {calls: [{name: "===", operand: pattern, side: both, planned: true}]}
+  AlternationPatternNode:  {calls: [{name: "===", operand: left, side: both, planned: true},
+                                    {name: "===", operand: right, side: both, planned: true}]}
+  CapturePatternNode:      {calls: [{name: "===", operand: value, side: both, planned: true}]}
+  ArrayPatternNode:        {calls: [{name: deconstruct, operand: matched, side: inst, planned: true},
+                                    {name: "===", operand: constant, side: both, planned: true},
+                                    {name: "===", operand: requireds.*, side: both, planned: true},
+                                    {name: "===", operand: posts.*, side: both, planned: true}]}
+  FindPatternNode:         {calls: [{name: deconstruct, operand: matched, side: inst, planned: true},
+                                    {name: "===", operand: constant, side: both, planned: true},
+                                    {name: "===", operand: requireds.*, side: both, planned: true}]}
+  HashPatternNode:         {calls: [{name: deconstruct_keys, operand: matched, side: inst, planned: true},
+                                    {name: "===", operand: constant, side: both, planned: true},
+                                    {name: "===", operand: elements.*.value, side: both, planned: true}]}
 
   # ---- assignments that read or write through a method ----
   CallTargetNode:          {calls: [{name_field: name, operand: receiver, side: inst}]}

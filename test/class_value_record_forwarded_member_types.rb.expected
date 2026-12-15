@@ -1,0 +1,12 @@
+#<struct P1 app=1, opt=2>
+#<struct P1 app="hello", opt="world">
+#<struct P2 app="a", opt="b">
+#<struct P2 app=123, opt=456>
+#<data D1 app=1, opt=2>
+#<data D1 app="hello", opt="world">
+#<struct P3 app=1, opt=2>
+#<struct P3 app=5, opt={opt: 6}>
+#<struct P3 app=5, opt=nil>
+#<struct P4 app=1, opt=2>
+#<struct P4 app=nil, opt=6>
+#<struct P4 app=5, opt=7>

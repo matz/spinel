@@ -1,0 +1,43 @@
+true
+true
+true
+true
+false
+true
+false
+K
+[:a]
+true
+true
+10
+false
+false
+:m
+true
+true
+true
+true
+false
+false
+:wide
+:base
+true
+true
+false
+[:own]
+true
+false
+true
+true
+:o
+true
+true
+true
+true
+[:a, :base_m, :wide_m]
+[:front, [:top, :mid]]
+:low_only
+:mid_only
+[:front, [:top, :mid]]
+true
+true

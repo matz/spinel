@@ -1,0 +1,26 @@
+Enumerator
+nil
+"#<Enumerator: 1..10:step(\"x\")>"
+#<TypeError: String can't be coerced into Integer>
+#<TypeError: String can't be coerced into Integer>
+#<TypeError: String can't be coerced into Integer>
+#<TypeError: String can't be coerced into Integer>
+#<TypeError: String can't be coerced into Integer>
+#<TypeError: String can't be coerced into Integer>
+Enumerator
+Enumerator
+nil
+"#<Enumerator: 1..10:step(nil)>"
+#<TypeError: nil can't be coerced into Integer>
+Enumerator
+nil
+#<TypeError: String can't be coerced into Float>
+Enumerator
+"#<Enumerator: 1:step(10, \"x\")>"
+#<ArgumentError: comparison of String with 0 failed>
+Enumerator
+"#<Enumerator: 1..10:%(\"x\")>"
+Enumerator
+#<TypeError: String can't be coerced into Integer>
+Enumerator::ArithmeticSequence
+[1, 4, 7, 10]

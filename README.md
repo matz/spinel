@@ -176,7 +176,8 @@ one line that names `make fluxpinel`.
 
 Spinel can read RBS files to seed the analyzer. When invoked with
 `--rbs DIR`, `spinel` runs `spinel_rbs_extract` over a directory of
-`*.rbs` files (the same layout `rbs` and Steep use) and feeds the
+`*.rbs` files (the same layout `rbs` and Steep use; `--rbs` may be given
+more than once, and may name a single file) and feeds the
 resulting seed into the analyzer. A signature Spinel cannot represent
 is dropped, and inference falls back to what it would infer anyway. One
 it can is an assertion, not a hint: it pins the slot. A contradiction

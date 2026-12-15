@@ -1,0 +1,13 @@
+true
+3
+false
+false
+true
+false
+true
+false
+" "
+4
+true
+nil
+"can't unfreeze NilClass"

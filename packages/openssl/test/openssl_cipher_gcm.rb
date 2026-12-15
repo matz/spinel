@@ -153,7 +153,7 @@ end
 begin
   t = OpenSSL::Cipher.new("aes-128-gcm")
   t.decrypt
-  t.auth_tag = hx("0011")
+  t.auth_tag = hx("00" * 17)
 rescue OpenSSL::CipherError => ex
   puts "CipherError: #{ex.message}"
 end

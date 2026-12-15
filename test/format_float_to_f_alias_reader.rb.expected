@@ -1,0 +1,18 @@
+1.25 3.5
+1.250000
+9.50|5.000000e-01
+2.2
+   3.500|
+TypeError: can't convert AI to Float (AI#to_f gives Integer)
+TypeError: can't convert AI to Float (AI#to_f gives String)
+TypeError: can't convert AN to Float (AN#to_f gives NilClass)
+4.500000
+TypeError: can't convert NO into Float
+1.250
+3.500
+9.500
+7.000
+2.000
+1.500
+1.25
+9.5

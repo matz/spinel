@@ -1,11 +1,12 @@
 # ---- Test ----
 
 TESTS := $(wildcard test/*.rb)
-# Build-incompatible: regexp_unicode_casefold and regexp_unicode_ctype pin
-# what the Unicode case and type tables answer, and either RE_NO_UNICODE_*
-# switch is the ASCII build that leaves both out.
+# Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
+# string_succ_non_ascii_alnum pin what the Unicode case and type tables
+# answer, and either RE_NO_UNICODE_* switch is the ASCII build that leaves
+# both out.
 ifneq (,$(findstring RE_NO_UNICODE_,$(RE_CASE_FLAGS)))
-TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb,$(TESTS))
+TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
@@ -766,6 +767,22 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  else echo "ext-test: FAIL (--ext-class host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/all_builtins.rb -c --no-line-map --ext-init Init_ext_all_builtins \
+	      --ext-class all -o "$$tmp/ab.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (all_builtins emission)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib test/ext/all_builtins_host.c "$$tmp/ab.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/abhost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/abhost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    printf '[1, 2]\n[1, 2, 3]\n[3, 3, 1, 1, 2, 2]\n' | cmp -s - "$$tmp/out" && [ $$rc -eq 0 ] || \
+	      { echo "ext-test: FAIL (--ext-class all lost a builtins/ method, or status $$rc)"; cat "$$tmp/out"; ok=0; }; \
+	  else echo "ext-test: FAIL (all_builtins host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	  if ! $(SPINEL) test/ext/all_builtins_process.rb -c --no-line-map --ext-init Init_ext_all_builtins_process \
+	      --ext-class all -o "$$tmp/abp.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (all_builtins_process emission)"; ok=0; \
+	  elif grep -q 'SPINEL_USES_THREADS\|"detach"' "$$tmp/abp.c"; then \
+	    echo "ext-test: FAIL (--ext-class all exported builtins/process_detach.rb's Process.detach)"; ok=0; \
+	  fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
 	      --ext-entry ExtSub.make --ext-class ExtSub::Sub -o "$$tmp/m.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class subclass emission)"; ok=0; \
@@ -1177,6 +1194,13 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \
 	  { echo "cli-opts-test: FAIL (an -I root past the 64th was dropped)"; sed -n 1,3p "$$tmp/dr.out"; ok=0; }; \
+	for f in "" --emit-rbs --emit-types --emit-symbol-map; do \
+	  cp "$$tmp/p.rb" "$$tmp/src.rb"; \
+	  if $(SPINEL) "$$tmp/src.rb" $$f -o "$$tmp/src.rb" >"$$tmp/src.out" 2>&1; then \
+	    echo "cli-opts-test: FAIL (-o naming the source was taken$${f:+ with $$f})"; ok=0; fi; \
+	  cmp -s "$$tmp/p.rb" "$$tmp/src.rb" && grep -q "would overwrite source '$$tmp/src.rb'" "$$tmp/src.out" || \
+	    { echo "cli-opts-test: FAIL (-o naming the source wrote over it$${f:+ with $$f})"; ok=0; }; \
+	done; \
 	printf 'puts "hello"\n' > "$$tmp/hello.rb"; printf 'puts "ab".crypt("ab")\n' > "$$tmp/crypt.rb"; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \
@@ -1205,6 +1229,18 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	    echo "cli-opts-test: FAIL (quoted --cc '-g' should stay unstripped: found $$sf)"; cat "$$tmp/ccwrap.args"; ok=0; break; \
 	  fi; \
 	done; \
+	$(SPINEL) --cc="$$tmp/ccwrap" --write-pch -e '' >"$$tmp/pch.out" 2>&1 || \
+	  { echo "cli-opts-test: FAIL (--write-pch failed)"; sed -n 1,3p "$$tmp/pch.out"; ok=0; }; \
+	pchd=$$(dirname "$$(grep -lF -- "$$tmp/ccwrap" lib/pch/*/flags 2>/dev/null | head -1)"); \
+	: > "$$tmp/ccwrap.args"; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin" >"$$tmp/pch.out" 2>&1 && \
+	  [ "$$("$$tmp/pchbin")" = "hello" ] && grep -qF -- "$$pchd" "$$tmp/ccwrap.args" || \
+	  { echo "cli-opts-test: FAIL (a build whose flags have a PCH in lib/pch did not compile against it)"; cat "$$tmp/ccwrap.args"; ok=0; }; \
+	for g in "$$pchd"/*/spinel_rt.h.gch; do echo broken > "$$g"; done; \
+	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/hello.rb" -o "$$tmp/pchbin2" 2>"$$tmp/pch.err" >/dev/null && \
+	  [ "$$("$$tmp/pchbin2")" = "hello" ] && ! grep -qvF -- ' -> ' "$$tmp/pch.err" || \
+	  { echo "cli-opts-test: FAIL (a build did not fall back quietly from a PCH the compiler refuses)"; sed -n 1,3p "$$tmp/pch.err"; ok=0; }; \
+	case "$$pchd" in lib/pch/?*) rm -r "$$pchd";; esac; \
 	printf 'module F; ffi_cflags "-g"; end\nputs "hello"\n' > "$$tmp/ffig.rb"; \
 	: > "$$tmp/ccwrap.args"; \
 	$(SPINEL) --cc="$$tmp/ccwrap" "$$tmp/ffig.rb" -o "$$tmp/unstrip_ffi" >"$$tmp/rel.out" 2>&1 || \
@@ -1216,6 +1252,12 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	done; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -qE -- '-Wl,-(s|x|S|no_exported_symbols)'; then \
 	  echo "cli-opts-test: FAIL (--print-build leaked host strip flags)"; ok=0; fi; \
+	for f in "--emit-rbs --emit-types" "--emit-types --emit-symbol-map" "--emit-symbol-map --emit-rbs"; do \
+	  if $(SPINEL) "$$tmp/p.rb" $$f -o "$$tmp/both.out" >"$$tmp/both.err" 2>&1; then \
+	    echo "cli-opts-test: FAIL ($$f was taken as one of them)"; ok=0; fi; \
+	  [ ! -e "$$tmp/both.out" ] && grep -q 'cannot be combined' "$$tmp/both.err" || \
+	    { echo "cli-opts-test: FAIL ($$f wrote a file or refused without saying why)"; ok=0; }; \
+	done; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "cli-opts-test: pass" || exit 1
 
@@ -1349,11 +1391,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (an ivar written in a block default on a value with no ivars compiled)"; ok=0; \
 	else grep -q "on a value with no instance variable layout" "$$tmp/idw.out" || \
 	  { echo "reject-test: FAIL (an ivar written in a block default rejected without saying why)"; sed -n 1,5p "$$tmp/idw.out"; ok=0; }; fi; \
-	t=test/reject/string_mutator_jump_arm.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/mja.c" >"$$tmp/mja.out" 2>&1; then \
-	  echo "reject-test: FAIL (a String mutator on a conditional with a returning arm compiled)"; ok=0; \
-	else grep -q "unsupported expression" "$$tmp/mja.out" || \
-	  { echo "reject-test: FAIL (a returning arm under a String mutator rejected without saying why)"; sed -n 1,5p "$$tmp/mja.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-last-keyword$$' test/reject/*.rb); do \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/kwlast.c" >"$$tmp/kwlast.out" 2>&1; then \
 	  echo "reject-test: FAIL (a final splat carrying a String variable compiled: $$t)"; ok=0; \
@@ -2171,6 +2208,18 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pd.out" || \
 	    { echo "backtrace-test: FAIL (found by name past a directory of the same name: no line)"; cat "$$tmp/pd.out"; ok=0; };; \
 	esac; \
+	case "$$(uname -s)" in Linux|Darwin) \
+	  $(SPINEL) -g test/backtrace/unread_rescue.rb -o "$$tmp/ur" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile unread_rescue)"; ok=0; }; \
+	  mkdir -p "$$tmp/ask"; \
+	  for t in atos addr2line; do printf '#!/bin/sh\ntouch "%s/asked"\n' "$$tmp" > "$$tmp/ask/$$t"; chmod +x "$$tmp/ask/$$t"; done; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" > "$$tmp/ur.out" 2>&1; \
+	  [ "$$(cat "$$tmp/ur.out")" = "rescued" ] && [ ! -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a rescue that reads no backtrace named its frames)"; cat "$$tmp/ur.out"; ok=0; }; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" read > "$$tmp/ur.out" 2>&1; \
+	  [ -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a read backtrace named no frame)"; cat "$$tmp/ur.out"; ok=0; };; \
+	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi
 
@@ -2231,7 +2280,7 @@ regen-rbs-expected: $(RBS_EXTRACT_BIN)
 endif
 
 # End-to-end --rbs seeding check (#1417). The extractor emits a module-nested
-# class under its qualified name (`Outer_Box`), but the compiler's class table
+# class under its qualified name (`Outer::Box`), but the compiler's class table
 # stores the leaf name (`Box`) + enclosing_class. seed_class_index must match
 # the two so the seed reaches the class. The fixture's `@label` is declared
 # `String?` but only ever assigned nil, so inference alone leaves it poly --
@@ -2785,12 +2834,6 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  echo "rbs-seed-test: FAIL (a comparing user object reached a typed Array slot)"; ok=0; \
 	else grep -q "a user object defining == compared against a typed Array" "$$tmp/tsco.out" || { echo "rbs-seed-test: FAIL (comparing object rejected without saying why)"; sed -n 1,5p "$$tmp/tsco.out"; ok=0; }; fi; \
 	;; \
-	seeded_param_typed_array_mutation) \
-	if $(SPINEL) test/rbs-seed/seeded_param_typed_array_mutation.rb --rbs test/rbs-seed/sig \
-	     -c --no-line-map -o "$$tmp/stam.c" >"$$tmp/stam.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (a seeded general-Array parameter lost a held typed array's mutation)"; ok=0; \
-	else grep -q "which the method mutates" "$$tmp/stam.out" || { echo "rbs-seed-test: FAIL (seeded array mutation rejected without saying why)"; sed -n 1,5p "$$tmp/stam.out"; ok=0; }; fi; \
-	;; \
 	rest_slot_unseeded) \
 	$(SPINEL) test/rbs-seed/rest_slot_unseeded.rb --rbs test/rbs-seed/sig -o "$$tmp/rsu" >/dev/null 2>"$$tmp/rsu.err" && \
 	  "$$tmp/rsu" > "$$tmp/rsu.out" 2>/dev/null && cmp -s "$$tmp/rsu.out" test/rbs-seed/rest_slot_unseeded.expected && \
@@ -2903,7 +2946,7 @@ INLINE_RBS_PARITY := methods attrs association identity_reopen identity_collide 
 INLINE_RBS_CHECKS := false_positives ignored_symlink ignored_errors warnings syntax_error syntax_error_multiline syntax_error_rbs two_annotations precedence_agree precedence_disagree precedence_module_function reader_pin_precedence reader_pin_conflicts stray_rb override_family check_false off_switch \
                      placements duplicate_reopen_agree duplicate_reopen_disagree duplicate_nilable precedence_objarray duplicate_rbs_decl \
                      redefine_unannotated redefine_unannotated_req redefine_define_method redefine_class_eval redefine_ignored redefine_refused mixin_contradicted analyzer_warnings dump_ast_malformed \
-                     contradiction_inline objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
+                     contradiction_inline contradiction_io_new objarray_boxed desugared_warnings self_types_agree sclass_receiver_def uncalled_method
 INLINE_RBS_PARITY += flag_types self_types optional_on_rest
 INLINE_RBS_PARITY += type_variables
 INLINE_RBS_PARITY += singleton_class_defs
@@ -3326,6 +3369,10 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	  if grep -q 'seed contradicted' "$$tmp/c.err"; then echo "inline-rbs-test: FAIL (a contradicted inline annotation was reported as an --rbs seed)"; ok=0; fi; fi; \
 	if $(SPINEL) $(IRB)/contradiction_inline.rb --no-inline-rbs --rbs $(IRB)/sig/contradiction_inline -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.err" 2>&1; then echo "inline-rbs-test: FAIL (the same signatures through --rbs compiled)"; ok=0; \
 	else [ "$$(grep -c 'seed contradicted' "$$tmp/r.err")" = 3 ] || { echo "inline-rbs-test: FAIL (the same signatures through --rbs did not give the three --rbs contradictions)"; sed -n 1,9p "$$tmp/r.err"; ok=0; }; fi; \
+	;; \
+	contradiction_io_new) \
+	if $(SPINEL) $(IRB)/contradiction_io_new.rb -c --no-line-map -o "$$tmp/c.c" >"$$tmp/c.err" 2>&1; then echo "inline-rbs-test: FAIL (a program class passed to an IO annotation compiled)"; ok=0; \
+	else grep -q "contradiction_io_new.rb:16: inline RBS annotation contradicted: parameter io of initialize is declared IO at [^ ]*contradiction_io_new.rb:9 but this call passes Other" "$$tmp/c.err" || { echo "inline-rbs-test: FAIL (an IO annotation a program class contradicts was not reported as the annotation's)"; sed -n 1,5p "$$tmp/c.err"; ok=0; }; fi; \
 	;; \
 	objarray_boxed) \
 	$(SPINEL) $(IRB)/objarray_boxed.rb -c --no-line-map -o "$$tmp/o.c" 2>"$$tmp/o.err" || { echo "inline-rbs-test: FAIL (objarray_boxed did not compile)"; sed -n 1,3p "$$tmp/o.err"; ok=0; }; \

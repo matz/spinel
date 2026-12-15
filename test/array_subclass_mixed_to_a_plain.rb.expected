@@ -1,0 +1,7 @@
+Array
+false
+[1, "a"]
+true
+true
+[1, "a"]
+[1, "a", :added]

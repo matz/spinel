@@ -111,6 +111,21 @@ static void oint_unwrap_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wan
 static void emit_int_bit_recv(Compiler *c, int recv, TyKind rt, const char *conv,
                               const char *name, Buf *b) {
   if (rt != TY_INT || !is_shift_op(name) || !cmp_operand_may_be_nil(c, recv)) {
+    /* (a variable's nil is tested where it is read as a number: the test
+       names the operator, sp_oint_bitrecv) */
+    if (rt == TY_INT && !is_shift_op(name) && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, recv)) &&
+        repr_opt_kind(c, recv) == TY_INT) {
+      /* (only where the read is tested: one the flow knows holds an
+         Integer reads the word as before) */
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_poly_unboxed(c, recv, rt, conv, &rb);
+      size_t rn = rb.p ? strlen(rb.p) : 0;
+      if (rn > 13 && !strncmp(rb.p, "sp_oint_arg(", 12) && rb.p[rn - 1] == ')')
+        buf_printf(b, "sp_oint_bitrecv(%.*s, \"%s\")", (int)(rn - 13), rb.p + 12, name);
+      else buf_puts(b, rb.p ? rb.p : "");
+      free(rb.p);
+      return;
+    }
     emit_poly_unboxed(c, recv, rt, conv, b);
     return;
   }
@@ -613,14 +628,13 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
   emit_poly_iter_obj_normalize(c, id, ta, b);
   /* the same receiver check the each emitter makes: nil is no collection,
      and a zero-length loop answered `nil.any?` false and `nil.all?` true
-     (#4485) */
+     (#4485). It walks what the spliced each loops walk
+     (sp_poly_iter_walk): a String Range has no element read by index, and
+     the walk read it as empty, so ("a".."c").any? answered false */
   buf_printf(b, "sp_poly_iter_check(_t%d, \"%s\"); ", ta, name);
-  buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d); sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; _t%d < _t%d; _t%d++)"
-                " if (", tn, ta, tcnt, ti, ti, tn, ti);
-  if (tp > 0) buf_printf(b, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tp, ta, ti);
-  else buf_printf(b, "sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))", ta, ti);
-  buf_printf(b, ") _t%d++; ", tcnt);
+  { int tw = ++g_tmp;
+    buf_printf(b, "sp_RbVal _t%d = sp_poly_iter_walk(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tw, ta, tw);
+    ta = tw; }
   typedef enum { PQ_ANY, PQ_ALL, PQ_NONE, PQ_ONE } PolyQuantOp;
   static const struct { const char *m; PolyQuantOp op; } Q[] = {
     { "any?",  PQ_ANY },
@@ -633,6 +647,18 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
     for (size_t i = 0; i < sizeof Q / sizeof Q[0]; i++)
       if (sp_streq(Q[i].m, name)) { qop = Q[i].op; break; }
   }
+  /* (the length read at every step: a walker's grows as it is read; and
+     the walk stops where the answer is settled, as CRuby's does, so an
+     endless one answers) */
+  char go[64];
+  if (qop == PQ_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
+  else snprintf(go, sizeof go, "_t%d < %d", tcnt, qop == PQ_ONE ? 2 : 1);
+  buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
+                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
+                " if (", tn, tcnt, ti, go, ti, ta, ti, tn);
+  if (tp > 0) buf_printf(b, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tp, ta, ti);
+  else buf_printf(b, "sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))", ta, ti);
+  buf_printf(b, ") _t%d++; ", tcnt);
   switch (qop) {
     case PQ_ANY:  snprintf(ans, cap, "_t%d > 0", tcnt); break;
     case PQ_ALL:  snprintf(ans, cap, "_t%d == _t%d", tcnt, tn); break;
@@ -973,6 +999,28 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
       return 1;
     }
+    /* a boxed receiver against an object of the program's: a String there
+       compares by String#<=>'s inverse rule (sp_str_cmp_obj, as the typed
+       String arm below), anything else by the boxed <=> */
+    if ((lrt == TY_POLY || ty_is_untyped(lrt)) && repr_of(c, recv).kind == RK_BOXED &&
+        ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      /* (a builtin class's <=> the program reopens answers first, as below) */
+      if (lrt == TY_POLY && emit_cmp_reopen_arm(c, id, recv, argv, b)) return 1;
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      /* (a boxed answer keeps a program <=>'s own value, a Bignum, a Float
+         or a Rational: sp_poly_spaceship_v) */
+      if (boxed)
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_box_oint(sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d)) : sp_poly_spaceship_v(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+      else {
+        oint_unwrap_open(c, id, TY_INT, b);
+        buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d) : sp_poly_spaceship(_t%d, _t%d))",
+                   ta, ta, tb, ta, tb);
+        oint_unwrap_close(c, id, b);
+      }
+      return 1;
+    }
     /* nil <=> nil is 0; nil <=> anything-else is nil (#2383) */
     if (lrt == TY_NIL) {
       oint_unwrap_open(c, id, TY_INT, b);
@@ -1080,6 +1128,30 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       else
         buf_printf(b, "sp_oint_of((_t%d > _t%d) - (_t%d < _t%d)); })", ta, tb, ta, tb);
       oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* an Integer or Float against an object of the program's: Integer's own
+       <=> (a program's Object#<=> is not its), which asks the operand's
+       #coerce and answers nil without one, as the boxed comparison does */
+    if ((lrt == TY_INT || lrt == TY_FLOAT || lrt == TY_BIGINT) && ty_is_object(lat) && latr.kind != RK_VOBJ) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
+      if (boxed) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
+      buf_printf(b, "sp_poly_spaceship(_t%d, _t%d)", ta, tb);
+      if (boxed) buf_puts(b, ")"); else oint_unwrap_close(c, id, b);
+      return 1;
+    }
+    /* Array#<=> against an object of the program's that has no #to_ary: nil
+       (rb_check_array_type), with the operands run */
+    if (ty_is_array(lrt) && ty_is_object(lat) && latr.kind != RK_VOBJ &&
+        !call_answers(c, -1, ty_object_class(lat), "to_ary", 0, NULL) &&
+        cplan_core_method(c, id, CORE_OBJECT, "to_ary") < 0) {
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      if (!boxed) oint_unwrap_open(c, id, TY_INT, b);
+      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+      buf_puts(b, "), (void)("); emit_expr_for_effect(c, argv[0], b);
+      buf_puts(b, boxed ? "), sp_box_nil())" : "), sp_oint_nil())");
+      if (!boxed) oint_unwrap_close(c, id, b);
       return 1;
     }
     /* Symbol#<=> is defined only between Symbols; a String (or any other
@@ -1560,6 +1632,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         return 1;
       }
     }
+    /* Comparable on a class whose `<=>` is the one Object answers (its own
+       default, or one the program writes on Object): the boxed comparison
+       asks it at run time, and its nil raises the Comparable ArgumentError */
+    if (ty_is_object(rt) && !cplan_has_method(c, id, ty_object_class(rt), name, 0) &&
+        class_is_comparable(c, ty_object_class(rt))) {
+      int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+      buf_printf(b, "(sp_poly_cmp_ck(_t%d, _t%d) %s 0)", ta, tb2, name);
+      return 1;
+    }
     /* an object whose class has no such method and no Comparable to supply
        it (a `<=>` alone gives none): CRuby's NoMethodError, raised once the
        argument has run */
@@ -1857,12 +1938,12 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_puts(&cb, mc_method(c, ks));
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
-    TyKind pt = pv ? pv->type : TY_POLY;
-    int ph = pv && repr_slot_is_handle(c, pv);
+    Repr param = repr_of_slot(c, pv);
+    TyKind pt = pv ? param.as_ty : TY_POLY;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
-    else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text_h(c, pt, ph, tbn, &cb);
+    else if (param.kind == RK_OPT) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
+    else emit_unbox_text_h(c, pt, param.handle, tbn, &cb);
     buf_puts(&cb, bridge_blk_arg(c, mis[i]));
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);

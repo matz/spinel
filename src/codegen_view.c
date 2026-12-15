@@ -122,7 +122,7 @@ static int view_bind_v(int node, int oint, const char *fmt, va_list ap) {
   if (g_n_argov + 1 > g_argov_cap) argov_reserve();
   int slot = g_n_argov++;
   g_argov_node[slot] = node;
-  g_argov.temps[slot] = (BoundTemps){ -1, -1, 0 };
+  g_argov.temps[slot] = (BoundTemps){ -1, -1, -1 };
   g_argov_flag[slot] = (unsigned char)(oint ? ARGOV_OINT : 0);
   int n = vsnprintf(g_argov_text[slot], sizeof g_argov_text[0], fmt, ap);
   if (n < 0 || (size_t)n >= sizeof g_argov_text[0]) {
@@ -153,8 +153,13 @@ static int view_ran(int slot) {
   g_argov_flag[slot] |= ARGOV_RAN;
   return slot;
 }
+int view_substitute_str_read(int node, int handle) {
+  int slot = view_bind(node, "sp_strbuf_read(_t%d)", handle);
+  g_argov.temps[slot].read_handle = handle;
+  return slot;
+}
 int view_substitute_temp(int node, int t) {
-  if (one_face_is(t, node)) return view_bind(node, "sp_strbuf_read(_t%d)", t);
+  if (one_face_is(t, node)) return view_substitute_str_read(node, t);
   int slot = view_bind(node, "_t%d", t);
   g_argov.temps[slot].value = t;
   return slot;
@@ -174,13 +179,13 @@ int view_bind_temp_read(int node, const char *reader, int t) {
 static BoundTemps bound_temps(int node) {
   for (int i = g_n_argov - 1; i >= 0; i--)
     if (g_argov_node[i] == node) return g_argov.temps[i];
-  return (BoundTemps){ -1, -1, 0 };
+  return (BoundTemps){ -1, -1, -1 };
 }
 int ran_first_temp_of(int node) { return bound_temps(node).value; }
 int ran_first_handle(int node) { return bound_temps(node).handle; }
 int ran_first_read_handle(int node) {
   BoundTemps t = bound_temps(node);
-  return t.read ? t.handle : -1;
+  return t.read_handle == t.handle ? t.handle : -1;
 }
 
 void ran_first_bind(int v, int t, int th) { ran_first_bind_o(v, t, th, 0); }
@@ -192,8 +197,8 @@ int ran_first_bind_o(int v, int t, int th, int to) {
 }
 void ran_first_bind_read(int v, int th) {
   argov_reserve();
-  int slot = view_bind_temp_read(v, "sp_strbuf_read", th);
-  g_argov.temps[slot] = (BoundTemps){ -1, th, 1 };
+  int slot = view_ran(view_substitute_str_read(v, th));
+  g_argov.temps[slot].handle = th;
 }
 
 int view_bind_typed_temp(Compiler *c, int node, int temp, TyKind type) {

@@ -738,8 +738,10 @@ int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 #define ARGOV_HANDLE   8u
 #define ARGOV_RETAINED 16u
 /* Only an unconverted temporary can be reused as a value. A String
-   may also carry a separate handle, including on a byte read. */
-typedef struct { int value, handle, read; } BoundTemps;
+   may also carry the handle captured during evaluation. read_handle
+   identifies the source of a direct byte read, even for a substitution
+   that makes no evaluation-order promise. All three default to -1. */
+typedef struct { int value, handle, read_handle; } BoundTemps;
 typedef struct {
   int *node;
   BoundTemps *temps;
@@ -1687,6 +1689,8 @@ int arg_ran_first(int node, int from);
 int ran_first_handle(int node);
 /* Substitute a direct temp without marking the operand as run. */
 int view_substitute_temp(int node, int t);
+/* Substitute the byte read of a handle without claiming the operand ran. */
+int view_substitute_str_read(int node, int handle);
 /* Bind node v to its value temp _t<t>, with th its handle's temp or -1
    (codegen_view.c) */
 void ran_first_bind(int v, int t, int th);
@@ -3355,12 +3359,8 @@ void view_hold(int slot);
 static inline void emit_argov_handle(int slot, Buf *b) {
   const char *t = g_argov_text[slot];
   if (g_argov_flag[slot] & ARGOV_HANDLE) { buf_puts(b, t); return; }
-  if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
-  int ht = -1, n = 0;
-  if (sscanf(t, "sp_strbuf_read(_t%d)%n", &ht, &n) == 1 && t[n] == '\0') {
-    buf_printf(b, "_t%d", ht);
-    return;
-  }
+  int ht = g_argov.temps[slot].read_handle;
+  if (ht >= 0) { buf_printf(b, "_t%d", ht); return; }
   if (text_diverges(t)) { buf_printf(b, "((void)(%s), (sp_String *)NULL)", t); return; }
   buf_printf(b, "sp_strface_h_bytes(%s)", t);
 }

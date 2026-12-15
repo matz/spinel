@@ -5402,7 +5402,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           int vC = -1, nC = 0;
           int bind_recv = (rd_call || sub_blk) && g_n_argov < MAX_ARG_OVERRIDE;
           if (bind_recv) {
-            if (late) view_bind_temp_read(recv, "sp_strbuf_read", tsb);
+            if (late) ran_first_bind_read(recv, tsb);
             else view_bind_temp(recv, tob);
           }
           /* a sibling, an operand or the block may run a sub of its own: the

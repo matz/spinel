@@ -1120,6 +1120,9 @@ sp_PolyArray *sp_process_waitall(void) {
   extern int sp_sched_wait_child_flags(int pid, int *status, int flags);
   extern void sp_sig_after_wait(void);
   sp_PolyArray *all = sp_PolyArray_new(); SP_GC_ROOT(all);
+  /* $? is nil until a child is reaped, so a call that finds none leaves it
+     nil, as CRuby's does */
+  sp_last_pid = 0; sp_last_status = 0;
   for (;;) {
     int status = 0;
     pid_t r = (pid_t)sp_sched_wait_child_flags(-1, &status, 0);

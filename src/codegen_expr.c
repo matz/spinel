@@ -1199,7 +1199,7 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     /* (a pointer's NULL takes the slot's type: a bare one is a void *,
        which makes the ternary's type void * where the other arm's is a
        struct pointer, and a member read on the value does not compile) */
-    const char *dv = default_value_from_compiler(c, res), *cn = c_type_name(res);
+    const char *dv = default_value_from_compiler(c, res), *cn = c_bytes_type_name(res);
     int null_cast = dv && sp_streq(dv, "NULL") && cn && strchr(cn, '*');
     int jump = value_jump_away(c, nd);
     if (ab.p && res != TY_POLY && res != TY_UNKNOWN && res != TY_VOID &&
@@ -5519,7 +5519,7 @@ else {
         TyKind kt = ty_hash_key(ht);
         tk = ++g_tmp;
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "{ %s _t%d = %s; ", c_type_name(kt), tk, kb.p ? kb.p : "");
+        buf_printf(g_pre, "{ %s _t%d = %s; ", c_bytes_type_name(kt), tk, kb.p ? kb.p : "");
         if (needs_root(kt)) { emit_gc_root_tmp(c, kt, tk, g_pre); buf_puts(g_pre, " "); }
         buf_puts(g_pre, "\n");
       }
@@ -7391,7 +7391,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
       Buf eb; memset(&eb, 0, sizeof eb);
       emit_expr(c, subs[i], &eb);
       emit_indent(&lb, ind);
-      buf_printf(&lb, "%s _t%d = %s; ", c_type_name(st), ts, eb.p ? eb.p : "0");
+      buf_printf(&lb, "%s _t%d = %s; ", c_bytes_type_name(st), ts, eb.p ? eb.p : "0");
       emit_gc_root_tmp(c, st, ts, &lb);
       buf_puts(&lb, "\n");
       free(eb.p);
@@ -7479,7 +7479,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         emit_hash_key(c, iav[0], kt, &kv);
         cg_pre_restore(svp);
         buf_drain_to(&kpre, b);
-        buf_printf(b, "%s _t%d = %s; ", c_type_name(kt), tb2, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
+        buf_printf(b, "%s _t%d = %s; ", c_bytes_type_name(kt), tb2, (kv.p && kv.p[0]) ? kv.p : (kt == TY_POLY ? "sp_box_nil()" : "0"));
         free(kv.p);
         if ((operand_may_allocate(c, iav[0]) || hash_key_box_beside_alloc(c, kt, iav[0], iv)) && needs_root(kt)) { emit_gc_root_tmp(c, kt, tb2, b); buf_puts(b, " "); }
         snprintf(rk, sizeof rk, "_t%d", tb2); snprintf(sk, sizeof sk, "_t%d", tb2);
@@ -7526,7 +7526,7 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         buf_printf(b, " sp_%sHash_set%s(_t%d, %s, _t%d); } sp_strbuf_read(_t%d); })", hn, typed_elem_store_sfx(irt), ta2, sk, tc2, tc2);
       }
       else {
-        buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_type_name(vt), tc2, hn, rs, ta2, rk);
+        buf_printf(b, "%s _t%d = sp_%sHash_get%s(_t%d, %s);", c_bytes_type_name(vt), tc2, hn, rs, ta2, rk);
         buf_puts(b, " if (");
         emit_slot_nil_test(c, vt, tc2, is_or2, b);
         buf_puts(b, ") { ");

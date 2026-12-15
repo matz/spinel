@@ -8583,7 +8583,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          analyze_infer.c): an Integer? or untyped one is the slot this Time
          answer lands in */
       TyKind raw = ti ? TY_INT : tb ? TY_BOOL : TY_STRING, want = repr_as_ty(c, id);
-      const char *wrap = want == TY_POLY ? ty_box_fn(raw) : ti && repr_opt_producer(c, id) ? "sp_oint_of" : NULL;
+      const char *wrap = want == TY_POLY ? (raw == TY_STRING ? "sp_box_str_new" : ty_box_fn(raw)) : ti && repr_opt_producer(c, id) ? "sp_oint_of" : NULL;
       if (wrap) buf_printf(b, "%s(", wrap);
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME ? %s"
@@ -13491,7 +13491,7 @@ int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, 
     buf_printf(&rb, "sp_box_nullable_obj(_t%d%s", t, rx.p + pe + 1);
   }
   else {
-    buf_printf(g_pre, "%s _t%d = %s; ", boxed ? "sp_RbVal" : c_type_name(rt), t, rx.p ? rx.p : "");
+    buf_printf(g_pre, "%s _t%d = %s; ", boxed ? "sp_RbVal" : c_bytes_type_name(rt), t, rx.p ? rx.p : "");
     if (boxed || rt == TY_POLY) buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d); ", t);
     else if (comp_ty_value_obj(c, rt)) { emit_gc_root_tmp_refs(c, rt, t, g_pre); buf_puts(g_pre, " "); }
     else if (needs_root(rt)) buf_printf(g_pre, "SP_GC_ROOT(_t%d); ", t);
@@ -13542,7 +13542,7 @@ int emit_reopen_recv_args(Compiler *c, int id, int mi, int recv, int boxed, cons
   Buf rx; memset(&rx, 0, sizeof rx);
   emit_reopen_recv(c, mi, recv, boxed, box_fn, &rx);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "%s _t%d = %s;\n", boxed ? "sp_RbVal" : self_h ? "sp_String *" : c_type_name(rt), t, rx.p ? rx.p : "");
+  buf_printf(g_pre, "%s _t%d = %s;\n", boxed ? "sp_RbVal" : c_type_name_h(rt, self_h), t, rx.p ? rx.p : "");
   free(rx.p);
   if (boxed || rt == TY_POLY) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", t); }
   else if (comp_ty_value_obj(c, rt)) { emit_indent(g_pre, g_indent); emit_gc_root_tmp_refs(c, rt, t, g_pre); buf_puts(g_pre, "\n"); }

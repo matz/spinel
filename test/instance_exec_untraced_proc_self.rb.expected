@@ -1,0 +1,11 @@
+[Source, 1, 0]
+[Target, 20, 3]
+4
+"Target"
+"String"
+"Source"
+"Target"
+6
+11
+NameError
+undefined local variable or method 'v' for an instance of Object

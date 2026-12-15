@@ -311,6 +311,7 @@ int emit_op_hash_aref(Compiler *c, const BopCtx *x, Buf *b) {
      coerced to its name; that was an older Hash.new{} model (#4531). */
   if (!ty_is_untyped(hash_kt) &&
       arg_ktr.kind != RK_BOXED && arg_kt != TY_UNKNOWN && arg_kt != hash_kt &&
+      !(hash_kt == TY_STRING && ty_is_object(arg_kt) && comp_ary_is_str(c, ty_object_class(arg_kt))) &&
       !hash_bigint_key(c, argv[0], hash_kt) &&
       !hash_nil_key_stored(c, argv[0], hash_kt)) {
     TyKind vt = ty_hash_val(rt);
@@ -531,11 +532,14 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; %s _t%d = ", hash_key_ctype(c, argv[0], kt), tk); emit_hash_key_o(c, argv[0], kt, b);
   }
   const char *ks = hash_okey_sfx(c, argv[0], kt);
-  if (vo && ks[0])
-    buf_printf(b, "; sp_%sHash_has_key_okey(_t%d, _t%d) ? sp_%sHash_vget(_t%d, _t%d.v) : (", hn, th, tk, hn, th, tk);
-  else
-    buf_printf(b, "; sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_%s%s%s(_t%d, _t%d) : (",
-               hn, ks, th, tk, hn, vo ? "vget" : "get", vo ? "" : ks, typed_elem_store_sfx(rt), th, tk);
+  /* one probe: try_get answers FALSE on a miss, where has_key + get probed
+     twice (and hashed a String key twice) */
+  int tv = ++g_tmp;
+  const char *tryop = vo ? "try_vget" : "try_get";
+  const char *trysfx = vt == TY_STRING ? (ks[0] ? "_okey_e" : typed_elem_store_sfx(rt)) : ks;
+  const char *outty = vo ? "sp_oint" : vt == TY_INT ? "sp_int" : vt == TY_POLY ? "sp_RbVal" : "sp_String *";
+  buf_printf(b, "; %s _t%d = %s; sp_%sHash_%s%s(_t%d, _t%d, &_t%d) ? _t%d : (",
+             outty, tv, miss_v, hn, tryop, trysfx, th, tk, tv, tv);
   buf_puts(b, "sp_exc_stage_recv(");
   emit_boxed_text(c, rt, htmp, b);
   buf_puts(b, "), "); emit_key_not_found_open(c, x->id, b);
@@ -550,7 +554,11 @@ int emit_op_hash_fetch(Compiler *c, const BopCtx *x, Buf *b) {
 /* Hash#to_s: the inspect text, or "" for a receiver that may be nil */
 int emit_op_hash_to_s(Compiler *c, const BopCtx *x, Buf *b) {
   char fn[64]; snprintf(fn, sizeof fn, "sp_%sHash_inspect", ty_hash_cname(x->rt));
+  /* (a call asked for as a String handle, as the argument of a method that takes one: the text goes in as its bytes) */
+  int hdl = x->id >= 0 && native_handle_wanted(c, x->id);
+  if (hdl) buf_puts(b, "sp_strface_h_bytes(");
   emit_null_guarded_call(c, x->recv, x->rt, fn, "sp_str_empty", b);
+  if (hdl) buf_puts(b, ")");
   return 1;
 }
 
@@ -921,27 +929,17 @@ int emit_op_hash_delete(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "; sp_StrPolyHash_delete_value(_t%d, _t%d); })", th, tk);
     return 1;
   }
-  /* a miss answers nil: an Integer value's nil is out of band (an sp_oint),
-     not a deleted value of zero (#4531) */
-  /* ... and a value the hash holds as nil is nil too: read with its nil
-     (vget), where get raises on it. A found _okey key is no nil. */
-  if (vt == TY_INT && hash_vals_nullable(c, recv))
-    buf_printf(b, "; sp_oint _t%d = sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_vget(_t%d, _t%d%s) : sp_oint_nil();",
-               tv, hn, ks, th, tk, hn, th, tk, ks[0] ? ".v" : "");
-  else if (vt == TY_INT)
-    buf_printf(b, "; sp_oint _t%d = sp_%sHash_has_key%s(_t%d, _t%d) ? sp_oint_of(sp_%sHash_get%s(_t%d, _t%d)) : sp_oint_nil();",
-               tv, hn, ks, th, tk, hn, ks, th, tk);
-  else {
-    /* a String value is taken as the Hash holds it, the handle (the _e
-       entries), the call's answer that handle or its bytes
-       (typed_elem_read_open) */
-    TyKind ht = typed_elem_held(rt);
-    int hh = typed_elem_is_handle(rt);
-    buf_printf(b, "; %s _t%d = sp_%sHash_has_key%s(_t%d, _t%d) ? sp_%sHash_get%s%s(_t%d, _t%d) : %s;",
-               c_type_name_h(ht, hh), tv, hn, ks, th, tk, hn, ks, typed_elem_store_sfx(rt), th, tk,
-               vt == TY_POLY ? "sp_box_nil()" : hh ? "NULL" : default_value_from_compiler(c, vt));
-  }
-  buf_printf(b, " sp_%sHash_delete%s(_t%d, _t%d); ", hn, ks, th, tk);
+  /* one probe: the delete entries answer the deleted value with its nil
+     (delete_o's sp_oint, delete_value's box, delete_e's NULL handle), where
+     has_key + get + delete probed three times. A miss answers nil: an
+     Integer value's nil is out of band, not a deleted value of zero
+     (#4531), and a value the hash holds as nil is nil too. */
+  if (vt == TY_INT)
+    buf_printf(b, "; sp_oint _t%d = sp_%sHash_delete_o%s(_t%d, _t%d);", tv, hn, ks, th, tk);
+  else if (vt == TY_POLY)
+    buf_printf(b, "; sp_RbVal _t%d = sp_%sHash_delete_value(_t%d, _t%d);", tv, hn, th, tk);
+  else
+    buf_printf(b, "; sp_String *_t%d = sp_%sHash_delete%s_e(_t%d, _t%d);", tv, hn, ks, th, tk);
   if (vt == TY_INT) { oint_open(c, x->id, TY_INT, b); buf_printf(b, "_t%d", tv); oint_close(c, x->id, b); buf_puts(b, "; })"); }
   else {
     int rd = typed_elem_read_open(rt, x->id, b);

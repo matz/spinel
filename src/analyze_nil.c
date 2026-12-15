@@ -2369,6 +2369,11 @@ int nil_fact_why(const Compiler *c, int node) {
 }
 
 
+int nil_fact_written(const Compiler *c, int node) {
+  int w = nil_fact_why(c, node);
+  return w == NFW_NIL || w == NFW_NO_ELSE || w == NFW_SAFE_NAV || w == NFW_UNSET;
+}
+
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
   const ClassInfo *ci = &c->classes[cid];

@@ -59,7 +59,7 @@ int main(void) {
         SP_GC_ROOT_STR(name);
         sp_RbVal cls = {SP_TAG_CLASS, SP_CLASS_BY_NAME, {.s = name}};
         VALUE canonical = sp_cext_value(cls);
-        sp_fd_retire(payload);
+        sp_fd_retire(payload, SP_FD_OVH + 4);
         char *binary_payload = malloc(SP_FD_OVH + 3);
         assert(binary_payload);
         const char *binary = sp_fd_setup(binary_payload);
@@ -67,7 +67,7 @@ int main(void) {
         memcpy((char *)binary, "\x80\0b", 4);
         sp_str_set_len((char *)binary, 3);
         sp_str_mark_binary((char *)binary);
-        sp_fd_retire(binary_payload);
+        sp_fd_retire(binary_payload, SP_FD_OVH + 3);
         sp_gc_full_next = 1;
         sp_gc_collect();
         assert(sp_cext_handle_count() == 1 && sp_cext_value(cls) == canonical);

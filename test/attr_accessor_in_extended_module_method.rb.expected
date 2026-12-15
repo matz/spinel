@@ -1,0 +1,18 @@
+"/tmp"
+3
+[:path, :count, :hidden]
+[:count, :count=, :path, :path=]
+[]
+[:path, :path=]
+[]
+true
+false
+[:config_param, :flag_attr, :proxy]
+4
+nil
+[:flag]
+false
+2
+false
+[:level, :level=]
+[]

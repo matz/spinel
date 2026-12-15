@@ -1,0 +1,16 @@
+false
+"undefined method 'nope' for class 'A'"
+true
+true
+"undefined method 'nope2' for class 'A'"
+true
+"undefined method 'nope3' for class 'A'"
+true
+"private method 'a' called for an instance of A"
+2
+false
+"undefined method 'missing' for class 'B'"
+true
+true
+"undefined method 'gone' for class 'C'"
+true

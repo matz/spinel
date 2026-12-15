@@ -1,0 +1,66 @@
+10: #<data P x=1, y=2>
+11: ArgumentError: missing keyword: :y
+12: ArgumentError: missing keyword: :y
+13: #<data P x=1, y=2>
+14: ArgumentError: missing keyword: :y
+15: #<data P x=1, y=2>
+16: ArgumentError: missing keyword: :y
+17: ArgumentError: missing keyword: :y
+18: TypeError: #<N:0xX> is not a symbol nor a string
+19: TypeError: 1 is not a symbol nor a string
+20: ArgumentError: missing keyword: :y
+21: #<data P x=1, y=2>
+22: #<data P x=1, y=2>
+23: #<data P x=1, y=2>
+24: ArgumentError: missing keyword: :y
+25: ArgumentError: unknown keyword: :z
+26: #<data P x=1, y=2>
+27: ArgumentError: missing keyword: :y
+28: ArgumentError: missing keyword: :y
+29: ArgumentError: missing keyword: :y
+30: ArgumentError: missing keyword: :y
+31: ArgumentError: missing keywords: :x, :y
+32: ArgumentError: wrong number of arguments (given 2, expected 0)
+33: ArgumentError: missing keyword: :y
+34: ArgumentError: missing keyword: :y
+35: [:x, :y]
+36: TypeError: no implicit conversion of K into Integer
+37: TypeError: no implicit conversion of K into Integer
+38: #<struct S x=1, y=2>
+39: #<struct S x=1, y=2>
+40: #<struct S x=1, y=2>
+41: TypeError: no implicit conversion of K into Integer
+42: TypeError: no implicit conversion of N into Integer
+43: TypeError: no implicit conversion of N into Integer
+44: #<struct S x=nil, y=1>
+45: ArgumentError: unknown keywords: z
+46: ArgumentError: wrong number of arguments (given 2, expected 0)
+47: ArgumentError: wrong number of arguments (given 1, expected 0)
+48: TypeError: no implicit conversion of K into Integer
+49: #<struct S x=1, y=nil>
+50: TypeError: no implicit conversion of K into Integer
+51: #<struct S2 x={#<K:0xX> => 1, y: 2}, y=nil>
+52: #<struct S2 x=1, y=nil>
+53: #<struct S2 x=1, y=2>
+54: #<struct S2 x=1, y=nil>
+56: #<struct S3 x={x: 1, y: 2}, y=nil>
+57: #<struct S3 x={#<K:0xX> => 1, y: 2}, y=nil>
+59: #<struct S4 x=1, y=2>
+60: #<struct S4 x={x: 1, y: 2}, y=nil>
+61: #<struct S4 x=1, y=2>
+63: {#<K:0xX> => 1, y: 2}
+64: {#<N:0xX> => 1}
+65: {"s" => 1}
+66: {1 => 2}
+68: [1, {"s" => 2}]
+69: [2, {#<K:0xX> => 1}]
+72: #<data P x=1, y=2>
+73: 1
+76: #<data P x=1, y=2>
+77: 1
+79: #<data P x=1, y=2>
+80: 1
+82: ArgumentError: missing keyword: :y
+83: 1
+85: ArgumentError: unknown keyword: "z"
+86: ArgumentError: unknown keywords: "z", :w

@@ -235,7 +235,7 @@ Each phase is one line on stderr, `key=value` fields after the name:
 
 ```
 spinel-timing: phase=frontend ms=4.4
-spinel-timing: phase=analysis_fixpoint ms=3.2 rounds=4
+spinel-timing: phase=analysis_fixpoint ms=3.2 rounds=4 total_rounds=4
 ```
 
 `ms` is wall time on a monotonic clock. Phases, in the order they finish:
@@ -244,7 +244,7 @@ spinel-timing: phase=analysis_fixpoint ms=3.2 rounds=4
 |---|---|
 | `frontend` | parse, require resolution, loading the AST |
 | `an_desugar_register`, `an_class_structure`, `an_block_inline`, `an_pre_fixpoint` | the analysis phases ahead of the fixpoint |
-| `analysis_fixpoint` | the inference fixpoint (`rounds=N`, plus `capped=1` if it hit the cap) |
+| `analysis_fixpoint` | the inference fixpoint. `rounds` is the longest loop in the last invocation, `capped=1` marks a cap hit there, and `total_rounds` counts all iterations in this phase, including restarts after specialization |
 | `analysis_renarrow` | the loop that re-narrows poly slots once the fixpoint has settled (`rounds=N`); inside `analysis_fixpoint` |
 | `an_post_fixpoint`, `an_procs`, `an_method_backstops`, `an_late_widen`, `an_nullable_returns`, `an_proc_returns`, `an_storage`, `an_value_types`, `an_reconcile_check` | the analysis phases after it |
 | `analysis` | all of `analyze_program`; includes the phases above |

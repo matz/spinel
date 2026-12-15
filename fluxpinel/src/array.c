@@ -311,7 +311,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   /* slice!(range) and slice!(f) with a Float index: the elements taken
      out, or nil for a start outside the Array. The table has
      slice!(start, len) and slice!(i) with an Integer. */
-  if (argc == 1 && FX_IS("slice!") && argv[0].tag != SP_TAG_INT && !fx_is_fx_object(argv[0])) {
+  if (argc == 1 && FX_IS("slice!") && argv[0].tag != SP_TAG_INT) {
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
     sp_int n = sp_poly_length(r), start, len, one = !fx_is_range(argv[0]);
     if (one) {
@@ -596,6 +596,24 @@ static sp_RbVal fx_hook_to_str(int cls_id, void *p, int *found) {
   return r;
 }
 
+/* A class with a singleton to_str, for a Class value in a String slot
+   (sp_poly_arg_str_chk_slow): found is 0 for a class with none. */
+static sp_RbVal fx_hook_class_to_str_u(sp_Class c, int *found) {
+  sp_RbVal v = sp_box_class(c);
+  FxClass *k = fx_class_value(v);
+  FxMethod *m = k ? fx_find_smethod(k, sp_sym_intern("to_str")) : NULL;
+  *found = m != NULL;
+  if (!m) return sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  return fx_invoke(m, v, 0, NULL);
+}
+
+static sp_RbVal fx_hook_class_to_str(sp_Class c, int *found) {
+  sp_RbVal r;
+  FX_HOOKED(r = fx_hook_class_to_str_u(c, found));
+  return r;
+}
+
 /* to_path, for a path argument (sp_poly_arg_path): NULL for a class with
    no to_path, which then takes to_str. */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
@@ -655,6 +673,7 @@ static void fx_array_init(void) {
   sp_obj_to_a_fn = fx_hook_to_a;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;
+  sp_class_user_to_str_fn = fx_hook_class_to_str;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;
 }

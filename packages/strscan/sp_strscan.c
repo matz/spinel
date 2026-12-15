@@ -28,11 +28,10 @@
 /* A carried-C spin package (Path B typed object), linked on demand when
    `require "strscan"` appears. Compiles against the stable package ABI. */
 #include "spinel/runtime.h"
+#include "sp_strscan.h"
 
-/* Forward decl mirrors lib/regexp/re_internal.h's and lib/sp_re.h's public
-   API. Compiled patterns (mrb_regexp_pattern *) are malloc-owned with
-   program lifetime (SP_BUILTIN_REGEX is never traced by the GC). */
-typedef struct mrb_regexp_pattern mrb_regexp_pattern;
+/* Forward decls mirror lib/regexp/re_internal.h's and lib/sp_re.h's public
+   API (mrb_regexp_pattern is declared in sp_strscan.h). */
 extern int spinel_re_exec(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int *captures, int captures_size, int binary);
 extern int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start, int64_t start_limit, int64_t gpos, int *captures, int captures_size, int binary, int *attempt);
 extern SP_NORETURN void spinel_re_raise_err(int err);
@@ -44,38 +43,8 @@ extern int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, con
    raises before a regexp search (lib/sp_re.c) */
 extern void sp_re_check_subject(const char *str);
 
-/* The scanner struct lives in spinel's GC heap. `source` is a GC-tracked
-   string; the scan function below marks it so it survives collection. The
-   last match is kept as an offset into it and a length, as CRuby's
-   StringScanner keeps it, and #matched reads it out as a new String: the
-   String a scan answers is the program's alone, held by no scanner. */
-/* Capture slots stored from the last successful scan/check, so
-   StringScanner#[] / #captures / #named_captures / #values_at can return
-   numbered and named groups. caps holds [start,end) byte offsets into
-   `source`, group 0 first; unmatched groups are -1. ncaps is the number
-   of valid ints (2 per group, group 0 included). `pat` is the regexp
-   pattern of the last successful regexp match (NULL for string-literal
-   matches, getch/get_byte, dup/clone, or no match). */
-#define SP_SS_MAXCAP 64
-typedef struct sp_StringScanner_s {
-  sp_int                    cls_id;       /* object header: runtime class id, compiler-stamped */
-  const char               *source;
-  const mrb_regexp_pattern *pat;          /* last matched regexp (program-lifetime, not GC-traced) */
-  int64_t                   m_off, m_len; /* the last match: source[m_off, m_len] */
-  int64_t                   pos;
-  int64_t                   last_pos;     /* pos before the last advance (unscan rewinds here) */
-  int64_t                   match_start;  /* where the last match begins (pre/post_match) --
-                                             differs from last_pos after scan_until */
-  int64_t                   charpos_byte; /* lazy UTF-8 charpos checkpoint: byte offset */
-  int64_t                   charpos_char; /* lazy UTF-8 charpos checkpoint: char offset */
-  int                       matched_p;    /* int (not sp_bool) -- keep layout compact; 0/1 */
-  int                       fixed_anchor; /* StringScanner.new(str, fixed_anchor: true): `^`, `\A`
-                                             and lookbehind read the whole string, not the rest */
-  int                       ncaps;
-  int                       caps[SP_SS_MAXCAP];
-} sp_StringScanner;
 
-static void sp_StringScanner_scan_gc(void *p) {
+void sp_StringScanner_scan_gc(void *p) {
   sp_StringScanner *sc = (sp_StringScanner *)p;
   if (sc->source) sp_mark_string(sc->source);
 }
@@ -102,8 +71,10 @@ static void sc_reset_charpos(sp_StringScanner *sc) {
   sc->charpos_char = 0;
 }
 
-sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_ROOT_STR(str);
-  sp_StringScanner *sc = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
+/* The scanner's state over str, set in place (a subclass instance, which
+   embeds the struct ahead of its own instance variables, is set up by its
+   `super` in initialize). */
+void sp_StringScanner_init(sp_StringScanner *sc, sp_int cls_id, const char *str) {
   sc->cls_id = cls_id;
   sc->source = str ? str : sp_str_empty;
   sc->pat = NULL;
@@ -116,6 +87,10 @@ sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_RO
   sc->matched_p = 0;
   sc->fixed_anchor = 0;
   sc->ncaps = 0;
+}
+sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_ROOT_STR(str);
+  sp_StringScanner *sc = (sp_StringScanner *)sp_gc_alloc(sizeof(sp_StringScanner), NULL, sp_StringScanner_scan_gc);
+  sp_StringScanner_init(sc, cls_id, str);
   return sc;
 }
 
@@ -128,9 +103,7 @@ sp_StringScanner *sp_StringScanner_new(sp_int cls_id, const char *str) {SP_GC_RO
 static int sc_truthy(sp_RbVal v) {
   return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b));
 }
-sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {
-  SP_GC_ROOT_STR(str);
-  SP_GC_ROOT_RBVAL(opt);
+static int sc_fixed_anchor_opt(sp_RbVal opt) {
   int fixed = 0;
   if (sp_json_kind_fn && sp_json_len_fn && sp_json_hpair_fn && sp_json_kind_fn(opt) == 2) {
     sp_int n = sp_json_len_fn(opt);
@@ -156,6 +129,20 @@ sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_Rb
       sp_raise_cls("ArgumentError", msg);
     }
   }
+  return fixed;
+}
+void sp_StringScanner_init_opt(sp_StringScanner *sc, sp_int cls_id, const char *str, sp_RbVal opt) {
+  SP_GC_ROOT(sc);
+  SP_GC_ROOT_STR(str);
+  SP_GC_ROOT_RBVAL(opt);
+  int fixed = sc_fixed_anchor_opt(opt);
+  sp_StringScanner_init(sc, cls_id, str);
+  sc->fixed_anchor = fixed;
+}
+sp_StringScanner *sp_StringScanner_new_opt(sp_int cls_id, const char *str, sp_RbVal opt) {
+  SP_GC_ROOT_STR(str);
+  SP_GC_ROOT_RBVAL(opt);
+  int fixed = sc_fixed_anchor_opt(opt);
   sp_StringScanner *sc = sp_StringScanner_new(cls_id, str);
   sc->fixed_anchor = fixed;
   return sc;

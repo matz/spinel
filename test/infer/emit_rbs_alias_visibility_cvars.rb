@@ -5,6 +5,7 @@ class Tag
   def name = "t"
   alias label name
   alias_method :title, :name
+  alias_method :"tag-name", :name
   alias greet name
   def greet = "g"
   def self.make = (@@made += 1; new)

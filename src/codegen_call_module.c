@@ -80,7 +80,7 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "  }\nelse if (_v.tag == SP_TAG_BOOL && !_v.v.i) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(-1)); "
       "  }\nelse if (_v.tag == SP_TAG_INT) { "
-      "    sp_PolyArray_push(_t%d, _v); "
+      "    sp_PolyArray_push(_t%d, _v.v.i >= 0 && _v.v.i <= 2 ? sp_box_int(sp_process_dup_std((int)_v.v.i, %d, _t%d)) : _v); "   /* (a descriptor of this process: a copy, as the redirects of the other slots do not reach it) */
       "  }\nelse if (_v.tag == SP_TAG_OBJ && _v.cls_id == SP_BUILTIN_IO && _v.v.p) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(sp_File_fileno((sp_File*)_v.v.p))); "
       "  }\nelse if (sp_rbval_is_string(_v)) { "
@@ -110,6 +110,8 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "    } "
       "  }\nelse if (_v.tag == SP_TAG_SYM && _v.v.i == sp_sym_intern(\"close\")) { "
       "    sp_PolyArray_push(_t%d, sp_box_int(-2)); "   /* :close: the child's descriptor is closed (SP_SPAWN_FD_CLOSE) */
+      "  }\nelse if (_v.tag == SP_TAG_SYM && (_v.v.i == sp_sym_intern(\"in\") || _v.v.i == sp_sym_intern(\"out\") || _v.v.i == sp_sym_intern(\"err\"))) { "
+      "    sp_PolyArray_push(_t%d, sp_box_int(sp_process_dup_std(_v.v.i == sp_sym_intern(\"in\") ? 0 : _v.v.i == sp_sym_intern(\"out\") ? 1 : 2, %d, _t%d))); "   /* :in, :out, :err: the parent's descriptor of that name */
       "  }\nelse { "
       "    sp_process_fd_range_box(_v); "   /* (a Bignum, past a C int: RangeError, where sp_int is 32 bits too) */
       "    { const char *_rs = _v.tag == SP_TAG_SYM ? sp_sym_name_str((sp_sym)_v.v.i) : NULL; "   /* a Symbol names itself, as CRuby's message does; */
@@ -118,14 +120,28 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       "        sp_sprintf(\"wrong exec redirect symbol: %%s\", _rs)); } "
       "  } "
       "}}\nelse { sp_PolyArray_push(_t%d, sp_box_int(-1)); } }",
-      tkv, tfd, tkv, tth, i, tfd,
-      tfd, topts, topts, tkv,
+      tkv,
+      tfd,
+      tkv,
+      tth,
+      i,
+      tfd,
+      tfd,
+      topts,
+      topts,
+      tkv,
       topts,
       topts,
       topts,
+      i,
+      town,
       topts,
-      topts, i, town,
-      topts, i, town,
+      topts,
+      i,
+      town,
+      topts,
+      i,
+      town,
       topts,
       topts,
       town,
@@ -133,6 +149,9 @@ static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, 
       town,
       town,
       topts,
+      topts,
+      i,
+      town,
       town,
       topts);
   }
@@ -153,9 +172,7 @@ static void emit_file_join_args(Compiler *c, const int *argv, int argc, int boxe
   }
   buf_puts(b, "({ ");
   int first = emit_rooted_arg_list(c, argv, argc,
-                                 boxed ? "sp_RbVal" : "const char *",
-                                 boxed ? "SP_GC_ROOT_RBVAL" : "SP_GC_ROOT_STR",
-                                 boxed ? emit_boxed : emit_path_expr, NULL, b);
+                                    boxed ? ROOT_ARG_BOXED : ROOT_ARG_PATH, NULL, b);
   buf_printf(b, "%s((%s[]){", boxed ? "sp_file_join_vals" : "sp_file_join",
              boxed ? "sp_RbVal" : "const char *");
   for (int i = 0; i < argc; i++) buf_printf(b, "%s_t%d", i ? ", " : "", first + i);
@@ -190,7 +207,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
   }
   if (si < 0 && fi < 0 && !many) return 0;
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, nodes, n, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+  int first = emit_rooted_arg_list(c, nodes, n, ROOT_ARG_BOXED, NULL, b);
   buf_printf(b, "sp_dir_glob_keywords(_t%d", first);
   int slot[3] = { bi, fi, si };
   for (int k = 0; k < 3; k++) {
@@ -206,7 +223,7 @@ static int emit_dir_glob_options(Compiler *c, int pattern, int kwh, int flags, B
    Hold the values in Ruby's order before reversing the slots. */
 static void emit_file_realdirpath2(Compiler *c, const int *argv, Buf *b) {
   buf_puts(b, "({ ");
-  int first = emit_rooted_arg_list(c, argv, 2, "const char *", "SP_GC_ROOT_STR", emit_path_expr, NULL, b);
+  int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_PATH, NULL, b);
   buf_printf(b, "sp_file_realdirpath(sp_file_join((const char *[]){_t%d, _t%d}, 2)); })",
              first + 1, first);
 }
@@ -1015,7 +1032,7 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_SplatNode &&
             !nt_pass_flag(nt, id, NT_PF_DIR_AREF)) {
           buf_puts(b, "({ ");
-          int first = emit_rooted_arg_list(c, argv, 2, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+          int first = emit_rooted_arg_list(c, argv, 2, ROOT_ARG_BOXED, NULL, b);
           buf_printf(b, "sp_dir_glob_keywords(_t%d, sp_box_nil(), _t%d, 1, sp_box_nil(), 0); })", first, first + 1);
           return 1;
         }
@@ -1753,10 +1770,9 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       case PROCOP_RLIMIT: {
-        if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
-          unsupported(c, id, "Process.getrlimit or Process.setrlimit with a splat, keyword or block argument");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         buf_puts(b, "({ ");
-        int first = emit_rooted_arg_list(c, argv, argc, "sp_RbVal", "SP_GC_ROOT_RBVAL", emit_boxed, NULL, b);
+        int first = emit_rooted_arg_list(c, argv, argc, ROOT_ARG_BOXED, NULL, b);
         if (argc == 1) buf_printf(b, "sp_process_getrlimit(_t%d); })", first);
         else buf_printf(b, "sp_process_setrlimit(_t%d, _t%d, _t%d); })", first, first + 1, first + argc - 1);
         return 1;
@@ -1766,8 +1782,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            evaluated first; then, as CRuby goes, a platform with no fork raises
            NotImplementedError, the count is checked, and the flags are checked
            noclose first */
-        if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK))
-          unsupported(c, id, "Process.daemon with a splat, keyword or block argument");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         int t = ++g_tmp;
         buf_puts(b, "({ ");
         for (int k = 0; k < 2 || k < argc; k++) {
@@ -1795,7 +1810,8 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       return 1;
     }
     if (repr_of(c, argv[0]).kind == RK_BOXED) {
-      buf_puts(b, "sp_poly_isqrt("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_poly_isqrt_v(" : "sp_poly_isqrt(");
+      emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
     if (repr_as_ty(c, argv[0]) == TY_FLOAT && !nt_argv_has_splat(nt, argv, argc)) {
@@ -2829,6 +2845,13 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     if (emit_builtin_op(c, id, recv, TY_RANDOM, name, b)) return 1;
     if ((is_text_conversion(name)) && argc == 0) {
+      /* (nil.to_s is "" where nil.inspect is "nil": a nil slot of a Random) */
+      if (sp_streq(name, "to_s") && repr_of(c, recv).may_nil) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_Random *_t%d = ", tv); emit_expr(c, recv, b);
+        buf_printf(b, "; _t%d ? sp_Random_inspect(_t%d) : sp_str_frozen_empty; })", tv, tv);
+        return 1;
+      }
       buf_puts(b, "sp_Random_inspect("); emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }

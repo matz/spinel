@@ -1,0 +1,11 @@
+FrozenError: can't modify frozen Array: [1, 2, 3]
+FrozenError: can't modify frozen Array: [1, 2, 3]
+FrozenError: can't modify frozen Array: [1.5, 2.5, 3.5]
+FrozenError: can't modify frozen Array: ["a", "b", "c"]
+FrozenError: can't modify frozen Array: [1, "b", :c]
+FrozenError: can't modify frozen Array: [1, 2, 3]
+FrozenError: can't modify frozen Array: [1, 2, 3]
+ArgumentError: array size too big
+ArgumentError: array size too big
+ArgumentError: array size too big
+ArgumentError: array size too big

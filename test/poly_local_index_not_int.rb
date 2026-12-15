@@ -48,3 +48,17 @@ p a[e] + e
 
 n = [*[1, 2]][0]
 p a[n] + n
+
+# a splat of a value that is not an Array holds that value, and a
+# block's `next` answers its value as the tail does
+k = [*2.7][0]
+p a[k] + k
+
+m = [*nil, *2][0]
+p a[m] + m
+
+q = [1].fetch(5) { |j| next 3.5 if j == 5; 1 }
+p a[q] + q
+
+u = [1].fetch(5) { [1].each { next 9.5 }; 2 }
+p a[u] + u

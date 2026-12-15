@@ -4,3 +4,16 @@
 42
 :left
 [:proc_end, :method_end]
+[61, 63]
+["s", 73]
+[72, 73]
+8
+LocalJumpError
+91
+after the top-level lambda
+102
+LocalJumpError
+101
+LocalJumpError
+[11, 12]
+nil

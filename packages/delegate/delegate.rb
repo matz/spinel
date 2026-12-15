@@ -50,12 +50,6 @@ class Delegator < BasicObject
   include ::Kernel
   # spinel: __raise__ defined where 0.6.1 aliases it inside the Kernel copy
   private def __raise__(klass, message) = ::Kernel.raise(klass, message)
-  # spinel: the delegator's own public methods, written out where 0.6.1 reads
-  # them from Kernel's (`super` in #methods and #public_methods)
-  OWN_PUBLIC_METHODS = [:__getobj__, :__setobj__, :method_missing, :respond_to?,
-                        :==, :!=, :eql?, :hash, :!, :methods, :public_methods,
-                        :protected_methods, :private_methods, :freeze, :frozen?].freeze
-  private_constant :OWN_PUBLIC_METHODS
 
   # :stopdoc:
   def self.const_missing(n)
@@ -121,7 +115,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ methods.
   #
   def methods(all=true)
-    __getobj__.methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
+    __getobj__.methods(all) | super
   end
 
   #
@@ -129,7 +123,7 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ public methods.
   #
   def public_methods(all=true)
-    __getobj__.public_methods(all) | OWN_PUBLIC_METHODS # spinel: not `| super`
+    __getobj__.public_methods(all) | super
   end
 
   #
@@ -137,14 +131,10 @@ class Delegator < BasicObject
   # of this object's and +__getobj__+ protected methods.
   #
   def protected_methods(all=true)
-    __getobj__.protected_methods(all) # spinel: not `| super` (a delegator has no protected methods of its own)
+    __getobj__.protected_methods(all) | super
   end
 
   # Note: no need to specialize private_methods, since they are not forwarded
-  # spinel: defined (0.6.1 has Kernel's): the delegator's own private methods
-  def private_methods(all=true)
-    [:__raise__, :target_respond_to?, :initialize, :respond_to_missing?]
-  end
 
   #
   # Returns true if two objects are considered of equal value.

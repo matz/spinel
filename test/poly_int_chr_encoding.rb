@@ -17,3 +17,4 @@ p cs.size, cs[0], cs[-1], cs[-1].bytesize
 x = [300, "a"].first
 p x.chr(Encoding::UTF_8)
 p [65, "a"].first.chr(Encoding::US_ASCII)
+p [65, "a"].first.chr(Encoding::BINARY).encoding

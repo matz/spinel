@@ -1808,6 +1808,8 @@ static sp_RbVal fx_script_lines(const pm_node_t *n) {
   return sp_box_poly_array(a);
 }
 
+static int fx_proc_frozen(sp_RbVal r) { return r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_PROC && r.v.p && ((FxProc *)r.v.p)->p.frozen; }
+
 static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
   FxProc *p = (FxProc *)r.v.p;
@@ -1819,6 +1821,18 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (FX_IS("curry") && argc <= 1) { *out = fx_curry(r, argc, argv); return 1; }
   if ((FX_IS(">>") || FX_IS("<<")) && argc == 1) { *out = fx_compose(r, name, argv[0], p->b.lambda); return 1; }
   if (argc == 0 && FX_IS("to_proc")) { *out = r; return 1; }
+  /* dup and clone: a Proc of its own with the same block */
+  if (argc == 0 && (FX_IS("dup") || FX_IS("clone"))) {
+    SP_GC_ROOT_RBVAL(r);
+    FxProc *q = (FxProc *)sp_gc_alloc(sizeof *q, NULL, fx_proc_scan);
+    *q = *(FxProc *)r.v.p;
+    q->p.cap = q;
+    if (FX_IS("dup")) q->p.frozen = 0;
+    q->p.origin = sp_proc_root(&((FxProc *)r.v.p)->p);
+    q->b.proc = q;
+    *out = sp_box_obj(q, SP_BUILTIN_PROC);
+    return 1;
+  }
   if (argc == 0 && FX_IS("lambda?")) { *out = sp_box_bool(p->b.lambda); return 1; }
   /* inspect and to_s of a Proc of a block: the file and the line, as
      CRuby writes them; any other Proc has the text of the runtime */
@@ -1909,7 +1923,8 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
 /* The class or module that owns the method: of the program, else the one
    that gave an UnboundMethod, else the class of the receiver. */
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
-  if (mv->m) return mv->m->owner;
+  /* a class method of a class: the singleton class of the class */
+  if (mv->m) return mv->m->single ? fx_meta_of(mv->m->owner) : mv->m->owner;
   if (mv->klass) return mv->klass;
   /* a private method of Kernel (puts, format, require) that the class of
      the receiver does not replace */

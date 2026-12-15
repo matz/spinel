@@ -861,6 +861,9 @@ extern sp_RbVal (*sp_obj_inspect_fn)(int cls_id, void *p, int *found);
 /* Same shape for user #to_s: sp_poly_to_s's OBJ default consults it so a
    boxed user object with a custom to_s renders through it. */
 extern sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found);
+/* The program's own #to_s / #inspect of a reopened builtin (Integer, Range,
+   nil, ...), for a boxed value of it; set only where the program reopens one. */
+extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
 /* CRuby's implicit conversion protocol on BOXED user objects: the runtime's
    Integer/String conversion sites (pack, typed-slot coercions) reach a
    compiled #to_int / #to_str through these. The default arm clears the

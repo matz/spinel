@@ -2082,7 +2082,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "printf",         0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
   { TY_IO, "ungetc",         1,   1, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "sp_File_ungetc($r, $b0)", TY_UNKNOWN },
   { TY_IO, "ungetc",         0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
-  { TY_IO, "pid",            0,   0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File *_t$t = $r; SP_IO_OPEN(_t$t); sp_box_nil(); })", TY_UNKNOWN },
+  { TY_IO, "pid",            0,   0, BF_ANY, TY_POLY,     BOPE_TEMPLATE, "({ sp_File *_t$t = $r; SP_IO_OPEN(_t$t); sp_io_popen_pid(_t$t); })", TY_UNKNOWN },
   { TY_IO, "pid",            0, 127, BF_ANY, TY_POLY,     BOPE_NONE },
   { TY_IO, "mtime",          0,   0, BF_ANY, TY_TIME,     BOPE_TEMPLATE, "sp_stat_handle_time($r, 0)", TY_UNKNOWN },
   { TY_IO, "mtime",          0, 127, BF_ANY, TY_TIME,     BOPE_NONE },

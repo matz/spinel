@@ -2223,7 +2223,44 @@ static int sp_io_close_handle(sp_File *f) {
   SP_ATOMIC_STORE(&f->closed, 1, __ATOMIC_RELAXED);
   sp_sched_ev_forget(fileno(SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED)));
   /* a thread still inside a read or write releases the FILE when it leaves */
-  return sp_io_unuse(f);
+  int r = sp_io_unuse(f);
+  /* the child of an IO.popen with no block is reaped by the close that
+     owns it, which sets $? as CRuby's IO#close does */
+  if (f->popen_pid > 0) {
+    extern int sp_sched_wait_child_flags(int pid, int *status, int flags);
+    extern void sp_sig_after_wait(void);
+    extern int sp_last_status, sp_last_pid;
+    int pid = f->popen_pid, st = 0;
+    f->popen_pid = 0;
+    if (sp_sched_wait_child_flags(pid, &st, 0) == pid) { sp_last_status = st; sp_last_pid = pid; }
+    sp_sig_after_wait();
+  }
+  return r;
+}
+
+sp_File *sp_io_popen_attach(sp_File *f, sp_int pid) {
+  if (f) f->popen_pid = (int)pid;
+  return f;
+}
+/* IO#pid: the popen child's, nil for any other handle (and once closed) */
+sp_RbVal sp_io_popen_pid(sp_File *f) {
+  if (f && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "closed stream");
+  return f && f->popen_pid > 0 ? sp_box_int(f->popen_pid) : sp_box_nil();
+}
+/* A mode that both reads and writes ("r+") has one handle for the child's
+   stdin and stdout: a connected stream pair, whose #close_write shuts the
+   writing side down so the child sees EOF, as CRuby's second pipe's close
+   does. The program's end presents as an IO. */
+void sp_io_popen_duplex_pair(int fds[2]) {
+  sp_sock_socketpair(AF_UNIX, SOCK_STREAM, 0, fds);
+}
+sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
+  sp_File *f = sp_io_fdopen_sock_try(fds[i], SPL("popen"), 1);
+  if (!f) {
+    if (i == 0) close(fds[1]);
+    sp_raise_cls("IOError", "fdopen failed");
+  }
+  return f;
 }
 
 sp_int sp_File_close(sp_File *f) {
@@ -4977,7 +5014,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      #close_write do, ahead of the duplex check; a closed socket raises, as
      BasicSocket's do */
   if (f && f->closed) {
-    if (f->is_sock) sp_io_raise_closed();
+    if (f->is_sock && !(f->mode && strcmp(f->mode, "popen") == 0)) sp_io_raise_closed();
     return;
   }
   /* A socket shuts that direction down and keeps the other; once both are

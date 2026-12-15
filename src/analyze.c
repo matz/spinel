@@ -15862,28 +15862,28 @@ int desugar_user_backtick_at(Compiler *c, LowerCtx *lc, int id) {
 }
 
 /* IO.popen(cmd, mode) { |io| ... } / IO.popen(cmd, &:read) ->
-   IO.__sp_popen(...): the block form reads the command's output, or writes
-   its input, through a pipe and reaps the child (builtins/io_popen.rb, spliced by the parser).
-   Only when that method is there and the call has a block (LR_POPEN_BLOCK's
-   row); the blockless form keeps its refusal. */
+   IO.__sp_popen(...), and IO.popen(cmd, mode) -> IO.__sp_popen_io(...): the
+   command's output read, or its input written, or both, through a pipe whose
+   close reaps the child (builtins/io_popen.rb, spliced by the parser). Only
+   when that method is there (LR_POPEN_BLOCK's row). */
 int desugar_io_popen_block_gate(Compiler *c, LowerCtx *lc) {
   return lower_row_spliced(c->nt, LR_POPEN_BLOCK);
 }
-/* the row of the IO.popen call at id the block form serves, or NULL */
+/* the row of the IO.popen call at id the library serves, or NULL */
 static const LowerRow *popen_block_site(const NodeTable *nt, int id) {
   const LowerRow *r = lower_row_nt(nt, id, LR_POPEN_BLOCK);
   if (!r) return NULL;
-  /* only a read or a write: the mode, when given, is a literal "r", "wb", ...
-     A mode of both ("r+") or one known only at run time keeps the compile-time
-     refusal (#7199) rather than a NotImplementedError when it runs. So does an
-     encoding suffix the pipe would have to convert to (`"w:UTF-16LE"`): only
-     one that takes the bytes as they are (UTF-8, BINARY / ASCII-8BIT, the
-     second binmode) is read or written. An access mode it does not know is
-     the shim's ArgumentError. */
+  /* a literal mode with an encoding suffix the pipe would have to convert
+     to (`"w:UTF-16LE"`) keeps the compile-time refusal: only one that takes
+     the bytes as they are (UTF-8, BINARY / ASCII-8BIT, the second binmode)
+     is read or written. A mode known only at run time is the shim's to read
+     (an access mode it does not know is its ArgumentError, a converting
+     encoding its NotImplementedError). */
   int an; const int *av = nt_call_args(nt, id, &an);
-  if (an >= 2 && nt_kind(nt, av[1]) != NK_KeywordHashNode) {
-    const char *mode = nt_kind(nt, av[1]) == NK_StringNode ? nt_str(nt, av[1], "content") : NULL;
-    if (!mode || (mode[0] != 'r' && mode[0] != 'w') || strchr(mode, '+')) return NULL;
+  int mi = an >= 1 && nt_kind(nt, av[0]) == NK_HashNode ? 2 : 1;   /* (past an env Hash) */
+  if (an > mi && nt_kind(nt, av[mi]) == NK_StringNode) {
+    const char *mode = nt_str(nt, av[mi], "content");
+    if (!mode) return NULL;
     const char *enc = strchr(mode, ':');
     if (enc && strcasecmp(enc + 1, "UTF-8") != 0 && strcasecmp(enc + 1, "BINARY") != 0 &&
         strcasecmp(enc + 1, "ASCII-8BIT") != 0) return NULL;
@@ -15896,7 +15896,7 @@ int desugar_io_popen_block_left(Compiler *c, LowerCtx *lc, int id) {
 int desugar_io_popen_block_at(Compiler *c, LowerCtx *lc, int id) {
   const LowerRow *r = popen_block_site(c->nt, id);
   if (!r) return 0;
-  nt_node_set_str((NodeTable *)c->nt, id, "name", r->target);
+  nt_node_set_str((NodeTable *)c->nt, id, "name", nt_ref(c->nt, id, "block") >= 0 ? r->target : "__sp_popen_io");
   return 1;
 }
 

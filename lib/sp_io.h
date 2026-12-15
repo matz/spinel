@@ -126,6 +126,8 @@ typedef struct {
                                   describes the open file after the path
                                   names another and after the stream closes
                                   (sp_io_stat_handle, sp_cold.c) */
+  int popen_pid;               /* IO.popen without a block: the child the
+                                  close reaps, setting $? (0 for none) */
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);
@@ -494,6 +496,12 @@ sp_int sp_File_pwrite_bin(sp_File *f, const char *s, sp_int off);
 sp_int sp_File_pwrite_n(sp_File *f, const char *s, size_t n, sp_int off);
 void sp_File_advise(sp_File *f, const char *kind, sp_int off, sp_int len);
 void sp_File_close_half(sp_File *f, sp_bool reading);
+/* IO.popen without a block (builtins/io_popen.rb): the child a handle's
+   close reaps, and the two ends of a pipe that both reads and writes */
+sp_File *sp_io_popen_attach(sp_File *f, sp_int pid);
+sp_RbVal sp_io_popen_pid(sp_File *f);
+void sp_io_popen_duplex_pair(int fds[2]);
+sp_File *sp_io_popen_duplex_end(int fds[2], int i);
 sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode);
 sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence); /* #seek -- whence: 0=SET 1=CUR 2=END */
 sp_int sp_File_tell(sp_File *f);       /* #tell / #pos -- ftello, -1 on closed */

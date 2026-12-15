@@ -4840,8 +4840,10 @@ static const LowerRow lower_rows[] = {
     "__sp_system_spawn", "builtins/system_spawn" },
   { LR_SYSTEM_OPTIONS, "system", LR_RECV_CONST, "Kernel", NULL, NULL, 2, -1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
     "__sp_system_spawn", "builtins/system_spawn" },
-  /* IO.popen(cmd) { |io| ... }: read through a pipe, the child reaped */
-  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+  /* IO.popen(cmd) { |io| ... } / IO.popen(cmd): the command on a pipe, the
+     child reaped by the close (the blockless form's target is __sp_popen_io,
+     in the same library) */
+  { LR_POPEN_BLOCK, "popen", LR_RECV_CONST, "IO", NULL, NULL, 0, -1, 0, 0, 0, 0,
     "__sp_popen", "builtins/io_popen" },
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,

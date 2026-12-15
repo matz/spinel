@@ -1687,7 +1687,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
   if (rcore == CORE_PROCESS) {
     enum {
       PROCOP_FORK_RESULT = MOD_OP_BASE, PROCOP_SETPROCTITLE, PROCOP_GETSID,
-      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON
+      PROCOP_CLOCK, PROCOP_RLIMIT, PROCOP_DAEMON, PROCOP_POPEN_ATTACH, PROCOP_POPEN_DUPLEX
     };
     static const ModArm k_process_mod_arms[] = {
       {"__sp_fork_pid", MOD_LIT0, 0, 0, "((sp_int)sp_kernel_fork_pid())", 0}, {"pid", MOD_LIT0, 0, 0, "((sp_int)getpid())", 0},
@@ -1702,6 +1702,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"clock_gettime", PROCOP_CLOCK, 1, -1, NULL, 0}, {"clock_getres", PROCOP_CLOCK, 1, -1, NULL, 1},
       {"getrlimit", PROCOP_RLIMIT, 1, 1, NULL, 0}, {"setrlimit", PROCOP_RLIMIT, 2, 3, NULL, 0},
       {"daemon", PROCOP_DAEMON, 0, -1, NULL, 0},
+      {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2, 2, NULL, 0}, {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0, 0, NULL, 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
     if (arm) {
@@ -1711,6 +1712,24 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_puts(b, "sp_kernel_fork_result("); emit_boxed(c, argv[0], b);
         buf_puts(b, ", "); emit_expr(c, argv[1], b); buf_puts(b, ")");
         return 1;
+      /* IO.popen without a block (builtins/io_popen.rb): the child the
+         handle's close reaps (the handle answered, an IO), and the pair a mode of both reads and writes
+         talks to the child through */
+      case PROCOP_POPEN_ATTACH:
+        buf_puts(b, "sp_io_popen_attach(sp_poly_as_io("); emit_boxed(c, argv[0], b);
+        buf_puts(b, ", \"__sp_popen_attach\"), "); emit_int_expr(c, argv[1], b); buf_puts(b, ")");
+        return 1;
+      case PROCOP_POPEN_DUPLEX: {
+        int tf = ++g_tmp, ta = ++g_tmp, tb = ++g_tmp, tp = ++g_tmp;
+        buf_printf(b, "({ int _t%d[2]; sp_io_popen_duplex_pair(_t%d);"
+                      " sp_File *_t%d = sp_io_popen_duplex_end(_t%d, 0); SP_GC_ROOT(_t%d);"
+                      " sp_File *_t%d = sp_io_popen_duplex_end(_t%d, 1); SP_GC_ROOT(_t%d);"
+                      " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
+                      " sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO));"
+                      " sp_PolyArray_push(_t%d, sp_box_obj(_t%d, SP_BUILTIN_IO)); _t%d; })",
+                   tf, tf, ta, tf, ta, tb, tf, tb, tp, tp, tp, ta, tp, tb, tp);
+        return 1;
+      }
       case PROCOP_SETPROCTITLE:
         buf_puts(b, "sp_process_setproctitle(sp_poly_arg_str_handle("); emit_boxed(c, argv[0], b); buf_puts(b, "))");
         return 1;

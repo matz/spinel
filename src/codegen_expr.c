@@ -1696,12 +1696,13 @@ static void emit_orw_raise(Compiler *c, const char *name, const char *head, int 
   }
 }
 
-/* ...for a non-public half */
-static void emit_orw_vis_raise(Compiler *c, int vis, const char *nm, int cid, TyKind rt,
-                               const char *recv, Buf *b) {
+/* Missing and inaccessible accessors both raise at their call site. */
+static void emit_orw_access_error(Compiler *c, int vis, const char *nm, int cid, TyKind rt,
+                                  const char *recv, Buf *b) {
   Buf head = {0};
-  buf_printf(&head, "%s method '%s' called for an instance of ",
-             vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
+  if (vis == SP_VIS_PUBLIC) buf_printf(&head, "undefined method '%s' for an instance of ", nm);
+  else buf_printf(&head, "%s method '%s' called for an instance of ",
+                  vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
   emit_orw_raise(c, nm, head.p, cid, rt, recv, b);
   free(head.p);
 }
@@ -1714,7 +1715,7 @@ static void emit_orw_visibility_guard(Compiler *c, int id, int owner, int cid, T
   char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
   if (protected_self_cond(c, id, owner, cid, &cond)) buf_printf(b, "if (%s) ", cond.p);
   char *wn = writer ? setter_name_of(attr) : NULL;
-  emit_orw_vis_raise(c, SP_VIS_PROTECTED, writer ? wn : attr, cid, rt, rv, b);
+  emit_orw_access_error(c, SP_VIS_PROTECTED, writer ? wn : attr, cid, rt, rv, b);
   buf_puts(b, "; ");
   free(wn);
   free(cond.p);
@@ -1729,35 +1730,23 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   TyKind rt = repr_as_ty(c, recv);
   if (!ty_is_object(rt)) return 0;
   int cid = ty_object_class(rt);
+  int by_value = comp_ty_value_obj(c, rt);
   CplanCondWrite plan;
   if (!cplan_cond_write(c, id, cid, attr, &plan)) return 0;
   int rmi = plan.pair.reader, wmi = plan.pair.writer;
   int rdc = plan.pair.read.def_class, wdc = plan.pair.write.def_class;
   int rvis = plan.read_vis, wvis = plan.write_vis;
-  if (plan.missing_reader) {
-    TyKind want = repr_as_ty(c, id);
-    if (ty_is_unknown_or_void(want)) want = TY_POLY;
-    int trv = ++g_tmp; char rv[32]; snprintf(rv, sizeof rv, "_t%d", trv);
-    Buf head = {0}; buf_printf(&head, "undefined method '%s' for an instance of ", attr);
-    buf_puts(b, "({ "); emit_ctype(c, rt, b); buf_printf(b, " %s = ", rv); emit_expr(c, recv, b); buf_puts(b, "; ");
-    if (!recv_never_nil(c, recv)) nil_recv_check(attr, trv, b);
-    emit_orw_raise(c, attr, head.p, cid, rt, rv, b);
-    free(head.p);
-    buf_printf(b, "; %s; })", oint_kind(want) && repr_opt_producer(c, id) ? oint_nil(want)
-                                                                    : default_value_from_compiler(c, want));
-    return 1;
-  }
   /* a method half takes the class that defines it, an ancestor of the
      receiver's (MethodAttr#block_params= on an AnyMethod) */
   const char *rcn = c->classes[rmi >= 0 && rdc >= 0 ? rdc : cid].c_name;
   const char *wcn = c->classes[wmi >= 0 && wdc >= 0 ? wdc : cid].c_name;
   TyKind want = repr_as_ty(c, id);
   if (ty_is_unknown_or_void(want)) want = TY_POLY;
-  if (rvis != SP_VIS_PUBLIC) {
+  if (plan.missing_reader || rvis != SP_VIS_PUBLIC) {
     int trv = ++g_tmp; char rv[32]; snprintf(rv, sizeof rv, "_t%d", trv);
     buf_puts(b, "({ "); emit_ctype(c, rt, b); buf_printf(b, " %s = ", rv); emit_expr(c, recv, b); buf_puts(b, "; ");
-    if (!recv_never_nil(c, recv)) nil_recv_check(attr, trv, b);
-    emit_orw_vis_raise(c, rvis, attr, cid, rt, rv, b);
+    if (!by_value && !recv_never_nil(c, recv)) nil_recv_check(attr, trv, b);
+    emit_orw_access_error(c, rvis, attr, cid, rt, rv, b);
     buf_printf(b, "; %s; })", oint_kind(want) && repr_opt_producer(c, id) ? oint_nil(want)
                                                                     : default_value_from_compiler(c, want));
     return 1;
@@ -1806,8 +1795,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tr); emit_expr(c, recv, b); buf_puts(b, "; ");
   /* a receiver that can be nil raises for the reader first, as CRuby's
      `nil.v ||= 1` does; the reader and the writer take a NULL self */
-  if (!recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
-  if (!comp_ty_value_obj(c, rt)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
+  if (!by_value && !recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
+  if (!by_value) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
   if (plan.read_guard >= 0) emit_orw_visibility_guard(c, id, plan.read_guard, cid, rt, tr, attr, 0, b);
   /* the reader, once */
   if (ro) buf_puts(b, oint_ctype(rdt)); else emit_repr_ctype(c, repr_rendered(c, rdt, rdt_h), b);
@@ -1815,7 +1804,8 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
   if (rmi >= 0) {
     Buf rb; memset(&rb, 0, sizeof rb);
     buf_puts(&rb, mc_method(c, &c->scopes[rmi]));
-    buf_printf(&rb, "((sp_%s *)_t%d)", rcn, tr);
+    if (by_value) buf_printf(&rb, "(_t%d)", tr);
+    else buf_printf(&rb, "((sp_%s *)_t%d)", rcn, tr);
     TyKind got = repr_method_ret_ty(&c->scopes[rmi]);
     int got_h = repr_method_ret_is_handle(&c->scopes[rmi]);
     if (ty_is_unknown_or_void(got)) { got = rdt; got_h = rdt_h; }
@@ -1829,11 +1819,11 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      so `@n = nil` makes `o.n ||= 1` assign */
   else if (rnb >= 0) {
     char pfx[160], bt[200];
-    snprintf(pfx, sizeof pfx, "((sp_%s *)_t%d)->", c->classes[cid].c_name, tr);
+    snprintf(pfx, sizeof pfx, "_t%d%s", tr, by_value ? "." : "->");
     ivar_nilbit_test(c, cid, rnb, pfx, bt, sizeof bt);
     buf_printf(b, "((%s){ %siv_%s, %s != 0 })", oint_ctype(rdt), pfx, iv_c(attr), bt);
   }
-  else { buf_printf(b, "((sp_%s *)_t%d)->iv_%s", c->classes[cid].c_name, tr, iv_c(attr)); }
+  else buf_printf(b, "_t%d%siv_%s", tr, by_value ? "." : "->", iv_c(attr));
   buf_puts(b, "; ");
   if (rdt == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tv);
   else if (!is_scalar_ret(rdt) && !comp_ty_value_obj(c, rdt)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tv);
@@ -1870,6 +1860,24 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     else emit_unbox_nilable_text(c, want, sv, b);
   }
   buf_puts(b, " : ({ ");
+  /* A rejected writer has no argument slot. Run the RHS for its
+     effects only, after short-circuiting and before the access error.
+     Unwrapping an optional number here would raise on nil. */
+  if (plan.missing_writer || wvis != SP_VIS_PUBLIC) {
+    Buf pre = {0}, rhs = {0};
+    CgPre saved = cg_pre_enter(&pre, 0);
+    emit_expr_for_effect(c, v, &rhs);
+    cg_pre_leave(saved);
+    buf_drain_to(&pre, b);
+    buf_printf(b, "(void)(%s); ", rhs.p ? rhs.p : "0");
+    free(rhs.p);
+    char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
+    char *wn = setter_name_of(attr);
+    emit_orw_access_error(c, wvis, wn, cid, rt, rv, b);
+    free(wn);
+    buf_printf(b, "; %s; }); })", wo ? oint_nil(want) : default_value_from_compiler(c, want));
+    return 1;
+  }
   /* An empty container literal has no type of its own: comp_ntype answers
      poly and the emitter picks the concrete container from how the attribute
      is used later, so `_t%d` was declared sp_RbVal and initialized with an
@@ -1883,14 +1891,14 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
      stays in its oint form through the call and the answer: unwrapped, a
      nil raised before the writer could take it (`self.n &&= other`) */
   LocalVar *wpv = NULL;
-  if (wmi >= 0 && wvis == SP_VIS_PUBLIC) {
+  if (wmi >= 0) {
     Scope *ws = &c->scopes[wmi];
     wpv = (ws->nparams > 0 && ws->pnames[0]) ? scope_local(ws, ws->pnames[0]) : NULL;
   }
   int vo = wpv && slot_is_oint(wpv) && wpv->type == vt && oint_kind(vt) && repr_has_opt(c, v);
   /* A guarded field store has the same nullable representation as a
      plain field store. Carry the bit alongside the held RHS. */
-  int field_store = wmi < 0 && wvis == SP_VIS_PUBLIC;
+  int field_store = wmi < 0;
   HolderRef wh = { .idx = -1 };
   int wiv = field_store && holder_ivar_attr(c, cid, attr, &wh) ? wh.idx : -1;
   TyKind wivt = wh.r.as_ty;
@@ -1918,13 +1926,7 @@ int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b) {
     emit_frozen_obj_guard(c, cid, fobj, b);
   }
   buf_puts(b, "(void)(");
-  if (wvis != SP_VIS_PUBLIC) {
-    char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
-    char *wn = setter_name_of(attr);
-    emit_orw_vis_raise(c, wvis, wn, cid, rt, rv, b);
-    free(wn);
-  }
-  else if (wmi >= 0) {
+  if (wmi >= 0) {
     buf_puts(b, mc_method(c, &c->scopes[wmi]));
     buf_printf(b, "((sp_%s *)_t%d, ", wcn, tr);
     { Scope *ws = &c->scopes[wmi];

@@ -2062,7 +2062,7 @@ typedef struct {
   CplanAttrPair pair;
   int read_vis, write_vis;
   int read_guard, write_guard;  /* protected owner to test against self, or -1 */
-  int missing_reader;
+  int missing_reader, missing_writer;
 } CplanCondWrite;
 int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
 

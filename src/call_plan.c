@@ -27725,14 +27725,17 @@ int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWr
     plan->missing_reader = call_target(c, id, cls, METHOD_MISSING_NAME, CT_REACH, NULL) < 0;
     return plan->missing_reader;
   }
-  if (p.writer < 0 && p.write.kind != ML_ATTR) return 0;
+  if (p.writer < 0 && p.write.kind != ML_ATTR) {
+    if (call_target(c, id, cls, METHOD_MISSING_NAME, CT_REACH, NULL) >= 0) return 0;
+    plan->missing_writer = 1;
+  }
   if (!nt_ignore_visibility(c->nt, id)) {
     char *wn = setter_name_of(attr);
     plan->read_vis = caller_vis(c, id, cls, attr, &plan->read_guard);
     plan->write_vis = caller_vis(c, id, cls, wn, &plan->write_guard);
     free(wn);
   }
-  return p.reader >= 0 || p.writer >= 0 || plan->read_vis != SP_VIS_PUBLIC ||
+  return plan->missing_writer || p.reader >= 0 || p.writer >= 0 || plan->read_vis != SP_VIS_PUBLIC ||
          plan->write_vis != SP_VIS_PUBLIC || plan->read_guard >= 0 || plan->write_guard >= 0;
 }
 

@@ -1172,6 +1172,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  if grep -q '^Wrote' "$$tmp/w.out"; then \
 	    echo "cli-opts-test: FAIL ($$f to a path that cannot be written said it wrote it)"; ok=0; fi; \
 	done; \
+	if (trap '' XFSZ && ulimit -f 0) 2>/dev/null && \
+	   (trap '' XFSZ; ulimit -f 0; $(SPINEL) "$$tmp/p.rb" --emit-types -o "$$tmp/limited.json") >/dev/null 2>&1; then \
+	  echo "cli-opts-test: FAIL (--emit-types succeeded after exceeding the file size limit)"; ok=0; fi; \
 	$(SPINEL) -g test/debug/ivar_nil_before_setup.rb -o "$$tmp/dbg" >"$$tmp/dbg.out" 2>&1 && \
 	  "$$tmp/dbg" 2>&1 | cmp -s - test/debug/ivar_nil_before_setup.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a -g build did not raise NoMethodError for an unset ivar, #5960)"; ok=0; }; \

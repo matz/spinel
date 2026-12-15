@@ -24241,13 +24241,12 @@ static char *build_types_json(Compiler *c) {
 /* Write `text` to `path`; warn (but don't abort) on failure. */
 int write_text_file(const char *path, const char *text) {
   FILE *f = fopen(path, "wb");
-  if (!f) {
-    fprintf(stderr, "spinel: cannot write '%s'\n", path);
-    return 0;
+  if (f) {
+    int written = fputs(text, f);
+    if (fclose(f) == 0 && written != EOF) return 1;
   }
-  fputs(text, f);
-  fclose(f);
-  return 1;
+  fprintf(stderr, "spinel: cannot write '%s'\n", path);
+  return 0;
 }
 
 /* ---- top level ---- */

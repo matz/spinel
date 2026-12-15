@@ -377,7 +377,12 @@ SPINEL_HDRS += src/ast_build.h src/timing.h
 build/csrc:
 	@mkdir -p build/csrc
 
-SPINEL_DEPFLAGS = -MMD -MP
+# -MF is spelled out for sccache: on a direct-mode hit it runs no preprocessor
+# and restores the .d only when -MF names it. Without the .d the next make
+# compiles the object again (SPINEL_DEPS below), with that make's OPT: CI's
+# `make test OPT=-O0` then ran an -O0 compiler, whose larger C frames
+# overflowed the stack on deeply nested programs.
+SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 
 # -Werror=return-type: a compiler function that falls off its end returns
 # garbage under -O2, and the CFLAGS this is built with may turn the warning

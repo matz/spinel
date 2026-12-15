@@ -15575,6 +15575,31 @@ int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat) {
   return cplan_target_binds(c, id, mi);
 }
 
+CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat) {
+  CplanClsFallback f = { -1, SP_VIS_PUBLIC, CF_NONE };
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc >= 0) f.mi = call_target(c, id, oc, name, CT_NOFACE, NULL);
+  if (f.mi >= 0) f.vis = cplan_method_vis(c, id, oc, name, 0, NULL);
+  else {
+    int tm = call_target(c, id, -1, name, CT_TOP, NULL);
+    if (tm < 0 || (c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) return f;
+    int tv = cplan_top_def_vis(c, id, name);
+    f.mi = tm;
+    f.vis = tv >= 0 ? tv : SP_VIS_PRIVATE;
+  }
+  /* A receiverless call in instance_eval can reach a private method. */
+  int recv = nt_ref(c->nt, id, "receiver");
+  int ie_self = nt_kind(c->nt, recv) == NK_SelfNode && nt_int(c->nt, recv, "ie_self", 0);
+  Scope *s = &c->scopes[f.mi];
+  if (!ie_self && f.vis != SP_VIS_PUBLIC) f.kind = CF_VISIBILITY;
+  else if (s->yields || (s->blk_param && s->blk_param[0]) ||
+           (s->rest_idx >= 0 && !rest_packable_arm(c, s))) f.kind = CF_UNSUPPORTED;
+  else if (s->class_id < 0 && cplan_top_name_reads_class_self(c, name)) f.kind = CF_TOP_SELF;
+  else if (!cplan_cls_arm_takes(c, id, f.mi, argc, splat)) f.kind = CF_ARITY;
+  else f.kind = CF_CALL;
+  return f;
+}
+
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
 int cplan_targets(Compiler *c, int id, int *out, int cap) {

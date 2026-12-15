@@ -5324,34 +5324,13 @@ static void emit_class_reader_default(Compiler *c, int id, const char *name, int
 }
 
 
-/* Default-arm fallback on a dynamic TY_CLASS dispatch when Object (reopened)
-   or a top-level def defines `name`. Classes without a matching singleton
-   method inherit Object's instance method; private/protected methods are
-   callable when `recv` is a receiverless-origin `instance_eval` self
-   (`ie_self`) and raise a visibility NoMethodError otherwise. */
-static int cls_value_obj_fallback(Compiler *c, int id, const char *name, int *vis_out) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  int mi = oc >= 0 ? cplan_method_target(c, id, oc, name, CT_NOFACE, NULL) : -1;
-  if (mi >= 0) {
-    if (vis_out) *vis_out = cplan_method_vis(c, id, oc, name, 0, NULL);
-    return mi;
-  }
-  int tm = cplan_method_target(c, id, -1, name, CT_TOP, NULL);
-  if (tm >= 0 && !(c->scopes[tm].is_cmethod && c->scopes[tm].class_id < 0)) {
-    int tv = cplan_top_def_vis(c, id, name);
-    if (vis_out) *vis_out = tv >= 0 ? tv : SP_VIS_PRIVATE;
-    return tm;
-  }
-  return -1;
-}
-static int cls_value_object_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
+static int cls_value_object_default(Compiler *c, CplanClsFallback f, const char *name, int argc, const int *argv,
                                     int splat, int argsN, int tk, int tr, TyKind slot, int slot_h, int onil, Buf *b) {
-  int vis = SP_VIS_PUBLIC;
-  int omi = cls_value_obj_fallback(c, id, name, &vis);
-  if (omi < 0) return 0;
+  if (f.kind == CF_NONE || f.kind == CF_UNSUPPORTED) return 0;
   const NodeTable *nt = c->nt;
-  int ie_self = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-  if (!ie_self && vis != SP_VIS_PUBLIC) {
+  int omi = f.mi;
+  if (f.kind == CF_VISIBILITY) {
+    int vis = f.vis;
     int ts = ++g_tmp, td = ++g_tmp;
     const char *kind = vis == SP_VIS_PROTECTED ? "protected" : "private";
     buf_printf(b, " default: sp_raise_cls(\"NoMethodError\", ({ sp_RbVal _t%d = sp_box_class(_t%d); "
@@ -5362,15 +5341,14 @@ static int cls_value_object_default(Compiler *c, int id, int recv, const char *n
     return 1;
   }
   Scope *os = &c->scopes[omi];
-  if (os->yields || (os->blk_param && os->blk_param[0]) || (os->rest_idx >= 0 && !rest_packable_arm(c, os))) return 0;
-  if (os->class_id < 0 && cplan_top_name_reads_class_self(c, name)) {
+  if (f.kind == CF_TOP_SELF) {
     buf_puts(b, " default: sp_raise_cls(\"NotImplementedError\", \"");
     emit_c_escaped(b, name);
     buf_puts(b, ": a top-level def that reads self, called with another self than main, is not supported\"); break;");
     return 1;
   }
   buf_puts(b, " default: ");
-  if (!cplan_cls_arm_takes(c, id, omi, argc, splat)) {
+  if (f.kind == CF_ARITY) {
     char am[600];
     if (splat) {
       char kw[256];
@@ -6824,16 +6802,11 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         return 1;
       }
       if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }
+      CplanClsFallback fallback = {0};
       if (ncand9 > 0 || nwrong9 > 0) {
-        int ovis9 = SP_VIS_PUBLIC;
-        int omi9 = cls_value_obj_fallback(c, id, name, &ovis9);
-        int ies9 = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-        if (omi9 >= 0 && (ies9 || ovis9 == SP_VIS_PUBLIC) &&
-            !c->scopes[omi9].yields && (!c->scopes[omi9].blk_param || !c->scopes[omi9].blk_param[0]) &&
-            (c->scopes[omi9].rest_idx < 0 || rest_packable_arm(c, &c->scopes[omi9])) &&
-            !(c->scopes[omi9].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-            cplan_cls_arm_takes(c, id, omi9, argc, splat9)) {
-          TyKind or9 = (TyKind)c->scopes[omi9].ret;
+        fallback = cplan_cls_value_fallback(c, id, name, argc, splat9);
+        if (fallback.kind == CF_CALL) {
+          TyKind or9 = (TyKind)c->scopes[fallback.mi].ret;
           if (!uret_set9) { uret9 = or9; uret_set9 = 1; }
           else if (or9 != uret9) uret9 = TY_POLY;
         }
@@ -7025,10 +6998,9 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           else if (!rdef9 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
                    is_record_block_self_cmethod(name) &&
                    (slot9 == TY_POLY || (name[0] == 'm' && slot9 == TY_POLY_ARRAY))) {
-            int ovis_rec9 = SP_VIS_PUBLIC;
-            if (cls_value_obj_fallback(c, id, name, &ovis_rec9) >= 0) {
+            if (fallback.mi >= 0) {
               emit_cls_value_struct_record_cases(c, id, name, arm_k9, narm9, tk9, tr9, slot9, b);
-              if (!cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b))
+              if (!cls_value_object_default(c, fallback, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b))
                 buf_printf(b, " default: %s; break;", rraise9);
             }
             else if (name[0] == 'm')
@@ -7038,7 +7010,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
               buf_printf(b, " default: _t%d = sp_cls_keyword_init_p(sp_box_class(_t%d)); break;", tr9, tk9);
           }
           else if (!rdef9 && argc <= 4 && cls_value_row_default(c, id, recv, name, argc, argv, argt9, tk9, tr9, slot9, b)) {}
-          else if (!rdef9 && cls_value_object_default(c, id, recv, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b)) {}
+          else if (!rdef9 && cls_value_object_default(c, fallback, name, argc, argv, splat9, argsN9, tk9, tr9, slot9, slot9_h, onil9, b)) {}
           else if (!rdef9 && !splat9 && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 &&
                    (slot9 == TY_BOOL || slot9 == TY_POLY)) {
             int sv_vr = view_bind_temp(recv, tk9);
@@ -7109,17 +7081,12 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       if ((recv_is_var9 || ie_rec_ok9) &&
           ncand9 == 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && g_gen_cls_answers &&
           is_record_block_self_cmethod(name)) {
-        int ovis_r9 = SP_VIS_PUBLIC;
-        int omi_r9 = cls_value_obj_fallback(c, id, name, &ovis_r9);
+        CplanClsFallback record_fallback = cplan_cls_value_fallback(c, id, name, argc, 0);
+        int omi_r9 = record_fallback.mi;
         int static_struct9 = ie_rci9 >= 0 && c->classes[ie_rci9].is_struct && (!c->classes[ie_rci9].is_data || name[0] == 'm');
         if (omi_r9 >= 0 && !static_struct9) {
           TyKind rty_r9 = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
-          int ies_r9 = nt_kind(nt, recv) == NK_SelfNode && nt_int(nt, recv, "ie_self", 0);
-          int o_ok_r9 = (ies_r9 || ovis_r9 == SP_VIS_PUBLIC) &&
-                        !c->scopes[omi_r9].yields && (!c->scopes[omi_r9].blk_param || !c->scopes[omi_r9].blk_param[0]) &&
-                        (c->scopes[omi_r9].rest_idx < 0 || rest_packable_arm(c, &c->scopes[omi_r9])) &&
-                        !(c->scopes[omi_r9].class_id < 0 && cplan_top_name_reads_class_self(c, name)) &&
-                        cplan_cls_arm_takes(c, id, omi_r9, argc, 0);
+          int o_ok_r9 = record_fallback.kind == CF_CALL;
           TyKind uret_r9 = rty_r9;
           if (ie_rci9 >= 0)
             uret_r9 = o_ok_r9 && (TyKind)c->scopes[omi_r9].ret != TY_UNKNOWN ? (TyKind)c->scopes[omi_r9].ret : TY_POLY;
@@ -7147,7 +7114,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           }
           emit_class_value_key(c, recv, kv_r9, b); buf_puts(b, ") {");
           if (ie_rci9 < 0) emit_cls_value_struct_record_cases(c, id, name, NULL, 0, tk_r9, tr_r9, slot_r9, b);
-          if (!cls_value_object_default(c, id, recv, name, argc, argv, 0, nt_ref(nt, id, "arguments"), tk_r9, tr_r9, slot_r9, slot_r9_h, onil_r9, b))
+          if (!cls_value_object_default(c, record_fallback, name, argc, argv, 0, nt_ref(nt, id, "arguments"), tk_r9, tr_r9, slot_r9, slot_r9_h, onil_r9, b))
             buf_printf(b, " default: sp_raise_nomethod(sp_sprintf(\"undefined method '%s' for %%s\", sp_nomethod_recv_desc(sp_box_class(_t%d)))); break;", name, tk_r9);
           if (slot_r9_h && !native_handle_wanted(c, id) && repr_as_ty(c, id) == TY_STRING && !repr_native_call_handle(c, id))
             buf_printf(b, " } sp_strbuf_read(_t%d); })", tr_r9);

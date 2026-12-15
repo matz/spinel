@@ -4205,18 +4205,26 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
    half of a Rails app's C generation */
-static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int count; ANameHash names; } g_top_names;
+static struct { const NodeTable *nt; unsigned ver; unsigned long edits; int count, settled; ANameHash names; } g_top_names;
 static const ANameHash *const_top_level_names(const NodeTable *nt) {
+  if (g_top_names.settled && g_top_names.nt == nt)
+    return &g_top_names.names;
+  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned long edits = nt->edits - nt->int_edits;
   /* (edits too: the walk follows the links, which a ref or array edit moves
      without a version bump) */
-  if (g_top_names.nt != nt || g_top_names.ver != nt->version || g_top_names.edits != nt->edits ||
+  if (g_top_names.nt != nt || g_top_names.ver != ver || g_top_names.edits != edits ||
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
       const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names, 0);
-    g_top_names.nt = nt; g_top_names.ver = nt->version; g_top_names.edits = nt->edits; g_top_names.count = nt->count;
+    g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;
+}
+void comp_freeze_top_level_names(Compiler *c) {
+  (void)const_top_level_names(c->nt);
+  g_top_names.settled = 1;
 }
 static const char *const wellknown[] = {
     "Object", "BasicObject", "Kernel", "Module", "Class", "Array", "Hash",
@@ -6901,15 +6909,18 @@ static int bare_gets_scan(const Compiler *c, const NodeTable *nt) {
   }
   return found;
 }
+static struct { const Compiler *c; const NodeTable *nt; unsigned ver; int count, settled, ans; } g_bare_gets;
 static int bare_gets_facts(Compiler *c) {
-  static const NodeTable *memo_nt = NULL;
-  static unsigned memo_ver = 0;
-  static int memo_count = -1, memo_ans = 0;
-  if (memo_nt != c->nt || memo_ver != c->nt->version || memo_count != c->nt->count) {
-    memo_nt = c->nt; memo_ver = c->nt->version; memo_count = c->nt->count;
-    memo_ans = bare_gets_scan(c, c->nt);
+  if (g_scopes_settled && g_bare_gets.c == c && g_bare_gets.nt == c->nt && g_bare_gets.settled)
+    return g_bare_gets.ans;
+  unsigned ver = c->nt->version - c->nt->str_swap_ver;
+  if (g_bare_gets.c != c || g_bare_gets.nt != c->nt || g_bare_gets.ver != ver ||
+      g_bare_gets.count != c->nt->count) {
+    g_bare_gets.c = c; g_bare_gets.nt = c->nt; g_bare_gets.ver = ver; g_bare_gets.count = c->nt->count;
+    g_bare_gets.ans = bare_gets_scan(c, c->nt);
   }
-  return memo_ans;
+  g_bare_gets.settled = g_scopes_settled;
+  return g_bare_gets.ans;
 }
 /* Does the program read $_ as bare_gets_scan asks, so that no gets of
    Kernel's is compiled in it? */
@@ -8313,6 +8324,8 @@ static void comp_static_caches_free(const Compiler *c) {
     anh_free(&g_top_names.names);
     memset(&g_top_names, 0, sizeof g_top_names);
   }
+  if (g_bare_gets.c == c || g_bare_gets.nt == c->nt)
+    memset(&g_bare_gets, 0, sizeof g_bare_gets);
   cv_leaf_free();
   comp_poly_candidates_reset();
   if (bs_c == c) {

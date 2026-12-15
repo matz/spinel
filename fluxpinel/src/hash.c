@@ -39,16 +39,36 @@ static sp_RbVal fx_hash_dproc(sp_PolyPolyHash *h, sp_RbVal k, void *self) {
 
 /* A copy of the Hash h with the same default. */
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h) {
-  SP_GC_ROOT(h);
-  sp_PolyPolyHash *o = sp_PolyPolyHash_new();
+  return sp_PolyPolyHash_dup(h);   /* the entries as stored: no hash of a key is computed again */
+}
+
+/* The ruby2_keywords flag of a Hash: an ivar under a name that instance_variables
+   does not list (sp_bivar_marker_p), whose value is the address of the Hash,
+   so a copy (dup, merge) that copies the ivar is not flagged. */
+static sp_sym fx_r2k_sym(void) {
+  static sp_sym s;
+  if (!s) s = sp_sym_intern("@\001ruby2_keywords");
+  return s;
+}
+
+static int fx_r2k_flagged(sp_RbVal v) {
+  return fx_r2k_used && fx_is_hash(v) && sp_bivar_defined(v, fx_r2k_sym()) &&
+         sp_bivar_get(v, fx_r2k_sym()).v.i == (sp_int)(intptr_t)v.v.p;
+}
+
+/* The Hash v, flagged. */
+static sp_RbVal fx_r2k_flag(sp_RbVal v) {
+  fx_r2k_used = 1;
+  SP_GC_ROOT_RBVAL(v);
+  sp_bivar_set(v, fx_r2k_sym(), sp_box_int((sp_int)(intptr_t)v.v.p));
+  return v;
+}
+
+/* A plain copy of h with the flag (the keywords of a call). */
+static sp_RbVal fx_r2k_flag_copy(sp_PolyPolyHash *h) {
+  sp_PolyPolyHash *o = fx_hash_dup(h);
   SP_GC_ROOT(o);
-  sp_gc_wb(o);   /* a direct store into a GC object, as every one below */
-  o->default_v = h->default_v;
-  o->dproc = h->dproc;
-  o->dproc_self = h->dproc_self;
-  o->ident = h->ident;
-  for (sp_int i = 0; i < h->len; i++) sp_PolyPolyHash_set(o, h->keys[h->order[i]], h->vals[h->order[i]]);
-  return o;
+  return fx_r2k_flag(fx_hash_box(o));
 }
 
 /* Hash.new, Hash.new(default) and Hash.new { |h, k| }. */
@@ -79,6 +99,15 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       for (int i = 0; i < argc; i += 2) sp_PolyPolyHash_set(h, argv[i], argv[i + 1]);
     }
     *out = fx_hash_box(h);
+    return 1;
+  }
+  /* ruby2_keywords_hash(h) is a copy of h with the flag, and
+     ruby2_keywords_hash?(h) reads it */
+  if (FX_IS("ruby2_keywords_hash") || FX_IS("ruby2_keywords_hash?")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    sp_PolyPolyHash *h = fx_is_hash(argv[0]) ? sp_poly_as_poly_poly_hash(argv[0]) : NULL;
+    if (!h) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Hash)", fx_conv_name(argv[0])));
+    *out = FX_IS("ruby2_keywords_hash?") ? sp_box_bool(fx_r2k_flagged(argv[0])) : fx_r2k_flag(fx_bsub_tail(argv[0]) ? fx_bsub_copy(argv[0], 0) : sp_poly_dup(argv[0], 0));
     return 1;
   }
   if (!FX_IS("new")) return 0;
@@ -357,6 +386,35 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     o->dproc_self = NULL;
     o->default_v = sp_box_nil();
     *out = fx_hash_box(o);
+    return 1;
+  }
+  /* transform_keys(mapping) and transform_keys!(mapping): the key of the
+     mapping, else the block's answer for the key, else the key itself */
+  if (argc > 1 && (FX_IS("transform_keys") || FX_IS("transform_keys!")))
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0..1)", argc));
+  if (argc == 1 && (FX_IS("transform_keys") || FX_IS("transform_keys!"))) {
+    sp_PolyPolyHash *mp = sp_poly_as_poly_poly_hash(argv[0]);
+    if (!mp)
+      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
+    SP_GC_ROOT(mp);
+    int bang = name[14] == '!';
+    sp_PolyPolyHash *m = bang ? fx_hash_mut(r, name) : NULL;
+    sp_PolyPolyHash *o = sp_PolyPolyHash_new();
+    SP_GC_ROOT(o);
+    for (sp_int i = 0; i < h->len; i++) {
+      sp_RbVal k = h->keys[h->order[i]];
+      v = h->vals[h->order[i]];
+      if (sp_PolyPolyHash_has_key(mp, k)) y = sp_PolyPolyHash_get(mp, k);
+      else if (blk) {
+        y = fx_y1(blk, k);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      } else y = k;
+      sp_PolyPolyHash_set(o, y, v);
+    }
+    if (!bang) { *out = fx_hash_box(o); return 1; }
+    while (m->len) sp_PolyPolyHash_delete(m, m->keys[m->order[0]]);
+    for (sp_int i = 0; i < o->len; i++) sp_PolyPolyHash_set(m, o->keys[o->order[i]], o->vals[o->order[i]]);
+    *out = r;
     return 1;
   }
   /* merge and update: a block picks the value of a key in both. The table

@@ -46,6 +46,7 @@ int g_infer_optimistic = 0;
    the conservative phase before a type-test arm can be discarded. */
 int g_infer_write_round = 0;
 int g_fixpoint_rounds = 0;
+static int g_fixpoint_total_rounds;
 static int g_fixpoint_capped = 0;   /* the round cap stopped the fixpoint short of settling */
 
 /* Defined in codegen.c (linked into the same binary). Used to specialize a
@@ -2219,7 +2220,7 @@ void compute_reachable(Compiler *c, int typed) {
       else if (sp_streq(nm, "Float") ||
                ((is_format_alias(nm) || is_printf_name(nm) ||
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
-                SN_FIRST("to_f") >= 0)) has_kflt = 1;
+                (SN_FIRST("to_f") >= 0 || an_prog_names_method("to_f")))) has_kflt = 1;
       else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
                (sp_streq(nm, "transform_keys") && nt_args_has_splat(c->nt, nt_ref(c->nt, id, "arguments"))) ||
                /* Hash#< <= > >= convert their argument with to_hash too */
@@ -29625,6 +29626,7 @@ static int ts_copyable(const Scope *src) {
   return !str_in(src->name, lifecycle);
 }
 int make_type_clones(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
   int made = 0, n0 = c->nscopes, nn = nt->count;
   if (c->ts_site_cap < nn) {
@@ -29666,10 +29668,13 @@ int make_type_clones(Compiler *c) {
     int pi = fwd[s];
     if (pi < 0) continue;
     /* group the calls the plan binds to s by the type they pass */
+    int ncalls;
+    int *calls = an_scope_call_candidates(c, src, &ncalls);
     TyKind keys[TS_MAX_CLONES]; int nkeys = 0;
     int *site_key = NULL; int nsites = 0, capsites = 0;
     int *sites = NULL;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    for (int i = 0; i < ncalls; i++) {
+      int id = calls[i];
       if (id >= nn) break;
       Scope *cs = comp_scope_of(c, id);
       if (cs && (cs == src || cs->ts_source == s + 1)) continue;   /* (not its own recursion, nor its copies') */
@@ -29690,8 +29695,9 @@ int make_type_clones(Compiler *c) {
     }
     /* every call of s goes to a copy when none is left on s itself and no
        dynamic call may name it (a send, a Method object, an alias) */
-    int left = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int left = 0, q = 0;
+    for (int i = 0; i < ncalls; i++) {
+      int id = calls[i];
       if (id >= nn || left) break;
       Scope *cs = comp_scope_of(c, id);
       /* (a call in a method nothing names, or whose every call goes to a
@@ -29700,10 +29706,11 @@ int make_type_clones(Compiler *c) {
       if (id < c->ts_site_cap && c->ts_site[id] > 0) continue;   /* (bound to a copy) */
       CallPlan p = cplan_user(c, id);
       if (p.mi != s) continue;
-      int q = 0;
-      while (q < nsites && sites[q] != id) q++;
-      if (q == nsites || site_key[q] >= nkeys) left = 1;
+      /* Both lists are in node order. */
+      while (q < nsites && sites[q] < id) q++;
+      if (q == nsites || sites[q] != id) left = 1;
     }
+    free(calls);
     /* (a super in a method of the same name may run s: it has no call plan
        here, so any such super keeps s live) */
     static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
@@ -29790,6 +29797,7 @@ int make_type_clones(Compiler *c) {
     }
     comp_touch_global();
   }
+  nt_work_step("make_type_clones", work);
   return made;
 }
 
@@ -34372,8 +34380,9 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
          value is that nil (D3b-ii): `[]`, fetch / dig / delete in every form */
       if (sn && (sp_streq(sn, "[]") || sp_streq(sn, "fetch") || sp_streq(sn, "dig") || sp_streq(sn, "delete")) &&
           hash_vals_nullable(c, nt_ref(nt, v, "receiver")))
-        return 1; }
-    if (nn_index_inbounds(c, v)) return 0;
+        return 1;
+      /* Only [] can acquire NNB_INB. Asking on other calls can force a whole-program walk. */
+      if (is_aref_name(sn) && nn_index_inbounds(c, v)) return 0; }
     /* a call that answers nothing (`$stdout.puts(x)`) is nil */
     { TyKind cvt = nn_node_type(c, v); if (ty_is_nil_or_void(cvt)) return 1; }
     /* a native class's method declared to answer an Integer or a Float
@@ -34572,10 +34581,20 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
            a module): any class's method of the name the dispatch can reach,
            as emit's class-value switch reaches them (#8985) */
         else if (rt == TY_CLASS) {
-          for (int k = 0; k < c->nclasses; k++) {
-            if (is_builtin_reopen(c->classes[k].name)) continue;
-            int kmi = call_target(c, v, k, cn, CT_CMETHOD, NULL);
-            if (kmi >= 0 && c->scopes[kmi].ret_nullable_int) return 1;
+          int argc, n, has_arm = 0;
+          const int *argv = nt_call_args(nt, v, &argc);
+          int splat = nt_argv_splat_count(nt, argv, argc);
+          const PolyCand *arms = comp_cmethod_candidates(c, cn, &n);
+          for (int i = 0; i < n; i++) {
+            if (!comp_cv_arm_class(c, arms[i].cls)) continue;
+            int kmi = cplan_cand_target(c, v, cn, &arms[i], CT_CMETHOD);
+            if (kmi < 0) continue;
+            has_arm = 1;
+            if (c->scopes[kmi].ret_nullable_int && cplan_cls_arm_takes(c, v, kmi, argc, splat)) return 1;
+          }
+          if (has_arm && class_recv_is_dynamic(c, rcv) && nt_ref(nt, v, "block") < 0) {
+            CplanClsFallback f = cplan_cls_value_fallback(c, v, cn, argc, splat);
+            if (f.kind == CF_CALL && c->scopes[f.mi].ret_nullable_int) return 1;
           }
         }
         /* true or false where TrueClass or FalseClass defines the name: the
@@ -49098,6 +49117,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
   int backstop_ran = 0;
   for (int iter = 0; iter < rc.cap; iter++) {
+    g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     int ch = 0;
@@ -52922,9 +52942,10 @@ static void an_presence_note_ivar(Compiler *c, const char *name, size_t len, int
   free(ivn);
 }
 /* The writes and removals the flag cannot follow (Compiler.pres_names): an
-   ivar target of a `for` or a `rescue`, a writer reached by its name, a
-   bitwise op-write through a writer (nil answers `|`), an
-   instance_variable_set of a computed name. */
+   ivar target of a `for` or a `rescue`, a writer reached by its name, an
+   instance_variable_set of a computed name. (A bitwise op-write through a
+   writer, `o.x |= v`, which nil answers and so can be the ivar's first
+   store, is marked where it is emitted.) */
 static void an_presence_writes(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -52950,10 +52971,6 @@ static void an_presence_writes(Compiler *c, int id) {
       const char *wn = is_send_family(nm) ? call_sent_name(nt, id, NULL) : k0 == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
       if (wn && name_is_plain_setter(wn)) an_presence_note_ivar(c, wn, strlen(wn) - 1, PRES_UNMARKED);
     }
-  }
-  else if (nt_kind(nt, id) == NK_CallOperatorWriteNode) {
-    const char *op = nt_str(nt, id, "binary_operator"), *rn = nt_str(nt, id, "name");
-    if (op && rn && is_bit_op(op)) an_presence_note_ivar(c, rn, strlen(rn), PRES_UNMARKED);
   }
 }
 /* presence_family: the classes linked by a parent or an included module,
@@ -54988,6 +55005,7 @@ void analyze_program(Compiler *c) {
      (#8530): the fixpoint's binding of a boxed receiver's call reads it */
   AN_PHASE("cls_facts", an_cls_facts(c));
   an_pin_value_enum_yielders(c);
+  g_fixpoint_total_rounds = 0;
   double tm_fp = sp_timing_now();
   AN_STEP_V("an_phase_infer_fixpoint", an_phase_infer_fixpoint(c));
   /* (`n.x ||= v` on a receiver that settled nil) */
@@ -54998,7 +55016,11 @@ void analyze_program(Compiler *c) {
   refuse_bigint_values(c);   /* --no-bigint, on the settled types */
   refuse_conv_hook_sites(c);   /* (on the settled types) */
   refuse_reopened_to_s_writers(c);   /* (on the settled types) */
-  { char ex[64]; snprintf(ex, sizeof ex, " rounds=%d%s", g_fixpoint_rounds, g_fixpoint_capped ? " capped=1" : ""); sp_timing_end(tm_fp, "analysis_fixpoint", ex); }
+  { char ex[80];
+    snprintf(ex, sizeof ex, " rounds=%d%s total_rounds=%d", g_fixpoint_rounds,
+             g_fixpoint_capped ? " capped=1" : "", g_fixpoint_total_rounds);
+    sp_timing_end(tm_fp, "analysis_fixpoint", ex);
+  }
   an_pass_report();
   an_shadow_report();
   AN_PHASE("post_fixpoint", an_phase_post_fixpoint(c));

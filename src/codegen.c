@@ -17059,7 +17059,33 @@ static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
 static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1);
   int tmi = h.mi, callee = h.def_class;
-  if (callee < 0) return;
+  if (callee < 0) {
+    /* a #to_f the class reads with attr_reader: the field, boxed as a
+       read of it boxes it (a nil bit boxes as nil) */
+    MethodLookup ml = { .def_class = -1 };
+    ClassInfo *ci = &c->classes[i];
+    if (w != 2 || is_builtin_reopen(ci->name) || ci->is_native_class || comp_class_is_module(c, ci) ||
+        call_target(c, -1, i, "to_f", CT_METHODS | CT_SHARED, NULL) >= 0 ||
+        !call_attr_target(c, -1, i, "to_f", 0, &ml))
+      return;
+    int rk = ml.def_class >= 0 && ml.def_class < c->nclasses ? ml.def_class : i;
+    ClassInfo *rci = &c->classes[rk];
+    int iv = comp_attr_ivar_index(rci, comp_resolve_alias(c, i, "to_f"));
+    if (iv < 0 || !rci->ivars[iv] || rci->ivars[iv][0] != '@') return;
+    TyKind t = rci->ivar_types[iv];
+    char objp[200], fld[400];
+    snprintf(objp, sizeof objp, "((sp_%s *)p)->", rci->c_name);
+    snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(rci->ivars[iv] + 1));
+    if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+    buf_printf(b, "      case %d: if (out) *out = ", w);
+    if (oint_kind(t) && ivar_has_nilbit(c, rk, iv)) {
+      char bit[400]; ivar_nilbit_test(c, rk, iv, objp, bit, sizeof bit);
+      buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
+    }
+    else emit_boxed_text_h(c, t, repr_ivar_is_handle(t), fld, b);
+    buf_puts(b, "; return 1;\n");
+    return;
+  }
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
   char self_arg[160];

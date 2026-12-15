@@ -2053,6 +2053,27 @@ TyKind repr_poly_result_slot(TyKind result) {
   return result == TY_STRING ? TY_POLY : result;
 }
 
+Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
+  Repr r = {0};
+  r.ty = ret;
+  /* A void switch still declares a dummy temp for its statement expression. */
+  r.as_ty = is_scalar_ret(ret) ? ret : TY_INT;
+  r.narrowed = TY_UNKNOWN;
+  repr_layout(&r, r.as_ty);
+  r.handle = ret == TY_STRING && handle;
+  r.kind = (unsigned char)repr_kind_of_type(c, r.as_ty);
+  if (id >= 0 && oint_kind(ret) && repr_opt_producer(c, id)) {
+    r.kind = RK_OPT;
+    r.opt_producer = 1;
+    r.may_nil = 1;
+  }
+  if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
+      repr_may_nil(ret, id < 0 || (nil_fact_tracked(ret) && nil_fact_node(c, id))))
+    r.may_nil = 1;
+  repr_set_class_facts(c, &r, r.as_ty);
+  return r;
+}
+
 TyKind repr_method_ret_ty(const Scope *sc) {
   /* An initializer called for its effects has no C result, even when
      its last Ruby expression is a String. A super whose caller consumes

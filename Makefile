@@ -1830,6 +1830,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	awk '/^struct sp_Sets_s \{/,/^\}/' "$$tmp/assw.c" | grep -Fq 'sp_bool iv_on;' || { echo "infer-test: FAIL (a __send__ of a method that writes the ivar first, after allocate, boxed the ivar as if it were left unset)"; ok=0; }; \
 	$(SPINEL) test/allocate_ivar_set_run_unset_ivar.rb -c --no-line-map -o "$$tmp/aisr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (allocate_ivar_set_run_unset_ivar: -c)"; ok=0; }; \
 	awk '/^struct sp_Flag_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_bool iv_on;' && awk '/^struct sp_Leaf_s \{/,/^\}/' "$$tmp/aisr.c" | grep -Fq 'sp_sym iv_tag_class;' || { echo "infer-test: FAIL (a run of instance_variable_set right after allocate, with Symbol names, boxed the ivars it sets as if they were left unset)"; ok=0; }; \
+	$(SPINEL) packages/date/test/datetime_and_time.rb -c --no-line-map -o "$$tmp/dtt.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (datetime_and_time: -c)"; ok=0; }; \
+	[ "$$(awk '/^struct sp_(Date|DateTime)_s \{/ { c = 1 } c && /^\}/ { c = 0 } c && / iv_(jd|start|of|hour|min|sec);/ { print $$1 }' "$$tmp/dtt.c" | tr '\n' ' ')" = "sp_int sp_float sp_int sp_float sp_int sp_int sp_int sp_int " ] || { echo "infer-test: FAIL (Date's or DateTime's Integer and Float fields went boxed: a conversion bound back to its own parameter takes the parameter's kind)"; ok=0; }; \
 	$(SPINEL) test/object_array_push_element_read.rb -c --no-line-map -o "$$tmp/oap.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (object_array_push_element_read: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_(Node|Ring|Bin)_s \{/ { c = $$2 } c && /iv_(links|members|items)/ { print c, $$1; c = "" }' "$$tmp/oap.c" | tr '\n' ' ')" = "sp_Node_s sp_PtrArray sp_Ring_s sp_PtrArray sp_Bin_s sp_PolyArray " ] || { echo "infer-test: FAIL (an element read of an Array of one class stored into another gave it no class, or one of a mixed Array narrowed it)"; ok=0; }; \
 	$(SPINEL) test/ptr_array_push_poly_value.rb -c --no-line-map -o "$$tmp/pap.c" >/dev/null 2>&1 && $(SPINEL) test/ptr_array_push_poly_foreign_value.rb -c --no-line-map -o "$$tmp/paf.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ptr_array_push_poly_value, ptr_array_push_poly_foreign_value: -c)"; ok=0; }; \
@@ -3882,6 +3884,10 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen container_literal_binds 200 clb2.rb; gen container_literal_binds 400 clb4.rb; \
 	clba=$$(sws an_method_backstops -c -o "$$tmp/clb2.c" "$$tmp/clb2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	clbb=$$(sws an_method_backstops -c -o "$$tmp/clb4.c" "$$tmp/clb4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen type_clone_sites 60 tc1.rb; gen type_clone_sites 120 tc2.rb; \
+	tca=$$(sws make_type_clones -c -o "$$tmp/tc1.c" "$$tmp/tc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	tcb=$$(sws make_type_clones -c -o "$$tmp/tc2.c" "$$tmp/tc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	grep -q 'pick119_ts1(' "$$tmp/tc2.c" || { echo "scale-test: missing type clone"; rm -rf "$$tmp"; exit 1; }; \
 	gen engine_absent_guards 100 eag1.rb; gen engine_absent_guards 200 eag2.rb; \
 	eaga=$$(sws an_desugar_register -c -o "$$tmp/eag1.c" "$$tmp/eag1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	eagb=$$(sws an_desugar_register -c -o "$$tmp/eag2.c" "$$tmp/eag2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4082,6 +4088,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$clba" -v b="$$clbb" -v lim="$(CONTAINER_LITERAL_BINDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: container-literal work at 2x the parameter bindings is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the container literals a binding asks were walked again after each parameter type set, see container_kept)"; exit 1; }; \
+	awk -v a="$$tca" -v b="$$tcb" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: type clone work at 2x the methods is %.2fx (limit 2.30)\n", r; exit (r > 2.30) }' || \
+	  { echo "scale-test: FAIL (make_type_clones scanned unrelated calls per method)"; exit 1; }; \
 	awk -v a="$$eaga" -v b="$$eagb" -v lim="$(ENGINE_ABSENT_GUARDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: engine-absent guard work at 2x the guards is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_engine_branches rescanned the table per guard: see EngineAbsIx)"; exit 1; }; \

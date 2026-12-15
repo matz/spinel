@@ -7475,6 +7475,15 @@ static sp_RbVal sp_poly_pow(sp_RbVal a, sp_RbVal b) {
   }
   if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("**", a, b);
   if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("**", a, b);
+  /* an Integer or a Bignum raised to a Rational with denominator 1 is the
+     exact Rational power (2 ** 2r is (4/1)), as a Rational base's is */
+  if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && sp_poly_is_rational(b) && sp_poly_as_rational(b).den == 1) {
+    sp_int e = sp_poly_as_rational(b).num;
+    if (a.tag == SP_TAG_BIGINT) return sp_poly_brat_pow(a, e);
+    sp_Rational ra = sp_rational_new(a.v.i, 1);
+    sp_RbVal ab = sp_box_rational(ra); SP_GC_ROOT_RBVAL(ab);
+    return SP_POLY_RAT_POW(ab, ra, e);
+  }
   /* An exact receiver keeps its class through `**`, as it does on the typed
      path: a Rational raised to an integer is a Rational, and a Complex is a
      Complex. Falling to pow(double, double) evaluated them in floats, which is
@@ -12053,7 +12062,7 @@ static sp_RbVal sp_poly_sample(sp_RbVal v) {
    nil, matching the NoMethodError gate for an unknown poly method. */
 static sp_RbVal sp_poly_fiber_value(sp_RbVal v) {
   /* (nil has no value: CRuby's NoMethodError, where it answered nil) */
-  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg("value", v));
+  if (v.tag == SP_TAG_NIL) sp_raise_nomethod(sp_nomethod_msg_args("value", v, 0, NULL));
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD)
     return sp_Thread_value((sp_thread *)v.v.p);   /* a green thread carried in a poly slot */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FIBER) {
@@ -12470,7 +12479,7 @@ static sp_RbVal sp_poly_thread_status(sp_RbVal v) {
      exception keeps the NoMethodError below, which carries its receiver */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id)) && v.v.p &&
       sp_exc_cls_matches(((sp_Exception *)v.v.p)->cls_name, "SystemExit"))
-    return sp_box_int(sp_exc_status_acc((sp_Exception *)v.v.p));
+    return sp_exc_status_acc((sp_Exception *)v.v.p);
   sp_raise_nomethod(sp_nomethod_msg("status", v));
   return sp_box_nil();
 }

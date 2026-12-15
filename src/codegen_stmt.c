@@ -3140,6 +3140,10 @@ static int opa_arm_ivar(Compiler *c, int cid, int iv, const char *obj, char *nt,
    Float. `capture` reads the slot ahead of an effectful rhs, as the scalar
    arms do. The caller has emitted the indent. Answers 1 when it emitted the
    write. */
+/* sp_poly_bitop's code for `&`, `|` or `^`; -1 for any other operator */
+static int poly_bitop_code(const char *op) {
+  return !op ? -1 : sp_streq(op, "&") ? 0 : sp_streq(op, "|") ? 1 : sp_streq(op, "^") ? 2 : -1;
+}
 int emit_poly_op_assign(Compiler *c, const char *lval, const char *op, int v,
                         int capture, Buf *b) {
   if (!op) return 0;
@@ -21290,6 +21294,17 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         buf_printf(b, "_t%d%siv_%s = %s(_t%d%siv_%s, ", trecv, acc, iv_c(rn), cpf, trecv, acc, iv_c(rn));
         emit_boxed(c, val, b); buf_puts(b, ");\n");
       }
+      else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+        /* `&`, `|`, `^` on a boxed slot: the dynamic operator, which a
+           true, false or nil in the slot answers as its own method does
+           (unbox-op-rebox read a boolean as 1 or 0 and refused nil) */
+        buf_printf(b, "_t%d%siv_%s = sp_poly_bitop(_t%d%siv_%s, ", trecv, acc, iv_c(rn), trecv, acc, iv_c(rn));
+        emit_boxed(c, val, b); buf_printf(b, ", %d);\n", poly_bitop_code(op));
+        /* nil answers these, so this store can be the ivar's first: its assigned mark */
+        char twm[32], mk[300]; snprintf(twm, sizeof twm, "_t%d", trecv);
+        const char *m = ivar_set_mark(c, rdcls, ivn, twm, acc, mk, sizeof mk);
+        if (m) { emit_indent(b, indent); buf_printf(b, "%s\n", m); }
+      }
       else if (ivt == TY_POLY) {
         /* bitwise op-assign on a boxed slot: coerce to int, re-box */
         buf_printf(b, "_t%d%siv_%s = sp_box_int((sp_poly_recv_i(\"%s\", _t%d%siv_%s) %s (",
@@ -21366,6 +21381,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         else if (nany && cpf) {
           buf_printf(b, "%s(_t%d, %s(%s(_t%d), ", nwm->csym, trecv, cpf, nrm->csym, trecv);
           emit_boxed(c, val, b); buf_puts(b, "));\n");
+        }
+        else if (nany && poly_bitop_code(op) >= 0) {
+          buf_printf(b, "%s(_t%d, sp_poly_bitop(%s(_t%d), ", nwm->csym, trecv, nrm->csym, trecv);
+          emit_boxed(c, val, b); buf_printf(b, ", %d));\n", poly_bitop_code(op));
         }
         else if (nany) {
           /* bitwise on a boxed attribute: coerce to int, re-box */
@@ -21503,6 +21522,12 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
           buf_printf(b, " = %s(_o->iv_", cpf); buf_puts(b, iv_c(rn)); buf_puts(b, ", ");
           emit_boxed(c, val, b);
           buf_puts(b, "); break; }\n");
+        }
+        else if (ivt == TY_POLY && poly_bitop_code(op) >= 0) {
+          char mk[300];
+          const char *m = ivar_set_mark(c, pdcls, ivn, "_o", "->", mk, sizeof mk);
+          buf_printf(b, "_o->iv_%s = sp_poly_bitop(_o->iv_%s, ", iv_c(rn), iv_c(rn));
+          emit_boxed(c, val, b); buf_printf(b, ", %d); %s break; }\n", poly_bitop_code(op), m ? m : "");
         }
         else if (ivt == TY_POLY) {
           /* bitwise op-assign on a boxed slot: coerce to int, re-box */

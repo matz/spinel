@@ -766,7 +766,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   /* an ivar tested in its slot raises through sp_nil_recv, which does not
      return: the C compiler drops the NULL test of the runtime call after it
      (an element read's), which reads the slot again */
-  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode)
+  /* (but a name Kernel defines private takes sp_nil_recv_raise, whose
+     message is "private method 'puts' called for nil") */
+  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
+           !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
     buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
   else
     buf_printf(b, "sp_nil_recv_raise(\"%s\");%s",

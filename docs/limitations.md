@@ -1492,8 +1492,11 @@ argument for the latter when the method only reads it, as with `size` or
 refuses the copy if the method could expose it, including by assigning it
 to another variable, passing it on or testing its identity. A dispatch
 also refuses the copy if an omitted argument's default could run code
-that changes the original before the method reads it. Spinel checks for a
-mutation through a global assigned the argument directly (`$ary = x`).
+that changes the original before the method reads it. If a global holds
+the argument directly (`$ary = x`), Spinel checks the method and its
+helpers reached by ordinary method calls for mutations through that
+global. If a matching mutation exists
+and a call has unknown targets, Spinel refuses the copy conservatively.
 It may miss a mutation through an indirect alias of the caller's Array.
 
 A typed Hash is handled the same way. A parameter the method stores keys or

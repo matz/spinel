@@ -51,8 +51,11 @@ end
 class F
   #: (Array[untyped], ?Integer, ?Integer) -> Integer
   def read(arr, n = bump, extra = 0)
-    $log << n
+    record(n)
     arr.size
+  end
+  def record(n)
+    $log << n
   end
   def bump
     $x << 3

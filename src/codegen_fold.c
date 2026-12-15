@@ -8079,12 +8079,56 @@ static int global_holds_array_arg(Compiler *c, int recv, int arg) {
   return 0;
 }
 
+/* A helper can mutate the original through a global without receiving
+   the Array. Walk the call plan only for a matching global mutation,
+   visiting each scope once even for mutually recursive helpers. */
+static int reaches_array_global_write(Compiler *c, int mi, int arg, int dispatched) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, arg) != NK_LocalVariableReadNode && nt_kind(nt, arg) != NK_GlobalVariableReadNode) return 0;
+  /* The arm already checked the defaults it actually fills. */
+  int params = dispatched ? nt_ref(nt, c->scopes[mi].def_node, "parameters") : -1;
+  enum { WRITES = 1, SEEN = 2 };
+  unsigned char *state = NULL;
+  NT_FOREACH_KIND(nt, NK_GlobalVariableReadNode, r) {
+    int q = comp_recv_parent(c, r);
+    if (q < 0 || !array_mutator_name(nt_str(nt, q, "name")) || !global_holds_array_arg(c, r, arg)) continue;
+    int owner = c->nscope[q];
+    if (owner < 0 || owner >= c->nscopes) continue;
+    if (owner == mi && params >= 0 && nt_subtree_contains(nt, params, q)) continue;
+    if (!state) state = sp_xcalloc((size_t)c->nscopes, 1);
+    state[owner] = WRITES;
+  }
+  if (!state) return 0;
+  int *todo = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
+  int n = 0, hit = 0;
+  state[mi] |= SEEN;
+  todo[n++] = mi;
+  for (int i = 0; i < n && !hit; i++) {
+    int si = todo[i];
+    if (state[si] & WRITES) { hit = 1; break; }
+    for (int q = comp_scall_first(c, si); q >= 0; q = comp_scall_next(c, q)) {
+      if (si == mi && params >= 0 && nt_subtree_contains(nt, params, q)) continue;
+      int targets[CPT_MAX], count = cplan_entries(c, q, targets, CPT_MAX);
+      if (count == CPT_UNKNOWN) { hit = 1; break; }
+      for (int k = 0; k < count; k++) {
+        int t = targets[k];
+        if (state[t] & SEEN) continue;
+        state[t] |= SEEN;
+        todo[n++] = t;
+      }
+    }
+  }
+  free(todo);
+  free(state);
+  return hit;
+}
+
 /* Does scope mi's body mutate the array held by its local `name` in place: a
    receiver-mutating Array method on a plain read of it, or the name passed
    on, positionally, into a method whose parameter is mutated the same way
    (depth-limited)? Asked about a poly-array parameter a caller wants to
    pass a TYPED array to. */
-static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int arg, int depth) {
+static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
   for (int q = comp_scall_first(c, mi); q >= 0; q = comp_scall_next(c, q)) {
@@ -8093,8 +8137,6 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       const char *rn = nt_str(nt, r, "name");
       if (rn && sp_streq(rn, name) && array_mutator_name(nt_str(nt, q, "name"))) return 1;
     }
-    if (nt_kind(nt, r) == NK_GlobalVariableReadNode && array_mutator_name(nt_str(nt, q, "name")) &&
-        global_holds_array_arg(c, r, arg)) return 1;
     /* passed on: only a receiverless (or self) call to a user method resolves
        statically enough to follow */
     const char *cnm = nt_str(nt, q, "name");
@@ -8109,7 +8151,7 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       int tmi = cs->class_id >= 0 ? call_target(c, q, cs->class_id, cnm, 0, NULL) : -1;
       if (tmi < 0) tmi = call_target(c, q, -1, cnm, CT_TOP, NULL);
       if (tmi < 0 || k >= c->scopes[tmi].nparams || !c->scopes[tmi].pnames[k]) continue;
-      if (scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], arg, depth + 1)) return 1;
+      if (scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], depth + 1)) return 1;
     }
   }
   return 0;
@@ -8127,11 +8169,13 @@ void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKin
   LocalVar *p = scope_local(m, name);
   int mi = (int)(m - c->scopes);
   const char *why = NULL;
-  if (scope_mutates_array_local(c, mi, name, provided, 0)) why = "which the method mutates";
+  if (scope_mutates_array_local(c, mi, name, 0)) why = "which the method mutates";
   else if (p && p->push_widened) why = "which the method hands on to where it is mutated";
   else if (runs_default) why = "whose value a default argument may change";
   else if ((dispatched || (p && p->rbs_seeded)) && !an_array_local_read_only(c, mi, name))
     why = "which the method may retain or use by identity";
+  else if (reaches_array_global_write(c, mi, provided, dispatched))
+    why = "whose original the method may mutate through a global";
   if (!why) return;
   const char *kind = at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float";
   char msg[512];

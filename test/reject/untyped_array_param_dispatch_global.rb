@@ -5,7 +5,8 @@ end
 
 class B
   #: (Array[untyped]) -> Integer
-  def read(arr) = ($x << 3; arr.size)
+  def read(arr) = (bump; arr.size)
+  def bump = $x << 3
 end
 
 #: (Array[Integer]) -> void

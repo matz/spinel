@@ -48762,7 +48762,7 @@ static int an_type_slots(Compiler *c) {
 
 /* The round cap of an inference loop, the type states its rounds have ended
    in, and the node count as the last of them ended. */
-typedef struct { int cap; int nseen, cseen; uint64_t *seen; int nodes; } AnRoundCap;
+typedef struct { int cap; int nseen, cseen; uint64_t *seen; int nodes; int *seen_at, period; } AnRoundCap;
 
 /* The round cap is for an oscillation: slots that trade types round after
    round never settle, and where the loop stops decides what is emitted. A
@@ -48784,15 +48784,24 @@ typedef struct { int cap; int nseen, cseen; uint64_t *seen; int nodes; } AnRound
    cross (an_type_slots), a slot widening a few times at most.
    Called as a round ends. */
 static void an_round_cap_step(Compiler *c, AnRoundCap *rc, int iter) {
-  if (iter < 64) return;
   int grew = c->nt->count != rc->nodes;
   rc->nodes = c->nt->count;
   uint64_t st = an_type_state(c);
-  for (int i = 0; i < rc->nseen; i++)
-    if (rc->seen[i] == st) return;
+  int late = 0, p = 0;
+  for (int i = rc->nseen - 1; i >= 0; i--)
+    if (rc->seen[i] == st) { p = iter - rc->seen_at[i]; late = rc->seen_at[i] >= 64; break; }
+  /* Not run on to the cap once a cycle has come round twice with the same period: the cap's round is where the cycle stands then, which is the round of the same phase now */
+  if (p && !grew && p == rc->period) {
+    int last = iter + (rc->cap - 1 - iter) % p;
+    if (last + 1 < rc->cap) rc->cap = last + 1;
+  }
+  rc->period = grew ? 0 : p;
+  if (p) { if (late || iter < 64) return; }
   SP_VEC_ENSURE(rc->seen, rc->cseen, rc->nseen + 1, 64);
+  rc->seen_at = realloc(rc->seen_at, (size_t)rc->cseen * sizeof *rc->seen_at);
+  rc->seen_at[rc->nseen] = iter;
   rc->seen[rc->nseen++] = st;
-  if (!grew && iter + 1 == rc->cap && rc->cap < 128 + 4 * an_type_slots(c)) rc->cap++;
+  if (iter >= 64 && !grew && iter + 1 == rc->cap && rc->cap < 128 + 4 * an_type_slots(c)) rc->cap++;
 }
 
 /* Parameters a reverse binding widened to the general Array for a callee's
@@ -49592,7 +49601,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
     an_round_cap_step(c, &rc, iter);
     if (iter + 1 == rc.cap) g_fixpoint_capped = 1;
   }
-  free(rc.seen);
+  free(rc.seen); free(rc.seen_at);
   g_infer_optimistic = 0; comp_touch_global();   /* (a mode inference reads) */
   }
 
@@ -50011,7 +50020,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
            and so in turn does each caller's up a chain */
         an_round_cap_step(c, &rc, iter);
       }
-      free(rc.seen);
+      free(rc.seen); free(rc.seen_at);
       /* the bind lags one iteration; take the settled state once more */
       AN_PASS_V("infer_param_types", infer_param_types(c));
       free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
@@ -51524,7 +51533,7 @@ static void an_phase_method_backstops(Compiler *c) {
         if (!ch) break;
         an_round_cap_step(c, &rc, iter);
       }
-      free(rc.seen);
+      free(rc.seen); free(rc.seen_at);
     }
   }
   for (int s = 0; s < c->nscopes; s++) {
@@ -54552,7 +54561,7 @@ static void an_phase_nullable_returns(Compiler *c, const NodeTypes *promoted) {
     an_round_cap_step(c, &rc, iter);
   }
   free(settled.ty);
-  free(rc.seen);
+  free(rc.seen); free(rc.seen_at);
   c->an.ret_no_new_poly = 0;
   /* infer_block_params above entered lazy nn_inference_round; settle whole-program
      nn facts once so storage/value_types/codegen never compute frames lazily. */
@@ -54727,7 +54736,7 @@ static void an_phase_enum_late(Compiler *c) {
     AN_STEP_V("mark_empty_literal_args", mark_empty_literal_args(c));
     infer_memo_boundary();
   }
-  free(rc.seen);
+  free(rc.seen); free(rc.seen_at);
   infer_memo_boundary();
   g_enum_late = 0;
 }

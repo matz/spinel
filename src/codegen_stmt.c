@@ -2071,25 +2071,14 @@ int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
   return 1;
 }
 
-/* is v `x.to_s` on a box or a variable's handle (either may
-   be nil), which a box takes as the receiver's own String, nil's ""
-   (sp_poly_to_s_box, sp_strbuf_to_s_box)? No method of the program's own
-   name, and not a call the plan answers as finding no method (cplan_missing:
-   main's after an undef of its to_s), which raises. */
+/* A boxed to_s can use the receiver itself. A slot additionally
+   needs to be readable in the current emission scope. */
 int strbuf_poly_to_s(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  char self[160];
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !is_to_s_name(nt_str(nt, v, "name")) ||
-      nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0 || cplan_missing(c, v, self, sizeof self, NULL) != CM_NONE)
-    return 0;
-  int r = nt_ref(nt, v, "receiver");
-  /* A narrowed String's resolved conversion keeps its boxed slot even
-     when an unrelated class supplies its own conversion method. */
-  if (r >= 0 && repr_of(c, r).strbuf_src == RS_SLOT_POLY && repr_string_conversion_operand(c, v) == r)
-    return 1;
-  int targets[CPT_MAX];
-  /* The call plan also sees overrides when several classes define to_s. */
-  return r >= 0 && cplan_implied_target(c, v, r, -1, "to_s", CT_TOP, NULL) < 0 && cplan_targets(c, v, targets, CPT_MAX) == 0 &&
+  CplanStringValue call = cplan_string_value(c, v);
+  if (call != CSV_TO_S && call != CSV_TO_S_TARGETS) return 0;
+  int r = nt_ref(c->nt, v, "receiver");
+  if (repr_of(c, r).strbuf_src == RS_SLOT_POLY && repr_string_conversion_operand(c, v) == r) return 1;
+  return call == CSV_TO_S &&
          ((repr_of(c, r).kind == RK_BOXED && !program_has_blank_slate(c)) || strbuf_var_handle(c, r, NULL));
 }
 
@@ -2101,20 +2090,6 @@ static int strbuf_boxed_local_read(Compiler *c, int v) {
   return vl && vl->type == TY_POLY;
 }
 
-/* `s.dup` (1) or `s.clone` (2) on a String, the builtin's: no argument, no
-   block, and no method of the program's reached; 0 for any other value. */
-static int strbuf_dup_call(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0)
-    return 0;
-  const char *nm = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver");
-  if (!nm || recv < 0 || (!is_object_copy(nm))) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  if (!ty_is_string(rt)) return 0;
-  if (cplan_user(c, v).dispatch != CP_NONE) return 0;
-  return sp_streq(nm, "dup") ? 1 : 2;
-}
 static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
   /* a parenthesized sequence whose value is nil is the slot's NULL, after
      its statements, as `nil` is: wrapped as a String, its nil was an
@@ -2136,13 +2111,12 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
       return;
     } }
   /* `x&.itself` is x, nil or not, and so is its handle */
-  { int w = nt_paren_single(c->nt, v);
-    if (w >= 0 && nt_kind(c->nt, w) == NK_CallNode &&
-        nt_safe_nav(c->nt, w) && is_itself_name(nt_str(c->nt, w, "name")) && call_plain_argc(c, w) == 0 &&
-        nt_ref(c->nt, w, "block") < 0 && nt_ref(c->nt, w, "receiver") >= 0 && !user_defines_or_reads(c, "itself")) {
-      emit_strbuf_value(c, nt_ref(c->nt, w, "receiver"), b);
-      return;
-    } }
+  int inner = nt_paren_single(c->nt, v);
+  CplanStringValue call = cplan_string_value(c, inner);
+  if (call == CSV_ITSELF) {
+    emit_strbuf_value(c, nt_ref(c->nt, inner, "receiver"), b);
+    return;
+  }
   /* A shared-mutable alias (`s2 = s1`, both handle-backed) copies the sp_String
      HANDLE, not the buffer, so the two names denote one object: a later
      `s1 << x` shows through s2 and `s1.equal?(s2)` is true (#3227). */
@@ -2152,11 +2126,11 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      that it takes a copy of the receiver's variables, as CRuby's does
      (sp_String_dup_h); wrapped fresh below, the copy had no object to land
      on */
-  int dupk = c->bivar_table ? strbuf_dup_call(c, v) : 0;
-  if (dupk) {
+  if (c->bivar_table && (call == CSV_DUP || call == CSV_CLONE) &&
+      ty_is_string(repr_as_ty(c, nt_ref(c->nt, inner, "receiver")))) {
     buf_puts(b, "sp_String_dup_h(");
-    emit_strbuf_handle_of(c, nt_ref(c->nt, v, "receiver"), b);
-    buf_printf(b, ", %d)", dupk == 2);
+    emit_strbuf_handle_of(c, nt_ref(c->nt, inner, "receiver"), b);
+    buf_printf(b, ", %d)", call == CSV_CLONE);
   }
   else if (strbuf_slot_text(c, v, &srefV))
     buf_puts(b, srefV.p);

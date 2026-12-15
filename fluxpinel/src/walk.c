@@ -666,7 +666,7 @@ static void fx_bind_keywords(FxFrame *f, const pm_parameters_node_t *ps, sp_RbVa
    ones (a default is evaluated in the callee frame), *rest, the required
    ones after it and &block. With loose set (a block that is not a lambda),
    a missing argument is nil and an extra one is dropped. */
-static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int loose) {
+static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int loose, int r2k) {
   const void *kwp = L.kwhash;
   L.kwhash = NULL;
   if (!ps) {
@@ -699,7 +699,17 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
-    while (ai < argc - npost) sp_PolyArray_push(a, argv[ai++]);
+    /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
+    int flagkw = r2k && kwp && !npost && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
+                 argv[argc - 1].v.p == kwp && fx_is_hash(argv[argc - 1]);
+    while (ai < argc - npost) {
+      if (flagkw && ai == argc - 1) {
+        sp_RbVal fl = fx_r2k_flag_copy(sp_poly_as_poly_poly_hash(argv[ai++]));
+        sp_PolyArray_push(a, fl);
+      } else {
+        sp_PolyArray_push(a, argv[ai++]);
+      }
+    }
     pm_constant_id_t rn = ps->rest ? ((const pm_rest_parameter_node_t *)ps->rest)->name : 0;
     fx_frame_wb(f);   /* a default above can have moved the slots */
     *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
@@ -715,8 +725,8 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   }
 }
 
-static void fx_bind_params(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv) {
-  fx_bind_list(f, ps, argc, argv, 0);
+static void fx_bind_params(FxFrame *f, const pm_parameters_node_t *ps, int argc, sp_RbVal *argv, int r2k) {
+  fx_bind_list(f, ps, argc, argv, 0, r2k);
 }
 
 /* The slot of the numbered parameter _i (1..9) of a block frame. */
@@ -731,7 +741,7 @@ static sp_RbVal *fx_numbered(FxFrame *f, const pm_node_t *n, int i) {
    over two or more parameters. A lambda does so only when a method yields
    to it (`h.map(&l)`), not when Proc#call calls it (strict). */
 static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVal *argv, int lambda,
-                            int strict) {
+                            int strict, int r2k) {
   SP_GC_SAVE();
   if (!params) {
     if (lambda && argc != 0) fx_arity_error(argc, 0, 0, 0);
@@ -769,7 +779,7 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     argv = elts;
   }
   if (ps) {
-    fx_bind_list(f, ps, argc, argv, !lambda);
+    fx_bind_list(f, ps, argc, argv, !lambda, r2k);
     return;
   }
   if (lambda && argc != many) fx_arity_error(argc, many, 0, 0);
@@ -852,7 +862,7 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.gen = gen;
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
-  fx_bind_params(&f, def->parameters, argc, argv);
+  fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
   sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
@@ -931,7 +941,7 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
                   : ht->kind == FX_TR_BLOCK ? ht->cls : NULL;
   fx_frame_tag(&bf, FX_TR_BLOCK, bf.method, top, b->node, bf.self.tag == SP_TAG_CLASS, lv);
   if (!m) bf.block = mblk;
-  fx_bind_block(&bf, params, argc, argv, b->lambda, strict);
+  fx_bind_block(&bf, params, argc, argv, b->lambda, strict, m && m->kind == FX_M_PROC && m->r2k && *m->r2k);
   if (!m) bf.block = h->block;
   sp_RbVal v;
   for (;;) {
@@ -1394,14 +1404,18 @@ static void fx_spread(sp_PolyArray *out, sp_RbVal v) {
 static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyArray *out, const void **kw) {
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
+  int last_splat = 0;   /* the last element of out came from a splat */
   for (size_t i = 0; i < args->arguments.size; i++) {
     const pm_node_t *a = args->arguments.nodes[i];
     *kw = NULL;
+    if (!PM_NODE_TYPE_P(a, PM_SPLAT_NODE)) last_splat = 0;
     if (PM_NODE_TYPE_P(a, PM_SPLAT_NODE)) {
       const pm_node_t *e = ((const pm_splat_node_t *)a)->expression;
       v = e ? fx_eval(f, e) : fx_method_frame(f)->anon[0];
       if (L.ctl != FX_CTL_NONE) return 0;
+      sp_int before = out->len;
       fx_spread(out, v);
+      if (out->len > before) last_splat = 1;
     } else if (PM_NODE_TYPE_P(a, PM_FORWARDING_ARGUMENTS_NODE)) {
       FxFrame *mf = fx_method_frame(f);
       fx_spread(out, mf->anon[0]);
@@ -1416,6 +1430,18 @@ static int fx_args_spread(FxFrame *f, const pm_arguments_node_t *args, sp_PolyAr
       if (fx_kwsplat_only(a) && sp_poly_length(v) == 0) continue;
       sp_PolyArray_push(out, v);
       if (PM_NODE_TYPE_P(a, PM_KEYWORD_HASH_NODE)) *kw = v.v.p;
+    }
+  }
+  /* a flagged Hash at the end of the splats that end the arguments (a
+     trailing empty splat adds nothing) is the keywords of the call */
+  if (fx_r2k_used && last_splat && out->len > 0 && fx_r2k_flagged(out->data[out->len - 1])) {
+    sp_RbVal kv = fx_hash_box(fx_hash_dup(sp_poly_as_poly_poly_hash(out->data[out->len - 1])));
+    if (sp_poly_length(kv) == 0) {
+      out->len--;
+    } else {
+      out->data[out->len - 1] = kv;
+      sp_gc_wb(out);
+      *kw = kv.v.p;
     }
   }
   return 1;
@@ -1993,7 +2019,7 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
        class, ahead of the includes of Object */
     if (!strcmp(name, "extend") && fx_singleton_core(self, name, argc, argv, blk, &out)) return out;
     if ((!strcmp(name, "private") || !strcmp(name, "public") || !strcmp(name, "autoload") ||
-         !strcmp(name, "autoload?") || !strcmp(name, "include")) &&
+         !strcmp(name, "autoload?") || !strcmp(name, "include") || !strcmp(name, "ruby2_keywords")) &&
         fx_class_core(f, fx_class_box(L.object), name, argc, argv, blk, &out))
       return out;
   }

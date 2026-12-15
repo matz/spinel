@@ -35301,28 +35301,25 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
   }
   return dp->pos[cur];
 }
-static int du_ensure_par(const NodeTable *nt) {
+/* The walk needs the parent map to prove that a write covers a read. */
+static void du_ensure_par(const NodeTable *nt) {
   unsigned pver = nt->version - nt->str_swap_ver;
   unsigned long pedits = nt->edits - nt->int_edits;
   if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
       g_du.par_edits == pedits && g_du.par_count == nt->count)
-    return 1;
+    return;
   free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done);
   g_du.par = du_parent_map(nt);
-  if (!g_du.par) {
-    g_du.dp.pos = NULL; g_du.dp.done = NULL; g_du.par_nt = NULL;
-    return 0;
-  }
+  if (!g_du.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   g_du.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   g_du.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
   for (int k = 0; k < nt->count; k++) g_du.dp.pos[k] = -1;
   g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = nt->count;
-  return 1;
 }
 int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;
   if (rd < 0 || rd >= nt->count) return 1;
-  if (!du_ensure_par(nt)) return 0;
+  du_ensure_par(nt);
   int use_memo = cplan_plain_ctx() && an_ie_class_id < 0 && !c->ie_map.poly_else;
   int can_cache_ans = 0;
   unsigned ag = 0;

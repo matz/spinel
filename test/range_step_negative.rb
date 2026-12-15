@@ -38,3 +38,11 @@ p((2.0..inf).step(-2.5) { |v| p v })
 q = (1..-1e30)
 c5 = []; q.step(-2) { |v| c5 << v; break if c5.size >= 3 }; p c5
 n = 0; (5..-2.5).step(-2) { n += 1 }; p n
+# an infinite step down leaves an endless range's begin at once
+d1 = []; (1..).step(-Float::INFINITY) { |v| d1 << v; break if d1.size > 2 }; p d1
+d2 = []; (1.5..).step(-Float::INFINITY) { |v| d2 << v; break if d2.size > 2 }; p d2
+# a same-name local of another method leaves this one's sole assignment
+def other_w; w = 7; w; end
+other_w
+w = (1..2.5)
+d3 = []; w.step(1) { |v| d3 << v }; p d3

@@ -4627,14 +4627,15 @@ static SP_UNUSED sp_float sp_frange_step_count(sp_FloatRange r, sp_float unit) {
   if (isnan(r.first) || isnan(r.last)) sp_raise_cls("ArgumentError", "bad value for range");
   /* an endless range walked DOWN never meets its end: CRuby yields
      begin, begin + unit, ... forever (an end written as Infinity is an
-     end, which a walk down never reaches: no step) */
-  if (unit < 0 && (r.omitted & SP_FRANGE_NO_END)) return HUGE_VAL;
+     end, which a walk down never reaches: no step). An infinite step
+     down leaves the begin at once: it alone. */
+  if (unit < 0 && (r.omitted & SP_FRANGE_NO_END)) return isinf(unit) ? 1.0 : HUGE_VAL;
   return sp_float_step_size(r.first, r.last, unit, r.excl);
 }
 /* The i-th step's value: ruby_float_step's, which clamps to the end; an
    endless range walked down has no end to clamp to */
 static SP_UNUSED sp_float sp_frange_step_at(sp_FloatRange r, sp_float unit, sp_int i) {
-  if (unit < 0 && (r.omitted & SP_FRANGE_NO_END)) return (sp_float)i * unit + r.first;
+  if (unit < 0 && !isinf(unit) && (r.omitted & SP_FRANGE_NO_END)) return (sp_float)i * unit + r.first;
   return sp_float_step_at(r.first, r.last, unit, i);
 }
 /* Range#size / #count of an Integer range whose shape only the run time

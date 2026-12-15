@@ -2862,7 +2862,7 @@ int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, 
 int range_lit_steps_floats(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   int rnode = nt_paren_single(nt, recv);
-  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) rnode = local_sole_range_shape(c, rnode);
+  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) rnode = local_sole_range_scoped(c, rnode);
   int hi = rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode ? nt_ref(nt, rnode, "right") : -1;
   return hi >= 0 && infer_type(c, hi) == TY_FLOAT;
 }

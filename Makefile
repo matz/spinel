@@ -377,7 +377,11 @@ SPINEL_HDRS += src/ast_build.h src/timing.h
 build/csrc:
 	@mkdir -p build/csrc
 
-SPINEL_DEPFLAGS = -MMD -MP
+# -MF names the depfile outright. sccache's direct mode (on in CI) writes
+# only the object on a hit when the depfile name is left to the compiler,
+# so the object has no .d and the rule below rebuilds it in every later make
+# (the CI test step recompiled 13 to 75 compiler objects at its own OPT).
+SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 
 # -Werror=return-type: a compiler function that falls off its end returns
 # garbage under -O2, and the CFLAGS this is built with may turn the warning

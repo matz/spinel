@@ -2150,7 +2150,9 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
   for (int i = g_n_argov - 1; i >= 0 && !rat_bound; i--) if (g_argov_node[i] == id) rat_bound = 1;
   if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && emit_promote_rat_exact(c, id, b))
     return;
-  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound) {
+  /* (a node first taken for a Rational and settled as a Float, `3.quo(f)`
+     with a Float the fixpoint learns late, is a Float: nothing to box) */
+  if (g_promote_mode && id != g_rat_box_node && an_rat_boxed(id) && !rat_bound && repr_as_ty(c, id) != TY_FLOAT) {
     int save = g_rat_box_node;
     g_rat_box_node = id;
     buf_puts(b, "sp_promote_rat_box(");

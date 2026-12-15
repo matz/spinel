@@ -29539,6 +29539,7 @@ static int ts_copyable(const Scope *src) {
   return !str_in(src->name, lifecycle);
 }
 int make_type_clones(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
   int made = 0, n0 = c->nscopes, nn = nt->count;
   if (c->ts_site_cap < nn) {
@@ -29580,10 +29581,13 @@ int make_type_clones(Compiler *c) {
     int pi = fwd[s];
     if (pi < 0) continue;
     /* group the calls the plan binds to s by the type they pass */
+    int ncalls;
+    int *calls = an_scope_call_candidates(c, src, &ncalls);
     TyKind keys[TS_MAX_CLONES]; int nkeys = 0;
     int *site_key = NULL; int nsites = 0, capsites = 0;
     int *sites = NULL;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    for (int i = 0; i < ncalls; i++) {
+      int id = calls[i];
       if (id >= nn) break;
       Scope *cs = comp_scope_of(c, id);
       if (cs && (cs == src || cs->ts_source == s + 1)) continue;   /* (not its own recursion, nor its copies') */
@@ -29604,8 +29608,9 @@ int make_type_clones(Compiler *c) {
     }
     /* every call of s goes to a copy when none is left on s itself and no
        dynamic call may name it (a send, a Method object, an alias) */
-    int left = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int left = 0, q = 0;
+    for (int i = 0; i < ncalls; i++) {
+      int id = calls[i];
       if (id >= nn || left) break;
       Scope *cs = comp_scope_of(c, id);
       /* (a call in a method nothing names, or whose every call goes to a
@@ -29614,10 +29619,11 @@ int make_type_clones(Compiler *c) {
       if (id < c->ts_site_cap && c->ts_site[id] > 0) continue;   /* (bound to a copy) */
       CallPlan p = cplan_user(c, id);
       if (p.mi != s) continue;
-      int q = 0;
-      while (q < nsites && sites[q] != id) q++;
-      if (q == nsites || site_key[q] >= nkeys) left = 1;
+      /* Both lists are in node order. */
+      while (q < nsites && sites[q] < id) q++;
+      if (q == nsites || sites[q] != id) left = 1;
     }
+    free(calls);
     /* (a super in a method of the same name may run s: it has no call plan
        here, so any such super keeps s live) */
     static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
@@ -29704,6 +29710,7 @@ int make_type_clones(Compiler *c) {
     }
     comp_touch_global();
   }
+  nt_work_step("make_type_clones", work);
   return made;
 }
 

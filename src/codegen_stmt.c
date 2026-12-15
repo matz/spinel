@@ -10717,10 +10717,14 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
    naming the receiver that may run again: a temp, or the read of a receiver
    the loop caches (hc_recv_cached). Its mark is the region's, then the kind
    (i or f, lower case: the refresh is an operand of the set's comma
-   expression, not a statement), `{`, recv and HC_PUSH_END (hc_close). */
+   expression, not a statement), `:`, recv and HC_PUSH_END (hc_close). No
+   brace: the passes that find a loop's body by its braces read the text
+   with its marks in it (cp_block_end), so a recv holding one takes the
+   whole refresh instead. */
 static void hc_store_mark(Buf *b, int is_float, const char *recv) {
   if (!g_hc) return;
-  buf_printf(b, "%s%c{%s" HC_PUSH_END, g_hc->mark, is_float ? 'f' : 'i', recv);
+  if (strpbrk(recv, "{}") || strstr(recv, "*/")) { buf_puts(b, g_hc->mark); return; }
+  buf_printf(b, "%s%c:%s" HC_PUSH_END, g_hc->mark, is_float ? 'f' : 'i', recv);
 }
 
 /* Is recv a receiver the loop being emitted can cache? Its read runs no
@@ -11619,7 +11623,8 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
   int pushes[2] = {0, 0};   /* (defined only where a push marks the loop) */
   for (const char *q = loop; (q = strstr(q, r->mark)); ) {
     q += strlen(r->mark);
-    if ((q[0] == 'I' || q[0] == 'F' || q[0] == 'i' || q[0] == 'f') && q[1] == '{') pushes[q[0] == 'F' || q[0] == 'f'] = 1;
+    if (((q[0] == 'I' || q[0] == 'F') && q[1] == '{') || ((q[0] == 'i' || q[0] == 'f') && q[1] == ':'))
+      pushes[q[0] == 'F' || q[0] == 'f'] = 1;
   }
   if (r->n > 0) {
     emit_indent(b, indent); buf_puts(b, "{\n");
@@ -11703,8 +11708,8 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
     p = q + ml;
     /* (a push's, a statement of its own: hc_after_stmt; an inert store's,
        an operand of its comma expression: hc_store_mark) */
-    const char *pe = (p[0] == 'I' || p[0] == 'F' || p[0] == 'A' || p[0] == 'i' || p[0] == 'f') && p[1] == '{'
-                     ? strstr(p, HC_PUSH_END) : NULL;
+    const char *pe = ((p[0] == 'I' || p[0] == 'F' || p[0] == 'A') && p[1] == '{') ||
+                     ((p[0] == 'i' || p[0] == 'f') && p[1] == ':') ? strstr(p, HC_PUSH_END) : NULL;
     if (pe) {
       int k = p[0] == 'F' || p[0] == 'f', op = p[0] == 'i' || p[0] == 'f', xl = (int)(pe - p - 2);
       const char *x = p + 2;

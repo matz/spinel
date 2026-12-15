@@ -4353,7 +4353,8 @@ const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc
   const char *lo, *hi;
   const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
   if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
-  return bop_find(k, name, argc, has_block);
+  const BuiltinOp *op = bop_find(k, name, argc, has_block);
+  return op && !ty_is_unknown_or_void(op->result) ? op : NULL;
 }
 
 /* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule

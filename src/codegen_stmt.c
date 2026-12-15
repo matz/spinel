@@ -10708,6 +10708,21 @@ void hc_after_stmt(Compiler *c, int id, Buf *b, int indent) {
   free(x);
 }
 
+/* The mark a store's slow path appends when nothing on that path runs code
+   of the program's: its index and value are already temps (or reads), and
+   the set grows, pads or raises for its receiver alone. Only the entries
+   whose array is that receiver read again, as after a push: a whole-cache
+   refresh there is a definition of every cached header inside the loop,
+   which the C compiler then carries through the hot path. recv is a text
+   naming the receiver that may run again: a temp, or the read of a receiver
+   the loop caches (hc_recv_cached). Its mark is the region's, then the kind
+   (i or f, lower case: the refresh is an operand of the set's comma
+   expression, not a statement), `{`, recv and HC_PUSH_END (hc_close). */
+static void hc_store_mark(Buf *b, int is_float, const char *recv) {
+  if (!g_hc) return;
+  buf_printf(b, "%s%c{%s" HC_PUSH_END, g_hc->mark, is_float ? 'f' : 'i', recv);
+}
+
 /* Is recv a receiver the loop being emitted can cache? Its read runs no
    code, the loop assigns nothing it reads, and the loop itself runs none
    (hc_node_ok), so every read of it in one pass answers the same value. */
@@ -11604,7 +11619,7 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
   int pushes[2] = {0, 0};   /* (defined only where a push marks the loop) */
   for (const char *q = loop; (q = strstr(q, r->mark)); ) {
     q += strlen(r->mark);
-    if ((q[0] == 'I' || q[0] == 'F') && q[1] == '{') pushes[q[0] == 'F'] = 1;
+    if ((q[0] == 'I' || q[0] == 'F' || q[0] == 'i' || q[0] == 'f') && q[1] == '{') pushes[q[0] == 'F' || q[0] == 'f'] = 1;
   }
   if (r->n > 0) {
     emit_indent(b, indent); buf_puts(b, "{\n");
@@ -11655,7 +11670,18 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
                      r->e[i].kind == HC_INT ? "INT" : "FLOAT", r->id, i, r->id, i);
         buf_puts(&ent, "} ");
         buf_puts(&rd, ent.p);
-        buf_printf(&rdk[r->e[i].kind == HC_FLOAT], "if ((void *)(%s) == (void *)(_p)) %s", rv, ent.p);
+        /* a targeted refresh reads the entry from _p, the array just grown,
+           which the compare proved is the entry's: one source for every
+           entry it may be, where the entry's own text was a value of its
+           own the C compiler carried beside _p through the loop */
+        const char *an = r->e[i].kind == HC_INT ? "Int" : "Float", *uc = r->e[i].kind == HC_INT ? "INT" : "FLOAT";
+        buf_printf(&rdk[r->e[i].kind == HC_FLOAT],
+                   "if (_p && (void *)(%s) == (void *)(_p)) { sp_%sArray *_a = (sp_%sArray *)(_p); _hcd%d_%d = _a->data%s; _hcl%d_%d = _a->len; _hcr%d_%d = SP_%s_NILFREE_LEN(_a); _hcw%d_%d = !_a->frozen ? _hcr%d_%d : 0; ",
+                   rv, an, an, r->id, i, r->e[i].kind == HC_INT ? " + _a->start" : "", r->id, i, r->id, i, uc, r->id, i, r->id, i);
+        if (r->e[i].nf)
+          buf_printf(&rdk[r->e[i].kind == HC_FLOAT], "_hcn%d_%d = _a%s ? SP_%s_NILFREE_LEN(_a) : 0; _hcwn%d_%d = !_a->frozen ? _hcn%d_%d : 0; ",
+                     r->id, i, r->e[i].guard.p ? r->e[i].guard.p : "", uc, r->id, i, r->id, i);
+        buf_puts(&rdk[r->e[i].kind == HC_FLOAT], "} ");
         free(ent.p);
       }
     }
@@ -11675,15 +11701,18 @@ static void hc_close(HcRegion *r, const char *loop, Buf *b, int indent) {
   for (const char *q; (q = strstr(p, r->mark)); ) {
     buf_putn(b, p, (size_t)(q - p));
     p = q + ml;
-    /* (a push's, a statement of its own: hc_after_stmt) */
-    const char *pe = (p[0] == 'I' || p[0] == 'F' || p[0] == 'A') && p[1] == '{' ? strstr(p, HC_PUSH_END) : NULL;
+    /* (a push's, a statement of its own: hc_after_stmt; an inert store's,
+       an operand of its comma expression: hc_store_mark) */
+    const char *pe = (p[0] == 'I' || p[0] == 'F' || p[0] == 'A' || p[0] == 'i' || p[0] == 'f') && p[1] == '{'
+                     ? strstr(p, HC_PUSH_END) : NULL;
     if (pe) {
-      int k = p[0] == 'F', xl = (int)(pe - p - 2);
+      int k = p[0] == 'F' || p[0] == 'f', op = p[0] == 'i' || p[0] == 'f', xl = (int)(pe - p - 2);
       const char *x = p + 2;
+      const char *pre = op ? ", " : " ", *post = op ? "" : ";";
       /* (written out where no directive is seen: the receiver is _p) */
       if (r->n > 0 && p[0] == 'A') buf_printf(b, " %s;", r->inl ? rd.p : call + 2);
-      else if (r->n > 0 && r->inl) buf_printf(b, " ({ __typeof__(%.*s) _p = %.*s; %s; });", xl, x, xl, x, rdk[k].p);
-      else if (r->n > 0) buf_printf(b, " _SP_HCR%c%d(%.*s);", "IF"[k], r->id, xl, x);
+      else if (r->n > 0 && r->inl) buf_printf(b, "%s({ __typeof__(%.*s) _p = %.*s; %s; })%s", pre, xl, x, xl, x, rdk[k].p, post);
+      else if (r->n > 0) buf_printf(b, "%s_SP_HCR%c%d(%.*s)%s", pre, "IF"[k], r->id, xl, x, post);
       p = pe + el;
       continue;
     }
@@ -25874,8 +25903,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
     TyKind vt = vr.as_ty;
     /* an array whose header the loop being emitted holds (hc_array): a
        writable slot in range is stored there; anything else takes the set,
-       after which the loop reads the headers again (hc_mark) -- it may have
-       grown this array, or another name for it */
+       after which the loop reads again the headers whose array is this one
+       (hc_store_mark) -- the set may have grown it, under any of its names;
+       the index and the value are temps by then, so nothing else ran */
     char hd[48], hl[48], hw[48];
     /* a value that can be nil sets the array's may_nil on its way in: the
        in-range store below tests it, the rest take the _nilable set */
@@ -25894,8 +25924,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       buf_printf(b, "; sp_oint _t%d = sp_poly_elem_i(", tv); emit_expr(c, argv[1], b);
       buf_printf(b, "); if (SP_LIKELY(!_t%d.nil && (unsigned long long)_t%d < (unsigned long long)%s)) %s[_t%d] = _t%d.v;",
                  tv, tk, hw, hd, tk, tv);
-      buf_printf(b, " else %ssp_IntArray_set_nilable(", redo); emit_expr(c, recv, b);
-      buf_printf(b, ", _t%d, _t%d)%s%s; }\n", tk, tv, hc_mark(), *redo ? ")" : "");
+      buf_printf(b, " else %ssp_IntArray_set_nilable(", redo); { Buf rb = {0}; emit_expr(c, recv, &rb); buf_puts(b, rb.p ? rb.p : "");
+        buf_printf(b, ", _t%d, _t%d)", tk, tv); hc_store_mark(b, rt == TY_FLOAT_ARRAY, rb.p ? rb.p : "");
+        buf_printf(b, "%s; }\n", *redo ? ")" : ""); free(rb.p); }
       return 1;
     }
     /* a value that can be nil into a cached header's array: a non-nil one
@@ -25911,8 +25942,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       buf_printf(b, "; %s _t%d = ", oint_ctype(et), tv); emit_elem_store_value(c, k, argv[1], b);
       buf_printf(b, "; if (SP_LIKELY(!_t%d.nil && (unsigned long long)_t%d < (unsigned long long)%s)) %s[_t%d] = _t%d.v;",
                  tv, tk, hw, hd, tk, tv);
-      buf_printf(b, " else %ssp_%sArray_set_nilable(", redo, k); emit_expr(c, recv, b);
-      buf_printf(b, ", _t%d, _t%d)%s%s; }\n", tk, tv, hc_mark(), *redo ? ")" : "");
+      buf_printf(b, " else %ssp_%sArray_set_nilable(", redo, k); { Buf rb = {0}; emit_expr(c, recv, &rb); buf_puts(b, rb.p ? rb.p : "");
+        buf_printf(b, ", _t%d, _t%d)", tk, tv); hc_store_mark(b, rt == TY_FLOAT_ARRAY, rb.p ? rb.p : "");
+        buf_printf(b, "%s; }\n", *redo ? ")" : ""); free(rb.p); }
       return 1;
     }
     /* a plain value in range of a cached header is stored where it is; a
@@ -25929,8 +25961,9 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
       buf_printf(b, "%s[_t%d] = _t%d;", hd, tk, tv);
       buf_printf(b, " else %s", redo);
       buf_printf(b, "sp_%sArray_set(", k);
-      emit_expr(c, recv, b);
-      buf_printf(b, ", _t%d, _t%d)%s%s; }\n", tk, tv, hc_mark(), *redo ? ")" : "");
+      { Buf rb = {0}; emit_expr(c, recv, &rb); buf_puts(b, rb.p ? rb.p : "");
+        buf_printf(b, ", _t%d, _t%d)", tk, tv); hc_store_mark(b, rt == TY_FLOAT_ARRAY, rb.p ? rb.p : "");
+        buf_printf(b, "%s; }\n", *redo ? ")" : ""); free(rb.p); }
       return 1;
     }
     /* Ruby reads the receiver before the index and the value: an instance,
@@ -26800,7 +26833,10 @@ void emit_index_op_write(Compiler *c, int id, Buf *b, int indent, IowState *iow)
       buf_printf(b, "sp_%sArray_set(_t%d, _t%d, ", k, ta, tb);
       iow_combine(c, et, op, vt, v, slot, rv, ro, b);
       free(rhs);
-      buf_printf(b, ")%s; }\n", hc_mark());
+      /* (the right-hand side is a temp that ran no code, above: the slow
+         path changes the receiver alone) */
+      char ra[24]; snprintf(ra, sizeof ra, "_t%d", ta);
+      buf_puts(b, ")"); hc_store_mark(b, et == TY_FLOAT, ra); buf_puts(b, "; }\n");
       return;
     }
     emit_elem_entry(b, 0, rt, k, "set", ""); buf_printf(b, "(_t%d, _t%d, ", ta, tb);

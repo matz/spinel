@@ -1257,7 +1257,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
             if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
-              emit_unbox_text_h(c, plvr.as_ty, plvr.handle, eb.p ? eb.p : "", g_pre);
+              emit_unbox_repr(c, plvr, eb.p ? eb.p : "", g_pre);
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
           }
@@ -3686,7 +3686,7 @@ static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid,
    String reads it instead; the handle written where a const char * was
    expected printed garbage. */
 static int ivar_set_slot_read(Compiler *c, int id, TyKind mt) {
-  if (!repr_ivar_is_handle(mt)) return 0;
+  if (!repr_storage_is_handle(mt)) return 0;
   Repr rp = repr_of(c, id);
   return rp.as_ty == TY_STRING && rp.kind != RK_BOXED && !comp_value_dropped(c, id);
 }
@@ -3843,7 +3843,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       if (comp_ivar_on(&c->classes[cid], i, IVS_INST) && sp_streq(c->classes[cid].ivars[i], sym)) { mi = i; break; }
     if (mi >= 0) {
       TyKind mt = c->classes[cid].ivar_types[mi];
-      int mt_h = repr_ivar_is_handle(mt);
+      int mt_h = repr_storage_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
         if (mt_h || ivar_set_kind(c, cid, sym) == 3) {

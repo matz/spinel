@@ -2030,7 +2030,7 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   r.as_ty = r.ty;
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.ty);
-  r.handle = repr_ivar_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
+  r.handle = repr_storage_is_handle(r.ty);   /* (after the layout: see repr_of_slot) */
   r.kind = (unsigned char)repr_kind_of_type(c, r.ty);
   if (ivar_has_nilbit((Compiler *)c, cid, iv)) {
     r.kind = RK_OPT;

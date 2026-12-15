@@ -94,7 +94,6 @@ static inline int repr_is_strbuf(Repr r) {
 /* Typed storage keeps a String handle. Expression results can still be
    byte views, so this rule only applies to the destination slot. */
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
-static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
@@ -147,6 +146,10 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv);
 /* An Array operand's stored representation. A subclass keeps its node's
    Array projection rather than its object's local-slot representation. */
 Repr repr_array_operand(Compiler *c, int node);
+/* Native storage without a specific holder, e.g. a synthesized field. */
+static inline Repr repr_storage(const Compiler *c, TyKind type) {
+  return repr_rendered(c, type, repr_storage_is_handle(type));
+}
 /* The representation of class cid's ivar slot iv, of its class variable
    slot idx, and of method scope sc's value. */
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);

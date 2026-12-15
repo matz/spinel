@@ -4429,7 +4429,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     RCCT(CF_FIT);
     return;
   case CF_BOX:
-    emit_boxed_text_h(c, from, from_h, text, b);
+    emit_boxed_repr(c, source, text, b);
     RCCT(CF_BOX); return;
   case CF_NIL_SENT:
     /* A value with no C type of its own -- a call that answers nothing, a
@@ -4643,7 +4643,7 @@ void emit_coerce_into(Compiler *c, int node, Repr dest, int how, const char *wha
     Buf vb; memset(&vb, 0, sizeof vb);
     emit_expr(c, node, &vb);
     if (slot == TY_TIME) buf_printf(b, "sp_poly_as_time_chk(%s)", vb.p ? vb.p : "sp_box_nil()");
-    else emit_unbox_nilable_text_h(c, slot, slot_h, vb.p ? vb.p : "sp_box_nil()", b);
+    else emit_unbox_nilable_repr(c, dest, vb.p ? vb.p : "sp_box_nil()", b);
     free(vb.p);
     RCC(CF_CHECKED_UNBOX);
     return;
@@ -8344,8 +8344,10 @@ const char *res_zero(Compiler *c, TyKind res, int res_o) {
 
 /* `@x ||= v` / `&&=` at write node `id` (ivar type t, slot text ref): the
    field's nil bit or the oint static decides the test and keeps the bit */
-void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, int is_or,
+void emit_ivar_orw_value(Compiler *c, int id, Repr slot, const char *ref, int v, int is_or,
                          const char *mark, Buf *b) {
+  TyKind t = slot.as_ty;
+  /* The nil bit may belong to an inherited instance_eval field. */
   int cid, iv, k = oint_kind(t) ? ivar_node_slot(c, id, &cid, &iv) : 0;
   char pfx[128], nt[300];
   /* the expression's form (node_is_oint): the field beside its bit, or the
@@ -8355,22 +8357,24 @@ void emit_ivar_orw_value(Compiler *c, int id, TyKind t, const char *ref, int v, 
     snprintf(pfx, sizeof pfx, "%s%s", g_self, g_self_deref);
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
     if (want_o) buf_puts(b, "({ (void)(");
-    emit_slot_orw_value_oh(c, t, repr_ivar_is_handle(t), ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, cid, iv, pfx, mark, b);
     if (want_o) buf_printf(b, "); ((%s){ %s, %s != 0 }); })", oint_ctype(t), ref, nt);
   }
   else if (k == 2 && civ_is_oint(c, cid, iv)) {
     snprintf(nt, sizeof nt, "%s.nil", ref);
     if (!want_o) buf_puts(b, "(");
-    emit_slot_orw_value_oh(c, t, repr_ivar_is_handle(t), ref, v, is_or, nt, -1, -1, NULL, mark, b);
+    emit_slot_orw_value(c, slot, ref, v, is_or, nt, -1, -1, NULL, mark, b);
     if (!want_o) buf_puts(b, ").v");
   }
-  else emit_slot_orw_value_h(c, t, repr_ivar_is_handle(t), ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, slot, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
 }
 /* `obj.x ||= v` through the attribute's field (class cid, ivar iv, receiver
    temp recv such as "_t3", prefix pfx such as "_t3->"). The store is the
    writer's `@x = v`: a frozen receiver refuses it, where the store runs. */
-void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const char *pfx, TyKind t,
+void emit_attr_orw_value(Compiler *c, const HolderRef *h, const char *recv, const char *pfx,
                          const char *ref, int v, int is_or, const char *mark, Buf *b) {
+  int cid = h->cid, iv = h->idx;
+  TyKind t = h->r.as_ty;
   char nt[300];
   Buf fz; memset(&fz, 0, sizeof fz);
   emit_frozen_obj_guard(c, cid, recv, &fz);
@@ -8378,9 +8382,9 @@ void emit_attr_orw_value(Compiler *c, int cid, int iv, const char *recv, const c
   g_orw_store_guard = fz.p;
   if (oint_kind(t) && iv >= 0 && ivar_has_nilbit(c, cid, iv)) {
     ivar_nilbit_test(c, cid, iv, pfx, nt, sizeof nt);
-    emit_slot_orw_value_oh(c, t, repr_ivar_is_handle(t), ref, v, is_or, nt, cid, iv, pfx, mark, b);
+    emit_slot_orw_value(c, h->r, ref, v, is_or, nt, cid, iv, pfx, mark, b);
   }
-  else emit_slot_orw_value_h(c, t, repr_ivar_is_handle(t), ref, v, is_or, mark, b);
+  else emit_slot_orw_value(c, h->r, ref, v, is_or, NULL, -1, -1, NULL, mark, b);
   g_orw_store_guard = sv_guard;
   free(fz.p);
 }

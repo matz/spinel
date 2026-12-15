@@ -1318,7 +1318,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
         buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
                    tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
       else
-        emit_unbox_text_h(c, ot_self, ot_self_handle, _rn, b);
+        emit_unbox_repr(c, repr_rendered(c, ot_self, ot_self_handle), _rn, b);
     }
     else if (strbuf_self) emit_strbuf_handle_of(c, argv[0], b);
     else emit_expr(c, argv[0], b);
@@ -1378,7 +1378,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
       if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", bt);
       else snprintf(st, sizeof st, "_t%d", bt);
       buf_puts(b, ", (");
-      emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
+      emit_boxed_repr(c, repr_rendered(c, self_box_ty, self_box_ty == TY_STRING), st, b);
       buf_puts(b, ").cls_id)");
     }
   }
@@ -2603,7 +2603,7 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, " _t%d = ", atmp[k]);
         if (pt3 == TY_POLY) buf_puts(b, el);
         else if (o3) buf_printf(b, "%s(%s)", oint_unbox(pt3), el);
-        else emit_unbox_text_h(c, pt3, param.handle, el, b);
+        else emit_unbox_repr(c, repr_rendered(c, pt3, param.handle), el, b);
         buf_puts(b, "; ");
         emit_named_root_h(c, pt3, param.handle, "_t", atmp[k], b);
         buf_puts(b, " ");
@@ -3166,7 +3166,7 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
   if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
-  emit_boxed_text_h(c, self_box_ty, self_box_ty == TY_STRING, st, b);
+  emit_boxed_repr(c, repr_rendered(c, self_box_ty, self_box_ty == TY_STRING), st, b);
   buf_puts(b, ").cls_id)");
 }
 

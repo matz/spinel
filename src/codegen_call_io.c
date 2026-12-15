@@ -1200,7 +1200,7 @@ static int emit_kernel_io_split(Compiler *c, int id, Buf *b, const NodeTable *nt
     TyKind at0 = putc ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
     if (putc && boxed[0] && r.kind == RK_BOXED) buf_puts(b, held0);
     else if (putc && boxed[0]) emit_unbox_text(c, r.as_ty, held0, b);
-    else if (putc && r.kind == RK_BOXED) emit_boxed_text_h(c, at0, at0 == TY_STRING, held0, b);
+    else if (putc && r.kind == RK_BOXED) emit_boxed_repr(c, repr_rendered(c, at0, at0 == TY_STRING), held0, b);
     else if (putc && at0 == TY_STRING && call_handle_read_as_bytes(c, id))
       buf_printf(b, "sp_strbuf_read(%s)", held0);
     else if (putc) buf_puts(b, held0);

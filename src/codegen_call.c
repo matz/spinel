@@ -3706,7 +3706,7 @@ int proc_arg_box_hold(Compiler *c, TyKind at, Buf *decl, int indent) {
 }
 void emit_proc_arg_boxed_h(Compiler *c, TyKind at, int at_h, const char *tn, int hold, Buf *b) {
   if (hold >= 0) buf_printf(b, "(_t%d = ", hold);
-  emit_boxed_text_h(c, at, at_h, tn, b);
+  emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, b);
   if (hold >= 0) buf_puts(b, ")");
 }
 void emit_proc_arg_boxed(Compiler *c, TyKind at, const char *tn, int hold, Buf *b) {
@@ -4871,7 +4871,7 @@ static void emit_lazy_item_binds(Compiler *c, int block, const char *value, cons
   }
   if (ty_is_untyped(type)) buf_puts(g_pre, value);
   else if (slot_is_oint(local)) emit_unbox_nilable_text(c, type, value, g_pre);
-  else emit_unbox_text_h(c, type, slot.handle, value, g_pre);
+  else emit_unbox_repr(c, slot, value, g_pre);
   buf_puts(g_pre, ";\n");
 }
 
@@ -5671,7 +5671,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
       buf_printf(b, "_r%d = ", t);
       if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");
       else if (arm_str) buf_puts(b, body.p ? body.p : "sp_box_nil()");
-      else emit_boxed_text_h(c, self_ret ? TY_STRING : at, self_ret, body.p ? body.p : "0", b);
+      else emit_boxed_repr(c, repr_rendered(c, self_ret ? TY_STRING : at, self_ret), body.p ? body.p : "0", b);
       buf_puts(b, "; break; }\n");
       seen[(*nseen)++] = comp_sym_intern(c, nm);
     }
@@ -8107,7 +8107,7 @@ void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, 
                             int key_node, TyKind ret, TyKind trt, Buf *b) {
   if (argc == 2) {
     char dn[32]; snprintf(dn, sizeof dn, "_t%d", atmp[1]);
-    if (ret == TY_POLY) emit_boxed_text_h(c, dty, dty_h, dn, b);
+    if (ret == TY_POLY) emit_boxed_repr(c, repr_rendered(c, dty, dty_h), dn, b);
     else buf_puts(b, dn);
   }
   else {
@@ -9150,7 +9150,7 @@ static int emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
       /* an Integer or Float keyword slot holding its nil takes the oint; a
          plain one the value (a nil raised, not read as 0) */
       if (oint_kind(kpt) && !(kpv && slot_is_oint(kpv))) emit_unbox_text(c, kpt, tn, pa);
-      else emit_unbox_nilable_text_h(c, kpt, kpt_h, tn, pa);
+      else emit_unbox_nilable_repr(c, repr_rendered(c, kpt, kpt_h), tn, pa);
     }
     /* a plain number into a keyword slot that holds its nil: lifted */
     else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == kpt) buf_printf(pa, "%s(%s)", oint_of(kpt), tn);
@@ -9647,7 +9647,7 @@ int emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
     if (mabi_poly) { \
       if (atmp_ty[k] == TY_POLY) buf_printf(&eb, "_t%d", atmp[k]); \
       else { char _tn[24]; snprintf(_tn, sizeof _tn, "_t%d", atmp[k]); \
-             emit_boxed_text_h(c, atmp_ty[k], atmp_h && atmp_h[k], _tn, &eb); } \
+             emit_boxed_repr(c, repr_rendered(c, atmp_ty[k], atmp_h && atmp_h[k]), _tn, &eb); } \
     } \
     else if ((ty_is_string(atmp_ty[k]))) \
       buf_printf(&eb, (atmp_h && atmp_h[k]) ? "(sp_int)(uintptr_t)_t%d" : "(sp_int)(uintptr_t)sp_strface_h_bytes(_t%d)", atmp[k]); \
@@ -9808,7 +9808,7 @@ int emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa,
     char tn[24]; snprintf(tn, sizeof tn, "_t%d", atmp[k]);
     buf_printf(b, " sp_PolyArray_push(_t%d, ", ta);
     if (atmp_ty[k] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_text_h(c, atmp_ty[k], atmp_h && atmp_h[k], tn, b);
+    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[k], atmp_h && atmp_h[k]), tn, b);
     buf_puts(b, ");");
   }
   buf_printf(b, " sp_PolyArray_append_all(_t%d, _t%d); _t%d = ", ta, st, tr);
@@ -9866,7 +9866,7 @@ static void emit_builtin_arm_boxed(Compiler *c, int id, TyKind bt, int bt_h, con
                       fresh_array_builtin_name(nt_str(c->nt, id, "name")) ? array_to_poly_fn(bt) : NULL;
   if (!to_pa) {
     if (bt_h < 0) emit_boxed_text_unsettled(c, bt, text, b);
-    else emit_boxed_text_h(c, bt, bt_h, text, b);
+    else emit_boxed_repr(c, repr_rendered(c, bt, bt_h), text, b);
     return;
   }
   Buf t; memset(&t, 0, sizeof t);
@@ -10817,8 +10817,8 @@ int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *a
   snprintf(k0, sizeof k0, "_t%d", atmp[0]);
   snprintf(v0, sizeof v0, "_t%d", atmp[1]);
   Buf kb = {0}, vb = {0};
-  emit_boxed_text_h(c, atmp_ty[0], atmp_h && atmp_h[0], k0, &kb);
-  emit_boxed_text_h(c, atmp_ty[1], atmp_h && atmp_h[1], v0, &vb);
+  emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), k0, &kb);
+  emit_boxed_repr(c, repr_rendered(c, atmp_ty[1], atmp_h && atmp_h[1]), v0, &vb);
   buf_printf(b, " sp_poly_set_poly(_t%d, %s, %s); _t%d = ", tv, kb.p, vb.p, tr);
   if (ret == atmp_ty[1] && !(atmp_h && atmp_h[1])) buf_puts(b, v0);
   else if (ret == TY_POLY) buf_puts(b, vb.p);
@@ -11550,13 +11550,13 @@ void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L) {
 static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *pv, int tmp, TyKind at, int at_h, int root, Buf *pa) {
   if (pv && pt == pv->type) { Repr pr = repr_of_slot(c, pv); pt = pr.as_ty; pt_h = pr.handle; }
   char tn[32]; snprintf(tn, sizeof tn, "_t%d", tmp);
-  if (pt == TY_POLY && at != TY_POLY) emit_boxed_text_h(c, at, at_h, tn, pa);
+  if (pt == TY_POLY && at != TY_POLY) emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, pa);
   /* a boxed argument may be nil, which an Integer or Float parameter slot
      holding its nil takes as the oint; a plain slot takes the value (a nil
      raised, not read as the zero under the tag) */
   else if (at == TY_POLY && !ty_is_untyped(pt)) {
     if (oint_kind(pt) && !(pv && slot_is_oint(pv))) emit_unbox_text(c, pt, tn, pa);
-    else emit_unbox_nilable_text_h(c, pt, pt_h, tn, pa);
+    else emit_unbox_nilable_repr(c, repr_rendered(c, pt, pt_h), tn, pa);
   }
   /* a plain number into a parameter slot that holds its nil: lifted */
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == pt) buf_printf(pa, "%s(%s)", oint_of(pt), tn);
@@ -11609,7 +11609,7 @@ static int emit_poly_arm_gather(Compiler *c, Scope *ms, const ArgLayout *L, cons
        boxed a copy, and a parameter the gather funds appended to that */
     if (A->atmp_ty[k] == TY_POLY) buf_puts(&eb, tn);
     else if (A->atmp_ty[k] != TY_STRING || (A->atmp_h && A->atmp_h[k]) || !emit_poly_boxed_shared_arg(c, A, k, &eb))
-      emit_boxed_text_h(c, A->atmp_ty[k], A->atmp_h && A->atmp_h[k], tn, &eb);
+      emit_boxed_repr(c, repr_rendered(c, A->atmp_ty[k], A->atmp_h && A->atmp_h[k]), tn, &eb);
     buf_printf(g_pre, " sp_PolyArray_push(_t%d, %s);", ct, eb.p ? eb.p : "sp_box_nil()");
     free(eb.p);
   }
@@ -11639,7 +11639,7 @@ static void emit_poly_arm_rest(Compiler *c, Scope *ms, int a, const ArgLayout *L
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", A->atmp[k]);
     Buf eb; memset(&eb, 0, sizeof eb);
     if (A->atmp_ty[k] == TY_POLY) buf_puts(&eb, tn);
-    else emit_boxed_text_h(c, A->atmp_ty[k], A->atmp_h && A->atmp_h[k], tn, &eb);
+    else emit_boxed_repr(c, repr_rendered(c, A->atmp_ty[k], A->atmp_h && A->atmp_h[k]), tn, &eb);
     buf_printf(pa, " sp_PolyArray_push(_t%d, %s);", rt, eb.p ? eb.p : "sp_box_nil()");
     free(eb.p);
   }
@@ -12360,7 +12360,7 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
     buf_puts(cb, ", ");
     if (!spec || sp_streq(spec, "any")) {
       if (atmp_ty[ai] == TY_POLY) buf_puts(cb, tn);
-      else emit_boxed_text_h(c, atmp_ty[ai], atmp_h && atmp_h[ai], tn, cb);
+      else emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
     }
     else if (sp_streq(spec, "regexp")) {
       /* a :regexp binds a regex literal at the site or a value
@@ -12381,7 +12381,7 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
       /* (a typed operand other than a String: its #to_s, through its box) */
       else if (aw != ffi && atmp_ty[ai] != TY_STRING) {
         buf_puts(cb, "sp_poly_to_s(");
-        emit_boxed_text_h(c, atmp_ty[ai], atmp_h && atmp_h[ai], tn, cb);
+        emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
         buf_puts(cb, ")");
       }
       /* a boxed operand in a String slot: its String, or CRuby's TypeError
@@ -12405,7 +12405,7 @@ int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int 
         char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[ai]);
         if (ai > nmet->nargs) buf_puts(cb, ", ");
         if (atmp_ty[ai] == TY_POLY) buf_puts(cb, tn);
-        else emit_boxed_text_h(c, atmp_ty[ai], atmp_h && atmp_h[ai], tn, cb);
+        else emit_boxed_repr(c, repr_rendered(c, atmp_ty[ai], atmp_h && atmp_h[ai]), tn, cb);
       }
       buf_puts(cb, "}");
     }
@@ -12433,7 +12433,7 @@ int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mr
   if (mret == TY_NIL || is_setter_val) { buf_puts(b, call ? call : ""); conv = PC_VOID; }
   else {
     buf_printf(b, "_t%d = ", tr);
-    if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_text_h(c, mret, mret_h, call, b); conv = PC_BOX; }
+    if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_repr(c, repr_rendered(c, mret, mret_h), call, b); conv = PC_BOX; }
     else if (so && mret == TY_POLY) { buf_printf(b, "%s(%s)", oint_unbox(ret), call ? call : ""); conv = PC_UNBOX; }
     else if (ret != TY_POLY && mret == TY_POLY) {
       emit_unbox_text(c, is_scalar_ret(ret) ? ret : TY_INT, call, b);
@@ -12485,7 +12485,7 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, c
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
     buf_printf(b, " _t%d = sp_poly_sum_seed(_t%d, ", tr, tv);
     if (atmp_ty[0] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_text_h(c, atmp_ty[0], atmp_h && atmp_h[0], tn, b);
+    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, b);
     buf_puts(b, "); break;");
     return 1;
   }
@@ -12495,7 +12495,7 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, c
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
     buf_printf(b, " _t%d = sp_poly_sum_init_proc(_t%d, ", tr, tv);
     if (atmp_ty[0] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_text_h(c, atmp_ty[0], atmp_h && atmp_h[0], tn, b);
+    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h && atmp_h[0]), tn, b);
     buf_printf(b, ", _t%d); break;", sblk);
     return 1;
   }
@@ -12514,7 +12514,7 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, int argc, c
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[a]);
     buf_puts(b, ", ");
     if (atmp_ty[a] == TY_POLY) buf_puts(b, tn);
-    else emit_boxed_text_h(c, atmp_ty[a], atmp_h && atmp_h[a], tn, b);
+    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[a], atmp_h && atmp_h[a]), tn, b);
     if (fm_fetch) buf_printf(b, ", _t%d)", fblk);
     else buf_printf(b, ", _t%d, \"%s\")", fblk, name);
   }
@@ -13037,7 +13037,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           int dt_h = atmp_h[1];
           TyKind dt = dt_h ? TY_STRING
                     : atmp_ty[1] == TY_POLY ? TY_POLY : repr_as_ty(c, argv[1]);
-          if (ret == TY_POLY) emit_boxed_text_h(c, dt, dt_h, dn, b);
+          if (ret == TY_POLY) emit_boxed_repr(c, repr_rendered(c, dt, dt_h), dn, b);
           else if (trn_o && dt == TY_NIL) buf_puts(b, oint_nil(ret));
           else if (trn_o && dt == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ret), dn);
           else if (trn_o && !repr_opt_producer(c, argv[1])) buf_printf(b, "%s(%s)", oint_of(ret), dn);
@@ -13100,7 +13100,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         buf_printf(b, "_t%d = ", tr);
         if (wr_ty == TY_POLY && ret != TY_POLY && oint_kind(ret)) buf_printf(b, "%s(%s)", oint_unbox(ret), an);
         else if (wr_ty == TY_POLY || ret != TY_POLY) buf_puts(b, an);
-        else emit_boxed_text_h(c, wr_ty, wr_h, an, b);
+        else emit_boxed_repr(c, repr_rendered(c, wr_ty, wr_h), an, b);
         buf_puts(b, "; ");
       }
       ptemps.kwh_tmp = emit_poly_callable_kwh_decl(c, name, &ps, &ptemps, &kw, b);
@@ -13219,7 +13219,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
            Integer or a String argument boxes as its kind */
         char sref[32]; snprintf(sref, sizeof sref, "_t%d", atmp[0]);
         buf_puts(b, " ");
-        emit_boxed_text_h(c, atmp_ty[0], atmp_h[0], sref, b);
+        emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h[0]), sref, b);
         buf_puts(b, "; })");
       }
       else if (string_result && !is_setter_val)
@@ -14317,7 +14317,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         for (int j = 0; j < sci->nmembers; j++) {
           const char *ivn = iv_c(sci->ivars[j] + 1);   /* skip @, mangle to a C field */
           TyKind ivt = sci->ivar_types[j];
-          int ivt_h = repr_ivar_is_handle(ivt);
+          int ivt_h = repr_storage_is_handle(ivt);
           switch (ivt) {
           /* an Integer or Float member with a nil bit: equal when both are
              nil, or neither is and the values are */
@@ -14346,8 +14346,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
             char lx[128], rx[128];
             snprintf(lx, sizeof lx, "_t%d->iv_%s", ta, ivn);
             snprintf(rx, sizeof rx, "_t%d->iv_%s", tb2, ivn);
-            emit_boxed_text_h(c, ivt, ivt_h, lx, &ba);
-            emit_boxed_text_h(c, ivt, ivt_h, rx, &bb);
+            emit_boxed_repr(c, repr_rendered(c, ivt, ivt_h), lx, &ba);
+            emit_boxed_repr(c, repr_rendered(c, ivt, ivt_h), rx, &bb);
             buf_puts(b, " && ");
             emit_member_cmp_text(c, sci, j, peq, ba.p, bb.p, b);
             free(ba.p); free(bb.p);
@@ -15722,7 +15722,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
       else if (ty_is_untyped(pt))
         buf_puts(b, pair1);
       else
-        emit_unbox_text_h(c, pt, pt_h, pair1, b);
+        emit_unbox_repr(c, repr_rendered(c, pt, pt_h), pair1, b);
       buf_puts(b, "); })");
       return 1;
     }
@@ -16481,7 +16481,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* a call answering its oint (node_is_oint) boxes with its nil */
   else if (inner.p && inner.p[0] && !stmt_form && !enum_walk && oint_kind(normal_ty) && repr_opt_producer(c, id))
     buf_printf(&boxed, "%s(%s)", oint_box(normal_ty), inner.p);
-  else if (inner.p && inner.p[0]) emit_boxed_text_h(c, normal_ty, inner_h, inner.p, &boxed);
+  else if (inner.p && inner.p[0]) emit_boxed_repr(c, repr_rendered(c, normal_ty, inner_h), inner.p, &boxed);
   if (!enum_walk) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "_t%d = %s;\n", tR, boxed.p && boxed.p[0] ? boxed.p : "sp_box_nil()");
@@ -28159,7 +28159,7 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   Buf db; memset(&db, 0, sizeof db);
   emit_dispatch(c, dispatch_cid, name, selfptr, nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"), &db);
   if (nullable) buf_printf(b, "%s(%s)", oint_box(nty), db.p ? db.p : "0");
-  else emit_boxed_text_h(c, nty, nty == TY_STRING, db.p ? db.p : "0", b);
+  else emit_boxed_repr(c, repr_rendered(c, nty, nty == TY_STRING), db.p ? db.p : "0", b);
   free(db.p);
 }
 
@@ -29273,7 +29273,7 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
                    j, ksym, j);
         if (bm_param_nil_ok(pp, pt)) emit_bm_param_nil_ok(pt, kv, NULL, 1, pb);
         else if (thunk_param_ok(c, pt)) emit_thunk_unbox(c, pt, pt_h, kv, pb);
-        else emit_unbox_text_h(c, pt, pt_h, kv, pb);
+        else emit_unbox_repr(c, repr_rendered(c, pt, pt_h), kv, pb);
         buf_puts(pb, ";\n  else { ");
         if (hasdef) {
           if (dpre.p) buf_puts(pb, dpre.p);
@@ -29669,11 +29669,11 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       /* (an arm that answered its oint is boxed with its nil) */
       else if (rr.kind == RK_BOXED && arm_o && oint_kind(vty)) buf_printf(g_pre, "%s(%s)", oint_box(vty), vt);
       else if (rr.kind == RK_BOXED) emit_boxed_text(c, vty, vt, g_pre);
-      else if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vt, g_pre);
+      else if (vty == TY_POLY) emit_unbox_repr(c, repr_rendered(c, ret, trh), vt, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vt, &xb);
-        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_repr(c, repr_rendered(c, ret, trh), xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");
@@ -29718,11 +29718,11 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
       buf_printf(g_pre, "_t%d = %s(%s);\n", tr, array_to_poly_fn(vty), vb.p);
     else if (keep && is_scalar_ret(vty) && !ty_is_nil_void_or_unknown(vty) && vb.p) {
       buf_printf(g_pre, "_t%d = ", tr);
-      if (vty == TY_POLY) emit_unbox_text_h(c, ret, trh, vb.p, g_pre);
+      if (vty == TY_POLY) emit_unbox_repr(c, repr_rendered(c, ret, trh), vb.p, g_pre);
       else {
         Buf xb; memset(&xb, 0, sizeof xb);
         emit_boxed_text(c, vty, vb.p, &xb);
-        emit_unbox_text_h(c, ret, trh, xb.p ? xb.p : "sp_box_nil()", g_pre);
+        emit_unbox_repr(c, repr_rendered(c, ret, trh), xb.p ? xb.p : "sp_box_nil()", g_pre);
         free(xb.p);
       }
       buf_puts(g_pre, ";\n");
@@ -30050,7 +30050,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       else {
         Buf ab2; memset(&ab2, 0, sizeof ab2);
         emit_boxed(c, argv[0], &ab2);
-        emit_unbox_text_h(c, ivt, ivt_h, ab2.p ? ab2.p : "sp_box_nil()", b);
+        emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), ab2.p ? ab2.p : "sp_box_nil()", b);
         free(ab2.p);
       }
       buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d; })",
@@ -30597,7 +30597,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   else {
     buf_printf(b, "_t%d = ", tr);
     if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, tm, call.p, b);
-    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
+    else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_repr(c, repr_rendered(c, slot, slot_h), call.p, b);
     else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "a bound method result", b);
     buf_puts(b, ";");
   }
@@ -31481,7 +31481,7 @@ static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const cha
   else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
   /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
   else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
-  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_text_h(c, want, nh, oc.p, b);
+  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_repr(c, repr_rendered(c, want, nh), oc.p, b);
   else buf_puts(b, oc.p);
   free(oc.p);
 }

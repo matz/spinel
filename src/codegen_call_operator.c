@@ -1943,7 +1943,7 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
     else if (param.kind == RK_OPT) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text_h(c, pt, param.handle, tbn, &cb);
+    else emit_unbox_repr(c, repr_rendered(c, pt, param.handle), tbn, &cb);
     buf_puts(&cb, bridge_blk_arg(c, mis[i]));
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);

@@ -901,6 +901,9 @@ static int nf_call(NF *f, int v) {
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
       return nf_or(nf_list(f, nt_ref(nt, blk, "body")), nf_next_nil(f, nt_ref(nt, blk, "body"), 0));
   }
+  /* File.open's block form answers its block's last statement too
+     (file_open_answer_block: no `next` or `break`) */
+  if (blk >= 0 && file_open_answer_block(c, v) == blk) return nf_list(f, nt_ref(nt, blk, "body"));
   int pan = nf_bop_argc(nt, av, an);
   NfArgCtx actx = { c, av, pan };
   TyKind res_t = comp_ntype_settled(c, v);

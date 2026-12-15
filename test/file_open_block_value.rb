@@ -33,6 +33,12 @@ def ratio(path) = File.open(path) { |f| f.read.size / 4.0 }
 def with_next(path, c) = File.open(path) { |f| next "early" if c; 3 }
 def with_break(path, c) = File.open(path) { |f| break :out if c; 3 }
 def passed(path, x) = File.open(path) { |f| yield x }
+def str_or_nil(path, c) = File.open(path) { |f| c ? nil : "ok" }
+
+class Greeter
+  def hi = "hi"
+end
+def obj_or_nil(path, c) = File.open(path) { |f| c ? nil : Greeter.new }
 
 Runner.run(PATH_A)
 p File.read(PATH_A)
@@ -47,4 +53,20 @@ p with_next(PATH_A, true), with_next(PATH_A, false)
 p with_break(PATH_A, true), with_break(PATH_A, false)
 p passed(PATH_A, 1) { |u| u + 1 }
 p passed(PATH_A, "a") { |u| u + "b" }
+# a nil answer is the call's own, not a diverging one, under a rescue modifier
+r = File.open(PATH_A) { nil } rescue (1..3)
+p r
+# and a String or object answer that may be nil keeps its nil
+p str_or_nil(PATH_A, false).upcase
+begin
+  str_or_nil(PATH_A, true).size
+rescue NoMethodError => e
+  p e.message
+end
+begin
+  obj_or_nil(PATH_A, true).hi
+rescue NoMethodError => e
+  p e.message
+end
+p obj_or_nil(PATH_A, false).hi
 File.delete(PATH_A)

@@ -1587,7 +1587,8 @@ int loop_answers_nil(Compiler *c, int v) {
    (loop_answers_nil), a yield (or a `blk.call`) whose block answers nil, a
    read of an ivar nothing sets (ivar_never_set_in), or a call that reaches
    a method of the program's (call_reaches_program_method: one answering
-   such a read, or a literal nil). Any other nil-typed position is taken as
+   such a read, or a literal nil), or a File.open that answers its block's
+   nil (file_open_answer_block). Any other nil-typed position is taken as
    one that diverges (a raise the folder has turned into a call); a walk
    that gives up answers yes, the boxed join. */
 typedef struct { Compiler *c; int hit; } RmodNilWalk;
@@ -1599,7 +1600,8 @@ static int rmod_nil_leaf(const VpLeaf *l, void *ud) {
   else if (l->kind == VPK_EXPR)
     w->hit = is_yield_or_blk_param_call(w->c, n) || nt_kind(nt, n) == NK_NilNode || loop_answers_nil(w->c, n) ||
              nt_kind(nt, n) == NK_InstanceVariableReadNode ||
-             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n));
+             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n)) ||
+             file_open_answer_block(w->c, n) >= 0;
   return w->hit;
 }
 int rescue_try_answers_nil(Compiler *c, int e) {

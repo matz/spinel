@@ -13,3 +13,8 @@ nil
 3
 2
 "ab"
+nil
+"OK"
+"undefined method 'size' for nil"
+"undefined method 'hi' for nil"
+"hi"

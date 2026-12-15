@@ -17,3 +17,12 @@ p run_twice { |x| x.to_s }.upcase
 pair({"a" => 1}) { |k, v| p [k, v] }
 p same { |x| x + 1 }
 p same { |x| x + 2 }
+def optional
+  yield 1, "s", 3
+  yield nil, nil, 4
+end
+def search(a)
+  yield a.index(1), $!
+end
+optional { |i, s, n| p n }
+search([2]) { |i, err| p i, err }

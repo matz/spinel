@@ -22953,6 +22953,8 @@ static int ret_slot_widened(const Scope *s) {
   return ty_degraded(s->ret) && repr_method_ret_ty(s) != TY_VOID;
 }
 
+static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
+
 /* The parameters of the block s yields to, `(Integer, String)`: each
    position's type joined over s's yields. `(*untyped)` where they differ in
    count, splat or pass keywords, or where s also takes the block as &blk
@@ -22961,6 +22963,7 @@ static void rbs_block_params_into(Compiler *c, Buf *b, Scope *s) {
   const NodeTable *nt = c->nt;
   int si = (int)(s - c->scopes), arity = -1;
   TyKind pt[16];
+  int nullable[16] = {0};
   if (!s->blk_param) {
     NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
       if (c->nscope[nid] != si) continue;
@@ -22973,6 +22976,11 @@ static void rbs_block_params_into(Compiler *c, Buf *b, Scope *s) {
             ak == NK_ForwardingArgumentsNode) { arity = -2; break; }
         TyKind t = infer_type(c, yav[i]);
         if (t == TY_VOID) t = TY_NIL;
+        /* ty_unify folds nil into some kinds. Exception ($!) can also
+           be nil without a tracked nil fact. */
+        int may_nil;
+        if (t == TY_NIL || t == TY_EXCEPTION || (types_json_nullable(c, yav[i], t, NULL, &may_nil) && may_nil))
+          nullable[i] = 1;
         pt[i] = arity < 0 ? t : ty_unify(pt[i], t);
       }
       if (arity == -2) break;
@@ -22984,6 +22992,7 @@ static void rbs_block_params_into(Compiler *c, Buf *b, Scope *s) {
   for (int i = 0; i < arity; i++) {
     if (i > 0) buf_puts(b, ", ");
     ty_to_rbs_into(c, pt[i] == TY_UNKNOWN ? TY_POLY : pt[i], b);
+    if (nullable[i] && pt[i] != TY_NIL && pt[i] != TY_POLY) buf_puts(b, "?");
   }
   buf_puts(b, ")");
 }
@@ -23003,7 +23012,6 @@ static int rbs_ret_is_block_value(Compiler *c, Scope *s) {
    degrade comment when any param/return widened to untyped. */
 /* A method's type as RBS, `(Integer, Integer) -> Array[Integer]`. Answers
    whether any slot widened to untyped. */
-static int types_json_nullable(Compiler *c, int id, TyKind t, const LocalVar *slot, int *nullable);
 static int types_json_return_nullable(Compiler *c, const Scope *s, int *nullable);
 /* Append the type of s's parameter i (its return, everything after `->`,
    when i < 0), without the parameter's `?`, `*` or name. Answers whether

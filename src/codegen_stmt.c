@@ -1752,12 +1752,27 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   }
   emit_strbuf_value(c, v, b);
 }
+/* Every text strbuf_text_is_box_nil answers yes for ends, past its trailing
+   blanks and closing parentheses, in `sp_box_nil(` (the call's own `)`
+   stripped with them) or in `sp_box_nil(); }`: the arms of a conditional
+   end where the whole text does, and a stripped layer of parentheses only
+   adds `)` and blanks. A text that does not end so is answered at once,
+   without the walks below: a chain of N `<<` nests its receiver's text once
+   per level, and walking it again at every level was quadratic in N. */
+static int strbuf_box_nil_tail(const char *s) {
+  size_t n = strlen(s);
+  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n' || s[n - 1] == ')')) n--;
+  static const char call[] = "sp_box_nil(", stmt[] = "sp_box_nil(); }";
+  return (n >= sizeof call - 1 && memcmp(s + n - (sizeof call - 1), call, sizeof call - 1) == 0) ||
+         (n >= sizeof stmt - 1 && memcmp(s + n - (sizeof stmt - 1), stmt, sizeof stmt - 1) == 0);
+}
 /* True when emitted C expression text s produces sp_box_nil() as its own
    value (a bare sp_box_nil(), a GCC statement expression ending in
    `sp_box_nil(); })`, or a parenthesized comma expression ending in
    `, sp_box_nil()` at depth 0), and false for a C call whose last argument
    happens to be sp_box_nil() (e.g. `sp_StringIO_read(io, sp_box_nil())`). */
 static int strbuf_text_is_box_nil(const char *s) {
+  if (!strbuf_box_nil_tail(s)) return 0;
   while (*s == ' ' || *s == '\t' || *s == '\n') s++;
   size_t n = strlen(s);
   while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
@@ -1826,16 +1841,22 @@ static int strbuf_text_is_box_nil(const char *s) {
   return 0;
 }
 /* The handle of bytes text t (const char *); a frozen literal's is its static
-   object's (fzl_emit_defs), a constant address */
-void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
+   object's (fzl_emit_defs), a constant address. (dead: -1 when not yet known
+   whether t diverges or v never returns, 0 when the caller has found that
+   neither holds) */
+static void strbuf_new_of_text_in(Compiler *c, int v, const char *t, int dead, Buf *b) {
   int id = fzl_text_id(t);
   if (id >= 0) { buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id)); return; }
   const char *s = t ? t : "";
-  if (text_diverges(s) || call_never_returns(c, v) ||
-      (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))) ||
-      strbuf_text_is_box_nil(s))
+  if (dead < 0)
+    dead = text_diverges(s) || call_never_returns(c, v) ||
+           (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver")));
+  if (dead || strbuf_text_is_box_nil(s))
     buf_printf(b, "((void)(%s), (sp_String *)NULL)", s);
   else buf_printf(b, "sp_strface_h_bytes(%s)", s);
+}
+void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b) {
+  strbuf_new_of_text_in(c, v, t, -1, b);
 }
 /* Handle for a boxed receiver's `to_s`/`to_str` (preserving String subclass
    copy semantics and user dispatch arms); 1 if emitted, 0 otherwise. */
@@ -2197,7 +2218,9 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     if (text_diverges(rtxt) || call_never_returns(c, v) ||
         (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && call_never_returns(c, nt_ref(c->nt, v, "receiver"))))
       buf_printf(b, "((void)(%s), (sp_String *)NULL)", rtxt);
-    else strbuf_new_of_text(c, v, rtxt, b);
+    /* neither holds: not asked again (each asking walks the text, which
+       nests the receiver's) */
+    else strbuf_new_of_text_in(c, v, rtxt, 0, b);
     free(rv.p);
   }
   free(srefV.p);

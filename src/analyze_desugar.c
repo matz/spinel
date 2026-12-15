@@ -35803,7 +35803,7 @@ int desugar_builtin_alias_calls(Compiler *c) {
     const char *od = nt_str(nt, c->scopes[mi].def_node, "alias_of_builtin");
     if (!od || call_target(c, id, k, od, CT_METHODS, NULL) >= 0) continue;
     if (recv >= 0) {
-      nt_node_set_str(nt, id, "alias_call_from", sp_xstrdup(nm));
+      nt_node_set_str(nt, id, "alias_call_from", nm);
       nt_node_set_int(nt, id, "alias_call_cls", k);
       nt_node_set_int(nt, id, "alias_call_recv", recv);
     }

@@ -1275,7 +1275,7 @@ static const int *lr_par(Compiler *c, int tree) {
    again, by the climb a rebuild runs (their parents may have changed since
    the last extension), from the parts the build left (kd). 0 where the
    record must be built again. */
-static int lr_points_extend(Compiler *c, LoadRecord *r) {
+static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
   if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
@@ -1284,6 +1284,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r) {
   if (nt_nroots(nt) != r->kd_roots) return 0;
   for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) != r->kd_root_ids[f]) return 0;
   double t0 = sp_timing_now();
+  int start = (!dirty && r->n > m && r->n <= n && r->nup >= r->n && nt->elab_low_edit >= r->n) ? r->n : m;
   lr_fit(r, n);
   r->ver = nt->version;
   r->base_ver = nt->version - nt->str_swap_ver;
@@ -1291,9 +1292,9 @@ static int lr_points_extend(Compiler *c, LoadRecord *r) {
   const int *par = comp_parent_map(c);
   int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
   unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
-  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - m + 1));
-  for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
-  for (int id = m; id < n; id++) {
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - start + 1));
+  for (int id = start; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
+  for (int id = start; id < n; id++) {
     int s = 0, a = id;
     while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
     if (r->at[a] == -2) r->at[a] = -1;
@@ -1308,6 +1309,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r) {
   }
   free(stack);
   r->n = n; r->up = up; r->kd = kd; r->nup = n;
+  nt_elab_ext_watch((NodeTable *)nt);
   r->builds++; r->extends++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
   return 1;
@@ -1358,12 +1360,13 @@ static LoadRecord *elab_fresh(Compiler *c) {
   }
   if (!r->walk && !r->plan_depth && !r->hold_held && (r->hold_dirty || !r->at || r->n != nt->count || r->ver != nt->version)) {
     if (!r->hold_dirty && r->at && r->n == nt->count && r->built_str_clean && !nt->elab_touched && !nt->elab_adopted &&
-        (nt->version - nt->str_swap_ver) == r->base_ver && elab_swaps_harmless(nt, r)) {
+        nt->elab_low_edit >= r->n && (nt->version - nt->str_swap_ver) == r->base_ver && elab_swaps_harmless(nt, r)) {
       r->ver = nt->version;
       return r;
     }
+    int dirty = r->hold_dirty;
     r->hold_dirty = 0;
-    if (!lr_points_extend(c, r)) elab_points_walk(c, 0);
+    if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
     else if (r->check) {
       /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
       int n = r->n;

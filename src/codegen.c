@@ -2469,6 +2469,19 @@ void emit_str_expr_sep(Compiler *c, int node, Buf *b) {
   if (hb) conv_hold_end(tmp);
 }
 
+/* A known String already has an object. Preserve conversion and its
+   exceptions for other operands, including a yield with a boxed result. */
+void emit_str_operand_handle(Compiler *c, int node, int nil_ok, Buf *b) {
+  if (yield_site_type(c, node) == TY_STRING && repr_as_ty(c, node) == TY_STRING) {
+    emit_strbuf_handle_of(c, node, b);
+    return;
+  }
+  str_new_handle_open(b);
+  if (nil_ok) emit_str_expr_sep(c, node, b);
+  else emit_str_expr(c, node, b);
+  str_new_handle_close(b);
+}
+
 /* A String slot CRuby takes nil in with a meaning of its own (chomp's
    separator), strict otherwise: nil, typed or boxed, comes out as NULL, and
    a boxed value of another class converts or raises as a String slot's. */

@@ -11,9 +11,7 @@
 # `# case <id>:`), flags(cases) and shape(case), and
 # optionally diff_kind(want, got, case), random_cases(n, seed, only) (its
 # cases for --random, in place of pinned_cases of random_rows), FIXED
-# (factors a reduction never steps) and REFUSAL (the lines of the
-# refusals its programs meet that say neither "unsupported" nor "is not
-# supported"). A probe names,
+# (factors a reduction never steps). A probe names,
 # beside it, the lines CRuby prints when a generated program reads a name
 # it does not define. Covering gives a generator all but render, program,
 # flags and shape from its FACTORS.
@@ -613,11 +611,8 @@ module ProbeCommon
         # that says "unsupported". A refusal is the compiler's own line naming
         # the construct at a Ruby line, or its tally of them. Two say "<the
         # construct> is not supported" instead (a block's splat parameter
-        # where a lowering takes none, a Struct::Name constant path). A
-        # generator's REFUSAL adds the words of the refusals its programs
-        # meet (the share probe's "is not yet shared by reference").
+        # where a lowering takes none, a Struct::Name constant path).
         refusal = /^spinel: (?:(?:\S+\.rb:\d+: )?unsupported |\S+\.rb:\d+: .* is not supported)/
-        refusal = Regexp.union(refusal, @gen::REFUSAL) if @gen.const_defined?(:REFUSAL, false)
         tally = /\d+ refusals?, nothing written/
         label = if !timed_out && status.signaled? then "compiler-failure"
                 elsif build.include?("C compilation failed") then "link-error"

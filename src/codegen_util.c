@@ -321,10 +321,8 @@ static void ucall_resolver_report(Compiler *c) {
                 fall-through's dump: which emitter declined), shape (any other
                 internal dump: a statement or value shape, a poly splat),
                 nomethod (CRuby's NoMethodError/NameError words, a rewording
-                of a refusal codegen decided), string-copy (a String handed
-                by value to something that appends to it: the refuse_*
-                family, anchored at the last call codegen emitted), feature
-                (any other documented limit)
+                of a refusal codegen decided), feature (any other
+                documented limit)
      unreached  the plan refuses a call codegen never emitted outside a
                 probe (dead code, the rest of a unit a refusal abandoned, an
                 arm a probe dropped)
@@ -345,7 +343,7 @@ static int g_rf_done = 0;
 static void refuse_report(Compiler *c) {
   if (g_rf_done || !c) return;
   g_rf_done = 1;
-  int ok = 0, wrong = 0, call = 0, shape = 0, nom = 0, strc = 0, feat = 0, unr = 0;
+  int ok = 0, wrong = 0, call = 0, shape = 0, nom = 0, feat = 0, unr = 0;
   int n = c->nt->count;
   unsigned char *seen = sp_xcalloc((size_t)n + 1, 1);
   for (int i = 0; i < g_nrfobs; i++) {
@@ -364,7 +362,6 @@ static void refuse_report(Compiler *c) {
     else if (!strncmp(m, "unsupported ", 12) &&
              (strstr(m, ": node ") || (id >= 0 && id < n && unsup_stand_in(c->nt, id)))) shape++;
     else if (strstr(m, "(NoMethodError)") || strstr(m, "(NameError)")) nom++;
-    else if (strstr(m, "not yet shared by reference")) strc++;
     else feat++;
   }
   for (int id = 0; id < n; id++) {
@@ -378,9 +375,9 @@ static void refuse_report(Compiler *c) {
     else unr++;
   }
   free(seen);
-  fprintf(stderr, "plan-check: refuse: %d ok, %d wrong, %d codegen (%d call, %d shape, %d nomethod, %d string-copy,"
+  fprintf(stderr, "plan-check: refuse: %d ok, %d wrong, %d codegen (%d call, %d shape, %d nomethod,"
                   " %d feature), %d unreached\n",
-          ok, wrong, call + shape + nom + strc + feat, call, shape, nom, strc, feat, unr);
+          ok, wrong, call + shape + nom + feat, call, shape, nom, feat, unr);
 }
 /* a refused run: the plan readers that served it too (ucall_report's) */
 static void refuse_report_at_exit(void) {

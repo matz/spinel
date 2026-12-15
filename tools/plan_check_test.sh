@@ -18,6 +18,9 @@ reject() {
 
 out=$(report 'test/free.rb: plan-check: ucall-unrecorded: node 1')
 echo "$out" | grep -qF 'dispatch: 7 served, 0 fallbacks, 0 conflicts, 0 missing'
+out=$(report 'test/a.rb: plan-check: refuse: 1 ok, 0 wrong, 10 codegen (1 call, 2 shape, 3 nomethod, 4 feature), 5 unreached' \
+  'test/b.rb: plan-check: refuse: 2 ok, 0 wrong, 3 codegen (0 call, 0 shape, 1 nomethod, 2 feature), 1 unreached')
+echo "$out" | grep -qF '3 refuse-ok, 0 refuse-wrong, 13 refuse-codegen (1 call, 2 shape, 4 nomethod, 6 feature), 6 refuse-unreached'
 for kind in conflict unrecorded respecialized conversion-conflict ucall-conflict ucall-respecialized \
   cplan-conflict cplan-fallback cplan-missing poly-conflict poly-missing poly-extra refuse-wrong iter-row-error name-index; do
   reject "test/free.rb: plan-check: $kind: dispatch node 1"

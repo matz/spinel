@@ -134,6 +134,10 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
+#elif defined(__ANDROID__) && __ANDROID_API__ < 33
+  /* bionic has backtrace(3) from API 33: before it, Termux's library */
+  s_add(cmd, "-landroid-execinfo ");
+  bi_put(bi, "lib", "-landroid-execinfo");
 #endif
 #if !defined(__APPLE__) && !defined(__OpenBSD__)
   if (uses_crypt) {

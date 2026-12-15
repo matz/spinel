@@ -52,6 +52,11 @@ endif
 ifeq ($(shell uname -s),OpenBSD)
 LDFLAGS += -lexecinfo
 endif
+# Android's libc has backtrace(3) from API 33 and posix_spawn(3), which the
+# compiler calls, from API 28; Termux's libandroid-* have them for older ones
+ifeq ($(shell uname -o 2>/dev/null),Android)
+LDFLAGS += -landroid-execinfo -landroid-spawn
+endif
 # A Float `a * b - c` is two IEEE operations in Ruby, each rounded to
 # double; clang (-ffp-contract=on) and gcc (=fast) fuse the pair written in
 # one C expression into a single fused multiply-add that rounds once, and

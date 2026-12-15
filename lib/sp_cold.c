@@ -1821,7 +1821,7 @@ sp_Time sp_filev_birthtime(const char *path) {SP_GC_ROOT_STR(path);  /* (#2985) 
   struct stat st;
   if (stat(path, &st) == -1) sp_file_raise_errno("rb_file_s_birthtime", path);
   return (sp_Time){(int64_t)st.st_birthtimespec.tv_sec, (int32_t)st.st_birthtimespec.tv_nsec, 0};
-#elif defined(__linux__) && defined(STATX_BTIME)
+#elif defined(__linux__) && defined(STATX_BTIME) && !(defined(__ANDROID__) && __ANDROID_API__ < 30)
   /* a statx that fails is the path's Errno (a missing file is ENOENT, as in
      CRuby's rb_file_s_birthtime); only a filesystem that answers without a
      birth time is the NotImplementedError */
@@ -4782,7 +4782,7 @@ static int sp_fd_btime(int fd, const struct stat *st, sp_Time *out) {
   (void)fd;
   *out = (sp_Time){(int64_t)st->st_birthtimespec.tv_sec, (int32_t)st->st_birthtimespec.tv_nsec, 0};
   return 1;
-#elif defined(__linux__) && defined(STATX_BTIME)
+#elif defined(__linux__) && defined(STATX_BTIME) && !(defined(__ANDROID__) && __ANDROID_API__ < 30)
   (void)st;
   struct statx stx;
   if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT, STATX_BTIME, &stx) != 0) return -1;

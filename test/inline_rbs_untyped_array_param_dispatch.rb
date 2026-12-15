@@ -31,7 +31,40 @@ class D
   def label(words) = "D:#{words.join(",")}"
 end
 
+# A pinned caller still needs the conversion after inference widens
+# unpinned arguments to the parameter's kind.
+#: (Array[String]) -> void
+def show(words)
+  [C.new, D.new].each { |o| puts o.label(words) }
+end
+
 x = [1, 2]
 [A.new, B.new].each { |o| puts o.reset(x).name }
-[C.new, D.new].each { |o| puts o.label(["s", "t"]) }
+show(["s", "t"])
 p x
+
+# Only extra defaults here. The supplied n keeps bump from running.
+class E
+  def read(arr, n) = arr.size
+end
+
+class F
+  #: (Array[untyped], ?Integer, ?Integer) -> Integer
+  def read(arr, n = bump, extra = 0)
+    $log << n
+    arr.size
+  end
+  def bump
+    $x << 3
+    0
+  end
+end
+
+#: (Array[Integer]) -> void
+def check(x)
+  $x = x
+  [E.new, F.new].each { |o| p o.read(x, 1) }
+end
+$log = []
+check([1])
+p $log

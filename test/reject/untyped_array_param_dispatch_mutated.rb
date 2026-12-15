@@ -15,6 +15,9 @@ class B
   end
 end
 
-x = [1]
-[A.new, B.new].each { |o| o.reset(x) }
-p x
+#: (Array[Integer]) -> void
+def run(x)
+  [A.new, B.new].each { |o| o.reset(x) }
+  p x
+end
+run([1])

@@ -23506,6 +23506,20 @@ static int isa_array_read_only(const char *nm) {
   return str_in(nm, R);
 }
 
+/* A copy is observable if any read can mutate the Array, hand it on,
+   or test its identity. Use the same receiver whitelist as narrowing. */
+int an_array_local_read_only(Compiler *c, int mi, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, name, mi); e >= 0; e = comp_vsite_next(c, e)) {
+    int r = comp_vsite_var(c, e);
+    if (nt_kind(nt, r) != NK_LocalVariableReadNode || c->nscope[r] != mi || !sp_streq(nt_str(nt, r, "name"), name))
+      continue;
+    int call = comp_recv_parent(c, r);
+    if (call < 0 || !isa_array_read_only(nt_str(nt, call, "name"))) return 0;
+  }
+  return 1;
+}
+
 /* Like nng_mark_reads, but a bare read that is a direct ELEMENT of an array
    or hash literal stays unnarrowed: narrowing it retypes the container literal
    (`[v]` becomes a typed array), which cascades into the container's consumers

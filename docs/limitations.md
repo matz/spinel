@@ -1485,6 +1485,17 @@ assignment binds. Build the array as a general Array where it is created, or
 give the parameter the argument's kind (an rbs seed, or call sites that all
 pass the same kind).
 
+If a receiver can have several classes, one method may take the typed
+Array and another may take `Array[untyped]`. Spinel can copy a shared
+argument for the latter when the method only reads it, as with `size` or
+`join`. For such a dispatch or a parameter pinned by a signature, Spinel
+refuses the copy if the method could expose it, including by assigning it
+to another variable, passing it on or testing its identity. A dispatch
+also refuses the copy if an omitted argument's default could run code
+that changes the original before the method reads it. Spinel checks for a
+mutation through a global assigned the argument directly (`$ary = x`).
+It may miss a mutation through an indirect alias of the caller's Array.
+
 A typed Hash is handled the same way. A parameter the method stores keys or
 values of another kind into, by `[]=`, `store`, a `merge!`, `update` or
 `replace` of another of its parameters, or a conflict block's value beside

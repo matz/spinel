@@ -11874,6 +11874,18 @@ static int emit_poly_boxed_shared_arg(Compiler *c, const PolyArgs *A, int k, Buf
   return 1;
 }
 
+static int poly_arm_uses_default(Compiler *c, Scope *ms, int a,
+                                 const ArgLayout *L, const PolyArgs *A) {
+  if (!ms->pdefault || ms->pdefault[a] < 0) return 0;
+  ArgFrom from = L->from[a];
+  if (from == ARG_BY_NAME) {
+    const char *pn = ms->pnames ? ms->pnames[a] : NULL;
+    if (A->kw && A->kw->kwall < 0 && pn && kwh_lookup(c->nt, A->kw->kwh, pn) >= 0) return 0;
+  }
+  else if (from != ARG_DEFAULT && from != ARG_ELEM && from != ARG_GATHERED) return 0;
+  return 1;
+}
+
 /* Parameter `a` of an arm, from where the layout says: a keyword by name
    from the split-off hash (emit_poly_kw_param), an argument's temp, the
    keyword hash as one more positional, the rest, the gather, or the
@@ -11907,8 +11919,16 @@ static void emit_poly_arm_param(Compiler *c, Scope *ms, int a, const ArgLayout *
         return;
       }
       /* the general Array the arm rebuilds (emit_poly_temp_as) is a copy */
-      if (pt == TY_POLY_ARRAY && ty_is_prim_array(A->atmp_ty[L->arg[a]]))
-        refuse_copied_array_arg(c, ms, a, A->argv[L->arg[a]], A->atmp_ty[L->arg[a]]);
+      if (pt == TY_POLY_ARRAY && ty_is_prim_array(A->atmp_ty[L->arg[a]])) {
+        int runs_default = 0;
+        for (int i = 0; i < ms->nparams; i++) {
+          if (poly_arm_uses_default(c, ms, i, L, A) && !poly_inert(c, ms->pdefault[i])) {
+            runs_default = 1;
+            break;
+          }
+        }
+        refuse_copied_array_arg(c, ms, a, A->argv[L->arg[a]], A->atmp_ty[L->arg[a]], 1, runs_default);
+      }
       emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[L->arg[a]], A->atmp_ty[L->arg[a]],
                         A->atmp_h && A->atmp_h[L->arg[a]], read_root, pa);
       return;
@@ -11975,14 +11995,7 @@ static int poly_arm_last_read(Compiler *c, Scope *ms, const ArgLayout *L, const 
 
 static int poly_arm_default_allocates(Compiler *c, Scope *ms, int a,
                                       const ArgLayout *L, const PolyArgs *A) {
-  if (!ms->pdefault || ms->pdefault[a] < 0) return 0;
-  ArgFrom from = L->from[a];
-  if (from == ARG_BY_NAME) {
-    const char *pn = ms->pnames ? ms->pnames[a] : NULL;
-    if (A->kw && A->kw->kwall < 0 && pn && kwh_lookup(c->nt, A->kw->kwh, pn) >= 0) return 0;
-  }
-  else if (from != ARG_DEFAULT && from != ARG_ELEM && from != ARG_GATHERED) return 0;
-  return subtree_may_allocate(c, ms->pdefault[a]);
+  return poly_arm_uses_default(c, ms, a, L, A) && subtree_may_allocate(c, ms->pdefault[a]);
 }
 
 /* Does an argument's text build a fresh object (a `_new(` call)? The bytes box

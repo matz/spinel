@@ -8058,12 +8058,33 @@ int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
   return at >= pre ? at : -1;
 }
 
+/* The callee may change the caller's original through a global even
+   when it only reads the copy. Follow a direct `$ary = local` store.
+   shortcut: indirect aliases need a shared storage analysis. */
+static int global_holds_array_arg(Compiler *c, int recv, int arg) {
+  const NodeTable *nt = c->nt;
+  const char *gn = nt_str(nt, recv, "name"), *an = nt_str(nt, arg, "name");
+  if (!gn || !an || *gn != '$') return 0;
+  gn = comp_resolve_gvar(c, gn + 1);
+  if (nt_kind(nt, arg) == NK_GlobalVariableReadNode) return sp_streq(gn, comp_resolve_gvar(c, an + 1));
+  if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  for (int e = comp_vsite_first(c, VS_STORE, NK_GlobalVariableReadNode, gn, -1); e >= 0; e = comp_vsite_next(c, e)) {
+    int w = comp_vsite_var(c, e);
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || *wn != '$' || !sp_streq(gn, comp_resolve_gvar(c, wn + 1))) continue;
+    int v = nt_ref(nt, w, "value");
+    if (nt_kind(nt, v) == NK_LocalVariableReadNode && comp_scope_of(c, v) == comp_scope_of(c, arg) &&
+        sp_streq(an, nt_str(nt, v, "name"))) return 1;
+  }
+  return 0;
+}
+
 /* Does scope mi's body mutate the array held by its local `name` in place: a
    receiver-mutating Array method on a plain read of it, or the name passed
    on, positionally, into a method whose parameter is mutated the same way
    (depth-limited)? Asked about a poly-array parameter a caller wants to
    pass a TYPED array to. */
-static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int depth) {
+static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int arg, int depth) {
   const NodeTable *nt = c->nt;
   if (depth > 3 || mi < 0) return 0;
   for (int q = comp_scall_first(c, mi); q >= 0; q = comp_scall_next(c, q)) {
@@ -8072,6 +8093,8 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       const char *rn = nt_str(nt, r, "name");
       if (rn && sp_streq(rn, name) && array_mutator_name(nt_str(nt, q, "name"))) return 1;
     }
+    if (nt_kind(nt, r) == NK_GlobalVariableReadNode && array_mutator_name(nt_str(nt, q, "name")) &&
+        global_holds_array_arg(c, r, arg)) return 1;
     /* passed on: only a receiverless (or self) call to a user method resolves
        statically enough to follow */
     const char *cnm = nt_str(nt, q, "name");
@@ -8086,34 +8109,39 @@ static int scope_mutates_array_local(Compiler *c, int mi, const char *name, int 
       int tmi = cs->class_id >= 0 ? call_target(c, q, cs->class_id, cnm, 0, NULL) : -1;
       if (tmi < 0) tmi = call_target(c, q, -1, cnm, CT_TOP, NULL);
       if (tmi < 0 || k >= c->scopes[tmi].nparams || !c->scopes[tmi].pnames[k]) continue;
-      if (scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], depth + 1)) return 1;
+      if (scope_mutates_array_local(c, tmi, c->scopes[tmi].pnames[k], arg, depth + 1)) return 1;
     }
   }
   return 0;
 }
 
-/* Refuse an Array[Integer] / [String] / [Float] argument `provided` that
-   parameter `idx` of `m`, a general Array, would take as a copy the method
-   mutates (see the binding in emit_arg_or_default_fill). */
-void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at) {
-  LocalVar *p = m && idx >= 0 && idx < m->nparams && m->pnames[idx] ? scope_local(m, m->pnames[idx]) : NULL;
-  int direct = 0;
-  if (m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
-      (view_retained(provided) || (nt_kind(c->nt, provided) != NK_ArrayNode && !is_fresh_array(c, provided))) &&
-      ((direct = scope_mutates_array_local(c, (int)(m - c->scopes), m->pnames[idx], 0)) ||
-       (p && p->push_widened))) {
-    char msg[512];
-    snprintf(msg, sizeof msg,
-             "an Array[%s] is passed to `%s`'s parameter `%s`, which the method %s: the "
-             "parameter is a general Array and the argument would be copied into it, so the "
-             "mutation would not reach the caller's array. Give the parameter the argument's kind "
-             "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
-             at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float",
-             m->name ? m->name : "?", m->pnames[idx],
-             direct ? "mutates" : "hands on to where it is mutated",
-             at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float");
-    unsupported_feature(c, provided, msg);
-  }
+/* A typed Array passed as a general Array is copied. A fresh argument
+   has no other owner. For a dispatch arm or a pinned signature, require
+   read-only use: a stored copy cannot track later caller mutations, and
+   a default can already change the original before the body runs. */
+void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at,
+                             int dispatched, int runs_default) {
+  if (!m || idx < 0 || idx >= m->nparams || !m->pnames[idx]) return;
+  if (!view_retained(provided) && (nt_kind(c->nt, provided) == NK_ArrayNode || is_fresh_array(c, provided))) return;
+  const char *name = m->pnames[idx];
+  LocalVar *p = scope_local(m, name);
+  int mi = (int)(m - c->scopes);
+  const char *why = NULL;
+  if (scope_mutates_array_local(c, mi, name, provided, 0)) why = "which the method mutates";
+  else if (p && p->push_widened) why = "which the method hands on to where it is mutated";
+  else if (runs_default) why = "whose value a default argument may change";
+  else if ((dispatched || (p && p->rbs_seeded)) && !an_array_local_read_only(c, mi, name))
+    why = "which the method may retain or use by identity";
+  if (!why) return;
+  const char *kind = at == TY_INT_ARRAY ? "Integer" : at == TY_STR_ARRAY ? "String" : "Float";
+  char msg[512];
+  snprintf(msg, sizeof msg,
+           "an Array[%s] is passed to `%s`'s parameter `%s`, %s: the "
+           "parameter is a general Array and the argument would be copied into it, so the "
+           "two arrays would no longer share changes. Give the parameter the argument's kind "
+           "(an rbs seed, or callers that all pass Array[%s]), or build the argument as a general Array.",
+           kind, m->name ? m->name : "?", name, why, kind);
+  unsupported_feature(c, provided, msg);
 }
 
 static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided, Buf *out);
@@ -8661,7 +8689,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
              nobody else holds, so its copy is the only one there is. A
              parameter the binding widened (push_widened) is mutated all the
              same, perhaps after the method hands it back as its value. */
-          refuse_copied_array_arg(c, m, idx, provided, at);
+          refuse_copied_array_arg(c, m, idx, provided, at, 0, 0);
           const char *cv = at == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
                          : at == TY_STR_ARRAY ? "sp_PolyArray_from_str_array"
                          : "sp_PolyArray_from_float_array";

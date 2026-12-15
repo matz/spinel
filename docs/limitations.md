@@ -1360,7 +1360,13 @@ arithmetic would promote it. Every store route answers the same way: `<<`,
 `push`, `unshift`, `insert`, `concat`, `fill`, `[]=`, the runtime dispatch on
 a boxed array, and a typed-array `Method` adapter. A nested store through a
 general container (`grid[r][c] = v` where the row is typed) can widen the
-row to a general Array. If a conditional selects the container for an
+row to a general Array: the row becomes that Array where it stands, so each
+other holder that reaches it as a boxed value (an element of another
+general container, a boxed local or parameter) sees the store and holds the
+same object. Two holders do not follow it yet: a local, parameter or ivar
+the compiler typed as the array's kind (`Array[Integer]`) goes on reading
+the array as it was before the store, and so does a call a boxed holder
+makes that is compiled per kind in place (`include?`). If a conditional selects the container for an
 element iterator, the compiler follows its possible values to the row
 literals and builds them to hold the values the block stores.
 

@@ -354,7 +354,7 @@ static inline void sp_PolyArray_write_src(sp_RbVal *dst, int src_kind, sp_RbVal 
     default: dst[0] = src; break;
   }
 }
-void sp_PolyArray_splice(sp_PolyArray*a,sp_int start,sp_int len,sp_RbVal src){
+void sp_PolyArray_splice(sp_PolyArray*a,sp_int start,sp_int len,sp_RbVal src){ src = sp_arr_res(src);
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);return;}
   sp_int alen=a->len,s=start;
@@ -2158,8 +2158,10 @@ SP_NOINLINE SP_COLD uint32_t sp_nil_lo_next(const uint64_t *b, uint32_t lo, sp_i
   return p < 0 ? SP_NIL_LO_NONE : (uint64_t)p >= SP_NIL_LO_NONE ? SP_NIL_LO_NONE - 1 : (uint32_t)p;
 }
 
+static void sp_typed_fwd_drop(void *p);
 void sp_IntArray_fin(void *p) {
   sp_IntArray *a = (sp_IntArray *)p;
+  sp_typed_fwd_drop(p);
   sp_pl_free(a->data);
   sp_pl_free(a->nilbits);
 }
@@ -2300,6 +2302,7 @@ SP_NOINLINE SP_COLD void sp_IntArray_set_nil(sp_IntArray *a, sp_int i) {
 
 void sp_FloatArray_fin(void *p) {
   sp_FloatArray *a = (sp_FloatArray *)p;
+  sp_typed_fwd_drop(p);
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
   sp_gc_bytes_sub(sizeof(sp_float) * SP_ARR_BUF_CAP(a));
   h->size -= sizeof(sp_float) * SP_ARR_BUF_CAP(a);
@@ -2386,12 +2389,97 @@ SP_NOINLINE SP_COLD void sp_FloatArray_set_nil(sp_FloatArray *a, sp_int i) {
 
 void sp_PtrArray_fin(void *p) {
   sp_PtrArray *a = (sp_PtrArray *)p;
+  sp_typed_fwd_drop(p);
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
   sp_gc_bytes_sub(sizeof(void *) * SP_ARR_BUF_CAP(a));
   h->size -= sizeof(void *) * SP_ARR_BUF_CAP(a);
   sp_pl_free(SP_ARR_BUF(a));
 }
 
+/* The general Array a typed array forwards to, by the typed array's address,
+   and the scanner the typed array had: an open-addressed table, an entry
+   from sp_arr_forward until the typed array's finalizer. (An entry whose
+   array went without one is dead: an array made at that address has another
+   scanner, and one that forwards takes the entry over.) Few arrays ever get
+   here, and only their boxed readers look. */
+#ifdef SP_THREADS
+#include <pthread.h>
+static pthread_mutex_t sp_fwd_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_FWD_LOCK()   pthread_mutex_lock(&sp_fwd_lock)
+#define SP_FWD_UNLOCK() pthread_mutex_unlock(&sp_fwd_lock)
+#else
+#define SP_FWD_LOCK()   ((void)0)
+#define SP_FWD_UNLOCK() ((void)0)
+#endif
+typedef struct { void *key, *val; void (*scan)(void *); } sp_fwd_ent;
+static sp_fwd_ent *sp_fwd_tab;
+static size_t sp_fwd_cap, sp_fwd_used;   /* used counts the dead keys too */
+#define SP_FWD_DEAD ((void *)(uintptr_t)1)
+static size_t sp_fwd_slot(void *p, size_t cap) { return (size_t)(((uintptr_t)p >> 4) * (uintptr_t)0x9E3779B97F4A7C15ull) & (cap - 1); }
+static sp_fwd_ent sp_fwd_find(void *p) {
+  sp_fwd_ent r = { NULL, NULL, NULL };
+  SP_FWD_LOCK();
+  if (sp_fwd_cap) {
+    for (size_t i = sp_fwd_slot(p, sp_fwd_cap); sp_fwd_tab[i].key; i = (i + 1) & (sp_fwd_cap - 1))
+      if (sp_fwd_tab[i].key == p) { r = sp_fwd_tab[i]; break; }
+  }
+  SP_FWD_UNLOCK();
+  return r;
+}
+void *sp_typed_fwd_get(void *p) { return sp_fwd_find(p).val; }
+/* (the class ids of the typed arrays are SP_BUILTIN_SYM_ARRAY .. -1: one
+   compare turns away every other value) */
+SP_NOINLINE sp_RbVal sp_arr_res_slow(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && (unsigned)(v.cls_id - SP_BUILTIN_SYM_ARRAY) < (unsigned)-SP_BUILTIN_SYM_ARRAY &&
+      v.v.p && sp_typed_fwds(v.v.p)) {
+    v.v.p = sp_typed_fwd_get(v.v.p); v.cls_id = SP_BUILTIN_POLY_ARRAY;
+  }
+  return v;
+}
+/* The typed array p forwards to pa from now on: the entry goes in before
+   the scanner that looks it up, and the scanner before the caller's write
+   barrier, which skips an object without one. */
+int sp_arr_fwd_any;
+void sp_typed_fwd_put(void *p, void *pa) {
+  sp_arr_fwd_any = 1;
+  sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
+  SP_FWD_LOCK();
+  if ((sp_fwd_used + 1) * 2 > sp_fwd_cap) {
+    size_t nc = sp_fwd_cap ? sp_fwd_cap * 2 : 16, live = 0;
+    sp_fwd_ent *nt = (sp_fwd_ent *)calloc(nc, sizeof *nt);
+    if (!nt) sp_oom_die();
+    for (size_t j = 0; j < sp_fwd_cap; j++) {
+      if (!sp_fwd_tab[j].key || sp_fwd_tab[j].key == SP_FWD_DEAD) continue;
+      size_t i = sp_fwd_slot(sp_fwd_tab[j].key, nc);
+      while (nt[i].key) i = (i + 1) & (nc - 1);
+      nt[i] = sp_fwd_tab[j];
+      live++;
+    }
+    free(sp_fwd_tab);
+    sp_fwd_tab = nt; sp_fwd_cap = nc; sp_fwd_used = live;
+  }
+  size_t i = sp_fwd_slot(p, sp_fwd_cap);
+  while (sp_fwd_tab[i].key && sp_fwd_tab[i].key != p) i = (i + 1) & (sp_fwd_cap - 1);
+  if (!sp_fwd_tab[i].key) sp_fwd_used++;
+  sp_fwd_tab[i].key = p; sp_fwd_tab[i].val = pa; sp_fwd_tab[i].scan = h->scan;
+  SP_FWD_UNLOCK();
+  h->scan = sp_typed_fwd_scan;
+}
+/* (from the typed array's finalizer) */
+static void sp_typed_fwd_drop(void *p) {
+  if (!sp_typed_fwds(p)) return;
+  SP_FWD_LOCK();
+  if (sp_fwd_cap) {
+    for (size_t i = sp_fwd_slot(p, sp_fwd_cap); sp_fwd_tab[i].key; i = (i + 1) & (sp_fwd_cap - 1))
+      if (sp_fwd_tab[i].key == p) { sp_fwd_tab[i].key = SP_FWD_DEAD; sp_fwd_tab[i].val = NULL; break; }
+  }
+  SP_FWD_UNLOCK();
+}
+void sp_typed_fwd_scan(void *p) {
+  sp_fwd_ent e = sp_fwd_find(p);
+  sp_gc_mark(e.val);
+  if (e.scan) e.scan(p);   /* the typed holder's elements */
+}
 void sp_PtrArray_gc_scan(void *p) {
   sp_PtrArray *a = (sp_PtrArray *)p;
   if (!a->scan_elem) return;
@@ -2419,6 +2507,7 @@ SP_NOINLINE void sp_PtrArray_push_grow(sp_PtrArray *a) {
 
 void sp_StrArray_fin(void *p) {
   sp_StrArray *a = (sp_StrArray *)p;
+  sp_typed_fwd_drop(p);
   if (SP_ARR_BUF(a) != a->inline_data) {
     sp_gc_hdr *h = (sp_gc_hdr *)((char *)a - sizeof(sp_gc_hdr));
     sp_gc_bytes_sub(sizeof(sp_strelem) * SP_ARR_BUF_CAP(a));

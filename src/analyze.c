@@ -49955,7 +49955,10 @@ static void an_phase_infer_fixpoint(Compiler *c) {
        copy of a method that forwards its parameter holds a call whose
        argument is typed only then, so the copies go on round by round
        while a round makes one, up to the cap) */
-    int pf = pf_round == 1 && AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
+    /* (the proc forms go on round by round too: a clone's parameters
+       arrive boxed, so a call on one, or on a local it writes, dispatches
+       by class to its callee's clone once the clone's body is inferred) */
+    int pf = AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
     int ts = AN_STEP("make_type_clones", make_type_clones(c));
     if (!pf && !ts) break;
   }

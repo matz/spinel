@@ -2047,9 +2047,17 @@ static int poly_double_index_int(Compiler *c, int id) {
 int *an_parent_map(const NodeTable *nt) {
   int *parent = malloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!parent) return NULL;
+#ifdef SP_WORK_COUNT
+  g_nt_work += (unsigned long long)nt->count;  /* a copy is still linear */
+#endif
+  /* Copy the maintained map when available. Calling nt_parents here
+     could free a retired map that the caller still borrows. */
+  if (nt->par && nt->par_cap >= nt->count) {
+    memcpy(parent, nt->par, sizeof(int) * (size_t)nt->count);
+    return parent;
+  }
   for (int id = 0; id < nt->count; id++) parent[id] = -1;
   for (int id = 0; id < nt->count; id++) {
-    NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
     int ch;
     for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
       if (ch < nt->count) parent[ch] = id;

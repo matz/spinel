@@ -55,18 +55,8 @@ endif
 # Rational or Integer base raises for a fractional power; promote boxes those
 # values, and a boxed base returns CRuby's Complex.
 RAISE_MODE_PINS := test/pow_typed_negative_base_raises.rb test/literal_array_hash_capacity.rb test/float_to_r_bounded.rb test/rational_string_overflow.rb test/int_overflow_raises.rb test/int_overflow_op_assign.rb test/poly_int_overflow_raises.rb test/str_to_i_overflow.rb test/string_to_i_overflow_raises.rb test/bounded_counter_unchecked_add.rb test/float_to_int_out_of_range.rb test/bigrational_to_i_out_of_range.rb test/float_to_int_boundary.rb test/poly_call_legacy_abi_gate.rb test/poly_call_fast_abi_gate.rb test/poly_method_return_kinds.rb test/int_min_overflow_raises.rb test/poly_int_gcd_lcm_overflow_raises.rb test/masgn_boxed_ivar_slot_mismatch.rb test/array_index_sum_overflow.rb test/joint_guard_key_overflow.rb test/range_count_past_word_raises.rb test/range_first_n_past_word_raises.rb test/range_each_endless_past_word_raises.rb test/int_shr_negative_literal_raises.rb test/int_overflow_const_divisor.rb
-# Tests a promote gap fails, out of the promote lane until it is fixed.
-# comparable_reopen_rational: under promote a Rational is a boxed value, and
-# a boxed receiver's call to a method the program adds to Comparable takes
-# Object's method or raises NoMethodError (desugar_builtin_scalar_calls
-# rewrites a concrete receiver only). comparable_own_method_self_class
-# calls such a method on a Rational too.
-# raise_frame_builtin: under promote an Integer is boxed and its
-# division is the runtime's sp_poly_div family, whose ZeroDivisionError
-# names no raise point (docs/limitations.md).
-PROMOTE_GAPS := test/comparable_reopen_rational.rb test/comparable_own_method_self_class.rb test/raise_frame_builtin.rb
 ifeq ($(SPINEL_INT_OVERFLOW),promote)
-TESTS := $(filter-out $(RAISE_MODE_PINS) $(PROMOTE_GAPS),$(TESTS))
+TESTS := $(filter-out $(RAISE_MODE_PINS),$(TESTS))
 # Drive the spinel front-end and the C compile in promote mode so the test
 # rule actually exercises the auto-promotion path end to end.
 SP_OV_FLAG := --int-overflow=promote
@@ -97,10 +87,11 @@ SP_OV_FLAG := --int-overflow=wrap
 SP_OV_DEFINE := -DSP_INT_OVERFLOW_MODE_WRAP
 endif
 endif
-# The tests a mode answers otherwise than its .expected: those that pin
-# raise mode's overflow answers, which wrap gives as wrapped values, and the
-# gaps found when the mode lanes began (#8331). A gap is taken off its list
-# with its fix.
+# The tests a mode answers otherwise than its .expected, beyond the pins
+# above, are in the mode's skip file, under two headings: "By design" for a
+# test that pins what another mode answers, and "Gaps" for a wrong answer or
+# C that does not build, which is where every gap of a mode is listed. A gap
+# is taken off its list with its fix (`make gap-check` says when one passes).
 ifneq ($(filter wrap promote,$(SPINEL_INT_OVERFLOW)),)
 INT_OV_SKIP := $(shell grep -v '^\#' test/int-overflow/$(SPINEL_INT_OVERFLOW)-skip.txt 2>/dev/null)
 TESTS := $(filter-out $(INT_OV_SKIP),$(TESTS))
@@ -253,11 +244,9 @@ TL_SKIP_FILE := test/int-overflow/$(TL_MODE)-skip.txt
 # A skip file's lines are gaps after a comment that begins "Gaps" and by
 # design after one that begins "By design".
 TL_SKIP_GAPS = $(if $(INT_OV_SKIP),$(shell awk '/^\# *Gaps/ { g = 1 } /^\# *By design/ { g = 0 } !/^\#/ && NF && g' $(TL_SKIP_FILE)))
-TL_CATS := pins gaps skipgap skippin wrappins promoteonly int64 rbsparser linux ipv6
+TL_CATS := pins skipgap skippin wrappins promoteonly int64 rbsparser linux ipv6
 TL_SET_pins = $(if $(filter-out raise,$(TL_MODE)),$(RAISE_MODE_PINS))
 TL_WHY_pins := pin	RAISE_MODE_PINS (mk/test.mk)
-TL_SET_gaps = $(if $(filter promote,$(TL_MODE)),$(PROMOTE_GAPS))
-TL_WHY_gaps := gap	PROMOTE_GAPS (mk/test.mk)
 TL_SET_skipgap = $(TL_SKIP_GAPS)
 TL_WHY_skipgap := gap	$(TL_SKIP_FILE)
 TL_SET_skippin = $(filter-out $(TL_SKIP_GAPS),$(INT_OV_SKIP))

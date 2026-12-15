@@ -1,8 +1,11 @@
 # Tests the corpus does not run under --int-overflow=promote (#8331).
-# The tests that pin raise mode's answers are left out in the Makefile.
 #
-# Gaps found when the lane began, at bcce09575: a wrong answer or C that
-# does not build. A gap leaves this list with its fix.
+# By design: none here. The tests that pin raise mode's answers are
+# RAISE_MODE_PINS in mk/test.mk.
+#
+# Gaps: a wrong answer or C that does not build. A gap leaves this list
+# with its fix. The first three were found when the lane began, at
+# bcce09575.
 #
 # Date#to_s appends its month-and-day suffix to the year's to_s, which
 # promote boxes: that String route is refused as shared and changed in place
@@ -15,3 +18,16 @@ test/alias_date_compare_without_coercion.rb
 # a count of a method call as it is; promote boxes the call's Integer, so
 # the C does not build (sp_RbVal into sp_int).
 test/lazy_chain_in_instance_eval_block.rb
+
+# Under promote a Rational is a boxed value, and a boxed receiver's call to
+# a method the program adds to Comparable takes Object's method or raises
+# NoMethodError (desugar_builtin_scalar_calls rewrites a concrete receiver
+# only). comparable_own_method_self_class calls such a method on a Rational
+# too.
+test/comparable_reopen_rational.rb
+test/comparable_own_method_self_class.rb
+
+# Under promote an Integer is boxed and its division is the runtime's
+# sp_poly_div family, whose ZeroDivisionError names no raise point
+# (docs/limitations.md).
+test/raise_frame_builtin.rb

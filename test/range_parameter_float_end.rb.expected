@@ -1,0 +1,39 @@
+3
+3
+3
+[1, 3]
+[3]
+2.5
+2.5
+2.5
+[1, 2.5]
+[2]
+3.0
+3.0
+3.0
+[1, 3.0]
+[3]
+2.5
+2.5
+nil
+[nil, nil]
+[]
+nil
+cannot get the last element of endless range
+cannot exclude non Integer end value
+2
+2
+2.5
+2.5
+2
+2
+2.5
+2.5
+2
+2
+2
+2
+2.5
+2.5
+2.5
+2.5

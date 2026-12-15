@@ -1,0 +1,8 @@
+nil
+nil
+"own_path"
+"no_such_feature_for_path_test"
+nil
+"own_path"
+[NoMethodError, :path]
+[NoMethodError, :path]

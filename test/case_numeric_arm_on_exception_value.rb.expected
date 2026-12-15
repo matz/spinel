@@ -1,0 +1,12 @@
+:other
+:other
+:other
+:other
+:other
+:other
+nil
+nil
+nil
+true
+undefined method 'to_i' for an instance of RuntimeError
+undefined method 'to_i' for an instance of Regexp

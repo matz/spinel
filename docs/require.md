@@ -30,7 +30,7 @@ is still an Array of Strings the program can read and change, but it starts
 empty and runtime changes to it do not search the filesystem. Under
 `--strict-require` (and `spin build`), a `require` that names something Spinel
 cannot provide is reported when you compile instead of raising `LoadError` at
-runtime.
+runtime. A file that is loaded only by requires that may not run (each one under an `if`, in a method or in a block) is not run for sure, so a `require` in it that names nothing Spinel can provide is a warning and raises `LoadError` where the file runs, as in CRuby. A file that any require runs for sure, at the top level of a file the program always loads, still refuses at compile time. A require in a method body stays conditional even where the method is called at the top level.
 
 ## Strict require
 

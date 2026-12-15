@@ -1,0 +1,7 @@
+untaken_build=true
+:json
+taken_build=true
+LoadError cannot load such file -- a_library_not_in_the_build
+always_build=false
+both_build=false
+both2_build=false

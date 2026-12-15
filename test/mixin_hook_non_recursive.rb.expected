@@ -1,0 +1,21 @@
+main included First
+helper included First
+helper included First
+main extended First
+exthelper extended First
+main included First
+helper included First
+helper included First
+main extended First
+exthelper extended First
+main included Second
+helper included Second
+helper included Second
+main extended Second
+exthelper extended Second
+main prepended Second
+prephelper prepended Second
+[:helper, :main, :ext]
+[:helper, :prep, :ext]
+:maker
+:once

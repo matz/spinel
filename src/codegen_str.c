@@ -141,6 +141,13 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
 }
 
 void emit_str_form_handle(Compiler *c, int v, Buf *b) {
+  /* A value of another settled kind that ran ahead of the binding (an Array
+     a dispatch arm hands a String parameter) holds no String: its temp is
+     no handle. Converted, it raises the TypeError a read in place raises. */
+  if (arg_ran_first(v, 0) && repr_of(c, v).kind != RK_BOXED) {
+    TyKind t = repr_as_ty(c, v);
+    if (t != TY_NIL && !ty_is_string(t) && conv_wrong_cls_name(t)) { str_handle_value(c, v, b); return; }
+  }
   if (!arg_ran_first(v, 0) && repr_native_call_handle(c, v)) {
     emit_native_string_handle(c, v, b);
     return;

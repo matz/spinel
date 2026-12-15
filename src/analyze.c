@@ -42201,6 +42201,27 @@ static void psb_iter_params(Compiler *c) {
     g_pip_n++;
   }
 }
+/* Can the `new` at call pass its arguments to an initialize of class cls? Not on a constant that names a builtin
+   class (`Struct.new(:a)`) or a class of the program that is neither cls nor under it, nor on the self of a class
+   method (`def self.make = new(:a)`), the method's class or one under it, where the two classes are unrelated. An
+   initialize in a module or a reopened builtin (Object) may run for any class, and any other receiver may be any
+   class. */
+static int psb_new_may_run(Compiler *c, int call, int cls) {
+  int rv = nt_ref(c->nt, call, "receiver");
+  if (cls < 0 || comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].core_slot >= 0) return 1;
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) {
+    const Scope *s = comp_scope_of(c, call);
+    int k = s && s->is_cmethod && !s->is_extend_copy ? s->class_id : -1;
+    if (k < 0 || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_singleton_of) return 1;
+    /* (a block whose self is another object, `Other.class_eval { new(:a) }`) */
+    if (ie_rebound_node(c, call) || ie_class_of(c, call) != -1 || ie_class_eval_target(c, call) != -2) return 1;
+    return cr_class_is_ancestor(c, cls, k) || cr_class_is_ancestor(c, k, cls);
+  }
+  if (!nt_is_const_ref_kind(nt_kind(c->nt, rv))) return 1;
+  int k = const_node_class_index(c, rv);
+  if (k >= 0) return cr_class_is_ancestor(c, cls, k);
+  return const_node_builtin_name(c, rv) == NULL;
+}
 /* A method's required parameter vn, read at node, holds what its calls
    pass at that position: `def allow?(opt) = opt.to_proc`, called as
    `allow?(:nil_ok?)`, and an element of what they pass where the read is
@@ -42274,7 +42295,7 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     int call = calls[ci];
     const char *cnm = nt_str(nt, call, "name");
     if (nt_kind(nt, call) != NK_CallNode) continue;
-    if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new"))) continue;
+    if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     int plain = 1;

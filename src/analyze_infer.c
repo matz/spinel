@@ -11840,7 +11840,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* `undef_method(name)` / `remove_method(name)` in a class method on self
      with a name the run gives answers the class, and `private(name)` (public,
-     protected) its argument, as CRuby's do (emit_dedit_undef) */
+     protected) its argument, or an Array of its arguments for several, as
+     CRuby's do (emit_dedit_undef) */
   {
     const char *dn = nt_str(nt, id, "name");
     int dr = nt_ref(nt, id, "receiver");
@@ -11857,7 +11858,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
       if (ds && ds->is_cmethod && ds->class_id >= 0) {
         if (edit) return TY_CLASS;
-        if (da == 1) return TY_POLY;
+        if (da >= 1) return TY_POLY;
       }
     }
   }

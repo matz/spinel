@@ -10324,14 +10324,18 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp, send = kind == DEDIT_VIS && is_send_family(nt_str(nt, id, "name"));
   Repr rr = repr_of(c, id);
   buf_printf(b, "({ sp_Class _dk%d = %s; ", t, self_cls);
-  /* (a visibility word answers its argument: held boxed, and its name read from the box) */
-  int vis_arg = kind == DEDIT_VIS && !send && an == 1 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
+  /* (a visibility word answers its argument, or an Array of its arguments
+     for several: each held boxed, and its name read from the box) */
+  int vis_arg = kind == DEDIT_VIS && !send && an >= 1 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
+  if (vis_arg && an > 1) buf_printf(b, "sp_PolyArray *_dva%d = sp_PolyArray_new(); SP_GC_ROOT(_dva%d); ", t, t);
   /* (each name into its temp first, in the order the arguments run) */
   for (int i = 0; i < an; i++) {
     if (vis_arg) {
-      buf_printf(b, "sp_RbVal _dv%d = ", t);
+      buf_printf(b, "sp_RbVal _dv%d_%d = ", t, i);
       emit_boxed(c, av[i], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d); const char *_dn%d_%d = sp_sym_to_s_frozen(sp_thread_local_key(_dv%d)); ", t, t, i, t);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d_%d); const char *_dn%d_%d = sp_sym_to_s_frozen(sp_thread_local_key(_dv%d_%d)); ",
+                 t, i, t, i, t, i);
+      if (an > 1) buf_printf(b, "sp_PolyArray_push(_dva%d, _dv%d_%d); ", t, t, i);
       continue;
     }
     buf_printf(b, "const char *_dn%d_%d = ", t, i);
@@ -10352,7 +10356,8 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
     else buf_printf(b, "%s(_dk%d, _dn%d_%d); ", kind == DEDIT_REMOVE ? "sp_dedit_remove" : "sp_dedit_undef", t, t, i);
   }
   /* undef_method and remove_method answer the class, a visibility word its argument */
-  if (vis_arg) buf_printf(b, "_dv%d; })", t);
+  if (vis_arg && an > 1) buf_printf(b, "sp_box_poly_array(_dva%d); })", t);
+  else if (vis_arg) buf_printf(b, "_dv%d_0; })", t);
   else if ((kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) && rr.as_ty == TY_CLASS)
   {
     if (rr.kind == RK_BOXED) buf_printf(b, "%s(_dk%d); })", ty_box_fn(TY_CLASS), t);

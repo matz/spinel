@@ -12,8 +12,9 @@
 
    wasm32-wasi has no user or group database (docs/wasm.md): there a
    lookup finds no entry, a walk finds none, and the login name is
-   $USER's. Android's libc has getpwent(3) from API 26: before it, a walk
-   of the users finds none. */
+   $USER's. Android's libc has getpwent(3) from API 26, and a build for an
+   older API walks no users on any device: Termux's clang targets 24, and
+   Termux's own Ruby walks none either. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE   /* sched_getaffinity / CPU_COUNT for Etc.nprocessors */
 #endif

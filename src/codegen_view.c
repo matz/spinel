@@ -232,26 +232,26 @@ void view_bind_unpark(Compiler *c, int n) {
   while (n-- > 0) view_pop(c, view_sp - 1);
 }
 
-/* Does node's latest binding, the one emit_expr writes, carry flag `bit`?
-   No binding carries none. */
+static int view_slot_for(int node) {
+  if (node < 0) return -1;
+  for (int i = g_n_argov - 1; i >= 0; i--)
+    if (g_argov_node[i] == node) return i;
+  return -1;
+}
+
 /* The expression's own substitution wins over any binding of its
-   parenthesized value. Stop at the innermost matching override, even
-   when it has no separate handle. */
+   parenthesized value. A binding without a handle still shadows one. */
 int view_value_slot(Compiler *c, int v) {
-  if (!g_n_argov) return -1;
-  int inner = nt_paren_single(c->nt, v), fallback = -1;
-  for (int i = g_n_argov - 1; i >= 0; i--) {
-    if (g_argov_node[i] == v) return i;
-    if (inner >= 0 && fallback < 0 && g_argov_node[i] == inner) fallback = i;
-  }
-  return fallback;
+  if (!g_n_argov || v < 0) return -1;
+  int slot = view_slot_for(v);
+  if (slot >= 0) return slot;
+  int inner = nt_paren_single(c->nt, v);
+  return inner == v ? -1 : view_slot_for(inner);
 }
 
 static int view_latest_has(int node, unsigned char bit) {
-  if (node < 0) return 0;
-  for (int i = g_n_argov - 1; i >= 0; i--)
-    if (g_argov_node[i] == node) return (g_argov_flag[i] & bit) != 0;
-  return 0;
+  int slot = view_slot_for(node);
+  return slot >= 0 && (g_argov_flag[slot] & bit) != 0;
 }
 /* See codegen_internal.h. */
 int view_ran_first(int node) { return view_latest_has(node, ARGOV_RAN); }

@@ -12564,6 +12564,10 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
   int cr = nt_is_const_ref_kind(rk);
   if (!name || (recv >= 0 && !cr && rk != NK_SelfNode)) return CM_NONE;
+  /* (self rebound by an instance_eval or instance_exec block is its
+     receiver, not the self of the scope the block is written in: main's
+     record does not answer for it) */
+  if (rk == NK_SelfNode && (nt_int(nt, recv, "ie_self", 0) || nt_int(nt, recv, "ie_rself", 0))) return CM_NONE;
   /* (a define_method or attr_* on self where self is an object, which Module's methods are not on:
      an_object_definer_missing) */
   if (!cr && an_object_definer_missing(c, id, comp_scope_of(c, id))) {

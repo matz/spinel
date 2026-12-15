@@ -15,3 +15,11 @@ nil
 "r"
 "main's"
 "own"
+"w (RuntimeError)"
+"w (RuntimeError)"
+"w (RuntimeError)"
+[NameError, "undefined local variable or method 'later_def' for an instance of RuntimeError"]
+[NoMethodError, "undefined method 'later_def' for an instance of RuntimeError"]
+"later"
+"later"
+"later"

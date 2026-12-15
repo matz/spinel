@@ -48,3 +48,25 @@ class OwnMm; def mm = "own"; end
 def mm = "main's"
 o = [OwnMm.new, 5][ARGV.size]
 p o.instance_eval { mm }
+# a top-level def placed after the call: the boxed receiver's own method
+# answers, written bare, as send or with self; a name only main's def has
+# is the def once it runs, and the receiver's NameError before
+w = [RuntimeError.new("w"), KeyError.new("v")][ARGV.size]
+p w.instance_eval { detailed_message }
+p w.instance_eval { self.detailed_message }
+p w.instance_eval { send(:detailed_message) }
+begin
+  w.instance_eval { later_def }
+rescue NameError => er
+  p [er.class, er.message]
+end
+begin
+  w.instance_eval { self.later_def }
+rescue NameError => er
+  p [er.class, er.message]
+end
+def detailed_message = "main's"
+def later_def = "later"
+p w.instance_eval { later_def }
+p w.instance_eval { self.later_def }
+p w.instance_eval { send(:later_def) }

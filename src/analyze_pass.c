@@ -23297,6 +23297,11 @@ static int ie_poly_may_own(Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* Does nm name a writer (`x=`, not `==` and the like)? */
+static int ie_name_is_setter(const char *nm) {
+  size_t n = strlen(nm);
+  return n >= 2 && nm[n - 1] == '=' && nm[n - 2] != '=' && nm[n - 2] != '!' && nm[n - 2] != '<' && nm[n - 2] != '>';
+}
 static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int rci, int depth) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return 0;
@@ -23338,8 +23343,14 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
     /* a receiver whose class the run time knows, one that may have a method
        of the name besides main's top-level def (an exception's message):
        `send(:m, ...)` on it binds the receiver's own and else the def */
-    else if (nm && !cls && rci == -2 && top_obj && nt_ref(nt, root, "receiver") < 0 &&
-             !nt_int(nt, root, "rself_maker", 0) && ie_poly_may_own(c, nm)) {
+    /* (`self.m` written so is the same call: the def is private, which a
+       self receiver reaches, and the dispatch on the boxed self has no arm
+       for Object's methods) */
+    else if (nm && !cls && rci == -2 && top_obj && !nt_int(nt, root, "rself_maker", 0) &&
+             ((nt_ref(nt, root, "receiver") < 0 && ie_poly_may_own(c, nm)) ||
+              (nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
+               nt_ref(nt, root, "receiver") < c->parsed_nodes && !ie_name_is_setter(nm) &&
+               nt_ref(nt, root, "block") < 0 && !nt_int(nt, root, "ie_sent", 0)))) {
       int sn = nt_new_node(nt, "SelfNode"), sym = nt_new_node(nt, "SymbolNode");
       if (sn < 0 || sym < 0) return 0;
       int ac = 0; const int *av = nt_call_args(nt, root, &ac);
@@ -23354,6 +23365,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       nt_node_set_str(nt, sym, "value", nm);
       nt_set_self_receiver(nt, root, sn);
       nt_node_set_str(nt, root, "name", "send");
+      nt_node_set_int(nt, root, "ie_sent", 1);   /* (a send of a literal name turned back into `self.m` stays so) */
       nt_node_set_ref(nt, root, "arguments", na);
       nt_set_vcall(nt, root, 0);
       changed = 1;

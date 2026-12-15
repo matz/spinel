@@ -17,3 +17,15 @@ reader = method(:consume)
 f = File.open(__FILE__)
 f.probe(&reader)
 f.close
+
+# The callee forwarding the block has no yield sites of its own.
+def forward(io, &blk)
+  io.probe(&blk)
+end
+
+def forwarded(x)
+  p x
+end
+
+forwarded(2)
+forward(io, &method(:forwarded))

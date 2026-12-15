@@ -196,7 +196,8 @@ void emit_strbuf_orw_guard(Compiler *c, const char *ref, int v, int is_or, const
 void emit_strbuf_value(Compiler *c, int v, Buf *b);
 /* The handle such a slot takes from value v: its own, or a new one */
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b);
-void strbuf_new_of_text(Compiler *c, int v, const char *t, Buf *b);
+/* A remaining String source with no byte view to materialize. */
+int emit_str_handle_direct(Compiler *c, int v, Buf *b);
 int emit_boxed_to_s_handle(Compiler *c, int v, Buf *b);
 /* the leaf targets of multiple write (or nested target) node, in Ruby's order, a nested (a, b) where it stands: fills out (when given) and answers the count */
 int masgn_flat_targets(const NodeTable *nt, int node, int *out, int n);
@@ -2487,7 +2488,10 @@ int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b);
 int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
-void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
+int emit_frozen_literal_handle(Compiler *c, int v, Buf *b);
+int fzl_intern_raw(const char *content, size_t len);
+void emit_frozen_literal_bytes(Buf *b, int id);
+int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
 uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 int fzl_text_id(const char *t);
 void emit_str_append_text(Buf *b, const char *sref, const char *t);

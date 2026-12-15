@@ -780,6 +780,43 @@ static int interp_emit_completed(Compiler *c, int id, Buf *b) {
   return start;
 }
 
+/* Intern the same folded literal for both byte and handle destinations. */
+static int interp_frozen_id(const InterpPlan *pl) {
+  Buf e = {0};
+  size_t raw = 0;
+  for (int k = 0; k < pl->nwp; k++) {
+    const WPart *w = &pl->wp[k];
+    raw += (size_t)w->lit_len;
+    buf_printf(&e, "%.*s", w->lit_esc_len, (pl->lits.p ? pl->lits.p : "") + w->lit_off);
+  }
+  int id = fzl_intern(e.p, e.len, raw, pl->lits_hash, pl->lits_ascii7);
+  free(e.p);
+  return id;
+}
+
+/* Only the literal itself can bypass evaluation. A sequence ending in a
+   frozen literal must still run the statements preceding it. */
+int emit_frozen_literal_handle(Compiler *c, int v, Buf *b) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  NodeKind k = nt_kind(nt, v);
+  int id;
+  if (k == NK_InterpolatedStringNode && repr_frozen_literal(c, v)) {
+    InterpPlan pl = {0};
+    interp_plan(c, v, &pl, -1, 1);
+    id = interp_frozen_id(&pl);
+    interp_plan_free(&pl);
+  }
+  else if ((k == NK_StringNode || k == NK_SourceFileNode) && nt_int(nt, v, "fzl", 0)) {
+    const char *s = nt_str(nt, v, "content");
+    size_t len = !s ? 0 : k == NK_StringNode ? nt_str_len(nt, v, "content") : strlen(s);
+    id = fzl_intern_raw(s ? s : "", len);
+  }
+  else return 0;
+  buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
+  return 1;
+}
+
 void emit_interp(Compiler *c, int id, Buf *b) {
   /* The left segment is already complete before the right runs. For a
      pair the right's bytes can go straight into the final allocation.
@@ -804,13 +841,7 @@ void emit_interp(Compiler *c, int id, Buf *b) {
        -- the bare "\xf1" prefix promises an sp_str_hdr that would not exist
        (#1749 family). */
     if (nt_int(c->nt, id, "fzl", 0)) {
-      size_t raw3 = 0;
-      for (int k = 0; k < nwp; k++) raw3 += (size_t)wp[k].lit_len;
-      Buf e; memset(&e, 0, sizeof e);
-      for (int k = 0; k < nwp; k++)
-        buf_printf(&e, "%.*s", wp[k].lit_esc_len, (lits.p ? lits.p : "") + wp[k].lit_off);
-      emit_frozen_literal(b, e.p, e.len, raw3, pl.lits_hash, pl.lits_ascii7);
-      free(e.p);
+      emit_frozen_literal_bytes(b, interp_frozen_id(&pl));
     }
     else {
       buf_puts(b, "(&(\"\\xff\" \"");

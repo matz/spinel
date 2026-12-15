@@ -5,6 +5,20 @@
 #include "codegen_call_arms.h"
 #include "repr.h"
 
+/* The remaining source is either an untyped expression or a byte
+   producer. Untyped conditionals already yield a box. Otherwise the
+   boxer owns the program's nil arm and the effect-only fallback. */
+int emit_str_handle_direct(Compiler *c, int v, Buf *b) {
+  if (repr_of(c, v).kind == RK_NONE) {
+    buf_puts(b, "sp_strface_h_box(");
+    if (untyped_cond_node(c, v)) emit_expr(c, v, b);
+    else emit_boxed(c, v, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  return emit_frozen_literal_handle(c, v, b);
+}
+
 /* Each helper answers 1 with the handle
    rendered, or 0 with nothing emitted: a value that ran ahead of the
    binding (the handle it took there); a route over a handle; a variable's
@@ -41,9 +55,10 @@ static void str_handle_value(Compiler *c, int v, Buf *b) {
     buf_printf(b, "sp_poly_nil_p(_t%d) ? NULL : sp_poly_arg_str_handle(_t%d); })", t, t);
     return;
   }
-  Buf e; memset(&e, 0, sizeof e);
+  if (emit_str_handle_direct(c, v, b)) return;
+  Buf e = {0};
   emit_str_expr(c, v, &e);
-  strbuf_new_of_text(c, v, e.p, b);
+  buf_printf(b, "sp_strface_h_bytes(%s)", e.p);
   free(e.p);
 }
 

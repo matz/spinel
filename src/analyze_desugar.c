@@ -12174,6 +12174,17 @@ static void dsend_param_literals(Compiler *c, int name, int rest_first, ANameHas
   }
 }
 
+/* The Symbol and String literals spelled inside a send's name expression (`up ? :sharing : :tap`): names the send can
+   take whatever the receiver answers. */
+static void dsend_expr_literals(const NodeTable *nt, int node, ANameHash *out, int depth) {
+  if (node < 0 || depth > 16) return;
+  NodeKind k = nt_kind(nt, node);
+  const char *v = k == NK_SymbolNode ? nt_str(nt, node, "value") : k == NK_StringNode ? nt_str(nt, node, "content") : NULL;
+  if (v && !anh_has(out, v)) anh_add(out, sp_xstrdup(v));
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) dsend_expr_literals(nt, ch, out, depth + 1);
+}
+
 /* Add name to the newline-separated list b (dyn_arity_miss). */
 static void dsend_note_arity_miss(Buf *b, const char *name) {
   buf_puts(b, name);
@@ -12833,6 +12844,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       TyKind rt = infer_type(c, recv);
       ANameHash answers; memset(&answers, 0, sizeof answers);
       dsend_param_literals(c, splat_src >= 0 ? splat_src : dsend_name_local(c, argv[0]), splat_src >= 0, &answers);
+      /* (only for a send with no block, or a literal block that takes no parameter: an arm of Kernel's `then` or
+         `yield_self` hands a block its receiver, and the block's parameter, shared with the other arms, then
+         has no one type, which the emitted C does not carry) */
+      { int bl = nt_ref(nt, id, "block");
+        if (bl < 0 || (nt_kind(nt, bl) == NK_BlockNode && nt_ref(nt, bl, "parameters") < 0))
+          dsend_expr_literals(nt, argv[0], &answers, 0); }
       /* (a receiver of no known kind answers every class's names: the memo's set, dsn_all_names) */
       const ANameHash *all_seen = NULL, *all_any = NULL; char **all = NULL; int nall = 0;
       if (ty_is_object(rt)) {

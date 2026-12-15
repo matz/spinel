@@ -20,6 +20,7 @@
 #define SPINEL_CALL_PLAN_H
 
 #include "compiler.h"
+#include "sp_strlist.h"
 
 typedef enum {
   CP_NONE,      /* no user method */
@@ -55,6 +56,11 @@ extern int g_range_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);
+/* Does the reopening's method of `name`, which call id finds on Range, run a Range of kind rk (Strings or Floats)
+   with self boxed: a name CRuby's Range has no method of, or, for a Range of Strings, `sum` defined in Range itself
+   (not through a module), whose super is the Array's over to_a (BSP_ELEMENTS)? Another name CRuby's Range answers
+   stays with the typed Range's own emitters, as `sum` on a Range of Floats does (its builtin row is in front). */
+int cplan_range_boxed_runs(Compiler *c, int id, const char *name, TyKind rk);
 
 /* which decision refuses it, in the order codegen meets them: the prepasses
    before any emission, then the emitters' own */
@@ -106,6 +112,9 @@ typedef enum {
   BSUP_ANCESTORS,     /* Module#ancestors */
   BSUP_SUPERCLASS,    /* Class#superclass */
   BSUP_INCLUDE_P,     /* Module#include? */
+  BSUP_IVAR_GET,      /* Object#instance_variable_get on a class/module */
+  BSUP_IVAR_SET,      /* Object#instance_variable_set on a class/module */
+  BSUP_IVAR_DEFINED_P,/* Object#instance_variable_defined? on a class/module */
   BSUP_BACKTICK,      /* Kernel#` (an_super_backtick_shape), from either side */
   /* an instance method's */
   BSUP_NATIVE_CTOR,   /* a native class's constructor, from a subclass's initialize (#9269) */
@@ -259,10 +268,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-/* The complete set of class methods reached through a singleton reader.
-   Analysis owns the scratch arms. Emission borrows the settled plan. */
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Descendants overriding an instance reader, including inherited overrides.
+   The caller frees arm. The field read is the default. */
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
 void cplan_record_accessors(Compiler *c);
 const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
@@ -281,6 +293,10 @@ int cplan_super_method_arms(Compiler *c, int mi, int *out, int *tests, int *afte
 int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests);
 /* A conversion performed by a helper, separately from the enclosing call. */
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name);
+/* Does the capture `mn` (a `method(:sym)` call) bind, on some subclass's
+   instance, another method than its static target (method_obj_self_family)?
+   A Method it makes then has no one target where it is used. */
+int cplan_method_family(Compiler *c, int mn);
 CallPlan cplan_method_call(Compiler *c, int id);
 /* The Method a capture (`k.method(:a)`) makes where it finds no method of
    the name and k's class answers respond_to_missing?: the method
@@ -1052,6 +1068,12 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    (may be NULL) set where the record proves the method undefined there
    (MLW_RECORD): CRuby's call of it raises NoMethodError. */
 int cplan_display_target(Compiler *c, int site, int cls, int inspect, int *defcls, int *undef);
+/* The scope the display (inspect when set) of an instance of class cls runs
+   where the plan answers method mi for its to_s (inspect): mi, or for one
+   that takes parameters its `__noarg` sibling (the table's method's for an
+   entry, whose parameters the display has none to pass). *defcls holds
+   mi's defining class on entry, the answer's on return. -1 for none. */
+int cplan_display_method(Compiler *c, int cls, int mi, int inspect, int *defcls);
 /* One arm of the display switch on an object held as a class others
    inherit from (cplan_display_arms): the classes with one group number
    share an arm, the display of method mi (CDA_METHOD), the generated
@@ -1070,6 +1092,16 @@ typedef struct { int cls, mi, def_class, kind, group; } CplanDisplayArm;
    direct display of cls is every object's), else the arm count, with *out
    an array the caller frees. */
 int cplan_display_arms(Compiler *c, int site, int cls, int inspect, CplanDisplayArm **out);
+/* The classes a box may hold (comp_poly_candidates) whose implied call
+   `name`, made by node id on operand op (a row of tools/implied_calls.yml),
+   runs there another method than the program-wide one a run-time
+   dispatcher calls for them (the table's): the version the window proves,
+   or the entry over the versions (cplan_implied_target's ML_METHOD,
+   ML_ENTRY). Into out[0..cap), with that method into mis[0..cap); the
+   count. The lowering calls it in an arm of the class ahead of the
+   dispatcher, so a site's own arms are bounded by the classes whose
+   answer there is not the program's one. */
+int cplan_boxed_implied_arms(Compiler *c, int id, int op, const char *name, int *out, int *mis, int cap);
 /* The classes an object held as class cls at operand node site may be: cls
    first, then the classes below it, less those no reached code names
    (unreferenced: no object of theirs exists) and those the site's class
@@ -1326,6 +1358,31 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt);
    facts bound, not every class's method of the name; and for a send on one,
    the top-level method it falls back to (send_fallback). */
 int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
+/* May call node `call` run user method mi, a method of its name, so that
+   mi's return may be the call's value? 0 only where the receiver's class
+   facts (cls_fact_node) prove it cannot -- for a receiverless call, the
+   selves the tree lists for it (cplan_bare_selves) -- every class the
+   receiver or self may be, or every class value, is unrelated to mi's
+   class (neither above nor below it) or on the other side (an instance
+   for a class method, a class value for an instance method), and no arm
+   of the call's boxed dispatch names mi (cplan_emitted_targets). 1 for
+   anything the facts do not bound: a top-level def, a module's method, a
+   reopened builtin's, a receiver whose facts are not bounded, a self the
+   tree cannot list. A deny-only
+   bound, for a reader that takes the methods of the call's name and
+   drops those it proves unreached (an_unread_returns); not a list of the
+   call's targets, which cplan_targets gives as inference bound the call
+   and which may miss a method a dispatch path runs. The deny also needs
+   cls_fact_excludes (cls_fact_excludes_class_value for a class method) to
+   rule out mi's class and each class above or below it. Elsewhere the
+   facts only order a dispatch's arms (a class outside them keeps a cold
+   arm); a deny here rests on that widening to related classes and on the
+   arms the dispatch emits. arms, when not NULL, holds the call's arms
+   between asks about one call's methods (set its call to -1 before the
+   first): a reader that asks of every method of the name builds them once
+   per call. */
+typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
+int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose
@@ -1358,11 +1415,6 @@ int cplan_target_reachable(Compiler *c, int call, int mi);
    one its dispatch arms: does a class the receiver's class fact keeps reach
    it (comp_poly_candidates_at)? */
 int cplan_target_armed(Compiler *c, int call, int mi);
-/* Does call `call` reach a user method: one of the methods cplan_targets
-   lists that it can reach (cplan_target_reachable, cplan_target_armed), or,
-   for a receiverless call in a module's method an include copied away, one
-   its includers answer to the name? Not asked to list them. */
-int cplan_has_targets(Compiler *c, int call);
 /* What a builtin class's `new` call id (Array.new, Hash.new, Fiber.new) reduces
    to where a program initialize stands ahead of the builtin's own, a prepend's or
    the reopening's (CRuby's chain order, ct_behind_builtin_init): BNF_OWN the
@@ -1439,6 +1491,13 @@ int cplan_builtin_init_empty(Compiler *c, int ci);
    binds through the gather, which judges the count there. Codegen's arms
    and the inference of their answer both ask this. */
 int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat);
+/* Object or top-level default for a dynamic class value. Only a callable
+   arm contributes to the result type and its nullability. */
+typedef struct {
+  int mi, vis;
+  enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
+} CplanClsFallback;
+CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.
@@ -1599,6 +1658,8 @@ int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyK
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
+/* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
+const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a
    run-time undef or remove says the same) */
 const char *cplan_undef_method_why(void);
@@ -1992,6 +2053,21 @@ int cplan_protected_owner_open(Compiler *c, int caller, int singleton, int owner
 enum { CPLAN_SELF_UNKNOWN = -2 };
 int cplan_protected_caller(Compiler *c, int id, int caller);
 extern int g_prot_declared;
+/* Both halves of ||= and &&= bind at the write's load point. Inference
+   needs the targets before the caller's visibility can be decided. */
+typedef struct {
+  int reader, writer;
+  MethodLookup read, write;
+} CplanAttrPair;
+CplanAttrPair cplan_attr_pair(Compiler *c, int id, int cls, const char *attr);
+typedef struct {
+  CplanAttrPair pair;
+  int read_vis, write_vis;
+  int read_guard, write_guard;  /* protected owner to test against self, or -1 */
+  int missing_reader;
+} CplanCondWrite;
+int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
+
 /* Is OWNER, a protected method's class, a proper descendant of call id's caller (a method of an instance, an explicit
    receiver): the caller's self may be an instance of OWNER at run time. RCV is the receiver's class (-1: not
    told), whose method_missing takes the refused call. */
@@ -2126,6 +2202,9 @@ typedef enum {
 } CplanNil;
 const char *cplan_call_name(const NodeTable *nt, int id);
 int cplan_nil(Compiler *c, int id);
+/* Is t a Queue, a Mutex, a ConditionVariable, a Thread, a Fiber or a Random,
+   whose nil slot a call tests? */
+int cplan_nil_thread_kind(TyKind t);
 int cplan_nil_answer_served(Compiler *c, int id);   /* codegen_call.c: nil's answer has the call's type */
 /* The program's method call `call` runs for a nil receiver: NilClass's,
    else Object's (-1 for none, or one only Kernel, BasicObject or the top
@@ -2769,6 +2848,8 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
 typedef enum { CP_IM_SKIP, CP_IM_ABSENT, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_METHOD } CplanInstanceKind;
 typedef struct { CplanInstanceKind kind; int mi, own; } CplanInstanceArm;
 CplanInstanceArm cplan_boxed_instance_arm(Compiler *c, int id, int cls, const char *sym);
+/* Does this scope have a function once reachability has settled? */
+int scope_is_emitted(Compiler *c, int s);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
 typedef struct { int mi, capture; } CplanHeldMethod;
@@ -2908,6 +2989,23 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* A send by a computed name, a Method capture, or its fused call.
+   Only an ordinary send can fall back to the runtime dispatch table
+   or to the synthesized method_missing arm. */
+typedef enum { CP_SEND_NORMAL, CP_SEND_CAPTURE, CP_SEND_CAPTURE_CALL } CplanSendKind;
+typedef enum { CP_SEND_NO_TABLE, CP_SEND_TABLE, CP_SEND_TABLE_WITH_MM } CplanSendTable;
+typedef struct {
+  CplanSendKind kind;
+  int table;
+  int arm, name_arg, guard, mi;  /* missing arm, symbol operand, guard and shareable method, or -1 */
+} CplanSendFallback;
+typedef struct { int skip, predicate; const char *cls; } CplanSendRoute;
+CplanSendKind cplan_send_kind(Compiler *c, int id);
+/* block is the operand after resolving forwarding. A literal that
+   arrives through &block still belongs to the inlining site. */
+CplanSendFallback cplan_send_fallback(Compiler *c, int id, CplanSendKind kind, int block, CplanSendTable table);
+CplanSendRoute cplan_send_route(Compiler *c, const CplanSendFallback *p, int arm);
+
 /* A send by a run-time name has one answer per class and side, without
    a call site. A null row asks only whether a class outside the table
    could answer, including a guarded method or an attribute. */
@@ -2916,6 +3014,20 @@ typedef struct {
   int kind, mi, vis, guarded, writer;
 } CplanSendRow;
 int cplan_send_row(Compiler *c, int cls, const char *name, int singleton, CplanSendRow *row);
+
+/* A computed send's names excluded by arity. The constant guards and
+   the ArgumentError arms must agree on which names these are. */
+typedef struct {
+  char *storage;
+  SpNameList names;  /* borrowed slices of storage */
+  int given, keywords, public_only;
+} CplanSendArity;
+CplanSendArity cplan_send_arity(Compiler *c, int id);
+void cplan_send_arity_free(CplanSendArity *p);
+/* For a method, mi names the scope whose count and keywords apply.
+   For an accessor, mi is -1 and expected is its fixed count. Caller frees. */
+typedef struct { int cls, singleton, mi, expected; } CplanSendTarget;
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)

@@ -235,7 +235,7 @@ static void bn_trait_init(void) {
     "define_method", "define_singleton_method", "alias_method", "remove_method", "undef_method", "attr",
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
-    "__exc_class", "__rself_bound", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
+    "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
     "__enum_count_int", "__enum_named");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
@@ -1277,6 +1277,9 @@ ClassSuperArm class_super_arm(const char *n) {
   static const struct { const char *name; ClassSuperArm arm; } tbl[] = {
     { "subclasses", CSA_SUBCLASSES }, { "superclass", CSA_SUPERCLASS },
     { "ancestors", CSA_ANCESTORS }, { "include?", CSA_INCLUDE_P },
+    { "instance_variable_get", CSA_IVAR_GET },
+    { "instance_variable_set", CSA_IVAR_SET },
+    { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -1999,10 +2002,6 @@ int is_div_or_mod(const char *n) {
   return sp_streq(n, "/") || sp_streq(n, "%");
 }
 
-int is_div_or_modulo(const char *n) {
-  return sp_streq(n, "div") || sp_streq(n, "modulo");
-}
-
 int is_div_name(const char *n) {
   return sp_streq(n, "div");
 }
@@ -2068,6 +2067,10 @@ int is_string_position_mutator(const char *n) {
 
 int is_range_end_reader(const char *n) {
   return sp_streq(n, "end") || sp_streq(n, "last");
+}
+
+int is_range_end_value(const char *n) {
+  return is_range_end_reader(n) || sp_streq(n, "max");
 }
 
 int is_match_family(const char *n) {
@@ -4767,6 +4770,12 @@ static const LowerRow lower_rows[] = {
     "__enumw_each_cons", "builtins/enumerator" },
   { LR_ENUM_WALK, "each_entry", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_each_entry", "builtins/enumerator" },
+  { LR_ENUM_WALK, "find_all", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_select", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum0", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum1", "builtins/enumerator" },
   /* `arr.map.with_index { }` is map's: only an Enumerator that walks its
      source (each, cycle, a generator) is a plain walk with a counter */
   { LR_ENUM_WALK, "with_index", LR_RECV_SOME, NULL, NULL, lr_walk_sources, 0, 1, LR_BLOCK_LITERAL | LR_BREAKS,
@@ -5158,6 +5167,9 @@ int is_hook_protocol_name(const char *n) {
 /* $!: the exception being handled, nil outside a rescue. */
 int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); }
 
+int is_noarg_display_name(const char *n) {
+  return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect"));
+}
 int is_port_gvar_name(const char *n) {
   return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr") || sp_streq(n, "$>"));
 }

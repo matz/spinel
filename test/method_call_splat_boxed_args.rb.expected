@@ -1,0 +1,7 @@
+[Float, 0.5, 2.0]
+[Float, Float, 1.0]
+[Integer, 1, 4]
+[Float, 1.5, 4]
+[Integer, Integer, 3]
+[Integer, Integer, 3]
+[Integer, Float, 3.5]

@@ -1,0 +1,27 @@
+["日", "a"]
+["a"]
+"#<Enumerator: \"日a\":gsub(/./)>"
+["日0", "a1"]
+"日!"
+#<FrozenError: can't modify frozen String: "日a">
+"日Z"
+"日Z"
+nil
+#<NoMethodError: undefined method 'gsub' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub!' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub!' for an instance of Integer>
+3
+#<NoMethodError: undefined method 'gsub!' for an instance of Integer>
+#<NoMethodError: undefined method 'gsub' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub!' for an instance of Symbol>
+#<NoMethodError: undefined method 'gsub!' for an instance of Symbol>
+:sym
+#<NoMethodError: undefined method 'gsub!' for an instance of Symbol>

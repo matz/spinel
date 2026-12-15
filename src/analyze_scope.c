@@ -924,11 +924,14 @@ static int collect_dm_each_unroll(Compiler *c, int id, const WalkCtx *w) {
   if (rnp < 1) return 0;
   const char *bv = nt_str(nt, reqs[0], "name");
   if (!bv) return 0;
-  /* block body must be a single define_method call */
+  /* block body must be a single define_method call (after the writes that
+     keep a Proc value it runs, dmp_runtime_proc, which the loop runs) */
   int body = nt_ref(nt, blk, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-  if (bn != 1) return 0;
-  int dc = bb[0];
+  int b0 = 0;
+  while (b0 < bn - 1 && nt_int(nt, bb[b0], "dmp_write", 0)) b0++;
+  if (bn - b0 != 1) return 0;
+  int dc = bb[b0];
   if (nt_kind(nt, dc) != NK_CallNode) return 0;
   const char *dcn = nt_str(nt, dc, "name");
   if (!dcn || !sp_streq(dcn, "define_method") || nt_ref(nt, dc, "receiver") >= 0) return 0;
@@ -1335,6 +1338,25 @@ static const char *dm_registerable_name(const NodeTable *nt, int id) {
   return dm_defined_name(nt, id);
 }
 
+/* A visibility word as a statement of a class_eval block, which it is in a
+   class body: bare (`private`, the methods after it), around a def
+   (`private def m`) or naming methods by literal (`private :m`). It
+   declares, as the defs do. */
+static int ce_visibility_stmt(Compiler *c, int st) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || visibility_of_name(nm) <= BVIS_MODULE_FUNCTION) return 0;
+  int an = 0; const int *av = nt_call_args(nt, st, &an);
+  for (int i = 0; i < an; i++) {
+    NodeKind ak = nt_kind(nt, av[i]);
+    if (ak == NK_DefNode ? an != 1 || nt_ref(nt, av[i], "receiver") >= 0
+                         : ak != NK_SymbolNode && ak != NK_StringNode)
+      return 0;
+  }
+  return 1;
+}
+
 /* `Klass.class_eval { ... }` / `Klass.module_eval { ... }` (and the bare/`self.`
    forms inside a class body) where the target is a known class and the block body
    is purely method definitions (`def` or a registerable `define_method`). Returns
@@ -1386,6 +1408,7 @@ int class_eval_reopen_class(Compiler *c, int id, int enclosing_class) {
     NodeKind sk = nt_kind(nt, stmts[k]);
     if (sk == NK_DefNode) continue;
     if (dm_registerable_name(nt, stmts[k])) continue;
+    if (ce_visibility_stmt(c, stmts[k])) continue;
     /* (a block on the body's own class, in that body, runs its other
        statements as the body's own: codegen emits them where the call
        stands, #10785) */
@@ -2038,9 +2061,9 @@ static void wcn_add(char *out, size_t cap, const char *t) { strncat(out, t, cap 
    leading underscores, then the class's owner, as the record holds it,
    and the owner's enclosing chain, each by the last name of its Ruby
    path, then the leaf, joined by `__` (`_Outer__Foo`). A compact header
-   under a builtin (`module Comparable::Ext`) is nested in nothing, so the
-   builtin is no part of the name. Its Ruby path in rb when asked
-   (A::B::Foo). The owner the name is built from. */
+   under a builtin the program has not opened (`module Comparable::Ext`)
+   takes the builtin's name for its owner's (Comparable__Ext). Its Ruby
+   path in rb when asked (A::B::Foo). The owner the name is built from. */
 int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_t cap, char *rb, size_t rcap) {
   const NodeTable *nt = c->nt;
   int owner = -2;
@@ -2064,12 +2087,16 @@ int scope_qualified_name(Compiler *c, int id, int np, int salt, char *out, size_
     for (const char *p = strstr(rn, "::"); p; p = strstr(p + 2, "::")) q = p + 2;
     seg[ns++] = q;
   }
+  int bcore = elab_header_core_owner(c, id);
+  const char *bown = bcore >= 0 && builtin_class_at(bcore) ? builtin_class_at(bcore)->name : NULL;
+  if (bown) { wcn_add(out, cap, bown); wcn_add(out, cap, "__"); }
   while (ns > 0) { wcn_add(out, cap, seg[--ns]); wcn_add(out, cap, "__"); }
   const char *leaf = nt_str(nt, np, "name");
   if (leaf) wcn_add(out, cap, leaf);
   /* and its Ruby path, when asked: the owner's, then the leaf */
   if (rb && rcap > 1) {
     rb[0] = 0;
+    if (bown) { wcn_add(rb, rcap, bown); wcn_add(rb, rcap, "::"); }
     if (owner >= 0) { wcn_add(rb, rcap, class_ruby_name(c, owner)); wcn_add(rb, rcap, "::"); }
     if (leaf) wcn_add(rb, rcap, leaf);
   }
@@ -4934,6 +4961,25 @@ static void sg_transplant_module(Compiler *c, int mod_ci, int newci) {
   }
 }
 
+/* The program modules an `extend` of module `mod_ci` puts in front of the object's class, nearest first, appended to
+   out[0..*n): the modules it prepends (the latest first, each with its own), itself, then the modules it includes
+   (the latest first, each with its own), each once. Read from the load record: this pass runs ahead of
+   register_includes, which fills included_mods. */
+static void sg_module_ancestry(Compiler *c, int mod_ci, int **out, int *n, int *cap, int depth) {
+  if (mod_ci < 0 || mod_ci >= c->nclasses || depth > c->nclasses) return;
+  for (int i = 0; i < *n; i++)
+    if ((*out)[i] == mod_ci) return;
+  int nm = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_PREPEND && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+  SP_VEC_ENSURE(*out, *cap, *n + 1, 8);
+  (*out)[(*n)++] = mod_ci;
+  mx = elab_class_mixins(c, mod_ci, &nm);
+  for (int i = nm - 1; i >= 0; i--)
+    if (mx[i].kind == LR_INCLUDE && !mx[i].cond) sg_module_ancestry(c, elab_mixin_module(c, &mx[i]), out, n, cap, depth + 1);
+}
+
 /* Stamp the node that BRINGS a synthesized singleton subclass into being with
    that subclass's index. Codegen emits the runtime activation there (the object
    carries its parent's cls_id until then, #4084) and cannot re-derive which
@@ -5413,10 +5459,17 @@ void register_singleton_defs(Compiler *c) {
       /* `extend(A, B)` leaves A nearest the object (CRuby inserts the list so
          the FIRST argument ends up closest), so build the links back to front:
          the last one made is the one the binding points at. */
+      /* A module the extended one includes or prepends gets a link of its own too, behind it or in front of it as
+         in CRuby's ancestry, so a `super` from one reaches the next. */
       int newci = -1;
       for (int j = an - 1; j >= 0; j--) {
-        newci = sg_chain_link(c, &m, wnode, parent_ci);
-        sg_transplant_module(c, const_node_class_index(c, args[j]), newci);
+        int *anc = NULL, na = 0, acap = 0;
+        sg_module_ancestry(c, const_node_class_index(c, args[j]), &anc, &na, &acap, 0);
+        for (int i = na - 1; i >= 0; i--) {
+          newci = sg_chain_link(c, &m, wnode, parent_ci);
+          sg_transplant_module(c, anc[i], newci);
+        }
+        free(anc);
       }
       sg_mark_activation(nt, id, newci);
       continue;
@@ -13224,6 +13277,15 @@ static int node_inside_block(Compiler *c, int id) {
   return 0;
 }
 
+/* The class operand of a `raise` or `fail` (a Thread's or a Fiber's too):
+   its first argument, which the raise asks `exception` of. -1 for any other
+   call and for a raise with no argument. */
+static int raise_class_operand(const NodeTable *nt, int id) {
+  const char *n = nt_str(nt, id, "name");
+  if (!n || !(sp_streq(n, "raise") || sp_streq(n, "fail")) || nt_ref(nt, id, "block") >= 0) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac >= 1 && av ? av[0] : -1;
+}
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
@@ -13235,8 +13297,16 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
   int found = 0;
+  int is_exception = c->scopes[mi].name && sp_streq(c->scopes[mi].name, "exception");
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* (`raise k` asks k.exception: an operand that is no constant and no
+       message may hold any class) */
+    if (is_exception) {
+      int ro = raise_class_operand(nt, id);
+      if (ro >= 0 && !nt_is_const_ref_kind(nt_kind(nt, ro)) && nt_kind(nt, ro) != NK_StringNode &&
+          nt_kind(nt, ro) != NK_InterpolatedStringNode) { found = 1; break; }
+    }
     const char *nm = cls_call_name(c, id);
     /* (`k.public_send(:m)` runs a program's own `public_send` by the name
        as written) */
@@ -13439,7 +13509,19 @@ void specialize_inherited_cls_new(Compiler *c) {
       }
       continue;
     }
-    if (recv < 0 ||
+    /* `raise K` and `raise K, m` call K.exception (desugar_raise_own_exception
+       spells it later): where K inherits a `self.exception` of the program's,
+       its `new` builds a K, as that call written out has it */
+    int raise_ci = -1;
+    if (recv < 0 && nt_ref(nt, id, "block") < 0) {
+      const char *rn = nt_str(nt, id, "name");
+      int rac = 0; const int *rav = nt_call_args(nt, id, &rac);
+      if (rn && (sp_streq(rn, "raise") || sp_streq(rn, "fail")) && rac >= 1 && rav &&
+          nt_is_const_ref_kind(nt_kind(nt, rav[0])))
+        raise_ci = const_node_class_index(c, rav[0]);
+    }
+    if (raise_ci >= 0) ci = raise_ci;
+    else if (recv < 0 ||
         (nt_kind(nt, recv) == NK_SelfNode)) {
       /* a bare (or explicit-self: this pass runs before the desugar that
          drops such receivers) call inside a class-method body: self is the
@@ -13465,7 +13547,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (ci < 0) continue;
     }
     int it = 0;
-    for (const char *mname; (mname = cm_call_next_name(c, id, ci, &it, 0)); ) {
+    for (const char *mname; (mname = raise_ci >= 0 ? (it++ ? NULL : "exception") : cm_call_next_name(c, id, ci, &it, 0)); ) {
       if (sp_streq(mname, "new")) continue;
       if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
       MethodLookup ml = { .def_class = -1 };
@@ -13696,6 +13778,14 @@ void specialize_inherited_cls_new(Compiler *c) {
       Scope *es = comp_scope_of(c, id);
       if (es && es->is_cmethod && es->class_id >= 0 && cplan_super_target(c, id, es, NULL) == s) called_direct = 1;
     }
+    /* ... or if a `raise K` names a class whose `exception` it is
+       (desugar_raise_own_exception spells the call later) */
+    if (!called_direct && src->name && sp_streq(src->name, "exception"))
+      for (int id = 0; id < node_count && !called_direct; id++) {
+        int ro = nt_kind(nt, id) == NK_CallNode ? raise_class_operand(nt, id) : -1;
+        int rci = ro >= 0 && nt_is_const_ref_kind(nt_kind(nt, ro)) ? const_node_class_index(c, ro) : -1;
+        if (rci >= 0 && call_target(c, id, rci, "exception", CT_CMETHOD, NULL) == s) called_direct = 1;
+      }
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&
@@ -15529,6 +15619,15 @@ static int pivs_local_push_ok(Compiler *c, int u, char *set, int depth) {
     }
     if (!pivs_value(c, av[1], set, depth + 1)) return 0;
   }
+  /* Builtin removals shrink the container and skip adding elements. */
+  else if ((sp_streq(un, "delete") || sp_streq(un, "delete_at") || sp_streq(un, "pop") || sp_streq(un, "shift")) &&
+           nt_ref(nt, u, "block") < 0) {
+    if (cplan_builtin_call(c, u)) return 1;
+    MtabMark mk = mtab_push(c, u);
+    int builtin = cplan_core_method(c, u, CORE_HASH, un) < 0 && cplan_core_method(c, u, CORE_ARRAY, un) < 0;
+    mtab_pop(c, mk);
+    return builtin;
+  }
   /* (a Hash's other stores: `store`, `update`, a default) */
   else if (array_mutator_name(un) || sp_streq(un, "store") || sp_streq(un, "update") ||
            sp_streq(un, "default=") || sp_streq(un, "default_proc=") ||
@@ -16046,6 +16145,11 @@ static int pivs_value_walk(Compiler *c, int v, char *set, int depth) {
            sp_streq(un, "max")) && ac == 0) || ((sp_streq(un, "fetch") || sp_streq(un, "at")) && ac == 1))
         return (sp_streq(un, "fetch") && nt_ref(nt, v, "block") >= 0)
                  ? 0 : pivs_elems(c, r, set, depth + 1);
+      if ((sp_streq(un, "delete") || sp_streq(un, "delete_at")) && ac == 1 &&
+          !(sp_streq(un, "delete") && nt_ref(nt, v, "block") >= 0) &&
+          (cplan_builtin_call(c, v) ||
+           (cplan_core_method(c, v, CORE_HASH, un) < 0 && cplan_core_method(c, v, CORE_ARRAY, un) < 0)))
+        return pivs_elems(c, r, set, depth + 1);
       /* fetch with a default: an element, or the default itself */
       if (sp_streq(un, "fetch") && ac == 2 && nt_ref(nt, v, "block") < 0) {
         const int *fa = nt_arr(nt, a, "arguments", &ac);
@@ -16717,8 +16821,10 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
         int any = 0;
         for (int k = 0; k < c->nclasses; k++) {
           int hit;
-          if (self_recv) hit = k == scid;
-          else if (ty_is_object(rt)) hit = k == ty_object_class(rt);
+          /* an instance of the class or of a class under it: an inherited
+             method's write reaches the fields a subclass declares */
+          if (self_recv) hit = k == scid || (jside == IVS_INST && ivar_name_sub_reach(c, k, scid));
+          else if (ty_is_object(rt)) hit = k == ty_object_class(rt) || ivar_name_sub_reach(c, k, ty_object_class(rt));
           else if (rt == TY_EXCEPTION) hit = !exc_class_defines(c, id, "instance_variable_set") && class_is_exc_subclass(c, k);
           else if (rt == TY_POLY) hit = poly_ivar_set_class(c, k) && poly_ivar_set_reaches(c, id, k);
           else hit = 0;
@@ -17043,7 +17149,8 @@ int infer_ivar_types(Compiler *c) {
       NodeKind k = nt_kind(nt, id);
       int keep = (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode ||
                   k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode);
+                  k == NK_InstanceVariableAndWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+                  nt_is_super_kind(k));
       if (!keep && k == NK_CallNode) {
         const char *cn = nt_str(nt, id, "name");
         if (cn) {
@@ -17283,6 +17390,42 @@ int infer_ivar_types(Compiler *c) {
           if (tmerged != tc->ivar_types[tiv]) { ivar_set_type(tc, tiv, tmerged); changed = 1; }
         }
       }
+    }
+    else if (nt_is_super_kind(ty_k)) {
+      Scope *ss = comp_scope_of(c, id);
+      if (!ss || !ss->is_cmethod || ss->class_id < 0 || !ss->name) continue;
+      const Scope *st = comp_super_site(c, ss);
+      const char *un = comp_super_name(c, cplan_super_start(c, st), st);
+      if (!un || !sp_streq(un, "instance_variable_set")) continue;
+      if ((BsuperArm)cplan_user(c, id).bsuper != BSUP_IVAR_SET) continue;
+      if (!c->bivar_table) { c->bivar_table = 1; changed = 1; }
+      TyKind vt = TY_POLY;
+      if (ty_k == NK_SuperNode) {
+        int sargs = nt_ref(nt, id, "arguments"), san = 0;
+        const int *sav = sargs >= 0 ? nt_arr(nt, sargs, "arguments", &san) : NULL;
+        if (san == 2 && sav) vt = infer_type(c, sav[1]);
+      }
+      else if (ss->nparams >= 2 && ss->pnames[1]) {
+        LocalVar *lv = scope_local(ss, ss->pnames[1]);
+        if (lv && lv->type != TY_UNKNOWN) vt = lv->type;
+      }
+      if (vt == TY_UNKNOWN) vt = TY_POLY;
+      int all_cls = ss->class_id == comp_core_class(c, CORE_MODULE) ||
+                    ss->class_id == comp_core_class(c, CORE_CLASS_REOPEN);
+      for (int k = 0; k < c->nclasses; k++) {
+        if (!all_cls && k != ss->class_id && !is_descendant(c, k, ss->class_id)) continue;
+        ClassInfo *ck = &c->classes[k];
+        for (int iv = 0; iv < ck->nivars; iv++) {
+          const char *fn = ck->ivars[iv];
+          if (!fn || fn[0] != '@' || !comp_ivar_on(ck, iv, IVS_CLASS)) continue;
+          if (vt == TY_NIL) nil_write_note(&nilw, k, fn);
+          else if (!class_ivar_pinned(ck, fn)) {
+            TyKind merged = ivar_merge_with_write(ck->ivar_types[iv], vt);
+            if (merged != ck->ivar_types[iv]) { ivar_set_type(ck, iv, merged); changed = 1; }
+          }
+        }
+      }
+      continue;
     }
     else if (ty_k == NK_CallNode) {
       if (sp_streq(nt_str(nt, id, "name"), "instance_variable_set")) {
@@ -17617,9 +17760,20 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   /* a class with no superclass written (or a builtin one) ends at Object */
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
-  /* a builtin class's own superclass chain is not modelled: a reopened
-     builtin holding the name may sit on it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) r = bc_merge(r, BC_UNSURE);
+  /* a builtin class's own superclass chain is not walked above: a builtin
+     the program gives the name (`class Integer::Unit`) may sit on it. One
+     of k's ancestors in CRuby's tables is asked for the name; a class the
+     tables lack may have any of them above it */
+  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
+    int held = !builtin_ancestor_at(k, 0);
+    const char *a;
+    for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
+      char *fn = bc_join(a, n);
+      held = bc_has(&b->defs, fn);
+      free(fn);
+    }
+    if (held) r = bc_merge(r, BC_UNSURE);
+  }
   return r;
 }
 
@@ -17868,6 +18022,9 @@ static void bc_check(Bc *b, int id, int in_defined) {
     if (ln) nt_node_set_int(wnt, id, "node_line", ln);
     if (fl) nt_node_set_int(wnt, id, "node_file", fl);
     nt_node_set_ref(wnt, id, "body", st);
+    /* (what it was, for a Class.new whose superclass it is: the call
+       never runs, desugar_class_new_blocks) */
+    nt_node_set_int(wnt, id, "const_miss_raise", 1);
     return;
   }
   /* the program's own definitions of the name, for the message */

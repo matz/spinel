@@ -1,0 +1,7 @@
+ArgumentError: path name contains null byte
+false
+ArgumentError: path name contains null byte
+ArgumentError: path name contains null byte
+ArgumentError: path name contains null byte
+ArgumentError: path name contains null byte
+UNIXSocket

@@ -1,0 +1,9 @@
+[:pr, "rec"]
+[:pr, "s"]
+[:pr, "2.5"]
+[:pr, "rec"]
+[:pr, "str"]
+[:lam, "rec"]
+[:lam, "q"]
+"rec"
+[:pr, "rec"]

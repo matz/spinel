@@ -198,6 +198,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
+    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
+    if (rt == TY_PROC) return 1;
   }
   return 0;
 }
@@ -580,6 +582,17 @@ int a_call_lifts_block(Compiler *c, int id) {
          the block as a real proc the same way */
       if (rt == TY_CLASS && class_recv_is_dynamic(c, recv)) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
+      }
+      /* A reopened exception method takes a real proc. Its nearest
+         definer is picked at runtime, so check every planned arm for
+         captures and non-local returns. */
+      else if (rt == TY_EXCEPTION || (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)))) {
+        int n, takes = 0;
+        CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+        for (int i = 0; i < n && !takes; i++)
+          takes = a_scope_takes_block(&c->scopes[arms[i].mi]);
+        free(arms);
+        if (takes) return 1;
       }
       /* a String reopening's yielding method runs its
          block through the method's proc-form clone (emit_reopen_block_call,
@@ -1035,6 +1048,14 @@ int an_block_in_collector_arm(Compiler *c, int id) {
   if (infer_type(c, recv) == TY_POLY) return 1;
   return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
          nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+}
+
+/* Does Ruby throw away every value the literal block of call id answers:
+   its call drops them (cplan_block_value_ignored: each, times, a method
+   whose yields drop them) and the block does not also run as the proc a
+   collector's Enumerator reads (an_block_in_collector_arm)? */
+int an_block_value_dropped(Compiler *c, int id) {
+  return id >= 0 && cplan_block_value_ignored(c, id) && !an_block_in_collector_arm(c, id);
 }
 
 /* The block of a call whose target hands the block on to a poly receiver, or

@@ -177,8 +177,15 @@ static int prog_stamp_deferred(Compiler *c, int f, unsigned char *state) {
   if (state[f] == 1) return 1;
   if (state[f]) return state[f] == 3;
   state[f] = 1;
-  int by = prog_load_by(c, f), d = 1;
-  if (by >= 0) d = nt_int(nt, by, "req_deferred", 0) || prog_stamp_deferred(c, prog_file_of(nt, by), state);
+  /* deferred only where each require that loads f may not run (a file one of them runs for sure is run for sure;
+     one in a cycle of requires adds nothing) */
+  int d = 1, loads = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if ((int)nt_int(nt, ld, "target_file", -1) != f) continue;
+    loads++;
+    if (!nt_int(nt, ld, "req_deferred", 0) && !prog_stamp_deferred(c, prog_file_of(nt, ld), state)) { d = 0; break; }
+  }
+  (void)loads;
   state[f] = d ? 3 : 2;
   if (d) nt_node_set_int(nt, nt_root(nt, f), "load_deferred", 1);
   return d;
@@ -1622,6 +1629,7 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
   const NodeTable *nt = c->nt;
   const int *parent = comp_parent_map(c);
   ProgConstSetIdx cs_idx = { 0 };
+  unsigned char *dstate = NULL;   /* prog_stamp_deferred's, for a file only a conditional require runs */
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (seen[id] != 1 || !is_load_how_missing(nt_str(nt, id, "how"))) continue;
     if (prog_missing_require_rescued(c, parent, &cs_idx, id)) continue;
@@ -1629,7 +1637,15 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
     const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
     /* --strict-require (spin build): a require no file answers is a
        compile-time refusal */
+    /* (a file only a require that may not run loads is not run for sure, so its missing require raises where the
+       file runs, as CRuby's does: the warning below, not a refusal) */
+    int in_deferred = 0;
     if (g_strict_require) {
+      if (!dstate) dstate = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+      int f = prog_file_of(nt, id);
+      in_deferred = f > 0 && prog_stamp_deferred(c, f, dstate);
+    }
+    if (g_strict_require && !in_deferred) {
       fprintf(stderr, "spinel: %s:%lld: cannot load such file -- %s (%s \"%s\")\n",
               file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"),
               nt_str(nt, id, "path"));
@@ -1638,6 +1654,7 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
     fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
             file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
   }
+  free(dstate);
   free(cs_idx.shared.slots);
   free(cs_idx.owners.slots);
 }

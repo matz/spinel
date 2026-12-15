@@ -1,0 +1,21 @@
+FalseClass
+nil
+"undefined method 'alive?' for nil"
+TrueClass
+nil
+"undefined method 'alive?' for nil"
+Integer
+nil
+"undefined method 'fileno' for nil"
+Integer
+nil
+"undefined method 'seed' for nil"
+Integer
+nil
+"undefined method 'size' for nil"
+FalseClass
+nil
+"undefined method 'locked?' for nil"
+Thread::ConditionVariable
+nil
+"undefined method 'signal' for nil"

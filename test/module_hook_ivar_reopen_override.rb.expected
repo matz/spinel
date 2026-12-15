@@ -1,0 +1,3 @@
+[:reopen_append, [:mod_reopen, ReopenFeature, :reopen_val], [:mod_reopen, ReopenFeature, :reopen_val], :reopen_val]
+[:reopen_included, [:mod_reopen, ReopenFeature, :reopen_val], [:mod_reopen, ReopenFeature, :reopen_val]]
+[:reopen_const, [:mod_reopen, ReopenFeature, :reopen_val]]

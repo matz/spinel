@@ -1,0 +1,13 @@
+true
+"nil"
+""
+3
+true
+"private method 'rand' called for nil"
+"private method 'puts' called for nil"
+fiber arg
+"undefined method 'resume' for nil"
+io arg
+"undefined method 'write' for nil"
+"undefined method 'value' for nil"
+[]

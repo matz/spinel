@@ -79,7 +79,11 @@ value are concretely typed and one is a **flat scalar** (`Integer`,
 `Float`, `bool`, `Symbol`) while the other is a **heap pointer**
 (`String`, an Array, a Hash, an object, a Proc). No conversion exists
 between those and none is emitted, so the result would be a pointer read
-as an integer.
+as an integer. Within the pointer family, an Array, a Hash and a String
+are three layouts, and so is each Array kind in an instance variable: an
+`Array[Float]` stored into an `Array[untyped]` ivar is refused too, unless
+it is a new Array nothing else holds (`Array.new(2, 0.0)`, a literal, a
+builtin's answer), which the store converts as it does with no seed.
 
 Everything else is left alone on purpose:
 
@@ -211,7 +215,7 @@ the field layouts coincide by construction.
 | `NilClass`, `nil`                      | `nil`                                 |
 | `bool`                                 | `bool`                                |
 | `void` (return only)                   | `-` (no pin: unused, not typed)       |
-| `Foo`, `Foo::Bar` (nominal)            | `obj_Foo`, `obj_Foo_Bar`              |
+| `Foo`, `Foo::Bar` (nominal)            | `obj_Foo`, `obj_Foo::Bar`             |
 | `Time`, `Thread`, `Fiber`, `Random`, `File`, `IO`, a socket class, `Class` | `obj_Time`, ... (the builtin's own kind) |
 | `Range`, an exception class (`StandardError`, `Errno::ENOENT`) | `obj_Range`, ... (applies; the slot stays inferred) |
 | `IO::Buffer` (a native class)          | `obj_IO_Buffer`                       |
@@ -230,6 +234,7 @@ the field layouts coincide by construction.
 | `Hash[String, String]`                 | `str_str_hash`                        |
 | `Hash[String, <other>]`                | `str_poly_hash`                       |
 | `Hash[Symbol, <any>]`                  | `sym_poly_hash`                       |
+| `Hash[untyped, untyped]`               | `poly_poly_hash`                      |
 | `T?`                                   | `<T>?`  (recursive)                   |
 | `T \| nil` / `nil \| T`                | `<T>?`                                |
 | `name` of a `type name = T`            | what `T` maps to                      |
@@ -342,7 +347,7 @@ so the boxed fallback is never silent.
 ### Unqualified type resolution
 
 Inside `module Foo; class Bar`, an unqualified reference like
-`def record: () -> Base` is resolved to `obj_Foo_Base` (single-level
+`def record: () -> Base` is resolved to `obj_Foo::Base` (single-level
 parent fallback). A wrong guess is a no-op because the analyzer
 silently drops seeds for unknown types -- no symbol table is required.
 Covers the common sibling-in-module pattern; full lexical lookup is
@@ -479,7 +484,7 @@ the seed file and pins the named params / returns / ivars before the
 inference fixpoint):
 
 ```
-class <QualifiedName>           # enter class scope; nested names use `_`
+class <QualifiedName>           # enter class scope; nested names use `::`
 meth <name> <ret> <ptypes>      # `-` means "leave alone"; ptypes is
 cmeth <name> <ret> <ptypes>     # comma-separated, or `-` for nullary;
                                 # a keyword's field is `name:type`

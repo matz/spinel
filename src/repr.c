@@ -843,7 +843,7 @@ int repr_opt_producer(const Compiler *c, int node) {
   return (int)repr_of(c, node).opt_producer;
 }
 
-/* repr.h: the write's slot holds the rule's handle */
+/* See repr_write_share in repr.h. */
 int repr_write_share(const Compiler *c, int node) {
   if (node < 0) return 0;
   Compiler *mc = (Compiler *)c;
@@ -1996,8 +1996,6 @@ static int repr_may_hold_string(const Compiler *c, TyKind t) {
   }
 }
 
-/* Does local lv of scope s hold a String the rule shares (one whose type
-   can hold a String)? */
 int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv) {
   if (!s || !lv) return 0;
   return repr_may_hold_string(c, lv->type);

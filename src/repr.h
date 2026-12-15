@@ -350,20 +350,15 @@ int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int h
 int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how);
 const char *repr_coerce_form_name(int form);
 
-/* Does local lv of scope s hold a String the rule shares (a slot whose type
-   can hold one)? */
+/* Can this local hold a String, directly or through a container, box or
+   native binding? Check repr_of_slot(...).handle for the slot ABI. */
 int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv);
-/* repr_of(c, node).share alone, without the rest of repr_of: whether a
-   read or write node of a global, a constant or a class variable names a
-   slot that holds the handle the rule assigned. The analysis's loops and
-   an emitter that needs only this bit ask it. */
+/* Does this global, constant or class variable access use a String handle?
+   For a constant on a class value every possible holder must agree. */
 int repr_static_share(const Compiler *c, int node);
-/* Does write node `node` -- a local's, an ivar's, a global's or a class
-   variable's `=`, `||=` or `&&=`, or an attribute's through its field
-   (attr_assign_slot, attr_orw_slot) -- store into a slot that holds the
-   handle the rule assigned (that slot's Repr's `share`)? In value position
-   its value is then the handle, as the slot's read is (repr_of:
-   RS_HANDLE). */
+/* Does this assignment store into a String handle slot? This includes
+   attributes backed by fields. In value position the assignment then
+   supplies the handle just like a read of that slot (RS_HANDLE). */
 int repr_write_share(const Compiler *c, int node);
 /* a read such a slot can be: a global's, a constant's (bare or `A::B`), a
    class variable's */

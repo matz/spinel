@@ -98,6 +98,7 @@
   X(ENUMERATOR_CHAIN, "Enumerator::Chain", 0, BC_CLASS) \
   X(ENUMERATOR_LAZY, "Enumerator::Lazy", 0, BC_CLASS) \
   X(ENUMERATOR_PRODUCT, "Enumerator::Product", 0, BC_CLASS) \
+  X(FILE_STAT, "File::Stat", 0, BC_CLASS) \
   /* the json package's errors, which lib/sp_exc.c gives their parents (JSONError < StandardError): \
      a known name makes `rescue JSON::JSONError` climb that hierarchy, not compare a name (#7797) */ \
   X(JSON_JSONERROR, "JSON::JSONError", 0, BC_EXCEPTION) \

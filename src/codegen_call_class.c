@@ -6694,6 +6694,14 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       const char *bn2 = const_node_builtin_name(c, recv);
       if (bn2) rcn2 = bn2;
     }
+    /* a builtin named by a path, whose class value carries its name
+       (File::Stat), and Process::Status: no name to fold on, the runtime's
+       is_a? answers */
+    if (rcn2 && rci2 < 0 && rvt2_k == NK_ConstantPathNode) {
+      const char *qn2 = const_path_builtin_name(c, recv);
+      if (qn2 && !is_builtin_exception_name(qn2) && !is_file_constants_name(qn2) &&
+          (builtin_class_id(qn2) == 0 || sp_streq(qn2, "Process::Status"))) rcn2 = NULL;
+    }
     int eqmi = -1;
     if (rcn2 && sp_streq(name, "===") && argc == 1) {
       const CallPlan eqp = cplan_user(c, id);

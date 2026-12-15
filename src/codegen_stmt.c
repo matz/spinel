@@ -4505,8 +4505,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
        SystemCallError` and `when Errno::ENOENT` answer as CRuby does. The
        silent alternative was a constant false: the arm compiled, ran, and
        fell to else with no sound (#4558). */
-    /* (and File::Constants, the module an IO includes, which has no id) */
-    else if (is_builtin_exception_name(cn) || builtin_class_id(cn) != 0 || is_file_constants_name(cn))
+    else if (is_builtin_exception_name(cn) || builtin_class_known(cn))
       buf_printf(b, "sp_poly_kind_of_builtin(%s, \"%s\")", tmp, cn);
     else return 0;
   }
@@ -5130,7 +5129,9 @@ static int emit_io_kind_when(TyKind pt, const char *cn, int t, Buf *b) {
     buf_printf(b, "(_t%d != NULL)", t);
     return 1;
   }
-  if (pt != TY_IO || (!sp_streq(cn, "Enumerable") && !sp_streq(cn, "File::Constants") && !io_super_name(cn))) return 0;
+  /* (a stat's handle is a File::Stat, a Comparable) */
+  if (pt != TY_IO || (!sp_streq(cn, "Enumerable") && !sp_streq(cn, "File::Constants") && !sp_streq(cn, "File::Stat") && !sp_streq(cn, "Comparable") &&
+                      !io_super_name(cn))) return 0;
   buf_printf(b, "sp_io_is_a(_t%d, \"%s\")", t, cn);
   return 1;
 }

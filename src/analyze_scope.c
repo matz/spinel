@@ -6975,8 +6975,12 @@ void register_globals_consts(Compiler *c) {
     const char *old = old_id >= 0 ? nt_str(nt, old_id, "name") : NULL;
     if (nw && nw[0] == '$' && is_c_ident(nw + 1) &&
         old && old[0] == '$' && is_c_ident(old + 1)) {
-      comp_gvar_intern(c, old + 1);             /* intern the original */
-      comp_add_gvar_alias(c, nw + 1, old + 1); /* $new -> $old */
+      /* (an alias names the global its old name stands for where it is
+         made: `alias $c $a` after `alias $a $b` is $b too) */
+      const char *to = comp_resolve_gvar(c, old + 1);
+      if (sp_streq(to, nw + 1)) continue;
+      comp_gvar_intern(c, to);             /* intern the original */
+      comp_add_gvar_alias(c, nw + 1, to); /* $new -> $old */
     }
   }
   /* `$-v` and `$-w` are the interpreter's other names for `$VERBOSE`, and

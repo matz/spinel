@@ -39,6 +39,11 @@ p seen { (lo...4).bsearch { |x| $m << x; 1 <=> x } }
 p seen { (1..).bsearch { |x| $m << x; x >= 100 } }
 p seen { (..5).bsearch { |x| $m << x; -20 <=> x } }
 p seen { (...5).bsearch { |x| $m << x; x >= 5 } }
+begin
+  (nil..nil).bsearch { |x| true }
+rescue TypeError => e
+  p e.message
+end
 
 def fl(res_xs) = [res_xs[0], res_xs[1].size, bits(res_xs[1])]
 p fl(seen { (0.0..1.0).bsearch { |x| $m << x; x >= 0.5 } })

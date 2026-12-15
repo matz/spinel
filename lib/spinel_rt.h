@@ -4638,7 +4638,11 @@ static SP_UNUSED void sp_int_bsearch_bisect(sp_IntBsearch *s, sp_int lo, sp_int 
 static SP_UNUSED sp_IntBsearch sp_int_bsearch_new(sp_Range r) {
   sp_IntBsearch s;
   if (r.nobeg && r.noend) sp_raise_cls("TypeError", "can't do binary search for NilClass");
-  sp_int_bsearch_bisect(&s, r.first, r.noend || r.nobeg ? r.last : r.last - r.excl);
+  /* an excluded end below every sp_int leaves no member */
+  int none = !r.noend && !r.nobeg && r.excl && r.last == SP_RANGE_NO_BEGIN;
+  sp_int_bsearch_bisect(&s, none ? 1 : r.first, none ? 0 : r.noend || r.nobeg || !r.excl ? r.last : r.last - 1);
+  /* range.c picks the fixnum path by the ends as written: (x...2**62) is
+     not one */
   s.fix = sp_int_bsearch_fixnum(r.first) && sp_int_bsearch_fixnum(r.last);
   s.dir = r.noend ? 1 : r.nobeg ? -1 : 0;
   s.step = 1;

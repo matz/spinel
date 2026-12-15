@@ -623,6 +623,11 @@ typedef struct sp_mar_rd_s {
   sp_RbVal *objs; int nobj, cobj;     /* object-link table (`@`) */
   /* typed copies made of a loaded container (sp_mar_memo_get) */
   void **mk_src, **mk_dst; int *mk_kind, *mk_id, *mk_uses; int nmk, cmk;
+  sp_mar_boxfn *mk_bx;                /* each copy's boxer (sp_mar_memo_put) */
+  int fixing;                         /* sp_mar_memo_fix runs: the copies are made */
+  /* each user object the load set ivars of, with the name/value pairs it
+     set them from (sp_mar_memo_fix sets a pair of the container again) */
+  sp_RbVal *ob_v, *ob_iv; const char **ob_cn; int nob, cob;
   int *mk_tab; int mk_tabsz;          /* open-addressed index into mk_*, -1 empty */
   int *nlink;                         /* `@` links read to each object */
   struct sp_mar_rd_s *prev;           /* enclosing load, for a reentrant one */
@@ -653,6 +658,7 @@ void sp_marshal_mark_active(void) {
   for (sp_mar_rd *r = sp_mar_active; r; r = r->prev) {
     sp_mark_string(r->s);
     for (int i = 0; i < r->nobj; i++) sp_mark_rbval(r->objs[i]);
+    for (int i = 0; i < r->nob; i++) { sp_mark_rbval(r->ob_v[i]); sp_mark_rbval(r->ob_iv[i]); }
   }
 }
 static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
@@ -706,6 +712,23 @@ static int sp_mar_reg(sp_mar_rd *r) {
 }
 static sp_sym mar_intern(const char *name) { return sp_marshal_v.sym_intern ? sp_marshal_v.sym_intern(name) : 0; }
 static sp_RbVal sp_mar_r(sp_mar_rd *r);
+/* A user object whose ivars the load set from the pairs iv: kept while the
+   load runs, for sp_mar_memo_fix */
+static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn) {
+  if (v.tag != SP_TAG_OBJ || iv.tag != SP_TAG_OBJ) return;
+  if (r->nob == r->cob) {
+    int nc = r->cob ? r->cob * 2 : 8;
+    sp_RbVal *nv = (sp_RbVal *)realloc(r->ob_v, sizeof(sp_RbVal) * (size_t)nc);
+    if (nv) r->ob_v = nv;
+    sp_RbVal *ni = (sp_RbVal *)realloc(r->ob_iv, sizeof(sp_RbVal) * (size_t)nc);
+    if (ni) r->ob_iv = ni;
+    const char **nn = (const char **)realloc(r->ob_cn, sizeof(char *) * (size_t)nc);
+    if (nn) r->ob_cn = nn;
+    if (!nv || !ni || !nn) sp_oom_die();
+    r->cob = nc;
+  }
+  r->ob_v[r->nob] = v; r->ob_iv[r->nob] = iv; r->ob_cn[r->nob] = cn; r->nob++;
+}
 /* `C`: an instance of a user subclass of Array or Hash (#7449), its class,
    the builtin's record, and with `ivars` (an `I` around it) the ivars after
    it. The class's generated loader (sp_marshal_v.obj_load, as for an `o`
@@ -759,7 +782,7 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
     sp_marshal_v.arr_push(iv, k);     /* ivar symbol */
     sp_marshal_v.arr_push(iv, val);   /* ivar value  */
   }
-  if (n) sp_marshal_v.obj_load(cn, v, iv, &ok);
+  if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
   return v;
 }
 /* `o:Range`: the Range's ivars (excl, begin, end) read by name, then the Range
@@ -950,7 +973,7 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar symbol */
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
-      if (n) sp_marshal_v.obj_load(cn, v, iv, &ok);
+      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
          The value the loader made said the Range it had before them, so it
@@ -1052,24 +1075,106 @@ static void sp_mar_rd_done(sp_mar_rd *r) {
   for (sp_mar_rd **pp = &sp_mar_active; *pp; pp = &(*pp)->prev)
     if (*pp == r) { *pp = r->prev; break; }
   SP_MAR_UNLOCK();
-  free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink); free(r);
+  free(r->syms); free(r->objs); free(r->mk_src); free(r->mk_dst); free(r->mk_kind); free(r->mk_id); free(r->mk_uses); free(r->mk_tab); free(r->nlink);
+  free(r->mk_bx); free(r->ob_v); free(r->ob_iv); free(r->ob_cn); free(r);
 }
-/* A container an ivar took a typed copy of must reach the program through
-   such ivars alone: the load's other references to it (a link from an
-   untyped ivar or an element, or the loaded value itself) hold the
-   original, which is then another object than CRuby's one. That is
+/* A container an ivar took a typed copy of is one object in CRuby, which
+   every other reference the load made to it (a link from an untyped ivar or
+   an element, or the loaded value itself) holds too: each of those is set to
+   the copy, boxed, so all of them hold the one object. A reference the load
+   cannot set again (a Hash key or default, an element of a container that
+   is itself copied, a loader of the program's own, copies of two element
+   kinds of one container) leaves two objects where CRuby has one: that is
    refused as a TypeError rather than loaded with the two apart. */
-static void sp_mar_memo_check(sp_mar_rd *r) {
+static int sp_mar_is_src(const sp_mar_rd *r, sp_RbVal v, int *e) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return 0;
+  for (int k = 0; k < r->nmk; k++)
+    if (r->mk_src[k] == v.v.p && r->mk_bx[k]) { *e = k; return 1; }
+  return 0;
+}
+static sp_RbVal sp_mar_dst_box(const sp_mar_rd *r, int e) {
+  void *d = r->mk_dst[e];
+  return r->mk_bx[e](&d, NULL);
+}
+static int sp_mar_copied(const sp_mar_rd *r, const void *p) {
+  for (int k = 0; k < r->nmk; k++) if (r->mk_src[k] == p) return 1;
+  return 0;
+}
+static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
+  r->fixing = 1;
+  int e;
+  if (sp_mar_is_src(r, *top, &e)) { fixed[r->mk_id[e]]++; *top = sp_mar_dst_box(r, e); }
+  for (int i = 0; i < r->nobj; i++) {
+    sp_RbVal h = r->objs[i];
+    if (h.tag != SP_TAG_OBJ || !h.v.p) continue;
+    int held = sp_mar_copied(r, h.v.p);   /* (its copy keeps the old element) */
+    if (h.cls_id == SP_BUILTIN_POLY_ARRAY) {
+      sp_PolyArray *a = (sp_PolyArray *)h.v.p;
+      for (sp_int j = 0; j < a->len; j++)
+        if (sp_mar_is_src(r, a->data[j], &e) && !held) {
+          sp_RbVal bx = sp_mar_dst_box(r, e);
+          sp_gc_wb((void *)a);
+          a->data[j] = bx;
+          fixed[r->mk_id[e]]++;
+        }
+    }
+    else if (h.cls_id == SP_BUILTIN_POLY_POLY_HASH && sp_json_len_fn && sp_json_hpair_fn && !held) {
+      /* (the Hash and its keys are the load's: objs is marked) */
+      sp_int n = sp_json_len_fn(h);
+      for (sp_int j = 0; j < n; j++) {
+        sp_RbVal k = mk_nil(), v = mk_nil();
+        sp_json_hpair_fn(h, j, &k, &v);
+        if (!sp_mar_is_src(r, v, &e)) continue;
+        sp_marshal_v.hash_set(h, k, sp_mar_dst_box(r, e));
+        fixed[r->mk_id[e]]++;
+      }
+    }
+  }
+  /* an object's ivar: the pairs that named the container, set again with
+     the copy (a typed ivar's own pair finds its copy: sp_mar_memo_get).
+     Every reference is then one of these pairs or a slot set above: the
+     typed ivars' uses are pairs too, so the count leaves none out */
+  sp_RbVal again = mk_nil();
+  SP_GC_ROOT_RBVAL(again);
+  for (int i = 0; i < r->nob; i++) {
+    sp_RbVal iv = r->ob_iv[i];
+    sp_int n = sp_json_len_fn ? sp_json_len_fn(iv) : 0;
+    again = mk_nil();
+    for (sp_int j = 0; j + 1 < n; j += 2) {
+      sp_RbVal v = sp_json_aref_fn(iv, j + 1);
+      if (!sp_mar_is_src(r, v, &e)) continue;
+      fixed[r->mk_id[e]]++;
+      if (again.tag == SP_TAG_NIL) again = sp_marshal_v.arr_new();
+      sp_marshal_v.arr_push(again, sp_json_aref_fn(iv, j));
+      sp_marshal_v.arr_push(again, sp_mar_dst_box(r, e));
+    }
+    if (again.tag == SP_TAG_NIL) continue;
+    int ok = 0;
+    sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
+  }
+  r->fixing = 0;
+}
+static void sp_mar_memo_check(sp_mar_rd *r, sp_RbVal *top) {
   if (!r->nmk) return;
   int *uses = (int *)calloc((size_t)r->nobj + 1, sizeof(int)), *kinds = (int *)calloc((size_t)r->nobj + 1, sizeof(int));
-  if (!uses || !kinds) sp_oom_die();
+  int *fixed = (int *)calloc((size_t)r->nobj + 1, sizeof(int));
+  if (!uses || !kinds || !fixed) sp_oom_die();
   for (int e = 0; e < r->nmk; e++) if (r->mk_id[e] >= 0) { uses[r->mk_id[e]] += r->mk_uses[e]; kinds[r->mk_id[e]]++; }
-  int bad = 0;
+  int bad = 0, extra = 0;
   for (int e = 0; e < r->nmk && !bad; e++) {
     int id = r->mk_id[e];
-    if (id >= 0 && (1 + r->nlink[id] > uses[id] || kinds[id] > 1)) bad = 1;
+    if (id < 0) continue;
+    if (kinds[id] > 1 || !r->mk_bx[e]) bad = 1;
+    else if (1 + r->nlink[id] > uses[id]) extra = 1;
   }
-  free(uses); free(kinds);
+  if (!bad && extra) {
+    sp_mar_memo_fix(r, top, fixed);
+    for (int e = 0; e < r->nmk && !bad; e++) {
+      int id = r->mk_id[e];
+      if (id >= 0 && 1 + r->nlink[id] != fixed[id]) bad = 1;
+    }
+  }
+  free(uses); free(kinds); free(fixed);
   if (bad) mar_raise("TypeError", "Marshal.load: a container held by an ivar of one element type is also held elsewhere");
 }
 /* An ivar typed as an Array or a Hash of one element kind takes a typed
@@ -1100,16 +1205,21 @@ void *sp_mar_memo_get(sp_RbVal v, int kind) {
   void *dst = NULL;
   SP_MAR_LOCK();
   sp_mar_rd *r = sp_mar_active;
+  if (r && r->fixing) {   /* (the copy, boxed, given back to its own ivar) */
+    for (int k = 0; k < r->nmk && !dst; k++) if (r->mk_dst[k] == v.v.p && r->mk_kind[k] == kind) dst = r->mk_dst[k];
+    SP_MAR_UNLOCK();
+    return dst;
+  }
   int e = r ? sp_mar_memo_find(r, v.v.p, kind) : -1;
   if (e >= 0) { dst = r->mk_dst[e]; r->mk_uses[e]++; }
   SP_MAR_UNLOCK();
   return dst;
 }
-void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst) {
+void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst) {
   if (v.tag != SP_TAG_OBJ || !v.v.p || !dst) return dst;
   SP_MAR_LOCK();
   sp_mar_rd *r = sp_mar_active;
-  if (r) {
+  if (r && !r->fixing) {
     if (r->nmk == r->cmk) {
       int nc = r->cmk ? r->cmk * 2 : 8;
       void **ns = (void **)realloc(r->mk_src, sizeof(void *) * (size_t)nc);
@@ -1122,6 +1232,9 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst) {
       if (ni) r->mk_id = ni;
       int *nu = (int *)realloc(r->mk_uses, sizeof(int) * (size_t)nc);
       if (nu) r->mk_uses = nu;
+      sp_mar_boxfn *nb = (sp_mar_boxfn *)realloc(r->mk_bx, sizeof(sp_mar_boxfn) * (size_t)nc);
+      if (nb) r->mk_bx = nb;
+      if (!nb) { SP_MAR_UNLOCK(); sp_oom_die(); }
       int *nt = (int *)malloc(sizeof(int) * (size_t)nc * 2);
       if (!ns || !nd || !nk || !ni || !nu || !nt) { SP_MAR_UNLOCK(); sp_oom_die(); }
       free(r->mk_tab); r->mk_tab = nt; r->mk_tabsz = nc * 2;
@@ -1135,7 +1248,7 @@ void *sp_mar_memo_put(sp_RbVal v, int kind, void *dst) {
     while (id >= 0 && !(r->objs[id].tag == SP_TAG_OBJ && r->objs[id].v.p == v.v.p)) id--;
     int e = r->nmk++;
     r->mk_src[e] = v.v.p; r->mk_dst[e] = dst; r->mk_kind[e] = kind;
-    r->mk_id[e] = id; r->mk_uses[e] = 1;
+    r->mk_id[e] = id; r->mk_uses[e] = 1; r->mk_bx[e] = bx;
     sp_mar_memo_index(r, e);
   }
   SP_MAR_UNLOCK();
@@ -1168,7 +1281,8 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len) {
     rd = r;
     if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
     sp_RbVal v = sp_mar_r(r);
-    sp_mar_memo_check(r);
+    SP_GC_ROOT_RBVAL(v);
+    sp_mar_memo_check(r, &v);
     sp_exc_disarm();
     sp_mar_rd_done(r);
     return v;

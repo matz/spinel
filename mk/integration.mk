@@ -157,11 +157,14 @@ rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	fi
 
 # ---- Compile time of an application ----
-# CyberTrain's blog generator (about 950 methods, with attr_reader and alias
-# names its blocks call) and the synthetic program of
+# CyberTrain's blog generator and the synthetic program of
 # test/scale/held_code_asks.sh, compiled to C. 1c6580ec0 took the generator
-# from seconds to minutes with every leg of the gate green: optcarrot and
-# rubyboy hold no code of that shape, and their work did not move.
+# from seconds to minutes with every leg of the gate green, and the work of
+# optcarrot and rubyboy did not move. The synthetic program holds that one
+# shape; the generator is here for the next one, as ordinary application
+# code (a web framework's code generator): 17300 lines in 52 files, 815
+# defs, 926 blocks and 273 attr names, which its blocks call 622 times.
+# Optcarrot and rubyboy, two emulators, call none of theirs in a block.
 #
 # compile-time-test, in every gate, runs the compiler the gate has built
 # already, each compile under a limit of CPU seconds, which a busy machine

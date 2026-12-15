@@ -28316,6 +28316,28 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
    f ? lambda { } : nil`): a proc literal there is typed from the call, and a
    name there is followed. */
 typedef struct { Compiler *c; int recv; const int *argv; int argc, depth, changed; } CsProcArms;
+/* Can cs_type_proc_name follow `node`, which is no proc literal: a name, a
+   parenthesized value, or a call with no argument (an attribute, a def's
+   value)? For any other it answers 0 whatever the type, so cs_proc_arm does not
+   infer that type: each `x[i]` on a boxed local asks about every write of x,
+   and most of those write a value such as `y[0]`. */
+static int cs_proc_followed(const NodeTable *nt, int node) {
+  int argc = 0;
+  switch (nt_kind(nt, node)) {
+  case NK_LocalVariableReadNode:
+  case NK_InstanceVariableReadNode:
+  case NK_GlobalVariableReadNode:
+  case NK_ConstantReadNode:
+  case NK_ConstantPathNode:
+  case NK_ParenthesesNode:
+    return 1;
+  case NK_CallNode:
+    nt_call_args(nt, node, &argc);
+    return argc == 0;
+  default:
+    return 0;
+  }
+}
 static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
   CsProcArms *a = ud;
   if (leaf->kind != VPK_EXPR) return 0;
@@ -28323,7 +28345,8 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
     if (cs_type_params_site(a->c, leaf->node, a->argv, a->argc)) a->changed = 1;
   }
   /* a write that copies another name's proc: the literal is that name's */
-  else if (leaf->node != a->recv && (infer_type(a->c, leaf->node) == TY_PROC || infer_type(a->c, leaf->node) == TY_POLY) &&
+  else if (leaf->node != a->recv && cs_proc_followed(a->c->nt, leaf->node) &&
+           (infer_type(a->c, leaf->node) == TY_PROC || infer_type(a->c, leaf->node) == TY_POLY) &&
            cs_type_proc_name(a->c, leaf->node, a->argv, a->argc, a->depth + 1))
     a->changed = 1;
   return 0;

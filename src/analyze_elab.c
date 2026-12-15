@@ -266,9 +266,10 @@ struct LoadRecord {
      and its guess, as sc_at, sc_busy and sc_guess are
      lr_stored_code_defines' */
   unsigned char hc_at[3], hc_busy, hc_guess;
-  /* ...which of sc_at and hc_at were stored while a def was asked (bit d
-     of sc_at's, 3 + d of hc_at's): kept until no def is (lr_asked_drop) */
-  unsigned char at_asked;
+  /* ...which of sc_at, hc_at and anon_at were stored while a def was
+     asked (bit d of sc_at's, 3 + d of hc_at's, 6 + d of anon_at's): kept
+     until no def is (lr_asked_drop) */
+  unsigned short at_asked;
   /* ...the lowest place on dask an answer read since lr_dask_read_begin
      (a yield's or a block argument's def, lr_block_def; a cycle's guess,
      lr_body_defines_as), + 1: 0 for none */
@@ -6667,6 +6668,7 @@ static void lr_asked_drop(LoadRecord *r) {
   for (int d = 0; d < 3; d++) {
     if (r->at_asked >> d & 1) r->sc_at[d] = 0;
     if (r->at_asked >> (3 + d) & 1) r->hc_at[d] = 0;
+    if (r->at_asked >> (6 + d) & 1) r->anon_at[d] = 0;
   }
   r->at_asked = 0;
   r->callbacks_asked = 0;
@@ -6695,7 +6697,7 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
   if (r->anon_busy) return r->anon_guess;   /* (the cycle: see above) */
   if (r->anon_at[d] && !r->watch) return r->anon_at[d] - 1;
   if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
-  int jr0 = r->nanon_jr, o = 0;
+  int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->anon_busy = 1;
     r->anon_guess = (unsigned char)guess;
@@ -6710,7 +6712,14 @@ static int lr_anon_defines(Compiler *c, int direct, int depth) {
   /* (an answer a def's guess, or stored code's, may hold up stays
      journaled for it) */
   if (!r->ndask && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask && !r->sc_busy && !r->hc_busy) r->anon_at[d] = (unsigned char)(o + 1);
+  /* (kept while a def is asked too, until none is, as sc_at: lr_asked_drop.
+     Each call of each body asked meanwhile would walk the blocks again. Not
+     where the walk read a def asked at its start: see there) */
+  int read = lr_dask_read_end(r, rd0, nd0);
+  if (!r->watch && !r->sc_busy && !r->hc_busy && (!r->ndask || !read)) {
+    r->anon_at[d] = (unsigned char)(o + 1);
+    if (r->ndask) r->at_asked |= (unsigned short)(1 << (6 + d));
+  }
   return o;
 }
 
@@ -6854,7 +6863,7 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
   int read = lr_dask_read_end(r, rd0, nd0);
   if (!r->watch && !r->anon_busy && (!r->ndask || !read)) {
     r->sc_at[d] = (unsigned char)(o + 1);
-    if (r->ndask) r->at_asked |= (unsigned char)(1 << d);
+    if (r->ndask) r->at_asked |= (unsigned short)(1 << d);
   }
   return o;
 }
@@ -6967,7 +6976,7 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
   int read = lr_dask_read_end(r, rd0, nd0);
   if (!r->watch && !r->anon_busy && !r->sc_busy && (!r->ndask || !read)) {   /* (as sc_at) */
     r->hc_at[d] = (unsigned char)(o + 1);
-    if (r->ndask) r->at_asked |= (unsigned char)(1 << (3 + d));
+    if (r->ndask) r->at_asked |= (unsigned short)(1 << (3 + d));
   }
   return o;
 }

@@ -1,0 +1,21 @@
+:pub
+"method 'hid' for class '#<Class:BcpKid>' is private"
+:hid
+"method 'puts' for class '#<Class:BcpKid>' is private"
+:puts
+:pub
+"method 'hid' for class '#<Class:BcpBase>' is private"
+:hid
+"method 'puts' for class '#<Class:BcpBase>' is private"
+:puts
+"undefined method 'pub' for class 'Module'"
+"undefined method 'hid' for class 'Module'"
+"undefined method 'hid' for class 'Module'"
+"method 'puts' for class 'Module' is private"
+:puts
+"undefined method 'pub' for class 'BcpBase'"
+"undefined method 'hid' for class 'BcpBase'"
+"undefined method 'hid' for class 'BcpBase'"
+"method 'puts' for class 'BcpBase' is private"
+:puts
+2

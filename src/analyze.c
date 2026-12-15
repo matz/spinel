@@ -8861,9 +8861,20 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
       mn = nt_new_frozen_str_like(nt, id, msg);
     }
     else {
-      /* "method 'format' for class '" + recv.class.to_s + "' is private" */
+      /* "method 'format' for class '" + recv.class.to_s + "' is private", where a class value's class is its
+         singleton class: (recv.is_a?(Class) ? "#<Class:" + recv.to_s + ">" : recv.class.to_s) */
       snprintf(msg, sizeof msg, "method '%s' for class '", sym);
-      int cn = te_call(nt, te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1), "to_s", -1, -1);
+      int sg = te_call(nt, nt_new_frozen_str_like(nt, id, "#<Class:"), "+",
+                       te_args1(nt, te_call(nt, nt_clone_subtree(nt, recv), "to_s", -1, -1)), -1);
+      sg = te_call(nt, sg, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, ">")), -1);
+      int el = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, el, "statements",
+                      te_stmts1(nt, te_call(nt, te_call(nt, nt_clone_subtree(nt, recv), "class", -1, -1), "to_s", -1, -1)));
+      int cn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, cn, "predicate", te_call(nt, nt_clone_subtree(nt, recv), "is_a?", te_args1(nt, te_const(nt, "Class")), -1));
+      nt_node_set_ref(nt, cn, "statements", te_stmts1(nt, sg));
+      nt_node_set_ref(nt, cn, "subsequent", el);
+      { int pn = nt_new_node(nt, "ParenthesesNode"); nt_node_set_ref(nt, pn, "body", te_stmts1(nt, cn)); cn = pn; }
       int head = te_call(nt, nt_new_frozen_str_like(nt, id, msg), "+", te_args1(nt, cn), -1);
       mn = te_call(nt, head, "+", te_args1(nt, nt_new_frozen_str_like(nt, id, "' is private")), -1);
     }

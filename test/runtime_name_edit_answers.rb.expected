@@ -1,0 +1,17 @@
+C
+R
+[R, true]
+:c
+:c
+"d"
+true
+:c
+D
+:c
+C
+:done
+true
+"D"
+[:b, :d]
+[:c]
+undefined method 'a' for class 'C'

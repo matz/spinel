@@ -1,0 +1,9 @@
+p (1..).each_cons(2).size
+p (1..).each_slice(2).size
+p (1..).each_cons(3).first(2)
+p (1..).each_slice(3).first(2)
+p (5..).each_slice(4).size
+p (1..5).each_cons(2).size
+p (1..5).each_slice(2).size
+p ("a"..).each_cons(2).size
+p ("a"..).each_slice(2).size

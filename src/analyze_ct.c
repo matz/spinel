@@ -1911,6 +1911,12 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   }
   /* `defined?(x)` asks what x is; `&x` of a Symbol is a block the parse
      spells for a written `&:name`, which a node written here is not */
+  /* (`&block` of the macro's block parameter, nil where the call passes no block: no block, as `&nil` passes) */
+  if (v && v->v.k == CT_VALUE && v->v.mv.k == MV_NIL && nt_kind(nt, par) == NK_BlockArgumentNode &&
+      nt_kind(nt, gpar) == NK_CallNode && nt_ref(nt, gpar, "block") == par) {
+    if (b->apply) nt_node_set_ref(nt, gpar, "block", -1);
+    return 1;
+  }
   if (!v || v->v.k != CT_VALUE || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode)
     return 0;
   Mv mv = v->v.mv;

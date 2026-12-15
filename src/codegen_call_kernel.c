@@ -1301,9 +1301,11 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       }
       /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
          once the messages have run */
-      LocalVar *verb = nt_int(nt, id, "warn_text", 0) == 2 ? comp_gvar(c, "VERBOSE") : NULL;
-      if (verb && verb->type == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-      else if (verb && verb->type == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+      HolderRef vh;
+      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+        if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
+        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+      }
       buf_printf(b, "_t%d; })", ta);
       return 1;
     }

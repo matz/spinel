@@ -1,0 +1,11 @@
+evaluated read-only
+{error: "read-only"}
+evaluated on Time
+undefined method '[]=' for an instance of Time
+evaluated first
+evaluated second
+undefined method '[]=' for an instance of Time
+evaluated key
+evaluated collected
+evaluated block
+undefined method 'put' for an instance of Time

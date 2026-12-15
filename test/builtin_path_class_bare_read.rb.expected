@@ -1,0 +1,15 @@
+nil
+nil
+"constant"
+"constant"
+"uninitialized constant Unit"
+"uninitialized constant Helper"
+:unit
+:string_helper
+:m_helper
+true
+false
+"Integer::Unit"
+"String::Helper"
+:unit
+:none

@@ -21017,6 +21017,12 @@ static void emit_obj_cmp_dispatch(Compiler *c, Buf *b) {
     else if (pt == TY_POLY) {
       snprintf(argbuf, sizeof argbuf, "b");
     }
+    else if ((pt == TY_INT || pt == TY_FLOAT) && api >= 0 && m->pnames && m->pnames[api] &&
+             slot_is_oint(scope_local(m, m->pnames[api]))) {
+      /* a parameter slot that holds its nil (some call hands it nil): nil
+         or the scalar, as its oint (user_dispatch_arg) */
+      if (!user_dispatch_arg(c, m, api, "b", str_guard, sizeof str_guard, argbuf, sizeof argbuf)) continue;
+    }
     else if (pt == TY_INT) {
       /* a scalar-typed `<=>` param (bound from scalar call sites) still gets
          an arm: guard the operand's tag, unbox, and let the body's own nil

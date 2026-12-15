@@ -14,3 +14,8 @@ NoMatchingPatternError
 :m
 :m
 :-
+loud 2
+NoMatchingPatternError
+loud 2
+NoMatchingPatternError
+"2: 3 === 2 does not return true"

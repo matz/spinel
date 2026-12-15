@@ -30,3 +30,28 @@ p f(nil, m, k), f(1, m, k), f(2, m, k)
 #: (Float?, M) -> Symbol
 def g(v, m) = case v; in ^m then :m; else :-; end
 p g(nil, m), g(1.0, m), g(2.5, m)
+
+# a pin whose === is the program's runs once: the failed match's message
+# does not run it again, and a pin of a builtin value keeps its message
+class Loud
+  def ===(x) = (puts "loud #{x}"; false)
+end
+ld = Loud.new
+begin
+  case [2, 0][0]
+  in ^ld then p :x
+  end
+rescue NoMatchingPatternError => e
+  p e.class
+end
+begin
+  2 => ^ld
+rescue NoMatchingPatternError => e
+  p e.class
+end
+three = 3
+begin
+  2 => ^three
+rescue NoMatchingPatternError => e
+  p e.message
+end

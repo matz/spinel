@@ -6384,6 +6384,21 @@ static int pm_diag_lit_bound(const NodeTable *nt, int n) {
 static int pm_own_cmethod_eqq(Compiler *c, int cnode, int ci) {
   return class_own_cmethod_eqq(c, cnode >= 0 ? ic_operand_host(c, cnode) : -1, cnode, ci);
 }
+/* May pin pat's === run the program's code: the plan's answer at the pin (cplan_case_eqq_target) for its value's
+   class or one below it, any class where the value is boxed or of no known type, is a method of the program. The
+   diagnostic walk then tests the value it holds (emit_pm_diag) */
+static int pm_pin_runs_code(Compiler *c, int pat) {
+  int v = nt_ref(c->nt, pat, "expression");
+  TyKind t = v >= 0 ? repr_of(c, v).ty : TY_UNKNOWN;   /* (the classes it may hold: its type as inferred) */
+  int any = t == TY_POLY || t == TY_UNKNOWN;
+  if (!any && !ty_is_object(t)) return 0;
+  int host = ic_operand_host(c, pat);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!any && k != ty_object_class(t) && !is_descendant(c, k, ty_object_class(t))) continue;
+    if (cplan_case_eqq_target(c, host, pat, k, NULL, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 static int pm_diag_ok(Compiler *c, int pat) {
   const NodeTable *nt = c->nt;
   if (pat < 0) return 1;
@@ -6523,6 +6538,13 @@ static void emit_pm_diag(Compiler *c, int pat, const char *v, PmDiag *d, int ind
     Buf cb; memset(&cb, 0, sizeof cb);
     if (emit_pm_subcond_expr(c, pat, v, &cb) && cb.p) {
       if (!nt_kind_is_constant(ty_k)) emit_pm_diag_bail_obj(d, v, ind, b);
+      /* (a pin whose value may be a program object runs its === or == again: the walk ends where it is one) */
+      if ((ty_k == NK_PinnedVariableNode || ty_k == NK_PinnedExpressionNode) && pm_pin_runs_code(c, pat)) {
+        Buf pv; memset(&pv, 0, sizeof pv);
+        emit_boxed(c, nt_ref(nt, pat, "expression"), &pv);
+        emit_pm_diag_bail_obj(d, pv.p ? pv.p : "sp_box_nil()", ind, b);
+        free(pv.p);
+      }
       Buf mb; memset(&mb, 0, sizeof mb);
       buf_puts(&mb, "sp_pm_eqq_msg(");
       emit_pm_diag_pat_s(c, pat, &mb);

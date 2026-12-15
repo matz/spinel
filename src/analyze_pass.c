@@ -10562,9 +10562,11 @@ static int cla_layout_arg(Compiler *c, int call, int si, Scope *sc, const int *a
    cplan_targets_drop, and its layout holds while the node table and the scopes
    do, so the list a walk met holds as long. It is extended only as far as a
    walk reaches (`next`, the call to read next, or -1 at the end), so each call
-   is first asked when it was before. An inference that records what it reads
-   walks the calls itself. */
-typedef struct { int si, next, n, cap; int *call; } ClpEntry;
+   is first asked when it was before. A call whose targets are unsettled is held
+   as one to ask again at each walk (ask), and past it each typed call too, which
+   the walk from it read: a walk scanned every call of the name after it, at each
+   ask. An inference that records what it reads walks the calls itself. */
+typedef struct { int si, next, n, cap, reask; int *call; unsigned char *ask; } ClpEntry;
 static ClpEntry *clp_tab; static int clp_cap, clp_n;
 static const NodeTable *clp_nt; static unsigned clp_ver, clp_gen, clp_drops; static int clp_count, clp_nscopes;
 static unsigned clp_epoch;   /* bumped by each reset: a walk's entry is gone past one */
@@ -10586,7 +10588,7 @@ static const char *clp_call_name(const Scope *sc) { return sp_streq(sc->name, "i
 static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
   const NodeTable *nt = c->nt;
   if (!clp_holds(c)) {
-    for (int i = 0; i < clp_cap; i++) free(clp_tab[i].call);
+    for (int i = 0; i < clp_cap; i++) { free(clp_tab[i].call); free(clp_tab[i].ask); }
     if (clp_tab) memset(clp_tab, 0, sizeof *clp_tab * (size_t)clp_cap);
     clp_n = 0; clp_epoch++;
     clp_nt = nt; clp_ver = nt->version; clp_count = nt->count; clp_gen = comp_scope_index_gen();
@@ -10609,8 +10611,9 @@ static ClpEntry *clp_entry(Compiler *c, int si, Scope *sc) {
     h = (h + 1) & (unsigned)(clp_cap - 1);
   }
   ClpEntry *e = &clp_tab[h];
-  e->si = si; e->n = 0; e->cap = 4;
+  e->si = si; e->n = 0; e->cap = 4; e->reask = 0;
   e->call = sp_xmalloc(sizeof(int) * (size_t)e->cap);
+  e->ask = sp_xmalloc((size_t)e->cap);
   e->next = an_calls_named_first(c, clp_call_name(sc));
   clp_n++;
   return e;
@@ -10622,21 +10625,45 @@ static int clp_extend(Compiler *c, int si, unsigned ep) {
   ClpEntry *e = clp_find(si);
   int call = e->next;
   int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-  if (nt_ < 0 && cplan_targets_unsettled()) return 0;
+  int ask = nt_ < 0 && cplan_targets_unsettled();
   for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
   if (clp_epoch != ep || !clp_holds(c)) return 0;
   e = clp_find(si);   /* (an ask may have grown the table) */
+  /* (past an unsettled call, a typed call is asked again too: a walk from the unsettled one read its types) */
+  if (!ask && !hit && e->reask && cplan_entries_typed(c, call)) {
+    ask = 1;
+    if (clp_epoch != ep || !clp_holds(c)) return 0;
+    e = clp_find(si);
+  }
   if (e->next != call) return 1;   /* (a walk the asks made read it) */
   e->next = an_calls_named_next(call);
-  if (!hit) return 1;
+  if (!hit && !ask) return 1;
+  if (ask) e->reask = 1;
   if (e->n == e->cap) {
     e->cap *= 2;
     e->call = sp_xrealloc(e->call, sizeof(int) * (size_t)e->cap);
+    e->ask = sp_xrealloc(e->ask, (size_t)e->cap);
   }
+  e->ask[e->n] = (unsigned char)ask;
   e->call[e->n++] = call;
   return 1;
 }
 
+/* Does call `call` reach method si, asked at the walk (an entry clp_extend held unsettled, or a typed one past it)?
+   out->typed is set where the answer rests on types. */
+static int clp_ask(Compiler *c, int call, int si, ContainerLiterals *out) {
+  int hit = 0;
+  if (cplan_entries_typed(c, call)) {
+    int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
+    out->typed = 1;
+    for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
+  }
+  else {
+    hit = cplan_targets_has(c, call, si);
+    if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
+  }
+  return hit > 0;
+}
 static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
   for (int q = 0; q < out->count; q++) if (out->items[q] == n) return;
   if (!out->items) {
@@ -10816,7 +10843,14 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
         }
         if (resume != -2 || q == e->n) break;
         int call = e->call[q];
-        if (cplan_entries_typed(c, call)) out->typed = 1;
+        if (e->ask[q]) {
+          if (!clp_ask(c, call, si, out)) {
+            if (clp_epoch != ep || !clp_holds(c)) resume = an_calls_named_next(call);
+            else e = clp_find(si);
+            continue;
+          }
+        }
+        else if (cplan_entries_typed(c, call)) out->typed = 1;
         int an = 0;
         const int *av = nt_call_args(nt, call, &an);
         int from = cla_layout_arg(c, call, si, sc, av, an, pi);
@@ -10829,17 +10863,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, clp_call_name(sc));
          call >= 0;
          call = an_calls_named_next(call)) {
-      int hit = 0;
-      if (cplan_entries_typed(c, call)) {
-        int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
-        out->typed = 1;
-        for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
-      }
-      else {
-        hit = cplan_targets_has(c, call, si);
-        if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
-      }
-      if (hit <= 0) continue;
+      if (!clp_ask(c, call, si, out)) continue;
       int an; const int *av = nt_call_args(nt, call, &an);
       int from = cla_layout_arg(c, call, si, sc, av, an, pi);
       if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);

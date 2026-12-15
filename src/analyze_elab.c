@@ -269,6 +269,10 @@ struct LoadRecord {
   /* ...which of sc_at and hc_at were stored while a def was asked (bit d
      of sc_at's, 3 + d of hc_at's): kept until no def is (lr_asked_drop) */
   unsigned char at_asked;
+  /* ...the lowest place on dask an answer read since lr_dask_read_begin
+     (a yield's or a block argument's def, lr_block_def; a cycle's guess,
+     lr_body_defines_as), + 1: 0 for none */
+  int dask_read;
   /* the names the program's to_enum and enum_for calls give, read once
      (hc_targets: 0 not yet, 1 read, 2 one may name anything, as
      lr_held_targets reads it) */
@@ -6573,7 +6577,10 @@ static void lr_journal_drop(LoadRecord *r, int jr0) {
    rests on guesses that held, as those do; the names and the frontier
    stand while a def is asked, so until then it is what asking again would
    answer, but where an ask LR_DEFINES_DEPTH cut answered anything. Past
-   it, each memo's own rule holds again */
+   it, each memo's own rule holds again. Not one that read a def that was
+   asked when its walk began (lr_dask_read_end): a yield in that def's
+   body is skipped only while it is asked (lr_block_def), and a call of it
+   answers its guess, so asked again under other defs it may answer more */
 static void lr_asked_drop(LoadRecord *r) {
   for (int d = 0; d < 3; d++) {
     if (r->at_asked >> d & 1) r->sc_at[d] = 0;
@@ -6581,6 +6588,23 @@ static void lr_asked_drop(LoadRecord *r) {
   }
   r->at_asked = 0;
   r->callbacks_asked = 0;
+}
+/* A place k on dask an answer reads (LoadRecord.dask_read) */
+static void lr_dask_read(LoadRecord *r, int k) {
+  if (!r->dask_read || k + 1 < r->dask_read) r->dask_read = k + 1;
+}
+/* A walk's reads of dask: its start, whose value goes to its end; and its
+   end, whether the walk read a def asked when it began (one under nd0, the
+   ndask at its start), the outer walk's reads put back */
+static int lr_dask_read_begin(LoadRecord *r) {
+  int s = r->dask_read;
+  r->dask_read = 0;
+  return s;
+}
+static int lr_dask_read_end(LoadRecord *r, int s, int nd0) {
+  int l = r->dask_read, read = l && l - 1 < nd0;
+  if (s && (!l || s < l)) r->dask_read = s;
+  return read;
 }
 static int lr_anon_defines(Compiler *c, int direct, int depth) {
   LoadRecord *r = c->lrec;
@@ -6726,7 +6750,7 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   static const NodeKind kinds[] = { NK_BlockNode, NK_LambdaNode, NK_BlockArgumentNode, NK_CallNode };
-  int jr0 = r->nanon_jr, o = 0;
+  int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->sc_busy = 1;
     r->sc_guess = (unsigned char)guess;
@@ -6743,8 +6767,10 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
   }
   if (!r->ndask && !r->anon_busy && !r->hc_busy) r->nanon_jr = jr0;
   /* (kept while a def is asked too, until none is: lr_asked_drop. Each
-     def asked meanwhile would walk the program again) */
-  if (!r->watch && !r->anon_busy) {
+     def asked meanwhile would walk the program again. Not where the walk
+     read a def asked at its start: see there) */
+  int read = lr_dask_read_end(r, rd0, nd0);
+  if (!r->watch && !r->anon_busy && (!r->ndask || !read)) {
     r->sc_at[d] = (unsigned char)(o + 1);
     if (r->ndask) r->at_asked |= (unsigned char)(1 << d);
   }
@@ -6837,7 +6863,7 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
   if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
   if (!r->hc_targets) lr_held_targets(c);
   if (r->hc_targets == 2) return LR_OPAQUE_DEFINES;
-  int jr0 = r->nanon_jr, o = 0;
+  int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->hc_busy = 1;
     r->hc_guess = (unsigned char)guess;
@@ -6856,7 +6882,8 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
   if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->anon_busy && !r->sc_busy) {   /* (as sc_at) */
+  int read = lr_dask_read_end(r, rd0, nd0);
+  if (!r->watch && !r->anon_busy && !r->sc_busy && (!r->ndask || !read)) {   /* (as sc_at) */
     r->hc_at[d] = (unsigned char)(o + 1);
     if (r->ndask) r->at_asked |= (unsigned char)(1 << (3 + d));
   }
@@ -7683,7 +7710,7 @@ static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
       if (any) return p;
-      for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) return p;
+      for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) { lr_dask_read(c->lrec, i); return p; }
       return -1;
     }
     if (k == NK_BlockNode) ++*blocks;
@@ -7870,6 +7897,7 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
     for (int k = 0; k < r->ndask; k++)
       if (r->dask[k].def == def && r->dask[k].key == key) {
         if (k < r->dask[r->ndask - 1].low) r->dask[r->ndask - 1].low = k;
+        lr_dask_read(r, k);
         return r->dask[k].g;
       }
     return h->v[h->n - 1].vis;
@@ -7956,17 +7984,19 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   if (r->callbacks && !r->watch) return r->callbacks - 1;
   if (r->callbacks_asked && r->ndask && !r->watch && r->callbacks_busy == lr_busy_state(r)) return r->callbacks_asked - 1;
   if (!r->cb_made) lr_callback_names(r);
-  int o = 0;
+  int o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int i = 0; i < r->ncb_names && o != LR_OPAQUE_DEFINES; i++)
     o = lr_most(o, lr_callee_defines(c, r->cb_names[i], 1, depth));
+  int read = lr_dask_read_end(r, rd0, nd0);
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
      lr_journal_drop. Not while lr_anon_defines', lr_stored_code_defines'
      or lr_held_code_defines' cycle is asked, which answers an ask of it,
      a direct one too, by the cycle's guess: a yes asked then is read
-     while the same cycles are, with the same guesses) */
+     while the same cycles are, with the same guesses; nor one that read a
+     def asked when it began, lr_asked_drop) */
   if (!r->watch && !r->anon_busy && !r->sc_busy && !r->hc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
-  else if (!r->watch && o && r->ndask) {
+  else if (!r->watch && o && r->ndask && !read) {
     r->callbacks_asked = (unsigned char)(o + 1);
     r->callbacks_busy = lr_busy_state(r);
   }

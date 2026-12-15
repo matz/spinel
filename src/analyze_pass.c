@@ -759,24 +759,22 @@ static int ivw_index_first(const IvarWriteIndex *ix, const char *name) {
   return ix->head[ivw_hash(name) & (unsigned)(ix->cap - 1)];
 }
 
-/* Long-lived ivar-write index behind mark_empty_hash_key_ctx's write-site
-   lookups -- the ivar analogue of the compiler's local-write index
-   (comp_lvw_first_sc). The bucket key is the ivar
-   name, a syntactic property of the write node that is stable across the
-   frozen fixpoint (the defining class is confirmed by the caller per hit, so
-   scope re-homing needs no re-key). Rebuilt on node-table identity/growth, or a
-   scope-index epoch tick. */
+/* Long-lived ivar-write index behind mark_empty_hash_key_ctx and
+   nil_split_ivar_may_nil -- the ivar analogue of the compiler's local-write
+   index (comp_lvw_first_sc). The bucket key is the ivar name, a syntactic
+   property of the write node (the defining class is confirmed by the caller
+   per hit, so scope re-homing needs no re-key). Rebuilt on node-table
+   identity, growth, or version changes (which cover kind and name edits). */
 static IvarWriteIndex ivw_shared_ix;
 static const NodeTable *ivw_shared_nt = NULL;
 static int ivw_shared_ntc = -1;
-static unsigned ivw_shared_gen = 0;
+static unsigned ivw_shared_ver = 0;
 int ivw_shared_first(Compiler *c, const char *name) {
-  unsigned gen = comp_scope_index_gen();
-  if (!comp_scope_index_is_frozen() ||
-      ivw_shared_nt != c->nt || ivw_shared_ntc != c->nt->count || ivw_shared_gen != gen) {
+  const NodeTable *nt = c->nt;
+  if (ivw_shared_nt != nt || ivw_shared_ntc != nt->count || ivw_shared_ver != nt->version) {
     if (ivw_shared_nt) ivw_index_free(&ivw_shared_ix);
     ivw_index_build(c, &ivw_shared_ix);
-    ivw_shared_nt = c->nt; ivw_shared_ntc = c->nt->count; ivw_shared_gen = gen;
+    ivw_shared_nt = nt; ivw_shared_ntc = nt->count; ivw_shared_ver = nt->version;
   }
   return ivw_index_first(&ivw_shared_ix, name);
 }
@@ -33070,6 +33068,10 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(aw_next); free(aw_head);
   aw_next = aw_head = NULL;
   aw_nt = NULL; aw_ntc = -1; aw_buckets = 0; aw_gen = 0;
+
+  if (ivw_shared_nt) ivw_index_free(&ivw_shared_ix);
+  memset(&ivw_shared_ix, 0, sizeof ivw_shared_ix);
+  ivw_shared_nt = NULL; ivw_shared_ntc = -1; ivw_shared_ver = 0;
 
   ivn_reset(&ivn_w); ivn_reset(&ivn_a);
   ivn_all = 0; ivn_c = NULL; ivn_nt = NULL;

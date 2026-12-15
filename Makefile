@@ -3762,6 +3762,36 @@ UNREAD_NAME_SITES_LIMIT ?= 5.0
 # that cuts nothing it holds (umk_edit_begin), 2.13x. The limit sits
 # between them.
 COMPUTED_DEFINER_MACROS_LIMIT ?= 2.4
+# N classes each writing its own ivar in initialize and calling NilClass
+# methods on a typed object local and ivar reader
+# (test/scale/nilable_object_nil_methods.sh), compiled to C at N=100 and N=200:
+# desugar_nilable_object_nil_methods' counted work. Scanning all AST nodes per
+# round and scanning all local writes, ivar writes, and `new` calls per
+# candidate grew as 3.08x at 2x N; indexing candidates by name, local writes by
+# (scope, name), ivar writes by name, and `new` calls by class keeps it linear
+# (1.99x at 2x N). The limit sits between them.
+NILABLE_OBJECT_NIL_METHODS_LIMIT ?= 2.5
+# One breaking Enumerator#map call (splicing __enumw_map) beside a short
+# fixpoint chain and N unrelated calls (test/scale/enum_walk_calls.sh),
+# compiled to C at N=200 and N=800: desugar_enum_walk_calls' counted work.
+# Scanning every CallNode per fixpoint round grew as 2.58x at 4x unrelated
+# calls; indexing LR_ENUM_WALK names and stamp-caching candidates keeps it
+# constant (1.00x). The limit sits between them.
+ENUM_WALK_CALLS_LIMIT ?= 1.8
+# A program defining its own `print` beside a 0-arg `print` call, a short
+# fixpoint chain, and N unrelated calls (test/scale/print_last_line.sh),
+# compiled to C at N=200 and N=800: desugar_print_last_line's counted work.
+# Scanning the whole AST in program_may_define_print per round grew as 3.83x
+# at 4x unrelated calls; indexing definer calls and stamp-caching the answer
+# keeps it constant (1.00x). The limit sits between them.
+PRINT_LAST_LINE_LIMIT ?= 1.8
+# One slice_before(proc) call beside a short fixpoint chain and N unrelated
+# calls (test/scale/slice_callable_pattern.sh), compiled to C at N=200 and
+# N=800: desugar_slice_callable_pattern's counted work. Scanning every CallNode
+# per round grew as 3.77x at 4x unrelated calls; indexing slice_before and
+# slice_after via an_calls_named_first keeps it constant (1.00x). The limit
+# sits between them.
+SLICE_CALLABLE_PATTERN_LIMIT ?= 1.8
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -4008,6 +4038,19 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen computed_definer_macros 200 cdm1.rb; gen computed_definer_macros 400 cdm2.rb; \
 	cdma=$$(sws an_desugar_register -c -o "$$tmp/cdm1.c" "$$tmp/cdm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cdmb=$$(sws an_desugar_register -c -o "$$tmp/cdm2.c" "$$tmp/cdm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen nilable_object_nil_methods 100 nonm1.rb; gen nilable_object_nil_methods 200 nonm2.rb; \
+	nonma=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm1.c" "$$tmp/nonm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	nonmb=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm2.c" "$$tmp/nonm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen enum_walk_calls 200 ewc1.rb; gen enum_walk_calls 800 ewc2.rb; \
+	ewca=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc1.c" "$$tmp/ewc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	ewcb=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc2.c" "$$tmp/ewc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	grep -q '__enumw_map' "$$tmp/ewc2.c" || { echo "scale-test: missing __enumw_map rewrite"; rm -rf "$$tmp"; exit 1; }; \
+	gen print_last_line 200 pll1.rb; gen print_last_line 800 pll2.rb; \
+	plla=$$(sws desugar_print_last_line -c -o "$$tmp/pll1.c" "$$tmp/pll1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	pllb=$$(sws desugar_print_last_line -c -o "$$tmp/pll2.c" "$$tmp/pll2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen slice_callable_pattern 200 scp1.rb; gen slice_callable_pattern 800 scp2.rb; \
+	scpa=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp1.c" "$$tmp/scp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	scpb=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp2.c" "$$tmp/scp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -4038,7 +4081,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4217,6 +4260,18 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$cdma" -v b="$$cdmb" -v lim="$(COMPUTED_DEFINER_MACROS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: computed definer macro work at 2x the macros is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin)"; exit 1; }; \
+	awk -v a="$$nonma" -v b="$$nonmb" -v lim="$(NILABLE_OBJECT_NIL_METHODS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: nilable-object nil-method work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_nilable_object_nil_methods rescanned all AST nodes or local/ivar/new writes per candidate)"; exit 1; }; \
+	awk -v a="$$ewca" -v b="$$ewcb" -v lim="$(ENUM_WALK_CALLS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: enum-walk desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_enum_walk_calls rescanned all CallNodes per fixpoint round)"; exit 1; }; \
+	awk -v a="$$plla" -v b="$$pllb" -v lim="$(PRINT_LAST_LINE_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: print-last-line desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_print_last_line rescanned the AST in program_may_define_print per round)"; exit 1; }; \
+	awk -v a="$$scpa" -v b="$$scpb" -v lim="$(SLICE_CALLABLE_PATTERN_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: slice-callable-pattern desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_slice_callable_pattern scanned all CallNodes per fixpoint round)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \

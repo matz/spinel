@@ -15602,27 +15602,44 @@ static int ppd_definer_from(const NodeTable *nt, int call, const char *cn, int *
    naming a method by a value known only at run time; a send of such a call
    by a name that may be one of them counts as that call. A "print" that
    defines nothing (a String, an argument to puts) leaves print Kernel's. */
-static int program_may_define_print(const NodeTable *nt) {
-  for (int i = 0; i < nt->count; i++) {
-    NodeKind k = nt_kind(nt, i);
-    if (k == NK_DefNode) {
-      const char *nm = nt_str(nt, i, "name");
-      if (nm && sp_streq(nm, "print")) return 1;
-    }
-    else if (k == NK_AliasMethodNode) {
-      if (ppd_names_print(nt, nt_ref(nt, i, "new_name"))) return 1;
-    }
-    else if (k == NK_CallNode) {
+static struct {
+  const NodeTable *nt; int cnt, ans; unsigned ver; unsigned long edits;
+} ppd_print_cache;
+static int program_may_define_print(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (ppd_print_cache.nt == nt && ppd_print_cache.cnt == nt->count &&
+      ppd_print_cache.ver == nt->version && ppd_print_cache.edits == nt->edits)
+    return ppd_print_cache.ans;
+  int ans = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, i) {
+    const char *nm = nt_str(nt, i, "name");
+    if (nm && sp_streq(nm, "print")) { ans = 1; goto done; }
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, i) {
+    if (ppd_names_print(nt, nt_ref(nt, i, "new_name"))) { ans = 1; goto done; }
+  }
+  static const char *const ppd_call_names[] = {
+    "send", "__send__", "public_send",
+    "define_method", "define_singleton_method", "alias_method",
+    "attr", "attr_reader", "attr_accessor", "delegate",
+    "new", "define",
+    "def_delegator", "def_instance_delegator", "def_single_delegator",
+    "def_delegators", "def_instance_delegators", "def_single_delegators",
+    NULL
+  };
+  for (int ni = 0; ppd_call_names[ni]; ni++) {
+    for (int i = an_calls_named_first(c, ppd_call_names[ni]); i >= 0; i = an_calls_named_next(i)) {
+      if (nt_kind(nt, i) != NK_CallNode) continue;
       const char *cn = nt_str(nt, i, "name");
-      if (!cn) continue;
+      if (!cn || !sp_streq(cn, ppd_call_names[ni])) continue;
       int ac = 0; const int *av = nt_call_args(nt, i, &ac);
       int shift = 0;
-      if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+      if (ni < 3) {
         if (ac < 1) continue;
         NodeKind k0 = nt_kind(nt, av[0]);
         if (k0 != NK_SymbolNode && k0 != NK_StringNode) {
           /* a method chosen at run time may be a definer: any name after it */
-          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) return 1;
+          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
           continue;
         }
         cn = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
@@ -15633,12 +15650,17 @@ static int program_may_define_print(const NodeTable *nt) {
       int upto, from = ppd_definer_from(nt, i, cn, &upto);
       if (from < 0) continue;
       for (int j = shift + from; j < ac && j < shift + upto; j++)
-        if (ppd_names_print(nt, av[j])) return 1;
+        if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
     }
   }
-  return 0;
+done:
+  ppd_print_cache.nt = nt; ppd_print_cache.cnt = nt->count;
+  ppd_print_cache.ver = nt->version; ppd_print_cache.edits = nt->edits;
+  ppd_print_cache.ans = ans;
+  return ans;
 }
 int desugar_print_last_line(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1;
   for (int id = an_calls_named_first(c, "print"); id >= 0; id = an_calls_named_next(id)) {
@@ -15647,7 +15669,7 @@ int desugar_print_last_line(Compiler *c) {
     if (argc != 0 || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) != TY_IO) continue;
-    if (own < 0) own = program_may_define_print(nt);
+    if (own < 0) own = program_may_define_print(c);
     if (own) break;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
@@ -15661,6 +15683,7 @@ int desugar_print_last_line(Compiler *c) {
     comp_stamp_scope_from(c, mark, id);
     changed = 1;
   }
+  nt_work_step("desugar_print_last_line", work);
   return changed;
 }
 /* With a NilClass override, the unmatched arm of $~.to_s is a Ruby
@@ -29094,32 +29117,79 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
   return !vo_walk_run(c, &cfg, recv, c);
 }
 
+typedef struct { int id; const LowerRow *r; unsigned char stepped; } EnumWalkCand;
+static struct {
+  const NodeTable *nt; int cnt, n, cap; unsigned ver; unsigned long edits;
+  EnumWalkCand *items;
+} ew_cache;
+static int cmp_enum_walk_cand(const void *a, const void *b) {
+  return ((const EnumWalkCand *)a)->id - ((const EnumWalkCand *)b)->id;
+}
+
 int desugar_enum_walk_calls(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
   /* (the graph loads each helper by its name: none of the family's is there in a program with no call of the shape) */
   int spliced = 0;
   const LowerRow *fr;
   for (int i = 0; !spliced && (fr = lower_row_at(i)) != NULL; i++)
     spliced = fr->family == LR_ENUM_WALK && call_target(c, -1, -1, fr->target, CT_TOP | CT_SHARED, NULL) >= 0;
-  if (!spliced) return 0;
+  if (!spliced) { nt_work_step("desugar_enum_walk_calls", work); return 0; }
+  if (ew_cache.nt != nt || ew_cache.cnt != nt->count ||
+      ew_cache.ver != nt->version || ew_cache.edits != nt->edits) {
+    ew_cache.n = 0;
+    const char **names = NULL;
+    int nnames = 0, cnames = 0;
+    for (int i = 0; (fr = lower_row_at(i)) != NULL; i++) {
+      if (fr->family != LR_ENUM_WALK || !fr->name) continue;
+      int dup = 0;
+      for (int j = 0; j < nnames && !dup; j++) dup = sp_streq(names[j], fr->name);
+      if (!dup) {
+        SP_VEC_ENSURE(names, cnames, nnames + 1, 32);
+        names[nnames++] = fr->name;
+      }
+    }
+    for (int ni = 0; ni < nnames; ni++) {
+      for (int id = an_calls_named_first(c, names[ni]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+        const char *cnm = nt_str(nt, id, "name");
+        if (!cnm || !sp_streq(cnm, names[ni])) continue;
+        const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
+        int stepped = 0;
+        if (!r) {
+          r = enum_walk_row_unbroken(nt, id);
+          if (!r) continue;
+          stepped = 1;
+        }
+        SP_VEC_ENSURE(ew_cache.items, ew_cache.cap, ew_cache.n + 1, 16);
+        ew_cache.items[ew_cache.n++] = (EnumWalkCand){ id, r, (unsigned char)stepped };
+      }
+    }
+    free(names);
+    if (ew_cache.n > 1) qsort(ew_cache.items, (size_t)ew_cache.n, sizeof ew_cache.items[0], cmp_enum_walk_cand);
+    ew_cache.nt = nt; ew_cache.cnt = nt->count; ew_cache.ver = nt->version; ew_cache.edits = nt->edits;
+  }
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    /* the shape, a block that can break included (LR_ENUM_WALK's rows) */
-    const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
-    int stepped = 0;
-    if (!r) {
-      /* ...and the same shape with a block that does not break, on an
-         Enumerator that may run code for each step (enum_walk_steps_code) */
-      r = enum_walk_row_unbroken(nt, id);
-      if (!r) continue;
-      stepped = 1;
+  for (int ci = 0; ci < ew_cache.n; ci++) {
+    int id = ew_cache.items[ci].id;
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+    const LowerRow *r = ew_cache.items[ci].r;
+    int stepped = ew_cache.items[ci].stepped;
+    if (changed || nt->version != ew_cache.ver || nt->edits != ew_cache.edits) {
+      /* An earlier rewrite or alias rename during infer_type may have altered this call or its receiver. */
+      r = lower_row_nt(nt, id, LR_ENUM_WALK);
+      stepped = 0;
+      if (!r) {
+        r = enum_walk_row_unbroken(nt, id);
+        if (!r) continue;
+        stepped = 1;
+      }
     }
 
     const char *hn = r->target;
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (nt_safe_nav(nt, id)) continue;
     if (infer_type(c, recv) != TY_ENUMERATOR) continue;
     /* (not a Symbol's proc made a block, whose call takes a step's values
        its own way, nor a name the program gives Enumerator itself) */
@@ -29128,10 +29198,10 @@ int desugar_enum_walk_calls(Compiler *c) {
                     !enum_walk_steps_code(c, recv))) continue;
     if (call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) < 0) continue;
     int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
-    if (!na) return changed;
+    if (!na) { nt_work_step("desugar_enum_walk_calls", work); return changed; }
     na[0] = recv; for (int j = 0; j < an; j++) na[j + 1] = av[j];
     int nargs = nt_new_node(nt, "ArgumentsNode");
-    if (nargs < 0) { free(na); return changed; }
+    if (nargs < 0) { free(na); nt_work_step("desugar_enum_walk_calls", work); return changed; }
     nt_node_set_arr(nt, nargs, "arguments", na, an + 1);
     free(na);
     nt_node_set_ref(nt, id, "arguments", nargs);
@@ -29141,6 +29211,7 @@ int desugar_enum_walk_calls(Compiler *c) {
     c->nscope[nargs] = c->nscope[id];
     changed = 1;
   }
+  nt_work_step("desugar_enum_walk_calls", work);
   return changed;
 }
 
@@ -43416,24 +43487,16 @@ static int mm_value_may_be_nil(Compiler *c, int n) {
    Left as it was where the emission already puts nil's answer beside the
    call (a class method of the name with nil's type: emit_nil_answer_call),
    and where Object's method takes a nil receiver as nil itself. */
-static int nil_split_always(const char *nm) {
-  /* (Object's or no method of the class: the typed emission reads the object) */
-  static const char *const names[] = {
-    "frozen?", "object_id", "__id__", "methods", "public_methods", "instance_variables", "instance_variable_get",
-    "instance_variable_set", "instance_variable_defined?", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c",
-    "rationalize", "=~", "!~", "<=>", "equal?", "eql?", "&", "|", "^", NULL };
-  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
-  return 0;
-}
-static int nil_split_own(const char *nm) {
-  /* (a method of the class's own: it would run for nil) */
-  static const char *const names[] = {
-    "nil?", "to_s", "inspect", "==", "!=", "!", "===", "class", "is_a?", "kind_of?", "instance_of?",
-    "respond_to?", "freeze", "hash", "dup", "clone", "itself", "send", "public_send", "__send__", "tap", "then",
-    "yield_self", "display", NULL };
-  for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
-  return 0;
-}
+/* (Object's or no method of the class: the typed emission reads the object) */
+static const char *const nil_split_always_names[] = {
+  "frozen?", "object_id", "__id__", "methods", "public_methods", "instance_variables", "instance_variable_get",
+  "instance_variable_set", "instance_variable_defined?", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c",
+  "rationalize", "=~", "!~", "<=>", "equal?", "eql?", "&", "|", "^", NULL };
+/* (a method of the class's own: it would run for nil) */
+static const char *const nil_split_own_names[] = {
+  "nil?", "to_s", "inspect", "==", "!=", "!", "===", "class", "is_a?", "kind_of?", "instance_of?",
+  "respond_to?", "freeze", "hash", "dup", "clone", "itself", "send", "public_send", "__send__", "tap", "then",
+  "yield_self", "display", NULL };
 /* does the emission serve nil's answer for the class's own method of the
    name, by the call's type (cplan_nil_answer_served)? */
 static int nil_split_served(Compiler *c, int id, const char *nm, int argc, const int *argv) {
@@ -43455,28 +43518,136 @@ static int nil_split_served(Compiler *c, int id, const char *nm, int argc, const
    a value? */
 static int nil_split_same_hierarchy(Compiler *c, int a, int b) {
   if (a == b) return 1;
-  if (a < 0 || b < 0) return 0;
-  int n; const int *d = comp_descendants(c, a, &n);
-  for (int i = 0; i < n; i++) if (d[i] == b) return 1;
-  d = comp_descendants(c, b, &n);
-  for (int i = 0; i < n; i++) if (d[i] == a) return 1;
+  if (a < 0 || b < 0 || a >= c->nclasses || b >= c->nclasses) return 0;
+  for (int p = c->classes[a].parent, d = 0; p >= 0 && p < c->nclasses && d < c->nclasses; p = c->classes[p].parent, d++)
+    if (p == b) return 1;
+  for (int p = c->classes[b].parent, d = 0; p >= 0 && p < c->nclasses && d < c->nclasses; p = c->classes[p].parent, d++)
+    if (p == a) return 1;
   return 0;
+}
+static int nil_split_in_list(const char *const *list, const char *nm) {
+  for (int i = 0; list[i]; i++) if (sp_streq(nm, list[i])) return 1;
+  return 0;
+}
+static int nil_split_non_object_lit(NodeKind k) {
+  switch (k) {
+  case NK_SelfNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
+  case NK_SymbolNode: case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+  case NK_RegularExpressionNode: case NK_LambdaNode:
+    return 1;
+  default:
+    return 0;
+  }
 }
 static int nil_split_may_nil(Compiler *c, int n, int depth);
 static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int depth) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || !ivn || depth > 2) return 0;
+  /* Snapshot matching write nodes before recursing into nil_split_may_nil,
+     whose infer_type calls may mutate nt->version and rebuild ivw_shared_ix. */
+  int wstk[16], *ws_ids = wstk, wn_cnt = 0, wn_cap = 16;
   int in_init = 0;
-  for (int w = comp_kind_first(c, NK_InstanceVariableWriteNode); w >= 0; w = comp_kind_next(c, w)) {
+  for (int r = ivw_shared_first(c, ivn); r >= 0; r = ivw_shared_next(r)) {
+    int w = ivw_shared_node(r);
+    if (nt_kind(nt, w) != NK_InstanceVariableWriteNode) continue;
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, ivn)) continue;
     Scope *ws = comp_scope_of(c, w);
     if (!ws || !nil_split_same_hierarchy(c, ws->class_id, cid)) continue;
-    if (nil_split_may_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    if (wn_cnt >= wn_cap) {
+      int ncap = wn_cap * 2;
+      int *nb = (int *)sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(nb, ws_ids, sizeof(int) * (size_t)wn_cnt);
+      if (ws_ids != wstk) free(ws_ids);
+      ws_ids = nb; wn_cap = ncap;
+    }
+    ws_ids[wn_cnt++] = w;
     in_init |= ws->name && sp_streq(ws->name, "initialize");
   }
+  int may = 0;
+  for (int i = 0; i < wn_cnt && !may; i++)
+    if (nil_split_may_nil(c, nt_ref(nt, ws_ids[i], "value"), depth + 1)) may = 1;
+  if (ws_ids != wstk) free(ws_ids);
+  if (may) return 1;
   /* (no initialize writes it: nil until a setter or another method has run) */
   return !in_init;
+}
+static int nil_split_call_arg(const NodeTable *nt, int id, const Scope *s, int k) {
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  int arg = -1, plain = 1;
+  for (int i = 0; i < argc && i <= k; i++) {
+    NodeKind ak = nt_kind(nt, argv[i]);
+    plain &= ak != NK_SplatNode && ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode;
+  }
+  if (plain && k < argc) arg = argv[k];
+  else if (argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && s->pnames[k]) {
+    /* a keyword parameter: the pair written with its name */
+    int en = 0; const int *ev = nt_arr(nt, argv[argc - 1], "elements", &en);
+    for (int i = 0; i < en && arg < 0; i++) {
+      if (nt_kind(nt, ev[i]) != NK_AssocNode) continue;
+      int key = nt_ref(nt, ev[i], "key");
+      const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+      if (kn && sp_streq(kn, s->pnames[k])) arg = nt_ref(nt, ev[i], "value");
+    }
+  }
+  return arg;
+}
+/* Lazy per-class index of `new` calls with arguments whose inferred type is a
+   program object class, so nil_split_param_handed_nil on initialize visits only
+   `new` sites in s->class_id's hierarchy instead of every `new` in the program. */
+static struct {
+  const Compiler *c; const NodeTable *nt; int cnt, nclasses, n, cap, head_cap;
+  unsigned ver; unsigned long edits, ty_edits;
+  int *head, *node, *next;
+} g_ns_new;
+static void nil_split_new_index_ensure(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (g_ns_new.c == c && g_ns_new.nt == nt && g_ns_new.cnt == nt->count &&
+      g_ns_new.nclasses == c->nclasses && g_ns_new.ver == nt->version &&
+      g_ns_new.edits == nt->edits && g_ns_new.ty_edits == comp_ty_edits)
+    return;
+  int nc = c->nclasses > 0 ? c->nclasses : 1;
+  if (nc > g_ns_new.head_cap) {
+    free(g_ns_new.head);
+    g_ns_new.head = (int *)sp_xmalloc(sizeof(int) * (size_t)nc);
+    g_ns_new.head_cap = nc;
+  }
+  for (int i = 0; i < nc; i++) g_ns_new.head[i] = -1;
+  g_ns_new.n = 0;
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_ref(nt, id, "arguments") < 0) continue;
+    TyKind nt_ = infer_type(c, id);
+    int kc = ty_is_object(nt_) ? ty_object_class(nt_) : -1;
+    if (kc < 0 || kc >= c->nclasses) continue;
+    if (g_ns_new.n >= g_ns_new.cap) {
+      int ncap = g_ns_new.cap ? g_ns_new.cap * 2 : 32;
+      g_ns_new.node = (int *)sp_xrealloc(g_ns_new.node, sizeof(int) * (size_t)ncap);
+      g_ns_new.next = (int *)sp_xrealloc(g_ns_new.next, sizeof(int) * (size_t)ncap);
+      g_ns_new.cap = ncap;
+    }
+    int slot = g_ns_new.n++;
+    g_ns_new.node[slot] = id;
+    g_ns_new.next[slot] = g_ns_new.head[kc];
+    g_ns_new.head[kc] = slot;
+  }
+  g_ns_new.c = c; g_ns_new.nt = nt; g_ns_new.cnt = nt->count;
+  g_ns_new.nclasses = c->nclasses; g_ns_new.ver = nt->version;
+  g_ns_new.edits = nt->edits; g_ns_new.ty_edits = comp_ty_edits;
+}
+static void nil_split_collect_new_bucket(int kc, int **ids, int *n, int *cap, int *stk) {
+  for (int slot = g_ns_new.head[kc]; slot >= 0; slot = g_ns_new.next[slot]) {
+    if (*n >= *cap) {
+      int ncap = *cap * 2;
+      int *nb = (int *)sp_xmalloc(sizeof(int) * (size_t)ncap);
+      memcpy(nb, *ids, sizeof(int) * (size_t)(*n));
+      if (*ids != stk) free(*ids);
+      *ids = nb; *cap = ncap;
+    }
+    (*ids)[(*n)++] = g_ns_new.node[slot];
+  }
 }
 /* Does a call of method s hand its k-th parameter a value that may be nil
    (the parameters' own marks come after the fixpoint: mark_nullable_params_of_call)?
@@ -43484,43 +43655,42 @@ static int nil_split_ivar_may_nil(Compiler *c, int cid, const char *ivn, int dep
 static int nil_split_param_handed_nil(Compiler *c, Scope *s, int k, int depth) {
   const NodeTable *nt = c->nt;
   if (!s->name || s->def_node < 0 || depth > 2) return 0;
-  int init = sp_streq(s->name, "initialize");
-  for (int id = an_calls_named_first(c, init ? "new" : s->name); id >= 0; id = an_calls_named_next(id)) {
+  if (sp_streq(s->name, "initialize")) {
+    int cid = s->class_id;
+    if (cid < 0 || cid >= c->nclasses) return 0;
+    nil_split_new_index_ensure(c);
+    /* Snapshot matching `new` call IDs before recursing into nil_split_may_nil,
+       which may mutate nt/ty_edits and rebuild g_ns_new in place. */
+    int nstk[16], *nids = nstk, nn = 0, ncap = 16;
+    nil_split_collect_new_bucket(cid, &nids, &nn, &ncap, nstk);
+    for (int p = c->classes[cid].parent, d = 0; p >= 0 && p < c->nclasses && p != cid && d < c->nclasses; p = c->classes[p].parent, d++)
+      nil_split_collect_new_bucket(p, &nids, &nn, &ncap, nstk);
+    int nd = 0; const int *ds = comp_descendants(c, cid, &nd);
+    for (int di = 0; di < nd; di++) {
+      int kc = ds[di];
+      if (kc >= 0 && kc < c->nclasses) nil_split_collect_new_bucket(kc, &nids, &nn, &ncap, nstk);
+    }
+    int may = 0;
+    for (int i = 0; i < nn && !may; i++) {
+      int arg = nil_split_call_arg(nt, nids[i], s, k);
+      if (arg >= 0 && nil_split_may_nil(c, arg, depth + 1)) may = 1;
+    }
+    if (nids != nstk) free(nids);
+    return may;
+  }
+  for (int id = an_calls_named_first(c, s->name); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
-    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
-    int arg = -1, plain = 1;
-    for (int i = 0; i < argc && i <= k; i++) {
-      NodeKind ak = nt_kind(nt, argv[i]);
-      plain &= ak != NK_SplatNode && ak != NK_KeywordHashNode && ak != NK_BlockArgumentNode;
-    }
-    if (plain && k < argc) arg = argv[k];
-    else if (argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode && s->pnames[k]) {
-      /* a keyword parameter: the pair written with its name */
-      int en = 0; const int *ev = nt_arr(nt, argv[argc - 1], "elements", &en);
-      for (int i = 0; i < en && arg < 0; i++) {
-        if (nt_kind(nt, ev[i]) != NK_AssocNode) continue;
-        int key = nt_ref(nt, ev[i], "key");
-        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-        if (kn && sp_streq(kn, s->pnames[k])) arg = nt_ref(nt, ev[i], "value");
-      }
-    }
+    int arg = nil_split_call_arg(nt, id, s, k);
     if (arg < 0) continue;
     int r = nt_ref(nt, id, "receiver");
-    if (init) {
-      TyKind nt_ = r >= 0 ? infer_type(c, id) : TY_UNKNOWN;
-      int kc = ty_is_object(nt_) ? ty_object_class(nt_) : -1;
-      if (kc < 0 || !nil_split_same_hierarchy(c, kc, s->class_id)) continue;
-    }
-    else {
-      TyKind rt = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? infer_type(c, r) : TY_UNKNOWN;
-      int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
-      int mi = cls == -2 ? -1 : cls < 0 ? call_target(c, id, -1, s->name, CT_TOP, NULL) : call_target(c, id, cls, s->name, 0, NULL);
-      if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node != s->def_node) continue;
-      if (mi < 0 && cls != -2) {
-        /* (a self call inside a class: the class's own method) */
-        Scope *cs = comp_scope_of(c, id);
-        if (!cs || !nil_split_same_hierarchy(c, cs->class_id, s->class_id)) continue;
-      }
+    TyKind rt = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? infer_type(c, r) : TY_UNKNOWN;
+    int cls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? -1 : ty_is_object(rt) ? ty_object_class(rt) : -2;
+    int mi = cls == -2 ? -1 : cls < 0 ? call_target(c, id, -1, s->name, CT_TOP, NULL) : call_target(c, id, cls, s->name, 0, NULL);
+    if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node != s->def_node) continue;
+    if (mi < 0 && cls != -2) {
+      /* (a self call inside a class: the class's own method) */
+      Scope *cs = comp_scope_of(c, id);
+      if (!cs || !nil_split_same_hierarchy(c, cs->class_id, s->class_id)) continue;
     }
     if (nil_split_may_nil(c, arg, depth + 1)) return 1;
   }
@@ -43544,7 +43714,8 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
       }
     }
     /* (a local some write of its scope gives a value that may be nil: a copy of such a parameter) */
-    for (int w = lv && depth <= 2 ? comp_kind_first(c, NK_LocalVariableWriteNode) : -1; w >= 0; w = comp_kind_next(c, w)) {
+    for (int w = lv && depth <= 2 ? comp_lvw_first_sc(c, (int)(s - c->scopes), vn) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != s) continue;
       int wv = nt_ref(nt, w, "value");
@@ -43573,20 +43744,56 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
   }
   return mm_value_may_be_nil(c, n);
 }
+typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;
+static struct {
+  const NodeTable *nt; int cnt, n, cap; unsigned ver; unsigned long edits;
+  NilSplitCand *items;
+} ns_cache;
+static int cmp_nil_split_cand(const void *a, const void *b) {
+  return ((const NilSplitCand *)a)->id - ((const NilSplitCand *)b)->id;
+}
 int desugar_nilable_object_nil_methods(Compiler *c) {
+  unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
-  if (g_infer_optimistic) return 0;
-  int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+  if (g_infer_optimistic) { nt_work_step("desugar_nilable_object_nil_methods", work); return 0; }
+  int n0 = nt->count;
+  if (ns_cache.nt != nt || ns_cache.cnt != n0 ||
+      ns_cache.ver != nt->version || ns_cache.edits != nt->edits) {
+    ns_cache.n = 0;
+    const char *const *lists[2] = { nil_split_always_names, nil_split_own_names };
+    for (int li = 0; li < 2; li++) {
+      unsigned char always = (unsigned char)(li == 0);
+      for (int ni = 0; lists[li][ni]; ni++) {
+        const char *target = lists[li][ni];
+        for (int id = an_calls_named_first(c, target); id >= 0; id = an_calls_named_next(id)) {
+          if (id >= n0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+          const char *nm = nt_str(nt, id, "name");
+          if (!nm || !sp_streq(nm, target)) continue;
+          int recv = nt_ref(nt, id, "receiver");
+          if (recv < 0 || nt_int(nt, id, "nil_split_kept", 0)) continue;
+          if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
+          SP_VEC_ENSURE(ns_cache.items, ns_cache.cap, ns_cache.n + 1, 32);
+          ns_cache.items[ns_cache.n++] = (NilSplitCand){ id, target, always };
+        }
+      }
+    }
+    if (ns_cache.n > 1) qsort(ns_cache.items, (size_t)ns_cache.n, sizeof ns_cache.items[0], cmp_nil_split_cand);
+    ns_cache.nt = nt; ns_cache.cnt = n0; ns_cache.ver = nt->version; ns_cache.edits = nt->edits;
+  }
+  int changed = 0;
+  for (int ci = 0; ci < ns_cache.n; ci++) {
+    int id = ns_cache.items[ci].id;
+    int always = ns_cache.items[ci].always;
+    if (id >= n0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!nm || recv < 0) continue;
-    int always = nil_split_always(nm);
-    if (!always && !nil_split_own(nm)) continue;
-    if (nt_int(nt, id, "nil_split_kept", 0)) continue;
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_SelfNode || rk == NK_NilNode) continue;
+    if (!nm || recv < 0 || nt_int(nt, id, "nil_split_kept", 0)) continue;
+    if (!sp_streq(nm, ns_cache.items[ci].name)) {
+      /* An earlier infer_type in this round may have renamed an aliased call in place. */
+      always = nil_split_in_list(nil_split_always_names, nm);
+      if (!always && !nil_split_in_list(nil_split_own_names, nm)) continue;
+    }
+    if (nil_split_non_object_lit(nt_kind(nt, recv))) continue;
     TyKind rt = infer_type(c, recv);
     if (!ty_is_object(rt)) continue;
     int k = ty_object_class(rt);
@@ -43598,9 +43805,14 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
-    if (!own && !always) continue;
-    if (own && nil_split_served(c, id, nm, argc, argv)) continue;
+    if (!always) {
+      if (nil_split_served(c, id, nm, argc, argv)) continue;
+      int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
+      if (!own) continue;
+    } else {
+      int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
+      if (own && nil_split_served(c, id, nm, argc, argv)) continue;
+    }
     if (!nil_split_may_nil(c, recv, 0)) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
@@ -43634,6 +43846,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
+  nt_work_step("desugar_nilable_object_nil_methods", work);
   return changed;
 }
 int desugar_missing_method_calls(Compiler *c) {
@@ -52169,6 +52382,13 @@ void analyze_desugar_caches_free(const Compiler *c) {
   memset(&bec_cache, 0, sizeof bec_cache);
   free(bsc_cache.calls);
   memset(&bsc_cache, 0, sizeof bsc_cache);
+  memset(&ppd_print_cache, 0, sizeof ppd_print_cache);
+  free(ew_cache.items);
+  memset(&ew_cache, 0, sizeof ew_cache);
+  free(g_ns_new.head); free(g_ns_new.node); free(g_ns_new.next);
+  memset(&g_ns_new, 0, sizeof g_ns_new);
+  free(ns_cache.items);
+  memset(&ns_cache, 0, sizeof ns_cache);
 }
 
 /* ---- a builtin class or module reopened by a block or a definer call ----

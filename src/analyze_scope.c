@@ -1243,8 +1243,6 @@ static TyKind cs_field_type(const char *kind) {
   if (sp_streq(kind, "ia"))  return TY_INT_ARRAY;
   return TY_INT;
 }
-/* CS_SYNTH_* markers; mirrored in codegen. */
-enum { CS_INIT = 1, CS_DUMP, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };
 static void cs_synth_method(Compiler *c, int class_id, int def_node, const char *name,
                             int cs_synth, TyKind ret, const char **pnames,
                             const TyKind *ptypes, int nparams) {
@@ -1262,28 +1260,32 @@ static void cs_synth_method(Compiler *c, int class_id, int def_node, const char 
     if (lv) lv_set_type(lv, ptypes[i]);
   }
 }
-static void collect_compiler_state(Compiler *c, int id, int class_id) {
+static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
-  const char *kind = cs_macro_kind(nt_str(nt, id, "name"));
-  if (!kind || class_id < 0) return;
+  const char *name = nt_str(nt, id, "name");
+  const char *kind = cs_macro_kind(name);
+  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region < 0 || elab_stmt_list(c, id, NULL) < 0 || elab_self_at(c, id) != class_id ||
+      elab_method_at(c, class_id, name, 1, p, NULL) != ELAB_NO ||
+      elab_name_body_held(c, name, class_id)) return 0;
+  int an; const int *argv = nt_call_args(nt, id, &an);
+  if (!an) return 0;
+  for (int a = 0; a < an; a++)
+    if (nt_kind(nt, argv[a]) != NK_SymbolNode) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  /* synthesize the 6 methods once (on the first compiler_state_* decl) */
-  { const char *p0[] = {"buf"}; TyKind t0[] = {TY_STRING};
-    const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
+  /* The dump needs the full set of fields and methods (synth_state_dumps). */
+  { const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
     const char *p2s[] = {"name", "val"}; TyKind t2s[] = {TY_STRING, TY_STRING};
     const char *p2sa[] = {"name", "val"}; TyKind t2sa[] = {TY_STRING, TY_STR_ARRAY};
     const char *p2ia[] = {"name", "val"}; TyKind t2ia[] = {TY_STRING, TY_INT_ARRAY};
     cs_synth_method(c, class_id, id, "init_compiler_state", CS_INIT, TY_INT, NULL, NULL, 0);
-    cs_synth_method(c, class_id, id, "dump_compiler_state_ir", CS_DUMP, TY_STRING, p0, t0, 1);
     cs_synth_method(c, class_id, id, "compiler_state_set_int", CS_SET_INT, TY_INT, p2i, t2i, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_str", CS_SET_STR, TY_INT, p2s, t2s, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_sa", CS_SET_SA, TY_INT, p2sa, t2sa, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_ia", CS_SET_IA, TY_INT, p2ia, t2ia, 2);
   }
-  int an; const int *argv = nt_call_args(nt, id, &an);
   for (int a = 0; a < an; a++) {
-    NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak != NK_SymbolNode) continue;
     const char *fname = nt_str(nt, argv[a], "value");
     if (!fname) continue;
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", fname);
@@ -1298,6 +1300,9 @@ static void collect_compiler_state(Compiler *c, int id, int class_id) {
     ci->cs_kinds[ci->ncs] = sp_xstrdup(kind);
     ci->ncs++;
   }
+  /* The declaration was consumed here. It has no run-time send. */
+  nt_subtree_blank((NodeTable *)nt, id);
+  return 1;
 }
 
 /* The define_method call of `[...].each { |v| define_method(...) { } }`, else -1. */
@@ -2786,9 +2791,12 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        the inner define_method isn't also processed as a normal call. */
     if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method). */
-    if (class_id >= 0 && cs_macro_kind(nt_str(c->nt, id, "name"))) {
-      collect_compiler_state(c, id, class_id);
+       init/dump/set methods (the metaprogramming is native, not define_method).
+       Only direct class/module body statements placed in the load record
+       qualify (never non-frame blocks, skipped blocks, method bodies, or
+       post-elab cloned method re-walks). */
+    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
+        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
       return;
     }

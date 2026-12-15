@@ -874,6 +874,15 @@ static void ivn_build(Compiler *c) {
         ivn_note(&ivn_w, nm, w);
       }
     }
+    /* The synthesized state initializer and setters write these fields
+       without an InstanceVariableWriteNode. */
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      for (int i = 0; i < ci->ncs; i++) {
+        int iv = comp_attr_ivar_index(ci, ci->cs_names[i]);
+        if (iv >= 0) ivn_note(&ivn_w, ci->ivars[iv], k);
+      }
+    }
     /* the attr writers the load record registers, those under a run-time
        condition too (ELAB_ENTRY_MAY), by their writer name ("x="); main's
        (cls < 0) are Object's, which any object answers */

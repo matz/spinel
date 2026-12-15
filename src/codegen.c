@@ -6919,58 +6919,50 @@ void emit_method_entry_args(Compiler *c, Scope *s, Buf *args) {
   free(sig.p);
 }
 
-/* CS_SYNTH_* markers (mirror of analyze_scope.c). */
-enum { CG_CS_INIT = 1, CG_CS_DUMP, CG_CS_SET_INT, CG_CS_SET_STR, CG_CS_SET_SA, CG_CS_SET_IA };
-
 /* Emit a synthesized compiler_state method body (no AST). */
 static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
   emit_method_signature(c, s, b);
   buf_puts(b, " {\n");
   ClassInfo *ci = &c->classes[s->class_id];
-  const char *cn = ci->name;
-  if (s->cs_synth == CG_CS_INIT) {
-    for (int i = 0; i < ci->ncs; i++) {
-      const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
-      buf_printf(b, "  self->iv_%s = ", iv_c(nm));
-      if (sp_streq(k, "str")) emit_str_literal(b, "");
-      else if (sp_streq(k, "sa")) buf_puts(b, "sp_StrArray_new()");
-      else if (sp_streq(k, "ia")) buf_puts(b, "sp_IntArray_new()");
-      else buf_puts(b, "0");
-      buf_puts(b, ";\n");
-    }
-    buf_puts(b, "  return 0;\n}\n");
+  int init = s->cs_synth == CS_INIT;
+  const char *want = s->cs_synth == CS_SET_INT ? "int" :
+                     s->cs_synth == CS_SET_STR ? "str" :
+                     s->cs_synth == CS_SET_SA  ? "sa"  : "ia";
+  if (init) {
+    /* The initializer allocates without an ordinary method prologue. */
+    buf_puts(b, "  SP_GC_SAVE(); ");
+    emit_gc_root_var(c, ty_object(s->class_id), "self", b);
+    buf_puts(b, "\n");
   }
-  else if (s->cs_synth == CG_CS_DUMP) {
-    int defcls = -1;
-    if (comp_method_in_chain(c, s->class_id, "ir_emit_int", &defcls) < 0) {
-      buf_puts(b, "  return lv_buf;\n}\n");
-      return;
+  for (int i = 0; i < ci->ncs; i++) {
+    const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
+    if (!init && !sp_streq(k, want)) continue;
+    int iv = comp_attr_ivar_index(ci, nm);
+    if (iv < 0) continue;
+    if (!init) {
+      buf_puts(b, "  if (sp_str_eq(sp_strbuf_read(lv_name), ");
+      emit_str_literal(b, ci->ivars[iv]);
+      buf_puts(b, ")) { ");
     }
-    const char *ecn = c->classes[defcls].c_name;
-    for (int i = 0; i < ci->ncs; i++) {
-      const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_printf(b, "  lv_buf = sp_%s_ir_emit_%s(self, lv_buf, ", ecn, k);
-      emit_str_literal(b, ivn);
-      buf_printf(b, ", self->iv_%s);\n", iv_c(nm));
+    buf_printf(b, "  self->iv_%s = ", iv_c(nm));
+    if (!init) buf_puts(b, "lv_val");
+    else if (sp_streq(k, "str")) buf_puts(b, "sp_String_new(\"\")");
+    else if (sp_streq(k, "sa")) buf_puts(b, "sp_StrArray_new()");
+    else if (sp_streq(k, "ia")) buf_puts(b, "sp_IntArray_new()");
+    else buf_puts(b, repr_of_ivar(c, s->class_id, iv).kind == RK_BOXED ? "sp_box_int(0)" : "0");
+    buf_puts(b, ";");
+    /* A numeric field can be read before initialization. Both stores
+       replace its initial nil along with the payload. */
+    if (ivar_has_nilbit(c, s->class_id, iv)) {
+      char clear[80];
+      ivar_nilbit_clear(c, s->class_id, iv, "self->", clear, sizeof clear);
+      buf_printf(b, " %s;", clear);
     }
-    buf_puts(b, "  return lv_buf;\n}\n");
+    if (!init) buf_puts(b, " }");
+    buf_puts(b, "\n");
   }
-  else {
-    const char *want = s->cs_synth == CG_CS_SET_INT ? "int" :
-                       s->cs_synth == CG_CS_SET_STR ? "str" :
-                       s->cs_synth == CG_CS_SET_SA  ? "sa"  : "ia";
-    for (int i = 0; i < ci->ncs; i++) {
-      if (!sp_streq(ci->cs_kinds[i], want)) continue;
-      const char *nm = ci->cs_names[i];
-      char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", nm);
-      buf_puts(b, "  if (sp_str_eq(lv_name, ");
-      emit_str_literal(b, ivn);
-      buf_printf(b, ")) { self->iv_%s = lv_val; }\n", iv_c(nm));
-    }
-    buf_puts(b, "  return 0;\n}\n");
-  }
-  (void)cn;
+  /* Initialization and setters answer zero, boxed after Integer promotion. */
+  buf_printf(b, "  return %s;\n}\n", repr_of_ret(c, s).kind == RK_BOXED ? "sp_box_int(0)" : "0");
 }
 
 /* Emit a method stub whose body raises NotImplementedError with `msg`. */

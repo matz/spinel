@@ -2063,19 +2063,6 @@ void compute_reachable(Compiler *c, int typed) {
     cr_live_scope(&lv, s, scope_calls[s], sc_n[s]);
   }
 
-  /* The synthesized compiler_state dump method calls ir_emit_int/str/sa/ia,
-     but it has no AST so the BFS above can't see those calls. Mark them
-     reachable when any class declares compiler_state fields. */
-  {
-    int any_cs = 0;
-    for (int ci = 0; ci < c->nclasses; ci++) if (c->classes[ci].ncs > 0) { any_cs = 1; break; }
-    if (any_cs) {
-      MARK_NAME("ir_emit_int"); MARK_NAME("ir_emit_str");
-      MARK_NAME("ir_emit_sa");  MARK_NAME("ir_emit_ia");
-      while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
-    }
-  }
-
   /* `obj.attr ||= v` calls the reader and, conditionally, the writer -- and it
      is a CallOrWriteNode, not a CallNode, so the walk above never saw either
      name. It did not matter while the emitter reached past both to the ivar;
@@ -5129,6 +5116,40 @@ static int struct_has_member(const ClassInfo *cls, const char *nm) {
   for (int j = 0; j < cls->nmembers; j++)
     if (cls->ivars[j] && sp_streq(cls->ivars[j] + 1, nm)) return 1;
   return 0;
+}
+
+/* Build the dump after the fields and their hooks are known. Ordinary
+   calls give each hook the usual argument binding, reachability and roots.
+   A field with no hook contributes nothing to the buffer. */
+static void synth_state_dumps(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = "dump_compiler_state_ir";
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!ci->ncs || call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL) >= 0) continue;
+    int *body = sp_xmalloc(sizeof(int) * (size_t)(ci->ncs + 1)), n = 0;
+    for (int i = 0; i < ci->ncs; i++) {
+      char hook[32];
+      snprintf(hook, sizeof hook, "ir_emit_%s", ci->cs_kinds[i]);
+      if (cplan_hook_target(c, -1, k, hook, NULL) < 0) continue;
+      int iv = comp_attr_ivar_index(ci, ci->cs_names[i]);
+      if (iv < 0) continue;
+      const char *field = ci->ivars[iv];
+      int args[] = { ast_lvar_read(nt, "buf"), ast_str(nt, field), ast_ivar_read(nt, field) };
+      int call = ast_call_args(nt, -1, hook, args, 3);
+      body[n++] = ast_lvar_write(nt, "buf", call);
+    }
+    body[n++] = ast_lvar_read(nt, "buf");
+    int def = nt_new_node(nt, "DefNode"), params = nt_new_node(nt, "ParametersNode");
+    int buf = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, buf, "name", "buf");
+    nt_node_set_arr(nt, params, "requireds", &buf, 1);
+    nt_node_set_str(nt, def, "name", name);
+    nt_node_set_ref(nt, def, "parameters", params);
+    nt_node_set_ref(nt, def, "body", ast_stmts(nt, body, n));
+    free(body);
+    synth_def_scope(c, k, name, def, 0);
+  }
 }
 
 static void synth_struct_each(Compiler *c) {
@@ -47875,6 +47896,7 @@ static void an_phase_class_structure(Compiler *c) {
     }
   }
 
+  AN_STEP_V("synth_state_dumps", synth_state_dumps(c));
   AN_STEP_V("synth_struct_each", synth_struct_each(c));
   AN_STEP_V("synth_enum_to_a", synth_enum_to_a(c));
   AN_STEP_V("synth_to_enum_generators", synth_to_enum_generators(c));
@@ -51246,28 +51268,6 @@ static void an_phase_method_backstops(Compiler *c) {
      would stay TY_UNKNOWN and be dropped below, leaving an undefined function at
      the poly-dispatch call site. */
   AN_STEP_V("build_ie_map", build_ie_map(c));
-  /* Seed the synthesized compiler_state IR-emit helpers' signature types. They
-     are called only by the synthesized dump_compiler_state_ir (which has no
-     AST), so the param backstop below can't bind them from a call site;
-     unseeded they stay TY_UNKNOWN, get pruned, and the dump then references an
-     undefined function. Seeding BEFORE the backstop lets the binding propagate
-     into the helpers they call (ir_join_ints / ir_escape). */
-  for (int s = 0; s < c->nscopes; s++) {
-    Scope *sc = &c->scopes[s];
-    const char *snm = sc->name;
-    if (!snm || sc->nparams < 3) continue;
-    if (!sp_streq(snm, "ir_emit_int") && !sp_streq(snm, "ir_emit_str") &&
-        !sp_streq(snm, "ir_emit_sa") && !sp_streq(snm, "ir_emit_ia")) continue;
-    LocalVar *pb = scope_local(sc, sc->pnames[0]);
-    LocalVar *pn = scope_local(sc, sc->pnames[1]);
-    LocalVar *pv = scope_local(sc, sc->pnames[2]);
-    if (pb) lv_set_type(pb, TY_STRING);
-    if (pn) lv_set_type(pn, TY_STRING);
-    if (pv) lv_set_type(pv, sp_streq(snm, "ir_emit_int") ? TY_INT :
-                       sp_streq(snm, "ir_emit_str") ? TY_STRING :
-                       sp_streq(snm, "ir_emit_sa")  ? TY_STR_ARRAY : TY_INT_ARRAY);
-    scope_set_ret(sc, TY_STRING);  /* each returns the accumulated buf (a string) */
-  }
   /* Re-assert BEFORE each binding round, not after. A seeded parameter is a
      call site of everything its body calls, and this loop is the last place
      those bindings happen: entering it with the seed already lost, the seeded
@@ -53264,6 +53264,8 @@ static void an_phase_value_types(Compiler *c) {
      stored, passed, or captured). See reference_legacy_value_type_logic. */
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
+    /* Synthesized compiler_state setters mutate self outside the AST. */
+    if (ci->ncs) continue;
     if (ci->is_struct || ci->cext_extension) continue;
     if (ci->def_node < 0) continue;                /* synthetic / Toplevel */
     if (!ci->name || i == c->toplevel_class) continue;

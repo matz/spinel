@@ -387,6 +387,8 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
                         : "; sp_poly_flo_domain_ck(_t%d); sp_float_fit_i(_t%d); })", tf, tf);
       }
       else if (at == TY_NIL) { buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, "), sp_raise_cls(\"TypeError\", \"can't convert nil into Integer\"), (sp_int)0)"); }  /* #2514 */
+      /* (boxed, promote mode's: a String past sp_int is a Bignum) */
+      else if (at == TY_POLY && repr_of(c, id).kind == RK_BOXED) emit_kconv_call(c, id, av, ac, 1, b);
       else if (at == TY_POLY) { buf_puts(b, "sp_poly_Integer("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
       else if (at == TY_INT || at == TY_UNKNOWN) { buf_puts(b, "("); emit_expr(c, av[0], b); buf_puts(b, ")"); }
       /* Kernel#Integer converts anything answering #to_int, and a Rational or
@@ -687,9 +689,9 @@ int emit_op_kernel_format(Compiler *c, const BopCtx *x, Buf *b) {
      optcarrot-layout-sensitive. Only a format whose representation may be nil
      (repr_of's may_nil) is checked. */
   if (!repr_of(c, av[0]).may_nil)
-    buf_printf(b, "%s(SP_STR_B(_t%d), _t%d)", str_format_fn(c, av[0]), tf, ta);
+    buf_printf(b, "%s(_t%d, _t%d)", str_format_fn(c, av[0]), tf, ta);
   else
-    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(SP_STR_B(_t%d)), _t%d)", tf, ta);
+    buf_printf(b, "sp_str_format_polyarr(sp_str_arg_not_nil(_t%d), _t%d)", tf, ta);
   return 1;
   return 0;
 }
@@ -1299,9 +1301,11 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       }
       /* nil while $VERBOSE is nil (warn_text 2: the program assigns it),
          once the messages have run */
-      LocalVar *verb = nt_int(nt, id, "warn_text", 0) == 2 ? comp_gvar(c, "VERBOSE") : NULL;
-      if (verb && verb->type == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
-      else if (verb && verb->type == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+      HolderRef vh;
+      if (nt_int(nt, id, "warn_text", 0) == 2 && holder_gvar(c, "VERBOSE", &vh)) {
+        if (vh.r.as_ty == TY_POLY) buf_printf(b, "if (sp_poly_nil_p(gv_VERBOSE)) _t%d = NULL; ", ta);
+        else if (vh.r.as_ty == TY_NIL) buf_printf(b, "_t%d = NULL; ", ta);
+      }
       buf_printf(b, "_t%d; })", ta);
       return 1;
     }
@@ -1470,6 +1474,10 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n");
+        /* a non-local unwind (a break to a scope outside the loop) passes
+           through, as in the statement form (codegen_iter.c) */
+        emit_indent(g_pre, g_indent + 1);
+        buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
         emit_indent(g_pre, g_indent + 1);
         buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
         /* the loop's value is the exhausted iteration's result (#3588) */
@@ -1823,10 +1831,10 @@ int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b) {
       return 1;
     }
     Repr ar = repr_of(c, av[0]);
-    buf_puts(b, "sp_require_search(sp_str_or_empty(SP_STR_B(");
+    buf_puts(b, "sp_require_search(sp_str_or_empty(");
     if (ar.as_ty == TY_STRING) emit_expr(c, av[0], b);
     else { buf_puts(b, "sp_poly_arg_path("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
-    buf_puts(b, ")), sp_load_candidates, sp_nload_candidates, ");
+    buf_puts(b, "), sp_load_candidates, sp_nload_candidates, ");
     if (rel) {
       const char *fp = eval_fp;
       if (!fp) {
@@ -2339,8 +2347,8 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
           if (fhandle) buf_printf(b, "; SP_GC_ROOT(_t%d)", td);
         }
         /* the name is checked after the default evaluates, as CRuby does */
-        buf_printf(b, "; const char *_t%d = getenv(%s%s_t%d%s%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
-                   "SP_STR_B(", tky, ")", env_str_checked(c, argv[0]) ? ", 0)" : "");
+        buf_printf(b, "; const char *_t%d = getenv(%s_t%d%s); ", tk, env_str_checked(c, argv[0]) ? "sp_env_chk(" : "",
+                   tky, env_str_checked(c, argv[0]) ? ", 0)" : "");
         emit_ctype_h(c, fpoly ? TY_POLY : TY_STRING, fhandle, b);
         buf_printf(b, " _t%d = _t%d ? ", tv, tk);
         if (fhandle) buf_printf(b, "sp_String_new_shared(sp_env_str(_t%d)) : ", tk);

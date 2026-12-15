@@ -185,7 +185,7 @@ report "2 default C" $o "$np pragma lines, identical with SPINEL_INCREMENTAL=1 s
 # beside the incremental one, whose compiles leave cores idle
 { "$SP" -O0 "$P" -o "$T/plain" > "$T/plain.err" 2>&1 && run_bin "$T/plain" > "$T/plain.out" 2>&1; } &
 pplain=$!
-ib b0 "$P"
+ib b0 "$P" --jobs=2
 wait $pplain
 run_bin "$T/b0" > "$T/b0.out" 2>&1
 o=0; [ $rc = 0 ] && [ "$miss" = "$units" ] && [ "$hit" = 0 ] && [ "$units" -gt 0 ] && cmp -s "$T/b0.out" "$T/plain.out" && o=1
@@ -199,8 +199,8 @@ o=0; [ $rc = 0 ] && [ "$miss" = "$units" ] && cmp -s "$T/b0" "$T/b0x" && o=1
 report "4 second cold build" $o "rc=$rc miss=$miss/$units cmp=$(same "$T/b0" "$T/b0x")"
 rm -rf "$T/cache4"
 
-# --- 5 no-op rebuild -------------------------------------------------------
-ib b1 "$P"
+# --- 5 no-op rebuild: serial and overlapped probes must key alike ----------
+ib b1 "$P" --jobs=1
 o=0; [ $rc = 0 ] && [ "$miss" = 0 ] && [ "$hit" = "$UNITS0" ] && cmp -s "$T/b0" "$T/b1" && o=1
 report "5 no-op rebuild" $o "rc=$rc units=$units hit=$hit miss=$miss cmp=$(same "$T/b0" "$T/b1")"
 

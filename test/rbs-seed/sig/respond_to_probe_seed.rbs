@@ -1,0 +1,3 @@
+class RespondProbe
+  def note: (Symbol) -> Symbol
+end

@@ -176,7 +176,7 @@ KPIS = [
     group: "layer1",
     scope: :codegen_c,
     desc: "direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef",
-    rx: /\b(?:comp_ivar_index|comp_cvar_index|comp_gvar|comp_const)\s*\(/
+    rx: /\b(?:comp_ivar_index|comp_inst_ivar_index|comp_class_ivar_index|comp_attr_ivar_index|comp_cvar_index|comp_gvar|comp_const|comp_const_at)\s*\(/
   },
   {
     key: "cg_type_mut",

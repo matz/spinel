@@ -25,3 +25,14 @@ p a.each_with_object([]).each { |x, acc| acc.unshift(x) }
 p a.with_object([]).each { |x, acc| acc << -x }
 h = { a: 1, b: 2 }.each
 p h.each_with_object([]).each { |(k, v), acc| acc << "#{k}=#{v}" }
+
+# A block that can break sends map and select through a walk of the
+# Enumerator's each, whose block takes each element and the memo together
+p([5].each_with_object(6).map { |x, m| break 9 if false; [x, m] })
+p({ 1 => 5 }.each_with_object(6).map { |kv, m| break 9 if false; [kv, m] })
+p([7].each_with_object(6).map { |x, m| break 9 if x > m; x })
+p({ 1 => 7 }.each_with_object(6).select { |kv, m| break 9 if kv[1] > m; true })
+p([1, 2].each_with_object(6).reject { |x, m| break 9 if x > m; x > 1 })
+w = [5].each_with_object(6)
+w.each { |*x| p x }
+w.each { |x| p x }

@@ -1,0 +1,80 @@
+"x\x9C"
+"JLJNLJ\x06\x00\x00\x00\xFF\xFF"
+"\x00\x00\x00\xFF\xFF"
+"\x03\x00\b\f\x02M"
+mixed L1 mode 0: 19 calls 54960 bytes crc e2f2bd9e
+mixed L1 mode 2: 19 calls 53168 bytes crc de68b18d
+mixed L1 mode 3: 19 calls 53834 bytes crc dc26c001
+mixed L6 mode 0: 19 calls 47295 bytes crc 824b1206
+mixed L6 mode 2: 19 calls 46444 bytes crc 84df4c8b
+mixed L6 mode 3: 19 calls 48363 bytes crc 3f9c955a
+text L1 mode 0: 28 calls 43396 bytes crc 12f7623f
+text L1 mode 2: 28 calls 43940 bytes crc 6b66ed8
+text L1 mode 3: 28 calls 45382 bytes crc d6527b8d
+text L6 mode 0: 28 calls 30529 bytes crc 2b2f63b4
+text L6 mode 2: 28 calls 30965 bytes crc 862b06ef
+text L6 mode 3: 28 calls 34847 bytes crc 3c70858a
+[1030, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+[1030, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+[1029, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+[1029, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+[1031, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+[1031, "\x00\x00\xFF\xFF\x00\x00\x00\xFF\xFF"]
+7915:744fa27a 0:0 0:0 175:d0671a2
+wbits 9: 32 calls 18577 bytes crc 2864aa0d adler 1172498378
+wbits 12: 32 calls 13123 bytes crc 78a0e72f adler 1172498378
+wbits -10: 32 calls 15567 bytes crc 86362be8 adler 1
+wbits -15: 32 calls 12771 bytes crc 5392e468 adler 1
+wbits 31: 32 calls 12789 bytes crc 323dddcf adler 747786090
+params 6->9: 2:5f863e6e 9269:34002948
+params 6->2: 4872:17ea8eb7 6224:58ee88ab
+params 1->9: 6593:4291c45a 4307:9dd6567b
+params 9->1: 4840:17509c3f 6533:7d8f3595
+dict 15: 2661:84774e7a
+dict -15: 2651:b124e5be
+raw dict after sync: 1640:105be9ba 1373:5d9c5b9
+Zlib::StreamError
+[nil]
+nil
+block: 3 calls 46195 bytes crc eb6d5e2a [16384, 16384, 13427]
+dup: 3356:f778e774 0:0 896:1eccf5e9 885:fd02f7b3
+gzipwriter sync=true: 9929:9673d552
+gzipwriter sync=false: 9496:569e0861
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+[Zlib::Error, "stream is not ready"]
+true
+""
+[16384]
+false
+"stream error"
+params split 6->1: 17280:6c323f7e 38880:7ed9e883 4972:e011b2d1 1145:d3966187
+"stream error"
+params split 1->6: 38023:d0171b62 17280:ec594ef2 7737:262d0280 831:548e6924
+[1, "JLJNLJ\x06\b", "\xA0\x94T\x80\x00", "\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[5, "JLJNLJ\x06", "(%\x15", "\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[6, Zlib::StreamError, Zlib::StreamError, "JLJNLJNI\x05\x00\x00\x00\xFF\xFF", "\x03\x00"]
+[5, 103547413]
+[8, 47645036]
+[3, 3951999591]
+[65536, true, 0]
+[16209, 300000]
+1024
+983
+"integer 4294967296 too big to convert to 'int'"
+"integer -4294967296 too small to convert to 'int'"
+false
+13632
+true
+[[17280], 30800]
+[[17280], 45800]
+"x\x9CJLJ\x06\x00\x00\x00\xFF\xFF"
+""
+"JI\x05\x00\x00\x00\xFF\xFF"
+"J\x03\x00\x00\x00\xFF\xFF"
+TypeError

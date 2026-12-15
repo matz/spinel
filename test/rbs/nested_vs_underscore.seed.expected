@@ -1,0 +1,5 @@
+class A_Box
+meth peer obj_A::Box -
+class A
+class A::Box
+meth peer obj_A_Box -

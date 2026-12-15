@@ -4930,7 +4930,9 @@ static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const c
    without (split_kwsplat_calls in analyze.c, whose rule this one repeats:
    not the operand of `defined?` (`defined`, the node the walk is at, or
    NULL where it is not known: that call is never split, so the shape this
-   notes for it is never looked for), no splat beside the `**`, no pair-only
+   notes for it is never looked for), no splat beside the `**` but a lone
+   one of a local after a send's method name, beside operands that run no
+   code, no pair-only
    hash literal among the operands, which is never empty); the one without
    takes the rows of its own shape. */
 static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defined) {
@@ -4939,10 +4941,38 @@ static int sp_pm_kwsplat_may_drop(const pm_call_node_t *c, const pm_node_t *defi
       (const pm_node_t *)c == defined)
     return 0;
   const pm_node_list_t *el = &((const pm_keyword_hash_node_t *)args->nodes[args->size - 1])->elements;
-  int drop = 1;
+  int drop = 1, nsplat = 0, lvar_splat = 1;
   for (size_t k = 0; k < args->size - 1; k++) {
     pm_node_type_t t = PM_NODE_TYPE(args->nodes[k]);
-    if (t == PM_SPLAT_NODE || t == PM_FORWARDING_ARGUMENTS_NODE) drop = 0;
+    if (t == PM_FORWARDING_ARGUMENTS_NODE) drop = 0;
+    if (t == PM_SPLAT_NODE) {
+      const pm_node_t *x = ((const pm_splat_node_t *)args->nodes[k])->expression;
+      nsplat++;
+      if (!x || PM_NODE_TYPE(x) != PM_LOCAL_VARIABLE_READ_NODE) lvar_splat = 0;
+    }
+  }
+  /* (a lone splat of a local after a send's method name is split too
+     where the `**` operands and the `&` operand run no code) */
+  if (nsplat > 0) {
+    if (nsplat > 1 || !lvar_splat || PM_NODE_TYPE(args->nodes[0]) == PM_SPLAT_NODE ||
+        !(sp_pm_name_is(g_parser, c->name, "__send__") || sp_pm_name_is(g_parser, c->name, "send") ||
+          sp_pm_name_is(g_parser, c->name, "public_send")))
+      drop = 0;
+    const pm_node_t *bk = c->block;
+    if (bk && PM_NODE_TYPE(bk) != PM_BLOCK_NODE) {
+      const pm_node_t *bx = PM_NODE_TYPE(bk) == PM_BLOCK_ARGUMENT_NODE
+                            ? ((const pm_block_argument_node_t *)bk)->expression : NULL;
+      if (PM_NODE_TYPE(bk) != PM_BLOCK_ARGUMENT_NODE ||
+          (bx && PM_NODE_TYPE(bx) != PM_LOCAL_VARIABLE_READ_NODE && PM_NODE_TYPE(bx) != PM_SYMBOL_NODE))
+        drop = 0;
+    }
+    for (size_t k = 0; k < el->size; k++) {
+      const pm_node_t *v = PM_NODE_TYPE(el->nodes[k]) == PM_ASSOC_SPLAT_NODE
+                           ? ((const pm_assoc_splat_node_t *)el->nodes[k])->value : NULL;
+      if (!v || !(PM_NODE_TYPE(v) == PM_LOCAL_VARIABLE_READ_NODE || PM_NODE_TYPE(v) == PM_NIL_NODE ||
+                  (PM_NODE_TYPE(v) == PM_HASH_NODE && ((const pm_hash_node_t *)v)->elements.size == 0)))
+        drop = 0;
+    }
   }
   for (size_t k = 0; k < el->size; k++) {
     if (PM_NODE_TYPE(el->nodes[k]) != PM_ASSOC_SPLAT_NODE) { drop = 0; continue; }
@@ -5120,6 +5150,9 @@ static void sp_names_subclassed(SpNamesWalk *w, const pm_node_t *sup) {
   sp_names_add(w->s, "u:", nm, strlen(nm));
 }
 
+/* Is the file whose names are being read one of the program's own, not a
+   library's (sp_graph_scan_sites sets it)? */
+static int sp_names_program_file = 1;
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5135,6 +5168,26 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
         if (rc->length == 5 && !memcmp(rc->start, "Class", 5)) sp_names_subclassed(w, cn->arguments->arguments.nodes[0]);
       }
+      /* A file of the program's own that can make an Enumerator of code's
+         steps (to_enum, enum_for, each_entry; Enumerator.new by the
+         constant, below) or one with no end to read to (cycle, a blockless
+         `loop`, a call on an endless Range, `(1..).each_slice(2)`) walks it
+         one step at a time under map, select, inject and the rest, whether
+         or not the block breaks: the walks (builtins/enumerator.rb's
+         __enumw_*) load with it, for desugar_enum_walk_calls. Not asked of
+         a library's files, whose Enumerators the program's blocks do not
+         meet that way: a program that only requires one compiles as before. */
+      if (sp_names_program_file) { const pm_node_t *er = cn->receiver;
+        while (er && PM_NODE_TYPE(er) == PM_PARENTHESES_NODE) {
+          const pm_node_t *pb = ((const pm_parentheses_node_t *)er)->body;
+          if (!pb || PM_NODE_TYPE(pb) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)pb)->body.size != 1) break;
+          er = ((const pm_statements_node_t *)pb)->body.nodes[0];
+        }
+        if ((er && PM_NODE_TYPE(er) == PM_RANGE_NODE && !((const pm_range_node_t *)er)->right) ||
+            (!cn->receiver && !cn->block && !cn->arguments && nm->length == 4 && !memcmp(nm->start, "loop", 4)) ||
+            (nm->length == 7 && !memcmp(nm->start, "to_enum", 7)) || (nm->length == 8 && !memcmp(nm->start, "enum_for", 8)) ||
+            (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)))
+          sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map")); }
       sp_names_call(w, cn);
       break;
     }
@@ -5166,7 +5219,13 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
     case PM_SUPER_NODE: case PM_FORWARDING_SUPER_NODE:
       if (w->def) sp_names_const(w, "m:", w->def);
       break;
-    case PM_CONSTANT_READ_NODE: sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name); break;
+    case PM_CONSTANT_READ_NODE: {
+      const pm_constant_t *kn = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)n)->name);
+      if (sp_names_program_file && kn->length == 10 && !memcmp(kn->start, "Enumerator", 10))
+        sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map"));
+      sp_names_const(w, "c:", ((const pm_constant_read_node_t *)n)->name);
+      break;
+    }
     case PM_CONSTANT_WRITE_NODE: sp_names_const(w, "c:", ((const pm_constant_write_node_t *)n)->name); break;
     case PM_CONSTANT_PATH_NODE: {
       /* `A::B` names A (its own read) and the path, not a top-level B */
@@ -6628,6 +6687,7 @@ static void sp_graph_scan_sites(SpLoadGraph *g, int f, const char *path, SpNames
   SpGraphFile *r = sp_graph_rec(g, f);
   r->had_pre_fold = 0;
   r->has_gvar_alias = 0;
+  sp_names_program_file = sp_load_tier(g, f) == SP_LIB_NONE;
   sp_au_forget(f);
   sp_roots_set(g, r->dirs, r->ndirs);
   if (r->has_data_src) {

@@ -42,6 +42,7 @@ typedef struct sp_proc_home {
   int brk_top;                /* sp_brk_top at the method's entry: the break scopes a
                                  return longjmps past are dropped at the landing */
   int recur_mark;             /* walk-path depth at the method's entry (see sp_poly_recur_mark) */
+  void *re_top;               /* the $~ frame live at the method's entry (sp_re_frame_top) */
   sp_int id;                 /* fresh id captured by the home's returning procs */
   struct sp_proc_home *prev;  /* enclosing home, forming the per-fiber chain */
 } sp_proc_home;
@@ -88,6 +89,7 @@ typedef struct {
   sp_int serial;
   int exc_top;
   int recur_mark;                    /* walk-path depth (sp_brk_recur_mark) */
+  void *re_top;                      /* $~ frame live at entry (sp_brk_re_top) */
 } sp_brk_saved_frame;
 
 /* The live prefix of every handler array, saved into the outgoing fiber's
@@ -110,6 +112,9 @@ typedef struct {
   void *pcause;                      /* sp_pending_cause */
   void *icause;                      /* sp_inflight_cause: the exception an ensure body runs for */
   int mmw;                           /* sp_exc_mm_why */
+  void *retop;                       /* sp_re_frame_top */
+  void (*reunwind)(int, int);        /* sp_re_unwind_hook (thread-local, as the top is) */
+  void (*reunwind_to)(void *);       /* sp_re_unwind_to_hook */
   sp_poly_recur_frame *rrf; int rrn, rrcap;  /* sp_poly_recur_stack prefix [0..sp_poly_recur_top) */
   int live;                          /* 1 from sp_exc_ctx_load until the next sp_exc_ctx_save:
                                         the fiber is running and its handler state lives in
@@ -143,6 +148,18 @@ extern SP_TLS int sp_at_exit_inherited;
    BasicObject's raises reads it (NameError for 1). Per fiber, as the
    handlers are: it travels with the context. */
 extern SP_TLS int sp_exc_mm_why;
+/* The innermost live $~ frame of the running fiber (lib/sp_re.h's
+   sp_re_frame, opaque here) and what pops the ones a raise or a throw jumps
+   over, installed by the first frame a thread pushes: defined in lib/sp_exc.c, so a
+   program without a Regexp links no regexp code for them. */
+extern SP_TLS void *sp_re_frame_top;
+extern SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx);
+/* ...and what pops them down to a given one, for a break or a proc's return:
+   their landings record the frame live where they were armed */
+extern SP_TLS void (*sp_re_unwind_to_hook)(void *top);
+static inline void sp_re_unwind_to(void *top) {
+  if (sp_re_frame_top != top) sp_re_unwind_to_hook(top);
+}
 #ifdef SP_CEXT
 extern SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
@@ -154,6 +171,8 @@ static inline void sp_poly_recur_unwind(void) {
   if (sp_exc_top > 0) sp_cext_arena_restore(sp_exc_cextmark[sp_exc_top - 1]);
 #endif
   if (sp_exc_top > 0) sp_poly_recur_pop(sp_poly_recur_mark[sp_exc_top - 1]);
+  /* and the methods' $~ frames it jumps over (sp_re_frames_unwind) */
+  if (sp_re_frame_top && sp_exc_top > 0) sp_re_unwind_hook(0, sp_exc_top - 1);
 }
 #define sp_cur_handled() (sp_rescue_sp > 0 ? sp_exc_handling[sp_rescue_sp-1] : NULL)
 SP_NORETURN SP_COLD void sp_stack_too_deep(void);   /* lib/sp_exc.c */

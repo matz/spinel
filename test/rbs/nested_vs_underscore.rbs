@@ -1,0 +1,10 @@
+# `A::Box` and a top-level `A_Box` are two classes, and so are their types.
+class A_Box
+  def peer: () -> A::Box
+end
+
+module A
+  class Box
+    def peer: () -> A_Box
+  end
+end

@@ -34,7 +34,6 @@ void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 #endif
 #if SP_STR_CHAR_CACHE
 static char sp_char_cache[256][3];
-static int sp_char_cache_init = 0;
 #endif
 /* The same table for a BINARY receiver, where the slice has to keep the tag.
    The tag lives in an sp_str_hdr, and the 0xff entries above have none -- so
@@ -57,30 +56,92 @@ static const char *sp_hdr_char(unsigned char c, int binary) {
 }
 #else
 static sp_hdr_char_ent sp_hdr_char_cache[2][256];
-static int sp_hdr_char_cache_init = 0;
+/* Both tables are filled before main, while there is one thread: filled on
+   first use, a thread could see the flag another had set before the bytes
+   it wrote, and two threads wrote the same table at once. (Filled here
+   rather than initialized, which would put them in every binary's data.) */
+SP_CONSTRUCTOR static void sp_char_cache_fill(void) {
+  for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
+  for (int k = 0; k < 2; k++)
+    for (int i = 0; i < 256; i++) {
+      sp_hdr_char_cache[k][i].h.next = NULL;
+      sp_hdr_char_cache[k][i].h.size = (k ? SP_STR_SIZE_BINARY : 0u) | (i < 0x80 ? SP_STR_SIZE_ASCII7 : 0u);
+      sp_hdr_char_cache[k][i].h.len = 1;
+      sp_hdr_char_cache[k][i].h.hash = 0;
+      sp_hdr_char_cache[k][i].m = (char)0xfb;
+      sp_hdr_char_cache[k][i].d[0] = (char)i;
+      sp_hdr_char_cache[k][i].d[1] = 0;
+    }
+}
 static const char *sp_hdr_char(unsigned char c, int binary) {
-  if (!sp_hdr_char_cache_init) {
-    for (int k = 0; k < 2; k++)
-      for (int i = 0; i < 256; i++) {
-        sp_hdr_char_cache[k][i].h.next = NULL;
-        sp_hdr_char_cache[k][i].h.size = (k ? SP_STR_SIZE_BINARY : 0u) | (i < 0x80 ? SP_STR_SIZE_ASCII7 : 0u);
-        sp_hdr_char_cache[k][i].h.len = 1;
-        sp_hdr_char_cache[k][i].h.hash = 0;
-        sp_hdr_char_cache[k][i].m = (char)0xfb;
-        sp_hdr_char_cache[k][i].d[0] = (char)i;
-        sp_hdr_char_cache[k][i].d[1] = 0;
-      }
-    sp_hdr_char_cache_init = 1;
-  }
   return sp_hdr_char_cache[binary ? 1 : 0][c].d;
 }
 #endif
+/* Pre-scan header snapshot for lazy ASCII7 / lcache commits under SP_THREADS.
+   On weak memory models (ARM64), an acquire fence after the payload scan
+   orders all byte loads before the post-scan CAS or epoch validation. */
+typedef struct {
+  unsigned char mk;
+  int ext_w;
+  uint32_t hdr_sz;
+  uint32_t hdr_tag;
+  uintptr_t mut_ep;
+} sp_str_scan_snap;
+
+static inline sp_str_scan_snap sp_str_scan_begin(const char *s) {
+  sp_str_scan_snap sn = { 0, 0, 0, 0, 0 };
+  if (!s) return sn;
+  sn.mk = sp_str_marker_load(s);
+#ifdef SP_THREADS
+  if (sn.mk == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    sn.hdr_sz = sz;
+    sn.ext_w = (sz & SP_STR_SIZE_EXT_WRITABLE) != 0;
+    sn.hdr_tag = sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK);
+  } else if (sn.mk == 0xfe) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    sn.mut_ep = SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE);
+    sn.hdr_tag = sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY;
+  }
+#endif
+  return sn;
+}
+
+static inline void sp_str_scan_commit_ascii7(const char *s, const sp_str_scan_snap *sn, size_t scanned_bl) {
+  if (!s || !sp_str_has_hdr(s)) return;
+#ifdef SP_THREADS
+  if (sn->mk == 0xfd) {
+    if (sn->ext_w) return;
+    SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+    if (sp_str_marker_load(s) != 0xfd) return;
+    sp_str_hdr *hd = ((sp_str_hdr *)(s - 1)) - 1;
+    size_t cur_len = SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED);
+    if (cur_len == SP_STR_LEN_UNSET || cur_len != scanned_bl) return;
+    uint32_t expected = sn->hdr_sz;
+    if (expected & (SP_STR_SIZE_ASCII7 | SP_STR_SIZE_EXT_WRITABLE)) return;
+    SP_ATOMIC_CAS(&hd->size, &expected, expected | SP_STR_SIZE_ASCII7, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    return;
+  }
+  /* 0xfe's mutation epoch lives outside hd->size, so no single-word CAS can
+     atomically validate it; rely on allocation-time stamping and TLS lcache.
+     0xf9 is a retired view. */
+  if (sn->mk == 0xfe || sn->mk == 0xf9) return;
+  sp_str_mark_ascii7(s);
+#else
+  (void)sn;
+  (void)scanned_bl;
+  sp_str_mark_ascii7(s);
+#endif
+}
+
 /* Check whether s[0..bl) is all 7-bit ASCII, hitting the O(1) header bit
    first and caching the proof on writable heap strings. */
 static inline int sp_str_check_ascii(const char *s, size_t bl) {
   if (sp_str_is_ascii7(s)) return 1;
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
   if (!sp_bytes_all_ascii(s, bl)) return 0;
-  sp_str_mark_ascii7(s);
+  sp_str_scan_commit_ascii7(s, &sn, bl);
   return 1;
 }
 /* Integer#chr: a 1-byte string, no allocation. spinel does not let a program
@@ -478,8 +539,8 @@ sp_int sp_str_byte_to_char(const char *s, sp_int byteoff) {
   if (byteoff <= 0 || !s) return byteoff;
   sp_int bl = (sp_int)sp_str_byte_len(s);
   sp_int lim = byteoff < bl ? byteoff : bl;
-  /* a BINARY string's characters are its bytes, whatever they spell in UTF-8 */
-  if (sp_str_is_binary(s)) return lim;
+  /* a BINARY or ASCII7 string's characters are its bytes */
+  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return lim;
   return sp_str_count_chars(s, (size_t)lim);
 }
 /* Issue #797: NULL guards on receiver + needle for the chunk of
@@ -956,6 +1017,45 @@ static sp_int sp_str_count_units(const char *s, size_t bl, int check_only, int *
   *valid = valid_utf8;
   return n;
 }
+/* Validate a TLS lcache entry against the string's current header state under
+   SP_THREADS. Immutable markers (0xf1/0xff/0xfb/0xfa) always match; 0xfd
+   checks its per-header write generation + BINARY bit (zero global atomics);
+   0xfe checks the read-mostly 0xfe mutation epoch + BINARY bit + byte length. */
+static inline int sp_str_lcache_entry_valid(const struct sp_str_lcache_entry *e, const char *s) {
+#ifdef SP_THREADS
+  if (e->marker == 0xfd) {
+    if (sp_str_marker_load(s) != 0xfd) return 0;
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    if (sz & SP_STR_SIZE_EXT_WRITABLE) return 0;
+    return (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) == e->hdr_tag;
+  }
+  if (e->marker == 0xfe) {
+    if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != e->mut_epoch) return 0;
+    if (sp_str_marker_load(s) != 0xfe) return 0;
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    return (sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY) == e->hdr_tag &&
+           hd->len == e->byte_len;
+  }
+  return 1;
+#else
+  (void)e; (void)s;
+  return 1;
+#endif
+}
+static inline int sp_str_lcache_lookup(const char *s, size_t *bl_out, sp_int *cl_out) {
+  if (!sp_str_cacheable(s)) return 0;
+  unsigned h = sp_str_lcache_hash(s);
+  for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++) {
+    struct sp_str_lcache_entry *e = &sp_str_lcache[h + w];
+    if (e->s != s) continue;
+    if (!sp_str_lcache_entry_valid(e, s)) { e->s = NULL; return 0; }
+    if (bl_out) *bl_out = e->byte_len;
+    if (cl_out) *cl_out = e->char_len;
+    return 1;
+  }
+  return 0;
+}
 /* Cached entries describe valid text. Callers checking validity can stop
    at the first bad byte, while length still counts the remaining units. */
 static sp_int sp_str_measure(const char *s, int *valid_out) {
@@ -963,18 +1063,44 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   unsigned h = cacheable ? sp_str_lcache_hash(s) : 0;
   if (cacheable) {
     for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++) {
-      if (sp_str_lcache[h + w].s == s) {
-        if (valid_out) *valid_out = 1;
-        return sp_str_lcache[h + w].char_len;
-      }
+      struct sp_str_lcache_entry *e = &sp_str_lcache[h + w];
+      if (e->s != s) continue;
+      if (!sp_str_lcache_entry_valid(e, s)) { e->s = NULL; break; }
+      if (valid_out) *valid_out = 1;
+      return e->char_len;
     }
   }
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
+  if (sn.mk == 0xf9 || sn.ext_w) cacheable = 0;
   size_t bl = sp_str_byte_len(s);
   int ascii, valid;
   sp_int n = sp_str_count_units(s, bl, valid_out != NULL, &ascii, &valid);
   if (valid_out) *valid_out = valid;
-  if (!valid || !cacheable) return n;
-  if (ascii) sp_str_mark_ascii7(s);
+  if (!valid) return n;
+  if (ascii) {
+    sp_str_scan_commit_ascii7(s, &sn, bl);
+    /* Once SP_STR_SIZE_ASCII7 is stamped on the header, sp_str_fixed_width
+       answers in O(1) without needing a TLS lcache slot, keeping lcache
+       available for non-ASCII UTF-8 strings. */
+    if (sp_str_is_ascii7(s)) return n;
+  }
+  if (!cacheable) return n;
+#ifdef SP_THREADS
+  SP_ATOMIC_FENCE(__ATOMIC_ACQUIRE);
+  if (sn.mk == 0xfd) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    uint32_t sz = sp_str_hdr_size_load_acq(hd);
+    if (sp_str_marker_load(s) != 0xfd || (sz & SP_STR_SIZE_EXT_WRITABLE) ||
+        (sz & (SP_STR_SIZE_BINARY | SP_STR_SIZE_GEN_MASK)) != sn.hdr_tag ||
+        SP_ATOMIC_LOAD(&hd->len, __ATOMIC_RELAXED) != bl) return n;
+  } else if (sn.mk == 0xfe) {
+    const sp_str_hdr *hd = ((const sp_str_hdr *)(s - 1)) - 1;
+    if (SP_ATOMIC_LOAD(&sp_str_fe_mut_epoch, __ATOMIC_ACQUIRE) != sn.mut_ep ||
+        sp_str_marker_load(s) != 0xfe ||
+        (sp_str_hdr_size_load_acq(hd) & SP_STR_SIZE_BINARY) != sn.hdr_tag ||
+        hd->len != bl) return n;
+  }
+#endif
   /* Evict the cheapest entry to recompute, not the oldest: a scan over one long
      subject allocates a stream of short strings, and measuring those pushed the
      subject out of its bucket over and over -- each miss another walk of the
@@ -988,6 +1114,11 @@ static sp_int sp_str_measure(const char *s, int *valid_out) {
   sp_str_lcache[victim].s = s;
   sp_str_lcache[victim].byte_len = bl;
   sp_str_lcache[victim].char_len = n;
+#ifdef SP_THREADS
+  sp_str_lcache[victim].mut_epoch = sn.mut_ep;
+  sp_str_lcache[victim].hdr_tag = sn.hdr_tag;
+  sp_str_lcache[victim].marker = sn.mk;
+#endif
   return n;
 }
 
@@ -1042,35 +1173,15 @@ static size_t sp_utf8_valid_byte_offset(const char *s, size_t blen, sp_int char_
   }
   return (size_t)(p - (const unsigned char *)s);
 }
-/* Under SP_THREADS, sp_str_lcache is worker-local TLS and sp_str_lcache_drop
-   only clears the mutating worker's slots. Only immutable markers can safely
-   reuse cached length/validity across threads. */
-static inline int sp_str_lcache_safe(const char *s) {
-#ifdef SP_THREADS
-  unsigned char m = ((const unsigned char *)s)[-1];
-  return m == 0xf1 || m == 0xff || m == 0xfb || m == 0xfa;
-#else
-  (void)s;
-  return 1;
-#endif
-}
 /* Whether s is in sp_str_lcache (which only admits valid UTF-8). If cl_out is
    non-NULL, stores its cached char_len. */
 static int sp_str_lcache_valid_cl(const char *s, sp_int *cl_out) {
-  if (!sp_str_lcache_safe(s) || !sp_str_cacheable(s)) return 0;
-  unsigned h = sp_str_lcache_hash(s);
-  for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++) {
-    if (sp_str_lcache[h + w].s == s) {
-      if (cl_out) *cl_out = sp_str_lcache[h + w].char_len;
-      return 1;
-    }
-  }
-  return 0;
+  return sp_str_lcache_lookup(s, NULL, cl_out);
 }
 size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
   if (!s || char_idx <= 0) return 0;
-  /* one unit per byte on a binary string, so indexing and slicing agree with
-     the byte-counted #length */
+  /* one unit per byte on a binary or ASCII7 string, so indexing and slicing
+     agree with the byte-counted #length in O(1) */
   { size_t fb;
     if (sp_str_fixed_width(s, &fb)) { size_t off = (size_t)char_idx; return off > fb ? fb : off; } }
   if (sp_str_is_binary(s)) {
@@ -1078,15 +1189,14 @@ size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
     return off > bl ? bl : off;
   }
   /* The length cache only admits valid UTF-8. */
-  int valid = 0;
-  if (sp_str_cacheable(s)) {
-    unsigned h = sp_str_lcache_hash(s);
-    for (unsigned w = 0; w < SP_STR_LCACHE_WAYS; w++) {
-      if (sp_str_lcache[h + w].s != s) continue;
-      if ((size_t)sp_str_lcache[h + w].char_len != sp_str_lcache[h + w].byte_len) { valid = 1; break; }
+  size_t cbl = 0;
+  sp_int ccl = 0;
+  if (sp_str_lcache_lookup(s, &cbl, &ccl)) {
+    if ((size_t)ccl == cbl) {
       size_t off = (size_t)char_idx;
-      return off > sp_str_lcache[h + w].byte_len ? sp_str_lcache[h + w].byte_len : off;
+      return off > cbl ? cbl : off;
     }
+    return sp_utf8_valid_byte_offset(s, cbl, char_idx);
   }
   /* Walk char_idx code points or stop at byte_len, whichever comes first.
      Bounding on byte_len (instead of "*p != 0") keeps the walk correct
@@ -1095,14 +1205,40 @@ size_t sp_utf8_byte_offset(const char*s,sp_int char_idx){
      payload no longer terminates the walk prematurely. For an external
      0xff literal sp_str_byte_len falls back to strlen which legitimately
      stops at NUL, matching the prior behaviour. */
+  sp_str_scan_snap sn = sp_str_scan_begin(s);
   size_t blen = sp_str_byte_len(s);
+  /* For unmeasured header-bearing strings of modest size (typical HTTP/SQL/
+     JSON buffers), prove ASCII7 once with an 8-byte SWAR pass so subsequent
+     byte_offset/length/slice calls hit sp_str_fixed_width in O(1). */
+  if (sp_str_has_hdr(s) && (blen <= 4096 || (size_t)char_idx >= blen / 2)) {
+    if (sp_bytes_all_ascii(s, blen)) {
+      sp_str_scan_commit_ascii7(s, &sn, blen);
+      size_t off = (size_t)char_idx;
+      return off > blen ? blen : off;
+    }
+  }
   const char *p = s;
   const char *end = s + blen;
-  if (valid) return sp_utf8_valid_byte_offset(s, blen, char_idx);
+  int all_ascii = 1;
   while (char_idx > 0 && p < end) {
-    p += sp_utf8_unit_len(p, (size_t)(end - p));
-    char_idx--;
+    while (char_idx >= 8 && (size_t)(end - p) >= 8) {
+      uint64_t w;
+      memcpy(&w, p, sizeof(w));
+      if (w & 0x8080808080808080ULL) break;
+      p += 8;
+      char_idx -= 8;
+    }
+    if (char_idx <= 0 || p >= end) break;
+    if ((unsigned char)*p < 0x80) {
+      p++;
+      char_idx--;
+    } else {
+      all_ascii = 0;
+      p += sp_utf8_unit_len(p, (size_t)(end - p));
+      char_idx--;
+    }
   }
+  if (all_ascii && p == end) sp_str_scan_commit_ascii7(s, &sn, blen);
   return (size_t)(p - s);
 }
 uint32_t*sp_utf8_decode_all(const char*s,size_t*out_n){size_t cap=8,n=0;uint32_t*cps=(uint32_t*)malloc(cap*sizeof(uint32_t));if(!cps){*out_n=0;return NULL;}const char*p=s;const char*end=s?s+sp_str_byte_len(s):s;/* byte-exact: a NUL is a code point (#4527) */while(s&&p<end){if(n>=cap){size_t nc=cap*2;uint32_t*nx=(uint32_t*)realloc(cps,nc*sizeof(uint32_t));if(!nx){free(cps);*out_n=0;return NULL;}cps=nx;cap=nc;}uint32_t cp;p+=sp_utf8_decode(p,&cp);cps[n++]=cp;}*out_n=n;return cps;}
@@ -1592,12 +1728,12 @@ sp_int sp_str_scan_at(const char*s,const char*pat,sp_int pos){SP_GC_ROOT_STR(s);
    character n: one unit per byte for a BINARY string, whatever its bytes
    spell in UTF-8, so `"\xC3\xA9\xFF".b.index("\xFF".b)` is 2 (#5535). */
 static sp_int sp_str_units_between(const char *s, const char *from, const char *to) {
-  if (sp_str_is_binary(s)) return (sp_int)(to - from);
+  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return (sp_int)(to - from);
   if (to <= from) return 0;
   return sp_str_count_chars(from, (size_t)(to - from));
 }
 static size_t sp_str_unit_offset(const char *s, sp_int n) {
-  return sp_str_is_binary(s) ? (size_t)n : sp_utf8_byte_offset(s, n);
+  return (sp_str_is_binary(s) || sp_str_is_ascii7(s)) ? (size_t)n : sp_utf8_byte_offset(s, n);
 }
 sp_int sp_str_index(const char*s,const char*sub){if(!s)sp_nil_recv("index");if(!sub)sp_raise_cls("TypeError","no implicit conversion of nil into String");const char*f=sp_bytestr(s,sp_str_byte_len(s),sub,sp_str_byte_len(sub));if(!f)return -1;return sp_str_units_between(s,s,f);}
 /* Issue #758: NULL guard + bound the start so a negative result from
@@ -1673,10 +1809,6 @@ static const char *sp_char_one(unsigned char c, int bin) {
 #if !SP_STR_CHAR_CACHE
   return NULL;   /* the caller allocates */
 #else
-  if (!sp_char_cache_init) {
-    for (int i = 0; i < 256; i++) { sp_char_cache[i][0] = (char)0xff; sp_char_cache[i][1] = (char)i; sp_char_cache[i][2] = 0; }
-    sp_char_cache_init = 1;
-  }
   return &sp_char_cache[c][1];
 #endif
 }
@@ -1704,6 +1836,7 @@ static const char *sp_str_sub_range_impl(const char *s, sp_int cl, sp_int start,
   }
   size_t boff = fixed ? ((size_t)start < blen_total ? (size_t)start : blen_total)
                       : sp_utf8_byte_offset(s, start);
+  if (!fixed && sp_str_is_ascii7(s)) { fixed = 1; a7 = 1; }
   size_t bend;
   if (fixed) {
     bend = (size_t)len >= blen_total - boff ? blen_total : boff + (size_t)len;
@@ -1718,6 +1851,14 @@ static const char *sp_str_sub_range_impl(const char *s, sp_int cl, sp_int start,
       size_t bp = boff;
       sp_int rem = len;
       while (rem > 0 && bp < blen_total) {
+        while (rem >= 8 && blen_total - bp >= 8) {
+          uint64_t w;
+          memcpy(&w, s + bp, sizeof(w));
+          if (w & 0x8080808080808080ULL) break;
+          bp += 8;
+          rem -= 8;
+        }
+        if (rem <= 0 || bp >= blen_total) break;
         bp += sp_utf8_unit_len(s + bp, blen_total - bp);
         rem--;
       }
@@ -1893,16 +2034,10 @@ sp_IntArray *sp_str_codepoints_all(const char *s) {
     return a;
   }
   sp_int cl = 0;
-  if (sp_str_lcache_safe(s)) {
-    if (!sp_str_lcache_valid_cl(s, &cl)) {
-      int valid = 0;
-      cl = sp_str_measure(s, &valid);
-      if (!valid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
-    }
-  } else {
-    int ascii = 0;
-    if (!sp_utf8_validate_count((const unsigned char *)s, bl, &cl, &ascii))
-      sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+  if (!sp_str_lcache_valid_cl(s, &cl)) {
+    int valid = 0;
+    cl = sp_str_measure(s, &valid);
+    if (!valid) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
   }
   size_t nchars = (size_t)cl;
   if (nchars > SIZE_MAX / sizeof(sp_int)) sp_oom_die();
@@ -2103,10 +2238,15 @@ static char *sp_str_filter_bytes(const char *s, size_t bl, const uint8_t drop[25
   if (a7 || out_len == 0) sp_str_mark_ascii7(r);
   return r;
 }
+/* Did the last tr / tr_s find a character of its set in the receiver? tr!
+   and tr_s! answer self then, even where every one maps to itself (CRuby's
+   tr_trans `modify`), which the result's bytes cannot tell. */
+SP_TLS int sp_str_tr_hit;
 /* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
 const char *sp_str_tr(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr");
+  sp_str_tr_hit = 0;
   if (!from || !to) return sp_str_one_answer(s);
   /* a BINARY replacement with high bytes makes the result BINARY, its bytes
      written as they are, where the receiver is 7-bit (CRuby's rb_enc_check;
@@ -2139,7 +2279,9 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
     char *r = sp_str_alloc(bl);
-    for (size_t i = 0; i < bl; i++) r[i] = (char)map[(unsigned char)s[i]];
+    int any = 0;
+    for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
+    sp_str_tr_hit = any;
     if (bin) sp_str_mark_binary(r);
     if (!bin || bl == 0) sp_str_mark_ascii7(r);
     return r;
@@ -2147,7 +2289,9 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    return sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    sp_str_tr_hit = sp_str_byte_len(r) != bl;
+    return r;
   }
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
@@ -2174,6 +2318,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   }
   size_t n = 0;
   const char *p = s, *pe = s + bl;
+  int any = 0;
   while (p < pe) {
     uint32_t cp;
     int cn = bin ? (cp = (unsigned char)*p, 1) : sp_utf8_decode(p, &cp);
@@ -2196,6 +2341,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
       in_set = negate ? (mi == fn) : (mi < fn);
       if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
     }
+    any |= in_set;
     if (in_set && tn > 0) {
       if (bin) buf[n++] = (char)rep;
       else n += (size_t)sp_utf8_encode(rep, buf + n);
@@ -2207,6 +2353,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   }
   buf[n] = 0;
   sp_tr_hi_map_free(&hi_map);
+  sp_str_tr_hit = any;
   if (fcps != fstack) free(fcps);
   if (tcps != tstack) free(tcps);
   char *r = sp_str_alloc(n);
@@ -2219,6 +2366,7 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
 const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
   if (!s) sp_nil_recv("tr_s");
+  sp_str_tr_hit = 0;
   if (!from || !to) return sp_str_one_answer(s);
   int bin = sp_str_is_binary(s);
   size_t fbl = sp_str_byte_len(from);
@@ -2245,6 +2393,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
     if (tcps != tstack) free(tcps);
     char *r;
     size_t out_n;
+    int any = 0;
     if (bl <= 1024) {
       char sb[1024];
       size_t n = 0;
@@ -2253,6 +2402,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       for (size_t i = 0; i < bl; i++) {
         unsigned char b = (unsigned char)s[i];
         if (hit[b]) {
+          any = 1;
           unsigned char em = map[b];
           if (last_was_tr && (int)em == last_emit) continue;
           sb[n++] = (char)em;
@@ -2274,6 +2424,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       for (size_t i = 0; i < bl; i++) {
         unsigned char b = (unsigned char)s[i];
         if (hit[b]) {
+          any = 1;
           unsigned char em = map[b];
           if (last_was_tr && (int)em == last_emit) continue;
           out_len++;
@@ -2305,6 +2456,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
         }
       }
     }
+    sp_str_tr_hit = any;
     if (bin) sp_str_mark_binary(r);
     if (!bin || out_n == 0) sp_str_mark_ascii7(r);
     return r;
@@ -2312,7 +2464,9 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   if (tn == 0 && all_ascii) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
-    return sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
+    sp_str_tr_hit = sp_str_byte_len(r) != bl;
+    return r;
   }
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
@@ -2339,6 +2493,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   }
   size_t n = 0;
   const char *p = s, *pe = s + bl;
+  int any = 0;
   uint32_t last_emit = 0;
   int has_last = 0, last_was_translated = 0;
   while (p < pe) {
@@ -2363,6 +2518,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       in_set = negate ? (mi == fn) : (mi < fn);
       if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
     }
+    any |= in_set;
     uint32_t emit_cp;
     int translated = 0;
     if (in_set) {
@@ -2390,6 +2546,7 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   }
   buf[n] = 0;
   sp_tr_hi_map_free(&hi_map);
+  sp_str_tr_hit = any;
   if (fcps != fstack) free(fcps);
   if (tcps != tstack) free(tcps);
   char *r = sp_str_alloc(n);
@@ -2740,7 +2897,7 @@ const char *sp_str_scrub_utf8(const char *s, const char *repl) {
     sp_str_mark_ascii7(res);
     return res;
   }
-  if (!sp_str_is_binary(s) && sp_str_lcache_safe(s) && sp_str_valid_encoding(s)) {
+  if (!sp_str_is_binary(s) && sp_str_valid_encoding(s)) {
     char *res = sp_str_alloc((size_t)bl);
     if (bl) memcpy(res, s, (size_t)bl);
     if (bl == 0 || sp_str_is_ascii7(s)) sp_str_mark_ascii7(res);

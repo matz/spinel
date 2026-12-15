@@ -1,0 +1,14 @@
+:public_send
+[:peak, 9]
+:send
+[:peak]
+arg
+:send
+[:walk, nil]
+:inspect
+[]
+:public_send
+["peak", 9]
+true
+:send
+["walk", 1]

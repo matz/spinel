@@ -41,7 +41,7 @@ static const char *fx_str_scrub_bang(const char *s, const char *repl) {
 static const char *const fx_str_bangs[] = {
   "upcase!", "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "chomp!", "chop!",
   "squeeze!", "tr!", "tr_s!", "delete!", "delete_prefix!", "delete_suffix!", "succ!", "next!", "reverse!",
-  "unicode_normalize!", NULL
+  NULL
 };
 
 static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -61,14 +61,6 @@ static int fx_str_bang(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   int self = FX_IS("succ!") || FX_IS("next!") || FX_IS("reverse!");
   *out = changed || self ? r : sp_box_nil();
   return 1;
-}
-
-/* An operand of << or of concat that is an Integer past 62 bits. An
-   Integer of the interpreter is a word, and CRuby keeps such a value as a
-   Bignum, which is no character: the RangeError is that of a Bignum. */
-static int fx_str_bignum(sp_RbVal a) {
-  const sp_int max = ((sp_int)1 << 62) - 1;
-  return a.tag == SP_TAG_INT && (a.v.i > max || a.v.i < -max - 1);
 }
 
 /* The name of an Encoding or of an encoding as a String, for
@@ -214,10 +206,65 @@ static int fx_str_case_opts(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
 
 /* The methods of String with no block. Answers 1 and sets *out when it
    handles the call. */
+static FxClass *fx_unicode_normalize_mod;
+
+/* String#unicode_normalize, #unicode_normalize!, #unicode_normalized?:
+   load spinel's unicode_normalize/normalize.rb on first call (as CRuby
+   loads unicode_normalize/normalize.rb without reopening String) and call
+   UnicodeNormalize.normalize / UnicodeNormalize.normalized? directly. */
+static int fx_str_unicode_normalize(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  int bang = FX_IS("unicode_normalize!");
+  int pred = FX_IS("unicode_normalized?");
+  if (!bang && !pred && !FX_IS("unicode_normalize")) return 0;
+  if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+  sp_RbVal form = argc == 1 ? argv[0] : sp_box_sym(sp_sym_intern("nfc"));
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(form);
+  L.kwhash = NULL;
+  if (!fx_unicode_normalize_mod) {
+    fx_require_exact(FX_PACKAGES_DIR "/unicode_normalize/unicode_normalize/normalize.rb");
+    FxConst *k = fx_const_own(L.object, sp_sym_intern("UnicodeNormalize"));
+    FxClass *mod = k ? fx_class_value(k->value) : NULL;
+    if (!mod) sp_raise_cls("LoadError", "UnicodeNormalize not defined");
+    fx_unicode_normalize_mod = mod;
+  }
+  sp_RbVal args[2] = { r, form };
+  sp_RbVal res = fx_send(fx_class_box(fx_unicode_normalize_mod), pred ? "normalized?" : "normalize", 2, args);
+  if (bang) {
+    SP_GC_ROOT_RBVAL(res);
+    fx_str_mut(r, name);
+    *out = sp_poly_replace_any(r, res);
+  } else {
+    *out = res;
+  }
+  return 1;
+}
+
+/* byteindex and byterindex with a Regexp: the runtime's search by byte
+   offset, which sets $~ and raises IndexError off a character boundary.
+   The offset converts first (to_int can change the String), and no method
+   of the String is called, so a reopened String#index does not run. */
+static sp_RbVal fx_byteindex_re(sp_RbVal r, const char *name, int argc, sp_RbVal *argv) {
+  SP_GC_ROOT_RBVAL(r);
+  int rev = name[4] == 'r';
+  sp_RbVal re = argv[0];
+  SP_GC_ROOT_RBVAL(re);
+  sp_int b = 0;
+  if (argc == 2) b = sp_poly_arg_int_chk(fx_index_end(argv[1]));
+  const char *s = sp_poly_arg_str_chk(r);
+  SP_GC_ROOT_STR(s);
+  if (argc == 1 && rev) b = (sp_int)sp_str_byte_len(s);
+  sp_oint o = rev ? sp_re_byterindex_opt((mrb_regexp_pattern *)re.v.p, s, b)
+                  : sp_re_byteindex_opt((mrb_regexp_pattern *)re.v.p, s, b);
+  return o.nil ? sp_box_nil() : sp_box_int(o.v);
+}
+
 static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (r.tag == SP_TAG_CLASS) return blk ? 0 : fx_string_class(r, name, argc, argv, out);
-  if (blk || !fx_is_string(r)) return 0;
+  if (!fx_is_string(r)) return 0;
+  if (fx_str_unicode_normalize(r, name, argc, argv, out)) return 1;
+  if (blk) return 0;
   SP_GC_ROOT_RBVAL(r);
   if (fx_str_bang(r, name, argc, argv, out)) return 1;
   /* encode with an encoding or options: the table has encode with none */
@@ -302,6 +349,13 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if ((FX_IS("scan") || FX_IS("split")) && argc >= 1 && argc <= 2 && !fx_is_string(argv[0]) && argv[0].tag != SP_TAG_NIL &&
       !(argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX))
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Regexp)", sp_poly_class_name(argv[0])));
+  if ((FX_IS("byteindex") || FX_IS("byterindex")) && argc >= 1 && argc <= 2 &&
+      argv[0].tag == SP_TAG_OBJ && argv[0].cls_id == SP_BUILTIN_REGEX) {
+    *out = fx_byteindex_re(r, name, argc, argv);
+    return 1;
+  }
+  if ((FX_IS("byteindex") || FX_IS("byterindex")) && argc >= 1 && argc <= 2 && !fx_is_string(argv[0]))
+    sp_poly_arg_str_chk(argv[0]);   /* TypeError */
   if (argc == 0) {
     if (FX_IS("dup")) { *out = sp_poly_dup(r, 0); return 1; }
     if (FX_IS("to_str")) { *out = r; return 1; }
@@ -400,7 +454,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     if (FX_IS("<<")) {
       if (!sp_rbval_is_string(r)) fx_str_mut(r, name);
       if (sp_String_is_frozen((sp_String *)r.v.p)) sp_raise_frozen_str(sp_String_cstr((sp_String *)r.v.p));
-      if (fx_str_bignum(a)) sp_raise_cls("RangeError", "bignum out of char range");
+      if (fx_int_past_fixnum(a)) sp_raise_cls("RangeError", "bignum out of char range");
       *out = sp_poly_str_shl_builtin(r, a);
       return 1;
     }
@@ -528,7 +582,7 @@ static int fx_string_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     sp_PolyArray *upto = NULL;
     SP_GC_ROOT(upto);
     for (int i = 0; name[0] == 'c' && i < argc; i++) {
-      if (!fx_str_bignum(argv[i])) continue;
+      if (!fx_int_past_fixnum(argv[i])) continue;
       upto = sp_PolyArray_new();
       for (int j = 0; j < i; j++) sp_PolyArray_push(upto, argv[j]);
       sp_PolyArray_push(upto, sp_box_u64(UINT64_MAX));

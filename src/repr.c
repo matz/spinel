@@ -869,15 +869,10 @@ int repr_write_share(const Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
-      k == NK_LocalVariableOperatorWriteNode) {
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    return s && repr_of_slot(c, scope_local(s, ln)).handle;
-  }
-  if (k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
-      k == NK_InstanceVariableAndWriteNode) {
+      k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode) {
     HolderRef h;
-    return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle;
+    return holder_of_node(c, node, &h) && h.r.handle;
   }
   if (k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode || k == NK_GlobalVariableAndWriteNode ||
       k == NK_ClassVariableWriteNode || k == NK_ClassVariableOrWriteNode || k == NK_ClassVariableAndWriteNode)
@@ -1321,53 +1316,24 @@ int repr_string_conversion_operand(Compiler *c, int v) {
          comp_recv_type(c, r) == TY_STRING &&
          (cplan_user(c, v).dispatch == CP_NONE || repr_user_answers_self(c, v)) ? r : -1;
 }
-/* A String-typed environment write hands back a String handle. */
-int repr_env_store_operand(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
-  const char *name = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver"), argc;
-  const int *argv = call_args(nt, v, &argc);
-  if (recv < 0 || !name || !is_store_alias(name) || argc != 2 ||
-      !env_value_recv(c, recv, comp_ntype(c, recv))) return -1;
-  TyKind ty = comp_ntype_settled(c, argv[1]);
-  return ty_is_string(ty) ? argv[1] : -1;
-}
-/* Where the boxed form of a shared-mutable String comes from, as emit_boxed
-   decides it for a node stored as (or holding) the handle. */
-static int repr_strbuf_src(const Compiler *c, int node, TyKind t) {
-  Compiler *mc = (Compiler *)c;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, node);
+/* A String read can come from an actual handle or from a boxed
+   local narrowed at this use. The node's type alone cannot tell which.
+   A sequence is handled by its value emitter, including any effects. */
+static ReprStrSrc repr_strbuf_src(const Compiler *c, int node, const Repr *r, const LocalVar *local) {
   if (repr_self_shared(c, node)) return RS_HANDLE;
-  /* an element a String Array of handles reads or removes is the handle
-     the Array keeps, as a String Range's endpoint is (#8328 step 5): the
-     call as written. A sequence in parentheses that ends in one is stored
-     as any String of either face is: an argument held ahead of its call
-     as its handle is bound as that handle, and a consumer of bytes without
-     a face of its own (eql?, casecmp?) reads the bound text as it is */
-  if ((ty_is_string(t)) && k == NK_CallNode && one_str_elem_call(mc, node, TY_UNKNOWN)) return RS_HANDLE;
-  if (t == TY_STRING) {
-    /* a global holding the handle: its read boxes it */
-    if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
-    /* An ivar promoted after the node types settled still reads as
-       String here. Its box carries the shared slot's handle too. */
-    if (k == NK_InstanceVariableReadNode) {
-      HolderRef h;
-      return holder_of_node_slot(c, node, &h) && h.idx >= 0 && repr_of_ivar(c, h.cid, h.idx).handle ? RS_HANDLE : RS_NONE;
-    }
-    /* a write in value position whose slot holds the handle the rule
-       assigned: its value is that slot, as the slot's read is */
-    if (repr_write_share(c, node)) return RS_HANDLE;
-    /* a local promoted to the handle after the node types were final */
-    if (k != NK_LocalVariableReadNode) return RS_NONE;
-    const char *ln = nt_str(nt, node, "name");
-    Scope *s = ln ? comp_scope_of(mc, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv && lv->type == TY_POLY && comp_nilnarrow_of(c, node) == TY_STRING) return RS_SLOT_POLY;
-    return lv && repr_of_slot(c, lv).handle ? RS_HANDLE : RS_NONE;
+  if (r->as_ty != TY_STRING) return RS_NONE;
+  NodeKind k = nt_kind(c->nt, node);
+  if (k == NK_LocalVariableReadNode) {
+    if (local && local->type == TY_POLY && r->narrowed == TY_STRING) return RS_SLOT_POLY;
+    return local && repr_of_slot(c, local).handle ? RS_HANDLE : RS_NONE;
   }
-  return RS_NONE;
+  if (k == NK_InstanceVariableReadNode) {
+    HolderRef h;
+    return holder_of_node(c, node, &h) && h.r.handle ? RS_HANDLE : RS_NONE;
+  }
+  if (repr_static_read_kind(k)) return repr_static_share(c, node) ? RS_HANDLE : RS_NONE;
+  if (k == NK_CallNode && one_str_elem_call((Compiler *)c, node, TY_UNKNOWN)) return RS_HANDLE;
+  return repr_write_share(c, node) ? RS_HANDLE : RS_NONE;
 }
 
 /* 1 iff t is a user-object type whose class is represented by value (sp_X,
@@ -1452,20 +1418,20 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
     r.may_nil = 1;
   }
   r.opt_producer = (unsigned)opt_producer;
-  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, kt);
+  LocalVar *local = NULL;
+  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(c->nt, node, "name");
+    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
+    local = s ? scope_local(s, ln) : NULL;
+    if (local) repr_slot_storage(&r, local);
+  }
+  r.strbuf_src = (unsigned char)repr_strbuf_src(c, node, &r, local);
   if (r.strbuf_src != RS_NONE) r.kind = RK_PTR;
   /* a pointer that can be nil (repr_may_nil); a by-value user object the
      nil fact says may be nil too, whose layout has no nil to hold it in */
   if ((r.kind == RK_PTR || r.kind == RK_VOBJ) &&
       repr_may_nil(kt, nil_fact_tracked(kt) && nil_fact_node(c, node)))
     r.may_nil = 1;
-  /* a local read says what its slot does about where the value lives */
-  if (nt_kind(c->nt, node) == NK_LocalVariableReadNode) {
-    const char *ln = nt_str(c->nt, node, "name");
-    Scope *s = ln ? comp_scope_of((Compiler *)c, node) : NULL;
-    LocalVar *lv = s ? scope_local(s, ln) : NULL;
-    if (lv) repr_slot_storage(&r, lv);
-  }
   return r;
 }
 

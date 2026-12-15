@@ -317,6 +317,12 @@ static inline size_t sp_io_pending(sp_File *f) {
   if (fp->_ub._base && fp->_ur > 0) n += (size_t)fp->_ur;
 #endif
   return n;
+#elif defined(__ANDROID__)
+  /* bionic's FILE is opaque, but it is BSD stdio's and starts with the same
+     _p and _r. While ungetc data is pushed back, _r counts only that: fewer
+     than are buffered, never more. */
+  const struct { unsigned char *_p; int _r; } *bsd = (const void *)fp;
+  return bsd->_r > 0 ? (size_t)bsd->_r : 0;
 #else
   return __freadahead(fp);   /* musl */
 #endif

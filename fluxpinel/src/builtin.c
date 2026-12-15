@@ -1819,6 +1819,26 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
     *out = fx_trap(argc, argv, NULL);
     return 1;
   }
+  /* Kernel#gem: no gem is installed, so Gem::Specification finds none and
+     raises Gem::MissingSpecError (a LoadError) */
+  if (argc >= 1 && !strcmp(name, "gem") && fx_gems) {
+    if (!fx_is_string(argv[0]))
+      sp_raise_cls("ArgumentError", sp_sprintf("dependency name must be a String, was %s", sp_poly_inspect(argv[0])));
+    /* a gem whose library require finds is installed (its version is not checked) */
+    if (fx_lib_exists(sp_poly_recv_s(argv[0], name))) {
+      *out = sp_box_bool(1);
+      return 1;
+    }
+    sp_RbVal g;
+    if (fx_const_lookup(L.object, sp_sym_intern("Gem"), &g) && fx_class_value(g)) {
+      sp_RbVal sp;
+      if (fx_const_lookup(fx_class_value(g), sp_sym_intern("Specification"), &sp)) {
+        *out = fx_send(sp, "find_by_name", argc, argv);
+        *out = sp_box_bool(1);
+        return 1;
+      }
+    }
+  }
   if (argc == 0 && !strcmp(name, "global_variables")) {
     *out = fx_global_names();
     return 1;

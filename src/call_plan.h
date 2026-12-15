@@ -3349,6 +3349,14 @@ int cplan_entry_finds(const Compiler *c, int e);
    name one method. With id -1, the table's `self.new` (a reader that
    answers for every call of a class, as cplan_hook_target's). */
 int cplan_user_new(Compiler *c, int id, int ci);
+/* A bare `new` at id in class method encl reaches base, the `self.new` of
+   ci, the class encl runs for. encl runs on self, which may be a descendant
+   of ci whose own `self.new` is another (one whose super reaches encl, as
+   cplan_cmethod_may_run_on asks), and CRuby calls that one. Fills ks with
+   each such descendant and ts with its `self.new`, and answers their
+   number: 0 when every class encl may run for reaches base, where the call
+   stays one call. A pinned call (a version entry's arm) answers 0. */
+int cplan_bare_new_overrides(Compiler *c, int id, const Scope *encl, int ci, int base, int *ks, int *ts);
 /* Does the `[]` call id, on a boxed value that may hold the class ci,
    build an instance of ci itself: a Struct or Data class of the program
    (not a builtin's reopening, not a native class) with no `[]` of the

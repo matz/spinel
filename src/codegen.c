@@ -23081,7 +23081,8 @@ static int rbs_class_path_ok(const char *rn) {
 static const char *rbs_class_name(Compiler *c, int ci) {
   const NodeTable *nt = c->nt;
   const char *cn = c->classes[ci].name;
-  if (!nt_int(nt, c->classes[ci].def_node, "class_new_anonymous", 0)) return class_ruby_name(c, ci);
+  /* A record builder assigned directly to a constant (1) already has its name. */
+  if (nt_int(nt, c->classes[ci].def_node, "class_new_anonymous", 0) < 2) return class_ruby_name(c, ci);
   const char *nm = NULL;
   int owner = -1, n = 0;
   NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {

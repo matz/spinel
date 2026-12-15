@@ -1,0 +1,14 @@
+["x", "y"]
+{"x" => "b", "y" => nil}
+{x: "b", y: nil}
+[]
+{}
+{}
+["k"]
+{"k" => "z"}
+["q"]
+{"q" => [1]}
+["UTF-8", "CP65001", "locale", "external", "filesystem"]
+NoMethodError
+NoMethodError
+NoMethodError

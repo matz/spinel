@@ -24,6 +24,7 @@ int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, mr
 __attribute__((noreturn)) void spinel_re_raise_err(int err);
 void sp_re_set_error_handler(void (*fn)(const char *msg));
 int re_utf8_charlen(const char *s, const char *end);
+int sp_re_char_alnum(uint32_t cp);
 int re_num_named(const mrb_regexp_pattern *pat);
 const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
 const char *re_group_name(const mrb_regexp_pattern *pat, int group);

@@ -1,0 +1,13 @@
+{"foo" => "bar", "barg" => {"blah" => "bar"}}
+{"foo" => "bar", "barg" => [1]}
+{"foo" => "bar", "barg" => [1]}
+{"foo" => "bar", sym: 2}
+[{"foo" => "bar", "k" => 1}, {"x" => "y", s: 2}]
+{"foo" => "bar", "k" => [0]}
+{"foo" => "bar", "k" => [0]}
+[{"foo" => "bar", "k" => [1]}]
+{"foo" => "bar", "k" => [1]}
+{"foo" => "bar", "k" => [1]}
+{"foo" => "bar", "k" => [1]}
+{"foo" => "bar", "k" => [1]}
+[1, 2, "y"]

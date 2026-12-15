@@ -21,7 +21,7 @@ static int order_typed_index(Compiler *c, int id) {
   int a = nt_ref(nt, id, "arguments"); int ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   return nm && is_aref_name(nm) && recv >= 0 && ac == 1 && nt_ref(nt, id, "block") < 0 &&
-         ty_is_array(comp_ntype(c, recv)) && comp_ntype(c, av[0]) == TY_INT;
+         ty_is_array(repr_as_ty(c, recv)) && repr_as_ty(c, av[0]) == TY_INT;
 }
 /* ...or its count (`size`, `length`, `empty?`), or a typed Hash's: the
    builtin reads a field, so where the program gives Array or Hash no method
@@ -34,7 +34,7 @@ static int order_typed_len(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
   if (!is_len_alias(nm) && !sp_streq(nm, "empty?")) return 0;
-  TyKind rt = comp_ntype(c, recv);
+  TyKind rt = repr_as_ty(c, recv);
   const char *cls = ty_is_array(rt) || ty_is_ptr_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : NULL;
   return cls && !cplan_builtin_overridden(c, cls, nm);
 }
@@ -103,8 +103,8 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
     case NK_RangeNode: case NK_AssocNode: {
       int k = nt_kind(nt, id) == NK_RangeNode;
       int lo = nt_ref(nt, id, k ? "left" : "key"), hi = k ? nt_ref(nt, id, "right") : -1;
-      if (!w->code || (lo >= 0 && !ty_runs_no_code(comp_ntype(c, lo))) ||
-          (hi >= 0 && !ty_runs_no_code(comp_ntype(c, hi))))
+      if (!w->code || (lo >= 0 && !ty_runs_no_code(repr_as_ty(c, lo))) ||
+          (hi >= 0 && !ty_runs_no_code(repr_as_ty(c, hi))))
         return 0;
       break;
     }
@@ -241,7 +241,7 @@ static int call_is_poly_field_read(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  if (comp_ntype(c, recv) != TY_POLY) return 0;
+  if (repr_as_ty(c, recv) != TY_POLY) return 0;
   const ClsSet *s = cls_fact_node(c, recv);
   if (!s || s->all || s->os || s->n == 0) return 0;
   if (an_user_defines_method(c, "method_missing")) return 0;
@@ -273,7 +273,7 @@ int order_call_runs_no_code(Compiler *c, int id) {
   int a = nt_ref(nt, id, "arguments"); int ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   if (nm && is_aref_name(nm) && recv >= 0 && ac == 1 && nt_ref(nt, id, "block") < 0 &&
-      repr_of(c, recv).kind == RK_BOXED && ty_runs_no_code(comp_ntype(c, av[0])) &&
+      repr_of(c, recv).kind == RK_BOXED && ty_runs_no_code(repr_as_ty(c, av[0])) &&
       !any_class_defines(c, "[]") && !prog_has_hash_default_block(c))
     return 1;
   int alloc = 0;
@@ -764,7 +764,7 @@ static int order_immutable(Compiler *c, OrderFacts *f, int x, int cls, const Ord
       return 1;
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
     case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode: {
-      TyKind t = comp_ntype(c, x);
+      TyKind t = repr_as_ty(c, x);
       return (t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_SYMBOL || t == TY_NIL) &&
              facts_rebinder(c, f, x, cls, nx) < 0;
     }

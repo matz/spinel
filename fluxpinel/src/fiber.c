@@ -369,6 +369,65 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
   return 0;
 }
 
+/* ---- an instance of a subclass of Thread::Queue or Thread::SizedQueue ---- */
+
+/* 2 for a subclass of Thread::Queue, 3 for one of Thread::SizedQueue, else 1.
+   The instance is an object of the program that holds a Queue of the runtime
+   in a slot named "queue" (no @, so instance_variables and inspect skip it),
+   and the methods of Queue run on that one. */
+static int fx_queue_kind(FxClass *k) {
+  if (k->qkind) return k->qkind;
+  int kind = 1;
+  for (const FxClass *s = k->super; s && kind == 1; s = s->super) {
+    if (s->cls_id >= FX_CLS_BASE) continue;
+    if (!strcmp(s->name, "Thread::Queue")) kind = 2;
+    else if (!strcmp(s->name, "Thread::SizedQueue")) kind = 3;
+  }
+  return k->qkind = kind;
+}
+
+static sp_RbVal fx_queue_inner(sp_RbVal self) {
+  sp_sym slot = sp_sym_intern("queue");
+  if (!fx_ivar_defined(self, slot)) fx_queue_init(self, 0, NULL);
+  return fx_ivar_get(self, slot);
+}
+
+/* The initialize of Thread::Queue (an Array of the items) or Thread::SizedQueue
+   (the limit): the Queue of the runtime. */
+static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv) {
+  SP_GC_ROOT_RBVAL(self);
+  int sized = fx_queue_kind(fx_class_of(self)) == 3;
+  if (sized && argc == 0) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1)");
+  sp_RbVal in = fx_send(fx_class_box(fx_builtin(sized ? "Thread::SizedQueue" : "Thread::Queue")), "new", argc, argv);
+  SP_GC_ROOT_RBVAL(in);
+  fx_ivar_set(self, sp_sym_intern("queue"), in);
+}
+
+/* A method of Queue on an instance of such a subclass: the Queue inside
+   answers it, and an answer that is that Queue is the instance. */
+static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out) {
+  /* the cached kind of the class of the object, ahead of the name tests */
+  const FxClass *ck = fx_class_by_id(self.cls_id);
+  if (ck->qkind == 1 || (!ck->qkind && fx_queue_kind(fx_class_by_id(self.cls_id)) == 1)) return 0;
+  static const char *const names[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
+                                       "size", "length", "num_waiting", "clear", "max", "max=", NULL };
+  /* a copy of a Queue has no initialize_copy: CRuby's NoMethodError */
+  if (!strcmp(name, "dup") || !strcmp(name, "clone")) {
+    sp_RbVal st = self;
+    fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
+  }
+  int hit = 0;
+  for (int i = 0; names[i] && !hit; i++) hit = !strcmp(name, names[i]);
+  if (!hit) return 0;
+  SP_GC_ROOT_RBVAL(self);
+  sp_RbVal in = fx_queue_inner(self);
+  SP_GC_ROOT_RBVAL(in);
+  if (!fx_builtin_call(in, name, argc, argv, blk, out)) return 0;
+  if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
+  return 1;
+}
+
 /* ---- the instance methods ---- */
 
 static int fx_fiber_is(sp_RbVal v, sp_int cls) {

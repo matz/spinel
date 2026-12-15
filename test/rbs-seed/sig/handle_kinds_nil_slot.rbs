@@ -1,0 +1,42 @@
+class NilHandleThread
+  @b: Thread?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> Thread?
+end
+class NilHandleFiber
+  @b: Fiber?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> Fiber?
+end
+class NilHandleIO
+  @b: IO?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> IO?
+end
+class NilHandleRandom
+  @b: Random?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> Random?
+end
+class NilHandleQueue
+  @b: Queue?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> Queue?
+end
+class NilHandleMutex
+  @b: Mutex?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> Mutex?
+end
+class NilHandleCondvar
+  @b: ConditionVariable?
+  def put: (untyped x) -> void
+  def ask: () -> untyped
+  def b: () -> ConditionVariable?
+end

@@ -1,0 +1,55 @@
+"undefined method 'size' for nil"
+"undefined method 'push' for nil"
+"undefined method 'pop' for nil"
+"undefined method '<<' for nil"
+"undefined method 'empty?' for nil"
+"undefined method 'clear' for nil"
+"undefined method 'close' for nil"
+"undefined method 'synchronize' for nil"
+"undefined method 'lock' for nil"
+"undefined method 'unlock' for nil"
+"undefined method 'owned?' for nil"
+"undefined method 'try_lock' for nil"
+"undefined method 'locked?' for nil"
+"undefined method 'signal' for nil"
+"undefined method 'broadcast' for nil"
+"undefined method 'wait' for nil"
+0
+true
+"undefined method 'size' for nil"
+0
+"undefined method 'size' for nil"
+"undefined method 'synchronize' for nil"
+"undefined method 'lock' for nil"
+"undefined method 'signal' for nil"
+"undefined method '<<' for nil"
+0
+nil
+1
+7
+:ok
+:s
+local: undefined method 'value' for nil
+param: undefined method 'value' for nil
+live: Integer
+[0, false, 1]
+sub live: Integer
+sub nil: undefined method 'size' for nil
+masgn live: FalseClass
+masgn nil: undefined method 'locked?' for nil
+attr live: Integer
+attr nil: undefined method 'seed' for nil
+ivset live: FalseClass
+ivset nil: undefined method 'alive?' for nil
+andw live: Class
+andw nil: undefined method 'signal' for nil
+ctor fiber: TrueClass
+ctor nil: undefined method 'alive?' for nil
+io nil first: undefined method 'fileno' for nil
+io set: Integer
+true
+:done
+orw nil: undefined method 'alive?' for nil
+orw live: FalseClass
+orw nil random: undefined method 'seed' for nil
+orw live random: Integer

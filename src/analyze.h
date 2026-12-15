@@ -2130,12 +2130,8 @@ int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' 
 int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */
 int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
-/* The operation (StrhOp, builtin_names.h) call node `call` is on a String
-   Array, whose elements are handles, given the receiver's type rt:
-   STRH_NONE unless rt is TY_STR_ARRAY, the call's index is an Integer
-   (delete's needle a String), no argument is a splat, a keyword Hash or a
-   block argument, and no method of the program's own stands in for
-   Array's. */
+/* Builtin operation returning a stored String from a typed Array or
+   Hash (StrhOp, builtin_names.h). A reopening has its own result. */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
 int oa_args_plain(const NodeTable *nt, int id);

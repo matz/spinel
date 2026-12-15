@@ -1805,7 +1805,7 @@ int strbuf_var_handle(Compiler *c, int n, Buf *b) {
   if (repr_self_shared(c, n)) return strbuf_slot_text(c, n, b);
   /* (an element a String Array of handles reads is a slot of the Array) */
   return (repr_var_read_kind(k) ||
-          strh_elem_slot(c, n)) &&
+          repr_string_element_slot(c, n)) &&
          strbuf_slot_text(c, n, b);
 }
 /* A mutator's receiver handle _t<t>, which strbuf_recv_handle answered

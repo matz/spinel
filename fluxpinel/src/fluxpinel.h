@@ -939,4 +939,7 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
 static sp_RbVal fx_hash_box(sp_PolyPolyHash *h);
 static sp_PolyPolyHash *fx_hash_dup(sp_PolyPolyHash *h);
 
+/* array.c */
+static FxMethod *fx_hook_method(sp_RbVal v, const char *name);
+
 #endif

@@ -103,6 +103,25 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   return 1;
 }
 
+/* The Hash that the argument v of merge stands for: v itself, or the Hash
+   that to_hash of an object of the program returns. NULL when v has no
+   to_hash, or when the to_hash leaves a control flow pending (L.ctl), which
+   the caller then lets go; TypeError when to_hash returns another class.
+   to_hash is found as a call finds it, so an Array subclass or a singleton
+   method has one, and a private one counts. */
+static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
+  sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(v);
+  FxMethod *m = x || v.tag != SP_TAG_OBJ ? NULL : fx_find_method(fx_lookup_class(v), sp_sym_intern("to_hash"));
+  if (!m) return x;
+  sp_RbVal c = fx_invoke(m, v, 0, NULL);
+  if (L.ctl != FX_CTL_NONE) return NULL;
+  x = sp_poly_as_poly_poly_hash(c);
+  if (!x)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Hash (%s#to_hash gives %s)", sp_poly_class_name(v),
+                                         sp_poly_class_name(v), sp_poly_class_name(c)));
+  return x;
+}
+
 /* The methods of a Hash. Answers 1 and sets *out when it handles the call. */
 static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
@@ -260,9 +279,11 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   /* replace(other): the entries of other, and its default */
   if (argc == 1 && !blk && FX_IS("replace")) {
     fx_hash_mut(r, name);
-    if (!fx_is_hash(argv[0]))
+    sp_PolyPolyHash *x = fx_hash_arg(argv[0]);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (!x)
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
-    *out = sp_poly_hash_replace(r, argv[0], 0);
+    *out = sp_poly_hash_replace(r, fx_is_hash(argv[0]) ? argv[0] : fx_hash_box(x), 0);
     return 1;
   }
   /* flatten(depth): the pairs, depth levels deep */
@@ -345,7 +366,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_PolyPolyHash *o = bang ? fx_hash_mut(r, name) : fx_hash_dup(h);
     SP_GC_ROOT(o);
     for (int a = 0; a < argc; a++) {
-      sp_PolyPolyHash *x = sp_poly_as_poly_poly_hash(argv[a]);
+      sp_PolyPolyHash *x = fx_hash_arg(argv[a]);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      if (bang) fx_hash_mut(r, name);   /* a to_hash can freeze the receiver */
       if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[a])));
       SP_GC_ROOT(x);
       for (sp_int i = 0; i < x->len; i++) {

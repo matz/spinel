@@ -26005,10 +26005,10 @@ static void ple_mark_escaped(Compiler *c, int x) {
   if (!vn) return;
   for (int i = 0; i < ple_npw; i++) {
     if (ple_pw[i * 4] != want_kind) continue;
-    if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
-        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
     const char *wn = nt_str(nt, ple_pw[i * 4 + 2], "name");
     if (!wn || !sp_streq(wn, vn)) continue;
+    if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
+        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
     ple_escaped[ple_pw[i * 4 + 3]] = 1;
   }
 }
@@ -28334,43 +28334,43 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
   }
   const char *varname = nt_str(nt, recv, "name");
   if (!varname || depth > 4) return 0;
-  /* the name's kind, and the writes of that name, through the kind index
-     (every match is taken, so the kinds' order does not matter) */
-  int want_kind, nwk = 1;
+  /* Look up local writes by name. For the other kinds, check the name
+     before resolving an ivar's holder and its inheritance line. */
+  Scope *call_scope = comp_scope_of(c, recv);
+  CsProcArms a = { c, recv, argv, argc, depth, 0 };
+  int nwk = 1;
   NodeKind wks[2] = { NK_NONE, NK_NONE };
-  switch (nt_kind(nt, recv)) {
+  switch (rk) {
   case NK_LocalVariableReadNode:
-    want_kind = 0; wks[0] = NK_LocalVariableWriteNode; break;
+    for (int w = an_local_writes_named_first(c, varname); w >= 0; w = an_local_writes_named_next(w)) {
+      if (comp_scope_of(c, w) != call_scope) continue;
+      int val = nt_ref(nt, w, "value");
+      if (val >= 0) for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
+    }
+    return a.changed;
   case NK_ConstantReadNode:
   case NK_ConstantPathNode:
-    want_kind = 1; wks[0] = NK_ConstantWriteNode; wks[1] = NK_ConstantPathWriteNode; nwk = 2; break;
+    wks[0] = NK_ConstantWriteNode; wks[1] = NK_ConstantPathWriteNode; nwk = 2; break;
   case NK_InstanceVariableReadNode:
-    want_kind = 2; wks[0] = NK_InstanceVariableWriteNode; break;
+    wks[0] = NK_InstanceVariableWriteNode; break;
   case NK_GlobalVariableReadNode:
-    want_kind = 3; wks[0] = NK_GlobalVariableWriteNode; break;
+    wks[0] = NK_GlobalVariableWriteNode; break;
   default:
     return 0;
   }
-  Scope *call_scope = comp_scope_of(c, recv);
   int call_cls = call_scope ? call_scope->class_id : -1;
   for (int wki = 0; wki < nwk; wki++)
   NT_FOREACH_KIND(nt, wks[wki], w) {
-    if (want_kind == 0) {
-      if (comp_scope_of(c, w) != call_scope) continue;
-    }
-    else if (want_kind == 2) {
+    const char *wname = nt_str(nt, w, "name");
+    if (!wname || !sp_streq(wname, varname)) continue;
+    if (rk == NK_InstanceVariableReadNode) {
       Scope *ws = comp_scope_of(c, w);
       if (!ws || (ws->class_id != call_cls && !ivar_same_holder(c, w, recv) && !ivar_inherited_holder(c, w, recv))) continue;
     }
-    const char *wname = nt_str(nt, w, "name");
-    if (!wname || !sp_streq(wname, varname)) continue;
     int val = nt_ref(nt, w, "value");
-    if (val < 0) continue;
-    CsProcArms a = { c, recv, argv, argc, depth, 0 };
-    for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
-    changed |= a.changed;
+    if (val >= 0) for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
   }
-  return changed;
+  return a.changed;
 }
 
 static TyKind scan_block_param_type(Compiler *c, int id) {

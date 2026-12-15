@@ -3599,7 +3599,7 @@ int an_chunk_family_to_a(Compiler *c, int id) {
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     if (nt_ref(nt, w, "receiver") != id) continue;
     const char *wn = nt_str(nt, w, "name");
-    if (wn && sp_streq(wn, "to_a")) return 1;
+    if (wn && sp_streq(wn, "to_a") && !nt_str(nt, w, "enum_each_wrap")) return 1;
   }
   return 0;
 }

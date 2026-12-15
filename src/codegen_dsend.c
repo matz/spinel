@@ -15,8 +15,9 @@
    a value no table class holds), and hands every other name to
    sp_dsend_dyn.
 
-   Temporary: the table is used where SPINEL_DSEND=table is set at compile
-   time; without it the generated C is what it was. */
+   The table is used from DT_AUTO_NAMES names a send may reach, or where
+   SPINEL_DSEND=table is set at compile time; below that the generated C is
+   the switch it was. */
 
 #include <stdlib.h>
 #include "codegen_internal.h"
@@ -56,10 +57,19 @@ static struct {
   ANameHash idx;         /* the names, by their index */
 } g_dt = { .on = -1, .mm = -1 };
 
-static int dt_env_table(void) {
+/* The names a send may reach (dt_names) from which the program's sends go to the table with nothing asked: each
+   name is a case of every such send's switch, about 400 bytes of C a name a site. Above what any program of the
+   test corpus has (4221), so theirs is the C it was. */
+enum { DT_AUTO_NAMES = 4300 };
+/* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
+static int dt_env_mode(void) {
   static int m = -1;
-  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = e && sp_streq(e, "table"); }
+  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
   return m;
+}
+static int dt_wanted(Compiler *c) {
+  int m = dt_env_mode();
+  return m == 1 || (m == 0 && c->dt_names.n >= DT_AUTO_NAMES);
 }
 
 /* A reopening of a builtin class or module (Integer, Enumerable,
@@ -115,7 +125,7 @@ int dsend_table_on(Compiler *c) {
   return g_dt.on;
 }
 static int dt_program_ok(Compiler *c) {
-  if (!dt_env_table() || c->dt_names.n == 0) return 0;
+  if (!dt_wanted(c) || c->dt_names.n == 0) return 0;
   /* a define_method of a name the record cannot read defines a method the
      table has no row of; a refinement answers a name by where the send is
      written; a class made at run time carries an id of its own */

@@ -3288,10 +3288,6 @@ static inline int call_reads_bytes_face(const Compiler *c, int id) {
 static inline int call_lifted_reads_bytes(Compiler *c, int id) {
   return call_reads_bytes_face(c, id) && repr_of(c, id).as_ty == TY_STRING && repr_native_call_handle(c, id);
 }
-/* Whether call `id`, emitted as the builtin default arm of its dispatch, runs a program reopening's method of its builtin
-   receiver and that method returns a String handle. An emission-side answer (codegen_call.c) that repr_native_call_handle
-   reads until the arm carries its face as a call-plan fact (String plan PR 1b). */
-int reopen_arm_returns_handle(Compiler *c, int id);
 int view_push_ie_body(Compiler *c, int body, int cls, int call, int discard);
 int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm);
 /* the arm context with node's native sp_String * handle requested (ArmCtx.native_handle_node; -1 for none), popped by view_pop */

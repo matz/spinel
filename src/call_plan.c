@@ -17675,7 +17675,7 @@ static int cplan_call_shape_op(const char *name) {
    builtin arms (emit_call_body)? One without a block may; so may one with a
    literal block whose String method of the program's own yields, or a
    non-yielding reopen of Array/Hash/Range/String/Symbol/IO. */
-int reopen_override_block_ok(Compiler *c, int id) {
+static int reopen_override_block_ok(Compiler *c, int id) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0) return 1;
   { int r = nt_ref(c->nt, id, "receiver");
@@ -17714,16 +17714,17 @@ int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *ac
   return ami;
 }
 
-/* The method of a program's reopening of a primitive (String, Integer, Float,
-   Symbol, Range, Time, IO, Class) that call `id` runs ahead of the builtin
-   arms, with its class in *ci; -1 when no reopening claims the name. */
-int reopen_primitive_mi(Compiler *c, int id, int *ci) {
+/* Select under the current receiver view, before asking for the method's
+   return representation. An alias that captured the builtin bypasses this. */
+CplanReopenArm cplan_reopen_arm(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
+  CplanReopenArm none = { .kind = REOPEN_NONE, .mi = -1, .ci = -1, .recv_ty = TY_UNKNOWN };
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
+  if (recv < 0 || !nm || cplan_builtin_call(c, id)) return none;
   int blk = nt_ref(nt, id, "block");
-  int reopen_ok = recv >= 0 && nm && reopen_override_block_ok(c, id);
-  if (recv < 0 || !nm || !(reopen_ok || (blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) || cplan_builtin_call(c, id)) return -1;
+  int reopen_ok = reopen_override_block_ok(c, id);
+  if (!reopen_ok && !(blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) return none;
   TyKind rt = repr_as_ty(c, recv);
   const char *oc = ty_is_string(rt) ? "String"
                  : rt == TY_INT ? "Integer"
@@ -17733,38 +17734,33 @@ int reopen_primitive_mi(Compiler *c, int id, int *ci) {
                  : rt == TY_TIME ? "Time"
                  : rt == TY_IO ? "File"
                  : rt == TY_CLASS ? "Class" : NULL;
-  if (!oc) return -1;
-  int cls = rt == TY_IO ? io_reopen_class(c, id, nm) : comp_core_class(c, builtin_core_class_slot(oc));
-  int mi = cls >= 0 ? call_target(c, id, cls, nm, 0, NULL) : -1;
-  if (mi < 0 || !(reopen_ok || !c->scopes[mi].yields)) return -1;
-  if (ci) *ci = cls;
-  return mi;
-}
+  if (oc) {
+    int ci = rt == TY_IO ? io_reopen_class(c, id, nm) : comp_core_class(c, builtin_core_class_slot(oc));
+    int mi = ci >= 0 ? call_target(c, id, ci, nm, 0, NULL) : -1;
+    if (mi < 0 || (!reopen_ok && c->scopes[mi].yields)) return none;
+    return (CplanReopenArm){ REOPEN_PRIMITIVE, mi, ci, rt };
+  }
+  if (!reopen_ok) return none;
+  int ci = -1;
+  int mi = array_hash_reopen_mi(c, id, rt, nm, &ci);
+  if (mi >= 0) return (CplanReopenArm){ REOPEN_COLLECTION, mi, ci, rt };
 
-int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyKind *lt_out) {
-  TyKind rt = repr_as_ty(c, recv);
-  NodeKind lk = nt_kind(c->nt, recv);
-  if (!ty_is_unknown_or_void(rt) || (lk != NK_HashNode && lk != NK_ArrayNode)) return -1;
+  /* An empty literal can lack a type. Only use its boxed collection
+     when the method is public and the result fits the call slot. */
+  NodeKind lk = nt_kind(nt, recv);
+  if (!ty_is_unknown_or_void(rt) || (lk != NK_HashNode && lk != NK_ArrayNode)) return none;
   int en = 0;
-  nt_arr(c->nt, recv, "elements", &en);
-  if (en != 0) return -1;
+  nt_arr(nt, recv, "elements", &en);
+  if (en != 0) return none;
   TyKind lt = lk == NK_HashNode ? TY_POLY_POLY_HASH : TY_POLY_ARRAY;
-  int lmi = array_hash_reopen_mi(c, id, lt, nm, NULL);
-  if (lmi < 0) return -1;
-  TyKind mret = (TyKind)c->scopes[lmi].ret;
+  mi = array_hash_reopen_mi(c, id, lt, nm, &ci);
+  if (mi < 0) return none;
+  TyKind mret = (TyKind)c->scopes[mi].ret;
   Repr cr = repr_of(c, id);
   int slot_box = cr.kind == RK_BOXED || cr.as_ty == TY_POLY;
   int fits = !ty_is_unknown_or_void(mret) && (slot_box || mret == cr.as_ty || mret == TY_POLY);
-  if (!fits || !cplan_reopen_def_public(c, id, lmi, nm)) return -1;
-  if (lt_out) *lt_out = lt;
-  return lmi;
-}
-
-/* Shared Array/Hash reopen predicate (including empty `{}`/`[]`). */
-static int cplan_array_hash_reopen_takes(Compiler *c, int id, int recv, const char *nm) {
-  if (cplan_builtin_call(c, id) || !reopen_override_block_ok(c, id)) return 0;
-  if (array_hash_reopen_mi(c, id, repr_as_ty(c, recv), nm, NULL) >= 0) return 1;
-  return cplan_empty_lit_reopen_mi(c, id, recv, nm, NULL) >= 0;
+  if (!fits || !cplan_reopen_def_public(c, id, mi, nm)) return none;
+  return (CplanReopenArm){ REOPEN_EMPTY, mi, ci, lt };
 }
 
 /* Builtin / reflection call-shape refusals decided purely from the CallNode,
@@ -17815,7 +17811,7 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_SLICE_GROUP: {
     TyKind rt = repr_as_ty(c, recv);
     if (ty_is_array(rt) && argc == 1 && block < 0 && repr_as_ty(c, argv[0]) == TY_PROC &&
-        !cplan_array_hash_reopen_takes(c, id, recv, name))
+        cplan_reopen_arm(c, id).kind == REOPEN_NONE)
       why = "slice_before/slice_after with a Proc pattern; use the block form";
     break;
   }
@@ -17826,11 +17822,11 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_IO_ITER: {
     if (block < 0 || nt_kind(nt, block) != NK_BlockArgumentNode) break;
     TyKind rt = repr_as_ty(c, recv);
-    if (rt == TY_STRING && op != CRCS_IO_ITER && reopen_primitive_mi(c, id, NULL) < 0) {
+    if (rt == TY_STRING && op != CRCS_IO_ITER && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
       if (op != CRCS_STR_LINE_ITER || string_line_args(c, argc, argv))
         why = "a String iterator given its block as a block argument (&blk): write the block out, or use each_char / each_byte / each_line";
     } else if (rt == TY_IO && (op == CRCS_IO_ITER || op == CRCS_STR_IO_UNIT_ITER || sp_streq(name, "each_line")) &&
-               reopen_primitive_mi(c, id, NULL) < 0) {
+               cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
       why = "&-argument form here";
     }
     break;
@@ -17839,7 +17835,7 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_CHR: {
     TyKind rt = repr_as_ty(c, recv);
     if ((rt == TY_INT || rt == TY_BIGINT) && argc == 1 &&
-        (rt == TY_BIGINT || reopen_primitive_mi(c, id, NULL) < 0) &&
+        (rt == TY_BIGINT || cplan_reopen_arm(c, id).kind == REOPEN_NONE) &&
         cplan_chr_enc_kind(nt, argv[0]) == CHR_ENC_UNSUP)
       why = "Integer#chr with a non-constant or unsupported encoding";
     break;
@@ -17847,7 +17843,7 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
 
   case CRCS_COMPARE_BY_ID: {
     TyKind rt = comp_recv_type(c, recv);
-    if (ty_is_hash(rt) && !cplan_array_hash_reopen_takes(c, id, recv, name)) {
+    if (ty_is_hash(rt) && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
       int fresh = 0;
       TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
       const char *cbi_why = NULL;

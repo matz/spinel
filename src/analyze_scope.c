@@ -17714,6 +17714,10 @@ typedef struct {
   BcSet builtin_held;    /* leaf names the program defines in a builtin class */
   BcSet written;         /* constants assigned a value other than an anonymous class */
   BcSet written_leaf;    /* ... the leaf names of those assigned where the cref is unknown */
+  BcSet written_again;   /* ... those assigned more than once */
+  /* top-level constants that name a namespace of the program's
+     (`Goods = Shop::Item`): the write, and the namespace once resolved */
+  struct { char *from, *to; int id, value, opened; } *al; int nal;
   BcMod *mods; int nmods;
   int *modix; unsigned modcap;
   int global_unknown;    /* a computed module included into an unknown receiver */
@@ -17904,8 +17908,16 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   return r;
 }
 
-/* The full name a constant expression denotes, or NULL. */
+/* The full name a constant expression denotes, or NULL: through a
+   followed alias, the namespace's (bc_follow_aliases). */
+static char *bc_resolve_name(Bc *b, int id);
+static void bc_canon_in(const Bc *b, char **full);
 static char *bc_resolve(Bc *b, int id) {
+  char *r = bc_resolve_name(b, id);
+  if (r && b->nal) bc_canon_in(b, &r);
+  return r;
+}
+static char *bc_resolve_name(Bc *b, int id) {
   const NodeTable *nt = b->nt;
   if (id < 0) return NULL;
   const char *ty = nt_type(nt, id);
@@ -18037,10 +18049,81 @@ static void bc_alias_const(Bc *b, const char *full) {
   if (leaf) bc_add(&b->unknown_set, leaf + 1);
 }
 
+/* `full` with a resolved alias at its head (bc_follow_aliases) read as
+   the namespace it names, owned; NULL when it has none. */
+static char *bc_canon(const Bc *b, const char *full) {
+  if (!full) return NULL;
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    size_t fl = strlen(f);
+    if (!b->al[i].to || strncmp(full, f, fl) != 0 || (full[fl] && strncmp(full + fl, "::", 2) != 0)) continue;
+    char *r = sp_xmalloc(strlen(b->al[i].to) + strlen(full + fl) + 1);
+    strcpy(r, b->al[i].to); strcat(r, full + fl);
+    return r;
+  }
+  return NULL;
+}
+/* ...the same, in place: *full becomes the namespace's name */
+static void bc_canon_in(const Bc *b, char **full) {
+  char *r = bc_canon(b, *full);
+  if (r) { free(*full); *full = r; }
+}
+
+/* After the first walk: a top-level constant written once, with a constant
+   that names a class or module the program defines and that is itself no
+   alias, is that namespace. What the walk credited to it -- the constants
+   its reopened body (`class Goods`) defines, a const_set on it, a
+   const_missing in it -- is the namespace's, and the later walks name the
+   body by the namespace, so its own constants and its lookups are those of
+   the namespace, not unknown. (A body opened before the write would be
+   another class; CRuby warns of the constant's second value there.) */
+static int bc_top_stmt(const Bc *b, int id) {
+  for (int r = 0; r < nt_nroots(b->nt); r++) {
+    int st = prog_root_stmts(b->c, r), n = 0;
+    const int *body = st >= 0 ? nt_arr(b->nt, st, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) if (body[i] == id) return 1;
+  }
+  return 0;
+}
+static void bc_follow_aliases(Bc *b) {
+  for (int i = 0; i < b->nal; i++) {
+    const char *f = b->al[i].from;
+    /* (a write in a branch may not run, and `class Goods` then makes a class) */
+    if (b->al[i].opened || bc_has(&b->written_again, f) || bc_has(&b->written_leaf, f) || !bc_top_stmt(b, b->al[i].id)) continue;
+    char *t = bc_resolve(b, b->al[i].value);
+    BcMod *tm = t && *t && !sp_streq(t, f) ? bc_mod(b, t, 0) : NULL;
+    if (!tm || tm->builtin_reopen || bc_aliased(b, t)) { free(t); continue; }
+    b->al[i].to = t;
+  }
+  for (int i = 0; i < b->nal; i++) {
+    if (!b->al[i].to) continue;
+    BcMod *fm = bc_mod(b, b->al[i].from, 0);
+    if (fm) {
+      BcMod *tm = bc_mod(b, b->al[i].to, 0);
+      if (fm->dyn_consts) tm->dyn_consts = 1;
+      if (fm->const_missing) tm->const_missing = 1;
+      if (fm->inst_const_missing) tm->inst_const_missing = 1;
+    }
+  }
+  int nd = b->defs.cap;
+  char **add = NULL; int nadd = 0;
+  for (int i = 0; i < nd; i++) {
+    const char *d = b->defs.slots[i];
+    char *r = d && strstr(d, "::") ? bc_canon(b, d) : NULL;
+    if (!r) continue;
+    add = sp_xrealloc(add, sizeof *add * (size_t)(nadd + 1));
+    add[nadd++] = r;
+  }
+  for (int i = 0; i < nadd; i++) { bc_define(b, add[i]); free(add[i]); }
+  free(add);
+}
+
 /* After the first walk: the namespaces and constants it credited to an alias. */
 static void bc_mark_aliased(Bc *b) {
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
+    char *cn = bc_canon(b, m->name);
+    if (cn) { free(cn); continue; }   /* (followed: bc_follow_aliases) */
     int al = bc_aliased(b, m->name);
     if (!al) continue;
     m->aliased = 1;
@@ -18053,6 +18136,8 @@ static void bc_mark_aliased(Bc *b) {
     if (!leaf || leaf - d < 2) continue;
     char *ns = sp_xstrdup(d);
     ns[leaf - d - 1] = 0;
+    char *cn = bc_canon(b, ns);
+    if (cn) { free(cn); free(ns); continue; }
     int al = bc_aliased(b, ns);
     if (al) bc_alias_const(b, d);
     if (al > 0) bc_alias_seen(b);
@@ -18231,6 +18316,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       full = bc_resolve(b, cp);
       if (mode == 2) bc_walk(b, nt_ref(nt, cp, "parent"), self, mode);
     }
+    if (mode != 0) bc_canon_in(b, &full);
     int al = mode != 0 ? bc_aliased(b, full) : 0;
     if (al) { free(full); full = NULL; }
     if (al > 0) bc_alias_seen(b);
@@ -18315,8 +18401,17 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     int am = 0;
     int anon = bc_anon_class_call(nt, v, &am);
     if (mode == 0 && !anon) {
+      if (full && bc_has(&b->written, full)) bc_add(&b->written_again, full);
       if (full) bc_add(&b->written, full);
       else if (nm) bc_add(&b->written_leaf, nm);
+      /* a top-level constant written a constant: maybe a namespace's alias */
+        if (full && !*top && k == NK_ConstantWriteNode && bc_is_const_node(nt, v)) {
+        b->al = sp_xrealloc(b->al, sizeof *b->al * (size_t)(b->nal + 1));
+        b->al[b->nal].from = sp_xstrdup(full); b->al[b->nal].to = NULL;
+        b->al[b->nal].id = id; b->al[b->nal].value = v;
+        b->al[b->nal].opened = bc_mod(b, full, 0) != NULL;   /* a body under the name before it */
+        b->nal++;
+      }
     }
     if (full && anon) {
       /* X = Class.new(S) do .. end: the block's self is X (its cref is not) */
@@ -18350,7 +18445,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (mode == 0 && full && *full) bc_define(b, full);
       /* `self::X = v`, `obj::X = v`: X may be in any namespace */
       if (mode == 0 && !full && nt_str(nt, tg, "name")) bc_add(&b->unknown_set, nt_str(nt, tg, "name"));
-      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) bc_add(&b->written, full);
+      if (mode == 0 && full && *full && !bc_anon_class_call(nt, vv, &am)) {
+        if (bc_has(&b->written, full)) bc_add(&b->written_again, full);
+        bc_add(&b->written, full);
+      }
       if (mode == 1 && full) {
         char *par = sp_xstrdup(full), *cut = NULL;
         for (char *q = par; (q = strstr(q, "::")); q += 2) cut = q;
@@ -18399,6 +18497,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (on_self) { target = self ? sp_xstrdup(self) : NULL; target_known = self != NULL && self[0] != '?'; }
     else if (bc_is_const_node(nt, rv) && (mode == 0 || mode == 1)) {
       target = bc_resolve(b, rv); target_known = target != NULL;
+      if (mode != 0) bc_canon_in(b, &target);
     }
     if (target && target[0] == '?') target_known = 0;
     /* A C extension's declarations, which desugar_cext_decls grafts as classes, modules and constants only after
@@ -18493,7 +18592,9 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     if (nm && is_eval_exec_family(nm)) {
       if (on_self) bself = self;
       else if (bc_is_const_node(nt, rv)) {
-        bown = bc_resolve(b, rv); bself = bown ? bc_own(b, bown) : NULL;
+        bown = bc_resolve(b, rv);
+        if (mode != 0) bc_canon_in(b, &bown);
+        bself = bown ? bc_own(b, bown) : NULL;
         if (mode != 0 && bc_aliased(b, bself)) bself = "?";
       }
     }
@@ -18523,6 +18624,7 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   /* each pass reads every file's tree */
   int nr = nt_nroots(c->nt);
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
+  bc_follow_aliases(b);
   bc_mark_aliased(b);
   if ((b->nested.n > 0 || b->scoped_defined) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
@@ -18530,7 +18632,9 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   }
   bc_set_free(&b->defs); bc_set_free(&b->nested);
   bc_set_free(&b->unknown_set); bc_set_free(&b->unknown_inc); bc_set_free(&b->builtin_held);
-  bc_set_free(&b->written); bc_set_free(&b->written_leaf);
+  bc_set_free(&b->written); bc_set_free(&b->written_leaf); bc_set_free(&b->written_again);
+  for (int i = 0; i < b->nal; i++) { free(b->al[i].from); free(b->al[i].to); }
+  free(b->al);
   for (int i = 0; i < b->nmods; i++) {
     BcMod *m = &b->mods[i];
     free(m->name); free(m->super);

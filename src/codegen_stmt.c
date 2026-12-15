@@ -7884,6 +7884,33 @@ static int when_eqq_fn_or_refuse(Compiler *c, int cond, int mi) {
   return when_eqq_fn(c, cond, mi);
 }
 
+/* A staged case subject, subj (of type pt; boxed_subj its box when the caller has one, oint_subj its sp_oint /
+   sp_ofloat when it may be nil), passed to a matcher's parameter wp in the slot's form: boxed (the caller's rooted
+   box first; no wp takes it boxed), a handle made from the subject's bytes, the PolyArray an Array of another kind
+   is read as (an `Array[untyped]` parameter, as a call passes it), or the slot that holds a nil. Callers have
+   already checked that the parameter takes it (when_eqq_param_ok). */
+static void emit_case_subject_arg(Compiler *c, LocalVar *wp, TyKind pt, const char *subj, const char *boxed_subj,
+                                  const char *oint_subj, Buf *b) {
+  Repr wpr = wp ? repr_of_slot(c, wp) : (Repr){ .kind = RK_BOXED };
+  if (wpr.kind == RK_BOXED || wpr.kind == RK_NONE) {
+    if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oint_subj);
+    else if (boxed_subj) buf_puts(b, boxed_subj);
+    else if (pt == TY_POLY) buf_puts(b, subj);
+    else emit_boxed_text(c, pt, subj, b);
+  }
+  else if (ty_is_string(pt) && wpr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", subj);
+  else if (wpr.as_ty == TY_POLY_ARRAY && ty_is_array(pt) && pt != TY_POLY_ARRAY) {
+    buf_puts(b, "sp_poly_as_poly_array(");
+    emit_boxed_text(c, pt, subj, b);
+    buf_puts(b, ")");
+  }
+  else if (oint_kind(pt) && slot_is_oint(wp)) {
+    if (oint_subj) buf_puts(b, oint_subj);
+    else buf_printf(b, "%s(%s)", oint_of(pt), subj);
+  }
+  else buf_puts(b, subj);
+}
+
 /* `case <array or hash> when <cond>`: Array#=== and Hash#=== are Object#===,
    which is ==, so the arm compares by value through sp_poly_eq. An arm of
    another kind can never be == an Array or a Hash, and comparing the two
@@ -7913,14 +7940,11 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
        Array or Hash as the argument: a matcher may accept it */
     if ((emi = when_eqq_fn_or_refuse(c, cond, emi)) < 0) { buf_puts(b, "0"); return 1; }
     Scope *ems = &c->scopes[emi];
-    LocalVar *eplv = eqq_param(ems);
-    TyKind pty = eplv ? eplv->type : TY_POLY;
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "%s(", mc_method(c, ems));
     emit_expr(c, cond, &call);
     buf_puts(&call, ", ");
-    if (pty != pt) emit_boxed_text(c, pt, stmp, &call);
-    else buf_puts(&call, stmp);
+    emit_case_subject_arg(c, eqq_param(ems), pt, stmp, NULL, NULL, &call);
     emit_eqq_call_tail(c, emi, &call);
     emit_eqq_answer_cond(c, ems, call.p, b);
     free(call.p);
@@ -7939,27 +7963,6 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt) {
   if (!wp) return 0;
   Repr wpr = repr_of_slot(c, wp);
   return wpr.kind == RK_BOXED || wpr.kind == RK_NONE || (pt != TY_POLY && wpr.as_ty == pt);
-}
-
-/* A staged case subject, subj (of type pt; boxed_subj its box when the caller has one, oint_subj its sp_oint /
-   sp_ofloat when it may be nil), passed to a matcher's parameter wp in the slot's form: boxed (the caller's rooted
-   box first), a handle made from the subject's bytes, or the slot that holds a nil. Callers have already checked
-   that the parameter takes it (when_eqq_param_ok). */
-static void emit_case_subject_arg(Compiler *c, LocalVar *wp, TyKind pt, const char *subj, const char *boxed_subj,
-                                  const char *oint_subj, Buf *b) {
-  Repr wpr = repr_of_slot(c, wp);
-  if (wpr.kind == RK_BOXED || wpr.kind == RK_NONE) {
-    if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oint_subj);
-    else if (boxed_subj) buf_puts(b, boxed_subj);
-    else if (pt == TY_POLY) buf_puts(b, subj);
-    else emit_boxed_text(c, pt, subj, b);
-  }
-  else if (ty_is_string(pt) && wpr.handle) buf_printf(b, "sp_strface_h_bytes(%s)", subj);
-  else if (oint_kind(pt) && slot_is_oint(wp)) {
-    if (oint_subj) buf_puts(b, oint_subj);
-    else buf_printf(b, "%s(%s)", oint_of(pt), subj);
-  }
-  else buf_puts(b, subj);
 }
 
 /* `when <obj>`: call an object's own === (or ==) with the boxed case subject

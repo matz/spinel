@@ -43,3 +43,13 @@ def h(s, k) = case s; when k then :y; else :n; end
 p h("abcd", L), h("ab", L), h("ab", String), h("ab", Integer)
 v = [nil, 2][1]
 p(case v when K then :k when J then :j else :- end)
+
+# an Array[untyped] parameter takes an Array of any kind, as a call passes it
+class ArrM
+  #: (Array[untyped], ?Integer) -> bool
+  def ===(x, n = 0) = x.size == 1 + n
+end
+am = ArrM.new
+p(case [1]; when am then :hit; else :no; end)
+p(case [1, 2]; when am then :hit; else :no; end)
+p(case ["a"]; when am then :hit; else :no; end)

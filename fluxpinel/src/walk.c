@@ -889,9 +889,9 @@ static void fx_block_parts(const pm_node_t *n, const pm_constant_id_list_t **loc
    m, mblk is the block that Proc#call got: the block parameter of the
    block takes it (nil when there is none), and a yield in the body still
    goes to the block of the home. */
-static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
-                              FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
-                              const FxEntry *at, unsigned gen) {
+static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
+                               const FxEntry *at, unsigned gen) {
   if (b->cfn) return b->cfn(b->ctx, argc, argv);
   if (!b->node) {
     if (self) fx_gap("a Symbol block as a class body");
@@ -959,6 +959,22 @@ static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int stri
   default:
     return v;
   }
+}
+
+/* $~ in a block is the registers of the scope it was written in: a block
+   that a method with a frame of its own yields to runs in the registers of
+   the frame it was made in, and leaves its matches there. */
+static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
+                              FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
+                              const FxEntry *at, unsigned gen) {
+  /* (a Symbol block, &:sym or Symbol#to_proc, has no node and no home of its
+     own: its call runs in the registers of the method that calls it) */
+  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  sp_re_frame lf;
+  sp_re_lex_enter(&lf, b->re_home);
+  sp_RbVal v = fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  sp_re_frame_pop(&lf);   /* (kind 2 pushed nothing; kind 1 and 3 are on the chain) */
+  return v;
 }
 
 static sp_RbVal fx_yield_in(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
@@ -1140,6 +1156,8 @@ static sp_RbVal fx_native_block_step(void *ctx, int argc, sp_RbVal *argv) {
 static void fx_proc_scan(void *p) {
   const FxBlock *b = &((FxProc *)p)->b;
   if (b->home && b->home->heap) sp_gc_mark(b->home);
+  /* (and the $~ box of the frame it was written in, which outlives it) */
+  if (b->re_home) sp_gc_mark(b->re_home);
   /* the Proc of a Method keeps the Method, and the Proc of a block of
      native code keeps the Proc of the runtime */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
@@ -1269,7 +1287,7 @@ static sp_RbVal fx_block_proc(const FxBlock *b) {
 static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *lit, sp_RbVal *holder) {
   if (!bn) return NULL;
   if (PM_NODE_TYPE_P(bn, PM_BLOCK_NODE)) {
-    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .site = lit };
+    *lit = (FxBlock){ .node = bn, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .site = lit };
     return lit;
   }
   const pm_node_t *e = ((const pm_block_argument_node_t *)bn)->expression;
@@ -1731,7 +1749,7 @@ static sp_RbVal fx_end_block(FxFrame *f, const pm_node_t *n) {
     seen = realloc(seen, sizeof *seen * (size_t)cap);
   }
   seen[nseen++] = n;
-  FxBlock b = { .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth };
+  FxBlock b = { .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home() };
   sp_RbVal pv = fx_block_proc(&b);
   SP_GC_ROOT_RBVAL(pv);
   sp_Proc *h = sp_proc_new((void *)fx_at_exit_fn, pv.v.p, sp_bm_cap_scan);
@@ -4441,7 +4459,7 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return v;
   }
   case PM_LAMBDA_NODE: {
-    FxBlock b = { .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .lambda = 1 };
+    FxBlock b = { .node = n, .home = f, .serial = f->serial, .fs = f->fs, .depth = f->depth, .re_home = sp_re_home(), .lambda = 1 };
     return fx_block_proc(&b);
   }
   case PM_IT_LOCAL_VARIABLE_READ_NODE:

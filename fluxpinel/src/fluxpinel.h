@@ -220,6 +220,7 @@ typedef struct FxBlock {
   const struct FxBlock *site;   /* the call that break leaves; NULL for none */
   sp_sym sym;                     /* &:sym */
   int lambda;
+  struct sp_re_home_box *re_home; /* sp_re_home() where the block was written ($~) */
   void *proc;                     /* the FxProc that carries the block, or NULL */
   /* a block of C: a yield calls cfn(ctx, argc, argv). It stops the call
      that it was given to with fx_cblock_stop. */

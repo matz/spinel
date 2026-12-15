@@ -20839,10 +20839,12 @@ static void oa_walk_disc(Compiler *c, unsigned char *flags, int nc) {
    or a `return`'s), UR_READ anywhere else. Climbs only through the nodes
    the C emits as statements whatever their value: a statement, a branch of
    an `if` / `unless` / `case`, a `begin` with no rescue, a loop body, the
-   def's body and the program's. A value Ruby throws away but the C still holds
-   counts as read: a block's (the proc's answer slot, under an `each` too),
-   a parenthesized expression's, a rescue's (an_value_dropped says what
-   Ruby discards, not what the C does). */
+   def's body and the program's; and the body of a literal block whose
+   answers Ruby throws away (an_block_value_dropped: `n.times { |i| record(i) }`),
+   where a C that holds the answer (a proc's slot) takes nil for a void
+   call's (emit_tail_value). A parenthesized expression's value and a
+   rescue's count as read (an_value_dropped says what Ruby discards, not
+   what the C does). */
 enum { UR_READ = -2, UR_DROP = -1 };
 static int ur_value_goes(Compiler *c, const int *par, int n) {
   const NodeTable *nt = c->nt;
@@ -20877,6 +20879,12 @@ static int ur_value_goes(Compiler *c, const int *par, int n) {
           return UR_READ;
         break;
       case NK_DefNode: return nt_ref(nt, p, "body") == n ? p : UR_READ;
+      case NK_BlockNode: {
+        int bc = par[p];
+        if (jump || nt_ref(nt, p, "body") != n || bc < 0 || nt_kind(nt, bc) != NK_CallNode || nt_ref(nt, bc, "block") != p)
+          return UR_READ;
+        return an_block_value_dropped(c, bc) ? UR_DROP : UR_READ;
+      }
       case NK_ProgramNode: return jump ? UR_READ : UR_DROP;
       default: return UR_READ;
     }
@@ -20999,9 +21007,11 @@ static void ur_read_call(UrReads *r, int id, const char *nm) {
   if (nt_kind(r->c->nt, id) != NK_CallNode) { ur_read_name(r, nm); return; }
   int lo = 0, hi = r->nnamed;
   while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
+  CplanValueArms arms = { .call = -1 };
   for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) {
     int s = r->named[j].s;
-    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s)) ur_read_method(r, s);
+    NT_WORK();
+    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s, &arms)) ur_read_method(r, s);
   }
 }
 /* A read method s: the methods its C stands for, the ones sharing its def

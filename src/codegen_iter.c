@@ -7674,11 +7674,15 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
        break, next or redo of its own runs as a value and feeds the walker
        its answer (the walk pulled the element; nil was fed before). A
        `x.n += 1` still written as one is a store with no value, kept where
-       no y.yield reads the answer (cow_statement_dropped) */
+       no y.yield reads the answer (cow_statement_dropped). A receiver the
+       call plan proves holds no Enumerator has no generator to feed
+       (cplan_block_value_ignored): the step runs as statements, its last
+       call free to be a void one (an_unread_returns) */
     int last_bn = 0;
     const int *last_b = body >= 0 ? nt_arr(c->nt, body, "body", &last_bn) : NULL;
     int feed_walk = twres && !(last_bn > 0 && nt_kind(c->nt, last_b[last_bn - 1]) == NK_CallOperatorWriteNode) && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
-                    !iter_step_needs_frame(c, block) && vp_first_jump(c->nt, body, VJ_BREAK) < 0;
+                    !iter_step_needs_frame(c, block) && vp_first_jump(c->nt, body, VJ_BREAK) < 0 &&
+                    !cplan_block_value_ignored(c, id);
     if (feed_walk) {
       Buf *sv_pre = g_pre; Buf sp = {0}, vb = {0};
       g_pre = &sp;

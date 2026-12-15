@@ -2666,16 +2666,37 @@ int *comp_scopes_user_named(Compiler *c, const char *name, int *n) {
 }
 /* The classes some class inherits from (a parent link's, whatever is_descendant then says of a class no
    code names: more than it answers, never fewer), of the class count and shape they were read at */
-static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; } smk;
-static int sm_class_has_kid(Compiler *c, int cls) {
-  if (smk.c != c || smk.ncls != c->nclasses || smk.shape != comp_class_shape_gen() || !smk.kid) {
-    free(smk.kid);
-    smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
-    for (int k = 0; k < c->nclasses; k++)
-      for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
-    smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+/* (and each class's direct subclasses by parent link, a list from head[]
+   through next[]) */
+static struct { const Compiler *c; int ncls; unsigned shape; unsigned char *kid; int *head, *next; } smk;
+static void smk_sync(Compiler *c) {
+  if (smk.c == c && smk.ncls == c->nclasses && smk.shape == comp_class_shape_gen() && smk.kid) return;
+  free(smk.kid); free(smk.head); free(smk.next);
+  smk.kid = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  smk.head = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *smk.head);
+  smk.next = sp_xmalloc(((size_t)c->nclasses + 1) * sizeof *smk.next);
+  for (int k = 0; k < c->nclasses; k++) smk.head[k] = -1;
+  for (int k = c->nclasses - 1; k >= 0; k--) {
+    int p = c->classes[k].parent;
+    smk.next[k] = -1;
+    if (p >= 0 && p < c->nclasses && p != k) { smk.next[k] = smk.head[p]; smk.head[p] = k; }
   }
+  for (int k = 0; k < c->nclasses; k++)
+    for (int x = c->classes[k].parent; x >= 0 && x < c->nclasses && !smk.kid[x]; x = c->classes[x].parent) smk.kid[x] = 1;
+  smk.c = c; smk.ncls = c->nclasses; smk.shape = comp_class_shape_gen();
+}
+static int sm_class_has_kid(Compiler *c, int cls) {
+  smk_sync(c);
   return cls >= 0 && cls < c->nclasses && smk.kid[cls];
+}
+/* See compiler.h. */
+int comp_class_first_kid(Compiler *c, int cls) {
+  smk_sync(c);
+  return cls >= 0 && cls < c->nclasses ? smk.head[cls] : -1;
+}
+int comp_class_next_kid(Compiler *c, int kid) {
+  smk_sync(c);
+  return kid >= 0 && kid < c->nclasses ? smk.next[kid] : -1;
 }
 /* See compiler.h. */
 int comp_scope_has_other_body(Compiler *c, int mi) {
@@ -8271,6 +8292,10 @@ static void comp_static_caches_free(const Compiler *c) {
     memset(&smb, 0, sizeof smb);
   }
   if (smx.c == c) smx_reset();
+  if (smk.c == c) {
+    free(smk.kid); free(smk.head); free(smk.next);
+    memset(&smk, 0, sizeof smk);
+  }
   if (cmc_c == c) {
     cmc_clear();
     cmc_c = NULL; cmc_nscopes = cmc_nclasses = -1;

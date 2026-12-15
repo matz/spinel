@@ -1374,8 +1374,12 @@ int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
    rule out mi's class and each class above or below it. Elsewhere the
    facts only order a dispatch's arms (a class outside them keeps a cold
    arm); a deny here rests on that widening to related classes and on the
-   arms the dispatch emits. */
-int cplan_value_may_reach(Compiler *c, int call, int mi);
+   arms the dispatch emits. arms, when not NULL, holds the call's arms
+   between asks about one call's methods (set its call to -1 before the
+   first): a reader that asks of every method of the name builds them once
+   per call. */
+typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
+int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose

@@ -17701,6 +17701,7 @@ typedef struct {
   char **inc; int ninc;   /* includes and prepends: all are ancestors */
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
+  int cm_super;         /* ... one that calls super (Module#const_missing, not modelled) */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
 } BcMod;
 
@@ -17726,6 +17727,7 @@ typedef struct {
   int cm_unattributed;  /* a const_missing defined other than `def self.const_missing` in a class body */
   int scoped_defined;   /* the program has a defined?(P::n) */
   int give_up;
+  int in_def;           /* the walk is in a method's body */
   const char *cref[64]; int ncref;
   char **strs; int nstrs, cstrs;   /* owned strings the cref stack points at */
 } Bc;
@@ -18102,6 +18104,7 @@ static void bc_follow_aliases(Bc *b) {
       BcMod *tm = bc_mod(b, b->al[i].to, 0);
       if (fm->dyn_consts) tm->dyn_consts = 1;
       if (fm->const_missing) tm->const_missing = 1;
+      if (fm->cm_super) tm->cm_super = 1;
       if (fm->inst_const_missing) tm->inst_const_missing = 1;
     }
   }
@@ -18181,10 +18184,80 @@ static int bc_const_missing_reaches(Bc *b, const char *top) {
   return 0;
 }
 
+/* The const_missing a miss looked up from cref `top` calls, when it is
+   sure: a `def self.const_missing` on top or a superclass, with nothing
+   unknown before it (no class an extend or a superclass the model cannot
+   follow, no extended module that may bring one). */
+static int bc_const_missing_sure(Bc *b, const char *top) {
+  if (!b->has_const_missing || b->cm_unattributed || !top || !*top || *top == '?' || *top == '#') return 0;
+  const char *k = top;
+  for (int g = 0; k && *k && g < 64; g++) {
+    BcMod *m = bc_mod(b, k, 0);
+    if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
+    if (m->const_missing) return !m->cm_super;
+    for (int e = 0; e < m->next; e++) {
+      BcMod *x = bc_mod(b, m->ext[e], 0);
+      if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
+    }
+    k = m->super;
+  }
+  return 0;
+}
+
+/* A bare read in a method of a name defined nowhere, from a cref whose
+   const_missing is sure: CRuby calls `top.const_missing(:n)`, and the read
+   becomes that call. (Not a read the load runs, which may come before the
+   const_missing is defined.) */
+static int bc_missing_call(Bc *b, int id, const char *n) {
+  NodeTable *nt = (NodeTable *)b->nt;
+  const char *top = b->cref[b->ncref - 1];
+  if (!b->in_def || is_toplevel_const_name(n) || bc_has(&b->nested, n) || bc_has(&b->defs, n) || !bc_const_missing_sure(b, top)) return 0;
+  char *hit = NULL;
+  int r = bc_lookup(b, n, &hit);
+  free(hit);
+  if (r != 0) return 0;
+  long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
+  /* the receiver: ::A::B for top "A::B" */
+  int recv = -1;
+  char seg[256];
+  for (const char *p = top; *p; ) {
+    const char *e = strstr(p, "::");
+    size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len >= sizeof seg) return 0;
+    memcpy(seg, p, len); seg[len] = 0;
+    int cp = nt_new_node(nt, "ConstantPathNode");
+    if (cp < 0) return 0;
+    nt_node_set_str(nt, cp, "name", seg);
+    nt_node_set_ref(nt, cp, "parent", recv);
+    if (ln) nt_node_set_int(nt, cp, "node_line", ln);
+    if (fl) nt_node_set_int(nt, cp, "node_file", fl);
+    recv = cp;
+    p = e ? e + 2 : p + len;
+  }
+  int sym = nt_new_node(nt, "SymbolNode"), args = nt_new_node(nt, "ArgumentsNode");
+  if (recv < 0 || sym < 0 || args < 0) return 0;
+  nt_node_set_str(nt, sym, "value", n);
+  nt_node_set_arr(nt, args, "arguments", &sym, 1);
+  int all[2] = { sym, args };
+  for (int k = 0; k < 2; k++) {
+    if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
+    if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
+  }
+  nt_node_reset(nt, id, "CallNode");
+  if (ln) nt_node_set_int(nt, id, "node_line", ln);
+  if (fl) nt_node_set_int(nt, id, "node_file", fl);
+  nt_node_set_str(nt, id, "name", "const_missing");
+  nt_node_set_ref(nt, id, "receiver", recv);
+  nt_node_set_ref(nt, id, "arguments", args);
+  nt_node_set_ref(nt, id, "block", -1);
+  return 1;
+}
+
 /* Mode 2: one bare read */
 static void bc_check(Bc *b, int id, int in_defined) {
   const NodeTable *nt = b->nt;
   const char *n = nt_str(nt, id, "name");
+  if (n && !in_defined && bc_missing_call(b, id, n)) return;
   if (!n || !bc_has(&b->nested, n) || bc_has(&b->defs, n) || is_toplevel_const_name(n)) return;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
@@ -18376,6 +18449,7 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       if (rk == NK_SelfNode && self && *self && *self != '?') {
         BcMod *cm = bc_mod(b, self, 1);
         if (cm) cm->const_missing = 1; else b->cm_unattributed = 1;
+        if (cm && (nt_subtree_has_kind(nt, id, NK_SuperNode) || nt_subtree_has_kind(nt, id, NK_ForwardingSuperNode))) cm->cm_super = 1;
       }
       /* an instance `def const_missing` in a module body reaches the classes
          that extend the module */
@@ -18386,8 +18460,10 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
       else b->cm_unattributed = 1;
     }
     const char *ds = (rk == NK_SelfNode) ? self : NULL;
+    b->in_def++;
     bc_walk(b, nt_ref(nt, id, "parameters"), ds, mode);
     bc_walk(b, nt_ref(nt, id, "body"), ds, mode);
+    b->in_def--;
     return;
   }
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
@@ -18626,7 +18702,7 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   for (int r = 0; r < nr; r++) bc_walk(b, nt_root(c->nt, r), "", 0);
   bc_follow_aliases(b);
   bc_mark_aliased(b);
-  if ((b->nested.n > 0 || b->scoped_defined) && !b->give_up) {
+  if ((b->nested.n > 0 || b->scoped_defined || b->has_const_missing) && !b->give_up) {
     for (int r = 0; r < nr; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 1); }
     for (int r = 0; r < nr && !b->give_up; r++) { b->ncref = 1; bc_walk(b, nt_root(c->nt, r), "", 2); }
   }

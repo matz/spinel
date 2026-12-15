@@ -6158,14 +6158,11 @@ int an_block_param_callers_callable(Compiler *c, const Scope *s) {
 /* (analyze.h) */
 int an_block_param_written(Compiler *c, const Scope *s, const char *xn) {
   const NodeTable *nt = c->nt;
-  const NodeKind wk[] = { NK_LocalVariableWriteNode, NK_LocalVariableOrWriteNode, NK_LocalVariableTargetNode,
-                          NK_LocalVariableAndWriteNode, NK_LocalVariableOperatorWriteNode };
   if (!s || !xn) return 0;
-  for (int i = 0; i < 5; i++)
-    for (int w = comp_kind_first(c, wk[i]); w >= 0; w = comp_kind_next(c, w)) {
-      const char *wn = nt_str(nt, w, "name");
-      if (wn && sp_streq(wn, xn) && comp_scope_of(c, w) == s) return 1;
-    }
+  for (int w = comp_lvw_first_sc(c, (int)(s - c->scopes), xn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, xn) && comp_scope_of(c, w) == s) return 1;
+  }
   return 0;
 }
 /* (analyze.h) A `&b` of the method's own block parameter is the caller's
@@ -7933,6 +7930,12 @@ static int local_sole_range_node_x(Compiler *c, int recv, int pure, int scoped) 
   if (rk != NK_LocalVariableReadNode) return -1;
   const char *vn = nt_str(nt, recv, "name");
   if (!vn) return -1;
+  /* (not the node scan below first: most names are never given a Range literal) */
+  int ranged = 0;
+  for (int w = comp_lvw_first(c, vn); w >= 0 && !ranged; w = comp_lvw_next(c, w))
+    ranged = nt_kind(nt, w) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, w, "name"), vn) &&
+             nt_kind(nt, nt_paren_single(nt, nt_ref(nt, w, "value"))) == NK_RangeNode;
+  if (!ranged) return -1;
   Scope *sc = comp_scope_of(c, recv);
   int val = -1;
   for (int w = 0; w < nt->count; w++) {

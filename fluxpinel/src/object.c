@@ -3001,6 +3001,12 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   return sp_box_sym(name);
 }
 
+/* CRuby names nil, true and false by their literal in this message. */
+static const char *fx_not_module_msg(sp_RbVal v, const FxClass *m) {
+  const char *n = m ? "Class" : v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v);
+  return sp_sprintf("wrong argument type %s (expected Module)", n);
+}
+
 /* The singleton class that extend of obj changes: that of a class is its
    metaclass. */
 static FxClass *fx_extend_target(sp_RbVal obj) {
@@ -3078,9 +3084,13 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "extend") && argc >= 1 && !blk) {
     SP_GC_ROOT_RBVAL(r);
     FxClass *k = fx_singleton_of(r, 1);
+    for (int i = 0; i < argc; i++) {
+      FxClass *m = fx_class_value(argv[i]);
+      if (!m || !m->is_module)
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
+    }
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
-      if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
       fx_extend_object(r, argv[i]);
       FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
@@ -3382,7 +3392,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (int i = 0; i < argc; i++) {
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module)
-        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Module)", m ? "Class" : sp_poly_class_name(argv[i])));
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
     }
     for (int i = argc - 1; i >= 0; i--) {
       SP_GC_ROOT_RBVAL(r);

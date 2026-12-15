@@ -12,3 +12,5 @@ Own = Struct.new(:a) do
   def initialize(a) = super(a * 2)
 end
 p Own.new(3).a
+
+Wide = Struct.new(:é, keyword_init: true)

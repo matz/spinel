@@ -23313,6 +23313,7 @@ static void rbs_struct_new(Compiler *c, Buf *b, int ci) {
   const char *opt = cls->is_data ? "" : "?";
   int pos = cls->is_data || cls->kw_init != 1, kw = cls->is_data || cls->kw_init != -1;
   for (int k = 0; k < cls->nmembers && kw; k++) kw = !rbs_name_non_ascii(cls->ivars[k] + 1);
+  if (!pos && !kw) return;
   buf_puts(b, "  def self.new: ");
   for (int form = 0; form < 2; form++) {
     if (!(form ? kw : pos)) continue;

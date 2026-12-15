@@ -34,6 +34,18 @@ grep -Eq '^spinel-timing: cg_method=[A-Za-z_][^ ]* ms=[0-9.]+$' "$tmp/on.err" ||
 grep -Eq '^spinel-timing: pass=infer_write_types ms=[0-9.]+ calls=[1-9][0-9]* changed=[0-9]+$' "$tmp/on.err" ||
   fail "no infer_write_types pass line"
 [ "$(grep -c '^spinel-timing: pass=' "$tmp/on.err")" -ge 100 ] || fail "fewer than 100 pass lines"
+# A clone's first write pass should already know the type of x when it sees y = x.
+cat > "$tmp/local.rb" <<'RB'
+def pick(x)
+  y = x
+  x.is_a?(Integer) ? y + 1 : y * 0.5
+end
+p pick(4), pick(2.0)
+RB
+$SPINEL -c --timing -o "$tmp/local.c" "$tmp/local.rb" 2>"$tmp/local.err" || fail "clone local compile"
+grep -q 'sp_pick_ts0(' "$tmp/local.c" || fail "no type clone"
+calls=$(sed -n 's/^spinel-timing: pass=infer_write_types .* calls=\([0-9]*\).*/\1/p' "$tmp/local.err")
+[ -n "$calls" ] && [ "$calls" -le 10 ] || fail "clone local took $calls write passes"
 # the native phases, single unit and split
 $SPINEL --timing -o "$tmp/a.out" $src 2>"$tmp/cc1.err" || fail "native compile"
 grep -q 'phase=cc_total ms=' "$tmp/cc1.err" || fail "no cc_total"

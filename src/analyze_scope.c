@@ -17702,6 +17702,7 @@ typedef struct {
   char **ext; int next;   /* extends: ancestors of the singleton class */
   int const_missing;    /* defines `def self.const_missing` in its body */
   int cm_super;         /* ... one that calls super (Module#const_missing, not modelled) */
+  int cm_seen;          /* ... one the last walk has passed: defined where the load is */
   int inst_const_missing; /* defines `def const_missing` in its body (a module extended into a class) */
 } BcMod;
 
@@ -18188,13 +18189,13 @@ static int bc_const_missing_reaches(Bc *b, const char *top) {
    sure: a `def self.const_missing` on top or a superclass, with nothing
    unknown before it (no class an extend or a superclass the model cannot
    follow, no extended module that may bring one). */
-static int bc_const_missing_sure(Bc *b, const char *top) {
+static int bc_const_missing_sure(Bc *b, const char *top, BcMod **owner) {
   if (!b->has_const_missing || b->cm_unattributed || !top || !*top || *top == '?' || *top == '#') return 0;
   const char *k = top;
   for (int g = 0; k && *k && g < 64; g++) {
     BcMod *m = bc_mod(b, k, 0);
     if (!m || m->super_unknown || m->ext_unknown || m->aliased) return 0;
-    if (m->const_missing) return !m->cm_super;
+    if (m->const_missing) { if (m->cm_super) return 0; *owner = m; return 1; }
     for (int e = 0; e < m->next; e++) {
       BcMod *x = bc_mod(b, m->ext[e], 0);
       if (!x || x->inst_const_missing || x->inc_unknown || x->ninc > 0) return 0;
@@ -18204,14 +18205,16 @@ static int bc_const_missing_sure(Bc *b, const char *top) {
   return 0;
 }
 
-/* A bare read in a method of a name defined nowhere, from a cref whose
-   const_missing is sure: CRuby calls `top.const_missing(:n)`, and the read
-   becomes that call. (Not a read the load runs, which may come before the
-   const_missing is defined.) */
+/* A bare read of a name defined nowhere, from a cref whose const_missing is
+   sure: CRuby calls `top.const_missing(:n)`, and the read becomes that call.
+   A read the load runs (not in a method) does so only once the walk, in
+   the program's order, has passed the hook's definition. */
 static int bc_missing_call(Bc *b, int id, const char *n) {
   NodeTable *nt = (NodeTable *)b->nt;
   const char *top = b->cref[b->ncref - 1];
-  if (!b->in_def || is_toplevel_const_name(n) || bc_has(&b->nested, n) || bc_has(&b->defs, n) || !bc_const_missing_sure(b, top)) return 0;
+  BcMod *owner = NULL;
+  if (is_toplevel_const_name(n) || bc_has(&b->nested, n) || bc_has(&b->defs, n) || !bc_const_missing_sure(b, top, &owner)) return 0;
+  if (!b->in_def && !owner->cm_seen) return 0;
   char *hit = NULL;
   int r = bc_lookup(b, n, &hit);
   free(hit);
@@ -18442,6 +18445,11 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     const char *nm = nt_str(nt, id, "name");
     int rv = nt_ref(nt, id, "receiver");
     NodeKind rk = nt_kind(nt, rv);
+    /* (in program order: a read the load runs after it finds it defined) */
+    if (mode == 2 && nm && sp_streq(nm, "const_missing") && rk == NK_SelfNode && self && *self && *self != '?') {
+      BcMod *cm = bc_mod(b, self, 0);
+      if (cm) cm->cm_seen = 1;
+    }
     if (mode == 0 && nm && sp_streq(nm, "const_missing")) {
       b->has_const_missing = 1;
       /* `def self.const_missing` in a class or module body: that class's */

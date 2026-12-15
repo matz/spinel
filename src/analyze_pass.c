@@ -5865,14 +5865,14 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
   return ak >= 0 && call_target(c, id, ak, nm, CT_METHODS, NULL) >= 0;
 }
 static int store_recv_passes_value(Compiler *c, int recv);
-/* Does the def of scope q yield, and yield nothing but its self as the one argument (`def tap2; yield self; self; end`)? */
+/* The positions at which some yield of the def of scope q passes its self (`def tap2; yield self; self; end`: bit 0) */
 /* Not a walk of every yield per ask: tap_param_recv asks every scope at every store receiver, most of a Rails program's analysis */
-static signed char *g_yso;   /* per scope: 0 no yield, 1 only `yield self`, 2 another yield */
+static unsigned *g_yso;   /* per scope: bit i, a yield passes self as argument i */
 static int g_yso_cap, g_yso_count, g_yso_nscopes;
 static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
-static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes answering 1, ascending */
+static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
 static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
@@ -5883,27 +5883,27 @@ static void yields_self_index(Compiler *c) {
   g_yso_nscopes = c->nscopes; g_yso_gen = comp_scope_index_gen(); g_yso_sedit = c->scope_edit_gen;
   g_yso_rewrites = c->nscope_rewrites;
   SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
-  memset(g_yso, 0, (size_t)c->nscopes);
+  memset(g_yso, 0, sizeof *g_yso * (size_t)c->nscopes);
   NT_FOREACH_KIND(nt, NK_YieldNode, y) {
     Scope *ys = comp_scope_of(c, y);
     if (!ys) continue;
     int a = nt_ref(nt, y, "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     int yi = (int)(ys - c->scopes);
-    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) g_yso[yi] = 2;
-    else if (!g_yso[yi]) g_yso[yi] = 1;
+    for (int i = 0; i < an && i < 32; i++)
+      if (nt_kind(nt, av[i]) == NK_SelfNode) g_yso[yi] |= 1u << i;
   }
   g_yso_nlist = 0;
   for (int q = 0; q < c->nscopes; q++)
-    if (g_yso[q] == 1) {
+    if (g_yso[q]) {
       SP_VEC_ENSURE(g_yso_list, g_yso_lcap, g_yso_nlist + 1, 64);
       g_yso_list[g_yso_nlist++] = q;
     }
 }
-static int yields_self_only(Compiler *c, int q) {
+static unsigned yields_self_mask(Compiler *c, int q) {
   if (!c->scopes[q].yields) return 0;
   yields_self_index(c);
-  return g_yso[q] == 1;
+  return g_yso[q];
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
@@ -5926,13 +5926,14 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
-  /* a program's method that yields its self and nothing else: the block parameter is the receiver the same way */
+  /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
   yields_self_index(c);
   for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
     int q = g_yso_list[qi];
     const char *dn = c->scopes[q].name;
     int dd = c->scopes[q].def_node;
-    if (!dn || dd < 0 || !yields_self_only(c, q)) continue;
+    unsigned mask = dn && dd >= 0 ? yields_self_mask(c, q) : 0;
+    if (!mask) continue;
     static const char *const via[] = { NULL, "send", "public_send", "__send__" };
     for (int vi = 0; vi < 4 && found != -2; vi++)
     for (int k = an_calls_named_first(c, via[vi] ? via[vi] : dn); k >= 0 && found != -2; k = an_calls_named_next(k)) {
@@ -5945,8 +5946,10 @@ static int tap_param_recv(Compiler *c, int recv) {
         const char *sn = cn == 1 && nt_kind(nt, cv[0]) == NK_SymbolNode ? nt_str(nt, cv[0], "value") : NULL;
         if (!sn || !sp_streq(sn, dn)) continue;
       }
-      const char *pn = block_param_name(c, blk, 0);
-      if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
+      for (int i = 0; i < 32 && found != -2; i++) {
+        const char *pn = mask >> i & 1 ? block_param_name(c, blk, i) : NULL;
+        if (pn && sp_streq(pn, nm)) found = found == -1 || found == r ? r : -2;
+      }
     }
   }
   return found < 0 ? -1 : found;

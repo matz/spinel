@@ -125,3 +125,12 @@ rescue NoMethodError => e
 end
 
 p Node.new(4).label
+
+# Boxing the Rational for the polymorphic field can collect the fresh receiver.
+class Box
+  attr_accessor :x
+  def initialize
+    @x = "a"
+  end
+end
+Box.new.x = 1r

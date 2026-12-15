@@ -16395,6 +16395,68 @@ int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms) {
   return ct_value_armed(c, call, mi, arms);
 }
 
+/* (mark x and the classes above and below it, as ct_value_side_reaches and
+   ct_value_family_kept relate them, into rel: bit 1 a family member, listed
+   once in list; bit 2 a class whose subclass tree is walked) */
+static void ct_mark_family(Compiler *c, int x, unsigned char *rel, int *list, int *n) {
+  for (int j = x; j >= 0 && j < c->nclasses; j = c->classes[j].parent)
+    if (!(rel[j] & 1)) { rel[j] |= 1; list[(*n)++] = j; }
+  if (x < 0 || x >= c->nclasses || (rel[x] & 2)) return;
+  int *stk = sp_xmalloc((size_t)c->nclasses * sizeof *stk), ns = 0;
+  rel[x] |= 2;
+  stk[ns++] = x;
+  while (ns > 0) {
+    int j = stk[--ns];
+    for (int d = comp_class_first_kid(c, j); d >= 0; d = comp_class_next_kid(c, d)) {
+      if (!(rel[d] & 1)) { rel[d] |= 1; list[(*n)++] = d; }
+      if (!(rel[d] & 2) && ns < c->nclasses) { rel[d] |= 2; stk[ns++] = d; }
+    }
+  }
+  free(stk);
+}
+/* See call_plan.h. */
+void cplan_value_reach_open(Compiler *c, unsigned char *open) {
+  int nc = c->nclasses, ncls = c->cls_fact_ncls, n = 0;
+  int *list = sp_xmalloc(((size_t)nc + 1) * sizeof *list);
+  unsigned char *rel = sp_xcalloc((size_t)nc + 1, 1);
+  for (int k = 0; k < nc; k++) {
+    /* (cplan_value_may_reach keeps every method of such a class, and of
+       a class related to one the facts' test cannot rule out) */
+    if (k >= ncls || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_or_standin(c, k)) open[k] = 1;
+    if (k >= ncls || !cls_fact_bounded(c, k) || comp_class_is_module(c, &c->classes[k])) ct_mark_family(c, k, rel, list, &n);
+  }
+  for (int i = 0; i < n; i++) open[list[i]] = 1;
+  free(rel); free(list);
+}
+/* See call_plan.h. */
+int cplan_value_reach_classes(Compiler *c, int call, unsigned char *rel, int *list, int *nlist, CplanValueArms *arms) {
+  *nlist = 0;
+  if (call < 0 || nt_kind(c->nt, call) != NK_CallNode) return 0;
+  int r = nt_ref(c->nt, call, "receiver"), ncls = c->cls_fact_ncls, n = 0;
+  if (r < 0) {
+    int sv[CPT_MAX], ns = cplan_bare_selves(c, call, sv, CPT_MAX);
+    if (ns <= 0) return 0;
+    for (int i = 0; i < ns; i++) {
+      int cls = bare_self_class_side(sv[i]), ci = cls >= 0 ? cls : sv[i];
+      if (ci < 0 || ci >= c->nclasses) { for (int j = 0; j < n; j++) rel[list[j]] = 0; return 0; }
+      ct_mark_family(c, ci, rel, list, &n);
+    }
+  }
+  else {
+    const ClsSet *cs = cls_fact_node(c, r);
+    if (!cs || cs->all || cs->bc || (cs->n == 0 && !cs->bv && !cs->os)) return 0;
+    for (int m = cls_set_next(cs, -1); m >= 0; m = cls_set_next(cs, m)) {
+      int ci = m >= ncls ? m - ncls : m;
+      if (ci >= c->nclasses) { for (int j = 0; j < n; j++) rel[list[j]] = 0; return 0; }
+      ct_mark_family(c, ci, rel, list, &n);
+    }
+  }
+  if (arms->call != call) { arms->n = ct_emitted(c, call, 0, arms->tg, CPT_MAX); arms->call = call; }
+  if (arms->n == CPT_UNKNOWN) { for (int j = 0; j < n; j++) rel[list[j]] = 0; return 0; }
+  *nlist = n;
+  return 1;
+}
+
 /* A boxed receiver whose own targets include a class method. The receiver
    walk bounds instances only: a successful bound cannot contain a Class.
    A call with a literal block is not one: its builtin iteration arm types

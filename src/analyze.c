@@ -20981,6 +20981,29 @@ static int ur_tail_cmp(const void *a, const void *b) {
   int x = ((const UrTail *)a)->def, y = ((const UrTail *)b)->def;
   return x < y ? -1 : x > y;
 }
+/* a named entry with a key: its method's class or def node */
+typedef struct { const char *nm; int key, s; } UrKeyed;
+static int ur_keyed_cmp(const void *a, const void *b) {
+  const UrKeyed *x = a, *y = b;
+  int d = strcmp(x->nm, y->nm);
+  return d ? d : x->key < y->key ? -1 : x->key > y->key;
+}
+/* the entries [*lo, *hi) of a by name and key (key INT_MIN: the name's) */
+static void ur_keyed_range(const UrKeyed *a, int n, const char *nm, int key, int *lo, int *hi) {
+  int l = 0, h = n;
+  while (l < h) { int m = (l + h) / 2; int d = strcmp(a[m].nm, nm); if (d < 0 || (d == 0 && key != INT_MIN && a[m].key < key)) l = m + 1; else h = m; }
+  *lo = l; h = n;
+  while (l < h) { int m = (l + h) / 2; int d = strcmp(a[m].nm, nm); if (d < 0 || (d == 0 && (key == INT_MIN || a[m].key <= key))) l = m + 1; else h = m; }
+  *hi = l;
+}
+/* the entries [*lo, *hi) of a sorted OaNamed array with the name nm */
+static void ur_named_range(const OaNamed *a, int n, const char *nm, int *lo, int *hi) {
+  int l = 0, h = n;
+  while (l < h) { int m = (l + h) / 2; if (strcmp(a[m].nm, nm) < 0) l = m + 1; else h = m; }
+  *lo = l; h = n;
+  while (l < h) { int m = (l + h) / 2; if (strcmp(a[m].nm, nm) <= 0) l = m + 1; else h = m; }
+  *hi = l;
+}
 /* an_unread_returns' reads: the names read, the methods read, and those
    whose own reads (the calls they answer with) are still to follow */
 typedef struct {
@@ -20990,6 +21013,12 @@ typedef struct {
   const UrTail *tl; int ntl;          /* the tails, sorted by def */
   char *m_read;
   int *todo; int ntodo, ctodo;
+  /* each named entry by (name, class) and by (name, def node), the entries
+     of a class cplan_value_reach_open marks (or of none) by name, and the
+     scratch cplan_value_reach_classes marks a call's classes in */
+  const UrKeyed *byc, *byd; int nkeyed;
+  const OaNamed *open; int nopen;
+  unsigned char *rel; int *rlist;
 } UrReads;
 static void ur_read_method(UrReads *r, int s) {
   if (r->m_read[s]) return;
@@ -21006,6 +21035,11 @@ static void ur_read_name(UrReads *r, const char *nm) {
   while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
   for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) ur_read_method(r, r->named[j].s);
 }
+/* (the call id may run method s and its value is read) */
+static void ur_ask(UrReads *r, int id, int s, CplanValueArms *arms) {
+  NT_WORK();
+  if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s, arms)) ur_read_method(r, s);
+}
 /* The methods whose value the call or super `id` is: every method of its
    name (nm) but, for a call, those its receiver's class facts prove it
    cannot run (cplan_value_may_reach), so `outputs = Decision.emit(...)`
@@ -21013,16 +21047,33 @@ static void ur_read_name(UrReads *r, const char *nm) {
 static void ur_read_call(UrReads *r, int id, const char *nm) {
   if (!nm || anh_has(&r->names, nm)) return;
   if (nt_kind(r->c->nt, id) != NK_CallNode) { ur_read_name(r, nm); return; }
-  int lo = 0, hi = r->nnamed;
-  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nm) < 0) lo = mid + 1; else hi = mid; }
+  int lo, hi, nl = 0;
+  ur_named_range(r->named, r->nnamed, nm, &lo, &hi);
   CplanValueArms arms = { .call = -1 };
-  for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nm); j++) {
-    int s = r->named[j].s;
-    NT_WORK();
-    if (!r->m_read[s] && cplan_value_may_reach(r->c, id, s, &arms)) ur_read_method(r, s);
+  /* (a name many methods answer to: only those of the classes the call's
+     receiver relates to, of the classes any call keeps, and its arms are
+     asked, cplan_value_reach_classes; one method per call site asked of
+     every method of the name grew as their product) */
+  if (hi - lo > 8 && cplan_value_reach_classes(r->c, id, r->rel, r->rlist, &nl, &arms)) {
+    int a, b;
+    for (int i = 0; i < nl; i++) {
+      int k = r->rlist[i];
+      r->rel[k] = 0;
+      ur_keyed_range(r->byc, r->nkeyed, nm, k, &a, &b);
+      for (int j = a; j < b; j++) ur_ask(r, id, r->byc[j].s, &arms);
+    }
+    ur_named_range(r->open, r->nopen, nm, &a, &b);
+    for (int j = a; j < b; j++) ur_ask(r, id, r->open[j].s, &arms);
+    for (int t = 0; t < arms.n; t++) {
+      int s = arms.tg[t];
+      if (s <= 0 || s >= r->c->nscopes) continue;
+      ur_keyed_range(r->byc, r->nkeyed, nm, r->c->scopes[s].class_id, &a, &b);
+      for (int j = a; j < b; j++) if (r->byc[j].s == s) ur_ask(r, id, s, &arms);
+    }
+    return;
   }
-}
-/* A read method s: the methods its C stands for, the ones sharing its def
+  for (int j = lo; j < hi; j++) ur_ask(r, id, r->named[j].s, &arms);
+}/* A read method s: the methods its C stands for, the ones sharing its def
    (an alias's, a copy's) or its names in its class (a version's dispatcher,
    the versions it enters), the one a hidden copy stands for, by name, and
    the calls s answers with. */
@@ -21033,13 +21084,14 @@ static void ur_follow(UrReads *r, int s) {
   const char *nms[2] = { sc->name, nt_str(nt, sc->def_node, "name") };
   for (int k = 0; k < 2; k++) {
     if (!nms[k] || (k == 1 && nms[0] && sp_streq(nms[0], nms[1]))) continue;
-    int lo = 0, hi = r->nnamed;
-    while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(r->named[mid].nm, nms[k]) < 0) lo = mid + 1; else hi = mid; }
-    for (int j = lo; j < r->nnamed && sp_streq(r->named[j].nm, nms[k]); j++) {
-      const Scope *o = &c->scopes[r->named[j].s];
-      if (o->def_node == sc->def_node || (o->class_id == sc->class_id && o->is_cmethod == sc->is_cmethod))
-        ur_read_method(r, r->named[j].s);
-    }
+    /* (the methods of the name in s's class, on its side, and those of its
+       def: the entries keyed so, not every method of the name) */
+    int lo, hi;
+    ur_keyed_range(r->byc, r->nkeyed, nms[k], sc->class_id, &lo, &hi);
+    for (int j = lo; j < hi; j++)
+      if (c->scopes[r->byc[j].s].is_cmethod == sc->is_cmethod) ur_read_method(r, r->byc[j].s);
+    ur_keyed_range(r->byd, r->nkeyed, nms[k], sc->def_node, &lo, &hi);
+    for (int j = lo; j < hi; j++) ur_read_method(r, r->byd[j].s);
   }
   ur_read_name(r, sc->shadow_user);
   int lo = 0, hi = r->ntl;
@@ -21121,6 +21173,22 @@ static void an_unread_returns(Compiler *c) {
   qsort(named, (size_t)nnamed, sizeof *named, oa_named_cmp);
   r.named = named; r.nnamed = nnamed; r.tl = tl; r.ntl = ntl;
   r.m_read = (char *)sp_xcalloc((size_t)ns, 1);
+  UrKeyed *byc = sp_xmalloc(sizeof(UrKeyed) * ((size_t)nnamed + 1)), *byd = sp_xmalloc(sizeof(UrKeyed) * ((size_t)nnamed + 1));
+  OaNamed *opn = sp_xmalloc(sizeof(OaNamed) * ((size_t)nnamed + 1));
+  unsigned char *open = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  cplan_value_reach_open(c, open);
+  int nopen = 0;
+  for (int i = 0; i < nnamed; i++) {
+    const Scope *sc = &c->scopes[named[i].s];
+    byc[i] = (UrKeyed){ named[i].nm, sc->class_id, named[i].s };
+    byd[i] = (UrKeyed){ named[i].nm, sc->def_node, named[i].s };
+    if (sc->class_id < 0 || sc->class_id >= c->nclasses || open[sc->class_id]) opn[nopen++] = named[i];
+  }
+  qsort(byc, (size_t)nnamed, sizeof *byc, ur_keyed_cmp);
+  qsort(byd, (size_t)nnamed, sizeof *byd, ur_keyed_cmp);
+  r.byc = byc; r.byd = byd; r.nkeyed = nnamed; r.open = opn; r.nopen = nopen;
+  r.rel = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  r.rlist = sp_xmalloc(sizeof(int) * ((size_t)c->nclasses + 1));
   /* the names the runtime reads: every method of each */
   for (int i = 0; i < implied.n; i++) ur_read_name(&r, implied.key[i]);
   anh_free(&implied);
@@ -21144,6 +21212,7 @@ static void an_unread_returns(Compiler *c) {
     if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !r.m_read[s]) c->scopes[s].ret_unread = 1;
   anh_free(&r.names);
   free(named); free(r.m_read); free(r.todo); free(tl); free(rc); free(body_scope);
+  free(byc); free(byd); free(opn); free(open); free(r.rel); free(r.rlist);
 }
 
 /* A table an `Array[Array[Integer]]` / `Array[Array[Float]]` seed decided

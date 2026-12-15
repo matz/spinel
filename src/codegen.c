@@ -6984,25 +6984,27 @@ static void emit_compiler_state_method(Compiler *c, Scope *s, Buf *b) {
   for (int i = 0; i < ci->ncs; i++) {
     const char *nm = ci->cs_names[i], *k = ci->cs_kinds[i];
     if (!init && !sp_streq(k, want)) continue;
-    int iv = comp_attr_ivar_index(ci, nm);
-    if (iv < 0) continue;
+    HolderRef field;
+    if (!holder_ivar_attr(c, s->class_id, nm, &field)) continue;
     if (!init) {
       buf_puts(b, "  if (sp_str_eq(sp_strbuf_read(lv_name), ");
-      emit_str_literal(b, ci->ivars[iv]);
+      emit_str_literal(b, field.name);
       buf_puts(b, ")) { ");
     }
-    buf_printf(b, "  self->iv_%s = ", iv_c(nm));
+    buf_puts(b, "  ");
+    holder_slot_buf(c, &field, b);
+    buf_puts(b, " = ");
     if (!init) buf_puts(b, "lv_val");
     else if (sp_streq(k, "str")) buf_puts(b, "sp_String_new(\"\")");
     else if (sp_streq(k, "sa")) buf_puts(b, "sp_StrArray_new()");
     else if (sp_streq(k, "ia")) buf_puts(b, "sp_IntArray_new()");
-    else buf_puts(b, repr_of_ivar(c, s->class_id, iv).kind == RK_BOXED ? "sp_box_int(0)" : "0");
+    else buf_puts(b, field.r.kind == RK_BOXED ? "sp_box_int(0)" : "0");
     buf_puts(b, ";");
     /* A numeric field can be read before initialization. Both stores
        replace its initial nil along with the payload. */
-    if (ivar_has_nilbit(c, s->class_id, iv)) {
+    if (ivar_has_nilbit(c, field.cid, field.idx)) {
       char clear[80];
-      ivar_nilbit_clear(c, s->class_id, iv, "self->", clear, sizeof clear);
+      ivar_nilbit_clear(c, field.cid, field.idx, "self->", clear, sizeof clear);
       buf_printf(b, " %s;", clear);
     }
     if (!init) buf_puts(b, " }");

@@ -3627,6 +3627,8 @@ int basicobject_own_method(const char *n) {
    walked. Returns 1 if it reported (never returns -- `unsupported_feature`
    is noreturn). #2652 / #2667 / #2668 */
 int diagnose_unsupported_call(Compiler *c, int id) {
+  /* (a chain walked before, and cleared, is not walked again: cplan_limits_cleared) */
+  if (cplan_limits_cleared(c, id)) return 0;
   refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   /* check whether a limit on this node stops the receiver-chain walk */
   int stop;
@@ -3636,7 +3638,8 @@ int diagnose_unsupported_call(Compiler *c, int id) {
   if (why) unsupported_feature(c, id, why);
   int recv = stop ? -1 : nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode)
-    return diagnose_unsupported_call(c, recv);
+    diagnose_unsupported_call(c, recv);
+  cplan_limits_clear(c, id);
   return 0;
 }
 
@@ -8599,10 +8602,9 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
-                  " ? (((sp_Time *)_t%d.v.p)->tv_nsec == 0 ? sp_box_int(0)"
-                  " : sp_box_rational(sp_rational_new((sp_int)((sp_Time *)_t%d.v.p)->tv_nsec, 1000000000)))"
+                  " ? sp_time_subsec_box((sp_Time *)_t%d.v.p)"
                   " : (sp_raise_nomethod(sp_nomethod_msg(\"subsec\", _t%d)), sp_box_nil()); })",
-               tv, tv, tv, tv, tv);
+               tv, tv, tv, tv);
     return 1;
   }
 
@@ -12743,10 +12745,10 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
           /* a later argument that runs code can change the list the splat
              handed over (`*keys, (keys[0] = 2)`): the arms read the elements
              the splat had when it ran */
-          int later_runs = 0;
-          for (int z = a + 1; z < argc && !later_runs; z++) later_runs = subtree_has_side_effect(c, argv[z]);
-          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], later_runs ? "sp_PolyArray_dup(" : "",
-                     sval.p ? sval.p : "NULL", later_runs ? ")" : "", atmp[a]);
+          int splat_later = block_pass;
+          for (int z = a + 1; z < argc && !splat_later; z++) splat_later = subtree_has_side_effect(c, argv[z]);
+          buf_printf(b, "sp_PolyArray *_t%d = %s%s%s; SP_GC_ROOT(_t%d); ", atmp[a], splat_later ? "sp_PolyArray_dup(" : "",
+                     sval.p ? sval.p : "NULL", splat_later ? ")" : "", atmp[a]);
           free(sval.p);
           ran |= subtree_has_side_effect(c, argv[a]);
           continue;
@@ -17524,7 +17526,8 @@ void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv)
 /* (the global of cell `cell` a test reads, which the C declares: a reader keeps each cell it reads
    (ver_cells_settle), and one it did not keep is the plan's internal error, not C that fails to compile) */
 static LocalVar *cells_test_cell(Compiler *c, const char *cell) {
-  LocalVar *g = comp_gvar(c, cell + 1);
+  HolderRef gh;
+  LocalVar *g = holder_gvar(c, cell + 1, &gh) ? gh.lv : NULL;
   if (!g || cplan_cell_dropped(c, g)) {
     fprintf(stderr, "spinel: internal error: a presence test reads the version cell %s, which no reader kept\n", cell);
     exit(1);
@@ -17593,10 +17596,11 @@ int emit_implied_entry_test(Compiler *c, int mi, int undefined, Buf *b) {
   const char *selector = undefined ? NULL : cplan_conditional_entry_selector(c, mi);
   if (selector) {
     const char *name = selector + 1;
-    const LocalVar *g = comp_gvar(c, name);
-    if (repr_slot_kind(c, g) == RK_BOXED)
+    HolderRef gh;
+    holder_gvar(c, name, &gh);
+    if (gh.r.kind == RK_BOXED)
       buf_printf(b, "({ sp_RbVal _sel = gv_%s; _sel.tag == SP_TAG_INT && _sel.v.i > 0; })", name);
-    else if (gvar_is_oint(c, g))
+    else if (gvar_is_oint(c, gh.lv))
       buf_printf(b, "({ sp_oint _sel = gv_%s; !_sel.nil && _sel.v > 0; })", name);
     else buf_printf(b, "(gv_%s > 0)", name);
     return 1;
@@ -18657,6 +18661,7 @@ const char *bop_spec_class(TyKind k) {
    not count */
 static const char *const bop_arity_kw_rows[][2] = {
   {"Rational", "round"}, {"Rational", "floor"}, {"Rational", "ceil"}, {"Rational", "truncate"},  /* half: */
+  {"Integer", "round"}, {"Integer", "floor"}, {"Integer", "ceil"}, {"Integer", "truncate"},      /* half: */
   {"Proc", "parameters"},   /* lambda: */
   {"String", "unpack"},     /* offset: */
   {"String", "lines"}, {"String", "each_line"},  /* chomp: */
@@ -27053,12 +27058,55 @@ static int cget_builtin_arm_name(Compiler *c, const char *rn) {
   }
   return 0;
 }
+/* Is recv the call of a split's arm on a builtin (cvb_split on a builtin's constant: `Time.now` where
+   `flash.now` was split because flash may be any value)? A call made on its answer (`Time.now[:k] = v`)
+   runs only where the value is that builtin too. */
+static int cvb_builtin_arm_value(const NodeTable *nt, int recv) {
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_int(nt, recv, "cvb_split", 0) != 1) return 0;
+  int k = nt_ref(nt, recv, "receiver");
+  const char *kn = k >= 0 && nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  return kn && builtin_class_id(kn) != 0;
+}
+/* The CRuby class of a typed builtin value, NULL for one this does not name */
+static const char *cvb_arm_value_class(TyKind t) {
+  return ty_is_string(t) ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
+       : t == TY_TIME ? "Time" : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : NULL;
+}
+/* The refused call on an arm's builtin value, where it runs: CRuby's NoMethodError after the receiver, the
+   arguments and the `&expr` are evaluated in order (emit_raise_operands), when CRuby's builtin lacks the
+   method; else, as the arm itself, NotImplementedError */
+static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const char *bcn = cvb_arm_value_class(repr_as_ty(c, recv));
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  emit_boxed(c, recv, b);
+  buf_puts(b, "; ");
+  if (repr_box_holds_heap(c, recv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", t);
+  emit_raise_operands(c, id, 0, 0, b);
+  if (bcn && !builtin_method_known(bcn, nm ? nm : "")) {
+    buf_puts(b, "sp_raise_nomethod(sp_nomethod_msg(\"");
+    emit_c_escaped(b, nm ? nm : "");
+    buf_printf(b, "\", _t%d)); ", t);
+  }
+  else {
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    emit_c_escaped(b, nm ? nm : "");
+    buf_puts(b, " on a builtin arm's value is not supported\"); ");
+  }
+  TyKind rt = repr_as_ty(c, id);
+  if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
+  else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+}
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_cvb_probe_id == id || g_unsup_probe || !nt_int(nt, id, "cvb_split", 0) || defer_refusals_at(c, id)) return 0;
+  if (g_cvb_probe_id == id || g_unsup_probe || defer_refusals_at(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
+  int on_arm = cvb_builtin_arm_value(nt, recv);
+  if (!on_arm && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!rn || !cget_builtin_arm_name(c, rn)) return 0;
+  if (!on_arm && (!rn || !cget_builtin_arm_name(c, rn))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the
@@ -27075,6 +27123,7 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   free(pre->p); free(pre);
   free(body->p); free(body);
   if (ok) emit_call(c, id, b);
+  else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
     buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
@@ -27984,9 +28033,9 @@ int implicit_self_is_field_read(Compiler *c, int id) {
   int cid = implicit_self_reader_cid(c, id);
   if (cid < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  int ivi = comp_attr_ivar_index(&c->classes[cid], comp_resolve_alias(c, cid, name));
-  TyKind rty = ivi >= 0 ? c->classes[cid].ivar_types[ivi] : TY_UNKNOWN;
-  return rty != TY_UNKNOWN && !repr_ivar_is_handle(rty) && !reader_override_arms(c, id, cid, name, rty);
+  HolderRef h;
+  holder_ivar_attr(c, cid, comp_resolve_alias(c, cid, name), &h);
+  return h.r.as_ty != TY_UNKNOWN && !h.r.handle && !reader_override_arms(c, id, cid, name, h.r.as_ty);
 }
 
 /* The plan for a bare call with self of class dispatch_cid, including its
@@ -28076,10 +28125,11 @@ int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
        explicit receiver reads it: the raw handle in a plain string context
        (`v.dup`, `v.upcase` in the class's own method) did not build. A call
        marked to hand out the handle keeps it. */
-    int ivi = comp_attr_ivar_index(&c->classes[dispatch_cid], rn);
+    HolderRef h;
+    int ivi = holder_ivar_attr(c, dispatch_cid, rn, &h) ? h.idx : -1;
     Buf rb; memset(&rb, 0, sizeof rb);
-    TyKind rty = ivi >= 0 ? c->classes[dispatch_cid].ivar_types[ivi] : TY_UNKNOWN;
-    int rty_h = ivi >= 0 && repr_ivar_is_handle(rty);
+    TyKind rty = h.r.as_ty;
+    int rty_h = h.r.handle;
     Repr rp = repr_of(c, id);
     int rb_oint = 0;
     int want_handle = native_handle_wanted(c, id);
@@ -29916,9 +29966,10 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
     if (comp_is_sg_civ(cls, base)) {
       char ivn[sizeof base + 1]; snprintf(ivn, sizeof ivn, "@%s", base);
-      int ivi = comp_ivar_index(cls, ivn);
-      TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      HolderRef h;
+      int ivi = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+      TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
+      int ivt_h = h.r.handle;
       /* an oint static takes the value with its nil, and the write answers
          the static's form where the value can be nil (node_is_oint of the
          setter is the value's), its value otherwise */
@@ -29970,11 +30021,13 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
        the plain Integer goes: the value, nil being CRuby's TypeError there,
        as the other oint reads into a plain slot are */
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", rn);
-    int ivx = comp_ivar_index(cls, ivn);
+    HolderRef h;
+    int ivx = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
     int plain = ivx >= 0 && civ_is_oint(c, ci, ivx) && id >= 0 && !repr_opt_producer(c, id);
     /* (a slot that holds a String's handle, read where its bytes go) */
-    int bytes = ivx >= 0 && repr_of_ivar(c, ci, ivx).handle && id >= 0 && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id) && repr_as_ty(c, id) == TY_STRING;
-    if (plain) buf_printf(b, "%s(", oint_arg(cls->ivar_types[ivx] == TY_FLOAT ? TY_FLOAT : TY_INT));
+    int bytes = h.r.handle && id >= 0 && !native_handle_wanted(c, id) &&
+                !call_lifted_reads_bytes(c, id) && repr_as_ty(c, id) == TY_STRING;
+    if (plain) buf_printf(b, "%s(", oint_arg(h.r.as_ty == TY_FLOAT ? TY_FLOAT : TY_INT));
     else if (bytes) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "civ_%s_%s", cn, iv_c(rn));
     if (plain || bytes) buf_puts(b, ")");
@@ -31208,7 +31261,7 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
              rcn, sym, rcn, sym);
     unsupported_feature(c, id, msg);
   }
-  if ((rci >= 0 && !is_builtin_reopen(c->classes[rci].name)) || comp_const(c, rcn)) return 0;
+  if ((rci >= 0 && !is_builtin_reopen(c->classes[rci].name)) || holder_const(c, -1, rcn, NULL)) return 0;
   /* the CRuby constants spinel models only as call receivers, beside the
      builtin class and module table */
   static const char *const RECV_ONLY[] = { "ENV", "FileTest", "Marshal", "Random",
@@ -32260,7 +32313,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       if (sp_streq(tcn, CRUBY_KNOWN[ki])) { cruby_known = 1; break; }
     if (tcn && !cruby_known && const_node_class_index(c, argv[0]) < 0 &&
         !is_builtin_class_name(tcn) && !is_builtin_exception_name(tcn) &&
-        !comp_const(c, tcn)) {
+        !holder_const(c, -1, tcn, NULL)) {
       buf_puts(b, "((void)(");
       emit_expr_for_effect(c, recv, b);
       buf_printf(b, "), sp_raise_cls(\"NameError\", \"uninitialized constant %s\"), 0)", tcn);

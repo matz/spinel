@@ -52,6 +52,7 @@ struct CplanMemo {
   AccessorSite **accessors;
   int accessor_cap;
   struct CplanTable user, refuse;   /* cplan_user's, cplan_refuse's */
+  struct CplanTable limits_clear;   /* the calls cplan_limits_cleared answers yes for (the entry is the answer) */
   unsigned long ty_epoch, last_settled_ty;
   /* cplan_poly_level's memos, split by level: poly[0] for cplan_poly_arms
      (class arms only), poly[1] for cplan_poly (full plan); kept while
@@ -234,6 +235,7 @@ void cplan_memo_free(Compiler *c) {
   cplan_rtr_free(&m->loose);
   cplan_table_free(&m->user);
   cplan_table_free(&m->refuse);
+  cplan_table_free(&m->limits_clear);
   for (int s = 0; s < 2; s++) {
     for (int i = 0; i < m->poly[s].cap; i++) free(m->poly[s].name[i]);
     free(m->poly[s].p); free(m->poly[s].name);
@@ -2951,6 +2953,23 @@ static void cplan_descendant_call(Compiler *c, int call, int cid, const char *na
   }
 }
 
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name) {
+  CplanAccessorArms a = {0};
+  int n, cap = 0;
+  const int *ds = comp_descendants(c, cid, &n);
+  if (!n) return a;
+  int base = call_target(c, id, cid, name, 0, NULL);
+  for (int i = 0; i < n; i++) {
+    if (c->classes[ds[i]].unreferenced || c->classes[ds[i]].no_instance) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, ds[i], name, 0, &ml);
+    if (mi < 0 || mi == base) continue;
+    SP_VEC_ENSURE(a.arm, cap, a.n + 1, 4);
+    a.arm[a.n++] = (CplanAccessorArm){ ds[i], mi, ml.def_class };
+  }
+  return a;
+}
+
 /* Resolve the same ordered set for binding, inference, reachability and
    emission. Keep the receiver class separate from an inherited owner. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id) {
@@ -3513,10 +3532,11 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
 }
 
 /* the node is read as itself: nothing re-types or re-scopes it */
-int cplan_plain_ctx(void) {
-  return view_depth() == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
+static int cplan_plain_ctx_views(int views) {
+  return views == 0 && comp_scope_move_depth() == 0 && g_ie_class_id < 0 &&
          !g_ie_nil_ivars && inline_splice_depth() == 0 && g_dedit_open < 0;
 }
+int cplan_plain_ctx(void) { return cplan_plain_ctx_views(view_depth()); }
 
 static int cplan_capture_absent(Compiler *c, int id, int mi);
 static int entry_end_finds(Compiler *c, int e);
@@ -17929,12 +17949,29 @@ static int ct_params_plain(Compiler *c, const Scope *sc, int kwrest_ok, int defa
    make (the object being built's there, main's at the call); a private
    one's, with a receiver that is no self, raises at both. root is the
    default (a keyword's too, i then the count of positionals). */
+/* Is nm a local of method sc's own that is none of its parameters? */
+static int ct_def_own_local(const Scope *sc, const char *nm) {
+  if (!nm) return 0;
+  for (int j = 0; j < sc->nparams; j++) if (sc->pnames[j] && sp_streq(nm, sc->pnames[j])) return 0;
+  return 1;
+}
+/* Does default root write local nm at its own level (a local the default makes, which a read in it then reads)? */
+static int ct_default_writes(const NodeTable *nt, const int *ids, int n, const char *nm) {
+  for (int k = 0; k < n; k++)
+    if (nt_kind(nt, ids[k]) == NK_LocalVariableWriteNode && nt_int(nt, ids[k], "depth", 0) == 0 &&
+        sp_streq(nt_str(nt, ids[k], "name"), nm)) return 1;
+  return 0;
+}
 static int ct_default_placeable(Compiler *c, const Scope *sc, int root, int i) {
   int n = 0, ok = 1;
   int *ids = nt_subtree_ids((NodeTable *)c->nt, &root, 1, &n);
   for (int k = 0; ok && k < n; k++) {
     const char *nm = nt_str(c->nt, ids[k], "name");
     switch (nt_kind(c->nt, ids[k])) {
+    /* (a local the default makes, none of the parameters: the placed copy makes one of its own, bni_place_defaults) */
+    case NK_LocalVariableWriteNode:
+      ok = nt_int(c->nt, ids[k], "depth", 0) == 0 && ct_def_own_local(sc, nm);
+      break;
     case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode: case NK_StringNode:
     case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode: case NK_SymbolNode: case NK_InterpolatedSymbolNode:
     case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_AssocNode:
@@ -17948,7 +17985,7 @@ static int ct_default_placeable(Compiler *c, const Scope *sc, int root, int i) {
       break;
     case NK_SplatNode: ok = nt_ref(c->nt, ids[k], "expression") >= 0; break;
     case NK_LocalVariableReadNode:
-      ok = 0;
+      ok = nt_int(c->nt, ids[k], "depth", 0) == 0 && ct_def_own_local(sc, nm) && ct_default_writes(c->nt, ids, n, nm);
       for (int j = 0; j < i && !ok; j++) ok = j != sc->rest_idx && j != sc->kwrest_idx && nm && sc->pnames[j] && sp_streq(nm, sc->pnames[j]);
       break;
     default: ok = 0;
@@ -17963,7 +18000,7 @@ static int ct_default_placeable(Compiler *c, const Scope *sc, int root, int i) {
    f is given (parameter of scope mi); FILL_UNPLACED where one cannot; 0 where
    one has no default. *effects counts, where effects is given, those that
    have an effect (subtree_has_side_effect). */
-enum { FILL_UNPLACED = -1, FILL_RAISE = -2 };
+enum { FILL_UNPLACED = -1, FILL_RAISE = -2, FILL_UNPLACED_EFFECT = -3 };
 /* The index past method sc's positional parameters, its rest among them: its keywords follow (scope_add_param's order). */
 static int ct_positionals(Compiler *c, const Scope *sc) {
   int pn = sc->def_node >= 0 ? nt_ref(c->nt, sc->def_node, "parameters") : -1, nkw = 0;
@@ -17975,11 +18012,12 @@ static int ct_fill_defaults(Compiler *c, const Scope *sc, int mi, int argc, NewF
   for (int i = 0, k = 0; i < npos; i++) {
     if (i == sc->rest_idx || i == sc->kwrest_idx || k++ < argc) continue;
     if (!sc->pdefault || sc->pdefault[i] < 0 || (sc->rest_idx >= 0 && i > sc->rest_idx) || (f && f->n >= NEW_FILLS_MAX)) return 0;
-    if (effects && subtree_has_side_effect(c, sc->pdefault[i])) ++*effects;
-    if (!ct_default_placeable(c, sc, sc->pdefault[i], i)) placed = 0;
+    int eff = subtree_has_side_effect(c, sc->pdefault[i]);
+    if (effects && eff) ++*effects;
+    if (!ct_default_placeable(c, sc, sc->pdefault[i], i)) placed = eff ? -1 : placed == 1 ? 0 : placed;
     else if (f) { f->mi[f->n] = mi; f->pi[f->n++] = i; }
   }
-  return placed ? 1 : FILL_UNPLACED;
+  return placed == 1 ? 1 : placed < 0 ? FILL_UNPLACED_EFFECT : FILL_UNPLACED;
 }
 /* Does the `super` sup of method sc pass on exactly what sc received: its
    parameters in order, a rest parameter splatted, no keywords, and its
@@ -18073,10 +18111,10 @@ static int ct_fill_keywords(Compiler *c, const Scope *sc, int mi, const int *kws
     int d = nt_ref(c->nt, kws[i], "value"), eff = d >= 0 && subtree_has_side_effect(c, d);
     if (d < 0 || (maybe && eff) || f->nk >= NEW_FILLS_MAX) return 0;
     *effects += eff;
-    if (!ct_default_placeable(c, sc, d, ct_positionals(c, sc))) placed = 0;
+    if (!ct_default_placeable(c, sc, d, ct_positionals(c, sc))) placed = eff ? -1 : placed == 1 ? 0 : placed;
     else { f->kmi[f->nk] = mi; f->kp[f->nk++] = kws[i]; }
   }
-  return placed ? 1 : FILL_UNPLACED;
+  return placed == 1 ? 1 : placed < 0 ? FILL_UNPLACED_EFFECT : FILL_UNPLACED;
 }
 /* The check of a `**h`'s keys at the first forward that may raise for one (f->rmi), where the chain ends in the builtin's own
    initialize (BNF_FILL, BNF_OWN), which the rewrite makes once the operands are held and ahead of every default, given the effects the walk filled (effects), ek of them ahead of that forward: kept
@@ -18119,7 +18157,7 @@ done:
    forwards or ends the walk. */
 static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, int open, int kw, NewFills *f) {
   /* (a keyword-dropping forward is one only where dropping them cannot be observed) */
-  int kw_ok = !kw || builtin_new_keywords(c->classes[ci].name), unplaced = 0, effects = 0, kwpass = 0;
+  int kw_ok = !kw || builtin_new_keywords(c->classes[ci].name), unplaced = 0, uneff = 0, effects = 0, kwpass = 0;
   /* (the effects filled ahead of the first forward that may raise for a `**h` key (rmi): ct_key_check) */
   int ek = 0;
   /* (a `**h` alone, the call's only argument) */
@@ -18178,7 +18216,10 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
       /* (a default that reads the object being built (self, an ivar, a call on self) or the def's lexical scope runs only once
          CRuby has made the object, which the builtin's construction does not model yet: the walk goes on, and the call keeps
          master's answer, which runs no default) */
-      unplaced |= fill == FILL_UNPLACED || kfill == FILL_UNPLACED;
+      unplaced |= fill == FILL_UNPLACED || kfill == FILL_UNPLACED || fill == FILL_UNPLACED_EFFECT || kfill == FILL_UNPLACED_EFFECT;
+      /* (one with an effect the call cannot run: the call is refused, and the program's initialize runs as a method,
+         bni_lower_alloc_init, rather than the default not running) */
+      uneff |= fill == FILL_UNPLACED_EFFECT || kfill == FILL_UNPLACED_EFFECT;
       argc = !dopen && dargc < pos ? pos : dargc;
       /* (the next takes what this one passes: past one without a keyword rest, the Hash it made, and no keywords; past one
          with keywords, those) */
@@ -18191,6 +18232,7 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
        the defaults the forwards ahead leave unfilled run after them where one has an effect, as their values go unread) */
     if (!cplan_body_empty(c, mi) || !builtin_empty_new(c->classes[ci].name) || sc->yields || !ct_params_plain(c, sc, 0, 0, 0))
       return BNF_REFUSE;
+    if (uneff) return BNF_REFUSE;
     if (unplaced || !effects) f->n = f->nk = 0, f->kwat = -1;
     /* (nothing past an empty one raises for a key: the check stays, ahead of the defaults it runs before, or after them where
        each with an effect is filled ahead of that forward; one ahead of it and another at or after it, the call is refused) */
@@ -18202,6 +18244,7 @@ static int ct_new_chain_form(Compiler *c, int id, int ci, int start, int argc, i
   }
   /* (the builtin's own takes the keywords a forward's bare `super` passes, or CRuby raises ArgumentError there) */
   if (kwpass && !builtin_new_keywords(c->classes[ci].name)) return BNF_REFUSE;
+  if (uneff) return BNF_REFUSE;
   if (unplaced) f->n = f->nk = 0, f->kwat = -1;
   if (!ct_key_check(f, unplaced ? 0 : effects, ek)) return BNF_REFUSE;
   return f->n || f->nk ? BNF_FILL : BNF_OWN;
@@ -19386,6 +19429,26 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   char msg[2400];
   int rk = unsup_message(c, id, what, -1, msg, sizeof msg);
   cplan_refuse_set(p, from, rk, msg, buf, cap);
+}
+
+/* See call_plan.h. Kept, as cplan_refuse's plans are, for a call read as
+   itself, under the name it had when it was walked, while no type has been
+   edited since; a bang's plain form, re-entered with the call marked
+   nil-tested (view_push_call_nil_tested), reads its receivers as themselves
+   still (view_depth_beside). */
+static int cplan_limits_ctx(Compiler *c, int id) {
+  return id >= 0 && id < c->node_cap && c->io_builtin_node != id && cplan_plain_ctx_views(view_depth_beside(c, id));
+}
+int cplan_limits_cleared(Compiler *c, int id) {
+  if (!c->cplan_memo || !cplan_limits_ctx(c, id)) return 0;
+  int renamed = 0;
+  return cplan_table_get(&c->cplan_memo->limits_clear, id, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c), &renamed) != NULL;
+}
+void cplan_limits_clear(Compiler *c, int id) {
+  if (!cplan_limits_ctx(c, id)) return;
+  CallPlan none;
+  cplan_set(&none, -1, -1, UC_NONE, CP_NONE);
+  cplan_table_put(&cplan_memo(c)->limits_clear, id, none, nt_str(c->nt, id, "name"), cplan_settled_ty_epoch(c));
 }
 
 CallPlan cplan_refuse(Compiler *c, int id) {

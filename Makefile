@@ -377,7 +377,11 @@ SPINEL_HDRS += src/ast_build.h src/timing.h
 build/csrc:
 	@mkdir -p build/csrc
 
-SPINEL_DEPFLAGS = -MMD -MP
+# -MF names the depfile outright. sccache's direct mode (on in CI) writes
+# only the object on a hit when the depfile name is left to the compiler,
+# so the object has no .d and the rule below rebuilds it in every later make
+# (the CI test step recompiled 13 to 75 compiler objects at its own OPT).
+SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 
 # -Werror=return-type: a compiler function that falls off its end returns
 # garbage under -O2, and the CFLAGS this is built with may turn the warning
@@ -3230,7 +3234,11 @@ CALL_SHAPES_LIMIT ?= 4.5
 # (test/scale/str_chain.sh), analyzed at 100 and 400 links. A pass that asks
 # infer_type of every node re-inferred the chain below each one, and the
 # ratio read 16.04x until an answer could outlive its query (#8852); 4.38x
-# since. The limit sits about 5% above.
+# since. The limit sits about 5% above. Since --emit-rbs runs the emission
+# too (#15070: a program the compile refuses writes no RBS), the count holds
+# the C emission's: each link diagnosed the receiver chain below it
+# (diagnose_unsupported_call), 7.50x, until a chain walked clean was kept
+# (cplan_limits_cleared); 4.17x since.
 STR_CHAIN_LIMIT ?= 4.6
 # Engine checks a desugar folds by id (test/scale/engine_folds.sh), at 4,000
 # and 8,000 checks, each fold retyping nodes in place. The kind index counts
@@ -3648,6 +3656,18 @@ CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # nt_subtree_contains per guard grew as 3.34x at 2x N; nt_parents / nt_within
 # and the lazy EngineAbsIx index keep it linear (2.10x at 2x N).
 ENGINE_ABSENT_GUARDS_LIMIT ?= 2.6
+# N class methods that each call `size`, a name an attr_reader makes, in a
+# block, and a class-body call of a method that calls them all, beside a
+# to_s that writes (test/scale/held_code_asks.sh), compiled to C at N=100
+# and N=200: the desugar-register phase's work. The load record asks what
+# each body may define while the call is asked; a builtin `size` may run the
+# program's stored code, a walk of every block (lr_held_code_defines), and
+# each dispatching node asks what the runtime may call back
+# (lr_callbacks_define). Each kept only while no def was asked, they were
+# asked again for each body and each node: 7.75x at 2x the methods; 1.97x
+# kept until the outermost def ask ends (lr_asked_drop). The limit sits
+# between them.
+HELD_CODE_ASKS_LIMIT ?= 2.3
 # N classes with a method `score` each (half on a parent class with a
 # subclass) and N reading calls of another class's `score`
 # (test/scale/unread_name_sites.sh), compiled to C at N=200 and N=400: the
@@ -3713,6 +3733,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a hundred-link append chain nests $$d levels deep in its C: the links past the 64th nested one inside the next, which clang's parser refuses, see str_append_chain)"; exit 1; }; \
 	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/ccl.c" test/string_concat_chain_long.rb ) >/dev/null 2>&1 || \
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a concat chain's receiver was emitted twice per link, see emit_recv_snapshot)"; exit 1; }; \
+	gen shovel_chain 3000 shc.rb; \
+	( ulimit -t 20; ulimit -s 8192 && $(SPINEL_WORK) -c -o "$$tmp/shc.c" "$$tmp/shc.rb" ) >"$$tmp/shc.log" 2>&1 || \
+	  { r=$$?; tail -5 "$$tmp/shc.log"; rm -rf "$$tmp"; echo "scale-test: FAIL (a 3000-link << chain did not compile with an 8 MiB stack, exit $$r; 139 is SIGSEGV, possibly a stack overflow from a walk that takes a frame per link of a receiver chain, see nn_visit_call_chain)"; exit 1; }; \
 	for f in poly_user_operator_nested_arg builtin_arm_results; do \
 	  ( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/$$f.c" test/$$f.rb ) >/dev/null 2>&1 || \
 	    { rm -rf "$$tmp"; echo "scale-test: FAIL (repeated inference of nested builtin arguments in $$f)"; exit 1; }; \
@@ -3891,6 +3914,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen engine_absent_guards 100 eag1.rb; gen engine_absent_guards 200 eag2.rb; \
 	eaga=$$(sws an_desugar_register -c -o "$$tmp/eag1.c" "$$tmp/eag1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	eagb=$$(sws an_desugar_register -c -o "$$tmp/eag2.c" "$$tmp/eag2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen held_code_asks 100 hca1.rb; gen held_code_asks 200 hca2.rb; \
+	hcaa=$$(sws an_desugar_register -c -o "$$tmp/hca1.c" "$$tmp/hca1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	hcab=$$(sws an_desugar_register -c -o "$$tmp/hca2.c" "$$tmp/hca2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen unread_name_sites 200 uns2.rb; gen unread_name_sites 400 uns4.rb; \
 	unsa=$$(sws an_unread_returns -c -o "$$tmp/uns2.c" "$$tmp/uns2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	unsb=$$(sws an_unread_returns -c -o "$$tmp/uns4.c" "$$tmp/uns4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -3924,7 +3950,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4094,6 +4120,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$eaga" -v b="$$eagb" -v lim="$(ENGINE_ABSENT_GUARDS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: engine-absent guard work at 2x the guards is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_engine_branches rescanned the table per guard: see EngineAbsIx)"; exit 1; }; \
+	awk -v a="$$hcaa" -v b="$$hcab" -v lim="$(HELD_CODE_ASKS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: held-code ask work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the load record walked the program's stored code, or asked what the runtime calls back, again for each body a def ask reads: see lr_asked_drop)"; exit 1; }; \
 	awk -v a="$$unsa" -v b="$$unsb" -v lim="$(UNREAD_NAME_SITES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: unread-returns work at 2x the methods of a name and its reading calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (cplan_value_may_reach scanned every class for a method's class family per reading call)"; exit 1; }; \

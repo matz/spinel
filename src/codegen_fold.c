@@ -13932,30 +13932,31 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
 /* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
    reader (of type reader_ty) dispatch on the runtime class: some descendant
    overrides the reader with a def, and the arms agree on the call's type? */
-int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
+static int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
+                                CplanAccessorArms *out) {
   const CallPlan p = cplan_user(c, id);
   if (p.mi < 0 || p.dispatch < CP_SWITCH) return 0;
-  int base_mi = call_target(c, id, cid, name, 0, NULL);
-  int ret_h = native_handle_wanted(c, id);
-  TyKind ret = ret_h ? TY_STRING : repr_as_ty(c, id);
-  if (ty_is_nil_void_or_unknown(ret)) return 0;
-  /* (a shared String slot's read is its copy where the call answers a
-     String) */
-  int reader_h = repr_ivar_is_handle(reader_ty);
-  int copy = ret == TY_STRING && !ret_h && reader_h;
-  if (ret != reader_ty && ret != TY_POLY && !copy) return 0;
-  /* (an Integer / Float read that can be nil takes an arm answering nil) */
+  TyKind ret = native_handle_wanted(c, id) ? TY_STRING : repr_as_ty(c, id);
+  if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
   int ro = oint_kind(ret) && repr_opt_producer(c, id);
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == cid || !is_descendant(c, k, cid)) continue;
-    int kmi = call_target(c, id, k, name, 0, NULL);
-    if (kmi < 0 || kmi == base_mi) continue;
-    if (dispatch_arm_scope(c, kmi) < 0) return 0;
-    TyKind kr = (TyKind)c->scopes[kmi].ret;
-    if (ro && (ty_is_nil_or_void(kr))) continue;
-    if (kr != ret && !(ret_h && repr_method_ret_is_handle(&c->scopes[kmi])) && ret != TY_POLY) return 0;
+  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
+  for (int i = 0; i < a.n; i++) {
+    int arm = dispatch_arm_scope(c, a.arm[i].mi);
+    if (arm < 0) { free(a.arm); return 0; }
+    /* A yielding override calls its proc form. The switch can unbox that
+       result into the reader slot, including an optional number's nil. */
+    Repr from = repr_of_ret(c, &c->scopes[arm]);
+    if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
+    if (ro && ty_is_nil_or_void(from.as_ty)) continue;
+    free(a.arm);
+    return 0;
   }
+  if (out) *out = a; else free(a.arm);
   return 1;
+}
+
+int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
+  return reader_override_plan(c, id, cid, name, reader_ty, NULL);
 }
 
 /* The type of the field read a reader of `name` on `cid` lowers to, when a
@@ -13972,14 +13973,14 @@ TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
   { const char *al = comp_resolve_alias(c, cid, name);
     if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
   char ivn[300]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(c, cid, name));
-  ClassInfo *owner = &c->classes[rdc >= 0 ? rdc : cid];
-  int iv = comp_ivar_index(owner, ivn);
-  if (iv < 0 || owner->ivar_types[iv] == TY_UNKNOWN) return TY_UNKNOWN;
-  TyKind ivt = owner->ivar_types[iv];
+  HolderRef h;
+  if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
+    return TY_UNKNOWN;
+  TyKind ivt = h.r.as_ty;
   /* a shared String slot too, read as its copy or, where the call answers a
      box, as its handle's box; a read under the handle demand keeps the slot's
      route */
-  if (repr_ivar_is_handle(ivt) && native_handle_wanted(c, id)) return TY_UNKNOWN;
+  if (h.r.handle && native_handle_wanted(c, id)) return TY_UNKNOWN;
   return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
 }
 
@@ -13993,19 +13994,17 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
                                   const char *selfptr, const char *reader,
                                   TyKind reader_ty, int reader_h, int reader_oint, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (!reader_override_arms(c, id, cid, name, reader_ty)) return 0;
-  int base_mi = call_target(c, id, cid, name, 0, NULL);
+  CplanAccessorArms arms;
+  if (!reader_override_plan(c, id, cid, name, reader_ty, &arms)) return 0;
   int ret_h = native_handle_wanted(c, id);
   TyKind ret = ret_h ? TY_STRING : repr_as_ty(c, id);
   int argsNode = nt_ref(nt, id, "arguments");
   /* the call's block, built once ahead of the switch for the overrides
      that take it as a parameter */
   int want_blk = 0;
-  for (int k = 0; k < c->nclasses && !want_blk; k++) {
-    if (k == cid || !is_descendant(c, k, cid)) continue;
-    int kmi = cplan_user_in(c, id, k, CPX_ARM).mi;
-    int am = kmi != base_mi ? dispatch_arm_scope(c, kmi) : -1;
-    want_blk = am >= 0 && arm_takes_blk(&c->scopes[am]);
+  for (int i = 0; i < arms.n && !want_blk; i++) {
+    int am = dispatch_arm_scope(c, arms.arm[i].mi);
+    want_blk = arm_takes_blk(&c->scopes[am]);
   }
   int blk_node = want_blk ? resolve_forwarded_block(c, nt_ref(nt, id, "block")) : -1;
   int blk_tmp = blk_node >= 0 ? emit_blk_proc_tmp(c, blk_node) : -1;
@@ -14018,17 +14017,15 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   buf_printf(b, " _t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == cid || !is_descendant(c, k, cid)) continue;
-    const CallPlan arm = cplan_user_in(c, id, k, CPX_ARM);
-    int kmi0 = arm.mi;
-    int kd = kmi0 >= 0 ? c->scopes[kmi0].class_id : -1;
-    if (kmi0 < 0 || kmi0 == base_mi) continue;
+  for (int i = 0; i < arms.n; i++) {
+    CplanAccessorArm arm = arms.arm[i];
+    int k = arm.cls, kmi0 = arm.mi, kd = arm.def_class;
     nd_callee(c, g_nd_call_id, kmi0, kd, 1);
     buf_printf(b, " case %d: ", k);
     emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp,
                            slot, rtmp, b);
   }
+  free(arms.arm);
   buf_printf(b, " default: _t%d = ", rtmp);
   if (ret == TY_POLY && reader_oint) buf_printf(b, "%s(%s)", oint_box(reader_ty), reader);
   else if (ret == TY_POLY && reader_ty != TY_POLY) emit_boxed_text_h(c, reader_ty, reader_h, reader, b);
@@ -14041,70 +14038,54 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
 
 /* Every overriding method must return a String handle, or the universal
    box accepted by a boxed caller. The base reader returns its field. */
-int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed) {
+static int reader_handle_plan(Compiler *c, int id, int cid, const char *name, int boxed,
+                              CplanAccessorArms *out) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  int base_mi = call_target(c, id, cid, name, 0, NULL), any = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == cid || !is_descendant(c, k, cid)) continue;
-    int kmi = call_target(c, id, k, name, 0, NULL);
-    if (kmi < 0 || kmi == base_mi) continue;
-    int arm = dispatch_arm_scope(c, kmi);
-    if (arm < 0) return 0;
-    /* (read as a box, an override answering a box hands on what it holds) */
-    if (boxed && (TyKind)c->scopes[kmi].ret == TY_POLY) { any = 1; continue; }
-    if (!repr_method_ret_is_handle(&c->scopes[arm]))
-      return 0;
-    any = 1;
+  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
+  for (int i = 0; i < a.n; i++) {
+    int arm = dispatch_arm_scope(c, a.arm[i].mi);
+    if (arm < 0) { free(a.arm); return 0; }
+    Repr from = repr_of_ret(c, &c->scopes[arm]);
+    if (from.handle || (boxed && from.kind == RK_BOXED)) continue;
+    free(a.arm);
+    return 0;
   }
-  return any;
+  if (!a.n) { free(a.arm); return 0; }
+  if (out) *out = a; else free(a.arm);
+  return 1;
+}
+
+int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed) {
+  return reader_handle_plan(c, id, cid, name, boxed, NULL);
 }
 
 /* Select the runtime class's override or read the inherited field. */
 int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, const char *selfptr,
                                 const char *reader, int boxed, Buf *b) {
-  if (!reader_override_handle_arms(c, id, cid, name, boxed)) return 0;
-  int base_mi = call_target(c, id, cid, name, 0, NULL);
+  CplanAccessorArms arms;
+  if (!reader_handle_plan(c, id, cid, name, boxed, &arms)) return 0;
   int rtmp = ++g_tmp;
-  if (boxed) {
-    buf_printf(b, "({ sp_RbVal _t%d; switch (", rtmp);
-    emit_obj_dispatch_key(c, cid, selfptr, b);
-    buf_puts(b, ") {");
-    for (int k = 0; k < c->nclasses; k++) {
-      if (k == cid || !is_descendant(c, k, cid)) continue;
-      MethodLookup ml = { .def_class = -1 };
-      int kmi0 = call_target(c, id, k, name, 0, &ml);
-      if (kmi0 < 0 || kmi0 == base_mi) continue;
-      int arm = dispatch_arm_scope(c, kmi0);
-      nd_callee(c, g_nd_call_id, kmi0, ml.def_class, 1);
-      Buf apre = {0}, call = {0};
-      emit_dispatch_arm_text(c, ml.def_class, arm, selfptr, -1, -1, &apre, &call);
-      buf_printf(b, " case %d: { %s_t%d = ", k, apre.p ? apre.p : "", rtmp);
-      emit_boxed_ret_call(c, &c->scopes[arm], call.p, b);
-      buf_puts(b, "; break; }");
-      free(apre.p); free(call.p);
-    }
-    buf_printf(b, " default: _t%d = ", rtmp);
-    str_box_handle(b, reader);
-    buf_printf(b, "; break; } _t%d; })", rtmp);
-    return 1;
-  }
-  buf_printf(b, "({ sp_String *_t%d; switch (", rtmp);
+  buf_printf(b, boxed ? "({ sp_RbVal _t%d; switch (" : "({ sp_String *_t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
-  for (int k = 0; k < c->nclasses; k++) {
-    if (k == cid || !is_descendant(c, k, cid)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int kmi0 = call_target(c, id, k, name, 0, &ml);
-    if (kmi0 < 0 || kmi0 == base_mi) continue;
-    int arm = dispatch_arm_scope(c, kmi0);
-    nd_callee(c, g_nd_call_id, kmi0, ml.def_class, 1);
+  for (int i = 0; i < arms.n; i++) {
+    CplanAccessorArm a = arms.arm[i];
+    int arm = dispatch_arm_scope(c, a.mi);
+    nd_callee(c, g_nd_call_id, a.mi, a.def_class, 1);
     Buf apre = {0}, call = {0};
-    emit_dispatch_arm_text(c, ml.def_class, arm, selfptr, -1, -1, &apre, &call);
-    buf_printf(b, " case %d: { %s_t%d = %s; break; }", k, apre.p ? apre.p : "", rtmp, call.p);
+    emit_dispatch_arm_text(c, a.def_class, arm, selfptr, -1, -1, &apre, &call);
+    buf_printf(b, " case %d: { %s_t%d = ", a.cls, apre.p ? apre.p : "", rtmp);
+    if (boxed) emit_boxed_ret_call(c, &c->scopes[arm], call.p, b);
+    else buf_puts(b, call.p);
+    buf_puts(b, "; break; }");
     free(apre.p); free(call.p);
   }
-  buf_printf(b, " default: _t%d = %s; break; } _t%d; })", rtmp, reader, rtmp);
+  free(arms.arm);
+  buf_printf(b, " default: _t%d = ", rtmp);
+  if (boxed) str_box_handle(b, reader);
+  else buf_puts(b, reader);
+  buf_printf(b, "; break; } _t%d; })", rtmp);
   return 1;
 }
 

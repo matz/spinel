@@ -154,8 +154,8 @@ typedef struct { int sv, from; RenCopy k; int arm; } RenPark;
 RenPark ren_park(int from);
 void ren_unpark(RenPark *p);
 const char *strbuf_local_name(Compiler *c, int recv);
-int attr_assign_slot(Compiler *c, int id, int *cid, int *iv);
-int attr_orw_slot(Compiler *c, int id, int *cid, int *iv);
+int attr_assign_slot(Compiler *c, int id, HolderRef *out);
+int attr_orw_slot(Compiler *c, int id, HolderRef *out);
 const int *codegen_node_parents(Compiler *c, int node);
 int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
@@ -3227,6 +3227,10 @@ int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
 int view_type_top(int node, TyKind *kind);   /* the open type view on node, if any */
 void view_pop(Compiler *c, int tok);
 int view_depth(void);
+/* view_depth() less the call-nil-tested marks (view_push_call_nil_tested) on
+   calls other than id: such a mark is read for its own call alone
+   (view_call_nil_tested), so it changes nothing asked of id */
+int view_depth_beside(const Compiler *c, int id);
 /* node `id`'s type with no view open, asked without recording it (codegen_util.c) */
 TyKind cg_natural_type(Compiler *c, int id);
 int view_mark(void);
@@ -3455,8 +3459,30 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_resume(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
-/* Complex and Rational row emitters (codegen_call_numeric.c) */
+/* Numeric row emitters (codegen_call_numeric.c) */
+int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_div(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcdlcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_to_i(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_fdiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eqq(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
 /* The test of the cells an arm of a version entry runs under (the two tests
    cplan_method_arms gives it, `&&`-joined), a C truth value */

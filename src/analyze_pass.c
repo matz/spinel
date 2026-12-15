@@ -5860,6 +5860,8 @@ static int tap_param_recv(Compiler *c, int recv) {
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = comp_scope_of(c, recv);
   if (!nm || !sc) return -1;
+  /* A write rules out the alias before we search for a block that binds it. */
+  if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
   static const char *const names[] = { "tap", "then", "yield_self" };
   int found = -1;
   for (int i = 0; i < 3 && found != -2; i++)
@@ -5892,8 +5894,7 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
     }
   }
-  if (found < 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
-  return found;
+  return found < 0 ? -1 : found;
 }
 /* The container a store's receiver names: a parenthesized sequence stores
    into its value, the last statement's (`(log << :d; a).push(x)` fills a as
@@ -10774,7 +10775,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
          call >= 0;
          call = an_calls_named_next(call)) {
       int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-      if (cplan_entries_typed(c, call)) out->typed = 1;
+      if (cplan_entries_typed(c, call) || (nt_ < 0 && cplan_targets_unsettled())) out->typed = 1;
       for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
       if (!hit) continue;
       int an; const int *av = nt_call_args(nt, call, &an);
@@ -11087,8 +11088,8 @@ static void container_block_param_rows(Compiler *c, int n, const char *nm, Conta
     const char *cn = nt_str(nt, call, "name");
     int r = nt_ref(nt, call, "receiver");
     static const char *const elem_iters[] = { "each", "each_pair", "each_value", "each_with_index", "map", "collect",
-      "flat_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by", "max_by",
-      NULL };
+      "flat_map", "filter_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by",
+      "max_by", NULL };
     /* (an iteration a Ruby-defined builtin serves, `__enum_each_with_index`,
        takes the receiver as its first argument) */
     char ebuf[64];
@@ -11475,7 +11476,8 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
        argument's is */
     if (out->builders) {
       int targets[CPT_MAX], ntg = cplan_entries(c, n, targets, CPT_MAX);
-      if (cplan_entries_typed(c, n)) out->typed = 1;
+      /* (an unsettled plan's "no targets" read the receiver's type, not yet inferred) */
+      if (cplan_entries_typed(c, n) || (ntg < 0 && cplan_targets_unsettled())) out->typed = 1;
       if (ntg > 0) {
         /* each call once per walk, as each local is: what a call's answers
            hand on is the call's own (its targets, their answers, its
@@ -11755,6 +11757,30 @@ static int lift_read_rows(Compiler *c, int v, int is_push, TyKind kt, TyKind vt)
    of any kind, and `t[i][j] op= v` what the operator answers, which for a
    boxed v may be a Rational, a Float or an Integer past the row's range;
    a typed row raised for it where CRuby stores it. Returns 1 on a change. */
+/* The literals at index `at` of the rows block parameter `rn` takes whole from an iterated Array's literals
+   (`t.each { |pair| b = pair[0]; b["k"] = v }`), read as call `rd` (`pair[0]`) asks. Answers 1 when rd is such a read. */
+static int container_row_index_literals(Compiler *c, int rd, ContainerLiterals *out) {
+  const NodeTable *nt = c->nt;
+  if (rd < 0 || nt_kind(nt, rd) != NK_CallNode || nt_ref(nt, rd, "block") >= 0 || !sp_streq(nt_str(nt, rd, "name"), "[]")) return 0;
+  int ir = nt_ref(nt, rd, "receiver"), ian = 0;
+  const int *iav = ir >= 0 ? nt_call_args(nt, rd, &ian) : NULL;
+  if (ir < 0 || ian != 1 || nt_kind(nt, ir) != NK_LocalVariableReadNode || nt_kind(nt, iav[0]) != NK_IntegerNode) return 0;
+  const char *inm = nt_str(nt, ir, "name");
+  Scope *isc = inm ? comp_scope_of(c, ir) : NULL;
+  LocalVar *ilv = isc ? scope_local(isc, inm) : NULL;
+  long long at = nt_int(nt, iav[0], "value", -1);
+  if (!ilv || !ilv->is_block_param || at < 0 || at >= 8) return 0;
+  ContainerLiterals rows = {0};
+  container_block_param_rows(c, ir, inm, &rows, 0);
+  for (int q = 0; q < rows.count; q++) {
+    if (nt_kind(nt, rows.items[q]) != NK_ArrayNode) continue;
+    int en = 0, splat = 0; const int *ev = nt_arr(nt, rows.items[q], "elements", &en);
+    for (int m = 0; m <= at && m < en; m++) if (nt_kind(nt, ev[m]) == NK_SplatNode) splat = 1;
+    if (!splat && at < en) container_literals(c, ev[at], out, 1);
+  }
+  free_container_literals(&rows);
+  return 1;
+}
 static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_splice, TyKind kt, TyKind vt, BoxedSt *bx) {
   const NodeTable *nt = c->nt;
   int r = nt_paren_single(c->nt, recv), seq = 0;
@@ -11765,7 +11791,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     if (value_leaves(c, r, &leaf, 0, 1) == 1) { r = leaf; seq = 1; }
   }
   ContainerLiterals lits = { .calls = 1 };
-  int rows = 0;
+  int rows = 0, via_idx = 0;
   if (r >= 0 && (nt_kind(nt, r) == NK_LocalVariableReadNode || nt_kind(nt, r) == NK_LocalVariableWriteNode)) {
     /* a local an element read or a copy of one wrote (`r = b[:attrs].dup;
        r["y"] = v`): the literals those calls reach, the nested one in a
@@ -11787,7 +11813,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
         continue;
       }
       if (nt_kind(nt, wv) != NK_CallNode) continue;
-      container_literals(c, wv, &lits, 0);
+      if (container_row_index_literals(c, wv, &lits)) via_idx = 1;
+      else container_literals(c, wv, &lits, 0);
       rows |= lift_read_rows(c, wv, is_push, kt, vt);
     }
     if (si >= 0) {
@@ -11804,7 +11831,8 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
   }
   else {
     if (r < 0 || !(nt_kind(nt, r) == NK_CallNode || (seq && nt_kind(nt, r) == NK_ArrayNode))) return 0;
-    container_literals(c, r, &lits, 0);
+    if (container_row_index_literals(c, r, &lits)) via_idx = 1;
+    else container_literals(c, r, &lits, 0);
   }
   int changed = rows;
   for (int q = 0; q < lits.count; q++) {
@@ -11812,7 +11840,7 @@ static int widen_nested_literals(Compiler *c, int recv, int is_push, int is_spli
     TyKind lt = infer_type(c, l);
     if (nt_kind(nt, l) == NK_HashNode) {
       if (is_push || is_splice || lt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) continue;
-      TyKind hvt = vt == TY_POLY && ty_is_hash(lt) ? ty_hash_val(lt) : vt;
+      TyKind hvt = vt == TY_POLY && ty_is_hash(lt) && !via_idx ? ty_hash_val(lt) : vt;
       TyKind folded = ty_is_hash(lt) ? lt : TY_UNKNOWN;
       int fits = fold_evidence(&folded, 0, 0, kt, hvt);
       if (ty_is_hash(lt) && fits && folded == lt) continue;
@@ -14731,10 +14759,61 @@ static int wbp_hash(Compiler *c, int v, int how, void *ctx) {
   const WbhCtx *x = ctx;
   return how == BV_WHOLE ? widen_hash_arg_for_store_at(c, v, x->hk, x->hv, x->depth + 1) : 0;
 }
+/* The Hashes an element iterator takes apart over block parameters binds to parameter nm of scope sc
+   (`t.each { |h, w| h[k] = v }` over `[[{ "a" => "b" }, 1]]`): the hash among the k-th elements of the rows
+   the receiver's literals show takes the store, as an argument does (widen_hash_arg_for_store). */
+static int widen_iter_rows_hash_at(Compiler *c, int call, int at, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, call, "receiver"), ch = 0;
+  const char *cn = nt_str(nt, call, "name");
+  /* an iterator moved onto its copy iterates its first argument */
+  char ibuf[64];
+  if (r < 0 && cn && pivs_enum_iter(cn, ibuf, sizeof ibuf)) {
+    int an = 0; const int *av = nt_call_args(nt, call, &an);
+    if (an >= 1) { r = av[0]; cn = ibuf; }
+  }
+  if (r < 0 || !cn || !(sp_streq(cn, "each") || is_map_alias(cn) || sp_streq(cn, "select") || sp_streq(cn, "filter") || sp_streq(cn, "reject") ||
+                        sp_streq(cn, "each_entry") || sp_streq(cn, "flat_map") || sp_streq(cn, "filter_map"))) return 0;
+  TyKind rt = infer_type(c, r);
+  if (!(ty_is_array(rt) || rt == TY_POLY)) return 0;
+  ContainerLiterals lits = {0};
+  container_literals(c, r, &lits, 0);
+  for (int q = 0; q < lits.count; q++) {
+    if (nt_kind(nt, lits.items[q]) != NK_ArrayNode) continue;
+    int en = 0; const int *ev = nt_arr(nt, lits.items[q], "elements", &en);
+    for (int j = 0; j < en; j++) {
+      if (nt_kind(nt, ev[j]) == NK_SplatNode) continue;
+      ContainerLiterals subs = {0};
+      container_literals(c, ev[j], &subs, 0);
+      for (int u = 0; u < subs.count; u++) {
+        if (nt_kind(nt, subs.items[u]) != NK_ArrayNode) continue;
+        int sn = 0, splat = 0; const int *sv = nt_arr(nt, subs.items[u], "elements", &sn);
+        for (int m = 0; m <= at && m < sn; m++) if (nt_kind(nt, sv[m]) == NK_SplatNode) splat = 1;
+        if (!splat && at < sn) ch |= widen_hash_arg_for_store_at(c, sv[at], hk, hv, depth + 1);
+      }
+      free_container_literals(&subs);
+    }
+  }
+  free_container_literals(&lits);
+  return ch;
+}
+static int widen_iter_param_hash_stores(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
+  int si = (int)(sc - c->scopes), ch = 0;
+  for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
+    if (bp_ix.scope[e] != si || bp_ix.idx[e] < 0 || !sp_streq(bp_ix.name[e], nm)) continue;
+    int call = bp_ix.call[e], bi = bp_ix.idx[e];
+    int np = 0;
+    while (block_param_name(c, nt_ref(nt, call, "block"), np)) np++;
+    if (np >= 2) ch |= widen_iter_rows_hash_at(c, call, bi, hk, hv, depth);
+  }
+  return ch;
+}
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   if (depth > 6) return 0;
   WbhCtx x = { hk, hv, depth };
-  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x);
+  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) |
+         widen_iter_param_hash_stores(c, sc, nm, hk, hv, depth);
 }
 /* The read of boxed local `nm` of scope `sc` (widen_boxed_array_sources):
    what it is written, bound or handed. The same for every read of it. */
@@ -30115,6 +30194,10 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     }
     else if (!ty_degraded(r)) why_reset(&sc->ret_why);
     scope_set_ret(sc, r); ch = 1;
+    /* Typing the body can reveal a Range after the check at entry. Its
+       callers need that fact when the worklist visits them below. */
+    if (r == TY_RANGE && !sc->ret_range && sc->name && scope_value_may_be_range(c, s))
+      sc->ret_range = 1;
   }
   /* For a method with a &block param, record the value type its block yields
      (unified across all call sites). Blocks passed to it are emitted returning
@@ -30218,7 +30301,9 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
   int *sgroup = sp_xmalloc(sizeof(int) * (size_t)ns);
   for (int s = 0; s < ns; s++) {
     sgroup[s] = -1;
-    const char *sn = c->scopes[s].name;
+    /* Calls bound to a type clone still spell the source method's name. */
+    int source = c->scopes[s].ts_source;
+    const char *sn = c->scopes[source ? source - 1 : s].name;
     if (!sn || s == 0) continue;
     int g = bhead[sp_strhash(sn) % (unsigned)nb];
     while (g >= 0 && !sp_streq(gname[g], sn)) g = gnext[g];
@@ -32469,6 +32554,127 @@ void refuse_bigint_values(Compiler *c) {
     unsupported_feature(c, id, "--no-bigint: this value can only be a Bignum (it exceeds sp_int on this target); "
                                "compute it in range or drop --no-bigint");
   }
+}
+
+/* io/nonblock's `io.nonblock(nb) { |x| body }` on an IO: O_NONBLOCK is set
+   as nb says, the block runs with the IO, and the descriptor's flags come
+   back however the block ends, spelled with the package's own enter and
+   leave around the block handed to `then`:
+     (__io = io; __sav = __io.__nonblock_enter(nb)
+      begin __io.then { |x| body } ensure __io.__nonblock_leave(__sav) end)
+   A method of a reopened IO that yields has no form to call, which is what
+   the package's own `nonblock` would be. A program defining its own
+   nonblock keeps its call. */
+int desugar_io_nonblock_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_infer_optimistic || !sp_feature_enabled("io/nonblock")) return 0;
+  int n0 = nt->count, changed = 0;
+  /* (IO's one def of the name is the package's: a second is the program's own, whose call stays) */
+  int ioc = comp_core_class(c, CORE_IO), first_def = -1;
+  if (ioc < 0) return 0;
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id != ioc || s->is_cmethod || s->def_node < 0 || !s->name || !sp_streq(s->name, "nonblock")) continue;
+    if (first_def >= 0 && first_def != s->def_node) return 0;
+    first_def = s->def_node;
+  }
+  if (first_def < 0) return 0;
+  for (int id = an_calls_named_first(c, "nonblock"); id >= 0; id = an_calls_named_next(id)) {
+    if (id >= n0 || nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (recv < 0 || nt_safe_nav(nt, id)) continue;
+    int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc > 1) continue;
+    if (argc == 1) {
+      NodeKind ak = nt_kind(nt, argv[0]);
+      if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode) continue;
+    }
+    if (nt_int(nt, id, "ionb_kept", 0)) continue;   /* the other classes' arm of a dispatch made here */
+    /* an IO takes the form; a value only the run time knows takes it when
+       it is an IO, and keeps its call otherwise (a program class's own
+       nonblock) */
+    TyKind rt = infer_type(c, recv);
+    if (rt != TY_IO && !(rt == TY_POLY && blk >= 0)) continue;
+    if (call_target(c, id, ioc, "nonblock", 0, NULL) < 0 || call_target(c, -1, ioc, "__nonblock_enter", 0, NULL) < 0) continue;
+    int kbase = nt->count;
+    int keep = rt == TY_POLY ? nt_clone_subtree(nt, id) : -1;
+    if (rt == TY_POLY && keep < 0) continue;
+    if (blk < 0) {
+      /* no block to run: CRuby's LocalJumpError, once the receiver and the argument are evaluated */
+      int base0 = nt->count;
+      int items[3], ni = 0;
+      items[ni++] = recv;
+      if (argc == 1) items[ni++] = argv[0];
+      int ra[2] = { ast_const_read(nt, "LocalJumpError"), ast_str(nt, "no block given (yield)") };
+      int rz = ast_call_args(nt, -1, "raise", ra, 2);
+      nt_node_set_ref(nt, rz, "block", -1);
+      items[ni++] = rz;
+      int st0 = ast_stmts(nt, items, ni);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", st0);
+      comp_stamp_scope_from(c, base0, id);
+      changed = 1;
+      continue;
+    }
+    Scope *es = comp_scope_of(c, id);
+    if (!es) continue;
+    char ion[64], savn[64];
+    snprintf(ion, sizeof ion, "__ionb_io_%s", comp_node_tag(c, id));
+    snprintf(savn, sizeof savn, "__ionb_sav_%s", comp_node_tag(c, id));
+    scope_local_intern(es, ion); scope_local_intern(es, savn);
+    LocalVar *slv = scope_local(es, savn);
+    if (!slv || !scope_local(es, ion)) continue;
+    lv_set_type(slv, TY_INT);
+    int wio = ast_lvar_write(nt, ion, recv);
+    int nb = argc == 1 ? argv[0] : nt_new_node(nt, "TrueNode");
+    int ea = ast_args(nt, &nb, 1);
+    int enter = ast_call(nt, ast_lvar_read(nt, ion), "__nonblock_enter", ea);
+    nt_node_set_ref(nt, enter, "block", -1);
+    int wsav = ast_lvar_write(nt, savn, enter);
+    int run = ast_call(nt, ast_lvar_read(nt, ion), "then", -1);
+    nt_node_set_ref(nt, run, "block", blk);
+    int sv = ast_lvar_read(nt, savn);
+    int la = ast_args(nt, &sv, 1);
+    int leave = ast_call(nt, ast_lvar_read(nt, ion), "__nonblock_leave", la);
+    nt_node_set_ref(nt, leave, "block", -1);
+    int bst = ast_stmts(nt, &run, 1);
+    int est = ast_stmts(nt, &leave, 1);
+    int ens = nt_new_node(nt, "EnsureNode"); nt_node_set_ref(nt, ens, "statements", est);
+    int beg = nt_new_node(nt, "BeginNode");
+    nt_node_set_ref(nt, beg, "statements", bst);
+    nt_node_set_ref(nt, beg, "rescue_clause", -1);
+    nt_node_set_ref(nt, beg, "else_clause", -1);
+    nt_node_set_ref(nt, beg, "ensure_clause", ens);
+    int ost;
+    if (keep < 0) {
+      int all[3] = { wio, wsav, beg };
+      ost = ast_stmts(nt, all, 3);
+    }
+    else {
+      /* (__io = recv; __io.is_a?(IO) ? (the form) : __io.nonblock(nb) { body }) */
+      int con[2] = { wsav, beg };
+      int cst = ast_stmts(nt, con, 2);
+      nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, ion));
+      nt_node_set_int(nt, keep, "ionb_kept", 1);
+      int kst = ast_stmts(nt, &keep, 1);
+      int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
+      int ioc_read = ast_const_read(nt, "IO");
+      int iaa = ast_args(nt, &ioc_read, 1);
+      int isa = ast_call(nt, ast_lvar_read(nt, ion), "is_a?", iaa);
+      nt_node_set_ref(nt, isa, "block", -1);
+      int ifn = nt_new_node(nt, "IfNode");
+      nt_node_set_ref(nt, ifn, "predicate", isa);
+      nt_node_set_ref(nt, ifn, "statements", cst);
+      nt_node_set_ref(nt, ifn, "subsequent", kel);
+      int all[2] = { wio, ifn };
+      ost = ast_stmts(nt, all, 2);
+    }
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", ost);
+    comp_stamp_scope_from(c, kbase, id);
+    changed = 1;
+  }
+  return changed;
 }
 
 /* io/console's `io.raw { |x| body }` and `io.noecho { |x| body }`: the mode is

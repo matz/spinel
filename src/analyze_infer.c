@@ -2047,9 +2047,17 @@ static int poly_double_index_int(Compiler *c, int id) {
 int *an_parent_map(const NodeTable *nt) {
   int *parent = malloc(sizeof(int) * ((size_t)nt->count + 1));
   if (!parent) return NULL;
+#ifdef SP_WORK_COUNT
+  g_nt_work += (unsigned long long)nt->count;  /* a copy is still linear */
+#endif
+  /* Copy the maintained map when available. Calling nt_parents here
+     could free a retired map that the caller still borrows. */
+  if (nt->par && nt->par_cap >= nt->count) {
+    memcpy(parent, nt->par, sizeof(int) * (size_t)nt->count);
+    return parent;
+  }
   for (int id = 0; id < nt->count; id++) parent[id] = -1;
   for (int id = 0; id < nt->count; id++) {
-    NT_WORK();   /* (a rebuilt map is a walk of the table, which the scale test counts) */
     int ch;
     for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
       if (ch < nt->count) parent[ch] = id;
@@ -4353,7 +4361,8 @@ const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc
   const char *lo, *hi;
   const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
   if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
-  return bop_find(k, name, argc, has_block);
+  const BuiltinOp *op = bop_find(k, name, argc, has_block);
+  return op && !ty_is_unknown_or_void(op->result) ? op : NULL;
 }
 
 /* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule
@@ -11776,6 +11785,29 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       if (da == 1 && !nt_is_str_or_sym_kind(nt_kind(nt, dv[0]))) return TY_SYMBOL;
     }
   }
+  /* `undef_method(name)` / `remove_method(name)` in a class method on self
+     with a name the run gives answers the class, and `private(name)` (public,
+     protected) its argument, as CRuby's do (emit_dedit_undef) */
+  {
+    const char *dn = nt_str(nt, id, "name");
+    int dr = nt_ref(nt, id, "receiver");
+    int edit = dn && (is_undef_method_name(dn) || is_remove_method_name(dn));
+    int vis = dn && !edit && visibility_of_name(dn) > BVIS_MODULE_FUNCTION;
+    if ((edit || vis) && (dr < 0 || nt_kind(nt, dr) == NK_SelfNode) && nt_ref(nt, id, "block") < 0) {
+      int da; const int *dv = nt_call_args(nt, id, &da);
+      int lit = 1;
+      for (int i = 0; dv && i < da; i++) {
+        NodeKind k = nt_kind(nt, dv[i]);
+        if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
+        if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
+      }
+      const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
+      if (ds && ds->is_cmethod && ds->class_id >= 0) {
+        if (edit) return TY_CLASS;
+        if (da == 1) return TY_POLY;
+      }
+    }
+  }
   /* `e.each { }` over an Enumerator, walked through its marked `to_a` hop:
      it answers the generator's body value or the collection the Enumerator
      was made from, not the hop's array. */
@@ -14118,7 +14150,31 @@ static int range_end_within(const NodeTable *nt, int n, int anc) {
     if (n == anc) return 1;
   return 0;
 }
+/* Do the class facts of a Range end show it may hold a String or a Symbol
+   (a parameter one caller hands a String and another an Integer, an
+   instance variable written with both)? The Integer representation would
+   refuse it. A builtin part with every class in it is any builtin, which
+   says nothing; the answer of a builtin method carries the classes any
+   receiver's method of the name answers, so only a parameter and an
+   instance variable are asked. */
+static int range_end_fact_names_text(const ClsSet *s) {
+  if (!s || s->all || !(cls_bk_has(s, CORE_STRING) || cls_bk_has(s, CORE_SYMBOL))) return 0;
+  for (int k = 0; k <= CORE_N; k++)
+    if (k != CORE_NILCLASS && !cls_bk_has(s, k)) return 1;
+  return 0;
+}
 static int range_end_asking;
+/* ...and the answer of a method the program defines (`lo..hi` with
+   `lo = pick(c)`, where pick answers a String on one path): the facts of a
+   call are its methods' answers. A name a builtin may answer too is not
+   asked, as its facts are every receiver's method of the name. */
+static int range_end_prog_call_text(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || !an_prog_names_method(nm) || builtin_method_known_any(nm)) return 0;
+  return range_end_fact_names_text(cls_fact_node(c, node));
+}
 static int range_end_no_number(Compiler *c, int node) {
   if (node < 0) return 0;
   const ClsSet *s = cls_fact_node(c, node);
@@ -14127,6 +14183,8 @@ static int range_end_no_number(Compiler *c, int node) {
   /* a local: the values its writes in this scope bind (`lo = "a"; lo = 1 if c`) */
   const NodeTable *nt = c->nt;
   if (vp_one(nt, node, VPS_NONE | VP_PARENS_ONLY, &node) != VP1_NODE) return 0;   /* `((t)..x)` */
+  if (nt_kind(nt, node) == NK_InstanceVariableReadNode) return range_end_fact_names_text(cls_fact_node(c, node));
+  if (range_end_prog_call_text(c, node)) return 1;
   if (nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, node, "name");
   Scope *sc = comp_scope_of(c, node);
@@ -14134,6 +14192,7 @@ static int range_end_no_number(Compiler *c, int node) {
   /* a Time (or Complex, ...) parameter boxed for its nil default */
   LocalVar *pv = scope_local(sc, vn);
   if (pv && pv->nil_default_boxed) return 1;
+  if (pv && pv->is_param && range_end_fact_names_text(cls_fact_node(c, node))) return 1;
   for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
     const char *wn = nt_str(nt, w, "name");
     if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
@@ -14143,6 +14202,7 @@ static int range_end_no_number(Compiler *c, int node) {
        is not asked further: its type, and the answer of the method it calls,
        ask this Range's, which asks it again) */
     if (val < 0 || range_end_within(nt, node, val)) continue;
+    if (range_end_prog_call_text(c, val)) return 1;
     /* an element of a container of boxed values (`lo = a[i]`), or a value
        typed a Float or a String (`lo = 0.5; lo = 1 if c`): the Integer
        representation holds neither */
@@ -14367,6 +14427,10 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
   case BSUP_NATIVE_CTOR: return TY_NIL;
+  /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
+  case BSUP_EXC_INIT:
+    if (exc_super_reopen_initialize(c, s->class_id) >= 0) return TY_UNKNOWN;
+    return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   /* (Module's and Class's definition hooks answer nil: `super` in an `included` that also answers a Proc or an Array) */
   case BSUP_CORE_HOOK: return TY_NIL;
   case BSUP_NATIVE: {

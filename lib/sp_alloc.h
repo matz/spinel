@@ -1390,7 +1390,6 @@ void sp_trange_iterate_raise(void);
    it walks, so an endless one is refused there */
 void sp_trange_step_check(const sp_TimeRange *r);
 void sp_trange_step_check_blk(const sp_TimeRange *r);
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs);
 sp_bool sp_trange_step_more(const sp_TimeRange *r, const sp_Time *t);
 sp_bool sp_trange_step_on(const sp_TimeRange *r, const sp_Time *t, double secs);
 sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double secs);

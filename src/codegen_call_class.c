@@ -1905,12 +1905,12 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
       const char *cs_key;
       const_set_slot(c, id, cs_qm, &cs_key);
-      LocalVar *cv = cs_key ? comp_const(c, cs_key) : NULL;
+      HolderRef ch;
+      LocalVar *cv = holder_const(c, -1, cs_key, &ch) ? ch.lv : NULL;
       TyKind cs_vt = repr_as_ty(c, argv[1]);
-      Repr cv_r = cv ? repr_of_slot(c, cv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-      TyKind cv_st = cv ? cv_r.as_ty : TY_UNKNOWN;
-      int cs_hdl = cv && cv_r.handle && cs_vt == TY_STRING;
-      if (cv && cv->type != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
+      TyKind cv_st = ch.r.as_ty;
+      int cs_hdl = ch.r.handle && cs_vt == TY_STRING;
+      if (cv && cv_st != TY_UNKNOWN && (cs_vt == cv_st || cs_hdl)) {
         buf_printf(b, "(cst_%s = ", cs_key);
         if (cs_hdl) emit_strbuf_handle_of(c, argv[1], b);
         else emit_expr(c, argv[1], b);
@@ -2058,7 +2058,8 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                    t, t, t, t, t, cg_qm, cg_qm, t);
       }
       if (cg_key) {
-        LocalVar *cgv = comp_const(c, cg_key);
+        HolderRef cgh;
+        LocalVar *cgv = holder_const(c, -1, cg_key, &cgh) ? cgh.lv : NULL;
         if (const_has_flag(cgv)) {
           /* a constant not assigned yet is a NameError, qualified by a named receiver as below */
           const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
@@ -2068,7 +2069,7 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         /* a constant holding the shared handle reads as a ConstantReadNode
            of it does (emit_constant_expr): the String, or the handle where
            the read is marked for it */
-        if (cgv && repr_of_slot(c, cgv).handle && !cgv->init_guarded) {
+        if (cgv && cgh.r.handle && !cgv->init_guarded) {
           size_t sref_len = strlen(cg_key) + 5;
           char *sref = sp_xmalloc(sref_len);
           snprintf(sref, sref_len, "cst_%s", cg_key);
@@ -2245,9 +2246,10 @@ static int ffi_plain_read_method(Compiler *c, int k, int mi, TyKind want) {
   switch (nt_kind(nt, bd[0])) {
     case NK_InstanceVariableReadNode: {
       const char *ivn = nt_str(nt, bd[0], "name");
-      int iv = ivn ? comp_ivar_index(&c->classes[k], ivn) : -1;
-      TyKind it = iv >= 0 ? c->classes[k].ivar_types[iv] : TY_UNKNOWN;
-      return iv >= 0 && (it == want || (want == TY_POLY && it == TY_STRING)) && !operand_may_allocate(c, bd[0]);
+      HolderRef h;
+      if (!holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h)) return 0;
+      TyKind it = h.r.as_ty;
+      return (it == want || (want == TY_POLY && it == TY_STRING)) && !operand_may_allocate(c, bd[0]);
     }
     case NK_ConstantReadNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode:
     case NK_TrueNode: case NK_FalseNode:
@@ -2484,10 +2486,10 @@ static int boxed_writer_defs(Compiler *c, int call, const char *wn, const char *
 }
 
 /* The ivar slot of an attribute assignment `obj.x = v` of one plain value
-   that an attr writer makes: its class in *cid and ivar index in *iv, or 0
-   for any other call. The assignment's value is v itself (the slot's String
-   too,: repr_write_share). */
-int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
+   that an attr writer makes: its holder in *out, or 0 for any other call.
+   The assignment's value is v itself (the slot's String too:
+   repr_write_share). */
+int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
@@ -2508,32 +2510,28 @@ int attr_assign_slot(Compiler *c, int id, int *cid, int *iv) {
     int wmi, wcls;
     if (boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
     snprintf(ivn, sizeof ivn, "@%s", base);
-    *cid = wcls;
-    *iv = comp_ivar_index(&c->classes[wcls], ivn);
-    return *iv >= 0;
+    return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
   }
   if (!ty_is_object(rt)) return 0;
   int defc;
   if (!attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
   snprintf(ivn, sizeof ivn, "@%s", base);
-  *cid = defc < 0 ? ty_object_class(rt) : defc;
-  *iv = comp_ivar_index(&c->classes[*cid], ivn);
-  return *iv >= 0;
+  return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
 /* The ivar slot of an attribute's `obj.x ||= v` or `obj.x &&= v` (node id)
    that reads and stores the field itself: the reader and the writer are
-   both attr accessors the caller may call. Its class in *cid and ivar index
-   in *iv, or 0 for any other node: a half written out is called and one the
-   caller may not call raises (emit_call_or_write_via_methods), and a
-   receiver of no one class takes the two calls (desugar_call_or_write_reopen).
+   both attr accessors the caller may call. Its holder in *out, or 0 for
+   any other node: a half written out is called and one the caller may not
+   call raises (emit_call_or_write_via_methods), and a receiver of no one
+   class takes the two calls (desugar_call_or_write_reopen).
    The write's value is what the field holds after it (the slot's String
    too,: repr_write_share). The receiver's class is
    read off its Repr's stored type, which is the node's type itself
    (repr_of sets as_ty from comp_ntype and nothing else): the type the
    write's emitter reads for the field it stores through, so the field
    named here is that one. */
-int attr_orw_slot(Compiler *c, int id, int *cid, int *iv) {
+int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int recv = nt_ref(nt, id, "receiver");
@@ -2549,9 +2547,7 @@ int attr_orw_slot(Compiler *c, int id, int *cid, int *iv) {
                                         method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
     return 0;
   snprintf(ivn, sizeof ivn, "@%s", attr);
-  *cid = rc;
-  *iv = comp_ivar_index(&c->classes[rc], ivn);
-  return *iv >= 0;
+  return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
 }
 
 /* Is call id an attribute assignment of one plain String to an explicit
@@ -3521,13 +3517,14 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         int _awins = attr_writer_field(c, id, _arc, base, name, &_adefc);
         if (_awins && cplan_subclass_dispatch(c, id, _arc, name)) _awins = 0;
         int owner = _adefc < 0 ? _arc : _adefc;
-        int _aiv = _awins ? comp_attr_ivar_index(&c->classes[owner], base) : -1;
+        HolderRef _ah;
+        int _aiv = _awins && holder_ivar_attr(c, owner, base, &_ah) ? _ah.idx : -1;
         if (base != local) free(base);
         if (_aiv >= 0) {
           if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;   /* `private :x=` on the writer */
-          const char *_aivn = c->classes[owner].ivars[_aiv], *_abase = _aivn + 1;
-          TyKind _aivt = c->classes[owner].ivar_types[_aiv];
-          int _aiv_h = repr_ivar_is_handle(_aivt);
+          const char *_aivn = _ah.name, *_abase = _aivn + 1;
+          TyKind _aivt = _ah.r.as_ty;
+          int _aiv_h = _ah.r.handle;
           /* materialize the receiver so a frozen instance raises FrozenError
              before the store, even in value position (#3078) */
           int _atmp = ++g_tmp;
@@ -3698,9 +3695,9 @@ void struct_nil_fill_stmts(Compiler *c, int ci, int given, const char *obj, Buf 
   if (!k->is_struct) return;
   for (int m = given < 0 ? 0 : given; m < k->nmembers; m++) {
     char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", k->readers[m]);
-    int iv = comp_ivar_index(k, mvn);
-    if (iv < 0 || !ivar_has_nilbit(c, ci, iv)) continue;
-    char set[160]; ivar_nilbit_set(c, ci, iv, obj, set, sizeof set);
+    HolderRef mh;
+    if (!holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) || mh.r.kind != RK_OPT) continue;
+    char set[160]; ivar_nilbit_set(c, ci, mh.idx, obj, set, sizeof set);
     buf_printf(out, "%s; ", set);
   }
 }
@@ -3820,10 +3817,11 @@ static void emit_ctor_dyn_arm_body(Compiler *c, int id, int ci, int initm, int n
     /* a generated member constructor takes the member's own slot type */
     if (gen_ctor || c->classes[ci].is_struct) {
       char mvn[300]; snprintf(mvn, sizeof mvn, "@%s", c->classes[ci].readers[j]);
-      mvi = comp_ivar_index(&c->classes[ci], mvn);
-      if (mvi >= 0 && c->classes[ci].ivar_types[mvi] != TY_UNKNOWN) {
-        pt = c->classes[ci].ivar_types[mvi];
-        pt_h = repr_ivar_is_handle(pt);
+      HolderRef mh;
+      mvi = holder_ivar_named(c, ci, mvn, IVS_INST | IVS_CLASS, &mh) ? mh.idx : -1;
+      if (mvi >= 0 && mh.r.as_ty != TY_UNKNOWN) {
+        pt = mh.r.as_ty;
+        pt_h = mh.r.handle;
       }
     }
     if (kw_ctor) {
@@ -4641,23 +4639,20 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
   free(ks);
   return done;
 }
-static int sg_civ_ivar_index(ClassInfo *cls, const char *base, char *ivn, size_t cap) {
-  snprintf(ivn, cap, "@%s", base);
-  return comp_ivar_index(cls, ivn);
-}
-
 /* The value class k's `class << self` accessor slot for `base` holds, boxed:
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
   if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
   char ivn[256], ref[600];
+  snprintf(ivn, sizeof ivn, "@%s", base);
   snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
-  int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
-  TyKind t = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
+  HolderRef h;
+  int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+  TyKind t = ivi >= 0 ? h.r.as_ty : TY_POLY;
   if (ivi >= 0 && civ_is_oint(c, k, ivi)) buf_printf(b, "%s(%s)", oint_box(t), ref);
   else if (ty_is_untyped(t)) buf_puts(b, ref);
-  else emit_boxed_text_h(c, t, repr_ivar_is_handle(t), ref, b);
+  else emit_boxed_text_h(c, t, h.r.handle, ref, b);
 }
 
 /* `klass.x` / `klass.x = v` on a class value only the run time knows, where x
@@ -4913,10 +4908,11 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       else emit_boxed_text_h(c, at, ah, src, b);
       buf_puts(b, "; ");
     } else {
-      char ivn[260];
-      int ivi = sg_civ_ivar_index(cls, base, ivn, sizeof ivn);
-      TyKind ivt = ivi >= 0 ? cls->ivar_types[ivi] : TY_POLY;
-      int ivt_h = ivi >= 0 && repr_ivar_is_handle(ivt);
+      char ivn[260]; snprintf(ivn, sizeof ivn, "@%s", base);
+      HolderRef h;
+      int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
+      TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
+      int ivt_h = h.r.handle;
       int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
       buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
       if (so) {
@@ -5029,7 +5025,8 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
   for (int k = 0; k < n; k++) {
     if (skip_errno && errno_const_listed(shown[k])) continue;
     /* a constant not assigned yet is not listed */
-    if (const_has_flag(comp_const(c, names[k]))) buf_printf(b, " if (cst_%s__set)", names[k]);
+    HolderRef ch;
+    if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
@@ -5179,7 +5176,8 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (cvn && ccid >= 0) {
     int rcid = ccid;   /* the receiver, which the NameError names */
     ccid = comp_cvar_owner(c, ccid, cvn);
-    int cvi = comp_cvar_index(&c->classes[ccid], cvn);
+    HolderRef ch;
+    int cvi = holder_cvar(c, ccid, cvn, &ch) ? ch.idx : -1;
     /* (a module the class only extends lends its variables to the copies of
        its methods, comp_cvar_owner's, but is none of the class's ancestors:
        asked of the class, the variable is not there) */
@@ -5191,7 +5189,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
       return 1;
     }
     if (cvi >= 0) {
-      Repr slot = repr_of_cvar(c, ccid, cvi);
+      Repr slot = ch.r;
       TyKind ct = slot.as_ty;
       /* a variable not set yet raises, as an undeclared one does */
       if (is_cvar_get_name(name)) {
@@ -5995,6 +5993,13 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
   if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
 }
+/* A core module whose inclusion gives the includer no class method:
+   it has no `included` or `extended` hook. */
+static int core_mixin_no_hook(const NodeTable *nt, int cref) {
+  static const char *const core[] = { "Kernel", "Comparable", "Enumerable", NULL };
+  const char *cn = nt_str(nt, cref, "name");
+  return cn && str_in(cn, core);
+}
 /* See codegen_call_arms.h. `Plain.frob(a)` where class Plain's class side has no frob (no class method or
    class-side accessor of it on its chain, no method of Class, Module, Object or Kernel, builtin or reopened)
    and no method_missing: what was refused at compile time ("no class in the program defines a class method")
@@ -6005,7 +6010,7 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
    `module_function :nm`), anywhere, or a definer of the class side run from a method body (`module_function`,
    `extend`, `class << self` in a def), whose effect depends on when the method runs? Then a call no class
    method answers now is no proof of CRuby's NoMethodError, and stays refused. */
-static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
+static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int skip_sends) {
   static const char *const definers[] = {
     "define_singleton_method", "define_method", "module_function", "extend", "alias_method", "alias",
     "attr_accessor", "attr_reader", "attr_writer", "attr", "public_class_method", "private_class_method",
@@ -6017,6 +6022,7 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
   for (int i = 0; i < n; i++) {
     const char *cn = nt_str(nt, ids[i], "name");
     if (!cn || !str_in(cn, definers)) continue;
+    if (skip_sends && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) continue;
     Scope *sc = comp_scope_of(c, ids[i]);
     if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
     int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);
@@ -6029,12 +6035,68 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name) {
       else if (!nt_is_const_ref_kind(ak) && ak != NK_LambdaNode && ak != NK_BlockArgumentNode) return 1;
       /* (a mixin of a module the program does not define, a library's or one it never loaded: its hooks may
          give the class methods, as Singleton's `included` gives `instance`) */
-      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0) return 1;
+      else if (nt_is_const_ref_kind(ak) && const_node_class_index(c, av[a]) < 0 && !core_mixin_no_hook(nt, av[a])) return 1;
     }
   }
   /* (a singleton class opened or a singleton def made in a method body) */
   const int *ss = nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
   for (int i = 0; i < n; i++) { Scope *sc = comp_scope_of(c, ss[i]); if (sc && sc->def_node >= 0) return 1; }
+  return 0;
+}
+/* Where `id` stands under `root`: 0 not there (a copy's node, an include's or
+   an extend's, stands elsewhere), 1 reached as root runs, 2 in the body of a
+   lambda or proc literal, which runs only when it is called (a definition
+   below root is not entered). in: inside such a body already. */
+static int cm_place(const NodeTable *nt, int root, int id, int in) {
+  if (root < 0) return 0;
+  if (root == id) return in ? 2 : 1;
+  NodeKind k = nt_kind(nt, root);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int lit = k == NK_LambdaNode ? root : -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, root, "name");
+    int r = nt_ref(nt, root, "receiver");
+    if (nm && (((sp_streq(nm, "lambda") || sp_streq(nm, "proc")) && r < 0) ||
+               (sp_streq(nm, "new") && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode &&
+                sp_streq(nt_str(nt, r, "name"), "Proc"))))
+      lit = nt_ref(nt, root, "block");
+  }
+  int nr = nt_num_refs(nt, root);
+  for (int i = 0; i < nr; i++) {
+    int x = nt_ref_at(nt, root, i);
+    int p = cm_place(nt, x, id, in || (lit >= 0 && (x == lit || root == lit)));
+    if (p) return p;
+  }
+  int na = nt_num_arrs(nt, root);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, root, i, &n);
+    for (int j = 0; j < n; j++) { int p = cm_place(nt, ids[j], id, in || root == lit); if (p) return p; }
+  }
+  return 0;
+}
+/* Is `id` in a lambda or proc literal of `root`'s, not reached as root runs? */
+static int cm_in_proc_literal(const NodeTable *nt, int root, int id) {
+  return cm_place(nt, root, id, 0) == 2;
+}
+/* May a proc value run with another self: handed to a definer or an
+   instance_exec as a value (`define_method(:m, pr)`, `instance_exec(&pr)`)
+   anywhere in the program? */
+static int proc_value_may_rebind_self(Compiler *c) {
+  static const char *const rebinders[] = {
+    "define_method", "define_singleton_method", "instance_exec", "instance_eval",
+    "class_exec", "module_exec", "class_eval", "module_eval", NULL };
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n; i++) {
+    const char *cn = nt_str(nt, ids[i], "name");
+    if (!cn || !str_in(cn, rebinders)) continue;
+    int blk = nt_ref(nt, ids[i], "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 1;
+    int ac = 0; nt_call_args(nt, ids[i], &ac);
+    if (ac >= (sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ? 2 : 1) &&
+        !(sp_streq(cn, "instance_eval") || sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval"))) return 1;
+  }
   return 0;
 }
 /* The class a class method's self is at call id, a call on self or with no
@@ -6056,7 +6118,11 @@ static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls
   int below = 0;
   for (int d = 0; name && d < c->nclasses && !below; d++)
     below = d != s->class_id && is_descendant(c, d, s->class_id) && call_target(c, id, d, name, CT_CMETHOD, NULL) >= 0;
-  if (!below) return -1;
+  /* (or, where none does, a call in a lambda or proc the method makes,
+     which runs only when it is called: the method's own run does not reach
+     it, and a computed send can run the method. Unless a proc value can
+     run with another self, which may answer the name) */
+  if (!below && (!cm_in_proc_literal(nt, nt_ref(nt, s->def_node, "body"), id) || proc_value_may_rebind_self(c))) return -1;
   if (cmethod_takes_self_cls(c, s)) snprintf(self_cls, cap, "%s", cmethod_cls_token(c, s));
   else snprintf(self_cls, cap, "((sp_Class){%d})", s->class_id);
   return s->class_id;
@@ -6095,7 +6161,14 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
     const char *kn = c->classes[j].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && cplan_has_method(c, id, j, name, 0)) return 0;
   }
-  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name)) return 0;
+  /* (a call in a lambda or proc a class method makes, which runs only when
+     it is called, and only where no class below answers the name: a send
+     with a name the run gives is no definer of its own there. Refusing
+     there refused a program for code it may never run, a method only a
+     computed send reaches) */
+  Scope *ks = comp_scope_of(c, id);
+  int in_proc = sk >= 0 && ks && ks->def_node >= 0 && cm_in_proc_literal(nt, nt_ref(nt, ks->def_node, "body"), id);
+  if (!cplan_sg_cm_absent_at(c, id, k, name, 0) && const_cmethod_may_be_made_at_run(c, name, in_proc)) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, argc, argv, b);
   return 1;
 }
@@ -10239,8 +10312,16 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   int t = ++g_tmp, send = kind == DEDIT_VIS && is_send_family(nt_str(nt, id, "name"));
   Repr rr = repr_of(c, id);
   buf_printf(b, "({ sp_Class _dk%d = %s; ", t, self_cls);
+  /* (a visibility word answers its argument: held boxed, and its name read from the box) */
+  int vis_arg = kind == DEDIT_VIS && !send && an == 1 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
   /* (each name into its temp first, in the order the arguments run) */
   for (int i = 0; i < an; i++) {
+    if (vis_arg) {
+      buf_printf(b, "sp_RbVal _dv%d = ", t);
+      emit_boxed(c, av[i], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d); const char *_dn%d_%d = sp_sym_to_s_frozen(sp_thread_local_key(_dv%d)); ", t, t, i, t);
+      continue;
+    }
     buf_printf(b, "const char *_dn%d_%d = ", t, i);
     dedit_emit_name_arg(c, av[i], b);
     buf_puts(b, "; ");
@@ -10258,7 +10339,14 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
     if (kind == DEDIT_VIS) buf_printf(b, "sp_dedit_vis(_dk%d, \"%s\", _dn%d_%d); ", t, nt_str(nt, id, "name"), t, i);
     else buf_printf(b, "%s(_dk%d, _dn%d_%d); ", kind == DEDIT_REMOVE ? "sp_dedit_remove" : "sp_dedit_undef", t, t, i);
   }
-  if (kind != DEDIT_SDEF) buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
+  /* undef_method and remove_method answer the class, a visibility word its argument */
+  if (vis_arg) buf_printf(b, "_dv%d; })", t);
+  else if ((kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) && rr.as_ty == TY_CLASS)
+  {
+    if (rr.kind == RK_BOXED) buf_printf(b, "%s(_dk%d); })", ty_box_fn(TY_CLASS), t);
+    else buf_printf(b, "_dk%d; })", t);
+  }
+  else if (kind != DEDIT_SDEF) buf_puts(b, rr.kind == RK_BOXED ? "sp_box_nil(); })" : "0; })");
   /* (the undef the code reaches: its names are checked once the code is written, dedit_refuse_unsupported) */
   int seen = 0;
   for (int i = 0; i < g_de.nundefs && !seen; i++) seen = g_de.undefs[i] == id;

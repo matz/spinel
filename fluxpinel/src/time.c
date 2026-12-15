@@ -40,14 +40,14 @@ static int64_t fx_time_field(sp_RbVal v, int i) {
    second goes to tv_nsec, as emit_time_civil_ctor sets it. */
 static sp_Time *fx_time_civil(int is_utc, int is_new, int argc, sp_RbVal *argv, int has_zone, sp_RbVal zone) {
   int64_t f[6] = { 0, 1, 1, 0, 0, 0 };
-  int32_t ns = 0;
+  sp_TimeFrac fr = { 0, 0, 0 };
   if (is_new && argc == 7) {
     has_zone = 1;
     zone = argv[6];
     argc = 6;
   }
   for (int i = 0; i < argc && i < 6; i++)
-    f[i] = i == 5 && !fx_is_string(argv[5]) ? sp_poly_time_sec_split(argv[5], &ns) : fx_time_field(argv[i], i);
+    f[i] = i == 5 && !fx_is_string(argv[5]) ? sp_poly_time_sec_split(argv[5], &fr) : fx_time_field(argv[i], i);
   sp_Time *t;
   if (has_zone) {
     /* the fields read in the zone; nil reads them in local time */
@@ -67,7 +67,8 @@ static sp_Time *fx_time_civil(int is_utc, int is_new, int argc, sp_RbVal *argv, 
       t = us.tag == SP_TAG_INT ? sp_time_with_usec(t, us.v.i) : sp_time_with_usec_f(t, sp_poly_to_f_with_rational(us));
     }
   }
-  if (ns) t->tv_nsec = ns;
+  /* the nanoseconds of the seconds field, and what is below them */
+  if (fr.ns || fr.rd) sp_time_frac_set(t, &fr);
   return t;
 }
 

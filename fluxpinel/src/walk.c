@@ -2163,7 +2163,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (at) {
     const char *undef = sp_sym_to_s(m->orig ? m->orig : m->name);
     fx_trace_missing("super#", undef, argc);
-    sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", undef));
+    fx_no_super(f->self, undef, argc, argv);
   }
   /* the builtin method of the name the method was written with, as the
      search above: an alias goes on to its first name */
@@ -2207,9 +2207,17 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!blk && !fx_basic_only(f->self, name) && fx_kernel(name, argc, argv, &out)) return out;
   /* initialize_copy and its kin of Object do nothing: a super from the
      program's answers the object */
-  if (fx_is_fx_object(f->self) && argc == 1 &&
-      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone")))
+  if (fx_is_fx_object(f->self) &&
+      (!strcmp(name, "initialize_copy") || !strcmp(name, "initialize_dup") || !strcmp(name, "initialize_clone"))) {
+    /* one argument, and for initialize_clone the keywords of clone after it */
+    int ckw = argc == 2 && !strcmp(name, "initialize_clone") && fx_is_hash(argv[1]) && argv[1].v.p == L.kwhash;
+    if (argc != 1 && !ckw) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    if (ckw) fx_clone_kwargs(argv[1]);
+    /* initialize_dup and initialize_clone of Object call initialize_copy */
+    if (name[12] != 'o' && fx_find_method(fx_lookup_class(f->self), sp_sym_intern("initialize_copy")))
+      fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
+  }
   /* the hooks of Class and Module do nothing by default: a super from the
      hook of the program answers nil */
   if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
@@ -2217,8 +2225,15 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
        !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
        !strcmp(name, "const_added")))
     return sp_box_nil();
+  /* the hooks of BasicObject for a singleton method do the same on any
+     receiver, but from a method that the program gives to BasicObject
+     itself: no hook is after that one */
+  if (argc == 1 && (m->single || m->owner->cls_id >= FX_CLS_BASE || strcmp(m->owner->name, "BasicObject")) &&
+      (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
+       !strcmp(name, "singleton_method_undefined")))
+    return sp_box_nil();
   fx_trace_missing("super#", name, argc);
-  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s'", name));
+  fx_no_super(f->self, name, argc, argv);
 }
 
 /* ---- control flow ---- */
@@ -4204,8 +4219,12 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     FxClass *sk = f->self.tag == SP_TAG_CLASS ? fx_class_value(f->self) : NULL;
     if (fx_find_super(sk ? fx_meta_of(sk) : fx_class_of(f->self), m, mf->entry, mf->gen, &at)) return "super";
     if (at) return NULL;   /* an undef */
-    /* the builtin method of the first name of an alias, as the super does */
-    return fx_builtin_responds(f->self, sp_sym_to_s(m->orig ? m->orig : m->name)) ? "super" : NULL;
+    /* the builtin method of the first name of an alias, as the super does;
+       a private one counts too */
+    const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
+    if (fx_builtin_responds(f->self, sn)) return "super";
+    return fx_builtin_private(sk ? fx_builtin(sk->is_module ? "Module" : "Class") : fx_class_of(f->self), m->owner,
+                              m->single, sn) ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

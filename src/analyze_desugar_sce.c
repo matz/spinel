@@ -580,6 +580,8 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
   int ok = !w.bad;
   int hf = ok ? (int)nt_int(nt, site, "mixin_hook_frame", -1) : -1;
   if (hf >= 0 && stmts >= 0) elab_tag_mixin_hook_frame(tmp, stmts, hf);
+  int fp = ok ? nt_int(nt, site, "feature_parent", -1) : -1;
+  if (fp >= 0 && stmts >= 0) elab_tag_feature_parent(tmp, stmts, fp);
   /* a class_eval among the statements runs in this text's frame */
   SceScope *in = NULL;
   for (int i = 0; i < sn && ok; i++) {

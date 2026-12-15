@@ -117,8 +117,29 @@ typedef enum {
   BOPE_FIBER_RESUME,      /* Fiber#resume */
   BOPE_FIBER_TRANSFER,    /* Fiber#transfer */
   BOPE_FIBER_RAISE,       /* Fiber#raise */
-  /* Complex and Rational (codegen_call_numeric.c) */
+  /* Numeric: Integer, Float, Complex and Rational (codegen_call_numeric.c) */
   BOPE_RATIONAL_ROUND,    /* Rational#round/floor/ceil/truncate with digits or half: */
+  BOPE_INT_ROUND,         /* Integer#round/floor/ceil/truncate with digits or half: */
+  BOPE_INT_CHR,           /* Integer#chr(enc) */
+  BOPE_INT_AREF,          /* Integer#[](bit / range / start, len) */
+  BOPE_INT_DIVMOD,        /* Integer#divmod(other) */
+  BOPE_INT_DIV,           /* Integer#div(other) */
+  BOPE_INT_GCD_LCM,       /* Integer#gcd / #lcm(other) */
+  BOPE_INT_MODULO,        /* Integer#modulo(other) */
+  BOPE_INT_REMAINDER,     /* Integer#remainder(other) */
+  BOPE_INT_GCDLCM,        /* Integer#gcdlcm(other) */
+  BOPE_INT_CLAMP,         /* Integer#clamp(min, max) / #clamp(range) */
+  BOPE_INT_DIGITS,        /* Integer#digits(base) */
+  BOPE_INT_BITS,          /* Integer#allbits? / #anybits? / #nobits?(mask) */
+  BOPE_INT_CEILDIV,       /* Integer#ceildiv(other) */
+  BOPE_INT_POW,           /* Integer#pow(exp [, mod]) */
+  BOPE_INT_COERCE,        /* Integer#coerce(other) */
+  BOPE_INT_EQL,           /* Integer#eql? / #equal?(other) */
+  BOPE_FLOAT_TO_I,        /* Float#to_i / #to_int */
+  BOPE_FLOAT_CLAMP,       /* Float#clamp(min, max) / #clamp(range) */
+  BOPE_FLOAT_FDIV,        /* Float#fdiv(other) */
+  BOPE_FLOAT_EQL,         /* Float#eql? / #equal?(other) */
+  BOPE_FLOAT_EQQ,         /* Float#===(other) */
   /* String (codegen_call_recv.c) */
   BOPE_POLY_CASE_OPTIONS, /* boxed String/Symbol case mapping with options */
   BOPE_STR_SET_N,         /* String#squeeze / #delete / #count over several sets */

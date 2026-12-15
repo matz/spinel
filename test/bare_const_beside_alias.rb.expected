@@ -1,0 +1,19 @@
+a
+printed
+hi
+NameError
+uninitialized constant Mail::Sender::Label
+NameError
+uninitialized constant Mail::Sender::Page
+nil
+3
+4
+7
+8
+"inner"
+5
+9
+7
+11
+12
+13

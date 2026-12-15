@@ -2821,7 +2821,8 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
       emit_expr(c, v, &_rb);
       Buf _ck; memset(&_ck, 0, sizeof _ck);
       if (ivcls2 >= 0 && class_ivar_pinned(&c->classes[ivcls2], nm))
-        emit_rbs_checked_text(c, ivt2, nm, _rb.p ? _rb.p : "sp_box_nil()", &_ck);
+        emit_rbs_checked_text_nil(c, ivt2, nm, _rb.p ? _rb.p : "sp_box_nil()",
+                                  class_ivar_pin_nilable(&c->classes[ivcls2], nm), &_ck);
       else buf_puts(&_ck, _rb.p ? _rb.p : "sp_box_nil()");
       emit_unbox_repr(c, repr_rendered(c, ivt2, ivt2_h), _ck.p ? _ck.p : "sp_box_nil()", b);
       free(_ck.p);

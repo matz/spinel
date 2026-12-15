@@ -16026,8 +16026,20 @@ static sp_RbVal sp_rbs_check_cls(sp_RbVal v, int cls, const char *slot, const ch
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && v.cls_id == cls)) return v;
   return sp_rbs_check(v, -1, slot, wantname);
 }
+/* (and into a slot whose seed is not nilable, nil as well) */
+static sp_RbVal sp_rbs_check_cls_nn(sp_RbVal v, int cls, const char *slot, const char *wantname) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls) return v;
+  if (v.tag != SP_TAG_NIL) return sp_rbs_check(v, -1, slot, wantname);
+  fprintf(stderr,
+          "spinel: --rbs seed violated: %s is declared %s but holds nil\n"
+          "  The signature is trusted and the emitted code reinterprets the value.\n"
+          "  Fix the signature or the program; this build was made with -DSP_RBS_CHECK.\n",
+          slot, wantname);
+  abort();
+}
 #define SP_RBS_CHECK_TAG(v, want, slot, wantname) sp_rbs_check((v), (want), (slot), (wantname))
 #define SP_RBS_CHECK_CLS(v, cls, slot, wantname) sp_rbs_check_cls((v), (cls), (slot), (wantname))
+#define SP_RBS_CHECK_CLS_NN(v, cls, slot, wantname) sp_rbs_check_cls_nn((v), (cls), (slot), (wantname))
 #define SP_RBS_CHECK_ARY(v) sp_rbs_need_ary(v)
 #else
 /* A box narrowed into a slot a seed types as a scalar kind (Integer, Float,
@@ -16063,7 +16075,20 @@ static SP_UNUSED sp_RbVal sp_rbs_need_cls(sp_RbVal v, int cls, const char *wantn
   return v;
 }
 #define SP_RBS_CHECK_CLS(v, cls, slot, wantname) sp_rbs_need_cls((v), (cls), (wantname))
+#define SP_RBS_CHECK_CLS_NN(v, cls, slot, wantname) sp_rbs_need_cls_nn((v), (cls), (wantname))
 #endif
+/* The same into a slot whose seed is not nilable, where the slot's own
+   representation of nil (a NULL handle, or none at all for a by-value Time)
+   is no value its methods take: nil raises TypeError too, in every build,
+   where it was read as the struct. */
+static SP_UNUSED sp_RbVal sp_rbs_need_cls_nn(sp_RbVal v, int cls, const char *wantname) {
+  if (SP_LIKELY(v.tag == SP_TAG_OBJ && v.cls_id == cls)) return v;
+  if (wantname[0] == 'a' && wantname[1] == ' ') wantname += 2;
+  else if (wantname[0] == 'a' && wantname[1] == 'n' && wantname[2] == ' ') wantname += 3;
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected %s)",
+                                       v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v), wantname));
+  return v;
+}
 
 #ifdef SPINEL_EXT_HOST
 sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);

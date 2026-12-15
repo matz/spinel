@@ -1,0 +1,4 @@
+parent nil: nil
+child nil: TypeError wrong argument type nil (expected IO)
+heir nil: nil
+child io: IO

@@ -14390,7 +14390,11 @@ void inherit_members(Compiler *c) {
          nil and unified it to poly) while the parent's stayed pinned, and
          check_class_layout_prefix then refused the program over an
          `attr_accessor x: String?` declared once, in the base class. */
+      /* (the parent's nil acceptance only where the child pins none of
+         its own: a non-nilable seed of the child's refuses nil) */
+      int child_pinned = class_ivar_pinned(ci, pc->ivars[k]);
       if (class_ivar_pinned(pc, pc->ivars[k])) class_pin_ivar(ci, pc->ivars[k]);
+      if (class_ivar_pin_nilable(pc, pc->ivars[k]) && !child_pinned) class_pin_ivar_nilable(ci, pc->ivars[k]);
     }
     for (int k = 0; k < oldn; k++) {
       int idx = comp_ivar_intern(ci, old[k], old_sd[k]);

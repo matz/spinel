@@ -1,0 +1,23 @@
+true
+TypeError: wrong argument type Thread::Queue (expected Mutex)
+0
+TypeError: wrong argument type String (expected Queue)
+Thread::ConditionVariable
+Thread::Queue
+NilClass
+0
+NoMethodError: undefined method 'size' for an instance of Thread::Mutex
+TypeError: wrong argument type nil (expected Mutex)
+TypeError: wrong argument type nil (expected Queue)
+TypeError: wrong argument type nil (expected Queue)
+2
+TypeError: wrong argument type nil (expected ConditionVariable)
+Thread::ConditionVariable
+nil
+TypeError: wrong argument type nil (expected Mutex)
+Thread::Mutex
+NoMethodError: undefined method 'size' for nil
+Thread::Mutex
+TypeError: wrong argument type nil (expected Mutex)
+TypeError: wrong argument type Thread::Queue (expected Mutex)
+nil

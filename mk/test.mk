@@ -635,9 +635,13 @@ test-corpus: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TI
 # came from the cache), which clean-test-results leaves alone.
 TEST_TIME_DIR ?= build/test-times
 TEST_HEAVY_SECS ?= 15
+# Only the make scheduling the corpus needs to read the timing files.
+# test and test-corpus invoke these goals in a sub-make after cleanup.
+ifneq ($(filter test-run test-corpus-summary test-corpus-results,$(MAKECMDGOALS)),)
 TEST_HEAVY := $(patsubst $(TEST_TIME_DIR)/%,$(TEST_RESULT_DIR)/%,$(shell [ -d $(TEST_TIME_DIR) ] && \
   grep -rlE '^([0-9]{3,}|[0-9]{2})$$' $(TEST_TIME_DIR) 2>/dev/null | \
   while read -r f; do [ "$$(cat "$$f")" -ge $(TEST_HEAVY_SECS) ] && echo "$$f"; done))
+endif
 TEST_ALL_TARGETS := $(TEST_TARGETS) $(PKG_TEST_TARGETS)
 test-corpus-results: $(filter $(TEST_HEAVY),$(TEST_ALL_TARGETS)) $(filter-out $(TEST_HEAVY),$(TEST_ALL_TARGETS))
 # Batch the paths because absolute names for every stamp can exceed ARG_MAX.

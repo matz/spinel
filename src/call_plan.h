@@ -1041,6 +1041,8 @@ int cplan_targets(Compiler *c, int id, int *out, int cap);
 /* 1 when the last cplan_targets answered CPT_UNKNOWN for a receiver not yet typed (not held: a later
    ask may answer) */
 int cplan_targets_unsettled(void);
+/* cplan_targets' answer to one question: is mi among them (1, 0, or CPT_UNKNOWN), with no copy */
+int cplan_targets_has(Compiler *c, int id, int mi);
 /* The method the implied call `name` node id makes on operand op runs on
    an instance of cls (side 0; CT_CMETHOD its class object, CT_OWN its own
    method, CT_TOP the top-level function of the name, cls not read; CIT_TABLE

@@ -29921,7 +29921,7 @@ static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
       if (!cm && !any && k != ty_object_class(t) && !is_descendant(c, k, ty_object_class(t))) continue;
       int at = pat  ? cplan_implied_target(c, host, op, k, src->name, 0, NULL)
              : cm ? cplan_implied_target(c, host, op, k, "===", CT_CMETHOD, NULL)
-                  : cplan_case_eqq_target(c, host, op, k, NULL);
+                  : cplan_case_eqq_target(c, host, op, k, NULL, NULL);
       if (at == s || (pat && cplan_implied_target(c, -1, NTI_MATCHED, k, src->name, 0, NULL) == s)) return 1;
     }
   }

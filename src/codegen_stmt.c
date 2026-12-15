@@ -7847,6 +7847,20 @@ static void emit_when_eqq_gone_raise(Compiler *c, int cond, int t, Buf *b) {
   emit_nomethod_raise(c, cond, 0, NULL, "===", "(sp_bool)0", NULL, b);
   buf_puts(b, ")");
 }
+/* `when cond` where cond's class has no === and the record proves its == undefined (cplan_case_eqq_target's via_eq
+   with MLW_RECORD): Kernel#=== is rb_equal, which matches the same object and otherwise calls the missing ==, so
+   CRuby raises NoMethodError for == (the subject, of type pt, in _t<t>) */
+static void emit_when_eqeq_gone(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  int tc = ++g_tmp, ts = ++g_tmp;
+  char sref[24]; snprintf(sref, sizeof sref, "_t%d", t);
+  buf_printf(b, "({ sp_RbVal _t%d = ", tc);
+  emit_boxed(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tc, ts);
+  emit_boxed_text(c, pt, sref, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) || ", ts, tc, ts, tc, ts);
+  emit_nomethod_raise_boxed(b, "==", tc, "(sp_bool)0");
+  buf_puts(b, "; })");
+}
 /* The scope whose function a `when`, a pin or a pattern's value calls for the planned === (or ==) version mi
    (cplan_case_eqq_target), in the shape it calls (eqq_takes_one), with no block: mi, or a yielding one's
    proc-form clone (scope_unspliced_fn), whose block parameter the call passes NULL, so block_given? is false as in
@@ -7894,7 +7908,7 @@ static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *
     buf_puts(b, ")");
   }
   else if (ty_is_object(wat) && when_eqq_gone(c, cond, ty_object_class(wat))) emit_when_eqq_gone_raise(c, cond, t, b);
-  else if (ty_is_object(wat) && (emi = cplan_case_eqq_target(c, wn, cond, ty_object_class(wat), NULL)) >= 0) {
+  else if (ty_is_object(wat) && (emi = cplan_case_eqq_target(c, wn, cond, ty_object_class(wat), NULL, NULL)) >= 0) {
     /* an object arm of a class with its own === (or ==) is asked with the
        Array or Hash as the argument: a matcher may accept it */
     if ((emi = when_eqq_fn_or_refuse(c, cond, emi)) < 0) { buf_puts(b, "0"); return 1; }
@@ -7961,15 +7975,15 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
      none of its own), the plan's answer at the when */
   int wn = ic_operand_host(c, cond);
   MethodLookup wml;
-  int weq = cplan_case_eqq_target(c, wn, cond, wcid, &wml);
+  int via_eq = 0;   /* (Object#=== is rb_equal: the arm itself matches before its == runs) */
+  int weq = cplan_case_eqq_target(c, wn, cond, wcid, &wml, &via_eq);
   if (weq < 0 && wml.why == MLW_RECORD) {
-    emit_when_eqq_gone_raise(c, cond, t, b);
+    if (via_eq) emit_when_eqeq_gone(c, cond, t, pt, b);
+    else emit_when_eqq_gone_raise(c, cond, t, b);
     return 1;
   }
   /* (one outside the shape this call takes, eqq_takes_one, is left to the caller's other arms) */
   if (weq < 0 || !eqq_takes_one(c, weq)) return 0;
-  /* Object#=== is rb_equal: the arm itself matches before its == runs */
-  int via_eq = !is_case_eq(c->scopes[weq].name);
   int wdef = wml.def_class;
   if ((weq = when_eqq_fn(c, cond, weq)) < 0) { buf_puts(b, "0"); return 1; }
   Scope *ws = &c->scopes[weq];
@@ -8006,8 +8020,12 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   int wn = ic_operand_host(c, cond);
   int typed = ty_is_object(pt) && repr_of(c, cond).as_ty == pt;
   MethodLookup eml = { .def_class = -1 };
-  int emi = typed ? cplan_case_eqq_target(c, wn, cond, ty_object_class(pt), &eml) : -1;
-  if (typed && emi < 0 && eml.why == MLW_RECORD) emit_when_eqq_gone_raise(c, cond, t, b);
+  int via_eq = 0;
+  int emi = typed ? cplan_case_eqq_target(c, wn, cond, ty_object_class(pt), &eml, &via_eq) : -1;
+  if (typed && emi < 0 && eml.why == MLW_RECORD) {
+    if (via_eq) emit_when_eqeq_gone(c, cond, t, pt, b);
+    else emit_when_eqq_gone_raise(c, cond, t, b);
+  }
   else if (emi >= 0) {
     /* `case obj when other`: Ruby asks `other === obj`, which for a class
        defining #== is that method. Comparing the C structs instead did
@@ -8015,7 +8033,7 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
        heap one (#3820). */
     /* Object#=== is rb_equal: the same heap object matches before its ==
        runs (a value-type object has no identity to compare) */
-    int ident = !is_case_eq(c->scopes[emi].name) && !comp_ty_value_obj(c, pt);
+    int ident = via_eq && !comp_ty_value_obj(c, pt);
     if ((emi = when_eqq_fn_or_refuse(c, cond, emi)) < 0) { buf_puts(b, "0"); return; }
     Scope *ems = &c->scopes[emi];
     LocalVar *eplv = eqq_param(ems);
@@ -8252,12 +8270,14 @@ static int emit_when_class_value_arm(Compiler *c, int cond, int t, TyKind pt, Bu
 
 /* The method `when <obj>` runs for an object of class k (cplan_case_eqq_target): its own #===, or Kernel#===
    reaching its #== (its scope index, the #== one offset so the two never compare equal), -2 where the record
-   proves #=== undefined (the call raises), or -1 for the builtin's identity alone. */
+   proves #=== undefined (the call raises), -3 where it proves the #== Kernel#=== reaches undefined, or -1 for the
+   builtin's identity alone. */
 static int when_obj_eqq_of(Compiler *c, int cond, int k) {
   MethodLookup ml;
-  int mi = cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, k, &ml);
-  if (mi < 0) return ml.why == MLW_RECORD ? -2 : -1;
-  return is_case_eq(c->scopes[mi].name) ? mi : c->nscopes + mi;
+  int via_eq = 0;
+  int mi = cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, k, &ml, &via_eq);
+  if (mi < 0) return ml.why != MLW_RECORD ? -1 : via_eq ? -3 : -2;
+  return via_eq ? c->nscopes + mi : mi;
 }
 /* `when <obj>` whose arm is typed as a class a built descendant of which
    answers #=== another way -- its own #===, or its own #== that Kernel#===
@@ -9052,7 +9072,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
             int wcid = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
             int wn = ic_operand_host(c, conds[j]);
             MethodLookup wml = { .def_class = -1 };
-            int weq = wcid >= 0 ? cplan_case_eqq_target(c, wn, conds[j], wcid, &wml) : -1;
+            int weq = wcid >= 0 ? cplan_case_eqq_target(c, wn, conds[j], wcid, &wml, NULL) : -1;
             int wdef = wml.def_class;
             /* (one outside the shape this call takes, eqq_takes_one, goes to emit_case_obj_eq) */
             if (weq >= 0 && (wdef < 0 || !eqq_takes_one(c, weq))) weq = -1;

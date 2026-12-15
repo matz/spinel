@@ -1065,11 +1065,12 @@ int cplan_targets_has(Compiler *c, int id, int mi);
 enum { CIT_TABLE = 16384 };
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml);
 /* The method an implied `===` on an object of class cls runs (op the operand of the row at site: a `when` value, a
-   pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (the answer's
-   name tells which). -1 for none; *ml's why MLW_RECORD where the record proves `===` undefined at the site: the
-   call raises. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml may be
-   NULL */
-int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml);
+   pin, a pattern's value): the plan's `===`, else Kernel#===, which is rb_equal, so the class's `==` (*via_eq 1:
+   rb_equal matches the same object before it calls `==`). -1 for none; *ml's why MLW_RECORD where the record proves
+   the method undefined at the site: an undefined `===` raises, an undefined `==` (*via_eq 1) raises for any but
+   the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
+   via_eq may be NULL */
+int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a
    dispatcher or a survey of the program's classes) runs for an instance of

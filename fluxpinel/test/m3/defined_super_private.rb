@@ -54,3 +54,24 @@ class A4 < A3
   def bar = defined?(super)
 end
 p A4.new.bar
+
+# The hooks of BasicObject for a singleton method: the super does nothing.
+h = Object.new
+def h.singleton_method_added(n) = (super if defined?(super))
+def h.singleton_method_removed(n) = [defined?(super), super]
+def h.singleton_method_undefined(n) = [defined?(super), super]
+p h.send(:singleton_method_added, :x), h.send(:singleton_method_removed, :x), h.send(:singleton_method_undefined, :x)
+
+# A method that the program gives to a builtin class stands in for the
+# builtin method: no super after BasicObject, one after Object.
+class BasicObject
+  def initialize(*) = ($sd = defined?(super))
+end
+class BO2 < BasicObject; end
+BO2.new
+p $sd
+class Object
+  def puts(*) = ($sp = defined?(super))
+end
+puts 1
+p $sp

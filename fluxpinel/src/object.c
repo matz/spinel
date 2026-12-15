@@ -1087,12 +1087,8 @@ static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all)
     FxClass *sg = fx_singleton_of(r, 0);
     for (const FxEntry *e = !sg ? NULL : own ? sg->chain->origin : sg->chain; e; e = own ? NULL : e->next)
       if (!e->bare) fx_class_names(a, e->mod, mask);
-    /* the class of r, after the modules that it prepends */
-    const FxClass *kc = fx_class_of(r);
-    for (const FxEntry *e = own ? NULL : fx_anc_first(kc); e; e = fx_anc_next(e)) {
-      fx_class_names(a, e->mod, mask);
-      if (e->mod == kc) break;
-    }
+    /* the class of r itself: no module that the class prepends */
+    if (!own) fx_class_names(a, fx_class_of(r), mask);
   }
   /* the private methods of the main object of CRuby */
   static const char *const mainp[] = { "define_method", "include", "private", "public", "ruby2_keywords", "using",
@@ -2712,10 +2708,19 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   return 1;
 }
 
-/* Whether a builtin ancestor of k has a private method of the name. */
-static int fx_builtin_private(const FxClass *k, const char *name) {
+/* Whether a builtin ancestor of k has a private method of the name. With
+   owner in the ancestors, only the ancestors after it count: a method that
+   the program gives to a builtin class stands in for the builtin one. */
+static int fx_builtin_private(const FxClass *k, const FxClass *owner, const char *name) {
+  int after = 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (e->mod == owner) after = 0;
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxClass *c = e->mod;
+    if (!after) {
+      after = c == owner;
+      continue;
+    }
     if (c->cls_id >= FX_CLS_BASE) continue;
     if (!strcmp(c->name, "Kernel") ? fx_kernel_private(name)
         : !strcmp(c->name, "BasicObject") ? fx_basic_private(name) : fx_rs_private(c->name, name))

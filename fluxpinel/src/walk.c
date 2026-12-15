@@ -2225,6 +2225,11 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
        !strcmp(name, "prepended") || !strcmp(name, "method_added") || !strcmp(name, "singleton_method_added") ||
        !strcmp(name, "const_added")))
     return sp_box_nil();
+  /* the hooks of BasicObject for a singleton method do the same on any
+     receiver */
+  if (argc == 1 && (!strcmp(name, "singleton_method_added") || !strcmp(name, "singleton_method_removed") ||
+                    !strcmp(name, "singleton_method_undefined")))
+    return sp_box_nil();
   fx_trace_missing("super#", name, argc);
   fx_no_super(f->self, name, argc, argv);
 }
@@ -4216,7 +4221,8 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
        a private one counts too */
     const char *sn = sp_sym_to_s(m->orig ? m->orig : m->name);
     if (fx_builtin_responds(f->self, sn)) return "super";
-    return fx_builtin_private(sk ? fx_builtin(sk->is_module ? "Module" : "Class") : fx_class_of(f->self), sn) ? "super" : NULL;
+    return fx_builtin_private(sk ? fx_builtin(sk->is_module ? "Module" : "Class") : fx_class_of(f->self), m->owner, sn)
+               ? "super" : NULL;
   }
   case PM_LOCAL_VARIABLE_WRITE_NODE:
   case PM_LOCAL_VARIABLE_OPERATOR_WRITE_NODE:

@@ -77,6 +77,24 @@ x.extend(E)
 p %i[os em xs object_id].map { |n| x.public_methods(false).include?(n) }
 p %i[ep puts initialize].map { |n| x.private_methods(false).include?(n) }
 
+# Those of an object have no method of a module that its class prepends.
+module PreM
+  def foo = 1
+  def only_m = 1
+  private def bar = 1
+end
+class PreC
+  prepend PreM
+  def bar = 2
+  private def foo = 2
+end
+pc = PreC.new
+p %i[foo only_m bar].map { |n| pc.public_methods(false).include?(n) }
+p %i[foo only_m bar].map { |n| pc.private_methods(false).include?(n) }
+pc.singleton_class.prepend(Module.new { private def bar = 3 })
+p %i[foo only_m bar].map { |n| pc.public_methods(false).include?(n) }
+p %i[foo only_m bar].map { |n| pc.private_methods(false).include?(n) }
+
 # No prepend: the lists are those of the singleton class.
 class Plain
   def self.a = 1

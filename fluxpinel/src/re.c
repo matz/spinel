@@ -233,36 +233,56 @@ static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w) {
   return v;
 }
 
-/* Whether a method body can set the registers: a Regexp literal, a call of
-   a method of the match family, or a search of a String with an argument
-   that can be a Regexp. A nested def has its own frame. */
+/* What a method body has, for its own registers: a Regexp literal or a
+   call of a method of the match family (hit), a search of a String with an
+   argument that can be a Regexp (search), a call of the block of the
+   method (yields). */
+typedef struct {
+  int hit, search, yields;
+} FxReScan;
+
+/* Whether the argument node is a literal that is no Regexp. */
+static int fx_re_plain_literal(const pm_node_t *a) {
+  return PM_NODE_TYPE_P(a, PM_INTEGER_NODE) || PM_NODE_TYPE_P(a, PM_SYMBOL_NODE) || PM_NODE_TYPE_P(a, PM_STRING_NODE) ||
+         PM_NODE_TYPE_P(a, PM_RANGE_NODE) || PM_NODE_TYPE_P(a, PM_FLOAT_NODE);
+}
+
+/* Reads a node of a method body into the FxReScan data. A nested def has
+   its own frame. */
 static bool fx_re_visit(const pm_node_t *n, void *data) {
   static const char *const names[] = { "=~", "!~", "match", "match?", "scan", "gsub", "gsub!", "sub", "sub!",
                                        "grep", "grep_v", NULL };
   /* the searches that set the registers for a Regexp alone */
   static const char *const searches[] = { "index", "rindex", "byteindex", "byterindex", "[]", "slice", "slice!",
                                           "partition", "rpartition", "start_with?", NULL };
-  int *hit = data;
-  if (*hit || PM_NODE_TYPE_P(n, PM_DEF_NODE)) return false;
+  FxReScan *sc = data;
+  if (sc->hit || PM_NODE_TYPE_P(n, PM_DEF_NODE)) return false;
   switch (PM_NODE_TYPE(n)) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
   case PM_MATCH_WRITE_NODE:
-    *hit = 1;
+    sc->hit = 1;
     return false;
+  /* a super gives the block of the method to the method above */
+  case PM_YIELD_NODE:
+  case PM_SUPER_NODE:
+  case PM_FORWARDING_SUPER_NODE:
+    sc->yields = 1;
+    return true;
   case PM_CALL_NODE: {
     const char *s = sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name));
     for (int i = 0; names[i]; i++)
-      if (!strcmp(s, names[i])) { *hit = 1; return false; }
+      if (!strcmp(s, names[i])) { sc->hit = 1; return false; }
     /* a search whose first argument is a literal that is no Regexp sets
-       nothing: a[0], h[:k], s.index("x") */
+       nothing: a[0], h[:k], s.index("x"). start_with? takes a Regexp at
+       any place. */
     const pm_arguments_node_t *args = ((const pm_call_node_t *)n)->arguments;
-    const pm_node_t *a0 = args && args->arguments.size ? args->arguments.nodes[0] : NULL;
-    if (!a0 || PM_NODE_TYPE_P(a0, PM_INTEGER_NODE) || PM_NODE_TYPE_P(a0, PM_SYMBOL_NODE) ||
-        PM_NODE_TYPE_P(a0, PM_STRING_NODE) || PM_NODE_TYPE_P(a0, PM_RANGE_NODE) || PM_NODE_TYPE_P(a0, PM_FLOAT_NODE))
-      return true;
+    size_t na = args ? args->arguments.size : 0, lits = 0;
+    int any = !strcmp(s, "start_with?");
+    while (lits < na && fx_re_plain_literal(args->arguments.nodes[lits])) lits++;
+    if (!na || (any ? lits == na : lits > 0)) return true;
     for (int i = 0; searches[i]; i++)
-      if (!strcmp(s, searches[i])) { *hit = 1; return false; }
+      if (!strcmp(s, searches[i])) sc->search = 1;
     return true;
   }
   default:
@@ -271,13 +291,18 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
 }
 
 /* Saves the registers into rf when the method m can match. Answers whether
-   it did; the caller then calls sp_re_frame_pop. */
+   it did; the caller then calls sp_re_frame_pop. A method that can call
+   its block gets no frame for a search alone: the registers that the
+   block sets are those of the caller, and the frame drops them. */
 static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
   FxMethod *w = (FxMethod *)m;
   if (!w->matches) {
-    int hit = 0;
-    if (m->def->body) pm_visit_child_nodes(m->def->body, fx_re_visit, &hit);
-    w->matches = hit ? 2 : 1;
+    FxReScan sc = { 0, 0, 0 };
+    const pm_parameters_node_t *ps = m->def->parameters;
+    if (ps && (ps->block || (ps->keyword_rest && PM_NODE_TYPE_P(ps->keyword_rest, PM_FORWARDING_PARAMETER_NODE))))
+      sc.yields = 1;
+    if (m->def->body) pm_visit_child_nodes(m->def->body, fx_re_visit, &sc);
+    w->matches = sc.hit || (sc.search && !sc.yields) ? 2 : 1;
   }
   if (w->matches != 2) return 0;
   sp_re_frame_push(rf);

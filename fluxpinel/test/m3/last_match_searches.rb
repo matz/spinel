@@ -34,6 +34,40 @@ p $~[0]
 s.byteindex(/z/)
 p $~
 
+# start_with? takes a Regexp at any place.
+def prefix(s, pat) = s.start_with?("z", pat)
+"xx" =~ /x/
+p prefix("abc", /a/), $~[0]
+
+# A method that calls its block: the match of the block is that of the
+# caller.
+def through(a, i)
+  yield
+  a[i]
+end
+"x" =~ /x/
+through([7], 0) { "y" =~ /y/ }
+p $~[0]
+def through_block(a, i, &b)
+  b.call
+  a[i]
+end
+"x" =~ /x/
+through_block([7], 0) { "y" =~ /y/ }
+p $~[0]
+class ThroughBase
+  def go(a, i) = yield
+end
+class ThroughSub < ThroughBase
+  def go(a, i)
+    super
+    a[i]
+  end
+end
+"x" =~ /x/
+ThroughSub.new.go([7], 0) { "y" =~ /y/ }
+p $~[0]
+
 # A literal argument that is no Regexp: the search sets nothing.
 def lit(a, h, s) = [a[0], h[:k], s.index("b"), s["1"], s.start_with?("a")]
 "xx" =~ /x/

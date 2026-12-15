@@ -829,10 +829,8 @@ void plain_note_parsed(Compiler *c);
    word or a by-name call with a name that is no def's) */
 int program_defines_unseen(Compiler *c);
 int operand_is_held_read(Compiler *c, int id);
-/* Is the call a reader the emitter lowers to a plain field read? *allocates is
-   set when the read builds a copy (a shared String slot); NULL asks no such
-   thing. codegen_call.c */
-int call_is_field_read(Compiler *c, int id, int *allocates);
+/* Does this reader lower to a plain field read? */
+int call_is_field_read(Compiler *c, int id);
 /* Is the receiverless call a class's own attr reader, lowered to a plain
    read of self's slot? codegen_call.c */
 int implicit_self_is_field_read(Compiler *c, int id);

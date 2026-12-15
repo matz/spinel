@@ -24569,14 +24569,9 @@ static int text_is_raise_token(const char *txt) {
 /* Is this call a reader the emitter lowers to a plain field read -- an
    attr_reader or Struct member on a statically typed user object, with no
    `def` of the name winning over it? The same test the reader arm makes, so a
-   call this answers for really is `(recv)->iv_x`. *allocates is set when the
-   read builds a copy: a shared-handle String slot reads out as a fresh String
-   unless a mark hands out the handle or the live buffer. A NULL allocates
-   leaves the String marks unread (the operand-order record's walk, which
-   runs before they are final). */
-int call_is_field_read(Compiler *c, int id, int *allocates) {
+   call this answers for really is `(recv)->iv_x`. */
+int call_is_field_read(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (allocates) *allocates = 0;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
@@ -24591,16 +24586,13 @@ int call_is_field_read(Compiler *c, int id, int *allocates) {
   return 1;
 }
 
-/* See codegen_internal.h. The walk is the operand-order record's
-   (order_pure_walk); emission asks it with its two questions beside the
-   node's own shape: a node already run into a temp reads that temp, and a
-   field read that builds a copy allocates. */
+/* Emission can also read a node from a previously bound temp. */
 int subtree_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { view_ran_first, 1 };
+  OrderWalk w = { .ran = view_ran_first };
   return order_pure_walk(c, id, &w);
 }
 int subtree_code_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { NULL, 1 };
+  OrderWalk w = {0};
   return order_pure_walk(c, id, &w);
 }
 static int plain_is_attr_call(const char *nm) {
@@ -24855,9 +24847,8 @@ static int plain_calls_own(Compiler *c, int a) {
   if (a < 0) return 0;
   if (nt_kind(nt, a) == NK_CallNode) {
     const char *nm = nt_str(nt, a, "name");
-    int alloc = 0;
     if (!nm) return 1;
-    if (!plain_name_answer(c, nm, call_is_field_read(c, a, &alloc))) return 1;
+    if (!plain_name_answer(c, nm, call_is_field_read(c, a))) return 1;
     if (call_is_scalar_op(c, a) && !scalar_op_over_scalars(c, a)) return 1;
   }
   int nr = nt_num_refs(nt, a);
@@ -26118,11 +26109,11 @@ static int format_method_is_own(Compiler *c, int cls, const char *nm) {
    a Hash with a default block may run it. */
 static int format_is_slot_read(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  int recv = nt_paren_single(c->nt, nt_ref(nt, v, "receiver")), alloc = 0;
+  int recv = nt_paren_single(c->nt, nt_ref(nt, v, "receiver"));
   if (recv < 0 || nt_ref(nt, v, "block") >= 0 || repr_as_ty(c, v) != TY_STRING ||
       !(expr_is_held_ref(c, recv) || nt_kind(nt, recv) == NK_GlobalVariableReadNode))
     return 0;
-  if (call_is_field_read(c, v, &alloc)) return !alloc;
+  if (call_is_field_read(c, v)) return 1;
   const char *nm = nt_str(nt, v, "name");
   TyKind rt = repr_as_ty(c, recv);
   int ac; const int *av = nt_call_args(nt, v, &ac);

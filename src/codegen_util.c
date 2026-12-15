@@ -6850,10 +6850,10 @@ static int read_is_held(Compiler *c, int node) {
            read_is_held(c, l) && read_is_held(c, r);
   }
   if (k == NK_CallNode) {
-    int recv = nt_ref(nt, node, "receiver"), alloc = 0;
+    int recv = nt_ref(nt, node, "receiver");
     if (recv < 0) return implicit_self_is_field_read(c, node);
     if (!read_is_held(c, recv)) return 0;
-    if (call_is_field_read(c, node, &alloc)) return !alloc;
+    if (call_is_field_read(c, node)) return 1;
     const char *nm = nt_str(nt, node, "name");
     int ac; const int *av = nt_call_args(nt, node, &ac);
     if (!nm || !sp_streq(nm, "[]") || ac != 1 || nt_ref(nt, node, "block") >= 0 ||

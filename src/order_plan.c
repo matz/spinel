@@ -109,10 +109,9 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
       break;
     }
     case NK_CallNode: {
-      int alloc = 0;
       MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked under its parent's frame) */
       int pure = (!w->no_elems && order_typed_index(c, id)) || order_typed_len(c, id) || scalar_op_runs_no_code(c, id) ||
-                 (call_is_field_read(c, id, w->alloc ? &alloc : NULL) && !alloc);
+                 call_is_field_read(c, id);
       mtab_pop(c, mt_was);
       if (!pure) return 0;
       break;
@@ -276,9 +275,8 @@ int order_call_runs_no_code(Compiler *c, int id) {
       repr_of(c, recv).kind == RK_BOXED && ty_runs_no_code(repr_as_ty(c, av[0])) &&
       !any_class_defines(c, "[]") && !prog_has_hash_default_block(c))
     return 1;
-  int alloc = 0;
   MtabMark mt_was = mtab_push_in(c, id);   /* (the readers the call's name reads are the call's) */
-  int field = call_is_field_read(c, id, &alloc) || call_is_poly_field_read(c, id);
+  int field = call_is_field_read(c, id) || call_is_poly_field_read(c, id);
   mtab_pop(c, mt_was);
   return field;
 }
@@ -438,13 +436,13 @@ void order_facts_free(Compiler *c) {
 }
 
 static int facts_runs_code(Compiler *c, OrderFacts *f, int node) {
-  OrderWalk w = { NULL, 0, f->code, f->n, 1 };
+  OrderWalk w = { .memo = f->code, .memo_n = f->n, .code = 1 };
   return !order_pure_walk(c, node, &w);
 }
 /* See order_plan.h. */
 int order_runs_code(Compiler *c, int node) {
   if (c->order && node >= 0 && node < c->order->n) return facts_runs_code(c, c->order, node);
-  OrderWalk w = { NULL, 0, NULL, 0, 1 };
+  OrderWalk w = { .code = 1 };
   return !order_pure_walk(c, node, &w);
 }
 

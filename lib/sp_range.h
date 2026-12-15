@@ -47,11 +47,10 @@ static inline sp_Range sp_range_new_o(sp_oint f,sp_oint l,sp_int e){sp_Range r=s
 /* the bounds as nullable Integers (nil for an open side) */
 static inline sp_oint sp_range_begin_o(sp_Range r){return r.nobeg?sp_oint_nil():sp_oint_of(r.first);}
 static inline sp_oint sp_range_end_o(sp_Range r){return r.noend?sp_oint_nil():sp_oint_of(r.last);}
-/* (1..2.5) / (1...2.5): an Integer begin with a finite Float end. The walk
-   stops at the last Integer the end admits -- floor(end), or end - 1 for an
-   excluded integral end -- and the end itself is kept for the readers that
-   answer it (sp_types.h). An end past sp_int's reach walks without end, as
-   an endless range does. */
+/* An Integer begin with a Float end. A finite end bounds the walk at
+   floor(end), or end - 1 for an excluded integral end. Positive infinity
+   sets noend for the walk. In both cases fe and fend retain the original
+   endpoint for the readers (sp_types.h). */
 sp_Range sp_range_new_fend(sp_int f, sp_float e, sp_int x);
 static inline sp_Range sp_range_new_fend_o(sp_oint f, sp_float e, sp_int x) {
   if (f.nil && e != e) {

@@ -1,11 +1,12 @@
 # ---- Test ----
 
 TESTS := $(wildcard test/*.rb)
-# Build-incompatible: regexp_unicode_casefold and regexp_unicode_ctype pin
-# what the Unicode case and type tables answer, and either RE_NO_UNICODE_*
-# switch is the ASCII build that leaves both out.
+# Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and
+# string_succ_non_ascii_alnum pin what the Unicode case and type tables
+# answer, and either RE_NO_UNICODE_* switch is the ASCII build that leaves
+# both out.
 ifneq (,$(findstring RE_NO_UNICODE_,$(RE_CASE_FLAGS)))
-TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb,$(TESTS))
+TESTS := $(filter-out test/regexp_unicode_casefold.rb test/regexp_unicode_ctype.rb test/string_succ_non_ascii_alnum.rb,$(TESTS))
 endif
 # Parser-incompatible: a program whose inline RBS annotations decide what
 # it prints (`# spinel: needs-rbs-parser` in its header) runs only where
@@ -1193,6 +1194,13 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \
 	  { echo "cli-opts-test: FAIL (an -I root past the 64th was dropped)"; sed -n 1,3p "$$tmp/dr.out"; ok=0; }; \
+	for f in "" --emit-rbs --emit-types --emit-symbol-map; do \
+	  cp "$$tmp/p.rb" "$$tmp/src.rb"; \
+	  if $(SPINEL) "$$tmp/src.rb" $$f -o "$$tmp/src.rb" >"$$tmp/src.out" 2>&1; then \
+	    echo "cli-opts-test: FAIL (-o naming the source was taken$${f:+ with $$f})"; ok=0; fi; \
+	  cmp -s "$$tmp/p.rb" "$$tmp/src.rb" && grep -q "would overwrite source '$$tmp/src.rb'" "$$tmp/src.out" || \
+	    { echo "cli-opts-test: FAIL (-o naming the source wrote over it$${f:+ with $$f})"; ok=0; }; \
+	done; \
 	printf 'puts "hello"\n' > "$$tmp/hello.rb"; printf 'puts "ab".crypt("ab")\n' > "$$tmp/crypt.rb"; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \
@@ -2199,6 +2207,18 @@ backtrace-test: $(SPINEL) $(SP_RT_LIB)
 	  (cd "$$tmp" && PATH="$$tmp/one:$$tmp/two:$$PATH" cb) > "$$tmp/pd.out" 2>&1; \
 	  grep -q "chdir_before_raise.rb:15:in .<main>'" "$$tmp/pd.out" || \
 	    { echo "backtrace-test: FAIL (found by name past a directory of the same name: no line)"; cat "$$tmp/pd.out"; ok=0; };; \
+	esac; \
+	case "$$(uname -s)" in Linux|Darwin) \
+	  $(SPINEL) -g test/backtrace/unread_rescue.rb -o "$$tmp/ur" >/dev/null 2>&1 || \
+	    { echo "backtrace-test: FAIL (compile unread_rescue)"; ok=0; }; \
+	  mkdir -p "$$tmp/ask"; \
+	  for t in atos addr2line; do printf '#!/bin/sh\ntouch "%s/asked"\n' "$$tmp" > "$$tmp/ask/$$t"; chmod +x "$$tmp/ask/$$t"; done; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" > "$$tmp/ur.out" 2>&1; \
+	  [ "$$(cat "$$tmp/ur.out")" = "rescued" ] && [ ! -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a rescue that reads no backtrace named its frames)"; cat "$$tmp/ur.out"; ok=0; }; \
+	  PATH="$$tmp/ask:$$PATH" "$$tmp/ur" read > "$$tmp/ur.out" 2>&1; \
+	  [ -e "$$tmp/asked" ] || \
+	    { echo "backtrace-test: FAIL (a read backtrace named no frame)"; cat "$$tmp/ur.out"; ok=0; };; \
 	esac; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "backtrace-test: pass"; else exit 1; fi

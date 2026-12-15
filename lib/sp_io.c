@@ -2605,10 +2605,13 @@ SP_NORETURN static void sp_sock_raise_errno_path(const char *syscall, const char
   if (!path) sp_sock_raise_errno(syscall);
   sp_sock_raise_errno_for(syscall, path);
 }
-/* A path longer than a sockaddr_un takes, as CRuby's UNIXSocket refuses it */
+/* A path with a NUL byte in it, which the C path would end at (bound to
+   or connected to the part before it), or longer than a sockaddr_un takes,
+   as CRuby's UNIXSocket refuses them, the NUL first */
 static void sp_sock_unix_path_check(const char *path) {
   extern int sp_net_unix_path_max(void);
   size_t n = path ? strlen(path) : 0;
+  if (path && n < sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
   int max = sp_net_unix_path_max();
   if (n > (size_t)max)
     sp_raise_cls("ArgumentError", sp_sprintf("too long unix socket path (%zubytes given but %dbytes max)", n, max));

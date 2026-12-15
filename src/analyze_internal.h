@@ -170,6 +170,7 @@ int builtin_count_refused_boxed(Compiler *c, int id);
 int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
 int is_handler_proc_block(Compiler *c, int id);
 int builtin_class_id(const char *name);
+int md_interp_can_be(const NodeTable *nt, int node, const char *cand);   /* analyze_util.c: can an interpolated String or Symbol spell cand */
 int class_is_prim_reopen(Compiler *c, int k);
 int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
@@ -400,6 +401,7 @@ int yield_value_diverges(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
 int an_user_defines_method(Compiler *c, const char *name);
+int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
 /* Can the value of `node` be a Hash literal (a local's, a parameter's, a
@@ -984,6 +986,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
+int desugar_blockless_enum_chain(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */
@@ -1053,6 +1056,7 @@ int desugar_json_parse_core(Compiler *c);
 int desugar_bare_class_self_calls(Compiler *c);
 int desugar_ie_bare_object_calls(Compiler *c);
 int desugar_main_singleton_calls(Compiler *c);
+int desugar_bare_attr_method_obj(Compiler *c);
 int desugar_bare_object_reopen_calls(Compiler *c);
 int desugar_descendant_reader_calls(Compiler *c);
 int desugar_owned_require_loads(Compiler *c);
@@ -1227,6 +1231,7 @@ struct HostStep *elab_walk_host(Compiler *c);   /* analyze_elab.c: the host a wa
 int mf_arm_base_len(const char *nm);   /* analyze_scope.c: the length of the name a conditional def's arm (`m#__condN`) stands for, -1 when nm is no arm */
 int elab_fire_after(Compiler *c, int list, int j);   /* analyze_elab.c: the hook calls the versions statement j of `list` added, spliced after it (the number) */
 void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame);   /* analyze_elab.c: tag mixin, send and string-eval calls under id with their enclosing mixin hook frame */
+void elab_tag_feature_parent(NodeTable *nt, int id, int parent);   /* analyze_elab.c: tag mixin and string-eval calls under id with their enclosing feature hook */
 int elab_walk_replace(Compiler *c, int old, int with);   /* ...and node with, spliced in place of entered statement old, takes its point */
 int elab_class_opening_body(Compiler *c, int cls, int i, int *header);   /* the i-th opening's statements of class cls the record holds (-1: none), -2 past the last; *header its header */
 int elab_stmt_list(Compiler *c, int node, int *frame);   /* the statement list statement node is an element of, *frame the class or module header around it (-1: main's); -1 for no statement */

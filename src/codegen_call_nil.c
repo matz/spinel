@@ -661,9 +661,15 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
     int want_hstr = !ko && ty[i] == TY_STRING &&
                     (rest_runs || later_operand_runs(c, node, n, -1, i) ||
                      nt_kind(c->nt, node[i]) == NK_CallNode);
+    OperandResult result;
+    int capture = view_capture_result(&result, &op, &ob);
     render_operand(c, node[i], want_hstr, ko, &ob, &op);
+    int t = view_finish_result(c, capture);
     if (op.p) buf_puts(b, op.p);
     buf_puts(b, lead);
+    /* Reusing the prelude's slot keeps its root. A fresh declaration
+       below records whether it establishes a root of its own. */
+    int rooted = 1;
     if (ty[i] == TY_NIL) {
       /* nil has no C slot: the operand runs for its effect, and reads as
          nil's C value */
@@ -676,14 +682,8 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       if (node[i] == r) snprintf(rtext, sizeof rtext, "0");
       continue;
     }
-    /* an operand its own prelude ran into a rooted temp already (an
-       Array.new's fill) is that temp: no copy into a second rooted slot */
-    int t = -1, n2 = 0, hstr = want_hstr && ob.p;
-    char rk[48];
-    if (!ko && ob.p && sscanf(ob.p, "_t%d%n", &t, &n2) == 1 && !ob.p[n2] && op.p &&
-        snprintf(rk, sizeof rk, ty[i] == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d)" : "SP_GC_ROOT(_t%d)", t) > 0 &&
-        strstr(op.p, rk))
-      { buf_puts(b, *lead ? "" : " "); hstr = want_hstr; }
+    int hstr = want_hstr && ob.p;
+    if (t >= 0 && !ko) buf_puts(b, *lead ? "" : " ");
     else {
       t = ++g_tmp;
       /* (one representation: a String operand beside a later argument that
@@ -699,14 +699,16 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
       else
       buf_printf(b, " _t%d = %s;", t, ob.p ? ob.p : ko ? oint_nil(ty[i]) : default_value_from_compiler(c, ty[i]));
       int la = node[i] == r ? recv_alloc : later_alloc;
-      if (la && ty[i] == TY_POLY) buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", t);
-      else if (la && comp_ty_value_obj(c, ty[i])) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, ty[i], t, b); }
-      else if (la && needs_root(ty[i])) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
+      rooted = la && emit_operand_root(c, ty[i], hstr, t, b);
       buf_puts(b, *lead ? "\n" : " ");
     }
     free(ob.p); free(op.p);
     if (hstr) ran_first_bind_read(node[i], t);
-    else if (ko) view_bind_temp_o(node[i], t); else view_bind_temp(node[i], t);
+    else if (ko) view_bind_temp_o(node[i], t);
+    else {
+      int slot = view_bind_temp(node[i], t);
+      if (rooted) view_hold(slot);
+    }
     int tok = view_push_head_held(c, node[i]);
     if (*held < 0) *held = tok;
     if (node[i] == r) snprintf(rtext, sizeof rtext, "_t%d", t);
@@ -764,7 +766,10 @@ static void emit_nil_target_head_r(Compiler *c, int id, Buf *b, const char *lead
   /* an ivar tested in its slot raises through sp_nil_recv, which does not
      return: the C compiler drops the NULL test of the runtime call after it
      (an element read's), which reads the slot again */
-  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode)
+  /* (but a name Kernel defines private takes sp_nil_recv_raise, whose
+     message is "private method 'puts' called for nil") */
+  else if (!rtext[0] && nt_kind(nt, r) == NK_InstanceVariableReadNode &&
+           !kernel_private_method(enum_walk_name(c, id, r, cplan_call_name(nt, id))))
     buf_printf(b, "sp_nil_recv(\"%s\");%s", c_lit_text(enum_walk_name(c, id, r, cplan_call_name(nt, id))), rb.p ? " }" : "");
   else
     buf_printf(b, "sp_nil_recv_raise(\"%s\");%s",

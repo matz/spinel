@@ -579,6 +579,7 @@ void sp_exc_gc_scan(void *p) {
    * subclasses are typedef'd to sp_Exception). So `e->backtrace` is
    * valid for both shapes and the GC can mark it directly. */
   if (e->backtrace) sp_gc_mark(e->backtrace);
+  if (e->bt_frames) sp_gc_mark(e->bt_frames);
   /* cls_name/parent_cls_name point into rodata -- not GC-managed strings */
 }
 
@@ -602,6 +603,7 @@ sp_RbVal sp_Exception_set_backtrace(sp_Exception *e, sp_StrArray *bt) {
   SP_GC_ROOT(bt);
   sp_gc_wb((void *)e);   /* the receiver may be old; bt is not */
   e->backtrace = bt;
+  e->bt_frames = NULL;
   /* (a nil one is nil, not the raise point's; Locations are answered again) */
   e->raise_site = bt && sp_exc_bt_arg_locations ? &sp_raise_site_none : NULL;
   sp_exc_bt_arg_locations = 0;
@@ -691,6 +693,12 @@ sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const
   if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
   sp_Exception *e = sp_exc_new_impl(cls_name, msg, _one_h, 1);   /* empty msg already fell back to cls_name */
   e->parent_cls_name = parent_cls;
+  /* an instance of the SystemExit family that `new` builds has no status
+     until SystemExit#initialize stores one: a program's own initialize may
+     never reach it. false in the status slot marks that (sp_exc_status_acc);
+     an exception the runtime builds for `raise K` leaves the slot nil, and
+     its status is 0 */
+  if (parent_cls && !strcmp(parent_cls, "SystemExit")) e->result = sp_box_bool(0);
   sp_exc_syserr_init(e);
   /* `.new` records no key or receiver (KeyError#key raises for it) */
   e->has_key = 0; e->has_recv = 0;
@@ -1194,9 +1202,12 @@ sp_RbVal sp_exc_throw_value_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_UNCAUGHTTHROWERROR, "UncaughtThrowError", "value");
   return e->result;
 }
-sp_int sp_exc_status_acc(sp_Exception *e) {SP_GC_ROOT(e);
+/* nil for an instance whose initialize never reached SystemExit's (see
+   sp_exc_new_sub), as CRuby answers */
+sp_RbVal sp_exc_status_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_SYSTEMEXIT, "SystemExit", "status");
-  return (sp_int)sp_exc_exit_status(e);
+  if (e->result.tag == SP_TAG_BOOL) return sp_box_nil();
+  return sp_box_int((sp_int)sp_exc_exit_status(e));
 }
 sp_bool sp_exc_success_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_SYSTEMEXIT, "SystemExit", "success?");
@@ -1385,8 +1396,10 @@ static sp_StrArray *sp_raise_site_format(const sp_raise_site_t *s) {
 }
 /* A release build's backtrace of the last raise */
 sp_StrArray *sp_raise_site_trace(void) { return sp_raise_site_format(sp_raise_last_site); }
+static void sp_exc_bt_from_frames(sp_Exception *e);
 sp_StrArray *sp_exc_backtrace(sp_Exception *e) {
   if (!e) return NULL;
+  if (!e->backtrace && e->bt_frames) sp_exc_bt_from_frames(e);
   if (!e->backtrace && e->raise_site) {
     SP_GC_ROOT(e);
     sp_StrArray *bt = sp_raise_site_format(e->raise_site);
@@ -1757,6 +1770,23 @@ void sp_exc_ctx_load(void *p) {            /* ctx -> current globals */
 #include <string.h>
 #include "sp_bt.h"      /* the --debug backtrace a raise snapshots */
 #include "sp_array.h"
+/* A debug build's rescued exception: its backtrace, named from the frames
+   its raise kept (sp_exc_take_backtrace), on its first read */
+static void sp_exc_bt_from_frames(sp_Exception *e) {
+  SP_GC_ROOT(e);
+  sp_IntArray *f = (sp_IntArray *)e->bt_frames;
+  void *buf[256];
+  int n = f->len < 256 ? (int)f->len : 256;
+  for (int i = 0; i < n; i++) buf[i] = (void *)(uintptr_t)f->data[f->start + i];
+#if SP_BT_AVAILABLE
+  sp_StrArray *bt = sp_bt_format(buf, n);
+#else
+  sp_StrArray *bt = sp_StrArray_new();
+#endif
+  sp_gc_wb((void *)e);
+  e->backtrace = bt;
+  e->bt_frames = NULL;
+}
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 int (*sp_at_exit_run_fn)(int) = NULL;

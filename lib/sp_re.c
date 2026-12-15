@@ -2159,16 +2159,13 @@ mrb_regexp_pattern *sp_re_lit_compile(mrb_regexp_pattern **slot,
    before it for a header and writes the hash into one when it finds a tag
    there -- the allocator's bytes, before the block. sp_str_hash_bytes reads
    that byte too, for the length of a String that goes on past a NUL: the
-   pattern holds its own length, and the walk goes on to it. */
+   pattern holds its own length, and the hash goes on to it. */
 sp_int sp_re_source_hash(void *pat) {
   const char *src = pat ? sp_re_source(pat) : NULL;
   if (!src) return (sp_int)sp_str_hash(NULL);
-  uint64_t h;
   int hi;
-  const char *q = sp_str_hash_walk(src, &h, &hi);
-  size_t n = sp_re_source_len(pat);
-  if (n > (size_t)(q - src)) h = sp_str_hash_walk_on(src, q, n, h, &hi);
-  return (sp_int)h;
+  size_t n = sp_re_source_len(pat), l = strlen(src);
+  return (sp_int)sp_str_hash_n(src, n > l ? n : l, &hi);
 }
 /* Regexp#hash: the source AND the effective flags (/ab/ and /ab/i differ,
    /a/ and /a/n are eql? and hash alike). */

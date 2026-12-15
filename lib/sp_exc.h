@@ -75,6 +75,10 @@ typedef struct sp_Exception_s {
                                  keeps it (packages/backtrace_locations);
                                  valid when has_bt_locs */
   sp_bool has_bt_locs;
+  void *bt_frames;            /* a debug build's rescued exception: the return
+                                 addresses of its raise (an sp_IntArray), which
+                                 its backtrace is made of when it is first
+                                 read (sp_exc_backtrace); NULL otherwise */
 } sp_Exception;
 /* The message of a class method's super that finds no method
    (sp_raise_super_nomethod): CRuby builds its text from the receiving class
@@ -307,7 +311,7 @@ sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);
 sp_RbVal sp_exc_exit_value_acc(sp_Exception *e);
 sp_RbVal sp_exc_throw_value_acc(sp_Exception *e);
-sp_int sp_exc_status_acc(sp_Exception *e);
+sp_RbVal sp_exc_status_acc(sp_Exception *e);
 sp_bool sp_exc_success_acc(sp_Exception *e);
 sp_int sp_exc_signo_acc(sp_Exception *e);
 const char *sp_exc_signm_acc(sp_Exception *e);

@@ -154,8 +154,8 @@ typedef struct { int sv, from; RenCopy k; int arm; } RenPark;
 RenPark ren_park(int from);
 void ren_unpark(RenPark *p);
 const char *strbuf_local_name(Compiler *c, int recv);
-int attr_assign_slot(Compiler *c, int id, int *cid, int *iv);
-int attr_orw_slot(Compiler *c, int id, int *cid, int *iv);
+int attr_assign_slot(Compiler *c, int id, HolderRef *out);
+int attr_orw_slot(Compiler *c, int id, HolderRef *out);
 const int *codegen_node_parents(Compiler *c, int node);
 int user_assign_handle(Compiler *c, int id);
 const NativeMethod *native_assign_keeps(Compiler *c, int id);
@@ -480,6 +480,7 @@ typedef struct {
   const char   *proc_brk_home;
   const char   *proc_return_home;
   int           proc_toplevel_return;
+  int           proc_as_lambda;   /* the body declares _sp_as_lambda: a define_method may run it as a lambda */
   int           proc_lost_yield_scope;
   int           current_scope_is_lowered;
   const char   *lowered_blk_name;
@@ -671,6 +672,7 @@ static inline void cg_ie_leave(CgIeGuard s) {
 #define g_proc_brk_home                    (g_cg.fn.proc_brk_home)
 #define g_proc_return_home                 (g_cg.fn.proc_return_home)
 #define g_proc_toplevel_return             (g_cg.fn.proc_toplevel_return)
+#define g_proc_as_lambda                   (g_cg.fn.proc_as_lambda)
 #define g_proc_lost_yield_scope            (g_cg.fn.proc_lost_yield_scope)
 #define g_current_scope_is_lowered         (g_cg.fn.current_scope_is_lowered)
 #define g_lowered_blk_name                 (g_cg.fn.lowered_blk_name)
@@ -1460,11 +1462,11 @@ void store_check(Compiler *c, int node, TyKind slot, const char *what, Buf *b);
 /* How emit_coerce may convert (CO_HOLD, CO_CONVERT in repr.h): see codegen_util.c. */
 void emit_coerce(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b);
 void emit_coerce_h(Compiler *c, int node, TyKind slot, int slot_h, int how, const char *what, Buf *b);
-static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, lv ? lv->type : TY_UNKNOWN, repr_slot_is_handle(c, lv), how, what, b);
-}
 static inline void emit_coerce_storage(Compiler *c, int node, TyKind slot, int how, const char *what, Buf *b) {
-  emit_coerce_h(c, node, slot, slot == TY_STRING, how, what, b);
+  emit_coerce_h(c, node, slot, repr_storage_is_handle(slot), how, what, b);
+}
+static inline void emit_coerce_slot(Compiler *c, int node, const LocalVar *lv, int how, const char *what, Buf *b) {
+  emit_coerce_storage(c, node, lv ? lv->type : TY_UNKNOWN, how, what, b);
 }
 void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
 void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
@@ -1701,7 +1703,8 @@ void ran_first_unbind(int n);
 /* Bind node v to its value temp _t<t>, with th its handle's temp or -1
    (codegen_fold.c) */
 void ran_first_bind(int v, int t, int th);
-void ran_first_bind_o(int v, int t, int th, int to);
+/* Return the binding slot so the binder can record its root. */
+int ran_first_bind_o(int v, int t, int th, int to);
 void ran_first_bind_read(int v, int th);
 int ran_first_read_handle(int node);
 /* The temp the nil arm's head (emit_nil_target_head) ran operand `node`
@@ -1712,10 +1715,6 @@ int head_held_temp(Compiler *c, int node);
    itself, unconverted: the arm reads it in place of a hold of its own. -1
    otherwise. */
 int head_held_read(Compiler *c, int node, const char *text);
-/* The temp the operand-order rewrite ran argument `node` into and rooted
-   (arg_ran_first), when `text` (the argument as an arm rendered it) is that
-   temp; -1 otherwise. */
-int ran_first_read(Compiler *c, int node, const char *text);
 /* Is operand `node` one the head ran, boxed by a wrap of the head's temp
    (an immediate, or a pointer that temp roots, repr_box_form)? A hold of
    that box needs no root of its own. */
@@ -2194,6 +2193,8 @@ void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+int scope_dmp_gread(Compiler *c, int mi);
+void emit_dmp_proc(Compiler *c, int g, Buf *b);
 /* A call of a method whose frames a warn(uplevel:) counts (upl_site,
    mark_warn_uplevel): 1 when it records its site, written by emit_upl_call
    as a declaration whose scope's end drops it, around the call; a call it refuses
@@ -2432,7 +2433,7 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
 void emit_ctype_h(Compiler *c, TyKind t, int handle, Buf *b);
 static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_ctype_h(c, t, t == TY_STRING, b);
+  emit_ctype_h(c, t, repr_storage_is_handle(t), b);
 }
 static inline void emit_repr_ctype(Compiler *c, Repr r, Buf *b) {
   emit_ctype_h(c, r.as_ty, r.handle, b);
@@ -2492,6 +2493,7 @@ int emit_empty_container_for_slot(Compiler *c, int v, TyKind slot, Buf *b);
 /* A frozen literal from its C-escaped bytes: a reference to the one file-scope
    object for that content, whose definition fzl_emit_defs writes. */
 void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7);
+uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7);
 int fzl_text_id(const char *t);
 void emit_str_append_text(Buf *b, const char *sref, const char *t);
 const char *fzl_id_name(int id);
@@ -3413,6 +3415,17 @@ int view_str_shadow(const Compiler *c, int id);
 /* An operand the nil arm's head already evaluated into a temp ahead of the call. */
 int view_push_head_held(Compiler *c, int id);
 int view_head_held(const Compiler *c, int id);
+/* A rooted slot offered by a producer for one operand. Nested emissions
+   can only offer a result to their own prelude and value buffers. */
+typedef struct {
+  Buf *pre, *value;
+  size_t pre_end, value_end;
+  int tmp;
+} OperandResult;
+int view_capture_result(OperandResult *result, Buf *pre, Buf *value);
+int view_finish_result(Compiler *c, int tok);
+OperandResult *view_operand_result(const Buf *value);
+void emit_rooted_pre_result(Buf *b, int tmp);
 /* A call receiver whose nil its nil arm has already tested (1: tested,
    2: cold out-of-range test, 3: own-guard pending, 4: own-guard written). */
 int view_push_nil_tested(Compiler *c, int id, int mode);
@@ -3442,8 +3455,30 @@ int emit_op_queue_pop(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_resume(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_transfer(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_fiber_raise(Compiler *c, const BopCtx *x, Buf *b);
-/* Complex and Rational row emitters (codegen_call_numeric.c) */
+/* Numeric row emitters (codegen_call_numeric.c) */
+int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b);
 int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_round(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_chr(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_divmod(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_div(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_gcdlcm(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_coerce(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_int_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_to_i(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_fdiv(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eql(Compiler *c, const BopCtx *x, Buf *b);
+int emit_op_float_eqq(Compiler *c, const BopCtx *x, Buf *b);
 /* Method and Proc row emitters (codegen_call_method.c) */
 /* The test of the cells an arm of a version entry runs under (the two tests
    cplan_method_arms gives it, `&&`-joined), a C truth value */
@@ -3864,6 +3899,7 @@ void emit_gc_root_tmp_h(Compiler *c, TyKind t, int handle, int tmp, Buf *b);
    longer number? (codegen_call.c) */
 int text_uses_tmp(const char *txt, int n);
 int ty_gc_holds_refs(Compiler *c, TyKind t);
+int emit_operand_root(Compiler *c, TyKind type, int handle, int tmp, Buf *b);
 void emit_gc_root_var_refs_h(Compiler *c, TyKind t, int handle, const char *name, Buf *b);
 void emit_gc_root_tmp_refs(Compiler *c, TyKind t, int tmp, Buf *b);
 /* root a block-value temp where its block body has an `ensure` (codegen_fold.c) */
@@ -3966,17 +4002,18 @@ void emit_float_coerce_expr(Compiler *c, int node, Buf *b);
    sp_Class struct) is voided and replaced by `zero` ("0" / "0.0"), so the
    raise survives but the struct never reaches an int/float slot. */
 void emit_scalar_operand(Compiler *c, int node, const char *zero, Buf *b);
+void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
+                          const int *argv, int argc, Buf *b);
+/* Each argument form selects its conversion, storage and root together. */
+typedef enum { ROOT_ARG_BOXED, ROOT_ARG_PATH, ROOT_ARG_STRING } RootArgForm;
+int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
+                         RootArgForm form, int *tmps, Buf *b);
 /* Emit `node` with `emit` into `val`, and the setup statements the emission
    spills into g_pre into `pre` instead. A statement expression that binds a
    receiver to a temp and only then evaluates an argument places `pre` right
    before the argument's value: left in g_pre, the setup (an array literal's
    pushes) runs ahead of the whole expression, and so ahead of the receiver
    Ruby evaluates first. */
-void emit_rooted_key_call(Compiler *c, const char *fn, const char *recv,
-                          const int *argv, int argc, Buf *b);
-int emit_rooted_arg_list(Compiler *c, const int *argv, int argc,
-                         const char *ctype, const char *root,
-                         void (*emit)(Compiler *, int, Buf *), int *tmps, Buf *b);
 void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *), Buf *pre, Buf *val);
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the

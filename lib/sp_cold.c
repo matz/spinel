@@ -5726,7 +5726,7 @@ static sp_EnumRunStep sp_enum_regroup_pull(sp_EnumDirect *direct, sp_RbVal feed,
     run->exhausted = items->len < run->arg;
   }
   if (!items || !items->len || (run->cons && run->exhausted)) {
-    *out = sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
+    *out = run->memo.tag != SP_TAG_NIL ? run->memo : sp_box_obj(run->source, SP_BUILTIN_ENUMERATOR);
     return SP_ENUM_RUN_RETURN;
   }
   if (run->cons) {
@@ -5844,6 +5844,17 @@ sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool con
   sp_gc_wb(r);
   if (e) r->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   r->meth = m;
+  return r;
+}
+
+/* regroup_gen over the items of a receiver that is no Enumerator: a walk answers the receiver */
+sp_Enumerator *sp_Enumerator_regroup_over(sp_Enumerator *src, sp_int n, sp_bool cons, sp_RbVal recv) {
+  SP_GC_ROOT(src); SP_GC_ROOT_RBVAL(recv);
+  sp_Enumerator *r = sp_Enumerator_regroup_gen(src, n, cons);
+  SP_GC_ROOT(r);
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)r->gen_cap;
+  sp_gc_wb(capture);
+  capture->memo = recv;
   return r;
 }
 

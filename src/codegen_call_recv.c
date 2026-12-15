@@ -8215,6 +8215,25 @@ else {
           return 1;
         }
         int mdef = -1;
+        /* A Hash of another variant, or a box that holds one, into a
+           receiver that keeps its own (a signature pins it, so no merge
+           widens it): each pair is stored as `recv[k] = v` stores a boxed
+           one, a key or a value the variant cannot hold raising that
+           store's TypeError (sp_poly_hash_merge_into). */
+        if (at != rt && blk < 0 && blk0 < 0 && (ty_is_hash(at) || at == TY_POLY)) {
+          int tr = ++g_tmp, to = ++g_tmp;
+          char rtxt[32]; snprintf(rtxt, sizeof rtxt, "_t%d", tr);
+          buf_printf(b, "({ %s _t%d = ", c_type_name(rt), tr); emit_expr(c, recv, b); buf_printf(b, "; SP_GC_ROOT(_t%d);", tr);
+          if (!recv_never_nil(c, recv)) buf_printf(b, " if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\");", tr, name);
+          buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));
+          buf_printf(b, " sp_RbVal _t%d = ", to); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", to);
+          if (ar.kind == RK_BOXED) buf_printf(b, " _t%d = sp_poly_hash_merge_arg(_t%d);", to, to);
+          buf_puts(b, " sp_poly_hash_merge_into(");
+          emit_boxed_text(c, rt, rtxt, b);
+          buf_printf(b, ", _t%d); _t%d; })", to, tr);
+          return 1;
+        }
         if (at != rt && (!ty_is_object(at) || obj_container_conv(c, argv[0], at, "to_hash", &mdef) != rt)) return 0;
         /* values that may be nil are read and stored with their nil (D3b-ii) */
         int mvn = oint_kind(vt) && hash_vals_nullable(c, recv);

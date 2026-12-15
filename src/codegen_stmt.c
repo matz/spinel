@@ -13722,6 +13722,26 @@ static void emit_return_1(Compiler *c, int id, Buf *b, int indent) {
      call sits in. */
   int in_inline = g_method_pr_label != NULL;
 
+  /* A body a define_method may run as a lambda: there `return` leaves the
+     body alone, as a lambda's does */
+  if (g_proc_as_lambda && !in_inline && (g_proc_toplevel_return || g_proc_return_home)) {
+    int sv_top = g_proc_toplevel_return;
+    const char *sv_home = g_proc_return_home;
+    emit_indent(b, indent);
+    buf_puts(b, "if (_sp_as_lambda) {\n");
+    g_proc_toplevel_return = 0; g_proc_return_home = NULL;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_toplevel_return = sv_top; g_proc_return_home = sv_home;
+    emit_indent(b, indent);
+    buf_puts(b, "}\n");
+    emit_indent(b, indent);
+    buf_puts(b, "else\n");
+    int sv_lam = g_proc_as_lambda; g_proc_as_lambda = 0;
+    emit_return_1(c, id, b, indent + 1);
+    g_proc_as_lambda = sv_lam;
+    return;
+  }
+
   /* A non-lambda proc written at top level: `return` is a TOP-LEVEL return,
      which ends the script (#3663). */
   if (g_proc_toplevel_return && !in_inline) {
@@ -17169,13 +17189,19 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     }
     else if (rr.kind == RK_BOXED || rt == TY_UNKNOWN) {
       emit_indent(b, indent);
-      if (recv_tmp >= 0) buf_printf(b, "sp_poly_arr_set(_t%d, _t%d, ", recv_tmp, key_tmp);
+      /* the receiver may be a Hash, keyed by any value (`h[[1]], x = ...`):
+         a key that is no Integer goes in boxed, where read as an index it
+         raised TypeError */
+      int pk = repr_as_ty(c, argv[0]) != TY_INT;
+      const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
+      if (recv_tmp >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, recv_tmp, key_tmp);
       else {
         int tm = ++g_tmp;
         buf_printf(b, "{ sp_RbVal _t%d = ", tm);
         emit_boxed(c, recv, b);
-        buf_printf(b, "; sp_poly_arr_set(_t%d, ", tm);
-        emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
+        buf_printf(b, "; %s(_t%d, ", set, tm);
+        if (pk) emit_boxed(c, argv[0], b); else emit_int_expr(c, argv[0], b);
+        buf_puts(b, ", ");
       }
       masgn_conv_h(c, id, TY_POLY, 0, vt, vt_h, val, b);
       buf_puts(b, recv_tmp >= 0 ? ");\n" : "); }\n");
@@ -18573,7 +18599,10 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     if (!index && !ty_is_object(rt) && rt != TY_POLY) continue;
     mt->recv[i] = masgn_hoist_part(c, r, poly_r || rr.kind == RK_BOXED ? TY_POLY : rt, hb);
     if (obj_ix) mt->key[i] = masgn_hoist_part_h(c, k, okt == TY_UNKNOWN ? repr_as_ty(c, k) : okt, okt == TY_UNKNOWN ? 0 : okt_h, hb);
-    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r || arr_ix ? TY_INT : ty_hash_key(rt), hb);
+    /* (a boxed receiver may be a Hash: a key that is no Integer is held boxed, for sp_poly_set_poly;
+       a two-key target's start stays an Integer, for the splice) */
+    else if (index) mt->key[i] = masgn_hoist_part(c, k, poly_r ? (k2 >= 0 || repr_as_ty(c, k) == TY_INT ? TY_INT : TY_POLY)
+                                                      : arr_ix ? TY_INT : ty_hash_key(rt), hb);
     /* a Hash raises for two keys, so its second key is only evaluated */
     if (k2 >= 0 && !obj_ix) {
       TyKind k2t = repr_as_ty(c, k2);
@@ -19144,14 +19173,17 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
         /* A container the fixpoint could not type -- an attr read whose name
            several classes own, so the receiver's class is only known at run
            time -- sets through the boxed index path (#3781). */
-        if (ttr[i] >= 0) buf_printf(b, "sp_poly_arr_set(_t%d, _t%d, ", ttr[i], ttk[i]);
+        /* (a key that is no Integer goes in boxed, as masgn_store's does) */
+        int pk = repr_as_ty(c, idx_argv[0]) != TY_INT;
+        const char *set = pk ? "sp_poly_set_poly" : "sp_poly_arr_set";
+        if (ttr[i] >= 0) buf_printf(b, "%s(_t%d, _t%d, ", set, ttr[i], ttk[i]);
         else {
           int tmw = ++g_tmp;
           buf_printf(b, "{ sp_RbVal _t%d = ", tmw);
           emit_boxed(c, recv_id, b);
-          buf_puts(b, "; sp_poly_arr_set(_t");
-          buf_printf(b, "%d, ", tmw);
-          emit_int_expr(c, idx_argv[0], b); buf_puts(b, ", ");
+          buf_printf(b, "; %s(_t%d, ", set, tmw);
+          if (pk) emit_boxed(c, idx_argv[0], b); else emit_int_expr(c, idx_argv[0], b);
+          buf_puts(b, ", ");
         }
         emit_boxed_tmp_h(c, tmpts ? tmpts[i] : repr_as_ty(c, els[i]), tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
         buf_puts(b, ttr[i] >= 0 ? ");\n" : "); }\n");

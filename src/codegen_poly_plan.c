@@ -547,6 +547,41 @@ static void emit_poly_reader_arm(Compiler *c, const char *name, TyKind ret, int 
   if (g_plan_check) pa_observe(PA_READER, k, -1, ivt, pconv);
 }
 
+/* Store the selected method's result in the poly dispatch temp. A proc
+   form has its own return representation (#3399). Fixed numeric slots
+   (e.g. a length dispatch) convert a boxed or Bignum answer. */
+static PolyConv plan_put_method_value(Compiler *c, const Scope *callee, const char *call,
+                                      TyKind ret, int so, int how, Buf *b) {
+  Repr from = repr_of_ret(c, callee);
+  TyKind slot = is_scalar_ret(ret) ? ret : TY_INT;
+  if (ret == TY_POLY && from.as_ty != TY_POLY) {
+    emit_boxed_ret_call(c, callee, call, b);
+    return PC_BOX;
+  }
+  if (ret != TY_POLY && from.as_ty == TY_POLY) {
+    if (how == CO_CONVERT && !so) emit_unbox_poly_ret(c, slot, call, b);
+    else plan_put_boxed(c, so, slot, call, b);
+    return PC_UNBOX;
+  }
+  if (ret == TY_STRING && from.handle) {
+    str_read_handle(b, call);
+    return PC_COPY;
+  }
+  if (how == CO_CONVERT && from.as_ty == TY_BIGINT && ty_is_int_or_float(slot)) {
+    if (so) buf_printf(b, "%s(", oint_of(slot));
+    buf_printf(b, "%s(%s)", slot == TY_INT ? "sp_bigint_to_int" : "sp_bigint_to_double", call);
+    if (so) buf_puts(b, ")");
+    return PC_NUM;
+  }
+  if (from.kind == RK_OPT) {
+    if (so) buf_puts(b, call);
+    else buf_printf(b, "%s(%s)", oint_arg(from.as_ty), call);
+  }
+  else if (!plan_put_strsub(c, ret, from.as_ty, call, b))
+    plan_put_value(c, so, ret, from.as_ty, call, b);
+  return PC_SAME;
+}
+
 static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind ret, int tv, int tr,
                                 int blk_tmp0, int so, const PolyArm *a, Buf *b) {
   int k = a->key, mi = a->mi;
@@ -672,53 +707,15 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
     const char *call = cb.p ? cb.p : "";
     buf_printf(b, " case %d: ", k);
     if (pdpre.p) buf_printf(b, "{ %s", pdpre.p);
-    /* A proc form is a separately inferred clone, so its own return type
-       is the one to read -- not the original's, which an inlined-only
-       method never needed (#3399). */
-    int pf9 = pfi9 >= 0;
-    TyKind cret9 = repr_method_ret_ty(&c->scopes[pf9 ? pfi9 : mi]);
-    int pconv = PC_SAME;
-    if ((pf9 ? method_is_void(&c->scopes[pfi9]) : method_is_void(&c->scopes[mi]))) {
-      buf_puts(b, call);  /* void: no usable value */
-      pconv = PC_VOID;
-    }
+    PolyConv pconv = PC_VOID;
+    if (method_is_void(cs9)) buf_puts(b, call);
     else {
-      TyKind slotty = is_scalar_ret(ret) ? ret : TY_INT;
       buf_printf(b, "_t%d = ", tr);
-      if (ret == TY_POLY && cret9 != TY_POLY) {
-        emit_boxed_ret_call(c, &c->scopes[pf9 ? pfi9 : mi], call, b); pconv = PC_BOX;
-      }
-      /* a method answering a String's handle (`h["k"] = "v"`'s value)
-         into a plain String slot: read through the handle, as a reader's
-         handle field is below; assigned bare, the C did not build */
-      else if (cret9 == TY_STRING && ret == TY_STRING) {
-        str_read_handle(b, call);
-        pconv = PC_COPY;
-      }
-      /* The slot is scalar (e.g. a length dispatch fixed to sp_int) but
-         this class's method widened its return to poly: coerce down. */
-      else if (ret != TY_POLY && cret9 == TY_POLY) {
-        if (so) buf_printf(b, "%s(%s)", oint_unbox(slotty), call);
-        else emit_unbox_poly_ret(c, slotty, call, b);
-        pconv = PC_UNBOX;
-      }
-      /* Two classes own the name and answer different types (one an
-         Integer, another a Bignum): the slot took one of them, so the
-         odd arm converts into it rather than emitting a type error. */
-      else if (slotty == TY_INT && cret9 == TY_BIGINT) { if (so) buf_puts(b, "sp_oint_of("); buf_printf(b, "sp_bigint_to_int(%s)", call); if (so) buf_puts(b, ")"); pconv = PC_NUM; }
-      else if (slotty == TY_FLOAT && cret9 == TY_BIGINT) { if (so) buf_puts(b, "sp_ofloat_of("); buf_printf(b, "sp_bigint_to_double(%s)", call); if (so) buf_puts(b, ")"); pconv = PC_NUM; }
-      /* a callee that answers its nil beside the value hands the slot its own form */
-      else if (so && method_ret_is_oint(&c->scopes[pf9 ? pfi9 : mi])) buf_puts(b, call);
-      /* an oint answer into a plain slot: unwrapped */
-      else if (method_ret_is_oint(&c->scopes[pf9 ? pfi9 : mi])) buf_printf(b, "%s(%s)", oint_arg(cret9), call);
-      /* a String subclass instance into the String slot: its bytes (the
-         plan records this pair as the plain store it was) */
-      else if (plan_put_strsub(c, ret, cret9, call, b)) {}
-      else plan_put_value(c, so, ret, cret9, call, b);
+      pconv = plan_put_method_value(c, cs9, call, ret, so, CO_CONVERT, b);
     }
     buf_puts(b, pdpre.p ? "; } break;" : "; break;");
     free(cb.p); free(pdpre.p);
-    if (g_plan_check) pa_observe(pf9 ? PA_PROC_FORM : PA_USER, k, mi, cret9, pconv);
+    if (g_plan_check) pa_observe(pfi9 >= 0 ? PA_PROC_FORM : PA_USER, k, mi, repr_method_ret_ty(cs9), pconv);
     return;
   }
   emit_poly_reader_arm(c, name, ret, tv, tr, so, a, NULL, b);
@@ -894,7 +891,6 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
   int tv = U->tv, blk_tmp2 = U->blk_tmp2;
   Scope *method = &c->scopes[mi];
   int target = proc >= 0 ? proc : mi;
-  TyKind ret = repr_method_ret_ty(method);
   Buf cb = {0};
   /* Sized for the longest class name a bundle produces: at 64 the cast
      was silently truncated to `..._t2.v` and the build stopped. */
@@ -921,13 +917,21 @@ static void emit_poly_user_arm_call(Compiler *c, int id, const PolyUserArgs *U, 
     free(cb.p); cb = wb;
   }
   free(pdpre.p);
-  /* a proc form carries its own inferred return type (#3399) */
   Scope *callee = &c->scopes[target];
-  if (proc >= 0) ret = repr_method_ret_ty(callee);
-  int convert = emit_poly_user_arm_n(c, id, k, cb.p, ret, callee, U->ret, U->tr,
-                                     plan_slot_oint(c, id, U->ret), U->is_setter_val, b);
+  PolyConv convert = PC_VOID;
+  buf_printf(b, " case %d: ", k);
+  if (U->is_setter_val || method_is_void(callee)) {
+    buf_puts(b, cb.p);
+    /* A nil result replaces a builtin default (#8200). A setter keeps its argument. */
+    if (!U->is_setter_val && U->ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", U->tr);
+  }
+  else {
+    buf_printf(b, "_t%d = ", U->tr);
+    convert = plan_put_method_value(c, callee, cb.p, U->ret, plan_slot_oint(c, id, U->ret), CO_HOLD, b);
+  }
+  buf_puts(b, "; break;");
   free(cb.p);
-  if (g_plan_check) pa_observe(proc >= 0 ? PA_PROC_FORM : PA_USER, k, mi, ret, convert);
+  if (g_plan_check) pa_observe(proc >= 0 ? PA_PROC_FORM : PA_USER, k, mi, repr_method_ret_ty(callee), convert);
 }
 
 /* Native (C-backed) class arm in a poly dispatch with arguments: a declared
@@ -1077,47 +1081,6 @@ void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUser
   free(arms);
 }
 
-
-/* One user-class arm of a poly dispatch with arguments: `case k:` calling
-   `call`, its value (mret, from the method or its proc form ms) into the
-   result temp _t<tr> as the call's type ret takes it. The conversion
-   applied (PolyConv). */
-int emit_poly_user_arm_n(Compiler *c, int id, int k, const char *call, TyKind mret, Scope *ms, TyKind ret,
-                         int tr, int so, int is_setter_val, Buf *b) {
-  int conv = PC_SAME;
-  buf_printf(b, " case %d: ", k);
-  if (is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ms)) {
-    buf_puts(b, call);  /* no usable value */
-    /* ...but nil is its value: the result temp may start as a builtin
-       arm's answer (Hash#fetch's default), which a user `fetch` returning
-       nil left in place (#8200). A setter's value is its argument. */
-    if (!is_setter_val && ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", tr);
-    conv = PC_VOID;
-  }
-  else {
-    buf_printf(b, "_t%d = ", tr);
-    if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_ret_call(c, ms, call, b); conv = PC_BOX; }
-    else if (ret != TY_POLY && mret == TY_POLY) {
-      plan_put_boxed(c, so, is_scalar_ret(ret) ? ret : TY_INT, call, b);
-      conv = PC_UNBOX;
-    }
-    /* a String's handle into a plain String slot (as the zero-argument arm) */
-    else if (mret == TY_STRING && ret == TY_STRING) {
-      str_read_handle(b, call);
-      conv = PC_COPY;
-    }
-    /* so: the result slot is an sp_oint / sp_ofloat (plan_slot_oint) */
-    else if (ms && ms->ret == mret && method_ret_is_oint(ms)) {
-      if (so) buf_puts(b, call); else buf_printf(b, "%s(%s)", oint_arg(mret), call);
-    }
-    /* a String subclass instance into the String slot: its bytes (as the
-       zero-argument arm) */
-    else if (plan_put_strsub(c, ret, mret, call, b)) {}
-    else plan_put_value(c, so, ret, mret, call, b);
-  }
-  buf_puts(b, "; break;");
-  return conv;
-}
 
 /* The builtin array arms of a poly `x[i]`: the element at index expression
    idxref, into the result temp. */
@@ -5271,7 +5234,9 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     pa_observe(PA_TRIAL, PA_KEY_TRIAL + (done < 0 ? PT_DEFAULT_N : PT_DEFAULT0), -1, TY_UNKNOWN, kept);
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
      the default may run with: CRuby's NameError, naming self as it runs) */
-  if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && cplan_bare_default_nameerror(c, id))
+  /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
+  int rself_vcall = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && nt_int(c->nt, id, "rself_vcall", 0);
+  if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
   else if (!kept && done == 0)

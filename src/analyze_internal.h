@@ -985,6 +985,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
+int desugar_blockless_enum_chain(Compiler *c);
 int desugar_root_scoped_constants(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */

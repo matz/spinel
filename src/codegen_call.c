@@ -7403,6 +7403,15 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     else { buf_puts(b, "sp_exc_class(sp_unbox_class("); emit_boxed(c, argv[0], b); buf_puts(b, "))"); }
     return 1;
   }
+  /* a Proc with the self its body reads at run time bound to argv[1]
+     (dmp_runtime_proc): the binding is taken by the call that follows */
+  if (recv < 0 && sp_streq(name, "__ie_bind") && argc == 2) {
+    buf_puts(b, "sp_ie_bind_lambda(");
+    if (repr_as_ty(c, argv[0]) == TY_PROC && repr_of(c, argv[0]).kind != RK_BOXED) emit_expr(c, argv[0], b);
+    else { buf_puts(b, "sp_dmp_proc("); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
+    buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
+    return 1;
+  }
   /* whether an instance_eval bound the runtime self of the proc around it
      (ie_rself_give_self): its prologue's _sp_rself_bound, false elsewhere */
   if (recv < 0 && sp_streq(name, "__rself_bound") && argc == 0) {
@@ -16509,8 +16518,12 @@ static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, in
       int m = (mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
       if (m != -1) mixin_set_add(out, n, cap, m);
     }
-    for (int m = 0; m < c->classes[cur].nincluded_mods; m++)
+    /* (an object's singleton class holds the modules the object extends as its includes, which no class body
+       states and the load record does not hold: the ancestry table merges them the same way) */
+    for (int m = 0; m < c->classes[cur].nincluded_mods; m++) {
+      if (c->classes[cur].is_singleton_of) mixin_set_add(out, n, cap, c->classes[cur].included_mods[m]);
       mixin_set_walk(c, c->classes[cur].included_mods[m], out, n, cap, seen, ns, scap);
+    }
     /* a prepended module brings the modules it includes too */
     for (int m = 0; m < c->classes[cur].nprepended_mods; m++) {
       int pm = c->classes[cur].prepended_mods[m];
@@ -24254,8 +24267,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
       /* a module is an ancestor of every class that includes it: an
          `A.new` read out of a mixed array answers is_a?(Greet) as the typed
          receiver does */
+      /* (an object's singleton class is an instance_of? the class it stands on: visible_as_target) */
       for (int k = 0; k < c->nclasses; k++)
-        if (k == cid || (!exact && class_isa_user(c, k, cid))) {
+        if (k == cid || (exact ? visible_as_target(c, k, cid) : class_isa_user(c, k, cid))) {
           /* an Array subclass instance is boxed as its Array (#7449) */
           if (c->classes[k].ary_root > 0)
             buf_printf(b, "%ssp_bsub_cls_of(%s) == %d", first ? "" : " || ", v, k);
@@ -30069,8 +30083,8 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_BoundMethod *_t%d = %s; SP_GC_ROOT(_t%d);\n", tr, rb.p ? rb.p : "NULL", tr);
   free(rb.p);
-  TyKind tret = tm_abi.ret_ty;
-  int tret_h = tm_abi.ret_handle;
+  TyKind tret = tm_abi.ret.as_ty;
+  int tret_h = tm_abi.ret.handle;
   int is_void = tm_abi.ret_void;
   /* A default that WRITES a method-scope local the body READS cannot be
      answered from the call site (default_writes_body_local), nor one reading
@@ -30110,7 +30124,7 @@ void emit_bound_method_call(Compiler *c, int id, int recv, int target, Buf *b) {
   buf_puts(&cast, "((");
   /* a target answering an oint (method_ret_is_oint) is called as one, and
      the call answers it (node_is_oint answers the target's form here) */
-  int ret_o = tm_abi.ret_oint;
+  int ret_o = tm_abi.ret.kind == RK_OPT;
   if (is_void) buf_puts(&cast, "void");
   else emit_method_ret_ctype(c, tm, &cast);
   buf_puts(&cast, " (*)(");
@@ -30433,8 +30447,8 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   arm_dflt_leave(sv_arm);
   buf_puts(&call, ")");
   if (apre.p && apre.p[0]) buf_puts(b, apre.p);
-  TyKind kr = tm_abi.ret_ty;
-  int kr_h = tm_abi.ret_handle;
+  TyKind kr = tm_abi.ret.as_ty;
+  int kr_h = tm_abi.ret.handle;
   if (tm_abi.ret_void)
     buf_printf(b, "%s; _t%d = %s;", call.p, tr, slot == TY_POLY ? "sp_box_nil()" : slot_h ? "NULL" : default_value_from_compiler(c, slot));
   else {

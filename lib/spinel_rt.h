@@ -552,6 +552,7 @@ void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv
 int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char *const *argv);   /* lib/sp_process.c: prog NULL unless system([program, argv0], ...); env nil for none */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+int sp_process_dup_std(int fd, int slot, int *owned);   /* lib/sp_process.c: a copy of this process's descriptor fd for a redirect slot, closed with the call */
 SP_NORETURN void sp_process_spawn_fail(int *owned, const char *cls, const char *msg);
 sp_PolyArray *sp_process_waitpid2(sp_int pid);
 sp_int sp_process_waitpid(sp_int pid);   /* Process.wait / waitpid: the pid reaped */
@@ -15864,6 +15865,32 @@ static inline sp_Proc *sp_ie_bind(sp_Proc *p, sp_RbVal self) {
     _sp_ie_self = self.v.p;
   else if (p->ie_cls) sp_raise_cls("NotImplementedError", "instance_exec of a proc whose self spinel cannot rebind");
   return p;
+}
+/* A Proc a define_method runs as its body: bound as sp_ie_bind binds, and
+   run as a lambda (strict count, no auto-splat, `return` leaves the body).
+   The literal's function the binding is for takes it as it enters
+   (sp_ie_lambda_take); any literal's entry clears it. */
+static SP_TLS void *_sp_ie_lambda_fn;
+static inline sp_Proc *sp_ie_bind_lambda(sp_Proc *p, sp_RbVal self) {
+  sp_ie_bind(p, self);
+  if (!p->lambda_p) _sp_ie_lambda_fn = p->fn;
+  return p;
+}
+/* The body a define_method was handed as a value (dmp_runtime_proc): a
+   Proc; a Method is run on its own receiver by sp_poly_to_proc, where the
+   method CRuby defines runs on the caller's, so it is refused as it is
+   reached, and any other value is CRuby's TypeError */
+static inline sp_Proc *sp_dmp_proc(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_METHOD)
+    sp_raise_cls("NotImplementedError", "a method define_method made of a Method value spinel could not trace");
+  if (v.tag != SP_TAG_OBJ || (v.cls_id != SP_BUILTIN_PROC && v.cls_id != SP_BUILTIN_CURRY))
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Proc/Method/UnboundMethod)", sp_poly_class_name(v)));
+  return sp_poly_to_proc(v);
+}
+static inline sp_bool sp_ie_lambda_take(void *fn) {
+  sp_bool r = _sp_ie_lambda_fn && _sp_ie_lambda_fn == fn;
+  _sp_ie_lambda_fn = NULL;
+  return r;
 }
 static inline sp_RbVal sp_ie_rself(sp_RbVal dflt) {
   if (!_sp_ie_rself_on) return dflt;

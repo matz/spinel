@@ -2433,12 +2433,15 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
         buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); int _fs%d = 0;\n",
                    poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
       }
+      /* (a step that yielded no value binds the parameter nil) */
       else if (self_ty == TY_POLY)
-        buf_printf(g_pre, "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
-                   poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
+        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
+                          "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
       else
-        buf_printf(g_pre, "int _fs%d = sp_yielded_packed(lv_%s ? lv_%s->yields_pair : 0, _t%d);\n",
-                   poly_splat_tmp, rename_local("__self"), rename_local("__self"), poly_splat_tmp);
+        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
+                          "int _fs%d = sp_yielded_packed(lv_%s ? lv_%s->yields_pair : 0, _t%d);\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), rename_local("__self"), poly_splat_tmp);
       free(pb2.p);
     }
     else if (ty_is_array(at) || ar.elem == TY_POLY) {
@@ -4312,6 +4315,10 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   else if (unbox_scalar)
     unbox = slot_is_oint(tlv0) ? "sp_unbox_ofloat" : "sp_poly_to_f";
   int use_shadow = tlv0 && !unbox && (tlvr.as_ty != et || tlvr.handle != et_h);
+  /* a receiver held as its oint into a boxed parameter is boxed with its
+     nil: a shadow of the receiver's type unwrapped the nil and raised */
+  int box_ro = use_shadow && ro && tlvr.as_ty == TY_POLY && tlvr.kind == RK_BOXED;
+  if (box_ro) use_shadow = 0;
   int view = use_shadow || unbox ? view_push_binding(c, block, &binding, bb, bn) : -1;
   int din = g_indent;
   if (use_shadow) {
@@ -4326,6 +4333,12 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   else if (p0) {
     emit_indent(g_pre, g_indent);
     if (unbox) buf_printf(g_pre, "lv_%s = %s(_t%d);\n", p0, unbox, tr);
+    else if (box_ro) {
+      char s2[64]; snprintf(s2, sizeof s2, "%s(_t%d)", oint_arg(et), tr);
+      buf_printf(g_pre, "lv_%s = _t%d.nil ? sp_box_nil() : ", p0, tr);
+      emit_boxed_text(c, et, s2, g_pre);
+      buf_puts(g_pre, ";\n");
+    }
     /* a block parameter holding its nil beside the value takes the plain
        receiver temp wrapped (the receiver's own nil was guarded away) */
     else if (ro && !slot_is_oint(tlv0)) buf_printf(g_pre, "lv_%s = %s(_t%d);\n", p0, oint_arg(et), tr);
@@ -4389,6 +4402,20 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) { emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
   if (view >= 0) view_pop(c, view);
 
+  /* a tap boxed where its receiver is not (a yield's value at one inlined
+     site, typed by that site's block, where the sites' blocks differ)
+     answers the receiver boxed */
+  if (is_tap && repr_as_ty(c, id) == TY_POLY && et != TY_POLY && !et_nil && !et_void && !empty_arr_adopt) {
+    char src[64];
+    if (et_h) snprintf(src, sizeof src, "sp_strbuf_read(_t%d)", tr);
+    else if (ro) snprintf(src, sizeof src, "%s(_t%d)", oint_arg(et), tr);
+    else snprintf(src, sizeof src, "_t%d", tr);
+    /* (a receiver held as its oint boxes its nil as nil) */
+    if (ro) buf_printf(b, "(_t%d.nil ? sp_box_nil() : ", tr);
+    emit_boxed_text(c, et, src, b);
+    if (ro) buf_puts(b, ")");
+    return 1;
+  }
   /* The retained receiver supplies tap's result after the block. Its
      bytes view uses the live payload so a subsequent box keeps the
      same String object. */

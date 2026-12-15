@@ -5971,6 +5971,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 
@@ -10151,6 +10152,9 @@ SP_NORETURN void sp_raise_float_cmp(sp_float with) {
    words it by the conversion the slot makes: 0 rb_num2long's, 1
    rb_convert_type's (and NUM2SIZET's), 2 NUM2OFFT's, an IO offset (rb_num2long's wording where off_t is a long, rb_num2ll's
    where it is wider: a 32-bit build, macOS). */
+SP_NORETURN void sp_raise_nil_bitop(const char *op) {
+  sp_raise_cls("TypeError", sp_sprintf("nil receiver of %s where the answer is used as an Integer (nil %s x is true or false)", op, op));
+}
 SP_NORETURN void sp_raise_nil_to_int(int of_wording) {
   sp_raise_cls("TypeError", of_wording == 2 ? (sizeof(off_t) == sizeof(long) ? "no implicit conversion from nil to integer"
                                                                               : "no implicit conversion from nil")

@@ -198,6 +198,8 @@ static int a_scope_forwards_block_to_poly(Compiler *c, int mi) {
     /* (a class value, `klass.new(&blk)`: its class is the run time's, and the
        initialize it runs may keep the block) */
     if (rt == TY_POLY || (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 1;
+    /* (a Proc's `call(&blk)`: the proc's body takes the block as a proc) */
+    if (rt == TY_PROC) return 1;
   }
   return 0;
 }

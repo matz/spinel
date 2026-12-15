@@ -3397,6 +3397,14 @@ const char *cg_recv_builtin_name(int rk) {
   return r ? r->name : NULL;
 }
 int const_owned_by_class(Compiler *c, int rk, const char *constname) {
+  /* a builtin's own: a class a header made under it (`class String::Helper`) */
+  const char *rb = rk == CG_NONE || !constname ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
+                   rk < c->nclasses && c->classes[rk].is_builtin_const ? c->classes[rk].name : NULL;
+  if (rb && !is_object_base_name(rb) && !strstr(constname, "::")) {
+    char path[320];
+    snprintf(path, sizeof path, "%s::%s", rb, constname);
+    if (comp_class_at_ruby_path(c, path) >= 0) return 1;
+  }
   if (rk == CG_NONE || cg_is_untabled(rk) || !constname) return 0;
   if ((rk == CG_OBJECT || rk == comp_core_class(c, CORE_OBJECT)) && const_name_resolves_top_level(c, constname)) return 1;
   if (const_value_owned(c, rk, constname)) return 1;
@@ -3509,6 +3517,22 @@ static int cg_builtin_reaches(const char *rb, const char *kn) {
   }
   return 0;
 }
+/* The class a header made under builtin RB, or under one of the builtins
+   RB's lookup goes through, by its leaf (`class String::Helper` for
+   `String.const_get(:Helper)`): the first in the lookup's order; -1 for
+   none. A class of that leaf elsewhere in the program is not it. */
+static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
+  if (!rb || !cgn || strstr(cgn, "::")) return -1;
+  char path[320];
+  const char *a = rb;
+  for (int i = 0; a; a = builtin_ancestor_at(rb, i++)) {
+    if (i > 0 && sp_streq(a, rb)) continue;
+    snprintf(path, sizeof path, "%s::%s", a, cgn);
+    int k = comp_class_at_ruby_path(c, path);
+    if (k >= 0) return k;
+  }
+  return -1;
+}
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
   /* a top-level `include M` mixes M into Object, which every receiver
@@ -3600,6 +3624,11 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
     LocalVar *ov = own ? comp_const(c, own) : NULL;
     if (ov && ov->type != TY_UNKNOWN) return own;
   }
+  /* a builtin's own class, or one of a builtin its lookup goes through */
+  const char *rb = rk == CG_NONE ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
+                   rk < c->nclasses && c->classes[rk].is_builtin_const ? c->classes[rk].name : NULL;
+  if (rb && (*cls = cg_builtin_member(c, rb, cgn)) >= 0) return NULL;
+  *cls = -1;
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
   *cls = comp_class_at_ruby_path(c, cgn);
   if (*cls < 0 && (rk == CG_NONE || cg_is_untabled(rk)) && cgn && comp_class_c_name_exists(c, cgn)) {
@@ -4178,6 +4207,11 @@ ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn
     }
     return p;
   }
+  /* a builtin receiver's own class (`class String::Helper`), present once its header has run */
+  { const char *rb = rk == CG_NONE ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
+                     rk < c->nclasses && c->classes[rk].is_builtin_const ? c->classes[rk].name : NULL;
+    int m = rb ? cg_builtin_member(c, rb, cgn) : -1;
+    if (m >= 0) { cdp_add_cls(c, &p, m); if (own || p.always) return p; } }
   if (own && rk != CG_NONE) {
     if (rk == CG_OBJECT || (obj_ci >= 0 && rk == obj_ci)) {
       if (is_builtin_toplevel_const(cgn)) { p.always = 1; return p; }

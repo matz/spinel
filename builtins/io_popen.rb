@@ -8,6 +8,10 @@
 # reaps on close, keeps the compiler's refusal, as does an encoding suffix the
 # pipe would convert to (only UTF-8 and BINARY are taken).
 class IO
+  def self.__sp_fd_number(x)
+    x == :in ? 0 : x == :out ? 1 : x == :err ? 2 : x.is_a?(Integer) ? x : x.is_a?(IO) ? x.fileno : nil
+  end
+
   def self.__sp_popen(cmd, mode = "r", **opts)
     access, enc = mode.split(":", 2)
     if access.include?("+")
@@ -15,19 +19,40 @@ class IO
     end
     raise ArgumentError, "invalid access mode #{access}" unless %w[r w rb wb rt wt].include?(access)
     writes = access.start_with?("w")
+    # an Array command may lead with an env Hash and end with an options Hash
+    args = cmd.is_a?(Array) ? cmd.dup : [cmd]
+    env = args.first.is_a?(Hash) ? args.shift : nil
+    if args.last.is_a?(Hash)
+      inner = args.pop
+      given = []
+      opts.each_key { |k| (k.is_a?(Array) ? k : [k]).each { |x| given << __sp_fd_number(x) } }
+      inner.each_key do |k|
+        (k.is_a?(Array) ? k : [k]).each do |x|
+          n = __sp_fd_number(x)
+          if n.nil?
+            raise ArgumentError, "#{x} option specified twice" if x.is_a?(Symbol) && opts.key?(x)
+          elsif given.include?(n)
+            raise ArgumentError, "fd #{n} specified twice"
+          end
+        end
+      end
+      opts = inner.merge(opts)
+    end
     # the pipe is the command's stdin (or stdout): an option for that
     # descriptor too is CRuby's ArgumentError, before anything is opened
     fd = writes ? 0 : 1
     opts.each_key do |k|
       (k.is_a?(Array) ? k : [k]).each do |x|
-        n = x == :in ? 0 : x == :out ? 1 : x == :err ? 2 : x.is_a?(Integer) ? x : x.is_a?(IO) ? x.fileno : nil
-        raise ArgumentError, "fd #{fd} specified twice" if n == fd
+        raise ArgumentError, "fd #{fd} specified twice" if __sp_fd_number(x) == fd
       end
     end
     r, w = IO.pipe
-    args = cmd.is_a?(Array) ? cmd : [cmd]
     pid = begin
-      writes ? Process.spawn(*args, in: r, **opts) : Process.spawn(*args, out: w, **opts)
+      if env
+        writes ? Process.spawn(env, *args, in: r, **opts) : Process.spawn(env, *args, out: w, **opts)
+      else
+        writes ? Process.spawn(*args, in: r, **opts) : Process.spawn(*args, out: w, **opts)
+      end
     rescue Exception
       # (any failure to start it: a redirect it refuses too)
       w.close

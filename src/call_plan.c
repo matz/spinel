@@ -1788,6 +1788,11 @@ static int cplan_call_raises_for_literal(Compiler *c, int site) {
   }
   if (site < 0 || nt_kind(nt, site) != NK_CallNode) return 0;
   if (nt_ref(nt, site, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, site, "receiver")) != NK_SelfNode) return 0;
+  /* A call that passes no such literal is answered before the lookups below: they read every define_method and attr_*
+     of the program, and this is asked of the last statement of each body and branch. */
+  int sn = 0, lit = 0; const int *sa = nt_call_args(nt, site, &sn);
+  for (int i = 0; sa && i < sn && !lit; i++) lit = nt_kind(nt, sa[i]) == NK_FalseNode || nt_kind(nt, sa[i]) == NK_NilNode;
+  if (!lit) return 0;
   int mi = cplan_user_in(c, site, -1, CPX_BOUND).mi;
   if (mi < 0) return 0;
   const Scope *sc = &c->scopes[mi];

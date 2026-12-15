@@ -1908,6 +1908,14 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
       return 1;
     }
+    /* an Array of a class's instances, kept as pointers
+       (narrow_object_arrays): dup is a new array of the same elements */
+    if (argc0 == 0 && sp_streq(name, "dup") && ty_is_obj_array(recv_t) && recv_tr.kind != RK_BOXED) {
+      buf_puts(b, "sp_PtrArray_dup(");
+      emit_expr(c, recv, b);
+      buf_puts(b, ")");
+      return 1;
+    }
     /* Dir#dup allocates a distinct, closed object with no path. */
     if (argc0 == 0 && fdm == FDM_DUP && recv_t == TY_DIR) {
       buf_puts(b, "sp_dir_dup_handle(");

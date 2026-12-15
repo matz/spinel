@@ -17245,6 +17245,9 @@ static int oa_recv_op_ok(const char *nm, int argc, int has_block) {
      keeps today's boxed poly path instead of becoming a reject. */
   if ((is_minmax_query(nm)) && argc == 0) return 1;
   if ((is_sort_family(nm)) && argc == 0) return 1;
+  /* dup answers a new array of the same elements: like sort's, its result
+     must land in a modeled place */
+  if (sp_streq(nm, "dup") && argc == 0) return 1;
   return 0;
 }
 
@@ -19881,6 +19884,22 @@ static int oa_copy_name(Compiler *c, const char *s) {
   return 1;
 }
 
+/* The last statement of the literal block of `m.synchronize { ... }` on a
+   Mutex, which is the call's value (infer_call's rule), or -1: a block with
+   a `next` or a `break` has other values. */
+static int oa_synchronize_tail(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0) return -1;
+  const char *nm = nt_str(nt, v, "name");
+  int recv = nt_ref(nt, v, "receiver"), blk = nt_ref(nt, v, "block");
+  if (!nm || !sp_streq(nm, "synchronize") || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  if (infer_type(c, recv) != TY_MUTEX) return -1;
+  if (nt_subtree_has_kind(nt, blk, NK_NextNode) || nt_subtree_has_kind(nt, blk, NK_BreakNode)) return -1;
+  int bd = nt_ref(nt, blk, "body"), bn = 0;
+  const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
+  return bn > 0 ? bb[bn - 1] : -1;
+}
+
 static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
                               const int *call_ret, char *claimed, int S, int v) {
   const NodeTable *nt = c->nt;
@@ -19888,6 +19907,9 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
   NodeKind vk = nt_kind(nt, v);
   int t;
   if (!vty) { sl[S].alive = 0; return; }
+  /* (the value of a Mutex#synchronize block is its last statement's) */
+  { int st = oa_synchronize_tail(c, v);
+    if (st >= 0) { oa_classify_value(c, sl, n, read_slot, call_ret, claimed, S, st); return; } }
   /* not a kill for a local whose branches all have a value: it died while the branches narrowed, and inference then gave it a pointer array no pass had vetted */
   if (sl[S].lv && (vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_ElseNode ||
                    vk == NK_StatementsNode) && oa_branches_all_valued(nt, v)) {
@@ -19934,7 +19956,7 @@ static void oa_classify_value(Compiler *c, OAS *sl, int n, const int *read_slot,
     int crecv = nt_ref(nt, v, "receiver");
     int cargs = nt_ref(nt, v, "arguments");
     int can = 0; if (cargs >= 0) nt_arr(nt, cargs, "arguments", &can);
-    if (cn && (is_sort_family(cn) || sp_streq(cn, "clear")) && can == 0 &&
+    if (cn && (is_sort_family(cn) || sp_streq(cn, "clear") || sp_streq(cn, "dup")) && can == 0 &&
         nt_ref(nt, v, "block") < 0 && crecv >= 0 && read_slot[crecv] >= 0) {
       claimed[crecv] = 1;
       oa_uf_union(sl, S, read_slot[crecv]);
@@ -21738,6 +21760,9 @@ static void oa_recv_use(Compiler *c, OaCtx *ctx, int S, int id, int recv) {
           !oa_is_value_ok(c, ctx, id))
         sl[S].alive = 0;
     }
+    /* (a copy's elements are the slot's: an escaping copy keeps the boxed
+       path, as an escaping sort result does) */
+    else if (name && sp_streq(name, "dup") && !oa_is_value_ok(c, ctx, id)) sl[S].alive = 0;
   }
   /* min and max with a comparator answer an element, which the
      comparator loop binds as the class's pointer, for an object array only

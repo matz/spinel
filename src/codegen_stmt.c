@@ -17797,7 +17797,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_const_visibility_missing(c, stmts[k], ci, b, indent);
         /* (a word that takes a name the run's cells decide tests it where it runs, as one in a begin does) */
         Buf wb; memset(&wb, 0, sizeof wb);
-        if (cplan_word_tests_cells(c, stmts[k]) ? emit_vis_word_absent(c, stmts[k], 1, &wb) : 0) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+        if (emit_vis_word_absent(c, stmts[k], 1, &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
         /* (an include the record cannot place ahead of every call writes the Kernel cells as it runs: cplan_vis_cell_after) */
         else if (emit_vis_cell_write(c, stmts[k], &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
         emit_anc_dyn_mark(stmts[k], b, indent);

@@ -30698,8 +30698,13 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        Range arm's shape,
          __r.is_a?(Module) ? __r.m : generic
        its Module arm left to the poly dispatch, which arms the class
-       methods. Beside any other arm the call is left as written, as before. */
-    if (cls_arm && (ndef > 0 || safe_nav || range_arm || wo_arm || scal_arm || own_arm)) {
+       methods. The classes that answer the name themselves or have no
+       Enumerable join that arm (below), whose call reaches their methods or
+       raises their NoMethodError; left whole beside them, the call never
+       reached the builtin's copy, and a boxed Array's partition raised
+       NoMethodError. Beside any other arm the call is left as written, as
+       before. */
+    if (cls_arm && (safe_nav || range_arm || wo_arm || scal_arm || own_arm)) {
       if (enum_unrename(nt, id)) changed = 1;
       continue;
     }
@@ -30797,9 +30802,10 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
           pred = orn;
         }
       }
-      /* a class with no Enumerable joins the Range arm, whose call raises
-         its NoMethodError */
-      if (range_arm && ndef > 0 && pred >= 0) {
+      /* a class with no Enumerable joins the Range arm or the Module arm,
+         whose call raises its NoMethodError (a class with its own method of
+         the name, its method) */
+      if ((range_arm || cls_arm) && ndef > 0 && pred >= 0) {
         int cls = enum_is_a_chain(c, rn, defcls, exact, ndef);
         int orn = cls >= 0 ? nt_new_node(nt, "OrNode") : -1;
         if (orn >= 0) { nt_node_set_ref(nt, orn, "left", pred); nt_node_set_ref(nt, orn, "right", cls); }

@@ -1332,7 +1332,8 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind *out) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *op = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!op || recv < 0 || nt_kind(nt, recv) != NK_YieldNode) return 0;
+  /* (or a `blk.call` on the method's own block parameter, spliced as a yield is) */
+  if (!op || recv < 0 || (nt_kind(nt, recv) != NK_YieldNode && !blk_param_call(c, recv))) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;

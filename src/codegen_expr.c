@@ -7635,6 +7635,12 @@ static void emit_expr_node(Compiler *c, int id, Buf *b) {
         if (yr.kind == RK_BOXED || yt == TY_UNKNOWN) {
           Scope *_ys = comp_scope_of(c, id);
           int _last = _ys ? scope_body_last(c, (int)(_ys - c->scopes)) : -1;
+          /* (a def with a rescue of its own: the tail is its begin's last statement) */
+          if (_last < 0 && _ys && _ys->body >= 0 && nt_kind(nt, _ys->body) == NK_BeginNode) {
+            int _bs = nt_ref(nt, _ys->body, "statements");
+            int _bn = 0; const int *_bb = _bs >= 0 ? nt_arr(nt, _bs, "body", &_bn) : NULL;
+            _last = _bn > 0 ? _bb[_bn - 1] : -1;
+          }
           if (_last >= 0 && _last != id) {
             /* the tail may be an `if block_given?` whose block arm ends here */
             int _tl = -1;

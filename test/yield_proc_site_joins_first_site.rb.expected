@@ -1,0 +1,17 @@
+1
+:a
+2.5
+"s"
+1
+:b
+1.5
+rescued ArgumentError
+nil
+c
+3.25
+
+
+nil
+"k1,2"
+"L k10,102"
+"L k40,102.5"

@@ -75,3 +75,18 @@ class Object
 end
 puts 1
 p $sp
+
+# A singleton method of a builtin class goes on to the methods of Class.
+def BasicObject.singleton_method_removed(n) = defined?(super)
+def Object.puts(*) = defined?(super)
+p BasicObject.singleton_method_removed(:x), Object.puts
+
+# A hook that the program gives to BasicObject itself has no super.
+class BasicObject
+  def singleton_method_removed(n) = super
+end
+begin
+  Object.new.__send__(:singleton_method_removed, :x)
+rescue NoMethodError => e
+  p e.class, e.name
+end

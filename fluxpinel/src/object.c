@@ -2708,20 +2708,23 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   return 1;
 }
 
-/* Whether a builtin ancestor of k has a private method of the name. With
-   owner in the ancestors, only the ancestors after it count: a method that
-   the program gives to a builtin class stands in for the builtin one. */
-static int fx_builtin_private(const FxClass *k, const FxClass *owner, const char *name) {
+/* Whether a builtin ancestor of k has a private method of the name that a
+   super reaches. With owner in the ancestors, only the ancestors after it
+   count: a method that the program gives to a builtin class stands in for
+   the builtin one. A singleton method (single) has its owner in no entry
+   of k. A super does not reach the private methods of a builtin module
+   but Kernel (Math#sqrt), so they do not count. */
+static int fx_builtin_private(const FxClass *k, const FxClass *owner, int single, const char *name) {
   int after = 1;
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
-    if (e->mod == owner) after = 0;
+    if (!single && e->mod == owner) after = 0;
   for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
     const FxClass *c = e->mod;
     if (!after) {
       after = c == owner;
       continue;
     }
-    if (c->cls_id >= FX_CLS_BASE) continue;
+    if (c->cls_id >= FX_CLS_BASE || (c->is_module && strcmp(c->name, "Kernel"))) continue;
     if (!strcmp(c->name, "Kernel") ? fx_kernel_private(name)
         : !strcmp(c->name, "BasicObject") ? fx_basic_private(name) : fx_rs_private(c->name, name))
       return 1;

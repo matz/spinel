@@ -2799,6 +2799,7 @@ shadow-check: $(SPINEL)
 	@tools/shadow_check.sh
 
 plan-check-test: $(SPINEL)
+	@sh tools/plan_check_test.sh
 	@tools/plan_check.sh
 
 # #10866 step 1: the reads of the method tables made outside call_target, over

@@ -218,7 +218,6 @@ TyKind masgn_el_back_kind(Compiler *c, int mw, int i);
 /* Emit a program call in the destination view that takes its native String. */
 void emit_native_string_handle(Compiler *c, int id, Buf *b);
 void emit_native_string_handle_of(Compiler *c, int expr, int target, Buf *b);
-int strbuf_self_reader_slot(Compiler *c, int id);
 int strbuf_io_outbuf(Compiler *c, int id);
 int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b);
 const char *io_readpartial_entry(const char *name);

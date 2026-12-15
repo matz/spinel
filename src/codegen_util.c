@@ -3215,9 +3215,6 @@ int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent) {
   cg_pre_leave(sv_pre);
   return mark;
 }
-/* The handle text of recv's slot, appended to b of any length, and with b
-   NULL only the answer is given, nothing emitted. The one place the paths
-   are decided: strbuf_slot_text and strbuf_slot_has are this. */
 /* The handle call v (an element read or a
    pop or shift of a String Array of handles, strh_call_op) answers, as the
    C expression of the sp_String * */

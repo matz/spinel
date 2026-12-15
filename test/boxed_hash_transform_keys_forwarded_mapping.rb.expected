@@ -1,0 +1,6 @@
+:other
+{x: 1, z: 2}
+{nil => 1, false => 2}
+{x: 1, b: 2}
+{z: 1, t: 2}
+"no implicit conversion of nil into Hash"

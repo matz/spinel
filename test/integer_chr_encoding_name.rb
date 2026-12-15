@@ -14,6 +14,13 @@ end
   p 0x41.chr(enc).bytes
 end
 
+# BINARY asks for bytes: 0..127 is BINARY too, as "A".b is
+p 65.chr("BINARY").encoding
+p 65.chr(Encoding::BINARY).encoding
+[Encoding::BINARY, "ascii-8bit"].each do |enc|
+  p 0x41.chr(enc).encoding
+end
+
 [Encoding::US_ASCII, "US-ASCII"].each do |enc|
   begin
     0x80.chr(enc)

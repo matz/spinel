@@ -1,31 +1,22 @@
 # spinel: not-cruby
 # A Deflate#finish whose deflation fails leaves the stream as it was: not
-# finished, its input still buffered, so a second finish answers the stream.
-# The same holds for a flush. The failure (the native deflate answers nil
-# when it cannot allocate) is made here by a deflate that fails on demand,
-# which is why this is not a CRuby program.
+# finished, what it held still held, so a second finish answers the stream.
+# The same holds for a flush. The failure (the native deflater answers nil
+# when it cannot allocate) is made here by a deflater call that fails on
+# demand, which is why this is not a CRuby program.
 require "zlib"
 
 module Zlib
   FAIL = [0]
   module Native
     class << self
-      alias_method :deflate_real, :deflate
-      alias_method :deflate_block_real, :deflate_block
-      def deflate(str, level, window_bits)
+      alias_method :deflater_run_real, :deflater_run
+      def deflater_run(z, str, mode, prefix, block)
         if Zlib::FAIL[0] > 0
           Zlib::FAIL[0] -= 1
           return nil
         end
-        deflate_real(str, level, window_bits)
-      end
-
-      def deflate_block(str, level, final)
-        if Zlib::FAIL[0] > 0
-          Zlib::FAIL[0] -= 1
-          return nil
-        end
-        deflate_block_real(str, level, final)
+        deflater_run_real(z, str, mode, prefix, block)
       end
     end
   end

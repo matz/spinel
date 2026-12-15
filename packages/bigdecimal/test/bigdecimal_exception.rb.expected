@@ -1,0 +1,88 @@
+str valid: BigDecimal: 0.125e2
+str ws underscore: BigDecimal: -0.12345e6
+str NaN: BigDecimal: NaN
+str Infinity: BigDecimal: Infinity
+str -Infinity: BigDecimal: -Infinity
+str sub valid: BigDecimal: 0.325e1
+int: BigDecimal: 0.42e2
+int prec: BigDecimal: 0.42e2
+int prec 17: BigDecimal: 0.42e2
+bignum: BigDecimal: 0.1e31
+bd: BigDecimal: 0.35e1
+bd prec 17: BigDecimal: 0.35e1
+float: BigDecimal: 0.15e1
+float prec 2: BigDecimal: 0.15e1
+float prec 0: BigDecimal: 0.15e1
+float prec 16: BigDecimal: 0.15e1
+float prec 1.9: BigDecimal: 0.2e1
+float prec -0.5: BigDecimal: 0.15e1
+float NaN: BigDecimal: NaN
+float NaN prec 17: BigDecimal: NaN
+float Inf: BigDecimal: Infinity
+float Inf prec 17: BigDecimal: Infinity
+float 0.0 prec 17: BigDecimal: 0.0
+rat prec 5: BigDecimal: 0.33333e0
+rat prec 0: BigDecimal: 0.33333333333333333333333333333333e0
+to_str valid: BigDecimal: 0.125e2
+to_str valid true: BigDecimal: 0.125e2
+to_str prec 3: BigDecimal: 0.125e2
+to_int prec: BigDecimal: 0.15e1
+str invalid: NilClass: nil
+str empty: NilClass: nil
+str spaces: NilClass: nil
+str bad underscore: NilClass: nil
+str trailing: NilClass: nil
+str sub invalid: NilClass: nil
+nil: NilClass: nil
+true: NilClass: nil
+false: NilClass: nil
+symbol: NilClass: nil
+array: NilClass: nil
+plain obj: NilClass: nil
+to_d obj: NilClass: nil
+to_str bad: NilClass: nil
+to_str nil: NilClass: nil
+to_int obj: NilClass: nil
+rat no prec: NilClass: nil
+float prec 17: NilClass: nil
+float prec -1: NilClass: nil
+float prec -1.5: NilClass: nil
+str prec -1: NilClass: nil
+int prec -1: NilClass: nil
+bd prec -1: NilClass: nil
+rat prec -1: NilClass: nil
+to_str prec -1: NilClass: nil
+prec neg to_int: NilClass: nil
+bad str prec -1: NilClass: nil
+to_str nonstr f: TypeError: can't convert WithNonStrToStr to String (WithNonStrToStr#to_str gives Integer)
+str prec str f: TypeError: no implicit conversion of String into Integer
+str prec nil f: TypeError: no implicit conversion of nil into Integer
+nil prec str f: TypeError: no implicit conversion of String into Integer
+prec bad to_int f: TypeError: can't convert WithBadToInt to Integer (WithBadToInt#to_int gives String)
+null byte f: ArgumentError: string contains null byte
+bad null byte f: ArgumentError: string contains null byte
+to_str null byte f: ArgumentError: string contains null byte
+3 args f: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+str invalid true: ArgumentError: invalid value for BigDecimal(): "abc"
+to_str bad true: ArgumentError: invalid value for BigDecimal(): "abc"
+to_str nil true: TypeError: can't convert WithNilToStr into BigDecimal
+to_str nonstr true: TypeError: can't convert WithNonStrToStr to String (WithNonStrToStr#to_str gives Integer)
+null byte true: ArgumentError: string contains null byte
+str prec nil true: TypeError: no implicit conversion of nil into Integer
+exc nil: ArgumentError: expected true or false as exception: nil
+exc 1: ArgumentError: expected true or false as exception: 1
+exc sym: ArgumentError: expected true or false as exception: :bad
+exc 1 valid: ArgumentError: expected true or false as exception: 1
+exc 1 nil bad prec: ArgumentError: expected true or false as exception: 1
+3 args bad exc: ArgumentError: wrong number of arguments (given 3, expected 1..2)
+dyn valid true: BigDecimal: 0.55e1
+dyn bad true: ArgumentError: invalid value for BigDecimal(): "nope"
+dyn valid false: BigDecimal: 0.55e1
+dyn bad false: NilClass: nil
+use: 12.5/true/0.0
+mode NaN str f: FloatDomainError: Computation results in 'NaN' (Not a Number)
+mode Inf str f: FloatDomainError: Computation results in 'Infinity'
+mode NaN flt f: FloatDomainError: Computation results in 'NaN' (Not a Number)
+mode Inf flt f: FloatDomainError: Computation results in 'Infinity'
+mode NaN bd f: FloatDomainError: Computation results in 'NaN' (Not a Number)
+mode NaN str t: FloatDomainError: Computation results in 'NaN' (Not a Number)

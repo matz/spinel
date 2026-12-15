@@ -26,8 +26,14 @@
    whatever its length) and whether it was summer time in ldst,
    for the second lsec. A Time made from it by arithmetic is another second
    (or a copy of a Time never fixed), and resolves the process zone again. */
+/* rn/rd: what the instant has below the nanosecond, as a fraction of one
+   (0 < rn < rd, in lowest terms), or rd == 0 for none, which every
+   positional initializer leaves. CRuby keeps a Time as an exact rational, so
+   Time.at(12345.678) holds the double's exact value, and its to_f is that
+   double again. A remainder whose denominator does not fit is dropped (the
+   instant is then floored to the nanosecond). */
 typedef struct { int64_t tv_sec; int32_t tv_nsec; int8_t is_utc; int8_t lfix; int8_t ldst; int32_t utc_off;
-                 const char *lzn; int64_t lsec; } sp_Time;
+                 const char *lzn; int64_t lsec; int64_t rn, rd; } sp_Time;
 /* a local heap Time's zone fixed in place where a field is read (sp_time.c) */
 const sp_Time *sp_time_fix(const sp_Time *t);
 /* Seconds as a Float the way CRuby's Time#to_f and Time#- make them: the
@@ -37,6 +43,17 @@ const sp_Time *sp_time_fix(const sp_Time *t);
    `(t.to_f * 1000).to_i` depends on it (#5211). Past Fixnum's reach
    (2**62 ns) CRuby rounds the exact quotient, which the split sum is the
    nearest to here. */
+/* The fraction of a second a constructor's seconds field carries: its
+   nanoseconds and what is below them (as sp_Time.rn / rd). */
+typedef struct { int32_t ns; int64_t rn, rd; } sp_TimeFrac;
+void sp_timev_frac_of_rat(int64_t m, int64_t den, sp_TimeFrac *f);   /* m / den, 0 <= m < den */
+void sp_timev_frac_of_f(double frac, sp_TimeFrac *f);                /* 0 <= frac < 1 */
+static inline void sp_time_frac_set(sp_Time *t, const sp_TimeFrac *f) { t->tv_nsec = f->ns; t->rn = f->rn; t->rd = f->rd; }
+double sp_timev_to_f(sp_Time t);     /* the instant as a Float, correctly rounded */
+/* subsec as num/den in lowest terms; 0 where they do not fit an int64 */
+int sp_timev_subsec_parts(sp_Time t, int64_t *num, int64_t *den);
+/* the whole instant as num/den seconds; 0 where they do not fit */
+int sp_timev_to_r_parts(sp_Time t, int64_t *num, int64_t *den);
 static inline double sp_time_ns_to_f(int64_t sec, int64_t nsec) {
   if (sec > -4611686018LL && sec < 4611686018LL)
     return (double)(sec * 1000000000LL + nsec) / 1e9;
@@ -80,6 +97,7 @@ sp_Time sp_timev_localtime(sp_Time t);
    UTC offset in seconds, zbuf is the timezone abbreviation (SP_TIME_ZBUF bytes). */
 #define SP_TIME_ZBUF 256
 void sp_timev_vtm(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);
+int64_t sp_timev_vtm_y(sp_Time t, struct tm *bd, int32_t *off, char *zbuf);   /* ...answering the full year, which tm_year cannot hold past an int */
 
 /* Field accessors */
 int64_t sp_timev_year(sp_Time t);

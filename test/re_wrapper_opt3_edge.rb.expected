@@ -42,6 +42,14 @@ nil
 ["4", "4"]
 ["", "", "abcdef"]
 nil
+3
+["2", "2"]
+nil
+nil
+nil
+nil
+3
+"é1b"
 === start_with? ===
 true
 ["abc"]

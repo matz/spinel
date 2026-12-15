@@ -1,0 +1,18 @@
+[:module, false, []]
+[:before, false]
+[:in_hook, false]
+[:after, true]
+:inst
+[:module, false]
+{host: "example.org"}
+false
+:both
+:both
+:via_alias
+:via_alias
+[:guarded_in_hook, false]
+1
+false
+:guarded
+false
+:splatted

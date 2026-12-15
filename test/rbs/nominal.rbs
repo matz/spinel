@@ -1,5 +1,5 @@
-# Nominal class types map to obj_<QualifiedName>, with `::` flattened
-# to `_`. No symbol table is consulted; the mapping is purely
+# Nominal class types map to obj_<QualifiedName>, the path as Ruby
+# spells it. No symbol table is consulted; the mapping is purely
 # structural.
 class Holder
   def a: (Foo) -> Foo

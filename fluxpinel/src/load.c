@@ -436,14 +436,18 @@ static const char *fx_parse(const char *path, const char *real, char *buf, size_
   return fx_parse_in(path, real, buf, len, 1, NULL, 0, out);
 }
 
-/* Gives the new frame top the context of the frame ctx: the def target,
-   the default visibility, the method (for super) and its block. */
+/* Gives the new frame top the context of the frame ctx: the lexical
+   scopes, the def target, the default visibility, the method (for super)
+   and its block. */
 static void fx_frame_context(FxFrame *top, const FxFrame *ctx) {
+  top->nest = ctx->nest;
   top->definee = ctx->definee;
   top->singleton_defs = ctx->singleton_defs;
   top->vis = ctx->vis;
   top->vis_scope = ctx->vis_scope;   /* a scope of its own (a String of instance_eval), or the caller's */
   top->method = ctx->method;
+  top->entry = ctx->entry;
+  top->gen = ctx->gen;
   top->block = ctx->block;
 }
 
@@ -835,6 +839,21 @@ static char *fx_load_path_find(const char *name) {
   return NULL;
 }
 
+/* Whether require "name" finds a library to load, as fx_require_lib looks
+   for one, without loading it: a file of $LOAD_PATH, a lib of Fluxpinel, a
+   package of spinel or a feature of the runtime. */
+static int fx_lib_exists(const char *name) {
+  static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
+                                         "thread", "enumerator", "fiber", "ffi", "rational", "complex",
+                                         "io/wait", "rbconfig", "rubygems", "fcntl", "set", NULL };
+  if (fx_load_path_find(name)) return 1;
+  if (fx_real_path(sp_sprintf("%s/%s.rb", FX_LIB_DIR, name))) return 1;
+  size_t nl = strlen(name), first = strcspn(name, "/");
+  if (first > nl) first = nl;
+  if (fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)first, name, name))) return 1;
+  return fx_lib_in(name, builtin);
+}
+
 /* require "name" of a library: first a file in $LOAD_PATH, as ruby finds
    it, then as spinel_parse.c resolves it:
    - packages/<first>/<name>.rb, the package of the first segment of the
@@ -935,6 +954,17 @@ static sp_RbVal fx_require_lib(const char *name) {
    run Ruby runs this Fluxpinel. The definition runs as a source of its own,
    "(rbconfig)", with the path as a string literal; CONFIG stays as it is. */
 static void fx_autoload_ran(const char *path) {
+  /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
+     ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read */
+  if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
+    sp_RbVal os;
+    FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
+    if (k) {
+      fx_autoload_set(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
+      fx_autoload_set(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
+    }
+    return;
+  }
   if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
   sp_RbVal mod;
   if (!fx_const_lookup(L.object, sp_sym_intern("RbConfig"), &mod) || !fx_class_value(mod)) return;

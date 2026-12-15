@@ -14,6 +14,7 @@ module StringScannerPackage
   native_obj "packages/strscan/sp_strscan.o"
 
   native_struct "StringScanner", "sp_StringScanner"
+  native_subclass "packages/strscan/sp_strscan.h", "sp_StringScanner_scan_gc"
   native_new [:string], "sp_StringScanner_new"
   # StringScanner.new(str, fixed_anchor: true): the keywords are the
   # optional argument's Hash, as CRuby's initialize reads them (its
@@ -109,17 +110,19 @@ class StringScanner
     s && s.to_i(base)
   end
 
-  # CRuby's form: position/size, up to five bytes either side, "fin" at the end
+  # CRuby's form: position/size, up to five bytes either side, "fin" at the
+  # end, under the class's name (a subclass's own)
   def inspect
-    return "#<StringScanner fin>" if eos?
+    cn = self.class.name
+    return "#<#{cn} fin>" if eos?
     str = string.b   # the previews dump bytes ("\xC3\xA9"), as CRuby's do
     len = str.bytesize
     after = len - pos > 5 ? str.byteslice(pos, 5) + "..." : str.byteslice(pos, len - pos)
     if pos == 0
-      "#<StringScanner #{pos}/#{len} @ #{after.dump}>"
+      "#<#{cn} #{pos}/#{len} @ #{after.dump}>"
     else
       before = pos > 5 ? "..." + str.byteslice(pos - 5, 5) : str.byteslice(0, pos)
-      "#<StringScanner #{pos}/#{len} #{before.dump} @ #{after.dump}>"
+      "#<#{cn} #{pos}/#{len} #{before.dump} @ #{after.dump}>"
     end
   end
 end

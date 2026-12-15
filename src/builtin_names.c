@@ -105,8 +105,7 @@ static const BuiltinClass *builtin_class_by_id(int id);
    are what it lists (ML_INSTANCE: BN_INSTANCE_METHOD_LIST), whether it is the object form the plan also walks for
    singleton-bearing receivers (ML_OBJECT) or the singleton list itself (ML_SINGLETON), and the visibilities it
    shows (method_list_vis_mask, method_defined_vis_mask). The traits, the masks and the name lists the call plan
-   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.
-   protected_methods has no mask yet */
+   walks (method_list_name_at, singleton_list_name_at, method_defined_name_at) all read these rows.  */
 enum { ML_CHAIN = 1, ML_INSTANCE = 2, ML_OBJECT = 4, ML_SINGLETON = 8 };
 static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "instance_methods",           ML_CHAIN | ML_INSTANCE, 1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
@@ -116,7 +115,7 @@ static const struct { const char *name; int flags, mask; } mlist_tbl[] = {
   { "methods",                    ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
   { "public_methods",             ML_CHAIN | ML_OBJECT,   1 << SP_VIS_PUBLIC },
   { "private_methods",            ML_OBJECT,              1 << SP_VIS_PRIVATE },
-  { "protected_methods",          ML_OBJECT,              0 },
+  { "protected_methods",          ML_OBJECT,              1 << SP_VIS_PROTECTED },
   { "singleton_methods",          ML_SINGLETON,           1 << SP_VIS_PUBLIC | 1 << SP_VIS_PROTECTED },
 };
 #define MLIST_N ((int)(sizeof mlist_tbl / sizeof mlist_tbl[0]))
@@ -236,7 +235,7 @@ static void bn_trait_init(void) {
     "define_method", "define_singleton_method", "alias_method", "remove_method", "undef_method", "attr",
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
-    "__exc_class", "__rself_bound", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
+    "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
     "__enum_count_int", "__enum_named");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
@@ -1278,6 +1277,9 @@ ClassSuperArm class_super_arm(const char *n) {
   static const struct { const char *name; ClassSuperArm arm; } tbl[] = {
     { "subclasses", CSA_SUBCLASSES }, { "superclass", CSA_SUPERCLASS },
     { "ancestors", CSA_ANCESTORS }, { "include?", CSA_INCLUDE_P },
+    { "instance_variable_get", CSA_IVAR_GET },
+    { "instance_variable_set", CSA_IVAR_SET },
+    { "instance_variable_defined?", CSA_IVAR_DEFINED_P },
   };
   if (!n) return CSA_NONE;
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -2000,10 +2002,6 @@ int is_div_or_mod(const char *n) {
   return sp_streq(n, "/") || sp_streq(n, "%");
 }
 
-int is_div_or_modulo(const char *n) {
-  return sp_streq(n, "div") || sp_streq(n, "modulo");
-}
-
 int is_div_name(const char *n) {
   return sp_streq(n, "div");
 }
@@ -2069,6 +2067,10 @@ int is_string_position_mutator(const char *n) {
 
 int is_range_end_reader(const char *n) {
   return sp_streq(n, "end") || sp_streq(n, "last");
+}
+
+int is_range_end_value(const char *n) {
+  return is_range_end_reader(n) || sp_streq(n, "max");
 }
 
 int is_match_family(const char *n) {
@@ -2823,7 +2825,7 @@ int method_list_vis_mask(const char *n) {
     if (sp_streq(n, mlist_tbl[i].name)) return mlist_tbl[i].mask;
   return 0;
 }
-/* Any method list of the rows, whatever visibilities it shows (protected_methods, which has no mask yet, too) */
+/* Any method list of the rows, whatever visibilities it shows */
 int is_method_list(const char *n) {
   for (int i = 0; n && i < MLIST_N; i++)
     if (sp_streq(n, mlist_tbl[i].name)) return 1;
@@ -4752,6 +4754,12 @@ static const LowerRow lower_rows[] = {
     "__enumw_each_cons", "builtins/enumerator" },
   { LR_ENUM_WALK, "each_entry", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_each_entry", "builtins/enumerator" },
+  { LR_ENUM_WALK, "find_all", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_select", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum0", "builtins/enumerator" },
+  { LR_ENUM_WALK, "sum", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
+    "__enumw_sum1", "builtins/enumerator" },
   /* `arr.map.with_index { }` is map's: only an Enumerator that walks its
      source (each, cycle, a generator) is a plain walk with a counter */
   { LR_ENUM_WALK, "with_index", LR_RECV_SOME, NULL, NULL, lr_walk_sources, 0, 1, LR_BLOCK_LITERAL | LR_BREAKS,
@@ -4760,6 +4768,12 @@ static const LowerRow lower_rows[] = {
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_char", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
+  /* (str.each_char.each_with_index { } and each_line's are lowered as
+     with_index { } (enum_chain_node), which takes the walk's helper) */
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_char", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
+    0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_chars_with_index", "builtins/enumerator" },
+  { LR_STR_WALK, "each_with_index", LR_RECV_CALL, "each_line", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT | LR_NO_ARGS,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_lines_with_index", "builtins/enumerator" },
   { LR_STR_WALK, "with_index", LR_RECV_CALL, "each_byte", NULL, NULL, 0, 1, LR_BLOCK_LITERAL | LR_NO_SPLAT,
     0, 0, LR_NO_BLOCK | LR_HAS_RECV | LR_NO_ARGS, "__enumw_str_bytes_with_index", "builtins/enumerator" },
@@ -4818,6 +4832,11 @@ static const LowerRow lower_rows[] = {
     "__strw_chars_wi_find_index", "builtins/enumerator" },
   { LR_STR_STOP, "take_while", LR_RECV_CALL, "with_index", NULL, NULL, 0, 0, LR_BLOCK_LITERAL | LR_NO_SPLAT, 0, 1, LR_NO_BLOCK | LR_HAS_RECV | LR_PLAIN_ARGS,
     "__strw_chars_wi_take_while", "builtins/enumerator" },
+  /* str.each_char.A(..).m, A each_with_index, with_index, each_slice or
+     each_cons and m an early answer: each_char's block form walked through
+     the adapter, the walk left at the answer (desugar_str_chain_call) */
+  { LR_STR_CHAIN, "each_char", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
+    "__strw_chain_walk", "builtins/enumerator" },
   /* Enumerable's other names for a definition builtins/enumerable.rb has */
   { LR_ENUM_NAME, "collect_concat", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "flat_map", "builtins/enumerable" },
   { LR_ENUM_NAME, "detect", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0, "find", "builtins/enumerable" },
@@ -5132,6 +5151,9 @@ int is_hook_protocol_name(const char *n) {
 /* $!: the exception being handled, nil outside a rescue. */
 int is_errinfo_gvar_name(const char *n) { return n && sp_streq(n, "$!"); }
 
+int is_noarg_display_name(const char *n) {
+  return n && (sp_streq(n, "to_s") || sp_streq(n, "inspect"));
+}
 int is_port_gvar_name(const char *n) {
   return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr") || sp_streq(n, "$>"));
 }

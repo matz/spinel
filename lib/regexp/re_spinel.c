@@ -647,3 +647,16 @@ uint32_t sp_re_opts_to_flags(intptr_t o) {
   if (o & 32) f |= RE_FLAG_NOENCODING;
   return f;
 }
+/* Is the codepoint above ASCII a digit (2) or a letter (1) by the types the
+   POSIX brackets read (Unicode's decimal digits and Alphabetic), or neither
+   (0)? String#succ steps those (lib/sp_str_cold.c). A build without the
+   Unicode type table has none above ASCII. */
+int sp_re_char_alnum(uint32_t cp) {
+#ifdef RE_UNICODE_CTYPE
+  uint16_t t = mrb_re_ctype(cp);
+  return (t & RE_CTYPE_DIGIT) ? 2 : (t & RE_CTYPE_ALPHA) ? 1 : 0;
+#else
+  (void)cp;
+  return 0;
+#endif
+}

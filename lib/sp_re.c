@@ -137,10 +137,18 @@ static int sp_re_switch_held(void) { return sp_re_last_str != NULL; }
    returns. The registers here are per-worker globals, so a method that matches
    saves them on entry and puts them back on the way out; the emitter gives
    such a method one of these frames (#3629). */
-void sp_re_frame_push(sp_re_frame *f) {
-  if (!f) return;
+/* Process-wide, not per worker: a proc made on one worker and called on
+   another must not take an unrelated frame there for its home. */
+static uint64_t sp_re_frame_seq = 0;
+/* Copy the registers into a frame: every string slot is rooted by the
+   frame's push (tag 2, so the collector reads whatever the slot holds when
+   it runs), which lets a proc's frame write its changes back into the
+   frame it switched from (sp_re_frame_pop). */
+static void sp_re_save_into(sp_re_frame *f) {
   if (!sp_re_last_str) {
     f->last_str = NULL;
+    for (int i = 0; i < 10; i++) f->captures[i] = NULL;
+    f->match_str = f->match_pre = f->match_post = NULL;
     return;
   }
   int n = sp_re_last_ncap * 2;
@@ -151,30 +159,19 @@ void sp_re_frame_push(sp_re_frame *f) {
   f->last_lit = sp_re_last_lit;
   f->last_gen = sp_re_last_gen;
   f->pp_span[0] = sp_re_pp_span[0]; f->pp_span[1] = sp_re_pp_span[1];
-  /* The saved strings are the only reference to the caller's matches once the
-     callee's own match overwrites the registers, and this struct is on the C
-     stack where the collector does not look. Root only non-NULL string slots
-     on the GC root stack (tag 2): a rescue landing resets that stack to its
-     try-entry depth, and a fiber switch swaps it, so the entries follow the
-     frame. */
-  f->nroots = sp_gc_nroots;
   int ncap_s = sp_re_last_ncap;
   if (ncap_s < 1) ncap_s = 1;
   else if (ncap_s > 10) ncap_s = 10;
   f->captures[0] = NULL;
-  for (int i = 1; i < ncap_s; i++) sp_re_switch_keep(&f->captures[i], sp_re_captures[i]);
+  for (int i = 1; i < ncap_s; i++) f->captures[i] = sp_re_captures[i];
   for (int i = ncap_s; i < 10; i++) f->captures[i] = NULL;
-  sp_re_switch_keep(&f->last_str, sp_re_last_str);
-  sp_re_switch_keep(&f->match_str, sp_re_match_str);
-  sp_re_switch_keep(&f->match_pre, sp_re_match_pre);
-  sp_re_switch_keep(&f->match_post, sp_re_match_post);
+  f->last_str = sp_re_last_str;
+  f->match_str = sp_re_match_str;
+  f->match_pre = sp_re_match_pre;
+  f->match_post = sp_re_match_post;
 }
-void sp_re_frame_push_fresh(sp_re_frame *f) {
-  sp_re_frame_push(f);
-  if (sp_re_last_str) sp_re_clear_last_match();
-}
-void sp_re_frame_pop(sp_re_frame *f) {
-  if (!f) return;
+/* ...and put a frame's back into the registers */
+static void sp_re_load_from(const sp_re_frame *f) {
   if (!f->last_str) {
     if (sp_re_last_str) sp_re_clear_last_match();
     return;
@@ -191,10 +188,158 @@ void sp_re_frame_pop(sp_re_frame *f) {
   sp_re_last_pat = f->last_pat;
   sp_re_last_lit = f->last_lit;
   sp_re_last_gen = f->last_gen;
-  /* the span $` and $' are built from lazily: the caller's, not the callee's */
+  /* the span $` and $' are built from lazily: the frame's, not the callee's */
   sp_re_pp_span[0] = f->pp_span[0]; sp_re_pp_span[1] = f->pp_span[1];
+}
+/* CRuby's $~ (and the $1..$9 / $` / $' derived from it) is a FRAME-local, so
+   a match inside a method leaves the caller's registers alone once the method
+   returns. The registers here are per-worker globals, so a method that matches
+   saves them on entry and puts them back on the way out; the emitter gives
+   such a method one of these frames (#3629). */
+/* A frame's registers once it has returned (sp_re_home): the strings a
+   frame holds saved, kept by the box's scan where a frame's are rooted */
+struct sp_re_home_box {
+  uint64_t serial;   /* the frame's (sp_re_frame.serial) */
+  int returned;      /* its frame has popped; f holds what it left */
+#ifdef SP_THREADS
+  char lock;         /* threads that call its procs at once copy f in turn */
+#endif
+  sp_re_frame f;
+};
+/* Held only over a copy of f and its write barrier, neither of which
+   allocates or switches */
+static inline void sp_re_box_lock(sp_re_home_box *h) {
+#ifdef SP_THREADS
+  while (__atomic_test_and_set(&h->lock, __ATOMIC_ACQUIRE)) ;
+#else
+  (void)h;
+#endif
+}
+static inline void sp_re_box_unlock(sp_re_home_box *h) {
+#ifdef SP_THREADS
+  __atomic_clear(&h->lock, __ATOMIC_RELEASE);
+#else
+  (void)h;
+#endif
+}
+static void sp_re_home_box_scan(void *p) {
+  sp_re_home_box *h = (sp_re_home_box *)p;
+  for (int i = 0; i < 10; i++) if (h->f.captures[i]) sp_mark_string(h->f.captures[i]);
+  if (h->f.last_str) sp_mark_string(h->f.last_str);
+  if (h->f.match_str) sp_mark_string(h->f.match_str);
+  if (h->f.match_pre) sp_mark_string(h->f.match_pre);
+  if (h->f.match_post) sp_mark_string(h->f.match_post);
+}
+void sp_re_frame_push(sp_re_frame *f) {
+  if (!f) return;
+  f->nroots = sp_gc_nroots;
+  f->exc_depth = sp_exc_top;
+  f->catch_depth = sp_catch_top;
+  f->prev = (sp_re_frame *)sp_re_frame_top;
+#ifdef SP_THREADS
+  f->serial = __atomic_add_fetch(&sp_re_frame_seq, 1, __ATOMIC_RELAXED);
+#else
+  f->serial = ++sp_re_frame_seq;   /* (no libatomic call where there are no threads) */
+#endif
+  f->kind = 0;
+  f->lex = NULL;
+  f->box = NULL;
+  sp_re_frame_top = f;
+  sp_re_unwind_hook = sp_re_frames_unwind;
+  sp_re_unwind_to_hook = sp_re_frames_unwind_to;
+  /* The saved strings are the only reference to the caller's matches once the
+     callee's own match overwrites the registers, and this struct is on the C
+     stack where the collector does not look. Root every string slot on the
+     GC root stack (tag 2): a rescue landing resets that stack to its
+     try-entry depth, and a fiber switch swaps it, so the entries follow the
+     frame. */
+  sp_re_save_into(f);
+  for (int i = 0; i < 10; i++) _sp_gc_root_push((void **)((uintptr_t)&f->captures[i] | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->last_str | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_str | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_pre | (uintptr_t)2));
+  _sp_gc_root_push((void **)((uintptr_t)&f->match_post | (uintptr_t)2));
+  _sp_gc_root_push((void **)&f->box);
+}
+void sp_re_frame_push_fresh(sp_re_frame *f) {
+  sp_re_frame_push(f);
+  if (sp_re_last_str) sp_re_clear_last_match();
+}
+void sp_re_frame_pop(sp_re_frame *f) {
+  if (!f || f->kind == 2) return;
+  /* a proc's frame: what the proc left is its home frame's */
+  if (f->kind == 1 && f->lex) sp_re_save_into(f->lex);
+  /* what a frame leaves (a proc's, for a home that has returned) is its
+     box's, for the procs made in it that run after */
+  sp_re_home_box *h = f->kind == 0 ? f->box : f->kind == 3 ? f->box : NULL;
+  if (h) {
+    sp_re_box_lock(h);
+    sp_gc_wb((void *)h);
+    sp_re_save_into(&h->f);
+    h->returned = 1;
+    sp_re_box_unlock(h);
+  }
+  sp_re_frame_top = f->prev;
+  sp_re_load_from(f);
   /* drop the slots sp_re_frame_push rooted */
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
+}
+/* The frame whose registers are live: a proc's frame stands for its home */
+static uint64_t sp_re_eff(const sp_re_frame *f) {
+  return !f ? 0 : f->kind != 0 ? f->home : f->serial;
+}
+sp_re_home_box *sp_re_home(void) {
+  sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
+  if (!x) return NULL;
+  /* (a proc's frame stands for its home, whose box it holds) */
+  if (x->kind == 0 && !x->box) {
+    sp_re_home_box *h = (sp_re_home_box *)sp_gc_alloc(sizeof(sp_re_home_box), NULL, sp_re_home_box_scan);
+    h->serial = x->serial;
+    x->box = h;
+  }
+  return x->box;
+}
+void sp_re_lex_enter(sp_re_frame *f, sp_re_home_box *hb) {
+  uint64_t home = hb ? hb->serial : 0;
+  f->kind = 2;
+  sp_re_frame *x = (sp_re_frame *)sp_re_frame_top;
+  if (sp_re_eff(x) == home) return;   /* called where it was made */
+  /* the frame pushed on top of home holds home's registers, home being live
+     or a proc of it running after it returned */
+  while (x && sp_re_eff(x->prev) != home) x = x->prev;
+  if (!x) {
+    /* a home that has returned: the proc runs in the registers it left;
+       none when home is another fiber's, and the proc runs in the caller's */
+    if (!hb) return;
+    sp_re_box_lock(hb);
+    int returned = hb->returned;
+    sp_re_box_unlock(hb);
+    if (!returned) return;
+    sp_re_frame_push(f);
+    f->kind = 3;
+    f->home = home;
+    f->box = hb;
+    sp_re_box_lock(hb);
+    sp_re_load_from(&hb->f);
+    sp_re_box_unlock(hb);
+    return;
+  }
+  sp_re_frame_push(f);
+  f->kind = 1;
+  f->home = home;
+  f->lex = x;
+  f->box = hb;
+  sp_re_load_from(x);
+}
+void sp_re_frames_unwind(int to_catch, int idx) {
+  sp_re_frame *f;
+  while ((f = (sp_re_frame *)sp_re_frame_top) &&
+         (to_catch ? f->catch_depth : f->exc_depth) > idx)
+    sp_re_frame_pop(f);
+}
+void sp_re_frames_unwind_to(void *top) {
+  while (sp_re_frame_top && sp_re_frame_top != top)
+    sp_re_frame_pop((sp_re_frame *)sp_re_frame_top);
 }
 void sp_re_switch_out(sp_re_switch *s) {
   s->sub_matched = sp_re_sub_matched;
@@ -239,6 +384,42 @@ void sp_re_switch_in(sp_re_switch *s) {
   sp_re_last_gen = f->last_gen;
   sp_re_pp_span[0] = f->pp_span[0]; sp_re_pp_span[1] = f->pp_span[1];
   if (sp_gc_nroots > f->nroots) sp_gc_nroots = f->nroots;
+}
+/* A Fiber's own `$~` (CRuby keeps one per fiber): the registers it left at
+   its last switch away, put back when it runs again (lib/sp_fiber.c). Off
+   the root stack, which is the fiber's own and does not follow a switch: the
+   collector reaches the strings through the fiber (sp_re_slot_mark). */
+typedef struct { sp_re_frame f; int sub_matched; } sp_re_slot;
+void *sp_re_slot_new(void) {
+  void *p = calloc(1, sizeof(sp_re_slot));
+  if (!p) sp_oom_die();
+  return p;
+}
+void sp_re_slot_free(void *p) { free(p); }
+void sp_re_slot_save(void *p) {
+  sp_re_slot *s = (sp_re_slot *)p;
+  sp_re_save_into(&s->f);
+  s->sub_matched = sp_re_sub_matched;
+}
+/* NULL: a fiber that has not saved any starts with no match */
+void sp_re_slot_load(const void *p) {
+  const sp_re_slot *s = (const sp_re_slot *)p;
+  if (!s) {
+    if (sp_re_switch_held()) sp_re_clear_last_match();
+    sp_re_sub_matched = 0;
+    return;
+  }
+  sp_re_load_from(&s->f);
+  sp_re_sub_matched = s->sub_matched;
+}
+void sp_re_slot_mark(const void *p) {
+  const sp_re_slot *s = (const sp_re_slot *)p;
+  if (!s) return;
+  for (int i = 0; i < 10; i++) sp_mark_string(s->f.captures[i]);
+  sp_mark_string(s->f.last_str);
+  sp_mark_string(s->f.match_str);
+  sp_mark_string(s->f.match_pre);
+  sp_mark_string(s->f.match_post);
 }
 void sp_re_thread_begin(void) {
   sp_re_clear_last_match();
@@ -559,7 +740,7 @@ const char *sp_str_slice_re(mrb_regexp_pattern *pat, const char *s, const char *
    (sp_str_byte_to_char); counted as UTF-8, "\xc3\xa9" was one character
    and rindex, index(re, start) and MatchData#begin answered early. */
 static sp_int sp_re_char_index(const char *s, size_t byteoff) {
-  if (sp_str_is_binary(s)) return (sp_int)byteoff;
+  if (sp_str_is_binary(s) || sp_str_is_ascii7(s)) return (sp_int)byteoff;
   return sp_str_count_chars(s, byteoff);
 }
 /* Find the rightmost match of `pat` in `str[0..bl)` whose attempt starts at or
@@ -1091,8 +1272,8 @@ sp_StrArray *sp_re_scan(mrb_regexp_pattern *pat, const char *str) {
 }
 /* Record a scan-with-block match into $~ while reusing the already-kept
    GC-rooted snapshot in sp_re_last_str whenever the mutable String handle `h`
-   was not mutated in place (same payload pointer, encoding, and header hash
-   word, which sp_fd_publish / setbyte zero on any write) and $~ was not
+   was not mutated in place (same payload pointer, encoding, and 0xfd write
+   generation, which every payload write bumps) and $~ was not
    overwritten by the block (verified by monotonic sp_re_last_gen). */
 static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
                                     sp_String *h, const char *str,
@@ -1103,14 +1284,10 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
   if (hd) {
     if (it->kept_gen != 0 && sp_re_last_gen == it->kept_gen && sp_re_last_str &&
         str == it->data && (int)h->binary == it->kept_bin &&
-        hd->hash != 0 && hd->hash == it->hv) {
+        sp_str_fd_gen(hd) == it->hv) {
       snap = sp_re_last_str;
     } else {
-      if (!hd->hash) {
-        uint64_t hv = sp_str_hash(str);
-        hd->hash = hv ? hv : 1;
-      }
-      it->hv = hd->hash;
+      it->hv = sp_str_fd_gen(hd);
       it->kept_bin = (int)h->binary;
     }
   }
@@ -1321,10 +1498,11 @@ sp_oint sp_re_index_from_opt(mrb_regexp_pattern *pat, const char *str, sp_int st
   if (!str) return sp_oint_nil();
   sp_int cl = sp_str_length(str);
   if (start < 0) start += cl;
-  if (start < 0 || start > cl) return sp_oint_nil();
+  if (start < 0 || start > cl) { if (sp_re_track_last) sp_re_clear_last_match(); return sp_oint_nil(); }
   size_t boff = sp_utf8_byte_offset(str, start);
   int caps[64];
   int n = spinel_re_exec(pat, str, (int64_t)sp_str_byte_len(str), (sp_int)boff, caps, 64, sp_str_is_binary(str));
+  if (sp_re_track_last) sp_re_set_last_match(pat, str, caps, n);
   if (n <= 0 || caps[0] < 0) return sp_oint_nil();
   return sp_oint_of(sp_re_char_index(str, (size_t)caps[0]));
 }
@@ -1981,16 +2159,13 @@ mrb_regexp_pattern *sp_re_lit_compile(mrb_regexp_pattern **slot,
    before it for a header and writes the hash into one when it finds a tag
    there -- the allocator's bytes, before the block. sp_str_hash_bytes reads
    that byte too, for the length of a String that goes on past a NUL: the
-   pattern holds its own length, and the walk goes on to it. */
+   pattern holds its own length, and the hash goes on to it. */
 sp_int sp_re_source_hash(void *pat) {
   const char *src = pat ? sp_re_source(pat) : NULL;
   if (!src) return (sp_int)sp_str_hash(NULL);
-  uint64_t h;
   int hi;
-  const char *q = sp_str_hash_walk(src, &h, &hi);
-  size_t n = sp_re_source_len(pat);
-  if (n > (size_t)(q - src)) h = sp_str_hash_walk_on(src, q, n, h, &hi);
-  return (sp_int)h;
+  size_t n = sp_re_source_len(pat), l = strlen(src);
+  return (sp_int)sp_str_hash_n(src, n > l ? n : l, &hi);
 }
 /* Regexp#hash: the source AND the effective flags (/ab/ and /ab/i differ,
    /a/ and /a/n are eql? and hash alike). */

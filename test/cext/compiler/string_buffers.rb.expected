@@ -17,3 +17,4 @@ FrozenError
 "integer 32768 too big to convert to 'short'"
 [65, 65]
 nil
+["idmmn", true, 99]

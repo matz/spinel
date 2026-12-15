@@ -719,8 +719,8 @@ work that each call does again on each run:
   A program that defines one of the names for a builtin class turns the
   calls of that class off (`fx_fast_off`). The calls of the other classes
   stay on.
-- **Lookup.** `fx_find_method` builds the list of the ancestors
-  (`fx_ancestors`) and searches each method table. The record of a call
+- **Lookup.** `fx_find_method` goes over the entries of the ancestors
+  and searches each method table. The record of a call
   node keeps the last answer for an object of the program (measure 3).
   One global cache keeps the answer for each (class, Symbol), a miss
   included. A change of a method table or of the ancestors increments one
@@ -1461,6 +1461,8 @@ spinel refuses. spinel compiles the rest of the program. With no
   - `refusals.rb` reads the places from the output of spinel.
   - `locate.rb` finds the nodes of a place.
   - `rules.rb` lists the rules. A rule is a file of `rules/`.
+  - `eval_with.rb` makes a node into code that the interpreter runs. It
+    is the tool of a rule.
   - `consts.rb` adds the statements that give the constants of the
     program to the interpreter.
   - `stage.rb` holds the files that spinel reads.
@@ -1475,15 +1477,17 @@ spinel refuses. spinel compiles the rest of the program. With no
   compiles. It reads the kind and the name of the node from the line of
   the refusal, such as ``CallNode `load` ``. The number of the node is
   the one of spinel, so the line, the kind and the name find the node.
+  Some lines of spinel have no node. The rule of such a line tells the
+  kind and the name itself.
 - **One node for one refusal.** The line of a refusal has no column, and
   one such line can stand for two refused nodes of a line of the
   program. A line can also have a node of the same kind and name that
   spinel compiles, such as a call of a method `load` of the program. A
   rewrite of that node changes what the program does. The choice thus
   rewrites a line that has one such node only (see "No choice").
-- **A rewrite keeps the lines.** The node and its new text are on one
-  line each. Each line of a file thus keeps its number in a message of
-  spinel and in a backtrace.
+- **A rewrite keeps the lines.** The new text of a node has as many
+  lines as the node. Each line of a file thus keeps its number in a
+  message of spinel and in a backtrace.
 - **The rule of `load`.** `load(path)` becomes
   `(::Fluxpinel.load(path); true)`. `Fluxpinel.load` runs the file at
   the top level and reads the path as `load` of the interpreter does. It
@@ -1492,6 +1496,73 @@ spinel refuses. spinel compiles the rest of the program. With no
   - a `load` with a second argument
   - a `load` with a splat or a block
   - a `load` on more than one line
+- **A node as code of the interpreter.** `eval_with.rb` replaces a node
+  with a call of `Fluxpinel.eval_with` (section 3.6.5). The call has the
+  text of the node as a String. This is the call for
+  `define_method("#{name}_at") { name }` on line 3 of `module Macros`:
+
+  ```ruby
+  ::Fluxpinel.eval_with(self, "Macros", "define_method(...) { name }",
+                        ["name"], [name], __FILE__, 3)
+  ```
+
+  - The interpreter runs the text with the `self` of the place.
+  - The second argument has the classes and the modules around the
+    place, the outermost first. The text reads its constants there. For
+    a place in `module Inner` in `module Outer`, the argument is
+    `"Outer Outer::Inner"`.
+  - The text reads the locals of the place that it names. The call
+    gives the value of each of them.
+  - The last two arguments are the file and the line of the node, for a
+    backtrace. The call has the lines of the node.
+- **One variable is not on the two sides.** A local goes to the
+  interpreter as its value at the call. A block of the text can run
+  later, and it then has a local of its own. `eval_with.rb` thus leaves
+  a node in these cases:
+  - The text writes a local of the place.
+  - The code after the node writes such a local. A write in another
+    branch of an `if` or of a `case` is no such write.
+  - A loop or a block around the node writes such a local again. A
+    block with a `redo` and a `begin` with a `retry` are such loops.
+  - A block of the place writes such a local.
+  - The place gives such a local a Proc or a Method, such as `-> { }`,
+    or another local with such a value. The interpreter does not call a
+    Proc of the compiled part. The check reads the text of the place
+    only. It does not see a Proc that comes through a parameter or from
+    a call.
+- **The text needs the place.** `eval_with.rb` also leaves a node whose
+  text has one of these:
+  - a `yield`, or a block parameter of the method
+  - a parameter with no name of the block around the node: `_1` or `it`
+  - a `super`, a `return`, a `break` or a `next` of the method itself
+  - a variable of the last match, such as `$1`
+  - a global variable that the two sides do not share (section 3.3.19)
+  - a class variable
+  - an assignment of an instance variable: the interpreter reads an
+    instance variable of an object of the compiled part, and does not
+    write it
+  - a `def`, a class body or an assignment of a constant
+  - a call of `binding`, `local_variables` or `eval`, with no receiver
+    or on `self` or `Kernel`
+  - a heredoc, or an argument with no name, such as `...`
+  - a place in the body of `class << self`, or in a class with a path
+    in the name of an inner class
+  - a place in a class body after a `private`, a `protected` or a
+    `module_function` with no argument: the method of the text would
+    not get that visibility
+- **The rule of `define_method`.** spinel refuses a `define_method`
+  whose method it does not know when it compiles. A name that the
+  program makes when it runs is the first case. The rule gives the call
+  to the interpreter with `eval_with.rb`, with its receiver and its
+  block.
+  - The interpreter defines the method, and the interpreter alone has
+    it. Code that the interpreter runs calls the method.
+  - The compiled part does not see the method. A call there raises
+    `NoMethodError`, and so does a `send`. `respond_to?` answers false,
+    and `instance_methods` does not list the method.
+  - The command tells that limit on the line of the place.
+  - The rule leaves a `define_method` with no block of its own, such as
+    one with `&blk`. Such a body can be a block of the compiled part.
 - **The constants.** spinel keeps a constant of the program in a C
   variable, and no table of the kernel names it. The first round with a
   rewrite thus adds a statement after each assignment of a constant
@@ -1591,13 +1662,14 @@ spinel refuses. spinel compiles the rest of the program. With no
     interpreter for the places of the lines before.
   - The interpreter runs all of the program, with the reason.
 - **A new rule.** A rule is one file of `rules/` and one row of
-  `Rules::ALL`. It reads the node and the text of its file only.
+  `Rules::ALL`. It reads the node and the file of the node only.
   1. Run `make select-agree` (section 4.1). The file
      `build/select-agree/reasons.tsv` counts the programs for each reason
      that ends the choice. Choose a kind of place from it.
-  2. Write the rule. `takes?` reads the kind and the name of the refusal.
-     `rewrite` gives the new text of the node, or the reason to leave the
-     node.
+  2. Write the rule. `takes?` reads the refusal. `target` gives the kind
+     and the name of its node. `rewrite` gives the new text of the node,
+     or the reason to leave the node. Use `EvalWith.edit` for a node
+     that the interpreter runs with the locals of its place.
   3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
      program with such a place. Read the new text in `DIR`.
   4. Add a program to `test/xpin/select` and its checks to
@@ -1620,13 +1692,37 @@ others). A class that the walker defines has no place in those tables.
 Fluxpinel gives walker classes their own object kind (`src/object.c`):
 
 - **Class.** A `FxClass` holds the method table, the singleton method
-  table, the included and extended modules, the constants and the ivar
-  slot names. Its runtime id starts at `FX_CLS_BASE` (0x100000), far
+  table, the entries of its ancestors, the
+  constants and the ivar slot names. Its runtime id starts at
+  `FX_CLS_BASE` (0x100000), far
   above the ids of AOT classes. A builtin class (Integer, Object,
   StandardError, ...) gets a `FxClass` on first use, with the builtin
   hierarchy, so that a program can reopen it. An alias of a builtin
   method is an entry that calls the builtin method by its name, with the
   visibility that Kernel gives it.
+- **Ancestors.** A class or a module keeps a list of entries
+  (`FxEntry`): itself, then the modules that it includes. The list of
+  the superclass follows it. An `include` or a `prepend` adds the entries
+  of the module at that time, with the rule of CRuby
+  (`fx_include_module`, `fx_prepend_module`), and an entry keeps its
+  place. Thus a module can be in the ancestors two times. A class with a
+  prepended module has an entry before the modules and a second entry
+  after them, which has the methods. A module keeps the entries that
+  stand for it in other lists, so a later `include` or `prepend` into
+  the module reaches those lists. A `super` goes on from the entry of
+  its method (`fx_find_super`): the frame keeps the entry that a `super`
+  found. For a method of a call, it is the first entry of the owner that
+  was there at the call.
+- **Class methods.** The singleton class of a class (`fx_meta_of`) has
+  a list of entries too. Its superclass is the singleton class of the
+  superclass, then Class or Module. An `extend` is an `include` into the
+  singleton class. An entry of a singleton class reads the singleton
+  method table of its class (`fx_entry_table`). The lookup of a class
+  method (`fx_find_smethod`) goes along the entries up to the last
+  singleton class. A builtin method of Class or Module comes next, then
+  a method that the program gives to Class, Module or Object. A `super`
+  in a class method goes along all the entries, and stops at Class or
+  Module when the builtin class has the method.
 - **Object.** A `FxObject` is `{ cls_id, sp_PolyArray *iv }` on the spinel
   heap, allocated with `sp_gc_alloc` and a scan function. It starts with
   the class id, as an AOT object does. An instance of Object (`main`,
@@ -1648,7 +1744,11 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   the globals that the program assigned, not in the order of CRuby.
 - **Constants.** A bare name looks in the lexical scopes but the top
   level, then in the ancestors of the innermost one, then in Object, then
-  in the builtin classes. A top-level `def` defines a method of Object.
+  in the builtin classes. The lexical scopes of a place are the class
+  bodies around it, as in CRuby: the body of `class A::B` does not look
+  in `A`. A frame keeps them (`FxNest`). A def, a block and a String of
+  an eval have the scopes of the place where they are written. A
+  top-level `def` defines a method of Object.
 - **Freeze.** `freeze` on an object sets the frozen bit of its heap
   header, and an ivar write to a frozen object raises FrozenError. A class
   keeps its own frozen flag.
@@ -1971,6 +2071,19 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.constant(mod, name, value)` gives a constant of the module
   `mod` to Fluxpinel. A constant of the kernel is a C variable, and
   Fluxpinel reads none of them (section 3.3.22).
+- `Fluxpinel.eval_with(recv, scope, src, names, values, path, line)`
+  runs the String `src` as code at a place of the kernel.
+  - `self` is `recv`.
+  - `scope` has the paths from the top level of the classes and modules
+    around the place, the outermost first, such as `"A A::B"`. The last
+    one is the lexical class. The code reads its constants in each of
+    them. A `def` of the code makes a public method of the lexical
+    class, as a `def` in a method body does.
+  - `names` and `values` are two Arrays: the names of the locals of the
+    place, and their values at the call. The code reads those locals. A
+    write of one of them stays in the code.
+  - `path` and `line` name the place in a backtrace.
+  - Each call parses the String again, as `eval` does.
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
@@ -2002,6 +2115,11 @@ same program runs there for the answer of a test.
   the classes in that case (`KERNEL_EXT_CLASS`).
 - The kernel names only its own classes in `sp_class_to_s`.
   `kernel_prelude.h` works around this.
+- For a builtin class that the kernel reopens (`class Object`),
+  Fluxpinel uses its own class of that name. Fluxpinel reads a constant
+  that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
+  read the rows of a method that the kernel adds to the builtin class. A
+  call of such a method from Fluxpinel raises NoMethodError.
 - A script does not replace a method that AOT code calls directly
   (section 5.1).
 
@@ -2285,6 +2403,10 @@ A global variable of the string is in the table of Fluxpinel (section
 3.3.4). AOT code does not see it. `eval` with a binding needs the locals,
 so it needs a change to spinel.
 
+`Fluxpinel.eval_with` is the call for a String that reads locals (section
+3.6.5). AOT code gives the names and the values of those locals with the
+call. The String does not write a local of AOT code.
+
 ### 5.3 Dynamic dispatch
 
 Spinel resolves a call at compile time:
@@ -2480,10 +2602,6 @@ These facts apply to spinel commit `ffac8340d`.
   Fluxpinel both fail under `SPINEL_GC_STRESS=2`. AOT code meets it less often,
   since a literal there is a static String (`gc_minor_thread_local_slot`
   passes AOT and fails Fluxpinel under the stress mode).
-- A class keeps one lexical parent, the scope of its first definition.
-  In CRuby, the lexical scope belongs to each class body: the body of
-  `class A::B` does not search `A`. Fluxpinel searches `A` there
-  (`class_new_superclass_order`).
 - The runtime shows a class value by its name, through
   `fx_class_name_hook`. Thus `p K` for a Struct class with
   `keyword_init: true` shows `K`, but CRuby shows `K(keyword_init: true)`.

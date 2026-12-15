@@ -1,0 +1,6 @@
+[ArgumentError, "bad 2"]
+[GroupError, "2 errors", ["bad 1", "bad 2"]]
+[1, 2, [3], "s"]
+[1, 1, [2, [3]], [2, [3]], "s", "s"]
+[nil, nil, nil]
+[:a, 1]

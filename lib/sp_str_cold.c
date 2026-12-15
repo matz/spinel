@@ -19,6 +19,7 @@ extern SP_TLS int sp_re_sub_matched;   /* sp_re.h: the bang forms' "a substituti
 /* sp_re.h: what gsub / sub / scan with a String pattern leave in `$~`, when
    the program reads it (sp_re_track_last) */
 extern int sp_re_track_last;
+int sp_re_char_alnum(uint32_t cp);   /* lib/regexp/re_spinel.c */
 void sp_re_clear_last_match(void);
 void sp_re_set_lit_match(const char *str, sp_int beg, sp_int end);
 
@@ -421,11 +422,83 @@ static const char*sp_str_case_bin(const char*s,int mode){size_t l=sp_str_byte_le
 /* The Unicode case mappings read characters: a UTF-8 String with bytes that
    are none is CRuby's ArgumentError (its :ascii option reads bytes) */
 static void sp_str_case_valid(const char*s){if(!sp_str_valid_encoding(s))sp_raise_cls("ArgumentError","input string invalid");}
+static uint32_t sp_uc_toupper_tr(uint32_t c);
+static uint32_t sp_uc_tolower_tr(uint32_t c);
+/* Turkic case mapping of a pure-ASCII string, byte by byte: the only
+   mappings that leave ASCII are 0x69 -> U+0130 and 0x49 -> U+0131 (two
+   bytes each), counted first (SWAR, like sp_bytes_all_ascii) so the
+   result is allocated once at its final size. Mode: 0 up, 1 down,
+   2 swap, 3 capitalize. Returns NULL when a byte is non-ASCII, leaving
+   the Unicode path (and its invalid-input check) to the caller. The
+   cached ASCII7 answer skips the ASCII test. */
+/* 0x80 in each byte lane of z that holds 0x00, exact per byte: the
+   (z - 0x0101..) & ~z form borrows from a 0x00 lane into a following 0x01
+   lane, so its popcount overcounts (an 'i' before an 'h' read as two
+   expansions). Adding 0x7f to the low 7 bits cannot carry out of a lane. */
+static inline uint64_t sp_swar_zero_bytes(uint64_t z) {
+  return ~(((z & 0x7F7F7F7F7F7F7F7FULL) + 0x7F7F7F7F7F7F7F7FULL) | z) & 0x8080808080808080ULL;
+}
+static const char *sp_str_case_ascii_tr(const char *s, size_t l, int mode) {
+  if (!sp_str_is_ascii7(s) && !sp_bytes_all_ascii(s, l)) return NULL;
+  size_t e = 0, i = 0;
+  if (mode == 3) { e = l && s[0] == 0x69; i = 1; }
+  uint64_t bi = (mode == 1 || mode == 3) ? 0x4949494949494949ULL : 0x6969696969696969ULL;
+  for (; i + 8 <= l; i += 8) {
+    uint64_t w;
+    memcpy(&w, s + i, sizeof(w));
+    if (mode == 2) {
+      uint64_t zi = w ^ 0x6969696969696969ULL, zI = w ^ 0x4949494949494949ULL;
+      uint64_t mi = sp_swar_zero_bytes(zi);
+      uint64_t mI = sp_swar_zero_bytes(zI);
+      e += (size_t)SP_POPCOUNT64(mi | mI);
+    } else {
+      uint64_t z = w ^ bi;
+      e += (size_t)SP_POPCOUNT64(sp_swar_zero_bytes(z));
+    }
+  }
+  for (; i < l; i++)
+    e += mode == 2 ? (s[i] == 0x69 || s[i] == 0x49) : (s[i] == (mode == 0 ? 0x69 : 0x49));
+  char *r = sp_str_alloc(l + e);
+  size_t oi = 0;
+  if (mode == 0) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+      else r[oi++] = (c >= 0x61 && c <= 0x7A) ? (char)(c - 32) : (char)c;
+    }
+  } else if (mode == 1) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else r[oi++] = (c >= 0x41 && c <= 0x5A) ? (char)(c + 32) : (char)c;
+    }
+  } else if (mode == 2) {
+    for (i = 0; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+      else if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else if (c >= 0x61 && c <= 0x7A) r[oi++] = (char)(c - 32);
+      else if (c >= 0x41 && c <= 0x5A) r[oi++] = (char)(c + 32);
+      else r[oi++] = (char)c;
+    }
+  } else if (l) {
+    unsigned char c0 = (unsigned char)s[0];
+    if (c0 == 0x69) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB0; }
+    else r[oi++] = (c0 >= 0x61 && c0 <= 0x7A) ? (char)(c0 - 32) : (char)c0;
+    for (i = 1; i < l; i++) {
+      unsigned char c = (unsigned char)s[i];
+      if (c == 0x49) { r[oi++] = (char)0xC4; r[oi++] = (char)0xB1; }
+      else r[oi++] = (c >= 0x41 && c <= 0x5A) ? (char)(c + 32) : (char)c;
+    }
+  }
+  if (!e) sp_str_mark_ascii7(r);
+  return r;
+}
 static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int up) {
   SP_GC_ROOT_STR(s);
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, up ? 0 : 1);
   size_t l = sp_str_byte_len(s);
-  if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && sp_bytes_all_ascii(s, l)) {
+  if ((fn == sp_uc_toupper || fn == sp_uc_tolower) && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     if (up) {
       for (size_t i = 0; i < l; i++) {
@@ -440,6 +513,10 @@ static const char *sp_str_case_map(const char *s, uint32_t (*fn)(uint32_t), int 
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fn == sp_uc_toupper_tr || fn == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, up ? 0 : 1);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);
@@ -527,7 +604,7 @@ static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), ui
   if (!s) sp_nil_recv("swapcase");
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 2);
   size_t l = sp_str_byte_len(s);
-  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     for (size_t i = 0; i < l; i++) {
       unsigned char c = (unsigned char)s[i];
@@ -537,6 +614,10 @@ static const char *sp_str_swapcase_f(const char *s, uint32_t (*fu)(uint32_t), ui
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fu == sp_uc_toupper_tr && fl == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, 2);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);
@@ -573,7 +654,7 @@ const char *sp_str_downcase_fold(const char *s) {
   if (!s) sp_nil_recv("downcase");
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 1);
   size_t l = sp_str_byte_len(s);
-  if (sp_bytes_all_ascii(s, l)) {
+  if (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l)) {
     char *r = sp_str_alloc(l);
     for (size_t i = 0; i < l; i++) {
       unsigned char c = (unsigned char)s[i];
@@ -807,7 +888,7 @@ static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), 
   size_t l = sp_str_byte_len(s);
   if (l == 0) return s;
   if (sp_str_is_binary(s)) return sp_str_case_bin(s, 3);
-  if (fu == sp_uc_toupper && fl == sp_uc_tolower && sp_bytes_all_ascii(s, l)) {
+  if (fu == sp_uc_toupper && fl == sp_uc_tolower && (sp_str_is_ascii7(s) || sp_bytes_all_ascii(s, l))) {
     char *r = sp_str_alloc(l);
     unsigned char c0 = (unsigned char)s[0];
     r[0] = (c0 >= 'a' && c0 <= 'z') ? (char)(c0 - 32) : (char)c0;
@@ -817,6 +898,10 @@ static const char *sp_str_capitalize_f(const char *s, uint32_t (*fu)(uint32_t), 
     }
     sp_str_mark_ascii7(r);
     return r;
+  }
+  if (fu == sp_uc_toupper_tr && fl == sp_uc_tolower_tr) {
+    const char *r = sp_str_case_ascii_tr(s, l, 3);
+    if (r) return r;
   }
   sp_str_case_valid(s);
   char *r = sp_str_alloc_raw(l * 3 + 1);
@@ -1040,30 +1125,80 @@ static char *sp_str_succ_nonalnum(const char *s, size_t l) {
   sp_str_set_len(r, l + 1);
   return r;
 }
-const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}/* a BINARY String's bytes are its characters: no alphanumeric among them, and the last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */if(sp_str_is_binary(s)){sp_int k=(sp_int)l-1;while(k>=0&&!((((unsigned char)s[k])>='0'&&((unsigned char)s[k])<='9')||(((unsigned char)s[k])>='a'&&((unsigned char)s[k])<='z')||(((unsigned char)s[k])>='A'&&((unsigned char)s[k])<='Z')))k--;if(k<0){char*r=sp_str_alloc_raw(l+2);memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);}}else{/* no ASCII alphanumeric: CRuby steps the characters themselves (a letter above ASCII steps the same way to its next character) */{size_t ai=0;while(ai<l&&!((s[ai]>=0x30&&s[ai]<=0x39)||((s[ai]|0x20)>=0x61&&(s[ai]|0x20)<=0x7a)))ai++;if(ai==l)return sp_str_bin_like(s,sp_str_succ_nonalnum(s,l));}/* Find start of last codepoint */size_t lc=l-1;while(lc>0&&((unsigned char)s[lc]&0xC0)==0x80)lc--;if((unsigned char)s[lc]>=0x80){/* Multibyte tail: increment its codepoint */uint32_t cp;sp_utf8_decode(s+lc,&cp);cp++;char enc[4];int el=sp_utf8_encode(cp,enc);char*r=sp_str_alloc_raw(lc+el+1);memcpy(r,s,lc);memcpy(r+lc,enc,el);r[lc+el]=0;sp_str_set_len(r,lc+(size_t)el);return sp_str_bin_like(s,r);}}/* ASCII tail: CRuby's alnum-aware carry. The rightmost alphanumeric
-   increments; a wrap (9->0, z->a, Z->A) carries into the adjacent character
-   when it is alphanumeric of any class, else into the nearest alphanumeric
-   to the left of the SAME class (digit vs alpha); with no carry target left,
-   the wrapped class's carry character (1/a/A) is inserted at the wrap
-   position. A string with no alphanumerics increments its last byte. */
-char*r=sp_str_alloc_raw(l+2);memcpy(r,s,l);r[l]=0;
-#define SP_SUCC_AL(ch) (((ch)>='0'&&(ch)<='9')||((ch)>='a'&&(ch)<='z')||((ch)>='A'&&(ch)<='Z'))
-sp_int i=(sp_int)l-1;
-while(i>=0&&!SP_SUCC_AL((unsigned char)r[i]))i--;
-if(i<0){r[l-1]=(char)((unsigned char)r[l-1]+1);sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
-for(;;){
-  unsigned char c=(unsigned char)r[i];
-  if(c!='9'&&c!='z'&&c!='Z'){r[i]=(char)(c+1);sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
-  int dig=(c=='9');
-  char ins=(c=='9')?'1':(c=='z')?'a':'A';
-  r[i]=(c=='9')?'0':(c=='z')?'a':'A';
-  if(i>0&&SP_SUCC_AL((unsigned char)r[i-1])){i--;continue;}
-  sp_int j=i-1;
-  while(j>=0&&!SP_SUCC_AL((unsigned char)r[j]))j--;
-  if(j>=0){unsigned char cj=(unsigned char)r[j];int jdig=(cj>='0'&&cj<='9');if(jdig==dig){i=j;continue;}}
-  memmove(r+i+1,r+i,l-(size_t)i+1);r[i]=ins;sp_str_set_len(r,l+1);return sp_str_bin_like(s,r);
+/* What String#succ steps a character as (CRuby's enc_succ_alnum_char):
+   2 a digit, 1 a letter, 0 neither. ASCII's are the ASCII ones; above
+   ASCII a UTF-8 String's are the Unicode decimal digits and alphabetics,
+   as Onigmo's ctype reads them, and a BINARY String's bytes are neither. */
+static int sp_succ_ctype(uint32_t cp, int bin) {
+  if (cp < 0x80) return (cp >= '0' && cp <= '9') ? 2 : ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') ? 1 : 0;
+  return bin ? 0 : sp_re_char_alnum(cp);
 }
-#undef SP_SUCC_AL
+/* The character next to cp (dir +1 or -1) that is as long as it is (CRuby's
+   enc_succ_char / enc_pred_char, which keep the byte length): 0 past the
+   first or last of that length. A surrogate is no character. */
+static int sp_succ_step(uint32_t *cp, int dir, int bin) {
+  uint32_t c = *cp;
+  uint32_t lo = bin || c < 0x80 ? 0 : c < 0x800 ? 0x80 : c < 0x10000 ? 0x800 : 0x10000;
+  uint32_t hi = bin ? 0xFF : c < 0x80 ? 0x7F : c < 0x800 ? 0x7FF : c < 0x10000 ? 0xFFFF : 0x10FFFF;
+  do {
+    if (dir > 0 ? c == hi : c == lo) return 0;
+    c += (uint32_t)dir;
+  } while (!bin && c >= 0xD800 && c <= 0xDFFF);
+  *cp = c;
+  return 1;
+}
+/* CRuby's enc_succ_alnum_char over the alphanumeric cp: 1 when it stepped to
+   the next character of its type (*cp that one), 2 when it wrapped (*cp the
+   first of its run, *carry the character carried into the left), 0 when cp
+   is no alphanumeric or the only one of its run. The step passes over one
+   character of another type (U+03A2 between the Greek capitals). */
+static int sp_succ_alnum(uint32_t *cp, int bin, uint32_t *carry) {
+  int ct = sp_succ_ctype(*cp, bin);
+  if (!ct) return 0;
+  uint32_t c = *cp;
+  for (int t = 0; t < 2 && sp_succ_step(&c, 1, bin); t++)
+    if (sp_succ_ctype(c, bin) == ct) { *cp = c; return 1; }
+  c = *cp;
+  int range = 1;
+  for (uint32_t d = c; sp_succ_step(&d, -1, bin) && sp_succ_ctype(d, bin) == ct; range++) c = d;
+  if (range == 1) return 0;
+  *cp = c;
+  *carry = c;
+  if (ct == 2) sp_succ_step(carry, 1, bin);   /* a digit carries its run's second: "9" -> "10" */
+  return 2;
+}
+const char*sp_str_succ_impl(const char*s){SP_GC_ROOT_STR(s);if(!s)sp_nil_recv("succ");size_t l=sp_str_byte_len(s);if(l==0){char*r=sp_str_alloc_raw(1);r[0]=0;sp_str_set_len(r,0);return sp_str_bin_like(s,r);}
+int bin=sp_str_is_binary(s);
+/* CRuby's str_succ: from the right, the first alphanumeric that steps
+   without a wrap ends it; one that wraps carries into the next alphanumeric
+   to its left, unless a character that is none lies between them and the
+   two are an ASCII letter and an ASCII digit ("a-9" -> "a-10"); a carry out
+   of the leftmost is inserted ahead of it. A BINARY String's characters
+   are its bytes. */
+char*r=sp_str_alloc_raw(l+5);memcpy(r,s,l);r[l]=0;
+uint32_t carry=0;size_t carry_pos=0;int carry_len=0,nb=1;size_t last=SIZE_MAX,q=l;
+#define SP_SUCC_D(ch) ((ch)>='0'&&(ch)<='9')
+#define SP_SUCC_A(ch) (((ch)|0x20)>='a'&&((ch)|0x20)<='z')
+while(q>0){
+  q--;
+  if(!bin)while(q>0&&((unsigned char)r[q]&0xC0)==0x80)q--;
+  if(!nb&&last!=SIZE_MAX){unsigned char la=(unsigned char)r[last],c=(unsigned char)r[q];if(SP_SUCC_A(la)?SP_SUCC_D(c):SP_SUCC_D(la)?SP_SUCC_A(c):0)break;}
+  int cl=bin?1:sp_succ_mbclen((const unsigned char*)r+q,(const unsigned char*)r+l);
+  if(cl<=0)continue;
+  uint32_t cp;if(bin)cp=(unsigned char)r[q];else sp_utf8_decode(r+q,&cp);
+  nb=sp_succ_alnum(&cp,bin,&carry);
+  if(!nb)continue;
+  if(bin)r[q]=(char)cp;else sp_utf8_encode(cp,r+q);
+  if(nb==1){sp_str_set_len(r,l);return sp_str_bin_like(s,r);}
+  last=q;carry_pos=q;carry_len=cl;
+}
+#undef SP_SUCC_D
+#undef SP_SUCC_A
+if(carry_len){memmove(r+carry_pos+carry_len,r+carry_pos,l-carry_pos+1);if(bin)r[carry_pos]=(char)carry;else sp_utf8_encode(carry,r+carry_pos);sp_str_set_len(r,l+(size_t)carry_len);return sp_str_bin_like(s,r);}
+/* no alphanumeric: the characters themselves step from the right */
+if(!bin)return sp_str_bin_like(s,sp_str_succ_nonalnum(s,l));
+/* a BINARY String's last byte steps with a carry (0xFF to 0x00, a 0x01 prepended past the first byte), as CRuby's does */
+memcpy(r+1,s,l);r[l+1]=0;sp_int i=(sp_int)l;for(;i>=1;i--){if((unsigned char)r[i]!=0xFF){r[i]=(char)((unsigned char)r[i]+1);break;}r[i]=0;}if(i>=1){memmove(r,r+1,l);r[l]=0;sp_str_set_len(r,l);}else{r[0]=1;sp_str_set_len(r,l+1);}return sp_str_bin_like(s,r);
 }
 /* The ASCII same-length carry paths in succ_impl allocate l+2 bytes (room for
    a prepend) but return a string of length l, leaving the heap header's len

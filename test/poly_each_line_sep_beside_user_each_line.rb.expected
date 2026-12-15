@@ -1,0 +1,28 @@
+"x\n"
+"y\n"
+"a,"
+"b"
+"q\",\""
+"q\"\\n\""
+"p"
+"wrong number of arguments (given 1, expected 0)"
+sep
+"x\n"
+"y\n"
+sep
+"q\"\\n\""
+2
+2
+"x\ny\n"
+"q\"y\""
+#<Q>
+[:a, "x\n"]
+[:a, "y\n"]
+[:a, "x\n"]
+[:a, "y\n"]
+[:b, "wrong number of arguments (given 1, expected 0)"]
+[:b, "p"]
+[:c, "q\"\\n\""]
+[:c, "q\"\\n\""]
+[:d, "a,b"]
+[:d, "a,b"]

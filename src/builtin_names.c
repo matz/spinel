@@ -2739,6 +2739,96 @@ int is_object_method_name(const char *nm) {
   return BN_TEST(t, BN_OBJECT_METHOD_NAME) || BN_TEST(t, BN_KERNEL_PRIVATE);
 }
 
+/* The private methods of builtin_private_method, by the class or module that defines them, read from
+   CRuby 4.0.10 (`K.instance_method(m)`'s owner, arity, parameters and #inspect): a class not listed for
+   a name has it from its superclass, and in the end from BasicObject (initialize) or Kernel. */
+static const BuiltinPrivMethod sp_builtin_priv_tbl[] = {
+  {"BasicObject", "initialize", 0, "", NULL},
+  {"Kernel", "initialize_copy", 1, "req", NULL},
+  {"Kernel", "initialize_dup", 1, "req", NULL},
+  {"Kernel", "initialize_clone", -1, "rest", NULL},
+  {"Kernel", "respond_to_missing?", 2, "req req", NULL},
+  {"Array", "initialize", -1, "rest", NULL},
+  {"Array", "initialize_copy", 1, "req", NULL},
+  {"Hash", "initialize", -1, "opt:ifnone key:capacity block:block", "<internal:hash>:37"},
+  {"Hash", "initialize_copy", 1, "req", NULL},
+  {"String", "initialize", -1, "rest", NULL},
+  {"String", "initialize_copy", 1, "req", NULL},
+  {"Range", "initialize", -1, "rest", NULL},
+  {"Range", "initialize_copy", 1, "req", NULL},
+  {"Regexp", "initialize", -1, "rest", NULL},
+  {"Regexp", "initialize_copy", 1, "req", NULL},
+  {"Time", "initialize", -1,
+   "opt:year opt:mon opt:mday opt:hour opt:min opt:sec opt:zone key:in key:precision", "<internal:timev>:440"},
+  {"Time", "initialize_copy", 1, "req", NULL},
+  {"Struct", "initialize", -1, "rest", NULL},
+  {"Struct", "initialize_copy", 1, "req", NULL},
+  {"Data", "initialize", -1, "rest", NULL},
+  {"Data", "initialize_copy", 1, "req", NULL},
+  {"Set", "initialize", -1, "rest", NULL},
+  {"Set", "initialize_copy", 1, "req", NULL},
+  {"MatchData", "initialize_copy", 1, "req", NULL},
+  {"IO", "initialize", -1, "rest", NULL},
+  {"IO", "initialize_copy", 1, "req", NULL},
+  {"File", "initialize", -1, "rest", NULL},
+  {"Dir", "initialize", -2, "req:name key:encoding", "<internal:dir>:211"},
+  {"Module", "initialize", 0, "", NULL},
+  {"Module", "initialize_clone", -1, "rest", NULL},
+  {"Class", "initialize", -1, "rest", NULL},
+  {"Thread", "initialize", -1, "rest", NULL},
+  {"Thread::Mutex", "initialize", 0, "", "<internal:thread_sync>:76"},
+  {"Enumerator", "initialize", -1, "rest", NULL},
+  {"Enumerator", "initialize_copy", 1, "req", NULL},
+  {"Random::Base", "initialize", -1, "rest", NULL},
+  {"Random", "initialize_copy", 1, "req", NULL},
+  {"Exception", "initialize", -1, "rest", NULL},
+  {"Exception", "respond_to_missing?", 2, "req req", NULL},
+  {"FrozenError", "initialize", -1, "rest", NULL},
+  {"Interrupt", "initialize", -1, "rest", NULL},
+  {"KeyError", "initialize", -1, "rest", NULL},
+  {"NameError", "initialize", -1, "rest", NULL},
+  {"NoMatchingPatternKeyError", "initialize", -1, "rest", NULL},
+  {"NoMethodError", "initialize", -1, "rest", NULL},
+  {"SignalException", "initialize", -1, "rest", NULL},
+  {"SyntaxError", "initialize", -1, "rest", NULL},
+  {"SystemCallError", "initialize", -1, "rest", NULL},
+  {"SystemExit", "initialize", -1, "rest", NULL},
+  {"UncaughtThrowError", "initialize", -1, "rest", NULL},
+  {NULL, NULL, 0, NULL, NULL}
+};
+static const BuiltinPrivMethod *builtin_priv_row(const char *owner, const char *m) {
+  for (int i = 0; sp_builtin_priv_tbl[i].owner; i++)
+    if (sp_streq(sp_builtin_priv_tbl[i].owner, owner) && sp_streq(sp_builtin_priv_tbl[i].m, m))
+      return &sp_builtin_priv_tbl[i];
+  return NULL;
+}
+/* The superclass whose private methods a builtin class has where it lists none of its own: File's
+   IO, Mutex's and Random's own rows, an exception's Exception (or the one of its ancestors with a row) */
+static const char *builtin_priv_parent(const char *cls) {
+  static const char *const up[][2] = {
+    {"File", "IO"}, {"Mutex", "Thread::Mutex"}, {"Random", "Random::Base"},
+    {"Interrupt", "SignalException"}, {"NoMethodError", "NameError"},
+    {"NoMatchingPatternKeyError", "NoMatchingPatternError"}, {"NoMatchingPatternError", "StandardError"},
+    {"FrozenError", "RuntimeError"}, {"KeyError", "IndexError"}, {"UncaughtThrowError", "ArgumentError"},
+    {"SyntaxError", "ScriptError"}, {"SystemCallError", "StandardError"},
+    {NULL, NULL}};
+  for (int i = 0; up[i][0]; i++)
+    if (sp_streq(up[i][0], cls)) return up[i][1];
+  if (!strncmp(cls, "Errno::", 7)) return "SystemCallError";
+  if (!sp_streq(cls, "Exception") && is_builtin_exception_name(cls)) return "Exception";
+  return NULL;
+}
+const BuiltinPrivMethod *builtin_private_method(const char *cls, const char *m) {
+  if (!cls || !m) return NULL;
+  if (!sp_streq(m, "initialize") && !sp_streq(m, "initialize_copy") && !sp_streq(m, "initialize_dup") &&
+      !sp_streq(m, "initialize_clone") && !sp_streq(m, "respond_to_missing?")) return NULL;
+  for (const char *k = cls; k; k = builtin_priv_parent(k)) {
+    const BuiltinPrivMethod *r = builtin_priv_row(k, m);
+    if (r) return r;
+  }
+  return builtin_priv_row(sp_streq(m, "initialize") ? "BasicObject" : "Kernel", m);
+}
+
 /* The builtin class or module that defines instance method m of cls (one
    of the classes the arity facts list their own methods for), as
    Method#owner names it: cls for one of its own (CRuby's

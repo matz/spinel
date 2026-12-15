@@ -725,6 +725,13 @@ const char *kernel_fn_counted_at(int i);   /* the i-th name kernel_fn_too_few ho
 const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */
 const char *builtin_method_owner(const char *cls, const char *m);   /* the class or module defining builtin cls's m */
+/* One of the methods every builtin class keeps private (initialize, initialize_copy, initialize_dup,
+   initialize_clone, respond_to_missing?), as instance_method and method see it: the module or class that
+   defines it, its Method#arity, its parameters (builtin_method_params' form) and the location CRuby's
+   #inspect adds for one written in Ruby (NULL for a C method). respond_to? and the public method facts
+   do not read it. */
+typedef struct { const char *owner, *m; int arity; const char *params, *loc; } BuiltinPrivMethod;
+const BuiltinPrivMethod *builtin_private_method(const char *cls, const char *m);   /* NULL where cls has no such m */
 const char *builtin_bool_method_owner(const char *cls, const char *m);   /* ...a true's or false's m, of class cls when known; NULL where it is not known */
 const char *builtin_function_owner(const char *m);   /* the module defining the function a receiverless method(:m) binds */
 extern const char INITIALIZE_NAME[];   /* "initialize" */

@@ -177,7 +177,12 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
     *out = v;
     return n;
   }
-  if (sym && (bam_owner(c, mi, &own), bp = builtin_method_params(own, sym, NULL))) {
+  /* (a private builtin's, Array.instance_method(:initialize)'s: builtin_private_method's list) */
+  const BuiltinPrivMethod *pv;
+  if (sym && (bam_owner(c, mi, &own), bp = builtin_method_params(own, sym, NULL)) == NULL && own &&
+      (pv = builtin_private_method(own, sym)) && sp_streq(pv->owner, own))
+    bp = pv->params;
+  if (bp) {
     method_params_parse(bp, &v, &n, &cap);
     *out = v;
     return n;
@@ -372,7 +377,11 @@ static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, cons
       emit_param_desc(&d, v[i].kind, strlen(v[i].kind), v[i].name, (int)v[i].len);
     }
     free(v);
-    buf_puts(&d, ")>");
+    buf_puts(&d, ")");
+    /* (a private builtin CRuby writes in Ruby: its location, builtin_private_method) */
+    const BuiltinPrivMethod *pv = !builtin_method_params(bown, bsym, NULL) ? builtin_private_method(bown, bsym) : NULL;
+    if (pv && pv->loc && sp_streq(pv->owner, bown)) buf_printf(&d, " %s", pv->loc);
+    buf_puts(&d, ">");
     emit_str_literal(b, d.p);
     free(d.p);
     return;
@@ -551,6 +560,9 @@ static const char *const BAM_RECV_TST[] = {
   "_t%d.tag == SP_TAG_FLT && _t%d.tag == SP_TAG_FLT",
   "_t%d.tag == SP_TAG_SYM && _t%d.tag == SP_TAG_SYM",
   "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE" };
+/* What emit_priv_recv_arms answers of a private builtin's Method */
+enum { PRA_ARITY, PRA_PARAMS, PRA_DESC, PRA_OWNER };
+static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what, int tbr, Buf *b);
 
 /* The test of the cells an arm of a version entry runs under: the tests
    cplan_method_arms gives it (an arm of an arm: both), `&&`-joined. Each
@@ -620,6 +632,7 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     emit_str_literal(b, bp);
     buf_puts(b, " : ");
   }
+  emit_priv_recv_arms(c, site, sym, PRA_PARAMS, tbr, b);
   int na;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
   for (int i = 0; i < na; i++) {
@@ -787,6 +800,93 @@ static char *builtin_method_desc(const char *cls, const char *own, const char *s
   buf_puts(&d, ")>");
   return d.p;
 }
+/* The builtin class of a typed receiver of a builtin's value (a String, an Integer, a Float, a Symbol,
+   an Array, a Hash, a Range or a Time), NULL for any other receiver */
+static const char *capture_value_builtin_cls(Compiler *c, int recv) {
+  if (recv < 0 || repr_of(c, recv).kind == RK_BOXED) return NULL;
+  TyKind t = repr_as_ty(c, recv);
+  return t == TY_STRING ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
+       : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : t == TY_RANGE ? "Range" : t == TY_TIME ? "Time" : NULL;
+}
+/* ...and for the private builtin methods: also an object of a class of the program whose chain has no
+   builtin class but Object and no method of the name sym, which has Object's (*shown: the class
+   #inspect names, the receiver's) */
+static const char *capture_priv_lookup_cls(Compiler *c, int recv, const char *sym, const char **shown) {
+  const char *v = capture_value_builtin_cls(c, recv);
+  if (v || recv < 0 || repr_of(c, recv).kind == RK_BOXED) return *shown = v;
+  TyKind t = repr_as_ty(c, recv);
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  if (k < 0 || k >= c->nclasses || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
+      call_target(c, -1, k, sym, 0, NULL) >= 0) return *shown = NULL;
+  *shown = method_desc_class_name(c, k);
+  return "Object";
+}
+/* The private builtin method (builtin_private_method) `recv.method(:sym)` binds where it finds no method
+   of the program and no wrapper: the Method answers its owner, arity, parameters and #inspect, which
+   the bind site stamps */
+static const BuiltinPrivMethod *capture_private_builtin(Compiler *c, int id, int recv, int mi, const char *sym) {
+  if (mi >= 0 || nt_int(c->nt, id, "public_capture", 0)) return NULL;
+  const char *shown, *cls = capture_priv_lookup_cls(c, recv, sym, &shown);
+  return cls && !elab_reopen_answers(c, cls, sym) ? builtin_private_method(cls, sym) : NULL;
+}
+/* ...its #inspect: `#<Method: Array#initialize(*)>`, `Integer(BasicObject)#initialize()`, with the
+   location CRuby adds for one written in Ruby */
+static char *private_builtin_desc(const char *cls, const BuiltinPrivMethod *pv, const char *sym, int unbound) {
+  char *d = builtin_method_desc(cls, pv->owner, sym, pv->params, unbound);
+  if (!pv->loc) return d;
+  size_t n = strlen(d);
+  char *o = sp_xmalloc(n + strlen(pv->loc) + 2);
+  snprintf(o, n + strlen(pv->loc) + 2, "%.*s %s>", (int)(n - 1), d, pv->loc);
+  free(d);
+  return o;
+}
+/* One value of a private builtin's Method (builtin_private_method) of a receiver of class cls (shown:
+   the name #inspect gives it) */
+static void emit_priv_value(Compiler *c, const BuiltinPrivMethod *pv, const char *shown, const char *sym, int what, Buf *b) {
+  if (what == PRA_ARITY) buf_printf(b, "(sp_int)%d", pv->arity);
+  else if (what == PRA_PARAMS) emit_str_literal(b, pv->params);
+  else if (what == PRA_OWNER) emit_builtin_class_value(c, pv->owner, b);
+  else {
+    char *ds = private_builtin_desc(shown, pv, sym, 0);
+    emit_str_literal(b, ds);
+    free(ds);
+  }
+}
+/* The arms (`(test) ? value : `) a boxed receiver _t<tbr>'s Method of private builtin method sym (one
+   builtin_private_method answers for Object: initialize, initialize_copy, ...) takes by the class the
+   receiver has at run time, for the classes the facts answer for: a String, an Array, a Hash, an Integer,
+   a Float, a Symbol, a Range, a Time or a plain Object, each where no reopening of the class defines the
+   name, and an object of a class of the program that has no builtin class but Object in its chain and no
+   method of the name. Any other keeps the wrapper's own answers, and no owner (the reader raises
+   NotImplementedError). 0 (and nothing written) where sym is no such method, site the Method's maker */
+static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what, int tbr, Buf *b) {
+  if (!sym || !builtin_private_method("Object", sym)) return 0;
+  int nrecv = 0;
+  while (BAM_RECV_CLS[nrecv]) nrecv++;
+  static const char *const extra_cls[] = { "Time", "Object" };
+  static const char *const extra_tst[] = { "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME",
+                                           "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJECT" };
+  for (int q = 0; q < nrecv + 2; q++) {
+    const char *k = q < nrecv ? BAM_RECV_CLS[q] : extra_cls[q - nrecv];
+    const char *tst = q < nrecv ? BAM_RECV_TST[q] : extra_tst[q - nrecv];
+    if (cplan_builtin_reopen_def(c, site, k, sym, NULL) != -1) continue;
+    const BuiltinPrivMethod *pv = builtin_private_method(k, sym);
+    buf_puts(b, "("); buf_printf(b, tst, tbr, tbr); buf_puts(b, ") ? ");
+    emit_priv_value(c, pv, k, sym, what, b);
+    buf_puts(b, " : ");
+  }
+  const BuiltinPrivMethod *ov = builtin_private_method("Object", sym);
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!ci->name || comp_class_is_module(c, ci) || class_builtin_parent(c, k) != -116 || singleton_visible_ci(c, k) != k ||
+        call_target(c, -1, k, sym, 0, NULL) >= 0) continue;
+    if (ci->is_builtin_const) continue;
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", tbr, tbr, k);
+    emit_priv_value(c, ov, method_desc_class_name(c, k), sym, what, b);
+    buf_puts(b, " : ");
+  }
+  return 1;
+}
 /* The rendering (#inspect) of a boxed receiver's wrapper mi (bam_poly_wrapper)
    for method sym, by the class the receiver _t<tbr> has at run time, as its
    parameters are (emit_method_params_by_recv): a program class's def of
@@ -812,6 +912,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
     free(ds);
   }
   free(fallback);
+  if (!unbound) emit_priv_recv_arms(c, site, sym, PRA_DESC, tbr, b);
   int na;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
   /* (an arm no def tells, an entry's arm of none, renders as the wrapper does: fbb, a C literal already) */
@@ -851,7 +952,15 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   if (tbr > 0) emit_method_params_by_recv(c, mi, sym, tbr, b);
   else emit_method_params_literal(c, mi, b);
   buf_puts(b, ", ");
-  emit_method_owner_class(c, mn, mi, unbound, b);
+  /* (a private builtin's on a boxed receiver: the owner its class has, emit_priv_recv_arms) */
+  int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+  if (tbr > 0 && !unbound && sym && builtin_private_method("Object", sym)) {
+    buf_puts(b, "(");
+    emit_priv_recv_arms(c, site, sym, PRA_OWNER, tbr, b);
+    buf_puts(b, "SP_CLASS_NIL");
+    buf_puts(b, ")");
+  }
+  else emit_method_owner_class(c, mn, mi, unbound, b);
   int line = 0;
   const char *file = NULL;
   /* (a boxed receiver's wrapper stamps none, nor a builtin's no fact
@@ -1731,7 +1840,10 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
      stamps the list of the method its receiver's class answers
      (emit_method_params_by_recv), where the wrapper's own lists its
      synthesized parameters */
-  if (mn4 < 0 || (tg4 >= 0 && bam_poly_wrapper(c, tg4))) {
+  /* (and a private builtin's, which its bind site stamps: capture_private_builtin) */
+  if (mn4 < 0 || (tg4 >= 0 && bam_poly_wrapper(c, tg4)) ||
+      (tg4 < 0 && method_sym_arg(c, mn4) &&
+       capture_private_builtin(c, mn4, nt_ref(c->nt, mn4, "receiver"), -1, method_sym_arg(c, mn4)))) {
     buf_puts(b, "sp_bm_parameters(");
     emit_expr(c, recv, b);
     buf_puts(b, ")");
@@ -1911,6 +2023,14 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, ")");
     return 1;
   }
+  /* a private builtin's (initialize), which binds no wrapper: the class or module the facts name */
+  const BuiltinPrivMethod *pv = !is_bam && target < 0 && mn >= 0 && method_sym_arg(c, mn)
+                                ? capture_private_builtin(c, mn, mrecv, target, method_sym_arg(c, mn)) : NULL;
+  if (pv) {
+    buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "), "); emit_builtin_class_value(c, pv->owner, b); buf_puts(b, ")");
+    return 1;
+  }
   if (mrecv >= 0) {
     TyKind mrt = repr_as_ty(c, mrecv);
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
@@ -1937,6 +2057,16 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, "({ sp_Class _o = sp_bm_owner(");
     emit_expr(c, recv, b);
     buf_puts(b, "); sp_class_nil_p(_o) ? "); emit_builtin_class_value(c, "Object", b); buf_puts(b, " : _o; })");
+    return 1;
+  }
+  /* (a private builtin's on a boxed receiver: the owner its bind site stamped by the receiver's class,
+     emit_priv_recv_arms) */
+  if (is_bam && bam_poly_wrapper(c, target) && !unbound && builtin_private_method("Object", bam_builtin_sym(c, target, NULL))) {
+    int to = ++g_tmp;
+    buf_printf(b, "({ sp_Class _o%d = sp_bm_owner(", to);
+    emit_expr(c, recv, b);
+    buf_printf(b, "); if (sp_class_nil_p(_o%d)) sp_raise_cls(\"NotImplementedError\", \"spinel: Method#owner of a method of a "
+                  "builtin's, on a value whose class is known only at run time, is not supported\"); _o%d; })", to, to);
     return 1;
   }
   /* (after the arms the facts answer: a Method made on a class value or a boxed receiver the plan gave no target) */
@@ -2102,6 +2232,11 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
     /* A receiverless Kernel wrapper (`method(:String)`) has no receiver
        class; the builtin's real arity is keyed under "Kernel" (#4395). */
     else if (!have_ba && is_bam && mrecv < 0 && msym && builtin_method_arity("Kernel", msym, &ba)) have_ba = 1;
+    /* ...and a private one's (initialize), which binds no wrapper */
+    else if (!have_ba && !is_bam && msym && capture_private_builtin(c, mn, mrecv, target, msym)) {
+      ba = capture_private_builtin(c, mn, mrecv, target, msym)->arity;
+      have_ba = 1;
+    }
     if (have_ba) {
       /* evaluate for effect: the method()'s own receiver when the chain is
          inline (creating the bound method emits a non-void-castable
@@ -3727,12 +3862,14 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     if (held) buf_puts(b, "sp_bm_set_held(");
     if (ident) buf_puts(b, "sp_bm_set_ident(");
     if (pp) buf_puts(b, "sp_bm_set_proc_params(");
-    buf_puts(b, mi >= 0 || bop ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
+    const BuiltinPrivMethod *priv = !bop ? capture_private_builtin(c, id, recv, mi, sym) : NULL;
+    buf_puts(b, mi >= 0 || bop || priv ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
     else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
-    /* (a Range is a value, not a pointer the self slot takes: one bound here
+    /* (a Range is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
        has no wrapper, so the bind raises; its receiver runs for its effects) */
-    else if (recv >= 0 && repr_as_ty(c, recv) == TY_RANGE && repr_of(c, recv).kind != RK_BOXED) {
+    else if (recv >= 0 && (repr_as_ty(c, recv) == TY_RANGE || (priv && repr_as_ty(c, recv) == TY_FLOAT)) &&
+             repr_of(c, recv).kind != RK_BOXED) {
       buf_puts(b, "((void)("); emit_expr(c, recv, b); buf_puts(b, "), (void *)NULL)");
     }
     else if (recv >= 0) { buf_puts(b, "(void *)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
@@ -3894,6 +4031,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         int nknown = 0, nba;
         if (ncls && builtin_method_arity(ncls, sym, &nba)) nknown = 1;
         if (builtin_object_method_known(sym)) nknown = 1;
+        if (priv) nknown = 1;
         if (ncls && !nknown) {
           const char *shown = nrt == TY_NIL ? "NilClass" : ncls;
           int sing = 0;
@@ -3947,6 +4085,8 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           if (!builtin_method_arity(BAM_RECV_CLS[q], disp, &ba)) continue;
           buf_puts(b, "("); buf_printf(b, BAM_RECV_TST[q], tbr, tbr); buf_printf(b, ") ? %d : ", ba);
         }
+        int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1;
+        emit_priv_recv_arms(c, site, disp, PRA_ARITY, tbr, b);
         int na;
         CplanClassArm *arms = cplan_capture_class_arms(c, id, disp, &na);
         for (int i = 0; i < na; i++) {
@@ -3972,6 +4112,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         if (builtin_method_arity("Array", sym, &ba)) buf_printf(b, ", (sp_int)%d", ba);
         else buf_puts(b, ", (sp_int)-1");
       }
+      else if (priv) buf_printf(b, ", (sp_int)%d", priv->arity);
       else buf_puts(b, ", (sp_int)-1"); }
     if (mi >= 0) {
       buf_puts(b, ", ");
@@ -3984,6 +4125,19 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       if (aown) emit_builtin_class_value(c, aown, b);
       else buf_puts(b, "SP_CLASS_NIL");
       buf_puts(b, ", NULL, (sp_int)0");
+    }
+    else if (priv) {
+      const char *pcls = NULL;
+      capture_priv_lookup_cls(c, recv, sym, &pcls);
+      char *ds = private_builtin_desc(pcls, priv, sym, 0);
+      buf_puts(b, ", ");
+      emit_str_literal(b, ds);
+      buf_puts(b, ", ");
+      emit_str_literal(b, priv->params);
+      buf_puts(b, ", ");
+      emit_builtin_class_value(c, priv->owner, b);
+      buf_puts(b, ", NULL, (sp_int)0");
+      free(ds);
     }
     buf_puts(b, ")");
     { char _rbb[16]; snprintf(_rbb, sizeof _rbb, "%d", recv_bound);

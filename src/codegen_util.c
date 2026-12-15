@@ -2373,15 +2373,12 @@ int emit_typed_elem_coerce(Compiler *c, int node, TyKind rt, const char *what, B
   emit_coerce(c, node, et, CO_HOLD, what, b);
   return 0;
 }
-/* text, the value node is written as on its way into an element of rt, as
-   the element is held: for the handle, the handle of either face (a handle
-   is itself; bytes, sp_strface_h_bytes, adopt the handle they were born in, or name a
-   payload's owner, or get a new handle) and a frozen literal's static object (emit_str_handle_bytes),
-   nil's NULL; for any other kind the text as it is. */
+/* A converted element is already rendered as bytes. Its owner (including
+   a frozen literal's static object) comes from the runtime byte view. */
 void emit_typed_elem_hold(Compiler *c, int node, TyKind rt, const char *text, Buf *b) {
   if (!typed_elem_is_handle(rt)) { buf_puts(b, text); return; }
   if (node >= 0 && nt_kind(c->nt, node) == NK_NilNode) { buf_puts(b, "NULL"); return; }
-  emit_str_handle_bytes(text, b);
+  buf_printf(b, "sp_strface_h_bytes(%s)", text);
 }
 /* Whether value node, written into an element of rt, may be given a new
    handle on its way in (emit_typed_elem_hold). Nil is stored as NULL, and
@@ -2399,7 +2396,7 @@ int typed_elem_hold_may_make(Compiler *c, int node, TyKind rt) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(c->nt, node);
   if (k == NK_NilNode) return 0;
-  /* a frozen literal is held as its own static object (emit_str_handle_bytes) */
+  /* a frozen literal is held as its own static object */
   if (k == NK_StringNode && repr_frozen_literal(c, node)) return 0;
   return 1;
 }
@@ -5488,7 +5485,7 @@ uint64_t fzl_raw_hash(const char *raw, size_t n, int *ascii7) {
   for (size_t i = 0; i < n; i++) if (s[i] >= 0x80) *ascii7 = 0;
   return h;
 }
-void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7) {
+int fzl_intern(const char *esc, size_t esc_len, size_t raw_len, uint64_t str_hash, int ascii7) {
   if (!esc) esc = "";
   unsigned h = fzl_hash(esc, esc_len);
   if ((g_fzl_n + 1) * 2 > g_fzl_slots) fzl_rehash();
@@ -5514,9 +5511,12 @@ void emit_frozen_literal(Buf *b, const char *esc, size_t esc_len, size_t raw_len
     fzl_name(&g_fzl[id], dup);
     g_fzl_slot[i] = id;
   }
+  return id;
+}
+void emit_frozen_literal_bytes(Buf *b, int id) {
   buf_printf(b, "((char *)_fzl_%s.d)", g_fzl[id].name);
 }
-/* The id of the literal a text emit_frozen_literal wrote names; -1 for any other text */
+/* The id of the literal a text emit_frozen_literal_bytes wrote names; -1 for any other text */
 int fzl_text_id(const char *t) {
   static const char lit[] = "((char *)_fzl_";
   if (!t || strncmp(t, lit, sizeof lit - 1) != 0) return -1;
@@ -5711,6 +5711,16 @@ int emit_round_kw_binds(Compiler *c, const RoundKw *kw, Buf *b) {
   return tm;
 }
 
+int fzl_intern_raw(const char *content, size_t len) {
+  Buf e = {0};
+  if (len) emit_c_escaped_n(&e, content, len);
+  int ascii7;
+  uint64_t sh = fzl_raw_hash(content, len, &ascii7);
+  int id = fzl_intern(e.p, e.len, len, sh, ascii7);
+  free(e.p);
+  return id;
+}
+
 void emit_str_literal_n(Buf *b, const char *content, size_t len, int frozen) {
   const char *mk = frozen ? "\\xf1" : "\\xff";
   /* A frozen literal must carry a REAL sp_str_hdr: the 0xf1 marker promises
@@ -5726,12 +5736,7 @@ void emit_str_literal_n(Buf *b, const char *content, size_t len, int frozen) {
      Shared literal definitions use a tagged link to their String object
      (fzl_emit_defs). */
   if (frozen) {
-    Buf e; memset(&e, 0, sizeof e);
-    if (content && len) emit_c_escaped_n(&e, content, len);
-    int ascii7 = 1;
-    uint64_t sh = fzl_raw_hash(content ? content : "", content ? len : 0, &ascii7);
-    emit_frozen_literal(b, e.p, e.len, content ? len : 0, sh, ascii7);
-    free(e.p);
+    emit_frozen_literal_bytes(b, fzl_intern_raw(content ? content : "", content ? len : 0));
     return;
   }
   if (!content || len == 0) { buf_printf(b, "(&(\"%s\")[1])", mk); return; }

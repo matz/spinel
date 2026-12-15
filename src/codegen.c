@@ -8979,9 +8979,8 @@ static void gc_wb_cells(Compiler *c, Buf *b) {
 
    Decided on the emitted text, like everything else in this pass, and only
    when the value is the whole right-hand side: `NULL`, `sp_box_nil()`, or
-   exactly what emit_frozen_literal or strbuf_new_of_text writes for a
-   literal. Anything else, `sp_str_dup(<literal>)` included, keeps its
-   barrier.
+   exactly the byte or handle reference to a frozen literal. Anything else,
+   `sp_str_dup(<literal>)` included, keeps its barrier.
 
    Answers where the value ends, 0 for no. The scan goes on from there: a
    store it wraps is stepped over whole. */

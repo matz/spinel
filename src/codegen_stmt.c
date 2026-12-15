@@ -2100,11 +2100,10 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
     emit_expr(c, v, b);
     buf_puts(b, ")");
   }
-  else if (repr_of(c, v).kind == RK_NONE) emit_untyped_str_handle(c, v, b);
-  else {
-    Buf rv; memset(&rv, 0, sizeof rv);
+  else if (!emit_str_handle_direct(c, v, b)) {
+    Buf rv = {0};
     emit_expr(c, v, &rv);
-    emit_str_handle_bytes(rv.p, b);
+    buf_printf(b, "sp_strface_h_bytes(%s)", rv.p);
     free(rv.p);
   }
   free(srefV.p);

@@ -5,22 +5,18 @@
 #include "codegen_call_arms.h"
 #include "repr.h"
 
-/* The caller has rendered a byte view. A literal can name its static
-   object directly. Other views recover their owner or acquire a handle. */
-void emit_str_handle_bytes(const char *text, Buf *b) {
-  int id = fzl_text_id(text);
-  if (id >= 0) buf_printf(b, "(&_fzl_%s_o.s)", fzl_id_name(id));
-  else buf_printf(b, "sp_strface_h_bytes(%s)", text);
-}
-
-/* A value with no settled C type cannot be read as bytes. Conditionals
-   already produce a box. For other expressions the normal boxer owns
-   the program's nil arm and the effect-only fallback. */
-void emit_untyped_str_handle(Compiler *c, int v, Buf *b) {
-  buf_puts(b, "sp_strface_h_box(");
-  if (untyped_cond_node(c, v)) emit_expr(c, v, b);
-  else emit_boxed(c, v, b);
-  buf_puts(b, ")");
+/* The remaining source is either an untyped expression or a byte
+   producer. Untyped conditionals already yield a box. Otherwise the
+   boxer owns the program's nil arm and the effect-only fallback. */
+int emit_str_handle_direct(Compiler *c, int v, Buf *b) {
+  if (repr_of(c, v).kind == RK_NONE) {
+    buf_puts(b, "sp_strface_h_box(");
+    if (untyped_cond_node(c, v)) emit_expr(c, v, b);
+    else emit_boxed(c, v, b);
+    buf_puts(b, ")");
+    return 1;
+  }
+  return emit_frozen_literal_handle(c, v, b);
 }
 
 /* Each helper answers 1 with the handle
@@ -52,7 +48,6 @@ static void str_handle_value(Compiler *c, int v, Buf *b) {
     else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, v, b); buf_puts(b, "); NULL; })"); }
     return;
   }
-  if (repr_of(c, v).kind == RK_NONE) { emit_untyped_str_handle(c, v, b); return; }
   if (repr_of(c, v).kind == RK_BOXED) {
     int t = ++g_tmp;
     buf_puts(b, "({ ");
@@ -60,9 +55,10 @@ static void str_handle_value(Compiler *c, int v, Buf *b) {
     buf_printf(b, "sp_poly_nil_p(_t%d) ? NULL : sp_poly_arg_str_handle(_t%d); })", t, t);
     return;
   }
-  Buf e; memset(&e, 0, sizeof e);
+  if (emit_str_handle_direct(c, v, b)) return;
+  Buf e = {0};
   emit_str_expr(c, v, &e);
-  emit_str_handle_bytes(e.p, b);
+  buf_printf(b, "sp_strface_h_bytes(%s)", e.p);
   free(e.p);
 }
 

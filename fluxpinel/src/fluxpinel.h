@@ -142,6 +142,9 @@ typedef struct FxClass {
   int nivars, ivars_cap;
   int qkind;                        /* 0 not known yet, 1 no Queue among the ancestors, 2 a subclass of
                                        Thread::Queue, 3 of Thread::SizedQueue (fx_queue_kind) */
+  int tmpname;                      /* anon, and set_temporary_name or a constant of an
+                                       anonymous module gave it the name */
+  int name_walk;                    /* the fx_name_nested walk that renamed it last */
   int anon;                         /* made by Class.new or Struct.new and not yet
                                        assigned to a constant: name is "#<Class:0x...>" */
   int record;                       /* a class that Struct.new or Data.define made:

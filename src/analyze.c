@@ -13404,8 +13404,8 @@ static int demr_rewrite_reduce_indexed(Compiler *c, NodeTable *nt, int id, DemrR
 
 static int demr_rewrite_grapheme(Compiler *c, NodeTable *nt, int id, const char *nm,
                                  DemrRecvTy *rty, int *changed) {
-  /* grapheme clusters == characters over the supported text domain (no
-     combining sequences): alias to the chars/each_char machinery */
+  /* grapheme clusters take the chars/each_char machinery, marked so that
+     its emission walks clusters rather than characters (node_is_grapheme) */
   TyKind grt = demr_recv_ty(c, rty);
   /* a boxed receiver (a String read out of a container) reaches the
      poly chars / each_char arms, which run it when it is a String at run

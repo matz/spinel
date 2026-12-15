@@ -2330,16 +2330,6 @@ a time. A non-nil walk snapshots mutable receiver and separator bytes.
 Mutating the explicit separator inside the block can alter later yields
 on CRuby. The implicit separator in Spinel is newline.
 
-#### `String#grapheme_clusters`
-
-Correct Unicode extended-grapheme segmentation (`"á".grapheme_clusters # => ["á"]`)
-requires shipping and maintaining the Unicode grapheme-break property tables,
-which Spinel deliberately does not carry. `String#grapheme_clusters` and
-`String#each_grapheme_cluster` are therefore not supported. For codepoint- or
-byte-level iteration, use the supported `String#chars`, `#each_char`,
-`#codepoints`, or `#bytes`. Characters from an ASCII-8BIT String keep
-that encoding.
-
 #### `Time` range
 
 The `int64` second count holds instants up to about 2.9e11 years from the

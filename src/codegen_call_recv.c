@@ -9056,7 +9056,8 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_puts(b, oint_kind(u1t) ? "))" : ")");
     if (oint_kind(u1t)) oint_close(c, id, b);
   }
-  else if (sp_streq(name, "chars") && argc == 0)   buf_printf(b, "sp_str_chars(%s)", r);
+  else if (sp_streq(name, "chars") && argc == 0)
+    buf_printf(b, "%s(%s)", node_is_grapheme(nt, id) ? "sp_str_gclusters" : "sp_str_chars", r);
   else if (sp_streq(name, "to_i") && argc == 0)    buf_printf(b, "sp_str_to_i_cruby(%s)", r);
   else if (sp_streq(name, "to_i") && argc == 1)    { buf_printf(b, "sp_str_to_i_base(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
   /* String#eql?(x): byte-equal only when x is itself String-typed (no
@@ -17618,7 +17619,9 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   case P0_STR_ARR:
     if (nt_ref(nt, id, "block") < 0 &&
         !user_defines_or_reads(c, name) && !poly_cls_value_owns(c, id, name)) {
-      emit_poly_str_array_call(c, id, recv, arm->fn, name,
+      int graph = node_is_grapheme(nt, id);
+      emit_poly_str_array_call(c, id, recv, graph ? "sp_str_gclusters" : arm->fn,
+                               graph ? "grapheme_clusters" : name,
                                arm->flag ? TY_STR_ARRAY : TY_INT_ARRAY, b);
       *out = 1; return 1;
     }
@@ -17634,7 +17637,10 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
       int ts = ++g_tmp, ta = ++g_tmp, ti = ++g_tmp;
       if (arm->flag == 0) {
-        if (an_program_makes_io(c)) {
+        /* (each_grapheme_cluster, renamed: a String's alone, by clusters) */
+        int graph = node_is_grapheme(nt, id);
+        if (graph) name = "each_grapheme_cluster";
+        if (an_program_makes_io(c) && !graph) {
           int tv = ++g_tmp, tio = ++g_tmp, te = ++g_tmp;
           buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_File *_t%d = sp_poly_each_io(_t%d, \"%s\");", tv, tio, tv, name);
@@ -17657,7 +17663,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         buf_printf(b, "({ const char *_t%d = sp_poly_recv_s(", ts); emit_expr(c, recv, b);
         buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d);", name, ts);
-        buf_printf(b, " sp_StrArray *_t%d = sp_str_chars(_t%d); SP_GC_ROOT(_t%d);", ta, ts, ta);
+        buf_printf(b, " sp_StrArray *_t%d = %s(_t%d); SP_GC_ROOT(_t%d);", ta,
+                   graph ? "sp_str_gclusters" : "sp_str_chars", ts, ta);
         buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {", ti, ti, ta, ti);
         if (ebpn) {
           char element[96];
@@ -17715,11 +17722,13 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       int boxed = repr_of(c, id).kind == RK_BOXED;
       Buf vb; memset(&vb, 0, sizeof vb);
       TyKind vt;
+      const char *fn = arm->fn;
+      if (arm->flag == 0 && node_is_grapheme(nt, id)) { name = "each_grapheme_cluster"; fn = "sp_str_gclusters"; }
       if (poly_str_iter_enum(c, id)) {
         buf_puts(&vb, "sp_poly_str_each_enum("); emit_boxed(c, recv, &vb); buf_printf(&vb, ", SPL(\"%s\"))", name);
         vt = TY_ENUMERATOR;
       } else {
-        buf_printf(&vb, "%s(sp_poly_recv_s(", arm->fn); emit_expr(c, recv, &vb); buf_printf(&vb, ", \"%s\"))", name);
+        buf_printf(&vb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &vb); buf_printf(&vb, ", \"%s\"))", name);
         vt = arm->flag ? TY_INT_ARRAY : TY_STR_ARRAY;
       }
       if (boxed) emit_boxed_text(c, vt, vb.p ? vb.p : "", b);

@@ -15792,6 +15792,7 @@ sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons);
    allocate and then copy. */
 /* sp_str_chars_poly: moved to lib/sp_cold.c */
 sp_PolyArray *sp_str_chars_poly(const char *s);
+sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 /* A blockless String iterator reads the handle as it walks. */
 sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth);

@@ -21103,6 +21103,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
        its handle and reads it as it is walked (sp_enum_str_each_h), as
        CRuby's holds the String: one made from a copy of the bytes missed a
        change in place made before its first step */
+    int graph = node_is_grapheme(nt, id);
+    if (graph) name = "each_grapheme_cluster";
     if (str_enum_h_made(c) && str_each_enum_keeps(c, id)) {
       buf_puts(b, "sp_enum_str_each_h(");
       emit_strbuf_handle_of(c, recv, b);
@@ -21131,8 +21133,9 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
                     "_t%d, SPL(\"%s\")); })", fn, tsrc, tbox, name);
       return 1;
     }
-    buf_printf(b, "sp_enum_with_src(sp_Enumerator_new_from_items(sp_str_chars_poly(_t%d)), "
-                  "_t%d, SPL(\"%s\")); })", tsrc, tbox, name);
+    buf_printf(b, "sp_enum_with_src(sp_Enumerator_new_from_items(%s(_t%d)), "
+                  "_t%d, SPL(\"%s\")); })", graph ? "sp_str_gclusters_poly" : "sp_str_chars_poly",
+               tsrc, tbox, name);
     return 1;
   }
   /* e.each_slice(n) / e.each_cons(n) with no block on an Enumerator, which

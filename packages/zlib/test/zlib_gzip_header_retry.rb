@@ -123,3 +123,17 @@ end
 size = io.data.bytesize
 gz.finish
 p Zlib.gunzip(io.data), io.data.bytesize == size, io.flushes
+
+# a flush owed while sync was on stays owed after sync is turned off
+io = FlakyIO.new([], 1)
+gz = Zlib::GzipWriter.new(io)
+gz.mtime = 1
+gz.sync = true
+begin
+  gz.write("abc")
+rescue IOError => e
+  p e.message
+end
+gz.sync = false
+gz.finish
+p Zlib.gunzip(io.data), io.flushes

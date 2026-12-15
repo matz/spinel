@@ -163,7 +163,11 @@ module Zlib
         elsif mode.is_a?(Float)
           mode.to_i
         elsif mode.respond_to?(:to_int)
-          mode.to_int
+          i = mode.to_int
+          unless i.is_a?(Integer)
+            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{i.class})"
+          end
+          i
         else
           raise TypeError, "no implicit conversion of #{mode.class} into Integer"
         end
@@ -1278,7 +1282,7 @@ module Zlib
       unless @unsent.empty?
         @io.write(@unsent)
         @unsent = String.new
-        @flush_owed = @sync && @io.respond_to?(:flush)
+        @flush_owed ||= @sync && @io.respond_to?(:flush)   # an owed flush stays owed
       end
       return unless @flush_owed
       @io.flush

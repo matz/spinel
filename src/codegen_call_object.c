@@ -105,11 +105,30 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
    A default may read the first parameter, bound to arg0 (the original as
    that parameter takes it) around it. Writes ", <arg>" per parameter; 0
    when refused. */
+/* clone(freeze: true / false) hands the hook it calls, an initialize_clone,
+   that keyword (1 / 0); -1 for none (emit_call_freeze_dup_arms) */
+static int g_clone_freeze_kw = -1;
+/* Is parameter k of m its keyword `freeze:`? */
+static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
+  const NodeTable *nt = c->nt;
+  if (!m->name || !sp_streq(m->name, "initialize_clone") || !m->pnames[k] || !sp_streq(m->pnames[k], "freeze")) return 0;
+  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
+  int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+  for (int i = 0; i < kn; i++) if (sp_streq(nt_str(nt, kws[i], "name"), "freeze")) return 1;
+  return 0;
+}
 int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
                                     const char *arg0, Buf *b) {
   LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
   for (int k = 1; k < m->nparams; k++) {
     if (k == m->kwrest_idx) continue;
+    /* (the keyword the clone passes: its value, as the parameter holds it) */
+    if (g_clone_freeze_kw >= 0 && copy_hook_freeze_kw(c, m, k)) {
+      LocalVar *fp = scope_local(m, m->pnames[k]);
+      TyKind ft = fp ? fp->type : TY_UNKNOWN;
+      if (ft == TY_BOOL) { buf_printf(b, ", %d", g_clone_freeze_kw); continue; }
+      if (ft == TY_POLY) { buf_printf(b, ", sp_box_bool(%d)", g_clone_freeze_kw); continue; }
+    }
     if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
       unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
                                  "hand it one argument: CRuby raises ArgumentError)");
@@ -1733,7 +1752,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
             snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
           else snprintf(a0, sizeof a0, "_t%d", to);
           Buf rest; memset(&rest, 0, sizeof rest);
+          int sv_fkw = g_clone_freeze_kw;
+          g_clone_freeze_kw = fdm == FDM_CLONE ? freeze_mode : -1;
           emit_init_copy_rest_args(c, id, &c->scopes[ic], copyself, a0, &rest);
+          g_clone_freeze_kw = sv_fkw;
           buf_printf(b, "_t%d, %s%s%s); ", td, a0, rest.p ? rest.p : "", nb);
           free(rest.p);
         }

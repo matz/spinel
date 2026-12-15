@@ -10592,7 +10592,8 @@ static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
       sp_raise_cls("ArgumentError", sp_sprintf("can't unfreeze %s", sp_poly_class_name(v)));
     return v;
   }
-  sp_RbVal r = sp_poly_copy(v, fz != 0, 1);
+  /* (the copy hook reads the keyword from clone: 2 true, 3 false, 1 none) */
+  sp_RbVal r = sp_poly_copy(v, fz != 0, fz == 1 ? 2 : fz == 0 ? 3 : 1);
   if (fz == 1) return sp_poly_freeze(r);
   return r;
 }

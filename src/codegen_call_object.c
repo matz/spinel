@@ -108,6 +108,9 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
 /* clone(freeze: true / false) hands the hook it calls, an initialize_clone,
    that keyword (1 / 0); -1 for none (emit_call_freeze_dup_arms) */
 static int g_clone_freeze_kw = -1;
+/* ...or, in the boxed receiver's copy dispatch, the C int the run hands it
+   (sp_poly_clone_freeze: 2 for true, 3 for false, else none: the default) */
+const char *g_clone_freeze_rt = NULL;
 /* Is parameter k of m its keyword `freeze:`? */
 static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
   const NodeTable *nt = c->nt;
@@ -129,6 +132,13 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
       if (ft == TY_BOOL) { buf_printf(b, ", %d", g_clone_freeze_kw); continue; }
       if (ft == TY_POLY) { buf_printf(b, ", sp_box_bool(%d)", g_clone_freeze_kw); continue; }
     }
+    int fz_rt = 0;
+    if (g_clone_freeze_kw < 0 && g_clone_freeze_rt && copy_hook_freeze_kw(c, m, k)) {
+      LocalVar *fp = scope_local(m, m->pnames[k]);
+      TyKind ft = fp ? fp->type : TY_UNKNOWN;
+      if (ft == TY_BOOL) { buf_printf(b, ", (%s == 2 ? 1 : %s == 3 ? 0 : ", g_clone_freeze_rt, g_clone_freeze_rt); fz_rt = 1; }
+      else if (ft == TY_POLY) { buf_printf(b, ", (%s == 2 ? sp_box_bool(1) : %s == 3 ? sp_box_bool(0) : ", g_clone_freeze_rt, g_clone_freeze_rt); fz_rt = 1; }
+    }
     if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
       unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
                                  "hand it one argument: CRuby raises ArgumentError)");
@@ -142,14 +152,14 @@ int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself
     emit_arg_or_default(c, m, k, -1, &val);
     cg_pre_leave(sv_pre);
     g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
-    buf_puts(b, ", ({ ");
+    buf_puts(b, fz_rt ? "({ " : ", ({ ");
     if (p0 && m->pnames[0]) {
       const char *ln = rename_local(m->pnames[0]);
       emit_slot_ctype(c, p0, b);
       buf_printf(b, " lv_%s = %s; (void)lv_%s; ", ln, arg0, ln);
     }
     buf_drain_to(&pre, b);
-    buf_printf(b, "%s; })", val.p ? val.p : "0");
+    buf_printf(b, "%s; })%s", val.p ? val.p : "0", fz_rt ? ")" : "");
     free(val.p);
   }
   return 1;

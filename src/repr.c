@@ -1268,18 +1268,6 @@ int repr_string_conversion_operand(Compiler *c, int v) {
          comp_recv_type(c, r) == TY_STRING &&
          (cplan_user(c, v).dispatch == CP_NONE || repr_user_answers_self(c, v)) ? r : -1;
 }
-/* A String-typed environment write hands back a String handle. */
-int repr_env_store_operand(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return -1;
-  const char *name = nt_str(nt, v, "name");
-  int recv = nt_ref(nt, v, "receiver"), argc;
-  const int *argv = call_args(nt, v, &argc);
-  if (recv < 0 || !name || !is_store_alias(name) || argc != 2 ||
-      !env_value_recv(c, recv, comp_ntype(c, recv))) return -1;
-  TyKind ty = comp_ntype_settled(c, argv[1]);
-  return ty_is_string(ty) ? argv[1] : -1;
-}
 /* A String read can come from an actual handle or from a boxed
    local narrowed at this use. The node's type alone cannot tell which.
    A sequence is handled by its value emitter, including any effects. */

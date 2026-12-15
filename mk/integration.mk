@@ -156,3 +156,41 @@ rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	  exit 1; \
 	fi
 
+# ---- Compile time of an application ----
+# CyberTrain's blog generator (about 950 methods, with attr_reader and alias
+# names its blocks call) and the synthetic program of
+# test/scale/held_code_asks.sh, compiled to C. 1c6580ec0 took the generator
+# from seconds to minutes with every leg of the gate green: optcarrot and
+# rubyboy hold no code of that shape, and their work did not move.
+#
+# compile-time-test, in every gate, runs the compiler the gate has built
+# already, each compile under a limit of CPU seconds, which a busy machine
+# stretches far less than the clock. The limit is several times what a
+# compile takes: it stops a blow-up, not a drift. compile-work-test, in the
+# nightly gate, is for the drift: it counts the generator's work with the
+# counting compiler (scale-test's), the same on every run but for a few
+# units. Building that compiler takes minutes of CPU, so it is not in every
+# gate. A change with a reason to cost more raises CYBERTRAIN_WORK_LIMIT and
+# says why.
+CYBERTRAIN_DIR  := build/cybertrain
+CYBERTRAIN_REPO := https://github.com/saeki-mototsune/CyberTrain.git
+CYBERTRAIN_REV  := caaa64664cad11dfc388ce71ab65ccb2f5b17b86
+CYBERTRAIN_GEN  := -I $(CYBERTRAIN_DIR) $(CYBERTRAIN_DIR)/examples/blog/bin/gen.rb
+COMPILE_CPU_LIMIT ?= 60
+COMPILE_HELD_CODE_N ?= 400
+# (1312.2M units at 2026-12-15, and about half as many again)
+CYBERTRAIN_WORK_LIMIT ?= 2000000000
+
+.PHONY: cybertrain-src compile-time-test compile-work-test
+cybertrain-src:
+	@sh tools/compile_time_check.sh fetch $(CYBERTRAIN_DIR) $(CYBERTRAIN_REPO) $(CYBERTRAIN_REV)
+compile-time-test: $(SPINEL) cybertrain-src
+	@mkdir -p build/compile-time
+	@sh test/scale/held_code_asks.sh $(COMPILE_HELD_CODE_N) > build/compile-time/held_code_asks.rb
+	@sh tools/compile_time_check.sh time $(COMPILE_CPU_LIMIT) "held_code_asks N=$(COMPILE_HELD_CODE_N)" $(SPINEL) build/compile-time/held_code_asks.rb
+	@sh tools/compile_time_check.sh time $(COMPILE_CPU_LIMIT) "CyberTrain's blog generator" $(SPINEL) $(CYBERTRAIN_GEN)
+	@echo "compile-time-test: pass"
+# (a longer CPU limit, which only ends a run the count would fail anyway)
+compile-work-test: $(SPINEL_WORK) cybertrain-src
+	@sh tools/compile_time_check.sh work $(CYBERTRAIN_WORK_LIMIT) 600 "CyberTrain's blog generator" $(SPINEL_WORK_RUN) $(CYBERTRAIN_GEN)
+	@echo "compile-work-test: pass"

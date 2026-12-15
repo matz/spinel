@@ -2794,9 +2794,11 @@ gate-full:
 # 2026-12-03): scale-test (the analysis's work ratios), incremental-test and
 # unit-stability-test (the --incremental / unit builds), and gate-costs (the
 # cost report, which judges nothing). A regression they find shows up by the
-# next morning instead of at its push.
+# next morning instead of at its push. compile-work-test (an application's
+# compile work) runs here too, for the counting compiler it shares with
+# scale-test; compile-time-test is its coarse half in every gate.
 .PHONY: gate-nightly gate-nightly-legs
-gate-nightly-legs: scale-test
+gate-nightly-legs: scale-test compile-work-test
 gate-nightly:
 	+@$(MAKE) --no-print-directory gate-full
 	+@$(MAKE) --no-print-directory gate-nightly-legs
@@ -2810,7 +2812,7 @@ gate-nightly:
 # happens elsewhere at the same commit (the maintainer's merge cycle runs it
 # on a second machine beside the CI lanes). A plain `make gate` runs it.
 GATE_RUBYSPEC ?= 1
-gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-bench gate-optcarrot gate-rubyboy gate-pkg-ondemand gate-props gate-method-table gate-mcu-defines
+gate-legs: $(if $(filter 0,$(GATE_RUBYSPEC)),,gate-rubyspec) gate-test gate-bench gate-optcarrot gate-rubyboy gate-compile-time gate-pkg-ondemand gate-props gate-method-table gate-mcu-defines
 # The corpus leg's C optimization level: -O1 under gcc, -O0 under clang, as
 # the CI lanes have it (ci.yml's "Run tests"): gcc's -O1 prunes spinel_rt.h's
 # unreferenced statics and compiles faster than its -O0, while clang's -O1
@@ -4341,6 +4343,9 @@ gate-optcarrot:
 	+@$(MAKE) --no-print-directory optcarrot
 gate-rubyboy:
 	+@$(MAKE) --no-print-directory rubyboy
+.PHONY: gate-compile-time
+gate-compile-time:
+	+@$(MAKE) --no-print-directory compile-time-test
 gate-rubyspec:
 	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
 # The method-table check (tools/method_table_check.sh): a family #10866 has

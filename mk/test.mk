@@ -1194,6 +1194,13 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \
 	  { echo "cli-opts-test: FAIL (an -I root past the 64th was dropped)"; sed -n 1,3p "$$tmp/dr.out"; ok=0; }; \
+	for f in "" --emit-rbs --emit-types --emit-symbol-map; do \
+	  cp "$$tmp/p.rb" "$$tmp/src.rb"; \
+	  if $(SPINEL) "$$tmp/src.rb" $$f -o "$$tmp/src.rb" >"$$tmp/src.out" 2>&1; then \
+	    echo "cli-opts-test: FAIL (-o naming the source was taken$${f:+ with $$f})"; ok=0; fi; \
+	  cmp -s "$$tmp/p.rb" "$$tmp/src.rb" && grep -q "would overwrite source '$$tmp/src.rb'" "$$tmp/src.out" || \
+	    { echo "cli-opts-test: FAIL (-o naming the source wrote over it$${f:+ with $$f})"; ok=0; }; \
+	done; \
 	printf 'puts "hello"\n' > "$$tmp/hello.rb"; printf 'puts "ab".crypt("ab")\n' > "$$tmp/crypt.rb"; \
 	if $(SPINEL) "$$tmp/hello.rb" --print-build 2>&1 | grep -q -- "-lcrypt"; then \
 	  echo "cli-opts-test: FAIL (a program without String#crypt links libcrypt)"; ok=0; fi; \

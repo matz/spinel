@@ -550,12 +550,12 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   }
   buf_puts(b, "NULL})");
-  if (hides) buf_printf(b, ")) || (!_h%d && sp_poly_responds_builtin(_t%d, _n%d))", tv, tv, tv);
-  else buf_printf(b, ")) || sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
-  /* a class value: Class's surface, a `class Class` reopening's methods
-     and its own class methods */
-  class_value_responds_runtime(tv, b);
-  /* a boxed IO: the methods IO reopenings add, by the handle's kind */
+  buf_puts(b, ")) || (");
+  char all[32], fallback[96];
+  snprintf(all, sizeof all, "_a%d", tv);
+  if (hides) snprintf(fallback, sizeof fallback, "!_h%d && sp_poly_responds_builtin(_t%d, _n%d)", tv, tv, tv);
+  else snprintf(fallback, sizeof fallback, "sp_poly_responds_builtin(_t%d, _n%d)", tv, tv);
+  /* Ask the same selector as a literal query when the name matches. */
   for (int s2 = 0; s2 < c->nscopes; s2++) {
     Scope *ms = &c->scopes[s2];
     if (!ms->name || ms->is_cmethod || ms->is_proc_form || ms->class_id < 0) continue;
@@ -565,22 +565,17 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       dup = c->scopes[s3].name && !c->scopes[s3].is_cmethod && c->scopes[s3].class_id >= 0 &&
             io_family_class(c, c->scopes[s3].class_id) && sp_streq(c->scopes[s3].name, ms->name);
     if (dup) continue;
-    /* a private one too when the second argument is true (_a) */
-    Buf ab;
-    memset(&ab, 0, sizeof ab);
-    CplanIOArms io = cplan_io_arms(c, -1, ms->name, IO_RESPONDS);
+    CplanIOArms io = cplan_io_arms(c, id, ms->name, IO_RESPONDS);
     if (!io.n) continue;
-    emit_io_pick(c, tv, &io, &ab);
-    int pt = ++g_tmp;
-    char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
-    buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && !strcmp(_n%d, \"", tv, tv, tv);
+    buf_printf(b, "!strcmp(_n%d, \"", tv);
     emit_c_escaped(b, ms->name);
-    buf_printf(b, "\") && ({ int %s = %s; %s != 0x7fffffff && (_a%d || ", pn, ab.p, pn, tv);
-    emit_io_pick_public(&io, pn, b);
+    buf_puts(b, "\") ? ");
+    emit_io_responds(c, tv, &io, all, fallback, b);
+    buf_puts(b, " : ");
     free(io.arm);
-    buf_puts(b, "); }))");
-    free(ab.p);
   }
+  buf_printf(b, "%s)", fallback);
+  class_value_responds_runtime(tv, b);
   buf_puts(b, "; })");
   if (boxed) buf_puts(b, ")");
 }
@@ -1229,6 +1224,27 @@ static int emit_exc_respond_to(Compiler *c, int recv, const char *qm, Buf *b) {
   return 1;
 }
 
+/* A literal query on a typed or boxed receiver. User visibility can
+   hide the builtin fallback, and IO can replace it by handle kind. */
+static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
+                                           int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
+  Buf fallback = {0};
+  buf_printf(&fallback, "%s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
+  emit_c_escaped(&fallback, name);
+  buf_puts(&fallback, "\")");
+  for (int i = 0; i < nhide; i++) buf_printf(&fallback, " && _k%d != %d", tv, hide[i]);
+  if (root_hid) buf_puts(&fallback, " && 0");
+  if (rt == TY_IO || rt == TY_POLY) {
+    CplanIOArms io = cplan_io_arms(c, id, name, IO_RESPONDS);
+    char all[32];
+    if (ia_once) snprintf(all, sizeof all, "_ia%d", tv);
+    else snprintf(all, sizeof all, "%d", include_all);
+    emit_io_responds(c, tv, &io, all, fallback.p, b);
+    free(io.arm);
+  } else buf_puts(b, fallback.p);
+  free(fallback.p);
+}
+
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (sp_streq(name, "respond_to?") && argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
     NodeKind ak = nt_kind(nt, argv[0]);
@@ -1399,12 +1415,9 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
         buf_printf(b, "({ sp_RbVal _t%d = ", tv);
         emit_boxed(c, recv, b);
-        buf_printf(b, "; %s(_t%d, \"", rt == TY_IO ? "sp_io_typed_responds" : "sp_poly_responds_builtin", tv);
-        emit_c_escaped(b, qm);
-        buf_puts(b, "\")");
-        /* a private one too when the literal second argument is true */
-        if (rt == TY_IO)
-          emit_io_reopen_responds(c, id, tv, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode, b);
+        buf_puts(b, "; ");
+        emit_literal_builtin_responds(c, id, tv, rt, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
+                                      0, NULL, 0, 0, b);
         buf_puts(b, "; })");
         if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ")");
         return 1;
@@ -1612,15 +1625,9 @@ int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           /* a builtin member of the union cannot carry a user method, but it
              does have its own surface: Array really responds to :each. Ask
              the runtime rather than answering a flat false here (#3072). */
-          buf_printf(b, ") || %ssp_poly_responds_builtin(_t%d, ", nhide || root_hid ? "(" : "", tv);
-          buf_puts(b, "\"");
-          emit_c_escaped(b, qm);
-          buf_puts(b, "\")");
-          for (int i = 0; i < nhide; i++) buf_printf(b, " && _k%d != %d", tv, hide[i]);
-          /* (a root class's private name leaves the builtin surface to the root term above) */
-          if (root_hid) buf_puts(b, " && 0");
-          if (nhide || root_hid) buf_puts(b, ")");
-          emit_io_reopen_responds(c, id, tv, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode, b);
+          buf_puts(b, ") || ");
+          emit_literal_builtin_responds(c, id, tv, TY_POLY, qm, argc >= 2 && iak == NK_TrueNode,
+                                        ia_once, hide, nhide, root_hid, b);
           if (class_value_arms(c, id, qm, &cvl, &cv)) { class_value_responds(c, &cvl, tv, b); cplan_presence_list_free(&cvl); }
           buf_puts(b, "; })");
           cplan_presence_list_free(&pl);

@@ -1726,31 +1726,18 @@ void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b) {
   snprintf(h, sizeof h, "(sp_File *)_t%d.v.p", tv);
   emit_io_pick_of(c, h, io, b);
 }
-void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b) {
-  buf_puts(b, "(0");
+/* A selected arm decides presence and visibility. Only a miss can ask
+   the builtin table, since an undef also hides the builtin. */
+void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b) {
+  if (!io->n) { buf_puts(b, fallback); return; }
+  int pt = ++g_tmp;
+  buf_printf(b, "({ int _p%d = _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO ? ", pt, tv, tv);
+  emit_io_pick(c, tv, io, b);
+  buf_printf(b, " : SP_IO_PICK_MISS; _p%d == SP_IO_PICK_MISS ? (%s) : _p%d != SP_IO_PICK_UNDEF && (%s",
+             pt, fallback, pt, all);
   for (int i = 0; i < io->n; i++)
-    if (io->arm[i].vis == SP_VIS_PUBLIC) buf_printf(b, " || %s == %d", pick, io->arm[i].cls);
-  buf_puts(b, ")");
-}
-void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b) {
-  /* the nearest reopening by kind, then its visibility: a public IO#foo
-     does not answer for a socket whose nearer IPSocket#foo is private */
-  Buf ib; memset(&ib, 0, sizeof ib);
-  CplanIOArms io = cplan_io_arms(c, id, qm, include_all ? IO_TARGETS : IO_RESPONDS);
-  if (io.n) {
-    emit_io_pick(c, tv, &io, &ib);
-    int pt = ++g_tmp;
-    buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && "
-                  "({ int _p%d = %s; _p%d != 0x7fffffff", tv, tv, pt, ib.p, pt);
-    if (!include_all) {
-      char pn[24]; snprintf(pn, sizeof pn, "_p%d", pt);
-      buf_puts(b, " && ");
-      emit_io_pick_public(&io, pn, b);
-    }
-    buf_puts(b, "; }))");
-  }
-  free(io.arm);
-  free(ib.p);
+    if (io->arm[i].vis == SP_VIS_PUBLIC) buf_printf(b, " || _p%d == %d", pt, io->arm[i].cls);
+  buf_puts(b, "); })");
 }
 /* The message of a visibility refusal on an IO handle: CRuby names the
    handle's own class (File, TCPSocket), not the reopening's. */

@@ -150,8 +150,7 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
 extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
-void emit_io_pick_public(const CplanIOArms *io, const char *pick, Buf *b);
-void emit_io_reopen_responds(Compiler *c, int id, int tv, const char *qm, int include_all, Buf *b);
+void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the
    boxed value in _t<tv>, in the plan's key form (PolyPlan.flags, PPF_KEY_*):

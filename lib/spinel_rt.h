@@ -15773,6 +15773,8 @@ sp_Enumerator *sp_Enumerator_ewi(sp_Enumerator *e);
    members are materialized as ever; an endless one's (last NULL) stream by
    succ, as sp_Enumerator_new_from builds them. */
 sp_Enumerator *sp_srange_each(sp_RbVal box);
+sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth);
+sp_Enumerator *sp_frange_enum_named(sp_RbVal box, const char *meth);
 sp_Enumerator *sp_srange_ewi(sp_RbVal box);
 sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons);
 /* A string's characters as a fresh poly array of one-char Strings, built

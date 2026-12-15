@@ -7116,6 +7116,12 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
+  /* a Float Range's walk (sp_frange_enum_named): its size walks it */
+  {
+    extern int sp_frange_enum_p(const sp_Enumerator *e);    /* lib/sp_poly_cold.c */
+    extern void sp_frange_enum_size_raise(sp_RbVal src);
+    if (sp_frange_enum_p(e)) sp_frange_enum_size_raise(e->source);
+  }
   /* over a String handle, the String's count now */
   if (SP_UNLIKELY(e->live)) return sp_enum_live_size(e);
   if (e->items) return sp_box_int(e->items->len);

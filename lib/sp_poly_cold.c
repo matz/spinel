@@ -8746,6 +8746,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
       (((sp_Range *)v.v.p)->nobeg || ((sp_Range *)v.v.p)->noend))
     return sp_Enumerator_new_from_rev(v);
+  /* a Float Range's walk raises when it is walked, not when it is made */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   sp_RbVal s = sp_poly_enum_chk(v, m);
   sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(s) : sp_Enumerator_new_from(s);
   return sp_enum_src_size(e, v);
@@ -11404,6 +11406,8 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
       !sp_srange_value(arr.v.p).last)
     return sp_srange_endless_enum(arr, 1);
   { sp_Enumerator *le = sp_range_long_enum(arr, 0); if (le) return le; }
+  /* a Float Range's walk raises when it is walked, not when it is made */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_FLOAT_RANGE && arr.v.p) return sp_frange_enum_named(arr, SPL("each"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
@@ -14523,7 +14527,10 @@ static sp_RbVal sp_enum_with_index_by_method(const char *m, sp_PolyArray *items,
   return sp_box_poly_array(r);
 }
 
+int sp_frange_enum_p(const sp_Enumerator *e);
 sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
+  /* a Float Range's (sp_frange_enum_named): the same walk under the name */
+  if (sp_frange_enum_p(e)) return sp_frange_enum_named(e->source, m);
   if (!e || e->gen || e->fib || e->live || e->str_tail || e->walk_buf || e->is_product || e->is_bsearch) return e;
   sp_Enumerator *n = sp_Enumerator_dup_unfrozen(e);
   n->meth = m; n->cursor = 0; n->peeked = FALSE;
@@ -19682,14 +19689,58 @@ sp_Enumerator *sp_srange_each(sp_RbVal box) {
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_new_from(box));
   sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  return sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_from(sp_box_str_array(a)));
+  /* (its #inspect names the Range, as CRuby's does) */
+  e->source = box; sp_gc_wb((void *)e);
+  return e;
+}
+/* A String Range's blockless call that answers an Enumerator (map,
+   select, min_by, ...): one over its members, named for the call and
+   inspected with the Range, whose size is nil as the Range's own is */
+sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_StrRange r = sp_srange_value(box.v.p);
+  sp_Enumerator *e;
+  /* (reverse_each walks the members from the end) */
+  if (r.last && !strcmp(meth, "reverse_each")) {
+    sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
+    e = sp_enum_size_nil(sp_Enumerator_new_from_rev(sp_box_str_array(a)));
+    e->source = box; sp_gc_wb((void *)e);
+  }
+  else e = sp_srange_each(box);
+  e->meth = meth;
+  return e;
+}
+/* A Float Range cannot be walked: the Enumerator its blockless call answers
+   is made, and raises TypeError when it is walked (#next, #each, #to_a) or
+   asked its size, as CRuby's does */
+static void sp_frange_enum_gen(sp_Fiber *f) {
+  sp_FloatRange *r = (sp_FloatRange *)f->user_data;
+  sp_frange_iter_raise(*r, 0);
+}
+/* Is e a Float Range's walk (sp_frange_enum_named)? Its size raises as
+   the walk does (sp_Enumerator_size) */
+int sp_frange_enum_p(const sp_Enumerator *e) { return e && e->gen == sp_frange_enum_gen; }
+void sp_frange_enum_size_raise(sp_RbVal src) { sp_frange_iter_raise(*(sp_FloatRange *)src.v.p, 0); }
+sp_Enumerator *sp_frange_enum_named(sp_RbVal box, const char *meth) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_FloatRange *cap = (sp_FloatRange *)sp_gc_alloc(sizeof *cap, NULL, NULL);
+  SP_GC_ROOT(cap);
+  *cap = *(sp_FloatRange *)box.v.p;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_frange_enum_gen, cap, sp_box_nil());
+  e->source = box; e->has_src = 1; e->meth = meth;
+  sp_gc_wb((void *)e);
+  return e;
 }
 sp_Enumerator *sp_srange_ewi(sp_RbVal box) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   if (!r.last) return sp_enum_size_nil(sp_Enumerator_ewi(sp_Enumerator_new_from(box)));
   sp_StrArray *a = sp_srange_to_a(r); SP_GC_ROOT(a);
-  return sp_enum_size_nil(sp_Enumerator_new_ewi(sp_box_str_array(a), 0));
+  sp_Enumerator *e = sp_enum_size_nil(sp_Enumerator_new_ewi(sp_box_str_array(a), 0));
+  /* (its #inspect names the Range, as CRuby's does) */
+  e->source = box; sp_gc_wb((void *)e);
+  return e;
 }
 sp_Enumerator *sp_srange_regroup(sp_RbVal box, sp_int n, sp_bool cons) {
   SP_GC_ROOT_RBVAL(box);

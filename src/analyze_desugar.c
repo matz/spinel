@@ -18744,12 +18744,54 @@ static int enum_row_blockless(TyKind rt, const char *name) {
   return (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY) && builtin_enum_name_index(name) >= 0;
 }
 
+/* The calls of a Float or String Range with no argument whose blockless
+   form is no walk of no block: the ends (min, max, minmax, first), an
+   Enumerator (map, select, min_by, ...), or chunk_while's ArgumentError */
+static int frange_blockless_form(const char *name) {
+  static const char *const names[] = {
+    "min", "max", "minmax", "first", "each", "map", "collect", "flat_map", "collect_concat", "select", "filter",
+    "filter_map", "find_all", "reject", "find", "detect", "find_index", "group_by", "partition", "min_by",
+    "max_by", "minmax_by", "sort_by", "each_with_index", "each_entry", "reverse_each", "cycle", "chunk_while",
+    "slice_when", NULL };
+  return str_in(name, names);
+}
+
 /* Is ex a read of the named `&blk` of the method holding call id? */
 static int fwd_own_named_block(Compiler *c, int id, int ex) {
   const NodeTable *nt = c->nt;
   Scope *ms = comp_scope_of(c, id);
   const char *xn = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
   return xn && ms && ms->name && ms->blk_param && ms->blk_param[0] && sp_streq(xn, ms->blk_param);
+}
+
+/* Call id of a Float or String Range forwards the method's own block
+   (`o.map(&b)`, `o.minmax(&)`) to a call with a blockless form of its own
+   (frange_blockless_form), in a method some site calls with no block: it
+   becomes `block_given? ? o.map(&b) : o.map`, whose second arm is the
+   Range's blockless call (an Enumerator, the ends), where the forward ran
+   a walk of no block. The first arm is marked, and is not branched again.
+   Answers whether it branched. */
+static int fwd_method_called_blockless(Compiler *c, Scope *ms);
+static void fwd_branch_on_block_given(Compiler *c, int id);
+int an_range_fwd_branch(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int blk = nt_call_block_arg(nt, id);
+  if (!name || blk < 0 || nt_ref(nt, id, "receiver") < 0 || nt_ref(nt, id, "arguments") >= 0 ||
+      nt_int(nt, id, "fwd_blockless_branched", 0) || !frange_blockless_form(name))
+    return 0;
+  int ex = nt_ref(nt, blk, "expression");
+  if (ex >= 0 && !fwd_own_named_block(c, id, ex)) return 0;
+  if (ex < 0) {
+    Scope *ms = comp_scope_of(c, id);
+    if (!ms || !ms->name || !ms->blk_param) return 0;
+  }
+  if (!fwd_method_called_blockless(c, comp_scope_of(c, id))) return 0;
+  fwd_branch_on_block_given(c, id);
+  int then = nt_ref(nt, id, "statements"), tn = 0;
+  const int *tb = then >= 0 ? nt_arr(nt, then, "body", &tn) : NULL;
+  if (tb && tn == 1) nt_node_set_int(nt, tb[0], "fwd_blockless_branched", 1);
+  return 1;
 }
 
 /* The File and IO iterators whose arm (codegen_call_io.c) yields exactly one
@@ -21641,18 +21683,12 @@ int desugar_value_callable_forwards(Compiler *c) {
         const char *exn = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
         int tproc = exn && (strncmp(exn, "__tproc_", 8) == 0 || strncmp(exn, "__tpconv_", 9) == 0);
         /* (the method's own block, handed to a Float or String Range's
-           min, max or minmax, which have blockless forms of their own: a
-           site with no block takes that form, `o.minmax` the Range's ends,
-           where the kept forward ran the Ruby method's walk of no block,
-           which iterated the Range and raised TypeError; one with a block
-           keeps the forward) */
-        if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && (anon || fwd_own_named_block(c, id, ex)) &&
-            (sp_streq(name, "minmax") || is_minmax_query(name)) && nt_ref(nt, id, "arguments") < 0 &&
-            !nt_int(nt, id, "fwd_blockless_branched", 0) && fwd_method_called_blockless(c, comp_scope_of(c, id))) {
-          fwd_branch_on_block_given(c, id);
-          int then = nt_ref(nt, id, "statements"), tn = 0;
-          const int *tb = then >= 0 ? nt_arr(nt, then, "body", &tn) : NULL;
-          if (tb && tn == 1) nt_node_set_int(nt, tb[0], "fwd_blockless_branched", 1);
+           call that has a blockless form of its own (frange_blockless_form):
+           a site with no block takes that form, `o.minmax` the Range's ends
+           and `o.map` an Enumerator, where the kept forward ran the Ruby
+           method's walk of no block, which iterated the Range and raised
+           TypeError; one with a block keeps the forward) */
+        if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && an_range_fwd_branch(c, id)) {
           changed = 1;
           continue;
         }

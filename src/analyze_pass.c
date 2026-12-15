@@ -13606,12 +13606,22 @@ int array_sources_widenable(Compiler *c, int v) {
   src_walk_free(&st);
   return ok;
 }
+/* 1 once widen_arg_array may have written the analysis state, a change
+   it reports or not: a pin re-asserted, a walk that writes as it goes,
+   the arrays widened where they are built (widen_boxed_array_sources_1
+   clears it around the call) */
+static int g_widen_arg_wrote;
 /* Widens every array the value `v` can be to the general Array, when all
    of them can be (array_src_walk). Returns 1 on a change. */
 static int widen_array_sources(Compiler *c, int v) {
   SrcWalk st;
   src_walk_init(&st, 0);
-  int ch = array_src_walk(c, v, 0, 0, &st, 0) ? array_src_walk(c, v, 0, 1, &st, 0) : 0;
+  /* (the check only reads: no array is widened unless every one can be) */
+  int ch = 0;
+  if (array_src_walk(c, v, 0, 0, &st, 0)) {
+    ch = array_src_walk(c, v, 0, 1, &st, 0);
+    g_widen_arg_wrote = 1;
+  }
   src_walk_free(&st);
   return ch;
 }
@@ -13655,6 +13665,7 @@ int widen_arg_array(Compiler *c, int arg) {
       /* ...and what the sites that bind it pass there */
       ch |= widen_block_param_arrays(c, asc, an, TY_POLY, 0);
       if (!wbas_shared) wbas_touch();
+      g_widen_arg_wrote = 1;
       return ch;
     }
     if (al->is_param) {
@@ -13671,7 +13682,9 @@ int widen_arg_array(Compiler *c, int arg) {
          its writes: only a new pin is a change, or a widening asked every
          round never settles */
       int was = al->poly_array_pin;
-      lv_set_type(al, TY_POLY_ARRAY); al->poly_array_pin = 1; return !was;
+      lv_set_type(al, TY_POLY_ARRAY); al->poly_array_pin = 1;
+      g_widen_arg_wrote = 1;
+      return !was;
     }
     return widen_array_sources(c, arg);
   }
@@ -15042,8 +15055,13 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       wbas_touch();
       return 1;
     }
+    /* (a call that wrote nothing leaves the generation open: the memo's
+       records still stand, and the walks sharing them stay linear) */
+    int outer = g_widen_arg_wrote;
+    g_widen_arg_wrote = 0;
     int w = widen_arg_array(c, v);
-    wbas_touch();
+    if (w || g_widen_arg_wrote) wbas_touch();
+    g_widen_arg_wrote |= outer;
     return w;
   }
   if (vt != TY_POLY) return 0;

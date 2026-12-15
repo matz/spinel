@@ -36665,7 +36665,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
   const char *cls = class_def_key(c, m);
   if (!cls) return 0;
   /* a reopened primitive's alias of the builtin's own method (prim_alias_rewrite_stmt) */
-  int prim = class_def_super(nt, m) < 0 && alias_fwd_builtin(cls);
+  int prim = class_def_super(nt, m) < 0 && (alias_fwd_builtin(cls) || sp_streq(cls, "Time"));
   if (!prim && class_def_super(nt, m) < 0) return 0;
   int k = lower_stmt_at(nt, lc, id), repl = -1, add = -1;
   if (k < 0) return 0;

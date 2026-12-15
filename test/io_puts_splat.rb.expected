@@ -1,0 +1,32 @@
+h
+x
+y
+x
+y
+t
+
+--
+
+--
+only
+1
+
+2
+3
+s
+x
+y
+1
+
+2
+3
+s
+end
+pxy
+poly
+x
+y
+[log] internal error
+ArgumentError: boom
+  frame 1
+  frame 2

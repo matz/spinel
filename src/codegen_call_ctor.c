@@ -944,7 +944,7 @@ int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rti
 /* The nil bytes a Struct arm sets for the arguments it was given that turn
    out nil (`k.new("x", nil)`), statements on `_s` (emit_ctor_arm_case) */
 void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int self_t, const char *pre,
-                               const char *args, int given, const char *rtid, Buf *b) {
+                               const char *args, int given, const char *rtid, const char *member_fills, Buf *b) {
   const char *cn = c->classes[ci].c_name;
   /* A version the constructor does not run (ctor_site_allocates: the site's plan
      answers none, or another one) runs on the object allocated here, as
@@ -970,8 +970,8 @@ void emit_ctor_arm_case(Compiler *c, int id, int ci, int initm, int rt2, int sel
      their nil bytes set as the direct `S.new` sets them (#9093) */
   Buf fills; memset(&fills, 0, sizeof fills);
   if (given >= 0 && self_t < 0 && !c->classes[ci].is_value_type) struct_nil_fill_stmts(c, ci, given, "_s->", &fills);
-  if (g_arm_member_fills && g_arm_member_fills[0] && self_t < 0 && !c->classes[ci].is_value_type)
-    buf_puts(&fills, g_arm_member_fills);
+  if (member_fills && member_fills[0] && self_t < 0 && !c->classes[ci].is_value_type)
+    buf_puts(&fills, member_fills);
   if (fills.p) {
     buf_printf(b, "case %d: { %ssp_%s *_s = %s(%s); %s_t%d=sp_box_obj(_s,", ci, pre ? pre : "", cn, ctor.p, cargs, fills.p, rt2);
     arysub_box_id(c, ty_object(ci), b);
@@ -2287,7 +2287,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
     g_nren = pd_base;
     cg_pre_restore(sv_pre);
     if (ctor_init_takes_block(c, initm)) buf_puts(&ab, is->nparams > 0 ? ", NULL" : "NULL");
-    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, b);
+    emit_ctor_arm_case(c, id, ci, initm, rt, -1, pdpre.p, ab.p ? ab.p : "", -1, NULL, NULL, b);
     free(pdpre.p); free(ab.p);
   }
   ctor_arity_emit(&aerr, b);
@@ -4640,7 +4640,7 @@ static int emit_array_new_from_value(Compiler *c, int arg, int nb_id, Buf *b) {
   buf_printf(g_pre, "else { sp_int _t%d = sp_ary_new_size_chk(sp_poly_arg_int_chk(_t%d));"
                     " _t%d = sp_PolyArray_new(); for (sp_int _i = 0; _i < _t%d; _i++) sp_PolyArray_push(_t%d, sp_box_nil()); }\n",
              ti, tv, tr, ti, tr);
-  buf_printf(b, "_t%d", tr);
+  emit_rooted_pre_result(b, tr);
   return 1;
 }
 
@@ -5766,7 +5766,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int vtmp = ++g_tmp;
         char dst[32]; snprintf(dst, sizeof dst, "_t%d", vtmp);
         emit_indent(pb, 1); buf_printf(pb, "sp_RbVal %s = sp_box_nil();\n", dst);
-        emit_block_value_into(c, hblk, dst, 1, 1);
+        emit_block_value_into(c, hblk, dst, 1, BV_DEST_DEFAULT, 1);
         emit_indent(pb, 1); buf_printf(pb, "return %s;\n", dst);
         bn = 0;
       }
@@ -5851,7 +5851,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) sp_PolyArray_push(_t%d, sp_box_nil());\n",
                  ti, ti, tn, ti, tr);
-      buf_printf(b, "_t%d", tr); { *out = 1; return 1; }
+      emit_rooted_pre_result(b, tr); { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && anblk >= 0) {
       /* Array.new(n) { |i| body } / Array.new(0) { body } */
@@ -5987,7 +5987,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       g_indent--;
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
       if (fresh) { g_indent--; emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n"); }
-      buf_printf(b, "_t%d", tr);
+      emit_rooted_pre_result(b, tr);
       { *out = 1; return 1; }
     }
     if (cn && sp_streq(cn, "Array") && argc == 2) {
@@ -6081,7 +6081,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                      ti, ti, tn, ti, k, str_fill_h ? typed_elem_store_sfx(at) : "", tr, tv);
         }
         free(vb.p);
-        buf_printf(b, "_t%d", tr);
+        emit_rooted_pre_result(b, tr);
         { *out = 1; return 1; }
       }
     }

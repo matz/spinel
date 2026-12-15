@@ -812,6 +812,15 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  /* an instance of a subclass of Thread::Queue (fiber.c) */
+  if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
+    static const char *const qn[] = { "push", "<<", "enq", "pop", "shift", "deq", "close", "closed?", "empty?",
+                                      "size", "length", "num_waiting", "clear", NULL };
+    for (int i = 0; qn[i]; i++)
+      if (!strcmp(name, qn[i])) return 1;
+    if (fx_queue_kind(fx_class_of(r)) == 3 && (!strcmp(name, "max") || !strcmp(name, "max=")))
+      return 1;
+  }
   /* io/console on an IO (global.c), once it is required; winsize is a row
      of the generated table */
   if (fx_console_loaded && fx_is_io(r) && (!strcmp(name, "winsize=") || !strcmp(name, "raw") ||
@@ -1186,6 +1195,7 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
 /* A builtin call. A String receiver first gets the String of each
    argument that is an object of the program with a to_str, and a count
    or an index of a Range or an Integer converts by its to_int. */
+static sp_RbVal fx_index_end(sp_RbVal v);
 static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                                sp_RbVal *out) {
   if ((argc == 1 || argc == 2) && fx_is_fx_object(argv[0]) && fx_takes_to_int(recv, name)) {
@@ -1203,8 +1213,23 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
     conv[i] = argv[i];
     _sp_gc_root_push((void **)((uintptr_t)&conv[i] | (uintptr_t)1));
   }
-  for (int i = 0; i < argc; i++)
-    if (fx_is_fx_object(conv[i])) conv[i] = fx_to_str_arg(conv[i]);
+  /* (only the pattern of a search takes to_str; the offset converts by
+     its to_int) */
+  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
+  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
+  for (int i = 0; i < argc; i++) {
+    if (!fx_is_fx_object(conv[i])) continue;
+    if (chars && i > 0) {
+      /* (a negative offset counts from the length before to_int, which
+         can change the String: CRuby's String#index and #rindex) */
+      sp_int slen = sp_str_length(sp_poly_arg_str_chk(recv));
+      sp_int pos = fx_index_end(conv[i]).v.i;
+      if (pos < 0 && (pos += slen) < 0) { *out = sp_box_nil(); return 1; }
+      conv[i] = sp_box_int(pos);
+      continue;
+    }
+    conv[i] = bytes && i > 0 ? fx_index_end(conv[i]) : fx_to_str_arg(conv[i]);
+  }
   return fx_builtin_call_2(recv, name, argc, conv, blk, out);
 }
 
@@ -1387,9 +1412,13 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
    converts it (TypeError for a value with no to_int). */
 static sp_RbVal fx_index_end(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL || v.tag == SP_TAG_INT) return v;
+  /* a Bignum converts when the word holds it (-2**63), else is CRuby's
+     RangeError, by itself or from to_int */
+  if (v.tag == SP_TAG_BIGINT) return sp_box_int(sp_poly_arg_int_chk(v));
   if (!sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1))))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", fx_class_of(v)->name));
   sp_RbVal n = fx_send(v, "to_int", 0, NULL);
+  if (n.tag == SP_TAG_BIGINT) return sp_box_int(sp_poly_arg_int_chk(n));
   if (n.tag != SP_TAG_INT)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer (%s#to_int gives %s)", fx_class_of(v)->name,
                                          fx_class_of(v)->name, fx_class_of(n)->name));
@@ -1414,6 +1443,8 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   int ranged = 0;
+  if (fx_is_fx_object(recv) && fx_class_by_id(recv.cls_id)->qkind != 1 && fx_queue_delegate(recv, name, argc, argv, blk, out))
+    return 1;
   /* byteslice takes an offset or a length of the program by to_int too */
   int offsets = fx_is_string(recv) && !strcmp(name, "byteslice");
   if (argc > 0 && fx_takes_index_range(recv, name))
@@ -1787,6 +1818,26 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   if (!strcmp(name, "trap")) {
     *out = fx_trap(argc, argv, NULL);
     return 1;
+  }
+  /* Kernel#gem: no gem is installed, so Gem::Specification finds none and
+     raises Gem::MissingSpecError (a LoadError) */
+  if (argc >= 1 && !strcmp(name, "gem") && fx_gems) {
+    if (!fx_is_string(argv[0]))
+      sp_raise_cls("ArgumentError", sp_sprintf("dependency name must be a String, was %s", sp_poly_inspect(argv[0])));
+    /* a gem whose library require finds is installed (its version is not checked) */
+    if (fx_lib_exists(sp_poly_recv_s(argv[0], name))) {
+      *out = sp_box_bool(1);
+      return 1;
+    }
+    sp_RbVal g;
+    if (fx_const_lookup(L.object, sp_sym_intern("Gem"), &g) && fx_class_value(g)) {
+      sp_RbVal sp;
+      if (fx_const_lookup(fx_class_value(g), sp_sym_intern("Specification"), &sp)) {
+        *out = fx_send(sp, "find_by_name", argc, argv);
+        *out = sp_box_bool(1);
+        return 1;
+      }
+    }
   }
   if (argc == 0 && !strcmp(name, "global_variables")) {
     *out = fx_global_names();

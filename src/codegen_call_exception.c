@@ -294,7 +294,8 @@ static void emit_exc_gated_acc(Compiler *c, int recv, const char *m, const char 
   buf_puts(b, "))");
 }
 
-static void emit_exc_render_text(Compiler *c, int recv, int is_sub, int full, Buf *b) {
+static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int full,
+                                 int argc, const int *argv, Buf *b) {
   int t;
   if (is_sub) {
     t = ++g_tmp;
@@ -309,7 +310,22 @@ static void emit_exc_render_text(Compiler *c, int recv, int is_sub, int full, Bu
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
   }
   const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
-  buf_printf(b, "sp_exc_%s_text(_t%d, %s(_t%d))", full ? "full" : "detailed", t, mfn, t);
+  if (!full) {
+    buf_printf(b, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
+    return;
+  }
+  /* full_message: its keywords (evaluated after the receiver) and, for an
+     exception never raised, the place the call stands */
+  char hl[160] = "sp_box_nil()", od[160] = "sp_box_nil()";
+  if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
+    int kh = emit_struct_kw_hash(c, argv[0]);
+    g_uses_symbols = 1;
+    snprintf(hl, sizeof hl, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "highlight"));
+    snprintf(od, sizeof od, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "order"));
+  }
+  buf_printf(b, "sp_exc_full_message_kw((sp_Exception *)_t%d, %s(_t%d), ", t, mfn, t);
+  if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
+  buf_printf(b, ", %s, %s)", hl, od);
 }
 
 static int exc_poly_acc_known(const char *m) {
@@ -385,7 +401,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if ((mk == EXCM_FULL_MESSAGE || mk == EXCM_DETAILED_MESSAGE) &&
         (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
         !cplan_has_method(c, id, xc, name, 0)) {
-      emit_exc_render_text(c, recv, 1, mk == EXCM_FULL_MESSAGE, b);
+      emit_exc_render_text(c, id, recv, 1, mk == EXCM_FULL_MESSAGE, argc, argv, b);
       return 1;
     }
     if (mk == EXCM_MESSAGE || mk == EXCM_TO_S || mk == EXCM_TO_STR) {
@@ -547,8 +563,12 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Exception *_e%d = (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
                       "(_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
                       " ? (sp_Exception *)_t%d.v.p : NULL; ", t, t, t, t, t, t, t);
-        buf_printf(b, "_e%d ? sp_exc_%s_text(_e%d, sp_user_exc_message(_e%d))",
-                   t, mk == EXCM_FULL_MESSAGE ? "full" : "detailed", t, t);
+        if (mk == EXCM_FULL_MESSAGE) {
+          buf_printf(b, "_e%d ? sp_exc_full_render(_e%d, sp_user_exc_message(_e%d), ", t, t, t);
+          if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
+          buf_puts(b, ", -1, 0)");
+        }
+        else buf_printf(b, "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))", t, t, t);
         buf_printf(b, " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })", t, name);
         return 1;
       }
@@ -557,9 +577,18 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       Repr er = repr_of(c, id);
       int unwrap_s = er.as_ty == TY_STRING;
       if (unwrap_s) buf_puts(b, "sp_poly_to_s(");
-      buf_printf(b, "sp_poly_exc_acc_m(");
-      emit_expr(c, recv, b);
-      buf_printf(b, ", \"%s\")", name);
+      if (mk == EXCM_FULL_MESSAGE) {
+        /* the place the call stands, for an exception never raised */
+        buf_puts(b, "sp_poly_exc_full_message(");
+        emit_expr(c, recv, b);
+        buf_puts(b, ", ");
+        if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
+        buf_puts(b, ")");
+      } else {
+        buf_printf(b, "sp_poly_exc_acc_m(");
+        emit_expr(c, recv, b);
+        buf_printf(b, ", \"%s\")", name);
+      }
       if (unwrap_s) buf_puts(b, ")");
       return 1;
     }
@@ -696,7 +725,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     case EXCM_FULL_MESSAGE:
     case EXCM_DETAILED_MESSAGE:
-      emit_exc_render_text(c, recv, 0, mk == EXCM_FULL_MESSAGE, b);
+      emit_exc_render_text(c, id, recv, 0, mk == EXCM_FULL_MESSAGE, argc, argv, b);
       return 1;
     case EXCM_INSPECT: {
       /* #<ClassName: message>, or "nil" for a nil $! (outside any rescue). */
@@ -926,7 +955,15 @@ static void raise_site_cstr(Buf *b, const char *s) {
    build (its native frames name the raise), --exceptions=abort's report
    (`Class: message` alone), and a node with no line. */
 int emit_raise_site(Compiler *c, int id, const char *label, Buf *b) {
-  if (g_debug || g_exc_abort || id < 0) return 0;
+  if (g_debug || g_exc_abort) return 0;
+  return emit_source_site(c, id, label, b);
+}
+/* The frame of node id as `SP_RS(file, line, label)`, in every build: the
+   place a call stands, as CRuby's error printer names it for an exception
+   that has no backtrace. Answers 0, writing nothing, for a node with no line
+   of the program. */
+int emit_source_site(Compiler *c, int id, const char *label, Buf *b) {
+  if (id < 0) return 0;
   const NodeTable *nt = c->nt;
   int ln = (int)nt_int(nt, id, "node_line", 0);
   if (ln <= 0) return 0;

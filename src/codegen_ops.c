@@ -144,7 +144,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
   int tn[7] = { 0, 0, 0, 0, 0, 0, 0 };
   Buf hb; memset(&hb, 0, sizeof hb);
   int held = strstr(tmpl, "$h") &&
-             hold_recv_open(c, x->recv, 0, c_type_name(x->rt), "SP_GC_ROOT", b, &hb);
+             hold_recv_open(c, x->recv, x->rt, b, &hb);
   for (int k = 0; k < 7; k++) {
     char pat[3] = { '$', tnames[k], 0 };
     if (strstr(tmpl, pat)) tn[k] = ++g_tmp;
@@ -216,7 +216,7 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
       p++;
     }
     else if (p[0] == '$' && p[1] == 'g') {
-      emit_recv_rooted(c, x->recv, tn[0], "SP_GC_ROOT", b);
+      emit_recv_rooted(c, x->recv, tn[0], x->rt, b);
       p++;
     }
     else if (p[0] == '$' && p[1] == 'C') {

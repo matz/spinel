@@ -2,7 +2,8 @@
    the builtin classes of CRuby (tools/responds_gen.rb writes the table).
 
    A row gives the own public instance methods of a class, the own public
-   methods of its singleton class, its superclass and its ancestors. The
+   methods of its singleton class, its own private instance methods, its
+   superclass and its ancestors. The
    lists are sorted for strcmp. The answer is the answer of CRuby, also
    for a method that Fluxpinel lacks: a call of it then shows as a gap. */
 
@@ -16,6 +17,7 @@ typedef struct {
   const char *const *sing;          /* the own public singleton methods */
   const char *const *feat_inst;     /* the instance methods a feature of the runtime adds */
   const char *const *feat_sing;     /* the singleton methods a feature adds */
+  const char *const *priv;          /* the own private instance methods */
   const char *const *anc;           /* the ancestors after the class */
 } FxRespondRow;
 
@@ -60,6 +62,26 @@ static int fx_rs_in(const char *const *list, const char *mn) {
 static int fx_rs_class_own(const char *cls, const char *mn) {
   const FxRespondRow *row = fx_rs_row(cls);
   return row && fx_rs_has(row->inst, row->feat_inst, mn);
+}
+
+/* Whether an instance of the builtin class or module cls has the private
+   method mn: of cls, or of an ancestor (Random#marshal_dump, and sqrt
+   for a class that includes Math). */
+static int fx_rs_private(const char *cls, const char *mn) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row) return 0;
+  if (fx_rs_in(row->priv, mn)) return 1;
+  for (int i = 0; row->anc[i]; i++) {
+    const FxRespondRow *a = fx_rs_row(row->anc[i]);
+    if (a && fx_rs_in(a->priv, mn)) return 1;
+  }
+  return 0;
+}
+
+/* The own private instance methods of cls, as Symbols into a. */
+static void fx_rs_private_names(sp_PolyArray *a, const char *cls) {
+  const FxRespondRow *row = fx_rs_row(cls);
+  for (int i = 0; row && row->priv[i]; i++) fx_names_push(a, sp_sym_intern(row->priv[i]));
 }
 
 /* Whether an instance of the builtin class cls has the public method mn:
@@ -216,6 +238,9 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
    or of a value whose class has no row (the table cannot tell). A miss of
    such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  if (fx_feature_loaded || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  /* an object of a class of the program: a required feature gives it no
+     method that the lookup of the program does not find */
+  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
+  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
   return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
 }

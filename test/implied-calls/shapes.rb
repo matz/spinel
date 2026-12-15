@@ -126,3 +126,7 @@ $other = o
 "#{((((((((((1))))))))))}"
 [*((((((((o))))))))]
 "#{((((((((o))))))))}"
+case o
+in Integer if o then 1
+in [o] unless o then 2
+end

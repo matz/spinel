@@ -229,9 +229,19 @@ static const char *hash_tag_for_kv(const char *k, const char *v) {
          * does not take for a Hash. */
         return "poly_poly_hash";
     }
-    /* `Hash[untyped, untyped]` (and any leftover combination where
-     * one side is untyped without a matching concrete variant
-     * above) -- map to bare "poly" rather than poly_poly_hash. The
+    /* `Hash[untyped, untyped]` is the boxed-key Hash, as
+     * `Hash[Integer, untyped]` is: --emit-rbs writes it for that Hash,
+     * and the bare poly below took it for no Hash at all, so a program
+     * read back made boxed calls its plain build does not and the
+     * next --emit-rbs wrote `untyped`. A box handed to it from a
+     * branch that tested it (`v.is_a?(Hash) ? f(v) : v`, #613's
+     * shape) is converted at the call, as for the Integer key. */
+    if (strcmp(k, "poly") == 0 && strcmp(v, "poly") == 0) {
+        return "poly_poly_hash";
+    }
+    /* Any leftover combination where one side is untyped without a
+     * matching concrete variant above (`Hash[untyped, Integer]`)
+     * -- map to bare "poly" rather than poly_poly_hash. The
      * analyzer treats this slot as sp_RbVal (tagged union), which
      * matches how a top-level `def f(h)` with no caller signal
      * settles. Picking poly_poly_hash here forced a specific tagged

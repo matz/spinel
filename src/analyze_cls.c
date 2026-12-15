@@ -4596,7 +4596,8 @@ static void cf_scal_build(CF *f) {
     { "__enumw_inject1", "reduce" }, { "__enumw_each_slice", "each_slice" }, { "__enumw_each_cons", "each_cons" },
     { "__enumw_each_entry", "each_entry" }, { "__enumw_with_index", "with_index" },
     { "__enumw_str_chars_with_index", "with_index" }, { "__enumw_str_bytes_with_index", "with_index" },
-    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" } };
+    { "__enumw_str_lines_with_index", "with_index" }, { "__enumw_str_codepoints_with_index", "with_index" },
+    { "__enumw_sum0", "sum" }, { "__enumw_sum1", "sum" } };
   for (size_t i = 0; CF_CLOSED(f) && i < sizeof enumw / sizeof enumw[0]; i++) {
     int mi = comp_method_index(c, enumw[i][0]);
     if (mi <= 0 || !cf_prelude_scope(f, mi)) continue;
@@ -4887,6 +4888,30 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
     int set = cf_name_in(nm, methods) ? cf_proc_set(f) : cf_bv_set(f);
     cf_add_set(f, v, set);
     cf_add_set(f, f->obj_cont[cf_el_obj(f, v)], cf_bv_set(f));
+    /* what a call of the Method answers is the Method's too, as a Proc's
+       body's value is the Proc's: `[1, 2].map(&K.method(:make))` holds
+       what make answers. By the name it spells, the methods of that name
+       and the ivar an attr_reader of it reads; a name it does not spell,
+       and `new`, `allocate` or a name the walk cannot follow, answer
+       anything. A bind or an unbind keeps what its receiver holds. */
+    static const char *const captures[] = { "method", "public_method", "singleton_method", "instance_method", NULL };
+    if (cf_name_in(nm, captures)) {
+      NodeKind ak = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
+      const char *sym = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+      if (!sym || sp_streq(sym, "new") || sp_streq(sym, "allocate") || cf_opaque_name(sym)) cf_all(f, v);
+      else {
+        CFByName *sb = cf_byname(f, sym);
+        for (int side = 0; side < 2; side++)
+          for (int i = 0; i < (side ? sb->ncm : sb->n); i++) cf_flow(f, f->ret_el[side ? sb->cmi[i] : sb->mi[i]], v);
+        for (int i = 0; i < sb->nrd; i++) {
+          int k = sb->rd[i];
+          if (f->c->classes[k].is_native_class) continue;
+          char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", comp_resolve_alias(f->c, k, sym));
+          cf_flow(f, cf_entry(f, f->fam[k], ivn), v);
+        }
+      }
+    }
+    else if (r >= 0 && (sp_streq(nm, "bind") || sp_streq(nm, "unbind"))) cf_flow(f, r, v);
     return;
   }
   if (sp_streq(nm, "extend") || sp_streq(nm, "instance_variable_set") || sp_streq(nm, "const_set") ||
@@ -8286,10 +8311,13 @@ static int cfj_local_key(Compiler *c, int v, const char *nm, char *out, size_t c
    which each of its reads carries: the slot takes such a value where a read
    of it is not followed, or where it is a parameter or a target that no
    read shows. An @ivar, a @@cvar, a $global or an attribute is asked by its
-   name, in any class. */
+   name, in any class. A local node whose scope has no such local yet (a
+   block parameter nothing reads is declared once inference binds it) is
+   asked by its name alone: a local's name is its slot (comp_name_locals),
+   so it is no operator write's unless one writes that name. */
 static int cfj_opw_reads_unfollowed(Compiler *c) {
   const NodeTable *nt = c->nt;
-  SpStrSet opw = {0}, seen = {0}, decl = {0};
+  SpStrSet opw = {0}, opwn = {0}, seen = {0}, decl = {0};
   char key[192];
   int any = 0;
   for (int w = 0; w < nt->count; w++) {
@@ -8299,7 +8327,8 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     char sk = cfj_write_slot(k, &rmw);
     const char *nm = nt_str(nt, w, "name");
     if (sk == 'l' ? cfj_local_key(c, w, nm, key, sizeof key) : cfj_slot_key(sk, nm, key, sizeof key)) { sp_strset_add_copy(&opw, key, 64); any = 1; }
-    else { sp_strset_free_owned(&opw); return 1; }   /* (a slot of no name: denies) */
+    else { sp_strset_free_owned(&opw); sp_strset_free_owned(&opwn); return 1; }   /* (a slot of no name: denies) */
+    if (sk == 'l') sp_strset_add_copy(&opwn, nm, 64);
   }
   int hit = 0;
   for (int w = 0; any && !hit && w < nt->count; w++) {
@@ -8310,7 +8339,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     switch (k) {
     case NK_LocalVariableReadNode:
       /* (the local's fact: every value written to it, its parameter's too) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = 1; continue; }   /* (a read of no local: denies) */
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) { hit = !nm || sp_strset_has(&opwn, nm); continue; }   /* (a read of no local: by its name) */
       sp_strset_add_copy(&seen, key, 64);
       if (sp_strset_has(&opw, key) && !cfj_value_followed(c, w)) hit = 1;
       continue;
@@ -8318,7 +8347,7 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
     case NK_RestParameterNode: case NK_RequiredKeywordParameterNode: case NK_OptionalKeywordParameterNode:
     case NK_KeywordRestParameterNode: case NK_BlockParameterNode:
       /* (asked by its reads, after the walk; one no read shows denies) */
-      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = 1;
+      if (!cfj_local_key(c, w, nm, key, sizeof key)) hit = !nm || sp_strset_has(&opwn, nm);
       else if (sp_strset_has(&opw, key)) sp_strset_add_copy(&decl, key, 64);
       continue;
     case NK_InstanceVariableTargetNode: sk = 'i'; break;
@@ -8336,12 +8365,13 @@ static int cfj_opw_reads_unfollowed(Compiler *c) {
       if (!sk || rmw) continue;
       if (cfj_value_followed(c, nt_ref(nt, w, "value"))) continue;
     }
-    if (sk == 'l') { if (!cfj_local_key(c, w, nm, key, sizeof key) || sp_strset_has(&opw, key)) hit = 1; }
+    if (sk == 'l') { if (cfj_local_key(c, w, nm, key, sizeof key) ? sp_strset_has(&opw, key) : !nm || sp_strset_has(&opwn, nm)) hit = 1; }
     else if (cfj_slot_key(sk, nm, key, sizeof key) && sp_strset_has(&opw, key)) hit = 1;
   }
   for (int i = 0; !hit && i < decl.cap; i++)
     if (decl.slots[i] && !sp_strset_has(&seen, decl.slots[i])) hit = 1;
   sp_strset_free_owned(&opw);
+  sp_strset_free_owned(&opwn);
   sp_strset_free_owned(&seen);
   sp_strset_free_owned(&decl);
   return hit;

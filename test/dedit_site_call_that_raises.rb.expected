@@ -1,0 +1,6 @@
+"none"
+"a string"
+"from a proc"
+"NONE"
+"LAZY"
+"undefined method 'call' for an instance of String"

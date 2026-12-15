@@ -1,11 +1,10 @@
-# A seed contradicted on a container's ELEMENT type used to fall through to cc,
-# which named sp_PolyArray / sp_IntArray -- types the author cannot connect back
-# to the `Array[untyped]` they wrote. The two array kinds are different C
-# structs and the emitter does not rebuild one from the other at a boundary
-# (that would hand back a copy, so writes through the getter would stop
-# reaching the receiver's own array), so this is a real contradiction and
-# spinel names it in the RBS's own vocabulary (#4151).
-# spinel: rbs-seed-contradicted-return
+# spinel: rbs-seed-run
+# A reader declared `-> Array[untyped]` pins the ivar it answers to the
+# general Array, and the ivar's one write is a new Array of Integers that
+# nothing else holds. The store converts it, as it does with no seed, so a
+# push through the reader reaches the ivar's own Array. It was refused as
+# a contradiction of the element kind (#4151), which holds only for an
+# Array someone else may still hold.
 class Box
   def initialize
     @rows = [1, 2, 3]
@@ -16,4 +15,7 @@ class Box
   end
 end
 
-p Box.new.rows.length
+b = Box.new
+p b.rows.length
+b.rows << "x"
+p b.rows

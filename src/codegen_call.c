@@ -1787,7 +1787,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   if (pre) buf_printf(&out, "({ %s ", pb->p);
   if (cr.kind == RK_BOXED && bt != TY_POLY) emit_boxed_text(c, bt, nb->p, &out);
   else if ((bt != ct || ct_h) && cr.kind != RK_BOXED)
-    emit_coerce_text_h(c, id, bt, 0, ct, ct_h, CO_HOLD, nb->p, "an IO builtin result", &out);
+    emit_text_conversion(c, id, repr_rendered(c, bt, 0), repr_rendered(c, ct, ct_h), CO_HOLD, nb->p, "an IO builtin result", &out);
   else buf_puts(&out, nb->p);
   if (pre) buf_puts(&out, "; })");
   free(nb->p); free(nb); free(pb->p); free(pb);
@@ -30542,7 +30542,7 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
     buf_printf(b, "_t%d = ", tr);
     if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, tm, call.p, b);
     else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
-    else emit_coerce_text_h(c, id, kr, kr_h, slot, slot_h, CO_HOLD, call.p, "a bound method result", b);
+    else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "a bound method result", b);
     buf_puts(b, ";");
   }
   free(apre.p); free(call.p);

@@ -136,6 +136,9 @@ int repr_self_shared(const Compiler *c, int node);
 /* The representation of a local variable's slot (a global's and a
    constant's LocalVar too). */
 Repr repr_of_slot(const Compiler *c, const LocalVar *lv);
+/* Physical form of an already-rendered, non-optional value with no
+   backing node. Prefer the actual holder, result or parameter when known. */
+Repr repr_rendered(const Compiler *c, TyKind type, int handle);
 /* Can the closure cell of local lv hold its value, and so ride a capture struct (a proc's, or a define_method block's
    environment)? A Float capture is a real sp_float field, not the proc's argument slot; a by-value struct rides its
    own cell (#3995 for the class; the Range / Rational / Complex siblings were left on the reject, and Time / Tms / a
@@ -318,6 +321,7 @@ typedef enum {
   CF_STRBUF_HANDLE, /* a String into a shared String handle
                        slot, as the handle it is or a fresh one
                        (emit_strbuf_ivar_store) */
+  CF_STR_BYTES,     /* borrow the bytes of an existing String handle */
   CF_HASH_WIDEN,    /* a fresh narrower Hash widened into a poly-valued or general Hash slot */
   CF_ARRAY_WIDEN,   /* a fresh typed Array widened into a general Array slot */
   CF_CONVERT,       /* a conversion Ruby makes itself: truthiness, a Bignum
@@ -328,17 +332,16 @@ typedef enum {
 /* How emit_coerce may convert: hold as-is, or run a Ruby conversion. */
 enum { CO_HOLD, CO_CONVERT };
 /* the form emit_coerce stores `node` into a `slot` slot in (how: CO_HOLD
-   or CO_CONVERT); `_h` variants carry an explicit handle flag for TY_STRING */
-int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h);
+   or CO_CONVERT) */
+int repr_values_fit(Compiler *c, Repr source, Repr dest);
 int repr_coerce_form(Compiler *c, int node, TyKind slot, int how);
-int repr_coerce_form_h(Compiler *c, int node, TyKind slot, int slot_h, int how);
 /* the same, with the kind of the value as stored (store_value_kind) through
    from_out: emit_coerce's plan */
 int repr_coerce_plan(Compiler *c, int node, TyKind slot, int how, TyKind *from_out);
-int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, TyKind *from_out, int *from_h_out);
+int repr_plan_store(Compiler *c, int node, Repr dest, int how, TyKind *from_out);
 /* the form emit_coerce_text stores an already-rendered `from` value in */
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how);
-int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how);
+int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how);
 const char *repr_coerce_form_name(int form);
 
 /* Does local lv of scope s hold a String the rule shares (a slot whose type

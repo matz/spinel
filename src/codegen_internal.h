@@ -1472,7 +1472,7 @@ void emit_expr_face(Compiler *c, int node, TyKind t, Buf *b);
 void emit_expr_face_h(Compiler *c, int node, TyKind t, int handle, Buf *b);
 void emit_coerce_text(Compiler *c, int node, TyKind from, TyKind slot, int how,
                       const char *text, const char *what, Buf *b);
-void emit_coerce_text_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how,
+void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how,
                         const char *text, const char *what, Buf *b);
 
 /* ---- forward decls ---- */

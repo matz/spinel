@@ -150,7 +150,7 @@ static void emit_attr_writer_converted(Compiler *c, int arg, TyKind ivt, int iv_
   char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv);
   emit_ctype(c, avk, b); buf_printf(b, " %s = ", tn); emit_expr(c, arg, b);
   buf_printf(b, "; _t%d->iv_%s = ", tmp, iv_c(name));
-  emit_coerce_text_h(c, arg, avk, 0, ivt, iv_h, CO_HOLD, tn, "an attribute writer", b);
+  emit_text_conversion(c, arg, repr_rendered(c, avk, 0), repr_rendered(c, ivt, iv_h), CO_HOLD, tn, "an attribute writer", b);
   buf_printf(b, "; %s%s%s; })", mark ? mark : "", mark ? " " : "", tn);
   return;
 }
@@ -3580,7 +3580,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
              store casts up (the assignment's value keeps its own class) */
           if (argc >= 1 && !ty_is_untyped(_aivt) &&
               !repr_of(c, argv[0]).untyped &&
-              (!repr_store_fits_h(c, store_value_kind(c, argv[0]), 0, _aivt, _aiv_h) ||
+              (!repr_values_fit(c, repr_rendered(c, store_value_kind(c, argv[0]), 0), _ah.r) ||
                slot_takes_subclass(c, _aivt, store_value_kind(c, argv[0])))) {
             emit_attr_writer_converted(c, argv[0], _aivt, _aiv_h, _atmp, _abase, _am, b);
             return 1;
@@ -5288,7 +5288,7 @@ static void emit_exc_cls_name_pick(Compiler *c, int id, const CplanExcClassArm *
     buf_printf(b, " case %d: _t%d = ", q, tr);
     if (slot == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, s, call.p, b);
     else if (slot != TY_POLY && kr == TY_POLY) emit_unbox_text_h(c, slot, slot_h, call.p, b);
-    else emit_coerce_text_h(c, id, kr, kr_h, slot, slot_h, CO_HOLD, call.p, "an exception class method result", b);
+    else emit_text_conversion(c, id, repr_rendered(c, kr, kr_h), repr_rendered(c, slot, slot_h), CO_HOLD, call.p, "an exception class method result", b);
     free(call.p);
     buf_puts(b, "; break;");
   }
@@ -7849,9 +7849,7 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
      Object `<=>` on a class without one, which the inference lets be nil) */
   else if (want_repr.kind == RK_OPT && oint_kind(want3) && repr_method_ret_ty(&c->scopes[mi]) == want3)
     buf_printf(b, "%s(%s)", oint_of(want3), call.p);
-  else emit_coerce_text_h(c, id, repr_method_ret_ty(&c->scopes[mi]), repr_method_ret_is_handle(&c->scopes[mi]),
-                          want_repr.kind == RK_BOXED ? TY_POLY : want3, want_repr.kind == RK_BOXED ? 0 : want3_h,
-                          CO_HOLD, call.p, "an Object method result", b);
+  else emit_text_conversion(c, id, repr_of_ret(c, &c->scopes[mi]), repr_rendered(c, want_repr.kind == RK_BOXED ? TY_POLY : want3, want_repr.kind == RK_BOXED ? 0 : want3_h), CO_HOLD, call.p, "an Object method result", b);
   free(call.p);
   if (void3) buf_printf(b, ", %s)", want_repr.kind == RK_BOXED ? "sp_box_nil()" : want3_h ? "NULL" : default_value_from_compiler(c, want3));
   return 1;

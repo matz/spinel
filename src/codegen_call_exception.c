@@ -131,7 +131,7 @@ static int emit_exception_object_accessor(Compiler *c, int id, int recv, const c
                      "an exception accessor result", b);
     buf_puts(b, " : ");
     if (method_is_void(&c->scopes[xom])) buf_printf(b, "(%s, sp_box_nil())", ob.p);
-    else emit_coerce_text_h(c, id, omr, omr_h, slot, 0, CO_HOLD, ob.p, "an Object method result", b);
+    else emit_text_conversion(c, id, repr_rendered(c, omr, omr_h), repr_rendered(c, slot, 0), CO_HOLD, ob.p, "an Object method result", b);
     buf_puts(b, "; })");
     free(ab.p); free(ob.p);
     return 1;

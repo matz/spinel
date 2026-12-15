@@ -159,8 +159,7 @@ static void emit_str_between_cmp(int tv, int tbnd, const char *op, Buf *b) {
 /* See codegen_call_arms.h. */
 int emit_main_text_call(Compiler *c, int id, Buf *b) {
   if (!cplan_main_text_call(c, id)) return 0;
-  emit_coerce_text_h(c, id, TY_STRING, 0, repr_as_ty(c, id), native_handle_wanted(c, id), CO_HOLD,
-                     "SPL(\"main\")", "main's display", b);
+  emit_text_conversion(c, id, repr_rendered(c, TY_STRING, 0), repr_rendered(c, repr_as_ty(c, id), native_handle_wanted(c, id)), CO_HOLD, "SPL(\"main\")", "main's display", b);
   return 1;
 }
 
@@ -3760,7 +3759,7 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   else if (mt_h && rp.as_ty == TY_STRING && rp.kind != RK_BOXED) buf_puts(b, val);
   /* (a statement's value nobody reads: no conversion into the call's type) */
   else if (view_discarded(c, id)) buf_puts(b, "0");
-  else emit_coerce_text_h(c, id, mt, mt_h, rp.as_ty, 0, CO_HOLD, val, "an instance variable write result", b);
+  else emit_text_conversion(c, id, repr_rendered(c, mt, mt_h), repr_rendered(c, rp.as_ty, 0), CO_HOLD, val, "an instance variable write result", b);
   buf_puts(b, "; })");
 }
 

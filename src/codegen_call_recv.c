@@ -5079,6 +5079,14 @@ static int str_bang_chain_var(Compiler *c, int recv) {
    is still a String the program holds when its bytes are a live payload's
    view: the payload's owner takes the new bytes, and _t<tn> becomes its
    view, the receiver the mutator answers (sp_strface_write_through). */
+/* The bangs CRuby tests for frozen before it converts an argument
+   (rb_str_modify ahead of StringValue): a frozen receiver is their
+   FrozenError, whatever the arguments are */
+static int str_bang_frozen_first(const char *n) {
+  static const char *const N[] = { "strip!", "lstrip!", "rstrip!", "chomp!", "gsub!",
+                                   "delete_prefix!", "delete_suffix!", NULL };
+  return n && str_in(n, N);
+}
 static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const char *rtext, Buf *b) {
   /* (one-String mode: a variable an emitter holds in a temp, ahead of
      arguments that run code, is that temp, no lvalue: its String, the
@@ -5388,7 +5396,12 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
                        (hb != b && sub_arg_code) ? "" : " ", tob, tsb, tob, tsm_l, tob, tob, hb != b ? "\n" : " ");
           }
           else if (late) buf_puts(hb, " ");
-          else buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;%s", tob, tsb, tob, hb != b ? "\n" : " ");
+          else {
+            /* a bang CRuby tests for frozen before it reads its arguments */
+            if (argc > 0 && str_bang_frozen_first(nt_str(nt, id, "name")))
+              buf_printf(hb, " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);", tsb, tsb);
+            buf_printf(hb, " const char *_t%d = sp_String_cstr(_t%d); (void)_t%d;%s", tob, tsb, tob, hb != b ? "\n" : " ");
+          }
           /* (the handle read held ahead is the receiver's, written back
              below, as the enclosing bang declares it in the statement) */
           /* gsub!/sub! answer nil when no SUBSTITUTION was made, which the
@@ -16940,8 +16953,11 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   size_t tob_at = g_pre->len;
   buf_puts(g_pre, "\n");
   free(rbb.p);
-  char tob_rd[160];
+  char tob_rd[256];
   snprintf(tob_rd, sizeof tob_rd, " const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);", tob, tvb, bang, tob);
+  /* a bang CRuby tests for frozen before it reads its arguments */
+  if (nt_ref(nt, id, "arguments") >= 0 && str_bang_frozen_first(bang))
+    snprintf(tob_rd + strlen(tob_rd), sizeof tob_rd - strlen(tob_rd), " sp_poly_str_modify_chk(_t%d);", tvb);
   int v = view_bind_typed_temp(c, recv, tob, TY_STRING);
   int vb = boxed ? view_push(c, id, TY_STRING) : -1;
   char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", plain);

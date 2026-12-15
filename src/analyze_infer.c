@@ -13426,16 +13426,23 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       int obj_k = comp_core_class(c, CORE_OBJECT);
       /* (a constant a value's path writes is read as before: by the classes
          that hold it themselves, then by its name) */
-      int through = const_written_through_value(c, nm), dyn_cls1 = -1;
+      int through = const_written_through_value(c, nm), dyn_cls1 = -1, nval = 0;
       for (int k = 0; k < c->nclasses; k++) {
         if (k == obj_k) continue;
-        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
+        int is_cls = 0;
+        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
+                          : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
-        if (nc == 0) { ct = c->consts[ci2].type; dyn_cls1 = k; }
-        else if (c->consts[ci2].type != ct) uniform = 0;
-        if (!ty_boxable(c->consts[ci2].type)) boxable = 0;
+        /* (a class nested under NM in the chain reads as that class) */
+        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
+        nval += !is_cls;
+        if (nc == 0) { ct = at; dyn_cls1 = k; }
+        else if (at != ct) uniform = 0;
+        if (!ty_boxable(at)) boxable = 0;
         nc++;
       }
+      /* (classes alone are the class-path reads' to answer) */
+      if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, boxable = 1;
       free(cands);
       /* (`self::NM` in the body of the one class holding NM, as the emitter
          reads it plainly, codegen_expr.c) */

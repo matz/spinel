@@ -4057,6 +4057,27 @@ int const_path_value_const(Compiler *c, int k, const char *nm, const int *cands,
   if (k < 0 || k >= c->nclasses || !nm) return -1;
   return cpv_walk(c, k, nm, cands, ncands, 0);
 }
+/* What `m::NM` reads when m holds K, the first holder of NM in K's chain:
+   a value constant (its index in c->consts) or a class nested there under
+   NM (its class index, *cls set); -1 for none */
+int const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls) {
+  *cls = 0;
+  if (k < 0 || k >= c->nclasses || !nm) return -1;
+  int v = cpv_own(c, k, nm, cands, ncands);
+  if (v >= 0) return v;
+  int x = class_nested_leaf(c, k, nm);
+  if (x >= 0) { *cls = 1; return x; }
+  enum { CAP = 1024 };
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
+  int n = cpv_order(c, k, L, CAP, 0, 0), r = -1;
+  for (int i = 0; i < n && r < 0; i++) {
+    if (L[i].kind == CPV_HEAD || L[i].m == k) continue;
+    r = cpv_own(c, L[i].m, nm, cands, ncands);
+    if (r < 0 && (r = class_nested_leaf(c, L[i].m, nm)) >= 0) *cls = 1;
+  }
+  free(L);
+  return r;
+}
 /* The class or module `m::NM` names when m holds K: one nested under NM in
    K's chain, walked as const_path_value_const walks it (-1 for none) */
 int const_path_value_class(Compiler *c, int k, const char *nm) {

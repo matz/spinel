@@ -4019,17 +4019,25 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       int obj_k = comp_core_class(c, CORE_OBJECT);
       /* (a constant a value's path writes is read as before: by the classes
          that hold it themselves, then by its name) */
-      int through = const_written_through_value(c, nm);
+      int through = const_written_through_value(c, nm), nval = 0;
+      int *cnest = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
       for (int k = 0; k < c->nclasses; k++) {
         if (k == obj_k) continue;
-        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
+        int is_cls = 0;
+        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
+                          : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
-        const char *found = c->consts[ci2].name; TyKind ft = c->consts[ci2].type;
+        /* (a class nested under NM in the chain: that class, as analyze_infer.c types it) */
+        const char *found = is_cls ? NULL : c->consts[ci2].name;
+        TyKind ft = is_cls ? TY_CLASS : c->consts[ci2].type;
+        nval += !is_cls;
         if (nc == 0) ct = ft;
         else if (ft != ct) uniform = 0, mixed = 1;
         if (!ty_boxable(ft)) boxable = 0;
-        ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = &c->consts[ci2]; nc++;
+        cnest[nc] = is_cls ? ci2 : -1;
+        ccls[nc] = k; ckey[nc] = found; cty[nc] = ft; clv[nc] = is_cls ? NULL : &c->consts[ci2]; nc++;
       }
+      if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, mixed = 0, boxable = 1;
       free(cands);
       /* `self::NM` in the body of the one class that holds NM, no descendant
          writing it as its own: self is that class, and the read is the plain
@@ -4042,19 +4050,21 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         else if (topc->type != ct) uniform = 0, mixed = 1;
         if (!ty_boxable(topc->type)) boxable = 0;
         /* (Object's class value: the builtin's, or the program's reopening) */
-        ccls[nc] = builtin_class_id("Object"); ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
-        if (obj_k >= 0) { ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
+        cnest[nc] = -1; ccls[nc] = builtin_class_id("Object"); ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
+        if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
       }
       /* Constants of different kinds (a holder's Float LIMIT beside a
          subclass's Integer one) are read as their box, each arm boxing its
          own, as the inference typed the read (TY_POLY, analyze_infer.c).
          (A read of the slot itself has no box to give.) */
       int boxed = mixed && boxable && !slot;
+      /* (a nested class's arm has no slot to give) */
+      for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
       /* String slots that hold the handle (one String mode) are read through
          it after the switch, as a plain read of one is (emit_strbuf_slot_read) */
       int strbuf = 0;
       for (int i = 0; i < nc && !boxed; i++) {
-        int sb = repr_of_slot(c, clv[i]).handle;
+        int sb = clv[i] ? repr_of_slot(c, clv[i]).handle : 0;
         if (i == 0) strbuf = sb;
         else if (sb != strbuf) uniform = 0;
       }
@@ -4075,6 +4085,12 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
         for (int i = 0; i < nc; i++) {
           /* the arm's value: the slot, its address, or its box */
           Buf rhs; memset(&rhs, 0, sizeof rhs);
+          if (cnest[i] >= 0) {
+            buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
+            buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
+            free(rhs.p);
+            continue;
+          }
           if (boxed) {
             char ex[256]; snprintf(ex, sizeof ex, "cst_%s", ckey[i]);
             emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ex, &rhs);
@@ -4106,10 +4122,10 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
           buf_puts(b, "; })");
         }
         else buf_printf(b, " } _t%d; })", tr);
-        free(ccls); free(ckey); free(cty); free(clv);
+        free(ccls); free(ckey); free(cty); free(clv); free(cnest);
         return 1;
       }
-      free(ccls); free(ckey); free(cty); free(clv);
+      free(ccls); free(ckey); free(cty); free(clv); free(cnest);
     } }
     HolderRef cph;
     LocalVar *cpcv = holder_const(c, id, nm, &cph) ? cph.lv : NULL;

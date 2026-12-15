@@ -3525,12 +3525,14 @@ gate-props: result-key-test
 result-key-test: $(RESULT_KEY)
 	@if [ -z "$(RESULT_KEY)" ]; then echo "result-key-test: skipped (the shell answers on this host)"; else \
 	  sh tools/result_key_test.sh $(RESULT_KEY) $(NPROC) $(RESULT_KEY_TEST_PROGS); fi
+$(TEST_RESULT_DIR):
+	@mkdir -p $@
+
+# Raise the descriptor soft limit toward the hard one, best effort. A test
+# that has to reach a descriptor past FD_SETSIZE (io_select_high_fd, #4314)
+# cannot get there under a 1024 soft limit, and a shell that refuses the
+# raise leaves the test to fall back to whatever it can open.
 define RUN_ONE_TEST
-@mkdir -p $(TEST_RESULT_DIR)
-@# Raise the descriptor soft limit toward the hard one, best effort. A test
-@# that has to reach a descriptor past FD_SETSIZE (io_select_high_fd, #4314)
-@# cannot get there under a 1024 soft limit, and a shell that refuses the
-@# raise leaves the test to fall back to whatever it can open.
 @ulimit -n 4096 2>/dev/null || true; \
 tmpdir=$$(mktemp -d /tmp/spinel-test.XXXXXX); \
 ast=$$tmpdir/test.ast; \
@@ -3554,7 +3556,7 @@ case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
 fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
-  if [ -n "$(TEST_PLAN_CHECK)" ]; then { grep "^plan-check:" "$$tmpdir/sperr" | sed "s|^|$<: |"; \
+  if [ -n "$(TEST_PLAN_CHECK)" ]; then { sed -n "/^plan-check:/s|^|$<: |p" "$$tmpdir/sperr"; \
     [ "$$sprc" -eq 0 ] || echo "$<: plan-check-exit: $$sprc"; } > "$@.plan"; fi; \
   [ "$$sprc" -eq 0 ]; } && \
 perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
@@ -3664,7 +3666,7 @@ else \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
-if [ $$hit = 0 ]; then mkdir -p $(TEST_TIME_DIR) && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
+if [ $$hit = 0 ]; then { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"
 endef
@@ -3672,12 +3674,12 @@ endef
 # Per-package test rules (one pattern rule per bundled package: GNU Make
 # patterns allow a single %, so the package name is fixed per rule).
 define PKG_TEST_RULE
-$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY)
+$(TEST_RESULT_DIR)/pkg.$(1).%.ok: packages/$(1)/test/%.rb $$(SP_RT_LIB) $$(SP_RT_MT_LIB) $$(BUNDLED_NATIVE_OBJS) $$(BUNDLED_NATIVE_MT_OBJS) $$(BUNDLED_CEXT_STAMPS) $$(TEST_PCHS) | $$(SPINEL) $$(SPINEL_TIMEOUT) $$(RESULT_KEY) $$(TEST_RESULT_DIR)
 	$$(RUN_ONE_TEST)
 endef
 $(foreach d,$(wildcard packages/*/test),$(eval $(call PKG_TEST_RULE,$(patsubst packages/%/test,%,$(d)))))
 
-$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY)
+$(TEST_RESULT_DIR)/%.ok: test/%.rb $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(BUNDLED_NATIVE_OBJS) $(BUNDLED_NATIVE_MT_OBJS) $(TEST_PCHS) | $(SPINEL) $(SPINEL_TIMEOUT) $(RESULT_KEY) $(TEST_RESULT_DIR)
 	$(RUN_ONE_TEST)
 
 clean-test-results:

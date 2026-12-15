@@ -409,17 +409,11 @@ re-lit-test: $(SPINEL)
 	rm -rf "$$tmp"; \
 	if [ $$ok = 1 ]; then echo "re-lit-test: pass"; else exit 1; fi
 
-# share-strings-test (#6765): test/share/*.rb hold answers the shared String
-# gives (the copying build, gone since, refused them or answered with a
-# copy). Each runs, as do the top-level test/share_strings_*.rb, plain and
-# with GC stress, against its CRuby .expected. gate-props runs it. A
-# compile whose inference ran to its round cap fails too: the answer can be
-# right all the same, and where the rounds stopped decided what was emitted.
-# The checks of the two representations' C (a handle Array, a byte or a
-# handle ABI, the share plan's flows) skip the one-String mode, whose
-# Strings are each one object under every name; the programs the two
-# refused as a copy of a shared String answer as CRuby there, and are in
-# the corpus.
+# share-strings-test (#6765) checks String identity and mutation through
+# aliases. gate-props runs the corpus normally and under GC stress against
+# the CRuby expectations. A compile that reaches the inference round cap
+# also fails. The generated C checks below catch redundant dispatch,
+# allocation and conversion on specific paths.
 SHARE_TESTS = $(wildcard test/share/*.rb test/share_strings_*.rb) \
                $(call rb_grep,-l '^\# spinel: share$$',test packages/*/test)
 # test/share_strings_copy_beside_alloc.rb runs at SPINEL_GC_STRESS=2 as

@@ -1533,7 +1533,7 @@ static int nomethod_var_args(const NodeTable *nt, int arr, const int **el, int *
    does not raise holds no root, array or exception temp for it. The
    operands are the dispatcher's own variables and self, and its message;
    they are C arguments, so none may allocate (a Range, which a box copies;
-   a String the share plan boxes as a new handle) or the callee would find
+   a String whose byte view needs a new handle) or the callee would find
    an earlier one collected; any other raise, and a dispatcher with such an
    operand, builds the error where it stands (emit_exc_new_kw). The
    constant is the builtin's whether or not the program reopens it: the

@@ -16094,7 +16094,7 @@ static const char *emit_face_accept(const char *ok, const char *name, const char
   return rs;
 }
 
-static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
+static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch, Buf *val) {
   const NodeTable *nt = c->nt;
   /* The re-entered emitter may rename the node for its own re-entry (a
      String bang takes its plain form) and restore it into fresh storage, so
@@ -16155,7 +16155,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     else view_bind(recv, "%s", rs);
     int ok = emit_builtin_array_concat(c, id, recv, TY_POLY, argv, argc, 0, val);
     view_unbind(saved);
-    if (ok) { free(rb.p); return TY_POLY; }
+    if (ok) { free(rb.p); return repr_rendered(c, TY_POLY, 0); }
   }
   if (kind == PF_ARRAY && face_fill_in_place(c, id)) {
     int argc = 0;
@@ -16171,7 +16171,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     if (argc == 3) emit_fill_offset(c, argv[2], val); else buf_puts(val, "sp_oint_nil()");
     buf_printf(val, "; sp_poly_fill(_t%d, _t%d, %d, _s, _l); })", t, tv, argc);
     free(rb.p);
-    return TY_POLY;
+    return repr_rendered(c, TY_POLY, 0);
   }
   /* A call with no argument on a receiver the face's kind does not accept
      raises the NoMethodError an unresolved call raises, whose args are the
@@ -16344,6 +16344,9 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   CgFaceLive sv_fl = g_face_live;
   int live_ok = kind == PF_ARRAY && (flags & PF_MUT) && box && has_blk;
   g_face_live = (CgFaceLive){ live_ok ? recv : -1, live_ok ? box : 0, 0 };
+  /* Only the pinned receiver identifies the producer. A plain lifted
+     call reads a native String as bytes before the arm gets its value. */
+  int handle = nat == TY_STRING && native_handle_wanted(c, id) && repr_native_call_handle(c, id);
   emit_call(c, id, &cb);
   int went_live = live_ok && g_face_live.used;
   g_face_live = sv_fl;
@@ -16393,7 +16396,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
     if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }
     else emit_unbox_text(c, slot, call, val);   /* the token is an sp_RbVal; the slot is not */
     free(cb.p);
-    return slot;
+    return repr_rendered(c, slot, 0);
   }
   /* A raise guard (such as emit_wrong_count / emit_builtin_arity_guard)
      emits its dead trailing value in the outer call's slot type rather than
@@ -16410,7 +16413,7 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
           strcmp(call + cl - (size_t)tl, tail) == 0) {
         buf_puts(val, call);
         free(cb.p);
-        return slot == TY_UNKNOWN || slot == TY_VOID ? TY_POLY : slot;
+        return repr_rendered(c, slot == TY_UNKNOWN || slot == TY_VOID ? TY_POLY : slot, 0);
       }
     }
   }
@@ -16496,28 +16499,29 @@ static TyKind emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, 
   }
   else if (!(kind == PF_SRANGE && face_srange_sym_value(c, id, t, call, &nat, val))) buf_puts(val, call);
   free(cb.p);
-  return nat;
+  return repr_rendered(c, nat, handle);
 }
 
 /* The value of an arm in the call's result slot: as it is when the two
    types agree, boxed into a poly slot otherwise. */
-static void emit_face_value(Compiler *c, TyKind slot, TyKind nat, const char *val, Buf *b) {
+static void emit_face_value(Compiler *c, TyKind slot, Repr source, const char *val, Buf *b) {
+  TyKind nat = source.as_ty;
   /* a poly answer under the pin is not a boxed value: the Integer iterators
      answer their receiver's sp_int while the pinned inference says poly */
   if (slot == nat || nat == TY_POLY || nat == TY_UNKNOWN || nat == TY_VOID) buf_puts(b, val);
-  else if (slot == TY_POLY) emit_boxed_text_unsettled(c, nat, val, b);
+  else if (slot == TY_POLY) emit_boxed_repr(c, source, val, b);
   /* owners that answer arrays of different kinds (an Integer and a Float
      Range's minmax) share a poly-array slot: a typed array is copied into
      it element by element, where the plain unbox cast the Float array's
      memory to boxed values */
   else if (slot == TY_POLY_ARRAY && ty_is_array(nat)) {
     buf_puts(b, "sp_poly_to_poly_array(");
-    emit_boxed_text_unsettled(c, nat, val, b);
+    emit_boxed_repr(c, source, val, b);
     buf_puts(b, ")");
   }
   else {
     Buf bx; memset(&bx, 0, sizeof bx);
-    emit_boxed_text_unsettled(c, nat, val, &bx);
+    emit_boxed_repr(c, source, val, &bx);
     emit_unbox_text(c, slot, bx.p, b);
     free(bx.p);
   }
@@ -16534,7 +16538,7 @@ static void emit_face_value(Compiler *c, TyKind slot, TyKind nat, const char *va
    captured to `pre` and its value to `val`;
    answers 0 when the arm was dropped. */
 static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, int box, int in_switch,
-                          Buf *pre, Buf *val, TyKind *nat) {
+                          Buf *pre, Buf *val, Repr *result) {
   int sv_argov = g_n_argov;
   volatile int ok = 1;
   /* (the emitter state arm_probe_end puts back includes the loop, ensure
@@ -16542,7 +16546,7 @@ static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
      arm dropped inside its loop left the loop depth raised, and the next
      method's ensure emitted a `continue` with no loop round it) */
   ArmProbe ap; arm_probe_begin(c, &ap, pre);
-  if (setjmp(g_unsup_recover) == 0) *nat = emit_face_arm(c, id, kind, flags, box, in_switch, val);
+  if (setjmp(g_unsup_recover) == 0) *result = emit_face_arm(c, id, kind, flags, box, in_switch, val);
   else { ok = 0; arm_probe_dropped(&ap); }
   arm_probe_end(c, &ap, ok);
   view_unbind(sv_argov);
@@ -16681,7 +16685,7 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
   int recv = nt_ref(nt, id, "receiver");
   int box = 0;
   Buf pre = {0, 0, 0}, val = {0, 0, 0};
-  TyKind nat = TY_UNKNOWN;
+  Repr result = {0};
   /* A String mutator on a receiver that is no variable is taken too: the
      shadow temp emit_face_arm names takes its new contents, and only a
      shared handle behind the box can absorb them; a plain box raises the
@@ -16689,7 +16693,7 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
      that NoMethodError for the handle as well. */
   if ((flags & PF_MUT) && (kind == PF_ARRAY || kind == PF_STRING || kind == PF_HASH)) box = ++g_tmp;
   int pa_frame = g_plan_check ? pa_begin(id) : -1;
-  int kept = face_probe_arm(c, id, kind, flags, box, 0, &pre, &val, &nat);
+  int kept = face_probe_arm(c, id, kind, flags, box, 0, &pre, &val, &result);
   if (g_plan_check) {
     pa_resume(pa_frame);
     pa_observe(PA_TRIAL, PA_KEY_FACE + face_kind_index(kind), -1, TY_UNKNOWN, kept);
@@ -16707,7 +16711,7 @@ static int emit_face_reentry(Compiler *c, int id, unsigned kind, unsigned flags,
   }
   buf_drain_to(&pre, g_pre);
   TyKind slot = repr_as_ty(c, id);
-  emit_face_value(c, slot, nat, val.p ? val.p : "0", b);
+  emit_face_value(c, slot, result, val.p ? val.p : "0", b);
   free(val.p);
   return 1;
 }
@@ -16798,7 +16802,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
     if ((fl & PF_ARGS_OWN) && plain && !(kind == PF_ARRAY && sp_streq(name, "concat")))
       for (int i = 0; i < argc && misfit < 0; i++) if (face_arg_misfit(c, kind, argv[i])) misfit = i;
     Buf pre = {0, 0, 0}, val = {0, 0, 0};
-    TyKind nat = TY_UNKNOWN;
+    Repr result = {0};
     int ok = 1;
     if (misfit >= 0) {
       /* the arguments are evaluated for their effects and in order, as the
@@ -16822,7 +16826,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
                  kind == PF_STRING ? "String" : kind == PF_HASH ? "Hash" : "Array", tm);
       g_pre = sv_pre;
     }
-    else ok = face_probe_arm(c, id, kind, fl, box, 1, &pre, &val, &nat);
+    else ok = face_probe_arm(c, id, kind, fl, box, 1, &pre, &val, &result);
     if (g_plan_check) {
       pa_resume(pa_frame);
       pa_observe(misfit >= 0 ? PA_BUILTIN : PA_TRIAL, PA_KEY_FACE + face_kind_index(kind), -1, TY_UNKNOWN,
@@ -16845,7 +16849,7 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
     if (misfit >= 0) buf_printf(&arms, "%s;", val.p);
     else {
       buf_printf(&arms, "_t%d = ", tr);
-      emit_face_value(c, slot, nat, val.p ? val.p : "0", &arms);
+      emit_face_value(c, slot, result, val.p ? val.p : "0", &arms);
       buf_puts(&arms, ";");
     }
     buf_puts(&arms, " ");

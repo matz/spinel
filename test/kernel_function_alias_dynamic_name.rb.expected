@@ -17,3 +17,9 @@ true
 main
 "private method 'say' called for an instance of PsFoo"
 "private method 'say' called for main"
+dyn
+each
+other each
+subd each
+dyn each
+subd dyn each

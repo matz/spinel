@@ -30,3 +30,16 @@ begin; public_send(:say, "x"); rescue NoMethodError => e; p e.message, e.name, e
 class PsFoo; def go = public_send(:say, 1); end
 begin; PsFoo.new.go; rescue NoMethodError => e; p e.message; end
 begin; self.public_send(:say); rescue NoMethodError => e; p e.message; end
+class SendD
+  alias say puts
+end
+nm3 = ["say", "x"][ARGV.size].to_sym
+SendD.new.send(nm3, "dyn")
+class SOther
+  def say(x) = puts("other #{x}")
+end
+class SubD < SendD
+  def say(x) = puts("subd #{x}")
+end
+[SendD.new, SOther.new, SubD.new].each { |o| o.send(:say, "each") }
+[SendD.new, SubD.new].each { |o| o.__send__(nm3, "dyn each") }

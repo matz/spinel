@@ -208,7 +208,11 @@ typedef struct {
 static sp_int fx_sort_cmp(const FxSortCtx *c, sp_int i, sp_int j) {
   if (L.ctl != FX_CTL_NONE) return 0;
   sp_RbVal a = c->vals->data[i], b = c->vals->data[j];
-  if (c->blk) return fx_cmp_result(fx_y2(c->blk, a, b), a, b);
+  if (c->blk) {
+    /* a break or a return of the block: the sort ends with no more calls */
+    sp_RbVal y = fx_y2(c->blk, a, b);
+    return L.ctl != FX_CTL_NONE ? 0 : fx_cmp_result(y, a, b);
+  }
   if (c->keys) return fx_cmp(c->keys->data[i], c->keys->data[j]);
   return fx_cmp(a, b);
 }

@@ -27053,12 +27053,55 @@ static int cget_builtin_arm_name(Compiler *c, const char *rn) {
   }
   return 0;
 }
+/* Is recv the call of a split's arm on a builtin (cvb_split on a builtin's constant: `Time.now` where
+   `flash.now` was split because flash may be any value)? A call made on its answer (`Time.now[:k] = v`)
+   runs only where the value is that builtin too. */
+static int cvb_builtin_arm_value(const NodeTable *nt, int recv) {
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || nt_int(nt, recv, "cvb_split", 0) != 1) return 0;
+  int k = nt_ref(nt, recv, "receiver");
+  const char *kn = k >= 0 && nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  return kn && builtin_class_id(kn) != 0;
+}
+/* The CRuby class of a typed builtin value, NULL for one this does not name */
+static const char *cvb_arm_value_class(TyKind t) {
+  return ty_is_string(t) ? "String" : t == TY_INT ? "Integer" : t == TY_FLOAT ? "Float" : t == TY_SYMBOL ? "Symbol"
+       : t == TY_TIME ? "Time" : ty_is_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : NULL;
+}
+/* The refused call on an arm's builtin value, where it runs: CRuby's NoMethodError after the receiver, the
+   arguments and the `&expr` are evaluated in order (emit_raise_operands), when CRuby's builtin lacks the
+   method; else, as the arm itself, NotImplementedError */
+static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const char *bcn = cvb_arm_value_class(repr_as_ty(c, recv));
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  emit_boxed(c, recv, b);
+  buf_puts(b, "; ");
+  if (repr_box_holds_heap(c, recv)) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", t);
+  emit_raise_operands(c, id, 0, 0, b);
+  if (bcn && !builtin_method_known(bcn, nm ? nm : "")) {
+    buf_puts(b, "sp_raise_nomethod(sp_nomethod_msg(\"");
+    emit_c_escaped(b, nm ? nm : "");
+    buf_printf(b, "\", _t%d)); ", t);
+  }
+  else {
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    emit_c_escaped(b, nm ? nm : "");
+    buf_puts(b, " on a builtin arm's value is not supported\"); ");
+  }
+  TyKind rt = repr_as_ty(c, id);
+  if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
+  else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+}
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_cvb_probe_id == id || g_unsup_probe || !nt_int(nt, id, "cvb_split", 0) || defer_refusals_at(c, id)) return 0;
+  if (g_cvb_probe_id == id || g_unsup_probe || defer_refusals_at(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
+  int on_arm = cvb_builtin_arm_value(nt, recv);
+  if (!on_arm && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!rn || !cget_builtin_arm_name(c, rn)) return 0;
+  if (!on_arm && (!rn || !cget_builtin_arm_name(c, rn))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the
@@ -27075,6 +27118,7 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   free(pre->p); free(pre);
   free(body->p); free(body);
   if (ok) emit_call(c, id, b);
+  else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
     buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");

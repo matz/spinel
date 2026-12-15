@@ -42747,7 +42747,11 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    the record a certain call's parameter is cut at, and so do the
    literals found there (nvguess) in v. hash: a Hash literal reaches it. */
 typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
-typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int nvguess; int hash; } PsbSyms;
+/* mv: the containers psb_mutations followed in this query, each with the
+   shallowest depth it was followed at, apart on a guess (spec) or not */
+typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
+typedef struct { const char *v[2 * PSB_MAX]; int n; int dyn; PsbParam pv[2 * PSB_PARAMS]; int npv; int nguess; int spec; int nvguess; int hash;
+                 PsbSymMut mv[PSB_PARAMS]; int nmv; } PsbSyms;
 
 /* The names the `&:name` shorthand lowers (see spinel_parse.c): an
    identifier with an optional `?` or `!`, and the unary operators, whose
@@ -42977,6 +42981,21 @@ static void psb_mutation_calls(Compiler *c) {
 }
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
+  /* (a container its own stores reach again, `h[:cycle] = h`, is followed
+     once at each depth no shallower than one it was followed at: a deeper
+     visit finds a part of what that one found) */
+  int spec = s->spec > 0, m = 0;
+  for (; m < s->nmv; m++) {
+    PsbSymMut *e = &s->mv[m];
+    if (e->kind == recv_kind && e->key == key && e->by_class == by_class && e->spec == spec && sp_streq(e->vn, vn)) break;
+  }
+  if (m < s->nmv) {
+    if (s->mv[m].depth <= depth) return;
+    s->mv[m].depth = depth;
+  } else if (s->nmv == PSB_PARAMS) {
+    if (!s->spec) s->dyn = 1;
+    return;
+  } else s->mv[s->nmv++] = (PsbSymMut){ recv_kind, vn, key, by_class, spec, depth };
   psb_mutation_calls(c);
   int lo = 0, hi = g_pmu_n;
   while (lo < hi) {
@@ -43000,7 +43019,13 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
     const char *nm = nt_str(nt, call, "name");
     if (!nm) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
-    if (sp_streq(nm, "[]=") || sp_streq(nm, "store") || sp_streq(nm, "fill")) {
+    if (sp_streq(nm, "fill")) {
+      /* `a.fill(v)`, `a.fill(v, start, len)`: the first argument; `a.fill { |i| v }`: the block's answers */
+      int blk = nt_ref(nt, call, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) psb_collect(c, nt_ref(nt, blk, "body"), 0, s, depth + 1);
+      else if (blk >= 0) { if (!s->spec) s->dyn = 1; }
+      else if (ac > 0) psb_collect(c, av[0], 0, s, depth + 1);
+    } else if (sp_streq(nm, "[]=") || sp_streq(nm, "store")) {
       if (ac > 0) psb_collect(c, av[ac - 1], 0, s, depth + 1);
     } else if (sp_streq(nm, "<<") || sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "unshift") ||
                sp_streq(nm, "prepend") || sp_streq(nm, "insert")) {
@@ -43160,13 +43185,13 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* A new local read or write of `name`. */
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? */
 static int psb_may_be_symbol(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.n > 0 || syms.dyn;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
-  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
+  PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
   psb_collect(c, node, 0, &syms, 0);
   return syms.hash;
 }
@@ -43275,7 +43300,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     NodeKind ek = nt_kind(nt, ex);
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
-    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0;
+    PsbSyms syms; syms.n = 0; syms.dyn = 0; syms.npv = 0; syms.nguess = 0; syms.spec = 0; syms.nvguess = 0; syms.hash = 0; syms.nmv = 0;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
        the last arm; one only ever a Symbol is the Symbol local's) */
@@ -43314,26 +43339,47 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (syms.n > 0 || syms.dyn) {
       /* built from the last arm up: `... : __psym_N` */
       int tail = psb_local(nt, "LocalVariableReadNode", vn);
-      /* a Symbol made at run time: `__psym_N.is_a?(Symbol) ?
-         lambda { |r, *a| r.public_send(__psym_N, *a) } : __psym_N` */
+      /* a Symbol made at run time: `__psym_N.is_a?(Symbol) ? __psym_N.then { |__psyt_N|
+         lambda { |r, *a| r.public_send(__psyt_N, *a) } } : __psym_N`. The Symbol is the
+         block's parameter, bound anew in each conversion, so a proc a loop keeps calls the
+         Symbol it was made from, as desugar_poly_symbol_to_proc's does. */
       if (syms.dyn) {
+        char tn[128];
+        snprintf(tn, sizeof tn, "__psyt_%s", comp_node_tag(c, id));
         int lam = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
         long long ln = nt_int(nt, id, "node_line", 0);
         if (ln) nt_node_set_int(nt, lam, "node_line", ln);
         comp_stamp_scope_from(c, first, id);
-        sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", vn));
+        sym_proc_lambda(c, lam, "public_send", psb_local(nt, "LocalVariableReadNode", tn));
         char pa[64], pr2[64];
         snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
         snprintf(pr2, sizeof pr2, "__svp_r_%s", comp_node_tag(c, lam));
         LocalVar *la = scope_local_intern(sc, pa); if (la) la->is_block_param = 1;
         LocalVar *lr = scope_local_intern(sc, pr2); if (lr) lr->is_block_param = 1;
         proc_param_syms_intern(c, lam);
+        int treq = nt_new_node(nt, "RequiredParameterNode");
+        nt_node_set_str(nt, treq, "name", tn);
+        nt_node_set_int(nt, treq, "desugared_param", DPN_NAMELESS);
+        int tprm = nt_new_node(nt, "ParametersNode");
+        nt_node_set_arr(nt, tprm, "requireds", &treq, 1);
+        int tbp = nt_new_node(nt, "BlockParametersNode");
+        nt_node_set_ref(nt, tbp, "parameters", tprm);
+        int tblk = nt_new_node(nt, "BlockNode");
+        nt_node_set_ref(nt, tblk, "parameters", tbp);
+        nt_node_set_ref(nt, tblk, "body", ast_stmts(nt, &lam, 1));
+        const char *tl[1] = { tn };
+        nt_scope_locals_set(nt, tblk, tl, 1);
+        int then = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "then", -1);
+        nt_node_set_ref(nt, then, "block", tblk);
+        sd_builtin(nt, then);
+        LocalVar *lt = scope_local_intern(sc, tn);
+        if (lt) { lt->is_block_param = 1; lv_set_type(lt, TY_POLY); }
         int es = nt_new_node(nt, "ElseNode");
         nt_node_set_ref(nt, es, "statements", te_stmts1(nt, tail));
         int di = nt_new_node(nt, "IfNode");
         nt_node_set_ref(nt, di, "predicate", te_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "is_a?",
                                                    te_args1(nt, te_const(nt, "Symbol")), -1));
-        nt_node_set_ref(nt, di, "statements", te_stmts1(nt, lam));
+        nt_node_set_ref(nt, di, "statements", te_stmts1(nt, then));
         nt_node_set_ref(nt, di, "subsequent", es);
         tail = di;
       }

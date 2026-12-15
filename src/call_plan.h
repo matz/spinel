@@ -1001,6 +1001,10 @@ int cplan_main_singleton_call(Compiler *c, int id);
    recorded the plan's answer (cplan_main_singleton_call): its receiver is
    main, so its value is main's text. Every phase may ask it. */
 int cplan_main_text_call(const Compiler *c, int id);
+/* Plain receiver calls whose builtin can supply a String value.
+   A to_s with targets still needs the narrowed-receiver check in Repr. */
+typedef enum { CSV_NONE, CSV_ITSELF, CSV_DUP, CSV_CLONE, CSV_TO_S, CSV_TO_S_TARGETS } CplanStringValue;
+CplanStringValue cplan_string_value(Compiler *c, int id);
 /* Object's fallback for receivers no class arm took. A rewritten
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);

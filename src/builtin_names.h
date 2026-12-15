@@ -614,6 +614,8 @@ int is_comparable_builtin_name(const char *n);
 typedef enum { BDC_BUILTIN, BDC_IDENTITY, BDC_EQUAL } BuiltinDefaultCmp;
 BuiltinDefaultCmp builtin_default_cmp(int family);   /* asks builtin_class_id */
 int builtin_class_id(const char *name);   /* analyze_util.c: a builtin class's id, 0 for none */
+int is_file_constants_name(const char *n);    /* "File::Constants": the module IO includes, a class value known by its name */
+int builtin_class_known(const char *name);   /* ...a row of the table, with an id or without */
 int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of its class value */
 int is_comparable_module_method(const char *name); /* < <= == > >= between? clamp: Comparable's own */
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
@@ -717,6 +719,8 @@ int is_backtick_name(const char *n);   /* ` (Kernel#`) */
 int is_with_name(const char *n);   /* with (Data#with) */
 int builtin_module_method_known(const char *m);   /* one of Module's own methods a class answers, and no object's */
 int kernel_private_method(const char *name);   /* one of the methods Kernel defines private */
+void kernel_fn_alias_add(const char *name);   /* the program aliases a Kernel function by name on every object */
+int kernel_fn_alias_name(const char *name);   /* ...one of those names */
 const char *kernel_fn_too_few(const char *m, int argc);   /* the count CRuby's ArgumentError says Kernel function m expects, where argc is too few */
 const char *kernel_fn_counted_at(int i);   /* the i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */

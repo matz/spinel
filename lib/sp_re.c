@@ -114,6 +114,9 @@ sp_MatchData *sp_re_last_matchdata(void) {
   }
   int n = sp_re_last_ncap * 2;
   if (n > 64) n = 64;
+  /* A register-only match keeps the bytes until $~ is observed. Share
+     one frozen subject across repeated materializations of that match. */
+  sp_re_last_str = sp_str_frozen_snapshot(sp_re_last_str);
   sp_MatchData *md = sp_md_alloc(n / 2);
   md->source = sp_re_last_str;
   for (int i = 0; i < n; i++) md->caps[i] = sp_re_caps[i];
@@ -1821,7 +1824,7 @@ sp_MatchData *sp_re_matchdata(mrb_regexp_pattern *pat, const char *str) {SP_GC_R
     return NULL;
   }
   int pairs = (n > 64 ? 64 : n) / 2;
-  str = sp_str_keep(str);   /* (the MatchData and $~ keep the target: a copy of a live payload, sp_str_keep) */
+  str = sp_str_frozen_snapshot(str);
   if (sp_re_track_last) {
     sp_re_last_pat = pat;
     sp_re_set_captures(str, caps, pairs);
@@ -1849,7 +1852,7 @@ sp_MatchData *sp_re_matchdata_at(mrb_regexp_pattern *pat, const char *str, sp_in
     return NULL;
   }
   int pairs = (n > 64 ? 64 : n) / 2;
-  str = sp_str_keep(str);   /* (the MatchData and $~ keep the target: a copy of a live payload, sp_str_keep) */
+  str = sp_str_frozen_snapshot(str);
   if (sp_re_track_last) {
     sp_re_last_pat = pat;
     sp_re_set_captures(str, caps, pairs);

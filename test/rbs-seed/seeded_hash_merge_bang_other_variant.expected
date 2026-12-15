@@ -1,0 +1,14 @@
+1
+1
+[:a, :b]
+true
+[:a, :b, :c]
+9
+3
+{"x" => 1, "y" => 2}
+4
+3
+[:a, :b, :c, :m1, :m2]
+no implicit conversion of Integer into Hash
+no implicit conversion of nil into Hash
+FrozenError

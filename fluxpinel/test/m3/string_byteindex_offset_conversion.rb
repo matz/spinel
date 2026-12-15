@@ -54,3 +54,26 @@ begin
 rescue RangeError => e
   p e.message
 end
+
+# a third argument rejects the call before to_int is called
+noconv = Object.new
+def noconv.to_int = raise("to_int called")
+%i[byteindex byterindex index rindex].each do |m|
+  begin
+    "abc".send(m, "b", noconv, 0)
+  rescue ArgumentError, NoMethodError
+    p [m, :rejected]
+  rescue => e
+    p [m, e.message]
+  end
+end
+
+# a Regexp search before the start clears $~; a String search leaves it
+neg = Object.new
+def neg.to_int = -4
+"a" =~ /a/
+p "abc".index(/b/, neg), $~
+"a" =~ /a/
+p "abc".rindex(/b/, neg), $~
+"a" =~ /a/
+p "abc".index("b", neg), $~[0]

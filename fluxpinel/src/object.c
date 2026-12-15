@@ -174,12 +174,21 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
 /* Whether an undef hides name from recv: the lookup found no method of
    the program, and a class on the way has the undef entry, so the builtin
    method of the name must not answer either. */
+static int fx_builtin_module_has(const FxClass *k, sp_sym name);
+static FxClass *fx_meta_of(FxClass *k);
+static FxEntry *fx_entry_up(const FxEntry *e);
+static const FxMethodTable *fx_entry_table(const FxEntry *e);
+static int fx_entry_meta(const FxEntry *e);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton) {
   if (!L.nundefs) return 0;
   if (singleton) {
-    for (const FxClass *c = k; c; c = c->super) {
-      const FxMethod *m = fx_table_get(&c->smethods, name);
+    /* the entries of the singleton class, as fx_find_smethod walks them: an
+       undef in a module that a class extends is one of them */
+    for (const FxEntry *e = fx_meta_of((FxClass *)k)->chain; e && fx_entry_meta(e); e = fx_entry_up(e)) {
+      if (e->bare) continue;
+      const FxMethod *m = fx_table_get(fx_entry_table(e), name);
       if (m) return m->kind == FX_M_UNDEF;
+      if (fx_builtin_module_has(e->mod, name)) return 0;
     }
     return 0;
   }
@@ -2464,8 +2473,8 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
-  if (!pm) pm = fx_find_method(fx_lookup_class(r), s);
   if (!pm && fx_undef_hides(r, s)) return sp_box_bool(0);
+  if (!pm) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
   if (!yes && !pm)
     yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
@@ -2992,6 +3001,12 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   return sp_box_sym(name);
 }
 
+/* CRuby names nil, true and false by their literal in this message. */
+static const char *fx_not_module_msg(sp_RbVal v, const FxClass *m) {
+  const char *n = m ? "Class" : v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.b ? "true" : "false") : sp_poly_class_name(v);
+  return sp_sprintf("wrong argument type %s (expected Module)", n);
+}
+
 /* The singleton class that extend of obj changes: that of a class is its
    metaclass. */
 static FxClass *fx_extend_target(sp_RbVal obj) {
@@ -3069,9 +3084,13 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (!strcmp(name, "extend") && argc >= 1 && !blk) {
     SP_GC_ROOT_RBVAL(r);
     FxClass *k = fx_singleton_of(r, 1);
+    for (int i = 0; i < argc; i++) {
+      FxClass *m = fx_class_value(argv[i]);
+      if (!m || !m->is_module)
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
+    }
     for (int i = argc - 1; i >= 0; i--) {
       FxClass *m = fx_class_value(argv[i]);
-      if (!m || !m->is_module) sp_raise_cls("TypeError", "wrong argument type (expected Module)");
       fx_extend_object(r, argv[i]);
       FxMethod *hook = fx_table_get(&m->smethods, sp_sym_intern("extended"));
       if (hook) fx_invoke(hook, argv[i], 1, &r);
@@ -3373,7 +3392,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (int i = 0; i < argc; i++) {
       FxClass *m = fx_class_value(argv[i]);
       if (!m || !m->is_module)
-        sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Module)", m ? "Class" : sp_poly_class_name(argv[i])));
+        sp_raise_cls("TypeError", fx_not_module_msg(argv[i], m));
     }
     for (int i = argc - 1; i >= 0; i--) {
       SP_GC_ROOT_RBVAL(r);

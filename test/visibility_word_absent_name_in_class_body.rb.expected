@@ -1,0 +1,17 @@
+"NameError: undefined method 'nope_solo' for class 'Solo'"
+"NameError: undefined method 'nope_base' for class 'Base'"
+"NameError: undefined method 'nope_tail' for class 'Base'"
+"NoMethodError: private method 'b' called for an instance of Base"
+1
+"NameError: undefined method 'nope_mod' for module 'Mixed'"
+"NameError: undefined method 'nope_prot' for class 'Base'"
+"NameError: undefined method 'nope_cm' for class '#<Class:Base>'"
+"NameError: undefined method 'nope_str' for class 'Base'"
+"NameError: undefined method 'nope_arr' for class 'Base'"
+"NoMethodError: private method 'a' called for an instance of Base"
+"NoMethodError: private method 'a' called for an instance of Sub"
+"NoMethodError: private method 'q' called for an instance of Sub"
+2
+nil
+"NoMethodError: private method 'r' called for an instance of Pair"
+1

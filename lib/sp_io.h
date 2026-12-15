@@ -317,6 +317,31 @@ static inline size_t sp_io_pending(sp_File *f) {
   if (fp->_ub._base && fp->_ur > 0) n += (size_t)fp->_ur;
 #endif
   return n;
+#elif defined(__ANDROID__)
+  /* bionic's FILE is opaque, but it is BSD stdio's, with a layout bionic
+     keeps for the NDK (libc/stdio/local.h): as on NetBSD, _ext points to the
+     ungetc buffer _ub, and while it is in use _r counts its bytes and _ur
+     the buffered bytes after them */
+  struct sp_sbuf { unsigned char *_base; size_t _size; };
+  const struct {
+    unsigned char *_p;
+    int _r, _w;
+#if defined(__LP64__)
+    int _flags, _file;
+#else
+    short _flags, _file;
+#endif
+    struct sp_sbuf _bf;
+    int _lbfsize;
+    void *_cookie, *_close, *_read, *_seek, *_write;
+    struct sp_sbuf _ext;
+    unsigned char *_up;
+    int _ur;
+  } *bsd = (const void *)fp;
+  size_t n = bsd->_r > 0 ? (size_t)bsd->_r : 0;
+  const struct sp_sbuf *ub = (const struct sp_sbuf *)bsd->_ext._base;
+  if (ub && ub->_base && bsd->_ur > 0) n += (size_t)bsd->_ur;
+  return n;
 #else
   return __freadahead(fp);   /* musl */
 #endif

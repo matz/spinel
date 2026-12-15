@@ -1,8 +1,6 @@
 # A compact path under a Struct constant comes before a `class` body that
-# reopens the Struct. In CRuby both Point::Formatter bodies are one class.
-# Spinel places the first one under no parent and the second one under
-# Point, so the compiler refuses the program.
-# spinel: reject-compact-path: a constant that holds a Struct or Data class, is not supported here
+# reopens the Struct. Both Point::Formatter bodies are one class, as in
+# CRuby. The compiler used to refuse the program.
 Point = Struct.new(:x)
 
 class Point::Formatter
@@ -20,3 +18,4 @@ end
 f = Point::Formatter.new
 puts f.left + Point.new(1).label + f.right
 puts Point::Formatter.name
+p defined?(Formatter)

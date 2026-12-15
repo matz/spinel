@@ -447,6 +447,9 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
       int lo3 = nt_ref(nt, argv[0], "left"), hi3 = nt_ref(nt, argv[0], "right");
       int tv3 = ++g_tmp;
       buf_printf(b, "({ sp_int _t%d = (%s);", tv3, r);
+      /* an excluded end cannot clamp, as CRuby says (after the receiver) */
+      if (hi3 >= 0 && nt_kind(nt, hi3) != NK_NilNode && nt_range_excl(nt, argv[0]))
+        buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
       buf_printf(b, " double _lo%d = ", tv3);
       if (lo3 >= 0) emit_float_expr(c, lo3, b); else buf_puts(b, "-HUGE_VAL");
       buf_printf(b, "; double _hi%d = ", tv3);
@@ -455,6 +458,11 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
                     " : (sp_int_flt_cmp(_t%d, _hi%d) == 1) ? sp_box_float(_hi%d)"
                     " : sp_box_int(_t%d); })",
                  tv3, tv3, tv3, tv3, tv3, tv3, tv3);
+      return 1;
+    }
+    if (t0 == TY_RANGE && repr_of(c, id).kind == RK_BOXED && an_range_may_fend(c, argv[0])) {
+      /* a held Range whose end may be a Float: that Float end for a receiver past it */
+      buf_printf(b, "sp_int_clamp_range_box(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
     if (t0 == TY_RANGE) {

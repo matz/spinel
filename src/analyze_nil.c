@@ -81,7 +81,6 @@ typedef struct {
   unsigned rj;            /* the kinds a walk for `return` asks (elab_return_jumps) */
   int *par;               /* du_parent_map */
   int *stmt_pos;          /* child node id -> index in parent StatementsNode, or -1 */
-  DUPos dp;
   unsigned char *memo;    /* per node, this round: nf_code(), NF_BUSY while computed */
   unsigned char *ememo;   /* per node, this round: nf_elem's complete answer + 1 */
   int *def_mi;            /* DefNode id -> its method scope, or -1 */
@@ -2258,17 +2257,13 @@ void an_nil_facts(Compiler *c) {
   {
     static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                    NK_LocalVariableOperatorWriteNode };
-    f.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
-    f.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
-    for (int k = 0; k < nt->count; k++) f.dp.pos[k] = -1;
     for (int q = 0; q < 3; q++)
       NT_FOREACH_KIND(nt, rk[q], r) {
         const char *nm = nt_str(nt, r, "name");
         LocalVar *lv = nf_local_of(&f, r, nm);
         if (!lv || lv->is_param || lv->is_block_param || !nf_open(lv->obj_may_nil) || !nf_tracked(c, lv->type)) continue;
-        if (du_read_maybe_unset(c, f.par, &f.dp, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
+        if (du_read_maybe_unset(c, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
       }
-    du_memo_free();
   }
   /* globals are nil until their first write, which a method reading one
      cannot be shown to follow: an object global read in a method or a
@@ -2346,7 +2341,7 @@ void an_nil_facts(Compiler *c) {
   for (int k = 0; k < f.iv_cap; k++) free((char *)f.iv[k].name);
   for (int k = 0; k < f.sg_cap; k++) free(f.sg[k].guarded);
   free(f.ememo);
-  free(f.par); free(f.stmt_pos); free(f.dp.pos); free(f.dp.done); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
+  free(f.par); free(f.stmt_pos); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
   free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname);
   free(f.kid_head); free(f.kid_next); free(f.kid_to); free(f.dfs); free(f.seen); free(f.mod);
 }

@@ -1,0 +1,28 @@
+in foo
+in sub
+private method 'fpp' called for an instance of Foo
+false
+true
+top
+Bar#say hi
+outer
+true
+false
+true
+x
+hello from Say
+host
+true
+["child fmt", "child fmt"]
+["008", "ff", "10"]
+:muted
+yes
+:quiet
+true
+false
+"007"
+"child gfmt"
+selfy
+5
+bo
+3

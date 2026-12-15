@@ -1,0 +1,32 @@
+:say
+false
+a
+1
+2
+"005|x"
+12
+nil
+255
+#<ArgumentError: m1>
+30
+9
+from Talker
+15
+1
+2
+"2.2"
+true
+false
+true
+via send
+"4!"
+early
+shout
+1
+2
+"02"
+NoMethodError
+reopened
+NoMethodError
+NoMethodError
+f

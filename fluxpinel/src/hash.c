@@ -398,7 +398,35 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[0])));
     SP_GC_ROOT(mp);
     int bang = name[14] == '!';
-    sp_PolyPolyHash *m = bang ? fx_hash_mut(r, name) : NULL;
+    if (bang) {
+      /* CRuby's order: a snapshot of the pairs; each pair is deleted from
+         the receiver (unless a new key equal to it was set) and then the
+         new key is set, so a block sees its own earlier changes */
+      sp_PolyPolyHash *m = fx_hash_mut(r, name);
+      sp_PolyArray *pairs = sp_PolyArray_new();
+      SP_GC_ROOT(pairs);
+      for (sp_int i = 0; i < h->len; i++) {
+        sp_PolyArray_push(pairs, h->keys[h->order[i]]);
+        sp_PolyArray_push(pairs, h->vals[h->order[i]]);
+      }
+      sp_PolyPolyHash *nk = sp_PolyPolyHash_new();
+      SP_GC_ROOT(nk);
+      for (sp_int i = 0; i < pairs->len; i += 2) {
+        sp_RbVal k = pairs->data[i];
+        v = pairs->data[i + 1];
+        if (sp_PolyPolyHash_has_key(mp, k)) y = sp_PolyPolyHash_get(mp, k);
+        else if (blk) {
+          y = fx_y1(blk, k);
+          if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        } else y = k;
+        if (!sp_PolyPolyHash_has_key(nk, k)) sp_PolyPolyHash_delete(m, k);
+        fx_hash_mut(r, name);
+        sp_PolyPolyHash_set(m, y, v);
+        sp_PolyPolyHash_set(nk, y, sp_box_nil());
+      }
+      *out = r;
+      return 1;
+    }
     sp_PolyPolyHash *o = sp_PolyPolyHash_new();
     SP_GC_ROOT(o);
     for (sp_int i = 0; i < h->len; i++) {
@@ -411,10 +439,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       } else y = k;
       sp_PolyPolyHash_set(o, y, v);
     }
-    if (!bang) { *out = fx_hash_box(o); return 1; }
-    while (m->len) sp_PolyPolyHash_delete(m, m->keys[m->order[0]]);
-    for (sp_int i = 0; i < o->len; i++) sp_PolyPolyHash_set(m, o->keys[o->order[i]], o->vals[o->order[i]]);
-    *out = r;
+    *out = fx_hash_box(o);
     return 1;
   }
   /* merge and update: a block picks the value of a key in both. The table

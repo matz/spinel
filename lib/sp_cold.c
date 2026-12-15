@@ -1821,7 +1821,7 @@ sp_Time sp_filev_birthtime(const char *path) {SP_GC_ROOT_STR(path);  /* (#2985) 
   struct stat st;
   if (stat(path, &st) == -1) sp_file_raise_errno("rb_file_s_birthtime", path);
   return (sp_Time){(int64_t)st.st_birthtimespec.tv_sec, (int32_t)st.st_birthtimespec.tv_nsec, 0};
-#elif defined(__linux__) && defined(STATX_BTIME)
+#elif defined(__linux__) && defined(STATX_BTIME) && !(defined(__ANDROID__) && __ANDROID_API__ < 30)
   /* a statx that fails is the path's Errno (a missing file is ENOENT, as in
      CRuby's rb_file_s_birthtime); only a filesystem that answers without a
      birth time is the NotImplementedError */
@@ -2342,7 +2342,7 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
   return r;
 }
 
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
+sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) { a = sp_arr_res(a); b = sp_arr_res(b);
   if (a.tag != SP_TAG_OBJ || b.tag != SP_TAG_OBJ ||
       a.cls_id != SP_BUILTIN_INT_ARRAY || b.cls_id != SP_BUILTIN_INT_ARRAY) { *comparable = FALSE; return 0; }
   sp_IntArray *x = (sp_IntArray *)a.v.p, *y = (sp_IntArray *)b.v.p;
@@ -2381,7 +2381,7 @@ SP_NORETURN static void sp_typed_replace_elem_error(sp_RbVal v, const char *kind
 /* A typed array replaced from an array of another kind takes each element as
    the boxed []= stores one: its own kind, nil as its nil, an Integer into a
    Float array; any other element raises before the receiver changes. */
-static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) {
+static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) { recv = sp_arr_res(recv);
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
   sp_int frozen = recv.cls_id == SP_BUILTIN_INT_ARRAY || recv.cls_id == SP_BUILTIN_SYM_ARRAY ? ((sp_IntArray *)recv.v.p)->frozen
                 : recv.cls_id == SP_BUILTIN_FLT_ARRAY ? ((sp_FloatArray *)recv.v.p)->frozen
@@ -2390,6 +2390,10 @@ static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) {
   if (frozen) { sp_raise_frozen_array_at(recv.v.p, recv.cls_id); return; }
   sp_PolyArray *els = sp_PolyArray_new(); SP_GC_ROOT(els);
   sp_poly_replace(sp_box_poly_array(els), src);
+  /* an element the typed array cannot hold: it becomes a general Array,
+     which takes them all */
+  recv = sp_arr_for_store_all(recv, els);
+  if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) { sp_poly_replace(recv, sp_box_poly_array(els)); return; }
   switch (recv.cls_id) {
     case SP_BUILTIN_INT_ARRAY: {
       sp_IntArray *st = sp_IntArray_new(); SP_GC_ROOT(st);
@@ -2447,7 +2451,7 @@ static void sp_typed_array_replace_boxed(sp_RbVal recv, sp_RbVal src) {
   }
 }
 
-sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {SP_GC_ROOT_RBVAL(recv);SP_GC_ROOT_RBVAL(src);
+sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); src = sp_arr_res(src);SP_GC_ROOT_RBVAL(recv);SP_GC_ROOT_RBVAL(src);
   if (recv.tag != SP_TAG_OBJ) return recv;
   /* String#replace on a shared-mutable handle: swap the buffer contents in
      place, from a plain string box or another handle (#3227). The receiver
@@ -2743,7 +2747,7 @@ void sp_poly_repeated_permutation_recur(sp_PolyArray *src, sp_int k, sp_PolyArra
   if (buf != buf_sb) free(buf);
 }
 
-int sp_json_kind(sp_RbVal v) {
+int sp_json_kind(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag != SP_TAG_OBJ) return 0;
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY:
@@ -2977,7 +2981,7 @@ sp_StrArray *sp_dir_entries_impl(const char *path, int children) {
 /* The rows of a transpose are Arrays; a row that is not is CRuby's TypeError,
    named by the class of what was there. This unit sees the tags alone, so the
    naming is by tag. */
-static int sp_transpose_row_p(sp_RbVal rv) {
+static int sp_transpose_row_p(sp_RbVal rv) { rv = sp_arr_res(rv);
   return rv.tag == SP_TAG_OBJ &&
          (rv.cls_id == SP_BUILTIN_INT_ARRAY || rv.cls_id == SP_BUILTIN_FLT_ARRAY ||
           rv.cls_id == SP_BUILTIN_STR_ARRAY || rv.cls_id == SP_BUILTIN_SYM_ARRAY ||
@@ -4778,7 +4782,7 @@ static int sp_fd_btime(int fd, const struct stat *st, sp_Time *out) {
   (void)fd;
   *out = (sp_Time){(int64_t)st->st_birthtimespec.tv_sec, (int32_t)st->st_birthtimespec.tv_nsec, 0};
   return 1;
-#elif defined(__linux__) && defined(STATX_BTIME)
+#elif defined(__linux__) && defined(STATX_BTIME) && !(defined(__ANDROID__) && __ANDROID_API__ < 30)
   (void)st;
   struct statx stx;
   if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_SYNC_AS_STAT, STATX_BTIME, &stx) != 0) return -1;
@@ -9143,7 +9147,7 @@ double sp_round_half_down(double x) { return x >= 0 ? ceil(x - 0.5) : floor(x + 
 /* Frozen flag of a builtin array, matching what sp_*Array_splice check (the
    struct field, which the promote path would otherwise bypass by building a new
    array, and which lets us check frozen up front before any GC root is live). */
-int sp_typed_arr_frozen(sp_RbVal v) {
+int sp_typed_arr_frozen(sp_RbVal v) { v = sp_arr_res(v);
   switch (v.cls_id) {
     case SP_BUILTIN_INT_ARRAY: return ((sp_IntArray *)v.v.p)->frozen;
     case SP_BUILTIN_FLT_ARRAY: return ((sp_FloatArray *)v.v.p)->frozen;
@@ -10107,7 +10111,7 @@ sp_Exception *sp_interrupt_new(const char *msg) {SP_GC_ROOT_STR(msg);
    as sp_PolyArray* read garbage lengths and marshalled NULL (the toy LoRA
    flatline). nil passes as NULL (the C idiom for an absent array); any other
    runtime kind raises loudly rather than silently handing the callee NULL. */
-const int64_t *sp_ffi_int_array_data(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
+const int64_t *sp_ffi_int_array_data(sp_RbVal v) { v = sp_arr_res(v);SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_INT_ARRAY)
     return sp_IntArray_ffi_data((sp_IntArray *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)
@@ -10116,7 +10120,7 @@ const int64_t *sp_ffi_int_array_data(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   sp_raise_cls("TypeError", "no implicit conversion into an FFI :int_array");
   return (const int64_t *)0;  /* unreached */
 }
-const double *sp_ffi_float_array_data(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
+const double *sp_ffi_float_array_data(sp_RbVal v) { v = sp_arr_res(v);SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLT_ARRAY)
     return sp_FloatArray_ffi_data((sp_FloatArray *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)
@@ -10146,7 +10150,7 @@ const double *sp_PolyArray_ffi_float_data(sp_PolyArray *a) {SP_GC_ROOT(a);
    non-object, a user object, a hash, etc.). Lets assoc/rassoc skip non-array
    and too-short pairs without indexing them, so a `nil` search key cannot
    spuriously match an out-of-bounds (nil) read. */
-sp_int sp_array_kind_len(sp_RbVal el) {
+sp_int sp_array_kind_len(sp_RbVal el) { el = sp_arr_res(el);
   if (el.tag != SP_TAG_OBJ || !el.v.p) return -1;
   switch (el.cls_id) {
     case SP_BUILTIN_INT_ARRAY:

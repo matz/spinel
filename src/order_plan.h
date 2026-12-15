@@ -13,14 +13,11 @@
 /* What a walk of "runs no code" asks beside the node's own shape
    (order_pure_walk): `ran`, when set, answers a node that already ran into
    a temp, which reads that temp whatever its shape (emission's bindings,
-   view_ran_first); `alloc` counts a field read that builds a copy as code
-   (an allocation: emission's question, which reads the String marks). The
-   record asks neither, and asks `code` instead. */
+   view_ran_first). The record asks `code` instead. */
 typedef struct {
   int (*ran)(int node);
-  int alloc;
   /* when set, a node's answer once found (1 runs no code, 2 runs code),
-     per node below memo_n: only for a walk that asks neither question */
+     per node below memo_n: only for a walk without emission bindings */
   unsigned char *memo;
   int memo_n;
   /* when set, the record's question, whether code of the program runs or

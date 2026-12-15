@@ -2836,6 +2836,102 @@ int range_lit_float_end(Compiler *c, int recv) {
 }
 
 
+/* A RangeNode that builds an Integer Range keeping a Float end (fe): an
+   Integer begin with a Float end, Float::INFINITY included (1..2.5,
+   1..Float::INFINITY, 1..x with x a Float). Read off the types the last
+   round stored, so a reader's type asks no inference of its own. */
+static int range_node_builds_fend(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
+  if (lo < 0 || hi < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
+  if (comp_ntype(c, lo) != TY_INT) return 0;
+  /* (a boxed end may hold a Float: sp_range_new_pend keeps it) */
+  TyKind ht = comp_ntype(c, hi);
+  return ht == TY_FLOAT || ht == TY_POLY || infer_end_is_float_inf(c, hi);
+}
+/* Does the program build such a Range anywhere? Kept per round. */
+static int an_prog_range_fend(Compiler *c) {
+  static const Compiler *seen;
+  static int seen_count = -1, seen_round = -1, ans;
+  const NodeTable *nt = c->nt;
+  if (seen == c && seen_count == nt->count && seen_round == g_infer_round) return ans;
+  seen = c; seen_count = nt->count; seen_round = g_infer_round;
+  ans = 0;
+  for (int i = 0; i < nt->count && !ans; i++)
+    if (nt_kind(nt, i) == NK_RangeNode && range_node_builds_fend(c, i)) ans = 1;
+  return ans;
+}
+/* See analyze.h: may the Integer Range recv holds carry a Float end? Only
+   where the program builds one somewhere; a literal receiver (or a local
+   whose sole value is one) says itself. */
+int an_range_may_fend(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || !an_prog_range_fend(c)) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) return range_node_builds_fend(c, rn);
+  return 1;
+}
+/* A RangeNode that builds a Float Range one of whose bounds is an Integer
+   (-Float::INFINITY..5, 1.5..3) or may be one (a boxed bound): its
+   readers of that side answer the Integer (SP_FRANGE_INT_* bits). */
+static int range_node_frange_int_side(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (comp_ntype(c, n) != TY_FLOAT_RANGE) return 0;
+  for (int k = 0; k < 2; k++) {
+    int e = nt_ref(nt, n, k ? "right" : "left");
+    if (e < 0 || nt_kind(nt, e) == NK_NilNode) continue;
+    TyKind et = comp_ntype(c, e);
+    if (et == TY_INT || et == TY_POLY) return 1;
+  }
+  return 0;
+}
+/* See analyze.h: may the Float Range recv holds have an Integer bound that
+   its typed readers would answer as a Float? Only where the program builds
+   one somewhere and recv is no literal (or a local whose sole value is
+   one), whose bounds' types say it. */
+int an_frange_may_int(Compiler *c, int recv) {
+  static const Compiler *seen;
+  static int seen_count = -1, seen_round = -1, ans;
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return 0;
+  if (!(seen == c && seen_count == nt->count && seen_round == g_infer_round)) {
+    seen = c; seen_count = nt->count; seen_round = g_infer_round;
+    ans = 0;
+    for (int i = 0; i < nt->count && !ans; i++)
+      if (nt_kind(nt, i) == NK_RangeNode && range_node_frange_int_side(c, i)) ans = 1;
+  }
+  if (!ans) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  return !(rn >= 0 && nt_kind(nt, rn) == NK_RangeNode);
+}
+/* See analyze.h: #minmax of the Float Range recv holds may pair an Integer
+   bound: a literal (or a local's sole one) with an Integer bound, or one
+   an_frange_may_int says may have one. */
+int an_frange_minmax_poly(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) {
+    int sl = range_lit_node(c, rn);
+    if (sl >= 0) rn = sl;
+  }
+  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+    for (int k = 0; k < 2; k++) {
+      int e = nt_ref(nt, rn, k ? "right" : "left");
+      if (e >= 0 && nt_kind(nt, e) != NK_NilNode && (comp_ntype(c, e) == TY_INT || comp_ntype(c, e) == TY_POLY)) return 1;
+    }
+    return 0;
+  }
+  return an_frange_may_int(c, recv);
+}
 /* An endless literal Range with a begin (`(1..)`, `(1.0...)`), written as
    the receiver or held by a local whose only assignment it is. */
 static int range_lit_endless_x(Compiler *c, int recv, int inf) {
@@ -2868,6 +2964,15 @@ static int range_lit_int_end_node(Compiler *c, int recv) {
   return hi >= 0 && nt_kind(nt, hi) != NK_NilNode && infer_type(c, hi) == TY_INT ? rnode : -1;
 }
 int range_lit_int_end(Compiler *c, int recv) { return range_lit_int_end_node(c, recv) >= 0; }
+/* ...and one with a Float end, finite or not (1..2.5, 1..-Float::INFINITY):
+   CRuby steps it in Floats from its begin to that end as written */
+int range_lit_steps_floats(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  int rnode = nt_paren_single(nt, recv);
+  if (rnode >= 0 && nt_kind(nt, rnode) != NK_RangeNode) rnode = local_sole_range_scoped(c, rnode);
+  int hi = rnode >= 0 && nt_kind(nt, rnode) == NK_RangeNode ? nt_ref(nt, rnode, "right") : -1;
+  return hi >= 0 && infer_type(c, hi) == TY_FLOAT;
+}
 /* A literal Range, written as the receiver or held by a local whose only
    assignment it is, with an end not typed yet or typed an object (each end
    a call a later round types, `W.civil(1)..W.civil(5)`): the Integer Range
@@ -3599,7 +3704,7 @@ int an_chunk_family_to_a(Compiler *c, int id) {
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     if (nt_ref(nt, w, "receiver") != id) continue;
     const char *wn = nt_str(nt, w, "name");
-    if (wn && sp_streq(wn, "to_a")) return 1;
+    if (wn && sp_streq(wn, "to_a") && !nt_str(nt, w, "enum_each_wrap")) return 1;
   }
   return 0;
 }
@@ -7149,6 +7254,8 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       /* a float-bounded range yields a float member (or nil); an int range an
          int member. The bound types are on the receiver's RangeNode. */
       int brn = nt_paren_single(nt, recv);
+      /* (a local whose sole value is (1..2.5): the emitter bisects its doubles) */
+      if (range_lit_float_end(c, recv) >= 0) { *out = TY_FLOAT; return 1; }
       if (brn >= 0 && nt_kind(nt, brn) == NK_RangeNode) {
         int bl = nt_ref(nt, brn, "left"), br = nt_ref(nt, brn, "right");
         /* both bounds must be real NUMERIC nodes (the float-bisection branch
@@ -11831,7 +11938,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   }
   /* `undef_method(name)` / `remove_method(name)` in a class method on self
      with a name the run gives answers the class, and `private(name)` (public,
-     protected) its argument, as CRuby's do (emit_dedit_undef) */
+     protected) its argument, or an Array of its arguments for several, as
+     CRuby's do (emit_dedit_undef) */
   {
     const char *dn = nt_str(nt, id, "name");
     int dr = nt_ref(nt, id, "receiver");
@@ -11842,13 +11950,21 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       int lit = 1;
       for (int i = 0; dv && i < da; i++) {
         NodeKind k = nt_kind(nt, dv[i]);
+        /* (a visibility word takes one splat, or Arrays of names, as dedit_edit_call does) */
+        if (vis && k == NK_SplatNode && da == 1) { lit = 0; break; }
+        if (vis && k == NK_ArrayNode) {
+          int ne = 0; const int *el = nt_arr(nt, dv[i], "elements", &ne);
+          for (int j = 0; el && j < ne; j++)
+            if (nt_kind(nt, el[j]) != NK_SymbolNode && nt_kind(nt, el[j]) != NK_StringNode) { lit = 0; break; }
+          if (ne >= 1) continue;
+        }
         if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
         if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
       }
       const Scope *ds = da >= 1 && !lit ? comp_scope_of(c, id) : NULL;
       if (ds && ds->is_cmethod && ds->class_id >= 0) {
         if (edit) return TY_CLASS;
-        if (da == 1) return TY_POLY;
+        if (da >= 1) return TY_POLY;
       }
     }
   }
@@ -13408,16 +13524,23 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
       int obj_k = comp_core_class(c, CORE_OBJECT);
       /* (a constant a value's path writes is read as before: by the classes
          that hold it themselves, then by its name) */
-      int through = const_written_through_value(c, nm), dyn_cls1 = -1;
+      int through = const_written_through_value(c, nm), dyn_cls1 = -1, nval = 0;
       for (int k = 0; k < c->nclasses; k++) {
         if (k == obj_k) continue;
-        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands) : const_path_value_const(c, k, nm, cands, ncands);
+        int is_cls = 0;
+        int ci2 = through ? comp_class_owned_const(c, k, nm, cands, ncands)
+                          : const_path_value_or_class(c, k, nm, cands, ncands, &is_cls);
         if (ci2 < 0) continue;
-        if (nc == 0) { ct = c->consts[ci2].type; dyn_cls1 = k; }
-        else if (c->consts[ci2].type != ct) uniform = 0;
-        if (!ty_boxable(c->consts[ci2].type)) boxable = 0;
+        /* (a class nested under NM in the chain reads as that class) */
+        TyKind at = is_cls ? TY_CLASS : c->consts[ci2].type;
+        nval += !is_cls;
+        if (nc == 0) { ct = at; dyn_cls1 = k; }
+        else if (at != ct) uniform = 0;
+        if (!ty_boxable(at)) boxable = 0;
         nc++;
       }
+      /* (classes alone are the class-path reads' to answer) */
+      if (!nval) nc = 0, ct = TY_UNKNOWN, uniform = 1, boxable = 1;
       free(cands);
       /* (`self::NM` in the body of the one class holding NM, as the emitter
          reads it plainly, codegen_expr.c) */
@@ -13519,6 +13642,14 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm)
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
+  /* (a module of the program that includes Errno or Math: the runtime's
+     exception class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
+  if (nm && par_nm) {
+    int pk = const_node_class_index(c, par_id);
+    if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, nm, NULL) && class_lacks_const(c, pk, nm) &&
+        class_reaches_runtime_exc_named(c, pk, nm, NULL, 0))
+      { *out = TY_CLASS; return 1; }
+  }
   /* a builtin scope holds no top-level builtin (Array::String): it names
      nothing, as String::Foo does */
   {
@@ -13836,6 +13967,20 @@ void gvar_writes_free(Compiler *c) {
   free(c->gvar_writes);
   c->gvar_writes = NULL;
 }
+/* Is every write of global `name` (no `$`, resolved) an op-write
+   (`$g += v`)? */
+static int gvar_only_op_written(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind WK[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode,
+                                 NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, WK[q], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && wn[0] == '$' && sp_streq(comp_resolve_gvar(c, wn + 1), name)) return 0;
+    }
+  return 1;
+}
+
 /* Is global `name` (resolved, without the `$`) assigned anywhere -- a write,
    an op-write, a multiple-assignment target, an alias of it? */
 int gvar_has_write(Compiler *c, const char *name) {
@@ -14942,6 +15087,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
+    /* a global written only by op-writes takes no type from them (each
+       keeps the slot's own), so its slot is boxed: nil until one runs */
+    if (lv && ct == TY_UNKNOWN && gvar_only_op_written(c, rn)) return TY_POLY;
     if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
       return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;
@@ -15746,6 +15894,16 @@ int an_step_rat_bound(Compiler *c, int id, int infer) {
 int an_range_step_rat(Compiler *c, int id, int infer) {
   const NodeTable *nt = c->nt;
   int sc; const int *sv = nt_call_args(nt, id, &sc);
+  /* an Integer step (or none) over a Range that may keep a Float end walks
+     boxed too: over the Float end CRuby yields Floats */
+  { int rv = nt_ref(nt, id, "receiver");
+    if (sc <= 1 && rv >= 0 && (sc == 0 || (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) == TY_INT) &&
+        an_range_may_fend(c, rv) && !range_lit_endless(c, rv)) {
+      int rg = comp_core_class(c, CORE_RANGE);
+      int mi = rg >= 0 ? comp_method_in_chain(c, rg, "step", NULL) : -1;
+      if (!(mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
+            !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0))) return 1;
+    } }
   if (sc != 1) return 0;
   if (!an_rat_operand(c, sv[0], infer) &&
       (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_POLY) return 0;

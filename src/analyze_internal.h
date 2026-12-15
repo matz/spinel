@@ -95,13 +95,12 @@ int lr_mixin_body_site(const NodeTable *nt, int node, int frame);
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts);
 int lr_hook_has_super(const NodeTable *nt, int hb);
 /* The definite-assignment walk (analyze.c), shared with the nil facts
-   (analyze_nil.c): the program's parent map, each statement's place in its
-   list (filled one list at a time, -1 for a node not in its parent's list),
-   whether a read of local `nm` can run before any write of it, and the
-   per-list memo the walk keeps, freed once a pass is done with it. */
-typedef struct { int *pos; char *done; } DUPos;
+   (analyze_nil.c): the program's parent map, whether a read of local `nm`
+   can run before any write of it (caching the parent map, statement
+   positions, per-list memo and per-read answers across unchanged trees),
+   and cleanup at the end of analysis. */
 int *du_parent_map(const NodeTable *nt);
-int du_read_maybe_unset(Compiler *c, const int *par, DUPos *dp, int rd, const char *nm);
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
 void du_memo_free(void);
 /* The edges an_value_dropped climbs: where a value is passed on to the
    statement or the block that holds it. */
@@ -262,7 +261,7 @@ int mutated_array(Compiler *c, int recv);
 int array_mutation_stores(Compiler *c, int call, int strict, int *from, int *to, int *elems);
 int strbuf_elem_first_iterator(const char *n);
 int elem_block_params(Compiler *c, int call, int *recv_out);
-int nullable_elem_ivar_in(Compiler *c, int cid, const char *nm, ClassInfo **out);
+int nullable_elem_ivar_in(const Compiler *c, int cid, const char *nm, ClassInfo **out);
 /* The calls named `name`, ascending: for (id = an_calls_named_first(c, nm);
    id >= 0; id = an_calls_named_next(id)). Check each node as before. */
 int an_calls_named_first(Compiler *c, const char *name);
@@ -1405,6 +1404,7 @@ int desugar_dir_surface(Compiler *c);
 int desugar_open_block_ensure(Compiler *c);
 int local_write_binds_value(NodeKind k);
 int desugar_enumerable_chain(Compiler *c);
+int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_implicit_send(Compiler *c);
 int desugar_public_send_recv(Compiler *c);
@@ -1556,6 +1556,8 @@ int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and
 int program_called_names(Compiler *c, ANameHash *named);
 /* Does the program never name def d (named: program_called_names's)? */
 int def_never_named(Compiler *c, const ANameHash *named, int d);
+/* The nodes that may make a method's name at run time, or -1 (program_name_makers) */
+int program_name_makers(Compiler *c, int **out);
 /* The nodes that name nm as program_called_names counts (the caller
    frees *out); their number. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out);

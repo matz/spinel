@@ -1,0 +1,25 @@
+"f"
+["boomboom", :zz]
+true
+NameError
+nil
+nil
+String
+[:b, {a: 1}]
+nil
+"index 3 outside of array bounds: 0...0"
+:zz
+7
+8
+[8, :m, nil]
+"r"
+"main's"
+"own"
+"w (RuntimeError)"
+"w (RuntimeError)"
+"w (RuntimeError)"
+[NameError, "undefined local variable or method 'later_def' for an instance of RuntimeError"]
+[NoMethodError, "undefined method 'later_def' for an instance of RuntimeError"]
+"later"
+"later"
+"later"

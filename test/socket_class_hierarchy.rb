@@ -1,8 +1,8 @@
 # The socket classes sit in CRuby's chain, and a handle answers #is_a? from it.
 require "socket"
-# first(5) stops before IO's own mixins: Spinel's IO does not carry
-# File::Constants / Enumerable yet, which is a separate gap.
-p TCPServer.ancestors.first(5)
+# IO's own mixins, File::Constants and Enumerable, follow it.
+p TCPServer.ancestors.first(7)
+p UNIXSocket.ancestors.first(5), Socket.include?(File::Constants), UDPSocket < Enumerable
 p TCPSocket.superclass
 p UDPSocket.superclass
 p UNIXServer.superclass

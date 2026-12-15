@@ -136,6 +136,10 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       int lo3 = (rq3 >= 0 && nt_kind(nt, rq3) == NK_RangeNode) ? nt_ref(nt, rq3, "left") : -1;
       if (lo3 >= 0 && infer_type(c, lo3) == TY_INT) { *out = TY_FLOAT; return 1; }
     }
+    /* #minmax of one with an Integer bound pairs the Integer with the
+       Float (an_frange_minmax_poly) */
+    if (sp_streq(name, "minmax") && argc == 0 && nt_ref(nt, id, "block") < 0 && an_frange_minmax_poly(c, recv))
+      { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "begin") || sp_streq(name, "end") ||
         sp_streq(name, "first") || sp_streq(name, "last") ||
         sp_streq(name, "min") || sp_streq(name, "max")) {
@@ -153,6 +157,9 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
           long long v = se >= 0 && nt_kind(nt, se) == NK_IntegerNode ? nt_int(nt, se, "value", 0) : 0;
           if (se >= 0 && nt_kind(nt, se) == NK_IntegerNode && v >= -(1LL << 53) && v <= (1LL << 53)) rnode = sl;
         }
+        /* any other may hold an Integer bound only the run time knows:
+           the Integer or the Float, boxed */
+        if (nt_kind(nt, rnode) != NK_RangeNode && nt_ref(nt, id, "block") < 0 && an_frange_may_int(c, recv)) { *out = TY_POLY; return 1; }
         if (nt_kind(nt, rnode) == NK_RangeNode) {
           int side = nt_ref(nt, rnode, at_end ? "right" : "left");
           if (side >= 0 && infer_type(c, side) == TY_INT) { *out = TY_INT; return 1; }
@@ -177,6 +184,16 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* endless literal range: size is the Float infinity; take/first with a
      count materialize just the counted prefix (nothing else can) */
+  /* An Integer Range that may keep a Float end (an_range_may_fend), other
+     than a literal the arm below reads: its end readers answer an Integer
+     or the Float, its size and count an Integer or Infinity, boxed. */
+  if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+      (sp_streq(name, "end") || sp_streq(name, "last") || sp_streq(name, "max") ||
+       sp_streq(name, "minmax") || sp_streq(name, "size") || sp_streq(name, "count")) &&
+      range_lit_float_end(c, recv) < 0 && an_range_may_fend(c, recv) &&
+      /* (an endless literal's size and count are the Infinity read below) */
+      !(is_size_or_count(name) && range_lit_endless_each(c, recv)))
+    { *out = sp_streq(name, "minmax") ? TY_POLY_ARRAY : TY_POLY; return 1; }
   /* (1..5.5): the end readers answer the Float the caller wrote; the integer
      representation truncated it (#3896). */
   if (rt == TY_RANGE && recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 &&
@@ -323,6 +340,12 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       nt_kind(nt, argv[0]) == NK_RangeNode &&
       ((nt_ref(nt, argv[0], "left") >= 0 && infer_type(c, nt_ref(nt, argv[0], "left")) == TY_FLOAT) ||
        (nt_ref(nt, argv[0], "right") >= 0 && infer_type(c, nt_ref(nt, argv[0], "right")) == TY_FLOAT)))
+    { *out = TY_POLY; return 1; }
+  /* a held Range whose end may be a Float (an_range_may_fend): the
+     answer is the receiver or that Float end, boxed */
+  if (rt == TY_INT && sp_streq(name, "clamp") && argc == 1 &&
+      ((comp_ntype(c, argv[0]) == TY_RANGE && an_range_may_fend(c, argv[0])) ||
+       comp_ntype(c, argv[0]) == TY_POLY))   /* (a boxed Range: its end may be a Float too) */
     { *out = TY_POLY; return 1; }
   /* a non-float bound can be returned as-is: a float receiver's mixed
      2-arg clamp is boxed (0.5.clamp(1, 3) is the Integer 1) */

@@ -1,10 +1,11 @@
 # Array#bsearch, Array#bsearch_index and Range#bsearch call their block on
 # the elements CRuby's do, in the same order: the Array searches [lo, hi)
-# from the middle, a Float Range bisects the bit patterns of its doubles as
-# range.c's BSEARCH does, and an answer of another kind is CRuby's
-# TypeError. The Arrays halved an inclusive [lo, hi], a finite Float Range
-# took a hundred halvings of the reals, and a mixed answer found its
-# element elsewhere.
+# from the middle, an Integer Range takes range.c's probes, a Float Range
+# bisects the bit patterns of its doubles as range.c's BSEARCH does, and an
+# answer of another kind is CRuby's TypeError. The Arrays halved an
+# inclusive [lo, hi], a finite Float Range took a hundred halvings of the
+# reals, an Integer Range floored its midpoint and bisected an open side
+# across all of sp_int, and a mixed answer found its element elsewhere.
 
 def seen
   $m = []
@@ -29,6 +30,20 @@ p seen { pick([a, "x"], 0).bsearch { |w| $m << w; w >= 8 } }
 
 p seen { (1..10).bsearch { |x| $m << x; x >= 4 } }
 p seen { (0..100).bsearch { |x| $m << x; 42 <=> x } }
+# an Integer Range's probe truncates toward zero between ends of opposite
+# signs, and an endless or beginless one first steps out by 1, 2, 4, ...
+p seen { (-3..2).bsearch { |x| $m << x; false } }
+p seen { (-5..2).bsearch { |x| $m << x; x < -2 ? 1 : 0 } }
+lo = -9
+p seen { (lo...4).bsearch { |x| $m << x; 1 <=> x } }
+p seen { (1..).bsearch { |x| $m << x; x >= 100 } }
+p seen { (..5).bsearch { |x| $m << x; -20 <=> x } }
+p seen { (...5).bsearch { |x| $m << x; x >= 5 } }
+begin
+  (nil..nil).bsearch { |x| true }
+rescue TypeError => e
+  p e.message
+end
 
 def fl(res_xs) = [res_xs[0], res_xs[1].size, bits(res_xs[1])]
 p fl(seen { (0.0..1.0).bsearch { |x| $m << x; x >= 0.5 } })

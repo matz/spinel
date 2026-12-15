@@ -1,0 +1,21 @@
+1032
+8
+15
+45
+26
+135
+45
+17
+4
+11
+0
+3
+:x
+:x
+8
+99
+20
+NoMethodError: undefined method 'u6_1' for an instance of DtaC5
+NoMethodError: private method 'hidden' called for an instance of DtaC5
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method 'nope' for an instance of DtaC5

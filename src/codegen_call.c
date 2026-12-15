@@ -2440,7 +2440,8 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
   int vw = view_push(c, id, got);
   /* Keep the producer's representation while the receiver and result
      views still select this arm. The outer slot can be boxed. */
-  pr->result = repr_rendered(c, got, got == TY_STRING && repr_native_call_handle(c, id));
+  pr->result = repr_rendered(c, got, got == TY_STRING &&
+                            (native_handle_wanted(c, id) || repr_native_call_handle(c, id)));
   if (pr->result.handle && pr->ret == TY_POLY) emit_native_string_handle(c, id, nb);
   else emit_call(c, id, nb);
   view_pop(c, vw);

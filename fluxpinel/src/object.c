@@ -806,6 +806,18 @@ static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const cha
   fx_no_method(self, name, why);
 }
 
+/* The NoMethodError of a super that finds no method, with the name, the
+   arguments and the receiver. */
+static __attribute__((noreturn)) void fx_no_super(sp_RbVal self, const char *name, int argc, sp_RbVal *argv) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  sp_exc_stage_key(sp_box_poly_array(a));
+  sp_exc_stage_recv(self);
+  sp_exc_stage_name(name);
+  sp_raise_cls("NoMethodError", sp_sprintf("super: no superclass method '%s' for %s", name, fx_recv_words(self)));
+}
+
 /* Whether name is a method of Object or Kernel in CRuby. Such a call does
    not miss in CRuby, so when Fluxpinel has no such builtin, the call is a
    gap of Fluxpinel and not one for method_missing. */
@@ -1044,34 +1056,39 @@ static void fx_class_names(sp_PolyArray *a, const FxClass *c, int mask) {
   if (c->cls_id < FX_CLS_BASE) fx_builtin_names(a, c, mask);
 }
 
-/* Kernel#methods and its kin on r. With all, the methods of the ancestors;
-   else those of the singleton class alone (methods), or of the singleton
-   class and the class of r (the others), as CRuby lists them. A class
-   value lists its singleton methods, with all those of its superclasses,
-   of the modules they extend, and the methods of Class or Module. */
+/* Kernel#methods and its kin on r. With all, the methods of the ancestors.
+   methods(false) lists those of the singleton class alone. The others
+   without all list those of the singleton class, of the modules that it
+   prepends and that r extends, and of the class of r, as CRuby lists
+   them. A class value lists its singleton methods, those of its
+   superclasses and of the modules they extend, and the methods of Class
+   or Module: with all the ancestors of Class or Module too. */
 static sp_RbVal fx_method_names(sp_RbVal r, const char *name, int mask, int all) {
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   FxClass *k = fx_class_value(r);
+  int own = !all && !strcmp(name, "methods");
   if (k) {
-    for (const FxClass *c = k; c; c = all ? c->super : NULL) {
-      /* without all, the methods of the singleton class alone */
+    for (const FxClass *c = k; c; c = own ? NULL : c->super) {
+      /* methods(false) reads the entry of the singleton class alone */
       const FxEntry *first = fx_meta_of((FxClass *)c)->chain;
-      for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL)
+      for (const FxEntry *e = own ? first->origin : first; e; e = own ? NULL : e->next)
         if (!e->bare) fx_entry_names(a, e, mask);
     }
     /* with all, the methods of Class or Module and their ancestors; else
        (but for methods(false)) the own methods of Class or Module */
     FxClass *meta = fx_builtin(k->is_module ? "Module" : "Class");
-    if (!all && !strcmp(name, "methods")) return fx_names_done(a);
+    if (own) return fx_names_done(a);
     if (all) for (const FxEntry *e = fx_anc_first(meta); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
     else fx_class_names(a, meta, mask);
   } else if (all) {
     for (const FxEntry *e = fx_anc_first(fx_lookup_class(r)); e; e = fx_anc_next(e)) fx_class_names(a, e->mod, mask);
   } else {
     FxClass *sg = fx_singleton_of(r, 0);
-    if (sg) fx_class_names(a, sg, mask);
-    if (strcmp(name, "methods")) fx_class_names(a, fx_class_of(r), mask);
+    for (const FxEntry *e = !sg ? NULL : own ? sg->chain->origin : sg->chain; e; e = own ? NULL : e->next)
+      if (!e->bare) fx_class_names(a, e->mod, mask);
+    /* the class of r itself: no module that the class prepends */
+    if (!own) fx_class_names(a, fx_class_of(r), mask);
   }
   /* the private methods of the main object of CRuby */
   static const char *const mainp[] = { "define_method", "include", "private", "public", "ruby2_keywords", "using",
@@ -2728,6 +2745,30 @@ static int fx_no_builtin_method(const FxClass *k, const char *name) {
   return 1;
 }
 
+/* Whether a builtin ancestor of k has a private method of the name that a
+   super reaches. With owner in the ancestors, only the ancestors after it
+   count: a method that the program gives to a builtin class stands in for
+   the builtin one. A singleton method (single) has its owner in no entry
+   of k. A super does not reach the private methods of a builtin module
+   but Kernel (Math#sqrt), so they do not count. */
+static int fx_builtin_private(const FxClass *k, const FxClass *owner, int single, const char *name) {
+  int after = 1;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e))
+    if (!single && e->mod == owner) after = 0;
+  for (const FxEntry *e = fx_anc_first(k); e; e = fx_anc_next(e)) {
+    const FxClass *c = e->mod;
+    if (!after) {
+      after = c == owner;
+      continue;
+    }
+    if (c->cls_id >= FX_CLS_BASE || (c->is_module && strcmp(c->name, "Kernel"))) continue;
+    if (!strcmp(c->name, "Kernel") ? fx_kernel_private(name)
+        : !strcmp(c->name, "BasicObject") ? fx_basic_private(name) : fx_rs_private(c->name, name))
+      return 1;
+  }
+  return 0;
+}
+
 /* Whether a method has a rest parameter, and no keyword, keyword rest or
    post parameter: a def, or a define_method body. */
 static int fx_r2k_eligible(const FxMethod *m) {
@@ -2998,8 +3039,12 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
        the object extends: the entries of the singleton class. Without
        all, the entry with the methods of the singleton class alone, which
        is after the modules that the class prepends. */
-    for (const FxEntry *e = !k ? NULL : all ? k->chain : k->chain->origin; e; e = all ? e->next : NULL)
-      if (!e->bare) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+    /* The entry of the singleton class itself comes first: a method of a
+       module that the class prepends does not hide its methods. */
+    const FxEntry *own = k ? k->chain->origin : NULL;
+    if (own && !own->bare) fx_class_names(a, own->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+    for (const FxEntry *e = k && all ? k->chain : NULL; e; e = e->next)
+      if (!e->bare && e != own) fx_class_names(a, e->mod, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     *out = fx_names_done(a);
     return 1;
   }
@@ -3463,9 +3508,12 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     for (const FxClass *c = k; c; c = all && c->cls_id >= FX_CLS_BASE ? c->super : NULL) {
-      const FxEntry *first = fx_meta_of((FxClass *)c)->chain;
-      for (const FxEntry *e = all ? first : first->origin; e; e = all ? e->next : NULL)
-        if (!e->bare) fx_entry_names(a, e, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+      /* the entry of the singleton class itself comes first: a method of
+         a module that the class prepends does not hide its methods */
+      const FxEntry *first = fx_meta_of((FxClass *)c)->chain, *own = c == k ? first->origin : NULL;
+      if (own && !own->bare) fx_entry_names(a, own, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
+      for (const FxEntry *e = all ? first : NULL; e; e = e->next)
+        if (!e->bare && e != own) fx_entry_names(a, e, 1 << FX_VIS_PUBLIC | 1 << FX_VIS_PROTECTED);
     }
     *out = fx_names_done(a);
     return 1;

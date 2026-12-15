@@ -268,10 +268,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-/* The complete set of class methods reached through a singleton reader.
-   Analysis owns the scratch arms. Emission borrows the settled plan. */
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Descendants overriding an instance reader, including inherited overrides.
+   The caller frees arm. The field read is the default. */
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
 void cplan_record_accessors(Compiler *c);
 const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
@@ -1355,6 +1358,31 @@ unsigned cplan_target_store_effect(Compiler *c, int tgt);
    facts bound, not every class's method of the name; and for a send on one,
    the top-level method it falls back to (send_fallback). */
 int cplan_emitted_targets(Compiler *c, int id, int *out, int cap);
+/* May call node `call` run user method mi, a method of its name, so that
+   mi's return may be the call's value? 0 only where the receiver's class
+   facts (cls_fact_node) prove it cannot -- for a receiverless call, the
+   selves the tree lists for it (cplan_bare_selves) -- every class the
+   receiver or self may be, or every class value, is unrelated to mi's
+   class (neither above nor below it) or on the other side (an instance
+   for a class method, a class value for an instance method), and no arm
+   of the call's boxed dispatch names mi (cplan_emitted_targets). 1 for
+   anything the facts do not bound: a top-level def, a module's method, a
+   reopened builtin's, a receiver whose facts are not bounded, a self the
+   tree cannot list. A deny-only
+   bound, for a reader that takes the methods of the call's name and
+   drops those it proves unreached (an_unread_returns); not a list of the
+   call's targets, which cplan_targets gives as inference bound the call
+   and which may miss a method a dispatch path runs. The deny also needs
+   cls_fact_excludes (cls_fact_excludes_class_value for a class method) to
+   rule out mi's class and each class above or below it. Elsewhere the
+   facts only order a dispatch's arms (a class outside them keeps a cold
+   arm); a deny here rests on that widening to related classes and on the
+   arms the dispatch emits. arms, when not NULL, holds the call's arms
+   between asks about one call's methods (set its call to -1 before the
+   first): a reader that asks of every method of the name builds them once
+   per call. */
+typedef struct { int call, n, tg[CPT_MAX]; } CplanValueArms;
+int cplan_value_may_reach(Compiler *c, int call, int mi, CplanValueArms *arms);
 /* Why cplan_targets answers CPT_UNKNOWN for call id: its members are more
    than cap (CPT_WHY_CAP), or its receiver is of a type the analysis did not
    settle (CPT_WHY_RECV_UNTYPED) -- the two ct_resolve gives up on, whose
@@ -1387,11 +1415,6 @@ int cplan_target_reachable(Compiler *c, int call, int mi);
    one its dispatch arms: does a class the receiver's class fact keeps reach
    it (comp_poly_candidates_at)? */
 int cplan_target_armed(Compiler *c, int call, int mi);
-/* Does call `call` reach a user method: one of the methods cplan_targets
-   lists that it can reach (cplan_target_reachable, cplan_target_armed), or,
-   for a receiverless call in a module's method an include copied away, one
-   its includers answer to the name? Not asked to list them. */
-int cplan_has_targets(Compiler *c, int call);
 /* What a builtin class's `new` call id (Array.new, Hash.new, Fiber.new) reduces
    to where a program initialize stands ahead of the builtin's own, a prepend's or
    the reopening's (CRuby's chain order, ct_behind_builtin_init): BNF_OWN the
@@ -1468,6 +1491,13 @@ int cplan_builtin_init_empty(Compiler *c, int ci);
    binds through the gather, which judges the count there. Codegen's arms
    and the inference of their answer both ask this. */
 int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat);
+/* Object or top-level default for a dynamic class value. Only a callable
+   arm contributes to the result type and its nullability. */
+typedef struct {
+  int mi, vis;
+  enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
+} CplanClsFallback;
+CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.

@@ -1294,6 +1294,10 @@ int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a 
    Object's; below -1 not known) and the name (NULL outside the load
    phase's walk) */
 int elab_header_class(const Compiler *c, int node, int *owner, const char **leaf);
+/* The core slot of the builtin that owns the entity of the header at node,
+   written under a builtin the program has not opened (`class
+   String::Helper`); -1 for any other header */
+int elab_header_core_owner(const Compiler *c, int node);
 /* The name a class or module header's constant path (or a read) is keyed by,
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
@@ -1533,6 +1537,14 @@ int lower_rows_check(const NodeTable *nt);   /* SPINEL_LOWER_ROWS_CHECK: the par
    (0 or 1) defs of that name: read ahead of the desugars, by absence. */
 int an_prog_never_gives(const char *nm, int defs);
 int an_prog_names_method(const char *nm);
+/* May a Symbol or a String of the program run a method named `nm`? Read ahead of the desugars: unless the program
+   names methods by a computed name (Compiler.names_by_value) or runs code the load record has not seen
+   (elab_runs_unseen), only a Symbol that a by-name word takes as its argument or receiver (a send, a Method maker,
+   an enum_for, an inject, a to_proc, an alias_method or a delegator), an alias's or a block-pass's runs one; a String
+   at such a site is a computed name. A Symbol held as data (a Hash key, `p :name`), an attribute declaration's, a
+   visibility call's or a define_method's names a method it does not run. A Symbol or a String a pass made, which
+   the program's text does not spell, may run its method. NULL: yes. */
+int an_name_run_spelled(Compiler *c, const char *nm);
 /* Kernel itself as call id's constant receiver (analyze_util.c) */
 int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_default);
 int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
@@ -1745,12 +1757,20 @@ int hash_enum_redispatch(Compiler *c, int id);
 int prog_may_own_name(const NodeTable *nt, const char *nm, int an);   /* may the program give an object its own nm? */
 int an_reopen_owner(Compiler *c, int id, int cn);   /* a builtin class reopen's method of the call's name, or -1 */
 int an_reopen_owner_named(Compiler *c, int id, int cn, const char *name);
+/* Settled Range facts for signature output. An Integer Range can
+   retain a Float endpoint that is invisible through its carrier. */
+int an_rbs_range_may_end_float(Compiler *c);
+int an_rbs_range_result_uncertain(Compiler *c, const Scope *s);
 int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end node, else -1 */
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
 int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
+/* A literal or a local whose sole value is a literal with reusable
+   endpoints. The receiver itself may still have effects. */
+int range_lit_node(Compiler *c, int recv);
+int range_lit_beginless(Compiler *c, int recv);
 int reduce_tail_from_acc(Compiler *c, int tail, const char *accp, TyKind seed);
 
 /* A `break v` that leaves the loop whose body (or predicate) is `root`. */
@@ -1890,6 +1910,7 @@ int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a blo
 int an_program_makes_collector_enum(Compiler *c);   /* a blockless, argless map, select, index, ... anywhere */
 int an_each_collector_arm(Compiler *c, int id);   /* an `each { }` a collector's Enumerator takes as a proc */
 int an_block_in_collector_arm(Compiler *c, int id); /* its block also runs as a proc beside the inline walk */
+int an_block_value_dropped(Compiler *c, int id); /* Ruby throws away every answer of call id's literal block */
 int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while / slice_when: ArgumentError */
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
 int an_bang_enum_consumed(Compiler *c, int id);   /* ... the receiver of `.with_index { }`, `.each { }` or `.size` */

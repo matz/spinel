@@ -354,6 +354,7 @@ int is_encoding_mutator(const char *n); /* encode! force_encoding */
    refusal), encode!'s two encodings and its option hash */
 int encoding_mutator_max_argc(const char *n);
 int is_range_end_reader(const char *n); /* end last */
+int is_range_end_value(const char *n); /* end last max, without a count */
 int is_raise_alias(const char *n); /* fail raise */
 int is_unary_plus(const char *n); /* +@ */
 int is_loop_name(const char *n); /* loop */
@@ -386,7 +387,6 @@ int is_identifier_method_name(const char *n); /* a method name written as an ide
 int is_binary_operator(const char *n); /* == != eql? equal? === =~ <=> < <= > >= + - * / % ** << >> & | ^ */
 int is_object_receiver_handoff(const char *n); /* to_enum enum_for instance_eval instance_exec method public_method */
 int is_div_or_mod(const char *n); /* % / */
-int is_div_or_modulo(const char *n); /* div modulo: the named floored quotient and remainder */
 int is_div_name(const char *n); /* div: the named floored quotient */
 int is_divmod_name(const char *n); /* divmod: the [quotient, modulo] pair */
 int is_modulo_name(const char *n); /* modulo: the named method, not the % operator */

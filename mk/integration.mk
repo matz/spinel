@@ -50,7 +50,7 @@ rubyspec: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
 # list exactly once, so the shards' combined result is the same gate the
 # unsharded target runs. Unset (the default), the whole list runs, byte-for-byte
 # as before.
-rubyspec-gate: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
+rubyspec-gate: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT) $(if $(filter 0,$(GATE_CACHE)),,$(RESULT_KEY))
 	@ok=1; for d in $(RUBYSPEC_SUITES); do \
 	  nm=$$(echo $$d | tr / -); \
 	  rm -rf build/rubyspec-ex-$$nm build/rubyspec-gate-$$nm.tsv; \
@@ -72,7 +72,7 @@ rubyspec-gate: $(SPINEL) $(RUBYSPEC_DIR)/.pinned | $(SPINEL_TIMEOUT)
 	    awk -v k="$$k" -v n="$$n" '(NR-1)%n==k-1' build/rubyspec-gate-$$nm.list > build/rubyspec-gate-$$nm.list.shard; \
 	    mv build/rubyspec-gate-$$nm.list.shard build/rubyspec-gate-$$nm.list; \
 	  fi; \
-	  if ! RUBYSPEC_ONLY=build/rubyspec-gate-$$nm.list RUBYSPEC_GATE=1 \
+	  if ! RUBYSPEC_ONLY=build/rubyspec-gate-$$nm.list RUBYSPEC_GATE=1 RUBYSPEC_RESULT_KEY="$(RESULT_KEY)" \
 	    REF_RUBY="$(REF_RUBY)" bash tools/rubyspec/run.sh build/rubyspec-ex-$$nm build/rubyspec-gate-$$nm.tsv >/dev/null; then \
 	    echo "rubyspec-gate[$$d]: run.sh failed"; ok=0; continue; \
 	  fi; \

@@ -27,3 +27,8 @@ nil
 :k
 "w"
 "e"
+[:gen, "a"]
+[:consumer, "f"]
+[:creator, "e"]
+[:thread, "w"]
+[:main, "a"]

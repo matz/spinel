@@ -111,6 +111,21 @@ static void oint_unwrap_close(Compiler *c, int id, Buf *b) { if (oint_unwrap_wan
 static void emit_int_bit_recv(Compiler *c, int recv, TyKind rt, const char *conv,
                               const char *name, Buf *b) {
   if (rt != TY_INT || !is_shift_op(name) || !cmp_operand_may_be_nil(c, recv)) {
+    /* (a variable's nil is tested where it is read as a number: the test
+       names the operator, sp_oint_bitrecv) */
+    if (rt == TY_INT && !is_shift_op(name) && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, recv)) &&
+        repr_opt_kind(c, recv) == TY_INT) {
+      /* (only where the read is tested: one the flow knows holds an
+         Integer reads the word as before) */
+      Buf rb; memset(&rb, 0, sizeof rb);
+      emit_poly_unboxed(c, recv, rt, conv, &rb);
+      size_t rn = rb.p ? strlen(rb.p) : 0;
+      if (rn > 13 && !strncmp(rb.p, "sp_oint_arg(", 12) && rb.p[rn - 1] == ')')
+        buf_printf(b, "sp_oint_bitrecv(%.*s, \"%s\")", (int)(rn - 13), rb.p + 12, name);
+      else buf_puts(b, rb.p ? rb.p : "");
+      free(rb.p);
+      return;
+    }
     emit_poly_unboxed(c, recv, rt, conv, b);
     return;
   }
@@ -1923,12 +1938,12 @@ static int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int r
     buf_puts(&cb, mc_method(c, ks));
     buf_printf(&cb, "(_t%d.v.%s, ", ta, i == 0 ? "i" : "f");
     LocalVar *pv = ks->pnames && ks->pnames[0] ? scope_local(ks, ks->pnames[0]) : NULL;
-    TyKind pt = pv ? pv->type : TY_POLY;
-    int ph = pv && repr_slot_is_handle(c, pv);
+    Repr param = repr_of_slot(c, pv);
+    TyKind pt = pv ? param.as_ty : TY_POLY;
     char tbn[24]; snprintf(tbn, sizeof tbn, "_t%d", tb);
     if (ty_is_untyped(pt)) buf_puts(&cb, tbn);
-    else if (oint_kind(pt) && slot_is_oint(pv)) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
-    else emit_unbox_text_h(c, pt, ph, tbn, &cb);
+    else if (param.kind == RK_OPT) buf_printf(&cb, "%s(%s)", oint_unbox(pt), tbn);
+    else emit_unbox_text_h(c, pt, param.handle, tbn, &cb);
     buf_puts(&cb, bridge_blk_arg(c, mis[i]));
     buf_puts(&cb, ")");
     buf_printf(b, "_t%d = ", tr);

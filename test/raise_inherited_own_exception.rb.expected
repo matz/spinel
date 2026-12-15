@@ -1,0 +1,26 @@
+exception called []
+"custom"
+K
+exception called ["m"]
+"custom"
+K
+exception called ["sub"]
+"custom"
+J
+exception called []
+"custom"
+J
+exception called ["arg"]
+"custom"
+K
+exception called ["arg"]
+"custom"
+J
+"arg"
+ArgumentError
+exception called []
+J
+"from obj []"
+"from obj [\"x\"]"
+"from obj []"
+"exception class/object expected"

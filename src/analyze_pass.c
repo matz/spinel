@@ -30122,6 +30122,10 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
     }
     else if (!ty_degraded(r)) why_reset(&sc->ret_why);
     scope_set_ret(sc, r); ch = 1;
+    /* Typing the body can reveal a Range after the check at entry. Its
+       callers need that fact when the worklist visits them below. */
+    if (r == TY_RANGE && !sc->ret_range && sc->name && scope_value_may_be_range(c, s))
+      sc->ret_range = 1;
   }
   /* For a method with a &block param, record the value type its block yields
      (unified across all call sites). Blocks passed to it are emitted returning
@@ -30225,7 +30229,9 @@ static int irt_settle_callers(Compiler *c, IrtCtx *x) {
   int *sgroup = sp_xmalloc(sizeof(int) * (size_t)ns);
   for (int s = 0; s < ns; s++) {
     sgroup[s] = -1;
-    const char *sn = c->scopes[s].name;
+    /* Calls bound to a type clone still spell the source method's name. */
+    int source = c->scopes[s].ts_source;
+    const char *sn = c->scopes[source ? source - 1 : s].name;
     if (!sn || s == 0) continue;
     int g = bhead[sp_strhash(sn) % (unsigned)nb];
     while (g >= 0 && !sp_streq(gname[g], sn)) g = gnext[g];

@@ -5119,10 +5119,13 @@ static void emit_named_ctype(Compiler *c, TyKind t, const char *name, Buf *b) {
   else buf_puts(b, name ? name : "void");
 }
 void emit_repr_ctype(Compiler *c, Repr slot, Buf *b) {
-  emit_named_ctype(c, slot.as_ty, c_type_name_h(slot.as_ty, slot.handle), b);
+  emit_named_ctype(c, slot.as_ty, c_repr_type_name(slot), b);
 }
 void emit_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_named_ctype(c, t, c_type_name_h(t, 0), b);
+  emit_named_ctype(c, t, c_bytes_type_name(t), b);
+}
+void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
+  emit_named_ctype(c, t, c_type_name(t), b);
 }
 /* The element stamp a pointer array is boxed with (#4486): the runtime's one
    cls_id for pointer arrays is type-erased, so the box carries what the

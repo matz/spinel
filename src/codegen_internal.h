@@ -2332,8 +2332,8 @@ const char *c_type_name(TyKind t);
 static inline const char *c_bytes_type_name(TyKind t) {
   return t == TY_STRING ? "const char *" : c_type_name(t);
 }
-static inline const char *c_type_name_h(TyKind t, int handle) {
-  return handle ? c_type_name(t) : c_bytes_type_name(t);
+static inline const char *c_repr_type_name(Repr slot) {
+  return slot.handle ? c_type_name(slot.as_ty) : c_bytes_type_name(slot.as_ty);
 }
 /* A constant whose slot has a presence flag, cst_NAME__set (LocalVar.const_early):
    every assignment sets it (emit_const_flag_set) and the reads that see
@@ -2437,9 +2437,7 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
 void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
-static inline void emit_storage_ctype(Compiler *c, TyKind t, Buf *b) {
-  emit_repr_ctype(c, repr_rendered(c, t, repr_storage_is_handle(t)), b);
-}
+void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */
 const char *ptr_array_new_c(TyKind t);   /* the empty pointer array of kind t */
 /* "Int" / "Str" / "Float" for the sp_<K>Array_* runtime family. */

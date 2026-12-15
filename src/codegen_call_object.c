@@ -3719,8 +3719,8 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   HolderRef h;
   int iv = holder_ivar_named(c, cid, sym, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   int nb = oint_kind(mt) && iv >= 0 && ivar_has_nilbit(c, cid, iv);
-  int mt_h = repr_ivar_is_handle(mt);
-  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_repr_ctype(c, repr_rendered(c, mt, mt_h), b); buf_printf(b, " _t%d = ", tv); }
+  int mt_h = repr_storage_is_handle(mt);
+  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_storage_ctype(c, mt, b); buf_printf(b, " _t%d = ", tv); }
   if (nb) emit_oint_expr(c, value, mt, b);
   else if (mt_h) {
     /* Run the value's prelude after holding the write receiver. */

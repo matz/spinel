@@ -11983,7 +11983,7 @@ static void emit_proc_param_slot(Compiler *c, Scope *bs, int create, LocalVar *l
        the NULL handle */
     else if (lt_h) buf_printf(&ub, "sp_poly_nil_p(%s) ? NULL : sp_poly_as_strbuf(%s)", src, src);
     else emit_unbox_text(c, lt, src, &ub);
-    buf_printf(pb, "    %s lv_%s = %s;", oint ? oint_ctype(lt) : c_type_name_h(lt, lt_h), name, ub.p);
+    buf_printf(pb, "    %s lv_%s = %s;", oint ? oint_ctype(lt) : c_repr_type_name(repr_rendered(c, lt, lt_h)), name, ub.p);
     int ptr_root = proc_slot_is_ptr(lt) && ty_gc_rootable(c, lt);
     if (ptr_root) buf_printf(pb, " SP_GC_ROOT(lv_%s);", name);
     buf_printf(pb, " (void)lv_%s;\n", name);
@@ -19468,7 +19468,7 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
     emit_super_blockarg_effect(c, id, &eb);
     vt = bop_native_result(row, BOP_KERNEL);
     vh = bop_returns_handle(row);
-    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", c_type_name_h(vt, vh), rb.p, eb.p);
+    if (eb.p) buf_printf(&vb, "({ %s _r = %s; %s_r; })", c_repr_type_name(repr_rendered(c, vt, vh)), rb.p, eb.p);
     else buf_printf(&vb, "({ %s; })", rb.p);
     free(rb.p); free(eb.p);
   }
@@ -25911,7 +25911,7 @@ static void ext_generate_cruby_shim(Compiler *c) {
     buf_printf(&sb, "typedef struct {");
     for (int p9 = 0; p9 < sc->nparams; p9++) {
       LocalVar *lv = scope_local(sc, sc->pnames[p9]);
-      buf_printf(&sb, " %s a%d;", c_type_name_h(lv->type, ext_param_is_handle(c, lv)), p9);
+      buf_printf(&sb, " %s a%d;", c_repr_type_name(repr_rendered(c, lv->type, ext_param_is_handle(c, lv))), p9);
     }
     if (!ty_is_nil_or_void(sc->ret)) {
       buf_puts(&sb, " "); emit_method_ret_ctype(c, sc, &sb); buf_puts(&sb, " ret;");

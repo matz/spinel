@@ -15,7 +15,9 @@ def pw(b, e) = b ** e
 p pw(2, 3r), pw(2, Rational(1, 2)), pw(2, 3), pw(2.0, 3r)
 a = [2, 3r, 1.5]
 p a[0] ** a[1], a[1] ** a[1], a[2] ** a[1]
-p((-8) ** Rational(1, 3))
+# (rounded: the last digit of the real part is the C library's, 1.0 on macOS)
+z = (-8) ** Rational(1, 3)
+p z.class, z.real.round(9), z.imaginary.round(9)
 p((-2) ** Rational(3), (-2) ** Rational(-3))
 begin
   p 0 ** Rational(-1)

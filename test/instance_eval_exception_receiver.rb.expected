@@ -1,0 +1,11 @@
+"f"
+["boomboom", :zz]
+true
+NameError
+nil
+nil
+String
+[:b, {a: 1}]
+nil
+"index 3 outside of array bounds: 0...0"
+:zz

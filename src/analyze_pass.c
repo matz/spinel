@@ -23660,7 +23660,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
        unresolved receiver may still become one */
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
           rt == TY_BOOL || rt == TY_RANGE || rt == TY_TIME || rt == TY_REGEX ||
-          rt == TY_COMPLEX || rt == TY_RATIONAL ||
+          rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_EXCEPTION ||
           ty_is_array(rt) || ty_is_hash(rt))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;

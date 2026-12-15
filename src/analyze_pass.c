@@ -5860,6 +5860,8 @@ static int tap_param_recv(Compiler *c, int recv) {
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = comp_scope_of(c, recv);
   if (!nm || !sc) return -1;
+  /* A write rules out the alias before we search for a block that binds it. */
+  if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
   static const char *const names[] = { "tap", "then", "yield_self" };
   int found = -1;
   for (int i = 0; i < 3 && found != -2; i++)
@@ -5892,8 +5894,7 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (pn && sp_streq(pn, nm)) found = found == -1 ? r : -2;
     }
   }
-  if (found < 0 || comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
-  return found;
+  return found < 0 ? -1 : found;
 }
 /* The container a store's receiver names: a parenthesized sequence stores
    into its value, the last statement's (`(log << :d; a).push(x)` fills a as

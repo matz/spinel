@@ -153,7 +153,6 @@ void ren_copy_free(RenCopy *k);
 typedef struct { int sv, from; RenCopy k; int arm; } RenPark;
 RenPark ren_park(int from);
 void ren_unpark(RenPark *p);
-const char *strbuf_local_name(Compiler *c, int recv);
 int attr_assign_slot(Compiler *c, int id, HolderRef *out);
 int attr_orw_slot(Compiler *c, int id, HolderRef *out);
 const int *codegen_node_parents(Compiler *c, int node);

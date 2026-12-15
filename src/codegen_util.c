@@ -2768,17 +2768,6 @@ void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
     }
   }
 }
-/* The receiver's local name when it is a handle-backed string
-   local read, else NULL. */
-const char *strbuf_local_name(Compiler *c, int recv) {
-  if (recv < 0) return NULL;
-  NodeKind rk = nt_kind(c->nt, recv);
-  if (rk != NK_LocalVariableReadNode) return NULL;
-  const char *rn = nt_str(c->nt, recv, "name");
-  Scope *rs = rn ? comp_scope_of(c, recv) : NULL;
-  LocalVar *rl = rs ? scope_local(rs, rn) : NULL;
-  return repr_of_slot(c, rl).handle ? rn : NULL;
-}
 /* A listing of a ranked class's ivars (IVAR_ORD_RANKS) walks those assigned in
    the order they were first: `case <index>:` per ivar between these, the
    index its place among the object's fields (ivar_listing_order_new's), with
@@ -3403,11 +3392,6 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
     return 1;
   }
-  /* via emit_local_ref: a celled/captured local derefs its cell */
-  if (strbuf_local_name(c, recv) && holder_of_node(c, recv, &h)) return holder_slot_buf(c, &h, b);
-  /* a demand-marked reader call typed as the handle (external reader
-     mutation, e.g. `subs[0].topic << x`): the emitted read IS the sp_String*
-     expression. */
   /* (an Object method's `@x` through its boxed self: the handle the box
      holds, read as the box) */
   if (strbuf_poly_ivar_get(c, recv) && strbuf_poly_ivar_mutated(c, recv) && !arg_ran_first(recv, 0)) {
@@ -3437,27 +3421,22 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     free(sb.p);
     return fit;
   }
-  /* a global or a constant holding the handle (#6765) */
-  if (recv >= 0 && repr_static_read_kind(nt_kind(c->nt, recv))) {
-    /* inside the shim over it, the read is its plain shadow */
-    if (sb_shadowed_reader(c, recv)) return 0;
-    if (nt_kind(c->nt, recv) == NK_ClassVariableReadNode &&
-        cvar_removed_somewhere(c, nt_str(c->nt, recv, "name"))) {
-      HolderRef ch;
-      if (!holder_of_node(c, recv, &ch) || !ch.r.handle || ch.cid < 0) return 0;
-      if (!b) return 1;
-      const char *rnm = nt_str(c->nt, recv, "name");
-      buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[ch.cid].name, rnm + 2);
-      emit_cvar_name_error(c, ch.cid, rnm, b);
-      buf_puts(b, "), ");
-      holder_slot_buf(c, &ch, b);
-      buf_puts(b, ")");
-      return 1;
-    }
-    return holder_static_handle_buf(c, recv, b);
+  /* A single holder owns both the slot representation and its spelling,
+     including captured locals and class-side ivars. */
+  if (recv < 0) return 0;
+  NodeKind k = nt_kind(c->nt, recv);
+  if (!repr_var_read_kind(k) || (repr_static_read_kind(k) && sb_shadowed_reader(c, recv))) return 0;
+  if (!holder_of_node(c, recv, &h) || !h.r.handle) return 0;
+  if (h.kind == HK_CVAR && cvar_removed_somewhere(c, h.name)) {
+    if (h.cid < 0) return 0;
+    if (!b) return 1;
+    buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, h.name + 2);
+    emit_cvar_name_error(c, h.cid, h.name, b);
+    buf_puts(b, "), ");
+    holder_slot_buf(c, &h, b);
+    buf_puts(b, ")");
+    return 1;
   }
-  if (recv < 0 || nt_kind(c->nt, recv) != NK_InstanceVariableReadNode || !holder_of_node(c, recv, &h) ||
-      h.idx < 0 || !repr_of_ivar(c, h.cid, h.idx).handle) return 0;
   return holder_slot_buf(c, &h, b);
 }
 int strbuf_slot_text(Compiler *c, int recv, Buf *b) { return strbuf_slot_into(c, recv, b); }

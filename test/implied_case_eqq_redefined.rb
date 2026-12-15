@@ -233,3 +233,21 @@ class EqLater
 end
 p(case 1; when el then :hit; else :miss; end)
 p(case 1; in ^el then :hit; else :miss; end)
+
+# a class held in a variable: `when k` runs the self.=== live at the when
+class KLater
+  def self.===(x) = x == 1
+end
+class LLater
+  def self.===(x) = x == 2
+end
+def kt(k, v) = (case v; when k then :a; else :b; end)
+kv = KLater
+p(case 1; when kv then :a; else :b; end)
+p kt(KLater, 1), kt(LLater, 2), kt(LLater, 1)
+class KLater
+  def self.===(x) = x == 3
+end
+p(case 1; when kv then :a; else :b; end)
+p(case 3; when kv then :a; else :b; end)
+p kt(KLater, 3)

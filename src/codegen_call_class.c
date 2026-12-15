@@ -8,6 +8,7 @@
 #include "codegen_poly.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
+#include "implicit_calls.h"
 #include "method_table_check.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
@@ -6198,14 +6199,17 @@ static int some_class_own_cmethod_eqq(Compiler *c) {
 
 /* `<class value> === subject` where a class has its own class method `===`: a switch on the class value clv (the
    node recv) whose arm for each such class calls the method with sref (of type at, oref its sp_oint when it may
-   be nil), into `_r<r>`, and dflt for the other classes. pre comes before the switch. 0 (nothing written): no
-   class's method takes the subject. */
-static int emit_class_value_eqq_switch(Compiler *c, int recv, const char *clv, const char *sref, const char *oref,
-                                       TyKind at, int bx, const char *pre, int r, const char *dflt, Buf *b) {
-  int sw = 0;
+   be nil), into `_r<r>`, and dflt for the other classes. pre comes before the switch. row: the operand of the
+   implied `===` row the call is (a `when` value), whose arms call the version the plan answers there, or -1 for
+   the class's method. 0 (nothing written): no class's method takes the subject. */
+static int emit_class_value_eqq_switch(Compiler *c, int recv, int row, const char *clv, const char *sref,
+                                       const char *oref, TyKind at, int bx, const char *pre, int r, const char *dflt,
+                                       Buf *b) {
+  int sw = 0, host = row >= 0 ? ic_operand_host(c, row) : -1;
   for (int k = 0; k < c->nclasses; k++) {
     Buf t; memset(&t, 0, sizeof t);
-    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, sref, oref, at, TY_UNKNOWN, -1, bx, clv, &t) && t.p) {
+    if (class_own_cmethod_eqq(c, host, row, k) >= 0 &&
+        emit_class_cmethod_eqq(c, k, sref, oref, at, TY_UNKNOWN, row, bx, clv, &t) && t.p) {
       if (!sw) {
         buf_printf(b, "%s%s _r%d; switch (", pre, bx ? "sp_RbVal" : "sp_bool", r);
         emit_class_value_key(c, recv, clv, b); buf_puts(b, ") { ");
@@ -6235,7 +6239,7 @@ int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj
   else emit_boxed_text(c, pt, subj, b);
   snprintf(pre, sizeof pre, "; SP_GC_ROOT_RBVAL(%s); ", bref);
   snprintf(dflt, sizeof dflt, "sp_poly_is_a_dyn(%s, sp_box_class(%s), 0)", bref, clv);
-  if (!emit_class_value_eqq_switch(c, cond, clv, pt == TY_POLY ? bref : subj, oint_subj, pt, 0, pre, o, dflt, b))
+  if (!emit_class_value_eqq_switch(c, cond, cond, clv, pt == TY_POLY ? bref : subj, oint_subj, pt, 0, pre, o, dflt, b))
     buf_printf(b, "; %s; ", dflt);
   buf_puts(b, "})");
   return 1;
@@ -6269,7 +6273,7 @@ static void emit_class_value_eqq(Compiler *c, int recv, int arg, int clt, Buf *b
   char pre[48], dflt[96];
   snprintf(pre, sizeof pre, "; SP_GC_ROOT_RBVAL(_t%d); ", o);
   snprintf(dflt, sizeof dflt, bx ? "sp_box_bool(sp_poly_is_a(_t%d, _cl%d))" : "sp_poly_is_a(_t%d, _cl%d)", o, clt);
-  if (!(own && emit_class_value_eqq_switch(c, recv, clv, sref, opt_arg ? oref : NULL, at, bx, pre, o, dflt, b)))
+  if (!(own && emit_class_value_eqq_switch(c, recv, -1, clv, sref, opt_arg ? oref : NULL, at, bx, pre, o, dflt, b)))
     buf_printf(b, "; %s; ", dflt);
   buf_puts(b, "})");
 }

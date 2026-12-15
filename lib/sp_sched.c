@@ -1374,12 +1374,20 @@ static sp_thread *g_io_waiters = NULL;    /* threads parked on a fd, woken by th
    a thread per connection has one waiter per connection, and every readiness
    event took its thread off by walking the list from the head, under the
    scheduler lock -- at 2048 connections that walk was most of the run. */
+/* The runtime's own threads parked on I/O (the trap thread on its wake
+   pipe), on either list: they wait for as long as the program runs, so the
+   deadlock test leaves them out of the I/O it counts as outstanding
+   (sp_sched_pump), as CRuby's leaves a trap out. g_iow_own: the program's
+   threads on g_io_waiters. */
+static int g_nio_internal = 0, g_iow_own = 0;
 static void io_waiters_link(sp_thread *t) {
+  if (!t->internal) SP_ATOMIC_FETCH_ADD(&g_iow_own, 1, __ATOMIC_SEQ_CST);
   t->io_prev = NULL; t->wait_next = g_io_waiters;
   if (g_io_waiters) g_io_waiters->io_prev = t;
   g_io_waiters = t; t->wait_head = &g_io_waiters;
 }
 static void io_waiters_unlink(sp_thread *t) {
+  if (!t->internal) SP_ATOMIC_FETCH_ADD(&g_iow_own, -1, __ATOMIC_SEQ_CST);
   if (t->io_prev) t->io_prev->wait_next = t->wait_next; else g_io_waiters = t->wait_next;
   if (t->wait_next) t->wait_next->io_prev = t->io_prev;
   t->io_prev = NULL;
@@ -1597,6 +1605,7 @@ static void wio_link(int w, sp_thread *t) {   /* PRE: w's io_wl held */
   s->io_waiters = t;
   t->wait_head = &s->io_waiters;
   SP_ATOMIC_STORE(&t->wait_lock, &s->io_wl, __ATOMIC_RELEASE);
+  if (t->internal) SP_ATOMIC_FETCH_ADD(&g_nio_internal, 1, __ATOMIC_SEQ_CST);   /* before the count it is taken out of */
   NIO_INC();
 }
 static void wio_unlink(int w, sp_thread *t) {   /* PRE: w's io_wl held */
@@ -1606,6 +1615,7 @@ static void wio_unlink(int w, sp_thread *t) {   /* PRE: w's io_wl held */
   t->io_prev = NULL; t->wait_next = NULL; t->wait_head = NULL;
   SP_ATOMIC_STORE(&t->wait_lock, NULL, __ATOMIC_RELEASE);
   NIO_DEC();
+  if (t->internal) SP_ATOMIC_FETCH_ADD(&g_nio_internal, -1, __ATOMIC_SEQ_CST);
 }
 /* Arm `fd` in worker w's set for the union of what its waiters there want.
    Attempted on every park -- see the note above: never skipped on the belief
@@ -2000,7 +2010,10 @@ static int sched_place_unstarted(int wid, sp_thread *t) {
     if (g_helpers_spawned > before) { best = g_helpers_spawned; bestn = 0; }
   }
   if (best == wid || (wid > 0 && SP_ATOMIC_LOAD(&g_wslot[wid].pinned, __ATOMIC_RELAXED) <= bestn)) return 0;   /* here is as good */
-  t->home_wid = (short)best; t->placed = 1; SP_ATOMIC_FETCH_ADD(&g_wslot[best].pinned, 1, __ATOMIC_RELAXED);
+  /* (the runtime's own thread is parked for the run: it is not counted among a worker's
+     pinned threads, so the program's threads are placed as they are without it) */
+  t->home_wid = (short)best; t->placed = 1;
+  if (!t->internal) SP_ATOMIC_FETCH_ADD(&g_wslot[best].pinned, 1, __ATOMIC_RELAXED);
   lrq_push(best, t);
   sched_wake_home(best);
   return 1;
@@ -2034,7 +2047,7 @@ static void sched_unplace_locked(int wid) {
   while (back) {
     sp_thread *t = back; back = t->rq_next; t->rq_next = NULL;
     t->placed = 0; t->home_wid = -1;
-    int np = SP_ATOMIC_LOAD(&g_wslot[wid].pinned, __ATOMIC_RELAXED);
+    int np = t->internal ? 0 : SP_ATOMIC_LOAD(&g_wslot[wid].pinned, __ATOMIC_RELAXED);
     while (np > 0 && !SP_ATOMIC_CAS(&g_wslot[wid].pinned, &np, np - 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     RUNNABLE_DEC();
     runq_push(&g_grq, t);
@@ -3145,7 +3158,7 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
     if (!locked) SCHED_LOCK();
     t->home_wid = (short)sp_worker_id;
 #ifdef SP_THREADS
-    SP_ATOMIC_FETCH_ADD(&g_wslot[sp_worker_id].pinned, 1, __ATOMIC_RELAXED);
+    if (!t->internal) SP_ATOMIC_FETCH_ADD(&g_wslot[sp_worker_id].pinned, 1, __ATOMIC_RELAXED);
 #endif
     if (!locked) SCHED_UNLOCK();
   }
@@ -3215,7 +3228,7 @@ static void run_thread_once(sp_thread *t) { sp_gc_wb((void*)t);   /* PRE/POST: s
     t->retval = t->fiber->yielded_value;
     sp_mutex_release_held(t);   /* ahead of the joiners' wake, as CRuby's */
 #ifdef SP_THREADS
-    if (t->home_wid >= 0) {
+    if (t->home_wid >= 0 && !t->internal) {
       int np = SP_ATOMIC_LOAD(&g_wslot[t->home_wid].pinned, __ATOMIC_RELAXED);
       while (np > 0 && !SP_ATOMIC_CAS(&g_wslot[t->home_wid].pinned, &np, np - 1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     }
@@ -3486,7 +3499,12 @@ static void sp_sched_pump(sp_thread *target, int may_wait) {
     /* A timed wait or an I/O waiter is work that may yet become runnable, so an
        ordinary wait counts it. The exit drain does not: nothing is going to
        ask for it after main has returned. */
-    if (may_wait == 1) outstanding = outstanding || g_io_waiters || sum[2] != 0 || sum[3] != 0;
+    if (may_wait == 1) {
+      /* (the runtime's own waiter read ahead of the counts it is part of: one
+         that parks or leaves in between only makes the difference nonzero) */
+      long long own_io = sum[3] - SP_ATOMIC_LOAD(&g_nio_internal, __ATOMIC_SEQ_CST);
+      outstanding = outstanding || SP_ATOMIC_LOAD(&g_iow_own, __ATOMIC_SEQ_CST) != 0 || sum[2] != 0 || own_io != 0;
+    }
     if (may_wait && outstanding) {
       /* the exit drain with a thread past the spin limit: those keep the
          counts up and nobody signals quiescence, so look again shortly
@@ -6416,6 +6434,7 @@ static void sp_sched_fork_child(void) {
     st->wl = 0; st->len = 0; st->ncancel = 0;
   }
   g_io_waiters = NULL;
+  g_nio_internal = 0; g_iow_own = 0;
   memset(g_cnt, 0, sizeof g_cnt);
   g_cnt_hi = 1;
   g_cnt_me = &g_cnt[0];

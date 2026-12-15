@@ -1,0 +1,7 @@
+bad n
+"n"
+bad UTF-8
+"UTF-8"
+err undefined method 'encoding' for an instance of Integer
+bad ASCII-8BIT
+"ASCII-8BIT"

@@ -774,6 +774,12 @@ void view_pop(Compiler *c, int tok) {
 }
 
 int view_depth(void) { return view_nodes; }
+int view_depth_beside(const Compiler *c, int id) {
+  int n = view_nodes;
+  for (int i = view_sp - 1; i >= 0 && n > 0; i--)
+    if (view_stack[i].kind == VK_CALL_NIL_TESTED && view_stack[i].c == c && view_stack[i].id != id) n--;
+  return n;
+}
 
 /* the stack's position and the bindings' fill, for view_unwind: every
    entry opened since, the arm context's too, and every binding */

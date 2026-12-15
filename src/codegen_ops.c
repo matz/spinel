@@ -838,7 +838,7 @@ int emit_builtin_op_arm_boxed(Compiler *c, int id, int recv, TyKind rt, const ch
   BopCtx x = { id, recv, argc, rt, name, op, NULL, 0 };
   if (!emit_selected_op(c, &x, 0, &ab)) { free(ab.p); return 0; }
   if (res == TY_POLY) buf_puts(b, ab.p ? ab.p : "sp_box_nil()");
-  else emit_boxed_text_h(c, res, bop_returns_handle(op), ab.p ? ab.p : "", b);
+  else emit_boxed_repr(c, repr_rendered(c, res, bop_returns_handle(op)), ab.p ? ab.p : "", b);
   free(ab.p);
   return 1;
 }

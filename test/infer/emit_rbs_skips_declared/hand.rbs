@@ -1,0 +1,12 @@
+class Object
+  def twice: (Integer) -> Integer
+end
+
+class Point
+  self.@made: Integer
+  @y: Integer
+  def x: () -> Integer
+  def self.origin: () -> Point
+  def label: (_ToS) -> String
+  alias total sum
+end

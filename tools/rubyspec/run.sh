@@ -97,7 +97,8 @@ build_one() {
 # Runs in a parallel worker, so it writes its own file (no shared append).
 classify_one() {
   local f="$1"
-  local bn; bn=$(basename "$f" .rb)
+  local bn=${f##*/}
+  bn=${bn%.rb}
   local row="$TDIR/rows/$bn"
   local bin="$TDIR/bin-$bn"
   if [ -z "$GATE" ]; then
@@ -105,7 +106,7 @@ classify_one() {
     # REF_RUBY names the reference Ruby (CRuby 4.0): under an older one an example 4.0 passes is
     # called skewed and drops out of the manifest. Unset, the first `ruby` on PATH.
     local cr; cr=$("$TO" 10 ${REF_RUBY:-ruby} "$f" 2>/dev/null | tail -1)
-    if ! grep -q "fail=0" <<<"$cr"; then
+    if [[ $cr != *fail=0* ]]; then
       echo -e "$bn\tHARNESS-SKEW\t${cr:-crash}" > "$row"; return
     fi
   fi
@@ -113,7 +114,7 @@ classify_one() {
   # from that same file; a frontend refusal reaches the classifier directly.
   local diag ckey=""
   if diag=$(build_one "$f" "$bin" 2>&1 >/dev/null) && [ -s "$bin.hit" ] && [ ! -x "$bin" ]; then
-    { printf '%s\t' "$bn"; cat "$bin.hit"; } > "$row"; return
+    printf '%s\t%s\n' "$bn" "$(<"$bin.hit")" > "$row"; return
   fi
   if [ ! -x "$bin" ]; then
     local reason; reason=$(grep -oE "unsupported [^:]*|syntax errors? found|Parse errors|cannot [a-z ]*|error: [^(]*" <<<"$diag" | head -1)
@@ -139,13 +140,13 @@ classify_one() {
   "$TO" 10 "$bin" > "$run_out" 2>&1; rc=$?
   last=$(tail -c 4096 "$run_out" | tail -1)
   rm -f "$bin" "$run_out"
-  if [ $rc -ne 0 ] || ! grep -q "MSPEC-DONE" <<<"$last"; then
+  if [ $rc -ne 0 ] || [[ $last != *MSPEC-DONE* ]]; then
     # the last line is what the program died with (an uncaught exception's
     # message, if it raised one): gen_manifest's ledger reads it, as it reads
     # a reject's reason
     last=${last//$'\t'/ }; last=${last//$'\r'/}
     printf '%s\tERROR\trc=%s %s\n' "$bn" "$rc" "${last:0:200}" > "$row"
-  elif grep -q "fail=0" <<<"$last"; then
+  elif [[ $last == *fail=0* ]]; then
     echo -e "$bn\tPASS\t$last" > "$row"
     if [ -f "$bin.key" ]; then IFS= read -r ckey < "$bin.key"; fi
     [ -n "$ckey" ] && echo -e "PASS\t$last" | "$RC" put "$ckey"
@@ -174,9 +175,13 @@ fi
 
 xargs -P "$JOBS" -I{} bash -c 'classify_one "$@"' _ {} < "$TDIR/files"
 
-# stitch rows in stable (example-name) order
-: > "$OUT"
-for row in $(ls "$TDIR/rows" | sort); do cat "$TDIR/rows/$row" >> "$OUT"; done
+# The glob orders the rows by example name. Batch them within the argv limit.
+rows=("$TDIR"/rows/*)
+if [ -f "${rows[0]:-}" ]; then
+  printf '%s\0' "${rows[@]}" | xargs -0 cat > "$OUT" || exit 1
+else
+  : > "$OUT" || exit 1
+fi
 
 pass=$(awk -F'\t'   '$2=="PASS"' "$OUT" | wc -l)
 fail=$(awk -F'\t'   '$2=="FAIL"' "$OUT" | wc -l)

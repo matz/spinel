@@ -1,0 +1,5 @@
+1
+ArgumentError
+[1, [2, 3]]
+[false, :q]
+[1, [2]]

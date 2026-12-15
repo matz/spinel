@@ -5588,6 +5588,31 @@ static int fi_body_unforceable(Compiler *c, int id, int depth) {
   return 0;
 }
 
+/* Does this subtree interpolate a value held boxed (`"v#{n}"`, n of any class)? The emitter writes the value's
+   to_s there as a dispatch over the classes that define one, no CallNode the call graph of the forcing reads: in a
+   to_s the arm of its own class calls the method itself in C, and gcc refuses always_inline on that recursion. */
+static int fi_body_interpolates_boxed(Compiler *c, int id, int depth) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  if (depth > 64) return 1;
+  if (nt_kind(nt, id) == NK_EmbeddedStatementsNode) {
+    int st = nt_ref(nt, id, "statements"), sn = 0;
+    const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+    TyKind t = sn > 0 ? repr_as_ty(c, sv[sn - 1]) : TY_NIL;
+    if (t == TY_POLY || t == TY_UNKNOWN || ty_is_object(t)) return 1;
+  }
+  int nr = nt_num_refs(nt, id);
+  for (int i = 0; i < nr; i++)
+    if (fi_body_interpolates_boxed(c, nt_ref_at(nt, id, i), depth + 1)) return 1;
+  int na = nt_num_arrs(nt, id);
+  for (int i = 0; i < na; i++) {
+    int n = 0; const int *ids = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++)
+      if (fi_body_interpolates_boxed(c, ids[j], depth + 1)) return 1;
+  }
+  return 0;
+}
+
 static int g_fi_trunc;
 static void fi_collect_calls(Compiler *c, int body, int *out, int *n, int max, int depth);
 /* Anything in this subtree the emitter lowers through setjmp: a begin with
@@ -6025,6 +6050,8 @@ static void fi_build(Compiler *c) {
        route the call graph here does not follow. gcc refuses always_inline
        on it where clang drops the attribute quietly. */
     if (m->def_node >= 0 && nt_int(nt, m->def_node, "default_helper", 0)) continue;
+    /* (a to_s that interpolates a boxed value may call itself through the interpolation's dispatch) */
+    if (m->name && sp_streq(comp_scope_user_name(m), "to_s") && fi_body_interpolates_boxed(c, m->body, 0)) continue;
     cand[si] = 1; ncand++;
   }
   /* A whole-program cycle search is O(candidates * edges); on a program with

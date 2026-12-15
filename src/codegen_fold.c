@@ -14053,8 +14053,9 @@ static int reader_handle_plan(Compiler *c, int id, int cid, const char *name, in
     free(a.arm);
     return 0;
   }
+  if (!a.n) { free(a.arm); return 0; }
   if (out) *out = a; else free(a.arm);
-  return a.n > 0;
+  return 1;
 }
 
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed) {

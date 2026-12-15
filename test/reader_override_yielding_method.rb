@@ -12,5 +12,23 @@ class Child < Parent
 end
 class Grandchild < Child
 end
+class UnusedOverride < Parent
+  def n = 99
+end
+class ClassOnlyOverride < Parent
+  def self.tag = 1
+  def n = 99
+end
 
-p Parent.new.read, Child.new.read, Grandchild.new.again
+class NilParent
+  attr_reader :n
+  def initialize = @n = 8
+  def read = n
+  def again = self.n
+end
+class UnusedNilOverride < NilParent
+  def n = nil
+end
+
+p ClassOnlyOverride.tag, Parent.new.read, Child.new.read, Grandchild.new.again
+p NilParent.new.read, NilParent.new.again

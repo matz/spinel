@@ -2735,6 +2735,7 @@ CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const cha
   if (!n) return a;
   int base = call_target(c, id, cid, name, 0, NULL);
   for (int i = 0; i < n; i++) {
+    if (c->classes[ds[i]].unreferenced || c->classes[ds[i]].no_instance) continue;
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, id, ds[i], name, 0, &ml);
     if (mi < 0 || mi == base) continue;

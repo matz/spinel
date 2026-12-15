@@ -1,0 +1,8 @@
+{file_permission: [nil, {default: nil}, 8], dir_permission: [nil, {}, 16], label: [:string, {default: "x"}, nil], secret: [nil, {skip_accessor: true}, "1010"], "@type": [nil, {}, "10!"], scaled: [nil, {}, 30], owner: [nil, {}, "SystemConfig"]}
+[:dir_permission, :dir_permission=, :file_permission, :file_permission=, :label, :label=, :owner, :owner=, :scaled, :scaled=]
+false
+true
+493
+[:path, :path_alt]
+nil
+[:level=, :path]

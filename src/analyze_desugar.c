@@ -50565,7 +50565,10 @@ int def_never_named(Compiler *c, const ANameHash *named, int d) {
 /* The nodes that name nm as pum_collect counts a name (a call, a Symbol
    or String, an implied call, a super in a def of the name), into *out,
    which the caller frees; their number. Asked after a program_called_names
-   that answered 1, so no name made at run time reaches a method. */
+   that answered 1, so no name made at run time reaches a method. A local
+   variable names its variable, never a method -- its read or write, a
+   parameter, a block-local, and a scope's list of its locals: `fetch =
+   "x"` in one method calls no method fetch. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out) {
   const NodeTable *nt = c->nt;
   int n = 0, cap = 0, *v = NULL;
@@ -50573,10 +50576,12 @@ int name_mention_nodes(Compiler *c, const char *nm, int **out) {
     const SpNode *nd = &nt->nodes[id];
     if (!nd->kind) continue;
     NodeKind k = nt_kind(nt, id);
+    if (nt_is_lvar_kind(k) || nt_is_param_kind(k) || k == NK_BlockLocalVariableNode) continue;
     int hit = nd->name_sym && k != NK_DefNode && sp_streq(nt->sym_cstr[nd->name_sym], nm);
     for (int j = 0; j < nd->ns && !hit; j++) {
       const char *s = nd->s[j].val;
-      if (!s || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname")) continue;
+      if (!s || (k == NK_DefNode && sp_streq(nd->s[j].key, "name")) || sp_streq(nd->s[j].key, "wname") ||
+          sp_streq(nd->s[j].key, "locals")) continue;
       hit = sp_streq(s, nm);
     }
     if (!hit && nt_implied_possible(nt, id)) {

@@ -1919,156 +1919,86 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
     alloc = repr_of(c, argv[i]).as_ty != ty || operand_may_allocate(c, argv[i]);
   if (alloc) buf_printf(b, " SP_GC_ROOT(_t%d);", t);
 }
-/* String mutator id's receiver recv as the handle it changes, its text
-   appended to out: 1 for a slot that holds it (strbuf_slot_text), 2 for a route over one or the handle a nil test took of one
-   ahead of the call (emit_nil_target_head), whose text the caller reads
-   once and whose node it binds while it re-reads the receiver; 0 for
-   neither, with nothing emitted. A route that can answer nil raises
-   NoMethodError for id there, as the copy's own check did. */
+/* A receiver evaluated here may have no other owner. The caller roots
+   the result across allocating operands. After the read, only the nil
+   branch can allocate. */
+static void emit_checked_str_receiver(const char *text, const char *name, Buf *b) {
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
+             "sp_nil_recv_raise(\"%s\"); _t%d; })", t, text, t, name, t);
+}
+
+/* Resolve a held or computed receiver before rendering anything. An
+   unguarded safe send must let the safe-navigation arm own a possible
+   nil, including all effects of evaluating the receiver. */
+static int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
+  if (g_n_argov >= MAX_ARG_OVERRIDE) return 0;
+  int rp = nt_paren_single(c->nt, recv);
+  /* (a held chain's shadow has none: its shim holds the handle and writes
+     the shadow back, emit_held_self_answer_shim) */
+  if (sb_shadowed_reader(c, rp)) return 0;
+  /* (a head holds the expression a receiver's parentheses wrap, as
+     emit_bang_self_form's route form does: a call distributed over a
+     conditional's arms keeps an arm's own parentheses as its receiver) */
+  int th = ran_first_handle(recv), bound = -1;
+  if (th < 0) th = ran_first_handle(rp);
+  if (th < 0 && !operand_order_trial(id) && ty_is_string(repr_as_ty(c, recv))) {
+    for (int i = g_n_argov - 1; i >= 0; i--)
+      if (g_argov_node[i] == recv || g_argov_node[i] == rp) { bound = i; break; }
+  }
+
+  int nonnil;
+  if (th >= 0 || bound >= 0) {
+    nonnil = recv_never_nil(c, recv) || (nt_safe_nav(c->nt, id) && g_sn_skip == id);
+  }
+  else if (!repr_string_receiver_expr(c, recv, rp, view_nil_tested(c, recv), &nonnil)) return 0;
+  if (!nonnil && nt_safe_nav(c->nt, id) && g_sn_skip != id) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  int check = !nonnil && !(name && is_nil_method(name));
+  if (th >= 0) {
+    if (check)
+      buf_printf(b, "(SP_UNLIKELY(!_t%d) ? (sp_nil_recv_raise(\"%s\"), (sp_String *)NULL) : _t%d)",
+                 th, name ? name : "", th);
+    else buf_printf(b, "_t%d", th);
+    return 1;
+  }
+  Buf hb = {0};
+  if (bound >= 0) emit_argov_handle(bound, &hb);
+  else emit_strbuf_handle_of(c, rp, &hb);
+  if (check) emit_checked_str_receiver(hb.p, name ? name : "", b);
+  else buf_puts(b, hb.p);
+  free(hb.p);
+  return 1;
+}
+
+/* For mutation prefer a previously held variable,
+   then a slot, then a single evaluation of an element or expression. */
 int strbuf_recv_handle(Compiler *c, int id, int recv, Buf *out) {
   int held = ran_first_handle(recv);
-  NodeKind k = recv >= 0 ? nt_kind(c->nt, recv) : NK_NONE;
-  if (held >= 0 && repr_var_read_kind(k)) {
+  if (held >= 0 && recv >= 0 && repr_var_read_kind(nt_kind(c->nt, recv))) {
     buf_printf(out, "_t%d", held);
     return 1;
   }
-  int sr = strbuf_call_result_nil_check(c, nt_str(c->nt, id, "name"), recv, out);
-  if (sr) return sr;
-  /* One representation: an element read of a typed String container
-     whose index runs code (`arr[id(0)].upcase!`) is no slot to read
-     again, but its handle, read once here, is the receiver; the bang
-     went to a copy of the bytes, and the element never changed. */
-  if (!nt_safe_nav(c->nt, id) && one_str_elem_call(c, nt_paren_single(c->nt, recv), TY_UNKNOWN)) {
-    Buf hb; memset(&hb, 0, sizeof hb);
-    strh_elem_handle_text(c, nt_paren_single(c->nt, recv), &hb);
-    if (hb.p) {
-      int t = ++g_tmp;
-      buf_printf(out, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
-                 "sp_nil_recv_raise(\"%s\"); _t%d; })",
-                 t, hb.p, t, nt_str(c->nt, id, "name"), t);
-      free(hb.p);
+  Buf rb = {0};
+  if (strbuf_slot_text(c, recv, &rb)) {
+    int check = repr_of(c, recv).may_nil;
+    if (check) emit_checked_str_receiver(rb.p, nt_str(c->nt, id, "name"), out);
+    else buf_puts(out, rb.p);
+    free(rb.p);
+    return check ? 2 : 1;
+  }
+  /* A computed index can run code. Keep the element itself and read
+     it only once, e.g. arr[id(0)].upcase!. */
+  int rp = nt_paren_single(c->nt, recv);
+  if (!nt_safe_nav(c->nt, id) && one_str_elem_call(c, rp, TY_UNKNOWN)) {
+    strh_elem_handle_text(c, rp, &rb);
+    if (rb.p) {
+      emit_checked_str_receiver(rb.p, nt_str(c->nt, id, "name"), out);
+      free(rb.p);
       return 2;
     }
   }
   return emit_recv_route_handle(c, id, recv, out) ? 2 : 0;
-}
-/* See codegen_internal.h. */
-int strbuf_call_result_nil_check(Compiler *c, const char *name, int recv, Buf *out) {
-  /* Evaluate a nullable receiver once and check it before mutation. */
-  Buf rb; memset(&rb, 0, sizeof rb);
-  if (!strbuf_slot_text(c, recv, &rb)) { free(rb.p); return 0; }
-  if (!repr_of(c, recv).may_nil) {
-    buf_puts(out, rb.p);
-    free(rb.p);
-    return 1;
-  }
-  int t = ++g_tmp;
-  buf_printf(out, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
-             "sp_nil_recv_raise(\"%s\"); _t%d; })",
-             t, rb.p, t, name, t);
-  free(rb.p);
-  return 2;
-}
-/* strbuf_recv_handle's route half: 1 with the text in out, else 0 with
-   nothing emitted */
-/* the handle a String mutator's receiver hands on, into b
-   as one expression of any length: the handle a head took of it (a nil
-   test's, a `&.` guard's: ran_first_handle), a route's,
-   or a call answering its own receiver over a handle that no route or chain
-   arm reads (`id(s).concat(x)`, a bang on one). The receiver runs here once: one that
-   ran already without a handle is none, never run a second time. A route
-   that can answer nil raises NoMethodError for call id. 1, or 0 with
-   nothing emitted. */
-int emit_recv_route_handle(Compiler *c, int id, int recv, Buf *b) {
-  if (g_n_argov >= MAX_ARG_OVERRIDE) return 0;
-  /* (a held chain's shadow has none: its shim holds the handle and writes
-     the shadow back, emit_held_self_answer_shim) */
-  if (sb_shadowed_reader(c, nt_paren_single(c->nt, recv))) return 0;
-  /* (a head holds the expression a receiver's parentheses wrap, as
-     emit_bang_self_form's route form does: a call distributed over a
-     conditional's arms keeps an arm's own parentheses as its receiver) */
-  int th = ran_first_handle(recv);
-  if (th < 0) th = ran_first_handle(nt_paren_single(c->nt, recv));
-  if (th >= 0) {
-    const char *rn = nt_str(c->nt, id, "name");
-    int safe_skip = nt_safe_nav(c->nt, id) && g_sn_skip == id;
-    if (!recv_never_nil(c, recv) && nt_safe_nav(c->nt, id) && !safe_skip) return 0;
-    if (recv_never_nil(c, recv) || safe_skip || (rn && is_nil_method(rn)))
-      buf_printf(b, "_t%d", th);
-    else
-      buf_printf(b, "(SP_UNLIKELY(!_t%d) ? (sp_nil_recv_raise(\"%s\"), (sp_String *)NULL) : _t%d)",
-                 th, rn ? rn : "", th);
-    return 1;
-  }
-  /* Under one representation, a String receiver already bound to a temp by a
-     head (e.g. safe navigation _sn or operand ordering) carries its handle in
-     its 0xfd payload; recover it via emit_argov_handle without re-running recv. */
-  if (!operand_order_trial(id) && ty_is_string(repr_as_ty(c, recv))) {
-    int rp0 = nt_paren_single(c->nt, recv);
-    for (int i = g_n_argov - 1; i >= 0; i--) {
-      if (g_argov_node[i] == recv || g_argov_node[i] == rp0) {
-        const char *rn = nt_str(c->nt, id, "name");
-        int safe_skip = nt_safe_nav(c->nt, id) && g_sn_skip == id;
-        if (!recv_never_nil(c, recv) && nt_safe_nav(c->nt, id) && !safe_skip) return 0;
-        if (recv_never_nil(c, recv) || safe_skip || (rn && is_nil_method(rn)))
-          emit_argov_handle(i, b);
-        else {
-          int t = ++g_tmp;
-          buf_printf(b, "({ sp_String *_t%d = ", t);
-          emit_argov_handle(i, b);
-          buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) "
-                     "sp_nil_recv_raise(\"%s\"); _t%d; })",
-                     t, rn ? rn : "", t);
-        }
-        return 1;
-      }
-    }
-  }
-  Buf *pre = g_pre;
-  size_t pre_mark = pre ? pre->len : 0;
-  Buf hb; memset(&hb, 0, sizeof hb);
-  int nonnil = 0;
-  Repr r = repr_of(c, recv);
-  if ((!r.may_nil || view_nil_tested(c, recv)) && repr_call_returns_handle(c, recv)) {
-    emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
-    nonnil = 1;
-  }
-  else {
-    int rp = nt_paren_single(c->nt, recv);
-    NodeKind rpk = rp >= 0 ? nt_kind(c->nt, rp) : NK_NONE;
-    if (!(ty_is_string(r.as_ty) &&
-          (nt_is_cond_kind(rpk) || rpk == NK_CaseNode || rpk == NK_CaseMatchNode ||
-           rpk == NK_OrNode || rpk == NK_AndNode || rpk == NK_ParenthesesNode ||
-           rpk == NK_BeginNode || rpk == NK_RescueModifierNode || rpk == NK_YieldNode ||
-           rpk == NK_CallNode || rpk == NK_CallOrWriteNode || rpk == NK_CallAndWriteNode ||
-           nt_is_write_kind(rpk))))
-      return 0;
-    emit_strbuf_handle_of(c, rp, &hb);
-  }
-  /* a `&.` call skips a nil receiver, which the raise below would not:
-     its guard takes the receiver (emit_call_safe_nav_arms). Under its
-     guard (g_sn_skip: emit_bang_on_held's on a held receiver) the
-     receiver is not nil. */
-  if (!nonnil && nt_safe_nav(c->nt, id) && g_sn_skip != id) {
-    free(hb.p);
-    if (pre && g_pre == pre && pre->len > pre_mark) { pre->len = pre_mark; pre->p[pre_mark] = '\0'; }
-    return 0;
-  }
-  /* (nil answers tap, itself and the like itself: no raise) */
-  const char *rn = nt_str(c->nt, id, "name");
-  if (nonnil || (rn && is_nil_method(rn))) buf_puts(b, hb.p);
-  else {
-    /* unrooted: nothing allocates between the read and the value but the
-       raise, where the temp holds nil, and a root here would end with this
-       expression anyway; the caller roots its own temp of the value while
-       the mutator can allocate (emit_route_recv_root) */
-    int t = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = %s; if (SP_UNLIKELY(!_t%d)) "
-               "sp_nil_recv_raise(\"%s\"); _t%d; })",
-               t, hb.p, t, nt_str(c->nt, id, "name"), t);
-  }
-  free(hb.p);
-  return 1;
 }
 
 /* is v `x.to_s` on a box or a variable's handle (either may

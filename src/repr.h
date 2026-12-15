@@ -97,6 +97,9 @@ static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
+/* Can recv (inner after stripping single parentheses) supply a computed
+   String receiver? nil_tested is the caller's existing guard. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil);
 int repr_string_iterator_handle(Compiler *c, int node);
 /* The handle entry of a zero-argument native String reader. */
 const char *repr_native_string_symbol(const NativeMethod *m);

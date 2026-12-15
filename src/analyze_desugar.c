@@ -21640,6 +21640,22 @@ int desugar_value_callable_forwards(Compiler *c) {
            conversion's passes read the `&` operand as that temp) */
         const char *exn = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
         int tproc = exn && (strncmp(exn, "__tproc_", 8) == 0 || strncmp(exn, "__tpconv_", 9) == 0);
+        /* (the method's own block, handed to a Float or String Range's
+           min, max or minmax, which have blockless forms of their own: a
+           site with no block takes that form, `o.minmax` the Range's ends,
+           where the kept forward ran the Ruby method's walk of no block,
+           which iterated the Range and raised TypeError; one with a block
+           keeps the forward) */
+        if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && (anon || fwd_own_named_block(c, id, ex)) &&
+            (sp_streq(name, "minmax") || is_minmax_query(name)) && nt_ref(nt, id, "arguments") < 0 &&
+            !nt_int(nt, id, "fwd_blockless_branched", 0) && fwd_method_called_blockless(c, comp_scope_of(c, id))) {
+          fwd_branch_on_block_given(c, id);
+          int then = nt_ref(nt, id, "statements"), tn = 0;
+          const int *tb = then >= 0 ? nt_arr(nt, then, "body", &tn) : NULL;
+          if (tb && tn == 1) nt_node_set_int(nt, tb[0], "fwd_blockless_branched", 1);
+          changed = 1;
+          continue;
+        }
         if (!anon && !tproc && rt == TY_POLY && poly_enum_op_for(name) && !nt_int(nt, blk, "fwd_nil_tested", 0) &&
             (blk_nilable || (ct == TY_POLY && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
                              !fwd_subtree_may_rebind(c, recv, ex) &&

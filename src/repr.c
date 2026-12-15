@@ -1128,6 +1128,23 @@ int repr_native_call_handle(Compiler *c, int v) {
 int repr_call_returns_handle(Compiler *c, int v) {
   return repr_native_call_handle(c, nt_paren_single(c->nt, v));
 }
+/* A native result proven non-nil can be used directly, including
+   super. Otherwise only String expressions with a handle-producing
+   value path can supply a computed receiver. Slot reads and previously
+   evaluated operands are handled separately by the emitter. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil) {
+  Repr r = repr_of(c, recv);
+  *nonnil = (!r.may_nil || nil_tested) && repr_native_call_handle(c, inner);
+  if (*nonnil) return 1;
+  if (!ty_is_string(r.as_ty) || inner < 0) return 0;
+  NodeKind k = nt_kind(c->nt, inner);
+  return nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode ||
+         k == NK_OrNode || k == NK_AndNode || k == NK_ParenthesesNode ||
+         k == NK_BeginNode || k == NK_RescueModifierNode || k == NK_YieldNode ||
+         k == NK_CallNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode ||
+         nt_is_write_kind(k);
+}
+
 /* A boxed receiver's reader arms already box their shared fields as
    handles. A String demand can take that boxed result without a copy.
    Names with a builtin face keep their own route. */

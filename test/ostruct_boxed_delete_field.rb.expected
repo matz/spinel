@@ -1,0 +1,15 @@
+1
+"s"
+[:blk, []]
+NameError
+1
+[1, 2]
+{zz: 1, yy: [1, 2]}
+1
+#<OpenStruct yy=[1, 2]>
+[NoMethodError, "undefined method 'delete_field' for an instance of Integer"]
+[NoMethodError, "undefined method 'delete_field' for an instance of Integer"]
+[NoMethodError, "undefined method 'delete_field' for an instance of Integer"]
+NoMethodError
+["undefined method 'zz=' for an instance of Integer", :zz=, [1]]
+5

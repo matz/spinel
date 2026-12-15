@@ -12273,6 +12273,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     an_record_poly_builtin(c, id, name);
     return TY_POLY;
   }
+  /* delete_field on such a value: the member's value, which can be any
+     (ostruct_boxed_delete_call) */
+  if (!bonly && !an_builtin_only && recv >= 0) {
+    int odk = ostruct_boxed_delete_call(c, id);
+    if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
+  }
+  /* a member writer on it: the value written, boxed */
+  if (!bonly && !an_builtin_only && recv >= 0 && ostruct_boxed_member_write(c, id)) return TY_POLY;
 
   /* The universal predicates and conversions the poly runtime answers as a RAW
      C scalar. The emitters have always known this; the TYPE did not say it, so

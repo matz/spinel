@@ -46029,7 +46029,12 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
     if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) continue;
-    if (infer_type(c, recv) != TY_OPENSTRUCT) continue;
+    /* (a boxed value an OpenStruct can reach too: its test raises for any
+       other value, ostruct_boxed_delete_call) */
+    TyKind ort = infer_type(c, recv);
+    if (ort != TY_OPENSTRUCT &&
+        !(ort == TY_POLY && sp_feature_required("ostruct") && cls_fact_may_ostruct(c, recv) &&
+          !an_user_defines_or_reads(c, "delete_field"))) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
     char on[64], kn[64];

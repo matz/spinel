@@ -9315,6 +9315,14 @@ sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o);
    frozen table, which nothing can write. clone keeps the frozen bit, dup does
    not. */
 sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen);
+/* #delete_field: the member leaves the table and its value is the answer;
+   NameError for a name that is no member. A frozen receiver raises
+   FrozenError first, member or not. sp_OpenStruct_deletable is the test of
+   the block form, whose block answers for a name that is no member. */
+sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k);
+/* a member name held boxed: a Symbol, or a String as its Symbol (to_sym) */
+sp_sym sp_OpenStruct_key(sp_RbVal v);
+sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
@@ -16428,6 +16436,14 @@ static SP_UNUSED void sp_sig_default_handler(int no) {
   }
   sp_sig_unblock(no, 0);
   sp_sig_default_raise(no);
+}
+/* A program that starts threads: the same two raises, taken as a trap is
+   and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
+void sp_sig_threads_default(void (*raiser)(int));
+static SP_UNUSED void sp_sig_install_thread_defaults(void) {
+#ifndef SP_NO_SIGNALS
+  sp_sig_threads_default(sp_sig_default_raise);
+#endif
 }
 extern void (*sp_sig_default_handler_fn)(int);
 static SP_UNUSED void sp_sig_install_defaults(void) {

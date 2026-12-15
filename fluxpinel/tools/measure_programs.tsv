@@ -1,0 +1,5 @@
+# The programs of make measure (tools/measure.rb): NAME, DIR, MAIN, ARGS and
+# SETUP, with tabs between the fields. DIR is from this directory.
+csvtable	../test/targets/csvtable	table.rb	data.csv
+logq-errors	../examples/logq	bin/logq.rb	access.log queries/errors.rb	access.log=ruby gen.rb 1000000
+logq-per-row-block	../examples/logq	bin/logq.rb	access.log queries/per_row_block.rb	access.log=ruby gen.rb 1000000

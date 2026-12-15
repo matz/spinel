@@ -226,11 +226,26 @@ int nt_implied_calls(const NodeTable *nt, int id, NtImplied *out, int max) {
 /* The sides some row names `name` for (NTS_ bits; 0 when none does): the
    rows' fixed names, not a name a node holds (an operator write's operator,
    an attribute write's reader) */
+/* (not a scan of the rows per ask: the load record asks it of every method name the program defines, again and again) */
+#define NTI_NAME_CAP 1024
+static struct { const char *name; unsigned sides; } nti_names[NTI_NAME_CAP];
+static int nti_names_built;
+_Static_assert(NTI_ROWS <= NTI_NAME_CAP / 2, "nti_names keeps free slots");
 unsigned nt_implied_name_sides(const char *name) {
-  unsigned sides = 0;
-  for (int i = 0; name && i < NTI_ROWS; i++)
-    if (nti_rows[i].name && sp_streq(nti_rows[i].name, name)) sides |= nti_rows[i].side;
-  return sides;
+  if (!name) return 0;
+  if (!nti_names_built) {
+    for (int i = 0; i < NTI_ROWS; i++) {
+      if (!nti_rows[i].name) continue;
+      unsigned j = sp_strhash(nti_rows[i].name) & (NTI_NAME_CAP - 1);
+      while (nti_names[j].name && !sp_streq(nti_names[j].name, nti_rows[i].name)) j = (j + 1) & (NTI_NAME_CAP - 1);
+      nti_names[j].name = nti_rows[i].name;
+      nti_names[j].sides |= nti_rows[i].side;
+    }
+    nti_names_built = 1;
+  }
+  for (unsigned j = sp_strhash(name) & (NTI_NAME_CAP - 1); nti_names[j].name; j = (j + 1) & (NTI_NAME_CAP - 1))
+    if (sp_streq(nti_names[j].name, name)) return nti_names[j].sides;
+  return 0;
 }
 
 /* See implied_calls.h */

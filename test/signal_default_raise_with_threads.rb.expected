@@ -1,0 +1,9 @@
+Interrupt Interrupt "" 2
+ensure INT
+SignalException SignalException "SIGTERM" 15
+ensure TERM
+loop interrupted
+join interrupted
+"DEFAULT"
+again interrupted
+pop SIGTERM

@@ -687,7 +687,11 @@ static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec) {
     *nsec = t->tv_nsec;
     return t->tv_sec;
   }
-  return sp_poly_time_sec_split(v, nsec);
+  /* a file time has nanoseconds: what is below them drops */
+  sp_TimeFrac fr = { 0, 0, 0 };
+  int64_t sec = sp_poly_time_sec_split(v, &fr);
+  *nsec = fr.ns;
+  return sec;
 }
 
 /* A Dir handle as a value: nil for none. */

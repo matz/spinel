@@ -3363,6 +3363,25 @@ static int cgl_first(const char *leaf) {
 /* The class nested directly in class or module O under the leaf LEAF (its
    key may be qualified, `O__LEAF`, when another constant or class shares the
    leaf), or -1. */
+/* The classes nested directly in each class, ascending, while the class count and the moves of
+   comp_class_path_gen hold (every write of enclosing_class past a class's creation is such a move). */
+static struct { const Compiler *c; int n, cap; unsigned moves; int *first, *next; } g_encl;
+static void encl_index(Compiler *c) {
+  int n = c->nclasses;
+  if (g_encl.c == c && g_encl.n == n && g_encl.moves == comp_class_path_gen()) return;
+  if (n > g_encl.cap) {
+    g_encl.cap = n * 2;
+    g_encl.first = sp_xrealloc(g_encl.first, sizeof(int) * (size_t)g_encl.cap);
+    g_encl.next = sp_xrealloc(g_encl.next, sizeof(int) * (size_t)g_encl.cap);
+  }
+  for (int k = 0; k < n; k++) g_encl.first[k] = -1;
+  for (int k = n - 1; k >= 0; k--) {
+    int e = c->classes[k].enclosing_class;
+    g_encl.next[k] = -1;
+    if (e >= 0 && e < n) { g_encl.next[k] = g_encl.first[e]; g_encl.first[e] = k; }
+  }
+  g_encl.c = c; g_encl.n = n; g_encl.moves = comp_class_path_gen();
+}
 static int class_nested_leaf(Compiler *c, int o, const char *leaf) {
   if (o < 0) return -1;
   if (g_cgl_c == c) {
@@ -3370,8 +3389,10 @@ static int class_nested_leaf(Compiler *c, int o, const char *leaf) {
       if (c->classes[k].enclosing_class == o) return k;
     return -1;
   }
-  for (int k = 0; k < c->nclasses; k++) {
-    if (c->classes[k].enclosing_class != o) continue;
+  if (o >= c->nclasses) return -1;
+  /* (not every class in turn: a const_get on a value of any class asked once per class) */
+  encl_index(c);
+  for (int k = g_encl.first[o]; k >= 0; k = g_encl.next[k]) {
     const char *rn = class_ruby_name(c, k), *l = rn ? strrchr(rn, ':') : NULL;
     if (rn && sp_streq(l ? l + 1 : rn, leaf)) return k;
   }

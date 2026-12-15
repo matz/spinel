@@ -707,6 +707,17 @@ select-agree: all
 	ruby tools/select_agree.rb --spinel $(SPINEL) --xpin $(BUILD)/xpin --out $(BUILD)/select-agree \
 	  --list tools/select_agree.txt --jobs $(SELECT_JOBS)
 
+# The measures of the goal on whole programs (tools/measure_programs.tsv):
+# the answer beside CRuby, the time and the memory of a run, and the
+# seconds of the build. Each program runs under the interpreter alone, as
+# `spinel run` does, and gets the build that sorts the places of the
+# interpreter (xpin compile --select), and the build with a declared native
+# part when its spin.toml has one. The builds take minutes, so the run is
+# no part of make test.
+measure: all
+	ruby tools/measure.rb --xpin $(BUILD)/xpin --fluxpinel $(BUILD)/fluxpinel \
+	  --programs tools/measure_programs.tsv --out $(BUILD)/measure
+
 # The counts of the builtin layer (docs/design.md, section 3.2.2): the
 # methods written by hand against the generated wrappers, and the shadows
 # the last make regress found. A hand-written method that a wrapper of the
@@ -939,5 +950,5 @@ deps:
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress select-agree census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
+.PHONY: all test park-audit host test-host test-embed test-valgrind oracle agree regress select-agree measure census why gem-oracle optcarrot deps gems libs install test-install test-xpin pregen test-bootstrap dist test-dist rbenv-def test-rbenv test-rbenv-archive \
         clean FORCE

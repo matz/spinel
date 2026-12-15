@@ -1658,6 +1658,13 @@ int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyK
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
 const char *cplan_feature_why(Compiler *c, int id, int *stop, char *buf, size_t cap);
+/* Has diagnose_unsupported_call walked call id's receiver chain and met no
+   documented limit or plan refusal on it? Each link of a chain of n calls is
+   diagnosed as it is emitted, with the chain below it, so walked again each
+   time the chain cost n^2/2 (test/scale/str_chain.sh). cplan_limits_clear
+   records a walk that met none. */
+int cplan_limits_cleared(Compiler *c, int id);
+void cplan_limits_clear(Compiler *c, int id);
 /* the limit's text for a mixin call that raises where it runs instead (late_mixin_limit), or NULL */
 const char *cplan_late_mixin_why(Compiler *c, int id, char *buf, size_t cap);
 /* Module#undef_method's and Module#remove_method's limits in feature_limit's words (codegen's refusal of a

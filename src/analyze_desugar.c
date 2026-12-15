@@ -7595,6 +7595,56 @@ static void kfa_wrap_name_arg(Compiler *c, NodeTable *nt, int call, int arg, con
     if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
   }
 }
+/* `public_send(:say, args)` on self, where self finds the alias: a private
+   method, so the call becomes `(args; raise NoMethodError, "private method
+   'say' called for main")` (for an instance of #{self.class} below a class
+   or module body), the arguments run first as CRuby's do. 0 where an
+   argument is a splat, a block or keywords. */
+static int kfa_public_send_raise(Compiler *c, NodeTable *nt, const int *par, int call, const char *nw) {
+  int ac = 0; const int *av0 = nt_call_args(nt, call, &ac);
+  if (nt_ref(nt, call, "block") >= 0 || ac > 16) return 0;
+  int av[16];
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av0[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) return 0;
+    av[i] = av0[i];
+  }
+  int main_self = 1;
+  for (int p = par[call]; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) { main_self = 0; break; }
+  int base = nt->count;
+  char msg[320];
+  snprintf(msg, sizeof msg, "private method '%s' called for %s", nw, main_self ? "main" : "an instance of ");
+  int text = ast_str(nt, msg);
+  if (!main_self) {
+    int cl = ast_call(nt, nt_new_node(nt, "SelfNode"), "class", -1);
+    int nm = ast_call(nt, cl, "name", -1);
+    nt_mark_builtin_call(nt, cl); nt_mark_builtin_call(nt, nm);
+    text = ast_call(nt, text, "+", ast_args(nt, &nm, 1));
+    nt_mark_builtin_call(nt, text);
+  }
+  /* NoMethodError.new(text, :say, receiver: self) */
+  int kv = nt_new_node(nt, "AssocNode");
+  nt_node_set_ref(nt, kv, "key", ast_sym(nt, "receiver"));
+  nt_node_set_ref(nt, kv, "value", nt_new_node(nt, "SelfNode"));
+  int kh = nt_new_node(nt, "KeywordHashNode");
+  nt_node_set_arr(nt, kh, "elements", &kv, 1);
+  int three[3] = { text, ast_sym(nt, nw), kh };
+  int exc = ast_call(nt, ast_const_read(nt, "NoMethodError"), "new", ast_args(nt, three, 3));
+  int rz = ast_call(nt, -1, "raise", ast_args(nt, &exc, 1));
+  int body[17], nb = 0;
+  for (int i = 1; i < ac; i++) body[nb++] = av[i];
+  body[nb++] = rz;
+  long long line = nt_int(nt, call, "node_line", 0), file = nt_int(nt, call, "node_file", 0);
+  nt_node_reset_keep_loc(nt, call, "ParenthesesNode");
+  nt_node_set_ref(nt, call, "body", ast_stmts(nt, body, nb));
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  return 1;
+}
 /* Does call id run after alias statement s: placed after it, or in an
    instance method where the alias is first_decl (kfa_alias_first_declared) */
 static int kfa_runs_after(const NodeTable *nt, const int *par, int s, int id, int first_decl) {
@@ -7669,6 +7719,14 @@ int desugar_kernel_fn_aliases(Compiler *c) {
           kfa_split_call(c, nt, id, odc, out, nout);
           changed = 1;
         }
+      }
+      else if (cn && sp_streq(cn, "public_send") && self_recv && !kfa_program_names(nt, "public_send", -1)) {
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        if (ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) ||
+            !sp_streq(sym_or_str_literal(nt, av[0]), nwc)) continue;
+        par = nt_parents(nt);
+        if (!kfa_runs_after(nt, par, s, id, first_decl) || kfa_resolves(nt, par, &ka, id, out, &nout, 16) != 1) continue;
+        if (kfa_public_send_raise(c, nt, par, id, nwc)) changed = 1;
       }
       else if (reflect_ok && cn && (sp_streq(cn, "respond_to?") || sp_streq(cn, "send") || sp_streq(cn, "__send__"))) {
         int ac = 0; const int *av = nt_call_args(nt, id, &ac);

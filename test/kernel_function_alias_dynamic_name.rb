@@ -26,3 +26,7 @@ class Holder
 end
 Holder.new.run([:say][0])
 p Holder.new.asks(["say"][0])
+begin; public_send(:say, "x"); rescue NoMethodError => e; p e.message, e.name, e.receiver; end
+class PsFoo; def go = public_send(:say, 1); end
+begin; PsFoo.new.go; rescue NoMethodError => e; p e.message; end
+begin; self.public_send(:say); rescue NoMethodError => e; p e.message; end

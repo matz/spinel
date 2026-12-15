@@ -12,3 +12,8 @@ true
 nil
 in Holder
 true
+"private method 'say' called for main"
+:say
+main
+"private method 'say' called for an instance of PsFoo"
+"private method 'say' called for main"

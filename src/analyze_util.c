@@ -93,9 +93,9 @@ int builtin_module_at(int i, const char **name, int *id) {
 int is_builtin_exception_name(const char *n) {
   const BuiltinClass *r = builtin_row(n);
   if (r && (r->flags & BC_EXCEPTION)) return 1;
-  /* the Errno:: family is open -- the runtime picks a name from errno -- so
-     any qualified Errno name is an exception class (#2922 follow-up) */
-  return n && strncmp(n, "Errno::", 7) == 0;
+  /* the Errno:: family: the runtime picks a name from errno, out of CRuby's
+     Errno names (lib/sp_errno_names.h), each an exception class */
+  return n && strncmp(n, "Errno::", 7) == 0 && errno_const_listed(n + 7);
 }
 /* The pairs (class or module name, constant name) the program writes a
    constant under, for the tree as it is (program_writes_const_in): one
@@ -11097,4 +11097,44 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred) {
     }
   }
   return 0;
+}
+/* Does the runtime give class or module k, or one above it, an exception
+   class nm that no source of the program writes (JSON::ParserError, which
+   `include JSON` lets a module reach under its own name)? `seen` holds, per
+   class, one more than the least depth the search entered it at (0: not
+   yet): a class met again no nearer is not searched again, since modules
+   that each include several of the ones before them are reached by a
+   number of routes that grows with every link. */
+static int class_reaches_runtime_exc_from(Compiler *c, int k, const char *nm, int depth, int *seen, char *out, size_t on) {
+  if (k < 0 || k >= c->nclasses || depth > 32) return 0;
+  if (seen[k] && seen[k] <= depth + 1) return 0;
+  seen[k] = depth + 1;
+  const ClassInfo *ki = &c->classes[k];
+  const char *rn = class_ruby_name(c, k);
+  char qn[256];
+  if (rn && snprintf(qn, sizeof qn, "%s::%s", rn, nm) < (int)sizeof qn && is_builtin_exception_name(qn)) {
+    if (out) snprintf(out, on, "%s", qn);
+    return 1;
+  }
+  if (class_reaches_runtime_exc_from(c, ki->parent, nm, depth + 1, seen, out, on)) return 1;
+  /* (a builtin module included by its name, Errno or Math) */
+  for (int i = 0; i < ki->nincluded_mod_names; i++)
+    if (ki->included_mod_names[i] && snprintf(qn, sizeof qn, "%s::%s", ki->included_mod_names[i], nm) < (int)sizeof qn &&
+        is_builtin_exception_name(qn)) {
+      if (out) snprintf(out, on, "%s", qn);
+      return 1;
+    }
+  for (int i = 0; i < ki->nincluded_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->included_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  for (int i = 0; i < ki->nprepended_mods; i++)
+    if (class_reaches_runtime_exc_from(c, ki->prepended_mods[i], nm, depth + 1, seen, out, on)) return 1;
+  return 0;
+}
+/* ... and the name the runtime raises it under in out (when not NULL) */
+int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on) {
+  int *seen = calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *seen);
+  if (!seen) return 1;   /* unknown: keep the match by name */
+  int r = class_reaches_runtime_exc_from(c, k, nm, 0, seen, out, on);
+  free(seen);
+  return r;
 }

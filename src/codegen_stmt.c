@@ -14070,40 +14070,22 @@ static int rescue_is_catchall_name(const char *n) {
 static int rescue_operand_is_class_name(Compiler *c, int op) {
   NodeKind k = nt_kind(c->nt, op);
   if (!nt_is_const_ref_kind(k)) return 0;
+  /* (a path to a builtin's constant that holds a value, Float::INFINITY or
+     IO::SEEK_SET: that value, the clause's TypeError) */
+  if (k == NK_ConstantPathNode && const_node_class_index(c, op) < 0) {
+    TyKind t = infer_type(c, op);
+    if (t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL || t == TY_BOOL || t == TY_NIL ||
+        t == TY_BIGINT || t == TY_RANGE || ty_is_array(t) || ty_is_hash(t))
+      return 0;
+  }
   const char *n = key_name(c, op);
   if (!n || !holder_const(c, -1, n, NULL)) return 1;
   /* (a class alias no read reaches before its assignment names its class) */
   return const_node_class_index(c, op) >= 0 || is_builtin_class_name(n) || is_builtin_module_name(n) ||
          is_builtin_exception_name(n) || const_node_match_class_name(c, op);
 }
-/* Does the runtime give class or module k, or one above it, an exception
-   class nm that no source of the program writes (JSON::ParserError, which
-   `include JSON` lets a module reach under its own name)? `seen` holds, per
-   class, one more than the least depth the search entered it at (0: not
-   yet): a class met again no nearer is not searched again, since modules
-   that each include several of the ones before them are reached by a
-   number of routes that grows with every link. */
-static int class_reaches_runtime_exc_from(Compiler *c, int k, const char *nm, int depth, int *seen) {
-  if (k < 0 || k >= c->nclasses || depth > 32) return 0;
-  if (seen[k] && seen[k] <= depth + 1) return 0;
-  seen[k] = depth + 1;
-  const ClassInfo *ki = &c->classes[k];
-  const char *rn = class_ruby_name(c, k);
-  char qn[256];
-  if (rn && snprintf(qn, sizeof qn, "%s::%s", rn, nm) < (int)sizeof qn && is_exc_name(qn)) return 1;
-  if (class_reaches_runtime_exc_from(c, ki->parent, nm, depth + 1, seen)) return 1;
-  for (int i = 0; i < ki->nincluded_mods; i++)
-    if (class_reaches_runtime_exc_from(c, ki->included_mods[i], nm, depth + 1, seen)) return 1;
-  for (int i = 0; i < ki->nprepended_mods; i++)
-    if (class_reaches_runtime_exc_from(c, ki->prepended_mods[i], nm, depth + 1, seen)) return 1;
-  return 0;
-}
 static int class_reaches_runtime_exc(Compiler *c, int k, const char *nm) {
-  int *seen = calloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof *seen);
-  if (!seen) return 1;   /* unknown: keep the match by name */
-  int r = class_reaches_runtime_exc_from(c, k, nm, 0, seen);
-  free(seen);
-  return r;
+  return class_reaches_runtime_exc_named(c, k, nm, NULL, 0);
 }
 /* Is path segment seg (`P::NAME`) one whose lookup is sure to fail though
    its read may answer: the read goes by the last name, and finds a
@@ -14124,12 +14106,26 @@ static int rescue_segment_unheld(Compiler *c, int seg) {
 }
 /* Does the runtime raise an exception whose class is named `full`, or one
    under it (`IO::Buffer::AccessError`, `Errno::EXXX`)? By the namespaces
-   its exception classes live in. */
+   its exception classes live in. Errno holds CRuby's Errno names alone
+   (errno_const_listed), and a core namespace with a method table
+   (IO, Encoding, Math, Process) the classes the table holds. */
 static int rescue_runtime_exc_name(const char *full) {
   static const char *const ns[] = { "Errno::", "IO::", "Encoding::", "Socket::", "OpenSSL::", "Zlib::", "JSON::",
                                     "StringScanner::", "Timeout::", "Ractor::", "Process::", "SQLite3::", "Math::",
                                     "Psych::", "YAML::", "Digest::", "Racc::", "Ripper::", "Etc::", NULL };
-  for (int i = 0; ns[i]; i++) if (!strncmp(full, ns[i], strlen(ns[i]))) return 1;
+  for (int i = 0; ns[i]; i++) {
+    size_t nl = strlen(ns[i]);
+    if (strncmp(full, ns[i], nl)) continue;
+    const char *leaf = full + nl;
+    if (strstr(leaf, "::")) return 1;
+    if (i == 0) return errno_const_listed(leaf);
+    char nsn[32];
+    snprintf(nsn, sizeof nsn, "%.*s", (int)(nl - 2), ns[i]);
+    if ((sp_streq(nsn, "IO") || sp_streq(nsn, "Encoding") || sp_streq(nsn, "Math") || sp_streq(nsn, "Process")) &&
+        builtin_table_known(nsn))
+      return builtin_table_known(full);
+    return 1;
+  }
   return 0;
 }
 /* A rescue operand that names a constant defined nowhere (`rescue
@@ -14362,6 +14358,14 @@ void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const char *re
           snprintf(enbuf, sizeof enbuf, "%s::%s", pnm, ename);
           const char *rrn = rci >= 0 ? class_ruby_name(c, rci) : NULL;
           if (is_exc_name(enbuf) && (!rrn || sp_streq(rrn, enbuf))) ename = enbuf;
+          /* (a module of the program that includes Errno or Math: the
+             runtime's class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
+          else {
+            int pk = rci < 0 ? const_node_class_index(c, par) : -1;
+            if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, ename, NULL) &&
+                class_reaches_runtime_exc_named(c, pk, ename, enbuf, sizeof enbuf))
+              ename = enbuf;
+          }
         }
       }
       /* A user exception class is raised under its QUALIFIED Ruby name

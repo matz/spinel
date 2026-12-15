@@ -13544,6 +13544,14 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
   if (par_nm && sp_streq(par_nm, "Socket") && sp_feature_required("socket") && nm)
     { *out = TY_INT; return 1; }
   if (nm && const_node_class_index(c, id) >= 0) { *out = TY_CLASS; return 1; }
+  /* (a module of the program that includes Errno or Math: the runtime's
+     exception class it reaches, Errno::ENOENT for MyErrno::ENOENT) */
+  if (nm && par_nm) {
+    int pk = const_node_class_index(c, par_id);
+    if (pk >= 0 && !c->classes[pk].is_builtin_const && !holder_const(c, -1, nm, NULL) && class_lacks_const(c, pk, nm) &&
+        class_reaches_runtime_exc_named(c, pk, nm, NULL, 0))
+      { *out = TY_CLASS; return 1; }
+  }
   /* a builtin scope holds no top-level builtin (Array::String): it names
      nothing, as String::Foo does */
   {

@@ -2671,7 +2671,8 @@ const char *sp_zlib_deflater_run(sp_RbVal dv, const char *src, sp_int flush, con
    stopped for the block, 1 whether the stream is finished (its end handed
    over, not just its last block begun), 2 its checksum
    (strm->adler: the dictionary's until the first call), 3 its total_in,
-   4 its data_type. */
+   4 its data_type, 5 avail_out (the room left in CRuby's buffer), 6
+   avail_in (the input libz has not read). */
 sp_RbVal sp_zlib_deflater_info(sp_RbVal dv, sp_int which) {
   sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
   if (!d) return sp_box_i64(0);
@@ -2679,7 +2680,43 @@ sp_RbVal sp_zlib_deflater_info(sp_RbVal dv, sp_int which) {
   if (which == 1) return sp_box_i64(d->finished && d->trailed && d->owed_len == 0);   /* the end handed over */
   if (which == 2) return sp_box_i64(d->s ? (int64_t)d->s->check : (d->wrap == 2 ? 0 : 1));
   if (which == 4) return sp_box_i64(d->s ? d->s->data_type : 2);
+  if (which == 5) return sp_box_i64(d->ob.live && !d->closed ? (int64_t)d->ob.avail : 0);
+  if (which == 6) return sp_box_i64((int64_t)(d->held_len - d->held_pos));
   return sp_box_i64(d->s ? (int64_t)d->s->total_in : 0);
+}
+
+/* Zlib::ZStream#avail_out=, as zstream_expand_buffer_into: a new buffer
+   of `size` bytes, or room for `size` more in the one CRuby has, which
+   then fills (and grows) from there. */
+sp_int sp_zlib_deflater_set_avail(sp_RbVal dv, sp_int size) {
+  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
+  if (!d || d->closed || size < 0) return 0;
+  sp_zlib_obuf *b = &d->ob;
+  size_t n = (size_t)size;
+  if (!b->live) { b->live = 1; b->len = 0; b->cap = n; b->avail = n; }
+  else if (b->avail != n) {
+    if (b->cap < b->len + n) b->cap = b->len + n;
+    b->avail = n;
+  }
+  return 0;
+}
+
+/* Zlib::ZStream#flush_next_in: the input libz has not read (a run a block
+   broke out of, or one a refused flush mode kept), handed back and
+   dropped from the stream. */
+const char *sp_zlib_deflater_take_in(sp_RbVal dv) {
+  sp_zlib_deflater *d = sp_zlib_deflater_of(dv);
+  size_t n = d ? d->held_len - d->held_pos : 0;
+  char *r = sp_str_alloc_raw(n + 1);
+  if (n) memcpy(r, d->held_in + d->held_pos, n);
+  r[n] = 0;
+  sp_str_set_len(r, n);
+  sp_str_mark_binary(r);
+  if (n) {
+    free(d->held_in); d->held_in = NULL; d->held_len = d->held_pos = 0;
+    sp_zlib_deflater_count(d);
+  }
+  return r;
 }
 
 /* CRuby handing its buffer back to the caller: the next call starts a new

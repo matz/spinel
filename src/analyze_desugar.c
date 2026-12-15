@@ -7307,7 +7307,19 @@ int desugar_kernel_fn_aliases(Compiler *c) {
     char nwc[256], odc[256];
     snprintf(nwc, sizeof nwc, "%s", nw); snprintf(odc, sizeof odc, "%s", od);
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      if (id == s || nt_ref(nt, id, "receiver") >= 0 || !sp_streq(nt_str(nt, id, "name"), nwc)) continue;
+      if (id == s) continue;
+      const char *cn = nt_str(nt, id, "name");
+      /* (`respond_to?(:pp2, true)` and `send(:pp2, x)`, on any receiver:
+         the function's name answers as the alias's, both private) */
+      if (cn && (sp_streq(cn, "respond_to?") || sp_streq(cn, "send") || sp_streq(cn, "__send__"))) {
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        if (ac < 1 || nt_kind(nt, av[0]) != NK_SymbolNode || !sp_streq(nt_str(nt, av[0], "value"), nwc) ||
+            !kfa_call_after(nt, nt_parents(nt), s, id)) continue;
+        nt_node_set_str(nt, av[0], "value", sp_xstrdup(odc));
+        changed = 1;
+        continue;
+      }
+      if (nt_ref(nt, id, "receiver") >= 0 || !sp_streq(cn, nwc)) continue;
       if (!kfa_call_after(nt, nt_parents(nt), s, id)) continue;
       nt_node_set_str(nt, id, "name", sp_xstrdup(odc));
       changed = 1;

@@ -6,6 +6,7 @@ begin
 rescue NoMethodError => e
   p e.name
 end
+p respond_to?(:say, true)
 alias say puts
 say "a", [1, 2]
 alias fmt format
@@ -38,3 +39,10 @@ p Talker.new.num("17")
 [1, 2].each { |i| say i }
 def later = fmt("%.1f", 2.25)
 p later
+# respond_to? and send name the alias as the function's other name
+p respond_to?(:say, true), respond_to?(:say), 5.respond_to?(:say, true)
+send(:say, "via send")
+class Talker
+  def sent = __send__(:fmt, "%d!", 4)
+end
+p Talker.new.sent

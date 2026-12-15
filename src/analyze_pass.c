@@ -7416,6 +7416,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
             changed |= fold_store_kind(&lv->boxed_known_elem, TY_POLY);
             continue;
           }
+          /* A boxed key that is no parameter of the method's (those are
+             checked call by call, param_src_misfits) is a key of the one
+             kind the program gives it, or of any: evidence for a caller's
+             Hash, which an Array's index is not read against. */
+          if (kt == TY_POLY && !is_merge && !is_splice && knode >= 0 && unassigned_param_read(c, lsc, knode) < 0) {
+            int fit = 0, how = boxed_store_of(c, knode, &fit);
+            if (how != BOXED_STORE_NONE)
+              changed |= fold_store_kind(&lv->boxed_store_key, how == BOXED_STORE_KIND ? vk_scalar_type(fit) : TY_POLY);
+          }
           if (vt == TY_UNKNOWN || (is_splice && !is_fill && !splice_arr)) continue;
           if (vt == TY_POLY && !is_merge) {
             if (!is_splice && kt != TY_UNKNOWN && kt != TY_POLY)
@@ -7436,15 +7445,26 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         }
         /* A typed hash parameter is the caller's hash: a key or a value its
            variant cannot hold widens it to the poly-keyed variant, and the
-           binding widens the caller's hash with it. A boxed key is exempt,
-           as it is for an ivar's hash: the typed setter converts it. A boxed
-           value is evidence: it may be of any class, and the typed setter
-           raised TypeError for one the variant cannot hold where CRuby
-           stores it (`out[k] = v` with `v` read out of a poly Hash). */
+           binding widens the caller's hash with it. A boxed value is
+           evidence: it may be of any class, and the typed setter raised
+           TypeError for one the variant cannot hold where CRuby stores it
+           (`out[k] = v` with `v` read out of a poly Hash). So is a boxed
+           key (`h[i > 0 ? "k" : :k] = 5`), of the one kind the program
+           gives it when it has one (an Integer the promotion boxed), and
+           of any kind otherwise; one whose parts are still settling is
+           read again when they have. */
         if (is_idx_write && !is_push && !is_splice && ty_is_hash(lv->type) &&
             lv->type != TY_POLY_POLY_HASH) {
-          TyKind hkt = kt == TY_POLY && !is_merge ? ty_hash_key(lv->type) : kt;
+          TyKind hkt = kt;
           TyKind hvt = vt;
+          if (kt == TY_POLY && !is_merge) {
+            int fit = 0, how = knode >= 0 ? boxed_store_of(c, knode, &fit) : BOXED_STORE_NONE;
+            if (how == BOXED_STORE_NONE) hkt = ty_hash_key(lv->type);
+            else if (how == BOXED_STORE_KIND) hkt = vk_scalar_type(fit);
+            /* (the key alone decides where the value has no kind yet:
+               `h[k] ||= []`) */
+            if (hvt == TY_UNKNOWN && hkt != TY_UNKNOWN && hkt != ty_hash_key(lv->type)) hvt = ty_hash_val(lv->type);
+          }
           if (hkt == TY_UNKNOWN || hvt == TY_UNKNOWN) continue;
           TyKind folded = lv->type;
           int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
@@ -15642,6 +15662,14 @@ int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *
     int a = isk || isv || ise || ism || iss ? layout_source_arg(c, m, argv, L, j) : -1;
     if (a < 0) continue;
     TyKind t = infer_type(c, a);
+    /* A boxed key for a Hash is of the one kind the program gives it, or
+       of any, which no typed Hash holds: the store raised TypeError for a
+       key of another class where CRuby stores it. */
+    if (t == TY_POLY && !arr && isk && !isv && !ise && !ism) {
+      int fit = 0, how = boxed_store_of(c, a, &fit);
+      if (how == BOXED_STORE_ANY) return 1;
+      if (how == BOXED_STORE_KIND) t = vk_scalar_type(fit);
+    }
       if (t == TY_UNKNOWN || t == TY_POLY || t == TY_VOID) continue;
     if (arr) {
       if (isv && t != ty_array_elem(ct)) return 1;

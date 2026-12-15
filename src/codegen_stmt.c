@@ -1707,6 +1707,20 @@ void emit_native_string_handle(Compiler *c, int v, Buf *b) {
   emit_native_string_handle_of(c, v, v, b);
 }
 
+/* A native call can supply its handle directly. A plain field
+   read keeps an existing handle demand on the inner call. Emit the
+   original expression so its enclosing parentheses stay intact. */
+static int emit_string_handle_call(Compiler *c, int v, Buf *b) {
+  int target = v;
+  if (!repr_native_call_handle(c, v)) {
+    target = nt_paren_single(c->nt, v);
+    if (!native_handle_wanted(c, target) || nt_kind(c->nt, target) != NK_CallNode ||
+        repr_as_ty(c, target) != TY_STRING || !call_is_field_read(c, target)) return 0;
+  }
+  emit_native_string_handle_of(c, v, target, b);
+  return 1;
+}
+
 void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
   int held = ran_first_handle(v);
   if (held < 0) held = ran_first_handle(nt_paren_single(c->nt, v));
@@ -1727,14 +1741,7 @@ void emit_strbuf_handle_of(Compiler *c, int v, Buf *b) {
         return;
       }
   }
-  if (repr_native_call_handle(c, v)) { emit_native_string_handle(c, v, b); return; }
-  { int vp = nt_paren_single(c->nt, v), fa = 0;
-    if (vp >= 0 && nt_kind(c->nt, vp) == NK_CallNode &&
-        repr_of(c, vp).as_ty == TY_STRING &&
-        call_is_field_read(c, vp, &fa) && (fa || native_handle_wanted(c, vp))) {
-      emit_native_string_handle_of(c, v, vp, b);
-      return;
-    } }
+  if (emit_string_handle_call(c, v, b)) return;
   if (v >= 0 && nt_kind(c->nt, v) == NK_NilNode) { buf_puts(b, "(sp_String *)NULL"); return; }
   /* a reader of a boxed receiver whose every arm reads a String field
      (repr_boxed_reader_handle): the box its dispatch answers holds the
@@ -1958,14 +1965,7 @@ static void emit_strbuf_value_in(Compiler *c, int v, Buf *b) {
      into the handle slot, which did not compile. */
   { int vp = nt_paren_single(c->nt, v);
     if (arg_ran_first(v, 0) || (vp >= 0 && arg_ran_first(vp, 0))) { emit_strbuf_handle_of(c, v, b); return; } }
-  if (repr_native_call_handle(c, v)) { emit_native_string_handle(c, v, b); return; }
-  { int vp = nt_paren_single(c->nt, v), fa = 0;
-    if (vp >= 0 && nt_kind(c->nt, vp) == NK_CallNode &&
-        repr_of(c, vp).as_ty == TY_STRING &&
-        call_is_field_read(c, vp, &fa) && (fa || native_handle_wanted(c, vp))) {
-      emit_native_string_handle_of(c, v, vp, b);
-      return;
-    } }
+  if (emit_string_handle_call(c, v, b)) return;
   /* `x&.itself` is x, nil or not, and so is its handle */
   { int w = nt_paren_single(c->nt, v);
     if (w >= 0 && nt_kind(c->nt, w) == NK_CallNode &&
@@ -9994,8 +9994,7 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
   if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && hc_iob_binding(c, id, rt, nm, 0))) return 1;
-  int alloc = 0;
-  if (ac == 0 && call_is_field_read(c, id, &alloc) && !alloc) return 1;
+  if (ac == 0 && call_is_field_read(c, id)) return 1;
   /* on a scalar, a class test is its nil test or a constant, and a negation
      is C's */
   if (ac == 0 && sp_streq(nm, "!") && (rt == TY_BOOL || rt == TY_INT || rt == TY_FLOAT)) return 1;
@@ -10286,8 +10285,7 @@ static int hc_recv_text(Compiler *c, int recv, int kind, Buf *out) {
       break;
     }
     case NK_CallNode: {
-      int alloc = 0;
-      if (kind == HC_STR || !call_is_field_read(c, recv, &alloc) || alloc) return 0;
+      if (kind == HC_STR || !call_is_field_read(c, recv)) return 0;
       int obj = nt_ref(nt, recv, "receiver");
       const char *on = obj >= 0 && nt_kind(nt, obj) == NK_LocalVariableReadNode ? nt_str(nt, obj, "name") : NULL;
       if (!on || nameset_has(&g_hc->wl, on) || repr_of(c, obj).kind == RK_VOBJ) return 0;
@@ -10494,9 +10492,9 @@ static int hc_recv_plain(Compiler *c, int n, int depth) {
     case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
       return 1;
     case NK_CallNode: {
-      int r = nt_ref(nt, n, "receiver"), alloc = 0;
+      int r = nt_ref(nt, n, "receiver");
       if (r < 0) return implicit_self_is_field_read(c, n);
-      if (!call_is_field_read(c, n, &alloc) || alloc) return 0;
+      if (!call_is_field_read(c, n)) return 0;
       return nt_kind(nt, r) == NK_SelfNode || hc_recv_plain(c, r, depth + 1);
     }
     default:
@@ -10982,7 +10980,7 @@ int hc_index_in_range(Compiler *c, int recv, int idx) {
    (an index read of an Array is left out: a store ahead of it may write
    that element)? */
 static int hc_joint_reads_ahead(Compiler *c, int node) {
-  OrderWalk w = { .ran = view_ran_first, .alloc = 1, .no_elems = 1 };
+  OrderWalk w = { .ran = view_ran_first, .no_elems = 1 };
   return order_pure_walk(c, node, &w);
 }
 /* Can the joint guard compute the index `key` of the run's `pos`-th

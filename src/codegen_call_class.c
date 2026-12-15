@@ -2305,10 +2305,10 @@ static int ffi_arg_plain_reader(Compiler *c, int node) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
   if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  int plain = subtree_is_pure_read(c, recv), alloc = 0;
+  int plain = subtree_is_pure_read(c, recv);
   if (!plain && !ffi_held_obj_read(c, recv)) return 0;
   /* a field of such a chain (a plain receiver's is a held read already) */
-  if (!plain && call_is_field_read(c, id, &alloc)) return !alloc;
+  if (!plain && call_is_field_read(c, id)) return 1;
   TyKind rt = repr_as_ty(c, recv), want = repr_as_ty(c, id);
   int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
   if (cid >= 0 ? cid >= c->nclasses

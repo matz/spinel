@@ -5121,10 +5121,9 @@ static int sub_bang_reads(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   while (n >= 0) {
     NodeKind k = nt_kind(nt, n);
-    int alloc = 0;
     if (k == NK_GlobalVariableReadNode || k == NK_ConstantReadNode) return 1;
     if (k == NK_ConstantPathNode) n = nt_ref(nt, n, "parent");
-    else if (k == NK_CallNode && call_is_field_read(c, n, &alloc)) n = nt_ref(nt, n, "receiver");
+    else if (k == NK_CallNode && call_is_field_read(c, n)) n = nt_ref(nt, n, "receiver");
     else return subtree_code_is_pure_read(c, n);
   }
   return 1;

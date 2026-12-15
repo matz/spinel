@@ -2166,11 +2166,11 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
     }
     case NK_CallNode: {
       const char *cn = nt_str(nt, n, "name");
-      int recv = nt_ref(nt, n, "receiver"), alloc = 0;
+      int recv = nt_ref(nt, n, "receiver");
       if (nt_ref(nt, n, "block") >= 0) return 0;
       /* (an element read of a variable or constant, `names[0]`, runs the program's
          `[]` or a Hash's default block only when there is one) */
-      int plain = call_is_scalar_op(c, n) || call_is_field_read(c, n, &alloc) ||
+      int plain = call_is_scalar_op(c, n) || call_is_field_read(c, n) ||
                   (cn && is_aref_name(cn) && recv >= 0 &&
                    (nt_kind(nt, recv) == NK_LocalVariableReadNode || nt_kind(nt, recv) == NK_InstanceVariableReadNode ||
                     nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_ConstantReadNode) &&

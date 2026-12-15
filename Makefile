@@ -994,6 +994,12 @@ $(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBE
 	$(AR_DET) ar rcs $@ $^
 $(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
+# Not part of `all`: two more compiles of every runtime unit, which only a
+# host --exceptions=abort build links. `install` ships them,
+# exceptions-abort-test builds them, and spinel names this target when one
+# is missing.
+.PHONY: noexc-runtimes
+noexc-runtimes: $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
 
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)
@@ -1115,7 +1121,7 @@ include mk/wasm.mk
 include mk/newlib.mk
 include mk/emscripten.mk
 
-regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -4523,7 +4529,7 @@ PREFIX   ?= /usr/local
 SPNLDIR   = $(PREFIX)/lib/spinel
 
 # Install the compiler, the spin project tool, and the runtime.
-install: all bin/spin
+install: all bin/spin noexc-runtimes
 	install -d $(SPNLDIR)/lib
 	install -m 755 $(SPINEL)            $(SPNLDIR)/spinel
 	install -m 755 bin/spin             $(SPNLDIR)/spin
@@ -4539,6 +4545,7 @@ install: all bin/spin
 	install -m 644 lib/sp_bigint_none.o $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_mt.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
+	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a $(SPNLDIR)/lib/
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
 	install -m 644 include/ruby.h $(SPNLDIR)/include/

@@ -6637,12 +6637,14 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   return sp_oint_nil();
 }
 static sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b) { return sp_poly_spaceship_body(a, b); }
-/* `a <=> b` read as a value: a program's <=> answering a Bignum, a Float or
-   a Rational is that value, which the sp_oint answer above cannot carry */
+/* `a <=> b` read as a value: a program's <=> (or the one #coerce reaches)
+   answers whatever it returns, as a call of it does in CRuby (`:cmp`, a
+   String, a Bignum, a Float or a Rational), which the sp_oint answer above
+   cannot carry */
 static SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_poly_user_cmp("<=>", a, b, &u) || sp_poly_coerce_binop("<=>", a, b, &u))
-    return u.tag == SP_TAG_BIGINT || u.tag == SP_TAG_FLT || sp_poly_is_rational(u) || sp_poly_is_brat(u) ? u : sp_box_oint(sp_spaceship_answer(u));
+    return u;
   /* neither answered: the rest, without asking #coerce a second time */
   return sp_box_oint(sp_poly_spaceship_rest(a, b));
 }

@@ -21708,8 +21708,10 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
         if (m >= 0) emit_missing_run(c, m, &run, b, indent);
         /* ...and one that calls a method defined nowhere (`X = zz`,
            `X = zz + 1`), whose text raises that NameError or NoMethodError
-           where it is reached: the value runs for that */
-        else if (subtree_calls_defined_nowhere(c, v)) {
+           where it is reached: the value runs for that; so does one that
+           reads a constant defined nowhere (`X = NOPE`) */
+        else if (subtree_calls_defined_nowhere(c, v) ||
+                 nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
           size_t pre_mark = g_pre ? g_pre->len : 0;
           int saved_tmp = g_tmp;
           Buf vb; memset(&vb, 0, sizeof vb);

@@ -15925,6 +15925,18 @@ static SP_INLINE SP_UNUSED sp_RbVal sp_rbs_need_ary(sp_RbVal v) {
     sp_rbs_ary_fail(v);
   return v;
 }
+/* an Array or String a seed types, taken boxed where a subclass value can reach it: nil, the
+   builtin or a subclass of it passes, and another class raises the TypeError the typed slot's
+   conversion raises (a Hash seed has no check, boxed or typed) */
+static SP_NOINLINE SP_COLD SP_UNUSED void sp_rbs_box_fail(sp_RbVal v, int kind) {
+  if (kind == 1) sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
+}
+static SP_INLINE SP_UNUSED void sp_rbs_need_box(sp_RbVal v, int kind) {
+  if (v.tag == SP_TAG_NIL) return;
+  if (kind == 3 ? sp_rbval_is_string(v) : (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return;
+  sp_rbs_box_fail(v, kind);
+}
 #ifdef SP_RBS_CHECK
 static sp_RbVal sp_rbs_check(sp_RbVal v, int want, const char *slot, const char *wantname) {
   /* (a box of a String changed in place holds its handle, sp_String *, and

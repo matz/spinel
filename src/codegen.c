@@ -9464,6 +9464,13 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
     g_result_ty = g_ret_type; g_result_handle = g_ret_handle; g_result_oint = method_ret_is_oint(s);
   }
 
+  /* a seeded Array or String taken boxed (a subclass value can reach it) keeps the seed's
+     contract: another class raises TypeError at the call */
+  for (int pi = 0; pi < s->nparams; pi++) {
+    const LocalVar *pl = s->pnames[pi] ? scope_local(s, s->pnames[pi]) : NULL;
+    if (pl && pl->rbs_box && pl->type == TY_POLY)
+      buf_printf(b, "    sp_rbs_need_box(lv_%s, %d);\n", rename_local(s->pnames[pi]), pl->rbs_box);
+  }
   if (is_void) {
     emit_stmts(c, s->body, b, 1);
     if (pr_frame) { buf_puts(b, "    }\n  _pr_done: ;\n  sp_proc_ret_head = _h.prev;\n"); }

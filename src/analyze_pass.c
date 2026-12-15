@@ -13975,10 +13975,30 @@ static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKin
   return ch;
 }
 static int widen_hash_arg_for_store_at(Compiler *c, int arg, TyKind hk, TyKind hv, int depth);
+static int widen_boxed_store_hash_sources_at(Compiler *c, int v, TyKind hk, TyKind hv, int depth);
+/* One store's walk reaches a value down many paths: a block parameter of
+   an iterator many calls share leads to each of them, and a local written
+   many times to each write, every one of which may lead back. Each value is
+   walked once per store, from the shallowest depth it is reached at (a
+   later arrival no shallower finds nothing the first did not), so the walk
+   is linear in what it reaches instead of growing as the fan-out to the
+   power of the depth cap. */
+static VoMemo *wbs_memo;
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
-  const NodeTable *nt = c->nt;
-  v = value_node_or_self(nt, v);
+  v = value_node_or_self(c->nt, v);
   if (v < 0 || depth > 6 || g_infer_optimistic) return 0;
+  if (wbs_memo) return vo_seen(wbs_memo, vo_key_node(v), depth) ? 0 : widen_boxed_store_hash_sources_at(c, v, hk, hv, depth);
+  VoMemo m;
+  vo_memo_init_collect(&m);
+  vo_seen(&m, vo_key_node(v), depth);
+  wbs_memo = &m;
+  int ch = widen_boxed_store_hash_sources_at(c, v, hk, hv, depth);
+  wbs_memo = NULL;
+  vo_memo_free(&m);
+  return ch;
+}
+static int widen_boxed_store_hash_sources_at(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
+  const NodeTable *nt = c->nt;
   TyKind vt = infer_type(c, v);
   NodeKind k = nt_kind(nt, v);
   if (ty_is_hash(vt) || k == NK_HashNode) {

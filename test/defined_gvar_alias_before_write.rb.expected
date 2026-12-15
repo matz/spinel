@@ -1,0 +1,20 @@
+nil
+nil
+"global-variable"
+"global-variable"
+nil
+[nil]
+"global-variable"
+"global-variable"
+[nil, nil]
+["global-variable", "global-variable", 3]
+nil
+["global-variable", "global-variable", 4]
+nil
+["global-variable", 11]
+nil
+["global-variable", "x"]
+nil
+["global-variable", 7]
+["global-variable", "b"]
+"global-variable"

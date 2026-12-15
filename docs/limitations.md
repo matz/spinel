@@ -2337,9 +2337,8 @@ compare `false`.
 `defined?` combines compile-time resolution with runtime checks. Local
 variables, known constants, implicit method calls, assignments and literals
 usually resolve to a fixed label. A global variable uses a runtime
-assignment flag, so it is `nil` until a write of it has run; in a
-program with a global alias (`alias $a $b`) its presence is inferred from
-the writes in the program instead. Class variables use a runtime assignment flag, and
+assignment flag, so it is `nil` until a write of it has run; the names
+`alias $a $b` joins share the flag. Class variables use a runtime assignment flag, and
 calls with a receiver can check its value and whether it answers the method.
 Instance variables use the static or runtime paths described above.
 

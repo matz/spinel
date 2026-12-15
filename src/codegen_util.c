@@ -2541,31 +2541,48 @@ void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *
    mark that it ran? A plain write, an op-write, `||=` and a multiple
    assignment's target can (a rescue's `=> $g` and a `for $g`, which the
    desugar rewrites into plain writes, leave their targets detached); a
-   global that any other target writes, or any program with an
-   `alias $a $b`, keeps the answer of whether some write exists
-   (emit_defined_value). Only such a global carries a gvdef_<g> flag, so
-   every other program's writes stay plain stores. */
-int gvar_defined_probed(Compiler *c, const char *gn) {
-  const NodeTable *nt = c->nt;
-  if (!gn || gn[0] != '$') return 0;
+   global that any other target writes keeps the answer of whether some
+   write exists (emit_defined_value). The names an `alias $a $b` joins
+   share one flag: the global's own, which a write through either name
+   sets and defined? of either name reads (an alias with a name outside
+   the program's globals, `alias $m $~`, keeps the old answer). Only such
+   a global carries a gvdef_<g> flag, so every other program's writes stay
+   plain stores. */
+int is_c_ident(const char *s);
+static int gvar_runtime_owned(const char *gn) {
   /* (the run time's globals are defined from the start: $_, $~, $0, $-w,
      $stdout, $LOAD_PATH, $VERBOSE, $FILENAME and their kin) */
-  if (!gn[1] || (!gn[2] && !isalpha((unsigned char)gn[1])) || gn[1] == '-' || is_load_path_global(gn) || is_loaded_features_global(gn) ||
-      is_program_name_global(gn) || comp_gvar_is_interp_flag(gn + 1) || sp_streq(gn, "$stdin") ||
-      sp_streq(gn, "$stdout") || sp_streq(gn, "$stderr") || sp_streq(gn, "$FILENAME"))
-    return 0;
+  return !gn[1] || (!gn[2] && !isalpha((unsigned char)gn[1])) || gn[1] == '-' || is_load_path_global(gn) ||
+         is_loaded_features_global(gn) || is_program_name_global(gn) || comp_gvar_is_interp_flag(gn + 1) ||
+         sp_streq(gn, "$stdin") || sp_streq(gn, "$stdout") || sp_streq(gn, "$stderr") || sp_streq(gn, "$FILENAME");
+}
+/* Is `nm` ("$g") a name of the global whose own name is `canon` (no `$`)? */
+static int gvar_names_canon(Compiler *c, const char *nm, const char *canon) {
+  return nm && nm[0] == '$' && nm[1] && sp_streq(comp_resolve_gvar(c, nm + 1), canon);
+}
+int gvar_defined_probed(Compiler *c, const char *gn) {
+  const NodeTable *nt = c->nt;
+  if (!gn || gn[0] != '$' || gvar_runtime_owned(gn)) return 0;
+  const char *canon = comp_resolve_gvar(c, gn + 1);
+  { char cn[256]; snprintf(cn, sizeof cn, "$%s", canon);
+    if (gvar_runtime_owned(cn)) return 0; }
   int asked = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, k) {
     int v = nt_ref(nt, k, "value");
-    if (v >= 0 && nt_kind(nt, v) == NK_GlobalVariableReadNode && nt_str(nt, v, "name") &&
-        sp_streq(nt_str(nt, v, "name"), gn)) { asked = 1; break; }
+    if (v >= 0 && nt_kind(nt, v) == NK_GlobalVariableReadNode &&
+        gvar_names_canon(c, nt_str(nt, v, "name"), canon)) { asked = 1; break; }
   }
   if (!asked) return 0;
-  NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, k) { (void)k; return 0; }
+  NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, k) {
+    int nn = nt_ref(nt, k, "new_name"), on = nt_ref(nt, k, "old_name");
+    const char *nw = nn >= 0 ? nt_str(nt, nn, "name") : NULL, *old = on >= 0 ? nt_str(nt, on, "name") : NULL;
+    int joined = nw && old && nw[0] == '$' && old[0] == '$' && is_c_ident(nw + 1) && is_c_ident(old + 1);
+    if (!joined && (gvar_names_canon(c, nw, canon) || gvar_names_canon(c, old, canon))) return 0;
+  }
   const int *par = NULL;
   NT_FOREACH_KIND(nt, NK_GlobalVariableTargetNode, k) {
     const char *tn = nt_str(nt, k, "name");
-    if (!tn || !sp_streq(tn, gn)) continue;
+    if (!gvar_names_canon(c, tn, canon)) continue;
     if (!par) par = comp_parent_map(c);
     int p = par[k];
     while (p >= 0 && (nt_kind(nt, p) == NK_MultiTargetNode || nt_kind(nt, p) == NK_SplatNode)) p = par[p];

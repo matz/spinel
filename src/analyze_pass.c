@@ -3079,6 +3079,17 @@ static int alias_slot_cmp(const void *a, const void *b) {
   uintptr_t x = (uintptr_t)*(const TyRef *)a, y = (uintptr_t)*(const TyRef *)b;
   return x < y ? -1 : x > y;
 }
+static int alias_vp_expands(NodeKind k) {
+  switch (k) {
+    case NK_CaseNode: case NK_CaseMatchNode: case NK_ElseNode: case NK_IfNode:
+    case NK_InNode: case NK_OrNode: case NK_AndNode: case NK_ParenthesesNode:
+    case NK_RescueModifierNode: case NK_RescueNode: case NK_BeginNode:
+    case NK_StatementsNode: case NK_UnlessNode: case NK_ReturnNode:
+    case NK_NextNode: case NK_BreakNode:
+      return 1;
+    default: return 0;
+  }
+}
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
@@ -3098,17 +3109,28 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
          operator whose arms read them, each its own alias; a write of an
          ivar, a global or a class variable as the value (`@a = @b = []`)
          names its target, which it reads back as its value */
-      int arms_s[16], *arms = arms_s;
-      int na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, 16, VL_NIL);
-      /* -1 is also a full buffer: a `case` of more arms takes one as large
-         as the program, so no arm is left without its alias */
-      if (na < 0) {
-        if (!big) big = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
-        arms = big;
-        na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, nt->count + 1, VL_NIL);
-      }
       AliasSide d;
-      if (na <= 0 || !alias_side(c, id, &d)) continue;
+      if (!alias_side(c, id, &d)) continue;
+      int val = nt_ref(nt, id, "value");
+      if (val < 0) continue;
+      int arms_s[16], *arms = arms_s, na;
+      NodeKind vk = nt_kind(nt, val);
+      if (vk == NK_CallNode || alias_read_kind(vk) || alias_write_value_kind(vk)) {
+        arms[0] = val;
+        na = 1;
+      } else if (!alias_vp_expands(vk)) {
+        continue;
+      } else {
+        na = value_leaves_ex(c, val, arms, 0, 16, VL_NIL);
+        /* -1 is also a full buffer: a `case` of more arms takes one as large
+           as the program, so no arm is left without its alias */
+        if (na < 0) {
+          if (!big) big = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+          arms = big;
+          na = value_leaves_ex(c, val, arms, 0, nt->count + 1, VL_NIL);
+        }
+        if (na <= 0) continue;
+      }
       for (int a = 0; a < na; a++) {
         int v = nt_paren_single(nt, arms[a]);
         AliasSide r;
@@ -9330,8 +9352,6 @@ int infer_write_types(Compiler *c) {
      Complex) has no nil of its own, its zero reads as false or 0..0, so the
      slot takes the nil join a nil write gives it: the boxed value. */
   {
-    int *par = NULL;
-    DUPos dp = { NULL, NULL };
     static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                    NK_LocalVariableOperatorWriteNode };
     for (int q = 0; q < 3; q++)
@@ -9343,17 +9363,8 @@ int infer_write_types(Compiler *c) {
       if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
       const TyTraits *tr = ty_traits_of(lv->type);
       if (!tr || !(lv->type == TY_BOOL || tr->struct_valued) || lv->type == TY_CLASS) continue;
-      if (!par) {
-        par = du_parent_map(nt);
-        if (!par) break;
-        dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
-        dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
-        for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
-      }
-      if (du_read_maybe_unset(c, par, &dp, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
+      if (du_read_maybe_unset(c, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
     }
-    if (par) du_memo_free();
-    free(par); free(dp.pos); free(dp.done);
   }
 
   /* Second pass: re-compute proc_ret for proc-typed locals after body-internal

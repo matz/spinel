@@ -35654,6 +35654,7 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
    earlier statement of a list around it writes the local on every path; any
    other read may see the slot unassigned. */
 static int du_writes(Compiler *c, int n, const char *nm, int depth);
+static int g_du_used_cplan_cur;
 static int du_list_writes(Compiler *c, int stmts, const char *nm, int depth) {
   const NodeTable *nt = c->nt;
   int bn = 0; const int *b = stmts >= 0 ? nt_arr(nt, stmts, "body", &bn) : NULL;
@@ -35718,6 +35719,7 @@ static int du_writes(Compiler *c, int n, const char *nm, int depth) {
     int es = nt_ref(nt, els, "statements");
     int en = 0; const int *eb = es >= 0 ? nt_arr(nt, es, "body", &en) : NULL;
     if (!eb || en < 1 || nt_kind(nt, eb[en - 1]) != NK_CallNode) return 0;
+    g_du_used_cplan_cur = 1;
     return cplan_kernel_diverges(c, eb[en - 1], -1, -1);
   }
   /* `v => [a, b]` binds the pattern's names, or raises */
@@ -35770,10 +35772,34 @@ static int du_writes(Compiler *c, int n, const char *nm, int depth) {
 /* The first statement of list `stmts` that writes `nm` on every path, or
    the list's length: memoized per (list, name), so a long list read many
    times is scanned once per local (scale-test's flat programs). */
+typedef struct { int *pos; char *done; } DUPos;
 typedef struct { int stmts; const char *nm; int first; } DUMemo;
 static DUMemo *du_memo; static int du_memo_cap, du_memo_n;
-static int du_first_write(Compiler *c, int stmts, const char *nm) {
+static struct {
+  const Compiler *c;
+  const NodeTable *par_nt, *nt;
+  unsigned par_ver, ver;
+  unsigned long par_edits, edits;
+  int par_count, count;
+  int *par;
+  DUPos dp;
+  unsigned char *ans;
+  int ans_cap;
+  unsigned ans_gen;
+} g_du;
+static void du_memo_clear(void) {
+  if (du_memo && du_memo_n) {
+    for (int k = 0; k < du_memo_cap; k++) du_memo[k].stmts = -1;
+    du_memo_n = 0;
+  }
+}
+static int du_first_write(Compiler *c, int stmts, const char *nm, int use_memo) {
   const NodeTable *nt = c->nt;
+  if (!use_memo) {
+    int bn = 0; const int *b = nt_arr(nt, stmts, "body", &bn);
+    for (int i = 0; i < bn; i++) if (du_writes(c, b[i], nm, 0)) return i;
+    return bn;
+  }
   unsigned h = sp_strhash(nm) ^ ((unsigned)stmts * 2654435761u);
   if (du_memo_n * 2 >= du_memo_cap) {
     int ncap = du_memo_cap ? du_memo_cap * 2 : 1024;
@@ -35795,12 +35821,22 @@ static int du_first_write(Compiler *c, int stmts, const char *nm) {
   }
   int bn = 0; const int *b = nt_arr(nt, stmts, "body", &bn);
   int first = bn;
+  int cplan0 = g_du_used_cplan_cur;
+  g_du_used_cplan_cur = 0;
   for (int i = 0; i < bn; i++) if (du_writes(c, b[i], nm, 0)) { first = i; break; }
-  du_memo[j].stmts = stmts; du_memo[j].nm = nm; du_memo[j].first = first; du_memo_n++;
+  int hit_cp = g_du_used_cplan_cur;
+  g_du_used_cplan_cur = cplan0 | hit_cp;
+  /* Skip caching results that consulted cplan_kernel_diverges (rare CaseMatchNode
+     else-raise arms) so du_memo stays purely syntactic across fixpoint rounds. */
+  if (!hit_cp) {
+    du_memo[j].stmts = stmts; du_memo[j].nm = nm; du_memo[j].first = first; du_memo_n++;
+  }
   return first;
 }
 void du_memo_free(void) {
   free(du_memo); du_memo = NULL; du_memo_cap = du_memo_n = 0;
+  free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done); free(g_du.ans);
+  memset(&g_du, 0, sizeof g_du);
 }
 /* The parent of each node as the program's tree reaches it: a desugar can
    leave a detached node that still names a live child (the parentheses
@@ -35813,9 +35849,8 @@ int *du_parent_map(const NodeTable *nt) {
   if (!par) return NULL;
   char *seen = sp_xcalloc((size_t)nt->count + 1, 1);
   int *stack = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
-  for (int root = 0; root < nt->count; root++) {
-    NodeKind ty_k = nt_kind(nt, root);
-    if (ty_k != NK_ProgramNode || seen[root]) continue;
+  NT_FOREACH_KIND(nt, NK_ProgramNode, root) {
+    if (seen[root]) continue;
     int sp = 0;
     seen[root] = 1; par[root] = -1; stack[sp++] = root;
     while (sp > 0) {
@@ -35865,44 +35900,94 @@ static int du_stmt_index(const NodeTable *nt, const int *par, DUPos *dp, int p, 
   }
   return dp->pos[cur];
 }
-int du_read_maybe_unset(Compiler *c, const int *par, DUPos *dp, int rd, const char *nm) {
+/* The walk needs the parent map to prove that a write covers a read. */
+static void du_ensure_par(const NodeTable *nt) {
+  unsigned pver = nt->version - nt->str_swap_ver;
+  unsigned long pedits = nt->edits - nt->int_edits;
+  if (g_du.par && g_du.par_nt == nt && g_du.par_ver == pver &&
+      g_du.par_edits == pedits && g_du.par_count == nt->count)
+    return;
+  free(g_du.par); free(g_du.dp.pos); free(g_du.dp.done);
+  g_du.par = du_parent_map(nt);
+  if (!g_du.par) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  g_du.dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  g_du.dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
+  for (int k = 0; k < nt->count; k++) g_du.dp.pos[k] = -1;
+  g_du.par_nt = nt; g_du.par_ver = pver; g_du.par_edits = pedits; g_du.par_count = nt->count;
+}
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
   const NodeTable *nt = c->nt;
+  if (rd < 0 || rd >= nt->count) return 1;
+  du_ensure_par(nt);
+  int use_memo = cplan_plain_ctx() && an_ie_class_id < 0 && !c->ie_map.poly_else;
+  int can_cache_ans = 0;
+  unsigned ag = 0;
+  if (use_memo) {
+    if (g_du.c != c || g_du.nt != nt || g_du.ver != nt->version ||
+        g_du.edits != nt->edits || g_du.count != nt->count) {
+      du_memo_clear();
+      if (nt->count > g_du.ans_cap) {
+        free(g_du.ans);
+        int ncap = g_du.ans_cap ? g_du.ans_cap * 2 : 1024;
+        while (ncap < nt->count) ncap *= 2;
+        g_du.ans = sp_xcalloc((size_t)ncap, 1);
+        g_du.ans_cap = ncap;
+      } else if (g_du.ans && nt->count > 0) {
+        memset(g_du.ans, 0, (size_t)nt->count);
+      }
+      g_du.c = c; g_du.nt = nt; g_du.ver = nt->version;
+      g_du.edits = nt->edits; g_du.count = nt->count;
+      g_du.ans_gen++;
+    }
+    const char *rn = nt_str(nt, rd, "name");
+    can_cache_ans = rn && nm && sp_streq(rn, nm);
+    if (can_cache_ans && g_du.ans && g_du.ans[rd]) return g_du.ans[rd] - 1;
+    ag = g_du.ans_gen;
+  }
+  const int *par = g_du.par;
+  DUPos *dp = &g_du.dp;
+  g_du_used_cplan_cur = 0;
+  int res = 1;
   int cur = rd, below = -1;
   for (int guard = 0; guard < 4096; guard++) {
     int p = par[cur];
-    if (p < 0) return 1;
+    if (p < 0) { res = 1; break; }
     NodeKind pk = nt_kind(nt, p);
-    if (nt_is_scope_owner_kind(pk)) return 1;
+    if (nt_is_scope_owner_kind(pk)) { res = 1; break; }
     /* a block's body reads what the call bound to its parameters, the
        parameter a loop the block was lowered into writes */
     if ((nt_is_block_kind(pk)) && nt_ref(nt, p, "body") == cur &&
-        du_param_binds(nt, nt_ref(nt, p, "parameters"), nm, 0)) return 0;
+        du_param_binds(nt, nt_ref(nt, p, "parameters"), nm, 0)) { res = 0; break; }
     /* `if x in [a, b]`: the then-branch runs after the match bound */
     if (pk == NK_IfNode && nt_ref(nt, p, "statements") == cur) {
       int pr = nt_ref(nt, p, "predicate");
       if (pr >= 0 && nt_kind(nt, pr) == NK_MatchPredicateNode &&
-          du_pattern_binds(nt, nt_ref(nt, pr, "pattern"), nm, 0)) return 0;
+          du_pattern_binds(nt, nt_ref(nt, pr, "pattern"), nm, 0)) { res = 0; break; }
     }
     /* an `in` arm's body, and its guard (`in n if n > 5`), run after its
        pattern bound */
     if (pk == NK_InNode && du_pattern_binds(nt, nt_ref(nt, p, "pattern"), nm, 0)) {
       int pat = nt_ref(nt, p, "pattern");
-      if (nt_ref(nt, p, "statements") == cur) return 0;
+      if (nt_ref(nt, p, "statements") == cur) { res = 0; break; }
       if (pat == cur && (nt_is_cond_kind(nt_kind(nt, pat))) &&
-          nt_ref(nt, pat, "predicate") == below) return 0;
+          nt_ref(nt, pat, "predicate") == below) { res = 0; break; }
     }
     if (pk == NK_StatementsNode) {
       int bn = 0; nt_arr(nt, p, "body", &bn);
-      int first = du_first_write(c, p, nm);
+      int first = du_first_write(c, p, nm, use_memo);
       /* the read inside or before that write's own statement is not covered */
       int at = du_stmt_index(nt, par, dp, p, cur);
       if (at >= 0 && at <= first) first = -1;
-      if (first >= 0 && first < bn) return 0;   /* a write ahead of the read's statement */
+      if (first >= 0 && first < bn) { res = 0; break; }   /* a write ahead of the read's statement */
     }
     below = cur;
     cur = p;
   }
-  return 1;
+  if (use_memo && !g_du_used_cplan_cur && g_du.ans_gen == ag &&
+      can_cache_ans && g_du.ans && rd < g_du.ans_cap &&
+      g_du.ver == nt->version && g_du.edits == nt->edits && g_du.count == nt->count)
+    g_du.ans[rd] = (unsigned char)(res + 1);
+  return res;
 }
 
 /* The instance methods of a program, by name: a boxed receiver's call binds
@@ -37959,8 +38044,6 @@ static void mark_nullable_int_locals(Compiler *c) {
   /* A scalar local a read can reach before any write starts as its nil and
      carries it (du_read_maybe_unset); the rounds below spread the mark */
   {
-    int *par = NULL;
-    DUPos dp = { NULL, NULL };
     /* `x &&= v` and `x += v` read x before they write it: an unassigned x
        there is nil, which `&&=` keeps and `+=` raises on, where the zero
        start was truthy and counted */
@@ -37974,17 +38057,8 @@ static void mark_nullable_int_locals(Compiler *c) {
       LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
       if (!lv || lv->is_param || lv->is_block_param || lv->maybe_unset ||
           (!ty_is_int_or_float(lv->type))) continue;
-      if (!par) {
-        par = du_parent_map(nt);
-        if (!par) break;
-        dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
-        dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
-        for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
-      }
-      if (du_read_maybe_unset(c, par, &dp, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
+      if (du_read_maybe_unset(c, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
     }
-    free(par); free(dp.pos); free(dp.done);
-    du_memo_free();
   }
   /* A method whose tail reads a local that only ever holds nil (nil_only,
      the late widening's boxed nil) returns nil: known before any round, so

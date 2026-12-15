@@ -1000,6 +1000,10 @@ $(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix
 # is missing.
 .PHONY: noexc-runtimes
 noexc-runtimes: $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+# ...but once built, `all` keeps them current: an archive that exists is a
+# prerequisite of `all`, so a runtime change rebuilds it rather than leaving
+# a stale one for --exceptions=abort to link.
+all: $(wildcard $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB))
 
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)

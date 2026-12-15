@@ -375,7 +375,7 @@ static void bn_trait_init(void) {
     "rand", "srand", "sleep", "gets", "readline", "readlines", "loop", "lambda", "proc",
     "block_given?", "catch", "throw", "caller", "binding", "__method__",
     "require", "require_relative", "load", "warn", "system", "exec", "spawn", "fork",
-    "select",
+    "select", "trap",
     "Integer", "Float", "String", "Array", "Hash", "Rational", "Complex");
   BN_ADD(BN_KERNEL_FN_USES_SELF, "binding", "puts", "print", "printf", "gets", "readline", "readlines");
   BN_ADD(BN_NUMERIC_OWNS,

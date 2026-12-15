@@ -1743,7 +1743,7 @@ static int yic_is_handler_call(const NodeTable *nt, const char *nm, int recv) {
   if (recv < 0) return 1;
   if (nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
-  return rn && ((fork && sp_streq(rn, "Process")) || (trap && sp_streq(rn, "Signal")));
+  return rn && (sp_streq(rn, "Kernel") || (fork && sp_streq(rn, "Process")) || (trap && sp_streq(rn, "Signal")));
 }
 static int yic_is_closure_call(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") < 0) return 0;

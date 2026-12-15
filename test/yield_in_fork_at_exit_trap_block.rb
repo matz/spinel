@@ -2,6 +2,7 @@
 # inside a method, reaches the method's own block, as in a proc literal:
 # the block runs later as a proc of its own (in the child, at the exit,
 # in the handler), where the method's caller's block is not spliced in.
+# So with Kernel as the receiver, and Kernel.trap is public as in CRuby.
 $stdout.sync = true
 def later(msg)
   pid = fork { puts msg; yield if block_given?; puts "after"; exit! 0 }
@@ -37,4 +38,18 @@ def each_twice
   [1, 2].each { |i| yield i }
 end
 each_twice { |i| puts "each #{i}" }
+def kfork(n)
+  pid = Kernel.fork { puts "kernel fork #{block_given? ? yield(n) : '-'}"; exit! 0 }
+  Process.wait pid
+end
+kfork(2) { |x| x * 3 }
+kfork(4)
+def kexit = Kernel.at_exit { puts "kernel at_exit #{yield}" }
+kexit { :bye }
+def ktrap
+  Kernel.trap("USR1") { puts "kernel trap #{yield}" }
+  Process.kill("USR1", Process.pid)
+  sleep 0.05
+end
+ktrap { :sig }
 puts "main end"

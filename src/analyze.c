@@ -34226,12 +34226,14 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
      assignment; and any scalar global some write left nil in holds it after
      (marked below, as a local is). One only nil is written to holds nothing
      else (TY_NIL until it boxes after the fixpoint). */
-  if (nt_kind(nt, v) == NK_GlobalVariableReadNode) {
+  /* (`$g &&= v` answers the slot after it: the nil it held, where it did) */
+  if (nt_kind(nt, v) == NK_GlobalVariableReadNode || nt_kind(nt, v) == NK_GlobalVariableAndWriteNode) {
     const char *gn = nt_str(nt, v, "name");
     const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
     LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
     if (g && (g->nullable_int || g->type == TY_POLY || g->type == TY_NIL)) return 1;
-    return g && g->type == TY_FLOAT && !gvar_seeded_before_read(c, rn);
+    /* (an Integer one read before any write has run, as a Float one) */
+    return g && (g->type == TY_FLOAT || g->type == TY_INT) && !gvar_seeded_before_read(c, rn);
   }
   /* A constant holds nil where a write of it can leave one: it is boxed so
      only after inference (widen_nullable_keyed_hash_literals), and a

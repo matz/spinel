@@ -14009,6 +14009,9 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                Enumerator and takes no block: with one it is the receiver's
                own each, which answers what each answers */
             if (sp_streq(ern, "__poly_enum_for")) ern = "each";
+            /* ...as is an Enumerator's own to_enum or enum_for with no
+               arguments: its each is the receiver's each */
+            else if (is_enumerator_maker(ern) && nt_ref(nt, er, "arguments") < 0) ern = "each";
             /* ...and a program receiver's `to_enum(:m)` helper is m itself, whose
                block form returns what Enumerator#each returns */
             else if (strncmp(ern, "__to_enum_", 10) == 0) ern += 10;

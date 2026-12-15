@@ -1612,6 +1612,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "find",            0, 127, BF_REQUIRED, TY_POLY,        BOPE_NONE },  /* lazily via #next, nil on no match (#3236) */
   { TY_ENUMERATOR, "detect",          0, 127, BF_REQUIRED, TY_POLY,        BOPE_NONE },  /* lazily via #next, nil on no match (#3236) */
   { TY_ENUMERATOR, "take_while",      0, 127, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },  /* the same lazy driver (#3590) */
+  { TY_ENUMERATOR, "to_enum",         0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum($r)", 0 },  /* a new Enumerator over the receiver's each */
+  { TY_ENUMERATOR, "enum_for",        0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum($r)", 0 },
   { TY_ENUMERATOR, "include?",        1,   1, BF_NONE,     TY_BOOL,        BOPE_NONE },
   { TY_ENUMERATOR, "member?",         1,   1, BF_NONE,     TY_BOOL,        BOPE_NONE },
   { TY_ENUMERATOR, "find_index",      1,   1, BF_ANY,      TY_INT,         BOPE_NONE },

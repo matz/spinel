@@ -19471,6 +19471,47 @@ void sp_endless_range_gen(sp_Fiber *f) {
                                          sp_bigint_new_int((int64_t)cap->step)));
   }
 }
+/* Enumerator#to_enum / #enum_for with no arguments: a new Enumerator whose
+   each runs the receiver's, as CRuby's does. Its walk is a run of its own
+   (sp_enum_fresh_run), so #next on one does not move the other; its size is
+   nil, as an enum_for given no size block answers; its each answers what the
+   receiver's each answers, and it inspects as built on the receiver. */
+typedef struct { sp_Enumerator *src; } sp_reenum_cap;
+static void sp_reenum_cap_scan(void *p) {
+  sp_gc_mark(p);
+  sp_reenum_cap *cap = (sp_reenum_cap *)p;
+  if (cap->src) sp_gc_mark((void *)cap->src);
+}
+static void sp_reenum_gen(sp_Fiber *f) {
+  sp_reenum_cap *cap = (sp_reenum_cap *)f->user_data;
+  sp_Enumerator *run = sp_enum_fresh_run(cap->src);
+  SP_GC_ROOT(run);
+  sp_Fiber *fib = NULL;
+  SP_GC_ROOT(fib);
+  sp_int cursor = 0;
+  sp_RbVal feed = sp_box_nil(), out = sp_box_nil();
+  SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out);
+  for (;;) {
+    sp_EnumRunStep step = sp_enum_run_pull(run, &fib, &cursor, feed, &out);
+    if (step == SP_ENUM_RUN_YIELD) { feed = sp_Fiber_yield(out); continue; }
+    /* the receiver's each's answer (its source for a materialized one) */
+    if (step == SP_ENUM_RUN_RETURN) f->yielded_value = out;
+    else f->yielded_value = cap->src->has_src || cap->src->source.tag != SP_TAG_NIL ? cap->src->source : sp_box_obj(cap->src, SP_BUILTIN_ENUMERATOR);
+    return;
+  }
+}
+sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  if (!e) return e;
+  sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->src = e;
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, sp_box_nil());
+  SP_GC_ROOT(w);
+  w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = SPL("each");
+  w->yields_pair = e->yields_pair;
+  return w;
+}
 void sp_long_range_gen(sp_Fiber *f) {
   sp_long_range_cap *cap = (sp_long_range_cap *)f->user_data;
   for (sp_int v = cap->from;; v += cap->down ? -1 : 1) {

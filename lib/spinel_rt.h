@@ -15905,6 +15905,7 @@ sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
    so a method that walks it one item at a time leaves e's #next position
    where it was, as CRuby's internal iteration does. */
 sp_Enumerator *sp_enum_fresh_run(sp_Enumerator *e);
+sp_Enumerator *sp_enum_reenum(sp_Enumerator *e);   /* Enumerator#to_enum with no arguments */
 /* A walker over a generator or endless Enumerator: a fresh enumerator on
    the same source with a fiber and cursor of its own (the source's #next
    position is neither read nor moved), which pulls an item only when the

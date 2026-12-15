@@ -7806,6 +7806,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       buf_printf(b, ") %s (", cop);
       if (lft_rat) emit_float_expr(c, argv[0], b);
       else { buf_puts(b, "sp_rational_to_f("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
+      /* Rational#fdiv divides by 0.0 for a zero of either sign, so the
+         quotient's sign is the receiver's: -0.0 + 0.0 is 0.0 */
+      if (lft_rat && sp_streq(name, "fdiv")) buf_puts(b, " + 0.0");
       buf_puts(b, "))");
       return 1;
     }

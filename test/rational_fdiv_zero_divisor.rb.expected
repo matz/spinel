@@ -1,0 +1,19 @@
+1: [Infinity, Infinity, -Infinity, -Infinity, NaN, NaN]
+2: [-Infinity, Infinity, Infinity, -Infinity, NaN]
+3: [-Infinity, Infinity, Infinity, NaN]
+4: [-Infinity, Infinity, Infinity, NaN, Infinity, -Infinity, NaN]
+5: [-Infinity, Infinity, Infinity, NaN, -Infinity, -Infinity]
+6: [-Infinity, Infinity, Infinity, NaN, -Infinity, -Infinity, Infinity, -Infinity, Infinity]
+7: [Infinity, Infinity, -Infinity, -Infinity, -Infinity, NaN]
+8: [-Infinity, Infinity, -Infinity, -Infinity, -Infinity, -Infinity, Infinity, Infinity]
+9: [Infinity, -Infinity, Infinity, -Infinity]
+10: Infinity
+11: [0.25, -0.125, 0.3333333333333333, 0.16666666666666666]
+Infinity
+Infinity
+-Infinity
+Infinity
+-Infinity
+0.375
+-0.375
+-1.5

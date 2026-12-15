@@ -7065,8 +7065,11 @@ static sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
      turned away from a method it has -- by the guard of a function whose
      very next line knows how to divide one (sp_poly_to_f_with_rational). */
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rat_kind(a)) sp_raise_poly_nomethod("fdiv", a);
+  /* Rational#fdiv divides by 0.0 for a zero divisor of either sign */
+  sp_bool rat = sp_poly_is_rat_kind(a);
   sp_poly_div_operand(&a, &b, NULL);
-  return sp_poly_to_f_with_rational(a) / sp_poly_to_f_with_rational(b);
+  sp_float n = sp_poly_to_f_with_rational(a), d = sp_poly_to_f_with_rational(b);
+  return n / (rat && d == 0 ? 0.0 : d);
 }
 /* Boxed fdiv: Complex#fdiv returns Complex (real divisor via sp_complex_div_real,
    Complex divisor via sp_complex_fdiv); other Numerics return Float. */

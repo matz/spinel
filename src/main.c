@@ -893,6 +893,7 @@ static const char *const pch_variants[][2] = {
   { "plain", NULL },
   { "nopoly", "SP_TU_NO_POLY_RENDER" },
   { "novalues", "SP_TU_NO_POLY_VALUES" },
+  { "reopen", "SP_TU_REOPENS_BUILTIN_CLASS" },
 };
 #define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
 

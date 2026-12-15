@@ -1229,7 +1229,7 @@ static void emit_struct_spread_new(Compiler *c, ClassInfo *cls, const char *arr,
     TyKind ivt = cls->ivar_types[a];
     if (ivt == TY_POLY) buf_puts(b, elem);
     else if (oint_kind(ivt) && ivar_has_nilbit(c, ci, a)) buf_printf(b, "%s(%s).v", oint_unbox(ivt), elem);
-    else emit_unbox_repr(c, repr_rendered(c, ivt, repr_ivar_is_handle(ivt)), elem, b);
+    else emit_unbox_repr(c, repr_storage(c, ivt), elem, b);
   }
   if (has_nil) {
     char pfx[40]; snprintf(pfx, sizeof pfx, "_t%d->", ts);
@@ -3306,7 +3306,7 @@ void emit_super_class_new(Compiler *c, int id, Buf *b) {
 static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vnode, Buf *mv) {
   const NodeTable *nt = c->nt;
   TyKind ivt = cls->ivar_types[a];
-  int ivt_h = repr_ivar_is_handle(ivt);
+  int ivt_h = repr_storage_is_handle(ivt);
   /* an empty `[]` member value has no element type of its own and
      would fall back to an IntArray, mismatching the member type that
      another construction fixed (#3359) */
@@ -3361,7 +3361,7 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
    on them. Returns the temp's id. */
 static int emit_struct_member_temp(Compiler *c, ClassInfo *cls, int a, int vnode) {
   TyKind mt = cls->ivar_types[a];
-  int mt_h = repr_ivar_is_handle(mt);
+  int mt_h = repr_storage_is_handle(mt);
   Buf lv; memset(&lv, 0, sizeof lv); emit_struct_member_value(c, cls, a, vnode, &lv);
   int t = ++g_tmp;
   emit_indent(g_pre, g_indent);
@@ -3446,7 +3446,7 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b) {
     g_struct_kw_ht = ht;
   }
   else if (oint_kind(cls->ivar_types[a])) emit_unbox_text(c, cls->ivar_types[a], gv, b);
-  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_repr(c, repr_rendered(c, ivt, repr_ivar_is_handle(ivt)), gv, b); }
+  else { TyKind ivt = cls->ivar_types[a]; emit_unbox_nilable_repr(c, repr_storage(c, ivt), gv, b); }
 }
 /* Argument arg run for its effect into b as a statement (then `inc`,
    when not NULL). The setup lines its emission hoists (g_pre) go into b
@@ -4126,7 +4126,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
          Rational, Complex or Range into a new cell all the same) */
       else if (arg_ran_first(vnode, argov_saved)) made += arg_read_boxes_cell(c, mt, vnode);
       else if (!arg_wants_root(c, mt, vnode))
-        made += arg_read_converts_h(c, mt, repr_ivar_is_handle(mt), vnode) || arg_read_boxes_cell(c, mt, vnode) ||
+        made += arg_read_converts_h(c, mt, repr_storage_is_handle(mt), vnode) || arg_read_boxes_cell(c, mt, vnode) ||
                 (operand_may_allocate(c, vnode) && !subtree_is_plain_value(c, vnode));
     }
     emit_struct_members_ctor_name(c, (int)(cls - c->classes), b);
@@ -4137,7 +4137,7 @@ static int emit_struct_new_call_members(Compiler *c, int id, int ci, int argc, c
       if (kwh >= 0) vnode = merged ? -1 : struct_kwarg_value(c, kwh, cls->ivars[a] + 1);
       else if (a < argc) vnode = argv[a];
       TyKind ivt = cls->ivar_types[a];
-      int ivt_h = repr_ivar_is_handle(ivt);
+      int ivt_h = repr_storage_is_handle(ivt);
       if (lit_tmp && lit_tmp[a] >= 0) buf_printf(b, "_t%d", lit_tmp[a]);
       else if (spread_tail && a == argc - 1) {
         /* the spread hash, or nil when it came out empty */

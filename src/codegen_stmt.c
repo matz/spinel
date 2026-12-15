@@ -7230,7 +7230,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
           else     snprintf(fb, sizeof fb, "((sp_%s *)_t%d)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
           emit_indent(b, indent + 1 + (live_subject >= 0));
           buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
-          emit_boxed_repr(c, repr_rendered(c, sc->ivar_types[i], repr_ivar_is_handle(sc->ivar_types[i])), fb, b);
+          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
           buf_puts(b, ");\n");
         }
         if (live_subject >= 0) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
@@ -7274,7 +7274,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
           emit_indent(b, indent + 2);
           if (is_hash) buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
           else         buf_printf(b, "sp_PolyArray_push(_t%d, ", arm_t);
-          emit_boxed_repr(c, repr_rendered(c, sc->ivar_types[i], repr_ivar_is_handle(sc->ivar_types[i])), fb, b);
+          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
           buf_puts(b, ");\n");
         }
         emit_indent(b, indent + 1); buf_puts(b, "}\n");
@@ -16813,7 +16813,7 @@ static int masgn_el_fresh_array(Compiler *c, int mw, int tgt, TyKind vt, int *ba
 /* Whether target tgt writes into a handle-backed String slot (where unboxing
    a boxed sp_RbVal via sp_poly_as_strbuf can allocate a fresh sp_String). */
 static int masgn_slot_is_handle(Compiler *c, int id, int tgt) {
-  if (nt_kind(c->nt, tgt) == NK_CallTargetNode) return repr_ivar_is_handle(masgn_attr_slot_type(c, tgt));
+  if (nt_kind(c->nt, tgt) == NK_CallTargetNode) return repr_storage_is_handle(masgn_attr_slot_type(c, tgt));
   HolderRef h;
   return masgn_holder(c, id, tgt, &h) && h.r.handle;
 }
@@ -17091,7 +17091,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     }
     else {
       TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
-      masgn_conv_h(c, id, ivt, ix >= 0 && repr_ivar_is_handle(ivt), vt, vt_h, val, b);
+      masgn_conv_h(c, id, ivt, ix >= 0 && repr_storage_is_handle(ivt), vt, vt_h, val, b);
     }
     buf_puts(b, ";\n");
     return 1;
@@ -17367,7 +17367,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
       /* (no writer and no field: a nested target's store, which takes no method_missing call) */
       if (ix < 0 && wml.kind != ML_ATTR) { unsupported(c, id, "multiple assignment call target no writer"); return 1; }
       TyKind ivt = ix >= 0 ? c->classes[wcls].ivar_types[ix] : vt;
-      int ivt_h = ix >= 0 ? repr_ivar_is_handle(ivt) : vt_h;
+      int ivt_h = ix >= 0 ? repr_storage_is_handle(ivt) : vt_h;
       /* the receiver is held once for the assigned mark */
       int pk = holder_ivar_named(c, crc, ivn, IVS_INST | IVS_CLASS, NULL) && ivar_set_kind(c, crc, ivn) == 3;
       int th = pk && recv_tmp < 0 ? ++g_tmp : recv_tmp;
@@ -17808,7 +17808,7 @@ static void masgn_ivar_store(Compiler *c, int tgt, int el, const HolderRef *h, i
   const char *ivnm = nt_str(c->nt, tgt, "name");
   int cid = h->cid, st = h->cls_slot, ix = h->idx;
   TyKind ivt = ix >= 0 ? c->classes[cid].ivar_types[ix] : TY_UNKNOWN;
-  int ivt_h = ix >= 0 && repr_ivar_is_handle(ivt);
+  int ivt_h = ix >= 0 && repr_storage_is_handle(ivt);
   char lhs[320]; masgn_ivar_lhs(c, h, lhs, sizeof lhs);
   if (!st) {
     Buf fb; memset(&fb, 0, sizeof fb);
@@ -17909,7 +17909,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           }
           else if (oint_kind(ivt) && ix >= 0 && iv_h.cls_slot && civ_is_oint(c, iv_h.cid, ix))
             emit_oint_expr(c, value, ivt, b);
-          else if (ix >= 0 && repr_ivar_is_handle(ivt) && ty_is_string(st))
+          else if (ix >= 0 && repr_storage_is_handle(ivt) && ty_is_string(st))
             emit_strbuf_handle_of(c, value, b);
           /* (an object of a class below the slot's, cast) */
           else if (ix >= 0 && repr_of(c, value).kind != RK_BOXED && slot_takes_subclass(c, ivt, repr_as_ty(c, value)))
@@ -18142,7 +18142,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         char get_expr[64]; typed_elem_getf(get_expr, sizeof get_expr, st, k, "_t%d, %dLL", tarr, i);
         int iv_rt = iv_h.idx;
         TyKind ivt = iv_rt >= 0 ? c->classes[iv_h.cid].ivar_types[iv_rt] : TY_UNKNOWN;
-        int ivt_h = iv_rt >= 0 && repr_ivar_is_handle(ivt);
+        int ivt_h = iv_rt >= 0 && repr_storage_is_handle(ivt);
         buf_printf(b, "%s = ", iv_lhs);
         /* (the slot keeps its nil: an object's field in its nil bit, a
            class-level static in itself, ivar_read_slot_is_oint) */
@@ -18320,7 +18320,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
           int tev = ++g_tmp;
           char evn[24]; snprintf(evn, sizeof evn, "_t%d", tev);
           buf_printf(b, "({ sp_RbVal _t%d = (_t%d >= _t%d->len ? sp_box_nil() : %s); ", tev, tix, tarr, get_expr2);
-          int ivt2_h = iv_rt2 >= 0 && repr_ivar_is_handle(ivt2);
+          int ivt2_h = iv_rt2 >= 0 && repr_storage_is_handle(ivt2);
           const char *nilv = nil_value(ivt2);
           if (nilv) {
             buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tev, nilv);
@@ -18331,7 +18331,7 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
         }
         else if (sp_streq(k, "Int") || sp_streq(k, "Float")) buf_puts(b, get_expr2);
         else if (sp_streq(k, "Str")) {
-          int dh = iv_rt2 >= 0 && repr_ivar_is_handle(ivt2);
+          int dh = iv_rt2 >= 0 && repr_storage_is_handle(ivt2);
           buf_printf(b, "%s(_t%d >= _t%d->len ? NULL : sp_StrArray_get_e(_t%d, _t%d))%s",
                      str_handle_face_open(dh), tix, tarr, tarr, tix, str_handle_face_close(dh));
         }
@@ -19057,7 +19057,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       char ivn2[260]; snprintf(ivn2, sizeof ivn2, "@%s", base2);
       int wcls2, iv2 = masgn_attr_field(c, rc2, ivn2, &wml2, &wcls2);
       TyKind ivt2 = iv2 >= 0 ? c->classes[wcls2].ivar_types[iv2] : TY_UNKNOWN;
-      int ivt2_h = iv2 >= 0 && repr_ivar_is_handle(ivt2);
+      int ivt2_h = iv2 >= 0 && repr_storage_is_handle(ivt2);
       /* a field with a nil bit takes the element with its nil, the bit kept in step */
       int nb2 = iv2 >= 0 && oint_kind(ivt2) && ivar_has_nilbit(c, wcls2, iv2);
       char expr2[32]; snprintf(expr2, sizeof expr2, "_t%d", tmps[i]);
@@ -23467,7 +23467,7 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
         if (want_poly8 && civ8) buf_printf(b, "%s(%s);\n", oint_box(it9), islot9.p);
         else if (!want_poly8 && civ8 && !slot_o8) buf_printf(b, "%s.v;\n", islot9.p);
         else if (!want_poly8 && !civ8 && oint_kind(it9) && slot_o8) buf_printf(b, "%s(%s);\n", oint_of(it9), islot9.p);
-        else emit_tail_slot(c, it9, repr_ivar_is_handle(it9), islot9.p, b, id);
+        else emit_tail_slot(c, it9, repr_storage_is_handle(it9), islot9.p, b, id);
         free(islot9.p);
         return;
       }

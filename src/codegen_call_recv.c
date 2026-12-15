@@ -11098,7 +11098,7 @@ static void emit_struct_recv_root(Compiler *c, int recv, int t, Buf *b) {
    its tag where it is boxed. A member kind with no such test (a container,
    a Range) is unboxed as before. */
 static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const char *vtxt, Buf *b) {
-  int mt_h = repr_ivar_is_handle(mt);
+  int mt_h = repr_storage_is_handle(mt);
   if (mt == TY_POLY) { buf_puts(b, vtxt); return; }
   int str = ty_is_string(mt);
   /* a member the share rule holds as the handle: nil is no handle, NULL */
@@ -11242,7 +11242,7 @@ static void emit_with_member_arg(Compiler *c, ClassInfo *sc, int i, int t, Scope
   LocalVar *p = scope_local(m, m->pnames[j]);
   Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
   TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty, mt = sc->ivar_types[i];
-  int pt_h = pr.handle, mt_h = repr_ivar_is_handle(mt);
+  int pt_h = pr.handle, mt_h = repr_storage_is_handle(mt);
   if (pt == TY_POLY) {
     if (mt == TY_POLY) buf_puts(b, fld); else emit_member_box(c, sc, i, fld, b);
   }
@@ -11342,7 +11342,7 @@ int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char
       continue;
     }
     buf_printf(b, "({ sp_bool _f; sp_RbVal _pv = sp_poly_with_member(%s, \"%s\", &_f); _f ? ", ov, iv);
-    Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), "_pv", &ub);
+    Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_repr(c, repr_storage(c, mt), "_pv", &ub);
     buf_puts(b, ub.p ? ub.p : "_pv"); free(ub.p);
     buf_printf(b, " : %s->iv_%s; })%s", obj, ivf, raw_alloc ? ";" : "");
   }
@@ -11617,7 +11617,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
 static void data_with_unbox(Compiler *c, TyKind mt, int as_o, const char *expr, Buf *b) {
   if (as_o) buf_printf(b, "sp_unbox_o%s(%s)", mt == TY_FLOAT ? "float" : "int", expr);
   else if (mt == TY_POLY) buf_puts(b, expr);
-  else emit_unbox_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), expr, b);
+  else emit_unbox_repr(c, repr_storage(c, mt), expr, b);
 }
 
 /* The value Data member i takes in `with`: the last keyword element that
@@ -11811,7 +11811,7 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b) {
     if (mt == TY_POLY) buf_puts(&v, vn);
     else if (oint_kind(mt) && ivar_has_nilbit(c, cid, a)) buf_printf(&v, "%s(%s).v", oint_unbox(mt), vn);
     else if (oint_kind(mt)) emit_unbox_text(c, mt, vn, &v);
-    else emit_unbox_nilable_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), vn, &v);
+    else emit_unbox_nilable_repr(c, repr_storage(c, mt), vn, &v);
     buf_printf(&v, ") : _t%d->iv_%s", ts, iv_c(sc->ivars[a] + 1));
   }
   buf_puts(&v, ");");
@@ -12027,7 +12027,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           if (ix >= sc->nmembers) { buf_printf(b4, " sp_PolyArray_push(_t%d, sp_box_nil());", to4); continue; }
           char fb4[300]; snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
           buf_printf(b4, " sp_PolyArray_push(_t%d, ", to4);
-          emit_boxed_repr(c, repr_rendered(c, sc->ivar_types[(int)ix], repr_ivar_is_handle(sc->ivar_types[(int)ix])), fb4, b4);
+          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[(int)ix]), fb4, b4);
           buf_puts(b4, ");");
         }
       }
@@ -12288,7 +12288,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       if (onil[i]) { buf_printf(b, "_t%d.v%s", onil[i], raw_alloc ? ";" : ""); continue; }
       if (val >= 0) {
         TyKind mt = sc->ivar_types[i];
-        int mt_h = repr_ivar_is_handle(mt);
+        int mt_h = repr_storage_is_handle(mt);
         int val_boxed = repr_of(c, val).kind == RK_BOXED;
         if (mt == TY_POLY && !val_boxed) {
           emit_boxed(c, val, b);  /* box a concrete value into a poly member */
@@ -12461,7 +12461,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           Buf rb2 = expr_buf(c, recv);
           buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t2, rb2.p ? rb2.p : "");
           char leaf[700]; snprintf(leaf, sizeof leaf, "_t%d%s->iv_%s", t2, path, iv_c(cur->ivars[cmi] + 1));
-          if (repr_ivar_is_handle(cur->ivar_types[cmi])) emit_strbuf_node_read(c, id, leaf, b);
+          if (repr_storage_is_handle(cur->ivar_types[cmi])) emit_strbuf_node_read(c, id, leaf, b);
           else buf_puts(b, leaf);
           buf_puts(b, "; })");
           free(rb2.p);
@@ -12476,7 +12476,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "({ sp_%s *_t%d = ", sc->c_name, t);
       if (argc == 1) { emit_expr(c, recv, b); buf_puts(b, "; "); }
       else emit_recv_rooted(c, recv, t, rt, b);
-      if (argc == 1 && repr_ivar_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
+      if (argc == 1 && repr_storage_is_handle(mt)) emit_strbuf_node_read(c, id, fld, b);
       /* one key on a number member with a nil bit: read with the bit -- the
          oint where the call's consumer takes one, else unwrapped */
       else if (argc == 1 && oint_kind(mt) && ivar_has_nilbit(c, (int)(sc - c->classes), mi)) {
@@ -12506,7 +12506,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");
-          emit_boxed_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), fld, b);
+          emit_boxed_repr(c, repr_storage(c, mt), fld, b);
           buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
         }
       }
@@ -12514,7 +12514,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         /* every other remaining key walks at run time: the arms above cover
            one step into a member, and the rest were silently dropped, which
            emitted the member itself where a dug value was wanted (#3881) */
-        Buf vb = {0}; emit_boxed_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), fld, &vb);
+        Buf vb = {0}; emit_boxed_repr(c, repr_storage(c, mt), fld, &vb);
         emit_rooted_key_call(c, "sp_poly_dig_from", vb.p, argv + 1, argc - 1, b); free(vb.p);
       }
       else buf_puts(b, fld);
@@ -12632,7 +12632,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_printf(b, "({ sp_%s *_t%d = %s; ", sc->c_name, t, rb.p ? rb.p : ""); free(rb.p);
       /* a String member that is a handle reads as its ivar does: the handle
          where the caller asks for it, else the String */
-      if (repr_ivar_is_handle(sc->ivar_types[mi])) {
+      if (repr_storage_is_handle(sc->ivar_types[mi])) {
         char sref[300]; snprintf(sref, sizeof sref, "_t%d->iv_%s", t, iv_c(sc->ivars[mi] + 1));
         emit_strbuf_node_read(c, id, sref, b);
         buf_puts(b, "; })");
@@ -13489,7 +13489,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
           int vi = vord[vk];
           char fb2[300]; snprintf(fb2, sizeof fb2, "_t%d.iv_%s", tv2, iv_c(ci2->ivars[vi] + 1));
           buf_puts(b, ", sp_poly_inspect(");
-          emit_boxed_repr(c, repr_rendered(c, ci2->ivar_types[vi], repr_ivar_is_handle(ci2->ivar_types[vi])), fb2, b);
+          emit_boxed_repr(c, repr_storage(c, ci2->ivar_types[vi]), fb2, b);
           buf_puts(b, ")");
         }
       free(vord);
@@ -13632,7 +13632,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
          bytes unless the handle is asked for, as instance_variable_get's is
          (the boxed arm boxes the handle itself, emit_poly_ivar_remove) */
       else if (mi >= 0) {
-        int rd = repr_ivar_is_handle(c->classes[cid].ivar_types[mi]) && !native_handle_wanted(c, id);
+        int rd = repr_storage_is_handle(c->classes[cid].ivar_types[mi]) && !native_handle_wanted(c, id);
         if (rd) buf_puts(b, "sp_strbuf_read(");
         emit_object_ivar_remove(c, id, recv, NULL, rt, cid, sym, b);
         if (rd) buf_puts(b, ")");
@@ -13751,7 +13751,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
           buf_printf(b, " _t%d = ", ovt); emit_expr(c, recv, b);
           buf_printf(b, "; SP_GC_ROOT(_t%d); ", ovt);
         }
-        emit_reader_override_dispatch(c, id, cid, name, ovs.p, ovr.p, ovty, rdiv >= 0 && repr_ivar_is_handle(ovty), ov_oint, b);
+        emit_reader_override_dispatch(c, id, cid, name, ovs.p, ovr.p, ovty, rdiv >= 0 && repr_storage_is_handle(ovty), ov_oint, b);
         if (!ov_simple) buf_puts(b, "; })");
         free(ovs.p); free(ovr.p);
         return 1;
@@ -18587,7 +18587,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
       Buf tx = {0};
       emit_object_ivar_remove(c, id, recv, held, ty_object(k), k, sym, &tx);
       /* (the arm answers the slot's own face, as every ivar reader does) */
-      emit_boxed_repr(c, repr_rendered(c, t, repr_ivar_is_handle(t)), tx.p ? tx.p : "0", b);
+      emit_boxed_repr(c, repr_storage(c, t), tx.p ? tx.p : "0", b);
       free(tx.p);
     }
     buf_puts(b, "; break;");
@@ -18661,7 +18661,7 @@ void emit_ivar_get_by_name(Compiler *c, int k, const char *objp, const char *syv
       char bit[400]; ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
     }
-    else emit_boxed_repr(c, repr_rendered(c, t, repr_ivar_is_handle(t)), fld, b);
+    else emit_boxed_repr(c, repr_storage(c, t), fld, b);
     buf_puts(b, "; ");
     any = 1;
   }
@@ -18759,7 +18759,7 @@ static void emit_toplevel_ivar_get_by_name(Compiler *c, const char *syv, const c
     TyKind mt = ci->ivar_types[iv];
     buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
-    else emit_boxed_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), slot, b);
+    else emit_boxed_repr(c, repr_storage(c, mt), slot, b);
     buf_puts(b, "; ");
     any = 1;
   }
@@ -18873,7 +18873,7 @@ else emit_ivar_get_by_name(c, cid, op, syv, out, bx.p, b);
 /* the boxed value `val` into the slot of type t: as it is into a box, its
    nil into a slot that holds one, else unboxed */
 static void emit_ivar_slot_value(Compiler *c, TyKind t, const char *val, Buf *b) {
-  int is_h = repr_ivar_is_handle(t);
+  int is_h = repr_storage_is_handle(t);
   if (t == TY_POLY) buf_puts(b, val);
   else if (nil_value(t)) {
     buf_printf(b, "(%s.tag == SP_TAG_NIL ? %s : ", val, nil_value(t));
@@ -19339,7 +19339,7 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
           char bit[400]; ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
           buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
         }
-        else emit_boxed_repr(c, repr_rendered(c, t, repr_ivar_is_handle(t)), fld, b);
+        else emit_boxed_repr(c, repr_storage(c, t), fld, b);
         buf_puts(b, "; break;");
       }
       buf_puts(b, " case SP_BUILTIN_OBJECT: ");

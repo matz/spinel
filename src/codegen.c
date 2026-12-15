@@ -885,7 +885,7 @@ int emit_boxed_text_form(Compiler *c, TyKind t) {
   TyKind sv_ty = rc_text_ty;
   g_repr_check = 1; rc_depth = 1;
   Buf b; memset(&b, 0, sizeof b);
-  emit_boxed_repr(c, repr_rendered(c, t, repr_storage_is_handle(t)), "$e", &b);
+  emit_boxed_repr(c, repr_storage(c, t), "$e", &b);
   free(b.p);
   int form = rc_text_form;
   g_repr_check = sv_check; rc_depth = sv_depth; rc_text_form = sv_form; rc_text_ty = sv_ty; g_tmp = sv_tmp;
@@ -16047,7 +16047,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
 void emit_member_boxed_text(Compiler *c, ClassInfo *ci, int i, const char *objprefix, const char *expr, Buf *b) {
   TyKind mt = ci->ivar_types[i];
   if (ty_is_int_or_float(mt)) emit_marshal_box_ivar_of(c, (int)(ci - c->classes), i, objprefix, expr, b);
-  else emit_boxed_repr(c, repr_rendered(c, mt, repr_ivar_is_handle(mt)), expr, b);
+  else emit_boxed_repr(c, repr_storage(c, mt), expr, b);
 }
 /* An allocating member box must survive boxing the other member. Keep
    both values rooted until their comparison returns; the containing object
@@ -16259,7 +16259,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
         char fld[256];
         snprintf(fld, sizeof fld, "((sp_%s *)v.v.p)->iv_%s", ci->c_name, iv_c(ci->ivars[j] + 1));
         Buf bx; memset(&bx, 0, sizeof bx);
-        emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[j], repr_ivar_is_handle(ci->ivar_types[j])), fld, &bx);
+        emit_boxed_repr(c, repr_storage(c, ci->ivar_types[j]), fld, &bx);
         buf_printf(b, "    case %d: return %s;\n", i, bx.p ? bx.p : "sp_box_nil()");
         free(bx.p);
         continue;
@@ -16834,7 +16834,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         if (mi_idx >= 0) {
           char fld[300]; snprintf(fld, sizeof fld, "o->iv_%s", iv_c(ci->ivars[mi_idx] + 1));
           TyKind mt = ci->ivar_types[mi_idx];
-          int mt_h = repr_ivar_is_handle(mt);
+          int mt_h = repr_storage_is_handle(mt);
           if (pt == TY_POLY) {
             if (mt == TY_POLY) buf_puts(b, fld);
             else emit_member_boxed_text(c, ci, mi_idx, "o->", fld, b);
@@ -17110,7 +17110,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
       char bit[400]; ivar_nilbit_test(c, rk, iv, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
     }
-    else emit_boxed_repr(c, repr_rendered(c, t, repr_ivar_is_handle(t)), fld, b);
+    else emit_boxed_repr(c, repr_storage(c, t), fld, b);
     buf_puts(b, "; return 1;\n");
     return;
   }
@@ -19317,7 +19317,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_self, iv_c(mname));
     if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
-    else emit_unbox_nilable_repr(c, repr_rendered(c, cls->ivar_types[a], repr_ivar_is_handle(cls->ivar_types[a])), ev.p, b);
+    else emit_unbox_nilable_repr(c, repr_storage(c, cls->ivar_types[a]), ev.p, b);
     buf_puts(b, ";");
     free(ev.p);
   }
@@ -19399,7 +19399,7 @@ static int super_member_nilbit(Compiler *c, ClassInfo *cls, int a, int v, Buf *b
    reads it). */
 static void emit_super_member_arg(Compiler *c, ClassInfo *cls, int a, int v, Buf *b) {
   TyKind ivt = cls->ivar_types[a];
-  int ivt_h = repr_ivar_is_handle(ivt);
+  int ivt_h = repr_storage_is_handle(ivt);
   if (super_member_nilbit(c, cls, a, v, b)) return;
   Repr vr = repr_of(c, v);
   int at_boxed = vr.kind == RK_BOXED;
@@ -20452,7 +20452,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         if (!is_fwd && struct_super_omits(c, id, cls, a)) { emit_struct_member_nil(c, cls, a, id, b); continue; }
         if (a >= cnt) continue;
         TyKind ivt = cls->ivar_types[a];
-        int ivt_h = repr_ivar_is_handle(ivt);
+        int ivt_h = repr_storage_is_handle(ivt);
         int roff = -1;
         int pk = is_fwd ? struct_zsuper_param(c, s, a, cls->ivars[a] + 1, &roff) : -1;
         if (is_fwd && pk < 0) continue;
@@ -22161,7 +22161,7 @@ static void emit_struct_eql_body(Compiler *c, ClassInfo *ci, Buf *b) {
     char fa[128], fb[128];
     snprintf(fa, sizeof fa, "_a->iv_%s", iv);
     snprintf(fb, sizeof fb, "_b->iv_%s", iv);
-    int ih = repr_ivar_is_handle(ci->ivar_types[i]);
+    int ih = repr_storage_is_handle(ci->ivar_types[i]);
     emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fa, &ea);
     emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[i], ih), fb, &eb);
     if (i) buf_puts(b, " && ");
@@ -29342,7 +29342,7 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
         char fe[256];
         snprintf(fe, sizeof fe, "((sp_%s *)p)->iv_%s", ci->c_name, iv_c(ci->ivars[k] + 1));
         buf_printf(b, "  if (n && strcmp(n, \"%s\") == 0 && strcmp(ivar, \"%s\") == 0) { *out = ", qn, ci->ivars[k]);
-        emit_boxed_repr(c, repr_rendered(c, ci->ivar_types[k], repr_ivar_is_handle(ci->ivar_types[k])), fe, b);
+        emit_boxed_repr(c, repr_storage(c, ci->ivar_types[k]), fe, b);
         buf_puts(b, "; return 1; }\n");
       }
     }
@@ -30286,7 +30286,7 @@ char *codegen_program(const NodeTable *nt) {
         TyKind t = ci->ivar_types[j] == TY_UNKNOWN ? TY_INT : ci->ivar_types[j];
         const char *iv = iv_c(ci->ivars[j] + 1);
         char name[512]; snprintf(name, sizeof name, "civ_%s_%s", ci->name, iv);
-        emit_global_mark_line(c, t, repr_ivar_is_handle(t), name, &mk);
+        emit_global_mark_line(c, t, repr_storage_is_handle(t), name, &mk);
       }
       for (int j = 0; j < ci->nsg_readers; j++)
         buf_printf(&mk, "  sp_mark_rbval(sg_%s_%s);\n", ci->name, ci->sg_readers[j]);

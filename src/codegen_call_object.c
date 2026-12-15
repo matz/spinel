@@ -3686,7 +3686,7 @@ static int emit_data_ivar_set(Compiler *c, int id, int recv, int value, int cid,
    String reads it instead; the handle written where a const char * was
    expected printed garbage. */
 static int ivar_set_slot_read(Compiler *c, int id, TyKind mt) {
-  if (!repr_ivar_is_handle(mt)) return 0;
+  if (!repr_storage_is_handle(mt)) return 0;
   Repr rp = repr_of(c, id);
   return rp.as_ty == TY_STRING && rp.kind != RK_BOXED && !comp_value_dropped(c, id);
 }
@@ -3718,8 +3718,8 @@ static void emit_reflect_ivar_set(Compiler *c, int id, int recv, int value, int 
   HolderRef h;
   int iv = holder_ivar_named(c, cid, sym, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   int nb = oint_kind(mt) && iv >= 0 && ivar_has_nilbit(c, cid, iv);
-  int mt_h = repr_ivar_is_handle(mt);
-  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_ctype_h(c, mt, mt_h, b); buf_printf(b, " _t%d = ", tv); }
+  int mt_h = repr_storage_is_handle(mt);
+  if (nb) buf_printf(b, "%s _t%d = ", oint_ctype(mt), tv); else { emit_storage_ctype(c, mt, b); buf_printf(b, " _t%d = ", tv); }
   if (nb) emit_oint_expr(c, value, mt, b);
   else if (mt_h) {
     /* Run the value's prelude after holding the write receiver. */
@@ -3843,7 +3843,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
       if (comp_ivar_on(&c->classes[cid], i, IVS_INST) && sp_streq(c->classes[cid].ivars[i], sym)) { mi = i; break; }
     if (mi >= 0) {
       TyKind mt = c->classes[cid].ivar_types[mi];
-      int mt_h = repr_ivar_is_handle(mt);
+      int mt_h = repr_storage_is_handle(mt);
       const char *acc = is_val && !ptr_self ? "." : "->";
       if (is_set) {
         if (mt_h || ivar_set_kind(c, cid, sym) == 3) {

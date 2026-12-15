@@ -94,7 +94,6 @@ static inline int repr_is_strbuf(Repr r) {
 /* Typed storage keeps a String handle. Expression results can still be
    byte views, so this rule only applies to the destination slot. */
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
-static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
@@ -139,6 +138,10 @@ Repr repr_of_slot(const Compiler *c, const LocalVar *lv);
 /* Physical form of an already-rendered, non-optional value with no
    backing node. Prefer the actual holder, result or parameter when known. */
 Repr repr_rendered(const Compiler *c, TyKind type, int handle);
+/* Native storage without a specific holder, e.g. a synthesized field. */
+static inline Repr repr_storage(const Compiler *c, TyKind type) {
+  return repr_rendered(c, type, repr_storage_is_handle(type));
+}
 /* Can the closure cell of local lv hold its value, and so ride a capture struct (a proc's, or a define_method block's
    environment)? A Float capture is a real sp_float field, not the proc's argument slot; a by-value struct rides its
    own cell (#3995 for the class; the Range / Rational / Complex siblings were left on the reject, and Time / Tms / a

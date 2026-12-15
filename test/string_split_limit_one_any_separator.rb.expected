@@ -1,0 +1,36 @@
+["ab"]
+[]
+["ab"]
+["ab"]
+["ab"]
+["ab"]
+["ab"]
+["a,b"]
+["a", "b"]
+["a b"]
+["ab"]
+[]
+["a,b"]
+["a", "b"]
+["a,b"]
+"wrong argument type Symbol (expected Regexp)"
+["a,b"]
+["a,", ""]
+["a,b"]
+"wrong argument type Integer (expected Regexp)"
+["x,y"]
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+"a,b"
+sep
+limit
+["ab"]
+sep
+limit
+"wrong argument type Symbol (expected Regexp)"

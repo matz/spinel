@@ -1,0 +1,18 @@
+[{}, true]
+[{class: "x", n: 1}, false]
+[{"k" => 1}, false]
+[[], true]
+[[1, 2], false]
+["", true]
+["  ", true]
+["s", false]
+true
+false
+"a=1,b=two"
+"x=[1]"
+:b
+2
+false
+true
+false
+3

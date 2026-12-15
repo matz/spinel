@@ -687,7 +687,11 @@ static int64_t fx_utime_arg(sp_RbVal v, int32_t *nsec) {
     *nsec = t->tv_nsec;
     return t->tv_sec;
   }
-  return sp_poly_time_sec_split(v, nsec);
+  /* a file time has nanoseconds: what is below them drops */
+  sp_TimeFrac fr = { 0, 0, 0 };
+  int64_t sec = sp_poly_time_sec_split(v, &fr);
+  *nsec = fr.ns;
+  return sec;
 }
 
 /* A Dir handle as a value: nil for none. */
@@ -818,7 +822,17 @@ static int fx_dir_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
    (children, entries, glob), the tests (exist?, empty?) and mkdir, rmdir
    and chdir; new, open and for_fd answer a handle. each_child and foreach
    yield the names, or answer an Enumerator over them. */
+/* The class methods of Dir that fx_dir_class calls, for respond_to?. */
+static const char *const fx_dir_names[] = { "glob", "[]", "pwd", "getwd", "home", "chdir", "for_fd", "fchdir", "new",
+                                            "open", "exist?", "empty?", "mkdir", "rmdir", "delete", "unlink",
+                                            "children", "entries", "each_child", "foreach", NULL };
+
 static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  int known = 0;
+  for (int i = 0; fx_dir_names[i]; i++)
+    if (FX_IS(fx_dir_names[i])) known = 1;
+  /* any other name (respond_to?, scan) is not a path call */
+  if (!known) return 0;
   if (FX_IS("glob") || FX_IS("[]")) return fx_dir_glob(name, argc, argv, blk, out);
   if (argc == 0 && !blk) {
     if (FX_IS("pwd") || FX_IS("getwd")) { *out = sp_box_str_new(sp_dir_pwd()); return 1; }
@@ -1213,7 +1227,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   return fx_file_fn(name, argc, argv, out);
 }
 
-/* respond_to? on File: the methods above. */
+/* respond_to? on File and Dir: the methods above. */
 static int fx_file_responds(sp_RbVal r, const char *name) {
   static const char *const names[] = { "open", "new", "foreach", "readlines", "join", "delete", "unlink",
                                        "write", "binwrite", "read", "binread",
@@ -1223,8 +1237,9 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
                                        "absolute_path?", NULL };
   FxClass *k = fx_class_value(r);
-  if (!k || k->cls_id >= 0 || strcmp(k->name, "File")) return 0;
-  for (int i = 0; names[i]; i++)
-    if (FX_IS(names[i])) return 1;
+  if (!k || k->cls_id >= 0) return 0;
+  const char *const *list = !strcmp(k->name, "File") ? names : !strcmp(k->name, "Dir") ? fx_dir_names : NULL;
+  for (int i = 0; list && list[i]; i++)
+    if (FX_IS(list[i])) return 1;
   return 0;
 }

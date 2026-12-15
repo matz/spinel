@@ -43,5 +43,22 @@ nil
 "a#b"
 "a#b"
 ["x", /x/, "", "x", 0]
+[:at_index, 3, "x"]
+[:at_rindex, 3, "x"]
+[:at_match, #<MatchData "1">, "x"]
+[:at_eqt, 1, "x"]
+[:at_aref, "1", "x"]
+[:at_slice, "1", "x"]
+[:at_slice_bang, "1", "x"]
+[:at_partition, ["a", "1", "b2"], "x"]
+[:at_rpartition, ["a1b", "2", ""], "x"]
+[:at_start, false, "x"]
+[:at_byteindex, 1, "x"]
+[:at_byterindex, 3, "x"]
+2
+3
+3
+"1"
+["x", /x/, "", "x", 0]
 "he[o"
 ["x", /x/, "", "x", 0]

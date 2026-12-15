@@ -1498,18 +1498,6 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
 == test/reject/compact_class_internal_name_clash.rb [promote] rc=1
 spinel: test/reject/compact_class_internal_name_clash.rb:5: a class or module named Foo under a module path takes the internal name X__Foo, which the program's own class X__Foo already has, and a top-level Foo is defined too; rename one of them
-== test/reject/compact_path_kernel_parent_collision.rb [default] rc=1
-spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_kernel_parent_collision.rb [promote] rc=1
-spinel: test/reject/compact_path_kernel_parent_collision.rb:8: a class or module named Helper under the builtin Kernel is not supported beside another definition of Helper: spinel cannot keep the two apart; rename one of them
-== test/reject/compact_path_struct_parent_in_module.rb [default] rc=1
-spinel: test/reject/compact_path_struct_parent_in_module.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_in_module.rb [promote] rc=1
-spinel: test/reject/compact_path_struct_parent_in_module.rb:9: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_reopened_later.rb [default] rc=1
-spinel: test/reject/compact_path_struct_parent_reopened_later.rb:8: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
-== test/reject/compact_path_struct_parent_reopened_later.rb [promote] rc=1
-spinel: test/reject/compact_path_struct_parent_reopened_later.rb:8: a class or module under Point, a constant that holds a Struct or Data class, is not supported here; write it in the body that writes Point, after any `class Point` body
 == test/reject/comparable_copy_alias_kernel_name.rb [default] rc=1
 spinel: test/reject/comparable_copy_alias_kernel_name.rb:15: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
@@ -1916,12 +1904,6 @@ spinel: 1 refusal, nothing written
 == test/reject/define_method_name_class_method.rb [promote] rc=1
 spinel: test/reject/define_method_name_class_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/define_method_name_constant.rb [default] rc=1
-spinel: test/reject/define_method_name_constant.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/define_method_name_constant.rb [promote] rc=1
-spinel: test/reject/define_method_name_constant.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/define_method_name_instance_method.rb [default] rc=1
 spinel: test/reject/define_method_name_instance_method.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2068,6 +2050,26 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enumerable_reopen_alias_of_builtin_name.rb [promote] rc=1
 spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enumerable_reopen_struct_block_include.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_block_include.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_block_include.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_block_include.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_name_on_struct.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_name_on_struct.rb:6: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_name_on_struct.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_name_on_struct.rb:6: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: 1 refusal, nothing written
+== test/reject/enumerable_reopen_struct_one_skipped.rb [default] rc=1
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:6: unsupported call: node N (CallNode `first`) recv=-/ty-1 argc=1 arg0ty3
+spinel: 2 refusals, nothing written
+== test/reject/enumerable_reopen_struct_one_skipped.rb [promote] rc=1
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
+spinel: test/reject/enumerable_reopen_struct_one_skipped.rb:6: unsupported call: node N (CallNode `first`) recv=-/ty-1 argc=1 arg0ty3
+spinel: 2 refusals, nothing written
 == test/reject/enumerator_own_with_object.rb [default] rc=1
 spinel: test/reject/enumerator_own_with_object.rb:17: Enumerator#with_object of the program's own (an Enumerator reopening, or a module it prepends or includes) is not supported
 == test/reject/enumerator_own_with_object.rb [promote] rc=1
@@ -2538,10 +2540,6 @@ spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [promote] rc=1
 spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
-== test/reject/method_made_before_late_override.rb [default] rc=1
-spinel: test/reject/method_made_before_late_override.rb:11: nil written into a non-nullable Integer slot: parameter b of __spinel_reinit
-spinel: 1 refusal, nothing written
-== test/reject/method_made_before_late_override.rb [promote] rc=0
 == test/reject/method_of_builtin_module.rb [default] rc=1
 spinel: test/reject/method_of_builtin_module.rb:6: ENV.method(:each) is not supported: a Method object of a builtin module or class function has no compiled function to bind. Call ENV.each directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
@@ -2750,6 +2748,12 @@ spinel: test/reject/range_reopened_member_answer.rb:9: a method the program defi
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
 == test/reject/range_reopened_time_range.rb [promote] rc=1
 spinel: test/reject/range_reopened_time_range.rb:9: a method the program defines in Range, called on a Range of Times: only an Integer Range runs it
+== test/reject/rational_array_subclass_to_r.rb [default] rc=1
+spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/rational_array_subclass_to_r.rb [promote] rc=1
+spinel: test/reject/rational_array_subclass_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/rational_include_method.rb [default] rc=1
 spinel: test/reject/rational_include_method.rb:9: unsupported a method of a module included or prepended into Rational or Complex (define it in the class body instead): node N (CallNode `desc`) recv=RationalNode/ty14 argc=0
 spinel: 1 refusal, nothing written
@@ -2758,6 +2762,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/rational_pow_bignum.rb:7: the receiver of a Float `**` given a Rational, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written
 == test/reject/rational_pow_bignum.rb [promote] rc=0
+== test/reject/rational_reopened_array_to_r.rb [default] rc=1
+spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
+== test/reject/rational_reopened_array_to_r.rb [promote] rc=1
+spinel: test/reject/rational_reopened_array_to_r.rb:5: Kernel#Rational of a builtin's value or a builtin subclass's object that the program's #to_r, #to_int or method_missing may answer: the conversion has no call of it
+spinel: 1 refusal, nothing written
 == test/reject/rational_to_r_takes_block.rb [default] rc=1
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written

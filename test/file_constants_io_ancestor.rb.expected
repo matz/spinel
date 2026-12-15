@@ -1,0 +1,61 @@
+[IO, File::Constants, Enumerable]
+[File, IO, File::Constants, Enumerable]
+true
+true
+false
+File::Constants
+Module
+"File::Constants"
+"File::Constants"
+"File::Constants"
+File::Constants
+true
+true
+true
+false
+true
+true
+true
+true
+nil
+true
+0
+true
+true
+true
+true
+false
+true
+true
+1
+[File::Constants, Enumerable]
+["File::Constants", "Enumerable", "Comparable"]
+1
+{File::Constants => 1}
+:io
+[File::Constants]
+"constant"
+true
+File::Constants
+false
+true
+false
+true
+[true, false, false, false, true, false, false, false, false, false]
+[true, false, false, false, true, false, false, false, false, false]
+[true, false, false, false, true, false, false, false, false, false]
+true
+true
+false
+false
+:io
+:other
+:other
+:other
+:io
+:other
+:other
+:other
+:other
+:other
+2

@@ -1,0 +1,38 @@
+3
+"point 1"
+"point helper"
+"m helper"
+:none
+2
+:part
+3
+7
+:top_seg
+"Geo::Point"
+"Geo::Pair"
+"Geo::Line"
+"Top"
+"Geo::Point::Helper"
+"Geo::Pair::Tools"
+"Geo::Line::Seg"
+"Top::Part"
+"M::Helper"
+"Seg"
+true
+true
+nil
+nil
+nil
+[:x, :y]
+[:l, :r]
+[:a, :b]
+[1, 2]
+true
+"#<struct Geo::Point x=1, y=2>"
+[:Line, :Pair, :Point]
+true
+{l: 1, r: 2}
+:line_seg
+:m_seg
+"Net2::Line::Seg"
+"M::Seg"

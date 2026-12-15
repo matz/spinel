@@ -242,6 +242,10 @@ const NodeKind *elab_const_write_kinds(int *n);   /* the node kinds that write a
 LoadPoint elab_point_from(Compiler *c, int node);
 void elab_hold(Compiler *c, int on);   /* keep the map as the first question made it, until released */
 const int *elab_node_parents(Compiler *c, int *n);
+/* refine.c: stamp every node with the refinements in force where it is written (a program with a `using` or a
+   `refine` only), and the environment of node id (an index into Compiler.rf_envs, 0 for none) */
+void rf_stamp(Compiler *c);
+int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
 LoadPoint elab_point_done(Compiler *c, int node);
@@ -1302,6 +1306,7 @@ int elab_header_core_owner(const Compiler *c, int node);
    asked of the compiler: nt_key_name, where the readers move from the name
    the header was stamped with to the class it opened (#10793). */
 const char *key_name(const Compiler *c, int n);
+const char *const_path_builtin_name(const Compiler *c, int n);   /* analyze_util.c: the builtin a constant path names whole, or NULL */
 /* Does the program define `===` on Class or Module, which every `K === v`
    with K a class calls (analyze_desugar.c)? */
 int class_case_eq_defined(Compiler *c, int pred);
@@ -1765,6 +1770,7 @@ int range_lit_float_end(Compiler *c, int recv);   /* (1..5.5): the Float end nod
 int range_lit_endless(Compiler *c, int recv);     /* (1..): an endless literal with a begin */
 int range_lit_endless_each(Compiler *c, int recv); /* ... or an Integer begin up to Float::INFINITY, for Range#each */
 int range_lit_int_end(Compiler *c, int recv);      /* a literal with an Integer end: a walk of it stops inside the word */
+int range_lit_steps_floats(Compiler *c, int recv); /* ...with a Float end, which a step walks in Floats */
 int range_lit_ends_pending(Compiler *c, int recv); /* a literal with an end untyped yet or an object: maybe no Integer Range (2: endless) */
 int range_lit_int_span(Compiler *c, int recv);     /* ...with an Integer begin: -1 if not, else whether exclusive */
 /* A literal or a local whose sole value is a literal with reusable

@@ -86,6 +86,16 @@ static inline sp_Range sp_frange_ix(sp_FloatRange f){
 /* The end as a number for comparisons, and whether it was excluded as written. */
 static inline sp_float sp_range_end_num(sp_Range r){return r.fe?r.fend:(sp_float)r.last;}
 static inline sp_bool sp_range_excl_end(sp_Range r){return r.fe?r.fe==2:r.excl!=0;}
+/* The Integer range as the Float range CRuby's ruby_float_step walks when a
+   step is a Float or the end is one (1..2.5, 1..-Float::INFINITY): an end
+   past the word is kept as written, where first / last / excl hold only
+   the bounds of a walk up. An open side stays open. */
+static inline sp_FloatRange sp_range_frange(sp_Range r){
+  sp_FloatRange f={0};
+  f.first=(sp_float)r.first; f.excl=sp_range_excl_end(r);
+  f.last=r.fe?r.fend:r.noend?HUGE_VAL:(sp_float)r.last;
+  f.omitted=(r.nobeg?SP_FRANGE_NO_BEGIN:0)|(r.noend&&!r.fe?SP_FRANGE_NO_END:0);
+  return f;}
 /* The effective stride: a literal `a..b` range stores 0, which iterates by +1. */
 static inline sp_int sp_range_step(sp_Range r){return r.step==0?1:r.step;}
 /* Whether the range enumerates nothing in its step's direction, and if not,

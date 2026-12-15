@@ -731,6 +731,7 @@ char *dm_eval_name(Compiler *c, int node, const char *bv, int lit) {
     int body = nt_ref(nt, node, "statements");
     int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn != 1) return NULL;
+    if (nt_kind(nt, bb[0]) == NK_IntegerNode) return dm_lit_str(c, bb[0]);   /* (`"#{n}#{0}"`, an unrolled loop's index) */
     return dm_eval_name(c, bb[0], bv, lit);
   }
   if (ty_k == NK_InterpolatedStringNode || ty_k == NK_InterpolatedSymbolNode) {
@@ -1243,8 +1244,6 @@ static TyKind cs_field_type(const char *kind) {
   if (sp_streq(kind, "ia"))  return TY_INT_ARRAY;
   return TY_INT;
 }
-/* CS_SYNTH_* markers; mirrored in codegen. */
-enum { CS_INIT = 1, CS_DUMP, CS_SET_INT, CS_SET_STR, CS_SET_SA, CS_SET_IA };
 static void cs_synth_method(Compiler *c, int class_id, int def_node, const char *name,
                             int cs_synth, TyKind ret, const char **pnames,
                             const TyKind *ptypes, int nparams) {
@@ -1262,28 +1261,32 @@ static void cs_synth_method(Compiler *c, int class_id, int def_node, const char 
     if (lv) lv_set_type(lv, ptypes[i]);
   }
 }
-static void collect_compiler_state(Compiler *c, int id, int class_id) {
+static int collect_compiler_state(Compiler *c, int id, int class_id) {
   const NodeTable *nt = c->nt;
-  const char *kind = cs_macro_kind(nt_str(nt, id, "name"));
-  if (!kind || class_id < 0) return;
+  const char *name = nt_str(nt, id, "name");
+  const char *kind = cs_macro_kind(name);
+  if (!kind || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region < 0 || elab_stmt_list(c, id, NULL) < 0 || elab_self_at(c, id) != class_id ||
+      elab_method_at(c, class_id, name, 1, p, NULL) != ELAB_NO ||
+      elab_name_body_held(c, name, class_id)) return 0;
+  int an; const int *argv = nt_call_args(nt, id, &an);
+  if (!an) return 0;
+  for (int a = 0; a < an; a++)
+    if (nt_kind(nt, argv[a]) != NK_SymbolNode) return 0;
   ClassInfo *ci = &c->classes[class_id];
-  /* synthesize the 6 methods once (on the first compiler_state_* decl) */
-  { const char *p0[] = {"buf"}; TyKind t0[] = {TY_STRING};
-    const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
+  /* The dump needs the full set of fields and methods (synth_state_dumps). */
+  { const char *p2i[] = {"name", "val"}; TyKind t2i[] = {TY_STRING, TY_INT};
     const char *p2s[] = {"name", "val"}; TyKind t2s[] = {TY_STRING, TY_STRING};
     const char *p2sa[] = {"name", "val"}; TyKind t2sa[] = {TY_STRING, TY_STR_ARRAY};
     const char *p2ia[] = {"name", "val"}; TyKind t2ia[] = {TY_STRING, TY_INT_ARRAY};
     cs_synth_method(c, class_id, id, "init_compiler_state", CS_INIT, TY_INT, NULL, NULL, 0);
-    cs_synth_method(c, class_id, id, "dump_compiler_state_ir", CS_DUMP, TY_STRING, p0, t0, 1);
     cs_synth_method(c, class_id, id, "compiler_state_set_int", CS_SET_INT, TY_INT, p2i, t2i, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_str", CS_SET_STR, TY_INT, p2s, t2s, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_sa", CS_SET_SA, TY_INT, p2sa, t2sa, 2);
     cs_synth_method(c, class_id, id, "compiler_state_set_ia", CS_SET_IA, TY_INT, p2ia, t2ia, 2);
   }
-  int an; const int *argv = nt_call_args(nt, id, &an);
   for (int a = 0; a < an; a++) {
-    NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak != NK_SymbolNode) continue;
     const char *fname = nt_str(nt, argv[a], "value");
     if (!fname) continue;
     char ivn[256]; snprintf(ivn, sizeof ivn, "@%s", fname);
@@ -1298,6 +1301,9 @@ static void collect_compiler_state(Compiler *c, int id, int class_id) {
     ci->cs_kinds[ci->ncs] = sp_xstrdup(kind);
     ci->ncs++;
   }
+  /* The declaration was consumed here. It has no run-time send. */
+  nt_subtree_blank((NodeTable *)nt, id);
+  return 1;
 }
 
 /* The define_method call of `[...].each { |v| define_method(...) { } }`, else -1. */
@@ -1464,8 +1470,11 @@ int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
   if (recv >= 0) {
     NodeKind rk = nt_kind(c->nt, recv);
     const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
+    /* (a path naming a builtin whole, `Errno::ENOENT` or `File::Stat`: its leaf is no builtin's name) */
+    const char *qn = cn ? const_path_builtin_name(c, recv) : NULL;
+    if (qn) cn = qn;
     int ci = cn ? const_node_class_index(c, recv) : -1;
-    if (!cn || !builtin_class_id(cn) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
+    if (!cn || !(qn || builtin_class_known(cn)) || (ci >= 0 && call_target(c, call, ci, name, CT_CMETHOD, NULL) >= 0)) return -1;
     is_mod = is_builtin_module_name(cn);
     /* (`Class.x`: the Class reopening's own singleton method too, a `def self.x` or a module it extends) */
     if (cm >= 0 && sp_streq(cn, "Class")) {
@@ -1843,6 +1852,32 @@ static void umk_put(const char *name, int kinds) {
   g_umk_used++;
 }
 
+/* The names CallNode k puts in the table (an alias_method's new name, a
+   definer's literal names), put when `put`; 1 when it has any */
+static int umk_call(Compiler *c, const NodeTable *nt, const int **par, int k, int put) {
+  int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0, any = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  if (ac <= 0) return 0;
+  const char *cn = nt_str(nt, k, "name");
+  if (cn && is_alias_method_name(cn)) {
+    const char *v = nt_str(nt, av[0], "value");
+    if (v) { any = 1; if (put) umk_put(v, UDM_ANY_SELF); }   /* (a computed new name is none) */
+  }
+  /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
+     it; a receiver or a send leaves the self open) */
+  const char *dn = call_sent_name(nt, k, &used);
+  for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
+    const char *a = vis_arg_name(nt, av[i]);
+    if (!a) continue;
+    any = 1;
+    if (!put) continue;
+    if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
+    if (!*par) *par = comp_parent_map(c);
+    umk_put(a, udm_body_kind(c, nt, *par, k));
+  }
+  return any;
+}
+
 static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_umk_c == c && g_umk_nt == nt && nt_stamp_holds(nt, g_umk_stamp, 0) &&
@@ -1868,26 +1903,39 @@ static void umk_sync(Compiler *c) {
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
     if (v) umk_put(v, UDM_ANY_SELF);
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-    if (ac <= 0) continue;
-    const char *cn = nt_str(nt, k, "name");
-    if (cn && is_alias_method_name(cn)) {
-      const char *v = nt_str(nt, av[0], "value");
-      if (v) umk_put(v, UDM_ANY_SELF);   /* (a computed new name is none) */
-    }
-    /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
-       it; a receiver or a send leaves the self open) */
-    const char *dn = call_sent_name(nt, k, &used);
-    for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
-      const char *a = vis_arg_name(nt, av[i]);
-      if (!a) continue;
-      if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
-      if (!par) par = comp_parent_map(c);
-      umk_put(a, udm_body_kind(c, nt, par, k));
-    }
-  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) umk_call(c, nt, &par, k, 1);
+}
+
+/* Does the subtree at n put nothing in the table: no def, no alias, no call
+   that puts a name (umk_call)? Then cutting it from the tree, which moves
+   only the parents its nodes reach their class bodies by, leaves the table
+   what a scan would make */
+static int umk_subtree_none(Compiler *c, const NodeTable *nt, int n, int depth) {
+  if (n < 0) return 1;
+  if (depth > 4096) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 0;
+  if (k == NK_CallNode && umk_call(c, nt, NULL, n, 0)) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!umk_subtree_none(c, nt, ch, depth + 1)) return 0;
+  return 1;
+}
+/* An edit of call `call` that leaves it no definer and cuts its arguments
+   and block from the tree, appending no node (the define_method of a
+   computed name made a NameError, below): 1 when the table is current and
+   the call and what it holds put nothing in it, so umk_edit_end keeps the
+   table across the edit rather than scanning the program again for each
+   such call. Without it, a body that holds N of them scanned it N times */
+static int umk_edit_begin(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  return g_umk_c == c && g_umk_nt == nt && g_umk_count == nt->count && g_umk_stamp.version == nt->version &&
+         g_umk_stamp.renames == nt->rename_version && g_umk_edits == nt->edits && umk_subtree_none(c, nt, call, 0);
+}
+static void umk_edit_end(Compiler *c, int kept) {
+  const NodeTable *nt = c->nt;
+  if (!kept || g_umk_c != c || g_umk_nt != nt || g_umk_count != nt->count) return;
+  g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
 }
 
 int an_user_method_kinds(Compiler *c, const char *name) {
@@ -2218,6 +2266,12 @@ static int record_write_class(Compiler *c, int id, int hdr) {
   if (nt_kind(c->nt, id) == NK_ConstantWriteNode) {
     const char *cname = nt_str(c->nt, id, "name");
     return cname && is_c_ident(cname) ? elab_rec_open(c, id, -1, cname, NULL, hdr) : -1;
+  }
+  /* (`Geo::Point = Struct.new(:x)`: named by the path, as a builder's write) */
+  if (nt_kind(c->nt, id) == NK_ConstantPathWriteNode) {
+    const char *cname = class_def_key(c, id);
+    int t = nt_ref(c->nt, id, "target");
+    return cname && t >= 0 ? elab_rec_open(c, id, t, cname, NULL, hdr) : -1;
   }
   char an[128];
   snprintf(an, sizeof an, "StructAnon_%s", comp_node_tag(c, id));
@@ -2738,9 +2792,12 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
        the inner define_method isn't also processed as a normal call. */
     if (class_id >= 0 && collect_dm_each_unroll(c, id, &w)) { elab_walk_rest(c, id, w.pos); return; }
     /* compiler_state_int/str/sa/ia :fields -- declare ivars + synthesize the
-       init/dump/set methods (the metaprogramming is native, not define_method). */
-    if (class_id >= 0 && cs_macro_kind(nt_str(c->nt, id, "name"))) {
-      collect_compiler_state(c, id, class_id);
+       init/dump/set methods (the metaprogramming is native, not define_method).
+       Only direct class/module body statements placed in the load record
+       qualify (never non-frame blocks, skipped blocks, method bodies, or
+       post-elab cloned method re-walks). */
+    if (w.slot && !dead && proc < 0 && w.pos.e >= 0 && w.pos.kind == EP_SPINE &&
+        !w.pos.blk && !w.pos.skip && class_id >= 0 && collect_compiler_state(c, id, class_id)) {
       elab_walk_rest(c, id, w.pos);
       return;
     }
@@ -2772,6 +2829,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
           !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
         NodeTable *nt = (NodeTable *)c->nt;
+        int umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
         file_detached(c, nt_ref(nt, id, "block"), ds, 0);
         file_detached(c, an, ds, 0);
@@ -2785,6 +2843,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_ref(nt, id, "block", -1);
         nt_node_set_ref(nt, id, "arguments", -1);
+        umk_edit_end(c, umk_kept);
         dm_cn = nt_str(nt, id, "name");
       }
     }
@@ -3474,6 +3533,9 @@ int class_def_builder(const NodeTable *nt, int def_node) {
 /* The constant node a definition writes: a header's path, a builder's
    write itself (`X = Class.new`) or its path target (`A::B = Class.new`) */
 int class_def_path(const NodeTable *nt, int def_node) {
+  /* (a record's path write, `A::B = Struct.new(:a)`: its target, as a builder's) */
+  if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && class_def_is_record_call(nt, nt_ref(nt, def_node, "value")))
+    return nt_ref(nt, def_node, "target");
   if (class_def_builder(nt, def_node) < 0) return nt_ref(nt, def_node, "constant_path");
   return nt_kind(nt, def_node) == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "target") : def_node;
 }
@@ -3543,7 +3605,7 @@ int class_def_is_record_call(const NodeTable *nt, int val) {
    `k = Data.define(:a) do ... end`). -1 for any other node. */
 int class_def_record(const NodeTable *nt, int def_node) {
   NodeKind k = def_node >= 0 ? nt_kind(nt, def_node) : NK_NONE;
-  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode ? nt_ref(nt, def_node, "value") : -1;
+  int v = k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_ConstantPathWriteNode ? nt_ref(nt, def_node, "value") : -1;
   return class_def_is_record_call(nt, v) ? v : -1;
 }
 
@@ -3566,7 +3628,7 @@ int class_def_body(const NodeTable *nt, int def_node) {
   if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_ConstantPathWriteNode)
     return nt_ref(nt, def_node, "body");
   int val = nt_ref(nt, def_node, "value");
-  if (class_def_builder(nt, def_node) < 0 && (k == NK_ConstantPathWriteNode || !class_def_is_record_call(nt, val))) return -1;
+  if (class_def_builder(nt, def_node) < 0 && !class_def_is_record_call(nt, val)) return -1;
   int blk = nt_ref(nt, val, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   int bb = nt_ref(nt, blk, "body");
@@ -5510,7 +5572,7 @@ void register_structs(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k == NK_NONE) continue;
-    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode) {
+    if (ty_k == NK_ConstantWriteNode || ty_k == NK_LocalVariableWriteNode || ty_k == NK_ConstantPathWriteNode) {
       int val = class_def_record(nt, id), ci = val >= 0 ? elab_header_class(c, id, NULL, NULL) : -1;
       if (ci < 0) continue;
       ClassInfo *cls = &c->classes[ci];
@@ -5531,7 +5593,8 @@ void register_structs(Compiler *c) {
       NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
       int is_recv = p >= 0 && pk == NK_CallNode && nt_ref(nt, p, "receiver") == id;
       int is_write_value = p >= 0 &&
-          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p)) &&
+          (pk == NK_ConstantWriteNode || pk == NK_LocalVariableWriteNode || class_def_is_class(nt, p) ||
+           (pk == NK_ConstantPathWriteNode && elab_header_class(c, p, NULL, NULL) >= 0)) &&
           (nt_ref(nt, p, "value") == id || class_def_super(nt, p) == id);
       if (is_recv || !is_write_value) {
         char an[128];
@@ -14327,7 +14390,11 @@ void inherit_members(Compiler *c) {
          nil and unified it to poly) while the parent's stayed pinned, and
          check_class_layout_prefix then refused the program over an
          `attr_accessor x: String?` declared once, in the base class. */
+      /* (the parent's nil acceptance only where the child pins none of
+         its own: a non-nilable seed of the child's refuses nil) */
+      int child_pinned = class_ivar_pinned(ci, pc->ivars[k]);
       if (class_ivar_pinned(pc, pc->ivars[k])) class_pin_ivar(ci, pc->ivars[k]);
+      if (class_ivar_pin_nilable(pc, pc->ivars[k]) && !child_pinned) class_pin_ivar_nilable(ci, pc->ivars[k]);
     }
     for (int k = 0; k < oldn; k++) {
       int idx = comp_ivar_intern(ci, old[k], old_sd[k]);

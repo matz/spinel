@@ -1,0 +1,9 @@
+class SmbB
+  attr_reader n: Integer
+  def initialize: (Integer) -> void
+end
+class SmbD
+  attr_reader methods: Hash[Symbol, SmbB]
+  attr_reader counts: Hash[String, Integer]
+  def initialize: () -> void
+end

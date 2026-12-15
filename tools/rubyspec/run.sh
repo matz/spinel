@@ -173,7 +173,22 @@ else
   ls "$DIR"/*.rb > "$TDIR/files"
 fi
 
-xargs -P "$JOBS" -I{} bash -c 'classify_one "$@"' _ {} < "$TDIR/files"
+# Amortize Bash startup on large suites. Keep at least four batches per
+# worker so a few slow examples need not hold up the rest of the queue.
+batch=$(awk -v jobs="$JOBS" 'END {
+  n = jobs > 0 ? int(NR / (4 * jobs)) : 1
+  print (n < 1 ? 1 : n > 8 ? 8 : n)
+}' "$TDIR/files") || exit 1
+(
+  set -o pipefail
+  LC_ALL=C tr '\n' '\0' < "$TDIR/files" | xargs -0 -P "$JOBS" -n "$batch" bash -c '
+    for f do
+      classify_one "$f"
+      bn=${f##*/}
+      [ -s "$TDIR/rows/${bn%.rb}" ] || exit 1
+    done
+  ' _
+) || exit 1
 
 # The glob orders the rows by example name. Batch them within the argv limit.
 rows=("$TDIR"/rows/*)

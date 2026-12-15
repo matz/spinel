@@ -1158,7 +1158,9 @@ const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin);
 /* The same frozen key made from a marked Spinel String: the source is
    rooted across the copy and a verified cached hash is carried to it. */
 const char *sp_hash_key_from_str(const char *s);
-static inline const char *sp_hash_key_str(const char *s) {
+/* Hash keys and MatchData subjects both retain a frozen snapshot.
+   Reuse a frozen owner only if this view is still its live payload. */
+static inline const char *sp_str_frozen_snapshot(const char *s) {
   /* Static byte results are unfrozen too; storage that cannot be modified
      is not itself the frozen String object a Hash key must be. A 0xfd
      payload a concurrent replace has swapped out of its owner (retired
@@ -1177,6 +1179,7 @@ static inline const char *sp_hash_key_str(const char *s) {
   }
   return sp_hash_key_from_str(s);
 }
+static inline const char *sp_hash_key_str(const char *s) { return sp_str_frozen_snapshot(s); }
 
 /* ---- relocated from spinel_rt.h: integer add/sub/mul overflow-check
    helpers (still static inline, pure textual move) used by lib/sp_cold.c's

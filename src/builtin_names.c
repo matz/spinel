@@ -2268,6 +2268,8 @@ int builtin_mixin_module_id(const char *n) {
   int id = n ? builtin_class_id(n) : 0;
   return id == -114 || id == -115 || id == -119 || id == -130 ? id : 0;
 }
+/* See builtin_names.h. */
+int is_file_constants_name(const char *n) { return sp_streq(n, "File::Constants"); }
 int is_include_name(const char *n) { return sp_streq(n, "include"); }
 int is_prepend_name(const char *n) { return sp_streq(n, "prepend"); }
 int is_load_name(const char *n) { return sp_streq(n, "load"); }
@@ -3250,12 +3252,40 @@ int builtin_answers_ahead_of(const char *cls, const char *m, const char *root) {
   return below && bmt_ancestors_have(t, m, 0, must, 0, root, NULL) != 0;
 }
 /* See builtin_names.h. */
+/* (not every table walked per ask: send_kernel_fn_of asks it of the same names on every inference) */
+typedef struct { char *m, *root; unsigned must; signed char ans; } BsaMemo;
+static BsaMemo *g_bsa; static int g_bsa_cap, g_bsa_n;
+static unsigned bsa_hash(const char *m, const char *root, unsigned must) {
+  return sp_strhash(m) ^ (root ? sp_strhash(root) * 2654435761u : 0u) ^ must * 40503u;
+}
 int builtin_some_class_answers_ahead_of(const char *m, const char *root) {
   if (!bmt_ht_built) bmt_tables_init();
+  if (!m) return 0;
+  unsigned must = bmt_loaded();
+  if (2 * (g_bsa_n + 1) > g_bsa_cap) {
+    int ocap = g_bsa_cap, cap = ocap ? ocap * 2 : 256;
+    BsaMemo *old = g_bsa;
+    g_bsa = sp_xcalloc((size_t)cap, sizeof *g_bsa); g_bsa_cap = cap;
+    for (int i = 0; i < ocap; i++) {
+      if (!old[i].m) continue;
+      unsigned j = bsa_hash(old[i].m, old[i].root, old[i].must) & (unsigned)(cap - 1);
+      while (g_bsa[j].m) j = (j + 1) & (unsigned)(cap - 1);
+      g_bsa[j] = old[i];
+    }
+    free(old);
+  }
+  unsigned j = bsa_hash(m, root, must) & (unsigned)(g_bsa_cap - 1);
+  for (; g_bsa[j].m; j = (j + 1) & (unsigned)(g_bsa_cap - 1))
+    if (g_bsa[j].must == must && sp_streq(g_bsa[j].m, m) &&
+        (root ? g_bsa[j].root && sp_streq(g_bsa[j].root, root) : !g_bsa[j].root))
+      return g_bsa[j].ans;
+  int ans = 0;
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
-  for (size_t i = 0; i < n; i++)
-    if (!BUILTIN_METHOD_TABLES[i].module && builtin_answers_ahead_of(BUILTIN_METHOD_TABLES[i].name, m, root)) return 1;
-  return 0;
+  for (size_t i = 0; i < n && !ans; i++)
+    if (!BUILTIN_METHOD_TABLES[i].module && builtin_answers_ahead_of(BUILTIN_METHOD_TABLES[i].name, m, root)) ans = 1;
+  g_bsa[j] = (BsaMemo){ sp_xstrdup(m), root ? sp_xstrdup(root) : NULL, must, (signed char)ans };
+  g_bsa_n++;
+  return ans;
 }
 /* See builtin_names.h. */
 int builtin_answering_classes_under(const char *m, const char *root, const char *base) {

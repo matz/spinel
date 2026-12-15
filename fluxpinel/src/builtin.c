@@ -1647,12 +1647,25 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (recv.tag == SP_TAG_CLASS) {
     FxClass *k = fx_class_value(recv);
     m = k ? fx_find_smethod(k, fx_name_sym(name)) : NULL;
+    if (!m && k && k->is_module &&
+        (!strcmp(name, "append_features") || !strcmp(name, "prepend_features") || !strcmp(name, "extend_object"))) {
+      /* the builtin feature methods are private, and an undef hides them */
+      if (fx_undef_hides(recv, fx_name_sym(name))) fx_no_method(recv, name, FX_MISS_METHOD);
+      if (check) return fx_denied(recv, name, argc, argv, blk, FX_MISS_PRIVATE);
+    }
     if (!m) {
       /* a method of a builtin class itself is in the backtrace too */
       int singleton = 0;
       const char *cls = caller ? fx_bt_builtin_cls(recv, name, &singleton) : NULL;
       int d __attribute__((cleanup(fx_bt_builtin_exit))) = cls ? fx_bt_builtin_enter(cls, name, singleton) : -1;
       if (fx_class_core(NULL, recv, name, argc, argv, blk, &out)) return out;
+      /* a method of a reopened Class or Module, unless a singleton undef hides it; one of Object comes after
+         the builtin methods, below, and so does one of Kernel or
+         BasicObject for a name that Module or Class has itself */
+      m = fx_undef_hides(recv, fx_name_sym(name)) ? NULL : fx_find_method(fx_lookup_class(recv), fx_name_sym(name));
+      if (m && (m->owner == L.object ||
+                ((!strcmp(m->owner->name, "Kernel") || !strcmp(m->owner->name, "BasicObject")) &&
+                 (fx_rs_instance("Module", name) || fx_rs_instance("Class", name))))) m = NULL;
     }
   } else if (fx_is_kernel_object(recv)) {
     /* an object of the kernel: the methods of its class are the rows of

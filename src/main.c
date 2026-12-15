@@ -884,8 +884,8 @@ static int incremental_write_dir(const char *cmd, size_t src_at, size_t src_end,
 
 /* The precompiled runtime header. Parsing spinel_rt.h is most of what cc
    does for a small program (hello world: 75 of clang's 150 ms), so `make`
-   and `make install` precompile it (--write-pch) for the flags a build
-   passes in front of the source, into <lib>/pch/<hash of those flags>/,
+   precompiles it (--write-pch) for the flags a default build passes in
+   front of the source (not for --debug, and not in an installation), into <lib>/pch/<hash of those flags>/,
    with the flags themselves beside it in `flags`. The generated C opens
    with at most one of the defines below before `#include "spinel_rt.h"`
    (codegen.c), and each is a header of its own. */
@@ -893,6 +893,7 @@ static const char *const pch_variants[][2] = {
   { "plain", NULL },
   { "nopoly", "SP_TU_NO_POLY_RENDER" },
   { "novalues", "SP_TU_NO_POLY_VALUES" },
+  { "reopen", "SP_TU_REOPENS_BUILTIN_CLASS" },
 };
 #define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
 
@@ -1500,8 +1501,10 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
    explicitly and the seeds would otherwise vanish without a trace (#1792), and
    a file the extractor cannot parse stops the build (#11323). Every --rbs
    goes to one extractor run, which is how spin names a project's sidecars
-   one by one when the tree also holds an --emit-rbs dump. */
-static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs_dirs) {
+   one by one when the tree also holds an --emit-rbs dump. Under --emit-rbs
+   the extractor also lists every member the files declare (--decls), which
+   the emitted file leaves out. */
+static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs_dirs, int emit_rbs) {
   if (n_rbs_dirs == 0) return 0;
   Str names; memset(&names, 0, sizeof names);
   for (int ri = 0; ri < n_rbs_dirs; ri++) { if (ri) s_add(&names, " "); s_add(&names, rbs_dirs[ri]); }
@@ -1520,9 +1523,10 @@ static int extract_rbs_seeds(const char *argv0, const char **rbs_dirs, int n_rbs
   /* DIR goes to the extractor as an argument, so a `$`, backtick or
      `"` in it is part of the path */
   extern char **environ;
-  char **args = sp_xmalloc(sizeof(char *) * (size_t)(n_rbs_dirs + 3));
+  char **args = sp_xmalloc(sizeof(char *) * (size_t)(n_rbs_dirs + 4));
   int na = 0;
   args[na++] = extractor;
+  if (emit_rbs) args[na++] = "--decls";
   /* each seed preceded by its .rbs position, which a disagreement with
      an inline RBS annotation names */
   if (sp_inline_rbs_enabled) args[na++] = "--positions";
@@ -2389,7 +2393,7 @@ int main(int argc, char **argv) {
     if (bl > 3 && strcmp(basename + bl - 3, ".rb") == 0) basename[bl - 3] = '\0';
   }
 
-  if (extract_rbs_seeds(argv[0], o.rbs_dirs, o.n_rbs_dirs)) return 1;
+  if (extract_rbs_seeds(argv[0], o.rbs_dirs, o.n_rbs_dirs, o.emit_rbs)) return 1;
 
   char emit_out[4096];
   if (configure_emit_opts(&o, basename, emit_out, sizeof emit_out)) return 1;

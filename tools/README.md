@@ -333,10 +333,8 @@ first line that differs (`before: value` is an identity read). `--shard I/N`
 keeps every N-th row from the I-th (0-based) under the case numbers of the
 whole run, so a case file names the same case in every shard. A pairwise
 run (the default) is 624 cases, taking all 2,117 pairs of levels, about
-15 seconds at `--jobs 2`; a strength-1 run is 48 cases. A refusal that
-names the route ("(a String is not yet shared by reference through ...)")
-counts as one, in the `refused` tier. Like the other probes it is a probe to run
-by hand, not a gate.
+15 seconds at `--jobs 2`; a strength-1 run is 48 cases. Like the other probes it is a probe
+to run by hand, not a gate.
 
 ## order_probe
 

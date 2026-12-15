@@ -1638,13 +1638,14 @@ CplanRegexpUnion cplan_regexp_union_plan(Compiler *c, int argc, const int *argv)
 
 /* Reopened-builtin dispatch decisions (Layer 1 -> Layer 2): whether a call
    takes a program reopening of a primitive / Array / Hash ahead of builtin arms. */
-int reopen_override_block_ok(Compiler *c, int id);
-int reopen_primitive_mi(Compiler *c, int id, int *ci);
+typedef enum { REOPEN_NONE, REOPEN_PRIMITIVE, REOPEN_COLLECTION, REOPEN_EMPTY } CplanReopenKind;
+typedef struct {
+  CplanReopenKind kind;
+  int mi, ci;
+  TyKind recv_ty;  /* the boxed collection type for an empty literal */
+} CplanReopenArm;
+CplanReopenArm cplan_reopen_arm(Compiler *c, int id);
 int array_hash_reopen_mi(Compiler *c, int id, TyKind rt, const char *nm, int *aci_out);
-/* Empty `{}`/`[]` literal call taken by an Array/Hash reopening whose return
-   representation fits the call slot and is public; returns method index or -1
-   and writes the literal's boxed TyKind to *lt_out when non-NULL. */
-int cplan_empty_lit_reopen_mi(Compiler *c, int id, int recv, const char *nm, TyKind *lt_out);
 
 /* the documented-limit family: the node's message or NULL; *stop 0 when
    a limit down the receiver chain is the one to report */
@@ -2062,7 +2063,7 @@ typedef struct {
   CplanAttrPair pair;
   int read_vis, write_vis;
   int read_guard, write_guard;  /* protected owner to test against self, or -1 */
-  int missing_reader;
+  int missing_reader, missing_writer;
 } CplanCondWrite;
 int cplan_cond_write(Compiler *c, int id, int cls, const char *attr, CplanCondWrite *plan);
 

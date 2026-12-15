@@ -1,0 +1,8 @@
+class NilLitBox
+  def lock: (Mutex m) -> bool
+  def size: (Queue q) -> Integer
+  def signal: (ConditionVariable cv) -> untyped
+  def year: (Time t) -> Integer
+  def close: (IO io) -> untyped
+  def maybe: (Mutex? m) -> untyped
+end

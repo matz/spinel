@@ -96,18 +96,6 @@ void str_new_handle_close(Buf *b) {
    is boxed into a rooted temp first: the box can go to a runtime call that
    allocates (an Array push, a Hash lookup). Reserve the temp before emitting
    the operand. */
-/* A call whose emission answers a String handle that no call-plan fact states: a builtin row's (cplan_builtin_handle_row),
-   a typed String Array's splice (`a[i, n] = s` or `a[r] = s`, answers the assigned element). */
-static int call_answers_handle_unstated(Compiler *c, int v) {
-  if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) return 0;
-  if (cplan_builtin_handle_row(c, v)) return 1;
-  const char *nm = nt_str(c->nt, v, "name");
-  int recv = nt_ref(c->nt, v, "receiver"), ac = 0;
-  const int *av = nt_call_args(c->nt, v, &ac);
-  /* (the splice: two indexes and a value, or a Range and a value) */
-  return nm && is_index_assign(nm) && recv >= 0 && repr_as_ty(c, recv) == TY_STR_ARRAY &&
-         (ac == 3 || (ac == 2 && repr_as_ty(c, av[0]) == TY_RANGE));
-}
 void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   /* A call whose answer is a String handle (repr_native_call_handle, or a
      reader whose read is a field holding it, call_is_field_read, which says
@@ -119,7 +107,8 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
   int ran = rv >= 0;
   int ran_h = ran && ran_first_temp_of(rv) >= 0 && ran_first_temp_of(rv) == ran_first_handle(rv);
   int field = !ran && fv >= 0 && nt_kind(c->nt, fv) == NK_CallNode && call_is_field_read(c, fv, &falloc) && falloc;
-  int direct = !ran && repr_native_call_handle(c, fv) && cplan_user(c, fv).dispatch <= CP_DIRECT && !cplan_builtin_handle_row(c, fv);
+  int direct = !ran && repr_native_call_handle(c, fv) &&
+               (cplan_user(c, fv).dispatch <= CP_DIRECT || cplan_builtin_handle_row(c, fv));
   /* (an and/or whose value is a handle is read as one where its view asks for it: emitted plain, it is its bytes) */
   int lv = !ran && !field && !direct ? logic_value_handle_node(c, v) : -1;
   if (field || direct) fd = view_push_native_handle(fv);
@@ -129,12 +118,9 @@ void emit_str_box_rooted(Compiler *c, int v, Buf *b) {
      nothing: no temp) */
   int temp = (field && subtree_is_pure_read(c, fv)) ? 0 : operand_may_allocate(c, v) ? ++g_tmp : 0;
   if (temp) buf_printf(b, "({ sp_RbVal _t%d = ", temp);
-  /* (a call whose handle the plan does not state, boxed as the bytes its node says: the face C finds, until the arm face fact) */
-  int unsettled = !is_h && !ran && call_answers_handle_unstated(c, fv);
   Buf eb; memset(&eb, 0, sizeof eb);
   emit_expr(c, v, &eb);
-  if (unsettled) emit_boxed_text_unsettled(c, TY_STRING, eb.p, b);
-  else emit_boxed_text_h(c, TY_STRING, is_h, eb.p, b);
+  emit_boxed_repr(c, repr_rendered(c, TY_STRING, is_h), eb.p, b);
   free(eb.p);
   if (temp) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); _t%d; })", temp, temp);
   if (fd >= 0) view_pop(c, fd);

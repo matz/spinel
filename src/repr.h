@@ -94,7 +94,6 @@ static inline int repr_is_strbuf(Repr r) {
 /* Typed storage keeps a String handle. Expression results can still be
    byte views, so this rule only applies to the destination slot. */
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
-static inline int repr_ivar_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
 int repr_call_returns_handle(Compiler *c, int v);
@@ -136,6 +135,9 @@ int repr_self_shared(const Compiler *c, int node);
 /* The representation of a local variable's slot (a global's and a
    constant's LocalVar too). */
 Repr repr_of_slot(const Compiler *c, const LocalVar *lv);
+/* Physical form of an already-rendered, non-optional value with no
+   backing node. Prefer the actual holder, result or parameter when known. */
+Repr repr_rendered(const Compiler *c, TyKind type, int handle);
 /* Can the closure cell of local lv hold its value, and so ride a capture struct (a proc's, or a define_method block's
    environment)? A Float capture is a real sp_float field, not the proc's argument slot; a by-value struct rides its
    own cell (#3995 for the class; the Range / Rational / Complex siblings were left on the reject, and Time / Tms / a
@@ -144,11 +146,18 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv);
 /* An Array operand's stored representation. A subclass keeps its node's
    Array projection rather than its object's local-slot representation. */
 Repr repr_array_operand(Compiler *c, int node);
+/* Native storage without a specific holder, e.g. a synthesized field. */
+static inline Repr repr_storage(const Compiler *c, TyKind type) {
+  return repr_rendered(c, type, repr_storage_is_handle(type));
+}
 /* The representation of class cid's ivar slot iv, of its class variable
    slot idx, and of method scope sc's value. */
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);
 Repr repr_of_cvar(const Compiler *c, int cid, int idx);
 TyKind repr_poly_result_slot(TyKind result);
+/* A materialized result. An inlined call can inherit optional storage
+   from its callee even when the call node alone does not produce it. */
+Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *callee);
 /* The joined result of a dispatch. Pass -1 when the slot does not
    belong to the call node (e.g. a delegated operator). */
 Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle);
@@ -318,6 +327,7 @@ typedef enum {
   CF_STRBUF_HANDLE, /* a String into a shared String handle
                        slot, as the handle it is or a fresh one
                        (emit_strbuf_ivar_store) */
+  CF_STR_BYTES,     /* borrow the bytes of an existing String handle */
   CF_HASH_WIDEN,    /* a fresh narrower Hash widened into a poly-valued or general Hash slot */
   CF_ARRAY_WIDEN,   /* a fresh typed Array widened into a general Array slot */
   CF_CONVERT,       /* a conversion Ruby makes itself: truthiness, a Bignum
@@ -328,33 +338,27 @@ typedef enum {
 /* How emit_coerce may convert: hold as-is, or run a Ruby conversion. */
 enum { CO_HOLD, CO_CONVERT };
 /* the form emit_coerce stores `node` into a `slot` slot in (how: CO_HOLD
-   or CO_CONVERT); `_h` variants carry an explicit handle flag for TY_STRING */
-int repr_store_fits_h(Compiler *c, TyKind from, int from_h, TyKind to, int to_h);
+   or CO_CONVERT) */
+int repr_values_fit(Compiler *c, Repr source, Repr dest);
 int repr_coerce_form(Compiler *c, int node, TyKind slot, int how);
-int repr_coerce_form_h(Compiler *c, int node, TyKind slot, int slot_h, int how);
 /* the same, with the kind of the value as stored (store_value_kind) through
    from_out: emit_coerce's plan */
 int repr_coerce_plan(Compiler *c, int node, TyKind slot, int how, TyKind *from_out);
-int repr_coerce_plan_h(Compiler *c, int node, TyKind slot, int slot_h, int how, TyKind *from_out, int *from_h_out);
+int repr_plan_store(Compiler *c, int node, Repr dest, int how, TyKind *from_out);
 /* the form emit_coerce_text stores an already-rendered `from` value in */
 int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int how);
-int repr_coerce_text_form_h(Compiler *c, int node, TyKind from, int from_h, TyKind slot, int slot_h, int how);
+int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how);
 const char *repr_coerce_form_name(int form);
 
-/* Does local lv of scope s hold a String the rule shares (a slot whose type
-   can hold one)? */
+/* Can this local hold a String, directly or through a container, box or
+   native binding? Check repr_of_slot(...).handle for the slot ABI. */
 int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv);
-/* repr_of(c, node).share alone, without the rest of repr_of: whether a
-   read or write node of a global, a constant or a class variable names a
-   slot that holds the handle the rule assigned. The analysis's loops and
-   an emitter that needs only this bit ask it. */
+/* Does this global, constant or class variable access use a String handle?
+   For a constant on a class value every possible holder must agree. */
 int repr_static_share(const Compiler *c, int node);
-/* Does write node `node` -- a local's, an ivar's, a global's or a class
-   variable's `=`, `||=` or `&&=`, or an attribute's through its field
-   (attr_assign_slot, attr_orw_slot) -- store into a slot that holds the
-   handle the rule assigned (that slot's Repr's `share`)? In value position
-   its value is then the handle, as the slot's read is (repr_of:
-   RS_HANDLE). */
+/* Does this assignment store into a String handle slot? This includes
+   attributes backed by fields. In value position the assignment then
+   supplies the handle just like a read of that slot (RS_HANDLE). */
 int repr_write_share(const Compiler *c, int node);
 /* a read such a slot can be: a global's, a constant's (bare or `A::B`), a
    class variable's */

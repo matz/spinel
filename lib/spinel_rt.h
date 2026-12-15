@@ -4618,6 +4618,67 @@ int sp_bsearch_answer(sp_RbVal r, int *smaller, int *sat);
 static SP_O0_INLINE SP_UNUSED int64_t sp_bsearch_key_mid(int64_t lo, int64_t hi) {
   return ((hi < 0) == (lo < 0)) ? lo + ((hi - lo) / 2) : (lo + hi) / 2;
 }
+/* The walk of CRuby's range_bsearch over an Integer Range: the members it
+   probes, in its order. A bounded range bisects [lo, hi]: between fixnum
+   ends (within 2**62) at BSEARCH's probe over the exclusive bounds, which
+   truncates (low + high) / 2 when their signs differ; between wider ends at
+   bsearch_integer_range's floor of it. An endless range first probes up
+   from its begin by 1, 2, 4, ... until the block searches down, then
+   bisects from the probe before (its begin at first) to that one. A
+   beginless one probes down from its end alike; its end is a member even
+   when excluded, as in CRuby. A probe past sp_int bisects up to sp_int's
+   bound instead. */
+typedef struct { sp_int lo, hi; uint64_t step; int dir, fix; } sp_IntBsearch;
+static SP_UNUSED int sp_int_bsearch_fixnum(sp_int v) {
+  return (int64_t)v >= -((int64_t)1 << 62) && (int64_t)v < ((int64_t)1 << 62);
+}
+static SP_UNUSED void sp_int_bsearch_bisect(sp_IntBsearch *s, sp_int lo, sp_int hi) {
+  s->dir = 0; s->lo = lo; s->hi = hi;
+  s->fix = sp_int_bsearch_fixnum(lo) && sp_int_bsearch_fixnum(hi);
+}
+static SP_UNUSED sp_IntBsearch sp_int_bsearch_new(sp_Range r) {
+  sp_IntBsearch s;
+  if (r.nobeg && r.noend) sp_raise_cls("TypeError", "can't do binary search for NilClass");
+  /* an excluded end below every sp_int leaves no member */
+  int none = !r.noend && !r.nobeg && r.excl && r.last == SP_RANGE_NO_BEGIN;
+  sp_int_bsearch_bisect(&s, none ? 1 : r.first, none ? 0 : r.noend || r.nobeg || !r.excl ? r.last : r.last - 1);
+  /* range.c picks the fixnum path by the ends as written: (x...2**62) is
+     not one */
+  s.fix = sp_int_bsearch_fixnum(r.first) && sp_int_bsearch_fixnum(r.last);
+  s.dir = r.noend ? 1 : r.nobeg ? -1 : 0;
+  s.step = 1;
+  return s;
+}
+static SP_UNUSED int sp_int_bsearch_more(const sp_IntBsearch *s) { return s->dir || s->lo <= s->hi; }
+static SP_UNUSED sp_int sp_int_bsearch_mid(sp_IntBsearch *s) {
+  if (s->dir > 0) {
+    if (s->step <= (uint64_t)(int64_t)SP_RANGE_NO_END - (uint64_t)(int64_t)s->lo) return (sp_int)((uint64_t)s->lo + s->step);
+    sp_int_bsearch_bisect(s, s->lo, SP_RANGE_NO_END);
+  }
+  else if (s->dir < 0) {
+    if (s->step <= (uint64_t)(int64_t)s->hi - (uint64_t)(int64_t)SP_RANGE_NO_BEGIN) return (sp_int)((uint64_t)s->hi - s->step);
+    sp_int_bsearch_bisect(s, SP_RANGE_NO_BEGIN, s->hi);
+  }
+  if (s->fix) return (sp_int)sp_bsearch_key_mid((int64_t)s->lo - 1, (int64_t)s->hi + 1);
+  return s->lo + (sp_int)(((uint64_t)s->hi - (uint64_t)s->lo) >> 1);
+}
+static SP_UNUSED void sp_int_bsearch_widen(sp_IntBsearch *s) {
+  s->step = s->step > (UINT64_MAX >> 1) ? UINT64_MAX : s->step << 1;
+}
+/* the block sent the search above (up) or below (down) the probe `mid`:
+   0 once no member is left */
+static SP_UNUSED int sp_int_bsearch_up(sp_IntBsearch *s, sp_int mid) {
+  if (s->dir > 0) { s->lo = mid; sp_int_bsearch_widen(s); return 1; }
+  if (s->dir < 0) { sp_int_bsearch_bisect(s, mid, s->hi); return 1; }
+  if (mid == s->hi) return 0;
+  s->lo = mid + 1; return 1;
+}
+static SP_UNUSED int sp_int_bsearch_down(sp_IntBsearch *s, sp_int mid) {
+  if (s->dir < 0) { s->hi = mid; sp_int_bsearch_widen(s); return 1; }
+  if (s->dir > 0) { sp_int_bsearch_bisect(s, s->lo, mid); return 1; }
+  if (mid == s->lo) return 0;
+  s->hi = mid - 1; return 1;
+}
 /* How many steps (r).step(unit) { } takes, as CRuby's ruby_float_step
    counts them: infinite for an endless range, which the loop walks until a
    break. A zero step and a NaN bound raise as CRuby does, and a beginless
@@ -4627,14 +4688,16 @@ static SP_O0_INLINE SP_UNUSED sp_float sp_frange_step_count(sp_FloatRange r, sp_
   if (unit == 0.0) sp_raise_cls("ArgumentError", "step can't be 0");
   if (isnan(r.first) || isnan(r.last)) sp_raise_cls("ArgumentError", "bad value for range");
   /* an endless range walked DOWN never meets its end: CRuby yields
-     begin, begin + unit, ... forever */
-  if (unit < 0 && r.last == HUGE_VAL) return HUGE_VAL;
+     begin, begin + unit, ... forever (an end written as Infinity is an
+     end, which a walk down never reaches: no step). An infinite step
+     down leaves the begin at once: it alone. */
+  if (unit < 0 && (r.omitted & SP_FRANGE_NO_END)) return isinf(unit) ? 1.0 : HUGE_VAL;
   return sp_float_step_size(r.first, r.last, unit, r.excl);
 }
 /* The i-th step's value: ruby_float_step's, which clamps to the end; an
    endless range walked down has no end to clamp to */
 static SP_O0_INLINE SP_UNUSED sp_float sp_frange_step_at(sp_FloatRange r, sp_float unit, sp_int i) {
-  if (unit < 0 && r.last == HUGE_VAL) return (sp_float)i * unit + r.first;
+  if (unit < 0 && !isinf(unit) && (r.omitted & SP_FRANGE_NO_END)) return (sp_float)i * unit + r.first;
   return sp_float_step_at(r.first, r.last, unit, i);
 }
 /* Range#size / #count of an Integer range whose shape only the run time
@@ -7065,8 +7128,11 @@ static SP_O0_INLINE sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
      turned away from a method it has -- by the guard of a function whose
      very next line knows how to divide one (sp_poly_to_f_with_rational). */
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rat_kind(a)) sp_raise_poly_nomethod("fdiv", a);
+  /* Rational#fdiv divides by 0.0 for a zero divisor of either sign */
+  sp_bool rat = sp_poly_is_rat_kind(a);
   sp_poly_div_operand(&a, &b, NULL);
-  return sp_poly_to_f_with_rational(a) / sp_poly_to_f_with_rational(b);
+  sp_float n = sp_poly_to_f_with_rational(a), d = sp_poly_to_f_with_rational(b);
+  return n / (rat && d == 0 ? 0.0 : d);
 }
 /* Boxed fdiv: Complex#fdiv returns Complex (real divisor via sp_complex_div_real,
    Complex divisor via sp_complex_fdiv); other Numerics return Float. */
@@ -9315,6 +9381,14 @@ sp_SymPolyHash *sp_OpenStruct_to_h(sp_OpenStruct *o);
    frozen table, which nothing can write. clone keeps the frozen bit, dup does
    not. */
 sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen);
+/* #delete_field: the member leaves the table and its value is the answer;
+   NameError for a name that is no member. A frozen receiver raises
+   FrozenError first, member or not. sp_OpenStruct_deletable is the test of
+   the block form, whose block answers for a name that is no member. */
+sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k);
+/* a member name held boxed: a Symbol, or a String as its Symbol (to_sym) */
+sp_sym sp_OpenStruct_key(sp_RbVal v);
+sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k);
 sp_bool sp_OpenStruct_eq(sp_OpenStruct *a, sp_OpenStruct *b);
 /* OpenStruct#eql? is the member table's eql?: class-strict per member, so
    OpenStruct.new(x: 1) is == but not eql? to OpenStruct.new(x: 1.0). */
@@ -16015,8 +16089,20 @@ static SP_O0_INLINE sp_RbVal sp_rbs_check_cls(sp_RbVal v, int cls, const char *s
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && v.cls_id == cls)) return v;
   return sp_rbs_check(v, -1, slot, wantname);
 }
+/* (and into a slot whose seed is not nilable, nil as well) */
+static sp_RbVal sp_rbs_check_cls_nn(sp_RbVal v, int cls, const char *slot, const char *wantname) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls) return v;
+  if (v.tag != SP_TAG_NIL) return sp_rbs_check(v, -1, slot, wantname);
+  fprintf(stderr,
+          "spinel: --rbs seed violated: %s is declared %s but holds nil\n"
+          "  The signature is trusted and the emitted code reinterprets the value.\n"
+          "  Fix the signature or the program; this build was made with -DSP_RBS_CHECK.\n",
+          slot, wantname);
+  abort();
+}
 #define SP_RBS_CHECK_TAG(v, want, slot, wantname) sp_rbs_check((v), (want), (slot), (wantname))
 #define SP_RBS_CHECK_CLS(v, cls, slot, wantname) sp_rbs_check_cls((v), (cls), (slot), (wantname))
+#define SP_RBS_CHECK_CLS_NN(v, cls, slot, wantname) sp_rbs_check_cls_nn((v), (cls), (slot), (wantname))
 #define SP_RBS_CHECK_ARY(v) sp_rbs_need_ary(v)
 #else
 /* A box narrowed into a slot a seed types as a scalar kind (Integer, Float,
@@ -16052,7 +16138,20 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_rbs_need_cls(sp_RbVal v, int cls, cons
   return v;
 }
 #define SP_RBS_CHECK_CLS(v, cls, slot, wantname) sp_rbs_need_cls((v), (cls), (wantname))
+#define SP_RBS_CHECK_CLS_NN(v, cls, slot, wantname) sp_rbs_need_cls_nn((v), (cls), (wantname))
 #endif
+/* The same into a slot whose seed is not nilable, where the slot's own
+   representation of nil (a NULL handle, or none at all for a by-value Time)
+   is no value its methods take: nil raises TypeError too, in every build,
+   where it was read as the struct. */
+static SP_UNUSED sp_RbVal sp_rbs_need_cls_nn(sp_RbVal v, int cls, const char *wantname) {
+  if (SP_LIKELY(v.tag == SP_TAG_OBJ && v.cls_id == cls)) return v;
+  if (wantname[0] == 'a' && wantname[1] == ' ') wantname += 2;
+  else if (wantname[0] == 'a' && wantname[1] == 'n' && wantname[2] == ' ') wantname += 3;
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected %s)",
+                                       v.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(v), wantname));
+  return v;
+}
 
 #ifdef SPINEL_EXT_HOST
 sp_int sp_proc_call(sp_Proc *p, sp_int argc, sp_int *args);
@@ -16428,6 +16527,14 @@ static SP_O0_INLINE SP_UNUSED void sp_sig_default_handler(int no) {
   }
   sp_sig_unblock(no, 0);
   sp_sig_default_raise(no);
+}
+/* A program that starts threads: the same two raises, taken as a trap is
+   and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
+void sp_sig_threads_default(void (*raiser)(int));
+static SP_UNUSED void sp_sig_install_thread_defaults(void) {
+#ifndef SP_NO_SIGNALS
+  sp_sig_threads_default(sp_sig_default_raise);
+#endif
 }
 extern void (*sp_sig_default_handler_fn)(int);
 static SP_O0_INLINE SP_UNUSED void sp_sig_install_defaults(void) {
@@ -17443,24 +17550,7 @@ static inline const char *sp_strface_bc_bytes(const char *s) {
   return s;
 }
 static inline sp_RbVal sp_strface_box_h(sp_String *h) { return h ? sp_box_obj(h, SP_BUILTIN_STRBUF) : sp_box_nil(); }
-/* (each spells its operand once, in a statement expression: the operand may
-   be a statement expression of its own with labels in it, and it is as long
-   as an emitter made it) */
-/* (a bare 0 an emitter writes for nil is an int to _Generic: the zf arm) */
-static inline sp_RbVal sp_strface_zero_box(int z) { (void)z; return sp_box_nil(); }
 static inline sp_String *sp_strface_h_box(sp_RbVal v) { return sp_poly_nil_p(v) ? NULL : sp_poly_as_strbuf(v); }
-static inline sp_RbVal sp_strface_box_self(sp_RbVal v) { return v; }
-/* (an untyped pointer is bytes: a conditional with a bare NULL arm, `c ?
-   s : NULL` or a raise arm's `(raise, NULL)`, has type void *. */
-#define SP_ONE_FACE(x, hf, bf, zf, rf) ({ __auto_type _sp_fv = (x); \
-  _Generic(_sp_fv, sp_String *: hf, sp_RbVal: rf, int: zf, long: zf, long long: zf, default: bf)(_sp_fv); })
-/* SP_STR_BOX is what the emitters have left that cannot say a String's face where they box it, each waiting for an arm
-   face fact (the plan seen before an arm is emitted is not the plan it is emitted under: an alias, a reopening reached
-   late): the builtin default arm of a boxed dispatch (emit_builtin_arm_boxed), the class-value arms
-   (emit_poly_cls_value_builtin, cls_value_known_arm), emit_face_value, a builtin row's handle answer and a typed String
-   Array's splice answer boxed by emit_str_box_rooted. Every other site boxes by its static face (sp_strface_box_h,
-   sp_box_str_new). */
-#define SP_STR_BOX(x) SP_ONE_FACE(x, sp_strface_box_h, sp_box_str_new, sp_strface_zero_box, sp_strface_box_self)
 /* A mutator whose receiver is no variable (`String(a[0]) << "!"`): when
    the receiver's bytes are a live payload's view the String is the
    payload's owner, which takes the new bytes, and the answer is its view

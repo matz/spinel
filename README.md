@@ -531,7 +531,9 @@ Override install prefix: `make install PREFIX=$HOME/.local`
 
 [Prism](https://github.com/ruby/prism) is the Ruby parser used by
 `spinel_parse`. `make deps` downloads the prism gem tarball from
-rubygems.org and extracts its C sources to `vendor/prism`. If you
+rubygems.org and extracts its C sources to `vendor/prism` (and the rbs
+gem's C parser to `vendor/rbs`); `make deps GEMS_URL=...` fetches them
+from a rubygems.org mirror instead. If you
 already have the prism gem installed, the build auto-detects it; you
 can also point at a custom location with `PRISM_DIR=/path/to/prism`.
 

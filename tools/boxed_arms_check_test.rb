@@ -51,11 +51,25 @@ rescue RuntimeError => e
 end
 
 # run_lines: the deadline and the process-group kill, on a child that
-# writes its pid to a file
+# writes its pid to a file. That pid is a grandchild: once killed it is
+# reparented to PID 1 (or a subreaper), and where PID 1 does not reap (in a
+# container), it stays a zombie that kill(0) still finds, so a zombie counts
+# as gone.
+defunct = lambda do |pid|
+  stat = "/proc/#{pid}/stat"
+  if File.exist?(stat)
+    File.read(stat).rpartition(")").last.split.first == "Z"
+  else
+    `ps -o stat= -p #{pid}`.start_with?("Z")
+  end
+rescue SystemCallError
+  false
+end
 gone = lambda do |pidfile|
   pid = File.read(pidfile).to_i
   20.times do
     Process.kill(0, pid)
+    return true if defunct.(pid)
     sleep 0.1
   end
   false
@@ -90,7 +104,7 @@ Dir.mktmpdir("boxed-arms-test") do |dir|
   check.("an interrupt reaches run_lines", th.join(5)&.value == :interrupted)
   check.("an interrupt kills the group", gone.(pf))
   zombie = Process.spawn("sh", "-c", "exit 0", pgroup: true)
-  exited = 50.times.any? { `ps -o stat= -p #{zombie}`.start_with?("Z") || (sleep 0.1; false) }
+  exited = 50.times.any? { defunct.(zombie) || (sleep 0.1; false) }
   killed = begin BoxedArmsCheck.kill_group(zombie); true; rescue SystemCallError; false; end
   Process.wait(zombie)
   check.("the group's member has exited, unreaped", exited)

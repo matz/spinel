@@ -1861,6 +1861,41 @@ int builtin_class_id(const char *name) {
   const BuiltinClass *r = builtin_row(name);
   return r ? r->id : 0;
 }
+/* Is name a builtin class or module of the table: one with an id, or one
+   its class value carries by name alone (Errno::ENOENT)? */
+int builtin_class_known(const char *name) {
+  return name && builtin_row(name) != NULL;
+}
+/* The builtin a constant path names whole (`Errno::ENOENT`, `File::Stat`,
+   whose leaves name no builtin): the table's own name, NULL for a path that
+   is none or a node that is no path. */
+const char *const_path_builtin_name(const Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_ConstantPathNode) return NULL;
+  const char *leaf = nt_str(nt, n, "name");
+  char q[256]; size_t o = leaf ? strlen(leaf) : 0;
+  if (!leaf || o >= sizeof q) return NULL;
+  memcpy(q, leaf, o + 1);
+  int any = 0;
+  for (int par = nt_ref(nt, n, "parent"); par >= 0; par = nt_ref(nt, par, "parent")) {
+    NodeKind pk = nt_kind(nt, par);
+    const char *pn = nt_str(nt, par, "name");
+    if (!pn || !nt_is_const_ref_kind(pk)) return NULL;
+    size_t pl = strlen(pn);
+    if (o + pl + 2 >= sizeof q) return NULL;
+    memmove(q + pl + 2, q, o + 1); memcpy(q, pn, pl); q[pl] = ':'; q[pl + 1] = ':';
+    o += pl + 2; any = 1;
+    if (pk == NK_ConstantReadNode) break;
+  }
+  const BuiltinClass *r = any ? builtin_row(q) : NULL;
+  if (r) return r->name;
+  if (!any || !is_builtin_exception_name(q)) return NULL;
+  /* (an Errno class the table has no row for: named by the exception names) */
+  static char **interned; static int ninterned, cap;
+  for (int i = 0; i < ninterned; i++) if (sp_streq(interned[i], q)) return interned[i];
+  SP_VEC_ENSURE(interned, cap, ninterned + 1, 16);
+  return interned[ninterned++] = sp_xstrdup(q);
+}
 /* The cls_id a builtin's class value carries in the program (the id of the
    constant naming it), -1 for a name the table gives none. */
 int builtin_class_val_id(const char *name) {
@@ -3363,6 +3398,25 @@ static int cgl_first(const char *leaf) {
 /* The class nested directly in class or module O under the leaf LEAF (its
    key may be qualified, `O__LEAF`, when another constant or class shares the
    leaf), or -1. */
+/* The classes nested directly in each class, ascending, while the class count and the moves of
+   comp_class_path_gen hold (every write of enclosing_class past a class's creation is such a move). */
+static struct { const Compiler *c; int n, cap; unsigned moves; int *first, *next; } g_encl;
+static void encl_index(Compiler *c) {
+  int n = c->nclasses;
+  if (g_encl.c == c && g_encl.n == n && g_encl.moves == comp_class_path_gen()) return;
+  if (n > g_encl.cap) {
+    g_encl.cap = n * 2;
+    g_encl.first = sp_xrealloc(g_encl.first, sizeof(int) * (size_t)g_encl.cap);
+    g_encl.next = sp_xrealloc(g_encl.next, sizeof(int) * (size_t)g_encl.cap);
+  }
+  for (int k = 0; k < n; k++) g_encl.first[k] = -1;
+  for (int k = n - 1; k >= 0; k--) {
+    int e = c->classes[k].enclosing_class;
+    g_encl.next[k] = -1;
+    if (e >= 0 && e < n) { g_encl.next[k] = g_encl.first[e]; g_encl.first[e] = k; }
+  }
+  g_encl.c = c; g_encl.n = n; g_encl.moves = comp_class_path_gen();
+}
 static int class_nested_leaf(Compiler *c, int o, const char *leaf) {
   if (o < 0) return -1;
   if (g_cgl_c == c) {
@@ -3370,8 +3424,10 @@ static int class_nested_leaf(Compiler *c, int o, const char *leaf) {
       if (c->classes[k].enclosing_class == o) return k;
     return -1;
   }
-  for (int k = 0; k < c->nclasses; k++) {
-    if (c->classes[k].enclosing_class != o) continue;
+  if (o >= c->nclasses) return -1;
+  /* (not every class in turn: a const_get on a value of any class asked once per class) */
+  encl_index(c);
+  for (int k = g_encl.first[o]; k >= 0; k = g_encl.next[k]) {
     const char *rn = class_ruby_name(c, k), *l = rn ? strrchr(rn, ':') : NULL;
     if (rn && sp_streq(l ? l + 1 : rn, leaf)) return k;
   }
@@ -3517,6 +3573,25 @@ static int cg_builtin_reaches(const char *rb, const char *kn) {
   }
   return 0;
 }
+/* The class a header made under Kernel or BasicObject by its leaf (`module
+   Kernel::Helper`), which every lookup ends at, past Object's own of the
+   name: Object's ancestors close each class's and module's; -1 for none,
+   or where Object has the name itself. RK is the receiver the lookup
+   starts at. */
+static int cg_object_tail_member(Compiler *c, int rk, const char *cgn) {
+  if (!cgn || strstr(cgn, "::")) return -1;
+  /* (a class below BasicObject reaches no Object and no Kernel) */
+  int bare = rk >= 0 && rk < c->nclasses && class_below_object(c, rk);
+  if (!bare && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
+  const char *const top[2] = { "Kernel", "BasicObject" };
+  char path[320];
+  for (int i = bare; i < 2; i++) {
+    snprintf(path, sizeof path, "%s::%s", top[i], cgn);
+    int k = comp_class_at_ruby_path(c, path);
+    if (k >= 0) return k;
+  }
+  return -1;
+}
 /* The class a header made under builtin RB, or under one of the builtins
    RB's lookup goes through, by its leaf (`class String::Helper` for
    `String.const_get(:Helper)`): the first in the lookup's order; -1 for
@@ -3527,11 +3602,13 @@ static int cg_builtin_member(Compiler *c, const char *rb, const char *cgn) {
   const char *a = rb;
   for (int i = 0; a; a = builtin_ancestor_at(rb, i++)) {
     if (i > 0 && sp_streq(a, rb)) continue;
+    /* (Object's own is no builtin's member: the caller's lookup has it) */
+    if (sp_streq(a, "Object") && (comp_class_at_ruby_path(c, cgn) >= 0 || const_name_resolves_top_level(c, cgn))) return -1;
     snprintf(path, sizeof path, "%s::%s", a, cgn);
     int k = comp_class_at_ruby_path(c, path);
     if (k >= 0) return k;
   }
-  return -1;
+  return cg_object_tail_member(c, CG_NONE, cgn);
 }
 int cg_flat_seen(Compiler *c, int rk, const char *cgn) {
   if (rk == CG_NONE || const_name_resolves_top_level(c, cgn)) return 1;
@@ -3628,6 +3705,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls) {
   const char *rb = rk == CG_NONE ? NULL : rk < 0 ? cg_recv_builtin_name(rk) :
                    rk < c->nclasses && c->classes[rk].is_builtin_const ? c->classes[rk].name : NULL;
   if (rb && (*cls = cg_builtin_member(c, rb, cgn)) >= 0) return NULL;
+  if (!rb && rk != CG_NONE && (*cls = cg_object_tail_member(c, rk, cgn)) >= 0) return NULL;
   *cls = -1;
   if (!cg_flat_seen(c, rk, cgn)) return NULL;
   *cls = comp_class_at_ruby_path(c, cgn);
@@ -3797,7 +3875,10 @@ int const_seen_by_class(Compiler *c, int k, const char *cgn) {
       depth--;
       if (seen) return 1;
     }
+    /* (and what a header wrote under Kernel or BasicObject) */
+    if (cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   }
+  if (depth == 0 && k0 >= 0 && k0 < c->nclasses && class_below_object(c, k0) && cg_object_tail_member(c, k0, cgn) >= 0) return 1;
   return 0;
 }
 /* The constant `m::NM` reads when m holds class or module K at run time,
@@ -4030,6 +4111,10 @@ int const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn) {
   if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) return 0;
   const char *rn = nt_str(nt, recv, "name");
   if (!rn || !sp_streq(rn, "BasicObject") || !cgn || sp_streq(cgn, "BasicObject") || strstr(cgn, "::")) return 0;
+  /* (its own too where a header wrote one under it, `class BasicObject::Probe`) */
+  char own[320];
+  snprintf(own, sizeof own, "BasicObject::%s", cgn);
+  if (comp_class_at_ruby_path(c, own) >= 0) return 0;
   int bk = comp_builtin_class_named(c, "BasicObject");
   return bk < 0 || !const_seen_by_class(c, bk, cgn);
 }
@@ -4192,7 +4277,18 @@ int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own,
    reachable binding is unconditionally present (a builtin, an unflagged value
    constant, or a class with no presence flag), `always` is set and no runtime
    check is emitted. Caller frees with const_defined_presence_free. */
+static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const char *cgn, int own);
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own) {
+  ConstDefinedPresence p = const_defined_presence_in(c, rk, cgn, own);
+  /* a name no class on the receiver's way holds: Kernel's or BasicObject's,
+     which Object's ancestors end every lookup at */
+  if (!own && cgn && rk != CG_NONE && !p.always && p.nlvs == 0 && p.ncls == 0) {
+    int m = cg_object_tail_member(c, rk, cgn);
+    if (m >= 0) cdp_add_cls(c, &p, m);
+  }
+  return p;
+}
+static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const char *cgn, int own) {
   ConstDefinedPresence p = {0};
   if (!cgn) { p.always = 1; return p; }
   int obj_ci = comp_core_class(c, CORE_OBJECT);

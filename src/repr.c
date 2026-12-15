@@ -2063,16 +2063,15 @@ TyKind repr_poly_result_slot(TyKind result) {
   return result == TY_STRING ? TY_POLY : result;
 }
 
-Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
+Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *callee) {
   Repr r = {0};
   r.ty = ret;
-  /* A void switch still declares a dummy temp for its statement expression. */
-  r.as_ty = is_scalar_ret(ret) ? ret : TY_INT;
+  r.as_ty = ret;
   r.narrowed = TY_UNKNOWN;
   repr_layout(&r, r.as_ty);
   r.handle = ret == TY_STRING && handle;
   r.kind = (unsigned char)repr_kind_of_type(c, r.as_ty);
-  if (id >= 0 && oint_kind(ret) && repr_opt_producer(c, id)) {
+  if (oint_kind(ret) && ((callee && method_ret_is_oint(callee)) || (id >= 0 && repr_opt_producer(c, id)))) {
     r.kind = RK_OPT;
     r.opt_producer = 1;
     r.may_nil = 1;
@@ -2081,6 +2080,14 @@ Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
       repr_may_nil(ret, id < 0 || (nil_fact_tracked(ret) && nil_fact_node(c, id))))
     r.may_nil = 1;
   repr_set_class_facts(c, &r, r.as_ty);
+  return r;
+}
+
+Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle) {
+  /* A void switch still declares a dummy temp for its statement expression. */
+  Repr r = is_scalar_ret(ret) ? repr_result_slot(c, id, ret, handle, NULL)
+                             : repr_result_slot(c, -1, TY_INT, 0, NULL);
+  r.ty = ret;
   return r;
 }
 

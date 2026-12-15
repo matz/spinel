@@ -6671,12 +6671,8 @@ void emit_boxed_ret_call(Compiler *c, const Scope *s, const char *call, Buf *b) 
   if (ret.kind == RK_OPT) buf_printf(b, "%s(%s)", oint_box(ret.as_ty), call);
   else emit_boxed_text_h(c, ret.as_ty, ret.handle, call, b);
 }
-static void emit_ret_ctype(Compiler *c, Repr ret, Buf *b) {
-  if (ret.kind == RK_OPT) buf_puts(b, oint_ctype(ret.as_ty));
-  else emit_repr_ctype(c, ret, b);
-}
 void emit_method_ret_ctype(Compiler *c, const Scope *s, Buf *b) {
-  emit_ret_ctype(c, repr_of_ret(c, s), b);
+  emit_result_ctype(c, repr_of_ret(c, s), b);
 }
 /* The dead value a method of scope s answers where control never arrives
    (a raise's tail, the fall-off of a body that always returns). */
@@ -6757,7 +6753,7 @@ static void method_signature(Compiler *c, Scope *s, Buf *b, MethodSignature form
   ScopeAbi abi = repr_scope_abi(c, (int)(s - c->scopes));
   buf_puts(b, stor); buf_puts(b, ihint); buf_puts(b, unused);
   if (abi.ret_void) buf_puts(b, "void");
-  else emit_ret_ctype(c, abi.ret, b);
+  else emit_result_ctype(c, abi.ret, b);
   buf_puts(b, " ");
   const char *cn = mc_method(c, s);
   if (form == ROOT_CONTEXT_BODY) buf_printf(b, "sp_0roots_%s(sp_gc_root_ctx _sp_roots", cn + 3);
@@ -19083,10 +19079,11 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
     /* the super's own form: its oint where it answers one (a block that
        can answer nil) */
-    int ro = oint_kind(rt) && repr_opt_producer(c, id);
+    Repr result = repr_result_slot(c, id, rt, rt_h, NULL);
+    int ro = result.kind == RK_OPT;
     /* the proc's answer stays boxed for the tail to read with its nil */
     if (ro && yslot) { g_yield_slot_ty = TY_POLY; g_yield_slot_handle = 0; }
-    emit_indent(b, din); emit_res_ctype_h(c, rt, rt_h, ro, b);
+    emit_indent(b, din); emit_result_ctype(c, result, b);
     buf_printf(b, " _t%d = %s;\n", rtag, ro ? oint_nil(rt) : default_value_from_compiler(c, rt));
     const char *sv_rv = g_result_var; g_result_var = rvbuf;
     int sp = g_result_poly; g_result_poly = (rt == TY_POLY);

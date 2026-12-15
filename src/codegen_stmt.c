@@ -23308,8 +23308,9 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
       char rv[32]; snprintf(rv, sizeof rv, "_t%d", t);
       /* an Integer / Float begin some arm of which answers nil: the temp is
          the oint (the arms store that form, g_result_oint) */
-      int bo = cond_res_oint(c, id, rt);
-      emit_indent(b, indent); emit_res_ctype_h(c, rt, rt_h, bo, b);
+      Repr result = repr_result_slot(c, id, rt, rt_h, NULL);
+      int bo = result.kind == RK_OPT;
+      emit_indent(b, indent); emit_result_ctype(c, result, b);
       /* emit_ctype declares a BY-VALUE object class as a bare struct, and
          default_value cannot know that: it takes a TyKind, and the value-ness
          lives on the class. It answers NULL, which is not a struct, so a

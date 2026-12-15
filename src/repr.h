@@ -149,6 +149,9 @@ Repr repr_array_operand(Compiler *c, int node);
 Repr repr_of_ivar(const Compiler *c, int cid, int iv);
 Repr repr_of_cvar(const Compiler *c, int cid, int idx);
 TyKind repr_poly_result_slot(TyKind result);
+/* A materialized result. An inlined call can inherit optional storage
+   from its callee even when the call node alone does not produce it. */
+Repr repr_result_slot(Compiler *c, int id, TyKind ret, int handle, const Scope *callee);
 /* The joined result of a dispatch. Pass -1 when the slot does not
    belong to the call node (e.g. a delegated operator). */
 Repr repr_dispatch_slot(Compiler *c, int id, TyKind ret, int handle);

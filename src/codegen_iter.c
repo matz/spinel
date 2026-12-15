@@ -1092,8 +1092,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     int rtag = ++g_tmp;
     char rvbuf[32]; snprintf(rvbuf, sizeof rvbuf, "_t%d", rtag);
     /* the callee's nullable Integer / Float answer is its oint */
-    int ro = oint_kind(rt) && (method_ret_is_oint(m) || repr_opt_producer(c, id));
-    emit_indent(b, din); emit_res_ctype_h(c, rt, rt_h, ro, b);
+    Repr result = repr_result_slot(c, id, rt, rt_h, m);
+    int ro = result.kind == RK_OPT;
+    emit_indent(b, din); emit_result_ctype(c, result, b);
     /* a value-type object is a struct, whose zero is `{0}`, not NULL */
     buf_printf(b, " _t%d = %s;\n", rtag, ro ? oint_nil(rt) : comp_ty_value_obj(c, rt) ? "{0}" : default_value_from_compiler(c, rt));
     const char *sv_rv = g_result_var; g_result_var = rvbuf;

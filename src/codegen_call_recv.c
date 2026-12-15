@@ -11484,9 +11484,10 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     int j = eparam[e];
     if (j >= 0 && agiven[j] == e) {
       LocalVar *p = scope_local(m, m->pnames[j]);
-      Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
-      TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
-      int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
+      Repr pr = repr_of_slot(c, p);
+      if (pr.as_ty == TY_UNKNOWN) pr = repr_result_slot(c, -1, TY_POLY, 0, NULL);
+      TyKind pt = pr.as_ty;
+      int pt_h = pr.handle, pt_o = pr.kind == RK_OPT;
       int te = th[e] = ++g_tmp;
       Buf dpre = {0}, dval = {0};
       Buf *sv_pre = g_pre;
@@ -11495,7 +11496,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
       g_pre = sv_pre;
       if (dpre.len) { buf_puts(b, " "); buf_puts(b, dpre.p); }
       buf_puts(b, " ");
-      emit_res_ctype_h(c, pt, pt_h, pt_o, b);
+      emit_result_ctype(c, pr, b);
       buf_printf(b, " _t%d = %s; ", te, dval.p ? dval.p : (pt_h ? "NULL" : res_zero(c, pt, pt_o)));
       char nm[24]; snprintf(nm, sizeof nm, "_t%d", te);
       emit_gc_root_var_refs_h(c, pt, pt_h, nm, b);
@@ -11540,12 +11541,13 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
     }
     const char *pn = m->pnames[j];
     LocalVar *p = scope_local(m, pn);
-    Repr pr = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
-    TyKind pt = pr.as_ty == TY_UNKNOWN ? TY_POLY : pr.as_ty;
-    int pt_h = pr.handle, pt_o = p && slot_is_oint(p);
+    Repr pr = repr_of_slot(c, p);
+    if (pr.as_ty == TY_UNKNOWN) pr = repr_result_slot(c, -1, TY_POLY, 0, NULL);
+    TyKind pt = pr.as_ty;
+    int pt_h = pr.handle, pt_o = pr.kind == RK_OPT;
     int aj = atmp[j] = ++g_tmp;
     buf_puts(b, " ");
-    emit_res_ctype_h(c, pt, pt_h, pt_o, b);
+    emit_result_ctype(c, pr, b);
     buf_printf(b, " _t%d = %s; ", aj, pt_h ? "NULL" : res_zero(c, pt, pt_o));
     {
       char nm[24]; snprintf(nm, sizeof nm, "_t%d", aj);

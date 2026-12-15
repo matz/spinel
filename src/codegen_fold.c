@@ -13565,10 +13565,6 @@ int dispatch_count_misfits(Compiler *c, int call, int cid, const char *name) {
   return dispatch_count_judged(c, pm, argv, argc) && call_arity_may_raise(c, pm, argc, argv);
 }
 
-static void emit_dispatch_ctype(Compiler *c, Repr slot, Buf *b) {
-  if (slot.kind == RK_OPT) buf_puts(b, oint_ctype(slot.as_ty));
-  else emit_repr_ctype(c, slot, b);
-}
 
 /* the temps of arguments an enclosing emission bound that the dispatch
    being emitted passes as they are (emit_dispatch_in), named in g_pre by
@@ -13876,7 +13872,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   if (want_blk && blk_node >= 0) blk_tmp = emit_blk_proc_tmp(c, blk_node);
   int rtmp = ++g_tmp;
   buf_puts(b, "({ ");
-  emit_dispatch_ctype(c, slot, b);
+  emit_result_ctype(c, slot, b);
   buf_printf(b, " _t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
@@ -14013,7 +14009,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
      bit, whose read the caller passes as the oint) holds the oint */
   Repr slot = repr_dispatch_slot(c, id, ret, ret_h);
   buf_puts(b, "({ ");
-  emit_dispatch_ctype(c, slot, b);
+  emit_result_ctype(c, slot, b);
   buf_printf(b, " _t%d; switch (", rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");
@@ -14914,7 +14910,7 @@ else {
       b = direct_b;
       int rt = ++g_tmp;
       buf_puts(b, "({ ");
-      emit_dispatch_ctype(c, slot, b);
+      emit_result_ctype(c, slot, b);
       buf_printf(b, " _t%d; ", rt);
       emit_disp_arm_assign(c, callee, pf_call.p ? pf_call.p : "", slot, rt, b);
       buf_printf(b, "_t%d; })", rt);
@@ -14927,7 +14923,7 @@ else {
   /* runtime dispatch on cls_id (GCC statement-expression) */
   int rtmp = ++g_tmp;
   Buf rct; memset(&rct, 0, sizeof rct);
-  emit_dispatch_ctype(c, slot, &rct);
+  emit_result_ctype(c, slot, &rct);
   buf_printf(b, "({ %s _t%d; switch (", rct.p, rtmp);
   emit_obj_dispatch_key(c, cid, selfptr, b);
   buf_puts(b, ") {");

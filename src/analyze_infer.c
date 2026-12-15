@@ -10989,16 +10989,17 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
       infer_type(c, recv) == TY_POLY)
     { *out = TY_POLY; return 1; }
   /* `poly.zip(other) { }` / `poly.cycle(n) { }` answer nil, as they do for a
-     typed receiver. */
+     typed receiver. (Not where the program defines the name on a class of
+     its own: that method's answer is one of the call's.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && argc == 1 &&
       (sp_streq(name, "zip") || sp_streq(name, "cycle")) &&
-      infer_type(c, recv) == TY_POLY)
+      infer_type(c, recv) == TY_POLY && !an_user_recv_defines_method(c, name))
     { *out = TY_NIL; return 1; }
   /* `poly.zip(other...)` on a value only known to be an array at runtime
      (e.g. a row that is a block param of an outer nested-array iterator):
      a poly array of tuples, matching the array-receiver form (#3190). */
   if (recv >= 0 && sp_streq(name, "zip") && argc >= 1 && nt_ref(nt, id, "block") < 0 &&
-      infer_type(c, recv) == TY_POLY)
+      infer_type(c, recv) == TY_POLY && !an_user_recv_defines_method(c, name))
     { *out = TY_POLY_ARRAY; return 1; }
   /* `poly_recv.sum { }` (a group_by bucket, a case-merged local) folds the
      block result with sp_poly_add, so the accumulation is a boxed poly value.

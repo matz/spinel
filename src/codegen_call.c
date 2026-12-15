@@ -1698,11 +1698,13 @@ static void emit_poly_dispatch_key_top(Compiler *c, int id, int tv, int key_guar
                                        const char *pick_name, Buf *b);
 /* The nearest defining class for this handle, or the runtime's miss. */
 static void emit_io_pick_of(Compiler *c, const char *handle, const CplanIOArms *io, Buf *b) {
-  int n = io->n;
+  int n = io->n, nb = io->nbuiltin_cls;
   buf_printf(b, "sp_io_pick_class(%s, (const char *const[]){", handle);
   for (int i = 0; i < n; i++) buf_printf(b, "\"%s\", ", c->classes[io->arm[i].cls].name);
+  for (int i = 0; i < nb; i++) buf_printf(b, "\"%s\", ", io->builtin_cls[i]);
   buf_puts(b, "NULL}, (const int[]){");
   for (int i = 0; i < n; i++) buf_printf(b, "%s%d", i ? ", " : "", io->arm[i].cls);
+  for (int i = 0; i < nb; i++) buf_printf(b, "%s0x7fffffff", (n + i) ? ", " : "");
   buf_puts(b, "})");
 }
 /* ... for the boxed handle in _t<tv> */
@@ -1749,7 +1751,7 @@ void unhoist_dispatch_args(Compiler *c, int n, int *sv, int *vw);
 /* The builtin's own emission of typed IO call `id` on the handle in _r<tv>,
    with the reopenings out of sight, or NULL when it does not fit the call's
    slot or does not emit. */
-static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o) {
+static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int want_o, const char *typed_fallback) {
   if (g_n_argov + 1 > MAX_ARG_OVERRIDE) return NULL;
   int mark = io_builtin_view_open(c, id);
   TyKind bt = an_read_builtin_arm(c, id, 0);
@@ -1780,10 +1782,17 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   /* a statement the emission hoisted runs inside the arm, unless it roots
      a temp: that root would outlive the arm's scope */
   int pre = pb->p && pb->len;
-  if (!ok || !nb->p || (pre && strstr(pb->p, "SP_GC_ROOT")) || strncmp(nb->p, "sp_raise", 8) == 0) {
+  int raises = ok && nb->p && strncmp(nb->p, "sp_raise", 8) == 0;
+  if (!ok || !nb->p || (pre && strstr(pb->p, "SP_GC_ROOT")) || (raises && !typed_fallback)) {
     free(nb->p); free(nb); free(pb->p); free(pb); return NULL;
   }
   Buf out; memset(&out, 0, sizeof out);
+  if (raises) {
+    if (pre) buf_printf(&out, "({ %s %s; %s; })", pb->p, nb->p, typed_fallback);
+    else buf_printf(&out, "(%s, %s)", nb->p, typed_fallback);
+    free(nb->p); free(nb); free(pb->p); free(pb);
+    return out.p;
+  }
   if (pre) buf_printf(&out, "({ %s ", pb->p);
   if (cr.kind == RK_BOXED && bt != TY_POLY) emit_boxed_text(c, bt, nb->p, &out);
   else if ((bt != ct || ct_h) && cr.kind != RK_BOXED)
@@ -1793,21 +1802,31 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
   free(nb->p); free(nb); free(pb->p); free(pb);
   return out.p;
 }
+/* The block's answer can be boxed in the proc form and narrower at
+   the call site. Apply the same conversion to each runtime arm. */
+static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
+  Repr wr = repr_of(c, id);
+  int nh = native_handle_wanted(c, id);
+  TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
+  if (method_is_void(&c->scopes[pf]))
+    buf_printf(b, "(%s, %s)", call, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "NULL" : default_value_from_compiler(c, want));
+  /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
+  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], call, b);
+  /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
+  else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), call);
+  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_repr(c, repr_rendered(c, want, nh), call, b);
+  /* A typed arm may differ from the call in nilability alone. */
+  else if (want == pr && oint_kind(want) && wr.kind == RK_OPT && !method_ret_is_oint(&c->scopes[pf]))
+    buf_printf(b, "%s(%s)", oint_of(want), call);
+  else if (want == pr && oint_kind(want) && wr.kind != RK_OPT && method_ret_is_oint(&c->scopes[pf]))
+    buf_printf(b, "%s(%s)", oint_arg(want), call);
+  else buf_puts(b, call);
+}
+
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b) {
   refuse_from_plan(c, id, CRF_IO_REOPEN, "refuse-io-reopen");
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TYPED_CALL);
   int args = nt_ref(c->nt, id, "arguments");
-  if (io.direct) {
-    int mi = io.arm[0].mi;
-    if (g_plan_check) ucall_observe(c, id, mi, io.arm[0].cls, 0);
-    buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
-    emit_expr(c, recv, b);
-    emit_args_filled(c, mi, args, ", ", b);
-    emit_trailing_blk_arg(c, &c->scopes[mi], id, -1, b);
-    buf_puts(b, ")");
-    free(io.arm);
-    return;
-  }
   int boxed = repr_of(c, id).kind == RK_BOXED;
   /* a call that can answer nil (the builtin's getbyte) is read with its
      nil: each arm answers its oint */
@@ -1826,6 +1845,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   /* one sp_Proc temp for the call's block, passed as the last argument to
      each IO reopen method with a `&b` parameter (emit_trailing_blk_arg) */
   int bt = io.block ? poly_call_blk_proc(c, id, -1) : -1;
+  char proc_ref[32] = "((sp_Proc *)NULL)";
+  if (bt >= 0) snprintf(proc_ref, sizeof proc_ref, "_t%d", bt);
   int tv = ++g_tmp;
   char h[32];
   snprintf(h, sizeof h, "_r%d", tv);
@@ -1834,7 +1855,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
   emit_io_pick_of(c, h, &io, b);
   buf_puts(b, "; ");
   for (int i = 0; i < io.n; i++) {
-    int kmi = io.arm[i].mi;
+    int kmi = io.arm[i].fn;
     if (g_plan_check) ucall_observe(c, id, kmi, io.arm[i].cls, 1);   /* one handle kind's arm */
     Buf cb; memset(&cb, 0, sizeof cb);
     /* The receiver and explicit arguments are shared. Binding defaults
@@ -1842,7 +1863,9 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
     Buf pre = {0};
     CgPre saved_pre = cg_pre_enter(&pre, 0);
     buf_printf(&cb, "%s(_r%d", mc_method(c, &c->scopes[kmi]), tv);
+    ArmDflt saved = arm_dflt_proc_enter(h, &c->scopes[kmi], proc_ref);
     emit_args_filled(c, kmi, args, ", ", &cb);
+    arm_dflt_leave(saved);
     emit_trailing_blk_arg(c, &c->scopes[kmi], id, bt, &cb);
     buf_puts(&cb, ")");
     cg_pre_leave(saved_pre);
@@ -1861,7 +1884,8 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
       emit_io_vis_msg(vis, name, h, &vb);
       buf_puts(&vb, "), ");
     }
-    if (boxed) emit_boxed_ret_call(c, &c->scopes[kmi], cb.p, &vb);
+    if (io.arm[i].fn != io.arm[i].mi) emit_reopen_pf_result(c, id, kmi, cb.p, &vb);
+    else if (boxed) emit_boxed_ret_call(c, &c->scopes[kmi], cb.p, &vb);
     else if (want_o && !method_ret_is_oint(&c->scopes[kmi])) buf_printf(&vb, "%s(%s)", oint_of(ot), cb.p);
     else if (!want_o && oint_kind(ot) && method_ret_is_oint(&c->scopes[kmi])) buf_printf(&vb, "%s(%s)", oint_arg(ot), cb.p);
     else buf_puts(&vb, cb.p);
@@ -1873,7 +1897,7 @@ void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b
          serves runs the builtin -- the call emitted again with the
          reopenings out of sight and the handle in the temp -- where its
          answer fits the call's slot; otherwise the reopening, as before */
-      char *bi = emit_io_builtin_call(c, id, recv, tv, want_o);
+      char *bi = emit_io_builtin_call(c, id, recv, tv, want_o, vb.p);
       buf_printf(b, "_k%d == %d ? %s : %s", tv, io.arm[i].cls, vb.p, bi ? bi : vb.p);
       free(bi);
     }
@@ -16382,7 +16406,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      builtin value: `5.each { }`). */
   CallPlan wp = cplan_user(c, id);
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
-  int self_ret = wrecv >= 0 && !(wp.mi >= 0 && wp.dispatch == CP_DIRECT) && !an_lazy_each_fuses(c, id) &&
+  /* A switch between reopened methods also produces the selected
+     method's value, even when their return types differ. */
+  int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
+                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH));
+  int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||
@@ -16413,8 +16441,9 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      exception/catch/break depths to the wrapper's entry state */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _brkexc%d = sp_exc_top, _brkcat%d = sp_catch_top, _brkslot%d = 0;"
-                    " (void)_brkexc%d; (void)_brkcat%d; (void)_brkslot%d;\n",
-             tS, tS, tS, tS, tS, tS);
+                    " sp_proc_home *_brkph%d = sp_proc_ret_head;"
+                    " (void)_brkexc%d; (void)_brkcat%d; (void)_brkslot%d; (void)_brkph%d;\n",
+             tS, tS, tS, tS, tS, tS, tS, tS);
   /* An impure self-returning receiver is evaluated ONCE into a rooted temp,
      substituted for the receiver node below (g_argov), and reused as the
      no-break result -- so `make_arr.each { break }` builds the array once.
@@ -19214,9 +19243,10 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
        which CRuby refuses as a NoMethodError, not a count */
     const char *twin = rt == TY_BOOL ? "FalseClass" : rt == TY_IO ? "IO"
                      : rt == TY_QUEUE ? "SizedQueue" : NULL;
-    if (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
-        (twin && reopened_owns(c, id, twin, name)) ||
-        (is_object_class_name(owner) && toplevel_def(c, id, name))) return 0;
+    if (!(rt == TY_IO && c->io_builtin_node == id) &&
+        (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
+         (twin && reopened_owns(c, id, twin, name)) ||
+         (is_object_class_name(owner) && toplevel_def(c, id, name)))) return 0;
   }
   *given = argc;
   return 1;
@@ -31441,17 +31471,7 @@ static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const cha
     else buf_puts(&oc, ", NULL)");
   }
   if (open) buf_puts(&oc, "; })");
-  Repr wr = repr_of(c, id);
-  int nh = native_handle_wanted(c, id);
-  TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
-  if (method_is_void(&c->scopes[pf]))
-    buf_printf(b, "(%s, %s)", oc.p, !nh && wr.kind == RK_BOXED ? "sp_box_nil()" : nh ? "NULL" : default_value_from_compiler(c, want));
-  /* (an Integer or Float that can be nil is an oint: boxed with its nil) */
-  else if (!nh && wr.kind == RK_BOXED && pr != TY_POLY) emit_boxed_ret_call(c, &c->scopes[pf], oc.p, b);
-  /* (a boxed answer a call site reads with its nil keeps it: `nil.f { |v| v }` over `yield nil`) */
-  else if (!nh && wr.kind == RK_OPT && pr == TY_POLY && oint_kind(want)) buf_printf(b, "%s(%s)", oint_unbox(want), oc.p);
-  else if ((nh || wr.kind != RK_BOXED) && pr == TY_POLY && is_scalar_ret(want)) emit_unbox_repr(c, repr_rendered(c, want, nh), oc.p, b);
-  else buf_puts(b, oc.p);
+  emit_reopen_pf_result(c, id, pf, oc.p, b);
   free(oc.p);
 }
 /* The Hash, Array and Numeric reopenings' share of the above, which only
@@ -31675,6 +31695,10 @@ static int emit_anon_struct_value(Compiler *c, int id, Buf *b) {
    1 when it emitted the call. */
 static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, const char *name, int mi, Buf *b) {
   if (rt == TY_IO) {
+    if (id != g_brk_skip_id && call_breaks(c, id)) {
+      emit_brk_wrapped_call(c, id, b);
+      return 1;
+    }
     if (emit_or_take_back(c, id, b, emit_operands_in_order)) return 1;
     emit_io_reopen_call(c, id, recv, name, b);
     return 1;

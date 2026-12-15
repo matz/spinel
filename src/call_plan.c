@@ -1451,11 +1451,26 @@ static int io_arm_vis(Compiler *c, int id, int k, const char *name, CplanIOUse u
       cplan_visibility_class(c, id, -1) < 0) return SP_VIS_PUBLIC;
   int owner = -1;
   int vis = cplan_method_vis(c, id, k, name, 0, &owner);
-  if (vis == SP_VIS_PROTECTED && (use == IO_TYPED_CALL || !stamped) && owner >= 0) {
+  if (vis == SP_VIS_PROTECTED && !stamped && owner >= 0) {
     Scope *cs = comp_scope_of(c, id);
     if (cs && !cs->is_cmethod && io_family_descends(c, cs->class_id, owner)) return SP_VIS_PUBLIC;
   }
   return vis;
+}
+
+static int io_arms_have_name(Compiler *c, const CplanIOArms *a, const char *cls_name) {
+  for (int i = 0; i < a->n; i++)
+    if (sp_streq(c->classes[a->arm[i].cls].name, cls_name)) return 1;
+  return 0;
+}
+
+static int io_sub_removed_at(Compiler *c, int id, int cls, const char *name) {
+  int framed = elab_plan_enter(c, id), r = -1;
+  LoadPoint p = elab_point_of(c, id);
+  if (p.region >= 0 && cplan_runs_once(c, id))
+    r = elab_own_removed_at(c, cls, name, p) == 1 ? 1 : 0;
+  if (framed) elab_plan_leave(c);
+  return r;
 }
 
 CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use) {
@@ -1469,34 +1484,87 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   int calls = 0, no = id >= 0 ? call_node_names(c, id, own) : 0;
   for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
   unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
+  int covers_io = 0;
   for (int i = 0; i < count; i++) {
     int k = ks[i];
     MethodLookup ml = { .def_class = -1 };
     int mi = call_target(c, id, k, name, flags, &ml);
     if (mi < 0 || ml.def_class != k) continue;
     if (!a.arm) a.arm = sp_xmalloc((size_t)count * sizeof *a.arm);
-    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use) };
-    if (use == IO_TYPED_CALL) {
-      const Scope *m = &c->scopes[mi];
-      if (m->blk_param && *m->blk_param && !m->yields) a.block = 1;
+    const Scope *m = &c->scopes[mi];
+    int fn = scope_unspliced_fn(c, mi);
+    a.arm[a.n++] = (CplanIOArm){ k, mi, io_arm_vis(c, id, k, name, use), fn };
+    if (sp_streq(c->classes[k].name, "IO")) covers_io = 1;
+    if (m->yields) a.yields = 1;
+    if (m->yields || (m->blk_param && *m->blk_param)) a.block = 1;
+  }
+  /* A subclass such as File or BasicSocket that defines its own public builtin
+     method must win ahead of a reopened ancestor (e.g. IO#size) unless the
+     subclass itself also defines, undefines, or removes the method. */
+  if (a.n) {
+    static const char *const io_subs[] = {
+      "File", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer",
+      "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", NULL
+    };
+    int has_sock = sp_feature_required("socket");
+    for (int i = 0; io_subs[i]; i++) {
+      const char *bn = io_subs[i];
+      if (i > 0 && !has_sock) break;
+      if (io_arms_have_name(c, &a, bn)) continue;
+      if (!builtin_owns_public_instance_method(bn, name)) continue;
+      int gone = 0;
+      for (int j = 0; j < count; j++) {
+        if (!sp_streq(c->classes[ks[j]].name, bn)) continue;
+        int u = id >= 0 ? cplan_undef_at(c, id, ks[j], name) : -1;
+        int r = id >= 0 ? io_sub_removed_at(c, id, ks[j], name) : -1;
+        if (u > 0 || (u < 0 && name_list_has(c->classes[ks[j]].undefs, c->classes[ks[j]].nundefs, name)) ||
+            r > 0 || (r < 0 && name_list_has(c->classes[ks[j]].removes, c->classes[ks[j]].nremoves, name)))
+          gone = 1;
+        break;
+      }
+      if (gone) continue;
+      int anc = 0;
+      for (const char *sup = io_super_name(bn); sup && !anc; sup = io_super_name(sup))
+        anc = io_arms_have_name(c, &a, sup);
+      if (anc) a.builtin_cls[a.nbuiltin_cls++] = bn;
     }
   }
-  if (use == IO_TYPED_CALL) {
-    a.direct = a.n == 1 && a.arm[0].vis == SP_VIS_PUBLIC && sp_streq(c->classes[a.arm[0].cls].name, "IO");
-    /* Even with an IO arm, sp_io_pick_class can miss (e.g. a stat handle). */
-    a.builtin = builtin_io_method_known(name);
-  }
+  /* TY_IO includes non-stream handles such as File::Stat, and subclasses
+     such as File can own a nearer builtin method ahead of an IO reopening. */
+  if (a.n && (use == IO_TYPED_CALL || use == IO_TARGETS))
+    a.builtin = (!covers_io && builtin_io_method_known(name)) || a.nbuiltin_cls > 0 || builtin_stat_method_known(name);
   return a;
+}
+
+/* A block call can reach a yielding File or socket method even when
+   the representative method does not yield. An IO method of the name
+   also takes precedence over a builtin that would run the block. */
+CplanIOBlock cplan_io_block(Compiler *c, int id, const char *name) {
+  CplanIOBlock r = {0};
+  if (c->io_builtin_node == id) return r;
+  CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
+  r.present = io.n > 0;
+  r.takes = io.block;
+  r.yields = r.overrides = io.yields;
+  for (int i = 0; i < io.n; i++) {
+    if (io.arm[i].cls != comp_core_class(c, CORE_IO)) continue;
+    int mi = io.arm[i].mi;
+    if (c->scopes[mi].name && sp_streq(c->scopes[mi].name, name)) r.overrides = 1;
+  }
+  free(io.arm);
+  return r;
 }
 
 /* Return types can still change in inference. Read both answers from
    one survey, without retaining the arms across inference rounds. */
 CplanIOResult cplan_io_result(Compiler *c, int id, const char *name) {
   CplanIOArms a = cplan_io_arms(c, id, name, IO_TARGETS);
-  CplanIOResult r = { .leaves_builtin = a.n > 0 };
+  CplanIOResult r = { .leaves_builtin = a.builtin };
   for (int i = 0; i < a.n; i++) {
-    if (c->scopes[a.arm[i].mi].ret != c->scopes[a.arm[0].mi].ret) r.mixed = 1;
-    if (sp_streq(c->classes[a.arm[i].cls].name, "IO")) r.leaves_builtin = 0;
+    int fn = a.arm[i].fn, first = a.arm[0].fn;
+    /* The callable can widen independently of the Ruby method. */
+    if (fn >= 0) IMEMO_DEP_SCOPE(fn);
+    if (fn >= 0 && first >= 0 && c->scopes[fn].ret != c->scopes[first].ret) r.mixed = 1;
   }
   free(a.arm);
   return r;
@@ -17448,25 +17516,19 @@ static const char *cplan_eval_what(Compiler *c, int id) {
   return "eval of a runtime string is not supported by AOT compilation (define the code statically)";
 }
 
-/* Two gaps a call's tables decide, refused as `unsupported(c, id, "call")`:
-   a call on an IO where an IO reopen method of the called name has
-   Scope.yields set, and a bind_call on a Class value known only at run time
-   where some class has no arm to build (class_value_bind_call_gap).
-   Scope.yields is set for a method that contains `yield` or calls a `&b` the
-   analysis inlines, and codegen splices such a method into each call site. */
-static int cplan_io_reopen_yields(Compiler *c, int id) {
+/* A runtime IO arm needs an emitted function. Only a yielding method
+   without a live proc form lacks one. */
+static int cplan_io_reopen_gap(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || comp_ntype(c, recv) != TY_IO) return 0;
-  int ci = io_reopen_class(c, id, name);
-  if (ci < 0 || call_target(c, id, ci, name, 0, NULL) < 0) return 0;
+  if (!name || recv < 0 || comp_ntype(c, recv) != TY_IO || c->io_builtin_node == id) return 0;
   CplanIOArms io = cplan_io_arms(c, id, name, IO_TARGETS);
-  int yields = 0;
-  for (int i = 0; i < io.n; i++) if (c->scopes[io.arm[i].mi].yields) { yields = 1; break; }
+  int gap = 0;
+  for (int i = 0; i < io.n; i++) if (io.arm[i].fn < 0) { gap = 1; break; }
   free(io.arm);
-  return yields;
+  return gap;
 }
 
 static int cplan_bind_call_gap(Compiler *c, int id) {
@@ -17809,8 +17871,9 @@ static int reopen_override_block_ok(Compiler *c, int id) {
       if (ami >= 0 && ml.def_class == aci && c->scopes[ami].name && sp_streq(c->scopes[ami].name, nm))
         return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
     }
-    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_IO)) {
-      int sci = comp_core_class(c, rt == TY_IO ? CORE_IO : rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
+    if (nm && rt == TY_IO) return cplan_io_block(c, id, nm).overrides;
+    if (nm && (rt == TY_STRING || rt == TY_SYMBOL)) {
+      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
       MethodLookup ml = { .def_class = -1 };
       int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
       if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
@@ -19583,7 +19646,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   char shape_buf[320];
   if (!what && (what = cplan_call_shape_why(c, id, shape_buf, sizeof shape_buf)))
     from = CRF_CALL_SHAPE;
-  if (!what && cplan_io_reopen_yields(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
+  if (!what && cplan_io_reopen_gap(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
   if (!what && cplan_bind_call_gap(c, id)) { what = "call"; from = CRF_BIND_CALL; }
   if (!what && cplan_poly_splat_gap(c, id)) {
     what = "a splat into this parameter list, on a value of more than one type";

@@ -3483,6 +3483,14 @@ int builtin_owns_instance_method(const char *cls, const char *m) {
   const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
   return s && s->has && (!must || (s->flags & must));
 }
+/* Does builtin class or module cls own public instance method m itself, in a library the program has? */
+int builtin_owns_public_instance_method(const char *cls, const char *m) {
+  const BuiltinMethodTable *t = bmt_find(cls);
+  unsigned must = bmt_loaded();
+  if (!t || !m || !(t->flags & must)) return 0;
+  const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
+  return s && s->has && (s->flags & must) && (s->flags & BMT_PUBLIC);
+}
 /* does the builtin class with run-time id `id` (-105 for Hash), or a builtin class above it and below Object,
    answer m? A program's class under it (`class MyH < Hash`) answers m by that method before a top-level def */
 int builtin_id_below_object_answers(int id, const char *m) {
@@ -4829,6 +4837,14 @@ int boxed_stat_name(const char *name) {
    receiver it may be Time#ctime's String as well. */
 int boxed_stat_reader(const char *name) {
   return sp_streq(name, "mtime") || sp_streq(name, "atime") || sp_streq(name, "ftype");
+}
+
+/* File::Stat shares the TY_IO carrier with streams, but does not
+   inherit their methods. Include readers with dedicated boxed arms. */
+int builtin_stat_method_known(const char *m) {
+  return boxed_stat_name(m) || boxed_stat_reader(m) || boxed_stat_pred(m) >= 0 ||
+         sp_streq(m, "size") || sp_streq(m, "zero?") ||
+         sp_streq(m, "ctime") || sp_streq(m, "birthtime");
 }
 
 /* The lowerings onto a library's method (builtin_names.h, LowerRow): one

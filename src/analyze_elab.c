@@ -14803,6 +14803,17 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
 }
+/* Did cls's own instance table remove `name` (remove_method) with no later
+   definition before load point p? 1 yes, 0 no, -1 unknown at p. */
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  if (!lr_ready(c, p) || !name) return -1;
+  const LrDef *v = NULL;
+  int unsure = 0, o = lr_search_own(c, cls, 0, name, p, p.region < 0, 0, &v, &unsure, LR_SHADOW);
+  if (unsure || o == ELAB_UNKNOWN) return -1;
+  if (o == ELAB_NO && v && v->kind == LR_REMOVE)
+    return (v->body || lr_may_not_have_run(c, v, p)) ? -1 : 1;
+  return 0;
+}
 int elab_own_cmethod_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
   const LrDef *v = NULL;

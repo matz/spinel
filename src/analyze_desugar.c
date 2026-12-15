@@ -1735,11 +1735,22 @@ int desugar_rest_param_writes_at(Compiler *c, LowerCtx *lc, int id) {
    the closure's own function, which has no block, and answered false. A
    block attached to any other call (`each { yield }`) is inlined with its
    method and keeps its yield and block_given?. */
+/* So is the block of a call that keeps it to run later as a proc of its
+   own: fork's (run in the child), at_exit's and a trap's handler. */
+static int yic_is_handler_call(const NodeTable *nt, const char *nm, int recv) {
+  int fork = sp_streq(nm, "fork"), at_exit = sp_streq(nm, "at_exit"), trap = sp_streq(nm, "trap");
+  if (!fork && !at_exit && !trap) return 0;
+  if (recv < 0) return 1;
+  if (nt_kind(nt, recv) != NK_ConstantReadNode) return 0;
+  const char *rn = nt_str(nt, recv, "name");
+  return rn && ((fork && sp_streq(rn, "Process")) || (trap && sp_streq(rn, "Signal")));
+}
 static int yic_is_closure_call(const NodeTable *nt, int node) {
   if (nt_kind(nt, node) != NK_CallNode || nt_ref(nt, node, "block") < 0) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm) return 0;
   int recv = nt_ref(nt, node, "receiver");
+  if (yic_is_handler_call(nt, nm, recv)) return 1;
   if (recv < 0) return is_proc_constructor(nm);
   NodeKind rk = nt_kind(nt, recv);
   return sp_streq(nm, "new") && rk == NK_ConstantReadNode &&

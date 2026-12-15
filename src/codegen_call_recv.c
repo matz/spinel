@@ -10053,7 +10053,6 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         emit_coerce_text(c, id, TY_POLY, lv ? repr_of_slot(c, lv).as_ty : TY_POLY,
                          CO_HOLD, value, "a runtime scan parameter", g_pre);
         buf_puts(g_pre, ";\n");
-        emit_block_param_share(c, sc, lv, rename_local(pn), g_pre, 1);
       }
     }
     else if (has_cap && np >= 2) {
@@ -10082,7 +10081,6 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
                            "a scan capture parameter", g_pre);
         }
         buf_puts(g_pre, ";\n");
-        emit_block_param_share(c, sc, lv, pn, g_pre, 1);
       }
     }
     else if (block_param_name(c, blk, 0)) {
@@ -19820,10 +19818,9 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
       if (shlv && shlv->type == TY_POLY) {
         if (live) buf_printf(b, " sp_RbVal lv_%s = sp_box_str_new(_t%d);", sp0r, tm);
         else buf_printf(b, " sp_RbVal lv_%s = %ssp_StrArray_get%s(_t%d, _t%d));", sp0r, ONE_SA_BOXO, ONE_SA_GE, tm, ti);
-        /* a boxed parameter of a shared class takes the match
-           as a handle of its own, as the typed arms bind it */
+        /* Keep the boxed match alive across the block body. */
         Buf lb; memset(&lb, 0, sizeof lb);
-        emit_block_param_share(c, sbs, shlv, sp0r, &lb, 0);
+        emit_boxed_param_root(c, shlv, sp0r, &lb);
         if (lb.p && lb.p[0]) buf_printf(b, "\n%s", lb.p);
         free(lb.p);
       }

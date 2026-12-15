@@ -360,7 +360,7 @@ const char *repr_coerce_form_name(int form);
 
 /* Can this local hold a String, directly or through a container, box or
    native binding? Check repr_of_slot(...).handle for the slot ABI. */
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv);
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv);
 /* Does this global, constant or class variable access use a String handle?
    For a constant on a class value every possible holder must agree. */
 int repr_static_share(const Compiler *c, int node);

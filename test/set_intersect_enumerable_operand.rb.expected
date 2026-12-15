@@ -1,0 +1,30 @@
+[ArgumentError, "value must be enumerable"]
+[ArgumentError, "value must be enumerable"]
+[NoMethodError, "undefined method 'each' for an instance of SiEn"]
+[NoMethodError, "undefined method 'each' for an instance of SiEn"]
+true
+false
+false
+true
+true
+false
+false
+true
+false
+true
+true
+false
+false
+true
+true
+false
+[ArgumentError, "value must be enumerable"]
+[ArgumentError, "value must be enumerable"]
+[ArgumentError, "value must be enumerable"]
+[ArgumentError, "value must be enumerable"]
+true
+false
+false
+true
+true
+true

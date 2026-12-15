@@ -686,21 +686,26 @@ class Set
   end
 
   # Where either side compares by identity, CRuby walks the smaller Set and
-  # asks the other, and walks any other operand and asks this Set. Only a
-  # real Set (Set === other) is asked how it compares: a Set-like object
-  # may answer is_a?(Set) with true and have no compare_by_identity?, as
-  # ruby/spec's SetSpecs::SetLike does, and CRuby tests the class.
+  # asks the other. Only a real Set (Set === other) is asked how it
+  # compares: a Set-like object may answer is_a?(Set) with true and have no
+  # compare_by_identity?, as ruby/spec's SetSpecs::SetLike does, and CRuby
+  # tests the class. Any other operand must be an Enumerable, whose members
+  # (a Hash's [key, value] pairs) CRuby tests against this Set
+  # (`any?(self)`), and anything else is an ArgumentError.
   def disjoint?(other)
-    if @ident || (Set === other && other.compare_by_identity?)
-      Set.check_enum(other)
-      if Set === other && size < other.size
+    if Set === other
+      unless @ident || other.compare_by_identity?
         @data.each { |x| return false if other.include?(x) }
-      else
-        other.each { |x| return false if include?(x) }
+        return true
       end
-      return true
+      if size < other.size
+        @data.each { |x| return false if other.include?(x) }
+        return true
+      end
+    else
+      raise ArgumentError, "value must be enumerable" unless other.is_a?(Enumerable) || other.is_a?(Range)
     end
-    @data.each { |x| return false if other.include?(x) }
+    other.each { |x| return false if include?(x) }
     true
   end
 

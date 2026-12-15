@@ -1,0 +1,34 @@
+deflate 0: [11] crc 8e7821f1
+gzip body 0: [13] crc 7aea4458
+deflate 5: [16] crc 3ce3a66c
+gzip body 5: [18] crc 313343a9
+deflate 1018: [1029] crc 57f573b2
+gzip body 1018: [1031] crc 34d6f85b
+deflate 1019: [1030] crc e0275df3
+gzip body 1019: [1032] crc e73c5c57
+deflate 3072: [3083] crc 3d069895
+gzip body 3072: [3085] crc 965eeefa
+deflate 32768: [32779] crc 351f633c
+gzip body 32768: [32786] crc 227a50e6
+deflate 33000: [33011] crc 4f903151
+gzip body 33000: [33018] crc 9b7208d4
+deflate 70000: [70016] crc 6e29aa2b
+gzip body 70000: [70018] crc d14dadd4
+deflate 300000: [300051] crc a702ead0
+gzip body 300000: [300053] crc c852734d
+[7, 100, 4000] mode 0: 5f03b09c 300059
+[7, 100, 4000] mode 2: 3096f863 302234
+[7, 100, 4000] mode 3: 3096f863 302234
+[33000] mode 0: 836ab959 300059
+[33000] mode 2: 8ddd0d68 300114
+[33000] mode 3: 8ddd0d68 300114
+[65536, 10] mode 0: 316bdcb6 300049
+[65536, 10] mode 2: 90e49700 300124
+[65536, 10] mode 3: d3c16771 300124
+block: 19 pieces 61ea048e
+params [6, 0]: [38880, 261179] crc 8cc99fd4
+params [0, 6]: [40078, 128349] crc 4483140a
+params [0, 1, 0]: [40078, 38880, 221106] crc c3e0abf2
+params [9, 0, 9]: [38880, 41279, 86650] crc ea865881
+gzipwriter sync=true: [301606] crc 73ce45d4
+gzipwriter sync=false: [300066] crc 9b47cb2b

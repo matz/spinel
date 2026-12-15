@@ -1,7 +1,8 @@
 # measure.rb -- the measures of the goal, on whole programs.
 #
 # Usage: ruby tools/measure.rb --xpin BIN --programs FILE --out DIR
-#                              [--ruby CMD] [--runs N] [--timeout SEC]
+#                              [--fluxpinel BIN] [--ruby CMD] [--runs N]
+#                              [--timeout SEC]
 #
 # The goal is one binary for a whole Ruby program (docs/design.md, section
 # 9.1). The tool takes three measures of each program of FILE:
@@ -25,7 +26,9 @@
 # The forms of a program:
 #
 #   cruby     CRuby runs MAIN
-#   select    the binary of `xpin compile --select MAIN`: the build sorts
+#   interp    the interpreter alone runs MAIN, with no build (--fluxpinel
+#             BIN): the way of `spinel run`
+#   select   the binary of `xpin compile --select MAIN`: the build sorts
 #             the places of the interpreter from the native part
 #   declared  the binary of `xpin build --executables`, for a DIR whose
 #             spin.toml has a native_root: the author names the native part
@@ -44,6 +47,7 @@ require_relative "run_limited"
 opts = { ruby: "ruby", runs: 3, timeout: 120 }
 OptionParser.new do |o|
   o.on("--xpin BIN") { |v| opts[:xpin] = File.expand_path(v) }
+  o.on("--fluxpinel BIN") { |v| opts[:fluxpinel] = File.expand_path(v) }
   o.on("--programs FILE") { |v| opts[:programs] = File.expand_path(v) }
   o.on("--out DIR") { |v| opts[:out] = File.expand_path(v) }
   o.on("--ruby CMD") { |v| opts[:ruby] = v }
@@ -152,7 +156,15 @@ results = []
 programs.each do |prog|
   setup(prog)
   want = best_run([opts[:ruby], prog.main, *prog.args], prog.dir, opts)
-  results << Result.new(prog.name, :cruby, nil, nil, nil, want[3], want[4], "")
+  # a CRuby that fails gives no answer to compare with: its error shows
+  results << Result.new(prog.name, :cruby, nil, nil, nil, want[3], want[4],
+                        want[2].zero? ? "" : want[1].lines.first.to_s.strip[0, 200])
+  if opts[:fluxpinel]
+    run = best_run([opts[:fluxpinel], prog.main, *prog.args], prog.dir, opts)
+    klass = klass_of(run, want)
+    results << Result.new(prog.name, :interp, nil, nil, klass, run[3], run[4],
+                          klass == :same ? "" : run[1].lines.first.to_s.strip[0, 200])
+  end
   { select: :build_select, declared: :build_declared }.each do |form, how|
     key = [prog.dir, prog.main, form]
     builds[key] = send(how, prog, opts) unless builds.key?(key)

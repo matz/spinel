@@ -3993,6 +3993,14 @@ static int ver_takes(Compiler *c, int s, int n) {
    name, one under a run-time condition, leave the table on the last one
    made, which need not have run; the versions are the name's, not its
    target's, whose scope holds one. */
+/* Does a builtin module that class cid mixes in have instance method m? */
+static int ct_builtin_mixin_has(Compiler *c, int cid, const char *m) {
+  for (int i = 0, mod; builtin_class_at(i); i++)
+    if ((mod = builtin_mixin_module_id(builtin_class_at(i)->name)) && class_mixes_in(c, cid, mod, 0) &&
+        builtin_id_has_instance_method(mod, m))
+      return 1;
+  return 0;
+}
 static int ct_versioned(Compiler *c, int mi, const char *name) {
   const Scope *s = &c->scopes[mi];
   return s->versioned || (name && s->name && !sp_streq(s->name, name) &&
@@ -7348,7 +7356,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
        rather than its entry (VF_SUPER), whose NoMethodError the else arm would reach where CRuby raises at the
        call; the else arm that tells the method's def by its cell is a follow-up) */
     const Scope *site = face == VF_SUPER ? comp_scope_of(c, id) : NULL;
-    if (site && ver_open_else_reaches(c, (int)(site - c->scopes))) {
+    /* (nor a call that may meet no version of a name a builtin module the class includes has, Comparable's == or
+       Enumerable's to_a: the entry's else arm is not that module's method) */
+    int behind_builtin = none && !sg && rcls >= 0 && ct_builtin_mixin_has(c, rcls, name);
+    if (behind_builtin || (site && ver_open_else_reaches(c, (int)(site - c->scopes)))) {
       ml->kind = ML_TABLE;
       ml->why = MLW_MANY;
       ml->n = 0;

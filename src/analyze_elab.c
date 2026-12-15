@@ -13325,8 +13325,10 @@ static const char *lr_unreopened_builtin_mixin_ref(Compiler *c, int ref) {
 /* Does owner k's opaque history hold code that may define (LR_OPAQUE_DEFINES) method `name`? A mixin of builtin
    modules the program does not reopen is opaque, as the record holds no class of them, but defines only their core
    methods: one whose every module is such a module lacking the name (lr_builtin_mixin_lacks) or one of the program's,
-   which the record holds as a mixin, defines no method of the name. */
-static int lr_opaque_defines_name(Compiler *c, int k, const char *name) {
+   which the record holds as a mixin, defines no method of the name. Nor does, for a call on a class whose own
+   history holds the name (behind: lr_own_holds_from), an `include` of a builtin module that has it: the module
+   stands behind the class's own method (`def ==` in a class that includes Comparable). */
+static int lr_opaque_defines_name(Compiler *c, int k, const char *name, int behind) {
   const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
   for (int j = 0; op && j < op->n; j++) {
     if (op->v[j].vis != LR_OPAQUE_DEFINES) continue;
@@ -13338,7 +13340,7 @@ static int lr_opaque_defines_name(Compiler *c, int k, const char *name) {
       int ok = ac > 0;
       for (int q = 0; q < ac && ok; q++) {
         const char *bn = lr_unreopened_builtin_mixin_ref(c, av[q]);
-        ok = bn ? lr_builtin_mixin_lacks(bn, name) : lr_class_ref_at(c, av[q], NULL) >= 0;
+        ok = bn ? lr_builtin_mixin_lacks(bn, name) || (behind && sp_streq(nm, "include")) : lr_class_ref_at(c, av[q], NULL) >= 0;
       }
       if (ok) continue;
     }
@@ -13822,6 +13824,14 @@ static int lr_vv_mixin(void *ud, int cls, int ref) {
   /* (a builtin module the program does not reopen and that lacks the name holds no version of it: the versions go
      on behind it) */
   if (lr_builtin_mixin_lacks(lr_unreopened_builtin_mixin_ref(v->c, ref), v->name)) return 0;
+  /* (nor is one of its own a version where it is included behind versions the walk already holds: the class's own
+     `def ==` stands in front of Comparable's from its def on, and the calls that may run ahead of that def keep the
+     table's answer, ct_version) */
+  if (v->n > 0 && lr_unreopened_builtin_mixin_ref(v->c, ref)) {
+    int inc = 0;
+    for (int j = 0; kc && j < kc->nmix; j++) if (kc->mix[j].ref == ref) inc = kc->mix[j].kind == LR_INCLUDE;
+    if (inc) return 0;
+  }
   v->n = -1;
   return LR_W_STOP;
 }
@@ -15032,7 +15042,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     int k = ch ? ch[i].k : mk[i];
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
-    if (lr_opaque_defines_name(c, k, name)) return 0;
+    if (lr_opaque_defines_name(c, k, name, held && !sg)) return 0;
     for (int j = 0; kc && j < kc->nmix; j++) {
       LrMixin *m = &kc->mix[j];
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;

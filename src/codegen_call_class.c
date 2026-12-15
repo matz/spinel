@@ -6205,7 +6205,7 @@ static int emit_class_value_eqq_switch(Compiler *c, int recv, const char *clv, c
   int sw = 0;
   for (int k = 0; k < c->nclasses; k++) {
     Buf t; memset(&t, 0, sizeof t);
-    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, sref, oref, at, -1, bx, clv, &t) && t.p) {
+    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, sref, oref, at, TY_UNKNOWN, -1, bx, clv, &t) && t.p) {
       if (!sw) {
         buf_printf(b, "%s%s _r%d; switch (", pre, bx ? "sp_RbVal" : "sp_bool", r);
         emit_class_value_key(c, recv, clv, b); buf_puts(b, ") { ");

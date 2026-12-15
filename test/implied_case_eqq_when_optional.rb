@@ -53,3 +53,21 @@ am = ArrM.new
 p(case [1]; when am then :hit; else :no; end)
 p(case [1, 2]; when am then :hit; else :no; end)
 p(case ["a"]; when am then :hit; else :no; end)
+# ...and a pin or a boxed `when` passes it an Array it holds
+p(case [[1]]; in [^am] then :pin; else :no; end)
+p(case [[1, 2]]; in [^am] then :pin; else :no; end)
+p(case [[1]]; in [*, ^am, *] then :find; else :no; end)
+axs = [[1], 0]
+p(case axs[0]; when am then :w; else :no; end)
+# an element of a typed Array is passed only where the parameter takes its type,
+# as a typed subject is
+p(case [5]; in [^am] then :pin; else :no; end)
+# with no annotation the matcher takes any boxed value
+ax0 = axs[1]
+class AnyM
+  def ===(a) = a == 0 || a == [1]
+end
+anym = AnyM.new
+p(case ax0; when anym then :w; else :no; end)
+p(case axs[0]; when anym then :w; else :no; end)
+p(case [ax0]; in [^anym] then :pin; else :no; end)

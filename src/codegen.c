@@ -1080,6 +1080,20 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   buf_printf(b, "\", \"%s\")", want ? want : "?");
 }
 
+/* A boxed argument, C text `boxed`, narrowed into parameter p (named pname) of pointer type pt as a call passes
+   it: a seeded parameter asserts its annotation (emit_rbs_checked_text_nil, nil taken where the seed is
+   nilable), a seeded Array[untyped] one taking an Array of any kind and raising TypeError for another value
+   (#8452, #10681); else the pointer unboxed. A call and an implied one (a `when` or a pin's ===) pass it alike. */
+void emit_boxed_param_arg(Compiler *c, const LocalVar *p, TyKind pt, const char *pname, const char *boxed, Buf *out) {
+  Buf uck; memset(&uck, 0, sizeof uck);
+  if (p && p->rbs_seeded)
+    emit_rbs_checked_text_nil(c, pt, pname, boxed, p->rbs_decl_type == TY_UNKNOWN ? -1 : p->rbs_nilable, &uck);
+  else buf_puts(&uck, boxed);
+  if (p && p->rbs_seeded && pt == TY_POLY_ARRAY) buf_printf(out, "sp_poly_as_poly_array(%s)", uck.p ? uck.p : "");
+  else emit_unbox_text(c, pt, uck.p ? uck.p : "", out);
+  free(uck.p);
+}
+
 /* An unresolved constant read lowers to a runtime NameError raise whose C
    value is an sp_Class struct (the class-position shape). In a scalar slot
    that struct fails the C compile ("incompatible types"), so the scalar
@@ -21662,7 +21676,8 @@ static void emit_cmeth_eqq_dispatch(Compiler *c, Buf *b) {
   emit_class_value_key(c, -1, "cl", b); buf_puts(b, ") {\n");
   for (int k = 0; k < c->nclasses; k++) {
     Buf t; memset(&t, 0, sizeof t);
-    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 && emit_class_cmethod_eqq(c, k, "e", NULL, TY_POLY, -1, 1, "cl", &t) && t.p)
+    if (class_own_cmethod_eqq(c, -1, -1, k) >= 0 &&
+        emit_class_cmethod_eqq(c, k, "e", NULL, TY_POLY, TY_UNKNOWN, -1, 1, "cl", &t) && t.p)
       buf_printf(b, "    case %d: *out = %s; return 1;\n", k, t.p);
     free(t.p);
   }

@@ -1085,7 +1085,7 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 const char *emit_cmethod_self_cls_arg(Compiler *c, int mi, int recv_cls, const char *recv_val, Buf *b);
 /* (cls: the class value the call is on, its receiving class: emit_cmethod_self_cls_arg;
    oint_subj: non-NULL when subj is the payload of an optional numeric sp_oint/sp_ofloat) */
-int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, int node, int boxed, const char *cls, Buf *b);
+int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, TyKind ety, int node, int boxed, const char *cls, Buf *b);
 int emit_when_class_value_eqq(Compiler *c, int cond, TyKind pt, const char *subj, const char *oint_subj, Buf *b);
 /* Does the boxed operator hook's arm for user method scope `mi` (an `==`,
    emit_user_op_dispatch) call it with every value a subject of type `pt`
@@ -1937,6 +1937,7 @@ void emit_rbs_checked_text(Compiler *c, TyKind slot, const char *slotname,
 void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
                                const char *expr, int nil_ok, Buf *b);
 void emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb);
+void emit_boxed_param_arg(Compiler *c, const LocalVar *p, TyKind pt, const char *pname, const char *boxed, Buf *out);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
 int proc_slot_is_direct(TyKind t);
 const char *proc_rest_name(Compiler *c, int create);
@@ -3889,7 +3890,6 @@ int static_block_given_cond(Compiler *c, int pred);
 void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail);
 void emit_arm_cond(Compiler *c, int pred, int is_unless, Buf *b);
 void emit_ladder_arm_head(Compiler *c, int pred, int is_unless, Buf *b, int indent);
-int emit_pm_cond(Compiler *c, int pat, int t, TyKind pt, Buf *b);
 void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr);
 void emit_case_expr(Compiler *c, int id, Buf *b);
 void emit_control_loop(Compiler *c, int id, Buf *b, int indent, const char *result);

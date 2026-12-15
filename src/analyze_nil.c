@@ -1215,6 +1215,11 @@ static VoAction nf_elem_node_body(VoWalk *w, int v, int depth, NfElemCtx *ctx) {
         return (mb >= 0 && nf_elem_body(w, f, mb, depth)) ? VO_STOP_1 : VO_STOP_0;
       }
     }
+    /* `then` and File.open with a literal block answer the block's value
+       (nf_call): their elements are its last value's, and a `next`'s
+       (file_open_answer_block takes no block with one) */
+    if (blk >= 0 && pmi < 0 && ((r >= 0 && is_then_alias(nm)) || file_open_answer_block(f->c, v) == blk))
+      return (vo_walk_node(w, body, depth + 1) || nf_next_elem_walk(w, ctx, body, 0, depth)) ? VO_STOP_1 : VO_STOP_0;
     TyKind rt = r >= 0 ? comp_ntype(f->c, r) : TY_UNKNOWN;
     if (r < 0) return VO_STOP_0;
     int pan = nf_bop_argc(nt, av, an);

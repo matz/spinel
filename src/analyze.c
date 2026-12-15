@@ -1565,8 +1565,11 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
     if (c->scopes[s].def_node >= 0) cr_live_typed(lv, nt_ref(c->nt, c->scopes[s].def_node, "parameters"));
   }
   /* a send whose name is known only at run time can reach any of them */
-  for (int i = 0; i < ncalls && !lv->all; i++)
-    if (calls[i] && calls[i][0] == '\x02') cr_live_event(lv, &(CrRead){ NULL, calls[i] + 1, -1, CR_DYN_CALL, 0 });
+  /* (one that can reach no method_missing is marked "\x08<mark>", compute_reachable) */
+  for (int i = 0; i < ncalls && !lv->all; i++) {
+    const char *q = calls[i] && calls[i][0] == '\x08' ? calls[i] + 1 : calls[i];
+    if (q && q[0] == '\x02') cr_live_event(lv, &(CrRead){ NULL, q + 1, -1, CR_DYN_CALL, 0 });
+  }
   const Scope *sc = &c->scopes[s];
   int k = sc->class_id;
   if (sc->is_cmethod && k >= 0 && k < c->nclasses &&
@@ -1604,6 +1607,7 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
     "subclasses", "descendants", "each_object", "const_source_location", NULL };
   for (int i = 0; i < ncalls && !lv->all; i++) {
     const char *nm = calls[i];
+    if (nm && nm[0] == '\x08') nm++;
     if (!nm || nm[0] == '\x01') continue;
     if (nm[0] == '\x02' || nm[0] == '\x03') nm++;
     else if (nm[0] == '\x04') { nm = strchr(nm, ' ') + 1; nm += nm[0] == '\x03'; }
@@ -1880,6 +1884,37 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
   }
   c->scopes[mi2].is_ext_entry = 1;
 }
+/* The names that arrived at a forwarding method_missing in the last
+   compute_reachable (its fw_seen), for the emitter: an arm of a name that
+   did not arrive is never run, and what it calls was left unreached. */
+static ANameHash g_fwd_arrived; static char **g_fwd_arrived_names; static int g_fwd_arrived_n, g_fwd_all = 1;
+static void cr_fwd_arrived_set(const ANameHash *seen, int all, int parked) {
+  for (int i = 0; i < g_fwd_arrived_n; i++) free(g_fwd_arrived_names[i]);
+  free(g_fwd_arrived_names); g_fwd_arrived_names = NULL; g_fwd_arrived_n = 0;
+  anh_free(&g_fwd_arrived); memset(&g_fwd_arrived, 0, sizeof g_fwd_arrived);
+  g_fwd_all = all || !parked;
+  if (g_fwd_all) return;
+  g_fwd_arrived_names = sp_xmalloc(sizeof(char *) * (size_t)(seen->n > 0 ? seen->n : 1));
+  for (int i = 0; i < seen->n; i++) {
+    g_fwd_arrived_names[g_fwd_arrived_n] = sp_xstrdup(seen->key[i]);
+    anh_add(&g_fwd_arrived, g_fwd_arrived_names[g_fwd_arrived_n++]);
+  }
+}
+/* See analyze.h */
+int an_fwd_name_arrives(const char *nm) {
+  return g_fwd_all || !nm || anh_has(&g_fwd_arrived, nm);
+}
+/* The method name a reach mark is of (compute_reachable's MARK_NAME): none
+   for a mark of one scope */
+static const char *cr_fwd_base(const char *nm) {
+  if (!nm || nm[0] == '\x01' || nm[0] == '\x06') return NULL;
+  if (nm[0] == '\x04') {
+    nm++;
+    if (nm[0] >= '0' && nm[0] <= '9') { const char *sp = strchr(nm, ' '); if (sp) nm = sp + 1; }
+  }
+  if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07') nm++;
+  return *nm ? nm : NULL;
+}
 void compute_reachable(Compiler *c, int typed) {
   cr_hook_memo_reset();   /* the entries and the typed filter the lists read change only between calls */
   mtab_enter(c);   /* (a scan of every call's name) */
@@ -2025,6 +2060,21 @@ void compute_reachable(Compiler *c, int typed) {
   #define SN_FIRST(NM) ({ int _i = anh_find(&sn_set, (NM)); _i >= 0 ? sn_first[_i] : -1; })
   /* A name already called is fully marked: reachability never clears, so a
      second MARK_NAME of it found nothing to do. */
+  /* The names a forwarding method_missing can be handed: a send of its own
+     name parameter (`target.__send__(m, ...)`, a Delegator's) runs the arm
+     of a name only once that name arrives, as one a reached scope calls or
+     sends by (cr_fwd_base) or hands a method_missing. Until then what the
+     arm calls is parked ("\x06<name>\x1f<mark>", cr_collect_node): fw_seen
+     holds the names that arrived, fw_park the marks waiting for theirs,
+     fw_ready those whose name arrived since; fw_all is a name computed at
+     run time handed to a method_missing, when every name arrives. */
+  ANameHash fw_seen, fw_parked;
+  memset(&fw_seen, 0, sizeof fw_seen); memset(&fw_parked, 0, sizeof fw_parked);
+  char **fw_names = NULL; int fw_n = 0, fw_cap = 0, fw_all = 0, fw_dirty = 0;
+  const char **fw_park = NULL, **fw_ready = NULL; int fw_pn = 0, fw_pcap = 0, fw_rn = 0, fw_rcap = 0, fw_rh = 0;
+  #define FW_KEEP(NM) ({ SP_VEC_ENSURE(fw_names, fw_cap, fw_n + 1, 32); fw_names[fw_n++] = sp_xstrdup(NM); fw_names[fw_n - 1]; })
+  #define FW_SEEN(NM) do { const char *_b=cr_fwd_base(NM); if(_b && !anh_has(&fw_seen,_b)){ \
+    anh_add(&fw_seen, FW_KEEP(_b)); if(anh_has(&fw_parked,_b)) fw_dirty=1; } } while(0)
   #define CN_ADD(NM) do { const char *_n=(NM); if(_n && !anh_has(&cn_set,_n)){ \
     SP_VEC_ENSURE(called_names, cn_cap, cn_n + 1, 32); \
     called_names[cn_n++]=sp_xstrdup(_n); anh_add(&cn_set,called_names[cn_n-1]);} } while(0)
@@ -2042,23 +2092,32 @@ void compute_reachable(Compiler *c, int typed) {
      those of a super, are marked "\x01<scope>". None of these
      reaches a replaced method version, which only the calls bound to it
      reach ("\x01<scope>", cr_collect_versions). */
-  #define MARK_NAME(NM) do { const char *_mn=(NM); if(_mn && _mn[0]=='\x01'){ int _t=atoi(_mn+1); \
+  #define MARK_DYN(KEY) do { const char *_dn=(KEY); if(!anh_has(&cn_set,_dn)){ CN_ADD(_dn); \
+      for(int _k=0;_k<c->nclasses;_k++){ if(comp_class_is_module(c,&c->classes[_k])) continue; \
+        for(int _p=_k,_h=0;_p>=0&&_p<c->nclasses&&_h<64;_p=c->classes[_p].parent,_h++){ \
+          int _t=comp_method_in_chain(c,_p,_dn+1,NULL); \
+          if(_t>=0 && !c->scopes[_t].reachable)cr_live_reach(&lv, _t); } } \
+      for(int _t=SN_FIRST(_dn+1);_t>=0;_t=sn_link[_t]) \
+        if(c->scopes[_t].class_id<0 && !c->scopes[_t].is_cmethod && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
+          cr_live_reach(&lv, _t); \
+      { int _r=class_reopen_cmethod(c,-1,-1,_dn+1); \
+        if(_r>=0 && !c->scopes[_r].replaced && !c->scopes[_r].reachable) cr_live_reach(&lv, _r); \
+        for(int _k=0;_k<c->nclasses;_k++){ int _t=comp_cmethod_in_chain(c,_k,_dn+1,NULL); \
+          if(_t>=0 && _t!=_r && !c->scopes[_t].replaced && !c->scopes[_t].reachable) cr_live_reach(&lv, _t); } } } } while(0)
+  #define MARK_NAME1(NM) do { const char *_mn=(NM); \
+    if(_mn && _mn[0]=='\x08') _mn++; else FW_SEEN(_mn); \
+    if(_mn && _mn[0]=='\x01'){ int _t=atoi(_mn+1); \
       if(_t>=0 && _t<c->nscopes && !c->scopes[_t].reachable){ cr_live_reach_as(&lv, _t, 1); \
         if(cr_scope_has_super(c, _t)) for(int _u=SN_FIRST(c->scopes[_t].name);_u>=0;_u=sn_link[_u]) \
           if(!c->scopes[_u].reachable && c->scopes[_u].is_cmethod && cr_class_is_ancestor(c, c->scopes[_u].class_id, c->scopes[_t].class_id)) \
             cr_live_reach_as(&lv, _u, 1); } } \
-    else if(_mn && _mn[0]=='\x02'){ if(!anh_has(&cn_set,_mn)){ CN_ADD(_mn); \
-      for(int _k=0;_k<c->nclasses;_k++){ if(comp_class_is_module(c,&c->classes[_k])) continue; \
-        for(int _p=_k,_h=0;_p>=0&&_p<c->nclasses&&_h<64;_p=c->classes[_p].parent,_h++){ \
-          int _t=comp_method_in_chain(c,_p,_mn+1,NULL); \
-          if(_t>=0 && !c->scopes[_t].reachable)cr_live_reach(&lv, _t); } } \
-      for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \
-        if(c->scopes[_t].class_id<0 && !c->scopes[_t].is_cmethod && !c->scopes[_t].replaced && !c->scopes[_t].reachable) \
-          cr_live_reach(&lv, _t); \
-      { int _r=class_reopen_cmethod(c,-1,-1,_mn+1); \
-        if(_r>=0 && !c->scopes[_r].replaced && !c->scopes[_r].reachable) cr_live_reach(&lv, _r); \
-        for(int _k=0;_k<c->nclasses;_k++){ int _t=comp_cmethod_in_chain(c,_k,_mn+1,NULL); \
-          if(_t>=0 && _t!=_r && !c->scopes[_t].replaced && !c->scopes[_t].reachable) cr_live_reach(&lv, _t); } } } } \
+    else if(_mn && _mn[0]=='\x02'){ MARK_DYN(_mn); } \
+    else if(_mn && _mn[0]=='\x06'){ const char *_sep=strchr(_mn+1,'\x1f'); char _nb[300]; \
+      if(_sep && (size_t)(_sep-(_mn+1))<sizeof _nb){ memcpy(_nb,_mn+1,(size_t)(_sep-(_mn+1))); _nb[_sep-(_mn+1)]=0; \
+        if(fw_all || anh_has(&fw_seen,_nb)){ SP_VEC_ENSURE(fw_ready, fw_rcap, fw_rn + 1, 32); fw_ready[fw_rn++]=_sep+1; } \
+        else { SP_VEC_ENSURE(fw_park, fw_pcap, fw_pn + 1, 32); fw_park[fw_pn++]=_mn+1; \
+          if(!anh_has(&fw_parked,_nb)) anh_add(&fw_parked, FW_KEEP(_nb)); } } } \
+    else if(_mn && _mn[0]=='\x07'){ if(!_mn[1] && !fw_all){ fw_all=1; fw_dirty=1; } } \
     else if(_mn && _mn[0]=='\x03'){ if(!anh_has(&cn_set,_mn) && !anh_has(&cn_set,_mn+1)){ CN_ADD(_mn); \
       for(int _t=SN_FIRST(_mn+1);_t>=0;_t=sn_link[_t]) \
         if(cr_name_reaches(c, _t, 1) && !c->scopes[_t].reachable) \
@@ -2075,6 +2134,18 @@ void compute_reachable(Compiler *c, int typed) {
     for(int _t=SN_FIRST(_mn);_t>=0;_t=sn_link[_t]) \
       if(!c->scopes[_t].replaced && !c->scopes[_t].reachable) \
         cr_live_reach(&lv, _t); } } while(0)
+  /* a mark, then the parked marks it let through and theirs */
+  #define MARK_NAME(NM) do { MARK_NAME1(NM); \
+    while(fw_dirty || fw_rh < fw_rn){ \
+      if(fw_dirty){ fw_dirty=0; \
+        for(int _fi=0;_fi<fw_pn;_fi++){ const char *_fp=fw_park[_fi], *_fs=_fp?strchr(_fp,'\x1f'):NULL; char _fb[300]; \
+          if(!_fs) continue; \
+          memcpy(_fb,_fp,(size_t)(_fs-_fp)); _fb[_fs-_fp]=0; \
+          if(fw_all || anh_has(&fw_seen,_fb)){ SP_VEC_ENSURE(fw_ready, fw_rcap, fw_rn + 1, 32); fw_ready[fw_rn++]=_fs+1; fw_park[_fi]=NULL; } } } \
+      while(fw_rh < fw_rn){ const char *_rm=fw_ready[fw_rh++]; \
+        if(_rm[0]=='\x08') _rm++; \
+        if(_rm[0]=='\x02' && !lv.all) cr_live_event(&lv, &(CrRead){ NULL, _rm + 1, -1, CR_DYN_CALL, 0 }); \
+        MARK_NAME1(_rm); } } } while(0)
 
   while (qhead < qtail) {
     int s = queue[qhead++];
@@ -2400,6 +2471,14 @@ void compute_reachable(Compiler *c, int typed) {
   for (int i = 0; i < cn_n; i++) free(called_names[i]);
   free(called_names);
   anh_free(&cn_set); anh_free(&sn_set); free(sn_first); free(sn_link);
+  cr_fwd_arrived_set(&fw_seen, fw_all, fw_parked.n > 0);
+  anh_free(&fw_seen); anh_free(&fw_parked); free(fw_park); free(fw_ready);
+  for (int i = 0; i < fw_n; i++) free(fw_names[i]);
+  free(fw_names);
+  #undef FW_KEEP
+  #undef FW_SEEN
+  #undef MARK_DYN
+  #undef MARK_NAME1
   #undef CN_ADD
   #undef MARK_NAME
   #undef SN_FIRST

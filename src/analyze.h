@@ -1596,6 +1596,15 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+/* Is `arg` a read of the name parameter of the method_missing it stands in
+   (its first required parameter, which nothing in the method binds again)?
+   A send of it forwards the names the method_missing is handed. */
+int an_missing_name_param(Compiler *c, int arg);
+/* Can the name `nm` be handed to a method_missing that forwards the names it
+   is handed (compute_reachable)? The arm of a name that cannot is not emitted. */
+int an_fwd_name_arrives(const char *nm);
+/* Does the program hold a forwarding method_missing's arm (desugar_dynamic_send)? */
+extern int g_dsend_fwd_arms;
 /* Is scope si an iterator synth_struct_each generated, not a def? */
 int scope_is_struct_synth(Compiler *c, int si);
 int an_str_mutator_name(const char *nm);

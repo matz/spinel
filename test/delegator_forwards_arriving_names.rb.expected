@@ -1,0 +1,38 @@
+[:spelled_only, :unused_one]
+[:simple, 2, 3, 7, "gamma1"]
+[:simple, 4, 7, 30]
+[:simple, 5, 3, 1]
+[:simple, 11, "gamma1", 21]
+[:simple, true, false, false]
+[:simple, [1, 2]]
+[:simple, [2, 3]]
+[:simple, NoMethodError, :nope]
+[:simple, NoMethodError, :hidden]
+[:hand, 3, 4, 8, "gamma2"]
+[:hand, 5, 8, 30]
+[:hand, 6, 6, 2]
+[:hand, 12, "gamma2", 22]
+[:hand, true, false, false]
+[:hand, [2, 3]]
+[:hand, [3, 4]]
+[:hand, NoMethodError, :nope]
+[:hand, NoMethodError, :hidden]
+[:nested, 4, 5, 9, "gamma3"]
+[:nested, 6, 9, 30]
+[:nested, 7, 9, 3]
+[:nested, 13, "gamma3", 23]
+[:nested, true, false, false]
+[:nested, [3, 4]]
+[:nested, [4, 5]]
+[:nested, NoMethodError, :nope]
+[:nested, NoMethodError, :hidden]
+7
+12
+12
+["gamma6"]
+[8, 9, 10]
+["gamma7", "gamma8", "gamma9"]
+[7, 8, 9]
+Wide(10)
+Wide(11)
+true

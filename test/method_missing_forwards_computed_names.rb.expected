@@ -1,0 +1,6 @@
+14
+:one
+[:two, 4]
+"gamma13"
+true
+[NoMethodError, :hidden]

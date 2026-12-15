@@ -8531,6 +8531,31 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
   return VO_CONT;
 }
 
+/* See analyze.h */
+int an_missing_name_param(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  if (arg < 0 || arg >= nt->count || nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
+  const char *vn = nt_str(nt, arg, "name");
+  Scope *sc = vn ? comp_scope_of(c, arg) : NULL;
+  if (!sc || !sc->name || !sp_streq(sc->name, "method_missing") || sc->def_node < 0 || sc->is_cmethod) return 0;
+  int pn = nt_ref(nt, sc->def_node, "parameters"), nreq = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
+  if (nreq < 1 || !req) return 0;
+  const char *p0 = nt_str(nt, req[0], "name");
+  if (!p0 || !sp_streq(p0, vn)) return 0;
+  /* no write of it, and no parameter of a block in the method takes its name */
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, vn) && comp_scope_of(c, w) == sc) return 0;
+  }
+  for (int id = sc->def_node; id < nt->count; id++) {
+    if (id == req[0] || !nt_is_param_kind(nt_kind(nt, id))) continue;
+    const char *n2 = nt_str(nt, id, "name");
+    if (n2 && sp_streq(n2, vn) && comp_scope_of(c, id) == sc) return 0;
+  }
+  return 1;
+}
+
 int an_send_name_is_computed(Compiler *c, int arg) {
   const NodeTable *nt = c->nt;
   if (arg < 0 || arg >= nt->count) return 0;

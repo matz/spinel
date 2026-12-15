@@ -6093,6 +6093,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const char *mm_cls = NULL;
   for (int k = 0; k < narm; k++) {
     const char *dn = nt_str(nt, arms[k], "dyn_name");
+    /* (a forwarding method_missing's arm of a name it is never handed: what it calls was left unreached) */
+    if (dn && nt_int(nt, arms[k], "dyn_fwd", 0) && !an_fwd_name_arrives(dn)) continue;
     if (dt && dn && dsend_table_answers(c, dn)) continue;
     CplanSendRoute arm = cplan_send_route(c, &fallback, arms[k]);
     if (arm.skip) continue;

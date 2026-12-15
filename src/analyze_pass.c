@@ -31312,7 +31312,55 @@ static ANameHash g_cr_hook;
 static char **g_cr_hook_key;
 static int **g_cr_hook_sc, *g_cr_hook_sn, g_cr_hook_cap;
 /* See analyze_internal.h. */
+/* The classes whose instances a method_missing of the program's answers
+   for, made on the first ask of a reach pass; g_cr_mm_wide where a
+   method_missing is not a class's own instance method (a module's, a
+   class's own, a builtin's, the top level's, one made by a name), when any
+   receiver may reach one. */
+static int *g_cr_mm_cls, g_cr_mm_n, g_cr_mm_wide, g_cr_mm_made;
+static void cr_mm_classes(Compiler *c) {
+  if (g_cr_mm_made) return;
+  g_cr_mm_made = 1;
+  g_cr_mm_wide = an_prog_names_method("method_missing") || an_prog_meta_by_value();
+  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0 && !g_cr_mm_wide; s = an_scopes_named_next(c, "method_missing", s)) {
+    const Scope *sc = &c->scopes[s];
+    int k = sc->class_id;
+    if (k < 0 || k >= c->nclasses || sc->is_cmethod || comp_class_is_module(c, &c->classes[k]) ||
+        (c->classes[k].name && is_builtin_reopen(c->classes[k].name))) g_cr_mm_wide = 1;
+  }
+  for (int k = 0; k < c->nclasses && !g_cr_mm_wide; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], "method_missing")) g_cr_mm_wide = 1;
+  if (g_cr_mm_wide) return;
+  g_cr_mm_cls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+  for (int k = 0; k < c->nclasses; k++)
+    if (!comp_class_is_module(c, &c->classes[k]) && comp_method_in_chain(c, k, "method_missing", NULL) >= 0) g_cr_mm_cls[g_cr_mm_n++] = k;
+}
+/* Can the call `id` reach no method_missing of the program's, whatever its
+   receiver holds at run time: a receiver whose class facts leave out every
+   class one answers for, or the self of an instance method of a class that
+   is none of them and above none? Such a call hands a forwarding
+   method_missing no name (compute_reachable's "\x08<mark>"). Asked only
+   where the program has a forwarding arm, on the settled types. */
+static int cr_call_reaches_no_mm(Compiler *c, const NodeTable *nt, int id, const Scope *sc, int instance_self) {
+  if (!g_cr_typed || !g_dsend_fwd_arms || nt_safe_nav(nt, id)) return 0;
+  cr_mm_classes(c);
+  if (g_cr_mm_wide) return 0;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+    if (r >= 0 && nt_int(nt, r, "ie_rself", 0)) return 0;
+    if (!instance_self || !sc || sc->class_id < 0 || sc->class_id >= c->nclasses || sc->is_cmethod ||
+        cplan_root_scope(c, sc->idx) || comp_class_is_module(c, &c->classes[sc->class_id])) return 0;
+    for (int i = 0; i < g_cr_mm_n; i++)
+      if (g_cr_mm_cls[i] == sc->class_id || is_descendant(c, g_cr_mm_cls[i], sc->class_id)) return 0;
+    return 1;
+  }
+  for (int i = 0; i < g_cr_mm_n; i++)
+    if (!cls_fact_excludes(c, r, g_cr_mm_cls[i])) return 0;
+  return 1;
+}
 void cr_hook_memo_reset(void) {
+  free(g_cr_mm_cls); g_cr_mm_cls = NULL; g_cr_mm_n = g_cr_mm_wide = g_cr_mm_made = 0;
   for (int i = 0; i < g_cr_hook.n; i++) { free(g_cr_hook_key[i]); free(g_cr_hook_sc[i]); }
   anh_free(&g_cr_hook); memset(&g_cr_hook, 0, sizeof g_cr_hook);
   free(g_cr_hook_key); free(g_cr_hook_sc); free(g_cr_hook_sn);
@@ -31557,8 +31605,31 @@ int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm) {
    CR_KIDS to walk its children, CR_SKIP to walk none, or the one child to
    walk alone (a defined? guard's live side). */
 enum { CR_KIDS = -1, CR_SKIP = -2 };
+static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
+                                 char ***out, int *n, int *cap, int instance_self);
+/* The arm of a forwarding method_missing's send (dyn_fwd,
+   desugar_dynamic_send), and the method_missing call a later pass made of
+   one: what it calls is reached once its name is handed to that
+   method_missing, "\x06<name>\x1f<mark>" (compute_reachable). */
 static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
                            char ***out, int *n, int *cap, int instance_self) {
+  const char *fn = id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0) ? nt_str(nt, id, "dyn_name") : NULL;
+  if (id >= 0 && !fn && nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "dyn_fwd", 0)) fn = nt_str(nt, id, "written_name");
+  if (!fn || strlen(fn) > 200) return cr_collect_node_marks(c, nt, id, out, n, cap, instance_self);
+  char **tmp = NULL; int tn = 0, tcap = 0;
+  int r = cr_collect_node_marks(c, nt, id, &tmp, &tn, &tcap, instance_self);
+  for (int i = 0; i < tn; i++) {
+    size_t len = strlen(fn) + strlen(tmp[i]) + 3;
+    char *m = sp_xmalloc(len);
+    snprintf(m, len, "\x06%s\x1f%s", fn, tmp[i]);
+    cr_add_name(out, n, cap, m);
+    free(m); free(tmp[i]);
+  }
+  free(tmp);
+  return r;
+}
+static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
+                                 char ***out, int *n, int *cap, int instance_self) {
   if (id < 0) return CR_SKIP;
   NodeKind ty_k = nt_kind(nt, id);
   if (ty_k == NK_NONE) return CR_SKIP;
@@ -31712,6 +31783,31 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     snprintf(arm_name, sizeof arm_name, inst_arm ? "\x03%s" : "\x02%s", nm);
     names[0] = arm_name;
   }
+  /* The names a method_missing is handed by a call written out, beside the
+     calls that find no method: a literal's ("\x07<name>"), or any name
+     ("\x07") where the call computes it or reads it from a value */
+  if (k0 == NK_CallNode && nm && is_method_missing_method(nm)) {
+    int man = 0;
+    const int *mav = nt_call_args(nt, id, &man);
+    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    char adm[300];
+    if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
+    else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value")) {
+      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, a0, "value"));
+      cr_add_name(out, n, cap, adm);
+    }
+    else if (how == 3 || !an_missing_name_param(c, a0)) cr_add_name(out, n, cap, "\x07");
+  }
+  if (nt_kind(nt, id) == NK_SuperNode && sc && sc->name && is_method_missing_method(sc->name)) {
+    int man = 0;
+    const int *mav = nt_call_args(nt, id, &man);
+    if (man < 1 || (nt_kind(nt, mav[0]) != NK_SymbolNode && !an_missing_name_param(c, mav[0]))) cr_add_name(out, n, cap, "\x07");
+    else if (nt_kind(nt, mav[0]) == NK_SymbolNode && nt_str(nt, mav[0], "value")) {
+      char adm[300];
+      snprintf(adm, sizeof adm, "\x07%s", nt_str(nt, mav[0], "value"));
+      cr_add_name(out, n, cap, adm);
+    }
+  }
   /* `K.new(...).m`: Class#new answers an instance of K (initialize cannot
      change that), so the call reaches an instance method and never a class
      method of the same name. Marking it by bare name kept every `def self.m`
@@ -31840,7 +31936,15 @@ static int cr_collect_node(Compiler *c, const NodeTable *nt, int id,
     if (evn && is_method_missing_method(evn)) names[1] = evn;
     else if (ev >= 0 && nt_int(nt, ev, "mm_ev", 0)) names[1] = METHOD_MISSING_NAME;
   }
-  for (int j = 0; j < 3; j++) cr_add_name(out, n, cap, names[j]);
+  /* (a call that can reach no method_missing arrives at none by its name) */
+  if (k0 == NK_CallNode && names[0] && (unsigned char)names[0][0] != 1 && strlen(names[0]) < 290 &&
+      cr_call_reaches_no_mm(c, nt, id, sc, instance_self)) {
+    char quiet[300];
+    snprintf(quiet, sizeof quiet, "\x08%s", names[0]);
+    cr_add_name(out, n, cap, quiet);
+  }
+  else cr_add_name(out, n, cap, names[0]);
+  for (int j = 1; j < 3; j++) cr_add_name(out, n, cap, names[j]);
   /* A call site bound to a type clone (`ts_site`) runs that copy under its
      clone name (`name#ts<k>`), so mark the copy by scope: a dynamic-send arm
      (`dyn_arm`) skips `cr_count_name` and earlier reachability passes run

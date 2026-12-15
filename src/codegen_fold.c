@@ -1428,7 +1428,7 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (recv < 0 || repr_as_ty(c, recv) != TY_RANGE) return 0;
-  int tr = ++g_tmp, tlo = ++g_tmp, thi = ++g_tmp, tres = ++g_tmp, tmid = ++g_tmp;
+  int tr = ++g_tmp, tws = ++g_tmp, tres = ++g_tmp, tmid = ++g_tmp;
   /* an Integer-typed block is CRuby's find-any mode (0 found, positive means
      the target sorts after the probe, negative before); a truthy block is
      find-minimum mode */
@@ -1439,19 +1439,15 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_Range _t%d = ", tr); buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
   /* a Float end makes CRuby bisect the Floats (2.0, not 2) */
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_range_int_only(_t%d, \"Range#bsearch\");\n", tr);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = _t%d.first;\n", tlo, tr);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = _t%d.last - _t%d.excl;\n", thi, tr, tr);
+  /* the members CRuby's range_bsearch probes, in its order (sp_IntBsearch) */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_IntBsearch _t%d = sp_int_bsearch_new(_t%d);\n", tws, tr);
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", tres);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tlo, thi);
-  /* A beginless or endless range spans most of sp_int, so the width and the
-     step past the probe are taken unsigned or guarded: `hi - lo` and `mid +
-     1` overflowed, which is undefined, and gcc compiled the loop into one
-     that never ended. */
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (sp_int_bsearch_more(&_t%d)) {\n", tws);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_int _t%d = _t%d + (sp_int)(((uint64_t)_t%d - (uint64_t)_t%d) >> 1);\n", tmid, tlo, thi, tlo);
+  buf_printf(g_pre, "sp_int _t%d = sp_int_bsearch_mid(&_t%d);\n", tmid, tws);
   char right[128], left[128];
-  snprintf(right, sizeof right, "{ if (_t%d == _t%d) break; _t%d = _t%d + 1; }", tmid, thi, tlo, tmid);
-  snprintf(left, sizeof left, "{ if (_t%d == _t%d) break; _t%d = _t%d - 1; }", tmid, tlo, thi, tmid);
+  snprintf(right, sizeof right, "{ if (!sp_int_bsearch_up(&_t%d, _t%d)) break; }", tws, tmid);
+  snprintf(left, sizeof left, "{ if (!sp_int_bsearch_down(&_t%d, _t%d)) break; }", tws, tmid);
   if (p0) { snprintf(pv, sizeof pv, "_t%d", tmid); emit_iter_param_assign(c, block, p0_orig, p0, TY_INT, pv, g_pre, g_indent + 1); }
   IterStep st; emit_iter_step_open(c, block, 0, g_indent + 1, &st);
   int save = g_indent; g_indent++;

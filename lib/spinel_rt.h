@@ -4617,6 +4617,63 @@ int sp_bsearch_answer(sp_RbVal r, int *smaller, int *sat);
 static SP_UNUSED int64_t sp_bsearch_key_mid(int64_t lo, int64_t hi) {
   return ((hi < 0) == (lo < 0)) ? lo + ((hi - lo) / 2) : (lo + hi) / 2;
 }
+/* The walk of CRuby's range_bsearch over an Integer Range: the members it
+   probes, in its order. A bounded range bisects [lo, hi]: between fixnum
+   ends (within 2**62) at BSEARCH's probe over the exclusive bounds, which
+   truncates (low + high) / 2 when their signs differ; between wider ends at
+   bsearch_integer_range's floor of it. An endless range first probes up
+   from its begin by 1, 2, 4, ... until the block searches down, then
+   bisects from the probe before (its begin at first) to that one. A
+   beginless one probes down from its end alike; its end is a member even
+   when excluded, as in CRuby. A probe past sp_int bisects up to sp_int's
+   bound instead. */
+typedef struct { sp_int lo, hi; uint64_t step; int dir, fix; } sp_IntBsearch;
+static SP_UNUSED int sp_int_bsearch_fixnum(sp_int v) {
+  return (int64_t)v >= -((int64_t)1 << 62) && (int64_t)v < ((int64_t)1 << 62);
+}
+static SP_UNUSED void sp_int_bsearch_bisect(sp_IntBsearch *s, sp_int lo, sp_int hi) {
+  s->dir = 0; s->lo = lo; s->hi = hi;
+  s->fix = sp_int_bsearch_fixnum(lo) && sp_int_bsearch_fixnum(hi);
+}
+static SP_UNUSED sp_IntBsearch sp_int_bsearch_new(sp_Range r) {
+  sp_IntBsearch s;
+  if (r.nobeg && r.noend) sp_raise_cls("TypeError", "can't do binary search for NilClass");
+  sp_int_bsearch_bisect(&s, r.first, r.noend || r.nobeg ? r.last : r.last - r.excl);
+  s.fix = sp_int_bsearch_fixnum(r.first) && sp_int_bsearch_fixnum(r.last);
+  s.dir = r.noend ? 1 : r.nobeg ? -1 : 0;
+  s.step = 1;
+  return s;
+}
+static SP_UNUSED int sp_int_bsearch_more(const sp_IntBsearch *s) { return s->dir || s->lo <= s->hi; }
+static SP_UNUSED sp_int sp_int_bsearch_mid(sp_IntBsearch *s) {
+  if (s->dir > 0) {
+    if (s->step <= (uint64_t)(int64_t)SP_RANGE_NO_END - (uint64_t)(int64_t)s->lo) return (sp_int)((uint64_t)s->lo + s->step);
+    sp_int_bsearch_bisect(s, s->lo, SP_RANGE_NO_END);
+  }
+  else if (s->dir < 0) {
+    if (s->step <= (uint64_t)(int64_t)s->hi - (uint64_t)(int64_t)SP_RANGE_NO_BEGIN) return (sp_int)((uint64_t)s->hi - s->step);
+    sp_int_bsearch_bisect(s, SP_RANGE_NO_BEGIN, s->hi);
+  }
+  if (s->fix) return (sp_int)sp_bsearch_key_mid((int64_t)s->lo - 1, (int64_t)s->hi + 1);
+  return s->lo + (sp_int)(((uint64_t)s->hi - (uint64_t)s->lo) >> 1);
+}
+static SP_UNUSED void sp_int_bsearch_widen(sp_IntBsearch *s) {
+  s->step = s->step > (UINT64_MAX >> 1) ? UINT64_MAX : s->step << 1;
+}
+/* the block sent the search above (up) or below (down) the probe `mid`:
+   0 once no member is left */
+static SP_UNUSED int sp_int_bsearch_up(sp_IntBsearch *s, sp_int mid) {
+  if (s->dir > 0) { s->lo = mid; sp_int_bsearch_widen(s); return 1; }
+  if (s->dir < 0) { sp_int_bsearch_bisect(s, mid, s->hi); return 1; }
+  if (mid == s->hi) return 0;
+  s->lo = mid + 1; return 1;
+}
+static SP_UNUSED int sp_int_bsearch_down(sp_IntBsearch *s, sp_int mid) {
+  if (s->dir < 0) { s->hi = mid; sp_int_bsearch_widen(s); return 1; }
+  if (s->dir > 0) { sp_int_bsearch_bisect(s, s->lo, mid); return 1; }
+  if (mid == s->lo) return 0;
+  s->hi = mid - 1; return 1;
+}
 /* How many steps (r).step(unit) { } takes, as CRuby's ruby_float_step
    counts them: infinite for an endless range, which the loop walks until a
    break. A zero step and a NaN bound raise as CRuby does, and a beginless

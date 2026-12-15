@@ -9,6 +9,8 @@
 # build, as the host build of Fluxpinel has it.
 
 require "open3"
+require "tmpdir"
+require "fileutils"
 
 args = ARGV.dup
 # CRuby runs with frozen string literals, the default of Fluxpinel and of
@@ -16,6 +18,12 @@ args = ARGV.dup
 ruby = ["ruby", "--enable-frozen-string-literal"]
 ruby += ["-r", File.expand_path(args.shift(2).last)] while args.first == "--require"
 fluxpinel, *dirs = args
+# The objects that ffi_source compiles (test/m3/ffi_source.rb) go in a
+# cache of the run, not in the cache of the user.
+unless ENV["FLUXPINEL_CACHE"]
+  ENV["FLUXPINEL_CACHE"] = Dir.mktmpdir("fx-ffi-source")
+  at_exit { FileUtils.rm_rf(ENV["FLUXPINEL_CACHE"]) }
+end
 abort "usage: ruby test/run.rb [--require FILE.rb]... FLUXPINEL DIR..." if fluxpinel.nil? || dirs.empty?
 
 # The answer of a run is [stdout, exit status]. *detail gets what a failed

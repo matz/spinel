@@ -118,7 +118,7 @@ int emit_op_array_pack_buffer(Compiler *c, const BopCtx *x, Buf *b) {
   if (slot && (h.r.kind == RK_BOXED || h.r.as_ty == TY_STRING)) {
     char val[32]; snprintf(val, sizeof val, "_t%d", tr);
     buf_printf(b, "if (!sp_poly_nil_p(_t%d)) %s = ", tb, ref.p);
-    emit_unbox_text_h(c, h.r.as_ty, h.r.handle, val, b);
+    emit_unbox_repr(c, h.r, val, b);
     buf_puts(b, "; ");
   }
   free(ref.p);
@@ -2595,7 +2595,7 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         cg_pre_restore(saved_pre);
         buf_drain_to(&vpre, b);
         if (vpolyo) buf_puts(b, oint_ctype(vpt));
-        else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_ctype_h(c, decl_type, vheld, b);
+        else if (voset || vboxo) buf_puts(b, "sp_oint"); else emit_repr_ctype(c, repr_rendered(c, decl_type, vheld), b);
         buf_printf(b, " _t%d = ", tv);
         buf_drain_to(&value, b);
         buf_puts(b, "; ");
@@ -3027,7 +3027,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
               /* the value is held as the element is (a String Array's handle) */
               TyKind held = typed_elem_held(rt);
               int held_h = typed_elem_is_handle(rt);
-              if (voint) buf_puts(b, oint_ctype(et)); else emit_ctype_h(c, held != TY_UNKNOWN ? held : et, held_h, b);
+              if (voint) buf_puts(b, oint_ctype(et)); else emit_repr_ctype(c, repr_rendered(c, held != TY_UNKNOWN ? held : et, held_h), b);
               buf_printf(b, " _t%d = ", tv);
               Buf vb; memset(&vb, 0, sizeof vb);
               int is_held = 0;

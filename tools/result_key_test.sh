@@ -3,6 +3,10 @@
 # against tools/result_cache.sh's, which defines it: the same key for a
 # program that is cached, and no key for one that is not.
 set -u
+# gate-full runs every leg with GATE_CACHE=0, where result_key answers no key
+# for any program; the comparison is of the keys themselves, so it runs with
+# the cache on whatever the caller set.
+unset GATE_CACHE
 rk=$1; jobs=$2; shift 2
 fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 if [ "${RESULT_KEY_TEST_ONE:-}" = 1 ]; then

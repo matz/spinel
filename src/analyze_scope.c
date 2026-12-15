@@ -1843,6 +1843,32 @@ static void umk_put(const char *name, int kinds) {
   g_umk_used++;
 }
 
+/* The names CallNode k puts in the table (an alias_method's new name, a
+   definer's literal names), put when `put`; 1 when it has any */
+static int umk_call(Compiler *c, const NodeTable *nt, const int **par, int k, int put) {
+  int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0, any = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  if (ac <= 0) return 0;
+  const char *cn = nt_str(nt, k, "name");
+  if (cn && is_alias_method_name(cn)) {
+    const char *v = nt_str(nt, av[0], "value");
+    if (v) { any = 1; if (put) umk_put(v, UDM_ANY_SELF); }   /* (a computed new name is none) */
+  }
+  /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
+     it; a receiver or a send leaves the self open) */
+  const char *dn = call_sent_name(nt, k, &used);
+  for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
+    const char *a = vis_arg_name(nt, av[i]);
+    if (!a) continue;
+    any = 1;
+    if (!put) continue;
+    if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
+    if (!*par) *par = comp_parent_map(c);
+    umk_put(a, udm_body_kind(c, nt, *par, k));
+  }
+  return any;
+}
+
 static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_umk_c == c && g_umk_nt == nt && nt_stamp_holds(nt, g_umk_stamp, 0) &&
@@ -1868,26 +1894,39 @@ static void umk_sync(Compiler *c) {
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
     if (v) umk_put(v, UDM_ANY_SELF);
   }
-  NT_FOREACH_KIND(nt, NK_CallNode, k) {
-    int an = nt_ref(nt, k, "arguments"), ac = 0, used = 0;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-    if (ac <= 0) continue;
-    const char *cn = nt_str(nt, k, "name");
-    if (cn && is_alias_method_name(cn)) {
-      const char *v = nt_str(nt, av[0], "value");
-      if (v) umk_put(v, UDM_ANY_SELF);   /* (a computed new name is none) */
-    }
-    /* (a definer's literal name, as a def's: define_method's first argument, an attr_*'s each, through a send of
-       it; a receiver or a send leaves the self open) */
-    const char *dn = call_sent_name(nt, k, &used);
-    for (int i = used; dn && (is_define_method_name(dn) || is_attr_name(dn)) && i < ac && (i == used || is_attr_name(dn)); i++) {
-      const char *a = vis_arg_name(nt, av[i]);
-      if (!a) continue;
-      if (used || nt_ref(nt, k, "receiver") >= 0) { umk_put(a, UDM_ANY_SELF); continue; }
-      if (!par) par = comp_parent_map(c);
-      umk_put(a, udm_body_kind(c, nt, par, k));
-    }
-  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) umk_call(c, nt, &par, k, 1);
+}
+
+/* Does the subtree at n put nothing in the table: no def, no alias, no call
+   that puts a name (umk_call)? Then cutting it from the tree, which moves
+   only the parents its nodes reach their class bodies by, leaves the table
+   what a scan would make */
+static int umk_subtree_none(Compiler *c, const NodeTable *nt, int n, int depth) {
+  if (n < 0) return 1;
+  if (depth > 4096) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 0;
+  if (k == NK_CallNode && umk_call(c, nt, NULL, n, 0)) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (!umk_subtree_none(c, nt, ch, depth + 1)) return 0;
+  return 1;
+}
+/* An edit of call `call` that leaves it no definer and cuts its arguments
+   and block from the tree, appending no node (the define_method of a
+   computed name made a NameError, below): 1 when the table is current and
+   the call and what it holds put nothing in it, so umk_edit_end keeps the
+   table across the edit rather than scanning the program again for each
+   such call. Without it, a body that holds N of them scanned it N times */
+static int umk_edit_begin(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  return g_umk_c == c && g_umk_nt == nt && g_umk_count == nt->count && g_umk_stamp.version == nt->version &&
+         g_umk_stamp.renames == nt->rename_version && g_umk_edits == nt->edits && umk_subtree_none(c, nt, call, 0);
+}
+static void umk_edit_end(Compiler *c, int kept) {
+  const NodeTable *nt = c->nt;
+  if (!kept || g_umk_c != c || g_umk_nt != nt || g_umk_count != nt->count) return;
+  g_umk_stamp = nt_stamp(nt); g_umk_edits = nt->edits;
 }
 
 int an_user_method_kinds(Compiler *c, const char *name) {
@@ -2772,6 +2811,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
       if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
           !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
         NodeTable *nt = (NodeTable *)c->nt;
+        int umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
         file_detached(c, nt_ref(nt, id, "block"), ds, 0);
         file_detached(c, an, ds, 0);
@@ -2785,6 +2825,7 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w) {
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_ref(nt, id, "block", -1);
         nt_node_set_ref(nt, id, "arguments", -1);
+        umk_edit_end(c, umk_kept);
         dm_cn = nt_str(nt, id, "name");
       }
     }

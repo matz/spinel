@@ -1613,6 +1613,34 @@ sp_OpenStruct *sp_OpenStruct_dup(sp_OpenStruct *o, int keep_frozen)
   return r;
 }
 
+sp_sym sp_OpenStruct_key(sp_RbVal v)
+{
+  if(v.tag==SP_TAG_SYM) return (sp_sym)v.v.i;
+  if(sp_rbval_is_string(v)) return sp_sym_intern(sp_rbval_string_bytes(v));
+  sp_raise_cls("NoMethodError",sp_sprintf("undefined method 'to_sym' for %s",sp_nomethod_recv_desc(v)));
+  return (sp_sym)-1;
+}
+sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k)
+{
+  if(SP_UNLIKELY(!o)) sp_nil_recv("delete_field");
+  if(sp_gc_is_frozen(o)){
+    SP_GC_ROOT(o);
+    sp_raise_frozen_obj(sp_box_obj(o,SP_BUILTIN_OPENSTRUCT),(&("\xff" "can't modify frozen OpenStruct")[1]));
+  }
+  return o->tbl&&sp_SymPolyHash_has_key(o->tbl,k);
+}
+sp_RbVal sp_OpenStruct_delete_field(sp_OpenStruct *o, sp_sym k)
+{
+  if(!sp_OpenStruct_deletable(o,k)){
+    SP_GC_ROOT(o);
+    const char *nm=sp_sym_to_s(k);
+    const char *msg=sp_sprintf("no field '%s' in %s",nm,sp_OpenStruct_inspect(o));
+    sp_exc_stage_name(nm);
+    sp_raise_cls("NameError",msg);
+  }
+  return sp_SymPolyHash_delete_value(o->tbl,k);
+}
+
 const char *sp_OpenStruct_inspect(sp_OpenStruct *o)
 {
   SP_GC_ROOT(o);      /* o may be the caller's bare temporary; the rendering allocates */

@@ -1214,10 +1214,8 @@ int a_scope_returns_a_yield(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
   /* an explicit `return yield ...` anywhere in the body */
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != mi) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_ReturnNode) continue;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (id >= c->node_cap || c->nscope[id] != mi) continue;
     if (a_subtree_has_yield(nt, nt_ref(nt, id, "arguments"), 0)) return 1;
   }
   /* the body's tail, which is the value a method without `return` answers */

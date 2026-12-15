@@ -3079,6 +3079,17 @@ static int alias_slot_cmp(const void *a, const void *b) {
   uintptr_t x = (uintptr_t)*(const TyRef *)a, y = (uintptr_t)*(const TyRef *)b;
   return x < y ? -1 : x > y;
 }
+static int alias_vp_expands(NodeKind k) {
+  switch (k) {
+    case NK_CaseNode: case NK_CaseMatchNode: case NK_ElseNode: case NK_IfNode:
+    case NK_InNode: case NK_OrNode: case NK_AndNode: case NK_ParenthesesNode:
+    case NK_RescueModifierNode: case NK_RescueNode: case NK_BeginNode:
+    case NK_StatementsNode: case NK_UnlessNode: case NK_ReturnNode:
+    case NK_NextNode: case NK_BreakNode:
+      return 1;
+    default: return 0;
+  }
+}
 static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
   static const NodeKind alias_writes[] = {
     NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode,
@@ -3098,17 +3109,28 @@ static int propagate_alias_widening(Compiler *c, const IvarWriteIndex *ivw) {
          operator whose arms read them, each its own alias; a write of an
          ivar, a global or a class variable as the value (`@a = @b = []`)
          names its target, which it reads back as its value */
-      int arms_s[16], *arms = arms_s;
-      int na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, 16, VL_NIL);
-      /* -1 is also a full buffer: a `case` of more arms takes one as large
-         as the program, so no arm is left without its alias */
-      if (na < 0) {
-        if (!big) big = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
-        arms = big;
-        na = value_leaves_ex(c, nt_ref(nt, id, "value"), arms, 0, nt->count + 1, VL_NIL);
-      }
       AliasSide d;
-      if (na <= 0 || !alias_side(c, id, &d)) continue;
+      if (!alias_side(c, id, &d)) continue;
+      int val = nt_ref(nt, id, "value");
+      if (val < 0) continue;
+      int arms_s[16], *arms = arms_s, na;
+      NodeKind vk = nt_kind(nt, val);
+      if (vk == NK_CallNode || alias_read_kind(vk) || alias_write_value_kind(vk)) {
+        arms[0] = val;
+        na = 1;
+      } else if (!alias_vp_expands(vk)) {
+        continue;
+      } else {
+        na = value_leaves_ex(c, val, arms, 0, 16, VL_NIL);
+        /* -1 is also a full buffer: a `case` of more arms takes one as large
+           as the program, so no arm is left without its alias */
+        if (na < 0) {
+          if (!big) big = (int *)sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+          arms = big;
+          na = value_leaves_ex(c, val, arms, 0, nt->count + 1, VL_NIL);
+        }
+        if (na <= 0) continue;
+      }
       for (int a = 0; a < na; a++) {
         int v = nt_paren_single(nt, arms[a]);
         AliasSide r;
@@ -5837,20 +5859,44 @@ static int array_push_reopened(Compiler *c, int id, const char *nm) {
 }
 static int store_recv_passes_value(Compiler *c, int recv);
 /* Does the def of scope q yield, and yield nothing but its self as the one argument (`def tap2; yield self; self; end`)? */
-static int yields_self_only(Compiler *c, int q) {
+/* Not a walk of every yield per ask: tap_param_recv asks every scope at every store receiver, most of a Rails program's analysis */
+static signed char *g_yso;   /* per scope: 0 no yield, 1 only `yield self`, 2 another yield */
+static int g_yso_cap, g_yso_count, g_yso_nscopes;
+static const NodeTable *g_yso_nt;
+static unsigned long g_yso_edits;
+static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
+static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes answering 1, ascending */
+static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int def = c->scopes[q].def_node, ny = 0, bad = 0;
-  if (!c->scopes[q].yields) return 0;
+  if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
+      g_yso_nscopes == c->nscopes && g_yso_gen == comp_scope_index_gen() && g_yso_sedit == c->scope_edit_gen &&
+      g_yso_rewrites == c->nscope_rewrites)
+    return;
+  g_yso_nt = nt; g_yso_ver = nt->version; g_yso_edits = nt->edits; g_yso_count = nt->count;
+  g_yso_nscopes = c->nscopes; g_yso_gen = comp_scope_index_gen(); g_yso_sedit = c->scope_edit_gen;
+  g_yso_rewrites = c->nscope_rewrites;
+  SP_VEC_ENSURE(g_yso, g_yso_cap, c->nscopes, 256);
+  memset(g_yso, 0, (size_t)c->nscopes);
   NT_FOREACH_KIND(nt, NK_YieldNode, y) {
     Scope *ys = comp_scope_of(c, y);
-    if (!ys || ys != &c->scopes[q]) continue;
+    if (!ys) continue;
     int a = nt_ref(nt, y, "arguments"), an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    ny++;
-    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) bad = 1;
+    int yi = (int)(ys - c->scopes);
+    if (an != 1 || nt_kind(nt, av[0]) != NK_SelfNode) g_yso[yi] = 2;
+    else if (!g_yso[yi]) g_yso[yi] = 1;
   }
-  (void)def;
-  return ny > 0 && !bad;
+  g_yso_nlist = 0;
+  for (int q = 0; q < c->nscopes; q++)
+    if (g_yso[q] == 1) {
+      SP_VEC_ENSURE(g_yso_list, g_yso_lcap, g_yso_nlist + 1, 64);
+      g_yso_list[g_yso_nlist++] = q;
+    }
+}
+static int yields_self_only(Compiler *c, int q) {
+  if (!c->scopes[q].yields) return 0;
+  yields_self_index(c);
+  return g_yso[q] == 1;
 }
 /* The receiver of the `tap` / `then` call whose block parameter the read
    `recv` is, when nothing assigns the parameter: `[1].tap { |a| a << :s }`
@@ -5874,7 +5920,9 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
   /* a program's method that yields its self and nothing else: the block parameter is the receiver the same way */
-  for (int q = 0; q < c->nscopes && found != -2; q++) {
+  yields_self_index(c);
+  for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
+    int q = g_yso_list[qi];
     const char *dn = c->scopes[q].name;
     int dd = c->scopes[q].def_node;
     if (!dn || dd < 0 || !yields_self_only(c, q)) continue;
@@ -9304,8 +9352,6 @@ int infer_write_types(Compiler *c) {
      Complex) has no nil of its own, its zero reads as false or 0..0, so the
      slot takes the nil join a nil write gives it: the boxed value. */
   {
-    int *par = NULL;
-    DUPos dp = { NULL, NULL };
     static const NodeKind rk[] = { NK_LocalVariableReadNode, NK_LocalVariableAndWriteNode,
                                    NK_LocalVariableOperatorWriteNode };
     for (int q = 0; q < 3; q++)
@@ -9317,17 +9363,8 @@ int infer_write_types(Compiler *c) {
       if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
       const TyTraits *tr = ty_traits_of(lv->type);
       if (!tr || !(lv->type == TY_BOOL || tr->struct_valued) || lv->type == TY_CLASS) continue;
-      if (!par) {
-        par = du_parent_map(nt);
-        if (!par) break;
-        dp.pos = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
-        dp.done = sp_xcalloc((size_t)nt->count + 1, 1);
-        for (int k = 0; k < nt->count; k++) dp.pos[k] = -1;
-      }
-      if (du_read_maybe_unset(c, par, &dp, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
+      if (du_read_maybe_unset(c, r, nm)) lv_set_type(lv, ty_unify(lv->type, TY_NIL));
     }
-    if (par) du_memo_free();
-    free(par); free(dp.pos); free(dp.done);
   }
 
   /* Second pass: re-compute proc_ret for proc-typed locals after body-internal
@@ -13580,12 +13617,22 @@ int array_sources_widenable(Compiler *c, int v) {
   src_walk_free(&st);
   return ok;
 }
+/* 1 once widen_arg_array may have written the analysis state, a change
+   it reports or not: a pin re-asserted, a walk that writes as it goes,
+   the arrays widened where they are built (widen_boxed_array_sources_1
+   clears it around the call) */
+static int g_widen_arg_wrote;
 /* Widens every array the value `v` can be to the general Array, when all
    of them can be (array_src_walk). Returns 1 on a change. */
 static int widen_array_sources(Compiler *c, int v) {
   SrcWalk st;
   src_walk_init(&st, 0);
-  int ch = array_src_walk(c, v, 0, 0, &st, 0) ? array_src_walk(c, v, 0, 1, &st, 0) : 0;
+  /* (the check only reads: no array is widened unless every one can be) */
+  int ch = 0;
+  if (array_src_walk(c, v, 0, 0, &st, 0)) {
+    ch = array_src_walk(c, v, 0, 1, &st, 0);
+    g_widen_arg_wrote = 1;
+  }
   src_walk_free(&st);
   return ch;
 }
@@ -13629,6 +13676,7 @@ int widen_arg_array(Compiler *c, int arg) {
       /* ...and what the sites that bind it pass there */
       ch |= widen_block_param_arrays(c, asc, an, TY_POLY, 0);
       if (!wbas_shared) wbas_touch();
+      g_widen_arg_wrote = 1;
       return ch;
     }
     if (al->is_param) {
@@ -13645,7 +13693,9 @@ int widen_arg_array(Compiler *c, int arg) {
          its writes: only a new pin is a change, or a widening asked every
          round never settles */
       int was = al->poly_array_pin;
-      lv_set_type(al, TY_POLY_ARRAY); al->poly_array_pin = 1; return !was;
+      lv_set_type(al, TY_POLY_ARRAY); al->poly_array_pin = 1;
+      g_widen_arg_wrote = 1;
+      return !was;
     }
     return widen_array_sources(c, arg);
   }
@@ -15016,8 +15066,13 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
       wbas_touch();
       return 1;
     }
+    /* (a call that wrote nothing leaves the generation open: the memo's
+       records still stand, and the walks sharing them stay linear) */
+    int outer = g_widen_arg_wrote;
+    g_widen_arg_wrote = 0;
     int w = widen_arg_array(c, v);
-    wbas_touch();
+    if (w || g_widen_arg_wrote) wbas_touch();
+    g_widen_arg_wrote |= outer;
     return w;
   }
   if (vt != TY_POLY) return 0;
@@ -24158,17 +24213,17 @@ int desugar_block_capture_wrap(Compiler *c) {
    the same materialize-then-dispatch the Enumerable methods already take on a
    Range or a user each (#3366). #each / #each_child / #read and the handle
    readers keep their dedicated arms. */
+static const char *const dir_enum_names[] = {
+  "to_a", "map", "collect", "select", "filter", "reject", "sort", "sort_by",
+  "min", "max", "min_by", "max_by", "count", "include?", "member?", "find",
+  "detect", "each_entry", "each_with_index", "each_with_object", "group_by",
+  "partition", "flat_map", "reduce", "inject", "sum", "tally", "first",
+  "take", "drop", "take_while", "drop_while", "zip", "each_slice",
+  "each_cons", "any?", "all?", "none?", "one?", "filter_map", "find_index",
+  "chunk_while", "slice_when", "uniq", "reverse_each", "lazy", NULL };
 static int dir_enumerable_name(const char *nm) {
   if (!nm) return 0;
-  static const char *const E[] = {
-    "to_a", "map", "collect", "select", "filter", "reject", "sort", "sort_by",
-    "min", "max", "min_by", "max_by", "count", "include?", "member?", "find",
-    "detect", "each_entry", "each_with_index", "each_with_object", "group_by",
-    "partition", "flat_map", "reduce", "inject", "sum", "tally", "first",
-    "take", "drop", "take_while", "drop_while", "zip", "each_slice",
-    "each_cons", "any?", "all?", "none?", "one?", "filter_map", "find_index",
-    "chunk_while", "slice_when", "uniq", "reverse_each", "lazy", NULL };
-  return str_in(nm, E);
+  return str_in(nm, dir_enum_names);
 }
 /* Whether an argument the streaming File.foreach evaluates after opening the
    file reads the same as one evaluated before it, as CRuby does: a literal or
@@ -24380,19 +24435,114 @@ int desugar_open_block_ensure(Compiler *c) {
   return changed;
 }
 
+static int ds_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+static int ds_maybe_dir_recv_kind(NodeKind rk, int has_dir_reopen) {
+  return !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
+           rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
+           rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
+           rk == NK_RangeNode || rk == NK_LambdaNode || (rk == NK_SelfNode && !has_dir_reopen));
+}
+static struct {
+  const Compiler *c;
+  const NodeTable *nt;
+  int count, nclasses, has_dir_reopen, has_foreach_first, has_pipe_block;
+  unsigned version, shape, cpgen;
+  unsigned long edits;
+  int *calls, ncalls, ccalls;
+} ds_cache;
+
 int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
-  /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
-  int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST), has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
-  int has_dir_reopen = 0;
-  for (int k = 0; k < c->nclasses; k++)
-    if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
-  int ncalls = 0;
-  const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
-  int *calls = ncalls > 0 ? sp_xmalloc(sizeof(int) * (size_t)ncalls) : NULL;
-  if (ncalls > 0) memcpy(calls, cids, sizeof(int) * (size_t)ncalls);
+  unsigned shape = comp_class_shape_gen(), cpgen = comp_class_path_gen();
+  if (ds_cache.c != c || ds_cache.nt != nt || ds_cache.count != n0 ||
+      ds_cache.version != nt->version || ds_cache.edits != nt->edits ||
+      ds_cache.nclasses != c->nclasses || ds_cache.shape != shape ||
+      ds_cache.cpgen != cpgen) {
+    /* the parser spliced builtins/file_foreach_first.rb (File.foreach(..).first), builtins/io_pipe.rb (IO.pipe { }) */
+    int has_foreach_first = lower_row_spliced(nt, LR_FOREACH_FIRST);
+    int has_pipe_block = lower_row_spliced(nt, LR_PIPE_BLOCK);
+    int has_dir_reopen = 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if (c->classes[k].name && sp_streq(c->classes[k].name, "Dir")) { has_dir_reopen = 1; break; }
+    ds_cache.has_dir_reopen = has_dir_reopen;
+    ds_cache.has_foreach_first = has_foreach_first;
+    ds_cache.has_pipe_block = has_pipe_block;
+    ds_cache.ncalls = 0;
+    /* All call names that can match any arm of desugar_dir_surface directly:
+       dir_enum_names[] (which includes "lazy" and "first"), plus Kernel#open,
+       IO/File/Dir surface methods, and dir_surface_alias(). */
+    static const char *const ds_extra[] = {
+      "open", "pipe", "read", "write", "binread", "binwrite", "readlines",
+      "foreach", "each_child", "glob", "chdir", "getwd", "delete", "unlink", "[]"
+    };
+    size_t n_enum = (sizeof dir_enum_names / sizeof dir_enum_names[0]) - 1;
+    size_t n_extra = sizeof ds_extra / sizeof ds_extra[0];
+    for (size_t ni = 0; ni < n_enum + n_extra; ni++) {
+      const char *dn = ni < n_enum ? dir_enum_names[ni] : ds_extra[ni - n_enum];
+      int is_dir_enum = ni < n_enum;
+      int is_lazy = sp_streq(dn, "lazy");
+      int is_open = sp_streq(dn, "open");
+      int is_first = sp_streq(dn, "first");
+      for (int id = an_calls_named_first(c, dn); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int recv = nt_ref(nt, id, "receiver");
+        int keep = 0;
+        if (is_dir_enum && recv >= 0 && ds_maybe_dir_recv_kind(nt_kind(nt, recv), has_dir_reopen)) keep = 1;
+        else if (is_lazy && recv >= 0 && nt_ref(nt, id, "block") < 0) keep = 1;
+        else if (is_open && recv < 0 && nt_ref(nt, id, "arguments") >= 0) keep = 1;
+        else if (is_first && has_foreach_first && lower_row_nt(nt, id, LR_FOREACH_FIRST)) keep = 1;
+        else if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode) {
+          const char *rn = key_name(c, recv);
+          if (rn && (sp_streq(rn, "IO") || sp_streq(rn, "File") || sp_streq(rn, "Dir"))) keep = 1;
+        }
+        if (!keep) continue;
+        SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+        ds_cache.calls[ds_cache.ncalls++] = id;
+      }
+    }
+    /* Calls chained onto an ENV mutator (`ENV.clear.x`): locate via the inner
+       ENV mutator's parent instead of scanning every CallNode. */
+    static const char *const env_muts[6] = {
+      "clear", "delete_if", "keep_if", "update", "merge!", "replace" };
+    const int *par = NULL;
+    for (int ei = 0; ei < 6; ei++) {
+      for (int r = an_calls_named_first(c, env_muts[ei]); r >= 0 && r < n0; r = an_calls_named_next(r)) {
+        if (nt_kind(nt, r) != NK_CallNode) continue;
+        int mrecv = nt_ref(nt, r, "receiver");
+        if (mrecv < 0 || nt_kind(nt, mrecv) != NK_ConstantReadNode) continue;
+        const char *mrn = key_name(c, mrecv);
+        if (!mrn || !sp_streq(mrn, "ENV")) continue;
+        if (!par) par = comp_parent_map(c);
+        int p = (par && r < nt->count) ? par[r] : -1;
+        if (p >= 0 && p < n0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == r) {
+          SP_VEC_ENSURE(ds_cache.calls, ds_cache.ccalls, ds_cache.ncalls + 1, 64);
+          ds_cache.calls[ds_cache.ncalls++] = p;
+        }
+      }
+    }
+    if (ds_cache.ncalls > 1) {
+      qsort(ds_cache.calls, (size_t)ds_cache.ncalls, sizeof(int), ds_int_cmp);
+      int out = 0;
+      for (int i = 0; i < ds_cache.ncalls; i++)
+        if (i == 0 || ds_cache.calls[i] != ds_cache.calls[i - 1])
+          ds_cache.calls[out++] = ds_cache.calls[i];
+      ds_cache.ncalls = out;
+    }
+    ds_cache.c = c; ds_cache.nt = nt; ds_cache.count = n0;
+    ds_cache.version = nt->version; ds_cache.edits = nt->edits;
+    ds_cache.nclasses = c->nclasses; ds_cache.shape = shape;
+    ds_cache.cpgen = cpgen;
+  }
+  int has_foreach_first = ds_cache.has_foreach_first;
+  int has_pipe_block = ds_cache.has_pipe_block;
+  int has_dir_reopen = ds_cache.has_dir_reopen;
+  int ncalls = ds_cache.ncalls;
+  const int *calls = ds_cache.calls;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (id >= n0) break;
@@ -24401,10 +24551,7 @@ int desugar_dir_surface(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (nm && recv >= 0 && dir_enumerable_name(nm)) {
       NodeKind rk = nt_kind(nt, recv);
-      int maybe_dir = !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode || rk == NK_SymbolNode ||
-                        rk == NK_ArrayNode || rk == NK_HashNode || rk == NK_TrueNode || rk == NK_FalseNode ||
-                        rk == NK_NilNode || rk == NK_InterpolatedStringNode || rk == NK_RegularExpressionNode ||
-                        rk == NK_RangeNode || rk == NK_LambdaNode || (rk == NK_SelfNode && !has_dir_reopen));
+      int maybe_dir = ds_maybe_dir_recv_kind(rk, has_dir_reopen);
       if (maybe_dir && rk == NK_LocalVariableReadNode && nt_int(nt, recv, "depth", 0) == 0) {
         Scope *sc = comp_scope_of(c, recv);
         const char *ln = nt_str(nt, recv, "name");
@@ -24908,7 +25055,6 @@ int desugar_dir_surface(Compiler *c) {
       changed = 1; continue;
     }
   }
-  free(calls);
   return changed;
 }
 
@@ -26077,10 +26223,10 @@ static void ple_mark_escaped(Compiler *c, int x) {
   if (!vn) return;
   for (int i = 0; i < ple_npw; i++) {
     if (ple_pw[i * 4] != want_kind) continue;
-    if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
-        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
     const char *wn = nt_str(nt, ple_pw[i * 4 + 2], "name");
     if (!wn || !sp_streq(wn, vn)) continue;
+    if (want_kind != 1 && ple_pw[i * 4 + 1] != want_idx &&
+        !(want_kind == 2 && (ivar_same_holder(c, ple_pw[i * 4 + 2], x) || ivar_inherited_holder(c, ple_pw[i * 4 + 2], x)))) continue;
     ple_escaped[ple_pw[i * 4 + 3]] = 1;
   }
 }
@@ -28390,13 +28536,12 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
     }
     char wnm[300];
     snprintf(wnm, sizeof wnm, "%s=", an);
-    NT_FOREACH_KIND(nt, NK_CallNode, w) {
-      const char *cn = nt_str(nt, w, "name");
+    for (int w = an_calls_named_first(c, wnm); w >= 0; w = an_calls_named_next(w)) {
       int wr = nt_ref(nt, w, "receiver"), wargs = 0;
       const int *wv = nt_call_args(nt, w, &wargs);
       TyKind wt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
       MethodLookup wm = { .def_class = -1 };
-      if (!cn || !sp_streq(cn, wnm) || wargs != 1 || !ty_is_object(wt) ||
+      if (wargs != 1 || !ty_is_object(wt) ||
           !call_attr_target(c, w, ty_object_class(wt), an, CT_ATTR | CT_WRITER, &wm) || wm.def_class != ml.def_class) continue;
       CsProcArms a = { c, recv, argv, argc, depth, 0 };
       for_each_value_position(nt, wv[0], VPS_ALL, cs_proc_arm, &a);
@@ -28406,43 +28551,43 @@ static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, i
   }
   const char *varname = nt_str(nt, recv, "name");
   if (!varname || depth > 4) return 0;
-  /* the name's kind, and the writes of that name, through the kind index
-     (every match is taken, so the kinds' order does not matter) */
-  int want_kind, nwk = 1;
+  /* Look up local writes by name. For the other kinds, check the name
+     before resolving an ivar's holder and its inheritance line. */
+  Scope *call_scope = comp_scope_of(c, recv);
+  CsProcArms a = { c, recv, argv, argc, depth, 0 };
+  int nwk = 1;
   NodeKind wks[2] = { NK_NONE, NK_NONE };
-  switch (nt_kind(nt, recv)) {
+  switch (rk) {
   case NK_LocalVariableReadNode:
-    want_kind = 0; wks[0] = NK_LocalVariableWriteNode; break;
+    for (int w = an_local_writes_named_first(c, varname); w >= 0; w = an_local_writes_named_next(w)) {
+      if (comp_scope_of(c, w) != call_scope) continue;
+      int val = nt_ref(nt, w, "value");
+      if (val >= 0) for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
+    }
+    return a.changed;
   case NK_ConstantReadNode:
   case NK_ConstantPathNode:
-    want_kind = 1; wks[0] = NK_ConstantWriteNode; wks[1] = NK_ConstantPathWriteNode; nwk = 2; break;
+    wks[0] = NK_ConstantWriteNode; wks[1] = NK_ConstantPathWriteNode; nwk = 2; break;
   case NK_InstanceVariableReadNode:
-    want_kind = 2; wks[0] = NK_InstanceVariableWriteNode; break;
+    wks[0] = NK_InstanceVariableWriteNode; break;
   case NK_GlobalVariableReadNode:
-    want_kind = 3; wks[0] = NK_GlobalVariableWriteNode; break;
+    wks[0] = NK_GlobalVariableWriteNode; break;
   default:
     return 0;
   }
-  Scope *call_scope = comp_scope_of(c, recv);
   int call_cls = call_scope ? call_scope->class_id : -1;
   for (int wki = 0; wki < nwk; wki++)
   NT_FOREACH_KIND(nt, wks[wki], w) {
-    if (want_kind == 0) {
-      if (comp_scope_of(c, w) != call_scope) continue;
-    }
-    else if (want_kind == 2) {
+    const char *wname = nt_str(nt, w, "name");
+    if (!wname || !sp_streq(wname, varname)) continue;
+    if (rk == NK_InstanceVariableReadNode) {
       Scope *ws = comp_scope_of(c, w);
       if (!ws || (ws->class_id != call_cls && !ivar_same_holder(c, w, recv) && !ivar_inherited_holder(c, w, recv))) continue;
     }
-    const char *wname = nt_str(nt, w, "name");
-    if (!wname || !sp_streq(wname, varname)) continue;
     int val = nt_ref(nt, w, "value");
-    if (val < 0) continue;
-    CsProcArms a = { c, recv, argv, argc, depth, 0 };
-    for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
-    changed |= a.changed;
+    if (val >= 0) for_each_value_position(nt, val, VPS_ALL, cs_proc_arm, &a);
   }
-  return changed;
+  return a.changed;
 }
 
 static TyKind scan_block_param_type(Compiler *c, int id) {
@@ -29848,6 +29993,21 @@ int scope_block_given_else_last(Compiler *c, Scope *sc) {
   return en > 0 ? eb[en - 1] : -1;
 }
 
+/* The value a call of method sc without a block answers by its tail's else
+   arm, et: joined with what the method's `return`s answer, as a call
+   without a block may leave by one of them (`return unless ok` ahead of a
+   `block_given? ? yield : true` tail answers nil there). TY_UNKNOWN while a
+   return is still untyped. */
+TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et) {
+  if (et == TY_UNKNOWN) return et;
+  for (int u = comp_ret_first(c, sc->idx); u >= 0; u = comp_ret_next(c, u)) {
+    TyKind rt = return_node_type(c, u);
+    if (rt == TY_UNKNOWN) return TY_UNKNOWN;
+    et = ty_unify(et, rt == TY_VOID ? TY_NIL : rt);
+  }
+  return et;
+}
+
 /* The return of a singleton override `def o.m` whose body answers `r`. An
    object without the override (a #dup, or `o` before the def runs) calls
    the parent's method through the override's C function (emit_method), so
@@ -30050,7 +30210,7 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
       int ts = nt_ref(nt, last, "statements"), es = nt_ref(nt, sub, "statements");
       int tn3 = 0; const int *tb3 = ts >= 0 ? nt_arr(nt, ts, "body", &tn3) : NULL;
       int en3 = 0; const int *eb3 = es >= 0 ? nt_arr(nt, es, "body", &en3) : NULL;
-      TyKind et = en3 > 0 ? infer_type(c, eb3[en3 - 1]) : TY_NIL;
+      TyKind et = scope_noblock_ret_with_returns(c, sc, en3 > 0 ? infer_type(c, eb3[en3 - 1]) : TY_NIL);
       if (et != TY_UNKNOWN && sc->ret_noblock != et) scope_set_ret_noblock(sc, et);
       /* a block arm ending in `yield` is typed per call site by
          method_call_ret, as a yield-tailed body is; any other block arm
@@ -33009,4 +33169,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   free(bi_rw.ce_kind); free(bi_rw.ce_done);
   free(bi_rw.ce_l); free(bi_rw.ce_r); free(bi_rw.ce_a);
   memset(&bi_rw, 0, sizeof bi_rw);
+
+  free(ds_cache.calls);
+  memset(&ds_cache, 0, sizeof ds_cache);
 }

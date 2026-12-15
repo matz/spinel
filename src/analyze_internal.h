@@ -95,13 +95,12 @@ int lr_mixin_body_site(const NodeTable *nt, int node, int frame);
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts);
 int lr_hook_has_super(const NodeTable *nt, int hb);
 /* The definite-assignment walk (analyze.c), shared with the nil facts
-   (analyze_nil.c): the program's parent map, each statement's place in its
-   list (filled one list at a time, -1 for a node not in its parent's list),
-   whether a read of local `nm` can run before any write of it, and the
-   per-list memo the walk keeps, freed once a pass is done with it. */
-typedef struct { int *pos; char *done; } DUPos;
+   (analyze_nil.c): the program's parent map, whether a read of local `nm`
+   can run before any write of it (caching the parent map, statement
+   positions, per-list memo and per-read answers across unchanged trees),
+   and cleanup at the end of analysis. */
 int *du_parent_map(const NodeTable *nt);
-int du_read_maybe_unset(Compiler *c, const int *par, DUPos *dp, int rd, const char *nm);
+int du_read_maybe_unset(Compiler *c, int rd, const char *nm);
 void du_memo_free(void);
 /* The edges an_value_dropped climbs: where a value is passed on to the
    statement or the block that holds it. */
@@ -336,6 +335,7 @@ int an_range_index(Compiler *c, int n);
 /* Last statement of a scope's body, or -1. */
 int scope_body_last(Compiler *c, int mi);
 int scope_block_given_else_last(Compiler *c, Scope *sc);
+TyKind scope_noblock_ret_with_returns(Compiler *c, Scope *sc, TyKind et);   /* ...joined with its returns' values */
 /* ...or the begin a def's own rescue makes its body (analyze_util.c). */
 int scope_body_value(Compiler *c, int mi);
 int scope_calls_super(Compiler *c, int s);   /* analyze.c */
@@ -404,6 +404,7 @@ int an_user_defines_method(Compiler *c, const char *name);
 int exc_super_reopen_initialize(Compiler *c, int ci);   /* codegen.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
+int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
 /* Can the value of `node` be a Hash literal (a local's, a parameter's, a
    program method's, followed as a block argument's Symbols are)? */
 int psb_may_be_hash(Compiler *c, int node);
@@ -1076,6 +1077,7 @@ int desugar_file_constants(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
+int desugar_ostruct_delete_field_block(Compiler *c);
 int desugar_super_method_missing(Compiler *c);
 int desugar_missing_cmethod_calls(Compiler *c);
 int desugar_missing_method_calls(Compiler *c);

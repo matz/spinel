@@ -26,6 +26,8 @@
 #if FX_FFI
 #include <dlfcn.h>
 #include <ffi.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef enum {
   FX_FT_INT, FX_FT_UINT32, FX_FT_INT32, FX_FT_UINT16, FX_FT_INT16, FX_FT_UINT8, FX_FT_INT8,
@@ -215,6 +217,273 @@ static void fx_ffi_open(const char *lib) {
   sp_raise_cls("LoadError", sp_sprintf("could not open library '%s': %s", lib, dlerror()));
 }
 
+/* ffi_source "C": spinel compiles the fragment into the C of the program,
+   after spinel_rt.h and before the generated bodies (docs/FFI.md of
+   spinel). Fluxpinel keeps each fragment in the order it runs. The first
+   call of a function that dlsym does not find compiles the fragments that
+   wait, as one file, into a shared object with the C compiler and the
+   flags of the kit, and opens it with RTLD_GLOBAL.
+
+   - The object is kept in a cache, named by a hash of the compiler, the
+     flags, the revision of spinel and the text, so a later run opens it
+     with no compile. FLUXPINEL_CACHE names the directory; else it is
+     fluxpinel/ffi_source under XDG_CACHE_HOME or ~/.cache. A directory
+     that another user owns, or that the group or others can write, is
+     refused: the object runs as native code.
+   - The file starts with the headers of the C library that adapters use
+     and sp_ffi_bin_len (of a :binstr return), which is the variable of
+     the binary: it links with -rdynamic. It does not include spinel_rt.h,
+     as the TU of spinel does: the constructors of that header would set
+     the hooks of the runtime again, to the copies in the object. A
+     fragment that needs a type of the runtime does not compile, and the
+     message names the log of the compiler.
+   - The flags of each ffi_cflags join the command, as spinel adds them
+     to the program.
+   - A fragment that comes after the compile goes in the next object. It
+     does not see a static function of an earlier one.
+   - A binary with no kit (an executable of xpin build on another
+     machine) or with no C compiler does not compile: the call raises
+     NotImplementedError, and the message tells why. */
+typedef struct FxFfiSource {
+  char *mod;
+  char *src;
+  struct FxFfiSource *next;
+} FxFfiSource;
+
+static FxFfiSource *fx_ffi_sources;
+static FxFfiSource **fx_ffi_sources_tail = &fx_ffi_sources;
+static char *fx_ffi_cflags;           /* the flags of each ffi_cflags, malloc'ed */
+static char *fx_ffi_source_problem;   /* why the last compile gave nothing */
+
+typedef struct {
+  char *p;
+  size_t n, cap;
+} FxBuf;
+
+static void fx_buf_add(FxBuf *b, const char *s) {
+  size_t len = strlen(s);
+  if (b->n + len + 1 > b->cap) {
+    b->cap = (b->n + len + 1) * 2;
+    b->p = realloc(b->p, b->cap);
+  }
+  memcpy(b->p + b->n, s, len + 1);
+  b->n += len;
+}
+
+/* s in single quotes for /bin/sh */
+static void fx_buf_add_quoted(FxBuf *b, const char *s) {
+  fx_buf_add(b, "'");
+  for (const char *q = s; *q; q++) {
+    if (*q == '\'') fx_buf_add(b, "'\\''");
+    else {
+      char c[2] = { *q, 0 };
+      fx_buf_add(b, c);
+    }
+  }
+  fx_buf_add(b, "'");
+}
+
+static void fx_ffi_source_add(const char *mod, const char *src) {
+  FxFfiSource *s = calloc(1, sizeof *s);
+  s->mod = strdup(mod);
+  s->src = strdup(src);
+  *fx_ffi_sources_tail = s;
+  fx_ffi_sources_tail = &s->next;
+}
+
+static void fx_ffi_cflags_add(const char *flags) {
+  FxBuf b = { fx_ffi_cflags, fx_ffi_cflags ? strlen(fx_ffi_cflags) : 0, fx_ffi_cflags ? strlen(fx_ffi_cflags) + 1 : 0 };
+  if (b.n) fx_buf_add(&b, " ");
+  fx_buf_add(&b, flags);
+  fx_ffi_cflags = b.p;
+}
+
+static void fx_ffi_source_fail(char *why) {
+  free(fx_ffi_source_problem);
+  fx_ffi_source_problem = why;
+}
+
+#ifdef FX_KIT_CONF
+/* the value of KEY= in the kit file, malloc'ed, or NULL */
+static char *fx_kit_value(const char *key) {
+  FILE *f = fopen(FX_KIT_CONF, "r");
+  if (!f) return NULL;
+  char *line = NULL, *r = NULL;
+  size_t cap = 0, klen = strlen(key);
+  ssize_t n;
+  while (!r && (n = getline(&line, &cap, f)) >= 0) {
+    if ((size_t)n > klen && !strncmp(line, key, klen) && line[klen] == '=') {
+      while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+      r = strdup(line + klen + 1);
+    }
+  }
+  free(line);
+  fclose(f);
+  return r;
+}
+#endif
+
+/* the directory of the cache, made when absent; NULL, with the problem
+   set, when it cannot be used */
+static char *fx_ffi_source_dir(void) {
+  const char *env = getenv("FLUXPINEL_CACHE");
+  FxBuf d = { 0 };
+  if (env && *env) fx_buf_add(&d, env);
+  else {
+    const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    if (xdg && *xdg) fx_buf_add(&d, xdg);
+    else if (home && *home) {
+      fx_buf_add(&d, home);
+      fx_buf_add(&d, "/.cache");
+    } else {
+      fx_ffi_source_fail(strdup("no cache directory: set FLUXPINEL_CACHE or HOME"));
+      return NULL;
+    }
+    fx_buf_add(&d, "/fluxpinel/ffi_source");
+  }
+  /* make each missing level, the last one 0700 */
+  for (char *s = d.p + 1; ; s++) {
+    if (*s == '/' || !*s) {
+      char c = *s;
+      *s = 0;
+      mkdir(d.p, c ? 0755 : 0700);
+      *s = c;
+      if (!c) break;
+    }
+  }
+  struct stat st;
+  if (stat(d.p, &st) || !S_ISDIR(st.st_mode)) {
+    fx_ffi_source_fail(strdup(sp_sprintf("no cache directory %s", d.p)));
+  } else if (st.st_uid != geteuid() || (st.st_mode & 022)) {
+    fx_ffi_source_fail(strdup(sp_sprintf("the cache directory %s is another user's or others can write it", d.p)));
+  } else {
+    return d.p;
+  }
+  free(d.p);
+  return NULL;
+}
+
+/* FNV-1a, 64 bits */
+static uint64_t fx_fnv64(uint64_t h, const char *s) {
+  for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
+  return (h ^ 0xff) * 1099511628211ULL;   /* the end of each part */
+}
+
+/* Compiles the fragments that wait and opens the object. Answers 1 when
+   an object opened. */
+static int fx_ffi_sources_build(void) {
+  if (!fx_ffi_sources) return 0;
+#ifndef FX_KIT_CONF
+  fx_ffi_source_fail(strdup("this binary has no kit to compile an ffi_source"));
+  return 0;
+#else
+  char *cc = fx_kit_value("cc"), *cflags = fx_kit_value("cflags");
+  if (!cc || !*cc || !cflags) {
+    fx_ffi_source_fail(strdup(sp_sprintf("no C compiler in the kit %s to compile an ffi_source", FX_KIT_CONF)));
+    free(cc), free(cflags);
+    return 0;
+  }
+  FxBuf text = { 0 };
+  fx_buf_add(&text, "/* the ffi_source fragments of a program of Fluxpinel */\n"
+                    "#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n"
+                    "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n"
+                    "#include \"sp_types.h\"\nextern SP_TLS int sp_ffi_bin_len;\n");
+  for (FxFfiSource *s = fx_ffi_sources; s; s = s->next) {
+    fx_buf_add(&text, "\n/* ffi_source: ");
+    fx_buf_add(&text, s->mod);
+    fx_buf_add(&text, " */\n");
+    fx_buf_add(&text, s->src);
+    fx_buf_add(&text, "\n/* end ffi_source */\n");
+  }
+  FxBuf flags = { 0 };
+  fx_buf_add(&flags, cflags);
+  if (fx_ffi_cflags) {
+    fx_buf_add(&flags, " ");
+    fx_buf_add(&flags, fx_ffi_cflags);
+  }
+  /* PIC and a TLS model that a loaded object may use */
+  fx_buf_add(&flags, " -fPIC -shared -ftls-model=global-dynamic");
+#ifdef __APPLE__
+  fx_buf_add(&flags, " -undefined dynamic_lookup");
+#endif
+  uint64_t h = 14695981039346656037ULL;
+  h = fx_fnv64(h, cc);
+  h = fx_fnv64(h, flags.p);
+#ifdef FX_SPINEL_REV
+  h = fx_fnv64(h, FX_SPINEL_REV);
+#endif
+  h = fx_fnv64(h, text.p);
+  int ok = 0;
+  char *dir = fx_ffi_source_dir();
+  if (dir) {
+    char *base = strdup(sp_sprintf("%s/%016llx", dir, (unsigned long long)h));
+    char *so = strdup(sp_sprintf("%s.so", base));
+    if (access(so, R_OK)) {
+      char *c = strdup(sp_sprintf("%s.%d.c", base, (int)getpid()));
+      char *tmp = strdup(sp_sprintf("%s.%d.so", base, (int)getpid()));
+      char *log = strdup(sp_sprintf("%s.log", base));
+      FILE *f = fopen(c, "w");
+      if (f) {
+        fputs(text.p, f);
+        fclose(f);
+        FxBuf cmd = { 0 };
+        fx_buf_add(&cmd, cc);
+        fx_buf_add(&cmd, " ");
+        fx_buf_add(&cmd, flags.p);
+        fx_buf_add(&cmd, " -o ");
+        fx_buf_add_quoted(&cmd, tmp);
+        fx_buf_add(&cmd, " ");
+        fx_buf_add_quoted(&cmd, c);
+        fx_buf_add(&cmd, " > ");
+        fx_buf_add_quoted(&cmd, log);
+        fx_buf_add(&cmd, " 2>&1");
+        int st = system(cmd.p);
+        free(cmd.p);
+        if (st == 0 && rename(tmp, so) == 0) unlink(log);
+        else {
+          unlink(tmp);
+          fx_ffi_source_fail(strdup(sp_sprintf("an ffi_source did not compile: %s", log)));
+        }
+        unlink(c);
+      } else {
+        fx_ffi_source_fail(strdup(sp_sprintf("cannot write %s", c)));
+      }
+      free(c), free(tmp), free(log);
+    }
+    if (!access(so, R_OK)) {
+      if (dlopen(so, RTLD_NOW | RTLD_GLOBAL)) ok = 1;
+      else fx_ffi_source_fail(strdup(sp_sprintf("could not open %s: %s", so, dlerror())));
+    }
+    free(base), free(so), free(dir);
+  }
+  /* the fragments are done with, opened or not: a second call does not
+     run the compiler again */
+  while (fx_ffi_sources) {
+    FxFfiSource *n = fx_ffi_sources->next;
+    free(fx_ffi_sources->mod), free(fx_ffi_sources->src), free(fx_ffi_sources);
+    fx_ffi_sources = n;
+  }
+  fx_ffi_sources_tail = &fx_ffi_sources;
+  free(text.p), free(flags.p), free(cc), free(cflags);
+  if (ok) fx_ffi_source_fail(NULL);
+  return ok;
+#endif
+}
+
+/* dlsym, after the fragments that wait are compiled when the symbol is
+   not there yet */
+static void *fx_ffi_find(const char *name) {
+  void *fn = dlsym(RTLD_DEFAULT, name);
+  if (!fn && fx_ffi_sources && fx_ffi_sources_build()) fn = dlsym(RTLD_DEFAULT, name);
+  return fn;
+}
+
+/* the message of a function that is not there */
+static const char *fx_ffi_missing(const char *what, const char *name) {
+  if (fx_ffi_source_problem) return sp_sprintf("%s %s not found (%s)", what, name, fx_ffi_source_problem);
+  return sp_sprintf("%s %s not found", what, name);
+}
+
 static FxFfi *fx_ffi_new(int kind) {
   FxFfi *x = calloc(1, sizeof *x);
   x->kind = kind;
@@ -360,7 +629,11 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
   }
   /* what the build of spinel reads: the flags of the C compiler, and the
      objects of a package, which the Makefile links into Fluxpinel */
-  if (FX_IS("ffi_cflags") || FX_IS("native_lib") || FX_IS("native_obj") || FX_IS("native_obj_reflect"))
+  if (FX_IS("ffi_cflags")) {
+    for (int i = 0; i < argc; i++) fx_ffi_cflags_add(sp_poly_recv_s(argv[i], name));
+    return 1;
+  }
+  if (FX_IS("native_lib") || FX_IS("native_obj") || FX_IS("native_obj_reflect"))
     return 1;
   if (FX_IS("ffi_const") && argc == 2 && argv[0].tag == SP_TAG_SYM) {
     fx_const_set(k, (sp_sym)argv[0].v.i, argv[1]);
@@ -439,10 +712,11 @@ static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, 
     *out = argv[0];
     return 1;
   }
-  /* ffi_source "C": spinel compiles the fragment into the program;
-     Fluxpinel cannot, so the fragment is not there. A function that only
-     the fragment defines is not found at its first call. */
-  if (FX_IS("ffi_source")) return 1;
+  /* ffi_source "C": kept until a call needs it (fx_ffi_sources_build) */
+  if (FX_IS("ffi_source")) {
+    if (argc == 1 && fx_is_string(argv[0])) fx_ffi_source_add(k->name, sp_poly_recv_s(argv[0], name));
+    return 1;
+  }
   if (fx_native_decl(name, argc, argv)) return 1;
   if (FX_IS("ffi_struct") || FX_IS("native_new") || FX_IS("native_method")) fx_gap(sp_sprintf("%s", name));
   return 0;
@@ -559,9 +833,11 @@ static sp_RbVal fx_ffi_ret(FxFfiType t, const void *r) {
     return s ? fx_new_string((const uint8_t *)s, strlen(s)) : sp_box_nil();
   }
   case FX_FT_BINSTR: {
-    /* the callee set the byte count just before it returned */
+    /* the callee set the byte count just before it returned; the String
+       is binary, as spinel makes it */
     const char *s = *(const char *const *)r;
-    return s ? fx_new_string((const uint8_t *)s, (size_t)sp_ffi_bin_len) : sp_box_nil();
+    return s ? sp_box_str_new(sp_str_as_binary(sp_str_from_bytes(s, (size_t)(sp_ffi_bin_len < 0 ? 0 : sp_ffi_bin_len))))
+             : sp_box_nil();
   }
   case FX_FT_PTR: return fx_ptr_box(*(void *const *)r);
   case FX_FT_ANY: return *(const sp_RbVal *)r;
@@ -684,8 +960,8 @@ static sp_RbVal fx_ffi_call(FxFfi *x, int argc, sp_RbVal *argv) {
   if (argc != x->nargs)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", argc, x->nargs));
   if (!x->fn) {
-    x->fn = dlsym(RTLD_DEFAULT, x->name);
-    if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("FFI function %s not found", x->name));
+    x->fn = fx_ffi_find(x->name);
+    if (!x->fn) sp_raise_cls("NotImplementedError", fx_ffi_missing("FFI function", x->name));
   }
   FxFfiSlot slots[x->nargs ? x->nargs : 1];
   void *values[x->nargs ? x->nargs : 1];

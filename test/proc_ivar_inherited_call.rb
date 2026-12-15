@@ -11,11 +11,14 @@ class Base
 end
 class Sub < Base
   def run(v) = @cb.call(v)
+  def via_local(v) = (cb = @cb; cb.call(v))
+  def other_local = (cb = ->(n) { n + 1 }; cb.call(41))
 end
 s = Sub.new
 s.arm_base
 puts s.run("str")
 puts s.run([1, 2])
+puts s.via_local("local"), s.other_local
 
 # siblings: each has its own lambda and call
 class A0; end

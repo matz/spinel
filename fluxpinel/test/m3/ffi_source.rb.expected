@@ -1,0 +1,7 @@
+42
+"a\x00b\xFF"
+4
+#<Encoding:BINARY (ASCII-8BIT)>
+"hello, ffi_source"
+2.5
+-6

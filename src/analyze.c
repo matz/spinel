@@ -42238,6 +42238,25 @@ static int psb_new_may_run(Compiler *c, int call, int cls) {
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
 static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* Not every call of the method's name: a bare `initialize(x)` of DateTime reached BlobMetadata#initialize, and `Struct.new(:json)` DateTime.new */
+static int psb_call_reaches(Compiler *c, int call, int si) {
+  const NodeTable *nt = c->nt;
+  const Scope *sc = &c->scopes[si];
+  int cls = sc->class_id, rv = nt_ref(nt, call, "receiver");
+  if (cls < 0 || comp_class_ref_is_module(c, cls)) return 1;
+  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+    const Scope *cs = comp_scope_of(c, call);
+    if (!cs || cs->class_id < 0 || cs->is_cmethod != sc->is_cmethod) return 1;
+    if (!sc->is_cmethod) return call_target(c, call, cs->class_id, sc->name, 0, NULL) == si || is_descendant(c, cls, cs->class_id);
+    return cs->class_id == cls || is_descendant(c, cs->class_id, cls);
+  }
+  if (!sc->is_cmethod) return 1;
+  int ks[16], nk = new_recv_classes(c, rv, ks, 16);
+  if (nk <= 0) return 1;
+  for (int i = 0; i < nk; i++)
+    if (ks[i] == cls || is_descendant(c, ks[i], cls)) return 1;
+  return 0;
+}
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int si = c->nscope[node];
@@ -42296,6 +42315,7 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     const char *cnm = nt_str(nt, call, "name");
     if (nt_kind(nt, call) != NK_CallNode) continue;
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
+    if (sp_streq(cnm, sc->name) && !psb_call_reaches(c, call, si)) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     int plain = 1;
@@ -42303,7 +42323,10 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (!plain) { if (!s->spec) s->dyn = 1; continue; }
     /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`; a dyn found through one would send every Symbol by name. */
     int rv = nt_ref(nt, call, "receiver");
-    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
+    int is_new = is_init && sp_streq(cnm, "new");
+    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) && !is_new;
+    /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program */
+    if (on_guess && s->spec) continue;
     s->spec += on_guess;
     psb_collect(c, av[pos], elems, s, depth + 1);
     s->spec -= on_guess;

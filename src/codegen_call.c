@@ -22665,23 +22665,8 @@ int call_misses_enum_each(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), ci = g_emitting_class_id, ar;
   if (!name || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || ci < 0 || ci >= c->nclasses) return 0;
-  if (!sp_streq(name, "each")) {
-    /* with a block, all but those that return an Enumerator; without one,
-       those that never return an Enumerator */
-    static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
-    static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
-      "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
-    if (!builtin_enumerable_arity(name, &ar)) return 0;
-    if (nt_ref(nt, id, "block") >= 0 ? str_in(name, lazy) : !str_in(name, eager)) return 0;
-    /* (an argument CRuby reads before each runs changes the result:
-       `first(0)` is [], `first(-1)` and `each_slice(0) { }` an
-       ArgumentError; left to the refusal, but for the methods that hand
-       the argument on) */
-    static const char *const hands_on[] = { "include?", "member?", "count", "sum", "each_with_object", "inject", "reduce",
-      "find", "detect", NULL };
-    int ac = 0; call_args(nt, id, &ac);
-    if (ac > 1 || (ac == 1 && !str_in(name, hands_on))) return 0;
-  }
+  if (!sp_streq(name, "each") && !enum_call_runs_each_first(nt, id)) return 0;
+  (void)ar;
   const ClassInfo *k = &c->classes[ci];
   if (k->is_native_class || is_builtin_reopen(k->name) || ci == c->toplevel_class || comp_ary_root(c, ci) >= 0) return 0;
   Scope *ms = comp_scope_of(c, id);

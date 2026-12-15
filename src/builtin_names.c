@@ -5605,3 +5605,27 @@ int is_pure_numeric_const(const char *mod, const char *name) {
     return sp_streq(name, "PI") || sp_streq(name, "E");
   return 0;
 }
+
+/* Is call id of an Enumerable method one that runs each before anything
+   else it does (so that, with no each, it raises NoMethodError for each):
+   with a block, all but those that return an Enumerator; without one, those
+   that never return one. An argument CRuby reads before each runs changes
+   the result (`first(0)` is [], `first(-1)` and `each_slice(0) { }` an
+   ArgumentError), but for the methods that hand the argument on. */
+int enum_call_runs_each_first(const NodeTable *nt, int id) {
+  static const char *const lazy[] = { "chunk", "chunk_while", "slice_when", "slice_before", "slice_after", "lazy", NULL };
+  static const char *const eager[] = { "to_a", "entries", "first", "min", "max", "minmax", "sum", "count", "include?",
+    "member?", "sort", "tally", "none?", "any?", "all?", "one?", "to_h", "to_set", "uniq", "inject", "reduce", NULL };
+  static const char *const hands_on[] = { "include?", "member?", "count", "sum", "each_with_object", "inject", "reduce",
+    "find", "detect", NULL };
+  const char *name = nt_str(nt, id, "name");
+  int ar;
+  if (!name || !builtin_enumerable_arity(name, &ar)) return 0;
+  int blk = nt_ref(nt, id, "block"), in_lazy = 0, in_eager = 0, in_hands = 0;
+  for (int i = 0; lazy[i]; i++) in_lazy |= sp_streq(name, lazy[i]);
+  for (int i = 0; eager[i]; i++) in_eager |= sp_streq(name, eager[i]);
+  for (int i = 0; hands_on[i]; i++) in_hands |= sp_streq(name, hands_on[i]);
+  if (blk >= 0 ? in_lazy : !in_eager) return 0;
+  int ac = 0; nt_call_args(nt, id, &ac);
+  return !(ac > 1 || (ac == 1 && !in_hands));
+}

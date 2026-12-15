@@ -16325,6 +16325,76 @@ done:
   ppd_print_cache.ans = ans;
   return ans;
 }
+/* `b.sort`, an Enumerable method that runs each first (enum_call_runs_each_first) on an
+   instance of a class that mixes Enumerable in, where neither the class nor a subclass has
+   an each, a method of the name or a method_missing: CRuby's NoMethodError for each, after
+   the receiver and the arguments run, `(r = b; args; r.each)`; the call's block runs
+   never. The self-call is codegen's (call_misses_enum_each). */
+int desugar_enum_no_each_call(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!nm || recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_safe_nav(nt, id)) continue;
+    if (!enum_call_runs_each_first(nt, id)) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (!ty_is_object(rt)) continue;
+    int ci = ty_object_class(rt);
+    if (ci < 0 || ci >= c->nclasses) continue;
+    const ClassInfo *k = &c->classes[ci];
+    if (!k->name || comp_class_is_module(c, k) || k->is_native_class || is_builtin_reopen(k->name) ||
+        ci == c->toplevel_class || comp_ary_root(c, ci) >= 0 || !comp_enum_reaches(c, ci)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    int bad = 0;
+    for (int i = 0; i < ac && !bad; i++) bad = nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode;
+    if (bad) continue;
+    static const char *const takes[] = { "each", "method_missing", NULL };
+    LoadPoint lp = elab_point_of(c, id);
+    for (int j = 0; j < c->nclasses && !bad; j++) {
+      if (j != ci && !is_descendant(c, j, ci)) continue;
+      for (int t = -1; (t < 0 || takes[t]) && !bad; t++) {
+        const char *mn = t < 0 ? nm : takes[t];
+        /* (the called name is Enumerable's to the load record, which answers unknown for it: only a
+           method of the program's own of the name counts) */
+        int el = elab_method_at(c, j, mn, 0, lp, NULL);
+        if (call_target(c, id, j, mn, 0, NULL) >= 0 || (t < 0 ? el == ELAB_YES : el != ELAB_NO)) bad = 1;
+      }
+    }
+    if (bad) continue;
+    int base = nt->count, sc = c->nscope[id];
+    int body[8], nb = 0;
+    int r = recv;
+    if (subtree_has_side_effect(c, recv)) {
+      char tn[160];
+      snprintf(tn, sizeof tn, "__ene_recv_%s", comp_node_tag(c, id));
+      int w = ast_lvar_write(nt, tn, recv); nt_node_set_int(nt, w, "depth", 0);
+      body[nb++] = w;
+      r = ast_lvar_read(nt, tn); nt_node_set_int(nt, r, "depth", 0);
+      scope_local_intern(comp_scope_of(c, id), tn);
+    }
+    for (int i = 0; i < ac; i++) body[nb++] = av[i];
+    int each = ast_call_args(nt, r, "each", NULL, 0);
+    body[nb++] = each;
+    int stmts = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, stmts, "body", body, nb);
+    if (blk >= 0) nt_subtree_blank(nt, blk);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
+    comp_grow_node_arrays(c);
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = sc;
+      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+    }
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_print_last_line(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;

@@ -1,0 +1,21 @@
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Bag", :each, Bag]
+["undefined method 'each' for an instance of Sack", :each, Sack]
+["undefined method 'frob' for an instance of Bag", :frob, Bag]
+[1]
+[1]
+mk 1
+arg 2
+["undefined method 'each' for an instance of Bag", :each, Bag]
+mk 2
+arg 3
+["undefined method 'each' for an instance of Bag", :each, Bag]
+:own

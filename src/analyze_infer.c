@@ -11852,6 +11852,14 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       int lit = 1;
       for (int i = 0; dv && i < da; i++) {
         NodeKind k = nt_kind(nt, dv[i]);
+        /* (a visibility word takes one splat, or Arrays of names, as dedit_edit_call does) */
+        if (vis && k == NK_SplatNode && da == 1) { lit = 0; break; }
+        if (vis && k == NK_ArrayNode) {
+          int ne = 0; const int *el = nt_arr(nt, dv[i], "elements", &ne);
+          for (int j = 0; el && j < ne; j++)
+            if (nt_kind(nt, el[j]) != NK_SymbolNode && nt_kind(nt, el[j]) != NK_StringNode) { lit = 0; break; }
+          if (ne >= 1) continue;
+        }
         if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_BlockArgumentNode || k == NK_ArrayNode) { lit = 1; break; }
         if (k != NK_SymbolNode && k != NK_StringNode && k != NK_DefNode) lit = 0;
       }

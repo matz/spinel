@@ -1,0 +1,16 @@
+[:a, :b]
+:c
+[:d]
+[true, true, true, true, false]
+[:a, :b]
+true
+true
+[TypeError, "[:a] is not a symbol nor a string"]
+:priv
+1
+[:nope, C, "undefined method 'nope' for class 'C'"]
+[:nope, C, "undefined method 'nope' for class 'C'"]
+[:zz, C, "method 'zz' not defined in C"]
+["qq", C, "undefined method 'qq' for class 'C'"]
+C
+:gone

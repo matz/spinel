@@ -21081,10 +21081,14 @@ static int ur_value_goes(Compiler *c, const int *par, int n) {
 /* The name of the method a `super` at node sup reads: its def's, NULL
    where a block that may run under another self or as another method
    (is_block_self_call: define_method, a class_eval, an instance_eval, a
-   class builder) or a lambda stands between. */
-static const char *ur_super_name(Compiler *c, const int *par, int sup) {
+   class builder) or a lambda stands between. A copy of a method's body a
+   pass made (a proc form, make_yield_proc_forms; a type clone) hangs from
+   no def: its root is the body of the copy's scope (body_scope: the root's
+   scope + 1), whose def names the method the super reads. */
+static const char *ur_super_name(Compiler *c, const int *par, const int *body_scope, int sup) {
   const NodeTable *nt = c->nt;
-  for (int q = par[sup]; q >= 0; q = par[q]) {
+  int root = sup;
+  for (int q = par[sup]; q >= 0; root = q, q = par[q]) {
     NodeKind k = nt_kind(nt, q);
     if (k == NK_DefNode) return nt_str(nt, q, "name");
     if (k == NK_BlockNode) {
@@ -21095,7 +21099,9 @@ static const char *ur_super_name(Compiler *c, const int *par, int sup) {
     }
     else if (k == NK_LambdaNode || nt_is_scope_owner_kind(k)) return NULL;
   }
-  return NULL;
+  int bs = body_scope && root >= 0 && root < nt->count ? body_scope[root] - 1 : -1;
+  return bs > 0 && c->scopes[bs].def_node >= 0 && nt_kind(nt, c->scopes[bs].def_node) == NK_DefNode
+             ? nt_str(nt, c->scopes[bs].def_node, "name") : NULL;
 }
 /* May an_unread_returns make method s void: a def the program wrote in its
    own files (not the prelude's, nor one a pass made, which code the passes
@@ -21253,6 +21259,12 @@ static void an_unread_returns(Compiler *c) {
   r.c = c;
   ANameHash implied; memset(&implied, 0, sizeof implied);
   int all = ur_read_implied(c, &implied);
+  /* the method scopes whose body hangs from no node: a pass's copy */
+  int *body_scope = sp_xcalloc((size_t)(nt->count > 0 ? nt->count : 1), sizeof *body_scope);
+  for (int s = 1; s < c->nscopes; s++) {
+    int b = c->scopes[s].body;
+    if (b >= 0 && b < nt->count && par[b] < 0 && c->scopes[s].def_node >= 0) body_scope[b] = s + 1;
+  }
   UrTail *tl = NULL; int ntl = 0, ctl = 0;
   int *rc = NULL; int nrc = 0, crc = 0;   /* the calls whose value is kept */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -21269,7 +21281,7 @@ static void an_unread_returns(Compiler *c) {
     for (int ki = 0; ki < 2 && !all; ki++)
       NT_FOREACH_KIND(nt, sk[ki], id) {
         if (all) break;
-        const char *nm = ur_super_name(c, par, id);
+        const char *nm = ur_super_name(c, par, body_scope, id);
         if (!nm) { all = 1; break; }
         int to = ur_value_goes(c, par, id);
         if (to == UR_DROP) continue;
@@ -21277,7 +21289,7 @@ static void an_unread_returns(Compiler *c) {
         SP_VEC_ENSURE(tl, ctl, ntl + 1, 64);
         tl[ntl++] = (UrTail){ to, id, nm };
       } }
-  if (all) { anh_free(&implied); free(tl); free(rc); return; }
+  if (all) { anh_free(&implied); free(tl); free(rc); free(body_scope); return; }
   if (ntl > 1) qsort(tl, (size_t)ntl, sizeof *tl, ur_tail_cmp);
   /* each name a method answers to: its own, its def's, the one a hidden copy stands for */
   int ns = c->nscopes;
@@ -21300,7 +21312,7 @@ static void an_unread_returns(Compiler *c) {
   { const NodeKind cwk[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
     for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) ur_read_name(&r, nt_str(nt, id, "name")); }
   for (int i = 0; i < nrc; i++)
-    ur_read_call(&r, rc[i], nt_kind(nt, rc[i]) == NK_CallNode ? nt_str(nt, rc[i], "name") : ur_super_name(c, par, rc[i]));
+    ur_read_call(&r, rc[i], nt_kind(nt, rc[i]) == NK_CallNode ? nt_str(nt, rc[i], "name") : ur_super_name(c, par, body_scope, rc[i]));
   for (int s = 1; s < ns; s++) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || sc->def_node < 0) continue;
@@ -21316,7 +21328,7 @@ static void an_unread_returns(Compiler *c) {
   for (int s = 1; s < ns; s++)
     if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !r.m_read[s]) c->scopes[s].ret_unread = 1;
   anh_free(&r.names);
-  free(named); free(r.m_read); free(r.todo); free(tl); free(rc);
+  free(named); free(r.m_read); free(r.todo); free(tl); free(rc); free(body_scope);
 }
 
 /* A table an `Array[Array[Integer]]` / `Array[Array[Float]]` seed decided

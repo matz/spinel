@@ -9108,11 +9108,6 @@ static void emit_poly_kw_handle(const PolyKw *kw, int e, const char *tn, Buf *pa
    Other allocations compete with the other arguments of the C call. */
 typedef enum { AA_MISSING, AA_HELD, AA_ALLOC, AA_ROOT } ArmArgEffect;
 
-static ArmArgEffect arm_default_effect(Compiler *c, Scope *m, int a) {
-  return m->pdefault && m->pdefault[a] >= 0 && subtree_may_allocate(c, m->pdefault[a])
-       ? AA_ALLOC : AA_HELD;
-}
-
 static ArmArgEffect arm_conversion_effect(Compiler *c, TyKind at, int at_h, TyKind pt, int pt_h) {
   if (pt == TY_POLY && at != TY_POLY)
     return repr_box_allocates(c, repr_rendered(c, at, at_h)) ? AA_ALLOC : AA_HELD;
@@ -9120,7 +9115,24 @@ static ArmArgEffect arm_conversion_effect(Compiler *c, TyKind at, int at_h, TyKi
      to be materialized from bytes. */
   if (at == TY_POLY && !ty_is_untyped(pt)) return AA_ALLOC;
   if (pt_h && at == TY_STRING && !at_h) return AA_ALLOC;
+  if (pt == TY_BIGINT && at != TY_BIGINT && ty_is_numeric(at)) return AA_ALLOC;
   return AA_HELD;
+}
+
+/* A default can be a plain read whose conversion for the parameter
+   builds a container, a boxed cell or a String handle. Both dispatch
+   paths ask in the receiver context used to emit the default. */
+int poly_arm_default_allocates(Compiler *c, Scope *m, int a) {
+  if (a == m->rest_idx || a == m->kwrest_idx) return 1;
+  int dv = m->pdefault ? m->pdefault[a] : -1;
+  if (dv < 0) return 0;
+  if (subtree_may_allocate(c, dv)) return 1;
+  LocalVar *p = m->pnames && m->pnames[a] ? scope_local(m, m->pnames[a]) : NULL;
+  Repr dst = p ? repr_of_slot(c, p) : (Repr){ .as_ty = TY_POLY };
+  TyKind pt = dst.as_ty == TY_UNKNOWN ? TY_POLY : dst.as_ty;
+  if (arg_read_converts_h(c, pt, dst.handle, dv)) return 1;
+  Repr src = repr_of(c, dv);
+  return arm_conversion_effect(c, src.as_ty, src.handle, pt, dst.handle) == AA_ALLOC;
 }
 
 static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const PolyKw *kw,
@@ -9189,10 +9201,7 @@ static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const Poly
       emit_poly_kw_handle(kw, e_found, tn, pa);
     else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
   }
-  else {
-    emit_arg_or_default(c, ms, a, -1, pa);
-    effect = arm_default_effect(c, ms, a);
-  }
+  else effect = AA_MISSING;  /* Use the same default path as a positional. */
   cg_self_unbind(sv_sb);
   return effect;
 }
@@ -12032,8 +12041,9 @@ static ArmArgEffect emit_poly_arm_param(Compiler *c, Scope *ms, int a, const Arg
   CgSelfBind sv_sb = selfd ? cg_self_bind(selfd, g_self_deref, ms->class_id)
                            : (CgSelfBind){ g_self, g_self_deref, g_emitting_class_id };
   emit_arg_or_default(c, ms, a, -1, pa);
+  ArmArgEffect effect = poly_arm_default_allocates(c, ms, a) ? AA_ALLOC : AA_HELD;
   cg_self_unbind(sv_sb);
-  return arm_default_effect(c, ms, a);
+  return effect;
 }
 
 /* The last handle read needs no root before a callee roots its parameters
@@ -12062,7 +12072,7 @@ static int poly_arm_last_read(Compiler *c, Scope *ms, const ArgLayout *L, const 
 /* Both kinds of binding below hold an argument already converted for
    the callee. Keep its slot layout, including the nil bit of a numeric
    parameter. A parameter with no settled slot stays boxed. */
-static TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre) {
+TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre) {
   if (param && param->type != TY_UNKNOWN) {
     emit_slot_ctype(c, param, pre);
     return param->type;

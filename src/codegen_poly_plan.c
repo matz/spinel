@@ -313,14 +313,6 @@ void pa_report(void) {
           g_pa_trial_dropped);
 }
 
-/* Does the default a zero-argument call passes for parameter ai make a new
-   object: an empty rest's Array, an empty **kwrest's Hash, or a default
-   expression that allocates? */
-static int zero_arg_default_allocates(Compiler *c, Scope *ds, int ai) {
-  if (ai == ds->rest_idx || ai == ds->kwrest_idx) return 1;
-  return ds->pdefault && ds->pdefault[ai] >= 0 && subtree_may_allocate(c, ds->pdefault[ai]);
-}
-
 /* Does a default after the first run something (`def z(a = @n, b = (@n
    += 1))`)? Made in the argument list, its effect could land ahead of an
    earlier default's read; bound in order (ctor_arm_arg), a reads 1 first. */
@@ -339,11 +331,11 @@ static int later_default_runs(Compiler *c, Scope *ds) {
    enters, which it does before it roots the parameters (emit_rest_held). */
 static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb, Buf *pre) {
   int later = 0, cells = 0;
-  for (int ai = 0; ai < ds->nparams; ai++) later += zero_arg_default_allocates(c, ds, ai);
+  for (int ai = 0; ai < ds->nparams; ai++) later += poly_arm_default_allocates(c, ds, ai);
   for (int i = 0; i < ds->nlocals && !cells; i++) cells = ds->locals[i].is_cell;
   if (cells) later++;
   for (int ai = 0; ai < ds->nparams; ai++) {
-    int allocates = zero_arg_default_allocates(c, ds, ai);
+    int allocates = poly_arm_default_allocates(c, ds, ai);
     later -= allocates;
     const char *pnm = ds->pnames ? ds->pnames[ai] : NULL;
     LocalVar *pv = pnm ? scope_local(ds, pnm) : NULL;
@@ -356,7 +348,7 @@ static void emit_zero_arg_defaults(Compiler *c, Scope *ds, int has_self, Buf *cb
     Buf d; memset(&d, 0, sizeof d);
     emit_arg_or_default(c, ds, ai, -1, &d);
     int t = ++g_tmp;
-    emit_storage_ctype(c, pt, pre);
+    emit_poly_arm_binding_type(c, pv, pre);
     buf_printf(pre, " _t%d = %s; ", t, d.p ? d.p : "");
     buf_printf(pre, pt == TY_POLY ? "SP_GC_ROOT_RBVAL(_t%d); " : "SP_GC_ROOT(_t%d); ", t);
     buf_printf(cb, "_t%d", t);

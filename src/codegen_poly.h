@@ -61,6 +61,8 @@ typedef struct {
   const unsigned char *skip_cls;   /* classes (by id, 1 = skip) handled by another switch arm */
 } PolyUserArgs;
 void emit_poly_user_arms_n(Compiler *c, int id, const char *name, const PolyUserArgs *U, Buf *b);
+int poly_arm_default_allocates(Compiler *c, Scope *m, int a);
+TyKind emit_poly_arm_binding_type(Compiler *c, LocalVar *param, Buf *pre);
 void emit_poly_arm_args(Compiler *c, Scope *m, Scope *ms, const ArgLayout *L, const PolyArgs *A, const char *selfd, const char *lead, Buf *pre, Buf *cb);
 int poly_native_arm_call(Compiler *c, int k, const char *name, int n, const int *argv, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *cb, TyKind *mret, int *mret_h);
 int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mret_h, TyKind ret, int so, int tr, int is_setter_val, Buf *b);

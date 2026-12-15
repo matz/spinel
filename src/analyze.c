@@ -40542,6 +40542,28 @@ int dsend_kwless_fallback(Compiler *c, int id) {
   nt_node_set_arr(nt, an, "arguments", &sp, 1);
   return 1;
 }
+/* Is call id's block argument the `&` of its def's own block parameter: an
+   anonymous `&`, or a read of the parameter's name? */
+static int splat_own_block_param(NodeTable *nt, int id) {
+  int ba = nt_ref(nt, id, "block");
+  if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) return 0;
+  const int *par = nt_parents(nt);
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode || k == NK_ModuleNode ||
+        k == NK_SingletonClassNode || k == NK_ProgramNode) return 0;
+    d = par[d];
+  }
+  int ps = d >= 0 ? nt_ref(nt, d, "parameters") : -1;
+  int bp = ps >= 0 ? nt_ref(nt, ps, "block") : -1;
+  if (bp < 0) return 0;
+  int ex = nt_ref(nt, ba, "expression");
+  const char *bn = nt_str(nt, bp, "name");
+  if (ex < 0) return !bn || !*bn;
+  return bn && *bn && nt_kind(nt, ex) == NK_LocalVariableReadNode && nt_int(nt, ex, "depth", 0) == 0 &&
+         sp_streq(nt_str(nt, ex, "name"), bn);
+}
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
@@ -40574,6 +40596,12 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     const char *cnm = nt_str(nt, id, "name");
     if (!cnm) continue;
     if (sp_streq(cnm, "printf")) { splat_printf_as_format(c, id, argv, argc, sp_at); continue; }
+    /* Kernel's raise takes no block: a `&b` of the method's own block
+       parameter (a Proc or nil, which no to_proc converts) or an anonymous
+       `&` is dropped, and the splat spreads as it does without one */
+    if ((sp_streq(cnm, "raise") || sp_streq(cnm, "fail")) && nt_ref(nt, id, "receiver") < 0 &&
+        call_target(c, id, -1, cnm, CT_TOP, NULL) < 0 && splat_own_block_param(nt, id))
+      nt_node_set_ref(nt, id, "block", -1);
     int listed = splat_builtin_arity(cnm) >= 0 || sp_streq(cnm, "slice") || sp_streq(cnm, "fill");
     /* (a splat of a length known here, `a = [x]; r.find(*a) { }`, is the
        one call it spreads into, the block on it as written: only a length

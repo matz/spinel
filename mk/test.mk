@@ -3677,8 +3677,10 @@ args=""; \
 if [ -f "$<.args" ]; then args=$$(cat "$<.args"); fi; \
 stdinf=/dev/null; \
 if [ -f "$<.stdin" ]; then stdinf="$<.stdin"; fi; \
-rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; \
-t0=$$(date +%s); \
+for suffix in diff cached plan err; do \
+  if [ -e "$@.$$suffix" ] || [ -L "$@.$$suffix" ]; then rm -f "$@.diff" "$@.cached" "$@.plan" "$@.err"; break; fi; \
+done; \
+if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t0=$$SECONDS; else t0=$$(date +%s); fi; \
 noexp=""; \
 case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
   noexp="$<: no $<.expected"; \
@@ -3686,7 +3688,10 @@ case "$<" in test/*/*) ;; test/*) if [ ! -f "$<.expected" ]; then \
 fi;; esac; \
 ckey=""; hit=0; own=0; \
 { $(SPINEL) "$<" $(SP_OV_FLAG) $(TEST_PLAN_CHECK) -c --no-line-map -o "$$cfile" 2>"$$tmpdir/sperr"; sprc=$$?; \
-  if [ -n "$(TEST_PLAN_CHECK)" ]; then { sed -n "/^plan-check:/s|^|$<: |p" "$$tmpdir/sperr"; \
+  if [ -n "$(TEST_PLAN_CHECK)" ]; then { \
+    while IFS= read -r line || [ -n "$${line:-}" ]; do \
+      case "$$line" in plan-check:*) printf '%s: %s\n' "$<" "$$line";; esac; \
+    done < "$$tmpdir/sperr"; \
     [ "$$sprc" -eq 0 ] || echo "$<: plan-check-exit: $$sprc"; } > "$@.plan"; fi; \
   [ "$$sprc" -eq 0 ]; } && \
 perl tools/test_c_metadata.pl < "$$cfile" > "$$tmpdir/cmeta" && \
@@ -3796,7 +3801,10 @@ else \
   if [ -t 1 ]; then printf E; fi; \
 fi; \
 if [ $$own = 1 ]; then tools/result_cache.sh release "$$ckey"; fi; \
-if [ $$hit = 0 ]; then { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$(($$(date +%s) - t0)) > $(TEST_TIME_DIR)/$(notdir $@); fi; \
+if [ $$hit = 0 ]; then \
+  if [ -n "$${BASH_VERSION:-}" ] && [ -n "$${SECONDS:-}" ]; then t1=$$SECONDS; else t1=$$(date +%s); fi; \
+  { [ -d $(TEST_TIME_DIR) ] || mkdir -p $(TEST_TIME_DIR); } && echo $$((t1 - t0)) > $(TEST_TIME_DIR)/$(notdir $@); \
+fi; \
 rm -f "$$cfile" "$$cfile.o"; \
 rm -rf "$$tmpdir"
 endef

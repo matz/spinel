@@ -59,6 +59,48 @@ sp_PolyArray *sp_proc_parameters_ids(sp_Proc *p, int mode, sp_sym req_id, sp_sym
   return r;
 }
 sp_PolyArray *sp_proc_parameters(sp_Proc *p) { return sp_proc_parameters_ids(p, 1, 0, 0); }
+/* (sp_proc.h) A lambda's arity off the stored kinds: its requireds and
+   posts, one more for required keywords, negative where an optional, a rest
+   or optional keywords alone widen it */
+static const char *sp_proc_sym_text(sp_sym s) { return sp_sym_name_fn ? sp_sym_name_fn(s) : NULL; }
+sp_int sp_proc_lambda_arity(sp_Proc *p) {
+  if (!p || p->lambda_p || p->param_count <= 0 || !p->param_kinds) return p ? p->arity : 0;
+  sp_int req = 0; int var = 0, kreq = 0, kopt = 0;
+  for (sp_int i = 0; i < p->param_count; i++) {
+    const char *k = sp_proc_sym_text(p->param_kinds[i]);
+    if (!k) continue;
+    if (!strcmp(k, "req")) req++;
+    else if (!strcmp(k, "opt") || !strcmp(k, "rest")) var = 1;
+    else if (!strcmp(k, "keyreq")) kreq = 1;
+    else if (!strcmp(k, "key") || !strcmp(k, "keyrest")) kopt = 1;
+  }
+  req += kreq;
+  return var || (kopt && !kreq) ? -(req + 1) : req;
+}
+/* (sp_proc.h) Kept per Proc for the life of the run: a Method holds the
+   text it was given (sp_bm_parameters reads it), and a define_method's Proc
+   is one value of the program's */
+const char *sp_proc_lambda_params_text(sp_Proc *p) {
+  static struct { sp_Proc *p; char *t; } memo[64];
+  static int nmemo;
+  for (int i = 0; i < nmemo; i++) if (memo[i].p == p) return memo[i].t;
+  size_t cap = 1, len = 0;
+  for (sp_int i = 0; p && i < p->param_count && p->param_kinds; i++) {
+    const char *k = sp_proc_sym_text(p->param_kinds[i]);
+    const char *n = p->param_names && p->param_names[i] >= 0 ? sp_proc_sym_text(p->param_names[i]) : NULL;
+    cap += (k ? strlen(k) : 0) + (n ? strlen(n) + 1 : 0) + 1;
+  }
+  char *t = (char *)malloc(cap);
+  if (!t) { fprintf(stderr, "spinel: out of memory\n"); abort(); }
+  t[0] = 0;
+  for (sp_int i = 0; p && i < p->param_count && p->param_kinds; i++) {
+    const char *k = sp_proc_sym_text(p->param_kinds[i]);
+    const char *n = p->param_names && p->param_names[i] >= 0 ? sp_proc_sym_text(p->param_names[i]) : NULL;
+    len += (size_t)snprintf(t + len, cap - len, "%s%s%s%s", len ? " " : "", k ? k : "", n ? ":" : "", n ? n : "");
+  }
+  if (nmemo < 64) { memo[nmemo].p = p; memo[nmemo].t = t; nmemo++; }
+  return t;
+}
 void sp_curry_scan(void *p) { sp_Curry *c = (sp_Curry *)p; if (c->target) sp_gc_mark(c->target); for (sp_int i = 0; i < c->nargs; i++) sp_mark_rbval(c->args[i]); }
 sp_Curry *sp_curry_new(sp_Proc *p) {
   SP_GC_ROOT(p);  /* the target proc has no other root across this alloc */

@@ -32,18 +32,24 @@
    sp_field_disc("receiver") is computed at compile time. */
 #if defined(__GNUC__) || defined(__clang__)
 #define NT_INLINE static inline __attribute__((always_inline))
+/* The by-name scans behind the fast paths stay out of line: inlined at each
+   of the ~25k call sites they cost the C compiler far more than the call
+   costs at run time. */
+#define NT_COLD static __attribute__((noinline, unused))
+/* Folded by the compiler's front end for a literal key, with no loop to
+   unroll at each inlined call site. */
+#define NT_KEY_EQ(a, b) (__builtin_strcmp((a), (b)) == 0)
 #else
 #define NT_INLINE static inline
+#define NT_COLD static
+#define NT_KEY_EQ(a, b) (strcmp((a), (b)) == 0)
 #endif
 #define SP_FIELD_DISC(k, klen) ((unsigned)(unsigned char)(k)[0] | ((unsigned)(klen) << 8))
 NT_INLINE unsigned sp_field_disc(const char *k) {
   return SP_FIELD_DISC(k, __builtin_strlen(k));
 }
 NT_INLINE int nt_key_eq(const char *a, const char *b) {
-  for (;; a++, b++) {
-    if (*a != *b) return 0;
-    if (*a == 0) return 1;
-  }
+  return NT_KEY_EQ(a, b);
 }
 /* A call rename nt_node_swap_str or nt_node_restore_str made: the name it
    replaced and the one it set, or cut when either did not fit. */
@@ -906,12 +912,12 @@ NT_INLINE unsigned short nt_str_cflag(const char *key) {
 NT_INLINE int nt_is_name_key(const char *key) {
   return nt_key_eq(key, "name");
 }
-static inline const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
+NT_COLD const char *nt_str_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val;
   return NULL;
 }
-static inline const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
+NT_COLD const char *nt_str_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return NULL;
   return nt_str_cold(&nt->nodes[id], key, d);
@@ -934,12 +940,12 @@ NT_INLINE const char *nt_str(const NodeTable *nt, int id, const char *key) {
 /* Overwrite an existing string field's value (no-op if the key is absent).
    Returns 1 if the field was found and updated. */
 int         nt_set_str(NodeTable *nt, int id, const char *key, const char *val);
-static inline size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
+NT_COLD size_t nt_str_len_cold(const SpNode *nd, const char *key, unsigned d) {
   for (int j = 0; j < nd->ns; j++)
     if (nd->s[j].disc == d && sp_streq(nd->s[j].key, key)) return nd->s[j].val_len;
   return 0;
 }
-static inline size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
+NT_COLD size_t nt_str_len_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   if (id < 0 || id >= nt->count) return 0;
   return nt_str_len_cold(&nt->nodes[id], key, d);
 }
@@ -989,12 +995,12 @@ NT_INLINE int nt_cflag_slot(const char *key) {
   if (nt_key_eq(key, "implicit_it")) return 13;
   return -1;
 }
-static inline long long nt_int_cold(const SpNode *nd, const char *key, unsigned d, long long dflt) {
+NT_COLD long long nt_int_cold(const SpNode *nd, const char *key, unsigned d, long long dflt) {
   for (int j = 0; j < nd->ni; j++)
     if (nd->i[j].disc == d && sp_streq(nd->i[j].key, key)) return nd->i[j].val;
   return dflt;
 }
-static inline long long nt_int_d(const NodeTable *nt, int id, const char *key, unsigned d, long long dflt) {
+NT_COLD long long nt_int_d(const NodeTable *nt, int id, const char *key, unsigned d, long long dflt) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return dflt;
   return nt_int_cold(&nt->nodes[id], key, d, dflt);
@@ -1235,7 +1241,7 @@ NT_INLINE int nt_hot_ref_slot(const char *key) {
   if (nt_key_eq(key, "value"))      return 5;
   return -1;
 }
-static inline int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
+NT_COLD int nt_ref_d(const NodeTable *nt, int id, const char *key, unsigned d) {
   NT_WORK();
   if (id < 0 || id >= nt->count) return -1;
   const SpNode *nd = &nt->nodes[id];
@@ -1269,7 +1275,7 @@ NT_INLINE unsigned nt_hot_arr_tag(const char *key) {
   if (nt_key_eq(key, "elements"))  return NT_HARR_ELEMS;
   return NT_HARR_NONE;
 }
-static inline const int *nt_arr_cold(const SpNode *nd, const char *key, unsigned d, int *out_n) {
+NT_COLD const int *nt_arr_cold(const SpNode *nd, const char *key, unsigned d, int *out_n) {
   for (int j = 0; j < nd->na; j++)
     if (nd->a[j].disc == d && sp_streq(nd->a[j].key, key)) {
       if (out_n) *out_n = nd->a[j].n;
@@ -1277,7 +1283,7 @@ static inline const int *nt_arr_cold(const SpNode *nd, const char *key, unsigned
     }
   return NULL;
 }
-static inline const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
+NT_COLD const int *nt_arr_d(const NodeTable *nt, int id, const char *key, unsigned d, int *out_n) {
   NT_WORK();
   if (out_n) *out_n = 0;
   if (id < 0 || id >= nt->count) return NULL;
@@ -1309,6 +1315,15 @@ static inline int nt_block_tail_jump(const NodeTable *nt, int blk) {
   int bn = 0;
   const int *bd = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &bn);
   return bn > 0 && nt_is_jump(nt, bd[bn - 1]) ? bd[bn - 1] : -1;
+}
+/* The pattern pat stands for: `in PATTERN if GUARD` (or `unless GUARD`)
+   parses as an If/UnlessNode wrapping the real pattern, the wrapper an `in`
+   clause's pattern; any other pattern stands for itself */
+static inline int nt_unguarded_pattern(const NodeTable *nt, int pat) {
+  if (!nt_is_cond_kind(nt_kind(nt, pat)) || nt_ref(nt, pat, "predicate") < 0) return pat;
+  int st = nt_ref(nt, pat, "statements"), n = 0;
+  const int *body = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+  return n >= 1 ? body[0] : pat;
 }
 /* ---- an argument list's shape ----
    Prism sets ArgumentsNodeFlags on an ArgumentsNode (CONTAINS_SPLAT,

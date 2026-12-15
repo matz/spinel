@@ -1,0 +1,30 @@
+true
+false
+true
+nil
+nil
+cands
+true
+nil
+cands
+true
+cands
+true
+true
+false
+false
+true
+false
+"no implicit conversion of Integer into String"
+"no implicit conversion of nil into String"
+true
+false
+nil
+nil
+true
+false
+false
+false
+true
+true
+true

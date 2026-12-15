@@ -117,6 +117,11 @@ jobs:
         with:
           ruby-version: "4.0"
 
+      # The runner image has no lld; the default bfd link was ~40% of each test's clang call.
+      - name: Install lld (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y -qq lld >/dev/null && ld.lld --version
+
       # The pre-commit hook's checks (tools/gate.rb check) on what the pull
       # request changes: the merge commit against its first parent, the base
       # it merges into. A commit made without the hook reached master past
@@ -156,6 +161,14 @@ jobs:
           path: build/result-cache
           key: result-cache-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
           restore-keys: result-cache-${{ matrix.os }}-${{ matrix.cc }}-
+
+      # Without the last run's seconds, TEST_HEAVY is empty and the slowest programs start last, alone.
+      - name: Restore the test times
+        uses: actions/cache@v6
+        with:
+          path: build/test-times
+          key: test-times-${{ matrix.os }}-${{ matrix.cc }}-${{ github.run_id }}
+          restore-keys: test-times-${{ matrix.os }}-${{ matrix.cc }}-
 
       - name: Run tests
         # Opt level is compiler-specific -- they behave oppositely on the
@@ -211,7 +224,7 @@ jobs:
             always="TEST_ALWAYS=tools/os_sensitive.re"
           fi
           echo "corpus slice: $shard $always"
-          make -j$(getconf _NPROCESSORS_ONLN) ${{ matrix.shard == 1 && 'test' || 'test-corpus' }} TEST_SHARD=$shard $always ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }}
+          make -j$(getconf _NPROCESSORS_ONLN) ${{ matrix.shard == 1 && 'test' || 'test-corpus' }} TEST_SHARD=$shard $always ${{ matrix.cc == 'clang' && 'OPT=-O0 CC=clang' || 'OPT=-O1 CC=gcc' }} ${{ runner.os == 'Linux' && 'TEST_LD=lld' || '' }}
 
       # spin's end-to-end check: it builds real projects, which a clean
       # checkout on another machine is worth seeing. Linux/gcc only.

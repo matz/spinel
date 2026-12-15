@@ -10,7 +10,7 @@ i = -8
 f = -8.0
 p(r ** 0.5) rescue puts "raised1"
 p(Rational(-9, 4) ** -0.5) rescue puts "raised2"
-p(i ** Rational(1, 2)) rescue puts "raised3"
+p(i ** Rational(1, 2)) rescue puts "raised3"   # (an Integer base with a Rational exponent is boxed: the Complex)
 p(f ** Rational(1, 2)) rescue puts "raised4"
 p(i.pow(0.5)) rescue puts "raised5"
 big = -(2**70)

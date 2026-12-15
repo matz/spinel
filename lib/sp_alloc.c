@@ -422,6 +422,9 @@ void sp_gc_poll_collect(void) {
 }
 
 SP_TLS struct sp_str_lcache_entry sp_str_lcache[SP_STR_LCACHE_SIZE];
+#ifdef SP_THREADS
+uintptr_t sp_str_fe_mut_epoch = 0;
+#endif
 
 void sp_str_lcache_clear(void) {
   for (unsigned i = 0; i < SP_STR_LCACHE_SIZE; i++) sp_str_lcache[i].s = NULL;

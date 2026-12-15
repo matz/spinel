@@ -28355,11 +28355,23 @@ static int cs_proc_arm(const VpLeaf *leaf, void *ud) {
     a->changed = 1;
   return 0;
 }
+static int *cpn_walk, *cpn_depth, cpn_cap, cpn_cur;
 static int cs_type_proc_name(Compiler *c, int recv, const int *argv, int argc, int depth) {
   const NodeTable *nt = c->nt;
   int changed = 0;
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_NONE) return 0;
+  if (depth == 0) cpn_cur++;
+  if (recv >= cpn_cap) {
+    int ncap = nt->count > recv ? nt->count : recv + 1;
+    cpn_walk = realloc(cpn_walk, ncap * sizeof *cpn_walk);
+    cpn_depth = realloc(cpn_depth, ncap * sizeof *cpn_depth);
+    memset(cpn_walk + cpn_cap, 0, (ncap - cpn_cap) * sizeof *cpn_walk);
+    cpn_cap = ncap;
+  }
+  /* a node this call site's walk already reached no deeper reaches nothing new: walking it again made a chain of defs' arms exponential */
+  if (cpn_walk[recv] == cpn_cur && cpn_depth[recv] <= depth) return 0;
+  cpn_walk[recv] = cpn_cur; cpn_depth[recv] = depth;
   /* The receiver is itself a proc/lambda literal -- e.g. a desugared inline
      `&->(x){...}` clone, whose params no var write would let us find -- so type
      its own params directly from the call args. */
@@ -28879,7 +28891,10 @@ int infer_block_params(Compiler *c) {
     if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
     int recv = nt_ref(nt, id, "receiver");
     /* (a boxed receiver may be a proc too: `#: untyped` on the attribute that holds it) */
-    if (recv < 0 || (infer_type(c, recv) != TY_PROC && infer_type(c, recv) != TY_POLY)) continue;
+    if (recv < 0) continue;
+    TyKind rt = infer_type(c, recv);
+    /* (not a boxed `[]`: that is nearly always a Hash or an Array, and following every one stalled a Rails app's analysis) */
+    if (rt != TY_PROC && (rt != TY_POLY || best == 2)) continue;
     int call_args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = NULL;
     if (call_args >= 0) argv = nt_arr(nt, call_args, "arguments", &argc);

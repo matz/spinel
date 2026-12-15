@@ -7,3 +7,9 @@
 [:main, 3]
 [:main]
 :b
+:c
+[:main]
+:main
+:main
+:a
+[:main]

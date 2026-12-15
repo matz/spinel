@@ -556,26 +556,51 @@ static int ie_receiverless_self_class(Compiler *c, int id) {
 int ie_receiverless_self_class_of(Compiler *c, int id) { return ie_receiverless_self_class(c, id); }
 int ie_block_self_class_of(Compiler *c, int id) { return ie_class_of(c, id); }
 
-/* Is the proc of local vn of scope sc called as it is (`pr.call`, `pr.()`,
-   `pr[]`, `pr.yield`, `pr === x`), or run by more than one instance_eval or
-   instance_exec? It then runs on another self as well, and is no literal of
-   one receiver's class: it reads its self at run time, as an untraced one
-   does. */
+/* Does the proc of local vn of scope sc run anywhere but in one
+   instance_eval or instance_exec: called as it is (`pr.call`, `pr.()`,
+   `pr[]`, `pr.yield`, `pr === x`), passed as another call's block
+   (`[1].map(&pr)`, `run(&pr)`), or held where it goes on (an argument, an
+   element, a Hash value, another local), or run by a second instance_eval?
+   It then runs on another self as well, and is no literal of one
+   receiver's class: it reads its self at run time, as an untraced one
+   does. A method of the Proc's own (`pr.arity`) does not run it. */
+/* Does call node `call` reach a method the program defines (by its name,
+   on any class)? */
+static int ie_call_reaches_user_method(Compiler *c, int call) {
+  const char *nm = nt_str(c->nt, call, "name");
+  if (!nm) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && sp_streq(comp_scope_def_name(c, &c->scopes[s]), nm)) return 1;
+  return 0;
+}
 static int ie_local_read_elsewhere(Compiler *c, const Scope *sc, const char *vn) {
   const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
   int ie = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, call) {
-    const char *nm = nt_str(nt, call, "name");
-    if (!nm) continue;
-    int recv = nt_ref(nt, call, "receiver");
-    if (recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, recv, "name"), vn) &&
-        comp_scope_of(c, recv) == sc &&
-        (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "===")))
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, x) {
+    if (!sp_streq(nt_str(nt, x, "name"), vn) || comp_scope_of(c, x) != sc) continue;
+    int p = par ? par[x] : -1;
+    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NilNode;
+    if (pk == NK_BlockArgumentNode) {
+      int call = par[p];
+      const char *nm = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (nm && is_instance_eval_family(nm)) { ie++; continue; }
+      /* (a method of the program's may hand it on to an instance_eval of
+         its own, which the walk follows; a builtin's runs it as it is) */
+      if (nm && (sp_streq(nm, "new") || ie_call_reaches_user_method(c, call))) continue;
       return 1;
-    int blk = nt_ref(nt, call, "block");
-    if (!is_instance_eval_family(nm) || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
-    int x = nt_ref(nt, blk, "expression");
-    if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, x, "name"), vn) && comp_scope_of(c, x) == sc) ie++;
+    }
+    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == x) {
+      const char *nm = nt_str(nt, p, "name");
+      if (nm && (sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "yield") || sp_streq(nm, "===")))
+        return 1;
+      continue;
+    }
+    /* (a read whose value is dropped, or a test of it, keeps it here) */
+    if (pk == NK_StatementsNode || pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_DefinedNode) continue;
+    /* (an argument of a method of the program's: the walk follows it there) */
+    if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode && ie_call_reaches_user_method(c, par[p])) continue;
+    return 1;
   }
   return ie > 1;
 }

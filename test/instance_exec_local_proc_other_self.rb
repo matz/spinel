@@ -15,3 +15,14 @@ q = proc { |x| [name, x] }
 p q.(1), A.new.instance_exec(2, &q), q[3]
 l = lambda { name }
 p [1].map { l.call }, B.new.instance_exec(&l)
+# ...and passed as another call's block, or held in a Hash
+class C; def name = :c; end
+pr3 = proc { name }
+p C.new.instance_exec(&pr3)
+p [1].map(&pr3)
+def run_it(&b) = b.call
+p run_it(&pr3)
+h = { k: pr3 }
+p h[:k].call
+pr4 = proc { name }
+p A.new.instance_exec(&pr4), [2].map(&pr4)

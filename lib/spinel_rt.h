@@ -5233,9 +5233,12 @@ static SP_UNUSED sp_bool sp_poly_hash_rel(sp_RbVal a, sp_RbVal b, int rel) {
    generated code asks it ahead of a zero-argument face call, so a receiver it
    rejects raises with the call's empty argument list. */
 static inline int sp_poly_face_str_ok(sp_RbVal v) { return sp_rbval_is_string(v); }
-static const char *sp_poly_recv_s(sp_RbVal v, const char *meth) {
+static inline sp_String *sp_poly_recv_strbuf(sp_RbVal v, const char *meth) {
   if (!sp_poly_face_str_ok(v)) sp_raise_poly_nomethod(meth, v);
-  const char *bytes = sp_rbval_string_bytes(v);
+  return (sp_String *)v.v.p;
+}
+static const char *sp_poly_recv_s(sp_RbVal v, const char *meth) {
+  const char *bytes = sp_String_cstr(sp_poly_recv_strbuf(v, meth));
   return bytes ? bytes : sp_str_empty;
 }
 /* casecmp / casecmp? (`q`) on a boxed receiver. A Symbol compares with a

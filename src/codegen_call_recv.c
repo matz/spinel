@@ -19754,16 +19754,15 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
     if (re_i < 0 && (pat_t == TY_REGEX || pat_t == TY_POLY))
       return emit_poly_scan_rows(c, id, b, nt, name, recv, argc, argv, 0);
     int ts = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp;
-    /* (one representation: the subject is one String the block can change,
-       searched as it is each turn, as the typed-String arm does) */
+    /* Search the live subject each turn so the block can change it. */
     int live = re_i >= 0;
     /* a body that reads `$~` or a capture global walks the subject for its
        own turn's match, as the typed-String arm does (#3601) */
     int tw = !live && (re_i >= 0 || pat_t == TY_STRING) && subtree_reads_match_globals(c, sbody) ? ++g_tmp : -1;
     int tp = tw >= 0 && re_i < 0 ? ++g_tmp : -1;
     int th_ret = ++g_tmp;
-    buf_printf(b, "({ sp_String *_t%d = sp_strface_h_bytes(sp_poly_recv_s(", th_ret); emit_expr(c, recv, b);
-    buf_printf(b, ", \"%s\")); SP_GC_ROOT(_t%d); const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d);",
+    buf_printf(b, "({ sp_String *_t%d = sp_poly_recv_strbuf(", th_ret); emit_expr(c, recv, b);
+    buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d); const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d);",
                name, th_ret, ts, tw >= 0 ? "sp_strbuf_read_own" : "sp_strbuf_read", th_ret, ts);
     if (tp >= 0) {
       buf_printf(b, " const char *_t%d = sp_strface_bc_bytes(", tp); emit_str_expr(c, argv[0], b);

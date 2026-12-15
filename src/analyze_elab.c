@@ -4303,7 +4303,7 @@ static void lr_refl_take(Compiler *c) {
     const char *rn = call_sent_name(nt, n, &a);
     /* (a send whose name only the run knows is the arms desugar_dynamic_send makes of it: real calls, which ask the plan) */
     if (!rn) continue;
-    int ls = list_cells_shape(nt, n);
+    int ls = list_cells_shape(c, n);
     if (ls && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (reads the cells of every method of its side; one of the other side it does not name) */
       r->refl_cell_list |= (unsigned char)ls;
       continue;
@@ -5855,7 +5855,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     if (is_code_eval_name(cn) && ac > 0) x->copen = 1;
     /* (the readers that read no class-side version) */
     int q = is_method_presence_query(cn);
-    if (q >= 2 && !is_instance_method_list(cn) && list_cells_shape(nt, id) != 1) x->lists = 1;
+    if (q >= 2 && !is_instance_method_list(cn) && list_cells_shape(c, id) != 1) x->lists = 1;
     /* (a Method maker that finds only public methods: method and its kin find one of any visibility) */
     if (is_public_method_lookup(cn) && a0 && !capture_cells_shape(nt, id)) anh_add(&x->cread, a0);
     /* (a respond_to? the cells do not answer, which answers from the table: on a constant or self, one of no cells
@@ -11755,7 +11755,7 @@ static void lr_late_make(Compiler *c) {
     }
     ElabWindow w;
     int win = -1;   /* the node's window: not opened yet, none, or open */
-    int ls = r->refl_cell_list ? list_cells_shape(c->nt, id) : 0;
+    int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
     int all = (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     for (int k = 0; k < (all ? r->nvers : nn); k++) {

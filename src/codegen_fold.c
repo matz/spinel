@@ -8367,11 +8367,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
   if (provided >= 0 && (ty_is_array(pt) || ty_is_hash(pt)) &&
       !arg_ran_first(provided, 0) && emit_empty_literal_as(c, provided, pt, out))
     return;
-  /* shared-handle string parameter (#3227 P5): the argument as the handle,
-     in the String plan's form (emit_str_form): a shared slot argument
-     passes the handle itself; a plain value wraps a fresh handle (a
-     non-lvalue argument's mutation is invisible to the caller in CRuby
-     too). */
+  /* A String parameter takes the argument's object. The caller must
+     see mutations through every alias (#3227). */
   if (provided >= 0 && repr_of_slot(c, p).handle) {
     emit_str_form_handle(c, provided, out);
     return;

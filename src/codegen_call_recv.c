@@ -5080,9 +5080,8 @@ static int str_bang_chain_var(Compiler *c, int recv) {
    view: the payload's owner takes the new bytes, and _t<tn> becomes its
    view, the receiver the mutator answers (sp_strface_write_through). */
 static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const char *rtext, Buf *b) {
-  /* (one-String mode: a variable an emitter holds in a temp, ahead of
-     arguments that run code, is that temp, no lvalue: its String, the
-     handle, is changed in place) */
+  /* Mutate the receiver captured before argument evaluation. An
+     argument may have rebound the variable to a different object. */
   if (lvw && ran_first_handle(recv) >= 0) {
     buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", ran_first_handle(recv), tn);
     return 1;
@@ -5091,8 +5090,7 @@ static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const 
   int base = str_bang_chain_var(c, recv);
   if (base < 0 && rtext) buf_printf(b, "_t%d = sp_strface_write_through(%s, _t%d); ", tn, rtext, tn);
   if (base < 0) return 0;
-  /* (one-String mode: a variable an emitter holds in a temp, ahead of
-     arguments that run code, is written through that temp's handle) */
+  /* Likewise, a chained receiver uses the handle captured at its base. */
   if (ran_first_handle(base) >= 0) {
     buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", ran_first_handle(base), tn);
     return 1;
@@ -7222,9 +7220,7 @@ static int emit_hash_nilkey_read(Compiler *c, int id, const char *name, int recv
     else if (repr_opt_producer(c, id)) buf_puts(b, d);
     else buf_printf(b, "sp_oint_arg(%s)", d);
   }
-  /* (one-String mode: the default is the handle the Hash holds; a raw
-     read of it is that handle, as the hit below answers it,
-     typed_elem_read_raw) */
+  /* The default and a successful raw lookup both supply handles. */
   else if (is_aref) {
     if (cr.kind == RK_BOXED) buf_printf(b, "(_t%d && _t%d->default_v ? sp_strface_box_h(_t%d->default_v) : sp_box_nil())", tr, tr, tr);
     else if (typed_elem_read_raw(rt, id)) buf_printf(b, "(_t%d ? _t%d->default_v : (sp_String *)NULL)", tr, tr);
@@ -9086,9 +9082,8 @@ static int str_arms_convert(Compiler *c, int id, Buf *b, const NodeTable *nt, co
      Only the unambiguous reflexive case -- the same side-effect-free local
      or ivar read on both sides (`x.equal?(x)`) -- is certainly identity-
      true; every other form is conservatively false, still evaluating the
-     argument for its side effects. (String handle identity compares the
-     identities the String plan gives the operands, emit_str_equal, ahead
-     of these arms.) */
+     argument for its side effects. emit_str_equal handles String identity
+     before these arms. */
   else if (sp_streq(name, "equal?") && argc == 1) {
     TyKind eqa = repr_as_ty(c, argv[0]);
     /* a mutable StringBuffer local as the argument: compare the buffer's
@@ -10043,8 +10038,8 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         char row[64], value[256];
         snprintf(row, sizeof row, "_t%d->data[_t%d]", tm, ti);
         if (np == 1) snprintf(value, sizeof value, "%s", row);
-        /* (one-String mode: a match without groups is a String's handle
-           box, an object box too, not the Array of a match with them) */
+        /* A match without captures is a boxed String. Only an Array
+           of captures needs indexing. */
         else
           snprintf(value, sizeof value, "%s.tag == SP_TAG_OBJ && %s.cls_id != SP_BUILTIN_STRBUF ? sp_poly_arr_get(%s, %d) : %s",
                    row, row, row, pj, pj == 0 ? row : "sp_box_nil()");
@@ -11117,7 +11112,7 @@ static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const ch
   int mt_h = repr_storage_is_handle(mt);
   if (mt == TY_POLY) { buf_puts(b, vtxt); return; }
   int str = ty_is_string(mt);
-  /* a member the share rule holds as the handle: nil is no handle, NULL */
+  /* A nil member unboxes to a null String handle. */
   Buf u; memset(&u, 0, sizeof u);
   if (mt_h) buf_printf(&u, "(%s.tag == SP_TAG_NIL ? NULL : ", vtxt);
   emit_unbox_repr(c, repr_rendered(c, mt, mt_h), vtxt, &u);
@@ -16954,10 +16949,9 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
   if (vb >= 0) view_pop(c, vb);
   view_unwind(v);
-  /* (one-String mode: the receiver's bytes are read when the bang runs,
-     after the operands ahead of it, which can change the same String --
-     `m(s.upcase!, s.downcase!)`; a prelude the transform put ahead that
-     reads them keeps them there) */
+  /* Read the receiver when the bang method runs. An earlier argument
+     can change the same object, as in m(s.upcase!, s.downcase!).
+     A hoisted transform may already need the bytes in its prelude. */
   int tob_late = !pre_names_tmp(g_pre, tob_at, tob);
   if (!tob_late) buf_insert_at(g_pre, tob_at, tob_rd);
   buf_printf(b, "({%s const char *_t%d = %s; ", tob_late ? tob_rd : "", tnb, nbb.p ? nbb.p : "\"\"");

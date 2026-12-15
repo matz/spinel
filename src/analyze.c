@@ -26139,7 +26139,6 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
          and constant slots apply. */
       { int dn = recv_hash_new_default_arg(c, recv);
         if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
-      /* (one-String mode: the typed Hash holds the handle) */
       want = (wv == TY_INT || wv == TY_STRING) ? ty_hash_of(TY_STRING, wv)
                                                : TY_STR_POLY_HASH;
       break;
@@ -52900,7 +52899,6 @@ static void warn_frozen_string_shl(Compiler *c) {
     const char *vn = nt_str(c->nt, recv, "name");
     Scope *s = vn ? comp_scope_of(c, recv) : NULL;
     LocalVar *lv = s ? scope_local(s, vn) : NULL;
-    /* (one-String mode: a String local is the handle) */
     if (!lv || lv->is_param || lv->type != TY_STRING) continue;
     /* Only inspect each (scope, local) once, at its first `<<` site. */
     if (!shl_seen_insert(&seen, &seen_cap, &seen_n, s, lv)) continue;

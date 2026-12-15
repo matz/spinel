@@ -2226,21 +2226,16 @@ static int sn_args_run_late(Compiler *c, int id, int recv) {
   NodeKind k = nt_kind(nt, recv);
   int var = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
             k == NK_GlobalVariableReadNode;
-  /* (one-String mode: a variable's String is read through its slot, so an
-     argument that assigns the variable is asked about too, changing no
-     String) */
+  /* An argument may rebind the variable without mutating its String. */
   if (!chg && !(var && argc > 0)) return 0;
   if (var) {
     const char *vn = nt_str(nt, recv, "name");
     int plain = 1, wrote = 0;
     for (int i = 0; i < argc && plain; i++) plain = sn_runs_no_code(c, argv[i], k, vn, &wrote);
     if (plain) return chg ? 1 : 0;
-    /* (one-String mode: the variable holds the handle, which the guard
-       holds in turn: the call reads its String after the arguments, on the
-       String the variable had, as 2 does for a call's handle) */
+    /* Hold the original receiver and read its bytes after the arguments. */
     return 2;
   }
-  /* (one-String mode: every String is its handle, which the guard holds) */
   return 2;
 }
 /* safe navigation (&.): a nil receiver answers nil, any other the call, guarded by a nil test */

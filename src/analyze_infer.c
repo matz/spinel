@@ -15440,7 +15440,6 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* symbol keys -> SymPolyHash (boxed values), regardless of value type */
     if (kt == TY_SYMBOL) return TY_SYM_POLY_HASH;
-    /* (one-String mode: a handle keys the String-keyed Hash, ty_hash_of) */
     TyKind hv = ty_hash_of(kt, vt);
     /* No scalar (key,val) variant: the value is poly-stored (a nested hash/
        array/object, or a mix). The key type still selects the hash variant --

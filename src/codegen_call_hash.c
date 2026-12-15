@@ -1222,8 +1222,8 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b); buf_puts(b, ";");
   if (env) buf_printf(b, " SP_GC_ROOT(_t%d);", th);
   /* store argument */
-  /* (one-String mode: ENV.assoc's pair holds the argument itself, which
-     the caller can change, so its handle is held and boxed) */
+  /* ENV.assoc returns the original key in its pair. Keep the key's
+     handle so a later mutation remains visible. */
   int one_k = env && !is_rassoc && repr_as_ty(c, argv[0]) == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {

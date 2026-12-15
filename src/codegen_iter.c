@@ -5090,9 +5090,8 @@ int emit_array_filter_loop(Compiler *c, int recv, int block, TyKind rt, const ch
   ArmBinding binding = filter_binding(c, block, rt);
   TyKind et = binding.type[0], fsaved = binding.saved[0];
   LocalVar *flv = binding.slot[0];
-  /* (one-String mode: a String Array's element is its handle, which a
-     parameter the scope holds as the handle takes as it is, so a bang in
-     the block changes the element; the loop reads and writes the handles) */
+  /* Binding the element handle lets a mutator in the block change
+     the String in the Array. */
   int one_h = et == TY_STRING && flv && repr_of_slot(c, flv).handle &&
               !block_binds_gathered(c, block) && !(g_face_live_box && g_face_live_recv == recv);
   /* a boxed parameter that a nested block captures lives in a cell, which

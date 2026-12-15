@@ -16236,7 +16236,6 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
         free(bx.p);
         continue;
       }
-      TyKind mret = (TyKind)c->scopes[mi].ret;
       buf_printf(b, "    case %d: {\n", i);
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
@@ -16248,11 +16247,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       if (tpre.len) buf_printf(b, "      %s\n", tpre.p);
       free(targs.p); free(tpre.p);
       buf_puts(b, "      return ");
-      if (mret == TY_POLY) buf_puts(b, callx);
-      /* an answer that holds its nil beside the value (sp_oint) */
-      else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_box(mret), callx);
-      else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text_h(c, mret, repr_method_ret_is_handle(&c->scopes[mi]), callx, &bx);
-             buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
+      emit_boxed_ret_call(c, &c->scopes[mi], callx, b);
       buf_puts(b, ";\n    }\n");
     }
     buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
@@ -16453,14 +16448,6 @@ static int obj_dig_any(Compiler *c) {
   }
   return 0;
 }
-/* (the method's answer of the call text cx, boxed) */
-static void emit_obj_dig_ret(Compiler *c, int mi, const char *cx, Buf *b) {
-  TyKind mret = (TyKind)c->scopes[mi].ret;
-  if (mret == TY_POLY) buf_puts(b, cx);
-  else if (method_ret_is_oint(&c->scopes[mi])) buf_printf(b, "%s(%s)", oint_box(mret), cx);
-  else { Buf bx = {0}; emit_boxed_text_h(c, mret, repr_method_ret_is_handle(&c->scopes[mi]), cx, &bx);
-         buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
-}
 static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
   if (!obj_dig_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found) {\n");
@@ -16503,7 +16490,7 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
         Buf cx = {0};
         buf_printf(&cx, "%s(%s%s)", mc_method(c, ts), self, args.p ? args.p : "");
         buf_printf(b, "{ %sreturn ", pre.p ? pre.p : "");
-        emit_obj_dig_ret(c, mi, cx.p, b);
+        emit_boxed_ret_call(c, ts, cx.p, b);
         buf_puts(b, "; }\n");
         free(cx.p);
       }
@@ -16522,7 +16509,7 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
         Buf cx = {0};
         buf_printf(&cx, "%s(%s%s)", mc_method(c, ts), self, args.p ? args.p : "");
         buf_printf(b, "%sreturn ", pre.p ? pre.p : "");
-        emit_obj_dig_ret(c, mi, cx.p, b);
+        emit_boxed_ret_call(c, ts, cx.p, b);
         buf_puts(b, "; }\n");
         free(cx.p);
       }
@@ -16537,7 +16524,6 @@ static void emit_obj_dig_dispatch(Compiler *c, Buf *b) {
 void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) {
   /* (a to_ary that yields is spliced where it is called with a block; this call has none, and runs its proc form's function) */
   { int fn = scope_unspliced_fn(c, mi); if (fn >= 0) mi = fn; }
-  TyKind mret = (TyKind)c->scopes[mi].ret;
   Buf cx; memset(&cx, 0, sizeof cx);
   int vobj = comp_ty_value_obj(c, ty_object(defc));
   /* (a block parameter the method takes but does not yield to is a
@@ -16557,11 +16543,7 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
   buf_puts(&cx, ")");
   if (pre.len) { Buf w = {0}; buf_printf(&w, "({ %s %s; })", pre.p, cx.p); free(cx.p); cx = w; }
   free(pre.p);
-  if (mret == TY_POLY) buf_puts(b, cx.p);
-  /* (an answer that holds its nil beside the value, sp_oint: an entry whose else arm keeps the object) */
-  else if (method_ret_is_oint(ts)) buf_printf(b, "%s(%s)", oint_box(mret), cx.p);
-  else { Buf bx; memset(&bx, 0, sizeof bx); emit_boxed_text_h(c, mret, repr_method_ret_is_handle(ts), cx.p, &bx);
-         buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p); }
+  emit_boxed_ret_call(c, ts, cx.p, b);
   free(cx.p);
 }
 /* Data#with copy-update, installed as sp_obj_with_fn. cls_id switch over every
@@ -16629,7 +16611,7 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
   Buf call; memset(&call, 0, sizeof call);
   buf_printf(&call, "%s(%s(sp_%s *)%s.v.p%s)", mc_method(c, &c->scopes[mi]),
              comp_ty_value_obj(c, ty_object(dcls)) ? "*" : "", c->classes[dcls].c_name, v, bridge_blk_arg(c, mi));
-  emit_boxed_text_h(c, c->scopes[mi].ret, repr_method_ret_is_handle(&c->scopes[mi]), call.p, b);
+  emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
 static int obj_deconstruct_any(Compiler *c) {
@@ -21781,10 +21763,7 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p%s)", mc_method(c, m),
              c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name, has_blk ? ", NULL" : "");
     buf_printf(b, "    case %d: { sp_RbVal _r = ", k);
-    if (method_is_void(m)) buf_printf(b, "(%s, sp_box_nil())", call);
-    else if (oint_kind(m->ret) && method_ret_is_oint(m)) buf_printf(b, "%s(%s)", oint_box(m->ret), call);
-    else if (ty_is_untyped(m->ret)) buf_puts(b, call);
-    else emit_boxed_text_h(c, m->ret, repr_method_ret_is_handle(m), call, b);
+    emit_boxed_ret_call(c, m, call, b);
     buf_puts(b, "; if (_r.tag == SP_TAG_INT || _r.tag == SP_TAG_BIGINT) return sp_box_nil(); break; }\n");
   }
   buf_puts(b, "    default: break;\n    }\n    *ok = FALSE;\n    return sp_box_nil();\n  }\n");
@@ -21800,8 +21779,7 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     snprintf(call, sizeof call, "%s(%s(sp_%s *)v.v.p%s)", mc_method(c, m),
              c->classes[defcls].is_value_type ? "*" : "", dcn, has_blk ? ", NULL" : "");
     buf_printf(b, "    case %d: if (probe) return sp_box_nil(); return ", k);
-    if (ty_is_untyped(m->ret)) buf_puts(b, call);
-    else emit_boxed_text_h(c, m->ret, repr_method_ret_is_handle(m), call, b);
+    emit_boxed_ret_call(c, m, call, b);
     buf_puts(b, ";\n");
   }
   buf_puts(b, "    default: break;\n  }\n  *ok = FALSE;\n  return sp_box_nil();\n}\n");

@@ -7882,21 +7882,16 @@ static sp_ofloat sp_poly_elem_f(sp_RbVal v) {
    TypeError there */
 static SP_UNUSED sp_int sp_poly_elem_i_v(sp_RbVal v) { return sp_oint_arg(sp_poly_elem_i(v)); }
 static SP_UNUSED sp_float sp_poly_elem_f_v(sp_RbVal v) { return sp_ofloat_arg(sp_poly_elem_f(v)); }
-static const char *sp_poly_elem_s(sp_RbVal v) {
-  /* one representation: no slot keeps bytes, so a handle's read face is
-     its payload, which a String slot takes back to the handle (marker
-     0xfd): `a.push(*xs)` keeps xs's Strings themselves, where a copy
-     made each element a second String */
-  if (sp_rbval_is_string(v)) return sp_strbuf_read((sp_String *)v.v.p);
+/* A typed String container stores the box's own handle. Its byte
+   reader borrows the payload only after validating the element. */
+static sp_strelem sp_poly_elem_e(sp_RbVal v) {
+  if (sp_rbval_is_string(v)) return (sp_strelem)v.v.p;
   if (v.tag == SP_TAG_NIL) return NULL;
   sp_raise_typed_elem(v, "String");
 }
-/* ...and as the element of a String container under one representation: a
-   handle is stored itself, so a change through any name reaches it; plain
-   bytes get a handle of their own (sp_poly_elem_e) */
-static sp_strelem sp_poly_elem_e(sp_RbVal v) {
-  if (sp_rbval_is_string(v)) return (sp_strelem)v.v.p;
-  return sp_String_new_shared(sp_poly_elem_s(v));
+static const char *sp_poly_elem_s(sp_RbVal v) {
+  sp_strelem h = sp_poly_elem_e(v);
+  return h ? sp_strbuf_read(h) : NULL;
 }
 /* The same rules for a key or a value a TYPED hash is asked to store: the
    compiler settled the hash's variant and did not widen it for this store.
@@ -7923,8 +7918,8 @@ static sp_float sp_poly_hval_f(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return (sp_float)v.v.i;
   sp_raise_typed_hash_part(v, "value", "Float");
 }
-static const char *sp_poly_hval_s(sp_RbVal v) {
-  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+static sp_strelem sp_poly_hval_e(sp_RbVal v) {
+  if (sp_rbval_is_string(v)) return (sp_strelem)v.v.p;
   if (v.tag == SP_TAG_NIL) return NULL;
   sp_raise_typed_hash_part(v, "value", "String");
 }

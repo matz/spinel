@@ -2258,10 +2258,10 @@ void emit_typed_elem_value(Compiler *c, int node, TyKind rt, Buf *b) {
   int is_held = 0;
   if (vr.kind == RK_BOXED && (et == TY_INT || et == TY_FLOAT || et == TY_STRING)) {
     if (et == TY_STRING && typed_elem_is_handle(rt)) {
-      buf_puts(&v, ty_is_hash(rt) ? "sp_poly_hval_s(" : "sp_poly_elem_e(");
+      buf_puts(&v, ty_is_hash(rt) ? "sp_poly_hval_e(" : "sp_poly_elem_e(");
       emit_expr(c, node, &v);
       buf_puts(&v, ")");
-      is_held = !ty_is_hash(rt);
+      is_held = 1;
     }
     else {
       buf_printf(&v, "sp_poly_elem_%s(", et == TY_INT ? "i" : et == TY_FLOAT ? "f" : "s");

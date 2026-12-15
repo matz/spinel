@@ -826,7 +826,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     /* (one representation: the values' slot holds the element, the handle) */
     if (is_nil) buf_puts(b, "NULL");
     else if (str_default) buf_puts(b, av);
-    else if (held && at == TY_POLY) buf_printf(b, "sp_strface_h_bytes(sp_poly_hval_s(%s))", av);
+    else if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_e(%s)", av);
     else if (held) { buf_puts(b, "sp_strface_h_bytes("); emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b); buf_puts(b, ")"); }
     else { buf_puts(b, "sp_strface_h_bytes("); emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b); buf_puts(b, ")"); }
     if (is_nil) buf_puts(b, ";");

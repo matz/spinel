@@ -52260,6 +52260,45 @@ int program_called_names(Compiler *c, ANameHash *named) {
   return ok;
 }
 
+/* The nodes that may make a name at run time or reach a method by one
+   (the reasons pum_collect answers 0 for), into *out, which the caller
+   frees; their number. -1 when a method may be called with no such node
+   running first: a hook every def runs, or a method C calls. */
+int program_name_makers(Compiler *c, int **out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, cap = 0, *v = NULL;
+  *out = NULL;
+  if (c->n_cext_extensions || (g_ext_entries && *g_ext_entries) || (g_ext_classes && *g_ext_classes))
+    return -1;
+  static const char *const HOOKS[] = { "method_added", "singleton_method_added", "method_removed",
+    "singleton_method_removed", "method_undefined", "singleton_method_undefined", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (pum_in(nt_str(nt, d, "name"), HOOKS)) return -1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *s = nt_str(nt, y, "value");
+    if (pum_in(s, HOOKS)) { free(v); return -1; }
+    if (pum_listing_call(s) || pum_dynamic_call(s)) { SP_VEC_ENSURE(v, cap, n + 1, 8); v[n++] = y; }
+  }
+  NT_FOREACH_KIND(nt, NK_InterpolatedSymbolNode, y) { SP_VEC_ENSURE(v, cap, n + 1, 8); v[n++] = y; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    if (!m) continue;
+    int hit = pum_listing_call(m) || is_symbol_conversion(m);
+    if (!hit && pum_dynamic_call(m)) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
+      if (!nt_is_str_or_sym_kind(ak)) hit = 1;
+      else {
+        const char *s = nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content");
+        if (pum_in(s, HOOKS)) { free(v); return -1; }
+        hit = pum_listing_call(s) || pum_dynamic_call(s);
+      }
+    }
+    if (hit) { SP_VEC_ENSURE(v, cap, n + 1, 8); v[n++] = id; }
+  }
+  *out = v;
+  return n;
+}
+
 int prune_unnamed_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (--dump-load-record, --warn-widen, --emit-rbs and --emit-types tell

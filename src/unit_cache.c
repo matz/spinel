@@ -236,10 +236,20 @@ static void inc_remove_stale(const char *dir, const char *prior, const CSplitRes
   }
 }
 
+static pid_t driver_spawn(char *cmd) {
+  extern char **environ;
+  char *argv[] = { (char *)"sh", (char *)"-c", cmd, NULL };
+  pid_t pid = 0;
+  fflush(NULL);
+  return posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, environ) == 0 ? pid : -1;
+}
+
+static void inc_ccid(const char *cc_cmd, char out[65]);
+
 /* Preprocess c_path with the build's flags and split it into dir. 0, or
    -1 with *why set to the notice's reason. */
 static int inc_presplit(const char *flags, const char *c_path, const char *dir, const IncrementalOpts *o,
-                        CSplitResult *res, const char **why) {
+                        CSplitResult *res, const char **why, char *ccid) {
   char pre[4200];
   if (inc_fmt_path(pre, sizeof pre, "%s/pre.i", dir) != 0) {
     *why = "path too long";
@@ -255,7 +265,18 @@ static int inc_presplit(const char *flags, const char *c_path, const char *dir, 
   free(q_c);
   free(q_pre);
   double tm_pre = sp_timing_now();
-  int rc = system(c1);
+  /* With a spare job, run the three compiler identity probes while -E runs. */
+  pid_t pid = ccid ? driver_spawn(c1) : -1;
+  int rc;
+  if (pid > 0) {
+    inc_ccid(o->cc_cmd, ccid);
+    int status;
+    pid_t w;
+    do { w = waitpid(pid, &status, 0); } while (w < 0 && errno == EINTR);
+    rc = w < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0;
+  } else {
+    rc = system(c1);
+  }
   free(c1);
   sp_timing_end(tm_pre, "cc_preprocess", "");
   if (rc != 0) {
@@ -295,7 +316,7 @@ static int inc_write_dir(const char *flags, const char *c_path, const Incrementa
   }
   CSplitResult res;
   const char *why = NULL;
-  if (inc_presplit(flags, c_path, dir, o, &res, &why) != 0) {
+  if (inc_presplit(flags, c_path, dir, o, &res, &why, NULL) != 0) {
     fprintf(stderr, "spinel: incremental: %s\n", why);
     free(prior);
     return -1;
@@ -456,7 +477,6 @@ static int inc_lookup(const IncBuild *b, const char *key, const char *obj) {
    A failure starts nothing more; what is running drains. The index of the
    first command that failed, or -1. */
 int sp_driver_pool_run(char **cmds, int n, int jobs) {
-  extern char **environ;
   if (n <= 0) return -1;
   if (jobs < 1) jobs = 1;
   pid_t *pid = sp_xcalloc((size_t)n, sizeof *pid);
@@ -464,10 +484,8 @@ int sp_driver_pool_run(char **cmds, int n, int jobs) {
   while (running > 0 || (next < n && failed < 0)) {
     while (running < jobs && next < n && failed < 0) {
       int k = next++;
-      fflush(NULL);
-      char *sh_argv[] = { (char *)"sh", (char *)"-c", cmds[k], NULL };
-      pid_t p = 0;
-      if (posix_spawn(&p, "/bin/sh", NULL, NULL, sh_argv, environ) != 0 || p <= 0) {
+      pid_t p = driver_spawn(cmds[k]);
+      if (p <= 0) {
         if (system(cmds[k]) != 0) failed = k;
         continue;
       }
@@ -685,7 +703,7 @@ static void inc_stats(const IncBuild *b) {
 /* Keys and lookups, before anything compiles. */
 static void inc_lookup_all(IncBuild *b) {
   double tm = sp_timing_now();
-  if (b->res.n > 0 && b->cache[0]) inc_ccid(b->o->cc_cmd, b->ccid);
+  if (b->res.n > 0 && b->cache[0] && !b->ccid[0]) inc_ccid(b->o->cc_cmd, b->ccid);
   for (int k = 0; k < b->res.n && b->cache[0]; k++) {
     char obj[4200];
     inc_key(b, &b->res.units[k], b->key[k]);
@@ -867,15 +885,16 @@ static int inc_build(IncBuild *b, const char *cmd, size_t src_end, const char *c
     snprintf(why, sizeof why, "cannot create a work directory (%s)", strerror(errno));
   } else if (!why[0]) {
     const char *w = NULL;
-    int rc = inc_presplit(b->flags, c_path, b->work, o, &b->res, &w);
+    if (getenv("SPINEL_NO_CACHE")) b->off_why = "SPINEL_NO_CACHE";
+    else if (inc_cache_dir(b->cache, sizeof b->cache) != 0) b->off_why = "no cache directory";
+    if (b->off_why) b->cache[0] = 0;
+    int rc = inc_presplit(b->flags, c_path, b->work, o, &b->res, &w,
+                          jobs > 1 && b->cache[0] ? b->ccid : NULL);
     if (rc != 0) snprintf(why, sizeof why, "%s", w);
     else {
       int n = b->res.n > 0 ? b->res.n : 1;
       b->key = sp_xcalloc((size_t)n, sizeof *b->key);
       b->hit = sp_xcalloc((size_t)n, 1);
-      if (getenv("SPINEL_NO_CACHE")) b->off_why = "SPINEL_NO_CACHE";
-      else if (inc_cache_dir(b->cache, sizeof b->cache) != 0) b->off_why = "no cache directory";
-      if (b->off_why) b->cache[0] = 0;
       inc_lookup_all(b);
       inc_compile_link(b, cmd, src_end, jobs, why, sizeof why);
       if (o->cache_stats) inc_stats(b);

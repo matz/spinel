@@ -1,0 +1,6 @@
+NoMethodError
+nil
+NoMethodError
+"undefined method '*' for nil"
+NoMethodError
+true

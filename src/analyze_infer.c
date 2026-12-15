@@ -13869,6 +13869,20 @@ void gvar_writes_free(Compiler *c) {
   free(c->gvar_writes);
   c->gvar_writes = NULL;
 }
+/* Is every write of global `name` (no `$`, resolved) an op-write
+   (`$g += v`)? */
+static int gvar_only_op_written(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind WK[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode,
+                                 NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode };
+  for (int q = 0; q < 4; q++)
+    NT_FOREACH_KIND(nt, WK[q], w) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && wn[0] == '$' && sp_streq(comp_resolve_gvar(c, wn + 1), name)) return 0;
+    }
+  return 1;
+}
+
 /* Is global `name` (resolved, without the `$`) assigned anywhere -- a write,
    an op-write, a multiple-assignment target, an alias of it? */
 int gvar_has_write(Compiler *c, const char *name) {
@@ -14975,6 +14989,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     LocalVar *lv = rn ? comp_gvar(c, rn) : NULL;
     TyKind ct = lv ? lv->type : TY_UNKNOWN;
     TyKind vt = infer_type(c, nt_ref(nt, id, "value"));
+    /* a global written only by op-writes takes no type from them (each
+       keeps the slot's own), so its slot is boxed: nil until one runs */
+    if (lv && ct == TY_UNKNOWN && gvar_only_op_written(c, rn)) return TY_POLY;
     if (ct == TY_STRING || (lv && repr_of_slot(c, lv).handle)) return TY_STRING;   /* a handle slot */
     if (ty_is_numeric(ct) && ty_is_numeric(vt))
       return (ct == TY_FLOAT || vt == TY_FLOAT) ? TY_FLOAT : TY_INT;

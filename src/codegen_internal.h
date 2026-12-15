@@ -2763,6 +2763,7 @@ void emit_arysub_own_name_exclusions(Compiler *c, int id, const char *name, Buf 
 void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b);
 void emit_struct_members_ctor_name(Compiler *c, int cid, Buf *b);
 void emit_pool_fwd(Compiler *c, int cid);
+void emit_pool_fwd_ahead(Compiler *c, int cid);
 /* a body written to g_procs ahead of the constructors begins and ends (emit_pool_fwd) */
 void ahead_body_enter(Compiler *c);
 void ahead_body_leave(Compiler *c);

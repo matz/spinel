@@ -268,10 +268,13 @@ int cplan_main_chain_step(Compiler *c, int id, const char *name);
    p(yield)`), that hands its block to no super and hands its block
    parameter, if any, on only to such a call (`def each(&b) = @a.each(&b)`). */
 int cplan_block_value_ignored(Compiler *c, int call);
-/* The complete set of class methods reached through a singleton reader.
-   Analysis owns the scratch arms. Emission borrows the settled plan. */
 typedef struct { int cls, mi, def_class; } CplanAccessorArm;
 typedef struct { int n; CplanAccessorArm *arm; } CplanAccessorArms;
+/* Descendants overriding an instance reader, including inherited overrides.
+   The caller frees arm. The field read is the default. */
+CplanAccessorArms cplan_reader_overrides(Compiler *c, int id, int cid, const char *name);
+/* The complete set of class methods reached through a singleton reader.
+   Analysis owns the scratch arms. Emission borrows the settled plan. */
 CplanAccessorArms cplan_accessor_arms(Compiler *c, int id);
 void cplan_record_accessors(Compiler *c);
 const CplanAccessorArms *cplan_recorded_accessor(Compiler *c, int id);
@@ -1488,6 +1491,13 @@ int cplan_builtin_init_empty(Compiler *c, int ci);
    binds through the gather, which judges the count there. Codegen's arms
    and the inference of their answer both ask this. */
 int cplan_cls_arm_takes(Compiler *c, int id, int mi, int argc, int splat);
+/* Object or top-level default for a dynamic class value. Only a callable
+   arm contributes to the result type and its nullability. */
+typedef struct {
+  int mi, vis;
+  enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
+} CplanClsFallback;
+CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
 /* The arms of the class-valued dispatch of a class method call (a Class value held in a variable, a
    parameter or a constant that names no one class): the classes it has one for into *cls and the
    class method each calls into *mi (malloc'd, the caller frees; NULL for a direct call), their number.

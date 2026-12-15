@@ -263,6 +263,17 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   case PM_MATCH_WRITE_NODE:
     sc->hit = 1;
     return false;
+  /* a block or a lambda written here keeps its $~ in this method's
+     frame, also when it runs after the method returns: a search in it
+     counts as a match */
+  case PM_BLOCK_NODE:
+  case PM_LAMBDA_NODE: {
+    FxReScan in = { 0, 0, 0 };
+    pm_visit_child_nodes(n, fx_re_visit, &in);
+    if (in.hit || in.search) sc->hit = 1;
+    sc->yields |= in.yields;
+    return false;
+  }
   /* a super gives the block of the method to the method above */
   case PM_YIELD_NODE:
   case PM_SUPER_NODE:

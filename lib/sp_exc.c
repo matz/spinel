@@ -693,6 +693,12 @@ sp_Exception *sp_exc_new_sub(const char *cls_name, const char *parent_cls, const
   if (!sp_exc_msg_empty_given(msg) && !sp_cmsg_p(msg)) msg = sp_msg_heapify(msg);
   sp_Exception *e = sp_exc_new_impl(cls_name, msg, _one_h, 1);   /* empty msg already fell back to cls_name */
   e->parent_cls_name = parent_cls;
+  /* an instance of the SystemExit family that `new` builds has no status
+     until SystemExit#initialize stores one: a program's own initialize may
+     never reach it. false in the status slot marks that (sp_exc_status_acc);
+     an exception the runtime builds for `raise K` leaves the slot nil, and
+     its status is 0 */
+  if (parent_cls && !strcmp(parent_cls, "SystemExit")) e->result = sp_box_bool(0);
   sp_exc_syserr_init(e);
   /* `.new` records no key or receiver (KeyError#key raises for it) */
   e->has_key = 0; e->has_recv = 0;
@@ -1196,9 +1202,12 @@ sp_RbVal sp_exc_throw_value_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_UNCAUGHTTHROWERROR, "UncaughtThrowError", "value");
   return e->result;
 }
-sp_int sp_exc_status_acc(sp_Exception *e) {SP_GC_ROOT(e);
+/* nil for an instance whose initialize never reached SystemExit's (see
+   sp_exc_new_sub), as CRuby answers */
+sp_RbVal sp_exc_status_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_SYSTEMEXIT, "SystemExit", "status");
-  return (sp_int)sp_exc_exit_status(e);
+  if (e->result.tag == SP_TAG_BOOL) return sp_box_nil();
+  return sp_box_int((sp_int)sp_exc_exit_status(e));
 }
 sp_bool sp_exc_success_acc(sp_Exception *e) {SP_GC_ROOT(e);
   sp_exc_acc_gate(e, SP_BCLS_SYSTEMEXIT, "SystemExit", "success?");

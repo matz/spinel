@@ -220,6 +220,14 @@ struct LoadRecord {
   LrSite *als; int nals, cals;          /* ...and its aliases of an old name the source spells, by the name they make, at the alias (lr_alias_old) */
   LrSite *dms; int ndms, cdms;          /* ...and its define_method and define_singleton_method calls of a name the source spells, sorted by name, at the call */
   unsigned char callbacks;              /* lr_callbacks_define's memo: 1 + what they may do (LR_OPAQUE_*) */
+  /* ...its answer but nothing while a def is asked, read until none is
+     (lr_asked_drop) under the guesses it was asked under (lr_busy_state) */
+  unsigned char callbacks_asked, callbacks_busy;
+  /* ...and the names it asks, in names' order, each once: those the runtime
+     calls back by itself (by the name alone), picked again once names
+     changes (cb_made 0: lr_name and the two places that reorder names
+     reset it) */
+  const char **cb_names; int ncb_names, ccb_names; unsigned char cb_made;
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
   unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
   unsigned char mixin_builtin[2];       /* lr_mixes_no_file_load's: the same for `Comparable` and `Enumerable` */
@@ -258,6 +266,13 @@ struct LoadRecord {
      and its guess, as sc_at, sc_busy and sc_guess are
      lr_stored_code_defines' */
   unsigned char hc_at[3], hc_busy, hc_guess;
+  /* ...which of sc_at and hc_at were stored while a def was asked (bit d
+     of sc_at's, 3 + d of hc_at's): kept until no def is (lr_asked_drop) */
+  unsigned char at_asked;
+  /* ...the lowest place on dask an answer read since lr_dask_read_begin
+     (a yield's or a block argument's def, lr_block_def; a cycle's guess,
+     lr_body_defines_as), + 1: 0 for none */
+  int dask_read;
   /* the names the program's to_enum and enum_for calls give, read once
      (hc_targets: 0 not yet, 1 read, 2 one may name anything, as
      lr_held_targets reads it) */
@@ -3917,6 +3932,7 @@ static void lr_name(LoadRecord *r, const char *name, const char *suffix) {
   char *d = sp_xmalloc(len);
   snprintf(d, len, "%s%s", name, suffix);
   r->names[r->nnames++] = d;
+  r->cb_made = 0;   /* (lr_callbacks_define picks its names again) */
 }
 
 /* Does send call n, whose sends take the first `used` of its ac arguments
@@ -3993,9 +4009,69 @@ static int lr_text_names(Compiler *c, int n) {
    answer for any name. Taken once, as the record is made: the passes after
    it rename methods (alias_capture_earlier_def) and add none of the
    program's own, only the helpers they synthesize (elab_names_add). */
+/* Is the text eval at `n` (a class_eval, module_eval or eval of a String) in a method no call of the program reaches, so
+   it defines no name? The method's name, and the names of the methods that call it and of the aliases of either, are
+   named by no call, no Symbol or String literal and no alias_method outside those methods (a computed send is the
+   caller's concern: lr_names_take). */
+static int lr_eval_uncalled(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int np; const int *up = elab_node_parents(c, &np);
+  int d = n;
+  while (d >= 0 && d < np && nt_kind(nt, d) != NK_DefNode) d = up[d];
+  if (d < 0 || d >= np) return 0;
+  enum { CAP = 48 };
+  int defs[CAP], nd = 0;
+  const char *names[CAP];
+  int nn = 0;
+  defs[nd++] = d;
+  if (!nt_str(nt, d, "name")) return 0;
+  names[nn++] = nt_str(nt, d, "name");
+  for (int again = 1; again;) {
+    again = 0;
+    NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+      int nw = nt_ref(nt, a, "new_name"), od = nt_ref(nt, a, "old_name");
+      const char *nwn = nw >= 0 ? vis_arg_name(nt, nw) : NULL, *odn = od >= 0 ? vis_arg_name(nt, od) : NULL;
+      if (!nwn || !odn) return 0;
+      int in_o = 0, in_n = 0;
+      for (int i = 0; i < nn; i++) { in_o |= sp_streq(names[i], odn); in_n |= sp_streq(names[i], nwn); }
+      if (in_o && !in_n) { if (nn >= CAP) return 0; names[nn++] = nwn; again = 1; }
+    }
+    for (int i = 0; i < nn; i++)
+      for (int id = an_calls_named_first(c, names[i]); id >= 0; id = an_calls_named_next(id)) {
+        int e = id;
+        while (e >= 0 && e < np && nt_kind(nt, e) != NK_DefNode) e = up[e];
+        if (e < 0 || e >= np) return 0;
+        int known = 0;
+        for (int j = 0; j < nd; j++) known |= defs[j] == e;
+        if (known) continue;
+        const char *en = nt_str(nt, e, "name");
+        if (!en || nd >= CAP || nn >= CAP) return 0;
+        defs[nd++] = e;
+        int dup = 0;
+        for (int j = 0; j < nn; j++) dup |= sp_streq(names[j], en);
+        if (!dup) names[nn++] = en;
+        again = 1;
+      }
+  }
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, lits[q], l) {
+      const char *v = an_literal_name(nt, l);
+      if (!v) continue;
+      for (int i = 0; i < nn; i++)
+        if (sp_streq(v, names[i])) {
+          int pa = l < np ? up[l] : -1;
+          if (pa >= 0 && nt_kind(nt, pa) == NK_AliasMethodNode) continue;
+          return 0;
+        }
+    }
+  return 1;
+}
+
 static void lr_names_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
+  int dead_evals = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, n) {
     const char *nm = nt_str(nt, n, "name");
     lr_name(r, nm, "");
@@ -4023,6 +4099,7 @@ static void lr_names_take(Compiler *c) {
       int text_read = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && lr_text_names(c, n);
       if (text_read) {
       }
+      else if (is_code_eval_name(nm) && lr_eval_uncalled(c, n)) dead_evals++;
       else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) r->names_any = r->names_def_any = 1;
       else if (!fn && !lr_send_names_nothing(nt, n, av, ac, sent_args)) r->names_any = r->names_send_any = 1;
     }
@@ -4054,7 +4131,10 @@ static void lr_names_take(Compiler *c) {
       if (dn && !is_alias_method_name(nm)) lr_site(r, &r->dms, &r->ndms, &r->cdms, n);
     }
   }
+  /* (a computed send may reach a method nothing calls by name) */
+  if (dead_evals && r->names_send_any) r->names_any = r->names_def_any = 1;
   if (r->nnames > 1) qsort(r->names, (size_t)r->nnames, sizeof *r->names, lr_name_cmp);
+  r->cb_made = 0;
   if (r->ndefs > 1) qsort(r->defs, (size_t)r->ndefs, sizeof *r->defs, lr_name_cmp);   /* the name leads an LrSite */
   if (r->naccs > 1) qsort(r->accs, (size_t)r->naccs, sizeof *r->accs, lr_name_cmp);
   if (r->nals > 1) qsort(r->als, (size_t)r->nals, sizeof *r->als, lr_name_cmp);
@@ -6569,7 +6649,44 @@ static void lr_journal_drop(LoadRecord *r, int jr0) {
   memset(r->anon_at, 0, sizeof r->anon_at);
   memset(r->sc_at, 0, sizeof r->sc_at);
   memset(r->hc_at, 0, sizeof r->hc_at);
-  r->callbacks = 0;
+  r->at_asked = 0;
+  r->callbacks = r->callbacks_asked = 0;
+}
+/* The answers kept while a def is asked (LoadRecord.at_asked,
+   callbacks_asked) taken back, once none is. One is taken back where a
+   memo answer stored beside it is (lr_journal_drop: a guess that did not
+   hold, an answer resting on a def the walk has not reached), and else
+   rests on guesses that held, as those do; the names and the frontier
+   stand while a def is asked, so until then it is what asking again would
+   answer, but where an ask LR_DEFINES_DEPTH cut answered anything. Past
+   it, each memo's own rule holds again. Not one that read a def that was
+   asked when its walk began (lr_dask_read_end): a yield in that def's
+   body is skipped only while it is asked (lr_block_def), and a call of it
+   answers its guess, so asked again under other defs it may answer more */
+static void lr_asked_drop(LoadRecord *r) {
+  for (int d = 0; d < 3; d++) {
+    if (r->at_asked >> d & 1) r->sc_at[d] = 0;
+    if (r->at_asked >> (3 + d) & 1) r->hc_at[d] = 0;
+  }
+  r->at_asked = 0;
+  r->callbacks_asked = 0;
+}
+/* A place k on dask an answer reads (LoadRecord.dask_read) */
+static void lr_dask_read(LoadRecord *r, int k) {
+  if (!r->dask_read || k + 1 < r->dask_read) r->dask_read = k + 1;
+}
+/* A walk's reads of dask: its start, whose value goes to its end; and its
+   end, whether the walk read a def asked when it began (one under nd0, the
+   ndask at its start), the outer walk's reads put back */
+static int lr_dask_read_begin(LoadRecord *r) {
+  int s = r->dask_read;
+  r->dask_read = 0;
+  return s;
+}
+static int lr_dask_read_end(LoadRecord *r, int s, int nd0) {
+  int l = r->dask_read, read = l && l - 1 < nd0;
+  if (s && (!l || s < l)) r->dask_read = s;
+  return read;
 }
 static int lr_anon_defines(Compiler *c, int direct, int depth) {
   LoadRecord *r = c->lrec;
@@ -6715,7 +6832,7 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   static const NodeKind kinds[] = { NK_BlockNode, NK_LambdaNode, NK_BlockArgumentNode, NK_CallNode };
-  int jr0 = r->nanon_jr, o = 0;
+  int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->sc_busy = 1;
     r->sc_guess = (unsigned char)guess;
@@ -6731,7 +6848,14 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
   if (!r->ndask && !r->anon_busy && !r->hc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask && !r->anon_busy) r->sc_at[d] = (unsigned char)(o + 1);
+  /* (kept while a def is asked too, until none is: lr_asked_drop. Each
+     def asked meanwhile would walk the program again. Not where the walk
+     read a def asked at its start: see there) */
+  int read = lr_dask_read_end(r, rd0, nd0);
+  if (!r->watch && !r->anon_busy && (!r->ndask || !read)) {
+    r->sc_at[d] = (unsigned char)(o + 1);
+    if (r->ndask) r->at_asked |= (unsigned char)(1 << d);
+  }
   return o;
 }
 
@@ -6821,7 +6945,7 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
   if (depth > LR_DEFINES_DEPTH) return LR_OPAQUE_DEFINES;
   if (!r->hc_targets) lr_held_targets(c);
   if (r->hc_targets == 2) return LR_OPAQUE_DEFINES;
-  int jr0 = r->nanon_jr, o = 0;
+  int jr0 = r->nanon_jr, o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
   for (int guess = 0;; guess = o) {
     r->hc_busy = 1;
     r->hc_guess = (unsigned char)guess;
@@ -6840,7 +6964,11 @@ static int lr_held_code_defines(Compiler *c, int direct, int depth) {
     if (o == LR_OPAQUE_DEFINES) break;   /* (the most there is, whatever the guess) */
   }
   if (!r->ndask && !r->anon_busy && !r->sc_busy) r->nanon_jr = jr0;
-  if (!r->watch && !r->ndask && !r->anon_busy && !r->sc_busy) r->hc_at[d] = (unsigned char)(o + 1);
+  int read = lr_dask_read_end(r, rd0, nd0);
+  if (!r->watch && !r->anon_busy && !r->sc_busy && (!r->ndask || !read)) {   /* (as sc_at) */
+    r->hc_at[d] = (unsigned char)(o + 1);
+    if (r->ndask) r->at_asked |= (unsigned char)(1 << (3 + d));
+  }
   return o;
 }
 
@@ -7664,7 +7792,7 @@ static int lr_block_def(Compiler *c, int n, int *blocks, int any) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) {
       if (any) return p;
-      for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) return p;
+      for (int i = 0; i < c->lrec->ndask; i++) if (c->lrec->dask[i].def == p) { lr_dask_read(c->lrec, i); return p; }
       return -1;
     }
     if (k == NK_BlockNode) ++*blocks;
@@ -7851,6 +7979,7 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
     for (int k = 0; k < r->ndask; k++)
       if (r->dask[k].def == def && r->dask[k].key == key) {
         if (k < r->dask[r->ndask - 1].low) r->dask[r->ndask - 1].low = k;
+        lr_dask_read(r, k);
         return r->dask[k].g;
       }
     return h->v[h->n - 1].vis;
@@ -7891,7 +8020,16 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
      answer read under a cycle's guess may hold up a def that met no def
      still asked, so the journal is kept for the root until then) */
   if (!r->ndask && !r->anon_busy && !r->sc_busy && !r->hc_busy) r->nanon_jr = jr0;
+  if (!r->ndask) lr_asked_drop(r);
   return o;
+}
+
+/* The cycles lr_anon_defines, lr_stored_code_defines and
+   lr_held_code_defines are asking, each as its guess + 1 (0 for none):
+   what an ask of one answers meanwhile */
+static unsigned char lr_busy_state(const LoadRecord *r) {
+  return (unsigned char)((r->anon_busy ? r->anon_guess + 1 : 0) | (r->sc_busy ? r->sc_guess + 1 : 0) << 2 |
+                         (r->hc_busy ? r->hc_guess + 1 : 0) << 4);
 }
 
 /* What may a method the runtime calls back by itself (a protocol's,
@@ -7899,9 +8037,11 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
    calls on an object, ic_core_callback) do: 0 nothing, else the most any
    may (LR_OPAQUE_*)? Its direct answer is enough: what it calls back in
    turn is one of these too. Kept once no such method may, or once the
-   record is made. A mixin's hooks (lr_mix_callback) are none: only
-   include, extend and prepend call them, and each of those defines by
-   itself where it is called. */
+   record is made; before then, while a def is asked, until none is
+   (lr_asked_drop: each dispatching node of each body asked asks it). A
+   mixin's hooks (lr_mix_callback) are none: only include, extend and
+   prepend call them, and each of those defines by itself where it is
+   called. */
 static const char *lr_mix_hook(int kind);
 static const char *lr_mix_feat(int kind);
 static int lr_mix_callback(const char *nm) {
@@ -7909,18 +8049,39 @@ static int lr_mix_callback(const char *nm) {
     if (sp_streq(nm, lr_mix_hook(kind)) || sp_streq(nm, lr_mix_feat(kind))) return 1;
   return 0;
 }
+/* The names lr_callbacks_define asks: which they are rests on the name
+   alone, so they are picked once for each state of names (cb_made) */
+static void lr_callback_names(LoadRecord *r) {
+  r->ncb_names = 0;
+  for (int i = 0; i < r->nnames; i++)
+    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && !lr_mix_callback(r->names[i]) &&
+        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0))) {
+      SP_VEC_ENSURE(r->cb_names, r->ccb_names, r->ncb_names + 1, 8);
+      r->cb_names[r->ncb_names++] = r->names[i];
+    }
+  r->cb_made = 1;
+}
 static int lr_callbacks_define(Compiler *c, int depth) {
   LoadRecord *r = c->lrec;
   if (r->callbacks && !r->watch) return r->callbacks - 1;
-  int o = 0;
-  for (int i = 0; i < r->nnames && o != LR_OPAQUE_DEFINES; i++)
-    if ((i == 0 || strcmp(r->names[i - 1], r->names[i]) != 0) && !lr_mix_callback(r->names[i]) &&
-        (method_name_implicitly_invoked(r->names[i]) || ic_core_callback(r->names[i], 0)))
-      o = lr_most(o, lr_callee_defines(c, r->names[i], 1, depth));
+  if (r->callbacks_asked && r->ndask && !r->watch && r->callbacks_busy == lr_busy_state(r)) return r->callbacks_asked - 1;
+  if (!r->cb_made) lr_callback_names(r);
+  int o = 0, nd0 = r->ndask, rd0 = lr_dask_read_begin(r);
+  for (int i = 0; i < r->ncb_names && o != LR_OPAQUE_DEFINES; i++)
+    o = lr_most(o, lr_callee_defines(c, r->cb_names[i], 1, depth));
+  int read = lr_dask_read_end(r, rd0, nd0);
   /* (kept while a def is asked too: a def's root that finds its guess did
      not hold takes it back with the answers that may rest on the guess,
-     lr_journal_drop) */
+     lr_journal_drop. Not while lr_anon_defines', lr_stored_code_defines'
+     or lr_held_code_defines' cycle is asked, which answers an ask of it,
+     a direct one too, by the cycle's guess: a yes asked then is read
+     while the same cycles are, with the same guesses; nor one that read a
+     def asked when it began, lr_asked_drop) */
   if (!r->watch && !r->anon_busy && !r->sc_busy && !r->hc_busy && (!o || r->recorded)) r->callbacks = (unsigned char)(o + 1);
+  else if (!r->watch && o && r->ndask && !read) {
+    r->callbacks_asked = (unsigned char)(o + 1);
+    r->callbacks_busy = lr_busy_state(r);
+  }
   return o;
 }
 
@@ -18564,6 +18725,7 @@ void elab_names_add(Compiler *c, const char *name) {
   int i = r->nnames - 1;
   while (i > 0 && strcmp(r->names[i - 1], d) > 0) { r->names[i] = r->names[i - 1]; i--; }
   r->names[i] = d;
+  r->cb_made = 0;
 }
 
 /* Is a method of the program's what a call of `name` on class cls (main
@@ -22431,6 +22593,29 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame) {
 }
 
 enum { LR_HOOK_DEPTH_MAX = 64 };
+
+void elab_tag_feature_parent(NodeTable *nt, int id, int parent) {
+  if (id < 0 || parent < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (is_mixin_call(cn) || is_class_eval_text_name(cn)))
+      nt_node_set_int(nt, id, "feature_parent", parent);
+  }
+  int skip = -1;
+  if (k == NK_DefNode) skip = nt_ref(nt, id, "body");
+  else if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (cn && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
+        (is_define_method_name(cn) || is_define_singleton_method_name(cn)))
+      skip = blk;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip) elab_tag_feature_parent(nt, ch, parent);
+}
+
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
@@ -22551,7 +22736,17 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     lr_mixin_emit_call(c, v, node, frame, recv, main_ext, main_inc, out);
     return 0;
   }
-  if (hb < 0) return feat;   /* an empty hook: nothing to run (a feature hook's: and no mixin) */
+  int parent = nt_int(nt, node, "feature_parent", -1);
+  if (feat) {
+    for (int a = parent; a >= 0; a = nt_int(nt, a, "feature_parent", -1))
+      if (nt_int(nt, a, "feature_def", -1) == dn && nt_int(nt, a, "feature_target", -1) == v->cls &&
+          nt_int(nt, a, "feature_module", -1) == v->mod)
+        unsupported_feature(c, node, "recursive mixin feature hook");
+  }
+  if (hb < 0) {
+    if (feat) nt_node_set_int(nt, node, "feature_def", dn);
+    return feat;   /* an empty hook: nothing to run (a feature hook's: and no mixin) */
+  }
   int wrap_path = -1;
   if (wrap_splice) {
     wrap_path = main_inc ? lr_object_const_node(nt, node) : lr_class_const_node(c, node, v->cls);
@@ -22618,12 +22813,15 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (feat) {
     lr_feat_supers(nt, clone, node, 1);
     lr_feat_blk_put(c, clone);
+    nt_node_set_int(nt, node, "feature_def", dn);
     if (hparent >= 0) elab_tag_mixin_hook_frame(nt, clone, hparent);
   }
   else {
     int hf = lr_mix_hook_push(r, hparent, dn, v->mod);
     elab_tag_mixin_hook_frame(nt, clone, hf);
   }
+  if (feat || r->feat.spliced || parent >= 0)
+    elab_tag_feature_parent(nt, clone, (feat || r->feat.spliced) ? node : parent);
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
   int *ids = NULL, n = 0, cap = 0, hn = 0;
@@ -22782,7 +22980,13 @@ int elab_fire_after(Compiler *c, int list, int j) {
       }
     r->hgen++;
     lr_chain_invalidate(r, feat_cls, elab_mix_on_singleton(feat_kind));
+    int parent = nt_int(nt, node, "feature_parent", -1);
+    int def = nt_int(nt, node, "feature_def", -1);
     nt_node_reset_keep_loc(nt, node, "NilNode");
+    nt_node_set_int(nt, node, "feature_parent", parent);
+    nt_node_set_int(nt, node, "feature_def", def);
+    nt_node_set_int(nt, node, "feature_target", feat_cls);
+    nt_node_set_int(nt, node, "feature_module", feat_mod);
     r->feat.spliced = 0;
   }
   /* the mixins' hooks first (a mixin statement adds no method), then the
@@ -25350,7 +25554,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->nrefl_capt; i++) free(r->refl_capt[i]);
   for (int i = 0; i < r->nrefl_maker; i++) free(r->refl_maker[i]);
   free(r->refl_cell); free(r->refl_capt); free(r->refl_maker);
-  free(r->names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
+  free(r->names); free(r->cb_names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);

@@ -311,7 +311,7 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   /* slice!(range) and slice!(f) with a Float index: the elements taken
      out, or nil for a start outside the Array. The table has
      slice!(start, len) and slice!(i) with an Integer. */
-  if (argc == 1 && FX_IS("slice!") && argv[0].tag != SP_TAG_INT && !fx_is_fx_object(argv[0])) {
+  if (argc == 1 && FX_IS("slice!") && argv[0].tag != SP_TAG_INT) {
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
     sp_int n = sp_poly_length(r), start, len, one = !fx_is_range(argv[0]);
     if (one) {

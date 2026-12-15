@@ -1,0 +1,39 @@
+NameError
+method 'priv' for class 'A' is private
+1
+2
+1
+NameError
+2
+2
+NameError
+method 'priv' for class 'A3' is private
+:priv
+2
+2
+2
+NameError
+method 'priv' for class 'A' is private
+1
+2
+NameError
+method 'priv' for class 'A' is private
+1
+NameError
+undefined method 'priv' for class 'NilClass'
+NameError
+method 'priv' for class 'Q' is private
+NameError
+method 'priv' for class 'Q' is private
+NameError
+method 'prot' for class 'Q' is protected
+2
+2
+NameError
+method 'prot' for class 'Q2' is protected
+NameError
+method 'priv' for class 'Q3' is private
+NameError
+method 'priv' for class 'Q3' is private
+NameError
+method 'prot' for class 'Q3' is protected

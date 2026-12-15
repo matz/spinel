@@ -5971,6 +5971,7 @@ static void sp_loop_gen(sp_Fiber *f) {
 sp_Enumerator *sp_loop_enum(void) {
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_loop_gen, NULL, sp_box_nil());
   e->meth = SPL("loop");
+  e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
 
@@ -8708,15 +8709,6 @@ sp_Time *sp_trange_step_next(const sp_TimeRange *r, const sp_Time *t, double sec
   if (secs == 0 || secs != secs || (r->last && sp_time_cmp(t, r->last) == 0)) return NULL;
   sp_Time *n = sp_time_add_f(t, secs);
   return sp_time_cmp(n, t) == 0 ? NULL : n;
-}
-sp_PolyArray *sp_trange_step_ary(const sp_TimeRange *r, double secs) {
-  SP_GC_ROOT(r);
-  sp_trange_step_check(r);
-  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
-  if (!r->last) sp_raise_cls("NotImplementedError", "Range#step without a block over an endless Range of Times");
-  sp_Time *t = r->first; SP_GC_ROOT(t);
-  while (sp_trange_step_on(r, t, secs)) { sp_PolyArray_push(a, sp_box_time(t)); t = sp_trange_step_next(r, t, secs); }
-  return a;
 }
 /* Range#min without iterating: the begin, nil for an empty Range */
 sp_RbVal sp_trange_min_v(const sp_TimeRange *r) {

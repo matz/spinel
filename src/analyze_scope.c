@@ -13318,6 +13318,15 @@ static int node_inside_block(Compiler *c, int id) {
   return 0;
 }
 
+/* The class operand of a `raise` or `fail` (a Thread's or a Fiber's too):
+   its first argument, which the raise asks `exception` of. -1 for any other
+   call and for a raise with no argument. */
+static int raise_class_operand(const NodeTable *nt, int id) {
+  const char *n = nt_str(nt, id, "name");
+  if (!n || !(sp_streq(n, "raise") || sp_streq(n, "fail")) || nt_ref(nt, id, "block") >= 0) return -1;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac >= 1 && av ? av[0] : -1;
+}
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
@@ -13329,8 +13338,16 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
   const NodeTable *nt = c->nt;
   signed char *memo = cm_names_memo(an);
   int found = 0;
+  int is_exception = c->scopes[mi].name && sp_streq(c->scopes[mi].name, "exception");
   for (int id = 0; id < node_count && !found; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
+    /* (`raise k` asks k.exception: an operand that is no constant and no
+       message may hold any class) */
+    if (is_exception) {
+      int ro = raise_class_operand(nt, id);
+      if (ro >= 0 && !nt_is_const_ref_kind(nt_kind(nt, ro)) && nt_kind(nt, ro) != NK_StringNode &&
+          nt_kind(nt, ro) != NK_InterpolatedStringNode) { found = 1; break; }
+    }
     const char *nm = cls_call_name(c, id);
     /* (`k.public_send(:m)` runs a program's own `public_send` by the name
        as written) */
@@ -13533,7 +13550,19 @@ void specialize_inherited_cls_new(Compiler *c) {
       }
       continue;
     }
-    if (recv < 0 ||
+    /* `raise K` and `raise K, m` call K.exception (desugar_raise_own_exception
+       spells it later): where K inherits a `self.exception` of the program's,
+       its `new` builds a K, as that call written out has it */
+    int raise_ci = -1;
+    if (recv < 0 && nt_ref(nt, id, "block") < 0) {
+      const char *rn = nt_str(nt, id, "name");
+      int rac = 0; const int *rav = nt_call_args(nt, id, &rac);
+      if (rn && (sp_streq(rn, "raise") || sp_streq(rn, "fail")) && rac >= 1 && rav &&
+          nt_is_const_ref_kind(nt_kind(nt, rav[0])))
+        raise_ci = const_node_class_index(c, rav[0]);
+    }
+    if (raise_ci >= 0) ci = raise_ci;
+    else if (recv < 0 ||
         (nt_kind(nt, recv) == NK_SelfNode)) {
       /* a bare (or explicit-self: this pass runs before the desugar that
          drops such receivers) call inside a class-method body: self is the
@@ -13559,7 +13588,7 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (ci < 0) continue;
     }
     int it = 0;
-    for (const char *mname; (mname = cm_call_next_name(c, id, ci, &it, 0)); ) {
+    for (const char *mname; (mname = raise_ci >= 0 ? (it++ ? NULL : "exception") : cm_call_next_name(c, id, ci, &it, 0)); ) {
       if (sp_streq(mname, "new")) continue;
       if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
       MethodLookup ml = { .def_class = -1 };
@@ -13790,6 +13819,14 @@ void specialize_inherited_cls_new(Compiler *c) {
       Scope *es = comp_scope_of(c, id);
       if (es && es->is_cmethod && es->class_id >= 0 && cplan_super_target(c, id, es, NULL) == s) called_direct = 1;
     }
+    /* ... or if a `raise K` names a class whose `exception` it is
+       (desugar_raise_own_exception spells the call later) */
+    if (!called_direct && src->name && sp_streq(src->name, "exception"))
+      for (int id = 0; id < node_count && !called_direct; id++) {
+        int ro = nt_kind(nt, id) == NK_CallNode ? raise_class_operand(nt, id) : -1;
+        int rci = ro >= 0 && nt_is_const_ref_kind(nt_kind(nt, ro)) ? const_node_class_index(c, ro) : -1;
+        if (rci >= 0 && call_target(c, id, rci, "exception", CT_CMETHOD, NULL) == s) called_direct = 1;
+      }
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&

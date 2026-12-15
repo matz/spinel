@@ -10811,10 +10811,17 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     for (int call = pi < 0 ? -1 : resume != -2 ? resume : an_calls_named_first(c, clp_call_name(sc));
          call >= 0;
          call = an_calls_named_next(call)) {
-      int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX), hit = 0;
-      if (cplan_entries_typed(c, call) || (nt_ < 0 && cplan_targets_unsettled())) out->typed = 1;
-      for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
-      if (!hit) continue;
+      int hit = 0;
+      if (cplan_entries_typed(c, call)) {
+        int targets[CPT_MAX], nt_ = cplan_entries(c, call, targets, CPT_MAX);
+        out->typed = 1;
+        for (int t = 0; t < nt_ && !hit; t++) hit = targets[t] == si;
+      }
+      else {
+        hit = cplan_targets_has(c, call, si);
+        if (hit < 0 && cplan_targets_unsettled()) out->typed = 1;
+      }
+      if (hit <= 0) continue;
       int an; const int *av = nt_call_args(nt, call, &an);
       int from = cla_layout_arg(c, call, si, sc, av, an, pi);
       if (from >= 0 && from < an) container_hand_on(c, av[from], NULL, NULL, out, depth);

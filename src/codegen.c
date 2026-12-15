@@ -23257,20 +23257,6 @@ static int rbs_ret_elem_nil(Compiler *c, Scope *s) {
     if (comp_scope_of(c, r) == s) for_each_value_position(c->nt, r, VP_FOLLOW_RETURN | VPS_ALL, rbs_leaf_elem_nil, &e);
   return e.nil;
 }
-/* May an element of class cid's ivar k's Array be nil: a pointer Array's
-   nil fact, an Integer or Float Array's mark on the topmost class of the
-   family that carries the ivar (where every method of the family marks it) */
-static int rbs_ivar_elem_nil(Compiler *c, int cid, int k) {
-  const ClassInfo *ci = &c->classes[cid];
-  if (k < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil && ci->ivar_elem_may_nil[k]) return 1;
-  int ec = cid, ek = k;
-  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
-    int pk = comp_ivar_index(&c->classes[p], ci->ivars[k]);
-    if (pk < 0) break;
-    ec = p; ek = pk;
-  }
-  return c->classes[ec].ivar_nullable_int_elem && (c->classes[ec].ivar_nullable_int_elem[ek] & (NIE_MARKED | NIE_REACH));
-}
 int method_value_leaves(Compiler *c, int mi, int *out, int cap);
 /* Is every value s answers a `File.open` or `File.new` without a block,
    so a File and not any IO? */
@@ -23941,7 +23927,7 @@ static char *build_rbs_text(Compiler *c) {
       for (int side = IVS_INST; side <= IVS_CLASS; side++) {
         if (!comp_ivar_on(cls, k, side) || rbs_seeded(rn, side == IVS_CLASS ? "civar" : "ivar", iv)) continue;
         buf_printf(&b, "  %s%s: ", side == IVS_CLASS ? "self." : "", iv);
-        ty_to_rbs_elem_into(c, cls->ivar_types[k], rbs_ivar_elem_nil(c, ci, k), &b);
+        ty_to_rbs_elem_into(c, cls->ivar_types[k], repr_ivar_elem_nil_reach(c, ci, k), &b);
         buf_puts(&b, "\n");
       }
     }
@@ -23966,9 +23952,11 @@ static char *build_rbs_text(Compiler *c) {
       buf_printf(&b, "  %s %s: ", rd && wr ? "attr_accessor" : wr ? "attr_writer" : "attr_reader", an);
       TyKind at = TY_UNKNOWN;
       int aen = 0;
-      for (int v = 0; v < cls->nivars; v++)
-        if (cls->ivars[v] && cls->ivars[v][0] == '@' && sp_streq(cls->ivars[v] + 1, an) && comp_ivar_on(cls, v, IVS_INST))
-          { at = cls->ivar_types[v]; aen = rbs_ivar_elem_nil(c, ci, v); }
+      HolderRef field;
+      if (holder_ivar_attr(c, ci, an, &field) && comp_ivar_on(cls, field.idx, IVS_INST)) {
+        at = field.r.as_ty;
+        aen = repr_ivar_elem_nil_reach(c, ci, field.idx);
+      }
       ty_to_rbs_elem_into(c, at, aen, &b);
       buf_puts(&b, "\n");
     }

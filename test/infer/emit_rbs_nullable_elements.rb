@@ -20,3 +20,14 @@ p count(s)
 p holed
 p plain([1, 2])
 p Box.new.names
+# A subclass writes the gap, but the numeric mark lives on the parent.
+class Series
+  def initialize = @values = [1]
+end
+class ChildSeries < Series
+  attr_reader :values
+  def add = @values[2] = 3
+end
+series = ChildSeries.new
+series.add
+p series.values

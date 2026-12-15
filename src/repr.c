@@ -713,6 +713,25 @@ static int repr_elem_nil(TyKind elem, int marked, int pmarked) {
   return nil_fact_tracked(elem) && pmarked;
 }
 
+/* Numeric marks live on the family owner. Pointer facts belong to the
+   actual slot. The storage dump excludes marks reached only through aliases. */
+static int repr_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem, int marks) {
+  const ClassInfo *ci = &c->classes[cid];
+  int marked = 0;
+  if (ty_is_int_or_float(elem)) {
+    ClassInfo *owner = NULL;
+    int slot = nullable_elem_ivar_in(c, cid, ci->ivars[iv], &owner);
+    if (slot >= 0 && owner->ivar_nullable_int_elem) marked = owner->ivar_nullable_int_elem[slot] & marks;
+  }
+  return repr_elem_nil(elem, marked, iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
+                       ci->ivar_elem_may_nil[iv]);
+}
+
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv) {
+  TyKind t = c->classes[cid].ivar_types[iv];
+  return ty_is_array(t) && repr_ivar_elem_nil(c, cid, iv, ty_array_elem(t), NIE_MARKED | NIE_REACH);
+}
+
 int repr_hash_is(Repr r, TyKind key, TyKind val) {
   return r.key != TY_UNKNOWN && r.key == key && r.val == val;
 }
@@ -2245,19 +2264,6 @@ static void repr_dump_line(const Compiler *c, ReprLines *ls, const char *where, 
   ls->v[ls->n++] = strdup(line);
 }
 
-static int repr_dump_ivar_elem_nil(const Compiler *c, int cid, int iv, TyKind elem) {
-  const ClassInfo *ci = &c->classes[cid];
-  int ec = cid, ek = iv;
-  for (int p = ci->parent; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
-    int k = comp_ivar_index((ClassInfo *)&c->classes[p], ci->ivars[iv]);
-    if (k < 0) break;
-    ec = p; ek = k;
-  }
-  return repr_elem_nil(elem, c->classes[ec].ivar_nullable_int_elem[ek] & NIE_MARKED,
-                       iv < ci->n_ivar_obj_may_nil && ci->ivar_elem_may_nil &&
-                       ci->ivar_elem_may_nil[iv]);
-}
-
 static int repr_line_cmp(const void *a, const void *b) {
   return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -2298,7 +2304,7 @@ char *repr_dump(const Compiler *c) {
     for (int iv = 0; iv < c->classes[cid].nivars; iv++) {
       snprintf(where, sizeof where, "ivar %s %s", c->classes[cid].name, c->classes[cid].ivars[iv]);
       Repr r = repr_of_ivar(c, cid, iv);
-      repr_dump_line(c, &ls, where, r, repr_dump_ivar_elem_nil(c, cid, iv, r.elem), 0);
+      repr_dump_line(c, &ls, where, r, repr_ivar_elem_nil(c, cid, iv, r.elem, NIE_MARKED), 0);
     }
   for (int cid = 0; cid < c->nclasses; cid++)
     for (int cv = 0; cv < c->classes[cid].ncvars; cv++) {
